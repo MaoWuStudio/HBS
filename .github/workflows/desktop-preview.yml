@@ -31,7 +31,7 @@ jobs:
       - name: Install on the test runner
         run: |
           sudo apt-get update
-          sudo apt-get install -y ./release/linux-*/*.deb xvfb dbus-x11 xauth gir1.2-gtk-3.0 gir1.2-gtk-4.0 \
+          sudo apt-get install -y --install-recommends ./release/linux-*/*.deb xvfb dbus-x11 xauth gir1.2-gtk-3.0 gir1.2-gtk-4.0 \
             gir1.2-atspi-2.0 at-spi2-core python3-gi bubblewrap zsh fish \
             mutter libgl1-mesa-dri pipewire wireplumber xdg-desktop-portal-gnome \
             gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-pipewire
