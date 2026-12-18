@@ -31,10 +31,15 @@ jobs:
       - name: Install on the test runner
         run: |
           sudo apt-get update
-          sudo apt-get install -y ./release/linux-*/*.deb xvfb dbus-x11 xauth gir1.2-gtk-3.0 gir1.2-gtk-4.0 zsh fish \
+          sudo apt-get install -y ./release/linux-*/*.deb xvfb dbus-x11 xauth gir1.2-gtk-3.0 gir1.2-gtk-4.0 \
+            gir1.2-atspi-2.0 at-spi2-core python3-gi bubblewrap zsh fish \
             mutter libgl1-mesa-dri pipewire wireplumber xdg-desktop-portal-gnome \
             gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-pipewire
           npm ci --no-audit
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+          npm run ensure:native-runtime
+          npm run build:workbench-plugins
       - name: Exercise the package and an isolated X11 fixture
         env:
           HBS_TEST_ISOLATED_X11: '1'
