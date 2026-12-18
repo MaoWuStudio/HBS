@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* 顶栏那几条（-1…-6）随「Diff 顶栏」一起去掉了：两种形态共用 WorkbenchPanelDiffRow，hover 规则在 WorkbenchDockTemplate.css（PROMPT-W5轮）。 */
+.hbs-diffpage-7:hover { color: var(--accent) !important; }
+.hbs-diffpage-8:hover { color: var(--text-secondary) !important; }
+.hbs-diffpage-9:hover { background: var(--accent-soft) !important; }
+.hbs-diffpage-10:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-diffpage-11:hover { background: var(--hover) !important; color: var(--text-tertiary) !important; }
+.hbs-diffpage-12:hover { background: var(--accent-hover) !important; }

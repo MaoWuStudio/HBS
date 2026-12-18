@@ -1,0 +1,19 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+dialog.hbs-confirmation {
+  margin: 0;
+  right: auto;
+  bottom: auto;
+  box-sizing: border-box;
+  max-height: calc(100dvh - 32px);
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  -webkit-app-region: no-drag;
+}
+.hbs-confirmation::backdrop { background: var(--hover); -webkit-app-region: no-drag; }
+.hbs-confirmation > div:last-child { flex-wrap: wrap; }
+.hbs-confirmation button[data-confirm-action] { max-width: 100%; text-align: center; }
+.hbs-confirmation-1:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-confirmation-2:hover { background: var(--danger-soft) !important; }
+.hbs-confirmation-2--primary:hover { background: var(--accent-soft) !important; }
+.hbs-confirmation-1:focus-visible,
+.hbs-confirmation-2:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 2px; }

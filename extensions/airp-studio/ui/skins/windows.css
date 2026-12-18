@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.device-shell,
+[data-os-skin="windows"] {
+  --device-background: #f3f4f6;
+  --device-surface: #ffffff;
+  --device-ink: #1b1f26;
+  --device-muted: #5c6472;
+  --device-border: rgba(27, 31, 38, 0.14);
+  --device-accent: #0067c0;
+  --device-radius: 10px;
+  --device-chrome-bg: #e9ecf1;
+  --device-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+  background: var(--device-background);
+  color: var(--device-ink);
+  border-radius: var(--device-radius);
+  border: 1px solid var(--device-border);
+  box-shadow: var(--device-shadow);
+}

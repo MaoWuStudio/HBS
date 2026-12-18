@@ -1,0 +1,9 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-annotation-1:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-annotation-2:hover { opacity: 1 !important; color: var(--text-primary) !important; }
+.hbs-annotation-3:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-annotation-4:hover { color: var(--text-tertiary) !important; background: var(--selected) !important; }
+.hbs-annotation-5:focus { background: var(--surface-elevated) !important; border-color: var(--border-strong) !important; }
+.hbs-annotation-6:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-annotation-7:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-annotation-8:hover { opacity: 1 !important; color: var(--text-primary) !important; }

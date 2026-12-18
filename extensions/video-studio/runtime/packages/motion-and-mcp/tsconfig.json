@@ -1,0 +1,5 @@
+{
+  "extends": "../contracts-store/tsconfig.json",
+  "compilerOptions": { "module": "ESNext", "moduleResolution": "Bundler", "lib": ["ES2024"] },
+  "include": ["src/**/*.ts", "test/**/*.ts", "../../src/server.ts"]
+}

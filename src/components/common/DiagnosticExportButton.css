@@ -1,0 +1,37 @@
+.hbs-diagnostic-export {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex: none;
+  vertical-align: middle;
+  cursor: pointer;
+}
+.hbs-diagnostic-export:not(.hbs-storage-btn) {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--warning-text);
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  padding: 4px 6px;
+  white-space: nowrap;
+}
+.hbs-diagnostic-export:not(.hbs-storage-btn):hover { background: var(--warning-soft); }
+.hbs-diagnostic-export:focus-visible { outline: 2px solid var(--warning-text); outline-offset: 1px; }
+.hbs-diagnostic-export[data-state="saving"] { cursor: wait; }
+.hbs-diagnostic-export[data-state="failed"] { color: var(--danger); }
+.hbs-diagnostic-export[data-state="saved"] { color: var(--text-secondary); }
+.hbs-failed-tool-row { display: flex; align-items: flex-start; gap: 4px; min-width: 0; }
+.hbs-failed-tool-row > div:first-child { min-width: 0; flex: 1; }
+@media (max-width: 520px) {
+  .hbs-diagnostic-export:not(.hbs-storage-btn)[data-state="idle"] span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}

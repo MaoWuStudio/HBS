@@ -1,0 +1,61 @@
+[
+  {
+    "repo": "mozilla/translations",
+    "ref": "1de4a085d3a7afb625c51a60aabb5ad298e4059f",
+    "sha256": "dc57f75cabbb9e057ee386be42fe181a6c5c293f739aab5847f8d362b59a5687",
+    "dir": "inference",
+    "subdir": "inference"
+  },
+  {
+    "repo": "browsermt/ssplit-cpp",
+    "ref": "a311f9865ade34db1e8e080e6cc146f55dafb067",
+    "sha256": "937ded1229ee69f340772056a4ff6daaede5b899f12c4c7b091c40f430c56fd8",
+    "dir": "inference/3rd_party/ssplit-cpp"
+  },
+  {
+    "repo": "kpu/intgemm",
+    "ref": "f7401513da71758dacce52fed1c7855549abee59",
+    "sha256": "8e827c445dbb1b117a9667616bac23b3c945e626da0a3466786cfd058ed2f41d",
+    "dir": "inference/marian-fork/src/3rd_party/intgemm"
+  },
+  {
+    "repo": "browsermt/sentencepiece",
+    "ref": "ae41b7740d7006596bb9257e83340b2620db9d00",
+    "sha256": "4d2148ae7e240cd113586004d2cf0102f7ab1bae363b91b2934ee83c5ae3dbbe",
+    "dir": "inference/marian-fork/src/3rd_party/sentencepiece"
+  },
+  {
+    "repo": "PCRE2Project/pcre2",
+    "ref": "pcre2-10.39",
+    "sha256": "af1c1c7b757591b6bb8ebcd3c7aac9e0320c077260e6f9a760fb7c307a9af301",
+    "dir": "pcre2"
+  },
+  {
+    "repo": "nlohmann/json",
+    "ref": "v3.11.3",
+    "sha256": "0d8ef5af7f9794e3263480193c491549b2ba6cc74bb018906202ada498a79406",
+    "dir": "json",
+    "subdir": "single_include"
+  },
+  {
+    "repo": "google/ruy",
+    "ref": "2d950b3bfa7ebfbe7a97ecb44b1cc4da5ac1d6f0",
+    "sha256": "6593ec4323ae69e542bde97711d5680069cb802301512063289b1103c5374244",
+    "dir": "inference/marian-fork/src/3rd_party/ruy",
+    "arch": "arm64"
+  },
+  {
+    "repo": "pytorch/cpuinfo",
+    "ref": "5916273f79a21551890fd3d56fc5375a78d1598d",
+    "sha256": "f3c16d5d393d6d1fa6b6ed8621dd0a535552df9bc88cbba739375dde38a93142",
+    "dir": "inference/marian-fork/src/3rd_party/ruy/third_party/cpuinfo",
+    "arch": "arm64"
+  },
+  {
+    "repo": "browsermt/simd_utils",
+    "ref": "d0793d86aea9036a5bc77b9ca7791dff024168ca",
+    "sha256": "829325e164ee2be5dffed51ccf8cc4b776edbb4269d174e79f6708fd89fca59f",
+    "dir": "inference/marian-fork/src/3rd_party/simd_utils",
+    "arch": "arm64"
+  }
+]

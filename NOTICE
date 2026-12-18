@@ -1,0 +1,35 @@
+HBS (鸿宝书)
+Copyright (c) 2026 Maowu Studio and HBS contributors.
+
+Individual contributors retain copyright in their contributions. Existing
+file-level copyright and third-party notices remain applicable; this collective
+attribution is not an assignment of those rights to a maintainer or company.
+
+Unless separately licensed as described in LICENSING.md, HBS original source
+code and documentation are offered under the Mozilla Public License, v. 2.0.
+The following notice applies to that material:
+
+This Source Code Form is subject to the terms of the Mozilla Public License,
+v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain
+one at https://mozilla.org/MPL/2.0/.
+
+The original public contracts, schemas and bindings in packages/frontend-api
+are separately licensed under Apache-2.0. Third-party material retains its
+respective terms. See LICENSE and LICENSING.md for the applicable scope.
+
+The source for each official release is available at
+https://github.com/MaoWuStudio/HBS/releases under the matching version tag.
+
+The distribution includes or uses third-party software and assets. Their
+licenses and notices are supplied with the relevant components, including
+third_party/openai-codex, third_party/microsoft-conpty, third_party/models-dev,
+and the icon and document-runtime license files. The desktop distribution's
+third-party/THIRD-PARTY-NOTICES.md indexes the accompanying npm notices,
+BlockNote, Inter, elkjs, Sharp/libvips and other component source information.
+This notice is not a complete dependency inventory and does not replace those
+licenses or notices.
+
+HBS names and logos do not grant official status to a modified or redistributed
+version. See TRADEMARK.md. Ordinary user inputs and independent outputs do not
+become HBS-licensed material merely through use of the application; see
+OUTPUT-POLICY.md.

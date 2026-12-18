@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: MPL-2.0
+export { compileTimeline, sameRun } from './compiler/spineCompiler.ts'
+export { protectSpeech } from './compiler/speechGuard.ts'
+export { morphSmoother } from './compiler/morphSmoother.ts'
+export { formatSrt } from './compiler/subtitleRemapper.ts'
+export { duckingEnvelope } from './compiler/audioDuckingEnvelope.ts'
+export { buildFilterComplexScript } from './ffmpeg/filterGraphBuilder.ts'
+export type { RenderInput } from './ffmpeg/filterGraphBuilder.ts'
+export { buildSeamAudition } from './ffmpeg/seamAuditionBuilder.ts'
+export { planSmartGop } from './ffmpeg/smartGopRenderer.ts'
+export { buildExportCommand, exportMp4 } from './ffmpeg/mp4FaststartExporter.ts'

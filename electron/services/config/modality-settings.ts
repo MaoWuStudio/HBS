@@ -1,0 +1,695 @@
+// SPDX-License-Identifier: MPL-2.0
+import { readGenerationParameters } from '@shared/contracts/generationParameters'
+import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
+import { automaticModalityModels } from '@shared/providers/modelDefaults'
+import { providerAdmission } from '../providers/catalog/model-admission'
+import { parseDictationPolicy, resolveDictationPolicy, type DictationPolicy } from '@shared/contracts/dictationPolicy'
+import { resolveProviderCredentialRouteBaseUrl } from '@shared/providers/googleVertex'
+import {
+  classifyModalityEndpoint,
+  classifyVoiceChannelEndpoint,
+  DEFAULT_DEEPSEEK_TTS_VOICE,
+  DEFAULT_GOOGLE_IMAGE_MODEL,
+  DEFAULT_GOOGLE_LIVE_MODEL,
+  DEFAULT_GOOGLE_STT_MODEL,
+  DEFAULT_GOOGLE_TTS_MODEL,
+  DEFAULT_GOOGLE_TTS_VOICE,
+  DEFAULT_LIVE_VOICE_RECORDING_MODE,
+  DEFAULT_LIVE_VOICE_RECORDING_SCOPE,
+  DEFAULT_LIVE_VOICE_TRANSCRIPT_MODE,
+  DEFAULT_OPENAI_IMAGE_MODEL,
+  DEFAULT_OPENAI_LIVE_MODEL,
+  DEFAULT_OPENAI_STT_MODEL,
+  DEFAULT_OPENAI_TTS_MODEL,
+  DEFAULT_OPENAI_TTS_VOICE,
+  DEFAULT_TEXT_TO_SPEECH_CACHE_MODE,
+  DEFAULT_VOICE_MICROPHONE_DEVICE_ID,
+  DEFAULT_VOICE_RECOGNITION_LANGUAGE,
+  isRetiredOpenAIImageModel,
+  MODALITY_PROVIDER_IDS,
+  normalizeImageGenerationExecutionPreference,
+  normalizeVideoGenerationExecutionPreference,
+  normalizeModel3dExecution,
+  HUNYUAN_3D_MODELS,
+  normalizeLiveVoiceExecutionPreference,
+  normalizeLiveVoiceRecordingMode,
+  normalizeLiveVoiceRecordingScope,
+  normalizeLiveVoiceTranscriptMode,
+  normalizeModalityModelId,
+  normalizeSpeechToTextExecutionPreference,
+  normalizeTextToSpeechCacheMode,
+  normalizeTextToSpeechExecutionPreference,
+  normalizeVoiceMicrophoneDeviceId,
+  normalizeVoiceOptionId,
+  normalizeVoiceRecognitionLanguage,
+  normalizeVoiceVocabularyList,
+  resolveImageGenerationExecutionPreference,
+  resolveLiveVoiceExecutionPreference,
+  resolveLiveVoiceRecordingMode,
+  resolveLiveVoiceRecordingScope,
+  resolveLiveVoiceTranscriptMode,
+  resolveSpeechToTextExecutionPreference,
+  resolveTextToSpeechCacheMode,
+  resolveTextToSpeechExecutionPreference,
+  resolveVoiceRecognitionLanguage,
+  VOICE_CHANNEL_IDS,
+  supportsVertexTranscribe1,
+  type ModalityChannelStatusDto,
+  type ModalityProviderId,
+  type ModalitySettingsSnapshotDto,
+  type VoiceChannelId,
+  type VoiceChannelStatusDto,
+  type VoiceSettingsSnapshotDto,
+} from '@shared/contracts/modalityRouting'
+import { isUnreadableProviderRouteEndpoint } from '@shared/providers/providerDefaults'
+import { getProviderApiKeyEntries, type ApiProviderConfig } from './provider-api-key-config'
+
+interface PersistedImageGenerationSettings {
+  execution?: unknown
+  channelId?: string
+  openaiModel?: string
+  googleModel?: string
+  [key: string]: unknown
+}
+
+interface PersistedSpeechToTextSettings {
+  dictationPolicy?: DictationPolicy
+  execution?: unknown
+  channelId?: string
+  streaming?: boolean
+  recognitionLanguage?: unknown
+  dictationBufferEnabled?: boolean
+  vocabulary?: string[]
+  googleModel?: string
+  openaiModel?: string
+  [key: string]: unknown
+}
+
+interface PersistedTextToSpeechSettings {
+  execution?: unknown
+  channelId?: string
+  cacheMode?: unknown
+  googleModel?: string
+  openaiModel?: string
+  deepseekVoice?: string
+  googleVoice?: string
+  openaiVoice?: string
+  [key: string]: unknown
+}
+
+interface PersistedLiveVoiceSettings {
+  execution?: unknown
+  channelId?: string
+  transcriptMode?: unknown
+  recordingScope?: unknown
+  recordingMode?: unknown
+  googleModel?: string
+  openaiModel?: string
+  googleVoice?: string
+  openaiVoice?: string
+  [key: string]: unknown
+}
+
+export interface PersistedVoiceSettings {
+  microphoneDeviceId?: string
+  speechToText?: PersistedSpeechToTextSettings
+  textToSpeech?: PersistedTextToSpeechSettings
+  live?: PersistedLiveVoiceSettings
+  [key: string]: unknown
+}
+
+export interface PersistedModalitySettings {
+  videoGenerationSettings?: { execution?: unknown; channelId?: string; model?: string; [key: string]: unknown }
+  model3dGenerationSettings?: { execution?: unknown; channelId?: string; model?: string; [key: string]: unknown }
+  imageGenerationSettings?: PersistedImageGenerationSettings
+  voiceSettings?: PersistedVoiceSettings
+}
+
+interface ChannelConfig {
+  readonly providers: Readonly<Record<string, ApiProviderConfig>>
+  readonly providerApiKeyStoreUnavailable?: true
+}
+
+function isSettingsRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+// Keep unrecognized fields and non-string values intact for later versions.
+function trimStoredFields(raw: Record<string, unknown>, fields: readonly string[]) {
+  const result = { ...raw }
+  for (const field of fields) {
+    const value = raw[field]
+    if (typeof value === 'string' && value.trim()) result[field] = value.trim()
+  }
+  return result
+}
+
+export function normalizePersistedImageGenerationSettings(raw: unknown): PersistedImageGenerationSettings | undefined {
+  return isSettingsRecord(raw) ? trimStoredFields(raw, ['openaiModel', 'googleModel']) : undefined
+}
+
+export function normalizePersistedVoiceSettings(raw: unknown): PersistedVoiceSettings | undefined {
+  if (!isSettingsRecord(raw)) return undefined
+  const result: PersistedVoiceSettings = { ...raw }
+  if (typeof raw.microphoneDeviceId === 'string' && raw.microphoneDeviceId.trim()) {
+    result.microphoneDeviceId = normalizeVoiceMicrophoneDeviceId(raw.microphoneDeviceId)
+  }
+  if (isSettingsRecord(raw.speechToText)) {
+    result.speechToText = trimStoredFields(raw.speechToText, ['googleModel', 'openaiModel'])
+    if (Array.isArray(raw.speechToText.vocabulary)) {
+      result.speechToText.vocabulary = normalizeVoiceVocabularyList(raw.speechToText.vocabulary)
+    }
+  }
+  const voiceFields = ['googleModel', 'openaiModel', 'googleVoice', 'openaiVoice']
+  if (isSettingsRecord(raw.textToSpeech)) {
+    result.textToSpeech = trimStoredFields(raw.textToSpeech, [...voiceFields, 'deepseekVoice'])
+  }
+  if (isSettingsRecord(raw.live)) result.live = trimStoredFields(raw.live, voiceFields)
+  return result
+}
+
+function toModalityChannelStatusDto(
+  providerId: ModalityProviderId,
+  config: ChannelConfig,
+): ModalityChannelStatusDto {
+  const provider = Object.hasOwn(config.providers, providerId) ? config.providers[providerId] : undefined
+  const entries = getProviderApiKeyEntries(provider)
+  const hasEnabledApiKey = !config.providerApiKeyStoreUnavailable
+    && entries.some((entry) => entry.enabled !== false && Boolean(entry.apiKey.trim()))
+  const configured = Boolean(provider) && (hasEnabledApiKey || typeof provider?.baseUrl === 'string' || entries.length > 0)
+  const baseUrlUnavailable = isUnreadableProviderRouteEndpoint(provider?.baseUrl)
+  const baseUrl = typeof provider?.baseUrl === 'string' && provider.baseUrl.trim()
+    ? provider.baseUrl.trim()
+    : undefined
+  if (!configured) {
+    return {
+      providerId,
+      configured: false,
+      hasEnabledApiKey: false,
+      protocol: 'unconfigured',
+      supportsImageGeneration: false,
+      supportsImageEdit: false,
+    }
+  }
+  const classified = classifyModalityEndpoint(providerId, provider?.baseUrl)
+  return {
+    providerId,
+    configured: true,
+    hasEnabledApiKey,
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(baseUrlUnavailable ? { baseUrlUnavailable: true } : {}),
+    protocol: classified.protocol,
+    supportsImageGeneration: (hasEnabledApiKey || isLoopbackProviderEndpoint(baseUrl)) && classified.supportsImageGeneration,
+    supportsImageEdit: (hasEnabledApiKey || isLoopbackProviderEndpoint(baseUrl)) && classified.supportsImageEdit,
+  }
+}
+
+function toVoiceChannelStatusDto(
+  channelId: VoiceChannelId,
+  config: ChannelConfig,
+): VoiceChannelStatusDto {
+  const provider = Object.hasOwn(config.providers, channelId) ? config.providers[channelId] : undefined
+  const entries = getProviderApiKeyEntries(provider)
+  const enabledEntries = config.providerApiKeyStoreUnavailable
+    ? []
+    : entries.filter((entry) => entry.enabled !== false && Boolean(entry.apiKey.trim()))
+  const hasEnabledApiKey = enabledEntries.length > 0
+  const configured = Boolean(provider) && (hasEnabledApiKey || typeof provider?.baseUrl === 'string' || entries.length > 0)
+  if (!configured) {
+    return {
+      channelId,
+      configured: false,
+      hasEnabledApiKey: false,
+      protocol: 'unconfigured',
+      supportsSpeechToText: false,
+      supportsStreamingStt: false,
+      supportsTextToSpeech: false,
+      supportsLiveVoice: false,
+    }
+  }
+  let baseUrlUnavailable = isUnreadableProviderRouteEndpoint(provider?.baseUrl)
+  let resolvedBaseUrl: string | undefined
+  if (!baseUrlUnavailable) {
+    try {
+      resolvedBaseUrl = resolveProviderCredentialRouteBaseUrl({
+        provider: channelId,
+        channelBaseUrl: provider?.baseUrl,
+        credential: enabledEntries[0],
+        credentialCount: enabledEntries.length || 1,
+      })
+    } catch {
+      baseUrlUnavailable = true
+    }
+  }
+  const classified = baseUrlUnavailable
+    ? classifyVoiceChannelEndpoint(channelId, provider?.baseUrl)
+    : classifyVoiceChannelEndpoint(channelId, resolvedBaseUrl ?? provider?.baseUrl)
+  const displayBaseUrl = !baseUrlUnavailable
+    ? (resolvedBaseUrl ?? (typeof provider?.baseUrl === 'string' && provider.baseUrl.trim() ? provider.baseUrl.trim() : undefined))
+    : undefined
+  return {
+    channelId,
+    configured: true,
+    hasEnabledApiKey,
+    ...(displayBaseUrl ? { baseUrl: displayBaseUrl } : {}),
+    ...(baseUrlUnavailable ? { baseUrlUnavailable: true } : {}),
+    protocol: classified.protocol,
+    supportsSpeechToText: (hasEnabledApiKey || isLoopbackProviderEndpoint(displayBaseUrl)) && classified.supportsSpeechToText,
+    supportsStreamingStt: hasEnabledApiKey && classified.supportsStreamingStt,
+    supportsTextToSpeech: (hasEnabledApiKey || isLoopbackProviderEndpoint(displayBaseUrl)) && classified.supportsTextToSpeech,
+    supportsLiveVoice: hasEnabledApiKey && classified.supportsLiveVoice,
+  }
+}
+
+function normalizeOptionalModalityChannelId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed && trimmed.length <= 128 && !/[\0\r\n]/u.test(trimmed) ? trimmed : undefined
+}
+
+function canCustomChannelStreamStt(
+  channelId: string,
+  config: ChannelConfig,
+): boolean {
+  if (config.providerApiKeyStoreUnavailable) return false
+  const provider = Object.hasOwn(config.providers, channelId) ? config.providers[channelId] : undefined
+  if (!provider) return false
+  const entries = getProviderApiKeyEntries(provider).filter((entry) => entry.enabled !== false && Boolean(entry.apiKey.trim()))
+  if (entries.length === 0) return false
+  let resolvedBaseUrl: string | undefined
+  try {
+    resolvedBaseUrl = resolveProviderCredentialRouteBaseUrl({
+      provider: channelId,
+      channelBaseUrl: provider.baseUrl,
+      credential: entries[0],
+      credentialCount: entries.length,
+    })
+  } catch {
+    return false
+  }
+  return classifyVoiceChannelEndpoint(channelId, resolvedBaseUrl ?? provider.baseUrl).supportsStreamingStt
+}
+
+function toVoiceSettingsSnapshotDto(
+  config: ChannelConfig & Readonly<PersistedModalitySettings>,
+): VoiceSettingsSnapshotDto {
+  const storedSttExec = config.voiceSettings?.speechToText?.execution
+  const storedTtsExec = config.voiceSettings?.textToSpeech?.execution
+  const storedLiveExec = config.voiceSettings?.live?.execution
+  const channels = Object.fromEntries(
+    VOICE_CHANNEL_IDS.map((channelId) => [channelId, toVoiceChannelStatusDto(channelId, config)]),
+  ) as Record<VoiceChannelId, VoiceChannelStatusDto>
+
+  const sttExecution = resolveSpeechToTextExecutionPreference(storedSttExec, 'auto')
+  const sttChannelId = normalizeOptionalModalityChannelId(config.voiceSettings?.speechToText?.channelId)
+  const sttStreaming = config.voiceSettings?.speechToText?.streaming === true
+  const sttRouteSupportsStreaming = (() => {
+    if (sttExecution === 'off' || sttExecution === 'deepseek') return false
+    if (sttChannelId) {
+      if ((VOICE_CHANNEL_IDS as readonly string[]).includes(sttChannelId)) {
+        return Boolean(channels[sttChannelId as VoiceChannelId]?.supportsStreamingStt)
+      }
+      return canCustomChannelStreamStt(sttChannelId, config)
+    }
+    if (sttExecution === 'google') {
+      return Boolean(channels['google-vertex']?.supportsStreamingStt || channels.google?.supportsStreamingStt)
+    }
+    if (sttExecution === 'openai') {
+      return Boolean(channels.openai?.supportsStreamingStt)
+    }
+    return Boolean(
+      channels['google-vertex']?.supportsStreamingStt
+      || channels.google?.supportsStreamingStt
+      || channels.openai?.supportsStreamingStt,
+    )
+  })()
+
+  const ttsChannelId = normalizeOptionalModalityChannelId(config.voiceSettings?.textToSpeech?.channelId)
+  const liveChannelId = normalizeOptionalModalityChannelId(config.voiceSettings?.live?.channelId)
+  const admissions = new Map<string, ReturnType<typeof providerAdmission>>()
+  const automatic = (kind: 'stt' | 'stt-stream' | 'tts' | 'live') => VOICE_CHANNEL_IDS.some(id => {
+    const channel = channels[id]
+    const provider = config.providers[id]
+    if (!provider || provider.protocolAdapterId || provider.authType === 'oauth') return false
+    const supported = kind === 'live' ? channel.supportsLiveVoice
+      : kind === 'tts' ? channel.supportsTextToSpeech : channel.supportsSpeechToText
+    if (!supported || (kind === 'stt-stream' && !channel.supportsStreamingStt)) return false
+    if (id === 'google-vertex' && (kind === 'stt' || kind === 'stt-stream') && !supportsVertexTranscribe1(channel.baseUrl)) return false
+    const modelKind = kind === 'stt-stream' && id === 'openai' ? 'stt' : kind
+    const admission = admissions.get(id) ?? providerAdmission(id, provider)
+    admissions.set(id, admission)
+    return automaticModalityModels.get(id)?.some(([purpose, model]) =>
+      purpose === modelKind && admission.decide(admission.resolve(purpose, model), purpose).automatic
+      && (kind !== 'live' || id !== 'openai' || admission.decide(admission.resolve('stt', DEFAULT_OPENAI_STT_MODEL), 'stt').automatic))
+  })
+  const automaticStreaming = sttStreaming && automatic('stt-stream')
+
+  return {
+    automaticAvailability: { stt: automaticStreaming || automatic('stt'), tts: automatic('tts'), live: automatic('live') },
+    microphoneDeviceId: normalizeVoiceMicrophoneDeviceId(
+      config.voiceSettings?.microphoneDeviceId,
+      DEFAULT_VOICE_MICROPHONE_DEVICE_ID,
+    ),
+    speechToText: {
+      execution: sttExecution,
+      ...(storedSttExec !== undefined ? { storedExecution: storedSttExec } : {}),
+      preferenceRecognized: storedSttExec === undefined || normalizeSpeechToTextExecutionPreference(storedSttExec) !== undefined,
+      ...(sttChannelId ? { channelId: sttChannelId } : {}),
+      streaming: sttStreaming,
+      effectiveStreaming: sttExecution === 'auto' && !sttChannelId ? automaticStreaming : sttStreaming && sttRouteSupportsStreaming,
+      recognitionLanguage: resolveVoiceRecognitionLanguage(
+        config.voiceSettings?.speechToText?.recognitionLanguage,
+        DEFAULT_VOICE_RECOGNITION_LANGUAGE,
+      ),
+      dictationBufferEnabled: config.voiceSettings?.speechToText?.dictationBufferEnabled !== false,
+      dictationPolicy: resolveDictationPolicy(config.voiceSettings?.speechToText?.dictationPolicy),
+      vocabulary: normalizeVoiceVocabularyList(config.voiceSettings?.speechToText?.vocabulary),
+      googleModel: normalizeModalityModelId(config.voiceSettings?.speechToText?.googleModel, DEFAULT_GOOGLE_STT_MODEL),
+      openaiModel: normalizeModalityModelId(config.voiceSettings?.speechToText?.openaiModel, DEFAULT_OPENAI_STT_MODEL),
+    },
+    textToSpeech: {
+      execution: resolveTextToSpeechExecutionPreference(storedTtsExec, 'auto'),
+      ...(storedTtsExec !== undefined ? { storedExecution: storedTtsExec } : {}),
+      preferenceRecognized: storedTtsExec === undefined || normalizeTextToSpeechExecutionPreference(storedTtsExec) !== undefined,
+      ...(ttsChannelId ? { channelId: ttsChannelId } : {}),
+      cacheMode: resolveTextToSpeechCacheMode(config.voiceSettings?.textToSpeech?.cacheMode, DEFAULT_TEXT_TO_SPEECH_CACHE_MODE),
+      googleModel: normalizeModalityModelId(config.voiceSettings?.textToSpeech?.googleModel, DEFAULT_GOOGLE_TTS_MODEL),
+      openaiModel: normalizeModalityModelId(config.voiceSettings?.textToSpeech?.openaiModel, DEFAULT_OPENAI_TTS_MODEL),
+      deepseekVoice: normalizeVoiceOptionId(config.voiceSettings?.textToSpeech?.deepseekVoice, DEFAULT_DEEPSEEK_TTS_VOICE),
+      googleVoice: normalizeVoiceOptionId(config.voiceSettings?.textToSpeech?.googleVoice, DEFAULT_GOOGLE_TTS_VOICE),
+      openaiVoice: normalizeVoiceOptionId(config.voiceSettings?.textToSpeech?.openaiVoice, DEFAULT_OPENAI_TTS_VOICE),
+    },
+    live: {
+      execution: resolveLiveVoiceExecutionPreference(storedLiveExec, 'auto'),
+      ...(storedLiveExec !== undefined ? { storedExecution: storedLiveExec } : {}),
+      preferenceRecognized: storedLiveExec === undefined || normalizeLiveVoiceExecutionPreference(storedLiveExec) !== undefined,
+      ...(liveChannelId ? { channelId: liveChannelId } : {}),
+      transcriptMode: resolveLiveVoiceTranscriptMode(
+        config.voiceSettings?.live?.transcriptMode,
+        DEFAULT_LIVE_VOICE_TRANSCRIPT_MODE,
+      ),
+      recordingScope: resolveLiveVoiceRecordingScope(
+        config.voiceSettings?.live?.recordingScope,
+        DEFAULT_LIVE_VOICE_RECORDING_SCOPE,
+      ),
+      recordingMode: resolveLiveVoiceRecordingMode(
+        config.voiceSettings?.live?.recordingMode,
+        DEFAULT_LIVE_VOICE_RECORDING_MODE,
+      ),
+      googleModel: normalizeModalityModelId(config.voiceSettings?.live?.googleModel, DEFAULT_GOOGLE_LIVE_MODEL),
+      openaiModel: normalizeModalityModelId(config.voiceSettings?.live?.openaiModel, DEFAULT_OPENAI_LIVE_MODEL),
+      googleVoice: normalizeVoiceOptionId(
+        config.voiceSettings?.live?.googleVoice ?? config.voiceSettings?.textToSpeech?.googleVoice,
+        DEFAULT_GOOGLE_TTS_VOICE,
+      ),
+      openaiVoice: normalizeVoiceOptionId(
+        config.voiceSettings?.live?.openaiVoice ?? config.voiceSettings?.textToSpeech?.openaiVoice,
+        DEFAULT_OPENAI_TTS_VOICE,
+      ),
+    },
+    channels,
+  }
+}
+
+/** Generation-only read used while assembling a turn. Never inspect credentials or voice settings. */
+export function generationSettingsSnapshot(config: Readonly<PersistedModalitySettings>):
+Pick<ModalitySettingsSnapshotDto, 'imageGeneration' | 'videoGeneration' | 'model3dGeneration'> {
+  const video = config.videoGenerationSettings
+  const scene = config.model3dGenerationSettings
+  const storedImageExec = config.imageGenerationSettings?.execution
+  const imageChannelId = normalizeOptionalModalityChannelId(config.imageGenerationSettings?.channelId)
+  return {
+    model3dGeneration: {
+      execution: normalizeModel3dExecution(scene?.execution ?? scene?.channelId ?? 'auto') ?? 'off',
+      ...(typeof scene?.channelId === 'string' && { channelId: scene.channelId }),
+      ...(typeof scene?.model === 'string' && { model: scene.model }),
+    },
+    videoGeneration: { ...(video?.parameters !== undefined && { parameters: readGenerationParameters('video', video.parameters) }),
+      execution: normalizeVideoGenerationExecutionPreference(video?.execution) ?? 'auto', ...(typeof video?.channelId === 'string' && { channelId: video.channelId }), ...(typeof video?.model === 'string' && { model: video.model }) },
+    imageGeneration: {
+      ...(config.imageGenerationSettings?.parameters !== undefined && { parameters: readGenerationParameters('image', config.imageGenerationSettings.parameters) }),
+      execution: resolveImageGenerationExecutionPreference(storedImageExec, 'auto'),
+      ...(storedImageExec !== undefined ? { storedExecution: storedImageExec } : {}),
+      preferenceRecognized: storedImageExec === undefined || normalizeImageGenerationExecutionPreference(storedImageExec) !== undefined,
+      ...(imageChannelId ? { channelId: imageChannelId } : {}),
+      openaiModel: normalizeModalityModelId(config.imageGenerationSettings?.openaiModel, DEFAULT_OPENAI_IMAGE_MODEL),
+      googleModel: normalizeModalityModelId(config.imageGenerationSettings?.googleModel, DEFAULT_GOOGLE_IMAGE_MODEL),
+    },
+  }
+}
+
+export function toModalitySettingsSnapshotDto(
+  config: ChannelConfig & Readonly<PersistedModalitySettings>,
+): ModalitySettingsSnapshotDto {
+  return {
+    ...generationSettingsSnapshot(config),
+    channels: Object.fromEntries(
+      MODALITY_PROVIDER_IDS.map((providerId) => [providerId, toModalityChannelStatusDto(providerId, config)]),
+    ) as Record<ModalityProviderId, ModalityChannelStatusDto>,
+    voice: toVoiceSettingsSnapshotDto(config),
+  }
+}
+
+function validateModalityModelUpdate(value: unknown, fieldName: string): string {
+  if (typeof value !== 'string') throw new TypeError(`${fieldName}_invalid`)
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 256 || /[\0\r\n]/u.test(trimmed)) {
+    throw new TypeError(`${fieldName}_invalid`)
+  }
+  return trimmed
+}
+
+function validateModalityOptionUpdate(value: unknown, fieldName: string): string {
+  if (typeof value !== 'string') throw new TypeError(`${fieldName}_invalid`)
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 128 || /[\0\r\n]/u.test(trimmed)) {
+    throw new TypeError(`${fieldName}_invalid`)
+  }
+  return trimmed
+}
+
+function validateOptionalModalityChannelUpdate(value: unknown, fieldName: string): string | null {
+  if (value === null || value === '') return null
+  if (typeof value !== 'string') throw new TypeError(`${fieldName}_invalid`)
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  if (trimmed.length > 128 || /[\0\r\n]/u.test(trimmed)) {
+    throw new TypeError(`${fieldName}_invalid`)
+  }
+  return trimmed
+}
+
+function settingsInput(raw: unknown, domain: string, keys?: readonly string[]): Record<string, unknown> {
+  if (!isSettingsRecord(raw) || (keys && Object.keys(raw).some(key => !keys.includes(key)))) {
+    throw new TypeError(domain + '_settings_invalid')
+  }
+  return raw
+}
+
+function applyRoute(
+  target: { execution?: unknown; channelId?: string },
+  input: Record<string, unknown>,
+  normalizeExecution: (value: unknown) => string | undefined,
+  domain: string,
+  channel: string,
+) {
+  if (input.execution !== undefined) {
+    const execution = normalizeExecution(input.execution)
+    if (!execution) throw new TypeError(domain + '_execution_invalid')
+    target.execution = execution
+    if ((execution === 'auto' || execution === 'off') && input.channelId === undefined) delete target.channelId
+  }
+  if (input.channelId !== undefined) {
+    const id = validateOptionalModalityChannelUpdate(input.channelId, channel + '_channel_id')
+    if (id === null) delete target.channelId
+    else target.channelId = id
+  }
+}
+
+function applyVoiceModels(
+  target: PersistedSpeechToTextSettings | PersistedTextToSpeechSettings | PersistedLiveVoiceSettings,
+  input: Record<string, unknown>,
+  channel: 'stt' | 'tts' | 'live',
+) {
+  if (input.googleModel !== undefined) target.googleModel = validateModalityModelUpdate(input.googleModel, 'google_' + channel + '_model')
+  if (input.openaiModel !== undefined) target.openaiModel = validateModalityModelUpdate(input.openaiModel, 'openai_' + channel + '_model')
+}
+
+function applyVoices(
+  target: PersistedTextToSpeechSettings | PersistedLiveVoiceSettings,
+  input: Record<string, unknown>,
+  channel: 'tts' | 'live',
+) {
+  if (input.googleVoice !== undefined) target.googleVoice = validateModalityOptionUpdate(input.googleVoice, 'google_' + channel + '_voice')
+  if (input.openaiVoice !== undefined) target.openaiVoice = validateModalityOptionUpdate(input.openaiVoice, 'openai_' + channel + '_voice')
+}
+
+const dictationFields = ['recognitionLanguage', 'dictationBufferEnabled', 'vocabulary'] as const
+
+// Both the general settings editor and the modality editor use the same validation.
+export function applyVoicePreference(voice: PersistedVoiceSettings, field: string, value: unknown): void {
+  if (field === 'microphoneDeviceId') {
+    if (typeof value !== 'string' || /[\0\r\n]/u.test(value) || value.trim().length > 256) {
+      throw new TypeError('voice_microphone_device_invalid')
+    }
+    const device = normalizeVoiceMicrophoneDeviceId(value, DEFAULT_VOICE_MICROPHONE_DEVICE_ID)
+    if (device === DEFAULT_VOICE_MICROPHONE_DEVICE_ID) delete voice.microphoneDeviceId
+    else voice.microphoneDeviceId = device
+    return
+  }
+  const stt = { ...voice.speechToText }
+  if (field === 'recognitionLanguage') {
+    const lang = normalizeVoiceRecognitionLanguage(value)
+    if (!lang) throw new TypeError('stt_recognition_language_invalid')
+    stt.recognitionLanguage = lang
+  } else if (field === 'dictationBufferEnabled') {
+    if (typeof value !== 'boolean') throw new TypeError('stt_dictation_buffer_invalid')
+    stt.dictationBufferEnabled = value
+  } else if (field === 'vocabulary') {
+    if (!Array.isArray(value) || value.some(item => typeof item !== 'string')) throw new TypeError('stt_vocabulary_invalid')
+    stt.vocabulary = normalizeVoiceVocabularyList(value)
+  } else return
+  voice.speechToText = stt
+}
+
+function updateVoiceSettings(
+  raw: unknown, current: PersistedVoiceSettings | undefined, stored: unknown,
+): PersistedVoiceSettings {
+  const input = settingsInput(raw, 'voice', ['microphoneDeviceId', 'speechToText', 'textToSpeech', 'live'])
+  const voice: PersistedVoiceSettings = { ...(isSettingsRecord(stored) ? stored : current) }
+  if (input.microphoneDeviceId === null || input.microphoneDeviceId === '') delete voice.microphoneDeviceId
+  else if (input.microphoneDeviceId !== undefined) applyVoicePreference(voice, 'microphoneDeviceId', input.microphoneDeviceId)
+
+  if (input.speechToText !== undefined) {
+    const stt = settingsInput(input.speechToText, 'speech_to_text', [
+      'execution', 'channelId', 'streaming', ...dictationFields, 'dictationPolicy', 'previousDictationPolicy', 'googleModel', 'openaiModel',
+    ])
+    const next: PersistedSpeechToTextSettings = { ...(isSettingsRecord(voice.speechToText) ? voice.speechToText : current?.speechToText) }
+    applyRoute(next, stt, normalizeSpeechToTextExecutionPreference, 'speech_to_text', 'stt')
+    if (stt.dictationPolicy !== undefined) {
+      const previous = parseDictationPolicy(next.dictationPolicy ?? {})
+      if (JSON.stringify(previous) !== JSON.stringify(parseDictationPolicy(stt.previousDictationPolicy ?? {}))) {
+        throw new Error('听写设置已在别处更改，请重新打开语音设置。')
+      }
+      const policy = parseDictationPolicy(stt.dictationPolicy)
+      if (!policy.collectCorrections && policy.terms.some(term => term.source === 'correction'
+        && !previous.terms.some(old => old.source === 'correction' && old.from === term.from && old.to === term.to
+          && old.workspaceId === term.workspaceId && old.workspacePath === term.workspacePath))) {
+        throw new Error('请先允许记录明确纠正。')
+      }
+      const merged = { ...next.dictationPolicy, ...policy }
+      if (policy.inputBudget === undefined) delete merged.inputBudget
+      if (policy.outputBudget === undefined) delete merged.outputBudget
+      next.dictationPolicy = merged
+    }
+    if (stt.streaming !== undefined) {
+      if (typeof stt.streaming !== 'boolean') throw new TypeError('stt_streaming_invalid')
+      next.streaming = stt.streaming
+    }
+    voice.speechToText = next
+    for (const key of dictationFields) {
+      if (stt[key] !== undefined) applyVoicePreference(voice, key, stt[key])
+    }
+    applyVoiceModels(voice.speechToText, stt, 'stt')
+  }
+  if (input.textToSpeech !== undefined) {
+    const tts = settingsInput(input.textToSpeech, 'text_to_speech', [
+      'execution', 'channelId', 'cacheMode', 'googleModel', 'openaiModel', 'deepseekVoice', 'googleVoice', 'openaiVoice',
+    ])
+    const next: PersistedTextToSpeechSettings = { ...(isSettingsRecord(voice.textToSpeech) ? voice.textToSpeech : current?.textToSpeech) }
+    applyRoute(next, tts, normalizeTextToSpeechExecutionPreference, 'text_to_speech', 'tts')
+    if (tts.cacheMode !== undefined) {
+      const cacheMode = normalizeTextToSpeechCacheMode(tts.cacheMode)
+      if (!cacheMode) throw new TypeError('tts_cache_mode_invalid')
+      next.cacheMode = cacheMode
+    }
+    applyVoiceModels(next, tts, 'tts')
+    if (tts.deepseekVoice !== undefined) next.deepseekVoice = validateModalityOptionUpdate(tts.deepseekVoice, 'deepseek_tts_voice')
+    applyVoices(next, tts, 'tts')
+    voice.textToSpeech = next
+  }
+  if (input.live !== undefined) {
+    const live = settingsInput(input.live, 'live_voice', [
+      'execution', 'channelId', 'transcriptMode', 'recordingScope', 'recordingMode',
+      'googleModel', 'openaiModel', 'googleVoice', 'openaiVoice',
+    ])
+    const next: PersistedLiveVoiceSettings = { ...(isSettingsRecord(voice.live) ? voice.live : current?.live) }
+    applyRoute(next, live, normalizeLiveVoiceExecutionPreference, 'live_voice', 'live')
+    if (live.transcriptMode !== undefined) {
+      next.transcriptMode = normalizeLiveVoiceTranscriptMode(live.transcriptMode)
+      if (!next.transcriptMode) throw new TypeError('live_voice_transcript_mode_invalid')
+    }
+    if (live.recordingScope !== undefined) {
+      next.recordingScope = normalizeLiveVoiceRecordingScope(live.recordingScope)
+      if (!next.recordingScope) throw new TypeError('live_voice_recording_scope_invalid')
+    }
+    if (live.recordingMode !== undefined) {
+      next.recordingMode = normalizeLiveVoiceRecordingMode(live.recordingMode)
+      if (!next.recordingMode) throw new TypeError('live_voice_recording_mode_invalid')
+    }
+    applyVoiceModels(next, live, 'live')
+    applyVoices(next, live, 'live')
+    voice.live = next
+  }
+  return voice
+}
+
+export function prepareModalitySettingsUpdate(
+  updates: Readonly<Record<string, unknown>>,
+  current: Readonly<PersistedModalitySettings>,
+  stored: Readonly<Record<string, unknown>>,
+): PersistedModalitySettings {
+  const patch: PersistedModalitySettings = {}
+  if (updates.model3dGeneration !== undefined) {
+    const input = settingsInput(updates.model3dGeneration, 'model3d_generation', ['execution', 'channelId', 'model'])
+    const prior = current.model3dGenerationSettings
+    const next = { ...prior }
+    const execution = normalizeModel3dExecution(input.execution !== undefined ? input.execution
+      : input.channelId === null ? 'auto' : input.channelId ?? prior?.execution ?? prior?.channelId ?? 'auto')
+    if (!execution) throw new TypeError('model3d_generation_execution_invalid')
+    next.execution = execution
+    if (execution === 'off' || execution === 'auto') {
+      if (input.channelId != null || input.model !== undefined) throw new TypeError('model3d_generation_conflict')
+      delete next.channelId
+      delete next.model
+    } else {
+      if (input.channelId !== undefined && input.channelId !== execution) throw new TypeError('model3d_generation_conflict')
+      next.channelId = execution
+      const model = input.model !== undefined ? input.model : prior?.channelId === execution ? prior.model : undefined
+      if (model === undefined) delete next.model
+      else next.model = validateModalityModelUpdate(model, 'model3d_model')
+      if (execution === 'tencent_hunyuan' && !HUNYUAN_3D_MODELS.some(item => item.id === next.model)) {
+        throw new TypeError('model3d_model_invalid')
+      }
+    }
+    patch.model3dGenerationSettings = next
+  }
+  if (updates.videoGeneration !== undefined) {
+    const input = settingsInput(updates.videoGeneration, 'video_generation')
+    const next = { ...current.videoGenerationSettings }
+    if (input.parameters !== undefined) next.parameters = readGenerationParameters('video', input.parameters, true)
+    applyRoute(next, input, normalizeVideoGenerationExecutionPreference, 'video_generation', 'video')
+    if ((next.execution === 'auto' && !next.channelId) || next.execution === 'off'
+      || (input.channelId !== undefined && next.channelId !== current.videoGenerationSettings?.channelId)) delete next.model
+    if (input.model !== undefined) next.model = validateModalityModelUpdate(input.model, 'video_model')
+    patch.videoGenerationSettings = next
+  }
+  if (updates.imageGeneration !== undefined) {
+    const input = settingsInput(updates.imageGeneration, 'image_generation', ['execution', 'channelId', 'openaiModel', 'googleModel', 'parameters'])
+    const existing = stored.imageGenerationSettings
+    const next: PersistedImageGenerationSettings = { ...(isSettingsRecord(existing) ? existing : current.imageGenerationSettings) }
+    if (input.parameters !== undefined) next.parameters = readGenerationParameters('image', input.parameters, true)
+    applyRoute(next, input, normalizeImageGenerationExecutionPreference, 'image_generation', 'image')
+    if (input.openaiModel !== undefined) {
+      const model = validateModalityModelUpdate(input.openaiModel, 'openai_image_model')
+      if (isRetiredOpenAIImageModel(model)) throw new TypeError('openai_image_model_retired')
+      next.openaiModel = model
+    }
+    if (input.googleModel !== undefined) next.googleModel = validateModalityModelUpdate(input.googleModel, 'google_image_model')
+    patch.imageGenerationSettings = next
+  }
+  if (updates.voice !== undefined) {
+    patch.voiceSettings = updateVoiceSettings(updates.voice, current.voiceSettings, stored.voiceSettings)
+  }
+  return patch
+}

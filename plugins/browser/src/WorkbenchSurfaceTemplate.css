@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-workbenchsurface-10:not(:disabled):hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchsurface-11:not(:disabled):hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchsurface-12:hover { background: var(--hover) !important; }
+.hbs-workbenchsurface-13:hover { background: var(--hover) !important; }
+.hbs-workbenchsurface-14:not(:disabled):hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-workbenchsurface-15:hover { background: var(--hover) !important; }
+.hbs-workbenchsurface-16:hover { background: var(--hover) !important; }
+.hbs-workbenchsurface-17:hover { background: var(--hover) !important; }
+.hbs-workbenchsurface-18:hover { background: var(--hover) !important; }
+.hbs-workbenchsurface-19:hover { background: var(--hover) !important; }
+.hbs-workbenchsurface-20:hover { background: var(--hover) !important; }
+.hbs-workbenchsurface-21:hover { background: var(--hover) !important; }
+.hbs-workbenchsurface-22:hover { background: var(--hover) !important; }
+.hbs-workbenchsurface-23:hover { background: var(--hover) !important; }
+.hbs-workbenchsurface-24:hover { background: var(--accent-hover) !important; }
+.hbs-workbenchsurface-25:hover { text-decoration: underline !important; }
+@keyframes hbsBrowserLoading{from{transform:translateX(-100%)}to{transform:translateX(220%)}}
+.hbs-workbenchsurface-zoom:hover { background: var(--hover) !important; }
+.hbs-workbenchsurface-zoom-item:hover { background: var(--hover) !important; }
+[data-browser-surface] button:disabled { opacity: .45; cursor: default !important; }
+[data-browser-address] { border: 1px solid transparent; }
+[data-browser-address]:focus-within { border-color: var(--focus-border, var(--border-strong)); background: var(--surface-1) !important; box-shadow: 0 0 0 2px var(--focus-ring, rgba(176,84,47,0.14)); }
+@media (forced-colors: active) { [data-browser-address]:focus-within { outline: 2px solid Highlight; outline-offset: 1px; } }
+.hbs-browser-address-actions { opacity: 0; pointer-events: none; transition: opacity 120ms ease; }
+[data-browser-address]:hover .hbs-browser-address-actions,
+[data-browser-address]:focus-within .hbs-browser-address-actions { opacity: 1; pointer-events: auto; }
+@media (hover: none) { .hbs-browser-address-actions { opacity: 1; pointer-events: auto; } }
+@media (prefers-reduced-motion: reduce) { .hbs-browser-address-actions { transition: none; } }

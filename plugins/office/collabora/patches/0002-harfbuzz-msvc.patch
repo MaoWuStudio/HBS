@@ -1,0 +1,22 @@
+diff --git a/engine/external/harfbuzz/ExternalProject_harfbuzz.mk b/engine/external/harfbuzz/ExternalProject_harfbuzz.mk
+index 5f112f7bf..28b808c79 100644
+--- a/engine/external/harfbuzz/ExternalProject_harfbuzz.mk
++++ b/engine/external/harfbuzz/ExternalProject_harfbuzz.mk
+@@ -50,11 +50,17 @@ endef
+ # cannot use CROSS_COMPILING as condition since we have cross-compilation "light" for cases where
+ # the builder can run the host binaries, like for example when compiling for win 32bit on win 64bit
+ #
++ifeq ($(COM),MSC)
++# Keep the bundled Python, but give Meson the configured Visual Studio environment.
++# Re-activating VS via a batch file misdecodes UTF-8 paths on non-English Windows.
++$(call gb_ExternalProject_get_state_target,harfbuzz,build): private gb_ExternalExecutable_python_PRECOMMAND += PATH="$(shell cygpath -u $(INSTDIR_FOR_BUILD)/program):$$harfbuzz_meson_path" INCLUDE="$(gb_ExternalProject_INCLUDE)" LIB="$(ILIB)" VSCMD_VER="$(VCVER)"
++endif
+ #TODO: Drop filtering out of -std=c++29 and -std=c++2d once Meson supports C++29:
+ $(call gb_ExternalProject_get_state_target,harfbuzz,build) : | $(call gb_ExternalExecutable_get_dependencies,python)
+ 	$(call gb_Trace_StartRange,harfbuzz,EXTERNAL)
+ 	$(file >$(gb_UnpackedTarball_workdir)/harfbuzz/cross-file.txt,$(gb_harfbuzz_cross_compile))
+ 	+$(call gb_ExternalProject_run,build,\
++		harfbuzz_meson_path="$$PATH" && \
+ 		PKG_CONFIG_PATH="${PKG_CONFIG_PATH}$(LIBO_PATH_SEPARATOR)$(gb_UnpackedTarball_workdir)/graphite$(if $(SYSTEM_ICU),,$(LIBO_PATH_SEPARATOR)$(gb_UnpackedTarball_workdir)/icu)" \
+ 		PYTHONWARNINGS= \
+ 		$(MESON) setup --wrap-mode nofallback builddir \

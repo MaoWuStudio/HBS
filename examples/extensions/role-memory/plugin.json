@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "role-memory",
+  "version": "1.0.0",
+  "description": "在同一存档中检查两名角色的私有记忆、版本与读档边界。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "山门见闻",
+      "contributes": {
+        "apps": [{
+          "id": "stage", "title": "山门见闻", "placement": "workspace", "entry": "ui/index.html",
+          "requirements": [{ "capability": "agentRuntimeV1", "access": "read-write", "scope": "extension" }]
+        }],
+        "actions": [{
+          "id": "open", "placement": "activity-bar", "label": "山门见闻",
+          "command": { "type": "open-app", "appId": "stage" }
+        }]
+      }
+    }
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "components": [
+    {
+      "name": "@blocknote/ariakit",
+      "version": "0.57.0",
+      "license": "MPL-2.0",
+      "sourceArchive": "https://registry.npmjs.org/@blocknote/ariakit/-/ariakit-0.57.0.tgz",
+      "integrity": "sha512-vq3O/WMvDEc48LO/ROcoL13plC7GVR4PCf3zpbhN8D2bkg4HDb4AWToUjAx4ANCTomMNTEjLwHgPMXwWJwowQQ==",
+      "archiveSha256": "6a1ffffc50cf3329a7f4bfe2a2cc750f8ac369551816f35b4c6a56c07db53cd8",
+      "gitHead": null,
+      "installedFilesCompared": 69,
+      "differentInstalledFiles": [],
+      "retainedLegalFiles": [
+        {
+          "path": "ariakit/LICENSE",
+          "sha256": "4b89d4518bd135ab4ee154a7bce722246b57a98c3d7efc1a09409898160c2bd1"
+        }
+      ]
+    },
+    {
+      "name": "@blocknote/core",
+      "version": "0.57.0",
+      "license": "MPL-2.0",
+      "sourceArchive": "https://codeload.github.com/TypeCellOS/BlockNote/tar.gz/75595c3702959a80e1d8e421411b96132ca29957",
+      "integrity": "sha512-zoNZwhhP/eL8T3aSZ4+lKJ/2Xs3aJYrF21AC3BiEgvb8hKX4VDAXq7iOMWTvgIcrDh05fpWfX7ZRqbXVc+3SKg==",
+      "archiveSha256": "319a1f41c0477b3e30f1aa357a029586e66c0168db3170347422743338c4a15d",
+      "gitHead": "37614ab348dcc7faa830a9a88437b37197a2162d",
+      "installedFilesCompared": 383,
+      "differentInstalledFiles": [],
+      "retainedLegalFiles": [
+        {
+          "path": "core/LICENSE",
+          "sha256": "4b89d4518bd135ab4ee154a7bce722246b57a98c3d7efc1a09409898160c2bd1"
+        },
+        {
+          "path": "core/NOTICE.txt",
+          "sha256": "6cc8822b906087ce5d9595617819cbb044da9774a12d9b03ff405158305edc2d"
+        }
+      ],
+      "packageArchive": "https://registry.npmjs.org/@blocknote/core/-/core-0.57.0.tgz",
+      "packageArchiveSha256": "8b270cc0f7c661971c2e728018aa914c1327dc7bc2fe65c9a271b14679563b80",
+      "sourceRevision": "75595c3702959a80e1d8e421411b96132ca29957"
+    },
+    {
+      "name": "@blocknote/react",
+      "version": "0.57.0",
+      "license": "MPL-2.0",
+      "sourceArchive": "https://registry.npmjs.org/@blocknote/react/-/react-0.57.0.tgz",
+      "integrity": "sha512-YW5voLS39cwuD4M5sk3Mf0rERAorssLVeqHUM3XAi5PbKAmMPQOS2l3/8nvxhgzvd1XYTJqq8mk5IY48x87FTg==",
+      "archiveSha256": "a1cb40253de6f08412840d58a73a266366c55458ec680d1133488bf7ef2d9a50",
+      "gitHead": "d5e8c96e2ad5f6832da60bc3c9acd3f6c16c25c5",
+      "installedFilesCompared": 385,
+      "differentInstalledFiles": [],
+      "retainedLegalFiles": [
+        {
+          "path": "react/LICENSE",
+          "sha256": "4b89d4518bd135ab4ee154a7bce722246b57a98c3d7efc1a09409898160c2bd1"
+        }
+      ]
+    }
+  ]
+}

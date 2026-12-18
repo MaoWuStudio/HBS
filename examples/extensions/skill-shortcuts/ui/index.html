@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>店铺助手</title>
+<style>
+  :root { color-scheme:light dark; background:var(--surface-1,Canvas); color:var(--text-primary,CanvasText); }
+  body { margin:36px auto; max-width:42rem; padding-inline:20px; font:14px/1.6 system-ui; }
+  header { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:22px; }
+  h2 { margin:0; font-size:18px; }
+  label { font-size:13px; color:var(--text-secondary,CanvasText); }
+  button, textarea { padding:8px 13px; font:inherit; border-radius:9px; border:1px solid var(--border-subtle,GrayText); }
+  textarea { display:block; box-sizing:border-box; width:100%; margin:8px 0 16px; background:var(--surface-2,Canvas); color:inherit; resize:vertical; }
+  button { background:var(--accent,Highlight); color:var(--accent-contrast,HighlightText); }
+  button:disabled { opacity:.5; }
+  [role="switch"] { display:flex; align-items:center; gap:10px; padding:6px; background:none; color:inherit; border:none; }
+  [role="switch"] span { display:flex; background:var(--text-tertiary,GrayText); width:32px; border-radius:16px; padding:3px; }
+  [role="switch"] span::after { content:""; background:var(--accent-contrast,HighlightText); width:14px; height:14px; border-radius:50%; }
+  [role="switch"][aria-checked="true"] span { background:var(--accent,Highlight); justify-content:flex-end; }
+  output { display:block; white-space:pre-wrap; overflow-wrap:anywhere; margin-top:14px; }
+</style>
+<header><h2>上架前检查</h2><button type="button" role="switch" aria-checked="false" disabled id="enabled">商品校对<span></span></button></header>
+<label>商品标题和规格<textarea rows="6" id="draft"></textarea></label>
+<button disabled id="send">发送给模型校对</button>
+<output id="result" aria-live="polite"></output>
+<script src="page.js" type="module"></script>
+</html>

@@ -1,0 +1,26 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+:root { color-scheme: light dark; }
+body {
+  margin: 0;
+  padding: clamp(16px, 5vw, 48px);
+  background: var(--surface-1, Canvas);
+  color: var(--hbs-color-text, CanvasText);
+  font: 14px/1.55 var(--font-ui, system-ui);
+}
+main { max-width: 720px; margin: auto; }
+header, .row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+h1, h2, label { margin: 0 auto 0 0; font-weight: 600; }
+h1 { font-size: 22px; letter-spacing: -0.02em; }
+h2 { font-size: 16px; }
+main > header { margin-bottom: 24px; }
+textarea { width: 100%; box-sizing: border-box; margin: 8px 0; resize: vertical; line-height: 1.65; }
+section { padding: 18px 0; border-top: 1px solid var(--border, GrayText); }
+small, #notice { font-size: 13px; color: var(--text-secondary, GrayText); }
+section small { display: block; margin-top: 6px; }
+button { font: inherit; }
+p { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+p:empty { display: none; }
+#notice { margin-bottom: 8px; }
+#notice[data-error] { color: var(--hbs-color-danger, CanvasText); }
+#tasks { margin-top: 18px; }
+progress { width: 100%; height: 6px; accent-color: var(--hbs-color-accent, Highlight); }

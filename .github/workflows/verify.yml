@@ -1,0 +1,259 @@
+name: verify
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scope:
+    name: Select checks
+    if: github.event_name == 'push' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    outputs:
+      app: ${{ steps.scope.outputs.app }}
+      native: ${{ steps.scope.outputs.native }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          # PRs use the merge commit's parents. A push can span multiple commits.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+          sparse-checkout: .github
+      - name: Select runtime checks
+        id: scope
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # A newly created branch or a rewritten history can lack a comparison base.
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            git rev-parse --quiet --verify "$env:BASE_SHA^{commit}" | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+              'app=true' >> $env:GITHUB_OUTPUT
+              'native=false' >> $env:GITHUB_OUTPUT
+              exit 0
+            }
+          }
+          $changedFiles = @(git -c core.quotePath=false diff --name-only --no-renames $env:BASE_SHA HEAD --)
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to determine changed files' }
+          # Markdown can also be a runtime prompt; exclude known documentation only.
+          $codeChanges = @($changedFiles | Where-Object {
+            $_ -notmatch '^docs/.*\.(md|markdown)$' -and
+            $_ -notmatch '^(ARCHITECTURE|LICENSING|OUTPUT-POLICY|TRADEMARK)\.md$' -and
+            $_ -notmatch '^\.github/(CODE_OF_CONDUCT|PULL_REQUEST_TEMPLATE)\.md$' -and
+            $_ -notmatch '^\.github/ISSUE_TEMPLATE/[^/]+\.(ya?ml|md|markdown)$' -and
+            $_ -notmatch '(^|/)(AGENTS|README|CONTRIBUTING|CHANGELOG|LICENSE|NOTICE|SECURITY)(\.(md|markdown))?$'
+          })
+          $hasCode = $codeChanges.Count -gt 0
+          # Full Windows verification already covers native tests on main.
+          $hasNative = $env:GITHUB_EVENT_NAME -eq 'pull_request' -and @($codeChanges | Where-Object {
+            $_ -match '^(native/|third_party/(openai-codex|bergamot)/|\.github/workflows/|package(-lock)?\.json$|scripts/.*(native|runtime-command-broker|bergamot))'
+          }).Count -gt 0
+          "app=$($hasCode.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "native=$($hasNative.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
+  pr-checks:
+    name: ${{ github.event_name == 'push' && 'Documentation checks' || 'PR checks' }}
+    needs: scope
+    if: github.event_name == 'pull_request' || needs.scope.outputs.app == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit
+      - name: Check documentation and manual references
+        if: needs.scope.outputs.app == 'false'
+        run: |
+          npm run check:repo-docs
+          npm run manual:check
+      - run: npm run verify:fast
+        if: needs.scope.outputs.app == 'true'
+        env:
+          # The app TypeScript graph exceeds Node's default ~2 GiB CI heap.
+          NODE_OPTIONS: --max-old-space-size=4096
+      - name: Check platform selection and form controls without a native desktop
+        if: needs.scope.outputs.app == 'true'
+        run: npm run test:platform
+      - run: npm run test:ai
+        if: needs.scope.outputs.app == 'true'
+      - run: npm run smoke:ai-package
+        if: needs.scope.outputs.app == 'true'
+      - run: npm run test:harness-core
+        if: needs.scope.outputs.app == 'true'
+      - run: npm run smoke:harness-core-package
+        if: needs.scope.outputs.app == 'true'
+      - run: npm run smoke:frontend-api-package
+        if: needs.scope.outputs.app == 'true'
+
+  windows-runtime:
+    name: Build Windows test runtime
+    needs: scope
+    # Manual runs skip scope and always exercise the full Windows suite.
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      (needs.scope.result == 'success' && needs.scope.outputs.app == 'true'))
+    runs-on: windows-2022
+    timeout-minutes: 45
+    outputs:
+      runtime-id: ${{ steps.runtime.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --no-audit
+      # Cache only staged verification artifacts. Even a cache hit must pass
+      # the source fingerprints, executable hashes and runtime contract probes.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: windows-2022-runtime-${{ runner.arch }}-${{ hashFiles('native/**', 'scripts/build/*.cjs', 'third_party/bergamot/**', 'third_party/microsoft-conpty/**', 'package-lock.json') }}
+          path: &runtime-files |
+            build/bergamot-sidecar/win32-x64
+            build/computer-use-sidecar/win32-x64
+            build/runtime-command-broker/win32-x64
+            build/native-runtime/win32-x64
+      - run: npm run ensure:native-runtime
+      - id: runtime
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-test-runtime-${{ github.run_attempt }}
+          retention-days: 1
+          if-no-files-found: error
+          path: *runtime-files
+
+  app-tests:
+    name: Windows app tests (${{ matrix.project }})
+    needs: [scope, windows-runtime]
+    if: >-
+      !cancelled() && needs.windows-runtime.result == 'success'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Hosted Windows runners can have only two cores. Native process tests
+          # include cold PowerShell and Git startup in Vitest's per-test clock.
+          - project: node
+            options: --maxWorkers=2 --testTimeout=20000
+          - project: jsdom
+            options: --maxWorkers=2
+          - project: integration
+            options: --no-file-parallelism
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && matrix.project == 'jsdom' && 2 || 1 }}
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - name: Install ripgrep for real workspace searches
+        shell: pwsh
+        run: |
+          $package = 'ripgrep-15.1.0-x86_64-pc-windows-msvc'
+          $zip = Join-Path $env:RUNNER_TEMP "$package.zip"
+          Invoke-WebRequest "https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/$package.zip" -OutFile $zip
+          if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '124510b94b6baa3380d051fdf4650eaa80a302c876d611e9dba0b2e18d87493a') {
+            throw 'ripgrep archive digest mismatch'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $env:RUNNER_TEMP
+          $bin = Join-Path $env:RUNNER_TEMP $package
+          & (Join-Path $bin 'rg.exe') --version
+          $bin >> $env:GITHUB_PATH
+      - run: npm ci --no-audit
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.windows-runtime.outputs.runtime-id }}
+          merge-multiple: true
+          path: build
+      - run: npm run ensure:native-runtime
+      - run: npm run prepare:bergamot
+      - run: npm run build:workbench-plugins
+      - name: Run ${{ matrix.project }} tests
+        shell: pwsh
+        run: |
+          # Node would otherwise pass PowerShell 7 modules to Windows PowerShell 5.1.
+          $env:PSModulePath = $null
+          # Use Git's actual sh interpreter, not the login-shell launcher in Git/bin.
+          $gitRoot = Split-Path (Split-Path (Get-Command git.exe).Source)
+          $gitShells = Join-Path $gitRoot 'usr/bin'
+          if (Test-Path -LiteralPath (Join-Path $gitShells 'sh.exe')) {
+            # Keep Windows whoami.exe and other system utilities ahead of MSYS.
+            $env:PATH = "$env:SystemRoot\System32;$gitShells;$env:PATH"
+          }
+          npm run test:app -- --project ${{ matrix.project }} ${{ matrix.options }}
+      - name: Report incremental test hygiene
+        if: github.event_name == 'pull_request' && matrix.project == 'jsdom'
+        shell: pwsh
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: npm run check:test-hygiene -- --base $env:BASE_SHA
+      - name: Exercise native form controls in an isolated Electron window
+        if: github.event_name == 'pull_request' && matrix.project == 'jsdom'
+        continue-on-error: true
+        run: npm run smoke:desktop-forms
+      - name: Check isolated performance scenarios
+        if: matrix.project == 'jsdom'
+        continue-on-error: true
+        run: npm run perf -- --quick
+      - run: npm run smoke:runtime-command-broker
+        if: github.event_name != 'pull_request' && matrix.project == 'integration'
+      - run: npm run check:native:fmt
+        if: needs.scope.outputs.native == 'true' && matrix.project == 'jsdom'
+      - run: npm run test:native
+        if: needs.scope.outputs.native == 'true' && matrix.project == 'jsdom'
+
+  verify:
+    name: Windows static checks, packages, native tests and build
+    needs: scope
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && needs.scope.result == 'success' && needs.scope.outputs.app == 'true'))
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --no-audit
+      - run: npm run verify:fast
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+      - run: npm run smoke:frontend-api-package
+      - run: npm run check:frontend:minimal
+      - run: npm run test:ai
+      - run: npm run test:harness-core
+      - run: npm run smoke:ai-package
+      - run: npm run smoke:harness-core-package
+      - run: npm run smoke:provider-auth-acl
+      - run: npm run check:native:fmt
+      - run: npm run test:native
+      - run: npm run preflight
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096

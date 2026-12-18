@@ -1,0 +1,3 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.prototype-history-boundary-action:hover { text-decoration: underline; }
+.prototype-history-boundary-action:disabled { opacity: 0.5; cursor: default; }

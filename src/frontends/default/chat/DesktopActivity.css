@@ -1,0 +1,7 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-desktop-activity { margin-block: 6px; max-width: 540px; border: 1px solid var(--border-subtle); background: var(--surface-1); border-radius: 14px; overflow: hidden; }
+.hbs-desktop-activity header { display: flex; align-items: center; gap: 8px; padding: 7px 12px; font-size: 13px; }
+.hbs-desktop-activity strong { flex: 1; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.hbs-desktop-activity header button { border: 0; color: inherit; background: transparent; cursor: pointer; display: flex; padding: 6px; }
+.hbs-desktop-activity img { display: block; max-height: 320px; width: 100%; object-fit: contain; background: var(--surface-2); }
+.hbs-desktop-activity .hbs-activity-island { min-width: 0; overflow: auto; }

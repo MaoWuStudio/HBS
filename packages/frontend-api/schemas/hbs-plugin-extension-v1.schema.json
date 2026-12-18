@@ -1,0 +1,2033 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HBS plugin namespace v1 (candidate author contract)",
+  "description": "Validates only extensions.com.hongbaoshu. This is an HBS authoring aid, not the Agent Plugins root schema or an installation/permission decision. Unknown metadata is retained; Host diagnostics and component isolation still apply.",
+  "type": "object",
+  "required": [
+    "schemaVersion"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "displayName": {
+      "$ref": "#/definitions/nonBlank",
+      "description": "Optional user-facing package title displayed in Host UI."
+    },
+    "minHostVersion": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+(?:[-+][0-9A-Za-z.-]+)?$",
+      "description": "Optional minimum HBS host SemVer required by this plugin (e.g. '0.1.0')."
+    },
+    "breaking": {
+      "type": "boolean",
+      "description": "Optional release notice indicating breaking changes; Host requires explicit user confirmation even when auto-compatible updates are enabled."
+    },
+    "icon": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional package-relative image path (.svg, .png, .webp, .jpg, .jpeg, .avif, .gif, .ico) rendered as the plugin icon."
+    },
+    "iconDark": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional dark-theme package-relative image path (.svg, .png, .webp, .jpg, .jpeg, .avif, .gif, .ico) rendered when HBS uses a dark theme."
+    },
+    "i18n": {
+      "type": "object",
+      "description": "Optional per-locale display string overrides keyed by BCP-47 locale tag (e.g. 'en-US', 'zh-CN'). Equivalent to locales/<locale>.json files inside the package.",
+      "propertyNames": {
+        "pattern": "^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        }
+      }
+    },
+    "contributes": {
+      "type": "object",
+      "properties": {
+        "settingsPage": { "const": "assistantHubV1", "description": "Use the host-owned settings panel for the bundled secretary." },
+        "assistantExtensions": {
+          "type": "object",
+          "properties": {
+            "predictionDirections": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "title", "directionHint"],
+                "additionalProperties": false,
+                "properties": {
+                  "id": { "$ref": "#/definitions/nonBlank" },
+                  "title": { "$ref": "#/definitions/nonBlank" },
+                  "directionHint": { "$ref": "#/definitions/nonBlank" },
+                  "count": { "type": "integer", "minimum": 1 }
+                }
+              }
+            },
+            "specialists": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "name",
+                  "description"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "name": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "systemPrompt": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "promptPath": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "enabledSkills": { "type": "array", "items": { "$ref": "#/definitions/nonBlank" } },
+                  "voice": { "type": "string" },
+                  "model": { "type": "string" },
+                  "defaultWorkspacePath": { "type": ["string", "null"] },
+                  "allowedTools": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/definitions/nonBlank"
+                    }
+                  },
+                  "mcpServers": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/definitions/nonBlank"
+                    }
+                  },
+                  "preferredThinkingTier": {
+                    "enum": [
+                      "off",
+                      "low",
+                      "mid",
+                      "high",
+                      "xhigh"
+                    ]
+                  },
+                  "icon": {
+                    "$ref": "#/definitions/nonBlank"
+                  }
+                }
+              }
+            },
+            "routineTemplates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "title",
+                  "prompt"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "title": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "prompt": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "specialistId": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "watchMode": {
+                    "type": "boolean"
+                  },
+                  "callOnTrigger": {
+                    "type": "boolean"
+                  },
+                  "suggestedTiming": {
+                    "type": "object",
+                    "required": [
+                      "kind"
+                    ],
+                    "properties": {
+                      "kind": {
+                        "enum": [
+                          "daily",
+                          "interval",
+                          "once"
+                        ]
+                      },
+                      "time": {
+                        "$ref": "#/definitions/nonBlank"
+                      },
+                      "weekdays": {
+                        "type": "array",
+                        "items": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 7
+                        }
+                      },
+                      "everyMs": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "stickers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "name", "path"],
+                "properties": {
+                  "id": { "$ref": "#/definitions/nonBlank" },
+                  "name": { "$ref": "#/definitions/nonBlank" },
+                  "path": { "$ref": "#/definitions/nonBlank" }
+                }
+              }
+            },
+            "telephonyProviders": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "name"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "name": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "settingsAppId": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "mcpServer": {
+                    "$ref": "#/definitions/nonBlank"
+                  }
+                }
+              }
+            },
+            "cards": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "title",
+                  "action"
+                ],
+                "properties": {
+                  "id": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "title": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "pillLabel": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "action": {
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "appId"
+                    ],
+                    "properties": {
+                      "type": {
+                        "enum": [
+                          "open-app",
+                          "open-popover"
+                        ]
+                      },
+                      "appId": {
+                        "$ref": "#/definitions/nonBlank"
+                      },
+                      "width": {
+                        "type": "number"
+                      },
+                      "height": {
+                        "type": "number"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/action"
+          }
+        },
+        "slashCommands": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/slashCommand" }
+        },
+        "agents": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/agent" }
+        },
+        "consumesCapabilities": {
+          "type": "array",
+          "items": {
+            "type": "object", "required": ["id", "appId", "capability", "contractVersion"],
+            "properties": {
+              "id": { "type": "string" }, "appId": { "type": "string" },
+              "capability": { "type": "string" }, "contractVersion": { "const": 1 },
+              "features": { "type": "array", "items": { "type": "string" } },
+              "mediaTypes": { "type": "array", "items": { "type": "string" } },
+              "localOnly": { "type": "boolean" }
+            }, "additionalProperties": false
+          }
+        },
+        "capabilityProviders": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "version", "capability", "contractVersion", "title", "purpose", "target", "effects", "inputSchema", "outputSchema"],
+            "properties": {
+              "id": { "type": "string" }, "version": { "type": "string" },
+              "capability": { "type": "string" }, "contractVersion": { "const": 1 },
+              "title": { "type": "string" }, "purpose": { "type": "string" },
+              "features": { "type": "array", "items": { "type": "string" } },
+              "aliases": { "type": "array", "items": { "type": "string" } },
+              "mediaTypes": { "type": "array", "items": { "type": "string" } },
+              "effects": { "type": "array", "minItems": 1, "items": { "enum": ["read", "write", "metered", "network"] } },
+              "target": {
+                "oneOf": [
+                  { "type": "object", "required": ["server","tool"], "properties": {
+                    "packageId": { "type": "string" }, "version": { "type": "string" }, "server": { "type": "string" }, "tool": { "type": "string" }
+                  }, "additionalProperties": false },
+                  { "type": "object", "required": ["inference","instruction"], "properties": {
+                    "inference": { "enum": ["text.extract","media.understand"] }, "instruction": { "type": "string" }
+                  }, "additionalProperties": false }
+                ]
+              },
+              "inputSchema": { "type": "object" }, "outputSchema": { "type": "object" },
+              "input": { "type": "object" }, "output": { "type": "object" }, "examples": { "type": "array" }
+            }, "additionalProperties": false
+          }
+        },
+        "backgroundTasks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "title",
+              "description",
+              "version",
+              "appId",
+              "triggers",
+              "inputSchema"
+            ],
+            "properties": {
+              "id": {
+                "$ref": "#/definitions/nonBlank"
+              },
+              "title": {
+                "$ref": "#/definitions/nonBlank"
+              },
+              "description": {
+                "$ref": "#/definitions/nonBlank"
+              },
+              "version": {
+                "$ref": "#/definitions/nonBlank"
+              },
+              "appId": {
+                "$ref": "#/definitions/nonBlank"
+              },
+              "customCapability": {
+                "$ref": "#/definitions/nonBlank"
+              },
+              "publicCapability": {
+                "$ref": "#/definitions/nonBlank"
+              },
+              "instruction": {
+                "$ref": "#/definitions/nonBlank"
+              },
+              "triggers": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": {
+                  "enum": [
+                    "manual",
+                    "event",
+                    "schedule"
+                  ]
+                }
+              },
+              "mediaTypes": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "$ref": "#/definitions/nonBlank"
+                }
+              },
+              "capability": {
+                "enum": [
+                  "text.generate",
+                  "text.extract",
+                  "media.understand",
+                  "document.ocr",
+                  "image.generate",
+                  "image.edit",
+                  "video.generate",
+                  "model3d.generate",
+                  "speech.synthesize",
+                  "speech.transcribe"
+                ]
+              },
+              "inputSchema": {
+                "type": "object"
+              },
+              "outputSchema": {
+                "type": "object"
+              },
+              "service": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "server",
+                  "start"
+                ],
+                "properties": {
+                  "server": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "start": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "resume": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "query": {
+                    "$ref": "#/definitions/nonBlank"
+                  },
+                  "cancel": {
+                    "$ref": "#/definitions/nonBlank"
+                  }
+                }
+              }
+            },
+            "anyOf": [
+              {
+                "required": ["publicCapability"],
+                "not": {
+                  "anyOf": [
+                    { "required": ["capability"] },
+                    { "required": ["service"] },
+                    { "required": ["customCapability"] },
+                    { "required": ["instruction"] }
+                  ]
+                }
+              },
+              {
+                "required": [
+                  "capability",
+                  "instruction"
+                ]
+              },
+              {
+                "required": [
+                  "service"
+                ]
+              }
+            ]
+          }
+        },
+        "modalityProviders": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1
+              },
+              "modalities": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "enum": [
+                    "tts",
+                    "stt",
+                    "image",
+                    "video",
+                    "model3d"
+                  ]
+                }
+              },
+              "mcpServer": {
+                "type": "string",
+                "minLength": 1
+              },
+              "local": {
+                "type": "boolean"
+              },
+              "models": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "modalities": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "enum": [
+                          "tts",
+                          "stt",
+                          "image",
+                          "video",
+                          "model3d"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "voices": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "label": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "capabilities": {
+                "type": "object",
+                "properties": {
+                  "voiceCloning": {
+                    "type": "boolean"
+                  },
+                  "wordTimings": {
+                    "type": "boolean"
+                  },
+                  "acousticEvents": {
+                    "type": "boolean"
+                  },
+                  "imageReferences": {
+                    "type": "boolean"
+                  },
+                  "firstLastFrameVideo": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "modalities",
+              "mcpServer"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "providerAdapters": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/providerAdapter" }
+        },
+        "hooks": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/hook" }
+        },
+        "widgets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/widget"
+          }
+        },
+        "apps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/app"
+          }
+        },
+        "tools": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/tool" }
+        },
+        "settings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/setting"
+          }
+        },
+        "themes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/theme"
+          }
+        },
+        "styles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/style"
+          }
+        },
+        "shellLayout": {
+          "$ref": "#/definitions/shellLayout"
+        },
+        "controlOverlays": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/controlOverlay"
+          }
+        },
+        "languagePacks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/languagePack"
+          }
+        },
+        "agentSurfaces": {
+          "type": "array", "items": {
+            "type": "object", "required": ["id"], "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "skillSlots": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+            }
+          }
+        },
+        "capabilityManagement": {
+          "type": "array", "items": {
+            "type": "object", "required": ["kind", "id"], "additionalProperties": false,
+            "properties": {
+              "kind": { "enum": ["skill", "mcp", "tool"] },
+              "id": { "type": "string", "minLength": 1 },
+              "availability": { "enum": ["public", "plugin"] },
+              "management": { "enum": ["host", "plugin"] },
+              "presentation": { "enum": ["full", "summary", "plugin"] },
+              "settingsApp": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "skillSlots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/skillSlot"
+          }
+        },
+        "sessionProfiles": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/namedSessionProfile" }
+        },
+        "regexRulePacks": { "type": "array", "items": { "$ref": "#/definitions/regexRulePack" } },
+        "promptModules": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/promptModule" }
+        },
+        "workspaceSlots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/workspaceSlot"
+          }
+        },
+        "docs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/docContribution"
+          }
+        },
+        "controls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/control"
+          }
+        },
+        "skillPresentation": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/presentation"
+          }
+        },
+        "surfaceSlots": {"type": "array", "items": {"$ref": "#/definitions/surfaceSlot"}},
+        "surfaceViews": {"type": "array", "items": {"$ref": "#/definitions/surfaceView"}}
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true,
+  "definitions": {
+    "regexScope": {
+      "type": "object", "required": ["tier"],
+      "properties": {
+        "tier": { "enum": ["global", "scene", "workspace", "files"] },
+        "sceneMatchers": { "type": "array", "items": { "type": "string" } },
+        "workspacePaths": { "type": "array", "items": { "type": "string" } },
+        "fileGlobs": { "type": "array", "items": { "type": "string" } },
+        "modelMatchers": { "type": "array", "items": { "type": "string" } },
+        "minDepth": { "type": "integer", "minimum": 0 }, "maxDepth": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "regexRulePack": {
+      "type": "object", "required": ["id", "name", "scope", "rules"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 }, "name": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" }, "defaultEnabled": { "type": "boolean" }, "scope": { "$ref": "#/definitions/regexScope" },
+        "rules": {
+          "type": "array", "items": {
+            "type": "object", "required": ["id", "name", "enabled", "matchMode", "pattern", "stages", "action", "skipCodeBlocks"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 }, "name": { "type": "string", "minLength": 1 },
+              "description": { "type": "string" }, "enabled": { "type": "boolean" }, "matchMode": { "enum": ["regex", "dictionary"] },
+              "pattern": { "type": "string" }, "flags": { "type": "string" }, "dictionary": { "type": "array", "items": { "type": "string" } },
+              "stages": { "type": "array", "minItems": 1, "items": { "enum": ["user_input", "tool_read", "prompt_projection", "output_persist", "display", "tts"] } },
+              "action": { "oneOf": [
+                { "type": "object", "required": ["type", "replacement"], "properties": { "type": { "const": "replace" }, "replacement": { "type": "string" } } },
+                { "type": "object", "required": ["type", "category"], "properties": { "type": { "const": "vault" }, "category": { "type": "string" }, "remoteOnly": { "type": "boolean" } } },
+                { "type": "object", "required": ["type", "effect"], "properties": { "type": { "const": "hook" }, "effect": { "enum": ["block", "inject_context"] }, "reason": { "type": "string" }, "additionalContext": { "type": "string" } } }
+              ] },
+              "skipCodeBlocks": { "type": "boolean" }, "scope": { "$ref": "#/definitions/regexScope" }
+            }
+          }
+        }
+      }
+    },
+    "nonBlank": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "commandId": {
+      "type": "string",
+      "pattern": "^[^\\s/:\\\\\\u0000-\\u001f\\u007f]+(?::[^\\s/:\\\\\\u0000-\\u001f\\u007f]+)*$"
+    },
+    "slashCommand": {
+      "type": "object",
+      "required": ["id", "label", "action"],
+      "properties": {
+        "id": { "$ref": "#/definitions/commandId" },
+        "label": { "$ref": "#/definitions/nonBlank" },
+        "description": { "type": "string" },
+        "argumentHint": { "type": "string" },
+        "aliases": { "type": "array", "items": { "$ref": "#/definitions/commandId" } },
+        "action": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["type", "template"],
+              "properties": {
+        "iconMode": { "const": "mask" },
+                "type": { "const": "prompt-template" },
+                "template": { "$ref": "#/definitions/nonBlank" },
+                "submit": { "type": "boolean" }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["type", "appId"],
+              "properties": {
+                "type": { "const": "open-app" },
+                "appId": { "$ref": "#/definitions/nonBlank" },
+                "presentation": { "enum": ["workspace", "popover"] }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["type", "target"],
+              "properties": {
+                "type": { "const": "host-action" },
+                "target": { "enum": ["session.compact", "session.clear", "workbench.toggle-dock", "workbench.open-settings"] }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "agent": {
+      "type": "object",
+      "required": ["id", "name", "description", "entry"],
+      "properties": {
+        "id": { "$ref": "#/definitions/commandId" },
+        "name": { "$ref": "#/definitions/nonBlank" },
+        "description": { "type": "string" },
+        "entry": { "type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^:\\\\?#\\u0000-\\u001f\\u007f]+\\.[mM][dD]$" },
+        "thinkingTier": { "enum": ["off", "low", "mid", "high", "xhigh", "max"] },
+        "inputBudgetTokens": { "type": "integer", "minimum": 1 },
+        "contextTurns": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "hook": {
+      "type": "object",
+      "required": ["id", "name", "event", "type"],
+      "properties": {
+        "id": { "$ref": "#/definitions/nonBlank" },
+        "name": { "$ref": "#/definitions/nonBlank" },
+        "event": { "enum": ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PreCompact", "PostCompact", "SubagentStart", "SubagentStop", "Stop", "Interrupt", "PreModelRequest", "PostModelRequest", "TurnEnd", "BeforeCommit"] },
+        "matcher": { "type": "string" }
+      },
+      "oneOf": [
+        { "required": ["prompt"], "properties": { "type": { "const": "prompt" }, "prompt": { "$ref": "#/definitions/nonBlank" }, "defaultEnabled": { "type": "boolean" } } },
+        { "required": ["command"], "properties": { "type": { "const": "command" }, "command": { "$ref": "#/definitions/nonBlank" }, "commandWindows": { "$ref": "#/definitions/nonBlank" }, "timeoutSeconds": { "type": "number", "exclusiveMinimum": 0 } } }
+      ]
+    },
+    "adapterOperation": {
+      "enum": ["chat", "vision", "image", "image-edit", "video", "model3d", "tts", "stt", "stt-stream", "live", "tools", "structured", "reasoning", "stream"]
+    },
+    "catalogField": {
+      "type": "string",
+      "pattern": "^[^.\\s]+(?:\\.[^.\\s]+)*$"
+    },
+    "providerAdapterCatalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "items", "fields"],
+      "properties": {
+        "path": { "type": "string", "pattern": "^[a-zA-Z0-9_~-][a-zA-Z0-9_.~-]*(?:/[a-zA-Z0-9_~-][a-zA-Z0-9_.~-]*)*$" },
+        "items": { "$ref": "#/definitions/catalogField" },
+        "fields": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id"],
+          "properties": {
+            "id": { "$ref": "#/definitions/catalogField" },
+            "name": { "$ref": "#/definitions/catalogField" },
+            "version": { "$ref": "#/definitions/catalogField" },
+            "aliases": { "$ref": "#/definitions/catalogField" },
+            "capabilities": { "$ref": "#/definitions/catalogField" },
+            "inputModalities": { "$ref": "#/definitions/catalogField" },
+            "outputModalities": { "$ref": "#/definitions/catalogField" },
+            "contextWindow": { "$ref": "#/definitions/catalogField" },
+            "maxOutputTokens": { "$ref": "#/definitions/catalogField" },
+            "reasoningTiers": { "$ref": "#/definitions/catalogField" }
+          }
+        },
+        "operations": { "type": "array", "items": { "$ref": "#/definitions/adapterOperation" } },
+        "capabilityMap": { "type": "object", "additionalProperties": { "$ref": "#/definitions/adapterOperation" } },
+        "pagination": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["query", "next"],
+          "properties": {
+            "query": { "type": "string", "pattern": "^[a-zA-Z0-9_-]+$" },
+            "next": { "$ref": "#/definitions/catalogField" }
+          }
+        },
+        "examples": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["payload", "expected"],
+            "properties": {
+              "payload": { "type": "object" },
+              "expected": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": { "$ref": "#/definitions/nonBlank" },
+                    "capabilities": { "type": "array", "items": { "$ref": "#/definitions/adapterOperation" } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "providerAdapter": {
+      "type": "object",
+      "required": ["id", "label", "baseProtocol"],
+      "anyOf": [{ "required": ["declarative"] }, { "required": ["script"] }, { "required": ["catalog"] }],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[^:\\s/\\\\\\u0000-\\u001f\\u007f]+$" },
+        "label": { "$ref": "#/definitions/nonBlank" },
+        "description": { "type": "string" },
+        "baseProtocol": { "enum": ["openai-compatible", "anthropic-messages"] },
+        "catalog": { "$ref": "#/definitions/providerAdapterCatalog" },
+        "script": { "type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^:\\\\?#\\u0000-\\u001f\\u007f]+\\.[jJ][sS]$" },
+        "declarative": {
+          "type": "object",
+          "properties": {
+            "extraBody": { "type": "object" },
+            "omitParameters": { "type": "array", "items": { "$ref": "#/definitions/nonBlank" } },
+            "outputLimitField": { "$ref": "#/definitions/nonBlank" },
+            "reasoningFieldMap": {
+              "type": "object",
+              "properties": {
+                "requestField": { "$ref": "#/definitions/nonBlank" },
+                "responseDeltaField": { "$ref": "#/definitions/nonBlank" },
+                "responseMessageField": { "$ref": "#/definitions/nonBlank" }
+              }
+            },
+            "toolSchemaPolicy": {
+              "type": "object",
+              "properties": {
+                "stripStrict": { "type": "boolean" },
+                "stripDollarSchema": { "type": "boolean" },
+                "stripAdditionalProperties": { "type": "boolean" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "tool": {
+      "type": "object",
+      "description": "Declarative tool backed by a public Host device service. No package code runs in Main.",
+      "properties": {
+        "id": { "$ref": "#/definitions/nonBlank" },
+        "capability": { "enum": ["browserAutomationV1", "browserPresentationV1", "desktopAutomationV1"] },
+        "definition": { "type": "string", "minLength": 1, "description": "Package-relative JSON tool definition; Host validates its name, description and object parameter schema." },
+        "mcpServer": { "$ref": "#/definitions/nonBlank", "description": "Optional local mcp.json server id using the browser profile adapter CLI contract." }
+      },
+      "required": ["id", "capability", "definition"],
+      "additionalProperties": true
+    },
+    "action": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/nonBlank"
+        },
+        "label": {
+          "$ref": "#/definitions/nonBlank"
+        },
+        "description": {
+          "type": "string"
+        },
+        "placement": {
+          "enum": [
+            "context-bar",
+            "composer-menu",
+            "composer-bar",
+            "activity-bar"
+          ]
+        },
+        "allowedPlacements": { "type": "array", "uniqueItems": true, "items": { "enum": ["bar","menu","more","hidden"] } },
+        "command": { "$ref": "#/definitions/surfaceCommand" },
+        "quickActions": {"type": "array", "items": {"$ref": "#/definitions/quickAction"}}
+      },
+      "required": [
+        "id",
+        "label",
+        "placement",
+        "command"
+      ],
+      "additionalProperties": true
+    },
+    "app": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "title": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "description": {
+          "type": "string"
+        },
+        "entry": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Relative package file; Host checks normalized paths and actual file ownership."
+        },
+        "hostSurface": {
+          "const": "chat",
+          "description": "Mounts the Host native conversation and workbench surface instead of an iframe entry."
+        },
+        "sessionProfile": {
+          "$ref": "#/definitions/nonBlank",
+          "description": "Local sessionProfiles[].id applied to conversations created in a hostSurface: 'chat' assistant app."
+        },
+        "workspaceSlot": {
+          "$ref": "#/definitions/nonBlank",
+          "description": "Optional local workspaceSlots[].id filtering workspaces available in a hostSurface: 'chat' assistant app."
+        },
+        "starterPrompts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/nonBlank"
+          },
+          "description": "Optional starter prompt chips presented on the empty screen of a hostSurface: 'chat' assistant app."
+        },
+        "sidebarSync": {
+          "type": "boolean",
+          "description": "Synchronizes Host sidebar width, collapse/peek state, and resize grip with a frameless workspace app."
+        },
+        "resourceRoots": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "placement": {
+          "enum": [
+            "page",
+            "surface",
+            "workspace"
+          ]
+        },
+        "closeHandshake": { "type": "boolean" },
+        "requirements": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object", "required": ["capability","access"], "additionalProperties":false,
+                "properties": {
+                  "capability": { "const": "commandPickerV1" },
+                  "access": { "enum": ["request","read"] }, "optional":{"type":"boolean"}
+                }
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "capability": { "const": "modelPickerV1" },
+                  "access": { "enum": ["request", "read"] },
+                  "optional": { "type": "boolean" },
+                  "purposes": {
+                    "type": "array", "minItems": 1, "items": {
+                      "type": "object", "required": ["id", "label"], "additionalProperties": false,
+                      "properties": {
+                        "id": { "type": "string", "minLength": 1 },
+                        "label": { "type": "string", "minLength": 1 },
+                        "localOnly": { "type": "boolean" },
+                        "capabilities": { "type": "array", "items": { "enum": ["chat","vision","image","image-edit","video","model3d","tts","stt","stt-stream","live","tools","structured","reasoning","stream"] } }
+                      }
+                    }
+                  }
+                },
+                "required": ["capability", "access"], "additionalProperties": false
+              },
+              {"type": "object", "properties": {"capability": {"const": "predictionV1"}, "access": {"enum": ["read", "read-write"]}, "optional": {"type": "boolean"}}, "required": ["capability", "access"], "additionalProperties": false},
+              {"type": "object", "properties": {"capability": {"const": "modalityV1"}, "access": {"const": "read-write"}, "modalities": {"type": "array", "items": {"enum": ["tts", "stt", "live-voice", "image", "video", "model3d"]}}, "optional": {"type": "boolean"}}, "required": ["capability", "access", "modalities"], "additionalProperties": false},
+              {"type": "object", "properties": {"capability": {"const": "runtimePreviewV1"}, "access": {"const": "read-write"}, "optional": {"type": "boolean"}}, "required": ["capability", "access"], "additionalProperties": false},
+              {"type": "object", "properties": {"capability": {"const": "viewportSnapshotV1"}, "access": {"const": "read-write"}, "optional": {"type": "boolean"}}, "required": ["capability", "access"], "additionalProperties": false},
+              {"type": "object", "properties": {"capability": {"const": "fileLeasesV1"}, "access": {"enum": ["read", "read-write"]}, "optional": {"type": "boolean"}}, "required": ["capability", "access"], "additionalProperties": false},
+              {"type": "object", "properties": {"capability": {"const": "mediaPreviewV1"}, "access": {"enum": ["read", "read-write"]}, "optional": {"type": "boolean"}}, "required": ["capability", "access"], "additionalProperties": false},
+              {"type": "object", "properties": {"capability": {"const": "agentRuntimeV1"}, "access": {"const": "read-write"}, "optional": {"type": "boolean"}, "scope": {"const": "extension"}}, "required": ["capability", "access", "scope"], "additionalProperties": false},
+              {"type": "object", "properties": {"capability": {"const": "surfaceSlotsV1"}, "access": {"enum": ["read", "read-write"]}, "optional": {"type": "boolean"}}, "required": ["capability", "access"], "additionalProperties": false},
+              {"type": "object", "properties": {"capability": {"const": "pluginServiceV1"}, "access": {"enum": ["read", "read-write"]}, "optional": {"type": "boolean"}, "server": {"$ref": "#/definitions/nonBlank"}, "readOnlyTools": {"type":"array","items":{"$ref":"#/definitions/nonBlank"}}}, "required": ["capability", "access"], "additionalProperties": false},
+              {
+                "type": "object",
+                "required": ["capability", "access"],
+                "additionalProperties": false,
+                "properties": {
+                  "capability": { "const": "connectionsV1" },
+                  "access": { "enum": ["read", "read-write"] },
+                  "providers": { "type": "array", "uniqueItems": true, "items": { "enum": ["google", "microsoft", "github", "email", "mcp"] } },
+                  "optional": { "type": "boolean" }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["capability", "access"],
+                "additionalProperties": false,
+                "properties": {
+                  "capability": { "enum": ["automationsV1", "backgroundTasksV1", "businessCapabilitiesV1"] },
+                  "access": { "enum": ["read", "read-write"] },
+                  "optional": { "type": "boolean" }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["capability", "access"],
+                "additionalProperties": false,
+                "properties": {
+                  "capability": { "const": "actionProposalsV1" },
+                  "access": { "const": "read-write" },
+                  "optional": { "type": "boolean" }
+                }
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "capability": { "enum": ["browserV1", "terminalV1"] },
+                  "access": { "enum": ["read", "read-write"] },
+                  "scope": {
+                    "enum": ["workspace", "workbench"],
+                    "description": "Workbench-wide scope is reserved for bundled Host packages; third-party packages are clamped to workspace scope."
+                  },
+                  "optional": { "type": "boolean" }
+                },
+                "required": ["capability", "access"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "capability": { "const": "gitReviewV1" },
+                  "access": { "enum": ["read", "read-write"] },
+                  "optional": { "type": "boolean" }
+                },
+                "required": ["capability", "access"],
+                "not": { "required": ["scope"] },
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "capability": {
+                    "const": "shellCustomizationV1"
+                  },
+                  "access": {
+                    "enum": [
+                      "read",
+                      "read-write"
+                    ]
+                  },
+                  "optional": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "capability",
+                  "access"
+                ],
+                "not": {
+                  "required": [
+                    "scope"
+                  ]
+                },
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "capability": {
+                    "const": "documentsV1"
+                  },
+                  "access": {
+                    "enum": [
+                      "read",
+                      "read-write"
+                    ]
+                  },
+                  "optional": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "capability",
+                  "access"
+                ],
+                "not": {
+                  "required": [
+                    "scope"
+                  ]
+                },
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "capability": {
+                    "const": "contextPolicyV1"
+                  },
+                  "access": {
+                    "enum": [
+                      "read",
+                      "read-write"
+                    ]
+                  },
+                  "optional": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "capability",
+                  "access"
+                ],
+                "not": {
+                  "required": [
+                    "scope"
+                  ]
+                },
+                "additionalProperties": true,
+                "description": "U1 experiment only, excluded from the v0.1 product commitment."
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "capability": {
+                    "const": "assistantHubV1"
+                  },
+                  "access": { "enum": ["read", "read-write"] },
+                  "scope": { "const": "workbench" }
+                },
+                "required": ["capability", "access", "scope"]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "scope": { "const": "workbench" },
+                  "capability": {
+                    "const": "workspaceSlotsV1"
+                  },
+                  "access": {
+                    "enum": [
+                      "read",
+                      "read-write"
+                    ]
+                  },
+                  "optional": { "type": "boolean" }
+                },
+                "required": ["capability", "access"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "scope": { "const": "workbench" },
+                  "capability": {
+                    "const": "conversationDraftsV1"
+                  },
+                  "access": {
+                    "const": "attach-references"
+                  },
+                  "optional": { "type": "boolean" }
+                },
+                "required": ["capability", "access"],
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "capability": { "const": "uiInteractionsV1" },
+                  "access": { "const": "request" },
+                  "optional": { "type": "boolean" }
+                },
+                "required": ["capability", "access"],
+                "not": { "required": ["scope"] },
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "capability": {
+                    "const": "uiEnvironmentV1"
+                  },
+                  "access": {
+                    "const": "read"
+                  },
+                  "optional": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "capability",
+                  "access"
+                ],
+                "not": {
+                  "required": [
+                    "scope"
+                  ]
+                },
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "capability": {
+                    "const": "workbenchV1"
+                  },
+                  "access": {
+                    "const": "self"
+                  },
+                  "optional": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "capability",
+                  "access"
+                ],
+                "not": {
+                  "required": [
+                    "scope"
+                  ]
+                },
+                "additionalProperties": true
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "capability": {
+                    "type": "string", "not": { "enum": ["predictionV1", "modalityV1", "modelPickerV1", "commandPickerV1"] }
+                  },
+                  "optional": {
+                    "const": true
+                  }
+                },
+                "required": [
+                  "capability",
+                  "optional"
+                ],
+                "additionalProperties": true,
+                "description": "An unsupported optional requirement is ignored, never granted."
+              }
+            ]
+          }
+        },
+        "chrome": {"enum": ["default", "frameless"]},
+        "scope": {"enum": ["workspace", "workbench"]}
+      },
+      "required": [
+        "id",
+        "title"
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "entry"
+          ],
+          "not": {
+            "anyOf": [
+              { "required": ["hostSurface"] },
+              { "required": ["sessionProfile"] },
+              { "required": ["workspaceSlot"] },
+              { "required": ["starterPrompts"] }
+            ]
+          }
+        },
+        {
+          "properties": {
+            "hostSurface": { "const": "chat" },
+            "placement": { "const": "workspace" }
+          },
+          "required": [
+            "hostSurface",
+            "sessionProfile"
+          ],
+          "not": {
+            "anyOf": [
+              { "required": ["entry"] },
+              { "required": ["resourceRoots"] },
+              { "required": ["requirements"] },
+              { "required": ["capabilities"] }
+            ]
+          }
+        }
+      ],
+      "additionalProperties": true
+    },
+    "setting": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "label": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "description": {
+              "type": "string"
+            },
+            "type": {
+              "const": "boolean"
+            },
+            "default": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "type",
+            "default"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "label": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "description": {
+              "type": "string"
+            },
+            "type": {
+              "const": "string"
+            },
+            "default": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "type",
+            "default"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "label": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "description": {
+              "type": "string"
+            },
+            "type": {
+              "const": "number"
+            },
+            "default": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "type",
+            "default"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "label": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "description": {
+              "type": "string"
+            },
+            "type": {
+              "const": "choice"
+            },
+            "default": {
+              "type": "string"
+            },
+            "options": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  }
+                },
+                "required": [
+                  "value",
+                  "label"
+                ],
+                "additionalProperties": true
+              }
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "type",
+            "default",
+            "options"
+          ],
+          "additionalProperties": true
+        }
+      ]
+    },
+    "theme": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "label": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "baseTheme": {
+          "enum": [
+            "light",
+            "dark",
+            "paper",
+            "eink"
+          ]
+        },
+        "tokens": {
+          "type": "object",
+          "patternProperties": {
+            "^--[A-Za-z0-9_-]+$": {
+              "type": "string",
+              "maxLength": 512
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "tokens"
+      ],
+      "additionalProperties": true
+    },
+    "skillSlot": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "kind": {
+          "enum": [
+            "ui",
+            "agent"
+          ]
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind"
+      ],
+      "additionalProperties": true,
+      "description": "A declaration does not supply a Skill consumer or activate a future product feature."
+    },
+    "sessionProfileIds": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/nonBlank" }
+    },
+    "promptModule": {
+      "type": "object",
+      "required": ["id", "name", "description", "path"],
+      "properties": {
+        "id": { "$ref": "#/definitions/nonBlank" },
+        "name": { "$ref": "#/definitions/nonBlank" },
+        "description": { "type": "string" },
+        "path": { "type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^\\\\:?#]+\\.[mM][dD]$" },
+        "tags": { "$ref": "#/definitions/sessionProfileIds" },
+        "modelMatchers": { "$ref": "#/definitions/sessionProfileIds" },
+        "sceneMatchers": { "$ref": "#/definitions/sessionProfileIds" },
+        "tagMatchers": { "$ref": "#/definitions/sessionProfileIds" },
+        "activationScope": { "enum": ["referenced", "global"] },
+        "disabledPromptBlockIds": { "$ref": "#/definitions/sessionProfileIds" },
+        "samplingParameters": {
+          "type": "object",
+          "properties": {
+            "temperature": { "type": "number" }, "topP": { "type": "number" }, "topK": { "type": "number" },
+            "frequencyPenalty": { "type": "number" }, "presencePenalty": { "type": "number" }, "maxOutputTokens": { "type": "number" }
+          }
+        },
+        "defaultEnabled": { "type": "boolean" }
+      }
+    },
+    "sessionProfile": {
+      "type": "object",
+      "properties": {
+        "promptModules": { "$ref": "#/definitions/sessionProfileIds" },
+        "excludeBuiltinPromptModules": { "$ref": "#/definitions/sessionProfileIds" },
+        "mcpServers": { "$ref": "#/definitions/sessionProfileIds" },
+        "allowedMcpTools": { "$ref": "#/definitions/sessionProfileIds" },
+        "defaultTags": { "$ref": "#/definitions/sessionProfileIds" },
+        "skills": { "$ref": "#/definitions/sessionProfileIds" },
+        "envelopeMode": { "enum": ["collab", "autonomous", "bare"] },
+        "inheritUserPreset": { "enum": ["full", "sampling-only", "none"] },
+        "builtinTools": {
+          "type": "object",
+          "required": ["mode"],
+          "properties": {
+            "mode": { "enum": ["inherit", "none", "allowlist", "denylist"] },
+            "tools": { "$ref": "#/definitions/sessionProfileIds" }
+          }
+        },
+        "compaction": {
+          "type": "object",
+          "properties": {
+            "mode": { "enum": ["host_summary", "sliding_window", "plugin_managed"] },
+            "promptModule": { "$ref": "#/definitions/nonBlank" },
+            "keepRecentTurns": { "type": "integer", "minimum": 1 }
+          }
+        }
+      }
+    },
+    "namedSessionProfile": {
+      "type": "object",
+      "allOf": [{ "$ref": "#/definitions/sessionProfile" }],
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "$ref": "#/definitions/nonBlank" },
+        "name": { "$ref": "#/definitions/nonBlank" },
+        "description": { "type": "string" }
+      }
+    },
+    "workspaceSlot": {
+      "type": "object",
+      "properties": {
+        "sessionProfile": {
+          "oneOf": [{ "$ref": "#/definitions/nonBlank" }, { "$ref": "#/definitions/sessionProfile" }]
+        },
+        "id": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "additionalProperties": true,
+      "description": "Declares a workspace display channel for Workspace Settings and workspaceSlotsV1."
+    },
+    "docContribution": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$"
+        },
+        "title": {
+          "$ref": "#/definitions/nonBlank"
+        },
+        "path": {
+          "$ref": "#/definitions/nonBlank"
+        },
+        "locales": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/definitions/nonBlank"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "path"
+      ],
+      "additionalProperties": true,
+      "description": "Declares a read-only Markdown documentation chapter registered under the Host manual Extension guides group."
+    },
+    "presentation": {
+      "type": "object",
+      "properties": {
+        "displayName": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "defaultEnabled": {
+          "type": "boolean"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "slots": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "control": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "label": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "placement": {
+          "const": "composer-model-controls"
+        },
+        "capability": {
+          "const": "contextPolicyV1"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "placement",
+        "capability"
+      ],
+      "additionalProperties": true,
+      "description": "U1 experiment only. This sole controls type depends on the experimental conversation budget capability."
+    },
+    "controlOverlay": {
+      "type": "object",
+      "description": "Declarative breathing/shimmer border and protection-veil preset for controlled desktop windows and browser tabs. Out-of-range numeric values are clamped by Host normalization.",
+      "properties": {
+        "id": { "$ref": "#/definitions/nonBlank" },
+        "label": { "$ref": "#/definitions/nonBlank" },
+        "description": { "type": "string" },
+        "primaryColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "activeColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "glowRadiusPx": { "type": "number", "minimum": 2, "maximum": 24 },
+        "breathingPeriodMs": { "type": "number", "minimum": 0, "maximum": 12000 },
+        "shimmerPeriodMs": { "type": "number", "minimum": 0, "maximum": 16000 },
+        "shimmerIntensity": { "type": "number", "minimum": 0, "maximum": 1 },
+        "veilColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "veilOpacity": { "type": "number", "minimum": 0.005, "maximum": 0.12 },
+        "cursorColor": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }
+      },
+      "required": ["id", "label"],
+      "additionalProperties": true
+    },
+    "surfaceCommand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": { "type": { "const": "open-app" }, "appId": { "$ref": "#/definitions/nonBlank" },
+            "params": {"type": "object", "additionalProperties": {"type": "string"}} },
+          "required": ["type", "appId"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "open-popover" },
+            "appId": { "$ref": "#/definitions/nonBlank" },
+            "width": { "type": "number" },
+            "height": { "type": "number" }
+          },
+          "required": ["type", "appId"]
+        },
+        {
+          "type": "object",
+          "properties": { "type": { "const": "insert-draft" }, "text": { "type": "string" } },
+          "required": ["type", "text"]
+        }
+      ]
+    },
+    "widget": {
+      "type": "object",
+      "description": "Host-rendered widget. Geometry and optional telemetry are rendered without loading a plugin document.",
+      "properties": {
+        "iconMode": { "const": "mask" },
+        "id": { "$ref": "#/definitions/nonBlank" },
+        "label": { "$ref": "#/definitions/nonBlank" },
+        "description": { "type": "string" },
+        "placement": { "enum": ["context-bar", "activity-bar", "composer-bar"] },
+        "variant": { "enum": ["pill", "ring", "meter", "dot"], "default": "pill" },
+        "hostBinding": { "enum": ["session.context-usage", "session.rate-limit", "workspace.git-status", "mcp.connected-count"] },
+        "value": { "type": "string", "pattern": "^[^\\u0000\\r\\n]*$", "description": "Single-line static text value." },
+        "stateBinding": {
+          "type": "object",
+          "properties": {
+            "appId": { "$ref": "#/definitions/nonBlank" },
+            "stateKey": { "$ref": "#/definitions/nonBlank" },
+            "progressKey": { "$ref": "#/definitions/nonBlank" },
+            "toneKey": { "$ref": "#/definitions/nonBlank" },
+            "quickActionsKey": {"$ref": "#/definitions/nonBlank"}
+          },
+          "required": ["appId", "stateKey"],
+          "additionalProperties": false
+        },
+        "tone": { "enum": ["neutral", "accent", "success", "warning"] },
+        "command": { "$ref": "#/definitions/surfaceCommand" },
+        "quickActions": {"type": "array", "items": {"$ref": "#/definitions/quickAction"}}
+      },
+      "required": ["id", "label", "placement"],
+      "not": { "required": ["stateBinding", "hostBinding"] },
+      "additionalProperties": true
+    },
+    "style": {
+      "type": "object",
+      "description": "Declarative package-relative CSS stylesheet applied while the plugin is enabled.",
+      "properties": {
+        "id": { "$ref": "#/definitions/nonBlank" },
+        "label": { "$ref": "#/definitions/nonBlank" },
+        "description": { "type": "string" },
+        "path": { "type": "string", "minLength": 1, "pattern": "\\.[cC][sS][sS]$" },
+        "enabledBySetting": { "$ref": "#/definitions/nonBlank" }
+      },
+      "required": ["id", "path"],
+      "additionalProperties": true
+    },
+    "shellLayout": {
+      "type": "object",
+      "description": "Declarative default shell orientation overrides contributed by the plugin.",
+      "properties": {
+        "sidebarSide": { "enum": ["left", "right"] },
+        "dockSide": { "enum": ["right", "bottom"] }
+      },
+      "additionalProperties": true
+    },
+    "languagePack": {
+      "type": "object",
+      "description": "Declarative UI language pack contributed by the plugin.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$"
+        },
+        "label": { "$ref": "#/definitions/nonBlank" },
+        "description": { "type": "string" },
+        "fallbackLocale": {
+          "enum": ["zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR", "fr-FR", "de-DE", "es-ES", "ru-RU", "pt-BR", "it-IT"]
+        },
+        "messages": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\.[jJ][sS][oO][nN]$"
+        },
+        "sourceOverrides": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\.[jJ][sS][oO][nN]$"
+        },
+        "pluginMessages": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\.[jJ][sS][oO][nN]$"
+          }
+        }
+      },
+      "required": ["id", "label", "messages"],
+      "additionalProperties": true
+    },
+    "quickAction": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/nonBlank"
+        },
+        "label": {
+          "$ref": "#/definitions/nonBlank"
+        },
+        "description": {
+          "type": "string"
+        },
+        "badge": {
+          "type": "string"
+        },
+        "tone": {
+          "enum": [
+            "neutral",
+            "accent",
+            "success",
+            "warning"
+          ]
+        },
+        "command": {
+          "$ref": "#/definitions/surfaceCommand"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "command"
+      ]
+    },
+    "surfaceSlot": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]+$"
+        },
+        "label": {
+          "$ref": "#/definitions/nonBlank"
+        },
+        "contract": {
+          "$ref": "#/definitions/nonBlank"
+        },
+        "description": {
+          "type": "string"
+        },
+        "cardinality": {
+          "enum": [
+            "single",
+            "multiple"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "contract"
+      ]
+    },
+    "surfaceView": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_.-]+$"
+        },
+        "title": {
+          "$ref": "#/definitions/nonBlank"
+        },
+        "contract": {
+          "$ref": "#/definitions/nonBlank"
+        },
+        "targetSlot": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$"
+        },
+        "description": {
+          "type": "string"
+        },
+        "icon": {
+          "$ref": "#/definitions/nonBlank"
+        },
+        "kind": {
+          "enum": [
+            "app-frame",
+            "style-pack"
+          ]
+        },
+        "entry": {
+          "$ref": "#/definitions/nonBlank"
+        },
+        "resourceRoots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/nonBlank"
+          }
+        },
+        "replacesViewId": {
+          "type": "string",
+          "pattern": "^(?:[a-zA-Z0-9_.-]+:)?[a-zA-Z0-9_.-]+$"
+        },
+        "metadata": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "targetSlot",
+        "contract",
+        "kind",
+        "entry"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "style-pack"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "entry": {
+                "pattern": "\\.[cC][sS][sS]$"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "entry": {
+                "pattern": "\\.[hH][tT][mM][lL]?$"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

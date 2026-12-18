@@ -1,0 +1,14 @@
+body { font: 16px/1.6 system-ui; background: var(--surface-1, white); color: var(--text-primary, #222); }
+main { max-width: 44rem; margin: 6vh auto; padding: 1rem; }
+h1 { font-size: 1.4rem; }
+textarea, button { font: inherit; color: inherit; background: var(--surface-2, #eee); border-radius: .6rem; padding: .45rem .8rem; border: 1px solid var(--border, #ccc); }
+textarea, output { display: block; width: 100%; margin: 1rem 0; box-sizing: border-box; }
+button:disabled { opacity: .45; }
+button:enabled { cursor: pointer; }
+output, p { white-space: pre-wrap; overflow-wrap: anywhere; }
+section { border-top: 1px solid var(--border, #ccc); margin-top: 1.6rem; }
+h2 { font-size: 1.1rem; margin-bottom: 0; }
+p { margin: .5rem 0; }
+button { margin-bottom: .4rem; }
+button:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 2px; }
+button:enabled:hover { background: var(--hover, #ccc); }

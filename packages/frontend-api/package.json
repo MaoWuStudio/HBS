@@ -1,0 +1,63 @@
+{
+  "name": "@hongbaoshu/frontend-api",
+  "version": "0.1.1",
+  "description": "Candidate public React contract for replaceable HBS frontends",
+  "author": {
+    "name": "Maowu Studio",
+    "url": "https://maowu.studio"
+  },
+  "contributors": [
+    {
+      "name": "StarSkyChiba638"
+    },
+    {
+      "name": "NovEt-Chan"
+    }
+  ],
+  "homepage": "https://maowu.studio",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "license": "Apache-2.0",
+  "engines": {
+    "node": "^22.12.0 || >=24.0.0",
+    "npm": ">=10"
+  },
+  "files": [
+    "dist",
+    "schemas",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "exports": {
+    "./plugin": {
+      "types": "./dist/plugin.d.ts",
+      "import": "./dist/plugin.js"
+    },
+    "./schemas/hbs-plugin-extension-v1.schema.json": "./schemas/hbs-plugin-extension-v1.schema.json",
+    "./experimental": {
+      "types": "./dist/experimental/index.d.ts",
+      "import": "./dist/experimental/index.js"
+    }
+  },
+  "scripts": {
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
+    "build": "npm run clean && tsc --project tsconfig.build.json",
+    "typecheck": "tsc --project tsconfig.json",
+    "lint": "eslint src --no-error-on-unmatched-pattern",
+    "verify": "npm run typecheck && npm run lint && npm run build",
+    "prepack": "npm run verify"
+  },
+  "peerDependencies": {
+    "react": ">=19.0.0 <20.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": { "optional": true }
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "eslint": "^10.16.0",
+    "react": "^19.3.1",
+    "typescript": "^6.0.3"
+  }
+}

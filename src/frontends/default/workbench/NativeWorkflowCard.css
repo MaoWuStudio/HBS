@@ -1,0 +1,91 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-workflow-card{container-type:inline-size;min-width:0;margin:0 0 8px;padding:10px 12px;border:1px solid var(--border-subtle);border-radius:10px;background:var(--surface-1);color:var(--text-secondary);transition:border-color 120ms ease;}
+.hbs-workflow-card:hover,.hbs-workflow-card:focus-within{border-color:var(--border-strong);}
+.hbs-workflow-card button{font:inherit;border:none;cursor:pointer;}
+.hbs-workflow-card button:disabled{cursor:default;}
+.hbs-workflow-card button:focus-visible{outline:1px solid var(--text-tertiary);outline-offset:1px;}
+
+/* Header & compact chat card */
+.hbs-workflow-heading{display:flex;align-items:flex-start;gap:6px;min-width:0;}
+.hbs-workflow-summary,.hbs-workflow-chat-btn{flex:1;min-width:0;width:100%;display:flex;flex-direction:column;gap:4px;text-align:left;border-radius:7px;padding:3px 5px;margin:-3px -5px;background:transparent;color:inherit;}
+.hbs-workflow-summary:hover{background:var(--hover);}
+.hbs-workflow-card[data-density="chat"]{container-type:normal;width:fit-content;min-width:min(100%,280px);max-width:min(100%,420px);padding:10px 12px;margin:10px 0;}
+.hbs-workflow-chat-btn{padding:0;margin:0;gap:4px;}
+.hbs-workflow-title-line{display:flex;align-items:center;gap:6px;min-width:0;width:100%;font-size:12.5px;line-height:1.4;}
+.hbs-workflow-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-primary);--sweep-rest:var(--text-secondary);--sweep-peak:var(--text-primary);}
+.hbs-workflow-chevron{flex:none;color:var(--text-faint);transition:transform 150ms ease;}
+.hbs-workflow-failed{flex:none;color:var(--text-secondary);font-size:11.5px;font-variant-numeric:tabular-nums;}
+.hbs-workflow-failed[data-tone="danger"]{color:var(--danger);}
+.hbs-workflow-meta{font-size:11.5px;line-height:1.5;color:var(--text-tertiary);font-variant-numeric:tabular-nums;padding-left:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.hbs-workflow-card[data-density="chat"] .hbs-workflow-meta{padding-left:0;}
+
+/* Dot rail & >24 node fallback bar */
+.hbs-workflow-node-rail,.hbs-workflow-phase-dots{display:flex;gap:3px;align-items:center;flex-wrap:wrap;min-height:11px;}
+.hbs-workflow-node-rail{padding-left:18px;margin-top:1px;}
+.hbs-workflow-card[data-density="chat"] .hbs-workflow-node-rail{padding-left:0;margin-top:2px;}
+.hbs-workflow-phase-dots{padding:2px 2px 4px;}
+.hbs-workflow-progress-track{display:block;width:100%;height:2px;min-height:2px;border-radius:1px;background:var(--border-subtle);overflow:hidden;padding:0;margin-top:4px;}
+.hbs-workflow-progress-track>b{display:block;height:100%;border-radius:1px;background:var(--text-tertiary);transition:width 200ms ease;}
+.hbs-workflow-card:hover .hbs-workflow-progress-track>b,.hbs-workflow-card:focus-within .hbs-workflow-progress-track>b{background:var(--accent);}
+.hbs-workflow-card i[data-status]{display:inline-block;position:relative;flex:none;width:7px;height:7px;border-radius:50%;background:var(--text-faint);box-sizing:border-box;transition:background-color 140ms ease,border-color 140ms ease;}
+.hbs-workflow-card i[data-status="pending"],.hbs-workflow-card i[data-status="blocked"],.hbs-workflow-card i[data-status="interrupted"],.hbs-workflow-card i[data-status="cancelled"]{background:transparent;border:1px solid var(--border-strong);}
+.hbs-workflow-card i[data-status="running"],.hbs-workflow-card i[data-status="waiting"]{width:8px;height:8px;background:var(--text-primary);animation:hbs-workflow-pulse 2.6s ease-in-out infinite;}
+.hbs-workflow-card:hover i[data-status="completed"],.hbs-workflow-card:focus-within i[data-status="completed"]{background:var(--text-tertiary);}
+.hbs-workflow-card:hover i[data-status="running"],.hbs-workflow-card:focus-within i[data-status="running"],.hbs-workflow-card:hover i[data-status="waiting"],.hbs-workflow-card:focus-within i[data-status="waiting"]{background:var(--accent);}
+.hbs-workflow-card i[data-status="failed"]{width:7px;height:7px;background:var(--text-secondary);}
+.hbs-workflow-card i[data-status="failed"]::after{content:"";position:absolute;inset:-3px;border:1px solid var(--text-tertiary);border-radius:50%;transition:border-color 140ms ease;}
+.hbs-workflow-card:hover i[data-status="failed"],.hbs-workflow-card:focus-within i[data-status="failed"]{background:var(--danger);}
+.hbs-workflow-card:hover i[data-status="failed"]::after,.hbs-workflow-card:focus-within i[data-status="failed"]::after{border-color:var(--danger);}
+
+/* Header actions */
+.hbs-workflow-actions{display:flex;gap:2px;flex:none;}
+.hbs-workflow-actions button{width:22px;height:22px;display:flex;align-items:center;justify-content:center;border-radius:6px;background:transparent;color:var(--text-tertiary);padding:0;}
+.hbs-workflow-actions button:hover:not(:disabled){background:var(--hover);color:var(--text-primary);}
+.hbs-workflow-actions button:disabled{opacity:.5;}
+.hbs-workflow-accessible-progress{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
+
+/* Expanded panel body */
+.hbs-workflow-expanded{border-top:1px solid var(--border-subtle);margin-top:8px;padding-top:8px;}
+.hbs-workflow-totals{display:flex;flex-wrap:wrap;gap:4px 12px;color:var(--text-faint);font-size:11.5px;line-height:1.5;margin-bottom:8px;font-variant-numeric:tabular-nums;}
+.hbs-workflow-hint{font-size:11.5px;line-height:1.6;color:var(--text-tertiary);margin:4px 0 8px;}
+.hbs-workflow-phases-head{font-size:11.5px;line-height:1.5;color:var(--text-faint);padding:2px 0 4px;}
+.hbs-workflow-phase{min-width:0;padding:4px 0 6px;}
+.hbs-workflow-phase+.hbs-workflow-phase{border-top:1px solid var(--border-subtle);}
+.hbs-workflow-phase-toggle{display:flex;align-items:center;gap:6px;width:100%;min-width:0;height:28px;text-align:left;border-radius:6px;background:transparent;color:var(--text-secondary);font-size:12px;padding:0 4px;margin:0 -4px;}
+.hbs-workflow-phase-toggle:hover{background:var(--hover);}
+.hbs-workflow-phase-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.hbs-workflow-phase-count{flex:none;font-family:var(--font-mono,monospace);font-size:11px;color:var(--text-tertiary);font-variant-numeric:tabular-nums;}
+
+/* Compact 4-column phase table */
+.hbs-workflow-table{margin-top:4px;min-width:0;}
+.hbs-workflow-table-head{display:flex;align-items:center;gap:8px;height:24px;padding:0 4px;border-bottom:1px solid var(--border-subtle);font-size:11px;color:var(--text-faint);}
+.hbs-workflow-member{min-width:0;}
+.hbs-workflow-member-row{display:flex;align-items:center;gap:8px;width:100%;min-width:0;height:26px;padding:0 4px;border-radius:5px;background:transparent;text-align:left;font-size:12px;color:var(--text-secondary);}
+.hbs-workflow-member-row:not(:disabled):hover{background:var(--hover);}
+.hbs-wf-col-tick{flex:0 0 12px;width:12px;font-size:11px;text-align:center;color:var(--text-tertiary);}
+.hbs-workflow-member[data-node-status="failed"] .hbs-wf-col-tick{color:var(--danger);font-weight:600;}
+.hbs-wf-col-agent{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text-secondary);--sweep-rest:var(--text-secondary);--sweep-peak:var(--text-primary);}
+.hbs-wf-member-stage{font-style:normal;font-size:11px;color:var(--text-faint);}
+.hbs-workflow-member[data-node-status="running"] .hbs-wf-col-agent{color:var(--text-primary);}
+.hbs-workflow-member[data-node-status="pending"] .hbs-wf-col-agent,.hbs-workflow-member[data-node-status="blocked"] .hbs-wf-col-agent{color:var(--text-faint);}
+.hbs-wf-col-model{flex:0 0 104px;max-width:104px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:var(--text-faint);}
+.hbs-wf-col-tokens{flex:0 0 58px;text-align:right;white-space:nowrap;font-family:var(--font-mono,monospace);font-size:11px;color:var(--text-tertiary);font-variant-numeric:tabular-nums;}
+.hbs-wf-col-time{flex:0 0 44px;text-align:right;white-space:nowrap;font-family:var(--font-mono,monospace);font-size:11px;color:var(--text-tertiary);font-variant-numeric:tabular-nums;}
+.hbs-wf-col-status{flex:0 0 110px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;color:var(--text-tertiary);}
+.hbs-wf-col-status[data-tone="danger"]{color:var(--danger);}
+.hbs-workflow-dependencies{margin:2px 0 4px 24px;font-size:11px;line-height:1.5;color:var(--text-faint);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.hbs-workflow-diagnostics{margin:4px 0 4px 24px;font-size:11px;color:var(--text-tertiary);}
+.hbs-workflow-card>.hbs-workflow-diagnostics{margin:6px 0 0;}
+.hbs-workflow-diagnostics summary{cursor:pointer;}
+.hbs-workflow-diagnostics code{display:block;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6;margin-top:4px;padding:6px 8px;border-radius:6px;background:var(--code-bg);color:var(--text-secondary);font-family:var(--font-mono,monospace);}
+
+@container (width < 520px){
+  .hbs-wf-col-model{display:none;}
+}
+@container (width < 380px){
+  .hbs-wf-col-tokens{display:none;}
+  .hbs-wf-col-status{flex-basis:84px;}
+}
+
+@keyframes hbs-workflow-pulse{0%,100%{opacity:1}50%{opacity:.42}}
+@media(prefers-reduced-motion:reduce){.hbs-workflow-card i[data-status="running"],.hbs-workflow-card i[data-status="waiting"]{animation:none}.hbs-workflow-card *{transition:none}}

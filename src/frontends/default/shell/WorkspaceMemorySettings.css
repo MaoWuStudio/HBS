@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.workspace-memory-settings { border-top: 1px solid var(--border-subtle); padding-top: 16px; display: flex; flex-direction: column; gap: 10px; min-inline-size: 0; }
+.workspace-memory-settings select { inline-size: 100%; min-inline-size: 0; font: inherit; font-size: 13px; padding: 7px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--surface-elevated); color: var(--text-secondary); }
+.workspace-memory-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-inline-size: 0; }
+.workspace-memory-setting-label { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; color: var(--text-primary); font-size: 13.5px; font-weight: 500; }
+.workspace-memory-tokens { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; font-size: 12px; font-weight: 400; color: var(--text-tertiary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.workspace-memory-switch { flex: none; width: 40px; height: 22px; padding: 2px; border: none; border-radius: 999px; background: var(--disabled); display: flex; align-items: center; justify-content: flex-start; cursor: pointer; }
+.workspace-memory-switch span { flex: none; width: 18px; height: 18px; background: var(--accent-contrast); border-radius: 50%; box-shadow: var(--shadow); }
+.workspace-memory-switch[aria-checked="true"] { background: var(--accent); justify-content: flex-end; }
+.workspace-memory-settings button:disabled { opacity: .5; cursor: default; }
+.workspace-memory-settings button:focus-visible, .workspace-memory-settings select:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.workspace-memory-open { display: inline-flex; align-items: center; padding: 4px 0; border: none; background: transparent; color: var(--accent); font-size: 13px; cursor: pointer; }
+.workspace-memory-open:not(:disabled):hover { text-decoration: underline; }
+.workspace-memory-error { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--danger); overflow-wrap: anywhere; }
+.workspace-memory-error span { flex: 1; min-inline-size: 0; }
+.workspace-memory-error button { flex: none; background: transparent; border: none; color: inherit; cursor: pointer; }

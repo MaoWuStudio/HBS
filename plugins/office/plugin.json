@@ -1,0 +1,146 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "hbs.office",
+  "version": "0.5.0",
+  "description": "Word、Excel、PowerPoint、PDF 文件技能与独立运行依赖、公式重算、OCR 及渲染检查脚本。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "Office 文档",
+      "icon": "icon.svg",
+      "iconDark": "icon-dark.svg",
+      "i18n": {
+        "en-US": {
+          "displayName": "Office Documents",
+          "description": "Word, Excel, PowerPoint, and PDF skills with isolated runtime helpers, formula recalculation, OCR, and visual inspection scripts.",
+          "skillPresentation.word.displayName": "Word Document",
+          "skillPresentation.excel.displayName": "Excel Workbook",
+          "skillPresentation.powerpoint.displayName": "PowerPoint Presentation",
+          "skillPresentation.pdf.displayName": "PDF Document"
+        },
+        "zh-TW": {
+          "displayName": "Office 文件",
+          "description": "Word、Excel、PowerPoint、PDF 檔案技能與獨立執行相依套件、公式重算、OCR 及轉譯檢查指令碼。",
+          "skillPresentation.word.displayName": "Word 文件",
+          "skillPresentation.excel.displayName": "Excel 活頁簿",
+          "skillPresentation.powerpoint.displayName": "PowerPoint 簡報",
+          "skillPresentation.pdf.displayName": "PDF 文件"
+        },
+        "ja-JP": {
+          "displayName": "Office ドキュメント",
+          "description": "Word、Excel、PowerPoint、PDF スキルおよび独立ランタイム、数式再計算、OCR、視覚検査スクリプト。",
+          "skillPresentation.word.displayName": "Word 文書",
+          "skillPresentation.excel.displayName": "Excel ブック",
+          "skillPresentation.powerpoint.displayName": "PowerPoint プレゼンテーション",
+          "skillPresentation.pdf.displayName": "PDF 文書"
+        },
+        "ko-KR": {
+          "displayName": "Office 문서",
+          "description": "Word, Excel, PowerPoint, PDF 스킬과 격리 런타임, 수식 재계산, OCR 및 시각 검사 스크립트.",
+          "skillPresentation.word.displayName": "Word 문서",
+          "skillPresentation.excel.displayName": "Excel 통합 문서",
+          "skillPresentation.powerpoint.displayName": "PowerPoint 프레젠테이션",
+          "skillPresentation.pdf.displayName": "PDF 문서"
+        },
+        "fr-FR": {
+          "displayName": "Documents Office",
+          "description": "Compétences Word, Excel, PowerPoint et PDF avec runtime isolé, recalcul de formules, OCR et scripts de vérification.",
+          "skillPresentation.word.displayName": "Document Word",
+          "skillPresentation.excel.displayName": "Classeur Excel",
+          "skillPresentation.powerpoint.displayName": "Présentation PowerPoint",
+          "skillPresentation.pdf.displayName": "Document PDF"
+        },
+        "de-DE": {
+          "displayName": "Office-Dokumente",
+          "description": "Word-, Excel-, PowerPoint- und PDF-Skills mit isolierter Laufzeit, Formelneuberechnung, OCR und Prüfskripten.",
+          "skillPresentation.word.displayName": "Word-Dokument",
+          "skillPresentation.excel.displayName": "Excel-Arbeitsmappe",
+          "skillPresentation.powerpoint.displayName": "PowerPoint-Präsentation",
+          "skillPresentation.pdf.displayName": "PDF-Dokument"
+        },
+        "es-ES": {
+          "displayName": "Documentos Office",
+          "description": "Habilidades para Word, Excel, PowerPoint y PDF con entorno aislado, recálculo de fórmulas, OCR y verificación visual.",
+          "skillPresentation.word.displayName": "Documento Word",
+          "skillPresentation.excel.displayName": "Libro Excel",
+          "skillPresentation.powerpoint.displayName": "Presentación PowerPoint",
+          "skillPresentation.pdf.displayName": "Documento PDF"
+        },
+        "ru-RU": {
+          "displayName": "Документы Office",
+          "description": "Навыки для Word, Excel, PowerPoint и PDF с изолированной средой, пересчётом формул, OCR и визуальной проверкой.",
+          "skillPresentation.word.displayName": "Документ Word",
+          "skillPresentation.excel.displayName": "Книга Excel",
+          "skillPresentation.powerpoint.displayName": "Презентация PowerPoint",
+          "skillPresentation.pdf.displayName": "Документ PDF"
+        },
+        "pt-BR": {
+          "displayName": "Documentos Office",
+          "description": "Habilidades para Word, Excel, PowerPoint e PDF com ambiente isolado, recálculo de fórmulas, OCR e verificação visual.",
+          "skillPresentation.word.displayName": "Documento Word",
+          "skillPresentation.excel.displayName": "Pasta de trabalho Excel",
+          "skillPresentation.powerpoint.displayName": "Apresentação PowerPoint",
+          "skillPresentation.pdf.displayName": "Documento PDF"
+        },
+        "it-IT": {
+          "displayName": "Documenti Office",
+          "description": "Competenze per Word, Excel, PowerPoint e PDF con ambiente isolato, ricalcolo formule, OCR e verifica visiva.",
+          "skillPresentation.word.displayName": "Documento Word",
+          "skillPresentation.excel.displayName": "Cartella di lavoro Excel",
+          "skillPresentation.powerpoint.displayName": "Presentazione PowerPoint",
+          "skillPresentation.pdf.displayName": "Documento PDF"
+        }
+      },
+      "contributes": {
+        "skillPresentation": {
+          "word": {
+            "displayName": "Word 文档",
+            "defaultEnabled": true,
+            "slots": [
+              "chat.composer"
+            ],
+            "tags": [
+              "文档",
+              "Office"
+            ]
+          },
+          "excel": {
+            "displayName": "Excel 表格",
+            "defaultEnabled": true,
+            "slots": [
+              "chat.composer"
+            ],
+            "tags": [
+              "表格",
+              "Office"
+            ]
+          },
+          "powerpoint": {
+            "displayName": "PowerPoint 演示",
+            "defaultEnabled": true,
+            "slots": [
+              "chat.composer"
+            ],
+            "tags": [
+              "演示",
+              "Office"
+            ]
+          },
+          "pdf": {
+            "displayName": "PDF 文档",
+            "defaultEnabled": true,
+            "slots": [
+              "chat.composer"
+            ],
+            "tags": [
+              "PDF",
+              "文档",
+              "扫描件",
+              "OCR"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

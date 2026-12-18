@@ -1,0 +1,41 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-billing-diagnostics { display: inline-flex; }
+.hbs-billing-inspector {
+  color: var(--text-primary);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-pop);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 12px;
+  font-size: 13px;
+}
+.hbs-billing-inspector header, .hbs-billing-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hbs-billing-inspector header strong { flex: 1; }
+.hbs-billing-inspector code {
+  display: block;
+  padding: 10px;
+  margin-top: 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  background: var(--surface-2);
+}
+.hbs-billing-status { flex-wrap: wrap; justify-content: space-between; margin-top: 6px; }
+.hbs-billing-status > span { flex: 1 1 165px; }
+.hbs-google-billing-dialog .hbs-billing-inspector button { display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; }
+.hbs-google-billing-dialog .hbs-billing-diagnostics > button { padding: 4px 6px; border: 0; color: var(--accent); }
+.hbs-google-billing-dialog .hbs-billing-status { font-size: 12px; }
+.hbs-google-billing-dialog .hbs-field-info { border: 0; padding: 0; }
+.hbs-google-billing-dialog { overflow-wrap: anywhere; }
+.hbs-google-billing-actions > * { min-width: 0; max-width: 100%; }
+.hbs-google-billing-actions .hbs-field-info { flex-shrink: 0; }
+.hbs-channel__balance .hbs-billing-status { color: var(--text-secondary); line-height: 1.5; overflow-wrap: anywhere; }
+.hbs-channel__balance .hbs-channel__metric strong { font-size: 19px; }
+.hbs-channel__balance .hbs-channel__caption { overflow-wrap: anywhere; }

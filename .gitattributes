@@ -1,0 +1,46 @@
+* text=auto eol=lf
+
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.exe binary
+*.dll binary
+*.woff binary
+*.woff2 binary
+
+# Keep upstream notice bytes and hash-bound source records unchanged.
+/third_party/blocknote/** -text
+/third_party/elkjs/** -text
+/third_party/npm/** -text
+/third_party/sharp/** -text
+/third_party/canvas/** -text
+/third_party/fonts/** -text
+/third_party/collabora/** -text
+/third_party/zcode/** -text
+/third_party/opencode/** -text
+/third_party/windows-native/** -text
+
+# Keep upstream license text, integrity records and patch context byte-for-byte.
+# A single space is a required context marker in unified diffs.
+/LICENSE -whitespace
+/packages/harness-core/LICENSE -whitespace
+/native/bergamot-sidecar/*.patch -whitespace
+/third_party/bergamot/LICENSE -whitespace
+/third_party/bergamot/NATIVE-LICENSES.txt -whitespace
+/third_party/blocknote/**/manifest.json -whitespace
+/third_party/elkjs/EPL-1.0.html -whitespace
+/third_party/elkjs/GWT-COPYING -whitespace
+# The original format@0.2.2 Readme underlines "License" with seven equals signs.
+/third_party/npm/NOTICES.txt -whitespace conflict-marker-size=10
+/third_party/npm/supplemental/format-0.2.2/provenance.json -whitespace
+/third_party/npm/supplemental/format-0.2.2/UPSTREAM-Readme.md -whitespace conflict-marker-size=10
+/third_party/sharp/licenses/** -whitespace
+/third_party/sharp/README-sharp-win32-x64.md -whitespace

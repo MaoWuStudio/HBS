@@ -1,0 +1,65 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-capabilities {
+  container: capability-settings / inline-size;
+  font-size: 13px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  margin-block: 12px;
+}
+.hbs-capabilities:empty { display: none; }
+.hbs-scope-storage, .hbs-scope-caption { font-size: 12px; color: var(--text-tertiary); }
+.hbs-scope { display: flex; align-items: center; gap: 14px; padding: 5px 2px; min-height: 44px; border-bottom: 1px solid var(--border-subtle); }
+.hbs-scope > span { flex: 0 0 96px; font-size: 12px; color: var(--text-secondary); }
+.hbs-scope-trigger, .hbs-scope-popup button { display: flex; gap: 7px; padding: 6px; align-items: center; min-height: 32px; min-width: 0; text-align: start; color: var(--accent); font: inherit; border-radius: 7px; cursor: pointer; }
+.hbs-scope-popup { width: 284px; padding: 6px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--surface-elevated); color: var(--text-primary); box-shadow: var(--shadow-pop); font-size: 13px; }
+.hbs-scope-popup button { width: 100%; color: var(--text-primary); overflow-wrap: anywhere; }
+.hbs-scope-popup button[aria-pressed="true"] { color: var(--accent); }
+.hbs-scope-popup small { color: var(--text-tertiary); min-width: 0; }
+.hbs-scope-trigger svg, .hbs-scope-popup svg { flex: none; }
+.hbs-scope-popup button svg:last-child { margin-inline-start: auto; }
+.hbs-scope-caption { border-top: 1px solid var(--border-subtle); padding: 7px 6px 3px; margin-top: 3px; }
+.hbs-scope-trigger:hover, .hbs-scope-popup button:hover { background: var(--hover); }
+.hbs-scope-trigger:focus-visible, .hbs-scope-popup button:focus-visible { outline: 2px solid var(--accent); }
+.hbs-document-field :is(textarea, input) {
+  flex: 1; min-width: 0; width: 100%; border: none; border-radius: 0; background: transparent; color: var(--text-primary);
+  padding: 0; field-sizing: content; font: inherit; font-size: 13px; line-height: 1.7; resize: vertical; min-height: 22px;
+}
+.hbs-document-field :is(textarea, input):focus { outline: none; box-shadow: 0 1px var(--accent); }
+.hbs-document-field span { user-select: text; overflow-wrap: anywhere; }
+@container capability-settings (max-width: 360px) { .hbs-scope > span { flex-basis: 76px; } }
+.hbs-scope > span:first-child { display: inline-flex; align-items: center; gap: 5px; }
+.hbs-scope-trigger { max-width: 100%; }
+.hbs-scope-trigger > span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.hbs-scope-popup button:disabled { color: var(--text-tertiary); cursor: default; }
+.hbs-scope-popup { scroll-padding-block-end: 46px; }
+.hbs-choice-footer {
+  position: sticky; bottom: -6px; z-index: 1; display: flex; gap: 8px; align-items: center;
+  margin: 4px -6px -6px; padding: 4px 10px; background: var(--surface-elevated); border-top: 1px solid var(--border-subtle);
+}
+.hbs-timing-popup .hbs-choice-footer { justify-content: flex-end; }
+.hbs-choice-footer small { margin-inline-end:auto; }
+.hbs-choice-footer button { width:auto; color:var(--accent); }
+.hbs-timing-each { margin-inline-start:auto; }
+.hbs-timing-popup label { padding:4px 7px; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.hbs-timing select, .hbs-timing-popup select { max-width:100%; min-width:0; width:auto; border:0; font-size:13px; min-height:32px; color:var(--accent); background-color:transparent; }
+.hbs-timing-popup select { max-width:62%; }
+@container capability-settings (max-width: 380px) {
+  .hbs-timing { flex-wrap:wrap; gap:4px; }
+}.hbs-capabilities [role="alert"] { margin-block: 8px; color: var(--danger); }
+.hbs-capabilities-actions { display: flex; gap: 8px; justify-content: flex-end; padding-block-start: 12px; }
+.hbs-capabilities-actions button, .hbs-capabilities [role="alert"] button {
+  color: var(--text-secondary);
+  border-radius: 7px;
+  background: transparent;
+  padding-inline: 14px;
+  min-height: 32px;
+  font: inherit;
+  cursor: pointer;
+}
+.hbs-capabilities-actions button:hover { background: var(--hover); }
+.hbs-capabilities-actions button:last-child { background: var(--accent); color: var(--accent-contrast); }
+.hbs-capabilities [role="alert"] button { color: var(--accent); }
+.hbs-capabilities-actions button:disabled { cursor: default; opacity: .6; }
+@container capability-settings (max-width: 400px) {
+  .hbs-capabilities select { padding-inline-start: 5px; font-size: 12px; }
+}

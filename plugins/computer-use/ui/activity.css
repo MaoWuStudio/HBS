@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+:root {
+  --surface-1: #f8f9fb;
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --border-subtle: rgba(24, 24, 27, 0.1);
+  --danger: #dc2626;
+}
+body {
+  margin: 0;
+  padding: 16px;
+  font: 13px/1.55 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: var(--text-primary);
+  background: transparent;
+}
+* {
+  box-sizing: border-box;
+}
+.hbs-cu-activity {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.hbs-cu-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+}
+.hbs-cu-meta {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.hbs-cu-error {
+  color: var(--danger);
+}

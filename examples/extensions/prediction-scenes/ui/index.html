@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="scene.css">
+<main>
+  <h1>渡口来信</h1>
+  <nav aria-label="工作面" id="surface"></nav>
+  <section id="play">
+    <div role="group" aria-label="存档" id="saves"></div>
+    <div role="group" aria-label="角色" id="actors"></div>
+    <button id="restore">重新读档</button>
+  </section>
+  <p id="observation"></p>
+  <label for="draft">我的草稿</label>
+  <textarea id="draft" rows="3" placeholder="选择一句，或自己写下想说的话"></textarea>
+  <footer><button id="suggest" disabled>生成选项</button><span id="status" role="status"></span></footer>
+  <section id="options" aria-label="可选回复"></section>
+</main>
+<script type="module" src="scene.mjs"></script>
+</html>

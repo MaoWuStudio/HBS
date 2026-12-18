@@ -1,0 +1,85 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+  <title>鸿宝书浏览器伴侣</title>
+</head>
+<body>
+  <header class="hbs-header">
+    <div class="hbs-brand">
+      <span class="hbs-mark" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="9"></circle>
+          <path d="M16 8l-2.5 5.5L8 16l2.5-5.5Z"></path>
+        </svg>
+      </span>
+      <div class="hbs-brand-copy">
+        <h1>鸿宝书浏览器伴侣</h1>
+        <p class="hbs-status-pill" role="status" data-status data-tone="offline">正在检测…</p>
+      </div>
+    </div>
+    <div class="hbs-conn-actions">
+      <button type="button" class="hbs-btn-ghost" data-connect>重新连接</button>
+      <button type="button" class="hbs-btn-ghost is-danger" data-disconnect>断开</button>
+    </div>
+  </header>
+
+  <main class="hbs-body">
+    <section class="hbs-card" aria-label="当前标签页授权">
+      <div class="hbs-tab-preview">
+        <span class="hbs-tab-icon" data-active-icon aria-hidden="true">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="10"></circle>
+            <path d="M2 12h20"></path>
+            <path d="M12 2c-5.5 4.8-5.5 15.2 0 20 5.5-4.8 5.5-15.2 0-20Z"></path>
+          </svg>
+        </span>
+        <div class="hbs-tab-meta">
+          <strong class="hbs-tab-title" data-active-title>当前标签页</strong>
+          <small class="hbs-tab-host" data-active-host></small>
+        </div>
+      </div>
+
+      <label class="hbs-switch-row">
+        <span class="hbs-switch-copy">
+          <strong>允许鸿宝书访问此标签页</strong>
+          <small data-grant-hint>默认不读取未授权标签页</small>
+        </span>
+        <input class="hbs-switch" type="checkbox" role="switch" data-grant>
+      </label>
+
+      <div class="hbs-handoff-bar" data-handoff-bar hidden>
+        <span class="hbs-phase-text" data-phase-label>已授权待命</span>
+        <div class="hbs-handoff-actions">
+          <button type="button" class="hbs-btn-sm" data-pause>暂停</button>
+          <button type="button" class="hbs-btn-sm is-primary" data-takeover>接管控制权</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="hbs-card" aria-label="新建受控标签页设置">
+      <label class="hbs-switch-row">
+        <span class="hbs-switch-copy">
+          <strong>允许在此浏览器新建受控标签页</strong>
+          <small>允许助手在需要时打开新网页并自动纳入受控范围</small>
+        </span>
+        <input class="hbs-switch" type="checkbox" role="switch" data-allow-new>
+      </label>
+    </section>
+
+    <section class="hbs-card hbs-list-card" aria-label="已授权标签页列表">
+      <div class="hbs-list-head">
+        <h2>已授权标签页</h2>
+        <output class="hbs-count-pill" data-count>0</output>
+      </div>
+      <div class="hbs-granted-list" data-granted-list>
+        <p class="hbs-empty">尚未授权任何标签页</p>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

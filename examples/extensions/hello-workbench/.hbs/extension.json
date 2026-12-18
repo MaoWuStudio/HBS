@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "community.hello-workbench",
+  "name": "便笺工作台示例",
+  "version": "1.0.0",
+  "description": "一个通过本地目录安装的扩展：原生入口、独立页面、设置、主题与持久便笺。",
+  "contributes": {
+    "actions": [
+      {
+        "id": "open-notebook",
+        "label": "我的便笺",
+        "placement": "context-bar",
+        "command": { "type": "open-app", "appId": "notebook" }
+      },
+      {
+        "id": "draft-request",
+        "label": "整理一份便笺",
+        "placement": "composer-menu",
+        "command": { "type": "insert-draft", "text": "请帮我把下面的内容整理成便笺：\n" }
+      }
+    ],
+    "apps": [
+      { "id": "notebook", "title": "我的便笺", "entry": "app/index.html", "placement": "page" }
+    ],
+    "settings": [
+      { "id": "greeting", "label": "便笺欢迎语", "description": "在重新打开便笺页面时使用。", "type": "string", "default": "留下一点想法" }
+    ],
+    "themes": [
+      { "id": "warm-paper", "label": "暖纸", "baseTheme": "paper", "tokens": { "--surface-1": "#fcfbf6", "--surface-2": "#f3f1e7" } }
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+HBS Harness Core
+Copyright (c) 2026 Maowu Studio and HBS contributors.
+
+Individual contributors retain copyright in their contributions. HBS original
+source code and documentation are offered under the Mozilla Public License,
+v. 2.0, unless separately licensed as described in LICENSING.md. The following
+notice applies to that original source material:
+
+This Source Code Form is subject to the terms of the Mozilla Public License,
+v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain
+one at https://mozilla.org/MPL/2.0/.
+
+Preferred TypeScript source is included in src/, with the TypeScript build
+configurations. See LICENSING.md for source availability and license scope.
+
+The model compactor retains prompt text from OpenAI Codex, an Apache-2.0 project.
+See third_party/openai-codex/SOURCE.md, LICENSE and NOTICE for its source and
+applicable attribution. HBS licensing does not replace the original license
+or notices for that material.

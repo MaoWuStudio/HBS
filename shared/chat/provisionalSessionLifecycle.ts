@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: MPL-2.0
+export const PROVISIONAL_SESSION_METADATA_KEY = 'rendererProvisionalSessionV1' as const
+
+export interface ProvisionalSessionMetadata {
+  readonly schemaVersion: 1
+  readonly kind: 'empty_chat_draft'
+  readonly ownerToken: string
+  readonly createdAt: number
+}
+
+export interface AbortProvisionalSessionInput {
+  readonly sessionId: string
+  readonly ownerToken: string
+}
+
+export interface FinalizeDraftSessionInput {
+  readonly sessionId: string
+  readonly title: string
+  readonly updatedAt: number
+  readonly metadata: Record<string, unknown> | null
+}
+
+export type AbortProvisionalSessionResult = Readonly<{
+  aborted: boolean
+  reason: 'aborted' | 'missing' | 'token_mismatch' | 'adopted'
+}>
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+export function readProvisionalSessionMetadata(
+  metadata: Record<string, unknown> | null | undefined,
+): ProvisionalSessionMetadata | null {
+  const value = metadata?.[PROVISIONAL_SESSION_METADATA_KEY]
+  if (!isRecord(value)) return null
+  if (
+    value.schemaVersion !== 1
+    || value.kind !== 'empty_chat_draft'
+    || typeof value.ownerToken !== 'string'
+    || !value.ownerToken.trim()
+    || typeof value.createdAt !== 'number'
+    || !Number.isFinite(value.createdAt)
+  ) {
+    return null
+  }
+  return {
+    schemaVersion: 1,
+    kind: 'empty_chat_draft',
+    ownerToken: value.ownerToken,
+    createdAt: value.createdAt,
+  }
+}
+
+/** A draft exists only while both the index and any loaded history are empty. */
+export function readSessionProvisionalMetadata(
+  session:
+    | Readonly<{
+        messageCount: number
+        provisionalDraft?: ProvisionalSessionMetadata
+        metadata?: Record<string, unknown> | null
+      }>
+    | null
+    | undefined,
+  loadedMessageCount = 0,
+): ProvisionalSessionMetadata | null {
+  if (!session || session.messageCount !== 0 || loadedMessageCount > 0) return null
+  if (session.provisionalDraft) return session.provisionalDraft
+  return readProvisionalSessionMetadata(session.metadata)
+}
+
+export function stripProvisionalSessionMetadata(
+  metadata: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | null {
+  if (!metadata) return null
+  const next = { ...metadata }
+  delete next[PROVISIONAL_SESSION_METADATA_KEY]
+  return Object.keys(next).length > 0 ? next : null
+}

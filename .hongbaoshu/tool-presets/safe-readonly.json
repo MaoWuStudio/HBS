@@ -1,0 +1,32 @@
+{
+  "id": "safe-readonly",
+  "kind": "tool-preset",
+  "schemaVersion": 1,
+  "version": "0.2.0",
+  "name": "Safe Readonly",
+  "description": "Workspace override for HongBaoShu. Keeps onboarding read-first with active repository lookup tools.",
+  "source": "local",
+  "scope": "workspace",
+  "enabled": true,
+  "tags": [
+    "workspace",
+    "readonly",
+    "hongbaoshu"
+  ],
+  "toolNames": [
+    "glob_files",
+    "search_files",
+    "list_files",
+    "file_read",
+    "ask_user_question",
+    "runtime.list_domains",
+    "runtime.get_status"
+  ],
+  "readOnly": true,
+  "workspaceConstraints": [
+    "within-current-workspace",
+    "prefer-docs-and-plans-first",
+    "no-write-operations",
+    "observe-before-write"
+  ]
+}

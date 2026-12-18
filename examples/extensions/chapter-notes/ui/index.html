@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>章节笔记</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="page.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1 data-en="Chapter notes">章节笔记</h1>
+      <button id="refresh" class="hbs-button" disabled data-en="Refresh">刷新</button>
+    </header>
+    <div class="row">
+      <label for="chapter" data-en="Chapter text">章节正文</label>
+      <small id="revision"></small>
+    </div>
+    <textarea id="chapter" class="hbs-input" rows="7" placeholder="粘贴本章的新版本"></textarea>
+    <div class="row">
+      <button id="event" class="hbs-button" data-variant="primary" disabled data-en="Update and run">更新并触发</button>
+      <button id="put" class="hbs-button" disabled data-en="Save only">仅保存</button>
+    </div>
+    <p id="notice" role="status"></p>
+    <div id="tasks"></div>
+  </main>
+  <template>
+    <section>
+      <header>
+        <h2></h2>
+        <button class="hbs-button run" data-en="Run now">立即运行</button>
+        <button class="hbs-button cancel" data-en="Cancel">取消执行</button>
+        <button class="hbs-button ack" data-en="Confirm receipt">确认领取</button>
+      </header>
+      <small class="status"></small>
+      <progress max="1" hidden></progress>
+      <p class="result"></p>
+    </section>
+  </template>
+</body>
+</html>

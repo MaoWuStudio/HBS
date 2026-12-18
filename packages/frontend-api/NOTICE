@@ -1,0 +1,10 @@
+HBS public frontend and plugin API
+Copyright (c) 2026 Maowu Studio and HBS contributors.
+
+Individual contributors retain copyright in their contributions.
+This package's HBS original code, interfaces and schemas are licensed under
+the Apache License, Version 2.0. See LICENSE.
+
+This package's permissive license does not relicense the HBS application,
+Harness Core, or any separately licensed third-party material, and does not
+grant HBS trademark or endorsement rights.

@@ -1,0 +1,32 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+:root { color-scheme: light dark; font: 13px/1.55 system-ui, sans-serif; color: #332e29; background: #f4f1eb; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 780px; margin: auto; padding: clamp(18px, 5vw, 42px); }
+.eyebrow { color: #a34e2b; letter-spacing: .16em; font-size: 10px; font-weight: 700; }
+h1 { margin: 9px 0; font-size: clamp(21px, 4vw, 30px); font-weight: 550; letter-spacing: -.04em; }
+h2 { font-size: 15px; margin: 0 0 16px; }
+header p, .hint, small { color: #7a736b; }
+.metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 26px 0 18px; }
+article, form { border: 1px solid #ded8ce; background: #fffcf7; border-radius: 14px; padding: 18px; }
+article span, article strong, article small { display: block; overflow-wrap: anywhere; }
+article span { font-size: 11px; }
+article strong { font-size: clamp(21px, 4vw, 32px); font-weight: 550; margin: 10px 0 5px; font-variant-numeric: tabular-nums; }
+label { display: block; margin: 10px 0 5px; }
+.automatic { display: flex; gap: 7px; align-items: center; margin-bottom: 18px; }
+input[type="number"] { width: 100%; padding: 10px 12px; background: transparent; color: inherit; border: 1px solid #d5cdc1; border-radius: 8px; font: inherit; }
+input:disabled { opacity: .45; }
+footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+button { border: 1px solid #d5cdc1; border-radius: 8px; background: transparent; color: inherit; padding: 8px 13px; cursor: pointer; font: inherit; }
+.primary { background: #a34e2b; border-color: #a34e2b; color: #fff; }
+button:disabled { opacity: .5; cursor: default; }
+#status { min-height: 24px; overflow-wrap: anywhere; }
+#status[data-error="true"] { color: #bb402f; }
+@media (max-width: 360px) { .metrics { grid-template-columns: 1fr; } }
+@media (prefers-color-scheme: dark) {
+  :root { color: #e7e0d6; background: #24221f; }
+  article, form { background: #2c2925; border-color: #494239; }
+  header p, .hint, small { color: #b8afa3; }
+  button, input[type="number"] { border-color: #5d5146; }
+  .eyebrow { color: #df9c73; }
+}

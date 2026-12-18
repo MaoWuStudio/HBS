@@ -1,0 +1,138 @@
+{
+  "pythonVersion": "3.15.3",
+  "release": "20261211",
+  "targets": {
+    "linux-x64": {
+      "python": {
+        "filename": "cpython-3.15.3+20261211-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.15.3%2B20261211-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "sha256": "9df18f1211e53504f276e17c4f5a4d833ab1a7d18dc33ca61d26cdfeb8d1ded1"
+      },
+      "wheels": {
+        "pypdfium2": {
+          "version": "5.14.0",
+          "filename": "pypdfium2-5.14.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/4f/a3/c9cc797fc8bdfb8f37b9b0f8b9d02a5fc196b2015f408d53624cab5b0519/pypdfium2-5.14.0-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+          "sha256": "11f281613fa22313d9c7ab89947665e84eccf8ebe40e1198a84a88352305648d"
+        },
+        "Pillow": {
+          "version": "13.0.0",
+          "filename": "pillow-13.0.0-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/85/11/e46fa0bcc0fc117f1eacc206b3d51f04d583fab328b4b740672d0438d83f/pillow-13.0.0-cp315-cp315-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+          "sha256": "8f36aa77f74b14a2103622b196402c71330e4e7cf4122ee45c854e9a01e0eecf"
+        },
+        "lxml": {
+          "version": "6.1.3",
+          "filename": "lxml-6.1.3-cp315-cp315-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/70/c5/b71ffb289b15e2642e2a3cf6d468c44da39ea119061a99e5b05e3d10f217/lxml-6.1.3-cp315-cp315-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
+          "sha256": "73fc05988ed20809450474ba760a87c8ad4e455fc09783c02195e56ec634b41a"
+        },
+        "pycryptodome": {
+          "version": "4.1.0",
+          "filename": "pycryptodome-4.1.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/f1/e8/1cb605e85932085902ee5156c9af0ec6ac08122063fbdc1d5cb7c02ad2aa/pycryptodome-4.1.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+          "sha256": "f282f3f30725e4889a70543efeaa1ad67f8ca52329aa3b5fa1cd2575dc8c3cfc"
+        }
+      }
+    },
+    "linux-arm64": {
+      "python": {
+        "filename": "cpython-3.15.3+20261211-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.15.3%2B20261211-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz",
+        "sha256": "a2d8699488b6f03face872573a678039f2cf71c87261fe22cbeba82fecf72f27"
+      },
+      "wheels": {
+        "pypdfium2": {
+          "version": "5.14.0",
+          "filename": "pypdfium2-5.14.0-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/92/b4/0c31aa51887cd6cd032191dfe010a6d01ed43cf03204cfbd2184ebe4b715/pypdfium2-5.14.0-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+          "sha256": "f1b696e6901e16f114a2ec6332e5e3f8f5033a901614ead28499ab18ca6024f5"
+        },
+        "Pillow": {
+          "version": "13.0.0",
+          "filename": "pillow-13.0.0-cp315-cp315-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/1e/d0/c0ff25bb0427ec70f32aac995453321fc3c4494a46c7292ff02d9d260b04/pillow-13.0.0-cp315-cp315-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+          "sha256": "4f8db54177035a2b5f717f94475b74907e12a96dc74f6d487f3966b0a4694071"
+        },
+        "lxml": {
+          "version": "6.1.3",
+          "filename": "lxml-6.1.3-cp315-cp315-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/52/09/0b30084e9eb1c546a4be3d9c56df70058d116b1a320400a59b0f7da87bf0/lxml-6.1.3-cp315-cp315-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl",
+          "sha256": "2e01125896585139453cab8cb235893644d8815d7509520da95ae3ee8d1c1f79"
+        },
+        "pycryptodome": {
+          "version": "4.1.0",
+          "filename": "pycryptodome-4.1.0-cp39-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/f0/06/826fbd10bfa1e36209c34e167604a2a293526460c578de3d2a11b88af20b/pycryptodome-4.1.0-cp39-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl",
+          "sha256": "993bedeb0b375f2a2668cfe1670497f97dded0c057fb389e6a991db3ff954207"
+        }
+      }
+    },
+    "darwin-x64": {
+      "python": {
+        "filename": "cpython-3.15.3+20261211-x86_64-apple-darwin-install_only_stripped.tar.gz",
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.15.3%2B20261211-x86_64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "e179ebf3a1bcf9a3a127172c1a38921932855be6100565b14b635d38aa822fd5"
+      },
+      "wheels": {
+        "pypdfium2": {
+          "version": "5.14.0",
+          "filename": "pypdfium2-5.14.0-py3-none-macosx_13_0_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/a6/11/b720097b01fa0874854f2f6669cbea4e4ea4e075769687714fac64d68964/pypdfium2-5.14.0-py3-none-macosx_13_0_x86_64.whl",
+          "sha256": "e4e203ea9710fd00e5448edb6f1615dc8587035357f75f40b432dde0c33e8da1"
+        },
+        "Pillow": {
+          "version": "13.0.0",
+          "filename": "pillow-13.0.0-cp315-cp315-macosx_10_15_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/ce/2b/00b5c3b401df538b5dbe311d3899730fae5ba1e21cb8b80a128887ac6747/pillow-13.0.0-cp315-cp315-macosx_10_15_x86_64.whl",
+          "sha256": "20722cd5375533ad754053363a80b8fb30c79d37930a6f7228030e237ce3bd5d"
+        },
+        "lxml": {
+          "version": "6.1.3",
+          "filename": "lxml-6.1.3-cp315-cp315-macosx_10_15_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/f2/51/2cdce3c65fa99a6195dd8fbd512d33407c1000ad99f63e0a285b63d7a8eb/lxml-6.1.3-cp315-cp315-macosx_10_15_x86_64.whl",
+          "sha256": "c581b1d68b3845fb86c6b2983e755b29bf001461c59fa411d2c26a911b6559a9"
+        },
+        "pycryptodome": {
+          "version": "4.1.0",
+          "filename": "pycryptodome-4.1.0-cp39-abi3-macosx_10_9_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/58/70/a99c16651841232fac6c4d8b44ac8fb9e97210fdd8f625bd28f1e230bfea/pycryptodome-4.1.0-cp39-abi3-macosx_10_9_x86_64.whl",
+          "sha256": "f7c39bbb1c0907a36e1baea1ee14ef5cc1eaadaea936017c3a125037581aa086"
+        }
+      }
+    },
+    "darwin-arm64": {
+      "python": {
+        "filename": "cpython-3.15.3+20261211-aarch64-apple-darwin-install_only_stripped.tar.gz",
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.15.3%2B20261211-aarch64-apple-darwin-install_only_stripped.tar.gz",
+        "sha256": "de308fcaed7217c60ca3c0c4cf8afc1f77c07fc929432100beb77b28b33d0a1b"
+      },
+      "wheels": {
+        "pypdfium2": {
+          "version": "5.14.0",
+          "filename": "pypdfium2-5.14.0-py3-none-macosx_13_0_arm64.whl",
+          "url": "https://files.pythonhosted.org/packages/d1/ea/14673bc9d8b7beeaa1eb46e9951b22543edaf2a4676c586e3b1e032ff6ee/pypdfium2-5.14.0-py3-none-macosx_13_0_arm64.whl",
+          "sha256": "2de384df66ba55fcaab0775f30f28ec1090af3dfa60276a07821efc96d993118"
+        },
+        "Pillow": {
+          "version": "13.0.0",
+          "filename": "pillow-13.0.0-cp315-cp315-macosx_11_0_arm64.whl",
+          "url": "https://files.pythonhosted.org/packages/72/f5/a6b0610f946e9b54ae888ba7ad29d6e2f8d9b11f69e212d70416b7186c09/pillow-13.0.0-cp315-cp315-macosx_11_0_arm64.whl",
+          "sha256": "04a63720f79e22fd54d897c233a68314c50ca0603360f54ce2bd5db8f0f43782"
+        },
+        "lxml": {
+          "version": "6.1.3",
+          "filename": "lxml-6.1.3-cp315-cp315-macosx_10_15_universal2.whl",
+          "url": "https://files.pythonhosted.org/packages/e1/8e/4614fcd65496054cfb7172662f3576a59200278739506433b8c241ea422a/lxml-6.1.3-cp315-cp315-macosx_10_15_universal2.whl",
+          "sha256": "6ea2f13dce778ca072ccee598bca46a092ce192e8fd907b6c1f0e52c800529a0"
+        },
+        "pycryptodome": {
+          "version": "4.1.0",
+          "filename": "pycryptodome-4.1.0-cp39-abi3-macosx_10_9_universal2.whl",
+          "url": "https://files.pythonhosted.org/packages/b6/c5/c7d1e949b3ad68e3009cb61f10a32433644b30c98546dabec443ad997e41/pycryptodome-4.1.0-cp39-abi3-macosx_10_9_universal2.whl",
+          "sha256": "1c3a054ab2552f25a941d6cd6380d9c0618ad0274f48773407b6bf5cd37bc90f"
+        }
+      }
+    }
+  }
+}

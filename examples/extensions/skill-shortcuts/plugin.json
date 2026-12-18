@@ -1,0 +1,27 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "shop-shortcuts",
+  "version": "1.0.0",
+  "description": "店铺工作面、技能快捷入口和插件内设置示例。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "店铺助手",
+      "contributes": {
+        "apps": [{
+          "id": "shop", "title": "上架检查", "placement": "workspace", "entry": "ui/index.html",
+          "requirements": [{ "capability": "uiEnvironmentV1", "access": "read" }, { "capability": "agentRuntimeV1", "access": "read-write", "scope": "extension" }]
+        }],
+        "actions": [{ "id": "open-shop", "placement": "activity-bar", "label": "店铺助手", "command": { "type": "open-app", "appId": "shop" } }],
+        "agentSurfaces": [{ "id": "shop", "skillSlots": ["shop-shortcuts.composer"] }],
+        "skillSlots": [{ "kind": "ui", "id": "shop-shortcuts.composer", "name": "输入器" }],
+        "skillPresentation": {
+          "check": { "displayName": "商品校对", "slots": ["shop-shortcuts.composer"] }
+        },
+        "capabilityManagement": [
+          { "kind": "skill", "id": "check", "availability": "plugin", "management": "plugin", "presentation": "plugin", "settingsApp": "shop" }
+        ]
+      }
+    }
+  }
+}

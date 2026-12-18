@@ -1,0 +1,96 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "model-picker",
+  "version": "1.0.0",
+  "description": "在独立工作面按角色选择模型，导入时只保留偏好条件。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "模型选择示例",
+      "contributes": {
+        "actions": [
+          {
+            "id": "plain",
+            "label": "宿主模型选择",
+            "placement": "activity-bar",
+            "command": {
+              "type": "open-app",
+              "appId": "plain"
+            }
+          },
+          {
+            "id": "custom",
+            "label": "自绘模型选择",
+            "placement": "activity-bar",
+            "command": {
+              "type": "open-app",
+              "appId": "custom"
+            }
+          }
+        ],
+        "apps": [
+          {
+            "id": "plain",
+            "title": "宿主模型选择",
+            "entry": "ui/index.html",
+            "placement": "workspace",
+            "requirements": [
+              {
+                "capability": "modelPickerV1",
+                "access": "request",
+                "purposes": [
+                  {
+                    "id": "dialogue",
+                    "label": "角色对话",
+                    "capabilities": [
+                      "chat"
+                    ]
+                  }
+                ]
+              },
+              {
+                "capability": "agentRuntimeV1",
+                "access": "read-write",
+                "scope": "extension"
+              },
+              {
+                "capability": "uiEnvironmentV1",
+                "access": "read"
+              }
+            ]
+          },
+          {
+            "id": "custom",
+            "title": "自绘模型选择",
+            "entry": "ui/index.html",
+            "placement": "workspace",
+            "requirements": [
+              {
+                "capability": "modelPickerV1",
+                "access": "read",
+                "purposes": [
+                  {
+                    "id": "dialogue",
+                    "label": "角色对话",
+                    "capabilities": [
+                      "chat"
+                    ]
+                  }
+                ]
+              },
+              {
+                "capability": "agentRuntimeV1",
+                "access": "read-write",
+                "scope": "extension"
+              },
+              {
+                "capability": "uiEnvironmentV1",
+                "access": "read"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

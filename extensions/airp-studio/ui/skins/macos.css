@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.device-shell,
+[data-os-skin="macos"] {
+  --device-background: #f5f4f1;
+  --device-surface: #ffffff;
+  --device-ink: #22201d;
+  --device-muted: #6c675e;
+  --device-border: rgba(34, 32, 29, 0.13);
+  --device-accent: #b0542f;
+  --device-radius: 14px;
+  --device-chrome-bg: #ece9e3;
+  --device-shadow: 0 14px 36px rgba(34, 28, 20, 0.14);
+  background: var(--device-background);
+  color: var(--device-ink);
+  border-radius: var(--device-radius);
+  border: 1px solid var(--device-border);
+  box-shadow: var(--device-shadow);
+}

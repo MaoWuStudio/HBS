@@ -1,0 +1,16 @@
+{
+  "name": "@hongbaoshu/video-timeline-compiler",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MPL-2.0",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --experimental-strip-types --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@hongbaoshu/video-contracts-store": "file:../contracts-store",
+    "zod": "4.6.7"
+  }
+}

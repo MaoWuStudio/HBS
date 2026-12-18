@@ -1,0 +1,28 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+dialog.prediction-review {
+  margin: auto; padding: 0; color: var(--text-primary); background: var(--surface-elevated);
+  width: min(480px, calc(100vw - 28px)); max-height: 84vh; overflow: auto; overscroll-behavior: contain;
+  font-size: 13px; line-height: 1.55; border-radius: 14px; border: 1px solid var(--border-subtle); box-shadow: var(--shadow);
+}
+.prediction-review::backdrop { background: rgb(0 0 0 / 26%); }
+.prediction-review > :is(header,section,footer) { padding: 12px 18px; overflow-wrap: anywhere; }
+.prediction-review > :is(header,section) { border-bottom: 1px solid var(--border-subtle); }
+.prediction-review :is(header,footer), .prediction-review-actions, .prediction-review-hint {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.prediction-review header { justify-content: space-between; font-size: 15px; }
+.prediction-review footer { justify-content: flex-end; }
+.prediction-review :is(p,ul) { margin: 5px 0; color: var(--text-secondary); }
+.prediction-review ul { padding-inline-start: 18px; }
+.prediction-review label { display: flex; align-items: center; gap: 6px; margin: 6px 0; min-width: 0; }
+.prediction-review select { flex: 1; min-width: 0; max-width: 70%; }
+.prediction-review input[type="number"] { width: 7em; }
+.prediction-review :is(footer,header,.prediction-review-actions) button, .prediction-review-hint button {
+  padding: 5px 10px; border-radius: 8px; color: inherit; text-align: center; cursor: pointer;
+}
+.prediction-review button:not(:disabled):hover, .prediction-review-hint button:hover { background: var(--surface-hover); }
+.prediction-review button.primary { color: var(--surface-elevated); background: var(--text-primary); }
+.prediction-review button.primary:not(:disabled):hover { background: var(--text-primary); opacity: .85; }
+.prediction-review button:disabled { opacity: .5; cursor: default; }
+.prediction-review-hint { color: var(--text-secondary); justify-content: center; font-size: 12px; }
+.prediction-review-hint button:first-child { flex-shrink: 1; min-width: 0; }

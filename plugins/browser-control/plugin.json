@@ -1,0 +1,38 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "hbs.browser-control",
+  "version": "0.1.0",
+  "description": "控制内置浏览器与独立无头浏览器，显示真实标签和操作状态。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "浏览器控制",
+      "icon": "icon.svg",
+      "iconDark": "icon-dark.svg",
+      "contributes": {
+        "skillPresentation": { "browser-control": { "displayName": "浏览器控制", "defaultEnabled": true } },
+        "apps": [{ "id": "activity", "title": "浏览器活动", "entry": "ui/activity.html", "placement": "surface" }],
+        "settings": [
+          {
+            "id": "showControlOverlay",
+            "label": "显示操控边框提示",
+            "description": "操控内置网页期间在页面四周显示跟随主题配色的边框与操作游标。",
+            "type": "boolean",
+            "default": true
+          },
+          {
+            "id": "lockControlledTabInput",
+            "label": "操控期间防误触锁定输入",
+            "description": "操控网页期间拦截误触点击与输入；暂停、等待登录/确认或按 Esc 时立即解除锁定。",
+            "type": "boolean",
+            "default": true
+          }
+        ],
+        "tools": [
+          { "id": "browser", "capability": "browserAutomationV1", "definition": "tools/browser.json", "mcpServer": "headless" },
+          { "id": "present-browser", "capability": "browserPresentationV1", "definition": "tools/present-browser.json" }
+        ]
+      }
+    }
+  }
+}

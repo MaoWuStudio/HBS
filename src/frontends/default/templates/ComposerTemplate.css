@@ -1,0 +1,103 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-composer-1:hover { background: var(--hover) !important; color: var(--text-secondary) !important; }
+.hbs-composer-2:hover { background: var(--hover) !important; color: var(--text-secondary) !important; }
+.hbs-composer-3:hover { background: var(--hover) !important; }
+.hbs-composer-4:hover { color: var(--text-primary) !important; }
+.hbs-composer-5:hover { text-decoration: underline !important; }
+.hbs-composer-6:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-composer-7:hover { color: var(--danger) !important; background: var(--hover) !important; }
+.hbs-composer-8:hover { border-color: var(--border-strong) !important; }
+.hbs-composer-9:hover { border-color: var(--border-strong) !important; }
+.hbs-composer-10:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-composer-11:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-composer-12:hover { background: var(--hover) !important; }
+.hbs-composer-13:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-composer-14:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-composer-15:hover { border-color: var(--danger) !important; color: var(--danger) !important; }
+.hbs-composer-16:hover { background: var(--hbs-composer-16-background) !important; }
+.hbs-composer-17:hover { background: var(--hover) !important; }
+.hbs-composer-18:hover { background: var(--hover) !important; }
+.hbs-composer-19:hover { background: var(--hover) !important; }
+.hbs-composer-20:hover { background: var(--hover) !important; }
+.hbs-composer { min-width: 0; container: hbs-composer / inline-size; }
+.hbs-composer-body { position: relative; min-width: 0; }
+.hbs-composer-editor { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; min-width: 0; }
+.hbs-composer-editor > textarea,
+.hbs-composer-editor > div:not(.hbs-command-input) > textarea,
+.hbs-composer-preview { grid-area: 1 / 1; min-width: 0; }
+.hbs-composer-corner { grid-area: 1 / 2; margin: 6px 6px 0 0; }
+.hbs-composer-corner:focus-within { opacity: 1 !important; pointer-events: auto !important; }
+.hbs-composer-16:disabled { cursor: default !important; box-shadow: none !important; }
+@media (forced-colors: active) {
+  .hbs-composer-16 { border: 1px solid ButtonText !important; }
+  .hbs-composer-ring-track { stroke: GrayText !important; }
+  .hbs-composer-ring-segment { stroke: Highlight !important; }
+  .hbs-composer-13[data-model-selection-needed]:not(:focus-visible) { outline: 1px solid Highlight; outline-offset: -1px; }
+}
+.hbs-composer-footer { flex-wrap: nowrap; min-width: 0; }
+.hbs-composer-footer-left { overflow: visible !important; }
+.hbs-composer-13[data-composer-chip="model"] { min-width: 28px; max-width: 200px; }
+.hbs-composer-13[data-model-selection-needed] {
+  position: relative;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 64%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root:not([data-hbs-theme="eink"]) .hbs-composer-13[data-model-selection-needed][aria-expanded="false"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    padding: 1.5px;
+    border-radius: inherit;
+    pointer-events: none;
+    background: linear-gradient(110deg, transparent 37%, var(--accent) 46%, color-mix(in srgb, var(--accent) 65%, white) 50%, var(--accent) 54%, transparent 63%) 100% 0 / 320% 100%;
+    mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    animation: hbs-composer-model-shimmer 3.8s ease-in-out infinite;
+  }
+}
+@keyframes hbs-composer-model-shimmer {
+  0%, 15% { background-position: 100% 0; }
+  58%, 100% { background-position: 0 0; }
+}
+.hbs-composer-13 > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hbs-composer-13 > svg { flex: none; }
+.hbs-composer-model-icon { display: none; }
+.hbs-composer-extra-controls { display: contents; }
+.hbs-composer-widget-controls { display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.hbs-composer-widget-controls:empty { display: none; }
+.hbs-composer-widget-controls > * { flex: none; }
+@container hbs-composer (max-width: 560px) {
+  .hbs-composer-extra-controls:not(:empty) { display: inline-flex; flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .hbs-composer-13[data-composer-chip="model"] { max-width: min(150px, 35cqw); }
+}
+@container hbs-composer (max-width: 440px) {
+  .hbs-composer-12[data-composer-chip="perm"] { width: 28px; padding: 0 !important; justify-content: center; }
+  .hbs-composer-12[data-composer-chip="perm"] > span,
+  .hbs-composer-12[data-composer-chip="perm"] > svg:last-child { display: none; }
+}
+@container hbs-composer (max-width: 320px) {
+  .hbs-composer-13[data-composer-chip="model"] { flex: none !important; width: 28px; padding: 0 !important; justify-content: center; }
+  .hbs-composer-13[data-composer-chip="model"] > span,
+  .hbs-composer-13[data-composer-chip="model"] > svg:not(.hbs-composer-model-icon) { display: none; }
+  .hbs-composer-model-icon { display: block; }
+  .hbs-composer-footer { gap: 2px !important; }
+}
+@container hbs-composer (max-width: 245px) {
+  .hbs-composer-footer { padding-inline: 5px !important; gap: 1.5px !important; }
+  .hbs-composer-11,
+  .hbs-composer-12[data-composer-chip="perm"],
+  .hbs-composer-13[data-composer-chip="model"],
+  .hbs-composer-14,
+  .hbs-composer-predict-trigger { width: 26px !important; height: 26px !important; }
+  .hbs-composer-15,
+  .hbs-composer-16 { width: 28px !important; height: 28px !important; }
+}
+
+.hbs-leading-command { display: inline-flex; align-items: center; gap: 4px; align-self: flex-start; margin: 11px 2px 0 11px; padding: 2px 6px; border-radius: 6px; background: transparent; color: var(--text-primary); font-size: var(--hbs-user-content-font-size, 13.5px); line-height: 1.6; max-width: 45%; user-select: none; cursor: text; transition: background-color 120ms ease; }
+.hbs-leading-command > svg { flex: none; color: var(--text-tertiary); transition: color 120ms ease; }
+.hbs-leading-command:hover { background: var(--hover); }
+.hbs-leading-command:hover > svg { color: var(--text-secondary); }
+.hbs-leading-command > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+.hbs-command-input { display: flex; align-items: flex-start; }
+.hbs-command-input > textarea { flex: 1; min-width: 0; }

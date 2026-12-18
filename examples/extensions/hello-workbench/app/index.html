@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>我的便笺</title>
+    <link rel="stylesheet" href="app.css">
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="mark.svg" width="48" height="48" alt="">
+        <p class="eyebrow">我的便笺</p>
+        <h1 id="greeting">留下一点想法</h1>
+        <p class="intro">写下值得记住的内容，关闭页面后仍会保留。</p>
+      </header>
+      <section class="notebook">
+        <label for="note">便笺内容</label>
+        <textarea id="note" placeholder="今天想到什么了？" disabled></textarea>
+        <footer>
+          <span id="status" role="status">正在读取便笺…</span>
+          <button id="save" type="button" disabled>保存便笺</button>
+        </footer>
+      </section>
+      <p class="hint">此页面只使用本扩展的便笺存储，不会发送对话消息。</p>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>

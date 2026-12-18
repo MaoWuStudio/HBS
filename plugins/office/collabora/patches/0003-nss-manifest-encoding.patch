@@ -1,0 +1,13 @@
+diff --git a/engine/external/nss/ExternalProject_nss.mk b/engine/external/nss/ExternalProject_nss.mk
+index 77d3e11ed..3da46b68f 100644
+--- a/engine/external/nss/ExternalProject_nss.mk
++++ b/engine/external/nss/ExternalProject_nss.mk
+@@ -95,7 +95,7 @@ $(call gb_ExternalProject_get_state_target,nss,build): \
+ 		&& root=$$(cygpath -u "$$("$$PYEXE" -c 'import os,sys;sys.stdout.write(os.path.realpath(sys.argv[1]))' "$$(cygpath -m ..)")") \
+ 		&& cd "$$root/nss" \
+ 		&& PATH="$(shell cygpath -u '$(SRCDIR)/external/gyp/bin'):$$(cygpath -u "$$(dirname '$(NINJA)')"):$$PATH" \
+-			GYPDIR='$(gb_UnpackedTarball_workdir)/gyp' \
++			PYTHONUTF8=1 GYPDIR='$(gb_UnpackedTarball_workdir)/gyp' \
+ 			VSPATH='$(VS_INSTALL_DIR)' \
+ 			GYP_MSVS_OVERRIDE_PATH='$(VS_INSTALL_DIR)' \
+ 			GYP_MSVS_VERSION='$(VS_YEAR)' \

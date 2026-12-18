@@ -1,0 +1,199 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      public_build:
+        description: 'Sign update metadata with Ed25519 (works without a Windows certificate)'
+        type: boolean
+        default: false
+      signed:
+        description: 'Also require Windows Authenticode signing (requires a certificate)'
+        type: boolean
+        default: false
+      publish_to_github:
+        description: 'Publish verified files to GitHub Releases (requires matching tag)'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  release-windows:
+    name: Build and verify Windows installer
+    # Bergamot needs the VS 2022 STL compatible with the runner's Clang 20.
+    runs-on: windows-2022
+    timeout-minutes: 60
+    outputs:
+      target: ${{ steps.settings.outputs.target }}
+      assets: ${{ steps.verify.outputs.assets }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Check distribution settings and release tag
+        id: settings
+        shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          PUBLIC_BUILD: ${{ inputs.public_build }}
+          SIGNED: ${{ inputs.signed }}
+          PUBLISH: ${{ inputs.publish_to_github }}
+          TARGET_REPO: ${{ vars.HBS_RELEASE_GITHUB_REPO }}
+          PRIVATE_REPO: ${{ github.event.repository.private }}
+          OFFICE_TAG: ${{ vars.HBS_OFFICE_RUNTIME_TAG }}
+        run: |
+          $pkg = Get-Content -Raw -Encoding UTF8 package.json | ConvertFrom-Json
+          $office = Get-Content -Raw -Encoding UTF8 plugins/office/runtime/collabora-lock.json | ConvertFrom-Json
+          if ($env:PUBLISH -eq 'true' -and $office.channel -eq 'snapshot') {
+            throw 'The Collabora Office snapshot is for testing only. Select a redistributable build before publishing.'
+          }
+          $expectedTag = "v$($pkg.version)"
+          if ($env:PUBLISH -eq 'true' -and $env:IS_TAG -ne 'true') { throw 'Select the matching version tag to publish.' }
+          if ($env:IS_TAG -eq 'true' -and $env:REF_NAME -cne $expectedTag) {
+            throw "Git tag '$($env:REF_NAME)' does not match package.json version '$($pkg.version)' (expected '$expectedTag'). Bump package.json version before tagging to prevent infinite update loops."
+          }
+          $mode = 'internal'
+          if ($env:PUBLIC_BUILD -eq 'true') {
+            $mode = if ($env:SIGNED -eq 'true') { 'dual' } else { 'public' }
+            if (!$env:TARGET_REPO -and $env:PRIVATE_REPO -eq 'false') { $env:TARGET_REPO = $env:GITHUB_REPOSITORY }
+          } elseif ($env:SIGNED -eq 'true' -or $env:PUBLISH -eq 'true') {
+            $mode = 'signed'
+          }
+          if ($mode -ne 'internal') {
+            if (!$env:TARGET_REPO) { throw 'Set HBS_RELEASE_GITHUB_REPO to a public owner/repo.' }
+            if (!$env:OFFICE_TAG) { throw 'Set HBS_OFFICE_RUNTIME_TAG to the release containing the locked Office component.' }
+            "HBS_RELEASE_GITHUB_REPO=$env:TARGET_REPO" >> $env:GITHUB_ENV
+            "target=$env:TARGET_REPO" >> $env:GITHUB_OUTPUT
+          }
+          "HBS_RELEASE_MODE=$mode" >> $env:GITHUB_ENV
+          "release_dir=release/$mode" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - run: npm ci --no-audit
+
+      - name: Derive the public update key
+        if: inputs.public_build
+        shell: pwsh
+        env:
+          HBS_UPDATE_PRIVATE_KEY: ${{ secrets.HBS_UPDATE_PRIVATE_KEY }}
+        run: |
+          $key = node scripts/build/windows-release.mjs --public-key
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "HBS_UPDATE_PUBLIC_KEY=$key" >> $env:GITHUB_ENV
+
+      - name: Stage the locked offline Office component from the source repository
+        if: vars.HBS_OFFICE_RUNTIME_TAG != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OFFICE_TAG: ${{ vars.HBS_OFFICE_RUNTIME_TAG }}
+        run: |
+          $lock = Get-Content -Raw -Encoding UTF8 plugins/office/runtime/collabora-lock.json | ConvertFrom-Json
+          $asset = $lock.architectures.x64
+          $file = $asset.filename
+          gh release download $env:OFFICE_TAG --repo $env:GITHUB_REPOSITORY --pattern $file --dir build/document-components
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ((Get-FileHash -LiteralPath (Join-Path 'build/document-components' $file) -Algorithm SHA256).Hash -ne $asset.sha256) {
+            throw 'Downloaded Collabora Office component does not match its lock.'
+          }
+
+      - name: Build Windows application
+        shell: pwsh
+        env:
+          HBS_BUILD_COMMIT: ${{ github.sha }}
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          npm run prebuild
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run build:app
+
+      - name: Package installer and update metadata
+        env:
+          WIN_CSC_LINK: ${{ (env.HBS_RELEASE_MODE == 'signed' || env.HBS_RELEASE_MODE == 'dual') && secrets.WIN_CSC_LINK || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ (env.HBS_RELEASE_MODE == 'signed' || env.HBS_RELEASE_MODE == 'dual') && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+        run: npm run package:windows
+
+      - name: Verify the package and sign the final update metadata
+        id: verify
+        env:
+          HBS_UPDATE_PRIVATE_KEY: ${{ inputs.public_build && secrets.HBS_UPDATE_PRIVATE_KEY || '' }}
+        run: npm run check:windows-release
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-release-artifacts
+          if-no-files-found: error
+          path: |
+            ${{ steps.settings.outputs.release_dir }}/*.exe
+            ${{ steps.settings.outputs.release_dir }}/*.exe.blockmap
+            ${{ steps.settings.outputs.release_dir }}/*.exe.sha256
+            ${{ steps.settings.outputs.release_dir }}/latest.yml
+            ${{ steps.settings.outputs.release_dir }}/beta.yml
+            ${{ steps.settings.outputs.release_dir }}/nightly.yml
+
+  publish-windows:
+    needs: release-windows
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_to_github && startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Download this run's verified files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name windows-release-artifacts --dir artifacts
+      - name: Verify downloaded release files
+        shell: pwsh
+        env:
+          EXPECTED_ASSETS: ${{ needs.release-windows.outputs.assets }}
+        run: |
+          $expected = $env:EXPECTED_ASSETS | ConvertFrom-Json -AsHashtable
+          $files = @(Get-ChildItem -LiteralPath artifacts -Force)
+          if ($expected.Count -ne 4 -or $files.Count -ne 4) { throw 'Expected exactly four verified release files.' }
+          foreach ($file in $files) {
+            if ($file.PSIsContainer -or $file.LinkType -or $expected.Keys -cnotcontains $file.Name) {
+              throw "Unexpected release file: $($file.Name)"
+            }
+            $actual = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+            if ($actual -ne $expected[$file.Name]) { throw "Release file checksum mismatch: $($file.Name)" }
+          }
+      - name: Publish verified binaries only
+        shell: pwsh
+        env:
+          HBS_RELEASE_GITHUB_REPO: ${{ needs.release-windows.outputs.target }}
+          EXPECTED_ASSETS: ${{ needs.release-windows.outputs.assets }}
+          GH_TOKEN: ${{ needs.release-windows.outputs.target == github.repository && github.token || secrets.HBS_RELEASE_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $visibility = gh repo view $env:HBS_RELEASE_GITHUB_REPO --json visibility --jq .visibility
+          if ($LASTEXITCODE -ne 0 -or $visibility -ne 'PUBLIC') { throw 'The update repository must be public.' }
+          $expected = $env:EXPECTED_ASSETS | ConvertFrom-Json -AsHashtable
+          $paths = @($expected.Keys | ForEach-Object { Join-Path 'artifacts' $_ })
+          $options = @()
+          if ($env:TAG.Contains('-')) { $options += '--prerelease' }
+          if ($env:HBS_RELEASE_GITHUB_REPO -eq $env:GITHUB_REPOSITORY) { $options += '--verify-tag' }
+          $archive = "https://github.com/$env:GITHUB_REPOSITORY/archive/refs/tags/$env:TAG.zip"
+          $source = "https://github.com/$env:GITHUB_REPOSITORY/blob/$env:TAG"
+          $notes = @"
+          鸿宝书（HBS）是一款免费开源的多模型 AI 桌面工作台，支持会话、文档预览、编程和工具调用。
+
+          下载 Windows x64 安装程序前，请核对版本并阅读 [Code signing policy]($source/docs/code-signing.md) 和[隐私说明]($source/docs/privacy.md)。下载后使用同名 .sha256 文件核对摘要。
+
+          [本版本源码 / Source code]($archive) · [第三方许可与对应源码 / Third-party notices and sources]($source/third_party/THIRD-PARTY-NOTICES.md)
+
+          HBS is a desktop AI workspace for chat, documents, coding and tools. See the [Code signing policy]($source/docs/code-signing.md) and [Privacy policy]($source/docs/privacy.md) before installing.
+          "@
+          gh release create $env:TAG --repo $env:HBS_RELEASE_GITHUB_REPO --title $env:TAG --notes $notes @options @paths

@@ -1,0 +1,30 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* One outside contour for the sidebar, conversation and dock. Interior panes
+   keep their vertical dividers without cutting separate notches into the top. */
+.hbs-shell-workspace {
+  --hbs-workspace-radius: 12px;
+  --hbs-pane-radius: 0px;
+  --hbs-pane-top-border: 0px;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  border-radius: var(--hbs-workspace-radius);
+  overflow: hidden;
+}
+
+/* The zoom animation temporarily leaves normal flow; it owns the same contour
+   until the final pane settles back inside the workspace. */
+.hbs-shell-workspace .hbs-zoom-motion[data-zoom] {
+  border-radius: var(--hbs-workspace-radius);
+  overflow: hidden;
+}
+
+.hbs-shell-workspace[data-sidebar-side="right"] :is([data-surface="chat"], [data-surface="knowledge"]) {
+  border-left-width: 0;
+}
+
+.hbs-shell-workspace[data-sidebar-side="right"] :is([data-surface="chat-sidebar"], [data-surface="knowledge-sidebar"]):not([data-closed]) {
+  border-left: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+}

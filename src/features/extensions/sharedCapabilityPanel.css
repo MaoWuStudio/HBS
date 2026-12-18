@@ -1,0 +1,101 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.cap-panel {
+  margin: 16px 0;
+  min-width: 0;
+  color: var(--text-primary);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.cap-panel .cap-heading {
+  font-weight: 550;
+  padding: 6px 0;
+  color: inherit;
+}
+.cap-panel .cap-heading[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.cap-panel .cap-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 8px 0;
+}
+.cap-panel .cap-line > :first-child {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.cap-panel .cap-item {
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+}
+.cap-panel summary {
+  cursor: pointer;
+}
+.cap-panel small,
+.cap-panel p {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.cap-panel input,
+.cap-panel textarea,
+.cap-panel select,
+.cap-panel pre {
+  font: inherit;
+  color: inherit;
+  box-sizing: border-box;
+  max-width: 100%;
+  background: var(--surface-2);
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.cap-panel pre,
+.cap-panel textarea {
+  display: block;
+  font-family: var(--font-mono, monospace);
+  width: 100%;
+  margin: 8px 0;
+  resize: vertical;
+  white-space: pre-wrap;
+  overflow: auto;
+  max-height: 38vh;
+}
+.cap-panel button:not(.hbs-select-label) {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  font-size: 13px;
+  border-radius: 6px;
+  padding: 5px 8px;
+  max-width: 100%;
+}
+.cap-panel button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.cap-panel button:hover:enabled {
+  background-color: var(--surface-2);
+}
+.cap-panel button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--selected);
+}
+.cap-panel .cap-switch {
+  color: var(--text-secondary);
+}
+.cap-panel .cap-switch::before {
+  content: '';
+  width: 24px;
+  height: 14px;
+  border-radius: 100px;
+  background: radial-gradient(circle at 7px, white 4px, transparent 5px), var(--text-tertiary);
+}
+.cap-panel .cap-switch[aria-checked='true']::before {
+  background: radial-gradient(circle at 17px, white 4px, transparent 5px), var(--accent);
+}
+.cap-panel [role='status']:not(:empty) {
+  color: var(--accent);
+  padding-block: 8px;
+}

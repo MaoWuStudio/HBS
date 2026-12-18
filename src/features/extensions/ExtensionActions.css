@@ -1,0 +1,15 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.prototype-extension-action:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+
+.extension-quick-anchor { display: inline-flex; flex: none; }
+.extension-quick-menu { position: fixed; z-index: 10000; width: 230px; max-height: calc(100dvh - 8px); overflow: auto; padding: 4px; background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: 10px; box-shadow: 0 4px 18px #0002; }
+.extension-quick-menu button { width: 100%; display: flex; align-items: center; justify-content: space-between; text-align: start; padding: 6px 9px; border-radius: 6px; }
+.extension-quick-menu button:hover, .extension-quick-menu button:focus-visible { background: var(--selected); }
+.extension-quick-menu small { display: block; color: var(--text-secondary); }
+.extension-quick-menu b { font-size: 11px; color: var(--accent); }
+.extension-quick-menu [data-tone=warning] b {color:var(--warning)}
+.extension-quick-menu [data-tone=success] b {color:var(--success)}
+
+.extension-quick-anchor:has(> [role="menuitem"]) { width:100%;display:flex }
+.extension-quick-menu[popover]{margin:0;inset:auto;max-width:calc(100vw - 8px);overflow-wrap:anywhere}
+.extension-quick-menu button span {min-width:0}

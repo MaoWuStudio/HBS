@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* 顶栏那 8 条（-1…-8）随「Files 顶栏」一起去掉了：两种形态现在共用 WorkbenchPanelFileRow，hover 规则在 WorkbenchDockTemplate.css（PROMPT-W5轮）。 */
+.hbs-filespage-9:hover { background: var(--hover) !important; color: var(--text-tertiary) !important; }
+.hbs-filespage-10:hover { background: var(--accent-hover) !important; }
+.hbs-filespage-11:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-filespage-12:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-filespage-13:hover { background: var(--accent-hover) !important; }
+.hbs-filespage-14:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-filespage-15:hover { color: var(--text-primary) !important; }
+.hbs-filespage-16:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-filespage-17:hover { border-color: var(--border-strong) !important; }
+.hbs-filespage-18:hover { background: var(--hover) !important; color: var(--text-primary) !important; }

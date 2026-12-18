@@ -1,0 +1,556 @@
+// SPDX-License-Identifier: MPL-2.0
+import { listenOnFetchLoopback } from '../testing/fetch-loopback-server'
+import { mkdirSync, mkdtempSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import path from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+const electronNetFetch = vi.hoisted(() => vi.fn<typeof fetch>())
+
+vi.mock('electron', async () => (
+  await import('../../../test-support/electron-mock')
+).createElectronMock({
+  net: { fetch: (...args: Parameters<typeof fetch>) => electronNetFetch(...args) },
+}).electronMock)
+
+import { capabilityPlan, parseAuxiliarySettings, resolveAuxiliaryPlan } from '@shared/providers/auxiliaryRouting'
+import { decideModel, parseModelPolicy } from '@shared/providers/modelDirectory'
+import { type ProviderCatalogModel } from '@shared/providers/providerModelCatalog'
+import type { ProviderConfig } from '../../ai/types'
+import { resolveApiProviderConfig } from '../../chat/providers/api-provider-config'
+import type { ApiProviderConfig, AppConfig } from '../../config/config-store'
+import { preserveCapabilityRows, storedAuxiliarySettings } from '../../config/stored-capability-routes'
+import { guardAuxiliaryProvider } from '../auxiliary-admission'
+import { auxiliaryModels, auxiliaryPlan, inspectAuxiliaryTarget, originalPluginTarget } from '../auxiliary-models'
+import { extensionModelRoute } from '../../extensions/extension-agent-inference'
+import { modelRequestFetch } from '../protocol/host-fetch'
+import { withProviderRequestFailure } from '../protocol/provider-request-failure'
+import { createTestProviderConfig } from '../test-support'
+import { automaticProviderModel, decideProviderModel } from './model-admission'
+import { excludedDiscoveryCredentials, rankedAutomaticModels, readModelDirectory, resolveModelTier } from './model-directory'
+import { ModelFetcher } from './model-fetcher'
+import { ProviderModelCatalogService, installProviderModelCatalogService } from './provider-model-catalog'
+import { buildProviderModelSources } from './provider-model-catalog-sources'
+import { FileProviderModelCatalogStorage } from './provider-model-catalog-storage'
+
+describe('model directory policy and auxiliary routing', () => {
+  const provider = 'api_lab'
+  const baseUrl = 'http://127.0.0.1:23001/v1'
+  const model = (id: string, fields: Partial<ProviderCatalogModel> = {}): ProviderCatalogModel =>
+    ({ provider, id, displayName: id, supportsThinking: false, ...fields })
+  const config = (settings: ApiProviderConfig): AppConfig => ({ activeMode: 'api', providers: { [provider]: { baseUrl, ...settings } } })
+  const cleanup: Array<() => void> = []
+
+  function install(fetchModels: ConstructorParameters<typeof ProviderModelCatalogService>[0]['fetchModels']) {
+    const catalog = new ProviderModelCatalogService({ fetchModels })
+    cleanup.push(installProviderModelCatalogService(catalog))
+    return catalog
+  }
+
+  async function listen(server: Server) {
+    const address = await listenOnFetchLoopback(server)
+    cleanup.push(() => { server.closeAllConnections(); server.close() })
+    return 'http://127.0.0.1:' + address.port
+  }
+
+  afterEach(() => {
+    while (cleanup.length) cleanup.pop()!()
+  })
+
+  it('reuses one read per channel for voice settings and resolves automatic media in the background', async () => {
+    const { toModalitySettingsSnapshotDto } = await import('../../config/modality-settings')
+    const { voiceDestination } = await import('../../extensions/background-modality-routing')
+    const settings: ApiProviderConfig = { apiKey: 'fixture', modelPolicy: { selection: { preset: 'current' } } }
+    const app: AppConfig = { activeMode: 'api', providers: { openai: settings } }
+    const projectModels = vi.fn((_: string, _config: unknown, rows: ProviderCatalogModel[]) => rows)
+    const catalog = new ProviderModelCatalogService({
+      projectModels, fetchModels: async () => ['gpt-realtime-3-mini', 'gpt-realtime-3', 'gpt-transcribe'].map(id => model(id, { provider: 'openai' })),
+    })
+    cleanup.push(installProviderModelCatalogService(catalog))
+    await catalog.read('openai', buildProviderModelSources('openai', settings), { force: true })
+    projectModels.mockClear()
+    expect(toModalitySettingsSnapshotDto(app).voice?.automaticAvailability).toEqual({ tts: true, stt: true, live: true })
+    expect(projectModels).toHaveBeenCalledTimes(1)
+    expect(voiceDestination(app, 'tts')).toMatchObject({ provider: 'openai', model: 'gpt-realtime-3-mini', reason: undefined })
+    expect(voiceDestination(app, 'stt')).toMatchObject({ provider: 'openai', model: 'gpt-transcribe', reason: undefined })
+    settings.modelPolicy!.manualOnly = ['gpt-realtime-3-mini']
+    expect(toModalitySettingsSnapshotDto(app).voice?.automaticAvailability?.tts).toBe(false)
+    expect(voiceDestination(app, 'tts').reason).toBeTruthy()
+    expect(voiceDestination(app, 'tts', { provider: 'openai', modelId: 'gpt-realtime-3-mini' }).reason).toBeUndefined()
+  })
+
+  it('keeps reference-only rows out of a mixed subscription and separates per-key projection from discovery', async () => {
+    const settings: ApiProviderConfig = {
+      modelPolicy: { selection: { preset: 'current' } }, activeApiKeyId: 'A',
+      apiKeys: ['A', 'B'].map(id => ({ id, name: id, enabled: true, apiKey: 'fixture-' + id })),
+    }
+    const catalog = install(async (provider, source) => [
+      'gpt-6.2-sol', source.credentialIdentity === 'A' ? 'gpt-6.3-astra' : 'gpt-6-luna',
+    ].map(id => model(id, { provider })))
+    const read = () => catalog.snapshot('openai', buildProviderModelSources('openai', settings))
+    const a = await catalog.read('openai', buildProviderModelSources('openai', settings), { force: true })
+    expect(a.models.some(row => row.catalogSource === 'official_reference')).toBe(true)
+    const frozen = { ...settings, modelAllowlistMode: 'explicit' as const, modelAllowlist: ['gpt-realtime-2.1'] }
+    expect(decideProviderModel('openai', frozen, 'gpt-realtime-2.1', 'chat').reason).toBe('unsupported_capability')
+    expect(decideProviderModel('openai', frozen, 'gpt-realtime-2.1', 'live').available).toBe(true)
+    expect(a.enabledModelIds).toEqual(['gpt-6.2-sol', 'gpt-6.3-astra'])
+    expect(a.models.find(row => row.id === 'gpt-6-luna')?.incompleteScope).toBe(true)
+    expect(decideProviderModel('openai', settings, 'gpt-6.3-astra').automatic).toBe(true)
+    settings.activeApiKeyId = 'B'
+    expect(read().enabledModelIds).toEqual(['gpt-6-luna', 'gpt-6.2-sol'])
+    expect(decideProviderModel('openai', { ...settings, modelAllowlistMode: 'explicit', modelAllowlist: ['gpt-6.3-astra'] },
+      'gpt-6.3-astra').reason).toBe('credential_scope_mismatch')
+    for (const mode of ['round_robin', 'failover'] as const) {
+      settings.keyRotationMode = mode
+      expect(read().enabledModelIds).toEqual(['gpt-6.2-sol'])
+      expect(decideProviderModel('openai', { ...settings, modelAllowlistMode: 'explicit', modelAllowlist: ['gpt-6-luna'] },
+        'gpt-6-luna').reason).toBe('credential_scope_mismatch')
+    }
+  })
+
+  it('preserves an authorized dependency across refresh and restart, never reauthorizes a historical or excluded target', async () => {
+    const old = 'gpt-6.3-astra', next = 'gpt-6.4-astra', ignored = 'gpt-6.2-astra'
+    const settings: ApiProviderConfig = { apiKey: 'fixture', modelPolicy: { selection: { preset: 'current' } } }
+    const sources = buildProviderModelSources('openai', settings)
+    const folder = path.resolve('.tmp/test-artifacts')
+    mkdirSync(folder, { recursive: true })
+    const storage = new FileProviderModelCatalogStorage(mkdtempSync(path.join(folder, 'retained-')))
+    let ids = [old, ignored]
+    const make = () => new ProviderModelCatalogService({
+      storage, fetchModels: async () => ids.map(id => model(id, { provider: 'openai' })),
+      dependencies: () => [{ id: old, kinds: ['session', 'task', 'profile', 'plugin'] }, { id: ignored, kinds: ['profile'] }],
+    })
+    const catalog = make()
+    const read = () => catalog.read('openai', sources, { force: true })
+    expect((await read()).newModelIds).toEqual([])
+    ids.push(next)
+    expect(await read()).toMatchObject({ enabledModelIds: [old, next], newModelIds: [next], changes: { added: [next], removed: [] } })
+    expect((await read()).newModelIds).toEqual([])
+    const reopened = make()
+    const snapshot = reopened.snapshot('openai', sources)
+    expect(snapshot.enabledModelIds).toEqual([old, next])
+    expect(snapshot.models.find(row => row.id === old)?.retainedBy).toContain('plugin')
+    cleanup.push(installProviderModelCatalogService(reopened))
+    expect(decideProviderModel('openai', settings, old).available).toBe(true)
+    settings.modelPolicy!.selection!.excluded = [old]
+    expect(decideProviderModel('openai', settings, old).reason).toBe('model_not_allowed')
+    ids = [next]
+    await reopened.read('openai', sources, { force: true })
+    expect(reopened.snapshot('openai', sources).enabledModelIds).toEqual([next])
+  })
+
+  it('recomputes subscriptions on refresh, keeps discovery separate and rechecks execution without fetching', async () => {
+    const settings: ApiProviderConfig = {
+      apiKey: 'fixture', defaultModel: 'gpt-6.1-sol',
+      modelPolicy: parseModelPolicy({ selection: { preset: 'current', pinned: ['my-private'], excluded: ['gpt-6-luna'] } }),
+    }
+    let revision = 1
+    const fetchModels = vi.fn(async () => [
+      'gpt-6.1-sol', 'gpt-6-luna', 'gpt-6.2-astra', 'gpt-6.3-astra-healthcare', 'gpt-realtime-whisper',
+      'gpt-realtime-translate', 'gpt-live-transcribe', 'gpt-realtime-2.1-mini', 'gpt-realtime-2.1',
+      'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst',
+      ...(revision === 1 ? [] : ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-realtime-3', 'gpt-realtime-3-mini', 'gpt-image-2.7-flare']),
+    ].map(id => model(id, { provider: 'openai', modelVersion: String(revision) })))
+    const catalog = install(fetchModels)
+    const app: AppConfig = { activeMode: 'api', providers: { openai: settings } }
+    const read = () => catalog.read('openai', buildProviderModelSources('openai', settings), { force: true })
+    const first = await read()
+    expect(first.enabledModelIds).toEqual(expect.arrayContaining(['gpt-6.2-astra', 'my-private', 'gpt-6.1-sol',
+      'gpt-realtime-2.1', 'gpt-realtime-2.1-mini', 'gpt-image-2.6-flare', 'gpt-image-2.6-sunburst']))
+    for (const id of ['gpt-realtime-translate', 'gpt-realtime-whisper', 'gpt-live-transcribe']) {
+      expect(first.models.find(row => row.id === id)?.capabilities).toEqual([])
+      expect(first.enabledModelIds).not.toContain(id)
+    }
+    const fixed = () => readModelDirectory(app).find(item => item.model === settings.defaultModel)!
+    const saved = fixed()
+    revision++
+    const next = await read()
+    expect(next.dynamicSelection).toBe(true)
+    expect(automaticProviderModel('openai', settings, 'live', 'gpt-realtime-2.1')).toBe('gpt-realtime-3')
+    expect(automaticProviderModel('openai', settings, 'tts', 'gpt-realtime-2.1-mini')).toBe('gpt-realtime-3-mini')
+    expect(automaticProviderModel('openai', settings, 'image', 'gpt-image-2.6-flare')).toBe('gpt-image-2.7-flare')
+    expect(next.enabledModelIds).toEqual(expect.arrayContaining(['my-private', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gpt-6.3-astra']))
+    for (const id of ['gpt-6-luna', 'gpt-6.2-astra', 'gpt-6.3-astra-healthcare']) {
+      expect(next.models.find(row => row.id === id)?.catalogDefaultEnabled).toBe(false)
+      expect(readModelDirectory(app).some(row => row.model === id)).toBe(false)
+      expect(resolveApiProviderConfig('openai', id, app)).toBeNull()
+    }
+    expect(fixed().identity).not.toBe(saved.identity)
+    expect(fixed().targetId).toBe(saved.targetId)
+    expect(decideProviderModel('openai', settings, 'arbitrary')).toMatchObject({ reason: 'model_not_allowed' })
+    expect(decideProviderModel('openai', settings, 'gpt-6.3-astra').available).toBe(true)
+    expect(rankedAutomaticModels(app, readModelDirectory(app).reverse())[0]?.model).toBe('gpt-6.1-sol')
+    settings.modelPolicy!.selection!.excluded!.push('gpt-6.1-sol')
+    expect(resolveApiProviderConfig('openai', 'gpt-6.1-sol', app)).toBeNull()
+    expect(fetchModels).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps evidence per credential, matches common support and separates removal from a temporary 403', async () => {
+    const settings: ApiProviderConfig = {
+      baseUrl,
+      keyRotationMode: 'round_robin',
+      modelAllowlist: ['both', 'primary'],
+      apiKeys: ['one', 'two'].map(id => ({ id, name: id, apiKey: 'secret-' + id, enabled: true })),
+    }
+    let denied = false, removed = false
+    const fetchModels = vi.fn(async (_: string, source: { credentialIdentity?: string }) => {
+      if (source.credentialIdentity === 'one') {
+        if (denied) throw new Error('HTTP 403 secret-one')
+        return [model('both', { inputModalities: ['text', 'image'], maxOutputTokens: 900 }), ...removed ? [] : [model('primary')]]
+      }
+      return [model('both', { inputModalities: ['text'], maxOutputTokens: 500 })]
+    })
+    const catalog = install(fetchModels)
+    const read = () => catalog.read(provider, buildProviderModelSources(provider, settings), { force: true })
+    const snapshot = await read()
+    expect(snapshot.models[0].origins?.map(e => e.capabilities)).toEqual([['chat', 'vision'], ['chat']])
+    expect(snapshot.models[0].maxOutputTokens).toBeUndefined()
+    const pooled = readModelDirectory(config(settings))
+    expect(pooled[0]).toMatchObject({ source: 'remote', capabilities: ['chat'], available: true })
+    expect(pooled[1].reason).toBe('credential_scope_mismatch')
+    const manual = { ...settings, activeApiKeyId: 'one', keyRotationMode: 'manual' as const }
+    const fixed = readModelDirectory(config(manual))
+    expect(fixed[0].capabilities).toContain('vision')
+    expect(fixed[0].identity).not.toBe(pooled[0].identity)
+    expect(fixed[1].available).toBe(true)
+    expect(fetchModels).toHaveBeenCalledTimes(2)
+    denied = true
+    const stale = await read()
+    expect(stale.status).toBe('stale')
+    expect(stale.models[1].availability).toBe('stale')
+    expect(JSON.stringify(stale)).not.toContain('secret-one')
+    expect(readModelDirectory(config(manual))[1]).toMatchObject({ available: true, automatic: false })
+    expect(decideProviderModel(provider, manual, 'primary')).toMatchObject({ available: true, automatic: false })
+    denied = false
+    removed = true
+    expect((await read()).models[1].availability).toBe('removed')
+    expect(readModelDirectory(config(manual))[1].reason).toBe('model_removed')
+    expect(decideProviderModel(provider, manual, 'primary')).toMatchObject({ available: false, reason: 'model_removed' })
+    expect(resolveApiProviderConfig(provider, 'primary', config(manual))).toBeNull()
+    expect(decideProviderModel(provider, { ...manual, modelAllowlist: ['private'] }, 'private').available).toBe(true)
+    removed = false
+    await read()
+    expect(readModelDirectory(config(manual))[1].available).toBe(true)
+  })
+
+  it('isolates a cold 403 without treating a lone denied login as an inactive subscription', async () => {
+    const settings: ApiProviderConfig = {
+      baseUrl,
+      keyRotationMode: 'failover',
+      modelAllowlist: ['both'],
+      apiKeys: ['one', 'two'].map(id => ({ id, name: id, apiKey: 'secret-' + id })),
+    }
+    const catalog = install(async (_provider, source) => {
+      if (source.credentialIdentity === 'one') throw new Error('HTTP 403')
+      return [model('both', { capabilities: ['chat'] })]
+    })
+    const all = buildProviderModelSources(provider, settings)
+    const snapshot = await catalog.read(provider, all, { force: true })
+    expect(snapshot.status).toBe('stale')
+    expect(excludedDiscoveryCredentials(provider, settings)).toEqual(['one'])
+    expect(readModelDirectory(config(settings))[0].available).toBe(true)
+    const single = { ...settings, apiKeys: settings.apiKeys?.slice(0, 1) }
+    expect(excludedDiscoveryCredentials(provider, single)).toEqual([])
+    expect(readModelDirectory(config(single))[0].available).toBe(true)
+    expect(single.modelAllowlist).toEqual(['both'])
+  })
+
+  it('publishes native Ollama chat tags, keeps the compatible catalog separate and treats cloud aliases as manual remote targets', async () => {
+    const settings: ApiProviderConfig = {
+      baseUrl, localRuntime: { engine: 'ollama', startup: 'connect' },
+      modelPolicy: { hidden: ['small:latest'], autoInclude: { families: ['lab-'] } },
+    }
+    const files = [
+      { name: 'small:latest' }, { name: 'nomic-embed-text:latest' },
+      { name: 'alias:7b', remote_host: 'https://private.invalid', remote_model: 'larger-model' },
+      { name: 'large:cloud' },
+    ]
+    const send = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+      if (String(url) === baseUrl.replace('/v1', '/api/tags')) return Response.json({ models: files })
+      if (String(url) === baseUrl + '/models') return Response.json({ data: [{ id: 'compatible-model' }] })
+      return new Response(null, { status: 404 })
+    })
+    cleanup.push(() => send.mockRestore())
+    const fetcher = new ModelFetcher({ maintainedCatalog: null })
+    const folder = path.resolve('.tmp/test-artifacts')
+    mkdirSync(folder, { recursive: true })
+    const disk = new FileProviderModelCatalogStorage(mkdtempSync(path.join(folder, 'ollama-catalog-')))
+    const create = () => new ProviderModelCatalogService({
+      fetchModels: (name, input) => fetcher.fetchProviderCatalog(name, input),
+      projectModels: (name, input, rows) => fetcher.projectProviderCatalog(name, input, rows),
+      storage: disk,
+    })
+    const catalog = create()
+    cleanup.push(installProviderModelCatalogService(catalog))
+    const sources = buildProviderModelSources(provider, settings)
+    const compatible = buildProviderModelSources(provider, { baseUrl, localRuntime: { engine: 'compatible', startup: 'connect' } })
+    expect((await catalog.read(provider, compatible, { force: true })).enabledModelIds).toEqual([])
+    expect(catalog.snapshot(provider, sources).models).toEqual([])
+    const first = await catalog.read(provider, sources, { force: true })
+    expect(first.defaultModelIds).toEqual(['small:latest', 'alias:7b', 'large:cloud'])
+    expect(first.enabledModelIds).toEqual(first.defaultModelIds)
+    expect(JSON.stringify(first)).not.toContain('private.invalid')
+    expect(readModelDirectory(config(settings))).toMatchObject([
+      { model: 'small:latest', source: 'local', visible: false },
+      { model: 'alias:7b', source: 'remote', visible: true, automatic: false },
+      { model: 'large:cloud', source: 'remote', visible: true, automatic: false },
+    ])
+    expect(inspectAuxiliaryTarget(config(settings), { provider, modelId: 'alias:7b' }, true).reason).toBe('local_only')
+    files.push({ name: 'downloaded:latest' })
+    const updated = await catalog.read(provider, sources, { force: true })
+    expect(updated.enabledModelIds).toContain('downloaded:latest')
+    expect(updated.models.find(row => row.id === 'downloaded:latest')?.catalogDefaultEnabled).toBe(true)
+    const manual = { ...settings, modelAllowlistMode: 'explicit' as const, modelAllowlist: ['downloaded:latest'] }
+    expect(readModelDirectory(config(manual)).map(row => row.model)).toEqual(['downloaded:latest'])
+    expect(readModelDirectory(config({ ...manual, modelAllowlist: [] }))).toEqual([])
+    expect(readModelDirectory(config({ ...settings, modelPolicy: { hidden: [] } }))[0]?.visible).toBe(true)
+    const restored = create()
+    expect(restored.snapshot(provider, compatible).models.map(row => row.id)).toEqual(['compatible-model'])
+    const cached = restored.snapshot(provider, sources)
+    expect(cached.models.find(row => row.id === 'alias:7b')?.ollamaCloud).toBe(true)
+    expect(cached.enabledModelIds).toEqual(updated.enabledModelIds)
+    expect(send).toHaveBeenCalledTimes(3)
+  })
+
+  it('rechecks native tags after downloads complete while an older forced inventory is in flight', async () => {
+    const settings: ApiProviderConfig = { baseUrl, localRuntime: { engine: 'ollama', startup: 'connect' } }
+    const sources = buildProviderModelSources(provider, settings)
+    let finish!: () => void
+    const transfer = new Promise<void>(resolve => { finish = resolve })
+    const fetchModels = vi.fn(async () => [model('downloaded:latest')]).mockImplementationOnce(async () => {
+      await transfer
+      return []
+    })
+    const catalog = install(fetchModels)
+    const refresh = () => catalog.read(provider, sources, { force: true })
+    const first = refresh()
+    await vi.waitFor(() => expect(fetchModels).toHaveBeenCalledTimes(1))
+    const completions = [refresh(), refresh()]
+    finish()
+    for (const snapshot of await Promise.all([first, ...completions])) {
+      expect(snapshot.enabledModelIds).toEqual(['downloaded:latest'])
+    }
+    expect(fetchModels).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps implicit rules out of restore defaults and never opts an explicit empty set in', async () => {
+    const policy = parseModelPolicy({ autoInclude: { capabilities: ['vision'], families: ['story-'], versions: ['r2'] } })
+    const settings = { defaultModel: 'saved', baseUrl, modelPolicy: policy }
+    const catalog = install(async () => [
+      model('art', { outputModalities: ['image'] }),
+      model('visual', { inputModalities: ['image'] }),
+      model('Story-a'),
+      model('versioned', { modelVersion: 'r2' }),
+      model('other'),
+      model('editable', { inputModalities: ['image'], outputModalities: ['image'] }),
+    ])
+    const snapshot = await catalog.read(provider, buildProviderModelSources(provider, settings), { force: true })
+    expect(snapshot.defaultModelIds).toEqual(['saved'])
+    expect(snapshot.enabledModelIds).toEqual(['visual', 'Story-a', 'versioned', 'saved'])
+    expect(snapshot.newModelIds).toEqual([])
+    expect(snapshot.models[0].capabilities).toEqual(['image'])
+    expect(snapshot.models[5].capabilities).toEqual(expect.arrayContaining(['image', 'image-edit']))
+    const empty = config({ ...settings, modelAllowlist: [], modelAllowlistMode: 'explicit' })
+    expect(readModelDirectory(empty).some(row => row.available)).toBe(false)
+    expect(resolveApiProviderConfig(provider, 'saved', empty)).toBeNull()
+    const restored = config({ ...settings, modelPolicy: {} })
+    expect(readModelDirectory(restored).filter(row => row.available).map(row => row.model)).toEqual(['saved'])
+  })
+
+  it('separates hidden fixed targets, manual-only selection, model tier and request budget', () => {
+    const settings = {
+      baseUrl,
+      modelAllowlist: ['x', 'y'],
+      maxTokens: 500,
+      modelPolicy: parseModelPolicy({
+        favorites: ['y'],
+        manualOnly: ['y'],
+        hidden: ['x'],
+        maxTokensByModel: { y: 800 },
+      }),
+    }
+    const app = {
+      ...config(settings),
+      auxiliaryRouting: parseAuxiliarySettings({ groups: [], tasks: {}, modelTiers: { fast: { provider, modelId: 'y' } } }),
+    }
+    expect(readModelDirectory(app)).toMatchObject([
+      { model: 'y', available: true, automatic: false, visible: true },
+      { model: 'x', available: true, visible: false },
+    ])
+    expect(resolveModelTier(app, 'fast')).toEqual({ provider, model: 'y' })
+    expect(resolveModelTier(app, 'deep')).toBeUndefined()
+    expect(resolveApiProviderConfig(provider, 'x', app)?.maxTokens).toBe(500)
+    expect(resolveApiProviderConfig(provider, 'y', app)?.maxTokens).toBe(800)
+    expect(resolveApiProviderConfig(provider, 'y', app, undefined, { maxOutputTokens: 150 })?.maxTokens).toBe(150)
+    settings.modelPolicy.disabled = true
+    expect(resolveModelTier(app, 'fast')).toBeUndefined()
+    expect(resolveApiProviderConfig(provider, 'y', app)).toBeNull()
+    settings.modelPolicy.disabled = false
+    expect(resolveModelTier(app, 'fast')?.model).toBe('y')
+    expect(resolveApiProviderConfig(provider, 'z', app)).toBeNull()
+    expect(decideModel({ modelAllowlistUnavailable: true }, 'x').available).toBe(false)
+    for (const input of [{ maxTokensByModel: { x: 0 } }, { hidden: [false] }, { autoInclude: { capabilities: ['invented'] } }]) {
+      expect(() => parseModelPolicy(input)).toThrow()
+    }
+  })
+
+  it('prevents loopback escape on redirect and rechecks revocation before an SDK retry', async () => {
+    let attempts = 0, other = 0, disabled = false
+    const second = await listen(createServer((_req, res) => { other++; res.end() }))
+    const first = await listen(createServer((_req, res) => { attempts++; res.writeHead(307, { location: second }); res.end() }))
+    const send = modelRequestFetch({ baseUrl: first, modelPolicyIssue: () => disabled ? 'channel_disabled' : undefined }, fetch)
+    await expect(send(first)).rejects.toThrow()
+    await expect(send(second)).rejects.toThrow('local_endpoint_changed')
+    disabled = true
+    await expect(send(first)).rejects.toThrow('channel_disabled')
+    expect([attempts, other]).toEqual([1, 0])
+  })
+
+  describe('auxiliary routing settings and safe admission', () => {
+    const a = { provider: 'channel-a', modelId: 'm' }
+    const b = { provider: 'channel-b', modelId: 'm' }
+    const c = { provider: 'channel-b', modelId: 'other' }
+    const group = { id: 'id', name: 'Group', targets: [a, b, c] }
+    const base = {
+      groups: [group],
+      default: { mode: 'group', groupId: 'id', localOnly: true, thinkingTier: 'mid' },
+      tasks: {
+        dream: { mode: 'inherit', thinkingTier: 'low', localOnly: false },
+        research: { mode: 'original' },
+        compaction: { mode: 'inherit' },
+        prediction: { mode: 'inherit' },
+      },
+    }
+    const local = 'http://127.0.0.1:1234/v1'
+    const remote = 'https://remote.example/v1'
+
+    it('isolates corrupt and future capability rows without losing them on unrelated edits', () => {
+      const binding = { capability: 'text.extract', installationId: 'i', taskId: 'dream' }
+      const routes = [{ ...binding, mode: 'model', target: false }, { capability: 'future', keep: 1 }, null]
+      const settings = storedAuxiliarySettings({ ...base, routes })
+      expect(capabilityPlan(settings, binding).reason).toBe('disabled')
+      expect(capabilityPlan(settings, { ...binding, taskId: 'other' }).targets[0]).toMatchObject(a)
+      expect(auxiliaryPlan({ auxiliaryRouting: { ...base, routes } }, 'dream')?.targets).toHaveLength(3)
+      expect(preserveCapabilityRows(routes, settings.routes!)).toEqual(routes)
+      expect(() => parseAuxiliarySettings({ ...base, routes })).toThrow()
+    })
+
+    it('retains explicit precedence and endpoint-qualified order, never treating a deleted group as implicit', () => {
+      expect(auxiliaryPlan({}, 'dream')).toBeUndefined()
+      const settings = parseAuxiliarySettings(base)
+      expect(settings.tasks.discovery).toEqual({ mode: 'inherit' })
+      expect(resolveAuxiliaryPlan(settings, 'discovery')).toEqual({
+        localOnly: true, targets: group.targets.map(target => ({ ...target, thinkingTier: 'mid' })),
+      })
+      expect(resolveAuxiliaryPlan(parseAuxiliarySettings(), 'discovery')).toBeUndefined()
+      expect(resolveAuxiliaryPlan(settings, 'research')).toBeUndefined()
+      expect(resolveAuxiliaryPlan(settings, 'dream')).toEqual({
+        localOnly: true, targets: group.targets.map(target => ({ ...target, thinkingTier: 'low' })),
+      })
+      for (const task of ['compaction', 'prediction'] as const) {
+        expect(resolveAuxiliaryPlan(settings, task)).toEqual({ localOnly: true, targets: [a] })
+      }
+      settings.groups = []
+      expect(resolveAuxiliaryPlan(settings, 'dream')?.targets).toEqual([])
+      settings.default = { mode: 'original' }
+      settings.tasks.dream.localOnly = true
+      expect(resolveAuxiliaryPlan(settings, 'dream')).toEqual({ localOnly: true, targets: [] })
+    })
+
+    it('resolves live tier assignments and never bypasses an inherited stop or local restriction', () => {
+      const task = { capability: 'text.extract', installationId: 'reader', taskId: 'summary' }
+      const settings = parseAuxiliarySettings({ groups: [], tasks: {}, modelTiers: { fast: a },
+        routes: [{ ...task, mode: 'tier', tier: 'fast' }, { capability: 'text.extract', mode: 'inherit', localOnly: true }] })
+      expect(capabilityPlan(settings, task)).toMatchObject({ localOnly: true, source: 'task', targets: [a] })
+      settings.modelTiers = {}
+      expect(capabilityPlan(settings, task, a)).toMatchObject({ reason: 'missing_model', targets: [] })
+      settings.modelTiers = { fast: a }
+      settings.routes!.push({ capability: 'text.extract', installationId: 'reader', mode: 'off' })
+      expect(capabilityPlan(settings, task).reason).toBe('disabled')
+      expect(() => parseAuxiliarySettings({ groups: [], tasks: {}, routes: [{ ...task, mode: 'tier', tier: 'unknown' }] })).toThrow()
+      expect(() => parseAuxiliarySettings({ groups: [], tasks: {}, routes: [{ capability: 'video.generate', mode: 'tier', tier: 'fast' }] })).toThrow()
+    })
+
+    it('rejects duplicates, nested references, malformed flags and CLI-only targets', () => {
+      for (const groups of [[group, group], [{ ...group, targets: [a, a] }], [{ ...group, targets: [{ groupId: 'id' }] }]]) {
+        expect(() => parseAuxiliarySettings({ ...base, groups })).toThrow()
+      }
+      expect(() => parseAuxiliarySettings({ ...base, default: { mode: 'model', target: a, localOnly: 'false' } })).toThrow()
+      expect(() => parseAuxiliarySettings({ ...base, tasks: { discovery: { mode: 'model', target: a, thinkingTier: 'invalid' } } })).toThrow()
+      expect(inspectAuxiliaryTarget({ providers: {} }, { provider: 'codex', modelId: 'cli' }, false).reason).toBe('missing_model')
+    })
+
+    it('checks active and rotating key endpoints, even when the channel itself is loopback', () => {
+      const apiKeys = [
+        { id: 'local', name: 'local', apiKey: 'x', baseUrl: local },
+        { id: 'remote', name: 'remote', apiKey: 'y', baseUrl: remote },
+      ]
+      const entry = { baseUrl: local, defaultModel: 'm', apiKeys, activeApiKeyId: 'local' }
+      const appConfig = { providers: { [a.provider]: entry } }
+      expect(auxiliaryModels(appConfig)[0].local).toBe(false)
+      expect(inspectAuxiliaryTarget(appConfig, a, true).reason).toBe('local_only')
+      Object.assign(entry, { localRuntime: { engine: 'compatible', startup: 'connect' } })
+      expect(auxiliaryModels(appConfig)[0].local).toBe(true)
+      expect(inspectAuxiliaryTarget({ providers: { [a.provider]: { ...entry, keyRotationMode: 'failover' } } }, a, true).reason).toBe('local_only')
+      entry.activeApiKeyId = 'remote'
+      expect(inspectAuxiliaryTarget(appConfig, a, true).reason).toBe('local_only')
+      expect(inspectAuxiliaryTarget(appConfig, a, false).reason).toBeUndefined()
+    })
+
+    it('ignores unconfigured stock anthropic sonnet placeholders while preserving configured fallbacks and explicit routes', () => {
+      expect(originalPluginTarget({ providers: {} })).toBeUndefined()
+
+      const deepseekOnly = {
+        providers: {
+          deepseek: {
+            apiKeys: [{ id: 'k1', name: 'DeepSeek', apiKey: 'sk-test', enabled: true }],
+            modelAllowlistMode: 'explicit' as const,
+            modelAllowlist: ['deepseek-chat'],
+          },
+        },
+      }
+      expect(originalPluginTarget(deepseekOnly)).toEqual({ provider: 'deepseek', modelId: 'deepseek-chat' })
+      expect(extensionModelRoute({ sessionKey: 's', inputText: 'hi' }, { activeMode: 'api', ...deepseekOnly })).toMatchObject({
+        apiProvider: 'deepseek',
+        model: 'deepseek-chat',
+      })
+
+      const withOfficialAnthropic = {
+        providers: {
+          ...deepseekOnly.providers,
+          anthropic: {
+            apiKeys: [{ id: 'k2', name: 'Anthropic', apiKey: 'sk-ant', enabled: true }],
+            modelAllowlistMode: 'explicit' as const,
+            modelAllowlist: ['claude-sonnet-4-6'],
+          },
+        },
+      }
+      expect(originalPluginTarget(withOfficialAnthropic)).not.toEqual({ provider: 'anthropic', modelId: 'sonnet' })
+
+      expect(originalPluginTarget({
+        providers: {
+          anthropic: {
+            apiKeys: [{ id: 'k3', name: 'Relay', apiKey: 'sk-relay', enabled: true, baseUrl: remote }],
+            defaultModel: 'sonnet',
+          },
+        },
+      })).toEqual({ provider: 'anthropic', modelId: 'sonnet' })
+    })
+
+    it('blocks late remote selection and does not bypass a held identity under another channel name', () => {
+      const key: ProviderConfig = createTestProviderConfig({ provider: 'local', apiKey: 'key', baseUrl: local, localRuntime: { engine: 'compatible', startup: 'connect' } })
+      const choose = vi.fn((exclude: readonly string[]) => exclude.includes('alias') ? null
+        : { config: { ...key, provider: 'alias' }, credentialId: 'alias', reason: 'fixed' as const })
+      const holds = new Map<string, number>()
+      const first = guardAuxiliaryProvider({ ...key, credentialRouting: { select: choose } }, true, () => true, holds)
+      first.credentialRouting!.onFailure!(key, withProviderRequestFailure(
+        { type: 'error', message: 'wait', retryAfterMs: 20000 }, { status: 429, retryAfterMs: 20000 }))
+      const second = guardAuxiliaryProvider({ ...key, provider: 'alias', credentialRouting: { select: choose } }, true, () => true, holds)
+      expect(second.credentialRouting!.select([])).toBeNull()
+      expect(second.credentialRouting!.unavailable!().retryAt).toBeGreaterThan(Date.now())
+      choose.mockReturnValue({ config: { ...key, baseUrl: remote }, credentialId: 'elsewhere', reason: 'fixed' })
+      expect(guardAuxiliaryProvider({ ...key, credentialRouting: { select: choose } }, true, () => true).credentialRouting!.select([])).toBeNull()
+      expect(() => guardAuxiliaryProvider(key, true, () => false)).toThrow('auxiliary_route_revoked')
+    })
+  })
+})

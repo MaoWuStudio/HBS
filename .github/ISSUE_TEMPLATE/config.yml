@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: "📖 使用手册与常见问题 · Docs & FAQ"
+    url: https://maowu.studio/docs.html
+    about: "查阅安装配置、渠道接入与常见问题解答。 / Read setup guides, provider configs, and FAQs."
+  - name: "💬 使用求助与想法交流 · Discussions"
+    url: https://github.com/MaoWuStudio/HBS/discussions
+    about: "询问使用方法或讨论早期想法。 / Ask for help or discuss early ideas."
+  - name: "👾 Discord 与交流群 · Community Chat"
+    url: https://discord.gg/bfBDuAcdR
+    about: "加入官方 Discord 实时交流（QQ 群与微信群见 maowu.studio/contact.html）。 / Join our Discord server to chat with the community."
+  - name: "🔒 安全漏洞私密上报 · Report a Security Vulnerability"
+    url: https://github.com/MaoWuStudio/HBS/security/advisories/new
+    about: "请私下向维护者报告漏洞（或发邮件至 security@maowu.studio），避免公开披露细节。 / Report vulnerabilities privately to the maintainers."

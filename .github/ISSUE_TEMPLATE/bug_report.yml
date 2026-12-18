@@ -1,0 +1,76 @@
+name: "🐛 故障反馈 · Bug Report"
+description: "报告 HBS 中的错误或异常行为。 / Report a bug or unexpected behavior in HBS."
+body:
+  - type: input
+    id: version
+    attributes:
+      label: "HBS 版本 / HBS Version"
+      placeholder: "1.0.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: "操作系统 / Operating System"
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux (AppImage)
+        - Linux (deb)
+        - Linux (Other / WSL2)
+        - macOS
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: "涉及模块 / Area"
+      options:
+        - "安装、启动与更新 / Install, Startup & Updates"
+        - "聊天与会话 / Chat & Sessions"
+        - "模型与渠道接入 / Models & Providers"
+        - "工具、终端与沙箱 / Tools, Terminal & Sandbox"
+        - "浏览器与桌面控制 / Browser & Computer Use"
+        - "插件、MCP 与技能 / Plugins, MCP & Skills"
+        - "界面与设置 / UI & Settings"
+        - "其他 / Other"
+    validations:
+      required: true
+
+  - type: input
+    id: model_provider
+    attributes:
+      label: "模型与渠道（如适用） / Model & Provider (optional)"
+      placeholder: "GPT-4.1 / OpenAI"
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: "问题现象与复现步骤 / What happened & Steps to reproduce"
+      placeholder: |
+        你遇到了什么问题？ / What happened?
+
+        如何复现？ / How can we reproduce it?
+        1.
+        2.
+        3.
+
+        你期望看到什么结果？ / What did you expect to happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: "截图或脱敏日志 / Screenshots or Redacted Logs"
+      placeholder: "拖入截图或粘贴脱敏后的日志。 / Drop screenshots here or paste redacted logs."
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: "隐私确认 / Privacy Check"
+      options:
+        - label: "我已确认正文、截图和日志中没有暴露 API Key、其他凭据或私人对话。 / I confirm that my report, screenshots, and logs do not expose API keys, other credentials, or private conversations."
+          required: true

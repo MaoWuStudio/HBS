@@ -1,0 +1,21 @@
+{
+  "name": "window_manage",
+  "description": "List desktop windows, focus/restore/wake_uwp a window_id, or launch an application.",
+  "parameters": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["op"],
+    "properties": {
+      "op": { "type": "string", "enum": ["list", "focus", "restore", "wake_uwp", "launch"], "description": "Start with \"list\" to obtain window_id handles." },
+      "window_id": { "type": "string", "description": "Window handle from list (required for focus/restore/wake_uwp)." },
+      "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "For list only. A positive delay yields input to the user, then returns just the specified window_id and title_changed (null if unknown). Omit query, cursor and limit. Verify progress separately." },
+      "cursor": { "type": "string" },
+      "query": { "type": "string", "description": "Filter list by title, exe_name, or class_name." },
+      "limit": { "type": "integer", "minimum": 1, "maximum": 200 },
+      "app": { "type": "string", "description": "Executable/App Path or AUMID for launch." },
+      "args": { "type": "array", "items": { "type": "string" } },
+      "auto_observe": { "type": "boolean", "description": "Attach initial UIA snapshot on focus/restore/wake_uwp/launch (default true)." },
+      "title": { "type": "string", "description": "Short step label shown live in the UI; rely on this instead of chat commentary." }
+    }
+  }
+}

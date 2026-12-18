@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>山门见闻</title>
+<style>
+  :root {color-scheme:light dark; font:15px/1.7 system-ui}
+  body {max-width:38rem;margin:5vh auto;padding:0 20px}
+  fieldset {border:0;min-width:0;padding:0}
+  section {margin:20px 0;border-block:1px solid color-mix(in srgb,CanvasText 20%,transparent);padding:16px 0}
+  button,select {font:inherit;border:1px solid GrayText;border-radius:8px;padding:6px 12px;margin:4px 4px 4px 0}
+  button:enabled {cursor:pointer}
+  output {display:block;white-space:pre-wrap;overflow-wrap:anywhere}
+  h1 {font-size:24px;margin-bottom:0}
+  small {opacity:.8}
+</style>
+<h1>山门见闻</h1>
+<small>同一时刻，守卫在山门值夜，掌门在藏书楼查点书卷。</small>
+<fieldset disabled>
+  <section>
+    <label>存档 <select id="book"><option value="first">初版</option><option value="second">修订版</option></select></label>
+    <button id="create">建立存档</button>
+    <button id="open">打开已有存档</button>
+  </section>
+  <div id="play" hidden>
+    <label>视角 <select id="actor"></select></label>
+    <small id="version"></small>
+    <p id="card"></p>
+    <button id="see">记录亲历</button>
+    <button id="hear">收到公共告示</button>
+    <button id="checkpoint">保存当前进度</button>
+    <button id="restore">读回最近进度</button>
+    <section><strong>当前可见记忆</strong><output id="notes"></output></section>
+    <details><summary>装配预览</summary><output id="preview"></output></details>
+  </div>
+</fieldset>
+<p role="status" id="status">等待宿主连接</p>
+<script src="page.js" type="module"></script>
+</html>

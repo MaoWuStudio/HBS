@@ -1,0 +1,24 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-configurationsidebar-1:hover { background: var(--hover) !important; }
+.hbs-configurationsidebar-2:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-configurationsidebar-3:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-configurationsidebar-4:hover { background: var(--hover) !important; }
+.hbs-configurationsidebar-5:hover { background: var(--hover) !important; }
+.hbs-configurationsidebar-6:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configurationsidebar-7:hover { background: var(--hover) !important; }
+.hbs-configurationsidebar-8:hover { background: var(--hover) !important; }
+.hbs-configurationsidebar-9:hover { background: var(--selected) !important; color: var(--text-primary) !important; }
+.hbs-configurationsidebar-10:hover { color: var(--text-primary) !important; }
+.hbs-configurationsidebar-11:hover { color: var(--text-primary) !important; }
+.hbs-configurationsidebar-12:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-configurationsidebar-13:hover { background: var(--hover) !important; }
+.hbs-configurationsidebar-14:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-configurationsidebar-15:hover { color: var(--text-primary) !important; }
+.hbs-configurationsidebar-16:hover { background: var(--hover) !important; }
+.hbs-configurationsidebar-17:hover { background: var(--selected) !important; color: var(--text-primary) !important; }
+.hbs-configurationsidebar-18:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configurationsidebar-19:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configurationsidebar-20:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configurationsidebar-21:hover { background: var(--accent-soft) !important; }
+.hbs-configurationsidebar-22:hover { background: var(--hover) !important; }
+.hbs-configurationsidebar-23:hover { background: var(--hover) !important; }

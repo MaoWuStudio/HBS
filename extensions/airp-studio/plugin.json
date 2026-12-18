@@ -1,0 +1,332 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "hbs.airp-studio",
+  "version": "0.1.0",
+  "description": "可独立安装的交互世界与游戏商店、仓库及工坊创作工作面。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "游戏",
+      "icon": "ui/icon.svg",
+      "iconDark": "ui/icon-dark.svg",
+      "i18n": {
+        "en-US": {
+          "displayName": "Games",
+          "apps.hub.title": "Games",
+          "widgets.airp-hub.label": "Games",
+          "workspaceSlots.airp-studio.authoring.name": "Games · Studio",
+          "docs.studio-guide.title": "Games & Studio Guide",
+          "promptModules.airp-world-authoring.name": "Interactive World & Studio Authoring",
+          "promptModules.airp-world-authoring.description": "Domain authoring guidance for cartridges, characters, device physics, and multi-folder world projects.",
+          "promptModules.airp-stage-actor-conduct.name": "Stage Actor First-Person Conduct",
+          "promptModules.airp-stage-actor-conduct.description": "First-person perception and tool-receipt rules for stage actor turns.",
+          "promptModules.airp-stage-director-conduct.name": "Stage Director Narrative Pacing",
+          "promptModules.airp-stage-director-conduct.description": "Causal pacing, environment transitions, and epistemic delivery rules for stage directors.",
+          "promptModules.airp-world-compaction.name": "World & Studio Compaction",
+          "promptModules.airp-world-compaction.description": "Compaction guidance preserving world lore, character graphs, and engine edits.",
+          "promptModules.airp-actor-memory-compaction.name": "Actor Subjective Memory Compaction",
+          "promptModules.airp-actor-memory-compaction.description": "Epistemically isolated first-person memory compaction for stage actors.",
+          "sessionProfiles.world-authoring.name": "Studio · World Authoring",
+          "sessionProfiles.world-authoring.description": "World-building and cartridge authoring collaboration profile.",
+          "sessionProfiles.stage-director.name": "Stage · Director",
+          "sessionProfiles.stage-director.description": "Stage narrative pacing and world event orchestration profile.",
+          "sessionProfiles.stage-actor.name": "Stage · Actor",
+          "sessionProfiles.stage-actor.description": "First-person character roleplay with narrowed NPC tools and subjective memory compaction."
+        }
+      },
+      "contributes": {
+        "apps": [
+          {
+            "id": "hub",
+            "title": "游戏",
+            "entry": "ui/index.html",
+            "placement": "workspace",
+            "scope": "workbench",
+            "chrome": "frameless",
+            "requirements": [
+              {
+                "capability": "pluginServiceV1",
+                "access": "read-write",
+                "server": "engine"
+              },
+              {
+                "capability": "surfaceSlotsV1",
+                "access": "read-write"
+              },
+              {
+                "capability": "agentRuntimeV1",
+                "access": "read-write",
+                "scope": "extension"
+              },
+              {
+                "capability": "viewportSnapshotV1",
+                "access": "read-write"
+              },
+              {
+                "capability": "uiEnvironmentV1",
+                "access": "read"
+              },
+              {
+                "capability": "workbenchV1",
+                "access": "self"
+              },
+              {
+                "capability": "workspaceSlotsV1",
+                "access": "read-write",
+                "scope": "workbench"
+              }
+            ]
+          }
+        ],
+        "promptModules": [
+          {
+            "id": "airp-world-authoring",
+            "name": "交互世界与游戏工坊契约",
+            "description": "面向叙事卡带、角色关系、设备物理与多目录世界工程的工坊创作指引。",
+            "path": "prompts/world-authoring.md",
+            "tags": ["games", "studio"],
+            "defaultEnabled": true
+          },
+          {
+            "id": "airp-stage-actor-conduct",
+            "name": "现场角色第一人称推演准则",
+            "description": "供舞台角色回合复用的第一人称感知、设备互动与工具回执事实边界。",
+            "path": "prompts/stage-actor-conduct.md",
+            "tags": ["games", "actor"],
+            "defaultEnabled": false
+          },
+          {
+            "id": "airp-stage-director-conduct",
+            "name": "舞台导演与叙事场控准则",
+            "description": "面向舞台导演会话的因果连贯、线索投递与世界推进约束。",
+            "path": "prompts/stage-director-conduct.md",
+            "tags": ["games", "director"],
+            "defaultEnabled": false
+          },
+          {
+            "id": "airp-world-compaction",
+            "name": "世界观与工坊摘要压缩指引",
+            "description": "在压缩游戏工坊与导演会话时保留世界设定因果、角色关系与引擎变更。",
+            "path": "prompts/world-compaction.md",
+            "tags": ["games", "compaction"],
+            "defaultEnabled": false
+          },
+          {
+            "id": "airp-actor-memory-compaction",
+            "name": "角色主观记忆压缩指引",
+            "description": "严格遵循认知隔离的角色第一人称记忆摘要提示词。",
+            "path": "prompts/actor-memory-compaction.md",
+            "tags": ["games", "actor", "compaction"],
+            "defaultEnabled": false
+          }
+        ],
+        "sessionProfiles": [
+          {
+            "id": "world-authoring",
+            "name": "游戏工坊 · 世界构建",
+            "description": "面向卡带设定、角色档案与场景工程的工坊协作会话画像。",
+            "promptModules": ["airp-world-authoring"],
+            "excludeBuiltinPromptModules": ["project-rules"],
+            "mcpServers": ["engine"],
+            "compaction": {
+              "mode": "host_summary",
+              "promptModule": "airp-world-compaction"
+            }
+          },
+          {
+            "id": "stage-director",
+            "name": "舞台导演 · 叙事控场",
+            "description": "面向舞台环境变化与事件调度的导演会话画像。",
+            "promptModules": ["airp-stage-director-conduct"],
+            "excludeBuiltinPromptModules": ["project-rules"],
+            "mcpServers": ["engine"],
+            "compaction": {
+              "mode": "host_summary",
+              "promptModule": "airp-world-compaction"
+            }
+          },
+          {
+            "id": "stage-actor",
+            "name": "现场角色 · 第一人称演绎",
+            "description": "供舞台内各 NPC 角色会话复用，自动限定角色动作工具并使用主观记忆压缩。",
+            "promptModules": ["airp-stage-actor-conduct"],
+            "excludeBuiltinPromptModules": ["project-rules"],
+            "mcpServers": ["engine"],
+            "allowedMcpTools": [
+              "npc_observe_context",
+              "npc_face_to_face_act",
+              "npc_move_to",
+              "npc_manage_device",
+              "npc_im_action",
+              "npc_social_action",
+              "npc_inspect_media"
+            ],
+            "compaction": {
+              "mode": "host_summary",
+              "promptModule": "airp-actor-memory-compaction"
+            }
+          }
+        ],
+        "workspaceSlots": [
+          {
+            "id": "airp-studio.authoring",
+            "name": "游戏 · 工坊",
+            "description": "在游戏工坊页中显示与管理此项目工作区。",
+            "sessionProfile": "world-authoring"
+          }
+        ],
+        "docs": [
+          {
+            "id": "studio-guide",
+            "title": "游戏工坊指南",
+            "path": "docs/zh-CN/guide.md",
+            "locales": {
+              "zh-CN": "docs/zh-CN/guide.md",
+              "en-US": "docs/en-US/guide.md"
+            }
+          }
+        ],
+        "widgets": [
+          {
+            "id": "airp-hub",
+            "label": "游戏",
+            "placement": "activity-bar",
+            "iconMode": "mask",
+            "command": {
+              "type": "open-app",
+              "appId": "hub"
+            }
+          }
+        ],
+        "surfaceSlots": [
+          {
+            "id": "stage.narrative",
+            "label": "叙事舞台",
+            "contract": "hbs.airp.stage-narrative.v1",
+            "cardinality": "single"
+          },
+          {
+            "id": "stage.map",
+            "label": "场景地图",
+            "contract": "hbs.airp.stage-map.v1",
+            "cardinality": "single"
+          },
+          {
+            "id": "device.shell",
+            "label": "设备外壳",
+            "contract": "hbs.airp.device-shell.v1",
+            "cardinality": "single"
+          },
+          {
+            "id": "device.app",
+            "label": "设备应用",
+            "contract": "hbs.airp.device-app.v1",
+            "cardinality": "multiple"
+          }
+        ],
+        "surfaceViews": [
+          {
+            "id": "ios",
+            "title": "玻璃手机",
+            "kind": "style-pack",
+            "entry": "ui/skins/ios.css",
+            "targetSlot": "hbs.airp-studio:device.shell",
+            "contract": "hbs.airp.device-shell.v1",
+            "metadata": {
+              "osSkin": "ios"
+            }
+          },
+          {
+            "id": "android",
+            "title": "轻盈手机",
+            "kind": "style-pack",
+            "entry": "ui/skins/android.css",
+            "targetSlot": "hbs.airp-studio:device.shell",
+            "contract": "hbs.airp.device-shell.v1",
+            "metadata": {
+              "osSkin": "android"
+            }
+          },
+          {
+            "id": "windows",
+            "title": "桌面窗口",
+            "kind": "style-pack",
+            "entry": "ui/skins/windows.css",
+            "targetSlot": "hbs.airp-studio:device.shell",
+            "contract": "hbs.airp.device-shell.v1",
+            "metadata": {
+              "osSkin": "windows"
+            }
+          },
+          {
+            "id": "macos",
+            "title": "轻薄桌面",
+            "kind": "style-pack",
+            "entry": "ui/skins/macos.css",
+            "targetSlot": "hbs.airp-studio:device.shell",
+            "contract": "hbs.airp.device-shell.v1",
+            "metadata": {
+              "osSkin": "macos"
+            }
+          },
+          {
+            "id": "builtin.im",
+            "title": "通讯",
+            "kind": "app-frame",
+            "entry": "ui/index.html",
+            "resourceRoots": [
+              "ui"
+            ],
+            "targetSlot": "hbs.airp-studio:device.app",
+            "contract": "hbs.airp.device-app.v1",
+            "metadata": {
+              "app": "im"
+            }
+          },
+          {
+            "id": "builtin.social",
+            "title": "动态",
+            "kind": "app-frame",
+            "entry": "ui/index.html",
+            "resourceRoots": [
+              "ui"
+            ],
+            "targetSlot": "hbs.airp-studio:device.app",
+            "contract": "hbs.airp.device-app.v1",
+            "metadata": {
+              "app": "social"
+            }
+          },
+          {
+            "id": "builtin.map",
+            "title": "地图",
+            "kind": "app-frame",
+            "entry": "ui/index.html",
+            "resourceRoots": [
+              "ui"
+            ],
+            "targetSlot": "hbs.airp-studio:device.app",
+            "contract": "hbs.airp.device-app.v1",
+            "metadata": {
+              "app": "map"
+            }
+          },
+          {
+            "id": "builtin.life",
+            "title": "生活",
+            "kind": "app-frame",
+            "entry": "ui/index.html",
+            "resourceRoots": [
+              "ui"
+            ],
+            "targetSlot": "hbs.airp-studio:device.app",
+            "contract": "hbs.airp.device-app.v1",
+            "metadata": {
+              "app": "life"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

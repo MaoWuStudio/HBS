@@ -1,0 +1,135 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-chatsurface-1:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-chatsurface-title:hover { background: var(--hover) !important; }
+
+.hbs-chatsurface-title-sizer {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 3ch;
+  max-width: 100%;
+  margin: 0 -6px;
+}
+
+.hbs-chatsurface-title-input {
+  box-sizing: border-box;
+  field-sizing: content;
+  width: auto;
+  min-inline-size: 3ch;
+  max-inline-size: 100%;
+  min-width: 3ch;
+  flex: 0 1 auto;
+  height: 26px;
+  padding: 0 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--hover);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 24px;
+  outline: none;
+}
+
+.hbs-chatsurface-title-input:focus-visible {
+  border-color: var(--focus-border);
+  background: var(--surface-elevated);
+}
+
+@supports not (field-sizing: content) {
+  .hbs-chatsurface-title-sizer {
+    display: inline-grid;
+    vertical-align: middle;
+    overflow: hidden;
+  }
+
+  .hbs-chatsurface-title-sizer::after,
+  .hbs-chatsurface-title-input {
+    grid-area: 1 / 1 / 2 / 2;
+  }
+
+  .hbs-chatsurface-title-sizer::after {
+    content: attr(data-replicated-value);
+    visibility: hidden;
+    white-space: pre;
+    pointer-events: none;
+    box-sizing: border-box;
+    min-inline-size: 3ch;
+    height: 26px;
+    padding: 0 5px;
+    border: 1px solid transparent;
+    font-family: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 24px;
+    overflow: hidden;
+  }
+
+  .hbs-chatsurface-title-input {
+    width: 100%;
+    min-width: 0;
+  }
+}
+.hbs-chatsurface-2:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-chatsurface-3:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-chatsurface-4:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-chatsurface-5:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-chatsurface-6:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-chatsurface-8:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-chatsurface-9:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-chatsurface-20:hover { color: var(--text-primary) !important; }
+
+/* The virtual viewport owns the reading anchor. Chromium can otherwise
+   anchor to a sibling below the transcript when the live reply grows. */
+[data-hbs-msgscroll="1"] {
+  overflow-anchor: none;
+}
+
+[data-hbs-msgscroll] {
+  contain: style;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-strong) transparent;
+}
+
+/* The rail is portalled to the body. Keep the active tick, toolbar and session
+   status visible without submitting intermediate animation frames while reading. */
+[data-hbs-reading-scroll] [data-hbs-bar="hover"],
+body:has([data-hbs-reading-scroll]) .hbs-message-navigation-tick > span {
+  transition-duration: 0s !important;
+}
+
+body:has([data-hbs-reading-scroll]) .hbs-session-activity > :is(span, svg) {
+  animation-play-state: paused;
+}
+
+@keyframes hbsConversationSurfaceEnter {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@keyframes hbsOptimisticTurnEnter {
+  from {
+    opacity: 0.45;
+    translate: 0 4px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hbs-conversation-messages {
+    animation: hbsConversationSurfaceEnter 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  [data-hbs-optimistic-turn="1"] {
+    animation: hbsOptimisticTurnEnter 130ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+}

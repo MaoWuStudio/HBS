@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+@import '../../components/ui/portable/controls.css';
+/* Low-specificity defaults for the desktop document, including its portals.
+   Local styles own field density. Editors, checkboxes and sliders retain their own chrome. */
+:where(input:not([type]), input:is([type="text"], [type="search"], [type="password"], [type="email"], [type="url"], [type="tel"]), textarea, select) {
+  font: inherit;
+  color: var(--text-primary);
+  background-color: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  caret-color: var(--accent);
+}
+:where(input, textarea, select):focus-visible {
+  outline: 1px solid var(--focus-border);
+  outline-offset: 1px;
+}

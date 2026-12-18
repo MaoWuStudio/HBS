@@ -1,0 +1,127 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "hbs.design",
+  "version": "0.1.0",
+  "description": "可独立安装的界面原型、主体库与画布设计工作面。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "设计",
+      "icon": "ui/icon.svg",
+      "iconDark": "ui/icon-dark.svg",
+      "i18n": {
+        "en-US": {
+          "displayName": "Design",
+          "apps.studio.title": "Design",
+          "widgets.design-hub.label": "Design",
+          "workspaceSlots.design.studio.name": "Design · Canvas",
+          "promptModules.design-authoring.name": "Design Canvas & Token Authoring",
+          "promptModules.design-authoring.description": "Collaboration rules for UI prototypes, design tokens, subjects, and numbered artboard intent notes.",
+          "promptModules.design-compaction.name": "Design Canvas Compaction",
+          "promptModules.design-compaction.description": "Compaction guidance preserving design tokens, artboard structure, subjects, and numbered intent feedback.",
+          "sessionProfiles.canvas-authoring.name": "Canvas · Visual Collaboration",
+          "sessionProfiles.canvas-authoring.description": "Visual prototype, design token, and numbered artboard collaboration profile."
+        }
+      },
+      "contributes": {
+        "apps": [
+          {
+            "id": "studio",
+            "title": "设计",
+            "entry": "ui/index.html",
+            "placement": "workspace",
+            "scope": "workbench",
+            "chrome": "frameless",
+            "requirements": [
+              {
+                "capability": "pluginServiceV1",
+                "access": "read-write",
+                "server": "design"
+              },
+              {
+                "capability": "agentRuntimeV1",
+                "access": "read-write",
+                "scope": "extension"
+              },
+              {
+                "capability": "viewportSnapshotV1",
+                "access": "read-write"
+              },
+              {
+                "capability": "uiEnvironmentV1",
+                "access": "read"
+              },
+              {
+                "capability": "workbenchV1",
+                "access": "self"
+              },
+              {
+                "capability": "workspaceSlotsV1",
+                "access": "read-write",
+                "scope": "workbench"
+              },
+              {
+                "capability": "conversationDraftsV1",
+                "access": "attach-references",
+                "scope": "workbench",
+                "optional": true
+              }
+            ]
+          }
+        ],
+        "promptModules": [
+          {
+            "id": "design-authoring",
+            "name": "界面与视觉设计画布契约",
+            "description": "面向界面原型、设计令牌、主体包与画板编号批注的设计协作指引。",
+            "path": "prompts/design-authoring.md",
+            "tags": ["design", "ui"],
+            "defaultEnabled": true
+          },
+          {
+            "id": "design-compaction",
+            "name": "视觉设计画布摘要压缩指引",
+            "description": "在压缩设计协作会话时保留设计令牌、画板层级、主体资产与编号批注进度。",
+            "path": "prompts/design-compaction.md",
+            "tags": ["design", "compaction"],
+            "defaultEnabled": false
+          }
+        ],
+        "sessionProfiles": [
+          {
+            "id": "canvas-authoring",
+            "name": "设计画布 · 视觉协作",
+            "description": "面向界面原型、设计令牌、主体包与画板批注的协作会话画像。",
+            "promptModules": ["design-authoring"],
+            "excludeBuiltinPromptModules": ["project-rules"],
+            "mcpServers": ["design"],
+            "compaction": {
+              "mode": "host_summary",
+              "promptModule": "design-compaction"
+            }
+          }
+        ],
+        "workspaceSlots": [
+          {
+            "id": "design.studio",
+            "name": "设计 · 画布",
+            "description": "在设计工作面中关联本地项目目录并开启右侧宿主协作侧栏。",
+            "sessionProfile": "canvas-authoring"
+          }
+        ],
+        "widgets": [
+          {
+            "id": "design-hub",
+            "label": "设计",
+            "placement": "activity-bar",
+            "iconMode": "mask",
+            "command": {
+              "type": "open-app",
+              "appId": "studio"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

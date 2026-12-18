@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* 用户气泡里的那个文本块（母版「鸿宝书 用户消息」W16 轮）。
+   排版全部跟气泡走（13.5px / 1.75 由气泡继承，段间距 6px，末段 0），
+   不把正文那套 14px / 1.85 带进来。 */
+.prototype-user-body { min-width: 0; overflow-wrap: anywhere; }
+.prototype-user-body > :last-child { margin-bottom: 0; }
+
+/* 软换行按换行走：聊天里用户敲的回车就是回车。mdast 把软换行留成 \n，pre-wrap 让它显出来 */
+.prototype-user-body p { margin: 0 0 6px; white-space: pre-wrap; }
+.prototype-user-body strong { font-weight: 600; }
+
+.prototype-user-body code { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; font-size: 12.5px; background: var(--code-bg); border-radius: 5px; padding: 1.5px 6px; }
+/* 代码块只做等宽 + 底色 + 横滚，不挂语言标签条 / 复制钮 / 行号 / 30 行折叠
+   （那一整套是 PrototypeCodeBlock 的事，气泡里塞不下，而且外面已经有折叠了） */
+.prototype-user-body pre { margin: 0 0 6px; padding: 8px 10px; border-radius: 6px; background: var(--code-bg); overflow-x: auto; font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; font-size: 12px; line-height: 1.6; color: var(--text-primary); }
+.prototype-user-body pre code { background: none; border-radius: 0; padding: 0; font-size: inherit; }
+
+/* 列表缩进比正文小一档（正文 22px → 这里 18px） */
+.prototype-user-body ul, .prototype-user-body ol { margin: 0 0 6px; padding-left: 18px; }
+.prototype-user-body li { margin: 0 0 2px; }
+.prototype-user-body li > p { margin: 0; }
+
+.prototype-user-body blockquote { margin: 0 0 6px; padding-left: 10px; border-left: 2px solid var(--border-subtle); color: var(--text-secondary); }
+
+/* 76% 宽的气泡装不下一张正常的表，外面必须套一层横滚，否则撑破气泡 */
+.prototype-user-body__table { margin: 0 0 6px; overflow-x: auto; }
+.prototype-user-body table { border-collapse: collapse; font-size: 12.5px; line-height: 1.6; }
+.prototype-user-body th, .prototype-user-body td { border: 1px solid var(--border-subtle); padding: 4px 8px; text-align: left; white-space: nowrap; }
+.prototype-user-body th { font-weight: 600; background: var(--code-bg); }
+
+.prototype-user-body a { color: var(--accent); text-decoration: none; }
+.prototype-user-body a:hover { text-decoration: underline; }
+.prototype-user-body hr { margin: 6px 0; border: 0; border-top: 1px solid var(--border-subtle); }
+
+.prototype-user-body-toggle { margin-left: -6px; padding: 3px 6px; border-radius: 5px; font-size: 12.5px; font-weight: 500; line-height: 1.6; color: var(--text-tertiary); cursor: pointer; }
+.prototype-user-body-toggle:hover { color: var(--text-secondary); background: var(--hover); }

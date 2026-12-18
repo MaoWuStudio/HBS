@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.device-shell,
+[data-os-skin="android"] {
+  --device-background: #f3f6f2;
+  --device-surface: #ffffff;
+  --device-ink: #1b221c;
+  --device-muted: #5d685f;
+  --device-border: rgba(27, 34, 28, 0.13);
+  --device-accent: #2e6b4f;
+  --device-radius: 22px;
+  --device-chrome-bg: #e6ede7;
+  --device-shadow: 0 12px 32px rgba(18, 30, 22, 0.13);
+  background: var(--device-background);
+  color: var(--device-ink);
+  border-radius: var(--device-radius);
+  border: 1px solid var(--device-border);
+  box-shadow: var(--device-shadow);
+}

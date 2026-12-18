@@ -1,0 +1,135 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* ─── 围栏 diff 块（纯展示） ─── */
+
+.message__diff-block {
+  margin: 8px 0;
+  border: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.18));
+  border-radius: var(--radius-md, 8px);
+  overflow: hidden;
+  background: var(--bg-card, var(--bg-secondary, #1b1b1f));
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--hbs-code-font-size, 0.86em);
+  font-weight: var(--hbs-code-font-weight, 400);
+}
+
+.message__diff-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  background: color-mix(in srgb, var(--bg-secondary, #1b1b1f) 94%, transparent);
+  border-bottom: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.18));
+}
+
+.message__diff-stat {
+  font-weight: 600;
+}
+
+.message__diff-stat--add {
+  color: var(--success, #2ea043);
+}
+
+.message__diff-stat--del {
+  color: var(--error, #e5484d);
+}
+
+.message__diff-file {
+  color: var(--text-secondary, #9b9ba3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 50%;
+}
+
+.message__diff-spacer {
+  flex: 1 1 auto;
+}
+
+.message__diff-action {
+  padding: 2px 8px;
+  border: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.2));
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--text-secondary, #9b9ba3);
+  font-size: 0.92em;
+  cursor: pointer;
+  transition: background-color var(--transition-fast, 0.12s ease),
+              color var(--transition-fast, 0.12s ease);
+}
+
+.message__diff-action:hover {
+  background: var(--bg-hover, rgba(127, 127, 127, 0.12));
+  color: var(--text-primary, #f5f5f7);
+}
+
+.message__diff-body {
+  overflow-x: auto;
+  padding: 2px 0;
+}
+
+.message__diff-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 0 10px;
+  white-space: pre;
+  line-height: 1.5;
+}
+
+.message__diff-line--add {
+  background-color: color-mix(in srgb, var(--success, #2ea043) 10%, transparent);
+}
+
+.message__diff-line--del {
+  background-color: color-mix(in srgb, var(--error, #e5484d) 10%, transparent);
+}
+
+.message__diff-line--hunk,
+.message__diff-line--meta {
+  color: var(--text-tertiary, #6f6f78);
+}
+
+.message__diff-sign {
+  flex-shrink: 0;
+  width: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: 3px;
+}
+
+.message__diff-line--add .message__diff-sign {
+  color: var(--success, #2ea043);
+}
+
+.message__diff-line--del .message__diff-sign {
+  color: var(--error, #e5484d);
+}
+
+.message__diff-code {
+  flex: 1 1 auto;
+  background: none;
+  padding: 0;
+  color: var(--text-primary, #f5f5f7);
+}
+
+.message__diff-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  padding: 5px;
+  border: none;
+  border-top: 1px solid var(--border-subtle, rgba(127, 127, 127, 0.18));
+  background: color-mix(in srgb, var(--bg-secondary, #1b1b1f) 94%, transparent);
+  color: var(--text-secondary, #9b9ba3);
+  font-size: 0.92em;
+  cursor: pointer;
+}
+
+.message__diff-more:hover {
+  color: var(--text-primary, #f5f5f7);
+  background: var(--bg-hover, rgba(127, 127, 127, 0.12));
+}
+.message__diff-block[data-wrap="true"] .message__diff-code { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }

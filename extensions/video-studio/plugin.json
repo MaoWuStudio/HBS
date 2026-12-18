@@ -1,0 +1,294 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "hbs.video-studio",
+  "version": "0.1.7",
+  "description": "面向创作者的轻量录屏、双轨文稿与 AI 三层确定性视频粗剪、代码动效卡与剪映草稿交付工作坊。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "视频",
+      "icon": "ui/icon.svg",
+      "iconDark": "ui/icon-dark.svg",
+      "i18n": {
+        "en-US": {
+          "displayName": "Video Studio",
+          "description": "Lightweight creator studio for screen recording, dual-track transcript editing, deterministic three-layer AI rough cuts, code motion cards, and CapCut/Jianying draft export.",
+          "apps.studio.title": "Video Studio",
+          "widgets.video-hub.label": "Video",
+          "workspaceSlots.video.studio.name": "Video Studio",
+          "workspaceSlots.video.studio.description": "Links local project folders, the shared subject library, and the host production sidebar in Video Studio.",
+          "promptModules.video-director.name": "Video Studio Director Contract",
+          "promptModules.video-director.description": "Collaboration rules for three-layer deterministic video editing, motion cards, seam QC, and numbered spatio-temporal feedback.",
+          "promptModules.video-compaction.name": "Video Studio Compaction",
+          "promptModules.video-compaction.description": "Preserves project workspace paths, bound subjects/voices, latest compiled timeline revision, and active numbered notes.",
+          "sessionProfiles.video-director.name": "Video Studio · Director",
+          "sessionProfiles.video-director.description": "AI video editing, multimodal review, motion cards, and export collaboration profile."
+        },
+        "zh-TW": {
+          "displayName": "影片",
+          "description": "專為創作者打造的輕量螢幕錄製、雙軌逐字稿與 AI 三層確定性影片粗剪、程式碼動效卡及 CapCut／剪映草稿交付工作坊。",
+          "apps.studio.title": "影片",
+          "widgets.video-hub.label": "影片",
+          "workspaceSlots.video.studio.name": "影片 · 工作坊",
+          "workspaceSlots.video.studio.description": "在影片工作坊中連結本機專案目錄、共享主體庫與宿主製片協作側欄。",
+          "promptModules.video-director.name": "影片工作坊三層剪輯協作契約",
+          "promptModules.video-director.description": "針對雙軌逐字稿、穩定 word_id/shot_id 意圖送出、多模態切片審片、程式碼動效卡與接縫試聽串品管的協作指引。",
+          "promptModules.video-compaction.name": "影片工作坊摘要壓縮指引",
+          "promptModules.video-compaction.description": "壓縮製片對話時保留專案目錄、主體/聲紋綁定、最新時間軸版本與未處理批註。",
+          "sessionProfiles.video-director.name": "影片工作坊 · AI 導演",
+          "sessionProfiles.video-director.description": "針對多模態審片、三層確定性粗剪、動效卡生成與多平台交付的製片對話設定檔。"
+        },
+        "ja-JP": {
+          "displayName": "動画スタジオ",
+          "description": "クリエイター向けの軽量な画面収録、デュアルトラック文字起こし編集、AI 三層決定的ラフカット、コードモーションカード、CapCut/Jianying ドラフト書き出し対応スタジオ。",
+          "apps.studio.title": "動画スタジオ",
+          "widgets.video-hub.label": "動画",
+          "workspaceSlots.video.studio.name": "動画スタジオ",
+          "workspaceSlots.video.studio.description": "動画スタジオでローカルのプロジェクトフォルダ、共有被写体ライブラリ、ホスト制作連携サイドバーを関連付けます。",
+          "promptModules.video-director.name": "動画スタジオ三層編集連携契約",
+          "promptModules.video-director.description": "デュアルトラック文字起こし、安定した word_id/shot_id インテント送信、マルチモーダルクリップレビュー、コードモーションカード、つなぎ目プレビュー品質検査の連携ガイドライン。",
+          "promptModules.video-compaction.name": "動画スタジオ 要約圧縮ガイド",
+          "promptModules.video-compaction.description": "制作チャットを圧縮する際、プロジェクトディレクトリ、被写体/ボイスプリントの紐付け、最新タイムラインリビジョン、未対応の注釈を保持します。",
+          "sessionProfiles.video-director.name": "動画スタジオ · AI ディレクター",
+          "sessionProfiles.video-director.description": "マルチモーダルレビュー、三層決定的ラフカット、モーションカード生成、マルチプラットフォーム書き出し向けの制作セッションプロファイル。"
+        },
+        "ko-KR": {
+          "displayName": "비디오 스튜디오",
+          "description": "크리에이터를 위한 화면 녹화, 듀얼 트랙 대본 편집, AI 3계층 결정론적 가편집, 코드 모션 카드 및 CapCut/Jianying 드래프트 내보내기 워크숍입니다.",
+          "apps.studio.title": "비디오 스튜디오",
+          "widgets.video-hub.label": "비디오",
+          "workspaceSlots.video.studio.name": "비디오 스튜디오",
+          "workspaceSlots.video.studio.description": "비디오 스튜디오에서 로컬 프로젝트 폴더, 공유 주체 라이브러리, 호스트 프로덕션 사이드바를 연결합니다.",
+          "promptModules.video-director.name": "비디오 스튜디오 3계층 편집 협업 규약",
+          "promptModules.video-director.description": "듀얼 트랙 대본, 안정적인 word_id/shot_id 의도 제출, 멀티모달 슬라이스 리뷰, 코드 모션 카드 및 편집점 오디오 시퀀스 품질 검사를 위한 협업 가이드입니다.",
+          "promptModules.video-compaction.name": "비디오 스튜디오 요약 압축 가이드",
+          "promptModules.video-compaction.description": "프로듀서 세션을 압축할 때 프로젝트 폴더, 바인딩된 주체/성문, 최신 컴파일된 타임라인 버전 및 미처리 주석을 유지합니다.",
+          "sessionProfiles.video-director.name": "비디오 스튜디오 · AI 디렉터",
+          "sessionProfiles.video-director.description": "멀티모달 리뷰, 3계층 결정론적 가편집, 모션 카드 생성 및 다중 플랫폼 내보내기를 위한 프로덕션 세션 프로필입니다."
+        },
+        "fr-FR": {
+          "displayName": "Studio Vidéo",
+          "description": "Studio léger pour créateurs : capture d'écran, montage par transcription double piste, prémontage IA déterministe à trois couches, cartes animées par code et exportation de brouillon CapCut/Jianying.",
+          "apps.studio.title": "Studio Vidéo",
+          "widgets.video-hub.label": "Vidéo",
+          "workspaceSlots.video.studio.name": "Studio Vidéo",
+          "workspaceSlots.video.studio.description": "Associe les dossiers de projet locaux, la bibliothèque de sujets partagée et le panneau latéral de production hôte dans Studio Vidéo.",
+          "promptModules.video-director.name": "Contrat de réalisation Studio Vidéo",
+          "promptModules.video-director.description": "Règles de collaboration pour le montage vidéo déterministe à trois couches, les cartes animées, le contrôle qualité des raccords et les retours spatio-temporels numérotés.",
+          "promptModules.video-compaction.name": "Compactage Studio Vidéo",
+          "promptModules.video-compaction.description": "Préserve les chemins d'espace de travail du projet, les sujets/voix associés, la dernière révision compilée de la chronologie et les notes numérotées actives.",
+          "sessionProfiles.video-director.name": "Studio Vidéo · Réalisateur IA",
+          "sessionProfiles.video-director.description": "Profil de collaboration pour le montage vidéo IA, la révision multimodale, les cartes animées et l'exportation."
+        },
+        "de-DE": {
+          "displayName": "Video Studio",
+          "description": "Schlankes Creator-Studio für Bildschirmaufnahmen, zweispurige Transkriptbearbeitung, deterministische dreischichtige KI-Rohschnitte, Code-Animationskarten und CapCut/Jianying-Entwurfsexport.",
+          "apps.studio.title": "Video Studio",
+          "widgets.video-hub.label": "Video",
+          "workspaceSlots.video.studio.name": "Video Studio",
+          "workspaceSlots.video.studio.description": "Verknüpft lokale Projektordner, die gemeinsame Motiv-Bibliothek und die Host-Produktionsseitenleiste im Video Studio.",
+          "promptModules.video-director.name": "Video Studio Regie-Vertrag",
+          "promptModules.video-director.description": "Regeln für die Zusammenarbeit bei dreischichtigem deterministischem Videoschnitt, Animationskarten, Schnitt-QS und nummeriertem raum-zeitlichem Feedback.",
+          "promptModules.video-compaction.name": "Video Studio Komprimierung",
+          "promptModules.video-compaction.description": "Bewahrt Projekt-Arbeitsbereichspfade, verknüpfte Motive/Stimmen, die neueste kompilierte Zeitleisten-Revision und aktive nummerierte Anmerkungen auf.",
+          "sessionProfiles.video-director.name": "Video Studio · Regie",
+          "sessionProfiles.video-director.description": "Kollaborationsprofil für KI-Videoschnitt, multimodale Sichtung, Animationskarten und Export."
+        },
+        "es-ES": {
+          "displayName": "Estudio de vídeo",
+          "description": "Estudio ligero para creadores con grabación de pantalla, edición mediante transcripción de doble pista, premontaje determinista con IA en tres capas, tarjetas de animación por código y exportación de borradores para CapCut/Jianying.",
+          "apps.studio.title": "Estudio de vídeo",
+          "widgets.video-hub.label": "Vídeo",
+          "workspaceSlots.video.studio.name": "Estudio de vídeo",
+          "workspaceSlots.video.studio.description": "Vincula carpetas de proyecto locales, la biblioteca de sujetos compartida y la barra lateral de producción del anfitrión en Estudio de vídeo.",
+          "promptModules.video-director.name": "Contrato de dirección de Estudio de vídeo",
+          "promptModules.video-director.description": "Reglas de colaboración para edición de vídeo determinista en tres capas, tarjetas de animación, control de calidad de cortes y comentarios espacio-temporales numerados.",
+          "promptModules.video-compaction.name": "Compactación de Estudio de vídeo",
+          "promptModules.video-compaction.description": "Conserva las rutas del espacio de trabajo del proyecto, los sujetos y voces vinculados, la última revisión compilada de la línea de tiempo y las notas numeradas activas.",
+          "sessionProfiles.video-director.name": "Estudio de vídeo · Director",
+          "sessionProfiles.video-director.description": "Perfil de colaboración para edición de vídeo con IA, revisión multimodal, tarjetas de animación y exportación."
+        },
+        "ru-RU": {
+          "displayName": "Видеостудия",
+          "description": "Лёгкая студия для авторов: запись экрана, монтаж по двухдорожечной стенограмме, детерминированный трёхуровневый AI-черновой монтаж, кодовые карточки анимации и экспорт черновиков в CapCut/Jianying.",
+          "apps.studio.title": "Видеостудия",
+          "widgets.video-hub.label": "Видео",
+          "workspaceSlots.video.studio.name": "Видеостудия",
+          "workspaceSlots.video.studio.description": "Связывает локальные папки проектов, общую библиотеку персонажей и боковую панель продюсирования хоста в Видеостудии.",
+          "promptModules.video-director.name": "Контракт режиссёра Видеостудии",
+          "promptModules.video-director.description": "Правила совместной работы: трёхуровневый детерминированный монтаж, карточки анимации, проверка стыков и нумерованные пространственно-временные комментарии.",
+          "promptModules.video-compaction.name": "Сжатие контекста Видеостудии",
+          "promptModules.video-compaction.description": "Сохраняет пути рабочей области проекта, привязанных персонажей/голоса, последнюю версию скомпилированного таймлайна и активные нумерованные заметки.",
+          "sessionProfiles.video-director.name": "Видеостудия · AI-режиссёр",
+          "sessionProfiles.video-director.description": "Профиль совместной работы: AI-монтаж, мультимодальный отсмотр, карточки анимации и экспорт."
+        },
+        "pt-BR": {
+          "displayName": "Estúdio de Vídeo",
+          "description": "Estúdio leve para criadores com gravação de tela, edição por transcrição de faixa dupla, pré-corte determinístico por IA em três camadas, cartões animados em código e exportação de rascunho CapCut/Jianying.",
+          "apps.studio.title": "Estúdio de Vídeo",
+          "widgets.video-hub.label": "Vídeo",
+          "workspaceSlots.video.studio.name": "Estúdio de Vídeo",
+          "workspaceSlots.video.studio.description": "Vincula pastas de projeto locais, a biblioteca compartilhada de sujeitos e a barra lateral de produção do host no Estúdio de Vídeo.",
+          "promptModules.video-director.name": "Contrato do Diretor do Estúdio de Vídeo",
+          "promptModules.video-director.description": "Regras de colaboração para edição determinística de vídeo em três camadas, cartões animados, controle de qualidade de cortes e feedback espaço-temporal numerado.",
+          "promptModules.video-compaction.name": "Compactação do Estúdio de Vídeo",
+          "promptModules.video-compaction.description": "Preserva caminhos do espaço de trabalho do projeto, sujeitos/vozes vinculados, revisão mais recente da linha do tempo compilada e notas numeradas ativas.",
+          "sessionProfiles.video-director.name": "Estúdio de Vídeo · Diretor",
+          "sessionProfiles.video-director.description": "Perfil de colaboração para edição de vídeo com IA, revisão multimodal, cartões animados e exportação."
+        },
+        "it-IT": {
+          "displayName": "Video Studio",
+          "description": "Studio leggero per creator con registrazione schermo, montaggio da trascrizione a doppia traccia, pre-montaggio AI deterministico a tre livelli, schede animate da codice ed esportazione bozze CapCut/Jianying.",
+          "apps.studio.title": "Video Studio",
+          "widgets.video-hub.label": "Video",
+          "workspaceSlots.video.studio.name": "Video Studio",
+          "workspaceSlots.video.studio.description": "Collega le cartelle di progetto locali, la libreria soggetti condivisa e la barra laterale di produzione host in Video Studio.",
+          "promptModules.video-director.name": "Contratto Regista di Video Studio",
+          "promptModules.video-director.description": "Regole di collaborazione per montaggio video deterministico a tre livelli, schede animate, controllo qualità delle giunzioni e feedback spazio-temporale numerato.",
+          "promptModules.video-compaction.name": "Compattazione Video Studio",
+          "promptModules.video-compaction.description": "Mantiene i percorsi dell'area di lavoro del progetto, i soggetti/voci associati, l'ultima revisione compilata della timeline e le note numerate attive.",
+          "sessionProfiles.video-director.name": "Video Studio · Regista",
+          "sessionProfiles.video-director.description": "Profilo di collaborazione per montaggio video AI, revisione multimodale, schede animate ed esportazione."
+        }
+      },
+      "contributes": {
+        "apps": [
+          {
+            "id": "studio",
+            "title": "视频",
+            "entry": "ui/index.html",
+            "placement": "workspace",
+            "scope": "workbench",
+            "chrome": "frameless",
+            "requirements": [
+              {
+                "capability": "pluginServiceV1",
+                "access": "read-write",
+                "server": "video-engine"
+              },
+              {
+                "capability": "fileLeasesV1",
+                "access": "read-write"
+              },
+              {
+                "capability": "modalityV1",
+                "access": "read-write",
+                "modalities": [
+                  "tts",
+                  "stt",
+                  "image",
+                  "video"
+                ]
+              },
+              {
+                "capability": "mediaPreviewV1",
+                "access": "read-write"
+              },
+              {
+                "capability": "browserV1",
+                "access": "read-write",
+                "scope": "workspace"
+              },
+              {
+                "capability": "actionProposalsV1",
+                "access": "read-write"
+              },
+              {
+                "capability": "agentRuntimeV1",
+                "access": "read-write",
+                "scope": "extension"
+              },
+              {
+                "capability": "viewportSnapshotV1",
+                "access": "read-write"
+              },
+              {
+                "capability": "uiEnvironmentV1",
+                "access": "read"
+              },
+              {
+                "capability": "workbenchV1",
+                "access": "self"
+              },
+              {
+                "capability": "workspaceSlotsV1",
+                "access": "read-write",
+                "scope": "workbench"
+              },
+              {
+                "capability": "conversationDraftsV1",
+                "access": "attach-references",
+                "scope": "workbench",
+                "optional": true
+              }
+            ]
+          }
+        ],
+        "promptModules": [
+          {
+            "id": "video-director",
+            "name": "视频工作坊三层剪辑协作契约",
+            "description": "面向双轨文稿、稳定 word_id/shot_id 意图提交、多模态切片审片、代码动效卡与接缝试听串质检的协作指引。",
+            "path": "prompts/video-director.md",
+            "tags": [
+              "video",
+              "media"
+            ],
+            "defaultEnabled": true
+          },
+          {
+            "id": "video-compaction",
+            "name": "视频工作坊摘要压缩指引",
+            "description": "压缩制片会话时保留项目目录、主体/声纹绑定、最新时间线版本与未处理批注。",
+            "path": "prompts/video-compaction.md",
+            "tags": [
+              "video",
+              "compaction"
+            ],
+            "defaultEnabled": false
+          }
+        ],
+        "sessionProfiles": [
+          {
+            "id": "video-director",
+            "name": "视频工作坊 · AI 导演",
+            "description": "面向多模态审片、三层确定性粗剪、动效卡生成与多平台交付的制片会话画像。",
+            "promptModules": [
+              "video-director"
+            ],
+            "excludeBuiltinPromptModules": [
+              "project-rules"
+            ],
+            "mcpServers": [
+              "video-engine"
+            ],
+            "compaction": {
+              "mode": "host_summary",
+              "promptModule": "video-compaction"
+            }
+          }
+        ],
+        "workspaceSlots": [
+          {
+            "id": "video.studio",
+            "name": "视频 · 工作坊",
+            "description": "在视频工作坊中关联本地项目目录、共享主体库与宿主制片协作侧栏。",
+            "sessionProfile": "video-director"
+          }
+        ],
+        "widgets": [
+          {
+            "id": "video-hub",
+            "label": "视频",
+            "placement": "activity-bar",
+            "iconMode": "mask",
+            "command": {
+              "type": "open-app",
+              "appId": "studio"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

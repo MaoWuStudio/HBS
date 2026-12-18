@@ -1,0 +1,18 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.device-shell,
+[data-os-skin="ios"] {
+  --device-background: #f4f5f8;
+  --device-surface: #ffffff;
+  --device-ink: #1c1e24;
+  --device-muted: #6c7280;
+  --device-border: rgba(28, 30, 36, 0.12);
+  --device-accent: #007aff;
+  --device-radius: 30px;
+  --device-chrome-bg: #eceef3;
+  --device-shadow: 0 14px 36px rgba(15, 23, 42, 0.14);
+  background: var(--device-background);
+  color: var(--device-ink);
+  border-radius: var(--device-radius);
+  border: 1px solid var(--device-border);
+  box-shadow: var(--device-shadow);
+}

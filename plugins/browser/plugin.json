@@ -1,0 +1,95 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "hbs.browser",
+  "version": "0.1.0",
+  "description": "浏览器工作面、标签页、网页检查、批注与引用。原生网页生命周期由 HBS Host 管理。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "浏览器",
+      "icon": "icon.svg",
+      "iconDark": "icon-dark.svg",
+      "i18n": {
+        "en-US": {
+          "displayName": "Browser",
+          "description": "Browser surface, tabs, page inspection, annotations, and references. Native webview lifecycle is managed by HBS Host.",
+          "apps.browser.title": "Browser"
+        },
+        "zh-TW": {
+          "displayName": "瀏覽器",
+          "description": "瀏覽器工作面、分頁、網頁檢查、批註與引用。原生網頁生命週期由 HBS Host 管理。",
+          "apps.browser.title": "瀏覽器"
+        },
+        "ja-JP": {
+          "displayName": "ブラウザー",
+          "description": "ブラウザー画面、タブ、ページ検証、注釈、参照。ネイティブ WebView のライフサイクルは HBS Host が管理します。",
+          "apps.browser.title": "ブラウザー"
+        },
+        "ko-KR": {
+          "displayName": "브라우저",
+          "description": "브라우저 작업 화면, 탭, 페이지 검사, 주석 및 참조. 네이티브 웹뷰 수명 주기는 HBS Host가 관리합니다.",
+          "apps.browser.title": "브라우저"
+        },
+        "fr-FR": {
+          "displayName": "Navigateur",
+          "description": "Surface de navigation, onglets, inspection de page, annotations et références. Le cycle de vie natif est géré par HBS Host.",
+          "apps.browser.title": "Navigateur"
+        },
+        "de-DE": {
+          "displayName": "Browser",
+          "description": "Browser-Oberfläche, Tabs, Seiteninspektion, Anmerkungen und Referenzen. Der native Webview-Lebenszyklus wird vom HBS Host verwaltet.",
+          "apps.browser.title": "Browser"
+        },
+        "es-ES": {
+          "displayName": "Navegador",
+          "description": "Superficie de navegador, pestañas, inspección de páginas, anotaciones y referencias. El ciclo de vida nativo lo gestiona HBS Host.",
+          "apps.browser.title": "Navegador"
+        },
+        "ru-RU": {
+          "displayName": "Браузер",
+          "description": "Панель браузера, вкладки, инспекция страниц, аннотации и ссылки. Жизненный цикл веб-представлений управляется HBS Host.",
+          "apps.browser.title": "Браузер"
+        },
+        "pt-BR": {
+          "displayName": "Navegador",
+          "description": "Superfície do navegador, guias, inspeção de páginas, anotações e referências. O ciclo de vida nativo do webview é gerenciado pelo HBS Host.",
+          "apps.browser.title": "Navegador"
+        },
+        "it-IT": {
+          "displayName": "Browser",
+          "description": "Superficie browser, schede, ispezione pagine, annotazioni e riferimenti. Il ciclo di vita nativo delle webview è gestito da HBS Host.",
+          "apps.browser.title": "Browser"
+        }
+      },
+      "contributes": {
+        "apps": [
+          {
+            "id": "browser",
+            "title": "浏览器",
+            "entry": "ui/index.html",
+            "placement": "surface",
+            "requirements": [
+              {
+                "capability": "browserV1",
+                "access": "read-write",
+                "scope": "workbench"
+              },
+              {
+                "capability": "conversationDraftsV1",
+                "access": "attach-references"
+              },
+              {
+                "capability": "uiEnvironmentV1",
+                "access": "read"
+              },
+              {
+                "capability": "workbenchV1",
+                "access": "self"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

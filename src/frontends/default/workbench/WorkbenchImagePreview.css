@@ -1,0 +1,282 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-img-preview {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-1);
+}
+
+.hbs-img-preview__stage {
+  position: relative;
+  flex: 1;
+  min-height: 180px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  box-sizing: border-box;
+  user-select: none;
+  outline: none;
+}
+
+.hbs-img-preview__stage:focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--text-tertiary) 42%, transparent);
+  outline-offset: -1px;
+}
+
+.hbs-img-preview__stage[data-backdrop="auto"] {
+  background: var(--surface-1);
+}
+
+.hbs-img-preview__stage[data-backdrop="checker"] {
+  background-color: var(--surface-2);
+  background-image:
+    linear-gradient(45deg, var(--border-subtle) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--border-subtle) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--border-subtle) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--border-subtle) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.hbs-img-preview__stage[data-backdrop="dark"] {
+  background: #141416;
+}
+
+.hbs-img-preview__stage[data-backdrop="light"] {
+  background: #f7f7f5;
+}
+
+.hbs-img-preview__stage[data-pannable="true"] {
+  cursor: grab;
+}
+
+.hbs-img-preview__stage[data-dragging="true"] {
+  cursor: grabbing;
+}
+
+.hbs-img-preview__canvas {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  will-change: transform;
+}
+
+.hbs-img-preview__canvas[data-fit="true"] {
+  width: 100%;
+  height: 100%;
+}
+
+.hbs-img-preview__img {
+  display: block;
+  max-width: none;
+  max-height: none;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+  outline: 1px solid color-mix(in srgb, var(--border-subtle) 70%, transparent);
+  object-fit: contain;
+}
+
+.hbs-img-preview__img[data-fit="true"] {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+}
+
+.hbs-img-preview__img[data-zoomable="true"] {
+  cursor: zoom-in;
+}
+
+.hbs-img-preview__empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.hbs-img-preview__empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Hover-fading edge prev/next buttons for same-directory images */
+.hbs-img-preview__nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 6;
+  min-inline-size: 32px;
+  min-block-size: 32px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--surface-elevated) 88%, transparent);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-pop);
+  backdrop-filter: blur(10px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.hbs-img-preview__nav--prev {
+  left: 12px;
+}
+
+.hbs-img-preview__nav--next {
+  right: 12px;
+}
+
+.hbs-img-preview__nav[data-awake="0"]:not(:hover):not(:focus-visible) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.hbs-img-preview__nav:focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--text-tertiary) 42%, transparent);
+  outline-offset: 1px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .hbs-img-preview__nav:hover {
+    background: var(--surface-elevated);
+  }
+}
+
+/* Single-row translucent floating HUD pill (hover/focus reveal, zero permanent bottom bar) */
+.hbs-img-preview__hud {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 30px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-elevated) 88%, transparent);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-pop);
+  backdrop-filter: blur(12px);
+}
+
+.hbs-img-preview__hud[data-awake="0"]:not(:hover):not(:focus-within) {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hbs-img-preview__hud,
+  .hbs-img-preview__nav {
+    transition: opacity 160ms ease, background-color 120ms ease;
+  }
+}
+
+.hbs-img-preview__anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.hbs-img-preview__group {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+}
+
+.hbs-img-preview__sep {
+  display: inline-block;
+  width: 0;
+  height: 13px;
+  margin: 0 2px;
+  border-inline-start: 1px solid var(--border-subtle);
+}
+
+.hbs-img-preview__btn {
+  flex: none;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hbs-img-preview__btn--icon {
+  padding: 0;
+}
+
+.hbs-img-preview__count,
+.hbs-img-preview__zoom-pct {
+  font-variant-numeric: tabular-nums;
+}
+
+.hbs-img-preview__zoom-pct {
+  min-inline-size: 40px;
+}
+
+.hbs-img-preview__btn[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+
+.hbs-img-preview__btn[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.hbs-img-preview__btn:focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--text-tertiary) 42%, transparent);
+  outline-offset: 1px;
+}
+
+@media (hover: hover) {
+  .hbs-img-preview__btn:not([aria-disabled="true"]):hover {
+    background: var(--hover);
+    color: var(--text-primary);
+  }
+}
+
+@media (pointer: coarse) {
+  .hbs-img-preview__btn {
+    min-inline-size: 30px;
+    min-block-size: 30px;
+  }
+  .hbs-img-preview__hud {
+    height: 36px;
+  }
+}
+
+@media (forced-colors: active) {
+  .hbs-img-preview__hud,
+  .hbs-img-preview__nav {
+    border-color: ButtonText;
+  }
+  .hbs-img-preview__btn[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    color: ButtonText;
+  }
+}

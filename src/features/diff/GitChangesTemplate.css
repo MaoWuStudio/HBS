@@ -1,0 +1,22 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-gitchanges-1:hover { background: var(--hover) !important; }
+.hbs-gitchanges-2:hover { background: var(--hover) !important; }
+.hbs-gitchanges-3:hover { background: var(--hover) !important; }
+.hbs-gitchanges-4:hover { text-decoration: underline !important; }
+.hbs-gitchanges-5:hover { background: var(--hover) !important; }
+.hbs-gitchanges-6:hover { color: var(--text-primary) !important; }
+.hbs-gitchanges-7:hover { background: var(--accent-soft) !important; }
+.hbs-gitchanges-8:hover { background: var(--hover) !important; }
+.hbs-gitchanges-9:hover { text-decoration: underline !important; }
+.hbs-gitchanges-10:hover { text-decoration: underline !important; }
+.hbs-gitchanges-11:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-gitchanges-12:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-gitchanges-13:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-gitchanges-14:hover { background: var(--hover) !important; }
+.workspace-git-popover { overflow-wrap: anywhere; }
+.workspace-git-popover :is(button, input, textarea, summary):focus-visible { outline: 1px solid var(--border-strong) !important; outline-offset: 2px; box-shadow: none; }
+.workspace-git-outcome { white-space: pre-line; color: var(--text-secondary); }
+.workspace-git-diagnostic { margin-top: 4px; color: var(--text-tertiary); }
+.workspace-git-diagnostic summary { cursor: pointer; }
+.workspace-git-diagnostic summary:hover { color: var(--text-primary); }
+.workspace-git-diagnostic pre { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: var(--danger); }

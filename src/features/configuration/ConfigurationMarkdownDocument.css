@@ -1,0 +1,32 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.configuration-markdown-document { min-width: 0; box-sizing: border-box; }
+.configuration-markdown-document[data-readonly='false'] { padding-left: 44px; }
+.configuration-markdown-document__tools { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 0 0 12px; color: var(--text-tertiary); }
+.configuration-markdown-document__tools button,
+.configuration-markdown-document__edit-actions button,
+.configuration-markdown-document__handle > button { display: inline-flex; align-items: center; justify-content: center; width: 25px; height: 25px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--text-tertiary); cursor: pointer; }
+.configuration-markdown-document button:hover { background: var(--hover); color: var(--text-primary); }
+.configuration-markdown-document :is(button, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.configuration-markdown-document button:disabled { opacity: .45; cursor: default; }
+.configuration-markdown-document__block { position: relative; min-width: 0; }
+.configuration-markdown-document__block-body { min-height: 1.75em; cursor: text; }
+.configuration-markdown-document__handle { position: absolute; right: calc(100% + 4px); top: 1px; display: flex; opacity: 0; }
+.configuration-markdown-document__handle > button { width: 20px; }
+.configuration-markdown-document__block:hover > .configuration-markdown-document__handle,
+.configuration-markdown-document__block:focus-within > .configuration-markdown-document__handle { opacity: 1; }
+.configuration-markdown-document__block-menu { position: absolute; top: 100%; left: 0; z-index: 5; min-width: 124px; padding: 4px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--surface-elevated); box-shadow: var(--shadow-pop); }
+.configuration-markdown-document__block-menu button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 5px 8px; border: 0; border-radius: 4px; background: transparent; color: var(--text-secondary); text-align: left; white-space: nowrap; font: inherit; font-size: 12px; cursor: pointer; }
+.configuration-markdown-document__editing { position: relative; min-width: 0; margin: 0 0 12px; }
+.configuration-markdown-document__editing textarea { display: block; box-sizing: border-box; width: 100%; min-height: 1.75em; field-sizing: content; resize: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--text-primary); font: inherit; font-size: 14px; line-height: 1.75; tab-size: 4; outline: none; }
+.configuration-markdown-document__editing[data-kind='heading'] textarea { font-weight: 600; font-size: 20px; line-height: 1.5; }
+.configuration-markdown-document__editing[data-level='1'] textarea { font-size: 26px; }
+.configuration-markdown-document__editing[data-level='2'] textarea { font-size: 22px; }
+.configuration-markdown-document__editing[data-kind='code'] textarea,
+.configuration-markdown-document__editing[data-source='true'] textarea { font: 13px/1.75 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; }
+.configuration-markdown-document__edit-actions { display: flex; justify-content: flex-end; gap: 2px; margin-top: 4px; }
+.configuration-markdown-document__empty { display: flex; align-items: center; justify-content: flex-start; width: 100%; min-height: 32px; padding: 4px 0; border: 0; background: transparent; color: var(--text-tertiary); text-align: left; font: inherit; cursor: text; }
+.configuration-markdown-document .content-code-block__body code { padding: 0; background: transparent; border-radius: 0; }
+.configuration-markdown-document__image-status { display: inline-flex; flex-wrap: wrap; gap: 6px; color: var(--text-secondary); }
+.configuration-markdown-document__image-reason { color: var(--text-tertiary); font-size: .9em; overflow-wrap: anywhere; }
+@media (hover: none) { .configuration-markdown-document__handle { opacity: 1; } }
+@media (max-width: 700px) { .configuration-markdown-document[data-readonly='false'] { padding-left: 48px; padding-right: 12px; } }

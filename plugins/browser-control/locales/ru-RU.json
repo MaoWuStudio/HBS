@@ -1,0 +1,10 @@
+{
+  "displayName": "Управление браузером",
+  "description": "Управляет встроенным и безголовым браузером с отображением вкладок и состояния действий в реальном времени.",
+  "skillPresentation.browser-control.displayName": "Управление браузером",
+  "apps.activity.title": "Активность браузера",
+  "settings.showControlOverlay.label": "Показывать светящуюся рамку и курсор на управляемых вкладках",
+  "settings.showControlOverlay.description": "Рисует мягкую подсветку и курсор агента вокруг управляемых вкладок.",
+  "settings.lockControlledTabInput.label": "Защищать и блокировать ввод на управляемых вкладках",
+  "settings.lockControlledTabInput.description": "Блокирует случайные клики и нажатия клавиш во время работы агента; автоматически снимается при паузе, нажатии Esc, входе в систему или завершении хода."
+}

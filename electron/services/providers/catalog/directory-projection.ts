@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: MPL-2.0
+import { createHash, createHmac, randomBytes } from 'node:crypto'
+import {
+  classifyModalityEndpoint, classifyModalityModelCapabilities, classifyVoiceChannelEndpoint,
+  isGeminiTranscribe1Model, isHunyuan3dModel, isNonChatGeminiCatalogModelId, supportsVertexTranscribe1, type ModalityCapabilityKind,
+} from '@shared/contracts/modalityRouting'
+import { isChatCatalogModel, type DirectoryCapability, type DirectoryOrigin } from '@shared/providers/modelDirectory'
+import { isOfficialHunyuanEndpoint } from '@shared/providers/capabilities/hunyuan'
+import { isOfficialMetaEndpoint, isRetiredMetaModel } from '@shared/providers/capabilities/meta'
+import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
+import { isOfficialArkEndpoint } from '@shared/providers/capabilities/volcengine'
+import { isRetiringModel, type ProviderCatalogModel } from '@shared/providers/providerModelCatalog'
+import { isOfficialAnthropicMessagesBaseUrl, OFFICIAL_API_PROVIDER_PRESETS, resolveOfficialOpenAIEndpoint } from '@shared/providers/providerDefaults'
+import { parseModelShutdownDate } from './official-provider-model-catalog'
+import { buildCuratedBaselineForChannel, filterCapabilitiesForChannel } from './directory-modalities'
+import type { ProviderModelCatalogSource } from './provider-model-catalog'
+
+export function sourceKey(provider: string, { config }: ProviderModelCatalogSource) {
+  const route = config.capabilityRoute
+  return createHash('sha256').update(JSON.stringify([
+    provider, config.baseUrl ?? '', config.credentialIdentity ?? '', config.apiKey ?? '',
+    config.oauthConfigured === true, config.clientVersion ?? '', config.productRoute ?? '',
+    ...(config.messagesCatalog ? ['anthropic-messages'] : []),
+    ...(config.googleCatalog ? ['google-generate-content'] : []),
+    ...(config.ollamaCatalog ? ['ollama-tags'] : []),
+    ...(route ? [route.baseUrl, route.openaiProtocol, route.protocolAdapterId, Object.entries(route.modelProtocols ?? {}).sort()] : []),
+    ...(config.adapterIdentity ? [config.adapterIdentity] : []),
+  ])).digest('hex')
+}
+
+// Renderer-visible source labels are opaque and rotate on restart. Never publish
+// the persistent digest of endpoint and credential material, even to the settings page.
+const displaySalt = randomBytes(32)
+export function displayScope(key: string) {
+  return createHmac('sha256', displaySalt).update(key).digest('hex')
+}
+
+export function channelFeatures(provider: string, baseUrl?: string) {
+  const voice = classifyVoiceChannelEndpoint(provider, baseUrl)
+  const media = classifyModalityEndpoint(provider, baseUrl)
+  const vertex = provider === 'google-vertex'
+  const custom = !OFFICIAL_API_PROVIDER_PRESETS.some(item => item.id === provider)
+    && provider !== 'openai-codex' && !provider.startsWith('plugin:')
+  const supportsImageGeneration = !vertex && provider !== 'deepseek' && media.supportsImageGeneration
+  return {
+    isRelay: voice.protocol === 'openai_compatible_relay' || (!vertex && provider !== 'deepseek' && media.protocol === 'openai_compatible_relay'),
+    supportsImageGeneration, supportsImageEdit: supportsImageGeneration && media.supportsImageEdit,
+    supportsSpeechToText: voice.supportsSpeechToText, supportsStreamingStt: voice.supportsStreamingStt,
+    supportsTextToSpeech: voice.supportsTextToSpeech, supportsLiveVoice: voice.supportsLiveVoice,
+    supportsModel3dGeneration: provider === 'tencent_hunyuan' && isOfficialHunyuanEndpoint(baseUrl),
+    // Protocol support is only a prerequisite. A callable video model is resolved separately.
+    supportsVideoGeneration: provider === 'volcengine' ? isOfficialArkEndpoint(baseUrl)
+      : vertex ? voice.protocol === 'google_vertex_native'
+        : provider === 'google' ? voice.protocol === 'google_native'
+          : Boolean(media.openAiBaseUrl && (provider === 'openai' || custom || isLoopbackProviderEndpoint(baseUrl))),
+  }
+}
+
+const mediaKinds = ['tts', 'stt', 'video', 'model3d', 'image', 'live'] as const
+function mediaKind(value: DirectoryCapability): value is ModalityCapabilityKind {
+  return mediaKinds.some(kind => kind === value)
+}
+
+/** Keep the scope of each assertion. A rotating pool may advertise only its common guarantees. */
+export function describeSource(provider: string, source: ProviderModelCatalogSource, entries: readonly ProviderCatalogModel[],
+  updatedAt: number | null, stale: boolean, reason?: string, now = Date.now()) {
+  const { config } = source
+  const scope = displayScope(sourceKey(provider, source))
+  const flags = channelFeatures(provider, config.baseUrl)
+  const canSupplyMedia = !config.oauthConfigured && !config.capabilityRoute?.protocolAdapterId &&
+    (flags.isRelay || flags.supportsVideoGeneration || flags.supportsModel3dGeneration || provider.startsWith('api_') || ['google', 'google-vertex', 'openai', 'deepseek'].includes(provider))
+  const reference = config.includeModalities && canSupplyMedia && (provider !== 'tencent_hunyuan' || !config.adapterIdentity && flags.supportsModel3dGeneration)
+    ? buildCuratedBaselineForChannel(provider, flags.isRelay) : []
+  const baseline = new Map(reference.map(item => [item.id, item]))
+  const rows = new Map(entries.map(item => [item.id, item]))
+  for (const item of reference) if (!rows.has(item.id)) rows.set(item.id, {
+    provider, id: item.id, displayName: item.label, supportsThinking: false, capabilities: [],
+    catalogSource: 'official_reference',
+  })
+  const direct = !config.oauthConfigured && !config.adapterIdentity && !config.capabilityRoute?.protocolAdapterId
+  const openai = direct && provider === 'openai' && resolveOfficialOpenAIEndpoint(config.baseUrl) !== undefined
+  const ark = direct && provider === 'volcengine' && isOfficialArkEndpoint(config.baseUrl)
+  const hy = direct && provider === 'tencent_hunyuan' && isOfficialHunyuanEndpoint(config.baseUrl)
+  const meta = provider === 'meta_muse' && isOfficialMetaEndpoint(config.baseUrl)
+  // Discovery already excludes Contributor IDs. Keep saved selections visible as removed.
+  if (meta) {
+    for (const id of [...(source.modelAllowlist ?? []), source.defaultModel]) {
+      if (id && isRetiredMetaModel(id) && !rows.has(id)) {
+        rows.set(id, { id, provider, displayName: id, supportsThinking: false })
+      }
+    }
+  }
+  const claude = direct && provider === 'anthropic' && isOfficialAnthropicMessagesBaseUrl(config.baseUrl)
+  const result: ProviderCatalogModel[] = []
+  const excludeTranscribe = provider === 'google-vertex' && !supportsVertexTranscribe1(config.baseUrl)
+  for (const model of rows.values()) {
+    const { id, inputModalities, outputModalities, supportedGenerationMethods } = model
+    if (excludeTranscribe && isGeminiTranscribe1Model(id)) continue
+    const explicit = model.capabilities
+    const types = new Set<DirectoryCapability>(explicit)
+    const outputs = outputModalities?.map(kind => kind.toLowerCase())
+    if (!explicit && isChatCatalogModel(model) && (outputs ? outputs.includes('text') : !isNonChatGeminiCatalogModelId(id))) types.add('chat')
+    const media = new Set<ModalityCapabilityKind>(baseline.get(id)?.capabilities)
+    if (!config.adapterIdentity) {
+      for (const kind of classifyModalityModelCapabilities({ id, inputModalities, outputModalities, supportedGenerationMethods,
+        isRelay: flags.isRelay, providerHint: provider })) media.add(kind)
+    }
+    for (const kind of types) if (mediaKind(kind)) { media.add(kind); types.delete(kind) }
+    types.delete('image-edit')
+    types.delete('stt-stream')
+    if (canSupplyMedia) {
+      for (const kind of filterCapabilitiesForChannel(provider, [...media], id, flags)) types.add(kind)
+      if (types.has('image') && flags.supportsImageEdit && (baseline.has(id) || explicit?.includes('image-edit')
+        || inputModalities?.includes('image') || supportedGenerationMethods?.includes('editImage'))) types.add('image-edit')
+      if (flags.supportsStreamingStt && types.has('stt') && /transcribe-live|realtime/iu.test(id)) types.add('stt-stream')
+    }
+    // Transcription output is text, even when the model cannot take a chat turn.
+    if ((provider === 'google-vertex' || provider === 'google') && isGeminiTranscribe1Model(id)) types.delete('chat')
+    if (types.has('chat') && inputModalities?.includes('image')) types.add('vision')
+    if (model.supportsThinking) types.add('reasoning')
+    if (types.has('chat') && !explicit) {
+      if (model.catalogHints?.tool_call) types.add('tools')
+      if (model.catalogHints?.structured_output) types.add('structured')
+    }
+    const tool = model.structuredToolsCapability
+    if (tool?.structuredToolsAvailability === 'available') types.add('tools')
+    if (tool?.structuredToolsAvailability === 'unavailable') types.delete('tools')
+    const protocols = config.capabilityRoute?.modelProtocols
+    const protocol = (protocols && Object.hasOwn(protocols, id) ? protocols[id] : undefined)
+      ?? config.capabilityRoute?.openaiProtocol ?? config.productRoute ?? provider
+    // Re-evaluate cached dates on each read, even when model discovery is offline.
+    const lifecycle = meta && isRetiredMetaModel(id) ? 'retired' : claude || hy ? model.lifecycle : undefined
+    const shutdownDate = openai || lifecycle === 'deprecated' || lifecycle === 'retired'
+      ? parseModelShutdownDate(model.shutdownDate) : undefined
+    // Claude may revise an overdue retirement. Only its lifecycle confirms retirement.
+    const expired = lifecycle === 'retired' || (openai && shutdownDate && Date.parse(shutdownDate) <= now)
+    const status = expired ? 'removed' : stale ? 'stale' : 'current'
+    // Endpoint support alone never makes a media-only ID a chat model.
+    if (!outputs?.includes('text') && !explicit?.includes('chat') && (types.has('video') || types.has('live')
+      || types.has('tts') || types.has('stt') && /transcribe|whisper|asr/iu.test(id))) types.delete('chat')
+    if (isHunyuan3dModel(provider, id)) {
+      types.clear()
+      if (hy) types.add('model3d')
+    }
+    const capabilities = expired ? [] : [...types]
+    const evidence: DirectoryOrigin['evidence'] = config.adapterIdentity ? 'declaration' : model.catalogSource ? 'reference'
+      : inputModalities || outputModalities || supportedGenerationMethods ? 'metadata' : 'inferred'
+    const origins: DirectoryOrigin[] = [{ scope, status, updatedAt, protocol, capabilities, evidence,
+      ...(reason ? { reason } : {}), ...(model.modelVersion && { version: model.modelVersion }) }]
+    if (tool?.observedAt && tool.structuredToolsAvailability === 'available') {
+      origins.push({ scope, status, updatedAt: tool.observedAt, protocol, capabilities: ['tools'], evidence: 'observation' })
+    }
+    result.push({ ...model, shutdownDate, lifecycle, arkWebSearch: ark ? model.arkWebSearch : undefined,
+      anthropicTools: claude ? model.anthropicTools : undefined,
+      capabilities, origins, availability: status,
+      ...((baseline.has(id) || config.ollamaCatalog && types.has('chat'))
+        && !expired && !isRetiringModel({ lifecycle, shutdownDate }) && { catalogDefaultEnabled: true }) })
+  }
+  return result
+}
+
+export function mergeDirectoryRows(target: Map<string, ProviderCatalogModel>, rows: ProviderCatalogModel[]) {
+  for (const entry of rows) {
+    const previous = target.get(entry.id)
+    if (!previous) { target.set(entry.id, entry); continue }
+    const current = previous.availability !== 'current' && entry.availability === 'current' ? entry : previous
+    const common = previous.availability === 'removed' || entry.availability === 'removed' ? []
+      : previous.capabilities?.filter(kind => entry.capabilities?.includes(kind)) ?? []
+    const merged = { ...current, capabilities: common, origins: [...previous.origins ?? [], ...entry.origins ?? []] }
+    if (previous.availability === 'stale' || entry.availability === 'stale') merged.availability = 'stale'
+    if (previous.ollamaCloud || entry.ollamaCloud) merged.ollamaCloud = true
+    // Never project one identity's limits or observations over the rest of a pool.
+    if (previous.availability === 'removed' || entry.availability === 'removed') merged.availability = 'removed'
+    if (previous.contextWindow !== entry.contextWindow) {
+      delete merged.contextWindow
+      delete merged.contextWindowOptions
+      delete merged.advertisedContextWindow
+      delete merged.autoCompactTriggerTokens
+      merged.contextWindowStatus = 'unknown'
+    }
+    if (previous.shutdownDate !== entry.shutdownDate) delete merged.shutdownDate
+    if (previous.lifecycle !== entry.lifecycle) {
+      if (previous.lifecycle === 'deprecated' || entry.lifecycle === 'deprecated') merged.lifecycle = 'deprecated'
+      else delete merged.lifecycle
+    }
+    const commonSupport = (a?: boolean, b?: boolean) => a === false || b === false ? false : a && b
+    merged.arkWebSearch = commonSupport(previous.arkWebSearch, entry.arkWebSearch)
+    if (previous.anthropicTools || entry.anthropicTools) {
+      merged.anthropicTools = {
+        webSearch: commonSupport(previous.anthropicTools?.webSearch, entry.anthropicTools?.webSearch),
+        asyncTools: commonSupport(previous.anthropicTools?.asyncTools, entry.anthropicTools?.asyncTools),
+      }
+    }
+    merged.supportsThinking = previous.supportsThinking && entry.supportsThinking
+    if (previous.inputModalities || entry.inputModalities) {
+      merged.inputModalities = previous.inputModalities?.filter(kind => entry.inputModalities?.includes(kind))
+    }
+    if (previous.outputModalities || entry.outputModalities) {
+      merged.outputModalities = previous.outputModalities?.filter(kind => entry.outputModalities?.includes(kind))
+    }
+    if (previous.maxOutputTokens !== entry.maxOutputTokens) delete merged.maxOutputTokens
+    for (const field of ['productLine', 'baseModelId', 'modelVersion', 'releaseDate'] as const) {
+      if (previous[field] !== entry[field]) delete merged[field]
+    }
+    if (JSON.stringify(previous.catalogHints) !== JSON.stringify(entry.catalogHints)) delete merged.catalogHints
+    const a = previous.reasoningCapability
+    const b = entry.reasoningCapability
+    if (JSON.stringify(a) !== JSON.stringify(b)) {
+      if (merged.provider === 'xai' && (a?.xaiAllowsOff !== undefined || b?.xaiAllowsOff !== undefined)) {
+        // Intersect declared efforts across credentials. A missing declaration cannot grant "none".
+        const supportedTiers = a && b ? a.supportedTiers.filter(tier => b.supportedTiers.includes(tier))
+          : a?.supportedTiers ?? b?.supportedTiers ?? []
+        merged.reasoningCapability = {
+          source: 'provider_metadata', supportedTiers, xaiAllowsOff: a?.xaiAllowsOff === true && b?.xaiAllowsOff === true,
+        }
+        merged.supportsThinking = supportedTiers.length > 0
+        merged.declaredThinking = merged.supportsThinking
+      } else {
+        // Losing an explicit negative would re-enable family defaults when keys rotate.
+        const disabled = (merged.provider === 'google' || merged.provider === 'volcengine') && [previous, entry].find(
+          row => row.declaredThinking === false && row.reasoningCapability?.supportedTiers.length === 0,
+        )
+        if (disabled) {
+          merged.declaredThinking = false
+          merged.reasoningCapability = disabled.reasoningCapability
+        } else {
+          delete merged.reasoningCapability
+        }
+        merged.supportsThinking = false
+      }
+    }
+    if (JSON.stringify(previous.structuredToolsCapability) !== JSON.stringify(entry.structuredToolsCapability)) delete merged.structuredToolsCapability
+    target.set(entry.id, merged)
+  }
+}

@@ -1,0 +1,21 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-thinking-1 {
+  max-width: 100%;
+}
+.hbs-thinking-1 > svg {
+  flex: none;
+}
+.hbs-thinking-1 > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hbs-thinking-1:hover { background: var(--hover) !important; color: var(--text-secondary) !important; }
+.hbs-thinking-scroll {
+  padding: 6px 12px 8px 14px;
+  border-left: 2px solid var(--border-strong);
+  font-size: 12.5px;
+  line-height: 1.8;
+  color: var(--text-tertiary);
+}

@@ -1,0 +1,61 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-discovery-scope,
+.hbs-discovery-dialog label,
+.hbs-discovery-dialog header,
+.hbs-discovery-dialog footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.hbs-discovery-scope { color: var(--text-secondary); }
+.hbs-discovery-dialog {
+  width: min(490px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  padding: 20px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  box-shadow: var(--shadow-pop);
+  color: var(--text-primary);
+  background: var(--surface-elevated);
+}
+
+.hbs-discovery-dialog::backdrop { background: rgb(0 0 0 / 28%); }
+.hbs-discovery-dialog header strong { font-size: 16px; font-weight: 600; }
+.hbs-discovery-dialog fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  padding: 18px 0;
+  margin: 0;
+  border: none;
+}
+.hbs-discovery-dialog select { max-width: 65%; }
+.hbs-discovery-dialog p { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
+.hbs-discovery-dialog [role=alert] { color: var(--danger); }
+.hbs-discovery-dialog footer { justify-content: flex-end; }
+.hbs-discovery-rules { display: grid; gap: 10px; font-size: 13px; }
+.hbs-discovery-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 7px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.hbs-discovery-rule input {
+  grid-column: 1 / -1;
+  min-width: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  padding: 7px;
+  background: var(--surface-1);
+  color: var(--text-primary);
+}
+.hbs-discovery-rule label { justify-content: flex-start; }
+.hbs-plugins-page .hbs-plugins-toolbar { flex-wrap: nowrap; min-width: 0; }
+.hbs-plugins-toolbar .hbs-plugins-add-btn { flex-shrink: 0; }

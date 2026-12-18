@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: MPL-2.0
+import type { SecretaryDesktopCall } from '@shared/secretary/secretaryDesktopCall'
+
+const icons = {
+  mini:'M5 12h14', mic:'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0 M12 18v4',
+  speaker:'M3 9h4l5-4v14l-5-4H3z M16 8q4 4 0 8 M19 5q7 7 0 14',
+  captions:'M3 4h18v16H3z M10 9c-5-3-5 9 0 6 M17 9c-5-3-5 9 0 6',
+  hangup:'M2 14c0-8 20-8 20 0v2h-5l-1-3a18 18 0 0 0-8 0l-1 3H2z',
+}
+const link = (action:keyof typeof icons,label:string) => '<a target="_blank" href="hbs-secretary://'+action+'" id="'+action+'" aria-label="'+label+'" title="'+label+'"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="'+icons[action]+'"/></svg></a>'
+
+export const secretaryCallStage = `<style>
+:root{color-scheme:light dark;font:14px system-ui;color:CanvasText}*{box-sizing:border-box}body{margin:0;background:transparent}
+main{height:100vh;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:space-around;background:var(--surface,Canvas);color:var(--ink,CanvasText);border:1px solid color-mix(in srgb,CanvasText 20%,transparent);border-radius:20px;-webkit-app-region:drag}
+a,button,pre{-webkit-app-region:no-drag}a,button{color:inherit;text-decoration:none;display:inline-grid;place-items:center;padding:8px;border-radius:50%;background:color-mix(in srgb,var(--ink,CanvasText) 7%,var(--surface,Canvas));border:0}
+header,footer{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:6px 16px}header{font-size:12px}footer{justify-content:center}
+section{display:grid;justify-items:center;gap:8px;text-align:center;padding:5px}b{display:grid;place-items:center;position:relative;width:64px;height:64px;border-radius:50%;background:#648578;color:white;font-size:24px}
+img{width:100%;height:100%;border-radius:inherit;object-fit:cover;pointer-events:none}b img[src=""],[hidden]{display:none!important}
+#status{opacity:.75;font-variant-numeric:tabular-nums}#error{white-space:pre-wrap;font-size:13px;margin:4px;overflow:auto;max-height:75px}#settings,#reply{border-radius:12px}
+#hangup{background:#b83842;color:white}a[aria-pressed=true]{background:Highlight;color:HighlightText}
+pre{margin:0;white-space:pre-wrap;overflow-y:auto;max-height:95px;padding:6px 14px;align-self:stretch;font:13px/1.5 system-ui}
+main[data-mini=true]{width:52px;height:52px;position:absolute;left:0;top:0;border:0;border-radius:50%;-webkit-app-region:no-drag;touch-action:none;cursor:pointer}body{overflow:hidden}main[data-mini=true] b{width:42px;height:42px;font-size:18px}
+main[data-mini=true] :is(header,footer,strong,small,#error,#settings,#reply,pre){display:none!important}
+main[data-phase=output] b{box-shadow:0 0 0 calc(2px + 5px * var(--level)) color-mix(in srgb,var(--accent,#65aa99) 55%,transparent)}main[data-phase=input] b:after{content:'';position:absolute;inset:0;border-radius:50%;box-shadow:inset 0 0 0 calc(2px + 3px * var(--level)) #59a695}
+main[data-phase=connecting] b{animation:ring 1.4s infinite alternate}main:is([data-phase=error],[data-muted=true]) b:before{content:'';position:absolute;bottom:0;right:0;width:9px;height:9px;border-radius:50%;background:#c66}
+@keyframes ring{to{box-shadow:0 0 0 5px #65aa9955}}
+</style><main><header><span>语音通话</span>${link('mini','最小化')}</header><section data-call-stage><div data-video-slot hidden></div><b><img alt="" draggable="false"><i></i></b><strong></strong><small id="status"></small><p id="error" hidden></p><a hidden target="_blank" id="settings" href="hbs-secretary://settings">前往语音设置</a><a hidden target="_blank" id="reply" href="hbs-secretary://reply">回复留言</a></section><pre hidden></pre><footer>${link('mic','麦克风静音')}${link('speaker','扬声器静音')}${link('captions','实时字幕')}${link('hangup','挂断')}</footer></main>`
+
+// Runs in an isolated world in the no-preload display. The host owns geometry;
+// this page can signal only fixed UI gestures through the denied window-open port.
+export const installStageGestures = `
+const root=document.querySelector('main'), signal=action=>window.open('hbs-secretary://'+action,'_blank');
+let drag;
+root.onpointerdown=e=>{
+  if(root.dataset.mini!=='true'||e.button!==0)return;
+  root.setPointerCapture(e.pointerId);drag=e.pointerId;signal('grab');
+};
+root.onpointermove=e=>{if(drag===e.pointerId)signal('move')};
+root.onpointerup=e=>{if(drag===e.pointerId){drag=undefined;signal('drop')}};
+root.onpointercancel=root.onlostpointercapture=()=>{if(drag!==undefined){drag=undefined;signal('cancel-drag')}};
+root.onpointerenter=()=>{if(root.dataset.mini==='true')signal('peek')};
+root.onpointerleave=()=>{if(root.dataset.mini==='true' && drag===undefined)signal('hide-edge')};
+root.onkeydown=e=>{if(root.dataset.mini==='true' && (e.key==='Enter'||e.key===' ')){e.preventDefault();signal('expand')}};
+void 0;
+`
+
+export function renderStagePatch(state: Partial<SecretaryDesktopCall>, mini:boolean, captions:boolean) {
+  // Values cross the isolated-world boundary as data. All user text uses textContent.
+  return `(()=>{const s=${JSON.stringify(state)},m=document.querySelector('main'),q=id=>document.querySelector(id);
+    if(!m)return;
+    m.dataset.mini=${mini};m.tabIndex=${mini?0:-1};m.setAttribute('aria-label',${JSON.stringify(mini?'展开通话':'语音通话')});
+    for(const key of ['surface','ink','accent'])if(key in s)m.style.setProperty('--'+key,s[key]);
+    if('english'in s) {
+      document.documentElement.lang=s.english?'en':'zh-CN';
+      q('header span').textContent=s.english?'Voice call':'语音通话';
+      q('#settings').textContent=s.english?'Voice settings':'前往语音设置';
+      q('#reply').textContent=s.english?'Reply':'回复留言';
+      for(const [id,en,zh] of [['mini','Minimize','最小化'],['mic','Mute microphone','麦克风静音'],['speaker','Mute speaker','扬声器静音'],['captions','Live captions','实时字幕'],['hangup','Hang up','挂断']]){
+        const a=q('#'+id);a.title=s.english?en:zh;a.setAttribute('aria-label',a.title);
+      }
+    }
+    if(document.documentElement.lang==='en')m.setAttribute('aria-label',${JSON.stringify(mini?'Expand call':'Voice call')});
+    if('phase'in s)m.dataset.phase=s.phase;if('level'in s)m.style.setProperty('--level',s.level);
+    if('muted'in s){q('#mic').setAttribute('aria-pressed',s.muted);m.dataset.muted=s.muted}
+    if('speakerMuted'in s)q('#speaker').setAttribute('aria-pressed',s.speakerMuted);
+    if('avatar'in s){if(s.avatar)q('img').src=s.avatar;else q('img').removeAttribute('src');q('img').hidden=!s.avatar;q('i').hidden=!!s.avatar}
+    if('name'in s){q('strong').textContent=s.name;q('i').textContent=s.name.slice(0,1)}
+    if('status'in s)q('#status').textContent=s.status;
+    if('error'in s){q('#error').hidden=!s.error;q('#error').textContent=s.error}
+    if('settings'in s)q('#settings').hidden=!s.settings;if('voicemail'in s)q('#reply').hidden=!s.voicemail;
+    const pre=q('pre');pre.hidden=${!captions};if('caption'in s){pre.textContent=s.caption;pre.scrollTop=pre.scrollHeight}
+    q('#captions').setAttribute('aria-pressed',${captions});
+  })()`
+}

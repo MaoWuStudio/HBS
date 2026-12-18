@@ -1,0 +1,29 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "prediction-scenes",
+  "version": "1.0.0",
+  "description": "仅用 predictionV1 生成玩家可编辑的回复，不读取主会话。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "渡口来信",
+      "contributes": {
+        "actions": [{ "id": "open", "label": "渡口来信", "placement": "activity-bar", "command": { "type": "open-app", "appId": "story" } }],
+        "apps": [{
+          "id": "story", "title": "渡口来信", "entry": "ui/index.html", "placement": "workspace",
+          "requirements": [
+            { "capability": "predictionV1", "access": "read" },
+            { "capability": "uiEnvironmentV1", "access": "read", "optional": true }
+          ]
+        }],
+        "sessionProfiles": [{ "id": "stage-actor", "name": "角色视角", "builtinTools": { "mode": "none" } }],
+        "assistantExtensions": {
+          "predictionDirections": [{
+            "id": "clarify", "title": "补问遗漏", "count": 2,
+            "directionHint": "沿用我的口吻，围绕已有事实，询问一项还缺乏依据的细节。"
+          }]
+        }
+      }
+    }
+  }
+}

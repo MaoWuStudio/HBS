@@ -1,0 +1,20 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-composer-format { position: fixed; z-index: 2100; display: flex; flex-direction: column; color: var(--text-primary); font: 12px/1.5 var(--font-family, system-ui); overflow-y: auto; }
+/* 浮层落在选区上方时倒序堆叠：工具条留在贴近选区的底边，展开面板往上长。 */
+.hbs-composer-format--above { flex-direction: column-reverse; }
+.hbs-composer-format--above .hbs-composer-format-menu, .hbs-composer-format--above .hbs-composer-link-form { margin-top: 0; margin-bottom: 4px; }
+.hbs-composer-format-bar { display: flex; align-items: center; width: max-content; max-width: 100%; padding: 3px; border: 1px solid var(--border-subtle); border-radius: 9px; background: var(--surface-elevated); box-shadow: var(--shadow-pop); }
+.hbs-composer-format button { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.hbs-composer-format-bar button { min-height: 26px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 4px 7px; border-radius: 5px; }
+.hbs-composer-format button:hover { background: var(--hover); }
+.hbs-composer-format button:focus-visible, .hbs-composer-format input:focus-visible { outline: 1px solid var(--text-tertiary); outline-offset: 1px; }
+.hbs-composer-format-menu { margin-top: 4px; padding: 4px; background: var(--surface-elevated); border: 1px solid var(--border-subtle); border-radius: 9px; box-shadow: var(--shadow-pop); min-width: 170px; }
+.hbs-composer-format-menu button { display: flex; align-items: center; justify-content: space-between; width: 100%; text-align: left; padding: 5px 8px; border-radius: 5px; }
+.hbs-composer-link-form { width: 270px; max-width: 100%; margin-top: 4px; padding: 10px; display: grid; gap: 8px; background: var(--surface-elevated); border: 1px solid var(--border-subtle); border-radius: 9px; box-shadow: var(--shadow-pop); }
+.hbs-composer-link-form label { display: grid; grid-template-columns: auto minmax(0,1fr); align-items: center; gap: 8px; color: var(--text-secondary); }
+.hbs-composer-link-form input { width: 100%; min-width: 0; background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border-strong); border-radius: 5px; padding: 5px 7px; font: inherit; }
+.hbs-composer-link-form > div { display: flex; gap: 4px; align-items: center; }
+.hbs-composer-link-form > div > span { flex: 1; }
+.hbs-composer-link-form button { padding: 4px 6px; border-radius: 5px; white-space: nowrap; }
+.hbs-composer-link-form button[type="submit"] { color: var(--accent); }
+.hbs-composer-link-form button:disabled { color: var(--text-faint); cursor: default; }

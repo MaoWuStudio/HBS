@@ -1,0 +1,60 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "hbs.computer-use",
+  "version": "0.1.0",
+  "description": "操控本机桌面窗口与原生控件，支持后台 UI 自动化、视觉裁剪与实时状态接管。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "桌面控制",
+      "icon": "icon.svg",
+      "iconDark": "icon-dark.svg",
+      "contributes": {
+        "skillPresentation": {
+          "computer-use": {
+            "displayName": "桌面控制",
+            "defaultEnabled": true
+          }
+        },
+        "settings": [
+          {
+            "id": "showTargetBorder",
+            "label": "显示操控边框提示",
+            "description": "Windows 和 X11 在操控目标窗口时显示主题色边框。Wayland 由系统提示共享状态。",
+            "type": "boolean",
+            "default": true
+          },
+          {
+            "id": "lockTargetWindowInput",
+            "label": "操控期间防误触锁定输入",
+            "description": "Windows 可用 Esc、暂停或等待确认解除锁定。X11 仅在操作辅助功能控件时防误触。Wayland 不锁定输入。",
+            "type": "boolean",
+            "default": true
+          }
+        ],
+        "tools": [
+          {
+            "id": "window-manage",
+            "capability": "desktopAutomationV1",
+            "definition": "tools/window-manage.json"
+          },
+          {
+            "id": "observe",
+            "capability": "desktopAutomationV1",
+            "definition": "tools/observe.json"
+          },
+          {
+            "id": "inspect-visual",
+            "capability": "desktopAutomationV1",
+            "definition": "tools/inspect-visual.json"
+          },
+          {
+            "id": "act",
+            "capability": "desktopAutomationV1",
+            "definition": "tools/act.json"
+          }
+        ]
+      }
+    }
+  }
+}

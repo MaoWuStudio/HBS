@@ -1,0 +1,220 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+
+:root,
+[data-hbs-theme="light"] {
+  --hbs-find-match-bg: rgba(245, 166, 35, 0.35);
+  --hbs-find-match-fg: #1f1c18;
+  --hbs-find-active-bg: #f0882e;
+  --hbs-find-active-fg: #181109;
+}
+
+[data-hbs-theme="dark"] {
+  --hbs-find-match-bg: rgba(226, 169, 59, 0.34);
+  --hbs-find-match-fg: #fafafa;
+  --hbs-find-active-bg: #e8793a;
+  --hbs-find-active-fg: #14100c;
+}
+
+[data-hbs-theme="paper"] {
+  --hbs-find-match-bg: rgba(214, 148, 42, 0.34);
+  --hbs-find-match-fg: #201d17;
+  --hbs-find-active-bg: #dc7a2a;
+  --hbs-find-active-fg: #18120a;
+}
+
+[data-hbs-theme="eink"] {
+  --hbs-find-match-bg: rgba(30, 31, 28, 0.2);
+  --hbs-find-match-fg: #121311;
+  --hbs-find-active-bg: rgba(30, 31, 28, 0.36);
+  --hbs-find-active-fg: #0b0c0a;
+}
+
+::highlight(hbs-find-matches) {
+  background-color: var(--hbs-find-match-bg);
+  color: var(--hbs-find-match-fg);
+}
+
+::highlight(hbs-find-active) {
+  background-color: var(--hbs-find-active-bg);
+  color: var(--hbs-find-active-fg);
+}
+
+[data-hbs-theme="eink"]::highlight(hbs-find-active) {
+  text-decoration: underline;
+}
+
+.hbs-find-bar-row {
+  flex: none;
+  padding: 6px 12px 4px;
+  background: var(--surface-1);
+  z-index: 6;
+}
+
+.hbs-find-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 3px 8px 3px 4px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow);
+  color: var(--text-primary);
+}
+
+.hbs-find-input-pill {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  min-height: 28px;
+  padding: 1px 4px 1px 12px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border-subtle);
+  background: var(--surface-1);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hbs-find-input-pill,
+  .hbs-find-btn {
+    transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+  }
+}
+
+.hbs-find-input-pill:focus-within {
+  border-color: var(--focus-border);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.hbs-find-input-pill[data-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.hbs-find-input {
+  flex: 1;
+  min-width: 48px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  outline: none !important;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.hbs-find-input:focus-visible {
+  outline: none !important;
+}
+
+.hbs-find-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.hbs-find-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.hbs-find-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  flex: none;
+}
+
+.hbs-find-nav-btn {
+  min-inline-size: 26px;
+  min-block-size: 26px;
+  padding: 0;
+  color: var(--text-secondary);
+}
+
+@media (pointer: coarse) {
+  .hbs-find-btn {
+    min-inline-size: 32px;
+    min-block-size: 32px;
+  }
+}
+
+@media (hover: hover) {
+  .hbs-find-btn:not([aria-disabled="true"]):hover {
+    background: var(--hover);
+    color: var(--text-primary);
+  }
+}
+
+.hbs-find-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--focus-border);
+}
+
+@media (hover: hover) {
+  .hbs-find-btn[aria-pressed="true"]:hover {
+    background: var(--accent-soft);
+    color: var(--accent-hover);
+  }
+}
+
+.hbs-find-btn[aria-disabled="true"] {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.hbs-find-btn:focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--text-tertiary) 42%, transparent);
+  outline-offset: 1px;
+}
+
+.hbs-find-count {
+  flex: none;
+  padding: 0 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+.hbs-find-count[data-empty="true"] {
+  color: var(--text-tertiary);
+}
+
+.hbs-find-count[data-error="true"] {
+  color: var(--danger);
+}
+
+@media (forced-colors: active) {
+  .hbs-find-btn {
+    color: ButtonText;
+  }
+  .hbs-find-btn[aria-pressed="true"] {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  ::highlight(hbs-find-matches) {
+    background-color: Mark;
+    color: MarkText;
+  }
+  ::highlight(hbs-find-active) {
+    background-color: Highlight;
+    color: HighlightText;
+  }
+}

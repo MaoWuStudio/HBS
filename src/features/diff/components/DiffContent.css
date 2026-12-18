@@ -1,0 +1,451 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * DiffContent — line-by-line unified diff display.
+ *
+ * Context lines: default bg.
+ * Deleted lines: red-tinted bg, line number on left only.
+ * Added lines: green-tinted bg, line number on right only.
+ * Hover reveals a sparkle "suggest" button on added lines.
+ */
+
+.diff-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--bg-card) 94%, transparent);
+}
+
+.diff-content--empty {
+  align-items: center;
+  justify-content: center;
+}
+
+.diff-content__state {
+  width: min(560px, calc(100% - 32px));
+}
+
+.diff-content__state-spinner {
+  animation: diff-content-spin 0.9s linear infinite;
+}
+
+.diff-content__state-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+  transition: background-color var(--transition-fast),
+              color var(--transition-fast);
+}
+
+.diff-content__state-action:hover {
+  background: var(--bg-hover);
+}
+
+/* ─── File header ─── */
+
+.diff-content__file-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-card) 94%, transparent);
+  min-height: 42px;
+}
+
+.diff-content__breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+}
+
+.diff-content__breadcrumb-segment {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.diff-content__breadcrumb-sep {
+  color: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.diff-content__breadcrumb-file {
+  color: var(--text-primary);
+  font-weight: var(--font-weight-medium);
+}
+
+.diff-content__file-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.diff-content__action-btn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 6px 8px;
+  border-radius: 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  transition: color var(--transition-fast),
+              background-color var(--transition-fast);
+}
+
+.diff-content__action-btn:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-hover);
+}
+
+.diff-content__action-btn--danger:hover {
+  color: var(--error);
+  background-color: color-mix(in srgb, var(--error) 10%, transparent);
+}
+
+.diff-content__focus-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 32px;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 12%, transparent), color-mix(in srgb, var(--accent) 4%, transparent));
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.diff-content__focus-banner strong {
+  color: var(--text-primary);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* ─── Scrollable diff area ─── */
+
+.diff-content__scroll {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: auto;
+  background: var(--bg-primary);
+}
+
+/* ─── Hunk ─── */
+
+.diff-content__hunk {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.diff-content__hunk--focused {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.diff-content__hunk-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 6px 18px;
+  background-color: color-mix(in srgb, var(--bg-secondary) 94%, transparent);
+  color: var(--text-tertiary);
+  font-size: var(--font-size-xs);
+  font-family: var(--font-mono);
+  border-bottom: 1px solid var(--border-subtle);
+  user-select: none;
+}
+
+.diff-content__hunk-header--focused {
+  background-color: var(--accent-light);
+  color: var(--text-primary);
+}
+
+.diff-content__hunk-action {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+  font-size: var(--font-size-xs);
+  border-radius: var(--radius-sm);
+  padding: 2px 6px;
+}
+
+.diff-content__hunk-action:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-hover);
+}
+
+/* ─── Individual diff line ─── */
+
+.diff-content__line {
+  display: flex;
+  align-items: stretch;
+  min-height: 24px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 24px;
+  position: relative;
+}
+
+.diff-content__line:hover {
+  filter: brightness(1.05);
+}
+
+.diff-content__line--focusable {
+  cursor: pointer;
+}
+
+.diff-content__line--focused {
+  background-color: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+/* Line type backgrounds */
+.diff-content__line--context {
+  background-color: transparent;
+}
+
+.diff-content__line--del {
+  background-color: color-mix(in srgb, var(--error) 8%, transparent);
+}
+
+.diff-content__line--add {
+  background-color: color-mix(in srgb, var(--success) 8%, transparent);
+}
+
+/* ─── Gutters ─── */
+
+.diff-content__gutter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 48px;
+  min-width: 48px;
+  padding: 0 var(--space-2);
+  color: var(--text-tertiary);
+  font-size: var(--font-size-xs);
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.diff-content__gutter--left {
+  border-right: 1px solid var(--border-subtle);
+}
+
+.diff-content__gutter--right {
+  border-right: 1px solid var(--border-subtle);
+}
+
+/* Tint gutters for change lines */
+.diff-content__line--del .diff-content__gutter {
+  background-color: color-mix(in srgb, var(--error) 12%, transparent);
+  color: var(--error);
+}
+
+.diff-content__line--add .diff-content__gutter {
+  background-color: color-mix(in srgb, var(--success) 12%, transparent);
+  color: var(--success);
+}
+
+/* ─── Change indicator (+/-) ─── */
+
+.diff-content__indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  min-width: 20px;
+  flex-shrink: 0;
+}
+
+.diff-content__line--del .diff-content__indicator {
+  color: var(--error);
+}
+
+.diff-content__line--add .diff-content__indicator {
+  color: var(--success);
+}
+
+/* ─── Code content ─── */
+
+.diff-content__code {
+  flex: 1;
+  padding-right: var(--space-10);
+  white-space: pre;
+  overflow: hidden;
+}
+
+.diff-content__code code {
+  font-family: inherit;
+}
+
+/* ─── Suggest button (hover-only on added lines) ─── */
+
+.diff-content__line-actions {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  position: absolute;
+  right: var(--space-2);
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.diff-content__jump-btn,
+.diff-content__suggest-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  transition: background-color var(--transition-fast);
+}
+
+.diff-content__jump-btn {
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.diff-content__loading-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.diff-content__perf-banner,
+.diff-content__more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 34px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-hover) 72%, transparent);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.diff-content__more {
+  justify-content: center;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.diff-content__perf-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--accent-light);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: var(--font-weight-medium);
+  transition: background-color var(--transition-fast),
+              color var(--transition-fast);
+}
+
+.diff-content__perf-action:hover {
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-card));
+}
+
+.diff-content__jump-btn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.diff-content__suggest-btn {
+  background-color: var(--accent-subtle);
+  color: var(--accent);
+}
+
+.diff-content__line--focusable:hover .diff-content__line-actions,
+.diff-content__line--add:hover .diff-content__line-actions {
+  display: flex;
+}
+
+.diff-content__suggest-btn:hover {
+  background-color: var(--accent);
+  color: var(--text-white);
+}
+
+/* ─── Suggestion inline input ─── */
+
+.diff-content__suggestion {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  margin-left: 116px; /* 48 + 48 + 20 = gutter widths + indicator */
+  margin-right: var(--space-3);
+  margin-bottom: var(--space-1);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+}
+
+.diff-content__suggestion-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.diff-content__suggestion-input {
+  flex: 1;
+  height: 28px;
+  padding: 0 var(--space-2);
+  background: none;
+  border: none;
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+  font-family: var(--font-family);
+}
+
+.diff-content__suggestion-input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.diff-content__suggestion-send {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  color: var(--accent);
+  flex-shrink: 0;
+  transition: background-color var(--transition-fast),
+              color var(--transition-fast);
+}
+
+.diff-content__suggestion-send:hover:not(:disabled) {
+  background-color: var(--accent);
+  color: var(--text-white);
+}
+
+.diff-content__suggestion-send:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+@keyframes diff-content-spin {
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(360deg);
+  }
+}

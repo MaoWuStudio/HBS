@@ -1,0 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-chatsidebar-1:hover { color: var(--text-primary) !important; }
+.hbs-chatsidebar-2:hover { color: var(--text-primary) !important; }
+.hbs-chatsidebar-3:hover { background: var(--hover) !important; }

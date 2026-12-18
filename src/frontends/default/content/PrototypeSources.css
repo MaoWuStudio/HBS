@@ -1,0 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* Direct conversion of the mother source strip's style-hover. */
+.prototype-sources-more:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.prototype-source-stack:hover { background: var(--hover); color: var(--text-primary); }

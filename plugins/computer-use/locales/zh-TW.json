@@ -1,0 +1,10 @@
+{
+  "displayName": "桌面控制",
+  "description": "操控本機桌面視窗與原生控制項，支援背景 UI 自動化、視覺裁切與即時狀態接管。",
+  "skillPresentation.computer-use.displayName": "桌面控制",
+  "apps.activity.title": "桌面活動",
+  "settings.showTargetBorder.label": "顯示操控邊框提示",
+  "settings.showTargetBorder.description": "Windows 和 X11 會為目標視窗顯示主題色邊框。Wayland 由系統提示分享狀態。",
+  "settings.lockTargetWindowInput.label": "操控期間防誤觸鎖定輸入",
+  "settings.lockTargetWindowInput.description": "Windows 可用 Esc、暫停或等待確認解除鎖定。X11 僅在操作輔助功能控制項時防誤觸。Wayland 不鎖定輸入。"
+}

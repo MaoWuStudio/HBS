@@ -1,0 +1,72 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "chapter-notes",
+  "version": "1.0.0",
+  "description": "整理章节摘要、统计字数并提取关键词。每项任务分别授权。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "章节笔记",
+      "i18n": {
+        "en-US": {
+          "displayName": "Chapter notes",
+          "description": "Summarize chapters, count characters and extract keywords. Each task needs its own permission.",
+          "apps.notes.title": "Chapter notes",
+          "actions.open.label": "Chapter notes"
+        }
+      },
+      "contributes": {
+        "actions": [
+          { "id": "open", "label": "章节笔记", "placement": "activity-bar", "command": { "type": "open-app", "appId": "notes" } }
+        ],
+        "apps": [
+          {
+            "id": "notes", "title": "章节笔记", "entry": "ui/index.html", "placement": "workspace",
+            "requirements": [
+              { "capability": "backgroundTasksV1", "access": "read-write" },
+              { "capability": "uiEnvironmentV1", "access": "read", "optional": true }
+            ]
+          }
+        ],
+        "backgroundTasks": [
+          {
+            "id": "summary", "appId": "notes", "version": "1",
+            "title": "章节摘要",
+            "description": "将提交的章节正文交给工作台所选模型，生成可在页面领取的摘要。",
+            "triggers": ["manual", "event", "schedule"],
+            "capability": "text.extract",
+            "instruction": "用原文语言概括本章的主要事件与结局，只依据给出的正文。将摘要放入 summary 字段。",
+            "inputSchema": {
+              "type": "object", "required": ["text"], "additionalProperties": false,
+              "properties": { "text": { "type": "string", "minLength": 1 } }
+            },
+            "outputSchema": {
+              "type": "object", "required": ["summary"], "additionalProperties": false,
+              "properties": { "summary": { "type": "string", "minLength": 1 } }
+            }
+          },
+          {
+            "id": "keywords", "appId": "notes", "version": "1",
+            "title": "章节关键词",
+            "description": "在本地统计字数，再请工作台所选模型提取关键词。关键词和交付回执保存在插件数据目录。",
+            "triggers": ["manual", "event", "schedule"],
+            "capability": "text.extract",
+            "instruction": "提取最能代表本章内容的关键词。使用原文中的词语，去掉重复项，写入 keywords 数组。",
+            "service": {
+              "server": "notes", "start": "start_index", "query": "query_index",
+              "resume": "save_index", "cancel": "cancel_index"
+            },
+            "inputSchema": {
+              "type": "object", "required": ["text"], "additionalProperties": false,
+              "properties": { "text": { "type": "string", "minLength": 1 } }
+            },
+            "outputSchema": {
+              "type": "object", "required": ["keywords"], "additionalProperties": false,
+              "properties": { "keywords": { "type": "array", "items": { "type": "string", "minLength": 1 } } }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

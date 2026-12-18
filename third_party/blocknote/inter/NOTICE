@@ -1,0 +1,12 @@
+Inter font files distributed through @blocknote/core 0.57.0
+
+Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
+
+The bundled WOFF font name tables identify Version 3.019;git-0a5106e0b
+and point to the SIL Open Font License. The corresponding upstream
+LICENSE.txt is retained alongside this notice. These font files are
+licensed under OFL-1.1; they are not relicensed under HBS's or BlockNote's MPL.
+
+Upstream font source: https://github.com/rsms/inter/tree/0a5106e0b
+Packaged WOFF/WOFF2 files: the @blocknote/core 0.57.0 npm distribution archive
+listed in ../manifest.json, under src/fonts/inter-v12-latin/.

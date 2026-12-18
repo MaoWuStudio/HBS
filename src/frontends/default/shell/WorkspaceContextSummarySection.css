@@ -1,0 +1,38 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.workspace-context-summary { display: flex; flex-direction: column; gap: 12px; min-inline-size: 0; }
+.workspace-context-filter { max-inline-size: min(100%, 260px); font: inherit; font-size: 12.5px; padding: 5px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--surface-elevated); color: var(--text-secondary); }
+.workspace-context-bars { display: flex; flex-direction: column; gap: 16px; padding-block-end: 8px; }
+.workspace-context-bar-group { display: flex; flex-direction: column; gap: 6px; }
+.workspace-context-bar-meta { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; font-size: 12.5px; }
+.workspace-context-bar-label { color: var(--text-primary); font-size: 14px; font-weight: 500; }
+.workspace-context-bar-value { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; color: var(--text-tertiary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.workspace-context-track { height: 7px; border-radius: 4px; background: var(--code-bg); overflow: hidden; display: flex; }
+.workspace-context-list { display: flex; flex-direction: column; gap: 6px; }
+.workspace-context-group { display: flex; flex-direction: column; gap: 6px; }
+.workspace-context-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; font-size: 13px; border-top: 1px solid var(--border-subtle); }
+.workspace-context-row-left { display: inline-flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; min-inline-size: 0; color: var(--text-secondary); }
+.workspace-context-row-tokens { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; font-size: 12px; color: var(--text-tertiary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.workspace-context-toggle { flex: none; padding: 3px 0; border-inline: 0; border-bottom: 0; background: transparent; color: var(--text-primary); text-align: start; cursor: pointer; }
+.workspace-context-toggle:hover:enabled { background: var(--hover); }
+.workspace-context-toggle:focus-visible { outline: 2px solid var(--focus-border, var(--accent)); outline-offset: 1px; }
+.workspace-context-toggle svg { flex: none; }
+.workspace-context-items { display: flex; flex-direction: column; gap: 8px; padding: 6px 0 6px 16px; border-left: 1px solid var(--border-subtle); margin-left: 4px; }
+.workspace-context-item { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; }
+.workspace-context-item-main { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-inline-size: 0; }
+.workspace-context-item-name { flex: 1; min-inline-size: 0; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; font-size: 12px; }
+.workspace-context-item-right { flex: none; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 100%; }
+.workspace-context-badge { padding: 2px 7px; border-radius: 6px; font-size: 11.5px; background: var(--code-bg); color: var(--text-tertiary); max-width: 100%; overflow-wrap: anywhere; }
+.workspace-context-badge[data-tone="warning"] { background: var(--warning-soft); color: var(--warning-text, var(--warning)); }
+.workspace-context-open-btn { border: 0; background: transparent; padding: 2px 0; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.workspace-context-open-btn:hover { text-decoration: underline; }
+.workspace-context-item-sub { font-size: 12px; line-height: 1.5; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-context-footer { display: flex; align-items: center; justify-content: flex-end; padding-top: 4px; }
+.workspace-context-link { border: 0; background: transparent; padding: 3px 0; color: var(--accent); font: inherit; font-size: 12.5px; cursor: pointer; }
+.workspace-context-link:hover { text-decoration: underline; }
+.workspace-context-error { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--danger); }
+.workspace-context-error span { flex: 1; min-inline-size: 0; overflow-wrap: anywhere; }
+.workspace-context-error button { flex: none; border: 0; background: transparent; color: inherit; cursor: pointer; }
+@container workspace-editor (max-inline-size: 520px) {
+  .workspace-context-item-main { align-items: stretch; flex-direction: column; gap: 5px; }
+  .workspace-context-item-name { flex: auto; }
+}

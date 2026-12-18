@@ -1,0 +1,86 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-workbenchdock-1:hover { background: var(--hover) !important; }
+.hbs-workbenchdock-2:hover { background: var(--hover) !important; }
+.hbs-workbenchdock-2[data-tab-active="1"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 7px 0;
+  border-block-end: 2px solid var(--accent);
+  border-radius: 1px;
+  pointer-events: none;
+}
+.hbs-workbench-tab-trigger:focus-visible,
+.hbs-workbenchdock-3:focus-visible,
+.hbs-workbenchdock-4:focus-visible,
+.hbs-workbenchdock-5:focus-visible,
+.hbs-workbenchdock-7:focus-visible {
+  outline: 2px solid var(--focus-border);
+  outline-offset: 1px;
+  border-radius: 5px;
+}
+.hbs-workbenchdock-3:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-workbenchdock-4:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-workbenchdock-5:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchdock-6:hover { background: var(--hbs-workbenchdock-6-background) !important; }
+.hbs-workbenchdock-7:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchdock-13:hover { background: var(--accent-soft) !important; }
+.hbs-workbenchdock-14:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-workbenchdock-15:hover { background: var(--accent-hover) !important; }
+.hbs-workbenchdock-24:hover { background: var(--hover) !important; color: var(--text-tertiary) !important; }
+.hbs-workbenchdock-25:hover { background: var(--accent-hover) !important; }
+.hbs-workbenchdock-26:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-workbenchdock-27:hover { background: var(--accent-hover) !important; }
+.hbs-workbenchdock-28:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-workbenchdock-29:hover { color: var(--text-primary) !important; }
+.hbs-workbenchdock-30:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchdock-31:hover { border-color: var(--border-strong) !important; }
+.hbs-workbenchdock-32:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+/* 停靠与放大共用的那两条工作面行（文件 / 变更）的 hover 规则：结构共用一份，样式也只留一份（PROMPT-W5轮）。 */
+.hbs-panelrow-1:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-panelrow-2:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-panelrow-3:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-panelrow-4:hover { background: var(--accent) !important; color: var(--accent-contrast) !important; }
+.hbs-panelrow-5:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-panelrow-6:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-panelrow-7:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-panelrow-8:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-panelrow-9:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-panelrow-10:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-panelrow-11:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-panelrow-12:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-panelrow-13:hover { background: var(--accent-hover) !important; }
+.hbs-panelrow-14:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-panelrow-15:hover { background: var(--hover) !important; }
+.hbs-panelrow-wrap {
+  flex: none;
+  min-inline-size: 22px;
+  min-block-size: 22px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--text-tertiary);
+  background: transparent;
+}
+.hbs-panelrow-wrap[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--text-primary);
+}
+.hbs-panelrow-wrap:focus-visible {
+  outline: 2px solid var(--focus-border);
+  outline-offset: 1px;
+}
+@media (hover: hover) {
+  .hbs-panelrow-wrap:hover {
+    background: var(--hover);
+    color: var(--text-primary);
+  }
+  .hbs-panelrow-wrap[aria-pressed="true"]:hover {
+    background: var(--selected);
+    color: var(--text-primary);
+  }
+}
+.hbs-file-tree-resize { position: relative; flex: none; width: 10px; margin: 0 -5px; z-index: 20; cursor: col-resize; outline: none; }
+.hbs-file-tree-resize > span { position: absolute; left: 4px; top: 50%; transform: translateY(-50%); width: 3px; height: 52px; border-radius: 2px; background: transparent; }
+.hbs-file-tree-resize:hover > span, .hbs-file-tree-resize:focus-visible > span { background: var(--text-faint); }

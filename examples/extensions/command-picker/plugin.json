@@ -1,0 +1,93 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "command-picker",
+  "version": "1.0.0",
+  "description": "在自己的项目草稿里选择命令，支持宿主菜单和受限自绘。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "命令选择示例",
+      "contributes": {
+        "actions": [
+          {
+            "id": "plain",
+            "label": "宿主命令选择",
+            "placement": "activity-bar",
+            "command": {
+              "type": "open-app",
+              "appId": "plain"
+            }
+          },
+          {
+            "id": "custom",
+            "label": "自绘命令选择",
+            "placement": "activity-bar",
+            "command": {
+              "type": "open-app",
+              "appId": "custom"
+            }
+          },
+          {
+            "id": "translate",
+            "label": "翻译为日文",
+            "placement": "composer-menu",
+            "allowedPlacements": [
+              "bar",
+              "menu",
+              "more",
+              "hidden"
+            ],
+            "command": {
+              "type": "insert-draft",
+              "text": "请翻译为日文。"
+            },
+            "quickActions": [
+              {
+                "id": "proofread",
+                "label": "校对译文",
+                "command": {
+                  "type": "insert-draft",
+                  "text": "请校对译文。"
+                }
+              }
+            ]
+          }
+        ],
+        "apps": [
+          {
+            "id": "plain",
+            "title": "宿主命令选择",
+            "entry": "ui/index.html",
+            "placement": "workspace",
+            "requirements": [
+              {
+                "capability": "commandPickerV1",
+                "access": "request"
+              },
+              {
+                "capability": "uiEnvironmentV1",
+                "access": "read"
+              }
+            ]
+          },
+          {
+            "id": "custom",
+            "title": "自绘命令选择",
+            "entry": "ui/index.html",
+            "placement": "workspace",
+            "requirements": [
+              {
+                "capability": "commandPickerV1",
+                "access": "read"
+              },
+              {
+                "capability": "uiEnvironmentV1",
+                "access": "read"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

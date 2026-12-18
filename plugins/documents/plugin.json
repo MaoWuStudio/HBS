@@ -1,0 +1,115 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "hbs.documents-candidate",
+  "version": "0.1.0-d1",
+  "description": "Documents D1 可安装候选包",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "Documents 候选包",
+      "icon": "icon.svg",
+      "iconDark": "icon-dark.svg",
+      "i18n": {
+        "en-US": {
+          "displayName": "Documents (Candidate)",
+          "description": "Documents D1 installable candidate package",
+          "actions.open.label": "Documents",
+          "apps.documents.title": "Documents"
+        },
+        "zh-TW": {
+          "displayName": "Documents 候選包",
+          "description": "Documents D1 可安裝候選套件",
+          "actions.open.label": "文件",
+          "apps.documents.title": "文件"
+        },
+        "ja-JP": {
+          "displayName": "ドキュメント (候補版)",
+          "description": "Documents D1 インストール可能候補パッケージ",
+          "actions.open.label": "ドキュメント",
+          "apps.documents.title": "ドキュメント"
+        },
+        "ko-KR": {
+          "displayName": "문서 (후보 패키지)",
+          "description": "Documents D1 설치형 후보 패키지",
+          "actions.open.label": "문서",
+          "apps.documents.title": "문서"
+        },
+        "fr-FR": {
+          "displayName": "Documents (Candidat)",
+          "description": "Paquet candidat installable Documents D1",
+          "actions.open.label": "Documents",
+          "apps.documents.title": "Documents"
+        },
+        "de-DE": {
+          "displayName": "Dokumente (Kandidat)",
+          "description": "Installierbares Kandidatenpaket Documents D1",
+          "actions.open.label": "Dokumente",
+          "apps.documents.title": "Dokumente"
+        },
+        "es-ES": {
+          "displayName": "Documentos (Candidato)",
+          "description": "Paquete candidato instalable Documents D1",
+          "actions.open.label": "Documentos",
+          "apps.documents.title": "Documentos"
+        },
+        "ru-RU": {
+          "displayName": "Документы (кандидат)",
+          "description": "Устанавливаемый кандидат-пакет Documents D1",
+          "actions.open.label": "Документы",
+          "apps.documents.title": "Документы"
+        },
+        "pt-BR": {
+          "displayName": "Documentos (Candidato)",
+          "description": "Pacote candidato instalável Documents D1",
+          "actions.open.label": "Documentos",
+          "apps.documents.title": "Documentos"
+        },
+        "it-IT": {
+          "displayName": "Documenti (Candidato)",
+          "description": "Pacchetto candidato installabile Documents D1",
+          "actions.open.label": "Documenti",
+          "apps.documents.title": "Documenti"
+        }
+      },
+      "contributes": {
+        "actions": [
+          {
+            "id": "open",
+            "label": "Documents",
+            "placement": "activity-bar",
+            "command": {
+              "type": "open-app",
+              "appId": "documents"
+            }
+          }
+        ],
+        "apps": [
+          {
+            "id": "documents",
+            "title": "Documents",
+            "entry": "ui/index.html",
+            "placement": "workspace",
+            "requirements": [
+              {
+                "capability": "documentsV1",
+                "access": "read-write"
+              },
+              {
+                "capability": "conversationDraftsV1",
+                "access": "attach-references"
+              },
+              {
+                "capability": "workbenchV1",
+                "access": "self"
+              },
+              {
+                "capability": "uiEnvironmentV1",
+                "access": "read"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

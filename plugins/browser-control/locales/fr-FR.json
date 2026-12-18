@@ -1,0 +1,10 @@
+{
+  "displayName": "Contrôle du navigateur",
+  "description": "Contrôlez le navigateur intégré et le navigateur sans tête avec suivi en direct des onglets et actions.",
+  "skillPresentation.browser-control.displayName": "Contrôle du navigateur",
+  "apps.activity.title": "Activité du navigateur",
+  "settings.showControlOverlay.label": "Afficher la bordure lumineuse et le curseur sur les onglets contrôlés",
+  "settings.showControlOverlay.description": "Affiche un halo respirant et un curseur d’agent autour des onglets pendant le contrôle automatisé.",
+  "settings.lockControlledTabInput.label": "Protéger et figer la saisie sur les onglets contrôlés",
+  "settings.lockControlledTabInput.description": "Bloque les clics et saisies accidentels pendant l’opération ; déverrouille automatiquement sur pause, Échap, demande de connexion ou fin du tour."
+}

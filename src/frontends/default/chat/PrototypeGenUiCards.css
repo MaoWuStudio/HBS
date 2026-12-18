@@ -1,0 +1,192 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+[data-hbs-msgscroll="1"] {
+  container-type: inline-size;
+  container-name: hbs-chat-scroll;
+  overflow-x: clip;
+}
+
+.hbs-gen-ui-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+  width: 100%;
+}
+
+.hbs-gen-ui-card {
+  position: relative;
+  container-type: inline-size;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--surface-1);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.hbs-gen-ui-card[data-hbs-card-state="inline"][data-hbs-bridge-protocol="hbs-gen-ui"] {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
+}
+
+@container hbs-chat-scroll (min-width: 768px) {
+  .hbs-gen-ui-card[data-hbs-preferred-layout="wide"] {
+    width: max(100%, min(1024px, calc(100cqi - 48px)));
+    margin-inline-start: 50%;
+    transform: translateX(-50%);
+  }
+}
+
+.hbs-gen-ui-card-overlay {
+  position: absolute;
+  inset-block-start: 7px;
+  inset-inline-end: 10px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease;
+}
+
+.hbs-gen-ui-card:hover .hbs-gen-ui-card-overlay,
+.hbs-gen-ui-card:focus-within .hbs-gen-ui-card-overlay {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.hbs-gen-ui-card-float-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 26px;
+  block-size: 26px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--surface-1) 72%, transparent);
+  backdrop-filter: blur(4px);
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.hbs-gen-ui-card-float-btn:hover {
+  color: var(--text-primary);
+  background: var(--surface-1);
+  border-color: var(--border-subtle);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+
+.hbs-gen-ui-card-float-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .hbs-gen-ui-card-overlay {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .hbs-gen-ui-card-float-btn {
+    inline-size: 36px;
+    block-size: 36px;
+  }
+}
+
+.hbs-gen-ui-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.hbs-gen-ui-card-title-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.hbs-gen-ui-card-icon {
+  color: var(--accent);
+  flex: none;
+}
+
+.hbs-gen-ui-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hbs-gen-ui-card-version {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+  flex: none;
+}
+
+.hbs-gen-ui-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.hbs-gen-ui-card-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-block-size: 24px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-1);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.hbs-gen-ui-card-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.hbs-gen-ui-card-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.hbs-gen-ui-card-btn-label {
+  display: none;
+}
+
+@container (min-width: 420px) {
+  .hbs-gen-ui-card-btn-label {
+    display: inline;
+  }
+}
+
+.hbs-gen-ui-card-docked-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--surface-1);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}

@@ -1,0 +1,6 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-sessionsiderow-1:hover { background: var(--hover) !important; }
+.hbs-sessionsiderow-2:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-sessionsiderow-1 .hbs-session-actions { pointer-events: none; }
+.hbs-sessionsiderow-1:is(:hover, :focus-within) .hbs-session-actions { opacity: 1 !important; pointer-events: auto; }
+.hbs-sessionsiderow-1:is(:hover, :focus-within) .hbs-session-title { padding-right: 48px; }

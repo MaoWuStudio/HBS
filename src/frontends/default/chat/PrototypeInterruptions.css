@@ -1,0 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.prototype-interruptions { position: absolute; left: 0; right: 0; bottom: calc(100% + 10px); z-index: 72; }
+.prototype-interruption-composer { position: relative; }
+.prototype-interruption-fallback-capsules { display: flex; flex-direction: column; align-items: flex-start; }
+.prototype-approval-fallback { position: fixed; left: 50%; bottom: 26px; width: min(672px, calc(100vw - 48px)); transform: translateX(-50%); z-index: 72; }

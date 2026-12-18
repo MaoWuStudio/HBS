@@ -1,0 +1,209 @@
+# Models and channels
+
+Configure model providers under **Agent → Models and providers**, or ask the assistant via `configure_provider` to add/edit channels, import credentials, fetch model catalogs, test connectivity, or start subscription logins under the active approval policy. Secrets are stored locally in the Host credential store and can be submitted through the secure input or imported from a named environment variable, an approved file, browser download records, or webpage credential fields without pasting plaintext keys in chat. Specify whether model changes target the current conversation or channel default; conversation changes take effect on the next turn, and logins or connectivity checks never replay business requests.
+
+## Add an API channel
+
+1. Choose a provider and check the prefilled address. For a custom channel, enter the address supplied by the gateway, or click **Import configuration** to parse clipboard text or a local `.txt`/`.json`/`.toml`/`.env` file (`.env` key-value lines, literal `curl` requests, JSON/TOML `model_providers` blocks, or `ccswitch://v1/import` links—parsed locally without reading system environment variables or running commands).
+2. Add a key under **Credentials**, then return to **Connection** to test it. Failed checks classify endpoint, missing-field, auth, balance, permission, rate-limit, model, path, DNS, TLS, connection-refused, network, upstream, tool-compatibility, and catalog issues with direct actions such as **Check credentials** or **Check endpoint**. Once connected, click **Choose a model**, select the models you want and save; if the provider has no model list, add the exact model ID under **Models**.
+3. Check the automatic selection under **Connection → API protocol** or select the protocol your provider requires. To override it for one model, open **Models**. If you already have exceptions, **Protocol overrides** takes you there. Keep the model ID your gateway expects.
+
+### Set up Google Cloud Vertex AI
+
+1. Enable the Vertex AI API in the target Google Cloud project and check that it has a billing account. Verify that the service account has [IAM permissions](https://docs.cloud.google.com/iam/docs/roles-permissions/aiplatform) to call models in this project, for example through `roles/aiplatform.user`.
+2. Under **Credentials**, enter a Cloud API key bound to the service account or choose **Import service account JSON**. If the endpoint is blank, importing JSON fills in the `global` endpoint using `project_id`.
+3. Check the project ID and region under **Connection**. If you see a summary, use the pencil to view or edit the full URL. Esc cancels the edit. The copy button always copies the full URL. For multiple identities, check each **Project endpoint** too. Changing projects can change who pays. Compare the old and new project IDs before saving. Check Google Cloud Billing for charges and credits.
+
+Check model availability before choosing a region. For the EU multi-region, use `https://aiplatform.eu.rep.googleapis.com/v1/projects/PROJECT_ID/locations/eu/endpoints/openapi` with your project ID. For the US multi-region, replace both instances of `eu` with `us`. HBS keeps the selected region.
+
+For [Gemini Transcribe 1](https://docs.cloud.google.com/gemini/platform/models/gemini/transcribe-1) audio transcription or live dictation, set the credential's project endpoint to the `us` or `eu` multi-region. Both models exclude `global` and single regions such as `us-central1`. The `gemini-transcribe-live-1` model returns only transcripts. Choose a conversational model for voice calls.
+
+If a connection test reports an authentication error, choose **Check credentials**. For an invalid project, choose **Check endpoint**. After correcting the issue, choose **Retry connection**. You can copy other errors for troubleshooting.
+
+## Context in the model picker
+
+Open the model picker in the composer and choose **Context**. Only available options appear. Window and cache settings save independently and take effect on the next turn.
+
+- **Window limit** applies to the current model on this channel across conversations. **Default** follows the model’s default window. **Max** follows its maximum, even if the two match today. Choose **Custom**, enter a token count, then press Enter to apply or Esc to cancel. If the maximum is unknown, only Default and Custom appear. Use **Refresh model details** at the top right to update the catalog.
+- The **Cache writes** setting applies only to this conversation, in both the main and side views. **Use channel setting** follows future changes to the channel default. Choosing the same duration explicitly keeps it fixed.
+
+**Next input limit** accounts for reserved space. If the conversation has a lower budget, HBS also shows the model’s available capacity. **Automatic compaction** shows the trigger or indicates that compaction is off. Hover over or focus a value for an exact count. Open the ring beside the composer to see current usage.
+
+## Let an agent compare models
+
+Ordinary requests use your configured defaults. To compare options first, ask “Which image models can I use here? Compare them with my default and wait before generating.” The agent can use `@models` in `access_tool_catalog` to read the local snapshot. This does not refresh accounts or send test requests. Results reflect the tools and routes available to the current session. The snapshot can be out of date. Prices without reliable evidence are marked unknown.
+
+An agent can use a `modelRef` for a single image generation, image edit, video, 3D or transcription request. Your saved model stays unchanged. After a restart, session switch, relevant settings change or revocation, ask for a fresh lookup if a reference expires. A multi-step preflight checks candidates and restrictions without creating files or transferring assets between channels. Chat, speech synthesis and live call results are for comparison only.
+
+### Image transfers and recovery
+
+On a supported native Google channel, explicitly request Nano Banana 3 upscaling to 2K, 4K or 8K, decomposition into 3–6 raster layers, or editable SVG with a PNG preview. Multiple outputs arrive in one ZIP. Raster layers start with the background. Upscaling accepts images and a target size. If the source is too small for 8K, HBS will not add a paid intermediate step automatically.
+
+Open **Generation details** to check the step ID, file list, actual pixel dimensions and any missing files. The requested size is a target tier. A service error can leave usable files. Local recovery restores those files without generating the missing ones. Extract a raster image from a ZIP before reusing it.
+
+Check the files, recipient and use before sending a local image to an external channel or sharing it with another model for processing or inspection. Allow once, for the task (current user turn), or persistently in this chat for the same revision and use. Local-only restrictions still apply. Use `file_only` to keep intermediate images out of the gallery and automatic visual feedback.
+
+In the composer permission menu, open **Image permissions for this chat** to inspect the images, recipient, use and grant date. Revoke a rule to require a new decision for future transfers. Previously sent files cannot be recalled. Historical tool results retain text and file references. To inspect the pixels again, the agent can use `view_image` under current permissions.
+
+Ask the agent to use `generate_image` with `recoverStep` set to a step ID or `latest`. Use `pending` to list unresolved steps and `latest_pending` to restore the newest staged file awaiting delivery. Local recovery still checks tool and file permissions and works when generation is switched off. For accepted, incomplete or uncertain submissions, check the service before paying for another request.
+
+## Prompt caching
+
+Choose the default under **Connection → Cache writes** and save the channel. The available choices depend on the endpoint, credentials, protocol and enabled models. HBS hides the control when there are no choices. Hover over, focus or tap the info icon to see the protocol and available rates relative to uncached input. Press Esc to dismiss.
+
+- **Official OpenAI API** models with the newer controls default to **30 min throughout**. **Prefix 12 h · rest 30 min** extends only an identifiable stable prefix. Only Responses offers **12 h throughout** for all new writes. Choose **Off** separately for Chat Completions and Responses to skip cache reads and writes on that protocol. If an older channel already had Off selected, Chat keeps its previous 30-minute behavior until you turn it off separately.
+- **Earlier OpenAI models** show **Cache retention** only when they support both **In memory** (`in_memory`) and **Up to 24 hours** (`24h`). **Provider default** follows your organization’s policy. Retention does not guarantee a hit. See [OpenAI’s caching guide](https://developers.openai.com/api/docs/guides/prompt-caching).
+- **Claude** on the official Anthropic Messages API and Vertex AI offers 5 minutes, 1 hour or **Skip cache markers**. On Vertex, **Claude cache** applies only to Claude.
+- **Direct Kimi K3** has separate settings for Chat, Responses and Messages. Each defaults to 5 minutes. After switching to 1 hour, an existing prefix may keep its original lifetime. See [Kimi’s caching guide](https://platform.kimi.com/docs/guide/context-caching).
+- **Gemini Developer API** allows Gemini 4 writes by default. Turn off **Allow Gemini 4 cache writes** for the channel or choose **Skip new writes** for this conversation. [Google’s announcement](https://aistudio.google.com/docs/caching#gemini-4-caching-pricing-changes) says the opt-out takes effect on January 12, 2027. Existing entries remain readable. This setting applies to the official Interactions and GenerateContent APIs. Gemini on Vertex AI follows its own server policy.
+- **Alibaba Cloud Bailian** separates **Qwen4 prefix caching** (`qwen4-max`, `qwen4-35b-a3b`) from **Kimi prefix cache** (`kimi-k3`, `kimi-k3.1-pro`). Both default to automatic prefix matching. With Chat or Responses you can opt into paid 5-minute or 1-hour explicit caching for each group. Stable prefixes need at least 1,024 tokens. Hosted Kimi inherits neither Qwen4 nor direct Kimi settings. See [Alibaba Cloud’s explicit caching guide](https://help.aliyun.com/zh/model-studio/explicit-cache-qwen4).
+- **Tencent Hunyuan** automatically receives a hashed session identifier on official Chat requests. Forks can share a context cache key while keeping distinct session identifiers. Error [410001](https://cloud.tencent.com/document/product/1823/131595) means the service assigned to this session has gone offline. Fork the conversation or start a new one. If you set `X-Session-ID` manually, also change or remove its value.
+
+HBS uses the cache during normal requests and sends no keepalive requests. Turning caching off leaves existing entries in place. Check provider usage reports for reads and writes and the provider’s bill for charges.
+
+## Request progress and retries
+
+**Request sent** means HBS has started a request. **Connected** means HBS received successful response headers or a connection acknowledgement. The model may still be preparing its answer. As output arrives, the status bar shows reasoning, text or tool activity.
+
+When a provider limits requests, HBS uses the suggested wait time when available. With automatic rotation enabled, HBS can switch credentials if the provider rejects a request before processing starts. Once HBS detects that a hosted action such as a search has started, it will not resubmit that action with a different credential. You can stop a turn during a retry countdown. The provider may have already processed requests sent before cancellation.
+
+If a compatible gateway explicitly rejects an optional parameter added automatically, HBS can adjust the request and send it again. This adjustment preserves explicit temperature, Top P and reasoning settings. If the gateway rejects those settings, check the model and parameters named in the error.
+
+If an official OpenAI or Claude endpoint rejects an oversized image or request body with `x-should-retry: false`, HBS keeps the original image and shows the error without automatically resizing and resending it.
+
+## Channel presets and protocol routing
+
+In the Google AI Studio or Vertex AI channel settings, choose the **API protocol** for official Gemini chats. **Auto** follows the routing rules below. **GenerateContent** sends the full context directly. **Interactions** attempts eligible requests even after a previous rejection and surfaces service errors. Non-streaming requests, disabled storage, single-region endpoints and requests that require GenerateContent keep using that API. Switching protocols leaves cache writes and reasoning settings unchanged.
+
+| Channel | How HBS routes requests |
+| --- | --- |
+| OpenAI | Official endpoints (`api.openai.com` and official regional endpoints such as `us`, `eu`, `jp`, `sg`) default to the Responses API with `prompt_cache_key`. For direct OpenAI API requests, HBS sends `store: false` with both Responses and Chat Completions. Prompt caching is controlled separately. Eligible models offer [prompt caching](#prompt-caching) settings. In Auto, the dedicated `gpt-5-search-api` model uses Chat Completions and searches on every request. Choose Responses to combine reasoning and function tools on GPT-5.4 and newer models. GPT-6.3 Astra requires Responses for tool calls. Custom relays generally default to Chat Completions. |
+| ChatGPT subscription | `openai-codex` signs in via browser OAuth or device code and uses Responses over HTTP or WebSocket; token refresh continues automatically on the same account. |
+| Google AI Studio | Official `generativelanguage.googleapis.com` endpoints prefer the native Interactions API (`previous_interaction_id`) for eligible Gemini 3+ streaming chats, falling back to `generateContent` / `streamGenerateContent` when Interactions does not apply. Custom URLs support Google-native relays or OpenAI-compatible gateways. |
+| Google Vertex AI | Eligible `gemini-*` / `google/*` streaming chats on `global`, `us`, and `eu` prefer Interactions; single-region endpoints call `generateContent` directly. HBS only switches protocols after an explicit compatibility or continuation rejection before processing starts. `claude-*` (including `@default` / `@YYYYMMDD`) uses Anthropic `rawPredict`/`streamRawPredict` (`vertex-2023-10-16`), and partner models use Vertex OpenAPI. |
+| Anthropic | The native Messages API uses `cache_control` markers according to the [prompt caching](#prompt-caching) setting. Compatible third-party relays handle `x-api-key` / Bearer auth fallback automatically. |
+| MiniMax | The default `api.minimax.cn/anthropic` endpoint uses Messages with automatic server-side prefix caching; `/v1` uses Chat Completions. |
+| xAI | Grok uses Responses with an API key or subscription. Grok 4.20 Multi Agent supports authorized web search. Choose another model for local function tools. |
+| DeepSeek and Kimi | The official endpoints default to Responses. Kimi K2 and Moonshot V1 automatically use Chat Completions. Both providers also support selecting Messages. |
+| Tencent Hy | Enable model access in Tencent Cloud and match the endpoint to your TokenHub API key's site and region. HBS defaults to Guangzhou on the China site. For Singapore, use `https://tokenhub-intl.tencentmaas.com/v1` on the [China site](https://cloud.tencent.com/document/product/1823/130078) or `https://tokenhub-intl.tencentcloudmaas.com/v1` on the [international site](https://www.tencentcloud.com/document/product/1300/78941). For other regions or backup endpoints, append `/v1` to the listed domain. The official catalog lists Hunyuan chat models only. |
+| Xiaomi MiMo | Use a pay-as-you-go API key at `https://api.xiaomimimo.com/v1`. MiMo V2.6 uses fixed sampling when thinking is on. With thinking off, set temperature to 0–1.5 and Top P to 0.01–1. Both modes accept an output limit of 1–131,072 tokens. HBS flags out-of-range values before sending. |
+| Meta Muse | Use a Meta Model API key at `https://api.meta.ai/v1`. The default Responses protocol supports replaying encrypted reasoning after tool calls. Discovery excludes models ending in `-contributor`. Before entering one manually, review Meta's terms allowing requests and responses to be used for training. |
+| Qwen | Alibaba Cloud Bailian defaults to Responses. HBS budgets up to 80% of the advertised context window for input to reduce [automatic truncation by Bailian](https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-responses). Chat Completions keeps its own input limit. The shared Beijing endpoint supports inference. To refresh the catalog, enter your workspace URL, such as `https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`, replacing the placeholder with your workspace ID. |
+| GLM and Doubao | Zhipu GLM and Volcengine Ark default to Chat Completions. You can select Responses. HBS adjusts the path on the standard mainland Zhipu endpoint when you switch protocols. Custom addresses stay unchanged. Ark uses the official catalog to identify reasoning, tool and structured output support. For HTTP 429 on direct Ark connections, HBS uses specific error codes to explain request and token limits, concurrency, or paused service. Open **Diagnostics** to see the original message. |
+| Local keyless & Ollama | Approved local loopback compatible endpoints can connect without an API key; **Local models** manages local Ollama and generation services (agents can also use `manage_ollama`, see [Plugins and connections](plugins-and-connections.md)). |
+
+For custom gateways, choose `auto`, `by_model` or a fixed protocol. With `by_model`, Claude uses `anthropic_messages`, Gemini uses `google_generate_content`, GPT-5 and later use `responses` and other models use `chat_completions`. Set `modelProtocols` to override individual models. OpenRouter defaults to `responses` and OpenCode Zen/Go to `by_model`. Supported relay routes can retry with a different authentication header or omit unsupported optional fields. Approved local loopback endpoints can also connect without an API key.
+
+The catalog groups models by family, orders series by release date, lists newer versions first within a series, and supports filtering by **Model capability**, **Model status**, and **Model source** with 100-item paging and bulk actions. Toggle **Enable channel** to disable or re-enable a provider while keeping credentials and model selections intact (with an impact notice listing affected roles, routes, and schedules). On supported API channels, leave **Maximum output tokens** blank for **Automatic by model**. An explicit task or persona setting takes priority, followed by the model override, channel default and automatic value. Vertex model requests send credentials only to official Google Cloud endpoints matching the configured location, including `aiplatform.us.rep.googleapis.com` and `aiplatform.eu.rep.googleapis.com`.
+
+Use `manage_ollama` to manage local Ollama models. Claude Code CLI (including persistent mode), Codex CLI and Grok Build CLI use their own runtimes and memory settings; session workspace and approval boundaries still apply.
+
+## Local models and Ollama
+
+Open **Models and providers → Local models**. Detect Ollama on first use or add a local service by URL. Existing OpenAI-compatible services keep their protocol. To manage an Ollama installation, open the service settings and select Ollama. Click the service name to manage credentials.
+
+By default HBS connects to an existing service. It can also start an installed Ollama manually, on first use or at app startup. The executable and model directory apply the next time HBS starts the server. HBS stops only processes it started.
+
+Choose **Download model** and enter a tag such as `qwen3:8b`. You can cancel the transfer or leave the page while it continues. Unloading a model frees memory and keeps the downloaded files. Chat list visibility is independent of loading. Cloud inference uses a remote service even through a local endpoint.
+
+Click a model name to set its loading policy, idle retention and engine context window. Verification runs a tool round trip on the local model. A conversation can use a smaller input budget. Model sampling overrides take priority over persona defaults. Clear a field to inherit its default. A seed of zero is an explicit value.
+
+### Local image, video and 3D services
+
+Under **Local models**, add a service and select **Local generation**. Enter its loopback API root, such as `http://127.0.0.1:7860/v1`. Read the catalog and select models or enter model IDs manually. Assign image generation, image generation with editing, video, or 3D according to the service. Generation models appear in the corresponding capability pickers. Reading the catalog does not generate media.
+
+By default HBS connects to an existing service. For manual, first-use or application startup, select an executable that listens at that address without extra arguments. HBS stops only its own processes. Click a model to edit its name, image size, video resolution or 3D surface mode. A request cannot override a locked parameter. Image and video models can have a default seed.
+
+Select a default model under image, video or 3D routing. Agents can follow the global choice or set their own. New conversations retain their initial choice. You can override it, restore it or copy the current agent setting. Follow the link icon to the source. Older conversations show only recorded settings. Adjust plugin choices under plugin task assignments. Asking for a model for a single call leaves defaults intact.
+
+Compatible services use `/images/generations`, `/images/edits` and `/videos`. HBS 3D requires `POST /models/3d/generations`, accepting a multipart model ID and either a prompt or one image, and returning a self-contained GLB or a job ID. Use skills, scripts or MCP for specialized workflows and LoRA. The agent can deliver authorized output files with `deliver_artifact`.
+
+## Managing and testing one model
+
+Open a saved channel in **Models and providers** and open **Models**:
+
+- Refresh the catalog with the refresh icon. Click **+** beside it to enter a custom model ID. Press Enter to keep the model or Esc to close. An existing model can be enabled directly. Save the channel to apply changes. Adding a model does not run a test.
+- Open **Model preferences** to control menu visibility, automatic matching and favorites independently. Inspect sources, aliases and reasoning tiers or set an output limit per model. Turning off automatic matching keeps manual selection available. Click a model ID to view and copy the full identifier.
+- **Current models** updates each product line and purpose separately on supported official channels. Parallel models stay available. Refreshing keeps your confirmed chat default. A preview cannot displace a stable release in the same line. For a custom endpoint, you can enter a deployment ID.
+- **Automatically include new models** adds matches by ID prefix, exact version or capability. Manual additions and exclusions affect individual models. Models currently referenced by conversations, personas, capability/auxiliary routes, tasks, Secretary roles, or pinned plugin preferences show a **Fixed dependency** badge during catalog refreshes so active bindings are protected unless you explicitly uncheck them to revoke access immediately. **Freeze current list** stops updates. **Use rules** resumes them. **Restore defaults** clears custom rules and exceptions while keeping display, matching and favorite preferences. Review the preview, apply it to the draft and save the channel.
+- OpenAI calls also require the accompanying transcription model to be eligible for automatic use. For local-only tasks, register a local inference service. A loopback URL alone can point to a proxy.
+- HBS uses the shutdown dates returned by the official OpenAI model list. Models without a valid date appear as usual. HBS skips models with a shutdown date when adding models automatically and shows the date on selected models. Before that date, search for the model ID or choose **Retiring** in the status filter to select it. HBS removes a model from available choices once the date arrives or a successful refresh no longer lists it. Your settings and conversations are preserved. If a refresh fails, HBS keeps the last successful list.
+- The official Grok API key channel lists chat models from the key’s language model catalog, including image input support, aliases and reasoning levels. HBS looks up missing context lengths in the same key’s general model list. Subscription and custom endpoints keep their own lists. Grok 4.7 is the fallback when no model is specified. Saved selections stay unchanged.
+- Vertex service accounts use Model Garden for Gemini discovery. Cloud API keys use a reference list that includes Gemini 3.5 Flash and 3.7 Flash. Select a model to test project access.
+- On the official Claude API, HBS uses the model list’s `lifecycle` field. You can still select a **Retiring** model manually. Its scheduled date can change, so HBS keeps it available until the API marks it `retired` or stops listing it on a successful refresh. Your settings and conversations are preserved.
+- Choose **Details** on a model row to configure per-model capabilities and tests. For a model outside the catalog, add its exact custom ID and save the channel first. Select a credential and check the model, protocol, endpoint fingerprint and local status.
+
+- Set image input, native audio or video, tool calls and native strict JSON individually to Auto, Allow or Off. HBS checks the original image format before preparing a send copy. Clearing every format blocks all images. The image request limit covers the request body in bytes. Clear a number to restore the automatic setting. Check the Effective column after saving. Some input types still need protocol support. Valid JSON produced with a prompt and host validation does not prove native strict output.
+- The context window shares its setting with chat. The effective size accounts for reserved tokens and known model limits. An active turn keeps its previously assigned budget.
+- For direct Tencent Hy connections, HBS uses the [official model limits](https://www.tencentcloud.com/document/product/1300/80695) when the catalog omits the input limit. Hy3 allows up to 192k input tokens within a 256k window. Hy4 and Hy4 Flash allow up to 960k input tokens within a 1024k window.
+- Observations are on by default and use existing requests. Records distinguish tool calls from verified receipts and accepted media from a correct sample answer. Turn observations off to stop collecting them. Clearing history removes tests and observations for the target and keeps usage statistics. Check the active identity after changing a credential, endpoint or protocol.
+- A connection test usually reads a catalog or checks token counting. Official reference entries do not establish account access. **Run test** sends synthetic input after confirmation and may incur charges. A tool test normally uses two model requests for one operation. Only the tested item is verified. Cancellation, timeouts and no tool call leave support unconfirmed.
+- **Automatic tests** are off by default. Turn on the switch, choose the test independently of manual tests, set the trigger, local restriction and cumulative request limit, then confirm. Relevant saved channel changes can trigger billable tests for that model, credential and endpoint. The limit survives restarts. A tool test needs two remaining requests. You can stop an individual test. Disabling the plan removes its usage counter, so enabling it again starts a new allowance.
+- In **Usage alerts and budgets**, choose a model and open **Tests and limits**. Check the credential before setting up automatic tests and the cumulative request limit. Opening these settings does not run a test. Select **Model capabilities and tests** beside the model to view all settings and observations. In usage details, filter by operation to separate model tests, automatic model tests and adapter tests. Missing cache measurements remain unknown. Check the provider's bill for actual charges.
+
+For `configure_provider`, use `inspect` to read the target and revision, then `save` to submit the complete override set under session approval. An empty object restores automatic capability settings. Use 0 to reset the context window. Choose a test item with `verify`.
+
+## Credentials, search, media and service tiers
+
+- **Credential pools** can hold multiple API keys, OAuth accounts or service accounts. Use `manual` to pin a credential, `failover` for ordered fallback or `round_robin` to distribute new conversations. Automatic modes keep the same credential sticky for a conversation while eligible. Optional low-quota avoidance avoids credentials below the remaining-percentage threshold (default `5%`) or per-currency balance threshold (falling back to the highest remaining capacity when all are low), and pools share server-reported rate-limit cooldown windows. See [Billing and balances](faq.md) for account linking.
+- **Web search** supports `auto`, `provider` (hosted search), `host` (Brave, Exa, Serper, Tavily), or `off`. Automatic routing prefers hosted search when support is known. If support is unknown, it tries an available host service first. An explicit route reports configuration or compatibility errors without switching services.
+- **Grok search** uses native web search on the official Grok 4.6 and 4.7 models and their `-latest` aliases when automatic routing and provider search are allowed. If Grok reports search usage, HBS does not automatically resend a rate-limited request with another key, even if no search event arrived.
+- **Gemini** follows the thinking capability reported by Google AI Studio. HBS omits thinking parameters when the model explicitly rules them out. Google Search suggestions appear below the associated answer and open the search results directly. A completed answer can still show a failed search.
+- **Claude capabilities** come from the official model list when available. HBS uses the reported thinking modes, effort levels and web search support. Without effort metadata, Opus 4.6 and Sonnet 4.6 retain `max` and use `high` for a saved `xhigh` selection. When the model supports async tools and the session allows waiting, Claude can keep working while a clarification is pending. Ending a wait leaves the task running. Permissions and approvals still apply.
+- **Media routing, generation parameters & protocol adapters**: Reuse official credentials or bind a compatible channel, registered local generation service, or plugin provider (`plugin:<packageId>:<providerId>`) for image generation (`generate_image`, including animated GIF 2–16 frames and vector SVG output routes), video generation (`generate_video`), 3D generation (`generate_3d`), speech/live voice, transcription (`transcribe_media`), and structured classification. Configure per-channel/model generation parameter defaults under Capability routing (inheriting Global → Agent → Session), and open **Generation details** on any generated image, video, or 3D card to inspect submitted parameters or click **Add to draft** to reuse them. Automatic defaults cover Google image `gemini-nano-banana-3`, OpenAI image `gpt-image-2.6-flare` (confirming before `gpt-image-2.6-sunburst`), Gemini API video `gemini-omni-1.2-flash` (Vertex AI also supports `veo-3.1-generate-001` / `fast` / `lite`), Volcengine `Seedance`, OpenAI video `sora-2` / `sora-2-pro`, Tencent Hunyuan 3D `Hy3D 3.6` / `Hy3D 3.6 Flash`, transcription `gemini-transcribe-1` (`gemini-4-carbon` for video audio tracks) / `deepseek-asr` / `gpt-transcribe`, TTS `gemini-3.8-flash-tts` / `deepseek-tts` / `gpt-realtime-2.1-mini`, and Live Voice `gemini-4-live` / `gpt-realtime-2.1`. OpenAI-compatible and Anthropic Messages channels can also bind enabled plugin protocol adapters in channel settings or `configure_provider`.
+- **Gemini continuation** can reuse unchanged text and historical images. HBS rechecks the current content when context is removed or permissions change. Continuation does not guarantee a cache hit. If a Vertex organization policy explicitly rejects storage before processing a default request, HBS uses stateless `generateContent` in the same region.
+- **Conversation history, reasoning & caching**: HBS keeps conversation history and compaction checkpoints on this device; transient retries report waiting, reconnecting, request-sent, and connection-waiting phases. Gemini continuation requires a matching local prefix and connection identity, and Gemini 4 on AI Studio/Vertex uses upstream automatic implicit caching (no manual `cachedContents`). UI reasoning tiers map automatically to native parameters (OpenAI/xAI `effort`, Claude 4.6+ adaptive / 5.x / 4.5 `budget_tokens`, Gemini 4 `thinking_level`, DeepSeek/Qwen/Kimi/GLM/MiniMax/Doubao fields) without sending unsupported parameters.
+- **Service tiers** include `standard`, `fast`/`priority`, `ultrafast` (eligible OpenAI routes), and `flex` (OpenAI), plus Vertex AI Priority PayGo (`global`, `us`, `eu` multi-regions) and Anthropic/Vertex Claude Fast Mode (`standard`/`fast` on eligible Claude 5.x models).
+
+### 3D generation and local previews
+
+Configure Tencent Hunyuan TokenHub or install a 3D provider. In **Capability routing → 3D**, choose automatic routing, pin a model or turn generation off. Listing a model does not verify access. Requests may incur charges.
+
+Send a description or one workspace image. The agent can call `generate_3d` for a textured mesh or geometry alone. Both Hy3D 3.6 models support target face counts and PBR for textured meshes. Flash supports 2K and 4K textures. The selected provider receives the reference image. For Hunyuan multi-view input, provide public HTTPS links for the front and at least one other view in `viewUrls`, without credentials or query strings. The app does not upload local files to an image host. Files go to `generated-3d/` or to managed storage for Git and read-only sessions. Use `delivery=file_only` for intermediate files and `deliver_artifact` to share a final result. Rotate the preview, change views, capture a frame or annotate a region.
+
+Stopping the conversation turn may leave an accepted cloud job running and billable. The desktop app can resume retrieval with the original account and job ID. Retry retrieval to download the same result. If submission is unconfirmed, check the provider before requesting another generation.
+
+### Video generation and local files
+
+Choose Gemini Omni for the Gemini API or select Omni or Veo on Vertex AI. Omni uses background Interactions with Google storage enabled so HBS can retrieve the result by ID. Check your project’s storage policy before use. Replace any old Gemini API Veo selection manually.
+
+Configure a Volcengine Ark credential in **Models and providers**. Open a video model from the catalog in **Capability routing → Video**. Select Seedance or enter a model or endpoint ID enabled for your account. A manual entry is unverified. Switching back to automatic selects from eligible video models. Video input alone only supports understanding video.
+
+Generation waits for a local file. By default, clips go to `generated-videos/` in the workspace, or to managed media storage for Git and read-only workspaces. You can specify a writable project path. Use `delivery: "file_only"` for intermediate assets and `deliver_artifact` for the final cut. Use the gallery to switch between clips.
+
+The composer stop button ends the turn. Ark can cancel queued tasks only. A running job may continue and incur charges. For accepted jobs with a task ID, the app tries to retrieve the result using the original account after reconnection or restart. Check the original account, workspace and destination if they changed. If submission is uncertain, check the provider’s records before submitting again.
+
+## Auxiliary models
+
+Open **Auxiliary models** under **Models and providers** or **Capability routing**. Both views edit the same settings. Choose a channel and model or create a named group with an ordered list of fallbacks. Removing a group leaves its references visible for repair.
+
+Dream, proactive research assessment, and needs discovery can follow the global default, keep their original model or select their own model or group. Without a global default, inherited tasks keep their existing selection. Changing a route leaves research activation, local service startup and the main chat alone. A task's reasoning choice takes precedence over candidate settings.
+
+**Conversation and sending** and **Auxiliary models** share the same prediction and compaction choices. Follow the conversation, follow the auxiliary default or select a model. Override either choice per workspace or conversation. Secretary also supports separate choices for the chief, topics and specialists. A rolling window does not call a summary model. Restoring inheritance uses the latest parent selection.
+
+Under **Capability routing → Plugins**, you can also configure **Model tiers** (`Fast`, `Balanced`, `Deep`) and **Task assignments** (`text.generate`, `text.extract`, `media.understand`, `image.generate`, `image.edit`, `video.generate`, `speech.synthesize`, `speech.transcribe`, `document.ocr`). Plugin pages that declare model selection open the Host picker during user actions to store scoped preferences (specific model, match requirements, capability routing, app default, or tier) per app, workspace, and object; saving a specific model only updates the purpose default when you explicitly opt in.
+
+Set a task to follow its plugin, use a named model tier or select a model directly. Disabling the parent preserves task choices. Model selection does not grant a shared service permission.
+
+**Local only** requires loopback endpoints for all eligible credentials on each route, including fallbacks. Check how the local service itself handles data. If you remove the default while an inherited task has its own local restriction, choose another local model before running it.
+
+Configuration checks run locally. **Test inference** sends a synthetic request that may consume quota. Check connectivity in channel settings. The credential pool and normal retry policy handle transient failures first. Only eligible background inference can move to the next configured route. Cancellation, refusal, context overflow and invalid output stop the handoff. Compaction and prediction can opt into the primary model while keeping their own reasoning policies.
+
+Open **Overview → View details → Related runs** to see primary choices, actual models, and switch reasons. Model samples can involve several network requests, missing usage remains unknown, and task receipts are never double-counted.
+
+## Reviewing audio and video with GPT-6.3 Astra
+
+Turn off dual-model orchestration and select `gpt-6.3-astra` on the official OpenAI Responses route. This model supports standard and fast service tiers, and in main chats with `ask_user_question` enabled it also receives `send_message_to_user_async` to answer mid-turn follow-ups or report interim findings without ending the turn. Persistent reasoning applies to the next turn for up to 24 hours, including time spent waiting for tools. You can stop it at any time. If the conversation already has a reasoning deadline, the model menu offers a 24-hour renewal.
+
+A [moment or clip reference](workspaces-and-files.md) marks a location only. To have the model review the media, add the actual file to the composer, then right-click the attachment to choose a review mode. Right-click again to cancel before sending.
+
+- For video, specify time ranges in seconds, such as `5-12.5, 38-41`, or enter keywords to match a local transcript. OpenAI receives video metadata, candidate ranges and the frames and audio requested within those ranges.
+- For audio, choosing full audio review sends the entire audio track to OpenAI.
+
+Review applies to the next turn only. Ordinary tools are unavailable during that turn. Send a separate message to request edits after reviewing the answer.
+
+## External CLI agents
+
+HBS can also connect local installations of Claude Code CLI (including persistent process mode), Codex CLI, and Grok Build CLI. External CLIs execute inside their own runtimes and use their own memory mechanisms rather than assembling HBS workspace [Memory](memory.md) automatically, while workspace bindings and file/command approvals remain governed by the session’s permission boundary.
+
+[Plugins and connections](plugins-and-connections.md) · [FAQ](faq.md) · [Tools reference](../reference/tools.md) · [Back to manual home](../index.md)

@@ -1,0 +1,16 @@
+{
+  "name": "@hongbaoshu/documents-candidate",
+  "version": "0.1.0-d1",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs", "typecheck": "tsc --noEmit -p tsconfig.json" },
+  "dependencies": {
+    "@hongbaoshu/frontend-api": "file:../../packages/frontend-api",
+    "@blocknote/ariakit": "^0.57.0",
+    "@blocknote/core": "^0.57.0",
+    "@blocknote/react": "^0.57.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": { "esbuild": "^0.28.2", "typescript": "^6.0.3", "@types/react": "^19.3.0", "@types/react-dom": "^19.3.0" }
+}

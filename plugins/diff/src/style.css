@@ -1,0 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+*{box-sizing:border-box}html,body,#root{width:100%;height:100%;margin:0;overflow:hidden}body{font-family:var(--font-ui,'Inter','PingFang SC','Microsoft YaHei',sans-serif);color:var(--text-primary)}button{font:inherit;color:inherit;border:0;background:transparent;padding:0}button:focus-visible{outline:1px solid var(--text-tertiary);outline-offset:1px}
+.diff-workspace{height:100%;display:flex;min-width:0;min-height:0}.diff-main{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;background:var(--surface-1)}.diff-sidebar{flex:none;position:relative}.diff-sidebar-inner{height:100%;display:flex;flex-direction:column;padding:2px 0 8px 4px;background:var(--surface-0)}
+.hbs-block .hbs-handle{opacity:0}.hbs-block:hover .hbs-handle,.hbs-block:focus-within .hbs-handle{opacity:1}

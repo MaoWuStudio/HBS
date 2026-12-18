@@ -1,0 +1,181 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+@property --hbs-activity-fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --hbs-activity-fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --hbs-activity-scrollbar-alpha {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+.hbs-activity-1:hover { background: var(--hover) !important; color: var(--text-secondary) !important; }
+.hbs-activity-step:hover { background: var(--hover) !important; color: var(--text-tertiary) !important; }
+
+.hbs-activity-panel {
+  margin: 2px 0 12px;
+}
+
+.hbs-activity-scroll {
+  --hbs-activity-fade-size: 44px;
+  --hbs-activity-fade-start: 0px;
+  --hbs-activity-fade-end: 0px;
+  --hbs-activity-scrollbar-alpha: 0;
+  --hbs-activity-scrollbar-thumb: var(--scrollbar-strong);
+  --hbs-activity-scrollbar-thumb-hover: var(--text-tertiary);
+  --hbs-activity-scrollbar-track: transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(380px, 48vh);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 12px 8px 12px;
+  scroll-padding-block: var(--hbs-activity-fade-size);
+  /* 阻断外层 [data-hbs-msgscroll] 继承下来的 scrollbar-color，避免 Windows Chromium 渲染带箭头的原生滚动条 */
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+  /* 不再悬停或停止滚动后保留 1.2s，再用 420ms 平滑淡出 */
+  transition: --hbs-activity-scrollbar-alpha 420ms ease-out 1.2s;
+}
+
+.hbs-activity-scroll:hover,
+.hbs-activity-scroll:has(:focus-visible),
+.hbs-activity-scroll[data-scrolling="true"] {
+  --hbs-activity-scrollbar-alpha: 1;
+  transition: --hbs-activity-scrollbar-alpha 160ms ease-out 0ms;
+}
+
+.hbs-transcript-region {
+  display: flow-root;
+}
+
+/* A measured group occupies one flex slot and preserves the gaps between its steps. */
+.hbs-activity-scroll > .hbs-transcript-region {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+}
+
+.hbs-activity-scroll > * {
+  flex-shrink: 0;
+}
+
+.hbs-activity-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.hbs-activity-scroll::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.hbs-activity-scroll::-webkit-scrollbar-track {
+  background: var(--hbs-activity-scrollbar-track);
+}
+
+.hbs-activity-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(
+    in srgb,
+    var(--hbs-activity-scrollbar-thumb) calc(var(--hbs-activity-scrollbar-alpha) * 100%),
+    transparent
+  );
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.hbs-activity-scroll::-webkit-scrollbar-thumb:hover {
+  background: color-mix(
+    in srgb,
+    var(--hbs-activity-scrollbar-thumb-hover) calc(var(--hbs-activity-scrollbar-alpha) * 100%),
+    transparent
+  );
+  background-clip: content-box;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .hbs-activity-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+
+  .hbs-activity-scroll:hover,
+  .hbs-activity-scroll:has(:focus-visible),
+  .hbs-activity-scroll[data-scrolling="true"] {
+    scrollbar-color: var(--hbs-activity-scrollbar-thumb) var(--hbs-activity-scrollbar-track);
+  }
+}
+
+@supports (animation-timeline: scroll(self block)) {
+  .hbs-activity-scroll {
+    mask-image:
+      linear-gradient(black, black),
+      linear-gradient(to bottom, black 0%, rgb(0 0 0 / 0.65) 42%, transparent 100%),
+      linear-gradient(to bottom, transparent 0%, rgb(0 0 0 / 0.65) 58%, black 100%);
+    mask-position: 0 0, 0 0, 0 100%;
+    mask-size: 100% 100%, 100% var(--hbs-activity-fade-start), 100% var(--hbs-activity-fade-end);
+    mask-repeat: no-repeat;
+    mask-clip: no-clip;
+    mask-composite: subtract, add, add;
+    animation: hbs-activity-fade-start linear both, hbs-activity-fade-end linear both;
+    animation-timeline: scroll(self block);
+    animation-range: 0px var(--hbs-activity-fade-size), calc(100% - var(--hbs-activity-fade-size)) 100%;
+  }
+}
+
+@keyframes hbs-activity-fade-start {
+  from {
+    --hbs-activity-fade-start: 0px;
+  }
+  to {
+    --hbs-activity-fade-start: var(--hbs-activity-fade-size);
+  }
+}
+
+@keyframes hbs-activity-fade-end {
+  from {
+    --hbs-activity-fade-end: var(--hbs-activity-fade-size);
+  }
+  to {
+    --hbs-activity-fade-end: 0px;
+  }
+}
+
+/* 文字扫光：一道极淡的亮带在文字里滑过。亮带走的是字形本身（background-clip:text），
+   不是行背景，所以整行没有一块颜色在动——这就是它比转圈和光标安静的原因。 */
+@keyframes hbs-activity-sweep { 0% { background-position: 190% 0; } 100% { background-position: -60% 0; } }
+.hbs-activity-sweep {
+  background: linear-gradient(100deg, var(--sweep-rest) 38%, var(--sweep-peak) 50%, var(--sweep-rest) 62%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: hbs-activity-sweep 2.8s linear infinite;
+}
+@keyframes hbs-activity-icon-enter {
+  from { transform: translateY(4px); opacity: 0.3; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@keyframes hbs-activity-icon-breathe {
+  0%, 100% { opacity: 0.58; }
+  50% { opacity: 1; }
+}
+.hbs-activity-icon-enter { animation: hbs-activity-icon-enter 180ms cubic-bezier(0.22, 1, 0.36, 1); }
+.hbs-activity-icon-breathe { animation: hbs-activity-icon-breathe 2.4s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .hbs-activity-icon-enter, .hbs-activity-icon-breathe, .hbs-activity-sweep { animation: none; }
+  .hbs-activity-scroll { transition-duration: 0ms; }
+}
+[data-hbs-reduced-motion="reduce"] :is(.hbs-activity-icon-enter, .hbs-activity-icon-breathe, .hbs-activity-sweep) { animation: none; }
+[data-hbs-reduced-motion="reduce"] .hbs-activity-scroll { transition-duration: 0ms; }

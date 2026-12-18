@@ -1,0 +1,55 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-action-menu {
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 11px;
+  box-shadow: var(--shadow-pop);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px;
+  pointer-events: auto;
+  text-align: start;
+  white-space: normal;
+}
+.hbs-action-heading {
+  padding: 4px 9px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hbs-action-separator { border-top: 1px solid var(--border-subtle); margin: 4px 6px; }
+.hbs-action-notice { max-width: 220px; margin: 5px 9px 3px; color: var(--text-secondary); font-size: 11px; line-height: 1.6; }
+.hbs-action-menu .hbs-action-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  min-height: 28px;
+  font: inherit;
+  text-align: start;
+  line-height: 1.45;
+  padding: 4px 9px;
+  border: none;
+  border-radius: 7px;
+  cursor: pointer;
+  color: var(--text-primary);
+  background: transparent;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.hbs-action-row > span { flex: 1; min-width: 0; }
+.hbs-action-row > svg { flex: none; }
+.hbs-action-row > kbd { font: inherit; font-size: 11px; color: var(--text-tertiary); }
+.hbs-action-menu .hbs-action-row:is(:hover, :focus-visible):enabled { background: var(--hover); }
+.hbs-action-menu .hbs-action-row:focus-visible { outline: 1px solid var(--focus-border); outline-offset: -1px; }
+.hbs-action-menu .hbs-action-row:disabled { color: var(--text-faint); cursor: default; }
+.hbs-action-menu .hbs-action-row[data-danger]:enabled { color: var(--danger); }
+.hbs-action-menu .hbs-action-row[data-danger]:is(:hover,:focus-visible):enabled { background: var(--danger-soft); }
+.hbs-action-menu .hbs-action-row[aria-checked=true] > svg:last-child { color: var(--accent); }
+@media (forced-colors: active) {
+  .hbs-action-menu .hbs-action-row:focus-visible { outline-color: Highlight; }
+  .hbs-action-menu .hbs-action-row:disabled { color: GrayText; }
+}

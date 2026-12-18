@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-edit-copy { width: min(570px,94vw); max-height: 92vh; padding: 15px; background: var(--surface-1); color: var(--text-primary); border-radius: 16px; border: 1px solid var(--border-subtle); font-size: 13px; }
+.hbs-edit-copy::backdrop { background: #0006; }
+.hbs-edit-copy :is(header,fieldset > div,label,.hbs-edit-result) { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.hbs-edit-copy header { margin-bottom: 10px; }
+.hbs-edit-copy header strong { margin-right: auto; }
+.hbs-edit-copy :is(button,select) { color: inherit; background: var(--surface-2); border-radius: 8px; cursor: pointer; padding: 7px 10px; border: 1px solid var(--border-subtle); }
+.hbs-edit-copy :is(button,select):hover { background: var(--hover); }
+.hbs-edit-copy :disabled { opacity: .6; cursor: default; }
+.hbs-edit-copy :is(audio,video) { width: 100%; display: block; max-height: 44vh; border-radius: 9px; }
+.hbs-edit-copy fieldset { min-inline-size: 0; border: 0; padding: 0; margin: 10px 0 0; display: grid; gap: 11px; }
+.hbs-edit-copy fieldset input { flex: 1; accent-color: var(--accent); min-width: 60px; }
+.hbs-edit-copy fieldset label { font-variant-numeric: tabular-nums; }
+.hbs-edit-copy fieldset .hbs-edit-export { background: var(--accent-soft); color: var(--accent); margin-left: auto; }
+.hbs-edit-copy .hbs-edit-result { margin-top: 8px; }
+.hbs-edit-copy .hbs-edit-result button:last-child { flex: 1; min-width: 70px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.hbs-edit-copy [aria-pressed=true] { color: var(--accent); }
+.hbs-edit-copy [role=alert] { overflow-wrap: anywhere; color: var(--danger); }
+.hbs-edit-copy small { color: var(--text-secondary); font-size: 12px; }
+.hbs-edit-copy [role=status] { position: absolute; inset: 0; background: #0009; color: white; display: grid; place-content: center; grid-auto-flow: column; align-items: center; gap: 8px; }
+.hbs-edit-copy [role=status] button { color: var(--text-primary); }
+.hbs-edit-copy .hbs-edit-bound { font-variant-numeric: tabular-nums; }
+.hbs-edit-copy .hbs-edit-bound input[type=text] {
+  flex: 0 0 auto; width: 12ch; padding: 5px; border-radius: 6px; color: inherit;
+  background: var(--surface-2); border: 1px solid var(--border-subtle); font: inherit;
+}
+.hbs-edit-copy .hbs-edit-bound input[aria-invalid=true] { border-color: var(--danger); }
+.hbs-edit-copy .hbs-edit-bound button, .hbs-edit-copy .hbs-edit-repeat { display: inline-flex; padding: 7px; }
+.hbs-edit-copy .hbs-edit-repeat[aria-pressed=true] { background: var(--accent-soft); }

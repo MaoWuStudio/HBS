@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.workspace-git-trust { border-top: 1px solid var(--border-subtle); padding-top: 16px; min-inline-size: 0; font-size: 13px; color: var(--text-secondary); }
+.workspace-git-trust-row, .workspace-git-trust-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-inline-size: 0; flex-wrap: wrap; }
+.workspace-git-trust-status { color: var(--text-tertiary); }
+.workspace-git-trust button { display: inline-flex; align-items: center; gap: 5px; border: none; border-radius: 6px; padding: 5px 8px; background: transparent; color: var(--text-secondary); font: inherit; cursor: pointer; }
+.workspace-git-trust button:hover:not(:disabled) { background: var(--surface-hover); color: var(--text-primary); }
+.workspace-git-trust button:focus-visible { outline: 1px solid var(--text-tertiary); outline-offset: 2px; }
+.workspace-git-trust button:disabled { opacity: .5; cursor: default; }
+.workspace-git-trust-error { margin-top: 8px; color: var(--danger); overflow-wrap: anywhere; }
+.workspace-git-trust-error span { flex: 1; min-inline-size: 0; }

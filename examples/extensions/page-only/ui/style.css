@@ -1,0 +1,7 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+:root { color-scheme: light dark; }
+body { margin: 0; padding: 24px; background: var(--surface-1, Canvas); color: var(--text-primary, CanvasText); font: 14px/1.6 var(--font-ui, system-ui); }
+main { max-width: 680px; margin: auto; }
+button { font: inherit; padding: 8px 12px; margin: 0 8px 8px 0; cursor: pointer; }
+button:disabled { cursor: default; }
+#status { color: var(--text-secondary, GrayText); }

@@ -1,0 +1,48 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-workbenchfloat-1:hover { background: var(--hover) !important; }
+.hbs-workbenchfloat-1[data-tab-active="1"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 7px 0;
+  border-block-end: 2px solid var(--accent);
+  border-radius: 1px;
+  pointer-events: none;
+}
+.hbs-workbenchfloat-tab-trigger:focus-visible,
+.hbs-workbenchfloat-close:focus-visible,
+.hbs-workbenchfloat-2:focus-visible {
+  outline: 2px solid var(--focus-border);
+  outline-offset: 1px;
+  border-radius: 5px;
+}
+.hbs-workbenchfloat-close:hover { background: var(--hover); color: var(--text-primary) !important; }
+.hbs-workbenchfloat-2:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchfloat-3:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchfloat-4:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchfloat-5:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchfloat-6:hover { background: var(--hover) !important; }
+.hbs-workbenchfloat-7:hover { background: var(--hover) !important; }
+.hbs-workbenchfloat-8:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchfloat-9:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchfloat-10:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-workbenchfloat-11:hover { background: var(--accent-soft) !important; }
+.hbs-workbenchfloat-12:hover { background: var(--accent-soft) !important; }
+.hbs-workbenchfloat-13:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-workbenchfloat-14:hover { background: var(--accent-hover) !important; }
+.hbs-workbenchfloat-15:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchfloat-16:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchfloat-17:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchfloat-18:hover { background: var(--accent) !important; color: var(--accent-contrast) !important; }
+.hbs-workbenchfloat-19:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchfloat-20:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchfloat-21:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchfloat-22:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchfloat-23:hover { background: var(--hover) !important; color: var(--text-tertiary) !important; }
+.hbs-workbenchfloat-24:hover { background: var(--accent-hover) !important; }
+.hbs-workbenchfloat-25:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-workbenchfloat-26:hover { background: var(--accent-hover) !important; }
+.hbs-workbenchfloat-27:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-workbenchfloat-28:hover { color: var(--text-primary) !important; }
+.hbs-workbenchfloat-29:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-workbenchfloat-30:hover { border-color: var(--border-strong) !important; }
+.hbs-workbenchfloat-31:hover { background: var(--hover) !important; color: var(--text-primary) !important; }

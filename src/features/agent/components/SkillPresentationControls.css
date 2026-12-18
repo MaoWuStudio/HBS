@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.skill-presentation-trigger { display: inline-flex; align-items: center; gap: 5px; padding: 3px 5px; border-radius: 5px; background: transparent; color: var(--text-secondary); font-size: 11px; }
+.skill-presentation-trigger:hover, .skill-presentation-trigger[aria-expanded=true] { background: var(--hover); }
+.skill-presentation-trigger:disabled { opacity: .45; cursor: default; }
+.skill-presentation-popup { position: fixed; z-index: 1400; width: min(290px, calc(100vw - 16px)); max-height: min(430px, calc(100vh - 16px)); overflow: auto; border: 1px solid var(--border); border-radius: 8px; padding: 7px; background: var(--surface-1); box-shadow: 0 8px 25px #0002; color: var(--text-primary); font-size: 12px; }
+.hbs-field-shell.skill-presentation-search { gap: 6px; margin-bottom: 5px; padding: 5px 7px; font-size: 12px; }
+.skill-presentation-options { max-height: 320px; overflow: auto; }
+.skill-presentation-options section > strong { display: block; padding: 7px; color: var(--text-tertiary); font-size: 10px; font-weight: 500; }
+.skill-presentation-options button, .skill-presentation-create { display: flex; width: 100%; align-items: center; gap: 7px; min-height: 30px; padding: 5px 7px; border-radius: 5px; background: transparent; color: var(--text-secondary); text-align: left; font-size: 12px; }
+.skill-presentation-options button > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.skill-presentation-options button:hover, .skill-presentation-create:hover { background: var(--hover); }
+.skill-presentation-options button:disabled { opacity: .4; cursor: default; }
+.skill-presentation-create { border-top: 1px solid var(--border); border-radius: 0; margin-top: 5px; }
+.skill-mount-chips { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; min-width: 0; }
+.skill-mount-chip { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 3px; min-height: 21px; padding: 2px 5px; border: 1px solid var(--border); border-radius: 5px; color: var(--text-secondary); font-size: 10px; }
+.skill-mount-chip > span { display: inline-flex; align-items: center; gap: 3px; }
+.skill-mount-chip .is-unavailable { color: var(--text-faint); }
+.skill-mount-chip button { display: inline-flex; padding: 0; background: transparent; color: var(--text-tertiary); opacity: 0; }
+.skill-mount-chip:hover button, .skill-mount-chip:focus-within button { opacity: 1; }
+.skill-mount-empty { color: var(--text-faint); font-size: 10px; }
+.skill-tag-label { color: var(--text-tertiary); white-space: nowrap; }
+.skill-tag-new { width: 100%; border: 1px solid var(--border); border-radius: 5px; padding: 7px; margin-top: 6px; font: inherit; background: var(--surface-1); color: var(--text-primary); }
+.skill-tag-manager > div { display: flex; align-items: center; gap: 5px; padding: 5px; }
+.skill-tag-manager > div > span { flex: 1; }
+.skill-tag-manager button { padding: 3px 5px; border-radius: 4px; background: var(--surface-2); color: var(--text-secondary); font: inherit; }
+.skill-tag-manager > [role=alertdialog] { display: block; padding: 8px; }
+.skill-tag-manager [role=alertdialog] p { margin: 10px 0; color: var(--text-secondary); line-height: 1.7; }
+.skill-tag-manager [role=alertdialog] > div { display: flex; justify-content: flex-end; gap: 6px; }
+.skill-slot-checklist section > strong { display: block; margin: 10px 0 5px; color: var(--text-tertiary); font-size: 10px; font-weight: 500; }
+.skill-slot-checklist label { display: flex; align-items: flex-start; gap: 7px; padding: 6px 0; font-size: 12px; color: var(--text-secondary); }
+.skill-slot-checklist label > input { width: auto; margin-top: 2px; }
+.skill-slot-checklist label > svg { margin-top: 2px; flex-shrink: 0; }
+.skill-slot-checklist small { display: block; margin-top: 3px; color: var(--text-faint); font-size: 10px; line-height: 1.6; }

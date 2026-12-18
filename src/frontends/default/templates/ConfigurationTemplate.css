@@ -1,0 +1,421 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-configuration-1:hover { background: var(--hover) !important; }
+.hbs-setting-target { animation: hbs-setting-highlight 1.6s ease-out; outline-offset: 2px; }
+@keyframes hbs-setting-highlight {
+  0%, 45% { outline: 1px solid var(--text-tertiary); }
+  100% { outline: 1px solid transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hbs-setting-target { animation: none; outline: 1px solid var(--text-tertiary); }
+}
+[data-hbs-reduced-motion="reduce"] .hbs-setting-target {
+  animation: none;
+  outline: 1px solid var(--text-tertiary);
+}
+.hbs-configuration-2:hover { background: var(--hover) !important; }
+.hbs-configuration-3:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-configuration-4:hover { background: var(--hover) !important; }
+.hbs-configuration-5:hover { background: var(--hover) !important; }
+.hbs-configuration-6:hover { background: var(--hover) !important; }
+.hbs-configuration-7:hover { background: var(--hover) !important; }
+.hbs-configuration-8:hover { background: var(--accent-hover) !important; }
+.hbs-configuration-9:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-10:hover { text-decoration: underline !important; }
+.hbs-configuration-11:hover { color: var(--text-secondary) !important; text-decoration: underline !important; }
+.hbs-configuration-12:hover { text-decoration: underline !important; }
+.hbs-configuration-16:hover { color: var(--text-primary) !important; }
+.hbs-configuration-17:hover { background: var(--hover) !important; }
+.hbs-configuration-18:hover { background: var(--hover) !important; }
+.hbs-configuration-19:hover { background: var(--hover) !important; }
+.hbs-configuration-20:hover { background: var(--hover) !important; }
+.hbs-configuration-21:hover { background: var(--hover) !important; }
+.hbs-configuration-22:hover { text-decoration: underline !important; }
+.hbs-configuration-23:hover { text-decoration: underline !important; }
+.hbs-configuration-24:hover { background: var(--hover) !important; }
+.hbs-configuration-25:hover { background: var(--hover) !important; }
+.hbs-configuration-26:hover { background: var(--hover) !important; }
+.hbs-configuration-27:hover { background: var(--hover) !important; }
+.hbs-configuration-28:hover { background: var(--hover) !important; }
+.hbs-configuration-29:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-30:hover { background: var(--hover) !important; }
+.hbs-configuration-31:hover { background: var(--hover) !important; }
+.hbs-configuration-32:hover { background: var(--hover) !important; }
+.hbs-configuration-33:hover { background: var(--hover) !important; }
+.hbs-configuration-34:hover { border-color: var(--accent) !important; }
+.hbs-configuration-35:hover { opacity: 0.85 !important; }
+.hbs-configuration-36:hover { text-decoration: underline !important; }
+.hbs-configuration-37:hover { color: var(--text-primary) !important; }
+.hbs-configuration-38:hover { color: var(--accent) !important; text-decoration: underline !important; }
+.hbs-configuration-39:hover { border-color: var(--border-strong) !important; }
+.hbs-configuration-40:hover { background: var(--hover) !important; }
+.hbs-configuration-41:hover { color: var(--hbs-configuration-41-color) !important; }
+.hbs-configuration-42:hover { border-color: var(--border-strong) !important; }
+.hbs-configuration-43:focus { background: var(--surface-elevated) !important; border-color: var(--border-strong) !important; }
+.hbs-configuration-44:focus { background: var(--surface-elevated) !important; border-color: var(--border-strong) !important; }
+.hbs-configuration-45:hover { opacity: 0.82 !important; }
+.hbs-configuration-46:hover { text-decoration: underline !important; }
+.hbs-configuration-47:hover { text-decoration: underline !important; }
+.hbs-configuration-48:hover { text-decoration: underline !important; }
+.hbs-configuration-49:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-50:hover { opacity: 0.85 !important; }
+.hbs-configuration-51:hover { background: var(--hover) !important; }
+.hbs-configuration-52:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-53:hover { text-decoration: underline !important; }
+.hbs-configuration-54:hover { color: var(--text-secondary) !important; text-decoration: underline !important; }
+.hbs-configuration-55:focus { background: var(--surface-elevated) !important; border-color: var(--border-strong) !important; }
+.hbs-configuration-56:hover { text-decoration: underline !important; }
+.hbs-configuration-57:hover { background: var(--hover) !important; }
+.hbs-configuration-58:hover { text-decoration: underline !important; }
+.hbs-configuration-59:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-60:hover { opacity: 0.7 !important; }
+.hbs-configuration-61:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-configuration-62:hover { background: var(--hover) !important; }
+.hbs-configuration-63:hover { text-decoration: underline !important; }
+.hbs-configuration-64:hover { background: var(--hover) !important; }
+.hbs-configuration-65:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-configuration-66:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-configuration-67:focus { background: var(--surface-elevated) !important; border-color: var(--border-strong) !important; }
+.hbs-configuration-68:hover { background: var(--danger-soft) !important; }
+.hbs-configuration-69:hover { background: var(--accent-soft) !important; }
+.hbs-configuration-70:hover { background: var(--accent-soft) !important; }
+.hbs-configuration-71:hover { background: var(--hover) !important; }
+.hbs-configuration-72:hover { border-color: var(--accent) !important; }
+.hbs-field-shell.hbs-config-search {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+  background: var(--surface-2);
+}
+.hbs-config-search.hbs-config-skill-search { flex: 0 1 200px; min-width: min(130px, 100%); }
+.hbs-config-search.hbs-config-cli-search { flex: 1 1 130px; }
+.hbs-config-search.hbs-config-tools-search { flex: 0 1 180px; }
+.hbs-config-search.hbs-config-library-search { flex: none; height: 30px; }
+.hbs-config-search.hbs-config-list-search { width: 100%; }
+.hbs-configuration-responsive-toolbar { flex-wrap: wrap; row-gap: 10px !important; }
+.hbs-configuration-responsive-toolbar > .hbs-config-tools-search { flex: 1 1 160px; min-width: min(140px, 100%); max-width: 220px; }
+.hbs-configuration-responsive-toolbar > span { white-space: nowrap; }
+.hbs-configuration-responsive-toolbar > span:last-of-type { flex: 1 0 auto !important; }
+.hbs-configuration-responsive-toolbar > div { max-width: min(260px, 100%); }
+.hbs-configuration-responsive-toolbar .hbs-configuration-74 { max-width: 100%; }
+.hbs-configuration-responsive-toolbar .hbs-configuration-74 > span:first-child { flex: none; }
+.hbs-configuration-responsive-toolbar .hbs-configuration-74 > span:nth-of-type(2) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.hbs-configuration-extension-detail > .hbs-configuration-49 { min-width: 0; max-width: 100%; }
+.hbs-configuration-extension-detail > .hbs-configuration-49 > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.hbs-configuration-extension-header { flex-wrap: wrap; }
+.hbs-configuration-extension-header > div:nth-of-type(2) { flex: 1 1 200px !important; overflow-wrap: break-word; }
+.hbs-configuration-extension-header > div:nth-of-type(3) { max-width: 100% !important; margin-left: auto; }
+.hbs-configuration-list-card-row { transition: background-color 140ms ease; }
+.hbs-configuration-list-card-row:hover { background: var(--hover); }
+.hbs-configuration-list-card-row .hbs-configuration-60:hover { opacity: 1 !important; }
+.hbs-configuration-74:hover { border-color: var(--border-strong) !important; }
+.hbs-configuration-75:hover { background: var(--hover) !important; }
+.hbs-configuration-76:hover { text-decoration: underline !important; }
+.hbs-configuration-77:hover { background: var(--hover) !important; }
+.hbs-configuration-78:hover { background: var(--hover) !important; color: var(--text-secondary) !important; }
+.hbs-configuration-79:hover { text-decoration: underline !important; }
+.hbs-configuration-80:hover { background: var(--hover) !important; }
+.hbs-configuration-81:hover { color: var(--accent) !important; text-decoration: underline !important; }
+.hbs-configuration-82:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-configuration-83:hover { text-decoration: underline !important; }
+.hbs-configuration-84:hover { background: var(--hover) !important; }
+.hbs-configuration-85:focus { background: var(--surface-elevated) !important; border-color: var(--border-strong) !important; }
+.hbs-configuration-86:hover { border-color: var(--border-strong) !important; }
+.hbs-configuration-87:hover { background: var(--hover) !important; }
+.hbs-configuration-88:focus { background: var(--surface-elevated) !important; border-color: var(--border-strong) !important; }
+.hbs-configuration-89:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-90:hover { background: var(--accent-hover) !important; }
+.hbs-configuration-91:hover { text-decoration: underline !important; }
+.hbs-configuration-92:hover { text-decoration: underline !important; }
+.hbs-configuration-93:hover { color: var(--text-primary) !important; }
+.hbs-configuration-94:hover { background: var(--hover) !important; }
+.hbs-configuration-95:hover { background: var(--hover) !important; }
+.hbs-configuration-96:hover { text-decoration: underline !important; }
+.hbs-configuration-97:hover { background: var(--hover) !important; }
+.hbs-configuration-98:hover { background: var(--hover) !important; }
+.hbs-configuration-99:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-100:hover { text-decoration: underline !important; }
+.hbs-configuration-101:hover { background: var(--hover) !important; }
+.hbs-configuration-102:hover { text-decoration: underline !important; }
+.hbs-configuration-103:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-configuration-104:hover { color: var(--danger) !important; background: var(--hover) !important; }
+.hbs-configuration-105:hover { color: var(--text-primary) !important; }
+.hbs-configuration-106:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-107:hover { color: var(--text-primary) !important; }
+.hbs-configuration-108:hover { text-decoration: underline !important; }
+.hbs-configuration-109:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-110:hover { background: var(--hover) !important; }
+.hbs-configuration-111:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-112:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-113:hover { color: var(--text-secondary) !important; }
+.hbs-configuration-114:hover { background: var(--accent-hover) !important; }
+.hbs-configuration-115:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-117:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-118:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-119:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-120:hover { text-decoration: underline !important; }
+.hbs-configuration-125:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-126:hover { background: var(--hover) !important; }
+.hbs-configuration-127:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-128:hover { background: var(--accent-hover) !important; }
+.hbs-configuration-129:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-130:hover { background: var(--accent-hover) !important; }
+.hbs-configuration-131:hover { background: var(--accent-hover) !important; }
+.hbs-configuration-132:hover { opacity: 0.85 !important; }
+.hbs-configuration-133:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-134:hover { color: var(--text-primary) !important; }
+.hbs-configuration-135:focus { background: var(--surface-elevated) !important; border-color: var(--border-strong) !important; }
+.hbs-configuration-136:focus { background: var(--surface-elevated) !important; border-color: var(--border-strong) !important; }
+.hbs-configuration-137:hover { background: var(--hover) !important; }
+.hbs-configuration-138:focus { background: var(--surface-elevated) !important; border-color: var(--border-strong) !important; }
+.hbs-configuration-139:hover { background: var(--hover) !important; }
+.hbs-configuration-140:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-141:hover { background: var(--hover) !important; }
+.hbs-configuration-142:focus { background: var(--surface-elevated) !important; border: 1px solid var(--border-strong) !important; }
+.hbs-configuration-143:hover { background: var(--hover) !important; }
+.hbs-configuration-144:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-145:focus { background: var(--surface-2) !important; }
+.hbs-configuration-146:focus { background: var(--surface-2) !important; }
+.hbs-configuration-147:focus { background: var(--surface-2) !important; }
+.hbs-configuration-148:focus { background: var(--surface-2) !important; }
+.hbs-configuration-149:hover { opacity: 0.85 !important; }
+.hbs-configuration-150:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-151:hover { background: var(--hover) !important; }
+.hbs-configuration-152:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-configuration-153:focus { background: var(--surface-elevated) !important; border-color: var(--border-strong) !important; }
+.hbs-configuration-154:hover { text-decoration: underline !important; }
+.hbs-configuration-155:hover { color: var(--success) !important; background: var(--hover) !important; }
+.hbs-configuration-156:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-configuration-157:hover { color: var(--danger) !important; background: var(--hover) !important; }
+.hbs-configuration-158:focus { background: var(--surface-elevated) !important; border-color: var(--border-strong) !important; }
+.hbs-configuration-159:focus { background: var(--surface-elevated) !important; border-color: var(--border-strong) !important; }
+.hbs-configuration-160:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-configuration-161:hover { background: var(--danger-soft) !important; }
+.hbs-configuration-162:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-163:hover { background: var(--accent-hover) !important; }
+.hbs-configuration-164:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-165:hover { background: var(--hover) !important; }
+.hbs-configuration-166:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-167:hover { background: var(--hover) !important; }
+.hbs-configuration-168:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-169:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-171:hover { background: var(--accent-hover) !important; }
+.hbs-configuration-172:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-173:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-configuration-174:hover { border-color: var(--border-strong) !important; }
+
+.hbs-overview-stats { display: flex; flex-wrap: wrap; container-type: inline-size; }
+.hbs-overview-stats > div { flex: 1; min-width: 0; }
+@container (max-width: 640px) {
+  .hbs-overview-stats > div { flex-basis: 33%; }
+  .hbs-overview-stats > div:nth-child(4) { border-left: 0 !important; }
+  .hbs-overview-stats > div:nth-child(n+4) { flex-grow: 0; }
+  .hbs-overview-stats > div:nth-child(4) { margin-inline-start: 17%; }
+}
+@container (max-width: 338px) {
+  .hbs-overview-stats > div:nth-child(n) { flex-basis: 50%; flex-grow: 1; border-left: 0 !important; margin-inline-start: 0; }
+}
+.hbs-overview-stats > div > span { max-width: 100%; white-space: normal !important; overflow-wrap: anywhere; text-align: center; }
+.hbs-overview-calendar > :first-child { flex-wrap: wrap; }
+.hbs-overview-calendar > :first-child > :first-child { flex-basis: 138px !important; }
+.hbs-overview-calendar__scroll { overflow-x: auto; scrollbar-width: thin; padding: 2px; }
+.hbs-overview-calendar__scroll > div { min-width: 630px; }
+.hbs-overview-calendar__scroll[data-short] > div { min-width: 0; }
+.hbs-overview-calendar__scroll[data-short] .hbs-overview-heat__cell { aspect-ratio: auto; height: 14px; }
+.hbs-overview-calendar__scroll[data-short] .hbs-overview-heat__column:has(> :only-child) { grid-template-rows: auto; }
+.hbs-overview-calendar__scroll[data-short] .hbs-overview-heat__cell:only-child { height: 36px; }
+.hbs-overview-heat { display: grid; gap: 3px; }
+.hbs-overview-heat__column { display: grid; grid-template-rows: repeat(7, auto); gap: 3px; min-width: 0; border-radius: 2px; }
+.hbs-overview-heat__cell { aspect-ratio: 1; min-width: 0; border-radius: 2px; }
+.hbs-overview-heat button { display: grid; width: 100%; padding: 0; border: none; background: transparent; cursor: pointer; }
+.hbs-overview-heat button:is(:hover,:focus-visible) { outline: 2px solid var(--text-primary); }
+.hbs-overview-heat [data-partial] { box-shadow: inset 0 -3px var(--text-secondary); }
+.hbs-overview-duo { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(248px, 100%), 1fr)); gap: 20px; }
+.hbs-overview-duo > section { min-width: 0; }
+.hbs-overview-duo__heading { display: flex; flex-wrap: wrap; align-items: center; min-height: 32px; justify-content: space-between; gap: 4px; padding: 0 2px 6px; font-size: 11px; font-weight: 500; color: var(--text-tertiary); }
+.hbs-overview-duo__heading > :last-child { color: var(--text-faint); font-weight: 400; }
+.hbs-overview-duo__window { height: 136px; overflow-y: auto; overflow-x: hidden; scrollbar-width: none; }
+.hbs-overview-duo__window::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.hbs-overview-duo__row { display: flex; align-items: center; gap: 12px; height: 34px; box-sizing: border-box; padding: 0 2px; border-bottom: 1px solid var(--border-subtle); }
+.hbs-overview-duo__key { flex: none; font-size: 12.5px; color: var(--text-primary); }
+.hbs-overview-duo__value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: right; white-space: nowrap; font-size: 12px; color: var(--text-secondary); }
+.hbs-overview-duo__bar-row { display: grid; width: 100%; text-align: left; cursor: pointer; grid-template-columns: minmax(0, 1fr) minmax(28px, 1fr) minmax(42px,auto); gap: 10px; }
+.hbs-overview-duo__bar-row:hover { background: var(--hover); }
+.hbs-overview-duo__bar-row:focus-visible { outline: 2px solid var(--focus-border); outline-offset: -2px; }
+.hbs-overview-duo__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--text-primary); }
+.hbs-overview-duo__track { height: 8px; border-radius: 3px; background: var(--surface-2); overflow: hidden; }
+.hbs-overview-duo__track > span { display: block; height: 100%; border-radius: inherit; }
+.hbs-overview-duo__percent { text-align: right; font-size: 11.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.hbs-overview-duo__empty { padding: 10px 2px; font-size: 12px; color: var(--text-faint); }
+
+.hbs-theme-mode-btn:hover { border-color: var(--border-strong) !important; }
+.hbs-theme-mode-btn[aria-checked="true"]:hover { border-color: var(--accent) !important; }
+.hbs-theme-mode-btn:focus-visible,
+.hbs-theme-select-btn:focus-visible,
+.hbs-theme-icon-btn:focus-visible,
+.hbs-theme-adv-btn:focus-visible,
+.hbs-theme-reset-btn:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 2px; }
+.hbs-theme-select-btn:hover { border-color: var(--border-strong) !important; }
+.hbs-theme-icon-btn:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-theme-color-pill { transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease; }
+.hbs-theme-color-pill:hover { border-color: var(--border-strong) !important; }
+.hbs-theme-color-pill:focus-within { background: var(--surface-elevated) !important; border-color: var(--focus-border) !important; box-shadow: 0 0 0 2px var(--focus-ring); }
+.hbs-theme-color-swatch:focus-visible > span { outline: 2px solid var(--focus-border); outline-offset: 1px; }
+.hbs-theme-hsv-pad:focus-visible,
+.hbs-theme-hsv-hue:focus-visible { outline: 2px solid var(--focus-border); outline-offset: -2px; }
+.hbs-theme-adv-btn:hover,
+.hbs-theme-reset-btn:hover { color: var(--text-primary) !important; }
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-hbs-reduced-motion="reduce"]) .hbs-theme-adv-chev { transition: transform 160ms ease; }
+}
+
+.hbs-contrast-slider {
+  --slider-track-size: 4px;
+  --slider-thumb-size: 16px;
+  --slider-track-radius: 999px;
+  --slider-thumb-radius: 50%;
+  --slider-track-color: var(--border-strong);
+  --slider-fill-color: color-mix(in srgb, var(--accent) 52%, var(--surface-2));
+  --slider-thumb-color: var(--text-primary);
+  --slider-progress: 45%;
+  appearance: none;
+  inline-size: 152px;
+  block-size: 28px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  flex: none;
+}
+
+.hbs-contrast-slider::-webkit-slider-runnable-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: var(--slider-track-radius);
+  background: linear-gradient(
+    to right,
+    var(--slider-fill-color) var(--slider-progress),
+    var(--slider-track-color) var(--slider-progress)
+  );
+}
+
+.hbs-contrast-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  margin-block-start: calc((var(--slider-track-size) - var(--slider-thumb-size)) / 2);
+  border: 1.5px solid var(--surface-1);
+  border-radius: var(--slider-thumb-radius);
+  background: var(--slider-thumb-color);
+  box-shadow: var(--shadow);
+}
+
+.hbs-contrast-slider::-moz-range-track {
+  block-size: var(--slider-track-size);
+  border: 0;
+  border-radius: var(--slider-track-radius);
+  background: var(--slider-track-color);
+}
+
+.hbs-contrast-slider::-moz-range-progress {
+  block-size: var(--slider-track-size);
+  border-radius: var(--slider-track-radius);
+  background: var(--slider-fill-color);
+}
+
+.hbs-contrast-slider::-moz-range-thumb {
+  inline-size: var(--slider-thumb-size);
+  block-size: var(--slider-thumb-size);
+  border: 1.5px solid var(--surface-1);
+  border-radius: var(--slider-thumb-radius);
+  background: var(--slider-thumb-color);
+  box-shadow: var(--shadow);
+}
+
+.hbs-contrast-slider:focus-visible {
+  outline: 2px solid var(--focus-border);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+
+.hbs-configuration-check {
+  position: relative;
+}
+
+.hbs-configuration-check::after {
+  content: '';
+  position: absolute;
+  inset: -14px -8px;
+}
+
+.hbs-configuration-check:not([aria-disabled='true']):hover {
+  border-color: var(--text-primary) !important;
+}
+
+.hbs-configuration-check:focus-visible {
+  outline: 2px solid var(--text-primary);
+  outline-offset: 2px;
+}
+
+.hbs-configuration-check[aria-disabled='true'] {
+  cursor: not-allowed !important;
+  opacity: 0.5;
+}
+
+.hbs-configuration-check-row {
+  position: relative;
+  cursor: pointer;
+  user-select: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hbs-configuration-check-row {
+    transition: background-color 140ms ease;
+  }
+}
+
+.hbs-configuration-check-row[data-disabled='true'] {
+  cursor: not-allowed;
+}
+
+.hbs-configuration-check-row[data-checked='true'] {
+  background: var(--selected);
+}
+
+.hbs-configuration-check-row .hbs-configuration-check {
+  position: static;
+}
+
+.hbs-configuration-check-row .hbs-configuration-check::after {
+  inset: 0;
+}
+
+@media (hover: hover) {
+  .hbs-configuration-check-row:not([data-disabled='true']):hover {
+    background: var(--hover);
+  }
+
+  .hbs-configuration-check-row[data-checked='true']:not([data-disabled='true']):hover {
+    background: var(--selected);
+  }
+
+  .hbs-configuration-check-row:not([data-disabled='true']):hover .hbs-configuration-check {
+    border-color: var(--text-primary) !important;
+  }
+}
+
+.hbs-configuration-check-row:has(.hbs-configuration-check:focus-visible) {
+  background: var(--hover);
+}
+
+.hbs-configuration-check-row[data-checked='true']:has(.hbs-configuration-check:focus-visible) {
+  background: var(--selected);
+}
+
+@media (forced-colors: active) {
+  .hbs-configuration-check-row[data-checked='true'] {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+}

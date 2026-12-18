@@ -1,0 +1,705 @@
+{
+  "name": "hongbaoshu-workbench",
+  "desktopName": "hongbaoshu.desktop",
+  "version": "1.0.0",
+  "description": "HBS（鸿宝书）- 开源、免费的多 AI 工作台",
+  "author": {
+    "name": "Maowu Studio",
+    "url": "https://maowu.studio"
+  },
+  "contributors": [
+    {
+      "name": "StarSkyChiba638"
+    },
+    {
+      "name": "NovEt-Chan"
+    }
+  ],
+  "homepage": "https://maowu.studio",
+  "private": true,
+  "license": "MPL-2.0",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0",
+    "npm": ">=10"
+  },
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "postinstall": "node scripts/patches/patch-packaging-types.cjs && node scripts/patches/patch-universal-compat.cjs && node scripts/patches/patch-temp-compat.cjs && node scripts/patches/patch-github-updates.cjs && npm run ensure:electron-native && npm run ensure:electron-dev-icon",
+    "check": "npm run verify:fast",
+    "check:structure": "node scripts/checks/check-repository-structure.mjs",
+    "check:mobile-sync": "node scripts/checks/check-mobile-sync-contracts.mjs",
+    "manual:generate": "node scripts/manual/run-reference.mjs",
+    "manual:check": "node scripts/manual/run-reference.mjs --check",
+    "check:repo-docs": "node scripts/checks/check-repository-docs.mjs",
+    "check:test-discovery": "node scripts/checks/check-test-discovery.mjs",
+    "check:test-hygiene": "node scripts/checks/check-test-hygiene.mjs",
+    "storage": "node scripts/workbench-storage.mjs",
+    "prepare:third-party-notices": "node scripts/generate-third-party-notices.mjs",
+    "check:legacy-cleanup-safety": "node scripts/checks/check-legacy-windows-provisioning-cleanup.mjs",
+    "check:model-catalog-snapshot": "node scripts/update-maintained-model-catalog-snapshot.mjs --check",
+    "check:browser-runtime-build": "node scripts/checks/check-browser-runtime-build.cjs",
+    "check:frontend:minimal": "node scripts/checks/check-minimal-frontend-build.mjs",
+    "typecheck": "npm run typecheck:app && npm run typecheck:config && npm run typecheck:shared && npm run typecheck:frontend-api && npm run typecheck:ai && npm run typecheck:harness-core && npm run typecheck:browser-plugin",
+    "typecheck:app": "node --max-old-space-size=8192 ./node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile ./node_modules/.cache/hbs/app.tsbuildinfo",
+    "typecheck:config": "tsc --project tsconfig.node.json",
+    "typecheck:shared": "tsc --project tsconfig.shared.json",
+    "typecheck:frontend-api": "npm run typecheck --workspace @hongbaoshu/frontend-api",
+    "typecheck:harness-core": "npm run typecheck --workspace @hongbaoshu/harness-core",
+    "typecheck:ai": "npm run typecheck --workspace @hongbaoshu/ai",
+    "lint": "npm run lint:app && npm run lint:frontend-api && npm run lint:ai && npm run lint:harness-core",
+    "lint:files": "eslint",
+    "lint:app": "eslint src electron shared plugins extensions scripts vite.config.mts vitest.config.mjs --no-error-on-unmatched-pattern",
+    "lint:shared": "eslint shared --no-error-on-unmatched-pattern",
+    "lint:frontend-api": "npm run lint --workspace @hongbaoshu/frontend-api",
+    "lint:harness-core": "npm run lint --workspace @hongbaoshu/harness-core",
+    "lint:ai": "npm run lint --workspace @hongbaoshu/ai",
+    "test": "npm run test:app && npm run test:ai && npm run test:harness-core",
+    "test:ai": "npm run test --workspace @hongbaoshu/ai",
+    "build:ai": "npm run build --workspace @hongbaoshu/ai",
+    "smoke:ai-package": "node scripts/smoke/smoke-ai-package.mjs",
+    "pretest:app": "npm run check:control-plugins",
+    "test:app": "node scripts/run-vitest.cjs",
+    "test:app:fast": "node scripts/run-vitest.cjs --project node --project jsdom",
+    "test:app:e2e": "npm run check:control-plugins && node scripts/run-vitest.cjs --project integration",
+    "test:platform": "vitest run --config vitest.config.mjs electron/services/host/platform-composition.test.ts electron/main/application-platform.test.ts electron/services/computer-use/desktop-backend.test.ts electron/services/computer-use/sidecar-client.test.ts src/components/ui/ThemedSelect.test.tsx src/components/ui/AnchoredPopup.test.tsx src/components/ui/portable/controls.test.ts src/components/ui/portable/calendar.test.ts",
+    "test:harness-core": "npm run test --workspace @hongbaoshu/harness-core",
+    "build:harness-core": "npm run build --workspace @hongbaoshu/harness-core",
+    "build:frontend-api": "npm run build --workspace @hongbaoshu/frontend-api",
+    "pack:frontend-api": "npm pack --workspace @hongbaoshu/frontend-api --dry-run",
+    "smoke:frontend-api-package": "node scripts/smoke/smoke-frontend-api-package.mjs",
+    "pack:harness-core": "npm pack --workspace @hongbaoshu/harness-core --dry-run",
+    "smoke:harness-core-package": "node scripts/smoke/smoke-harness-core-package.mjs",
+    "check:native:fmt": "cargo fmt --manifest-path native/runtime-command-broker/Cargo.toml -- --check && cargo fmt --manifest-path native/computer-use-sidecar/Cargo.toml -- --check",
+    "test:native": "cargo test --locked --manifest-path native/runtime-command-broker/Cargo.toml && cargo test --locked --manifest-path native/computer-use-sidecar/Cargo.toml",
+    "verify:fast": "npm run check:structure && npm run check:test-discovery && npm run check:test-hygiene && npm run check:mobile-sync && npm run check:repo-docs && npm run manual:check && npm run check:legacy-cleanup-safety && npm run check:model-catalog-snapshot && npm run typecheck && npm run lint",
+    "verify:portable-core": "npm run typecheck:shared && npm run lint:shared && npm run verify --workspace @hongbaoshu/harness-core && npm run smoke:harness-core-package",
+    "verify": "npm run verify:fast && npm run smoke:frontend-api-package && npm run check:frontend:minimal && npm run test && npm run smoke:ai-package && npm run smoke:harness-core-package && npm run smoke:provider-auth-acl && npm run check:native:fmt && npm run test:native && npm run ensure:native-runtime && npm run smoke:runtime-command-broker && npm run preflight",
+    "clean:dist": "node -e \"const fs=require('fs'); fs.rmSync('dist',{recursive:true,force:true}); fs.rmSync('dist-electron',{recursive:true,force:true});\"",
+    "ensure:native-runtime": "node scripts/build/ensure-native-runtime.cjs",
+    "ensure:electron-native": "node scripts/build/ensure-electron-native.cjs",
+    "ensure:electron-dev-icon": "node scripts/build/ensure-electron-dev-icon.cjs",
+    "predev": "node scripts/build/ensure-electron-native.cjs && node scripts/build/ensure-electron-dev-icon.cjs && node scripts/build/ensure-native-runtime.cjs && node scripts/build/prepare-bundled-bergamot.cjs && node scripts/build/prepare-posix-documents.cjs && node scripts/build/build-workbench-plugins.mjs",
+    "dev": "vite",
+    "dev:frontend:minimal": "vite --mode frontend-minimal",
+    "preflight": "npm run prepare:third-party-notices && npm run check:control-plugins && npm run build:workbench-plugins && npm run clean:dist && vite build",
+    "rebuild:native": "node scripts/build/ensure-electron-native.cjs --rebuild",
+    "build:runtime-command-broker": "node scripts/build/build-runtime-command-broker.cjs",
+    "build:runtime-command-broker:dry-run": "node scripts/build/build-runtime-command-broker.cjs --dry-run",
+    "build:computer-use-sidecar": "node scripts/build/build-computer-use-sidecar.cjs",
+    "build:computer-use-sidecar:dry-run": "node scripts/build/build-computer-use-sidecar.cjs --dry-run",
+    "prepare:powershell": "node scripts/build/prepare-bundled-powershell.cjs",
+    "build:bergamot-sidecar": "node scripts/build/build-bergamot-sidecar.cjs",
+    "prepare:bergamot": "node scripts/build/prepare-bundled-bergamot.cjs",
+    "smoke:runtime-command-broker": "node scripts/smoke/run-runtime-command-broker-smoke.cjs",
+    "smoke:provider-auth-acl": "node scripts/smoke/run-provider-auth-acl-smoke.cjs",
+    "smoke:windows-sandbox": "node scripts/smoke/run-windows-sandbox-smoke.cjs",
+    "update:model-catalog-snapshot": "node scripts/update-maintained-model-catalog-snapshot.mjs",
+    "prebuild": "npm run ensure:electron-native && npm run prepare:third-party-notices && npm run check:control-plugins && npm run build:workbench-plugins && npm run ensure:native-runtime && npm run prepare:powershell && npm run prepare:bergamot && npm run check:model-catalog-snapshot",
+    "build": "npm run build:app && npm run package:desktop",
+    "build:app": "npm run clean:dist && npm run typecheck:app && vite build",
+    "package:desktop": "electron-builder --config scripts/build/desktop-release.mjs --publish never",
+    "build:linux:container": "bash scripts/build/linux-container.sh",
+    "check:desktop-release": "node scripts/build/check-desktop-release.mjs",
+    "package:windows": "electron-builder --config scripts/build/windows-release.mjs --publish never",
+    "init:windows-update-key": "node scripts/build/windows-release.mjs --init-key",
+    "check:windows-release": "node scripts/build/windows-release.mjs --verify",
+    "smoke:desktop": "node scripts/smoke/smoke-desktop-release.mjs",
+    "smoke:desktop-forms": "node scripts/smoke/smoke-desktop-forms.mjs",
+    "preview": "vite preview",
+    "perf": "node scripts/benchmarks/perf.mjs",
+    "preelectron:dev": "npm run ensure:electron-native && npm run ensure:electron-dev-icon && npm run ensure:native-runtime && npm run prepare:powershell && npm run prepare:bergamot && node scripts/build/prepare-posix-documents.cjs && npm run build:workbench-plugins",
+    "electron:dev": "npm run clean:dist && vite build --mode electron-dev && electron .",
+    "generate:writing-skills": "node scripts/generate-writing-skills.mjs",
+    "check:writing-skills": "node scripts/generate-writing-skills.mjs --check",
+    "build:browser-plugin": "node scripts/build/build-browser-control-plugin.mjs",
+    "build:computer-use-plugin": "node scripts/build/build-computer-use-plugin.mjs",
+    "build:workbench-plugins": "node scripts/build/build-workbench-plugins.mjs",
+    "build:plugin-ui": "node scripts/build/build-plugin-ui.mjs",
+    "build:airp-studio": "node scripts/build/build-airp-studio.mjs",
+    "typecheck:airp-studio": "tsc --project extensions/airp-studio/tsconfig.json --noEmit && tsc --project extensions/airp-studio/ui/tsconfig.json --noEmit",
+    "build:design": "node scripts/build/build-design-extension.mjs",
+    "typecheck:design": "tsc --project extensions/design/tsconfig.json --noEmit && tsc --project extensions/design/ui/tsconfig.json --noEmit",
+    "build:video-studio": "node scripts/build/build-video-studio-extension.mjs",
+    "typecheck:video-studio": "tsc --project extensions/video-studio/tsconfig.json --noEmit && tsc --project extensions/video-studio/ui/tsconfig.json --noEmit",
+    "typecheck:workbench-plugins": "tsc --project plugins/browser/tsconfig.json --noEmit && tsc --project plugins/terminal/tsconfig.json --noEmit && tsc --project plugins/diff/tsconfig.json --noEmit",
+    "typecheck:browser-plugin": "tsc --project plugins/browser-control/tsconfig.json --noEmit",
+    "check:browser-plugin": "node scripts/build/build-browser-control-plugin.mjs --check",
+    "check:control-plugins": "node scripts/build/build-workbench-plugins.mjs --check --control-packages-only",
+    "check:computer-use-plugin": "node scripts/build/build-computer-use-plugin.mjs --check",
+    "smoke:programmatic-runtime": "node scripts/smoke/smoke-programmatic-runtime.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.22.0",
+    "@blocknote/ariakit": "^0.57.0",
+    "@blocknote/core": "^0.57.0",
+    "@blocknote/react": "^0.57.0",
+    "@hongbaoshu/ai": "*",
+    "@hongbaoshu/frontend-api": "*",
+    "@hongbaoshu/harness-core": "*",
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
+    "@modelcontextprotocol/client": "2.5.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "air-datepicker": "3.6.0",
+    "better-sqlite3": "^13.2.0",
+    "docx-preview": "0.4.1",
+    "dompurify": "3.5.0",
+    "echarts": "6.1.0",
+    "electron-updater": "^6.8.11",
+    "esbuild": "^0.28.2",
+    "fast-xml-parser": "^5.12.1",
+    "fflate": "^0.8.3",
+    "html-encoding-sniffer": "7.0.0",
+    "iconv-lite": "0.7.3",
+    "katex": "0.18.10",
+    "lazy-val": "file:scripts/compat/lazy",
+    "lucide-react": "^1.84.0",
+    "mammoth": "^1.13.0",
+    "mermaid": "^12.4.0",
+    "monaco-editor": "^0.57.0",
+    "node-pty": "1.1.0",
+    "openai": "^7.74.0",
+    "parse5": "8.1.1",
+    "pdfjs-dist": "6.5.438",
+    "playwright-core": "1.64.1",
+    "quickjs-emscripten-core": "0.32.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "react-router-dom": "^7.18.7",
+    "rehype-highlight": "^7.0.2",
+    "rehype-katex": "^7.0.1",
+    "rehype-raw": "^7.0.0",
+    "rehype-sanitize": "^6.0.0",
+    "remark-cjk-friendly": "^2.3.4",
+    "remark-cjk-friendly-gfm-strikethrough": "^2.3.3",
+    "remark-frontmatter": "^5.0.0",
+    "remark-gfm": "^4.0.1",
+    "remark-math": "^6.0.0",
+    "remark-parse": "^11.0.0",
+    "sharp": "0.35.6",
+    "smol-toml": "^1.9.1",
+    "three": "^0.187.0",
+    "tldts": "7.6.3",
+    "tree-sitter-bash": "0.25.1",
+    "turndown": "7.2.5",
+    "turndown-plugin-gfm": "1.0.2",
+    "unified": "^11.0.5",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.3.2",
+    "web-tree-sitter": "0.27.2",
+    "ws": "^8.23.1",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
+    "yaml": "2.9.1",
+    "yauzl": "3.4.0",
+    "zustand": "^5.1.0"
+  },
+  "build": {
+    "appId": "com.hongbaoshu.workbench",
+    "productName": "鸿宝书",
+    "copyright": "Copyright © 2026 Maowu Studio and HBS contributors",
+    "protocols": [
+      {
+        "name": "鸿宝书",
+        "schemes": [
+          "hongbaoshu"
+        ]
+      }
+    ],
+    "npmRebuild": false,
+    "asarUnpack": [
+      "**/node_modules/sharp/**/*",
+      "**/node_modules/detect-libc/**/*",
+      "**/node_modules/@img/**/*",
+      "**/node_modules/pdfjs-dist/**/*",
+      "**/node_modules/@napi-rs/canvas/**/*",
+      "**/node_modules/@napi-rs/canvas-*/**/*",
+      "**/node_modules/esbuild/**/*",
+      "**/node_modules/node-pty/**/*",
+      "**/node_modules/@esbuild/**/*",
+      "**/node_modules/react/**/*",
+      "**/node_modules/react-dom/**/*",
+      "**/node_modules/scheduler/**/*",
+      "**/node_modules/lucide-react/**/*",
+      "**/node_modules/@jitl/**/*",
+      "**/node_modules/web-tree-sitter/**/*",
+      "**/node_modules/tree-sitter-bash/**/*"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "publish": null,
+    "beforePack": "./scripts/build/ensure-native-runtime.cjs",
+    "electronLanguages": [
+      "zh-CN",
+      "zh-TW",
+      "en-US",
+      "en-GB",
+      "ja",
+      "ko",
+      "fr",
+      "de",
+      "es",
+      "es-419",
+      "it",
+      "pt-BR",
+      "pt-PT",
+      "ru"
+    ],
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "!**/node_modules/**/*.map",
+      "!**/node_modules/**/*.d.mts",
+      "!**/node_modules/**/*.d.cts",
+      "!**/node_modules/mermaid{,/**/*}",
+      "!**/node_modules/echarts{,/**/*}",
+      "!**/node_modules/zrender{,/**/*}",
+      "!**/node_modules/@mermaid-js{,/**/*}",
+      "!**/node_modules/cytoscape{,/**/*}",
+      "!**/node_modules/cytoscape-*{,/**/*}",
+      "!**/node_modules/elkjs{,/**/*}",
+      "!**/node_modules/chevrotain{,/**/*}",
+      "!**/node_modules/@chevrotain{,/**/*}",
+      "!**/node_modules/langium{,/**/*}",
+      "!**/node_modules/d3{,/**/*}",
+      "!**/node_modules/d3-*{,/**/*}",
+      "!**/node_modules/dagre-d3-es{,/**/*}",
+      "!**/node_modules/khroma{,/**/*}",
+      "!**/node_modules/monaco-editor{,/**/*}",
+      "!**/node_modules/three{,/**/*}",
+      "!**/node_modules/@xterm{,/**/*}",
+      "!**/node_modules/highlight.js{,/**/*}",
+      "!**/node_modules/lowlight{,/**/*}",
+      "!**/node_modules/@blocknote{,/**/*}",
+      "!**/node_modules/@ariakit{,/**/*}",
+      "!**/node_modules/@tiptap{,/**/*}",
+      "!**/node_modules/prosemirror-*{,/**/*}",
+      "!**/node_modules/@floating-ui{,/**/*}",
+      "!**/node_modules/katex{,/**/*}",
+      "!**/node_modules/react-router{,/**/*}",
+      "!**/node_modules/react-router-dom{,/**/*}",
+      "!**/node_modules/docx-preview{,/**/*}",
+      "!**/node_modules/dompurify{,/**/*}",
+      "!**/node_modules/es-toolkit{,/**/*}",
+      "!**/node_modules/vscode-oniguruma{,/**/*}",
+      "!**/node_modules/vscode-textmate{,/**/*}",
+      "!**/node_modules/zustand{,/**/*}",
+      "!**/node_modules/openai{,/**/*}",
+      "!**/node_modules/@anthropic-ai{,/**/*}",
+      "!**/node_modules/@modelcontextprotocol{,/**/*}",
+      "!**/node_modules/zod{,/**/*}",
+      "!**/node_modules/tldts{,/**/*}",
+      "!**/node_modules/tldts-core{,/**/*}",
+      "!**/node_modules/@hongbaoshu{,/**/*}",
+      "!**/node_modules/better-sqlite3/deps{,/**/*}",
+      "!**/node_modules/better-sqlite3/src{,/**/*}",
+      "!**/node_modules/better-sqlite3/prebuilds/!(${platform}-${arch}).node",
+      "!**/node_modules/node-pty/{deps,src,scripts,third_party,typings,build/node_gyp_bins,node_modules}{,/**/*}",
+      "!**/node_modules/node-pty/prebuilds/!(${platform}-${arch}){,/**/*}",
+      "!**/node_modules/node-pty/lib/**/*.test.js",
+      "!**/node_modules/tree-sitter-bash/src{,/**/*}",
+      "!**/node_modules/tree-sitter-bash/prebuilds{,/**/*}",
+      "!**/node_modules/pdfjs-dist/build{,/**/*}"
+    ],
+    "extraResources": [
+      {
+        "from": "LICENSE",
+        "to": "licenses/hbs/LICENSE"
+      },
+      {
+        "from": "LICENSING.md",
+        "to": "licenses/hbs/LICENSING.md"
+      },
+      {
+        "from": "NOTICE",
+        "to": "licenses/hbs/NOTICE"
+      },
+      {
+        "from": "TRADEMARK.md",
+        "to": "licenses/hbs/TRADEMARK.md"
+      },
+      {
+        "from": "OUTPUT-POLICY.md",
+        "to": "licenses/hbs/OUTPUT-POLICY.md"
+      },
+      {
+        "from": "docs/privacy.md",
+        "to": "licenses/hbs/privacy.md"
+      },
+      {
+        "from": "docs/code-signing.md",
+        "to": "licenses/hbs/code-signing.md"
+      },
+      {
+        "from": "packages/frontend-api",
+        "to": "licenses/frontend-api",
+        "filter": [
+          "LICENSE",
+          "NOTICE"
+        ]
+      },
+      {
+        "from": "third_party",
+        "to": "third-party",
+        "filter": [
+          "THIRD-PARTY-NOTICES.md",
+          "npm/**/*",
+          "blocknote/**/*",
+          "elkjs/**/*",
+          "sharp/**/*",
+          "canvas/**/*",
+          "fonts/**/*",
+          "collabora/**/*",
+          "opencode/**/*",
+          "zcode/**/*"
+        ]
+      },
+      {
+        "from": "src/assets/icons",
+        "to": "third-party/icons",
+        "filter": [
+          "LICENSES-icons.md"
+        ]
+      },
+      {
+        "from": "docs/manual",
+        "to": "manual"
+      },
+      {
+        "from": "build/plugin-ui",
+        "to": "plugin-ui",
+        "filter": ["v1/*.css", "v1/*.mjs"]
+      },
+      {
+        "from": "build/plugins",
+        "to": "plugins",
+        "filter": [
+          "browser/**/*",
+          "browser-control/**/*",
+          "computer-use/**/*",
+          "terminal/**/*",
+          "diff/**/*",
+          "office/**/*",
+          "secretary/**/*"
+        ]
+      },
+      {
+        "from": "third_party/openai-codex",
+        "to": "third-party/openai-codex",
+        "filter": [
+          "LICENSE",
+          "NOTICE",
+          "SOURCE.md"
+        ]
+      },
+      {
+        "from": "third_party/microsoft-conpty",
+        "to": "third-party/microsoft-conpty",
+        "filter": [
+          "LICENSE",
+          "SOURCE.md",
+          "manifest.json"
+        ]
+      },
+      {
+        "from": "third_party/powershell",
+        "to": "third-party/powershell",
+        "filter": [
+          "LICENSE",
+          "SOURCE.md",
+          "manifest.json"
+        ]
+      },
+      {
+        "from": "third_party/bergamot",
+        "to": "third-party/bergamot",
+        "filter": [
+          "NATIVE-LICENSES.txt",
+          "LICENSE",
+          "SOURCE.md",
+          "manifest.json"
+        ]
+      },
+      {
+        "from": "native/bergamot-sidecar",
+        "to": "native/bergamot-sidecar",
+        "filter": [
+          "sources.json",
+          "windows.patch",
+          "arm64.patch"
+        ]
+      },
+      {
+        "from": "build/bergamot",
+        "to": "bergamot"
+      },
+      {
+        "from": "third_party/models-dev",
+        "to": "third-party/models-dev",
+        "filter": [
+          "LICENSE",
+          "SOURCE.md"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "verifyUpdateCodeSignature": true,
+      "icon": "public/icon.ico",
+      "extraResources": [
+        {
+          "from": "third_party/windows-native",
+          "to": "third-party/windows-native",
+          "filter": [
+            "NOTICES.txt"
+          ]
+        },
+        {
+          "from": "build/runtime-command-broker/win32-${arch}",
+          "to": "runtime-command-broker/win32-${arch}",
+          "filter": [
+            "hbs-runtime-command-broker.exe",
+            "hbs-runtime-command-runner.exe",
+            "hbs-windows-sandbox-setup.exe",
+            "conpty.dll",
+            "OpenConsole.exe",
+            "hbs-runtime-command-broker.manifest.json"
+          ]
+        },
+        {
+          "from": "build/bergamot-sidecar/win32-${arch}",
+          "to": "bergamot-sidecar/win32-${arch}",
+          "filter": [
+            "hbs-bergamot-sidecar.exe",
+            "hbs-bergamot-sidecar.manifest.json"
+          ]
+        },
+        {
+          "from": "build/computer-use-sidecar/win32-${arch}",
+          "to": "computer-use-sidecar/win32-${arch}",
+          "filter": [
+            "hbs-cu-sidecar.exe",
+            "hbs-cu-sidecar.manifest.json"
+          ]
+        },
+        {
+          "from": "build/powershell/win32-${arch}",
+          "to": "powershell/win32-${arch}"
+        }
+      ]
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "artifactName": "HongBaoShu-${version}-linux-${arch}.${ext}",
+      "executableName": "hongbaoshu",
+      "syncDesktopName": true,
+      "executableArgs": [],
+      "category": "Office",
+      "icon": "public/brand/hongbaoshu-app-icon.png",
+      "maintainer": "Maowu Studio",
+      "extraResources": [
+        {
+          "from": "scripts/build/linux-fonts.conf",
+          "to": "document-components/linux-${arch}/fonts.conf"
+        },
+        {
+          "from": "build/linux-node/${arch}",
+          "to": "bin",
+          "filter": [
+            "hbs-node",
+            "NODE-LICENSE.txt"
+          ]
+        },
+        {
+          "from": "native/linux-desktop",
+          "to": "linux-desktop",
+          "filter": ["*.py"]
+        },
+        {
+          "from": "build/linux-command-sandbox/linux-${arch}",
+          "to": "linux-command-sandbox/linux-${arch}",
+          "filter": [
+            "hbs-linux-guard"
+          ]
+        }
+      ]
+    },
+    "deb": {
+      "appArmorProfile": "scripts/build/linux-apparmor-profile.tpl",
+      "depends": [
+        "libgtk-3-0",
+        "libasound2t64 | libasound2",
+        "libgbm1",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0",
+        "bubblewrap (>= 0.8.0)"
+      ],
+      "recommends": [
+        "libayatana-appindicator3-1 | libappindicator3-1",
+        "at-spi2-core",
+        "gir1.2-atspi-2.0",
+        "python3-gi",
+        "python3-pil",
+        "python3-xlib",
+        "gir1.2-gtk-3.0",
+        "xdg-desktop-portal",
+        "gir1.2-gstreamer-1.0",
+        "gir1.2-gst-plugins-base-1.0",
+        "gstreamer1.0-plugins-base",
+        "gstreamer1.0-pipewire",
+        "fonts-noto-cjk",
+        "libreoffice-writer",
+        "libreoffice-calc",
+        "libreoffice-impress",
+        "tesseract-ocr",
+        "tesseract-ocr-chi-sim"
+      ]
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "artifactName": "HongBaoShu-${version}-mac-${arch}.${ext}",
+      "category": "public.app-category.productivity",
+      "icon": "public/brand/hongbaoshu-app-icon.png",
+      "identity": "-",
+      "notarize": false,
+      "fileAssociations": [
+        {
+          "ext": [
+            "md",
+            "markdown",
+            "mdown",
+            "mkd",
+            "mdx"
+          ],
+          "name": "Markdown Document",
+          "role": "Viewer",
+          "rank": "Alternate"
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "packElevateHelper": false,
+      "allowToChangeInstallationDirectory": true,
+      "differentialPackage": "store-asar",
+      "artifactName": "HongBaoShu-Setup-${version}.${ext}",
+      "include": "scripts/build/windows-installer.nsh",
+      "installerLanguages": [
+        "zh_CN",
+        "en_US"
+      ],
+      "shortcutName": "鸿宝书"
+    }
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^4.2.1",
+    "@modelcontextprotocol/server": "2.5.0",
+    "@playwright/mcp": "0.0.83",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/hast": "^3.0.5",
+    "@types/jsdom": "^30.0.0",
+    "@types/mdast": "^4.0.4",
+    "@types/node": "24.19.4",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.187.0",
+    "@types/turndown": "5.0.6",
+    "@types/ws": "8.18.2",
+    "@vitejs/plugin-react": "^6.3.0",
+    "@webav/av-cliper": "^1.2.8",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "eslint": "^10.16.0",
+    "jsdom": "^30.1.3",
+    "mdast-util-from-markdown": "^2.1.0",
+    "mdast-util-math": "^3.0.0",
+    "micromark-util-types": "^2.0.3",
+    "minimatch": "11.0.10",
+    "proper-lockfile": "^4.1.2",
+    "resedit": "1.7.2",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vfile": "^6.0.3",
+    "vite": "^8.4.0",
+    "vite-plugin-electron": "^1.2.0",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "lazy-val": "$lazy-val",
+    "app-builder-lib": {
+      "@electron/get": "5.1.0",
+      "ejs@^3": "5.0.2",
+      "minimatch@^10": "$minimatch",
+      "semver@~7.7.3": "7.8.6",
+      "tar@^7": "8.1.9"
+    },
+    "electron-updater": {
+      "semver@~7.7.3": "7.8.6"
+    },
+    "@electron/rebuild": {
+      "node-gyp@^12": "13.2.0"
+    },
+    "@electron/asar": {
+      ".": "4.3.1",
+      "glob@^13": "14.0.7",
+      "minimatch@^10": "$minimatch",
+      "minimatch@^11": "$minimatch"
+    },
+    "@electron/universal": {
+      ".": "3.0.6"
+    },
+    "temp": {
+      "rimraf@~2.6.2": {
+        ".": "6.1.3",
+        "glob@^13": "14.0.7",
+        "minimatch@^10": "$minimatch",
+        "minimatch@^11": "$minimatch"
+      }
+    },
+    "eslint": {
+      "minimatch@^10": "$minimatch"
+    },
+    "@eslint/config-array": {
+      "minimatch@^10": "$minimatch"
+    },
+    "@typescript-eslint/typescript-estree": {
+      "minimatch@^10": "$minimatch"
+    },
+    "rehype-katex": {
+      "katex": "$katex"
+    },
+    "micromark-extension-math": {
+      "katex": "$katex"
+    },
+    "@playwright/mcp": {
+      "playwright": "1.64.1",
+      "playwright-core": "$playwright-core"
+    },
+    "mammoth": {
+      "argparse": "2.0.1"
+    },
+    "monaco-editor": {
+      "dompurify": "$dompurify"
+    }
+  }
+}

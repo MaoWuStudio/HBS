@@ -1,0 +1,44 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.product-ready-logo {
+  display: block;
+  position: relative;
+  flex: none;
+  aspect-ratio: 1;
+}
+
+.product-ready-logo > img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.product-ready-logo > canvas {
+  position: absolute;
+  top: -50%;
+  left: -37.5%;
+  width: 175%;
+  height: 175%;
+  pointer-events: none;
+}
+
+.product-ready-logo[data-playing="true"][data-ready="true"] > img {
+  opacity: 0;
+}
+
+.product-ready-logo[role="button"] {
+  cursor: pointer;
+}
+
+.product-ready-logo:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .product-ready-logo > canvas {
+    display: none;
+  }
+  .product-ready-logo[data-playing="true"][data-ready="true"] > img {
+    opacity: 1;
+  }
+}

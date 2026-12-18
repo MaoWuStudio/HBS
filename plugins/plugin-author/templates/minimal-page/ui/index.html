@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>快捷便笺</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="panel">
+    <header class="header">
+      <h1>快捷便笺</h1>
+      <span id="status" role="status">等待连接…</span>
+    </header>
+    <form id="note-form">
+      <textarea id="note-input" rows="6" aria-label="便笺内容" disabled></textarea>
+      <div class="actions">
+        <button id="save-btn" type="submit" class="primary" disabled>保存</button>
+        <button id="clear-btn" type="button" disabled>清空</button>
+      </div>
+    </form>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

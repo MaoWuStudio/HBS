@@ -1,0 +1,73 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "template.native-assistant",
+  "version": "0.1.0",
+  "description": "免前端代码复用宿主原生对话流、侧栏与工作台面板的专职助手模板。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "条款审阅助手",
+      "icon": "assets/icon.svg",
+      "i18n": {
+        "en-US": {
+          "displayName": "Clause Review Assistant",
+          "description": "Zero-HTML specialist assistant reusing the Host native chat and workbench UI.",
+          "actions.open.label": "Clause Assistant",
+          "apps.assistant.title": "Clause Review Assistant",
+          "apps.assistant.description": "Reviews agreements clause-by-clause and highlights obligations, risks, and suggested edits.",
+          "apps.assistant.starterPrompts.0": "Review the draft agreement in this workspace and list high-risk clauses",
+          "apps.assistant.starterPrompts.1": "Compare liability and termination terms across two contract versions",
+          "promptModules.clause-review.name": "Clause Review Rubric",
+          "promptModules.clause-review.description": "Structured risk classification and redline drafting rules.",
+          "sessionProfiles.reviewer.name": "Clause Reviewer"
+        }
+      },
+      "contributes": {
+        "promptModules": [
+          {
+            "id": "clause-review",
+            "name": "条款审阅规范",
+            "description": "按风险等级逐条核对权责边界并给出可直接替换的修订措辞",
+            "path": "prompts/review-guide.md",
+            "activationScope": "referenced"
+          }
+        ],
+        "sessionProfiles": [
+          {
+            "id": "reviewer",
+            "name": "条款审阅专员",
+            "promptModules": ["clause-review"],
+            "excludeBuiltinPromptModules": ["implementation-style"],
+            "defaultTags": ["role:clause-reviewer"]
+          }
+        ],
+        "apps": [
+          {
+            "id": "assistant",
+            "title": "条款审阅助手",
+            "description": "逐条核对协议权责边界、违约风险与可替换修订建议，支持绑定本地文档工作区协同审阅。",
+            "placement": "workspace",
+            "hostSurface": "chat",
+            "sessionProfile": "reviewer",
+            "starterPrompts": [
+              "审阅当前工作区中的协议草案并按高/中/低风险列出修订建议",
+              "对比两份合同版本的违约责任与解约条款差异"
+            ]
+          }
+        ],
+        "actions": [
+          {
+            "id": "open",
+            "label": "条款助手",
+            "placement": "activity-bar",
+            "iconMode": "mask",
+            "command": {
+              "type": "open-app",
+              "appId": "assistant"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

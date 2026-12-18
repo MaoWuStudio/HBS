@@ -1,0 +1,10 @@
+{
+  "displayName": "Controllo desktop",
+  "description": "Automatizza finestre native e controlli di interfaccia con azioni in background, ritaglio visivo e presa di controllo in tempo reale.",
+  "skillPresentation.computer-use.displayName": "Controllo desktop",
+  "apps.activity.title": "Attività desktop",
+  "settings.showTargetBorder.label": "Mostra bordo luminoso attorno alle finestre controllate",
+  "settings.showTargetBorder.description": "Su Windows e X11 la finestra di destinazione ha un bordo del colore del tema. Su Wayland il sistema indica la condivisione.",
+  "settings.lockTargetWindowInput.label": "Proteggi e blocca l’input nelle finestre controllate",
+  "settings.lockTargetWindowInput.description": "Su Windows il blocco si disattiva con Esc, una pausa o una richiesta di conferma. X11 protegge solo le azioni di accessibilità. Wayland lascia libero l’input."
+}

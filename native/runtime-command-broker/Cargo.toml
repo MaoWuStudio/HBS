@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "hbs-runtime-command-broker"
+version = "0.1.4-s22"
+edition = "2021"
+authors = ["Maowu Studio"]
+license = "MPL-2.0"
+homepage = "https://maowu.studio"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+base64 = "0.23"
+glob = "0.3"
+globset = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+hmac = "0.13"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_NetworkManagement_WindowsFirewall",
+  "Win32_System_Com",
+  "Win32_System_Ole",
+  "Win32_System_Variant",
+] }
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_NetworkManagement_NetManagement",
+  "Win32_NetworkManagement_WindowsFilteringPlatform",
+  "Win32_Networking_WinSock",
+  "Win32_Security",
+  "Win32_Security_Authentication_Identity",
+  "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Console",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_IO",
+  "Win32_System_JobObjects",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Pipes",
+  "Win32_System_Rpc",
+  "Win32_System_Registry",
+  "Win32_System_StationsAndDesktops",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+anyhow = "1"
+
+[[bin]]
+name = "hbs-runtime-command-broker"
+path = "src/main.rs"
+
+[[bin]]
+name = "hbs-runtime-command-runner"
+path = "src/bin/hbs-runtime-command-runner.rs"
+
+[[bin]]
+name = "hbs-windows-sandbox-setup"
+path = "src/bin/hbs-windows-sandbox-setup.rs"

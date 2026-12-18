@@ -1,0 +1,55 @@
+# Keep generated output and design drafts out of day-to-day text search.
+
+# Dependency, build, coverage, and local runtime outputs
+.git/
+.codegraph/
+.codex/
+node_modules/
+dist/
+dist-electron/
+dist-tsnode/
+build/
+release/
+publish/
+coverage/
+.nyc_output/
+.vite/
+.vitest/
+.cache/
+.config/
+.hongbaoshu/*
+!.hongbaoshu/tool-presets/
+.hongbaoshu/tool-presets/*
+!.hongbaoshu/tool-presets/*.json
+*.log
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.tsbuildinfo
+
+# Test/browser reports and local capture output
+playwright-report/
+test-results/
+screenshots/
+screen-recordings/
+recordings/
+videos/
+
+# Scratch/manual one-off output
+.tmp/
+tmp/
+temp/
+scratch/
+.scratch/
+manual-test/
+manual-tests/
+*.tmp
+*.temp
+
+# Design drafts and local mockups
+designs/
+*.pen
+
+# Shell scratch artifacts
+=
