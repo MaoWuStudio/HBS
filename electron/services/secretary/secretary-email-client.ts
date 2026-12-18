@@ -126,19 +126,80 @@ export function extractEmailAddress(headerValue: string): string {
   return bare?.[1]?.toLowerCase() ?? ''
 }
 
+const HTML_TEXT_ENTITIES: Readonly<Record<string, string>> = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  '#39': "'",
+}
+
+function stripPairedHtmlElement(source: string, tagName: string): string {
+  const openToken = `<${tagName}`
+  const closeToken = `</${tagName}`
+  let cursor = 0
+  let out = ''
+  const lower = source.toLowerCase()
+  while (cursor < source.length) {
+    const start = lower.indexOf(openToken, cursor)
+    if (start === -1) {
+      out += source.slice(cursor)
+      break
+    }
+    const afterName = lower[start + openToken.length] ?? ''
+    if (afterName && afterName !== '>' && afterName !== '/' && !/\s/u.test(afterName)) {
+      out += source.slice(cursor, start + openToken.length)
+      cursor = start + openToken.length
+      continue
+    }
+    out += source.slice(cursor, start)
+    const openEnd = lower.indexOf('>', start + openToken.length)
+    if (openEnd === -1) break
+    let searchFrom = openEnd + 1
+    let closedAt = -1
+    while (searchFrom < source.length) {
+      const closeStart = lower.indexOf(closeToken, searchFrom)
+      if (closeStart === -1) break
+      const closeEnd = lower.indexOf('>', closeStart + closeToken.length)
+      if (closeEnd === -1) break
+      const tail = lower.slice(closeStart + closeToken.length, closeEnd)
+      if (/^\s*$/u.test(tail)) {
+        closedAt = closeEnd + 1
+        break
+      }
+      searchFrom = closeStart + closeToken.length
+    }
+    if (closedAt === -1) break
+    cursor = closedAt
+  }
+  return out
+}
+
+function stripRemainingHtmlTags(source: string): string {
+  let out = ''
+  let inTag = false
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i]!
+    if (!inTag) {
+      if (ch === '<' && i + 1 < source.length && source.indexOf('>', i + 1) !== -1) {
+        inTag = true
+      } else {
+        out += ch
+      }
+    } else if (ch === '>') {
+      inTag = false
+    }
+  }
+  return out
+}
+
 function stripHtmlToText(html: string): string {
-  return html
-    .replace(/<style[\s\S]*?<\/style>/giu, '')
-    .replace(/<script[\s\S]*?<\/script>/giu, '')
+  const withoutBlocks = stripPairedHtmlElement(stripPairedHtmlElement(html, 'style'), 'script')
     .replace(/<br\s*\/?>/giu, '\n')
-    .replace(/<\/(?:p|div|li|tr|h[1-6]|blockquote)>/giu, '\n')
-    .replace(/<[^>]+>/gu, '')
-    .replace(/&nbsp;/giu, ' ')
-    .replace(/&amp;/giu, '&')
-    .replace(/&lt;/giu, '<')
-    .replace(/&gt;/giu, '>')
-    .replace(/&quot;/giu, '"')
-    .replace(/&#39;/giu, "'")
+    .replace(/<\/(?:p|div|li|tr|h[1-6]|blockquote)\s*>/giu, '\n')
+  return stripRemainingHtmlTags(withoutBlocks)
+    .replace(/&(nbsp|amp|lt|gt|quot|#39);/giu, (_match, entity: string) => HTML_TEXT_ENTITIES[entity.toLowerCase()] ?? _match)
     .replace(/\n{3,}/gu, '\n\n')
     .trim()
 }

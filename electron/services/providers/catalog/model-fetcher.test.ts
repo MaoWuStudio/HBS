@@ -825,8 +825,9 @@ describe('ModelFetcher core discovery and projection', () => {
     it('captures releaseDate from OpenAI created timestamps and enriches Gemini models from the maintained catalog', async () => {
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
         const url = String(input)
-        if (url.includes('api.openai.com')) return catalogResponse({ object: 'list', data: [{ id: 'gpt-6.2-sol', object: 'model', created: 1795478400 }, { id: 'o3', object: 'model', created: 1744761600 }] })
-        if (url.includes('generativelanguage.googleapis.com')) return catalogResponse({ models: [{ name: 'models/gemini-4-argon', displayName: 'Gemini 4 Argon', inputTokenLimit: 1_048_576, supportedGenerationMethods: ['generateContent'] }] })
+        const host = new URL(url).hostname
+        if (host === 'api.openai.com') return catalogResponse({ object: 'list', data: [{ id: 'gpt-6.2-sol', object: 'model', created: 1795478400 }, { id: 'o3', object: 'model', created: 1744761600 }] })
+        if (host === 'generativelanguage.googleapis.com') return catalogResponse({ models: [{ name: 'models/gemini-4-argon', displayName: 'Gemini 4 Argon', inputTokenLimit: 1_048_576, supportedGenerationMethods: ['generateContent'] }] })
         throw new Error(`Unexpected url: ${url}`)
       }))
       const maintainedSnapshot = createMaintainedModelCatalogSnapshot([

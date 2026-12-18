@@ -218,7 +218,12 @@ function extractHeadingPlainText(rawHeading) {
     .replace(/!\[([^\]]*)\]\([^)]*\)/gu, '$1')
     .replace(/\[([^\]]+)\]\([^)]*\)/gu, '$1')
     .replace(/\[([^\]]+)\]\[[^\]]*\]/gu, '$1')
-    .replace(/<[A-Za-z!/][^>]*>/gu, '')
+  let previousHeading
+  do {
+    previousHeading = heading
+    heading = heading.replace(/<[A-Za-z!/][^>]*>/gu, '')
+  } while (heading !== previousHeading)
+  heading = heading
     .replace(/(\*\*|__|\*|~~)/gu, '')
     .replace(/(?<![\p{L}\p{N}])_+|_+(?![\p{L}\p{N}])/gu, '')
     .replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/gu, '$1')

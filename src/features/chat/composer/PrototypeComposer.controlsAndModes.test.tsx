@@ -16,7 +16,7 @@ import { insertComposerReference } from './composerInsertion'
 import { cycleModelSpeedTier, presentModelSpeedBadge, resolveModelSpeedCapability } from '../models/modelSpeedTier'
 import { buildWelcomeModelCatalog } from '@/hooks/workbenchBridgeModelCatalog'
 import geminiColorIcon from '@/assets/icons/providers/gemini-color.svg'
-import googleColorIcon from '@/assets/icons/providers/google-color.svg'
+import vertexaiColorIcon from '@/assets/icons/providers/vertexai-color.svg'
 
 describe('PrototypeComposer — model selector, modes, permissions, and channel bar', () => {
   const h = useComposerHarness()
@@ -716,7 +716,7 @@ describe('PrototypeComposer — model selector, modes, permissions, and channel 
       expect(JSON.parse(window.localStorage.getItem('hbs-model-selector.v1')!).channelOrder).toEqual(['ollama', 'codex', 'openai', 'anthropic'])
     })
 
-    it('distinguishes Gemini API and Vertex API channels with the Gemini and Google logos respectively', async () => {
+    it('distinguishes Gemini API and Vertex API channels with the Gemini and Vertex AI logos respectively', async () => {
       window.localStorage.setItem('hbs-model-selector.v1', JSON.stringify({ appearance: { channelLayout: 'bar', channelBarSide: 'top' } }))
       h.publicModels.items = [
         { id: 'native::model-a', name: 'gemini-3.8-flash', description: 'gemini-3.8-flash', source: { id: 'google', name: 'Google API', kind: 'api' } },
@@ -728,8 +728,8 @@ describe('PrototypeComposer — model selector, modes, permissions, and channel 
       const barEl = document.querySelector<HTMLElement>('[data-model-channel-bar]')!
       const iconFor = (channelId: string) => barEl.querySelector<HTMLElement>(`[data-channel-id="${channelId}"] img`)?.getAttribute('src')
       expect(iconFor('google')).toBe(geminiColorIcon)
-      expect(iconFor('google-vertex')).toBe(googleColorIcon)
-      expect(iconFor('vertex-api')).toBe(googleColorIcon)
+      expect(iconFor('google-vertex')).toBe(vertexaiColorIcon)
+      expect(iconFor('vertex-api')).toBe(vertexaiColorIcon)
     })
 
     it('lists and revokes the selected chat image permission from the permission menu', async () => {

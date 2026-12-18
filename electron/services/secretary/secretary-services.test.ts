@@ -663,7 +663,7 @@ describe('secretary account OAuth, browser sites, XOAUTH2, and secret redaction'
     expect(scopes).toEqual(expect.arrayContaining(provider === 'google'
       ? ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/calendar.readonly', 'https://www.googleapis.com/auth/drive.readonly', 'https://www.googleapis.com/auth/contacts.readonly']
       : ['Mail.Read', 'Calendars.Read', 'Files.Read', 'Contacts.Read', 'offline_access']))
-    expect(scopes.join(' ')).not.toMatch(/gmail.send|Mail.Send|SMTP.Send|mail.google.com/u)
+    expect(scopes.join(' ')).not.toMatch(/gmail\.send|Mail\.Send|SMTP\.Send|mail\.google\.com/u)
     const callback = new URL(authorize.searchParams.get('redirect_uri')!)
     expect(callback.hostname).toBe('127.0.0.1')
     callback.search = new URLSearchParams({ state: 'other', code: 'test-code' }).toString()

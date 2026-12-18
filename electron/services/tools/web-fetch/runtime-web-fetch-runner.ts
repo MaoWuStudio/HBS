@@ -1061,8 +1061,11 @@ function createInjectedFetchTransport(fetchImpl: typeof fetch): RuntimeWebFetchT
   return {
     id: 'injected-fetch',
     async fetch(request) {
-      const controller = request.timeoutMs === undefined ? undefined : new AbortController()
-      const timeout = controller ? setTimeout(() => controller.abort(), request.timeoutMs) : undefined
+      const boundedTimeoutMs = request.timeoutMs === undefined
+        ? undefined
+        : Math.min(Math.max(1, Math.trunc(request.timeoutMs)), MAX_HOST_TIMER_DELAY_MS)
+      const controller = boundedTimeoutMs === undefined ? undefined : new AbortController()
+      const timeout = controller ? setTimeout(() => controller.abort(), boundedTimeoutMs) : undefined
       const signal = controller && request.signal ? AbortSignal.any([controller.signal, request.signal]) : controller?.signal ?? request.signal
       try {
         const injectedResponse = await fetchImpl(request.currentUrl.toString(), {

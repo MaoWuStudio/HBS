@@ -14,7 +14,7 @@ function fetchDestination(refspec: string, source: string): string | null {
   if (!from.includes('*')) return from === source ? to : null
   const [prefix, suffix] = from.split('*')
   return source.startsWith(prefix) && source.endsWith(suffix) && source.length >= prefix.length + suffix.length
-    ? to.replace('*', source.slice(prefix.length, source.length - suffix.length)) : null
+    ? to.replaceAll('*', source.slice(prefix.length, source.length - suffix.length)) : null
 }
 
 async function completeReads<T extends readonly unknown[]>(reads: { [K in keyof T]: Promise<T[K]> }): Promise<T> {

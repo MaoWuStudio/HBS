@@ -18,7 +18,8 @@ export function parseHongbaoshuShellAddress(value: unknown): HongbaoshuShellAddr
   const match = /^hongbaoshu:\/\/(session|help|settings)(\/[^?#]*)?(?:#([^?]*))?$/iu.exec(value)
   if (!match || match[0] !== value) return null
   const kind = match[1].toLowerCase() as HongbaoshuShellAddress['kind']
-  const rawPath = (match[2] ?? '').slice(1).replace(kind === 'help' ? /\/$/ : /$^/, '')
+  const slicedPath = (match[2] ?? '').slice(1)
+  const rawPath = kind === 'help' ? slicedPath.replace(/\/$/, '') : slicedPath
   const path: string[] = []
   for (const raw of rawPath ? rawPath.split('/') : []) {
     const segment = decodeHongbaoshuAddressComponent(raw)

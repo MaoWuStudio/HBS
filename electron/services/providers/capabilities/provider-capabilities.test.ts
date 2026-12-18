@@ -978,7 +978,7 @@ describe('Main dispatch context-window capability', () => {
       provider: 'deepseek',
       productRoute: 'deepseek',
       model: 'deepseek-v4-flash',
-      modelVersion: lookupMaintainedModel(readBundledMaintainedModelCatalogSnapshot(), 'deepseek', 'deepseek-v4-flash')!.modelVersion,
+      modelVersion: lookupMaintainedModel(readBundledMaintainedModelCatalogSnapshot(), 'deepseek', 'deepseek-v4-flash')!.modelVersion ?? 'deepseek-v4-flash',
     })
   })
 

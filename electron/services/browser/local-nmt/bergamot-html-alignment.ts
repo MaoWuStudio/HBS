@@ -123,6 +123,25 @@ export function decodeBlockHtmlSegments(
 ): DecodedBlockResult {
   const count = items.length
   const buckets = Array.from({ length: count }, () => '')
+  const stripMarkupTags = (fragment: string): string => {
+    let out = ''
+    let cursor = 0
+    while (cursor < fragment.length) {
+      const open = fragment.indexOf('<', cursor)
+      if (open === -1) {
+        out += fragment.slice(cursor)
+        break
+      }
+      const close = fragment.indexOf('>', open + 1)
+      if (close === -1) {
+        out += fragment.slice(cursor)
+        break
+      }
+      out += fragment.slice(cursor, open)
+      cursor = close + 1
+    }
+    return out
+  }
   let fullPlainText = ''
   let currentSeg = 0
   let lastIndex = 0
@@ -131,7 +150,7 @@ export function decodeBlockHtmlSegments(
   SPAN_TOKEN_REGEX.lastIndex = 0
   let match: RegExpExecArray | null
   while ((match = SPAN_TOKEN_REGEX.exec(translatedHtml)) !== null) {
-    const rawBetween = unescapeBergamotHtml(translatedHtml.slice(lastIndex, match.index)).replace(/<[^>]+>/gu, '')
+    const rawBetween = unescapeBergamotHtml(stripMarkupTags(translatedHtml.slice(lastIndex, match.index)))
     if (rawBetween) {
       fullPlainText += rawBetween
       if (rawBetween.trim()) {
@@ -143,7 +162,7 @@ export function decodeBlockHtmlSegments(
     }
 
     const segIndex = Number.parseInt(match[1], 10)
-    const innerText = unescapeBergamotHtml(match[2].replace(/<[^>]+>/gu, ''))
+    const innerText = unescapeBergamotHtml(stripMarkupTags(match[2]))
     lastIndex = SPAN_TOKEN_REGEX.lastIndex
 
     if (!innerText) {
@@ -174,7 +193,7 @@ export function decodeBlockHtmlSegments(
     pendingSeparator = ''
   }
 
-  const trailing = unescapeBergamotHtml(translatedHtml.slice(lastIndex)).replace(/<[^>]+>/gu, '')
+  const trailing = unescapeBergamotHtml(stripMarkupTags(translatedHtml.slice(lastIndex)))
   if (trailing) {
     fullPlainText += trailing
     if (trailing.trim()) {

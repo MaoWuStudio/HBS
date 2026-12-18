@@ -160,7 +160,7 @@ async function run() {
       const result = resultText?.type === 'text' ? JSON.parse(resultText.text) : undefined
       lastStatus = result && { status: result.status, message: result.message, inference: result.inference }
       let args: JsonObject | undefined
-      if (step === 1) args = { action: 'configure', provider: 'google-vertex', baseUrl: googleVertexBaseUrl(project), requestMode: 'non_streaming' }
+      if (step === 1) args = { action: 'configure', provider: 'google-vertex', baseUrl: googleVertexBaseUrl(project), model, requestMode: 'non_streaming' }
       if (step === 2) args = { action: 'credential_fields', provider: 'google-vertex', target }
       if (step === 3) {
         assert.ok(result?.credentialFields?.fields?.length === 1, 'Field inventory not returned')

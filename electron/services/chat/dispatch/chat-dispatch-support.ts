@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 /** Pure chat-dispatch projection, compaction, and capability helpers. */
+import { randomUUID } from 'node:crypto'
 import type { HarnessTurnInput } from '@hongbaoshu/harness-core'
 import type { ChatOrchestratorContinuation } from '../../harness/chat/hbs-harness-orchestrator-tools'
 import { hasExtensionAgentProfile } from '@shared/extensions/extensionAgentSession'
@@ -503,7 +504,7 @@ export function readMetadataString(value: unknown, maxLength = 1024): string | u
 }
 
 export function createAssistantMessageIdForDispatch(): string {
-  return `assistant-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 9)}`
+  return `assistant-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`
 }
 
 export function attachProviderStatsRequestIdentity(

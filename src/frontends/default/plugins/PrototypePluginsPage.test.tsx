@@ -437,7 +437,10 @@ describe('PrototypePluginsPage', () => {
     await renderPage('/plugins')
     await selectSession()
     await click(container.querySelector('button[aria-label="安装 Context7"]'))
-    expect(installFromSource).toHaveBeenCalledExactlyOnceWith({ kind: 'github', repository: 'upstash/context7', subdirectory: 'plugins/agent-plugins/context7' }, { catalogId: 'context7' })
+    expect(installFromSource).toHaveBeenCalledExactlyOnceWith(
+      { kind: 'github', repository: 'upstash/context7', subdirectory: 'plugins/agent-plugins/context7', ref: 'c2b859dde4cb3b207dd6bfda261bddc07e279226' },
+      { catalogId: 'context7' },
+    )
     expect(configureService).toHaveBeenCalledWith({ action: 'mount', serverId: 'ext-mcp:context7', mount: true }, { sessionId: 'session-live' })
     expect(saveProfiles).not.toHaveBeenCalled()
     expect(container.querySelector('[role="dialog"][aria-label="MCP 连接"]')).toBeNull()
@@ -521,7 +524,10 @@ describe('PrototypePluginsPage', () => {
 
     // 1. GitHub + catalogMcpUrlOverride (Supabase)
     await click(container.querySelector('button[aria-label="安装 Supabase"]'))
-    expect(installFromSource).toHaveBeenCalledWith({ kind: 'github', repository: 'supabase/agent-skills' }, { plugin: 'supabase', catalogId: 'supabase' })
+    expect(installFromSource).toHaveBeenCalledWith(
+      { kind: 'github', repository: 'supabase/agent-skills', ref: 'c9be0e931b7930f7d02126d04774d904c381e7d7' },
+      { plugin: 'supabase', catalogId: 'supabase' },
+    )
     expect(configureService).toHaveBeenCalledWith(
       { action: 'mcp', serverId: 'ext-mcp:supabase', url: 'https://mcp.supabase.com/mcp', enabled: true, mount: true },
       { sessionId: 'session-live' },
@@ -586,7 +592,10 @@ describe('PrototypePluginsPage', () => {
     await click(ghDialog.querySelector('button[aria-label="关闭"]'))
 
     await click(container.querySelector('button[aria-label="安装 Gemini API"]'))
-    expect(installFromSource).toHaveBeenCalledWith({ kind: 'github', repository: 'google-gemini/gemini-skills' }, { catalogId: 'gemini-api' })
+    expect(installFromSource).toHaveBeenCalledWith(
+      { kind: 'github', repository: 'google-gemini/gemini-skills', ref: 'bbd8ac6900c05d8abd9f83627a1b9b31b2248ec9' },
+      { catalogId: 'gemini-api' },
+    )
     expect(configureService).toHaveBeenCalledWith(
       { action: 'mcp', name: 'Gemini API Docs', url: 'https://gemini-api-docs-mcp.dev', enabled: true, mount: true },
       { sessionId: 'session-live' },
