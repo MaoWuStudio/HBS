@@ -1,0 +1,408 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* Shared rich-markdown styling for HBS bundled workbench plugins (zero React). */
+
+.hbs-rich-code {
+  margin: 8px 0;
+  border: 1px solid var(--border-subtle, var(--line));
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--code-bg, var(--field));
+}
+
+.hbs-rich-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px 0 11px;
+  background: var(--surface-2, var(--panel));
+  border-bottom: 1px solid var(--border-subtle, var(--line));
+}
+
+.hbs-rich-code-lang {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-tertiary, var(--muted));
+}
+
+.hbs-rich-code-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.hbs-rich-code-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-tertiary, var(--muted));
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.hbs-rich-code-btn:hover {
+  background: var(--hover);
+  color: var(--text-primary, var(--ink));
+}
+
+.hbs-rich-code-btn[aria-pressed='true'] {
+  background: var(--selected, var(--hover));
+  color: var(--text-primary, var(--ink));
+}
+
+.hbs-rich-code-pre {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.62;
+  background: transparent;
+}
+
+.hbs-rich-code-body {
+  display: block;
+  font-family: inherit;
+  font-size: inherit;
+  background: transparent;
+  padding: 0;
+}
+
+.hbs-rich-code-line {
+  display: block;
+  white-space: pre;
+}
+
+.hbs-rich-code[data-wrap='true'] .hbs-rich-code-pre {
+  overflow-x: hidden;
+}
+
+.hbs-rich-code[data-wrap='true'] .hbs-rich-code-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.hbs-rich-code-line--add {
+  background: color-mix(in srgb, var(--success, #22c55e) 12%, transparent);
+  margin: 0 -12px;
+  padding: 0 12px;
+}
+
+.hbs-rich-code-line--del {
+  background: color-mix(in srgb, var(--danger, #ef4444) 12%, transparent);
+  margin: 0 -12px;
+  padding: 0 12px;
+}
+
+.hbs-rich-code-line--hunk {
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.hbs-rich-code-fold {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  height: 28px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle, var(--line));
+  background: var(--surface-2, var(--panel));
+  color: var(--text-secondary, var(--muted));
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.hbs-rich-code-fold:hover {
+  background: var(--hover);
+  color: var(--text-primary, var(--ink));
+}
+
+.hbs-rich-figure { max-width:100%; min-width:0; margin:10px 0; }
+.hbs-rich-figure > img { display:block; max-width:100%; height:auto; margin-inline:auto; }
+.hbs-rich-figure summary { font-size:12px; color:var(--sub,inherit); cursor:pointer; }
+
+/* KaTeX math blocks & inline math */
+.hbs-rich-math-inline {
+  display: inline;
+}
+
+.hbs-rich-math-block {
+  position: relative;
+  margin: 8px 0;
+  padding: 8px 34px 8px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--code-bg, var(--field)) 65%, transparent);
+}
+
+.hbs-rich-math-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 0;
+}
+
+.hbs-rich-math-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-tertiary, var(--muted));
+  cursor: pointer;
+  opacity: 0;
+}
+
+.hbs-rich-math-block:hover .hbs-rich-math-copy,
+.hbs-rich-math-block:focus-within .hbs-rich-math-copy {
+  opacity: 1;
+}
+
+.hbs-rich-math-copy:hover {
+  background: var(--hover);
+  color: var(--text-primary, var(--ink));
+}
+
+.hbs-rich-mark {
+  background: color-mix(in srgb, var(--warning, #f59e0b) 24%, transparent);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+/* Inline file pills (aligned with Main Chat FileLinkTemplate) */
+.hbs-rich-file-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  vertical-align: -2px;
+  margin: 0 1px;
+  padding: 1.5px 6px;
+  border: 1px solid color-mix(in srgb, var(--border-subtle, var(--line)) 80%, transparent);
+  border-radius: 5px;
+  background: var(--code-bg, var(--field));
+  color: var(--text-secondary, var(--ink));
+  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.35;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.hbs-rich-file-pill:hover {
+  background: var(--hover);
+  border-color: var(--border-strong, var(--line));
+  color: var(--text-primary, var(--ink));
+}
+
+.hbs-rich-file-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--accent);
+}
+
+.hbs-rich-file-ico[data-tone='pdf'] { color: #d9483b; }
+.hbs-rich-file-ico[data-tone='doc'] { color: #2b6cb0; }
+.hbs-rich-file-ico[data-tone='sheet'] { color: #217346; }
+.hbs-rich-file-ico[data-tone='slide'] { color: #c85028; }
+.hbs-rich-file-ico[data-tone='media'] { color: #8b5cf6; }
+.hbs-rich-file-ico[data-tone='archive'] { color: #a16207; }
+.hbs-rich-file-ico[data-tone='code'],
+.hbs-rich-file-ico[data-tone='data'] { color: var(--accent); }
+.hbs-rich-file-ico[data-tone='neutral'] { color: var(--text-tertiary, var(--muted)); }
+
+.hbs-rich-file-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Citations & Source Chips (aligned with Main Chat PrototypeCitation & PrototypeSources) */
+.hbs-rich-citation-sup {
+  line-height: 0;
+}
+
+.hbs-rich-citation {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3.5px;
+  margin: 0 1px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--code-bg, var(--field));
+  color: var(--text-secondary, var(--muted));
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.hbs-rich-citation:hover {
+  background: var(--accent-soft, var(--hover));
+  color: var(--accent);
+}
+
+.hbs-rich-sources {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border-subtle, var(--line)) 70%, transparent);
+}
+
+.hbs-rich-sources-label {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-faint, var(--muted));
+}
+
+.hbs-rich-source-chip,
+.hbs-rich-source-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 196px;
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--code-bg, var(--field));
+  color: var(--text-secondary, var(--ink));
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.hbs-rich-source-chip:hover,
+.hbs-rich-source-more:hover {
+  background: var(--hover);
+  color: var(--text-primary, var(--ink));
+}
+
+.hbs-rich-source-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hbs-rich-source-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.hbs-rich-source-ico img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.hbs-rich-source-letter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 3px;
+  font-weight: 600;
+  color: var(--text-primary, var(--ink));
+  line-height: 1;
+}
+
+/* Citation Hovercard (non-focus-stealing tooltip per Modern Web Guidance) */
+.hbs-rich-hovercard {
+  position: fixed;
+  z-index: 60;
+  width: min(280px, calc(100vw - 16px));
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle, var(--line));
+  border-radius: 10px;
+  background: var(--surface-elevated, var(--panel));
+  box-shadow: var(--shadow-float, 0 8px 24px rgba(0, 0, 0, 0.14));
+  color: var(--text-primary, var(--ink));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hbs-rich-hovercard-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.hbs-rich-hovercard-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-tertiary, var(--muted));
+}
+
+.hbs-rich-hovercard-domain {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hbs-rich-hovercard-title {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.hbs-rich-hovercard-snippet {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary, var(--muted));
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hbs-rich-code-btn,
+  .hbs-rich-math-copy,
+  .hbs-rich-file-pill,
+  .hbs-rich-citation,
+  .hbs-rich-source-chip {
+    transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
+  }
+}

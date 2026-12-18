@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-markdown-content .hbs-chart-view {
+  min-width: 0; max-width: 100%; margin: 12px 0; padding: 12px;
+  border: 1px solid var(--border-subtle); border-radius: 14px;
+  color: var(--text-primary); background: var(--surface-1);
+  container-type: inline-size;
+}
+.hbs-chart-view figcaption, .hbs-chart-tabs, .hbs-chart-actions, .hbs-chart-reading,
+.hbs-chart-view button { display: flex; align-items: center; gap: 4px; }
+.hbs-chart-view figcaption { gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.hbs-chart-view figcaption strong { flex: 1; min-width: 6em; overflow-wrap: anywhere; font-size: 14px; }
+.hbs-chart-view button {
+  justify-content: center; padding: 5px 7px; min-height: 29px; border-radius: 7px;
+  border: 0; font: inherit; font-size: 13px; color: var(--text-secondary); background: transparent; cursor: pointer;
+}
+.hbs-chart-view button:hover, .hbs-chart-view button[aria-pressed="true"] { background: var(--surface-2); color: var(--text-primary); }
+.hbs-chart-view button:focus-visible { outline: 2px solid var(--accent); }
+.hbs-chart-actions { order: 1; opacity: 0; pointer-events: none; }
+.hbs-chart-view:is(:hover,:focus-within,:fullscreen) .hbs-chart-actions { opacity: 1; pointer-events: auto; }
+.hbs-chart-stage { height: clamp(255px, 49cqi, 375px); width: 100%; overflow: hidden; }
+.hbs-chart-view:is([data-kind="progress"],[data-kind="metric"]) .hbs-chart-stage { height: 108px; }
+.hbs-chart-view .hbs-chart-stage svg { max-width: none; }
+.hbs-chart-table { overflow-x: auto; max-width: 100%; }
+.hbs-chart-view .hbs-chart-table table { width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+.hbs-chart-table button { margin-inline-start: auto; white-space: nowrap; }
+.hbs-chart-table :is(th,td):not(:first-child) { text-align: right; }
+.hbs-chart-reading { gap: 10px; margin-top: 9px; padding: 8px 4px 0; border-top: 1px solid var(--border-subtle); }
+.hbs-chart-reading span { flex: 1; overflow-wrap: anywhere; font-size: 13px; font-variant-numeric: tabular-nums; }
+.hbs-chart-reading button { color: var(--accent); }
+.hbs-chart-view:fullscreen { overflow: auto; box-sizing: border-box; display: flex; flex-direction: column; }
+.hbs-chart-view:fullscreen .hbs-chart-stage { flex: 1; min-height: 200px; }
+@container (max-width: 395px) {
+  .hbs-chart-view figcaption strong { flex-basis: 100%; }
+  .hbs-chart-view figcaption { justify-content: space-between; }
+}
+@media (hover: none) {
+  .hbs-chart-view .hbs-chart-actions { opacity: 1; pointer-events: auto; }
+  .hbs-chart-view button { min-width: 40px; min-height: 40px; }
+}

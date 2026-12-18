@@ -1,0 +1,450 @@
+{
+  "https://cgit.collaboraoffice.com/c/core/tree/external/sane/inc/sane/sane.h": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/blob/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/external/sane/inc/sane/sane.h",
+    "components": [
+      "SANE"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/core/tree/extras/source/truetype/symbol": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/extras/source/truetype/symbol",
+    "components": [
+      "OpenSymbol"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/core/tree/filter/source/svg/presentation_engine.js": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/blob/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/filter/source/svg/presentation_engine.js",
+    "components": [
+      "SVGPathSeg_polyfill"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/core/tree/include/tools/fix16.hxx": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/blob/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/include/tools/fix16.hxx",
+    "components": [
+      "libfixmath"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/af_ZA": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/af_ZA",
+    "components": [
+      "dict-af-hyph",
+      "dict-af-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/an_ES": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/an_ES",
+    "components": [
+      "dict-an-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/ar": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/ar",
+    "components": [
+      "dict-ar-spell",
+      "dict-ar-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/be_BY": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/be_BY",
+    "components": [
+      "dict-be-hyph",
+      "dict-be-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/bg_BG": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/bg_BG",
+    "components": [
+      "dict-bg-hyph",
+      "dict-bg-spell",
+      "dict-bg-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/bn_BD": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/bn_BD",
+    "components": [
+      "dict-bn-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/bo": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/bo",
+    "components": [
+      "dict-bo-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/br_FR": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/br_FR",
+    "components": [
+      "dict-br-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/bs_BA": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/bs_BA",
+    "components": [
+      "dict-bs-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/ca": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/ca",
+    "components": [
+      "dict-ca-hyph",
+      "dict-ca-spell",
+      "dict-ca-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/ckb": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/ckb",
+    "components": [
+      "dict-ckb-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/cs_CZ": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/cs_CZ",
+    "components": [
+      "dict-cs-hyph",
+      "dict-cs-spell",
+      "dict-cs-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/da_DK": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/da_DK",
+    "components": [
+      "dict-da-hyph",
+      "dict-da-spell",
+      "dict-da-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/de": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/de",
+    "components": [
+      "dict-de-hyph",
+      "dict-de-spell",
+      "dict-de-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/el_GR": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/el_GR",
+    "components": [
+      "dict-el-hyph",
+      "dict-el-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/en": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/en",
+    "components": [
+      "dict-en-grammar"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/eo": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/eo",
+    "components": [
+      "dict-eo-hyph",
+      "dict-eo-spell",
+      "dict-eo-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/es": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/es",
+    "components": [
+      "dict-es-hyph",
+      "dict-es-spell",
+      "dict-es-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/et_EE": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/et_EE",
+    "components": [
+      "dict-et-hyph",
+      "dict-et-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/fa_IR": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/fa_IR",
+    "components": [
+      "dict-fa-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/fr_FR": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/fr_FR",
+    "components": [
+      "dict-fr-hyph",
+      "dict-fr-spell",
+      "dict-fr-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/gd_GB": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/gd_GB",
+    "components": [
+      "dict-gd-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/gl": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/gl",
+    "components": [
+      "dict-gl-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/gu_IN": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/gu_IN",
+    "components": [
+      "dict-gu-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/gug": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/gug",
+    "components": [
+      "dict-gug-spell",
+      "dict-gug-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/he_IL": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/he_IL",
+    "components": [
+      "dict-he-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/hi_IN": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/hi_IN",
+    "components": [
+      "dict-hi-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/hr_HR": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/hr_HR",
+    "components": [
+      "dict-hr-hyph",
+      "dict-hr-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/hu_HU": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/hu_HU",
+    "components": [
+      "dict-hu-grammar",
+      "dict-hu-hyph",
+      "dict-hu-spell",
+      "dict-hu-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/id": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/id",
+    "components": [
+      "dict-id-hyph",
+      "dict-id-spell",
+      "dict-id-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/is": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/is",
+    "components": [
+      "dict-is-hyph",
+      "dict-is-spell",
+      "dict-is-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/it_IT": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/it_IT",
+    "components": [
+      "dict-it-hyph",
+      "dict-it-spell",
+      "dict-it-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/kmr_Latn": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/kmr_Latn",
+    "components": [
+      "dict-kmr-Latn-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/ko_KR": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/ko_KR",
+    "components": [
+      "dict-ko-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/lo_LA": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/lo_LA",
+    "components": [
+      "dict-lo-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/lt_LT": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/lt_LT",
+    "components": [
+      "dict-lt-spell",
+      "dict-lt-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/lv_LV": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/lv_LV",
+    "components": [
+      "dict-lv-hyph",
+      "dict-lv-spell",
+      "dict-lv-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/mn_MN": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/mn_MN",
+    "components": [
+      "dict-mn-spell",
+      "dict-mn-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/ne_NP": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/ne_NP",
+    "components": [
+      "dict-ne-spell",
+      "dict-ne-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/nl_NL": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/nl_NL",
+    "components": [
+      "dict-nl-hyph",
+      "dict-nl-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/no": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/no",
+    "components": [
+      "dict-no-hyph",
+      "dict-no-spell",
+      "dict-no-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/oc_FR": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/oc_FR",
+    "components": [
+      "dict-oc-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/pl_PL": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/pl_PL",
+    "components": [
+      "dict-pl-hyph",
+      "dict-pl-spell",
+      "dict-pl-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/pt_BR": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/pt_BR",
+    "components": [
+      "dict-pt-BR-grammar",
+      "dict-pt-BR-hyph",
+      "dict-pt-BR-spell",
+      "dict-pt-BR-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/pt_PT": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/pt_PT",
+    "components": [
+      "dict-pt-PT-hyph",
+      "dict-pt-PT-spell",
+      "dict-pt-PT-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/ro": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/ro",
+    "components": [
+      "dict-ro-hyph",
+      "dict-ro-spell",
+      "dict-ro-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/ru_RU": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/ru_RU",
+    "components": [
+      "dict-ru-grammar",
+      "dict-ru-hyph",
+      "dict-ru-spell",
+      "dict-ru-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/si_LK": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/si_LK",
+    "components": [
+      "dict-si-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/sk_SK": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/sk_SK",
+    "components": [
+      "dict-sk-hyph",
+      "dict-sk-spell",
+      "dict-sk-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/sl_SI": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/sl_SI",
+    "components": [
+      "dict-sl-hyph",
+      "dict-sl-spell",
+      "dict-sl-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/sq_AL": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/sq_AL",
+    "components": [
+      "dict-sq-hyph",
+      "dict-sq-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/sr": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/sr",
+    "components": [
+      "dict-sr-hyph",
+      "dict-sr-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/sv_SE": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/sv_SE",
+    "components": [
+      "dict-sv-hyph",
+      "dict-sv-spell",
+      "dict-sv-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/sw_TZ": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/sw_TZ",
+    "components": [
+      "dict-sw-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/te_IN": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/te_IN",
+    "components": [
+      "dict-te-hyph",
+      "dict-te-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/th_TH": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/th_TH",
+    "components": [
+      "dict-th-hyph",
+      "dict-th-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/tr_TR": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/tr_TR",
+    "components": [
+      "dict-tr-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/uk_UA": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/uk_UA",
+    "components": [
+      "dict-uk-hyph",
+      "dict-uk-spell",
+      "dict-uk-thes"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/vi": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/vi",
+    "components": [
+      "dict-vi-spell"
+    ]
+  },
+  "https://cgit.collaboraoffice.com/c/dictionaries/tree/zu_ZA": {
+    "source": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/dictionaries/zu_ZA",
+    "components": [
+      "dict-zu-hyph"
+    ]
+  }
+}

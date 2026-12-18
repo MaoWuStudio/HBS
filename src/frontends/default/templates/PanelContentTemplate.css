@@ -1,0 +1,6 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-panelcontent-1:hover { background: var(--hover) !important; color: var(--text-secondary) !important; }
+.hbs-panelcontent-2:hover { background: var(--hover) !important; color: var(--text-secondary) !important; }
+.hbs-panelcontent-3:hover { background: var(--hover) !important; }
+.hbs-panelcontent-4:hover { background: var(--hover) !important; }
+.hbs-panelcontent-11:hover { color: var(--text-primary) !important; }

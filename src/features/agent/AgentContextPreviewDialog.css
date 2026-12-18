@@ -1,0 +1,47 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-context-preview { display: grid; grid-template-columns: minmax(176px, 248px) minmax(0, 1fr); height: 100%; min-height: 0; color: var(--text-primary); }
+.hbs-context-preview-list { min-width: 0; overflow: auto; padding: 10px; border-right: 1px solid var(--border-subtle); }
+.hbs-context-preview-list > button { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 10px; width: 100%; padding: 9px 10px; border-radius: 7px; border: 0; color: var(--text-secondary); background: transparent; text-align: left; font: inherit; font-size: 12px; cursor: pointer; }
+.hbs-context-preview-list > button > span:first-child { overflow-wrap: anywhere; }
+.hbs-context-preview-list > button:hover { background: var(--hover); }
+.hbs-context-preview-list > button[aria-pressed="true"] { color: var(--text-primary); background: var(--selected); font-weight: 500; }
+.hbs-context-preview-tokens, .hbs-context-preview-badge { font-family: 'JetBrains Mono', Consolas, monospace; font-size: 10.5px; font-weight: 400; color: var(--text-tertiary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.hbs-context-preview-content { position: relative; min-height: 0; min-width: 0; padding: 0 24px 24px; overflow: auto; }
+.hbs-context-preview-actions { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 8px 0; background: var(--surface-1); }
+.hbs-context-preview-actions > button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--text-tertiary); cursor: pointer; }
+.hbs-context-preview-actions > button:hover, .hbs-context-preview-actions > button[aria-pressed='true'] { color: var(--text-primary); background: var(--hover); }
+.hbs-context-preview-mode-switch { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--border-subtle); border-radius: 7px; background: var(--surface-0, transparent); margin-right: auto; }
+.hbs-context-preview-mode-btn { height: 22px; padding: 0 9px; border: 0; border-radius: 5px; background: transparent; color: var(--text-tertiary); font: inherit; font-size: 11.5px; cursor: pointer; }
+.hbs-context-preview-mode-btn:hover { color: var(--text-primary); }
+.hbs-context-preview-mode-btn[aria-pressed="true"] { background: var(--selected); color: var(--text-primary); font-weight: 500; }
+.hbs-context-preview-markdown { padding: 4px 0 16px; font-size: 13px; line-height: 1.7; color: var(--text-primary); }
+.hbs-context-preview-source { margin: 0; padding: 4px 0; border: 0; background: transparent; color: var(--text-primary); font: 13px/1.75 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; tab-size: 4; white-space: pre; }
+.hbs-context-preview-source[data-wrap='true'] { white-space: pre-wrap; overflow-wrap: anywhere; }
+.hbs-context-preview-content > p { font-size: 12px; color: var(--text-secondary); }
+.hbs-context-preview-empty { margin: 0; padding: 16px 0; }
+.hbs-context-preview-structured { display: flex; flex-direction: column; gap: 18px; padding-top: 16px; }
+.hbs-context-preview-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--border-subtle); }
+.hbs-context-preview-head-title { font-size: 13.5px; font-weight: 600; color: var(--text-primary); }
+.hbs-context-preview-pill { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 11px; background: var(--code-bg); color: var(--text-secondary); white-space: nowrap; }
+.hbs-context-preview-pill[data-tone="ready"] { background: var(--success-soft, var(--code-bg)); color: var(--success); }
+.hbs-context-preview-pill[data-tone="warning"] { background: var(--warning-soft); color: var(--warning-text, var(--warning)); }
+.hbs-context-preview-summary { flex-basis: 100%; margin: 2px 0 0; font-size: 12px; line-height: 1.6; color: var(--text-tertiary); }
+.hbs-context-preview-group { display: flex; flex-direction: column; gap: 6px; }
+.hbs-context-preview-group-title { margin: 0; font-size: 11px; font-weight: 500; color: var(--text-tertiary); }
+.hbs-context-preview-items { display: flex; flex-direction: column; border: 1px solid var(--border-subtle); border-radius: 10px; overflow: hidden; }
+.hbs-context-preview-item { display: flex; flex-direction: column; gap: 3px; padding: 9px 12px; border-bottom: 1px solid var(--border-subtle); }
+.hbs-context-preview-item:last-child { border-bottom: 0; }
+.hbs-context-preview-item-main { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.hbs-context-preview-item-label { font-size: 12.5px; color: var(--text-primary); overflow-wrap: anywhere; }
+.hbs-context-preview-item-meta { flex: none; font-family: 'JetBrains Mono', Consolas, monospace; font-size: 11px; color: var(--text-tertiary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.hbs-context-preview-item-sub { font-size: 11.5px; line-height: 1.55; color: var(--text-secondary); }
+.hbs-context-preview-note { margin: 0; font-size: 12px; line-height: 1.6; color: var(--text-tertiary); }
+.hbs-context-preview-info { display: flex; align-items: center; justify-content: center; flex: none; width: 25px; height: 25px; padding: 0; border: 0; border-radius: 6px; color: var(--text-tertiary); background: transparent; cursor: help; }
+.hbs-context-preview-info:hover { color: var(--text-primary); background: var(--hover); }
+.hbs-context-preview :is(button, [tabindex]):focus-visible, .hbs-context-preview-info:focus-visible { outline: 1px solid var(--text-tertiary); outline-offset: 2px; }
+.hbs-context-preview-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: pre; border: 0; }
+@media (max-width: 600px) {
+  .hbs-context-preview { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .hbs-context-preview-list { max-height: 150px; border-right: 0; border-bottom: 1px solid var(--border-subtle); padding: 8px; }
+  .hbs-context-preview-content { padding: 10px; }
+}

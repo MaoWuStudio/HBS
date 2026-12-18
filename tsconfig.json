@@ -1,0 +1,33 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": ["ES2022", "ESNext.TypedArrays", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "noFallthroughCasesInSwitch": true,
+    "forceConsistentCasingInFileNames": true,
+    "rootDir": ".",
+    "paths": {
+      "@/*": ["./src/*"],
+      "@hbs-selected-frontend": ["./src/frontends/default/DefaultFrontendRoot.tsx"],
+      "@shared/*": ["./shared/*"],
+      "@hongbaoshu/ai": ["./packages/ai/src/index.ts"],
+      "@hongbaoshu/frontend-api/plugin": ["./packages/frontend-api/src/plugin.ts"],
+      "@hongbaoshu/frontend-api/experimental": ["./packages/frontend-api/src/experimental/index.ts"],
+      "@hongbaoshu/harness-core": ["./packages/harness-core/src/index.ts"]
+    },
+    "types": ["node"]
+  },
+  "include": ["src", "electron", "shared"]
+}

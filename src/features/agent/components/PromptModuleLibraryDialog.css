@@ -1,0 +1,614 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-prompt-lib-dialog {
+  padding: 0;
+  margin: auto;
+  width: min(980px, 92vw);
+  height: min(680px, 85vh);
+  max-width: 92vw;
+  max-height: 85vh;
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  background: var(--surface-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-pop);
+  overflow: hidden;
+}
+
+.hbs-prompt-lib-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.hbs-prompt-lib-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.hbs-prompt-lib-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.32);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.hbs-prompt-lib-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 15px 18px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.hbs-prompt-lib-title-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hbs-prompt-lib-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.hbs-prompt-lib-count {
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+
+.hbs-prompt-lib-subtitle {
+  font-size: 11.5px;
+  color: var(--text-faint);
+}
+
+.hbs-prompt-lib-new-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: none;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hbs-prompt-lib-new-btn:hover {
+  filter: brightness(1.04);
+}
+
+.hbs-prompt-lib-close-btn {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.hbs-prompt-lib-close-btn:hover {
+  background: var(--hover);
+  color: var(--text-primary);
+}
+
+.hbs-prompt-lib-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.hbs-prompt-lib-sidebar {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 14px 12px 16px 16px;
+  border-right: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background: color-mix(in srgb, var(--surface-elevated) 92%, var(--surface-2) 8%);
+}
+
+.hbs-field-shell.hbs-prompt-lib-search {
+  flex: none;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+  background: var(--surface-2);
+}
+
+.hbs-prompt-lib-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.hbs-prompt-lib-nav-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 6px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+
+.hbs-prompt-lib-link-btn {
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+
+.hbs-prompt-lib-link-btn:hover {
+  color: var(--text-primary);
+  background: var(--hover);
+}
+
+.hbs-prompt-lib-nav-item {
+  width: 100%;
+  min-height: 29px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.hbs-prompt-lib-nav-item:hover {
+  background: var(--hover);
+  color: var(--text-primary);
+}
+
+.hbs-prompt-lib-nav-item[aria-checked="true"],
+.hbs-prompt-lib-nav-item[aria-pressed="true"] {
+  background: var(--selected);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.hbs-prompt-lib-nav-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hbs-prompt-lib-nav-item-count {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.hbs-prompt-lib-tag-manager {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 2px 0;
+}
+
+.hbs-prompt-lib-tag-manage-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 2px 4px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.hbs-prompt-lib-tag-manage-row:hover {
+  background: var(--hover);
+}
+
+.hbs-prompt-lib-tag-manage-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.hbs-prompt-lib-inline-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+}
+
+.hbs-prompt-lib-inline-input:focus {
+  border-color: var(--accent);
+}
+
+.hbs-prompt-lib-mini-btn {
+  flex: none;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.hbs-prompt-lib-mini-btn:hover {
+  background: var(--hover);
+  color: var(--text-primary);
+}
+
+.hbs-prompt-lib-mini-btn--danger {
+  color: var(--danger);
+}
+
+.hbs-prompt-lib-delete-confirm {
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.hbs-prompt-lib-delete-confirm strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.hbs-prompt-lib-delete-confirm p {
+  margin: 0;
+  color: var(--text-tertiary);
+  line-height: 1.45;
+}
+
+.hbs-prompt-lib-delete-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.hbs-prompt-lib-main {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.hbs-prompt-lib-empty {
+  margin: auto 0;
+  padding: 40px 20px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-tertiary);
+}
+
+.hbs-prompt-lib-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 11px 13px;
+  background: var(--surface-1);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.hbs-prompt-lib-card:hover {
+  border-color: var(--border-strong);
+}
+
+.hbs-prompt-lib-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hbs-prompt-lib-card-title-btn {
+  max-width: 100%;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hbs-prompt-lib-card-title-btn:hover {
+  color: var(--accent);
+}
+
+.hbs-prompt-lib-badge {
+  flex: none;
+  max-width: 100%;
+  min-height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  line-height: 18px;
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.hbs-prompt-lib-badge--official {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.hbs-prompt-lib-badge--mono {
+  font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace;
+  color: var(--text-faint);
+}
+
+.hbs-prompt-lib-spacer {
+  flex: 1;
+  min-width: 8px;
+}
+
+.hbs-prompt-lib-meta {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.hbs-prompt-lib-actions {
+  flex: none;
+  flex-wrap: wrap;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.hbs-prompt-lib-btn {
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hbs-prompt-lib-btn:hover:not([aria-disabled="true"]):not(:disabled) {
+  background: var(--hover);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.hbs-prompt-lib-btn--mount {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent-soft) 45%, transparent);
+  font-weight: 500;
+}
+
+.hbs-prompt-lib-btn--mount:hover:not([aria-disabled="true"]) {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.hbs-prompt-lib-btn[aria-disabled="true"] {
+  color: var(--text-faint);
+  border-color: var(--border-subtle);
+  background: transparent;
+  cursor: default;
+}
+
+.hbs-prompt-lib-btn--icon {
+  width: 25px;
+  padding: 0;
+}
+
+.hbs-prompt-lib-desc {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+
+.hbs-prompt-lib-tags-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 1px;
+}
+
+.hbs-prompt-lib-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.hbs-prompt-lib-tag-chip button {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--text-faint);
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+.hbs-prompt-lib-tag-chip button:hover {
+  color: var(--text-primary);
+}
+
+.hbs-prompt-lib-tag-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px dashed var(--border-subtle);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.hbs-prompt-lib-tag-add:hover,
+.hbs-prompt-lib-tag-add[aria-expanded="true"] {
+  border-style: solid;
+  border-color: var(--border-strong);
+  background: var(--hover);
+  color: var(--text-primary);
+}
+
+.hbs-prompt-lib-anchor {
+  position: relative;
+  display: inline-flex;
+}
+
+.hbs-prompt-lib-popup {
+  min-width: 176px;
+  max-width: 260px;
+  padding: 5px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-elevated);
+  box-shadow: var(--shadow-pop);
+  color: var(--text-primary);
+  z-index: 1500;
+}
+
+.hbs-prompt-lib-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.hbs-prompt-lib-menu > button {
+  width: 100%;
+  min-height: 29px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.hbs-prompt-lib-menu > button:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.hbs-prompt-lib-menu > button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.hbs-prompt-lib-menu > button.is-danger {
+  color: var(--danger);
+}
+
+.hbs-prompt-lib-menu hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 3px 2px;
+}
+
+.hbs-prompt-lib-check-slot {
+  flex: none;
+  width: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+}
+
+.hbs-prompt-lib-popup-footer {
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+@media (max-width: 720px) {
+  .hbs-prompt-lib-header { flex-wrap: wrap; }
+  .hbs-prompt-lib-title-wrap { flex-basis: 100%; }
+  .hbs-prompt-lib-close-btn { margin-inline-start: auto; }
+  .hbs-prompt-lib-card-title-btn { white-space: normal; overflow-wrap: anywhere; }
+  .hbs-prompt-lib-spacer { display: none; }
+  .hbs-prompt-lib-body {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .hbs-prompt-lib-sidebar {
+    border-right: none;
+    border-bottom: 1px solid var(--border-subtle);
+    max-height: 200px;
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "template.context",
+  "version": "1.0.0",
+  "description": "输入框上下文占用挂件与摘要草稿命令",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "会话摘要",
+      "contributes": {
+        "slashCommands": [
+          {
+            "id": "recap",
+            "label": "起草摘要请求",
+            "argumentHint": "<主题>",
+            "action": { "type": "prompt-template", "template": "请归纳当前对话中与「$ARGUMENTS」有关的决定和待办。" }
+          }
+        ],
+        "widgets": [
+          {
+            "id": "usage",
+            "label": "上下文占用",
+            "placement": "composer-bar",
+            "variant": "ring",
+            "hostBinding": "session.context-usage",
+            "command": { "type": "open-popover", "appId": "usage", "width": 280, "height": 180 }
+          }
+        ],
+        "apps": [{
+          "id": "usage", "title": "上下文占用", "entry": "ui/index.html",
+          "requirements": [{ "capability": "uiEnvironmentV1", "access": "read", "optional": true }]
+        }]
+      }
+    }
+  }
+}

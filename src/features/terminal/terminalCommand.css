@@ -1,0 +1,24 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-command-run{flex:none;height:22px;padding:0 8px 0 6px;border-radius:6px;display:flex;align-items:center;gap:4px;font-size:11.5px;color:var(--text-secondary);cursor:pointer;white-space:nowrap}
+.content-code-block__header .hbs-command-run{width:auto;padding:0 8px 0 6px}
+.hbs-command-run:hover,.hbs-command-result button:hover{background:var(--hover);color:var(--text-primary)}
+.hbs-command-run:disabled{opacity:.45;cursor:default}
+.hbs-command-result{border-top:1px solid var(--border-subtle);background:var(--code-bg);border-radius:0 0 10px 10px;font-size:11.5px;color:var(--text-secondary)}
+.hbs-command-result__bar{display:flex;align-items:center;gap:8px;min-height:30px;padding:3px 6px 3px 12px}
+.hbs-command-result__bar>[role=status]{flex:none;white-space:nowrap}
+.hbs-command-result__dot{flex:none;width:7px;height:7px;border-radius:50%;background:var(--text-faint)}
+.hbs-command-result__dot[data-running=true]{background:var(--accent);animation:hbs-command-pulse 1.4s ease infinite}
+.hbs-command-result__meta{flex:none;font-size:11px;color:var(--text-faint);white-space:nowrap}
+.hbs-command-result__last{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:'JetBrains Mono','Cascadia Code',Consolas,monospace;color:var(--text-tertiary)}
+.hbs-command-result button{flex:none;min-height:22px;padding:0 8px;border-radius:6px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center}
+.hbs-command-result__bar button:has(svg){width:22px;padding:0}
+.hbs-command-result__body{padding:0 12px 8px;display:flex;flex-direction:column;gap:6px}
+.hbs-command-result__body pre{margin:0;max-height:220px;overflow:auto;font-family:'JetBrains Mono','Cascadia Code',Consolas,monospace;font-size:12px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere}
+.hbs-command-result__more{align-self:flex-start;color:var(--text-faint)}
+.hbs-command-result__input{display:flex;align-items:center;gap:6px}
+.hbs-command-result__input input{flex:1;min-width:0;height:26px;padding:0 9px;border-radius:7px;border:1px solid var(--border-strong);background:var(--surface-elevated);color:var(--text-primary);font-family:'JetBrains Mono','Cascadia Code',Consolas,monospace;font-size:12px}
+.hbs-command-result__input button,.hbs-command-result__actions button{height:24px;padding:0 9px;border:1px solid var(--border-strong);border-radius:7px}
+.hbs-command-result__actions{display:flex;flex-wrap:wrap;gap:6px}
+.hbs-command-error{padding:6px 12px;color:var(--danger);white-space:pre-wrap;overflow-wrap:anywhere}
+@keyframes hbs-command-pulse{50%{opacity:.35}}
+@media(prefers-reduced-motion:reduce){.hbs-command-result__dot[data-running=true]{animation:none}}

@@ -1,0 +1,29 @@
+{
+  "name": "@hongbaoshu/ai",
+  "version": "0.1.0",
+  "description": "Portable model protocol adapters for HBS",
+  "private": true,
+  "license": "MPL-2.0",
+  "sideEffects": false,
+  "files": ["dist/index.mjs", "dist/index.mjs.map", "dist/types", "dist/LICENSE", "README.md"],
+  "exports": {
+    ".": {
+      "types": "./dist/types/packages/ai/src/index.d.ts",
+      "import": "./dist/index.mjs"
+    }
+  },
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json && esbuild src/index.ts --bundle --platform=neutral --format=esm --target=es2022 --sourcemap --outfile=dist/index.mjs",
+    "typecheck": "tsc --project tsconfig.json",
+    "test": "vitest run --config vitest.config.mjs",
+    "lint": "eslint src test",
+    "prepack": "npm run build && node --input-type=module -e \"import { copyFileSync } from 'node:fs'; copyFileSync('../../LICENSE', 'dist/LICENSE')\""
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "eslint": "^10.16.0",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}

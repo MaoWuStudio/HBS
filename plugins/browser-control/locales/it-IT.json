@@ -1,0 +1,10 @@
+{
+  "displayName": "Controllo browser",
+  "description": "Controlla il browser integrato e il browser headless con stato in tempo reale di schede e azioni.",
+  "skillPresentation.browser-control.displayName": "Controllo browser",
+  "apps.activity.title": "Attività del browser",
+  "settings.showControlOverlay.label": "Mostra bordo luminoso e cursore sulle schede controllate",
+  "settings.showControlOverlay.description": "Disegna un bagliore morbido e il cursore dell’agente attorno alle schede controllate.",
+  "settings.lockControlledTabInput.label": "Proteggi e blocca l’input sulle schede controllate",
+  "settings.lockControlledTabInput.description": "Blocca clic e digitazioni accidentali mentre l’agente opera; si sblocca automaticamente in pausa, premendo Esc, all’accesso o al termine del turno."
+}

@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-gen-ui-workbench-view { position: relative; }
+:is(.hbs-gen-ui-workbench-view,.hbs-gen-ui-card):fullscreen { height: 100%; width: 100%; margin: 0; transform: none; overflow: auto; background: var(--surface-1); }
+.hbs-runtime-controls { min-width: 0; position: relative; font-size: 12px; color: var(--text-primary); }
+.hbs-runtime-controls[data-inline=true] { position: absolute; top: 7px; left: 8px; max-width: calc(100% - 58px); z-index: 6; }
+.hbs-gen-ui-workbench-view .hbs-runtime-controls { top: 48px; }
+.hbs-runtime-buttons { display: flex; overflow-x: auto; align-items: center; padding: 3px; border-radius: 10px; gap: 2px; background: var(--surface-1); border: 1px solid var(--border-subtle); box-shadow: var(--shadow-pop); }
+.hbs-runtime-controls :is(button,select) { font: inherit; color: inherit; display: inline-flex; align-items: center; justify-content: center; border: none; background: var(--surface-1); min-width: 30px; min-height: 30px; border-radius: 7px; flex: none; cursor: pointer; }
+.hbs-runtime-controls select { max-width: 90px; }
+.hbs-runtime-controls :is(button,select):hover { background: var(--hover); }
+.hbs-runtime-controls [aria-pressed=true] { background: var(--accent-soft); color: var(--accent); }
+.hbs-runtime-detail { padding: 9px; border-radius: 10px; background: var(--surface-1); box-shadow: var(--shadow-pop); max-width: 100%; }
+.hbs-runtime-detail pre { max-height: 30dvh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.hbs-runtime-card { margin-block: 6px; width: min(100%, 540px); overflow: hidden; border-radius: 13px; background: var(--surface-2); border: 1px solid var(--border-subtle); }
+.hbs-runtime-heading { width: 100%; border: none; display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; padding: 10px; background: var(--surface-1); color: var(--text-primary); }
+.hbs-runtime-heading strong { flex: 1; text-align: left; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.hbs-runtime-heading img { width: 58px; max-height: 36px; border-radius: 5px; }
+.hbs-runtime-image { display: block; width: 100%; max-height: 350px; object-fit: contain; }
+.hbs-runtime-card [role=status], .hbs-runtime-card [role=alert] { padding: 8px 12px; font-size: 12px; overflow-wrap: anywhere; }
+@media (hover:hover) {
+  :is(.hbs-gen-ui-card,.hbs-gen-ui-workbench-view):not(:hover,:focus-within,:has([data-hbs-runtime-awake])) .hbs-runtime-controls[data-inline=true][data-pinned=false] { opacity: 0; pointer-events: none; }
+}
+.hbs-gen-ui-card:has([data-hbs-runtime-awake]) .hbs-gen-ui-card-overlay { opacity: 1; pointer-events: auto; }
+.hbs-runtime-controls input[type=number] { width: 62px; background: var(--surface-2); color: inherit; border: 1px solid var(--border-subtle); padding: 4px; border-radius: 6px; }
+.hbs-runtime-buttons:empty { display: none; }
+.hbs-runtime-detail { width: fit-content; min-width: min(220px,100%); margin-top: 4px; }
+.hbs-runtime-detail pre { margin: 2px 0 8px; color: var(--text-secondary); }
+.hbs-runtime-detail button { padding: 0 9px; }
+@media (pointer:coarse) { .hbs-runtime-controls :is(button,select) { min-width: 42px; min-height: 42px; } }

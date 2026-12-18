@@ -1,0 +1,44 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.prototype-run-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  margin: 12px 0 3px;
+  color: var(--text-tertiary);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* The latest reply meets its persistent footer, without an inter-message gap. */
+[data-hbs-reply]:has(+ .prototype-run-status),
+[data-hbs-compaction]:has(+ .prototype-run-status),
+[data-hbs-compacting]:has(+ .prototype-run-status) [data-hbs-reply] {
+  margin-bottom: 0 !important;
+}
+
+.prototype-run-details { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 0; min-width: 0; }
+.prototype-run-details > * + *::before { content: '·'; display: inline-block; margin: 0 7px; color: var(--text-tertiary); }
+.prototype-run-details:has(> [role="status"]) { flex: 1; }
+.prototype-run-details > [role="status"] { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prototype-run-duration, .prototype-run-tokens { font-variant-numeric: tabular-nums; }
+.prototype-run-tokens { cursor: help; }
+.prototype-run-details > .prototype-retry-reason { display: inline-flex; flex: none; }
+.prototype-run-details > * + .prototype-retry-reason::before { content: none; }
+.prototype-run-details:has(> .prototype-retry-reason) > [role="status"] {
+  max-width: calc(100% - 32px);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.prototype-run-recovery { max-width: 100%; color: var(--text-secondary); }
+.prototype-run-recovery > summary { display: inline; cursor: pointer; }
+.prototype-run-recovery[open] { flex-basis: 100%; }
+.prototype-run-recovery[open]::before { display: none; }
+.prototype-run-recovery p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.prototype-run-recovery > summary:focus-visible { outline: 1px solid var(--text-tertiary); outline-offset: 2px; }
+.prototype-run-tasks { border: 0; padding: 2px 5px; margin: -2px -5px; border-radius: 4px; background: transparent; color: inherit; font: inherit; line-height: inherit; cursor: pointer; transition: color 120ms, background-color 120ms; }
+.prototype-run-tasks:hover, .prototype-run-tasks:focus-visible { color: var(--accent); background: var(--hover); }
+.prototype-run-tasks:focus-visible { outline: 1px solid var(--text-tertiary); outline-offset: 1px; }
+
+@media (prefers-reduced-motion: reduce) { .prototype-run-tasks { transition: none; } }

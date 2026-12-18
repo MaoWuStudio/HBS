@@ -1,0 +1,2038 @@
+{
+  "schemaVersion": 1,
+  "entries": [
+    {
+      "id": "context7",
+      "aliases": ["开发文档", "库文档", "API 文档", "library documentation"],
+      "name": "Context7",
+      "summary": "Up-to-date documentation lookup. Pull version-specific documentation and code examples directly from source repositories into your coding agent's context.",
+      "description": "Up-to-date documentation lookup. Pull version-specific documentation and code examples directly from source repositories into your coding agent's context.",
+      "category": "coding-dev-tools",
+      "featured": true,
+      "capabilities": [
+        "MCP",
+        "Skill"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "安装后将自动挂载并引导通过浏览器完成 Context7 账号登录授权（解锁独立免费额度与私有库支持）。",
+      "examplePrompts": [
+        "用 Next.js 最新版本帮我配置路由代理",
+        "Prisma 里多对多关系怎么写最规范？",
+        "查一下 Supabase Auth 最新的 SSR 鉴权方法"
+      ],
+      "includedItems": [
+        {
+          "label": "MCP 服务",
+          "detail": "连接 Context7 官方远程文档检索服务（OAuth 授权）"
+        },
+        {
+          "label": "技能",
+          "detail": "内置 context7-mcp 检索技能，自动先解析库版本再拉取对应文档片段"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "resolve-library-id",
+          "summary": "按库名称或框架名解析并匹配对应的 Context7 兼容库标识与可用版本。",
+          "example": "Input:  \"next.js\"\nOutput: { id: \"/vercel/next.js\", versions: [\"v16.x\", \"v15.x\", ...] }"
+        },
+        {
+          "name": "query-docs",
+          "summary": "按问题相关性从指定版本官方文档中抽取最新 API 说明与可运行代码示例。",
+          "example": "Input:  { libraryId: \"/vercel/next.js\", query: \"app router proxy\" }\nOutput: 对应版本的官方文档片段与代码示例"
+        }
+      ],
+      "author": "Upstash",
+      "homepageUrl": "https://context7.com",
+      "repositoryUrl": "https://github.com/upstash/context7",
+      "source": {
+        "kind": "github",
+        "repository": "upstash/context7",
+        "subdirectory": "plugins/agent-plugins/context7",
+        "ref": "c2b859dde4cb3b207dd6bfda261bddc07e279226"
+      },
+      "packageIds": [
+        "context7"
+      ],
+      "iconGlyph": "context7",
+      "iconAccent": "#059669"
+    },
+    {
+      "id": "deepwiki",
+      "name": "DeepWiki",
+      "summary": "Explore architecture diagrams, structured wiki docs, and source answers for any public GitHub repository.",
+      "description": "Connect to Cognition's hosted DeepWiki MCP server (https://mcp.deepwiki.com/mcp) to inspect repository architecture, read generated documentation, and ask questions grounded in public GitHub codebases with zero authentication required.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "none",
+      "authBadge": "免登录 · 远程 MCP",
+      "prerequisiteNote": "标准免登录远程 MCP 服务，添加后直接连接 https://mcp.deepwiki.com/mcp，可立即查询任意公开 GitHub 仓库的架构与源码文档。",
+      "examplePrompts": [
+        "用 DeepWiki 查一下 modelcontextprotocol/typescript-sdk 的核心架构和传输层实现",
+        "帮我对比 TanStack Query 和 SWR 在缓存失效设计上的实现差异",
+        "查一下 electron/electron 里 BrowserWindow 与 WebContentsView 的生命周期区别"
+      ],
+      "includedItems": [
+        {
+          "label": "标准远程 MCP 服务",
+          "detail": "直连 https://mcp.deepwiki.com/mcp，免登录检索任意公开 GitHub 仓库的文档结构与源码问答"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "read_wiki_structure / read_wiki_contents",
+          "summary": "获取任意公开 GitHub 仓库的模块化 Wiki 目录与完整架构解析文档。"
+        },
+        {
+          "name": "ask_wiki_question",
+          "summary": "围绕目标开源仓库的实现原理、调用链或配置细节直接发起源码级问答。"
+        }
+      ],
+      "author": "Cognition",
+      "homepageUrl": "https://deepwiki.com",
+      "repositoryUrl": "https://docs.devin.ai/work-with-devin/deepwiki-mcp",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "deepwiki",
+        "name": "DeepWiki",
+        "url": "https://mcp.deepwiki.com/mcp"
+      },
+      "packageIds": [
+        "deepwiki"
+      ],
+      "iconGlyph": "deepwiki",
+      "iconAccent": "#121417"
+    },
+    {
+      "id": "exa",
+      "aliases": ["网页搜索", "网络搜索", "语义搜索", "web search"],
+      "name": "Exa",
+      "summary": "AI-native semantic web search and full-page Markdown fetching via Exa's official remote MCP server.",
+      "description": "Connect to Exa's official hosted remote MCP server (https://mcp.exa.ai/mcp) to run semantic web search (web_search_exa) and extract clean full-page Markdown (web_fetch_exa) with zero authentication required.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "none",
+      "authBadge": "免登录 · 远程 MCP",
+      "prerequisiteNote": "官方免登录远程 MCP 服务，添加后直接连接 https://mcp.exa.ai/mcp，可立即为任意模型补充实时联网搜索与网页正文提取能力。",
+      "examplePrompts": [
+        "用 Exa 搜索最近一周关于 React Compiler 生产环境实践的技术文章并汇总要点",
+        "抓取这几篇英文技术博客的完整正文，整理成结构化对比表",
+        "检索这个开源项目最近的架构演进讨论与大版本发布说明"
+      ],
+      "includedItems": [
+        {
+          "label": "官方远程 MCP 服务",
+          "detail": "直连 https://mcp.exa.ai/mcp，免登录提供语义联网搜索与网页 Markdown 正文提取"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "web_search_exa",
+          "summary": "按语义意图检索全网最新网页、技术文档、博客与公开公司/人物资料。"
+        },
+        {
+          "name": "web_fetch_exa",
+          "summary": "批量抓取指定 URL 的完整网页内容并转为干净 Markdown。"
+        }
+      ],
+      "author": "Exa",
+      "homepageUrl": "https://exa.ai",
+      "repositoryUrl": "https://github.com/exa-labs/exa-mcp-server",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "exa",
+        "name": "Exa",
+        "url": "https://mcp.exa.ai/mcp"
+      },
+      "packageIds": [
+        "exa"
+      ],
+      "iconGlyph": "exa",
+      "iconAccent": "#1F40ED"
+    },
+    {
+      "id": "firecrawl",
+      "aliases": ["网页抓取", "网页爬取", "爬虫", "web scraping"],
+      "name": "Firecrawl",
+      "summary": "Scrape JS-rendered pages into clean Markdown, map site URLs, and crawl documentation sites via Firecrawl MCP.",
+      "description": "Connect to Firecrawl's official remote MCP server (https://mcp.firecrawl.dev/v2/mcp-oauth) with browser OAuth sign-in to scrape dynamic websites into LLM-ready Markdown, discover site maps, and crawl multi-page docs.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "点击添加将连接 Firecrawl 官方远程 MCP 端点（https://mcp.firecrawl.dev/v2/mcp-oauth）并引导通过浏览器完成 OAuth 授权。",
+      "examplePrompts": [
+        "用 Firecrawl 抓取这个产品官网和定价页并整理成结构化功能对比表",
+        "先用 firecrawl_map 列出这份文档站的所有子路径，再抓取核心 API 章节",
+        "批量爬取这组公开资料页面并提炼成干净的 Markdown 笔记"
+      ],
+      "includedItems": [
+        {
+          "label": "官方远程 MCP 服务",
+          "detail": "直连 https://mcp.firecrawl.dev/v2/mcp-oauth（OAuth 授权），支持动态网页抓取、站点地图与整站爬取"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "firecrawl_scrape",
+          "summary": "将复杂动态渲染网页转为干净 Markdown 或结构化内容，适配竞品调研与文档采集。"
+        },
+        {
+          "name": "firecrawl_map / firecrawl_crawl",
+          "summary": "快速枚举目标站点链接结构，并按深度与路径规则批量抓取多页内容。"
+        }
+      ],
+      "author": "Firecrawl",
+      "homepageUrl": "https://www.firecrawl.dev",
+      "repositoryUrl": "https://github.com/firecrawl/firecrawl-mcp-server",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "firecrawl",
+        "name": "Firecrawl",
+        "url": "https://mcp.firecrawl.dev/v2/mcp-oauth"
+      },
+      "packageIds": [
+        "firecrawl"
+      ],
+      "iconGlyph": "firecrawl",
+      "iconAccent": "#FF4D00"
+    },
+    {
+      "id": "figma",
+      "aliases": ["设计稿还原", "设计稿转代码", "设计转网页", "设计稿", "design to code"],
+      "name": "Figma",
+      "summary": "Official Figma MCP server and Skills for design-to-code, variables, Code Connect, and canvas workflows.",
+      "description": "Official Figma plugin (figma/mcp-server-guide) bundling Figma's hosted remote MCP server (https://mcp.figma.com/mcp) with browser OAuth sign-in and official Figma Skills for design-to-code, variable inspection, Code Connect, and canvas editing.",
+      "category": "creative",
+      "capabilities": [
+        "MCP",
+        "Skill"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "安装后默认连接 Figma 官方云端 MCP（https://mcp.figma.com/mcp）并通过浏览器完成 OAuth 授权，无需桌面端；如需连本机 Figma Desktop Dev Mode，可在连接配置中将地址改为 http://127.0.0.1:3845/mcp。",
+      "examplePrompts": [
+        "读取这个 Figma 链接里的画板结构与设计变量，按当前项目样式系统还原成 React 组件",
+        "提取这份 Figma 文件的颜色、字号与间距变量令牌并对照现有 CSS 变量",
+        "帮我为设计库里的 Button 组件生成 Code Connect 映射并检查变体状态"
+      ],
+      "includedItems": [
+        {
+          "label": "官方云端 MCP 服务",
+          "detail": "默认直连 https://mcp.figma.com/mcp（支持浏览器 OAuth 登录），无需运行桌面端"
+        },
+        {
+          "label": "官方技能套件",
+          "detail": "包含设计转代码、变量令牌读取、画布生成与 Code Connect 组件映射规范"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "get_design_context",
+          "summary": "按 Figma 文件或节点链接读取图层结构、Auto Layout 约束、样式与设计令牌。"
+        },
+        {
+          "name": "get_variable_defs",
+          "summary": "获取设计稿中绑定的颜色、字号、圆角与间距变量定义，便于对齐前端主题变量。"
+        }
+      ],
+      "author": "Figma",
+      "homepageUrl": "https://developers.figma.com/docs/figma-mcp-server/",
+      "repositoryUrl": "https://github.com/figma/mcp-server-guide",
+      "source": {
+        "kind": "github",
+        "repository": "figma/mcp-server-guide",
+        "ref": "e148867014aba9505c83f8f44c6567a729f77ef6"
+      },
+      "packageIds": [
+        "figma"
+      ],
+      "iconGlyph": "figma",
+      "iconAccent": "#EA4C1D"
+    },
+    {
+      "id": "canva",
+      "name": "Canva",
+      "summary": "Create, edit, review, resize, and brand-check Canva designs with the official Canva MCP server.",
+      "description": "Connect to Canva's official remote MCP server (https://mcp.canva.com/mcp) to search your designs, generate new graphics and presentations, autofill brand templates, and export shareable design links.",
+      "category": "creative",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "点击添加将写入 Canva 标准远程 MCP 地址并引导通过浏览器完成 Canva 账号 OAuth 授权。",
+      "examplePrompts": [
+        "帮我在 Canva 里新建一份产品发布宣讲 PPT 草稿，包含封面和 5 页核心卖点",
+        "搜索我账号里最近的活动海报设计，帮我生成竖版社媒尺寸变体",
+        "根据这份活动文案套用我的品牌模板生成一张宣传配图"
+      ],
+      "includedItems": [
+        {
+          "label": "标准远程 MCP 服务",
+          "detail": "直连 https://mcp.canva.com/mcp，检索、生成、编辑与导出 Canva 设计稿"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "generate_design / create_design",
+          "summary": "按主题、比例与风格要求直接生成可编辑的 Canva 海报、演示文稿或社媒素材。"
+        },
+        {
+          "name": "search_designs / export_design",
+          "summary": "搜索已有设计稿与品牌模板，查看内容并导出对应格式或编辑链接。"
+        }
+      ],
+      "author": "Canva",
+      "homepageUrl": "https://www.canva.com",
+      "repositoryUrl": "https://www.canva.dev/docs/connect/",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "canva",
+        "name": "Canva",
+        "url": "https://mcp.canva.com/mcp"
+      },
+      "packageIds": [
+        "canva"
+      ],
+      "iconGlyph": "canva",
+      "iconAccent": "#00C4CC"
+    },
+    {
+      "id": "miro",
+      "name": "Miro",
+      "summary": "Create diagrams, flowcharts, wireframes, and collaborate on Miro boards via the official Miro MCP server.",
+      "description": "Connect to Miro's official remote MCP server (https://mcp.miro.com/) to read board content, generate architecture diagrams and flowcharts, and organize sticky notes and product specs directly on your workspace boards.",
+      "category": "creative",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "点击添加将连接 Miro 官方远程 MCP 端点并通过浏览器完成 Miro 账号 OAuth 授权。",
+      "examplePrompts": [
+        "根据当前仓库的服务模块关系，在我的 Miro 白板上画一张系统架构流程图",
+        "读取这块 Miro 头脑风暴白板里的便签并整理成结构化需求清单",
+        "在白板上按阶段排出一份新版本发布路线图与依赖关系"
+      ],
+      "includedItems": [
+        {
+          "label": "标准远程 MCP 服务",
+          "detail": "直连 https://mcp.miro.com/，读写 Miro 白板、流程图、便签与结构化框架"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Board Read & Context",
+          "summary": "读取白板中的便签、框架、连线与文档结构，将讨论沉淀转化为代码或方案。"
+        },
+        {
+          "name": "Diagram & Sticky Generation",
+          "summary": "直接在白板上生成架构图、用户旅程流程图与分组便签卡片。"
+        }
+      ],
+      "author": "Miro",
+      "homepageUrl": "https://miro.com",
+      "repositoryUrl": "https://developers.miro.com/docs/miro-mcp",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "miro",
+        "name": "Miro",
+        "url": "https://mcp.miro.com/"
+      },
+      "packageIds": [
+        "miro"
+      ],
+      "iconGlyph": "miro",
+      "iconAccent": "#FFD02F"
+    },
+    {
+      "id": "excalidraw",
+      "name": "Excalidraw",
+      "summary": "Draw hand-drawn architecture diagrams, flowcharts, and shareable sketches via the official Excalidraw MCP server.",
+      "description": "Connect to Excalidraw's official hosted remote MCP server (https://mcp.excalidraw.com/mcp) to render hand-drawn system diagrams and flowcharts, save editable checkpoints, and export shareable Excalidraw links with zero authentication required.",
+      "category": "creative",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "none",
+      "authBadge": "免登录 · 远程 MCP",
+      "prerequisiteNote": "官方免登录远程 MCP 服务，添加后直接连接 https://mcp.excalidraw.com/mcp，无需账号即可生成手绘风架构图与可分享的 Excalidraw 链接。",
+      "examplePrompts": [
+        "用 Excalidraw 画一张当前项目的多进程 IPC 与工具调用架构图并导出分享链接",
+        "把这套用户注册和支付回调状态机画成手绘风流程图",
+        "帮我画一张前后端部署拓扑草图，标注数据库、缓存与网关边界"
+      ],
+      "includedItems": [
+        {
+          "label": "官方远程 MCP 服务",
+          "detail": "直连 https://mcp.excalidraw.com/mcp，免登录绘制手绘风架构图并导出可编辑分享链接"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "create_view / read_me",
+          "summary": "按官方元素规范生成手绘风架构图、流程图与组件草图并支持实时渲染。"
+        },
+        {
+          "name": "export_to_excalidraw",
+          "summary": "将生成的 Excalidraw 场景上传至 excalidraw.com 并返回可直接打开编辑的分享链接。"
+        }
+      ],
+      "author": "Excalidraw",
+      "homepageUrl": "https://excalidraw.com",
+      "repositoryUrl": "https://github.com/excalidraw/excalidraw-mcp",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "excalidraw",
+        "name": "Excalidraw",
+        "url": "https://mcp.excalidraw.com/mcp"
+      },
+      "packageIds": [
+        "excalidraw"
+      ],
+      "iconGlyph": "excalidraw",
+      "iconAccent": "#6965DB"
+    },
+    {
+      "id": "webflow",
+      "name": "Webflow",
+      "summary": "Manage Webflow sites, CMS collections, pages, and publishing workflows via the official Webflow MCP server.",
+      "description": "Connect to Webflow's official remote MCP server (https://mcp.webflow.com/mcp) with browser OAuth sign-in to inspect sites, manage CMS items and collections, update page SEO metadata, and coordinate site publishing.",
+      "category": "creative",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "点击添加将连接 Webflow 官方远程 MCP 端点（https://mcp.webflow.com/mcp）并引导通过浏览器完成 Webflow 账号 OAuth 授权。",
+      "examplePrompts": [
+        "列出我 Webflow 账号里的所有站点，并检查官网首页的 SEO 标题与描述配置",
+        "读取 Blog CMS 集合结构，帮我批量起草并写入 3 篇新版本发布日志条目",
+        "检查营销落地页的页面列表与未发布草稿，确认无误后准备上线清单"
+      ],
+      "includedItems": [
+        {
+          "label": "官方远程 MCP 服务",
+          "detail": "直连 https://mcp.webflow.com/mcp（OAuth 授权），管理 Webflow 站点、页面与 CMS 集合"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Sites & Pages Management",
+          "summary": "列出站点与页面结构，读取与更新页面元数据、自定义代码及发布状态。"
+        },
+        {
+          "name": "CMS Collections & Items",
+          "summary": "查看 CMS Schema 并创建、更新或批量管理博客、案例与文档条目。"
+        }
+      ],
+      "author": "Webflow",
+      "homepageUrl": "https://webflow.com",
+      "repositoryUrl": "https://developers.webflow.com/mcp",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "webflow",
+        "name": "Webflow",
+        "url": "https://mcp.webflow.com/mcp"
+      },
+      "packageIds": [
+        "webflow"
+      ],
+      "iconGlyph": "webflow",
+      "iconAccent": "#146EF5"
+    },
+    {
+      "id": "chrome-devtools-mcp",
+      "name": "Chrome DevTools",
+      "summary": "Reliable Chrome automation, debugging, and performance analysis for AI agents.",
+      "description": "Reliable Chrome automation, debugging, and performance analysis for AI agents using Chrome DevTools and Puppeteer. Supports Chrome 144+ --autoConnect to attach directly to your signed-in local Chrome, isolated Chrome instances, or a local loopback --browserUrl debugging port.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "none",
+      "authBadge": "免登录 · Node.js",
+      "prerequisiteNote": "通过标准 stdio MCP 配置在本机按需拉起 npx -y chrome-devtools-mcp@1.16.0，需本机已安装 Node.js 与 Chrome 浏览器。支持 Chrome 144+ 开启远程调试后以 --autoConnect 直连本机已登录 Chrome，也可切换为独立实例或本机回环调试端口（--browserUrl）模式。",
+      "examplePrompts": [
+        "打开本地预览页，排查控制台报错和失败的网络请求",
+        "录制当前页面的 LCP 性能追踪并找出首屏最慢的资源",
+        "检查这个弹窗组件的无障碍焦点顺序和对比度问题"
+      ],
+      "includedItems": [
+        {
+          "label": "标准本地 MCP 服务",
+          "detail": "通过 npx 按需运行 chrome-devtools-mcp，支持 Chrome 144+ --autoConnect 直连本机已登录 Chrome 与独立实例模式，提供 DOM、Console、Network 与 Performance 诊断"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "list_network_requests / list_console_messages",
+          "summary": "抓取页面网络请求状态码、响应头与控制台日志，快速定位前后端联调错误。"
+        },
+        {
+          "name": "performance_start_trace",
+          "summary": "录制真实浏览器加载与交互性能轨迹，分析 LCP、长任务与重排瓶颈。"
+        }
+      ],
+      "author": "Chrome DevTools Team",
+      "homepageUrl": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+      "repositoryUrl": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
+      "source": {
+        "kind": "mcp-stdio",
+        "serverKey": "chrome-devtools",
+        "name": "Chrome DevTools",
+        "command": "npx",
+        "args": [
+          "-y",
+          "chrome-devtools-mcp@1.16.0"
+        ]
+      },
+      "packageIds": [
+        "chrome-devtools-mcp"
+      ],
+      "iconGlyph": "devtools",
+      "iconAccent": "#2563EB"
+    },
+    {
+      "id": "playwright-mcp",
+      "aliases": ["浏览器自动化", "网页自动化", "端到端测试", "e2e testing"],
+      "name": "Playwright",
+      "summary": "Official Microsoft Playwright MCP server for deterministic browser automation and E2E testing via accessibility snapshots.",
+      "description": "Microsoft's official Playwright MCP server (@playwright/mcp) enabling AI agents to navigate web pages, inspect structured accessibility snapshots, interact with forms, capture screenshots, and verify E2E flows locally without requiring vision models.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "none",
+      "authBadge": "免登录 · Node.js",
+      "prerequisiteNote": "直接通过标准 stdio MCP 配置在本机按需拉起 npx -y @playwright/mcp@0.0.87，需本机已安装 Node.js（>= 20）。",
+      "examplePrompts": [
+        "用 Playwright 打开本地开发页，走一遍注册与登录表单流程并核对错误提示",
+        "读取当前页面的无障碍快照结构，帮我生成可复用的 Playwright E2E 回归测试",
+        "切换移动端视口检查这个导航栏和弹窗的点击交互是否正常并截图确认"
+      ],
+      "includedItems": [
+        {
+          "label": "标准本地 MCP 服务",
+          "detail": "通过 npx 按需运行 @playwright/mcp，基于结构化无障碍树执行确定性浏览器操作与回归验证"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "browser_navigate / browser_snapshot",
+          "summary": "打开目标页面并获取结构化无障碍快照，无需纯像素识别即可精准定位交互控件。"
+        },
+        {
+          "name": "browser_click / browser_take_screenshot",
+          "summary": "执行点击、输入、表单提交等端到端交互操作，并按需抓取页面截图留证。"
+        }
+      ],
+      "author": "Microsoft",
+      "homepageUrl": "https://playwright.dev",
+      "repositoryUrl": "https://github.com/microsoft/playwright-mcp",
+      "source": {
+        "kind": "mcp-stdio",
+        "serverKey": "playwright",
+        "name": "Playwright",
+        "command": "npx",
+        "args": [
+          "-y",
+          "@playwright/mcp@0.0.87"
+        ]
+      },
+      "packageIds": [
+        "playwright-mcp"
+      ],
+      "iconGlyph": "playwright",
+      "iconAccent": "#2EAD33"
+    },
+    {
+      "id": "codegraph",
+      "aliases": ["调用方", "调用链", "代码图谱", "引用关系", "影响分析", "callers", "call graph"],
+      "name": "CodeGraph",
+      "summary": "Local-first semantic code graph for AI agents: surgical source context, call paths, and blast-radius impact analysis.",
+      "description": "Local-first code knowledge graph MCP server (@colbymchenry/codegraph) powered by a native Rust parser and SQLite FTS5. Returns exact symbol source, cross-file call paths, and blast-radius impact analysis in one call—100% local with zero API keys.",
+      "category": "coding-dev-tools",
+      "featured": true,
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "none",
+      "authBadge": "免登录 · Node.js",
+      "prerequisiteNote": "直接通过标准 stdio MCP 配置在本机按需拉起 npx -y @colbymchenry/codegraph@1.6.7 serve --mcp，需本机已安装 Node.js（首次启动会自动下载平台运行包）。使用前请在目标项目目录执行一次 codegraph init（或 npx @colbymchenry/codegraph init）生成本地 .codegraph/ 索引。",
+      "examplePrompts": [
+        "用 CodeGraph 梳理当前项目从请求入口到数据持久化的完整调用链",
+        "修改这个核心导出函数之前，先分析它的调用方和影响范围（blast radius）",
+        "帮我快速定位权限校验逻辑分布在哪几个模块，并展示关键源码实现"
+      ],
+      "includedItems": [
+        {
+          "label": "标准本地 MCP 服务",
+          "detail": "通过 npx 按需运行 @colbymchenry/codegraph serve --mcp，100% 本地索引并支持跨文件符号图谱查询"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "codegraph_explore",
+          "summary": "一次调用返回相关符号的精确源码、跨文件调用路径（含动态分发）及变更影响面分析，支持通过 projectPath 查询任意已建索引的项目。",
+          "example": "Input:  { query: \"AuthService loginUser session flow\", projectPath: \"/path/to/repo\" }\nOutput: 按文件分组的符号源码、调用关系图与影响面摘要"
+        }
+      ],
+      "author": "Colby McHenry",
+      "homepageUrl": "https://colbymchenry.github.io/codegraph/",
+      "repositoryUrl": "https://github.com/colbymchenry/codegraph",
+      "source": {
+        "kind": "mcp-stdio",
+        "serverKey": "codegraph",
+        "name": "CodeGraph",
+        "command": "npx",
+        "args": [
+          "-y",
+          "@colbymchenry/codegraph@1.6.7",
+          "serve",
+          "--mcp"
+        ]
+      },
+      "packageIds": [
+        "codegraph"
+      ],
+      "iconGlyph": "codegraph",
+      "iconAccent": "#7A201A"
+    },
+    {
+      "id": "superpowers",
+      "name": "Superpowers",
+      "summary": "Planning, TDD, debugging, and delivery workflows for coding agents.",
+      "description": "An agentic skills framework & software development methodology that works: planning, TDD, systematic debugging, parallel execution, code review, and collaboration workflows.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "Skill"
+      ],
+      "authMode": "none",
+      "authBadge": "即装即用",
+      "prerequisiteNote": "纯本地工程方法论技能包，安装后自动启用，无需账号登录，适用于任意编程语言与项目类型。",
+      "examplePrompts": [
+        "我有个新功能想法，先按 Superpowers 帮我做头脑风暴并输出分步设计文档",
+        "用系统化调试流程定位这个偶发竞态 Bug 的根因并补上回归单测",
+        "用 TDD 方式先写失败测试，再一步步实现这个模块并做代码审查"
+      ],
+      "includedItems": [
+        {
+          "label": "核心软件工程技能集",
+          "detail": "内置头脑风暴、方案拆解、测试驱动开发（TDD）、系统化排障与代码审查工作流"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Brainstorming & Writing Plans",
+          "summary": "先厘清约束与边界，再拆出可验证、低风险的增量实施计划。"
+        },
+        {
+          "name": "TDD & Systematic Debugging",
+          "summary": "严格遵循复现、假设验证、最小修复与测试闭环，减少盲改与返工。"
+        }
+      ],
+      "author": "Jesse Vincent",
+      "homepageUrl": "https://github.com/obra/superpowers",
+      "repositoryUrl": "https://github.com/obra/superpowers",
+      "source": {
+        "kind": "github",
+        "repository": "obra/superpowers",
+        "ref": "522986dabe61efd8bee711a6ffe30df679cf6195"
+      },
+      "packageIds": [
+        "superpowers"
+      ],
+      "iconGlyph": "superpowers",
+      "iconAccent": "#F59E0B"
+    },
+    {
+      "id": "gemini-api",
+      "name": "Gemini API",
+      "summary": "A library of skills for the Gemini API, SDK and model interactions.",
+      "description": "A library of skills for the Gemini API, SDK and model interactions, paired with the official Gemini API Docs MCP server.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "MCP",
+        "Skill"
+      ],
+      "authMode": "none",
+      "authBadge": "即装即用",
+      "prerequisiteNote": "安装后自动启用官方 Gemini API 技能并挂载远程文档 MCP，无需账号登录；调用 Gemini 模型接口时在业务代码中配置自己的 API Key 即可。",
+      "examplePrompts": [
+        "用最新 Interactions API 写一个带状态的多轮对话脚本",
+        "基于 Gemini Live API 实现低延迟实时语音与异步工具调用",
+        "帮我把旧版 @google/generative-ai 代码平滑迁移到最新 @google/genai SDK"
+      ],
+      "includedItems": [
+        {
+          "label": "官方远程文档 MCP",
+          "detail": "直连 gemini-api-docs-mcp.dev 实时检索最新 Gemini API 与 SDK 官方文档"
+        },
+        {
+          "label": "官方开发技能集",
+          "detail": "覆盖 gemini-api-dev、gemini-live-api-dev 与多模态/视频/语音生成最佳实践"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "gemini_search_docs",
+          "summary": "按语言与作用域实时检索 Google Gemini API 与官方 SDK 最新文档和代码示例。",
+          "example": "Input:  { query: \"Interactions API streaming\", language: \"typescript\", scope: \"sdk\" }\nOutput: 当前官方 SDK 的接口签名与可运行示例"
+        },
+        {
+          "name": "gemini_get_doc",
+          "summary": "按文档片段 ID 拉取完整官方文档正文，避免旧版训练数据与废弃接口幻觉。"
+        }
+      ],
+      "author": "Google",
+      "homepageUrl": "https://ai.google.dev/gemini-api/docs",
+      "repositoryUrl": "https://github.com/google-gemini/gemini-skills",
+      "source": {
+        "kind": "github",
+        "repository": "google-gemini/gemini-skills",
+        "ref": "bbd8ac6900c05d8abd9f83627a1b9b31b2248ec9"
+      },
+      "companionMcp": [
+        {
+          "kind": "mcp-http",
+          "serverKey": "gemini-api-docs",
+          "name": "Gemini API Docs",
+          "url": "https://gemini-api-docs-mcp.dev"
+        }
+      ],
+      "packageIds": [
+        "gemini-skills",
+        "gemini-api"
+      ],
+      "iconGlyph": "gemini",
+      "iconAccent": "#3186FF"
+    },
+    {
+      "id": "openai-developers",
+      "name": "OpenAI Developers",
+      "summary": "Search and read official OpenAI API documentation, SDK guides, and OpenAPI endpoint specs directly in chat.",
+      "description": "Connect to OpenAI's official public remote MCP server (https://developers.openai.com/mcp) to search and fetch up-to-date documentation from developers.openai.com, platform.openai.com, and learn.chatgpt.com, plus inspect official OpenAPI specs with zero authentication required.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "none",
+      "authBadge": "免登录 · 远程 MCP",
+      "prerequisiteNote": "官方免登录远程 MCP 服务，添加后直接连接 https://developers.openai.com/mcp，可实时检索最新 Responses API、Agents SDK、Realtime API 与 OpenAPI 规范。",
+      "examplePrompts": [
+        "查一下 OpenAI Responses API 最新流式工具调用参数和返回事件格式",
+        "拉取 /v1/responses 的官方 OpenAPI 规范并生成 TypeScript 请求类型",
+        "对比 OpenAI Agents SDK 和 Realtime API 的适用场景与最新示例代码"
+      ],
+      "includedItems": [
+        {
+          "label": "官方远程文档 MCP",
+          "detail": "直连 https://developers.openai.com/mcp，免登录检索 OpenAI 官方文档与 OpenAPI 规范"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "search_openai_docs / fetch_openai_doc",
+          "summary": "按关键词检索 OpenAI 官方文档并拉取完整 Markdown 原文（支持按锚点定位章节）。"
+        },
+        {
+          "name": "list_api_endpoints / get_openapi_spec",
+          "summary": "列出官方 OpenAPI 接口路径并按语言提取权威接口定义与代码示例。"
+        }
+      ],
+      "author": "OpenAI",
+      "homepageUrl": "https://developers.openai.com",
+      "repositoryUrl": "https://developers.openai.com/mcp",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "openai-developers",
+        "name": "OpenAI Developers",
+        "url": "https://developers.openai.com/mcp"
+      },
+      "packageIds": [
+        "openai-developers"
+      ],
+      "iconGlyph": "openai",
+      "iconAccent": "#111111"
+    },
+    {
+      "id": "microsoft-learn",
+      "name": "Microsoft Learn",
+      "summary": "Search official Microsoft & Azure documentation, verified code samples, and full guides via the Microsoft Learn MCP server.",
+      "description": "Connect to Microsoft's official public remote MCP server (https://learn.microsoft.com/api/mcp) to search Azure, TypeScript, .NET, VS Code, PowerShell, and Windows documentation and pull official code samples with zero authentication required.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "none",
+      "authBadge": "免登录 · 远程 MCP",
+      "prerequisiteNote": "微软官方免登录远程 MCP 服务，添加后直接连接 https://learn.microsoft.com/api/mcp，可实时检索最新 Azure、.NET、TypeScript、VS Code 与 Windows 官方文档。",
+      "examplePrompts": [
+        "查一下 Azure Container Apps 最新的自动扩缩容配置与 CLI 部署示例",
+        "搜索 Microsoft Learn 上关于 Windows AppContainer 沙箱权限模型的官方文档",
+        "帮我拉取最新 .NET / TypeScript SDK 的官方认证与流式调用代码示例"
+      ],
+      "includedItems": [
+        {
+          "label": "官方远程文档 MCP",
+          "detail": "直连 https://learn.microsoft.com/api/mcp，免登录检索微软与 Azure 官方文档及代码示例"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "microsoft_docs_search / microsoft_docs_fetch",
+          "summary": "按主题检索微软与 Azure 官方文档块，并拉取完整 Markdown 原文。"
+        },
+        {
+          "name": "microsoft_code_sample_search",
+          "summary": "按编程语言筛选官方 SDK、CLI 与云服务的最新可运行代码示例。"
+        }
+      ],
+      "author": "Microsoft",
+      "homepageUrl": "https://learn.microsoft.com",
+      "repositoryUrl": "https://github.com/MicrosoftDocs/mcp",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "microsoft-learn",
+        "name": "Microsoft Learn",
+        "url": "https://learn.microsoft.com/api/mcp"
+      },
+      "packageIds": [
+        "microsoft-learn"
+      ],
+      "iconGlyph": "microsoft",
+      "iconAccent": "#00A4EF"
+    },
+    {
+      "id": "huggingface",
+      "name": "Hugging Face",
+      "summary": "Search and inspect Hugging Face models, datasets, Spaces, daily AI papers, and Hub documentation via the official MCP server.",
+      "description": "Connect to Hugging Face's official hosted remote MCP server (https://huggingface.co/mcp) to explore open-source models, datasets, Spaces, and trending daily papers directly in chat with zero authentication required.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "none",
+      "authBadge": "免登录 · 远程 MCP",
+      "prerequisiteNote": "官方免登录远程 MCP 服务，添加后即可匿名检索公开模型、数据集、每日论文与 Spaces；如需更高额度或访问私有仓库与 Jobs，可在连接配置中将地址改为 https://huggingface.co/mcp?login 完成账号授权。",
+      "examplePrompts": [
+        "在 Hugging Face 上搜一下最近热门的 7B–14B 开源代码模型并对比参数与协议",
+        "查看今天 Hugging Face Daily Papers 上热度最高的几篇多模态论文并总结核心方法",
+        "查找适合中文 RAG 评测的公开数据集并读取其 README 与数据结构说明"
+      ],
+      "includedItems": [
+        {
+          "label": "官方远程 MCP 服务",
+          "detail": "直连 https://huggingface.co/mcp，免登录检索开源模型、数据集、Spaces、每日论文与 Hub 文档"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "hf_fs",
+          "summary": "浏览与检索 Hugging Face Hub 上的模型、数据集、Spaces、合集、每日论文与仓库文档内容。"
+        },
+        {
+          "name": "hf_whoami",
+          "summary": "检查当前连接会话的账号与组织访问状态（公开检索默认无需登录）。"
+        }
+      ],
+      "author": "Hugging Face",
+      "homepageUrl": "https://huggingface.co",
+      "repositoryUrl": "https://huggingface.co/mcp",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "huggingface",
+        "name": "Hugging Face",
+        "url": "https://huggingface.co/mcp"
+      },
+      "packageIds": [
+        "huggingface"
+      ],
+      "iconGlyph": "huggingface",
+      "iconAccent": "#FF9D0B"
+    },
+    {
+      "id": "github",
+      "name": "GitHub",
+      "summary": "Search repositories, inspect pull requests and issues, review code, and manage workflows via the official GitHub MCP server.",
+      "description": "Connect to GitHub's official remote MCP server (https://api.githubcopilot.com/mcp/) using a Fine-grained Personal Access Token (PAT) stored in the Host encrypted keychain to read repositories, triage issues and PRs, inspect Actions runs, and search code.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "api-key",
+      "authBadge": "需访问令牌 (PAT)",
+      "prerequisiteNote": "添加后将配置 GitHub 官方远程 MCP（Authorization: Bearer）并打开连接窗口，点击「填写密钥」录入一次 Fine-grained PAT（仅保存在系统加密凭据库，不会明文落盘）。建议按需仅勾选目标仓库的最小权限。",
+      "credentialSetup": {
+        "label": "创建 Fine-grained PAT",
+        "url": "https://github.com/settings/personal-access-tokens/new",
+        "hint": "勾选目标仓库与所需最小权限后复制 github_pat_... 直接粘贴，无需填写 Bearer 前缀。"
+      },
+      "examplePrompts": [
+        "列出这个仓库最近 10 个未合并的 Pull Request 并汇总阻塞审查意见",
+        "查看今天失败的 GitHub Actions 工作流日志并定位报错提交",
+        "帮我按标签整理当前仓库待处理的 Bug Issue 并输出优先级建议"
+      ],
+      "includedItems": [
+        {
+          "label": "官方远程 MCP 服务",
+          "detail": "直连 https://api.githubcopilot.com/mcp/，使用系统安全库托管的 GitHub PAT 进行 Bearer 鉴权"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Repositories & Code Search",
+          "summary": "跨仓库检索代码、提交历史、分支差异与文件内容，快速对齐上下游实现。"
+        },
+        {
+          "name": "Issues, Pull Requests & Actions",
+          "summary": "读取与管理 Issue、审查 PR Diff 与评论、排查 CI/CD 工作流运行状态。"
+        }
+      ],
+      "author": "GitHub",
+      "homepageUrl": "https://github.com/github/github-mcp-server",
+      "repositoryUrl": "https://github.com/github/github-mcp-server",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "github",
+        "name": "GitHub",
+        "url": "https://api.githubcopilot.com/mcp/",
+        "authentication": {
+          "type": "header",
+          "headerName": "Authorization",
+          "prefix": "Bearer "
+        }
+      },
+      "packageIds": [
+        "github"
+      ],
+      "iconGlyph": "github",
+      "iconAccent": "#181717"
+    },
+    {
+      "id": "gitlab",
+      "name": "GitLab",
+      "summary": "Inspect GitLab projects, merge requests, issues, and CI/CD pipelines via the official GitLab remote MCP server.",
+      "description": "Connect to GitLab's official remote MCP server (https://gitlab.com/api/v4/mcp) with browser OAuth sign-in to search repositories, review merge requests, triage issues, and diagnose CI/CD pipeline runs.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "点击添加将连接 GitLab 官方远程 MCP 端点（https://gitlab.com/api/v4/mcp）并引导通过浏览器完成 GitLab 账号 OAuth 授权。",
+      "examplePrompts": [
+        "列出当前 GitLab 项目中待我评审的 Merge Request 并总结核心 Diff 风险",
+        "查看最近失败的 GitLab CI/CD Pipeline 作业日志并定位报错原因",
+        "按标签检索本项目高优先级 Issue 并生成本迭代排查清单"
+      ],
+      "includedItems": [
+        {
+          "label": "官方远程 MCP 服务",
+          "detail": "直连 https://gitlab.com/api/v4/mcp（OAuth 授权），管理项目、Merge Request、Issue 与流水线"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Projects & Merge Requests",
+          "summary": "检索项目代码、提交记录、Merge Request 差异与评审讨论上下文。"
+        },
+        {
+          "name": "Issues & CI/CD Pipelines",
+          "summary": "查询与整理团队 Issue，排查 GitLab CI 流水线状态与失败作业。"
+        }
+      ],
+      "author": "GitLab",
+      "homepageUrl": "https://gitlab.com",
+      "repositoryUrl": "https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/mcp_server/",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "gitlab",
+        "name": "GitLab",
+        "url": "https://gitlab.com/api/v4/mcp"
+      },
+      "packageIds": [
+        "gitlab"
+      ],
+      "iconGlyph": "gitlab",
+      "iconAccent": "#FC6D26"
+    },
+    {
+      "id": "modern-web-guidance",
+      "name": "Modern Web Guidance",
+      "summary": "Keep your coding agent up to date with the latest web best practices.",
+      "description": "Keep your coding agent up to date with the latest web best practices, browser compatibility data, and Chrome Extensions guidance.",
+      "category": "coding-dev-tools",
+      "featured": true,
+      "capabilities": [
+        "Skill"
+      ],
+      "authMode": "none",
+      "authBadge": "即装即用",
+      "prerequisiteNote": "纯本地技能包，安装后自动启用，无需额外账号或本机服务。",
+      "examplePrompts": [
+        "审查当前项目里的前端页面，指出可以升级为现代原生 Web API 的地方",
+        "用现代原生 dialog 与 popover 实现无障碍的响应式弹窗和下拉菜单",
+        "按 Manifest V3 最佳实践创建一个带 Side Panel 的 Chrome 扩展骨架"
+      ],
+      "includedItems": [
+        {
+          "label": "现代 Web 最佳实践技能",
+          "detail": "涵盖现代 HTML/CSS/DOM API、表单、无障碍、安全与 Core Web Vitals 指南"
+        },
+        {
+          "label": "Chrome 扩展开发技能",
+          "detail": "内置 Manifest V3、Service Worker、Side Panel 与上架审核规范"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "modern-web-guidance",
+          "summary": "在编写前端页面、弹窗、动画、表格和性能修复前自动对齐最新原生浏览器标准。"
+        },
+        {
+          "name": "chrome-extensions",
+          "summary": "提供 Manifest V3 架构、权限最小化与 Chrome Web Store 发布最佳实践。"
+        }
+      ],
+      "author": "Google Chrome",
+      "homepageUrl": "https://developer.chrome.com/docs/modern-web-guidance",
+      "repositoryUrl": "https://github.com/GoogleChrome/modern-web-guidance",
+      "source": {
+        "kind": "github",
+        "repository": "GoogleChrome/modern-web-guidance",
+        "ref": "f86bda736bdb4cf7391e097b74adb0c2c8b700d0"
+      },
+      "packageIds": [
+        "modern-web-guidance",
+        "modern-web-guidance-plugin"
+      ],
+      "iconGlyph": "modern-web",
+      "iconAccent": "#4285F4"
+    },
+    {
+      "id": "android-cli",
+      "name": "Android CLI",
+      "summary": "Core tools and knowledge required to develop for Android.",
+      "description": "Build Android apps more efficiently with Android CLI. Create Android projects, run apps, manage the SDK and virtual devices, inspect live device screens and UI hierarchies, and search Android documentation.",
+      "category": "coding-dev-tools",
+      "featured": true,
+      "capabilities": [
+        "Skill"
+      ],
+      "authMode": "none",
+      "authBadge": "免登录 · Android CLI",
+      "prerequisiteNote": "技能包安装即生效；执行设备与构建命令前，请先在本机安装 Google 官方 Android CLI（android）。",
+      "examplePrompts": [
+        "用 Android CLI 检查当前可用的模拟器，启动一台并安装运行当前项目",
+        "抓取当前运行中的 Android 模拟器截屏和 UI 视图层级帮我排查布局错位",
+        "分析打包生成的 APK / AAB 产物结构并指出可以瘦身的资源与依赖"
+      ],
+      "includedItems": [
+        {
+          "label": "Android CLI 技能",
+          "detail": "覆盖项目初始化、SDK/AVD 虚拟设备管理、APK 安装调试、UI 检查与官方文档检索"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "SDK & Emulator Management",
+          "summary": "通过 android CLI 检查与配置 Android SDK 组件、创建并启动虚拟设备。"
+        },
+        {
+          "name": "Live UI & Artifact Inspection",
+          "summary": "抓取真机或模拟器实时画面与视图层级，分析 APK/AAB/AAR 构建产物细节。"
+        }
+      ],
+      "author": "Google / Android",
+      "homepageUrl": "https://developer.android.com/tools/agents/android-cli",
+      "repositoryUrl": "https://github.com/android/android-cli-plugin",
+      "source": {
+        "kind": "github",
+        "repository": "android/android-cli-plugin",
+        "ref": "f5d5c3e69b0a59b32544aea94a3958efda54db6d"
+      },
+      "pluginName": "android-cli",
+      "packageIds": [
+        "android-cli"
+      ],
+      "iconGlyph": "android",
+      "iconAccent": "#3DDC84"
+    },
+    {
+      "id": "android-skills",
+      "name": "Android Skills",
+      "summary": "Google's official Android skills for agentic Android development.",
+      "description": "Android skills are Google's official dedicated repository of AI-optimized, modular instructions and resources, to help LLMs better understand and execute specific patterns that follow the best practices and guidance on Android development.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "Skill"
+      ],
+      "authMode": "none",
+      "authBadge": "即装即用",
+      "prerequisiteNote": "纯本地技能库，安装后按开发任务自动按需激活，无需账号登录。",
+      "examplePrompts": [
+        "帮我审计这个 Jetpack Compose 页面的重组性能与状态提升问题",
+        "按官方迁移指南把这个项目升级到 AGP 9 并处理不兼容配置",
+        "分析这份 ANR 堆栈和 R8 混淆规则，给出最小修复方案"
+      ],
+      "includedItems": [
+        {
+          "label": "40+ 官方 Android 技能",
+          "detail": "涵盖 Jetpack Compose、Navigation 3、AGP 9、CameraX、R8/ANR 性能、安全、Play 与多端形态"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Jetpack Compose & Navigation 3",
+          "summary": "按官方推荐范式实现自适应界面、XML 迁移、性能调优与现代导航架构。"
+        },
+        {
+          "name": "Build, Performance & Security Audits",
+          "summary": "辅助完成 AGP 升级、R8 缩减分析、ANR 排障以及 Intent/JNI/权限安全核查。"
+        }
+      ],
+      "author": "Google / Android",
+      "homepageUrl": "https://developer.android.com",
+      "repositoryUrl": "https://github.com/android/skills",
+      "source": {
+        "kind": "github",
+        "repository": "android/skills",
+        "ref": "be1f7881aa19e20341208930ef7527eaca102d83"
+      },
+      "packageIds": [
+        "android-skills"
+      ],
+      "iconGlyph": "android",
+      "iconAccent": "#3DDC84"
+    },
+    {
+      "id": "cloudflare",
+      "name": "Cloudflare",
+      "summary": "Build, test, and deploy applications on Cloudflare with platform guidance Skills and the Cloudflare MCP server.",
+      "description": "Official Cloudflare skills and tools for building, reviewing, and operating applications on the Cloudflare developer platform.",
+      "category": "cloud-hosting",
+      "capabilities": [
+        "MCP",
+        "Skill"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "包内开发技能安装即生效；调用远程账户资源管理时将通过浏览器完成 Cloudflare OAuth 授权。",
+      "examplePrompts": [
+        "帮我设计一个带 D1 数据库和 KV 缓存的 Cloudflare Worker API",
+        "查看我账号下最近一次 Workers 部署的报错日志",
+        "用 Durable Objects 写一个支持 WebSocket 断线重连的房间状态管理"
+      ],
+      "includedItems": [
+        {
+          "label": "远程 MCP 服务",
+          "detail": "连接 Cloudflare 官方托管 MCP，查询账号下 Workers、D1、R2 与部署状态"
+        },
+        {
+          "label": "官方开发技能",
+          "detail": "覆盖 Workers、Durable Objects、D1、KV、Queues 与 Agents 最佳实践"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Workers & Deployments",
+          "summary": "列出与检查边缘服务、路由配置、实时日志及最近构建部署状态。"
+        },
+        {
+          "name": "D1 / KV / R2 Storage",
+          "summary": "辅助编写迁移脚本、检查绑定配置并排查边缘存储读写异常。"
+        }
+      ],
+      "author": "Cloudflare",
+      "homepageUrl": "https://developers.cloudflare.com/",
+      "repositoryUrl": "https://github.com/cloudflare/skills",
+      "source": {
+        "kind": "github",
+        "repository": "cloudflare/skills",
+        "ref": "8ebf273daf72906e3f9b2cef5ec3c3e3e3fe7d96"
+      },
+      "packageIds": [
+        "cloudflare"
+      ],
+      "iconGlyph": "cloudflare",
+      "iconAccent": "#EA580C"
+    },
+    {
+      "id": "vercel",
+      "name": "Vercel",
+      "summary": "Build and deploy web apps and agents.",
+      "description": "Official Vercel plugin for building, configuring, and deploying web apps and AI agents with Next.js, AI SDK, and Turborepo.",
+      "category": "cloud-hosting",
+      "capabilities": [
+        "MCP",
+        "Skill"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "技能包即装即用；访问线上项目与部署日志时需完成 Vercel 账号授权。",
+      "examplePrompts": [
+        "检查我最近一次 Vercel 预览部署为什么构建失败",
+        "帮我把当前 Next.js 接口改造成 AI SDK 流式输出",
+        "优化这个 Turborepo 仓库的构建缓存配置"
+      ],
+      "includedItems": [
+        {
+          "label": "远程 MCP 服务",
+          "detail": "查询 Vercel 项目列表、环境变量与构建/运行日志"
+        },
+        {
+          "label": "工程技能集",
+          "detail": "涵盖 Next.js、Vercel AI SDK 与 Turborepo 的官方实现规范"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Deployments & Build Logs",
+          "summary": "拉取预览与生产环境的构建日志、部署状态和域名配置信息。"
+        },
+        {
+          "name": "Next.js & AI SDK Skills",
+          "summary": "提供 App Router、流式工具调用与缓存失效策略的最新工程模板。"
+        }
+      ],
+      "author": "Vercel",
+      "homepageUrl": "https://vercel.com",
+      "repositoryUrl": "https://github.com/vercel/vercel-plugin",
+      "source": {
+        "kind": "github",
+        "repository": "vercel/vercel-plugin",
+        "ref": "795cefe50d009c9a466529f7c64ff79643d3c163"
+      },
+      "packageIds": [
+        "vercel"
+      ],
+      "iconGlyph": "vercel",
+      "iconAccent": "#52525B"
+    },
+    {
+      "id": "supabase",
+      "name": "Supabase",
+      "summary": "Official Supabase agent skills and remote MCP server for Postgres, Auth, Edge Functions, and RLS.",
+      "description": "Official Supabase agent skills paired with the hosted Supabase MCP server (https://mcp.supabase.com/mcp) covering Database, Auth, Edge Functions, Realtime, Storage, migrations, security audits, and Postgres performance best practices.",
+      "category": "cloud-hosting",
+      "capabilities": [
+        "MCP",
+        "Skill"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "包内开发技能安装即生效；同时自动挂载官方远程 Supabase MCP，访问线上项目与数据库时通过浏览器完成 Supabase OAuth 授权。",
+      "examplePrompts": [
+        "帮我为多租户工作区设计 Postgres 表结构和严谨的 RLS 策略",
+        "查询我当前 Supabase 项目的表结构与最近一次迁移记录",
+        "检查这段 Supabase SSR 鉴权中间件有没有 Cookie 刷新漏洞"
+      ],
+      "includedItems": [
+        {
+          "label": "官方远程 MCP 服务",
+          "detail": "直连 https://mcp.supabase.com/mcp，管理项目、执行只读查询、查看表结构与日志"
+        },
+        {
+          "label": "官方技能集",
+          "detail": "覆盖 Postgres Schema 建模、RLS 权限隔离、SSR Auth、Realtime 与 Edge Functions"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Database, Migrations & Logs",
+          "summary": "通过远程 MCP 检查表结构、迁移状态、安全顾问与 Edge Functions 运行日志。"
+        },
+        {
+          "name": "Postgres & RLS Best Practices",
+          "summary": "自动核查索引性能、策略下推以及行级安全边界，避免误放行全表读写。"
+        }
+      ],
+      "author": "Supabase",
+      "homepageUrl": "https://supabase.com/docs",
+      "repositoryUrl": "https://github.com/supabase/agent-skills",
+      "source": {
+        "kind": "github",
+        "repository": "supabase/agent-skills",
+        "ref": "c9be0e931b7930f7d02126d04774d904c381e7d7"
+      },
+      "pluginName": "supabase",
+      "mcpOverrides": [
+        {
+          "serverKey": "supabase",
+          "url": "https://mcp.supabase.com/mcp"
+        }
+      ],
+      "packageIds": [
+        "supabase",
+        "supabase-agent-skills",
+        "supabase.agent-skills"
+      ],
+      "iconGlyph": "supabase",
+      "iconAccent": "#10B981"
+    },
+    {
+      "id": "firebase",
+      "name": "Firebase",
+      "summary": "Official Firebase agent skills and MCP server for Firestore, Auth, Hosting, Cloud Functions, and security rules.",
+      "description": "Google's official Firebase plugin (firebase/agent-skills) combining agent skills with the local Firebase MCP server (firebase-tools mcp) to manage projects, Firestore schemas, security rules, Auth, and App Hosting.",
+      "category": "cloud-hosting",
+      "capabilities": [
+        "MCP",
+        "Skill"
+      ],
+      "authMode": "none",
+      "authBadge": "免登录 · Node.js",
+      "prerequisiteNote": "包内官方 Firebase 技能安装即生效；内置本地 MCP（npx firebase-tools mcp）依赖本机 Node.js，访问线上 Firebase 项目前请在本机完成 firebase login。",
+      "examplePrompts": [
+        "审计当前项目的 Firestore 安全规则并补齐多租户最小权限校验",
+        "帮我配置 Firebase Auth 登录集成并搭建本地 Emulator 联调环境",
+        "检查这个 Cloud Functions 触发器与 Firebase Hosting 重写路由配置"
+      ],
+      "includedItems": [
+        {
+          "label": "官方本地 MCP 服务",
+          "detail": "内置 firebase-tools mcp，管理 Firebase 项目、Firestore、Auth 与部署状态"
+        },
+        {
+          "label": "官方开发技能集",
+          "detail": "覆盖 Firestore 建模、安全规则审计、Firebase Auth、Functions 与 Hosting 实践"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Firestore & Security Rules",
+          "summary": "检查集合结构、生成并审计 Firestore 与 Storage 安全规则边界。"
+        },
+        {
+          "name": "Projects, Auth & Hosting",
+          "summary": "管理 Firebase 项目配置、身份认证集成与云函数/托管发布流程。"
+        }
+      ],
+      "author": "Google / Firebase",
+      "homepageUrl": "https://firebase.google.com",
+      "repositoryUrl": "https://github.com/firebase/agent-skills",
+      "source": {
+        "kind": "github",
+        "repository": "firebase/agent-skills",
+        "ref": "2b37ae267308d9d608b61ee04de775442c6e6560"
+      },
+      "packageIds": [
+        "firebase",
+        "firebase-agent-skills"
+      ],
+      "iconGlyph": "firebase",
+      "iconAccent": "#FFA000"
+    },
+    {
+      "id": "netlify",
+      "name": "Netlify",
+      "summary": "Build and deploy on Netlify: functions, edge functions, blobs, database, forms, and site management.",
+      "description": "Connect to Netlify's official remote MCP server (https://netlify-mcp.netlify.app/mcp) to create projects, manage deployments, inspect build logs, configure environment variables, and troubleshoot serverless or edge functions.",
+      "category": "cloud-hosting",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "点击添加将连接 Netlify 官方远程 MCP 端点并通过浏览器完成 Netlify 账号 OAuth 授权。",
+      "examplePrompts": [
+        "列出我 Netlify 账号下的站点并查看最近一次构建失败的日志",
+        "帮我检查这个站点的环境变量和重定向规则配置",
+        "创建一个新的 Netlify Edge Function 并核对路由匹配规则"
+      ],
+      "includedItems": [
+        {
+          "label": "标准远程 MCP 服务",
+          "detail": "直连 https://netlify-mcp.netlify.app/mcp，管理站点、部署、环境变量与函数日志"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Sites & Deployments",
+          "summary": "查询站点列表、触发或检查部署状态与详细构建输出日志。"
+        },
+        {
+          "name": "Env Vars & Edge Functions",
+          "summary": "查看与核对项目环境变量、表单、域名及边缘函数配置。"
+        }
+      ],
+      "author": "Netlify",
+      "homepageUrl": "https://www.netlify.com",
+      "repositoryUrl": "https://docs.netlify.com/build/build-with-ai/netlify-mcp-server/",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "netlify",
+        "name": "Netlify",
+        "url": "https://netlify-mcp.netlify.app/mcp"
+      },
+      "packageIds": [
+        "netlify"
+      ],
+      "iconGlyph": "netlify",
+      "iconAccent": "#00C7B7"
+    },
+    {
+      "id": "neon",
+      "name": "Neon",
+      "summary": "Manage Serverless Postgres projects, branches, migrations, and SQL queries via the official Neon MCP server.",
+      "description": "Connect to Neon's official remote MCP server (https://mcp.neon.tech/mcp) to inspect Postgres projects, create isolated database branches for testing, run SQL queries, and safely prepare schema migrations.",
+      "category": "cloud-hosting",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "点击添加将连接 Neon 官方远程 MCP 端点并通过浏览器完成 Neon 账号 OAuth 授权。",
+      "examplePrompts": [
+        "列出我 Neon 账号里的 Postgres 项目与当前分支状态",
+        "创建一个临时数据库分支，测试这份 SQL 迁移脚本有没有锁表或兼容问题",
+        "帮我分析这条慢查询的执行计划并建议合适索引"
+      ],
+      "includedItems": [
+        {
+          "label": "标准远程 MCP 服务",
+          "detail": "直连 https://mcp.neon.tech/mcp，管理 Serverless Postgres 项目、分支与安全迁移"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Branching & Projects",
+          "summary": "列出与创建隔离的数据库分支，在不影响生产库的前提下验证 Schema 变更。"
+        },
+        {
+          "name": "SQL & Migration Helper",
+          "summary": "执行只读排查查询、检查执行计划并生成安全的增量迁移方案。"
+        }
+      ],
+      "author": "Neon",
+      "homepageUrl": "https://neon.tech",
+      "repositoryUrl": "https://neon.tech/docs/ai/neon-mcp-server",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "neon",
+        "name": "Neon",
+        "url": "https://mcp.neon.tech/mcp"
+      },
+      "packageIds": [
+        "neon"
+      ],
+      "iconGlyph": "neon",
+      "iconAccent": "#00E599"
+    },
+    {
+      "id": "render",
+      "name": "Render",
+      "summary": "Deploy and troubleshoot web services, background workers, Postgres databases, and logs via the official Render MCP server.",
+      "description": "Connect to Render's official remote MCP server (https://mcp.render.com/mcp) using a Render API Key stored in the Host encrypted keychain to inspect services, review deploy and runtime logs, query metrics, and manage Postgres databases.",
+      "category": "cloud-hosting",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "api-key",
+      "authBadge": "需访问令牌 (API Key)",
+      "prerequisiteNote": "添加后将配置 Render 官方远程 MCP（Authorization: Bearer）并打开连接窗口，点击「填写密钥」录入一次 Render API Key（仅保存在系统加密凭据库，不会明文落盘）。",
+      "credentialSetup": {
+        "label": "创建 Render API Key",
+        "url": "https://dashboard.render.com/u/settings#api-keys",
+        "hint": "在 Render 账户设置中创建 API Key 后复制 rnd_... 直接粘贴，无需填写 Bearer 前缀。"
+      },
+      "examplePrompts": [
+        "列出我 Render 账号下所有线上服务，检查最近一次构建或运行报错日志",
+        "查看生产 API 服务的 CPU/内存指标趋势并定位高延迟时段",
+        "检查我的 Render Postgres 实例状态与连接参数配置"
+      ],
+      "includedItems": [
+        {
+          "label": "官方远程 MCP 服务",
+          "detail": "直连 https://mcp.render.com/mcp，使用系统安全库托管的 API Key 管理服务、日志与数据库"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Services, Deploys & Logs",
+          "summary": "列出托管服务与部署历史，拉取实时构建与运行日志定位线上异常。"
+        },
+        {
+          "name": "Metrics & Managed Postgres",
+          "summary": "查询服务资源指标、环境变量配置以及托管 Postgres/Key Value 实例状态。"
+        }
+      ],
+      "author": "Render",
+      "homepageUrl": "https://render.com",
+      "repositoryUrl": "https://render.com/docs/mcp-server",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "render",
+        "name": "Render",
+        "url": "https://mcp.render.com/mcp",
+        "authentication": {
+          "type": "header",
+          "headerName": "Authorization",
+          "prefix": "Bearer "
+        }
+      },
+      "packageIds": [
+        "render"
+      ],
+      "iconGlyph": "render",
+      "iconAccent": "#0D0D0D"
+    },
+    {
+      "id": "stripe",
+      "name": "Stripe",
+      "summary": "Official Stripe development plugin with integration skills and the Stripe MCP server.",
+      "description": "Official Stripe development plugin providing payment, billing, and webhook integration skills alongside the Stripe remote MCP server.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "MCP",
+        "Skill"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "连接远程 Stripe MCP 时将引导完成 Stripe OAuth 授权。",
+      "examplePrompts": [
+        "帮我接入 Stripe Checkout 订阅计费并处理续费与取消 Webhook",
+        "核对这段 Webhook 验签和幂等重试逻辑有没有隐患",
+        "帮我把旧版 Charges API 平滑迁移到 PaymentIntents"
+      ],
+      "includedItems": [
+        {
+          "label": "远程 MCP 服务",
+          "detail": "连接 mcp.stripe.com 检索最新计费 API 文档并查看测试环境对象"
+        },
+        {
+          "label": "官方集成技能",
+          "detail": "涵盖 Checkout、订阅生命周期、Webhook 验签与 API 版本升级实践"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Stripe Docs & API Search",
+          "summary": "查询当前 API 版本的支付、订阅、发票和 Connect 集成规范。"
+        },
+        {
+          "name": "Testmode Objects Inspection",
+          "summary": "辅助核对测试环境中的客户、价格方案、支付意图与事件流水。"
+        }
+      ],
+      "author": "Stripe",
+      "homepageUrl": "https://docs.stripe.com",
+      "repositoryUrl": "https://github.com/stripe/ai",
+      "source": {
+        "kind": "github",
+        "repository": "stripe/ai",
+        "subdirectory": "providers/claude/plugin",
+        "ref": "43ac9d1a33de484379ccd7fd9700fc38060667b4"
+      },
+      "packageIds": [
+        "stripe"
+      ],
+      "iconGlyph": "stripe",
+      "iconAccent": "#6366F1"
+    },
+    {
+      "id": "paypal",
+      "name": "PayPal",
+      "summary": "Manage orders, invoices, subscriptions, disputes, and payment integrations via the official PayPal MCP server.",
+      "description": "Connect to PayPal's official remote MCP server (https://mcp.paypal.com/mcp) with browser OAuth sign-in to inspect orders and transactions, draft invoices, review disputes, and assist with Checkout integration.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "点击添加将连接 PayPal 官方远程 MCP 端点（https://mcp.paypal.com/mcp）并引导通过浏览器完成 PayPal 账号 OAuth 授权。",
+      "examplePrompts": [
+        "查询最近 7 天的 PayPal 交易与订单状态并汇总退款异常",
+        "帮我起草一张包含项目明细的 PayPal 发票草稿并核对税率字段",
+        "结合 PayPal Orders v2 API 帮我检查这段服务端下单与回调验签代码"
+      ],
+      "includedItems": [
+        {
+          "label": "官方远程 MCP 服务",
+          "detail": "直连 https://mcp.paypal.com/mcp（OAuth 授权），查询订单、发票、订阅与交易流水"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Orders, Invoices & Transactions",
+          "summary": "查询订单与交易记录，创建与管理客户发票和收款链接。"
+        },
+        {
+          "name": "Subscriptions & Disputes",
+          "summary": "查看订阅计划、账单周期与争议工单上下文，辅助客服与对账排查。"
+        }
+      ],
+      "author": "PayPal",
+      "homepageUrl": "https://developer.paypal.com",
+      "repositoryUrl": "https://mcp.paypal.com",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "paypal",
+        "name": "PayPal",
+        "url": "https://mcp.paypal.com/mcp"
+      },
+      "packageIds": [
+        "paypal"
+      ],
+      "iconGlyph": "paypal",
+      "iconAccent": "#0070BA"
+    },
+    {
+      "id": "sentry",
+      "name": "Sentry",
+      "summary": "Official Sentry plugin for debugging with MCP and skill capabilities.",
+      "description": "Official Sentry plugin to help with production error debugging, issue triage, and root-cause analysis using MCP and skill capabilities.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "MCP",
+        "Skill"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "安装后通过浏览器登录 Sentry 账号即可访问有权限的组织与项目错误记录。",
+      "examplePrompts": [
+        "拉取今天新增报错次数最多的 5 个 Sentry Issue 并归类根因",
+        "结合当前仓库代码分析这个 Sentry 堆栈报错并给出最小修复",
+        "对比最近两个发布版本有没有新引入的异常回归"
+      ],
+      "includedItems": [
+        {
+          "label": "远程 MCP 服务",
+          "detail": "直连 Sentry 组织与项目，读取 Issue 详情、堆栈帧与 Release 记录"
+        },
+        {
+          "label": "故障排查技能",
+          "detail": "将线上报错上下文与本地源码联动，辅助定位根因并验证回归"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Issue & Stacktrace Lookup",
+          "summary": "按项目、环境或 Issue ID 检索完整异常堆栈、面包屑日志与影响用户数。"
+        },
+        {
+          "name": "Release Regression Triage",
+          "summary": "核对版本发布前后的错误率变化，快速定位引入回归的改动范围。"
+        }
+      ],
+      "author": "Sentry",
+      "homepageUrl": "https://sentry.io",
+      "repositoryUrl": "https://github.com/getsentry/plugin-claude",
+      "source": {
+        "kind": "github",
+        "repository": "getsentry/plugin-claude",
+        "ref": "d2388177a1d6b2726d55befcb829908bda149ed8"
+      },
+      "packageIds": [
+        "sentry"
+      ],
+      "iconGlyph": "sentry",
+      "iconAccent": "#7C3AED"
+    },
+    {
+      "id": "posthog",
+      "name": "PostHog",
+      "summary": "Query product analytics, funnels, feature flags, experiments, and error tracking via the official PostHog MCP server.",
+      "description": "Connect to PostHog's official remote MCP server (https://mcp.posthog.com/mcp) to run HogQL analytics queries, inspect funnels and retention insights, manage feature flags, and review production errors.",
+      "category": "coding-dev-tools",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "点击添加将连接 PostHog 官方远程 MCP 端点并通过浏览器完成 PostHog 账号 OAuth 授权。",
+      "examplePrompts": [
+        "查一下过去 7 天新用户注册到首次核心操作完成的转化漏斗数据",
+        "列出当前项目里开启中的 Feature Flags 并核对灰度百分比",
+        "拉取最近新增频率最高的几条前端错误事件并结合代码定位原因"
+      ],
+      "includedItems": [
+        {
+          "label": "标准远程 MCP 服务",
+          "detail": "直连 https://mcp.posthog.com/mcp，查询埋点分析、漏斗、Feature Flag 与错误追踪"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Insights & HogQL Queries",
+          "summary": "按事件、时间窗与属性运行产品分析查询，直接得出留存与漏斗结论。"
+        },
+        {
+          "name": "Feature Flags & Experiments",
+          "summary": "查看与管理灰度开关配置、A/B 实验分组与发布影响。"
+        }
+      ],
+      "author": "PostHog",
+      "homepageUrl": "https://posthog.com",
+      "repositoryUrl": "https://posthog.com/docs/model-context-protocol",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "posthog",
+        "name": "PostHog",
+        "url": "https://mcp.posthog.com/mcp"
+      },
+      "packageIds": [
+        "posthog"
+      ],
+      "iconGlyph": "posthog",
+      "iconAccent": "#F54E00"
+    },
+    {
+      "id": "anthropic-skills",
+      "name": "Anthropic Skills",
+      "summary": "Official Apache-2.0 Agent Skills from Anthropic for PDF/Word/PPT/Excel document processing, frontend design, and web testing.",
+      "description": "Anthropic's official open-source Agent Skills repository (anthropics/skills, Apache 2.0) bundling production document workflows (PDF, DOCX, PPTX, XLSX), frontend design craft, doc co-authoring, MCP server building, and webapp testing.",
+      "category": "productivity-collab",
+      "capabilities": [
+        "Skill"
+      ],
+      "authMode": "none",
+      "authBadge": "即装即用",
+      "prerequisiteNote": "官方 Apache-2.0 开源技能合集，安装后按任务自动按需激活，无需账号登录。文档生成与编辑技能（PDF/DOCX/PPTX/XLSX）在执行格式转换脚本时依赖本机 Python 或 Node.js 环境。",
+      "examplePrompts": [
+        "帮我把这份 Markdown 方案整理成排版精致的 Word (.docx) 或 PowerPoint (.pptx) 汇报文档",
+        "提取这份 PDF 里的表格数据并生成带公式汇总的 Excel (.xlsx) 工作簿",
+        "按 frontend-design 技能重做这个落地页，去掉模板感并建立鲜明的视觉层次"
+      ],
+      "includedItems": [
+        {
+          "label": "办公文档处理技能套件",
+          "detail": "内置 PDF、Word (.docx)、PowerPoint (.pptx) 与 Excel (.xlsx) 的创建、解析、排版与校验流程"
+        },
+        {
+          "label": "前端设计与工程技能集",
+          "detail": "涵盖 frontend-design、doc-coauthoring、canvas-design、mcp-builder 与 webapp-testing 等官方技能"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "docx / pdf / pptx / xlsx",
+          "summary": "系统化生成、编辑、提取表格与表单，并核查 Office 与 PDF 文档的排版质量。"
+        },
+        {
+          "name": "frontend-design & webapp-testing",
+          "summary": "提升前端界面设计辨识度与排版质感，并配合自动化脚本验收交互细节。"
+        }
+      ],
+      "author": "Anthropic",
+      "homepageUrl": "https://agentskills.io",
+      "repositoryUrl": "https://github.com/anthropics/skills",
+      "source": {
+        "kind": "github",
+        "repository": "anthropics/skills",
+        "ref": "c82f95bc9d46711013adb11f692bcd915f559ce0"
+      },
+      "packageIds": [
+        "anthropics.skills",
+        "anthropic-skills",
+        "anthropic-agent-skills"
+      ],
+      "iconGlyph": "anthropic",
+      "iconAccent": "#D97757"
+    },
+    {
+      "id": "atlassian",
+      "name": "Atlassian",
+      "summary": "Access Jira issues and Confluence pages directly via the official Atlassian Rovo MCP server.",
+      "description": "Connect to Atlassian's official remote MCP server (https://mcp.atlassian.com/v1/mcp) to search and summarize Jira issues and Confluence docs, create or update tickets, and link engineering context with team knowledge.",
+      "category": "productivity-collab",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "点击添加将连接 Atlassian 官方远程 MCP 端点并通过浏览器完成 Atlassian 账号 OAuth 授权。",
+      "examplePrompts": [
+        "列出当前 Sprint 里分配给我的未关闭 Jira Issue 并按优先级汇总",
+        "在 Confluence 里搜索认证模块的设计文档，对照当前代码核对实现细节",
+        "根据本次修复内容生成一份 Jira 缺陷单评论并更新对应状态"
+      ],
+      "includedItems": [
+        {
+          "label": "标准远程 MCP 服务",
+          "detail": "直连 https://mcp.atlassian.com/v1/mcp，读写授权站点内的 Jira 与 Confluence 内容"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Jira Issues & Sprint Triage",
+          "summary": "使用 JQL 或关键词搜索任务与缺陷单，创建子任务并同步开发进展。"
+        },
+        {
+          "name": "Confluence Search & Docs",
+          "summary": "检索并读取团队 PRD、技术方案与运行手册，辅助编码与评审。"
+        }
+      ],
+      "author": "Atlassian",
+      "homepageUrl": "https://www.atlassian.com",
+      "repositoryUrl": "https://support.atlassian.com/atlassian-rovo-mcp-server/",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "atlassian",
+        "name": "Atlassian",
+        "url": "https://mcp.atlassian.com/v1/mcp"
+      },
+      "packageIds": [
+        "atlassian"
+      ],
+      "iconGlyph": "atlassian",
+      "iconAccent": "#0052CC"
+    },
+    {
+      "id": "linear",
+      "name": "Linear",
+      "summary": "Connect to Linear's official remote MCP server to find, create, and update issues, projects, and comments.",
+      "description": "Connect directly to Linear's hosted Streamable HTTP MCP server (https://mcp.linear.app/mcp) to search, create, and update issues, projects, cycles, and comments.",
+      "category": "productivity-collab",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "点击添加将直接写入 Linear 标准远程 MCP 地址并引导通过浏览器完成 OAuth 授权。",
+      "examplePrompts": [
+        "列出当前迭代周期里分配给我的高优先级 Linear Issue",
+        "根据这个需求文档在 Linear 里拆成可执行的子任务",
+        "把这个 Bug 修复的改动总结同步评论到对应的 Linear 单里"
+      ],
+      "includedItems": [
+        {
+          "label": "标准远程 MCP 服务",
+          "detail": "直连 Linear 官方托管的 https://mcp.linear.app/mcp，读写 Issue、Project、Cycle 与评论"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Issue Search & Triage",
+          "summary": "按负责人、状态、标签与迭代周期检索 Issue 详情与关联上下文。"
+        },
+        {
+          "name": "Create & Update Issues",
+          "summary": "在开发流中直接拆分子任务、更新状态并记录实现摘要。"
+        }
+      ],
+      "author": "Linear",
+      "homepageUrl": "https://linear.app/docs/mcp",
+      "repositoryUrl": "https://linear.app/docs/mcp",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "linear",
+        "name": "Linear",
+        "url": "https://mcp.linear.app/mcp"
+      },
+      "packageIds": [
+        "linear"
+      ],
+      "iconGlyph": "linear",
+      "iconAccent": "#4F46E5"
+    },
+    {
+      "id": "notion",
+      "name": "Notion",
+      "summary": "Notion Skills and Notion MCP server for searching and updating workspace pages and databases.",
+      "description": "Official Notion Skills and Notion MCP server to search workspace knowledge, read pages, and create or update structured Notion databases.",
+      "category": "productivity-collab",
+      "capabilities": [
+        "MCP",
+        "Skill"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "访问工作区页面前需在浏览器中完成 Notion 账号及页面范围授权。",
+      "examplePrompts": [
+        "在我的 Notion 知识库里搜一下上周的产品评审纪要并总结待办",
+        "读取这份技术方案文档，对照当前代码检查还有哪些未实现项",
+        "把今天完成的接口变更整理成结构化条目写入 Notion 数据库"
+      ],
+      "includedItems": [
+        {
+          "label": "远程 MCP 服务",
+          "detail": "检索授权范围内的 Notion 页面、块内容与结构化数据库条目"
+        },
+        {
+          "label": "知识库协同技能",
+          "detail": "内置文档检索、会议纪要整理与数据库规范写入流程"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Workspace Search & Read",
+          "summary": "跨页面与数据库检索方案文档、会议记录与团队规范，读取完整结构内容。"
+        },
+        {
+          "name": "Page & Database Updates",
+          "summary": "按既有模板创建或追加页面、更新数据库属性与任务记录。"
+        }
+      ],
+      "author": "Notion Labs",
+      "homepageUrl": "https://www.notion.so",
+      "repositoryUrl": "https://github.com/makenotion/claude-code-notion-plugin",
+      "source": {
+        "kind": "github",
+        "repository": "makenotion/claude-code-notion-plugin",
+        "ref": "8d1057e90ecb0cc69e2ac48b1680093b3dbe7f6f"
+      },
+      "packageIds": [
+        "notion",
+        "Notion"
+      ],
+      "iconGlyph": "notion",
+      "iconAccent": "#3F3F46"
+    },
+    {
+      "id": "airtable",
+      "name": "Airtable",
+      "summary": "Query bases, create or update structured table records, and inspect schemas via the official Airtable MCP server.",
+      "description": "Connect to Airtable's official remote MCP server (https://mcp.airtable.com/mcp) with browser OAuth sign-in to explore workspaces and bases, query or update records, manage schemas, and collaborate on structured operational tables.",
+      "category": "productivity-collab",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "点击添加将连接 Airtable 官方远程 MCP 端点（https://mcp.airtable.com/mcp）并引导通过浏览器完成 Airtable 账号与目标 Base 范围授权。",
+      "examplePrompts": [
+        "列出我授权的 Airtable Bases，查看产品需求表的字段结构与高优先级条目",
+        "把这份客户反馈汇总整理成结构化记录写入对应的 Airtable 数据表",
+        "筛选本周状态为 Blocked 的任务记录并按负责人分组汇报"
+      ],
+      "includedItems": [
+        {
+          "label": "官方远程 MCP 服务",
+          "detail": "直连 https://mcp.airtable.com/mcp（OAuth 授权），读写 Airtable 多维表格、字段结构与记录评论"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Bases & Schema Discovery",
+          "summary": "列出授权工作区下的 Base、数据表与字段类型定义，准确对齐数据结构。"
+        },
+        {
+          "name": "Records Query & Mutation",
+          "summary": "按条件检索、批量新增或更新结构化记录与关联评论。"
+        }
+      ],
+      "author": "Airtable",
+      "homepageUrl": "https://airtable.com",
+      "repositoryUrl": "https://support.airtable.com/docs/airtable-mcp",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "airtable",
+        "name": "Airtable",
+        "url": "https://mcp.airtable.com/mcp"
+      },
+      "packageIds": [
+        "airtable"
+      ],
+      "iconGlyph": "airtable",
+      "iconAccent": "#18BFFF"
+    },
+    {
+      "id": "zapier",
+      "name": "Zapier",
+      "summary": "Connect to 8,000+ apps and 30,000+ automated actions (Gmail, Slack, Calendar, CRMs, and more) via Zapier MCP.",
+      "description": "Connect to Zapier's official remote MCP server (https://mcp.zapier.com/api/v1/connect) with browser OAuth sign-in to expose your curated Zapier actions across Gmail, Slack, Google Calendar, HubSpot, Salesforce, and thousands of SaaS apps.",
+      "category": "productivity-collab",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "点击添加将连接 Zapier 官方远程 MCP 端点（https://mcp.zapier.com/api/v1/connect）并引导通过浏览器完成 Zapier OAuth 授权；在 mcp.zapier.com 勾选要开放给 AI 的应用动作即可。",
+      "examplePrompts": [
+        "通过 Zapier 查看我今天未读的重要邮件并把关键待办同步到任务列表",
+        "把这份版本发布公告通过 Zapier 转发到指定 Slack 频道并更新 CRM 备注",
+        "检查我在 Zapier MCP 里已启用的自动化动作，帮我串起一条跨应用工作流"
+      ],
+      "includedItems": [
+        {
+          "label": "官方远程 MCP 桥接服务",
+          "detail": "直连 https://mcp.zapier.com/api/v1/connect（OAuth 授权），按需调用你在 Zapier 开放的跨应用动作"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Cross-App Actions Bridge",
+          "summary": "统一调用在 Zapier 授权开放的 8,000+ 外部应用动作（邮件、日历、Slack、CRM 等）。"
+        },
+        {
+          "name": "Scoped Tool Governance",
+          "summary": "可在 Zapier 控制台精细控制每个应用的读写动作开关，按需授权更安全。"
+        }
+      ],
+      "author": "Zapier",
+      "homepageUrl": "https://zapier.com/mcp",
+      "repositoryUrl": "https://mcp.zapier.com",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "zapier",
+        "name": "Zapier",
+        "url": "https://mcp.zapier.com/api/v1/connect"
+      },
+      "packageIds": [
+        "zapier"
+      ],
+      "iconGlyph": "zapier",
+      "iconAccent": "#FF4F00"
+    },
+    {
+      "id": "clickup",
+      "name": "ClickUp",
+      "summary": "Connect to your ClickUp workspace to manage tasks, docs, time tracking, and team workflows.",
+      "description": "Connect to ClickUp's official remote MCP server (https://mcp.clickup.com/mcp) to search tasks and docs, create or update assignments, inspect workspace lists, and coordinate project delivery.",
+      "category": "productivity-collab",
+      "capabilities": [
+        "MCP"
+      ],
+      "authMode": "oauth",
+      "authBadge": "OAuth 登录",
+      "prerequisiteNote": "点击添加将连接 ClickUp 官方远程 MCP 端点并通过浏览器完成 ClickUp 账号 OAuth 授权。",
+      "examplePrompts": [
+        "查看我本周在 ClickUp 里即将到期的任务并按紧急程度排序",
+        "把这份上线清单拆解成 ClickUp 任务并挂到对应列表下",
+        "总结这个任务评论区里的最新决策并更新任务状态"
+      ],
+      "includedItems": [
+        {
+          "label": "标准远程 MCP 服务",
+          "detail": "直连 https://mcp.clickup.com/mcp，读写 ClickUp 任务、文档、列表与评论"
+        }
+      ],
+      "highlightedTools": [
+        {
+          "name": "Tasks & Lists Management",
+          "summary": "按空间、文件夹与列表检索任务，快速新建、分配负责人与更新状态。"
+        },
+        {
+          "name": "Docs & Comments Context",
+          "summary": "读取任务讨论与工作区文档，将协作上下文直接带入当前会话。"
+        }
+      ],
+      "author": "ClickUp",
+      "homepageUrl": "https://clickup.com",
+      "repositoryUrl": "https://help.clickup.com/hc/en-us/articles/33335772678423-What-is-ClickUp-MCP",
+      "source": {
+        "kind": "mcp-http",
+        "serverKey": "clickup",
+        "name": "ClickUp",
+        "url": "https://mcp.clickup.com/mcp"
+      },
+      "packageIds": [
+        "clickup"
+      ],
+      "iconGlyph": "clickup",
+      "iconAccent": "#7B68EE"
+    }
+  ]
+}

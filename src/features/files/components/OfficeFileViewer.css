@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.office-viewer__body { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.office-viewer__loading, .office-viewer__empty { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 40px 20px; color: var(--text-tertiary); font-size: 13px; }
+.office-viewer__error { padding: 12px 18px; color: var(--danger); background: var(--danger-soft); font-size: 12px; overflow-wrap: anywhere; }
+.office-sheet__scroll { flex: 1; min-height: 0; overflow: auto; background: var(--surface-1); }
+.office-sheet { border-collapse: collapse; table-layout: fixed; font-size: 12px; color: var(--text-primary); }
+.office-sheet th, .office-sheet td { box-sizing: border-box; height: 26px; border: 1px solid var(--border-subtle); padding: 0 8px; }
+.office-sheet thead th { background: var(--surface-2); color: var(--text-tertiary); text-align: center; font-weight: 400; height: 26px; }
+.office-sheet .office-sheet__corner, .office-sheet .office-sheet__row-number { width: 34px; padding: 0 3px; text-align: center; color: var(--text-faint); background: var(--surface-2); font-size: 11px; font-weight: 400; user-select: none; }
+.office-sheet td { cursor: cell; outline: none; user-select: none; }
+.office-sheet td > span { display: block; line-height: 24px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.office-sheet td.is-numeric { text-align: right; font-family: var(--font-mono, monospace); }
+.office-sheet td.is-first-row { font-weight: 600; background: var(--surface-2); }
+.office-sheet td.is-selected { background: var(--accent-soft); }
+.office-sheet td:focus-visible { outline: 1px solid var(--text-tertiary); outline-offset: -1px; }
+.office-sheet__pages { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 2px 8px; border-top: 1px solid var(--border-subtle); background: var(--surface-1); color: var(--text-tertiary); font-size: 11px; }
+.office-sheet__pages button { border: 0; padding: 3px 4px; border-radius: 3px; background: transparent; color: var(--text-secondary); cursor: pointer; white-space: nowrap; }
+.office-sheet__pages button:hover { background: var(--hover); }
+.office-sheet__pages button:disabled { color: var(--text-faint); cursor: default; }
+.office-sheet__pages-spacer { flex: 1; }
+.office-sheet__tabs { display: flex; min-height: 30px; overflow-x: auto; border-top: 1px solid var(--border-subtle); background: var(--surface-1); padding: 0 4px; }
+.office-sheet__tabs button { flex: none; border: 0; padding: 0 12px; background: transparent; color: var(--text-secondary); font-size: 12px; cursor: pointer; }
+.office-sheet__tabs button[aria-selected="true"] { color: var(--text-primary); background: var(--selected); box-shadow: inset 0 -2px var(--accent); }
+.office-document__scroll { flex: 1; min-height: 0; overflow: auto; background: var(--file-viewer-bg, var(--surface-1)); }
+.office-document img { display: block; max-width: 100%; height: auto; margin: 10px 0; }
+.office-document__missing-image { display: inline-flex; gap: 5px; align-items: center; color: var(--text-tertiary); border: 1px solid var(--border-subtle); padding: 6px 8px; font-size: 12px; }
+.office-document__warnings { margin: 0 24px 20px; padding: 8px; color: var(--text-tertiary); font-size: 11px; border-top: 1px solid var(--border-subtle); }
+.office-document__warnings summary { cursor: pointer; }
+.office-slides { flex: 1; min-height: 0; overflow: auto; padding: 20px; background: var(--file-viewer-bg, var(--surface-2)); }
+.office-slides > section { max-width: 360px; margin: 0 auto 14px; }
+.office-slide { position: relative; display: flex; width: 100%; align-items: center; justify-content: center; padding: 28px; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--surface-1); color: var(--text-secondary); cursor: pointer; }
+.office-slide small { position: absolute; left: 10px; top: 8px; color: var(--text-faint); font-size: 11px; }
+.office-slide strong { font-size: 14px; font-weight: 500; text-align: center; overflow-wrap: anywhere; }
+.office-slide[aria-expanded="true"] { border-color: var(--accent); }
+.office-slide__text { padding: 12px 4px; color: var(--text-primary); font-size: 13px; line-height: 1.7; user-select: text; }
+.office-slide__text p { margin: 0 0 8px; white-space: pre-wrap; }

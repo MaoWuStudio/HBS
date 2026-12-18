@@ -1,0 +1,50 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "template.minimal-theme",
+  "version": "0.1.0",
+  "description": "免构建主题扩展最小模板",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "青岚主题模板",
+      "i18n": {
+        "en-US": {
+          "displayName": "Mist Teal Theme Template",
+          "description": "Minimal no-build theme extension template",
+          "themes.mist-light.label": "Mist Teal (Light)",
+          "themes.mist-dark.label": "Mist Teal (Dark)"
+        }
+      },
+      "contributes": {
+        "themes": [
+          {
+            "id": "mist-light",
+            "label": "青岚（浅色）",
+            "baseTheme": "light",
+            "tokens": {
+              "--app-bg": "#F2F6F5",
+              "--surface-1": "#FAFDFC",
+              "--surface-2": "#E7EFED",
+              "--accent": "#0F766E",
+              "--accent-hover": "#115E59",
+              "--accent-contrast": "#FFFFFF"
+            }
+          },
+          {
+            "id": "mist-dark",
+            "label": "青岚（深色）",
+            "baseTheme": "dark",
+            "tokens": {
+              "--app-bg": "#111918",
+              "--surface-1": "#172221",
+              "--surface-2": "#1F2D2B",
+              "--accent": "#5EEAD4",
+              "--accent-hover": "#99F6E4",
+              "--accent-contrast": "#0F1716"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

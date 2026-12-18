@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: MPL-2.0
+import { BrowserWindow, Menu, screen, type Display, type NativeImage } from 'electron'
+
+const OPEN_WORKBENCH = 'hbs-assistant://open'
+
+/** A desktop launcher has no preload, IPC, workspace state, or model connection. */
+export function createFloatingAssistantController(input: {
+  openWorkbench: () => void
+  disable: () => void
+  icon: () => NativeImage | null
+  displayScale?: (display: Display) => number
+}) {
+  let window: BrowserWindow | null = null
+  let closing = false
+  let currentScale = 1
+  let position: { x: number; y: number } | null = null
+  const dispose = () => {
+    closing = true
+    const current = window
+    window = null
+    if (current && !current.isDestroyed()) current.destroy()
+    closing = false
+  }
+  const sync = (enabled: boolean) => {
+    if (!enabled) { dispose(); return }
+    const display = screen.getDisplayNearestPoint(position ?? screen.getCursorScreenPoint())
+    const scale = input.displayScale?.(display) ?? 1
+    if (window && !window.isDestroyed()) {
+      if (scale === currentScale) return
+      dispose()
+    }
+    currentScale = scale
+    const bounds = display.workArea
+    const icon = input.icon()
+    const size = Math.round(56 * scale)
+    const launcher = new BrowserWindow({
+      width: size, height: size, minWidth: size, minHeight: size, maxWidth: size, maxHeight: size,
+      x: Math.max(bounds.x, Math.min(position?.x ?? bounds.x + bounds.width - Math.round(80 * scale), bounds.x + bounds.width - size)),
+      y: Math.max(bounds.y, Math.min(position?.y ?? bounds.y + bounds.height - Math.round(96 * scale), bounds.y + bounds.height - size)),
+      title: '鸿宝书 · 悬浮助手', frame: false, transparent: true, resizable: false, maximizable: false,
+      alwaysOnTop: true, skipTaskbar: true, show: false, ...(icon ? { icon } : {}),
+      webPreferences: { zoomFactor: scale, contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+    })
+    window = launcher
+    launcher.webContents.setWindowOpenHandler(({ url }) => { if (url === OPEN_WORKBENCH) input.openWorkbench(); return { action: 'deny' } })
+    launcher.webContents.on('will-navigate', (event) => event.preventDefault())
+    launcher.webContents.on('context-menu', () => Menu.buildFromTemplate([
+      { label: '打开鸿宝书', click: input.openWorkbench },
+      { label: '关闭悬浮助手', click: input.disable },
+    ]).popup({ window: launcher }))
+    launcher.once('ready-to-show', () => { if (!launcher.isDestroyed() && window === launcher) launcher.showInactive() })
+    launcher.on('move', () => { const [x, y] = launcher.getPosition(); position = { x, y } })
+    launcher.on('closed', () => { if (window === launcher) { window = null; if (!closing) input.disable() } })
+    const graphic = icon ? `<img alt="" src="${icon.toDataURL()}" />` : '<span aria-hidden="true">鸿</span>'
+    const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><title>鸿宝书 · 悬浮助手</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}body{box-sizing:border-box;padding:6px;-webkit-app-region:drag}a{width:44px;height:44px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;border:1px solid #EAECF1;border-radius:12px;background:#fff;box-shadow:0 2px 8px #0f17241a;color:#1B1F26;text-decoration:none;font:600 20px 'Segoe UI',sans-serif;-webkit-app-region:no-drag}a:hover{background:#F1F2F6}a:focus-visible{outline:2px solid #007AFF;outline-offset:-3px}img{width:30px;height:30px;pointer-events:none}</style><a href="${OPEN_WORKBENCH}" target="_blank" role="button" aria-label="打开鸿宝书" title="打开鸿宝书 · 拖动边缘移动 · 右键关闭">${graphic}</a></html>`
+    void launcher.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch((error) => console.error('[FloatingAssistant] Launcher failed to load:', error))
+  }
+  return { sync, dispose, refreshScale() { if (window && !window.isDestroyed()) sync(true) } }
+}

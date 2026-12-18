@@ -1,0 +1,30 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "template.review",
+  "version": "1.0.0",
+  "description": "在会话开始时提供审阅约定，可选记录本机 Git 版本",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "审阅约定",
+      "contributes": {
+        "hooks": [
+          {
+            "id": "review-context",
+            "name": "审阅约定",
+            "event": "SessionStart",
+            "type": "prompt",
+            "prompt": "审阅变更时，请为每条发现附上文件位置和验证依据。"
+          },
+          {
+            "id": "git-version",
+            "name": "记录本机 Git 版本",
+            "event": "SessionStart",
+            "type": "command",
+            "command": "git --version"
+          }
+        ]
+      }
+    }
+  }
+}

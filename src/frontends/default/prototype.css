@@ -1,0 +1,52 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+@import './formControls.css';
+
+/* The palette is owned by variables.css. The startup canvas and body portals
+   inherit the same tokens as the source-converted workbench surfaces. */
+html,body,#root{margin:0;padding:0;height:100%;background-color:var(--app-bg);background-image:var(--texture);color:var(--text-primary);-webkit-font-smoothing:antialiased;}
+[data-hbs-theme]{background-color:var(--app-bg);background-image:var(--texture);}
+a{color:var(--accent);text-decoration:none;}
+a:hover{color:var(--accent-hover);text-decoration:underline;}
+::selection{background:var(--accent-soft);}
+*{box-sizing:border-box;}
+*::-webkit-scrollbar{width:10px;height:10px;}
+*::-webkit-scrollbar-thumb{background:var(--scrollbar);border-radius:6px;border:3px solid transparent;background-clip:content-box;}
+*:hover::-webkit-scrollbar-thumb{background:var(--scrollbar);background-clip:content-box;}
+*::-webkit-scrollbar-thumb:hover{background:var(--scrollbar-strong);background-clip:content-box;}
+*::-webkit-scrollbar-track{background:transparent;}
+.hbs-anim, .hbs-anim *{transition:background-color 180ms ease,color 180ms ease,border-color 180ms ease;}
+.hbs-block .hbs-handle{opacity:0;transition:opacity 120ms ease;}
+[contenteditable][data-placeholder]:empty::before{content:attr(data-placeholder);color:var(--text-faint);pointer-events:none;}
+.hbs-block:hover .hbs-handle{opacity:1 !important;}
+.hbs-row .hbs-rowact{opacity:0;transition:opacity 120ms ease;}
+.hbs-row:hover .hbs-rowact,.hbs-row:focus-within .hbs-rowact{opacity:1;}
+.hbs-row .hbs-chipx{width:0;margin-left:0;opacity:0;overflow:hidden;transition:width 120ms ease,margin-left 120ms ease,opacity 120ms ease;}
+.hbs-row:hover .hbs-chipx,.hbs-row:focus-within .hbs-chipx{width:14px;margin-left:4px;opacity:1;}
+.hbs-block:hover [data-reveal="row"]{opacity:1 !important;}
+.hbs-block [data-reveal="hint"]{opacity:0;}
+.hbs-block:hover [data-reveal="hint"]{opacity:1 !important;}
+[data-grip] svg{fill:var(--text-faint);}
+.hbs-block:hover [data-grip] svg{fill:var(--text-tertiary);}
+@keyframes hbsSpin{to{transform:rotate(360deg);}}
+@keyframes hbsShimmer{0%{background-position:200% 0;}100%{background-position:-200% 0;}}
+@keyframes hbsBlink{0%,100%{opacity:1;}50%{opacity:0.2;}}
+@keyframes hbsFlash{0%{background:var(--accent-soft);}100%{background:transparent;}}
+[data-hbs-flash="1"]{animation:hbsFlash 1200ms ease;border-radius:12px;}
+/* 行内子组件的安装位：它的宿主 div 默认是块级，放进段落会断行——只能在这里改（内联样式拿不到它） */
+.sc-host[data-sc-name="鸿宝书 文件链接"]{display:inline-flex;vertical-align:-2px;max-width:100%;}
+/* 消息工具条：默认藏着，整条消息（用户 turn / 助手回复）悬停才出；always 那条常显。
+   它的宕主 div 拿不到内联 :hover，所以只能写在这里 */
+[data-hbs-bar="hover"]{opacity:0;transition:opacity 120ms ease;}
+[data-hbs-turn]:hover [data-hbs-bar="hover"],[data-hbs-reply]:hover [data-hbs-bar="hover"],[data-hbs-bar="hover"]:focus-within,[data-hbs-bar="hover"]:has([data-copied]){opacity:1;}
+@media (hover: none){[data-hbs-bar="hover"]{opacity:1;}}
+[data-copied],[data-copied]:hover{color:var(--success) !important;}
+.hbs-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0;}
+button{margin:0;padding:0;border:0;background:transparent;color:inherit;font-family:inherit;font-size:inherit;font-weight:inherit;font-style:inherit;line-height:inherit;letter-spacing:inherit;white-space:inherit;text-align:inherit;align-items:normal;overflow:visible;cursor:pointer;-webkit-appearance:none;appearance:none;}
+button::-moz-focus-inner{border:0;padding:0;}
+.hbs-focusable:focus-visible,button:focus-visible,[role="button"]:focus-visible,[role="link"]:focus-visible,a:focus-visible{outline:1px solid color-mix(in srgb,var(--text-tertiary) 40%,transparent);outline-offset:1px;}
+textarea{font-family:inherit;}
+textarea::placeholder,input::placeholder{color:var(--text-faint);}
+.hbs-transcript-page-edge{display:flex;justify-content:center;padding:8px 0;color:var(--text-secondary);font-size:12px;}
+.hbs-transcript-page-edge button{padding:4px 10px;border-radius:6px;}
+.hbs-transcript-page-edge button:hover{background:var(--accent-soft);color:var(--accent);}
+.hbs-transcript-page-edge button:disabled{opacity:.45;cursor:default;}

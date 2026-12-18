@@ -1,0 +1,17 @@
+<main>
+  <header><span class="eyebrow">CONTEXT STUDIO</span><h1>为这段对话留出空间</h1><p id="scope">正在连接会话…</p></header>
+  <section class="metrics" aria-label="上下文信息">
+    <article><span>模型容量</span><strong id="capacity">—</strong><small id="model">—</small></article>
+    <article><span>下一轮预算</span><strong id="effective">—</strong><small>tokens · 从下一轮开始生效</small></article>
+  </section>
+  <form id="policy-form">
+    <h2>输入预算</h2>
+    <label class="automatic"><input id="automatic" type="checkbox" checked>跟随模型容量</label>
+    <label for="budget">自定义 tokens</label><input id="budget" type="number" min="1" step="1" disabled placeholder="例如 128000">
+    <p class="hint">这项设置仅影响绑定的会话，不会改变模型容量或中断当前回答。</p>
+    <footer><button id="refresh" type="button">刷新</button><button type="submit" class="primary">应用预算</button></footer>
+  </form>
+  <p id="status" role="status" aria-live="polite"></p>
+</main>
+<link rel="stylesheet" href="app.css">
+<script src="app.js"></script>

@@ -1,0 +1,10 @@
+{
+  "displayName": "Browser-Steuerung",
+  "description": "Steuert den integrierten Browser und den Headless-Browser mit Live-Tab- und Aktionsstatus.",
+  "skillPresentation.browser-control.displayName": "Browser-Steuerung",
+  "apps.activity.title": "Browser-Aktivität",
+  "settings.showControlOverlay.label": "Leuchtrahmen und Cursor bei gesteuerten Tabs anzeigen",
+  "settings.showControlOverlay.description": "Zeichnet während der Agentensteuerung einen sanften Leuchtrahmen und Cursor um integrierte Browser-Tabs.",
+  "settings.lockControlledTabInput.label": "Eingaben auf gesteuerten Tabs schützen und sperren",
+  "settings.lockControlledTabInput.description": "Blockiert versehentliche Klicks und Eingaben während der Steuerung; entsperrt automatisch bei Pause, Esc, Anmelde-/Bestätigungsdialogen oder Rundenende."
+}

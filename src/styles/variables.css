@@ -1,0 +1,347 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* HBS semantic theme tokens, with the accepted r54 light palette.
+ * ThemeProvider resolves system preference; extension themes override individual tokens.
+ */
+
+:root,
+[data-hbs-theme="light"] {
+  color-scheme: light;
+  --app-bg: #F8F7F4;
+  --surface-1: #FFFFFF;
+  --surface-2: #F2F0EC;
+  --surface-elevated: #FFFFFF;
+  --text-primary: #211F1C;
+  --text-secondary: #56524B;
+  --text-tertiary: #8A857B;
+  --text-faint: #BBB5AB;
+  --border-subtle: #ECE8E1;
+  --border-strong: #DCD6CC;
+  --hover: rgba(90,72,45,0.05);
+  --selected: rgba(90,72,45,0.075);
+  --accent: #B0542F;
+  --accent-hover: #9A4726;
+  --accent-soft: rgba(176,84,47,0.10);
+  --accent-contrast: #FFFFFF;
+  --accent-glow: rgba(176,84,47,0.22);
+  --success: #34C759;
+  --success-soft: rgba(52,199,89,0.10);
+  --warning: #FF9500;
+  --warning-text: #9A6200;
+  --warning-soft: rgba(255,149,0,0.09);
+  --danger: #FF3B30;
+  --danger-soft: rgba(255,59,48,0.10);
+  --bubble: rgba(90,72,45,0.05);
+  --code-bg: rgba(90,72,45,0.04);
+  --shadow: 0 2px 10px rgba(60,46,28,0.06);
+  --shadow-pop: 0 8px 24px rgba(60,46,28,0.12);
+  --shadow-float: 0 16px 48px rgba(60,46,28,0.18);
+  --focus-ring: rgba(176,84,47,0.14);
+  --focus-border: rgba(176,84,47,0.55);
+  --scrollbar: rgba(90,72,45,0.08);
+  --scrollbar-strong: rgba(90,72,45,0.22);
+  --disabled: #CFC9BE;
+  --brand-bg: linear-gradient(135deg,#C8703F,#A6482A);
+  --texture: none;
+}
+
+[data-hbs-theme="dark"] {
+  color-scheme: dark;
+  --app-bg: #181818;
+  --surface-1: #1F1F1F;
+  --surface-2: #262626;
+  --surface-elevated: #2A2A2A;
+  --text-primary: #ECECEC;
+  --text-secondary: #B4B4B4;
+  --text-tertiary: #8A8A8A;
+  --text-faint: #5E5E5E;
+  --border-subtle: #2C2C2C;
+  --border-strong: #3A3A3A;
+  --hover: rgba(255,255,255,0.05);
+  --selected: rgba(255,255,255,0.08);
+  --accent: #D97A4E;
+  --accent-hover: #E58E65;
+  --accent-soft: rgba(217,122,78,0.14);
+  --accent-contrast: #141414;
+  --accent-glow: rgba(217,122,78,0.20);
+  --success: #6CB98A;
+  --success-soft: rgba(108,185,138,0.12);
+  --warning: #D4A65A;
+  --warning-text: #DDB46E;
+  --warning-soft: rgba(212,166,90,0.12);
+  --danger: #E07A72;
+  --danger-soft: rgba(224,122,114,0.13);
+  --bubble: rgba(255,255,255,0.06);
+  --code-bg: rgba(255,255,255,0.04);
+  --shadow: 0 2px 10px rgba(0,0,0,0.30);
+  --shadow-pop: 0 10px 28px rgba(0,0,0,0.42);
+  --shadow-float: 0 18px 48px rgba(0,0,0,0.50);
+  --focus-ring: rgba(217,122,78,0.18);
+  --focus-border: rgba(217,122,78,0.55);
+  --scrollbar: rgba(255,255,255,0.07);
+  --scrollbar-strong: rgba(255,255,255,0.20);
+  --disabled: #444444;
+  --brand-bg: linear-gradient(135deg,#E2885C,#B85B33);
+  --texture: none;
+}
+
+[data-hbs-theme="paper"] {
+  color-scheme: light;
+  --app-bg: #F5F0E6;
+  --surface-1: #FBF8F1;
+  --surface-2: #EFE8D9;
+  --surface-elevated: #FDFBF5;
+  --text-primary: #252521;
+  --text-secondary: #6F6A61;
+  --text-tertiary: #8D8677;
+  --text-faint: #B3AA97;
+  --border-subtle: #E8E0CF;
+  --border-strong: #DDD4C6;
+  --hover: rgba(90,75,45,0.06);
+  --selected: rgba(90,75,45,0.09);
+  --accent: #C8703F;
+  --accent-hover: #B25E30;
+  --accent-soft: rgba(200,112,63,0.12);
+  --accent-contrast: #FFF9F2;
+  --accent-glow: rgba(200,112,63,0.25);
+  --success: #4E8542;
+  --success-soft: rgba(78,133,66,0.12);
+  --warning: #C98B2D;
+  --warning-text: #8A5D10;
+  --warning-soft: rgba(183,139,60,0.13);
+  --danger: #C0392B;
+  --danger-soft: rgba(192,57,43,0.12);
+  --bubble: rgba(120,95,55,0.09);
+  --code-bg: rgba(110,90,50,0.07);
+  --shadow: 0 2px 10px rgba(90,70,40,0.08);
+  --shadow-pop: 0 10px 28px rgba(80,60,30,0.16);
+  --shadow-float: 0 16px 44px rgba(80,60,30,0.24);
+  --focus-ring: rgba(200,112,63,0.15);
+  --focus-border: rgba(200,112,63,0.55);
+  --scrollbar: rgba(90,75,45,0.09);
+  --scrollbar-strong: rgba(90,75,45,0.24);
+  --disabled: #CFC5B0;
+  --brand-bg: linear-gradient(135deg,#D07A46,#B25E30);
+  --texture: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.028'/%3E%3C/svg%3E");
+}
+
+[data-hbs-theme="eink"] {
+  color-scheme: light;
+  --app-bg: #E3E4DF;
+  --surface-1: #EAEBE6;
+  --surface-2: #DFE0DB;
+  --surface-elevated: #EEEFEA;
+  --text-primary: #1E1F1C;
+  --text-secondary: #4A4B47;
+  --text-tertiary: #636460;
+  --text-faint: #9FA09A;
+  --border-subtle: #C6C7C1;
+  --border-strong: #AEAFAA;
+  --hover: rgba(30,31,28,0.06);
+  --selected: rgba(30,31,28,0.12);
+  --accent: #2B2C29;
+  --accent-hover: #000000;
+  --accent-soft: rgba(30,31,28,0.10);
+  --accent-contrast: #EAEBE6;
+  --accent-glow: rgba(30,31,28,0.18);
+  --success: #3F403C;
+  --success-soft: rgba(30,31,28,0.08);
+  --warning: #5B5C56;
+  --warning-text: #3F403C;
+  --warning-soft: rgba(30,31,28,0.08);
+  --danger: #1E1F1C;
+  --danger-soft: rgba(30,31,28,0.12);
+  --bubble: rgba(30,31,28,0.07);
+  --code-bg: rgba(30,31,28,0.05);
+  --shadow: none;
+  --shadow-pop: none;
+  --shadow-float: none;
+  --focus-ring: rgba(30,31,28,0.18);
+  --focus-border: rgba(30,31,28,0.6);
+  --scrollbar: rgba(30,31,28,0.10);
+  --scrollbar-strong: rgba(30,31,28,0.28);
+  --disabled: #B5B6B0;
+  --brand-bg: #2B2C29;
+  --texture: none;
+}
+
+/* Existing components consume these aliases while their UI is migrated.
+ * Color values are owned only by the semantic layer above.
+ */
+:root {
+  --ui-scale: 1;
+  --bg-primary: var(--app-bg);
+  --rail-bg: var(--app-bg);
+  --bg-secondary: var(--surface-1);
+  --bg-sidebar: var(--surface-1);
+  --file-viewer-bg: var(--surface-1);
+  --file-viewer-header-bg: var(--surface-1);
+  --file-viewer-toolbar-bg: var(--surface-1);
+  --file-viewer-preview-bg: var(--surface-1);
+  --file-viewer-preview-stage: var(--surface-1);
+  --file-viewer-code-bg: var(--surface-1);
+  --file-viewer-code-gutter-bg: var(--surface-1);
+  --bg-tertiary: var(--surface-elevated);
+  --bg-card: var(--surface-elevated);
+  --bg-surface: var(--surface-2);
+  --file-viewer-meta-bg: var(--surface-2);
+  --bg-hover: var(--hover);
+  --rail-hover: var(--hover);
+  --rail-active-hover: var(--hover);
+  --file-viewer-code-line-hover: var(--hover);
+  --bg-active: var(--selected);
+  --rail-active: var(--selected);
+  --accent-subtle: var(--accent-soft);
+  --accent-light: var(--accent-soft);
+  --file-viewer-toolbar-accent: var(--accent-soft);
+  --file-viewer-code-line-highlight: var(--accent-soft);
+  --text-white: var(--accent-contrast);
+  --text-accent: var(--accent);
+  --info: var(--accent);
+  --agent-master: var(--accent);
+  --agent-coder: var(--accent);
+  --border-accent: var(--accent);
+  --file-viewer-code-line-highlight-border: var(--accent);
+  --file-viewer-code-token-keyword: var(--accent);
+  --agent-reviewer: var(--warning-text);
+  --file-viewer-code-token-type: var(--warning-text);
+  --diff-added: var(--success);
+  --file-viewer-code-token-string: var(--success);
+  --tl-green: var(--success);
+  --diff-added-bg: var(--success-soft);
+  --error: var(--danger);
+  --diff-removed: var(--danger);
+  --tl-red: var(--danger);
+  --diff-removed-bg: var(--danger-soft);
+  --tl-yellow: var(--warning);
+  --border: var(--border-strong);
+  --file-viewer-meta-border: var(--border-subtle);
+  --file-viewer-preview-stage-border: var(--border-subtle);
+  --file-viewer-code-gutter-border: var(--border-subtle);
+  --file-viewer-code-indent-guide: var(--border-subtle);
+  --file-viewer-code-inline-border: var(--border-subtle);
+  --rail-border: var(--border-subtle);
+  --rail-divider: var(--border-subtle);
+  --file-viewer-code-line-number: var(--text-faint);
+  --file-viewer-code-token-comment: var(--text-faint);
+  --file-viewer-code-line-number-active: var(--text-secondary);
+  --file-viewer-code-token-markdown-quote: var(--text-secondary);
+  --file-viewer-code-inline-bg: var(--code-bg);
+  --file-viewer-code-token-default: var(--text-primary);
+  --file-viewer-code-token-property: var(--text-primary);
+  --file-viewer-code-token-number: var(--text-primary);
+  --file-viewer-code-token-variable: var(--text-primary);
+  --shadow-sm: var(--shadow);
+  --shadow-accent: var(--shadow);
+  --rail-logo-shadow: var(--shadow);
+  --shadow-elevated: var(--shadow-float);
+  --shadow-dropdown: var(--shadow-pop);
+  --rail-icon: var(--text-tertiary);
+
+  /* ─── Radii ─── */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 26px;
+  --radius-full: 9999px;
+
+  /* ─── Typography ─── */
+  --font-family: 'Inter', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei',
+    -apple-system, BlinkMacSystemFont, 'Segoe UI Emoji', 'Segoe UI Symbol', 'Apple Color Emoji', 'Apple Symbols', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code',
+    'Consolas', 'PingFang SC', 'Microsoft YaHei UI', 'Segoe UI Symbol', 'Segoe UI Emoji', 'Apple Symbols', 'Apple Color Emoji', monospace;
+
+  --font-size-xs: calc(11px * var(--ui-scale));
+  --font-size-sm: calc(12px * var(--ui-scale));
+  --font-size-base: calc(13px * var(--ui-scale));
+  --font-size-md: calc(14px * var(--ui-scale));
+  --font-size-lg: calc(16px * var(--ui-scale));
+  --font-size-xl: calc(20px * var(--ui-scale));
+
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+
+  --line-height-tight: 1.3;
+  --line-height-normal: 1.5;
+  --line-height-relaxed: 1.7;
+
+  /* ─── Layout ─── */
+  --activity-bar-width: 46px;
+  --sidebar-width: 252px;
+  --chat-max-width: 720px;
+  --chat-shell-max-width: 1080px;
+  --chat-thread-max-width: 860px;
+  --chat-compose-max-width: 1100px;
+  --chat-sidebar-panel-width: 292px;
+  --header-height: 36px;
+  --input-height: 36px;
+  --status-bar-height: 36px;
+
+  /* ─── Spacing ─── */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  /* ─── Transitions ─── */
+  --transition-fast: 120ms ease;
+  --transition-normal: 200ms ease;
+  --transition-slow: 300ms ease;
+
+  /* ─── Z-index scale ─── */
+  --z-base: 0;
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-overlay: 300;
+  --z-modal: 400;
+  --z-toast: 500;
+  --z-titlebar: 600;
+}
+
+/* Locale-specific CJK & script shaping so Han characters match Traditional Chinese, Japanese, or Korean glyph norms. */
+:root:lang(zh-TW) {
+  --font-family: 'Inter', 'Segoe UI', 'PingFang TC', 'Microsoft JhengHei UI', 'Microsoft JhengHei',
+    -apple-system, BlinkMacSystemFont, 'Segoe UI Emoji', 'Segoe UI Symbol', 'Apple Color Emoji', 'Apple Symbols', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code',
+    'Consolas', 'PingFang TC', 'Microsoft JhengHei UI', 'Segoe UI Symbol', 'Segoe UI Emoji', 'Apple Symbols', 'Apple Color Emoji', monospace;
+}
+
+:root:lang(ja-JP),
+:root:lang(ja) {
+  --font-family: 'Inter', 'Segoe UI', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Meiryo',
+    -apple-system, BlinkMacSystemFont, 'Segoe UI Emoji', 'Segoe UI Symbol', 'Apple Color Emoji', 'Apple Symbols', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code',
+    'Consolas', 'Hiragino Sans', 'Yu Gothic UI', 'Segoe UI Symbol', 'Segoe UI Emoji', 'Apple Symbols', 'Apple Color Emoji', monospace;
+}
+
+:root:lang(ko-KR),
+:root:lang(ko) {
+  --font-family: 'Inter', 'Segoe UI', 'Apple SD Gothic Neo', 'Malgun Gothic',
+    -apple-system, BlinkMacSystemFont, 'Segoe UI Emoji', 'Segoe UI Symbol', 'Apple Color Emoji', 'Apple Symbols', sans-serif;
+  --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code',
+    'Consolas', 'Apple SD Gothic Neo', 'Malgun Gothic', 'Segoe UI Symbol', 'Segoe UI Emoji', 'Apple Symbols', 'Apple Color Emoji', monospace;
+}
+
+:root:lang(en-US),
+:root:lang(en),
+:root:lang(fr-FR),
+:root:lang(fr),
+:root:lang(de-DE),
+:root:lang(de),
+:root:lang(es-ES),
+:root:lang(es),
+:root:lang(ru-RU),
+:root:lang(ru),
+:root:lang(pt-BR),
+:root:lang(pt),
+:root:lang(it-IT),
+:root:lang(it) {
+  --font-family: 'Inter', 'Segoe UI', -apple-system, BlinkMacSystemFont,
+    'PingFang SC', 'Microsoft YaHei UI', 'Yu Gothic UI', 'Malgun Gothic',
+    'Segoe UI Emoji', 'Segoe UI Symbol', 'Apple Color Emoji', 'Apple Symbols', sans-serif;
+}

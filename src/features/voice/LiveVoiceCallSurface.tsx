@@ -1,0 +1,904 @@
+// SPDX-License-Identifier: MPL-2.0
+import { ThemedSelect } from '@/components/ui/ThemedSelect'
+import { SecretaryCallWindow } from './SecretaryCallWindow'
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react'
+import type { LiveVoiceDelegatedTaskStatus } from '@shared/contracts/modalityRouting'
+import { useNativeSurfaceOverlay } from '@/features/workbench/nativeSurfaceVisibility'
+import { usePrototypeText } from '@/i18n/usePrototypeText'
+import { useWorkbenchStore } from '@/store'
+import {
+  hangupGlobalLiveVoiceCall,
+  interruptGlobalLiveVoiceCall,
+  refreshLiveVoiceAudioDevices,
+  selectLiveVoiceInputDevice,
+  selectLiveVoiceOutputDevice,
+  setLiveVoiceCollapsed,
+  toggleLiveVoiceMicMute,
+  toggleLiveVoiceSpeakerMute,
+  useLiveVoiceSnapshot,
+  type LiveVoiceRuntimeSnapshot,
+} from './liveVoiceController'
+import './LiveVoiceCallSurface.css'
+
+type VoiceFloor = 'user' | 'assistant' | 'thinking' | 'idle'
+
+interface IslandCoordinates {
+  readonly left: number
+  readonly top: number
+}
+
+let savedIslandPosition: IslandCoordinates | null = null
+
+export function __resetLiveVoiceIslandPositionForTests(): void {
+  savedIslandPosition = null
+}
+
+function clampIslandCoordinates(
+  left: number,
+  top: number,
+  element: HTMLElement | null,
+): IslandCoordinates {
+  const margin = 8
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+  const width = element?.offsetWidth || 168
+  const height = element?.offsetHeight || 36
+  const maxLeft = Math.max(margin, vw - width - margin)
+  const maxTop = Math.max(margin, vh - height - margin)
+  return {
+    left: Math.round(Math.max(margin, Math.min(left, maxLeft))),
+    top: Math.round(Math.max(margin, Math.min(top, maxTop))),
+  }
+}
+
+function resolveVoiceFloor(snapshot: LiveVoiceRuntimeSnapshot): {
+  readonly floor: VoiceFloor
+  readonly energy: number
+} {
+  if (snapshot.status === 'speaking' || (snapshot.closingByAssistant && snapshot.outputLevel > 0)) {
+    return {
+      floor: snapshot.speakerMuted ? 'idle' : 'assistant',
+      energy: snapshot.speakerMuted ? 0 : snapshot.outputLevel,
+    }
+  }
+  if (snapshot.status === 'thinking') {
+    return { floor: 'thinking', energy: 0.25 }
+  }
+  if ((snapshot.status === 'listening' || snapshot.status === 'ready') && !snapshot.muted && !snapshot.closingByAssistant) {
+    return { floor: 'user', energy: snapshot.micLevel }
+  }
+  return { floor: 'idle', energy: 0 }
+}
+
+function formatCallDuration(seconds: number): string {
+  const safe = Math.max(0, Math.trunc(seconds))
+  const mins = Math.floor(safe / 60)
+  const secs = safe % 60
+  return `${mins}:${secs.toString().padStart(2, '0')}`
+}
+
+function formatLiveToolName(toolName: string, uiText: (key: string) => string): string {
+  switch (toolName) {
+    case 'delegate_to_session_agent':
+      return uiText('转交主会话执行')
+    case 'cancel_session_task':
+      return uiText('停止后台任务')
+    case 'web_search':
+      return uiText('联网搜索')
+    case 'read_workspace_file':
+      return uiText('读取文件')
+    case 'list_workspace_files':
+      return uiText('浏览目录')
+    case 'end_voice_call':
+      return uiText('结束通话')
+    default:
+      return toolName
+  }
+}
+
+function resolveDelegationBadge(
+  status: LiveVoiceDelegatedTaskStatus,
+  uiText: (key: string) => string,
+): {
+  readonly label: string
+  readonly islandLabel: string | null
+  readonly tone: 'working' | 'attention' | 'completed' | 'danger'
+  readonly urgent: boolean
+} | null {
+  switch (status) {
+    case 'working':
+      return {
+        label: uiText('主会话执行中'),
+        islandLabel: null,
+        tone: 'working',
+        urgent: false,
+      }
+    case 'waiting_approval':
+      return {
+        label: uiText('等待审批确认'),
+        islandLabel: uiText('待审批'),
+        tone: 'attention',
+        urgent: true,
+      }
+    case 'waiting_question':
+      return {
+        label: uiText('等待问题确认'),
+        islandLabel: uiText('待确认'),
+        tone: 'attention',
+        urgent: true,
+      }
+    case 'completed':
+      return {
+        label: uiText('后台任务已完成'),
+        islandLabel: null,
+        tone: 'completed',
+        urgent: false,
+      }
+    case 'failed':
+      return {
+        label: uiText('后台任务异常'),
+        islandLabel: uiText('异常'),
+        tone: 'danger',
+        urgent: true,
+      }
+    default:
+      return null
+  }
+}
+
+function MicSvg({ muted }: { muted: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      {muted ? (
+        <>
+          <line x1="2" y1="2" x2="22" y2="22" />
+          <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2" />
+          <path d="M5 10v2a7 7 0 0 0 12 5" />
+          <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" />
+          <path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
+          <line x1="12" y1="19" x2="12" y2="22" />
+        </>
+      ) : (
+        <>
+          <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+          <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+          <line x1="12" y1="19" x2="12" y2="22" />
+        </>
+      )}
+    </svg>
+  )
+}
+
+function SpeakerSvg({ muted }: { muted: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+      {muted ? (
+        <>
+          <line x1="22" y1="9" x2="16" y2="15" />
+          <line x1="16" y1="9" x2="22" y2="15" />
+        </>
+      ) : (
+        <>
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+        </>
+      )}
+    </svg>
+  )
+}
+
+function LiveVoiceDockedCard({
+  snapshot,
+  floor,
+  energy,
+}: {
+  readonly snapshot: LiveVoiceRuntimeSnapshot
+  readonly floor: VoiceFloor
+  readonly energy: number
+}) {
+  const uiText = usePrototypeText()
+  const micSelectId = useId()
+  const speakerSelectId = useId()
+  const transcriptBoxRef = useRef<HTMLDivElement | null>(null)
+  const stickToBottomRef = useRef(true)
+  const devicePopoverRef = useRef<HTMLDivElement | null>(null)
+  const deviceBtnRef = useRef<HTMLButtonElement | null>(null)
+  const [deviceOpen, setDeviceOpen] = useState(false)
+
+  useNativeSurfaceOverlay(deviceOpen, () => [devicePopoverRef.current, deviceBtnRef.current])
+
+  useEffect(() => {
+    const box = transcriptBoxRef.current
+    if (box && stickToBottomRef.current) {
+      box.scrollTop = box.scrollHeight
+    }
+  }, [snapshot.entries])
+
+  useEffect(() => {
+    if (!deviceOpen) return
+    void refreshLiveVoiceAudioDevices()
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node | null
+      if (!target) return
+      if (devicePopoverRef.current?.contains(target) || deviceBtnRef.current?.contains(target)) {
+        return
+      }
+      setDeviceOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        setDeviceOpen(false)
+        deviceBtnRef.current?.focus()
+      }
+    }
+    document.addEventListener('mousedown', onMouseDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [deviceOpen])
+
+  const speakerLabel = snapshot.closingByAssistant
+    ? uiText('正在结束…')
+    : snapshot.status === 'connecting'
+      ? uiText('正在连接…')
+      : snapshot.status === 'error'
+        ? uiText('连接异常')
+        : snapshot.status === 'speaking'
+          ? uiText('鸿宝书')
+          : snapshot.status === 'thinking'
+            ? uiText('思考中…')
+            : snapshot.muted
+              ? uiText('麦克风已静音')
+              : snapshot.micLevel > 0.04
+                ? uiText('你')
+                : uiText('鸿宝书')
+
+  const barHeights = [
+    0.38 + energy * 0.48,
+    0.54 + energy * 0.6,
+    0.42 + energy * 0.5,
+  ]
+
+  const delegationBadge = resolveDelegationBadge(snapshot.delegatedTaskStatus, uiText)
+  const friendlyToolName = snapshot.activeTool ? formatLiveToolName(snapshot.activeTool.toolName, uiText) : ''
+
+  return (
+    <div
+      className="hbs-live-dock-card"
+      data-status={snapshot.status}
+      data-floor={floor}
+    >
+      <div className="hbs-live-dock-seam-clip" aria-hidden="true">
+        <span className="hbs-live-dock-seam-glow hbs-live-dock-seam-glow--user" />
+        <span className="hbs-live-dock-seam-glow hbs-live-dock-seam-glow--assistant" />
+        <span className="hbs-live-dock-seam-glow hbs-live-dock-seam-glow--thinking" />
+      </div>
+
+      <div className="hbs-live-dock-header">
+        <div className="hbs-live-dock-status-group">
+          <span
+            className="hbs-live-wave-badge"
+            data-floor={floor}
+            data-status={snapshot.status}
+            aria-hidden="true"
+          >
+            {barHeights.map((scale, idx) => (
+              <span
+                key={idx}
+                className="hbs-live-wave-bar"
+                style={{ transform: `scaleY(${Math.min(1.18, scale).toFixed(2)})` }}
+              />
+            ))}
+          </span>
+          <span className="hbs-live-speaker-title">{speakerLabel}</span>
+          {snapshot.startedAt !== null && (
+            <span className="hbs-live-timer">{formatCallDuration(snapshot.elapsedSeconds)}</span>
+          )}
+          {delegationBadge && (
+            <span
+              className="hbs-live-delegation-chip"
+              data-tone={delegationBadge.tone}
+              role={delegationBadge.urgent ? 'status' : undefined}
+            >
+              <span className="hbs-live-delegation-dot" aria-hidden="true" />
+              <span>{delegationBadge.label}</span>
+            </span>
+          )}
+          {snapshot.activeTool && snapshot.activeTool.toolName !== 'delegate_to_session_agent' && (
+            <span className="hbs-live-tool-chip">
+              {snapshot.activeTool.status === 'running'
+                ? `${uiText('工具')} · ${friendlyToolName}`
+                : snapshot.activeTool.status === 'completed'
+                  ? `${uiText('已完成')} · ${friendlyToolName}`
+                  : `${uiText('失败')} · ${friendlyToolName}`}
+            </span>
+          )}
+        </div>
+
+        <div className="hbs-live-dock-actions">
+          {snapshot.status === 'speaking' && !snapshot.closingByAssistant && (
+            <button
+              type="button"
+              className="hbs-live-icon-btn hbs-live-interrupt-btn"
+              onClick={interruptGlobalLiveVoiceCall}
+            >
+              <span>{uiText('打断')}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="hbs-live-icon-btn"
+            aria-label={uiText('麦克风静音')}
+            aria-pressed={snapshot.muted}
+            disabled={snapshot.status === 'connecting' || snapshot.status === 'error' || snapshot.closingByAssistant}
+            onClick={toggleLiveVoiceMicMute}
+          >
+            <MicSvg muted={snapshot.muted} />
+          </button>
+
+          <button
+            type="button"
+            className="hbs-live-icon-btn"
+            aria-label={uiText('扬声器静音')}
+            aria-pressed={snapshot.speakerMuted}
+            disabled={snapshot.status === 'connecting' || snapshot.status === 'error'}
+            onClick={toggleLiveVoiceSpeakerMute}
+          >
+            <SpeakerSvg muted={snapshot.speakerMuted} />
+          </button>
+
+          <button
+            ref={deviceBtnRef}
+            type="button"
+            className="hbs-live-icon-btn"
+            aria-label={uiText('音频设备')}
+            aria-expanded={deviceOpen}
+            disabled={snapshot.status === 'connecting'}
+            onClick={() => setDeviceOpen((prev) => !prev)}
+          >
+            <svg
+              aria-hidden="true"
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
+              <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            className="hbs-live-icon-btn"
+            aria-label={uiText('收起为悬浮条')}
+            onClick={() => setLiveVoiceCollapsed(true)}
+          >
+            <svg
+              aria-hidden="true"
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            className="hbs-live-end-btn"
+            aria-label={uiText('结束通话')}
+            onClick={() => {
+              void hangupGlobalLiveVoiceCall()
+            }}
+          >
+            <svg
+              aria-hidden="true"
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.1"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+            <span>{uiText('结束')}</span>
+          </button>
+
+          {deviceOpen && (
+            <div ref={devicePopoverRef} className="hbs-live-device-popover">
+              {snapshot.channelBadge && (
+                <div className="hbs-live-device-channel">{snapshot.channelBadge}</div>
+              )}
+              <div className="hbs-live-device-field">
+                <label htmlFor={micSelectId} className="hbs-live-device-label">
+                  {uiText('麦克风输入')}
+                </label>
+                <ThemedSelect
+                  id={micSelectId}
+                  className="hbs-live-device-select"
+                  value={snapshot.selectedInputDeviceId}
+                  onChange={(event) => {
+                    void selectLiveVoiceInputDevice(event.currentTarget.value)
+                  }}
+                >
+                  {snapshot.inputDevices.map((dev) => (
+                    <option key={dev.deviceId} value={dev.deviceId}>
+                      {dev.label}
+                    </option>
+                  ))}
+                </ThemedSelect>
+              </div>
+              <div className="hbs-live-device-field">
+                <label htmlFor={speakerSelectId} className="hbs-live-device-label">
+                  {uiText('扬声器输出')}
+                </label>
+                <ThemedSelect
+                  id={speakerSelectId}
+                  className="hbs-live-device-select"
+                  value={snapshot.selectedOutputDeviceId}
+                  onChange={(event) => {
+                    void selectLiveVoiceOutputDevice(event.currentTarget.value)
+                  }}
+                >
+                  {snapshot.outputDevices.map((dev) => (
+                    <option key={dev.deviceId} value={dev.deviceId}>
+                      {dev.label}
+                    </option>
+                  ))}
+                </ThemedSelect>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {snapshot.errorMessage && (
+        <div className="hbs-live-dock-error" role="alert">
+          {snapshot.errorMessage}
+        </div>
+      )}
+
+      <div
+        ref={transcriptBoxRef}
+        className="hbs-live-dock-transcript"
+        onScroll={(event) => {
+          const el = event.currentTarget
+          stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32
+        }}
+      >
+        {snapshot.entries.length === 0 ? (
+          snapshot.status === 'connecting' ? (
+            <div className="hbs-live-dock-connecting">{uiText('正在连接实时语音…')}</div>
+          ) : null
+        ) : (
+          snapshot.entries.map((entry) => (
+            <div key={entry.id} className="hbs-live-dock-line" data-role={entry.role}>
+              <span className="hbs-live-dock-role">
+                {entry.role === 'user' ? uiText('我') : uiText('助手')}
+              </span>
+              <span className="hbs-live-dock-line-text">{entry.text}</span>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  )
+}
+
+export function LiveVoiceComposerAttachment({
+  sessionId,
+  visible,
+  children,
+}: {
+  readonly sessionId: string | null | undefined
+  readonly visible: boolean
+  readonly children?: ReactNode
+}) {
+  const snapshot = useLiveVoiceSnapshot()
+  const normalizedTarget = sessionId ?? null
+  const isDockedHere = Boolean(
+    visible
+    && snapshot.active
+    && !snapshot.collapsed
+    && snapshot.sessionId === normalizedTarget,
+  )
+
+  if (!isDockedHere) {
+    return <>{children}</>
+  }
+
+  const { floor, energy } = resolveVoiceFloor(snapshot)
+  const shellStyle = {
+    '--hbs-voice-scale': (1 + energy * 0.12).toFixed(3),
+    '--hbs-voice-boost': (0.48 + energy * 0.52).toFixed(3),
+  } as CSSProperties
+
+  return (
+    <div
+      className="hbs-voice-composer-shell"
+      data-voice-active="true"
+      data-voice-floor={floor}
+      style={shellStyle}
+    >
+      <LiveVoiceDockedCard snapshot={snapshot} floor={floor} energy={energy} />
+      <div className="hbs-voice-composer-slot">
+        <div className="hbs-voice-ambient-glow" aria-hidden="true">
+          <span className="hbs-voice-ambient-halo hbs-voice-ambient-halo--user" />
+          <span className="hbs-voice-ambient-halo hbs-voice-ambient-halo--assistant" />
+          <span className="hbs-voice-ambient-halo hbs-voice-ambient-halo--thinking" />
+        </div>
+        <div className="hbs-voice-composer-content">{children}</div>
+      </div>
+    </div>
+  )
+}
+
+export function LiveVoiceFloatingIsland({
+  visibleSessionIds,
+  aboveComposer,
+  secretaryPage,
+  onJumpToSession,
+}: {
+  readonly visibleSessionIds: readonly (string | null | undefined)[]
+  readonly secretaryPage?: boolean
+  readonly aboveComposer: boolean
+  readonly onJumpToSession: (sessionId: string | null) => void
+}) {
+  const uiText = usePrototypeText()
+  const snapshot = useLiveVoiceSnapshot()
+  const islandRef = useRef<HTMLElement | null>(null)
+  const dragStateRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    offsetX: number
+    offsetY: number
+    moved: boolean
+  } | null>(null)
+  const suppressJumpClickRef = useRef(false)
+  const liveAnnounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [coords, setCoords] = useState<IslandCoordinates | null>(() => savedIslandPosition)
+  const [dragging, setDragging] = useState(false)
+  const [liveAnnouncement, setLiveAnnouncement] = useState('')
+
+  const sessionTitle = useWorkbenchStore((state) =>
+    snapshot.sessionId
+      ? state.sessions.find((entry) => entry.id === snapshot.sessionId)?.title ?? null
+      : null,
+  )
+
+  const boundSessionVisible = visibleSessionIds.some(
+    (visibleId) => visibleId !== undefined && (visibleId ?? null) === snapshot.sessionId,
+  )
+  const secretaryVisible = Boolean(snapshot.active && snapshot.secretary)
+  const shouldShowIsland = !secretaryVisible && snapshot.active && (snapshot.collapsed || !boundSessionVisible)
+
+  useNativeSurfaceOverlay(shouldShowIsland, () => [islandRef.current])
+
+  const announcePositionChange = useCallback((message: string) => {
+    setLiveAnnouncement(message)
+    if (liveAnnounceTimerRef.current !== null) {
+      clearTimeout(liveAnnounceTimerRef.current)
+    }
+    liveAnnounceTimerRef.current = setTimeout(() => {
+      liveAnnounceTimerRef.current = null
+      setLiveAnnouncement('')
+    }, 1000)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (liveAnnounceTimerRef.current !== null) {
+        clearTimeout(liveAnnounceTimerRef.current)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!shouldShowIsland) return
+    if (savedIslandPosition) {
+      const clamped = clampIslandCoordinates(
+        savedIslandPosition.left,
+        savedIslandPosition.top,
+        islandRef.current,
+      )
+      savedIslandPosition = clamped
+      setCoords(clamped)
+    }
+    const handleResize = () => {
+      if (!savedIslandPosition) return
+      const next = clampIslandCoordinates(
+        savedIslandPosition.left,
+        savedIslandPosition.top,
+        islandRef.current,
+      )
+      savedIslandPosition = next
+      setCoords(next)
+    }
+    window.addEventListener('resize', handleResize)
+    return () => {
+      window.removeEventListener('resize', handleResize)
+    }
+  }, [shouldShowIsland])
+
+  if (secretaryVisible) return <SecretaryCallWindow key={snapshot.secretaryAttemptId ?? snapshot.sessionId} snapshot={snapshot} background={!secretaryPage} />
+  if (!shouldShowIsland) {
+    return null
+  }
+
+  const commitIslandPosition = (left: number, top: number) => {
+    const next = clampIslandCoordinates(left, top, islandRef.current)
+    savedIslandPosition = next
+    setCoords(next)
+  }
+
+  const handleDragPointerDown = (event: ReactPointerEvent<HTMLElement>) => {
+    if (event.button !== 0) return
+    const island = islandRef.current
+    if (!island) return
+    const rect = island.getBoundingClientRect()
+    dragStateRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      offsetX: event.clientX - rect.left,
+      offsetY: event.clientY - rect.top,
+      moved: false,
+    }
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId)
+    } catch {
+      // Ignore synthetic events in tests without pointer capture support.
+    }
+  }
+
+  const handleDragPointerMove = (event: ReactPointerEvent<HTMLElement>) => {
+    const drag = dragStateRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    const dx = event.clientX - drag.startX
+    const dy = event.clientY - drag.startY
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return
+    if (!drag.moved) {
+      drag.moved = true
+      setDragging(true)
+    }
+    commitIslandPosition(event.clientX - drag.offsetX, event.clientY - drag.offsetY)
+  }
+
+  const finishDragPointer = (event: ReactPointerEvent<HTMLElement>, fromJumpButton: boolean) => {
+    const drag = dragStateRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    const didMove = drag.moved
+    dragStateRef.current = null
+    setDragging(false)
+    if (didMove) {
+      if (fromJumpButton) {
+        suppressJumpClickRef.current = true
+      }
+      announcePositionChange(uiText('已移动实时语音悬浮条'))
+    }
+  }
+
+  const handleGripKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    const step = event.shiftKey ? 48 : 16
+    let deltaX = 0
+    let deltaY = 0
+    let directionLabel = ''
+    if (event.key === 'ArrowLeft') {
+      deltaX = -step
+      directionLabel = uiText('已向左移动实时语音悬浮条')
+    } else if (event.key === 'ArrowRight') {
+      deltaX = step
+      directionLabel = uiText('已向右移动实时语音悬浮条')
+    } else if (event.key === 'ArrowUp') {
+      deltaY = -step
+      directionLabel = uiText('已向上移动实时语音悬浮条')
+    } else if (event.key === 'ArrowDown') {
+      deltaY = step
+      directionLabel = uiText('已向下移动实时语音悬浮条')
+    } else {
+      return
+    }
+    event.preventDefault()
+    const island = islandRef.current
+    const rect = island?.getBoundingClientRect()
+    const baseLeft = coords?.left ?? rect?.left ?? 20
+    const baseTop = coords?.top ?? rect?.top ?? 20
+    commitIslandPosition(baseLeft + deltaX, baseTop + deltaY)
+    announcePositionChange(directionLabel)
+  }
+
+  const { floor, energy } = resolveVoiceFloor(snapshot)
+  const orbScale = floor === 'user' || floor === 'assistant' ? 1 + Math.min(0.24, energy * 0.3) : 1
+  const displayTitle = sessionTitle?.trim() || uiText('实时语音通话')
+  const delegationBadge = resolveDelegationBadge(snapshot.delegatedTaskStatus, uiText)
+  const durationText = snapshot.startedAt !== null ? formatCallDuration(snapshot.elapsedSeconds) : '0:00'
+  const visibleJumpTokens = [durationText, delegationBadge?.islandLabel].filter(Boolean).join(' · ')
+  const actionSummary = boundSessionVisible
+    ? uiText('展开通话面板')
+    : `${uiText('返回通话会话')} · ${displayTitle}`
+  const jumpActionLabel = `${visibleJumpTokens} · ${actionSummary}`
+
+  const islandStyle: CSSProperties | undefined = coords
+    ? {
+        insetInlineEnd: 'auto',
+        insetBlockEnd: 'auto',
+        left: `${coords.left}px`,
+        top: `${coords.top}px`,
+        margin: 0,
+      }
+    : undefined
+
+  return (
+    <aside
+      ref={islandRef}
+      className="hbs-live-island"
+      aria-label={uiText('实时语音通话状态栏')}
+      data-floor={floor}
+      data-status={snapshot.status}
+      data-dragging={dragging ? 'true' : undefined}
+      data-custom-pos={coords ? 'true' : undefined}
+      data-above-composer={!coords && aboveComposer ? 'true' : undefined}
+      style={islandStyle}
+    >
+      <span className="hbs-visually-hidden" aria-live="polite">
+        {liveAnnouncement}
+      </span>
+
+      <div className="hbs-live-island__peek" aria-hidden="true">
+        <span>{boundSessionVisible ? uiText('展开实时语音') : displayTitle}</span>
+      </div>
+
+      <button
+        type="button"
+        className={`hbs-live-island__grip${dragging ? ' dragging' : ''}`}
+        aria-label={uiText('拖动实时语音悬浮条，按方向键移动位置')}
+        onPointerDown={handleDragPointerDown}
+        onPointerMove={handleDragPointerMove}
+        onPointerUp={(ev) => finishDragPointer(ev, false)}
+        onLostPointerCapture={(ev) => finishDragPointer(ev, false)}
+        onKeyDown={handleGripKeyDown}
+        onDoubleClick={() => {
+          savedIslandPosition = null
+          setCoords(null)
+          announcePositionChange(uiText('已恢复实时语音悬浮条默认位置'))
+        }}
+      >
+        <svg aria-hidden="true" width="10" height="12" viewBox="0 0 10 12" fill="currentColor">
+          <circle cx="3" cy="2.5" r="1" />
+          <circle cx="7" cy="2.5" r="1" />
+          <circle cx="3" cy="6" r="1" />
+          <circle cx="7" cy="6" r="1" />
+          <circle cx="3" cy="9.5" r="1" />
+          <circle cx="7" cy="9.5" r="1" />
+        </svg>
+      </button>
+
+      <button
+        type="button"
+        className="hbs-live-island__jump"
+        aria-label={jumpActionLabel}
+        onPointerDown={handleDragPointerDown}
+        onPointerMove={handleDragPointerMove}
+        onPointerUp={(ev) => finishDragPointer(ev, true)}
+        onLostPointerCapture={(ev) => finishDragPointer(ev, true)}
+        onClick={() => {
+          if (suppressJumpClickRef.current) {
+            suppressJumpClickRef.current = false
+            return
+          }
+          setLiveVoiceCollapsed(false)
+          if (!boundSessionVisible) {
+            onJumpToSession(snapshot.sessionId)
+          }
+        }}
+      >
+        <span
+          className="hbs-live-island__orb"
+          data-floor={floor}
+          data-status={snapshot.status}
+          style={{ transform: `scale(${orbScale.toFixed(3)})` }}
+          aria-hidden="true"
+        >
+          {delegationBadge && (
+            <span
+              className="hbs-live-island__orb-dot"
+              data-tone={delegationBadge.tone}
+            />
+          )}
+        </span>
+        <span className="hbs-live-timer">{durationText}</span>
+        {delegationBadge?.islandLabel && (
+          <span
+            className="hbs-live-island__task-tag"
+            data-tone={delegationBadge.tone}
+          >
+            {delegationBadge.islandLabel}
+          </span>
+        )}
+      </button>
+
+      <button
+        type="button"
+        className="hbs-live-icon-btn hbs-live-island__btn"
+        aria-label={uiText('麦克风静音')}
+        aria-pressed={snapshot.muted}
+        disabled={snapshot.status === 'connecting' || snapshot.status === 'error' || snapshot.closingByAssistant}
+        onClick={toggleLiveVoiceMicMute}
+      >
+        <MicSvg muted={snapshot.muted} />
+      </button>
+
+      <button
+        type="button"
+        className="hbs-live-island__end"
+        aria-label={uiText('结束通话')}
+        onClick={() => {
+          void hangupGlobalLiveVoiceCall()
+        }}
+      >
+        <svg
+          aria-hidden="true"
+          width="12"
+          height="12"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.1"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path d="M18 6 6 18M6 6l12 12" />
+        </svg>
+      </button>
+    </aside>
+  )
+}

@@ -1,0 +1,15 @@
+{
+  "请在当前会话的浏览器面板查看活动。": "View activity in the current conversation’s Browser panel.",
+  "正在操作": "Running",
+  "已完成": "Completed",
+  "等待处理": "Waiting",
+  "结果待确认": "Outcome unknown",
+  "操作失败": "Failed",
+  "已连接": "Connected",
+  "会话已结束": "Session ended",
+  "最近观测到的标签页": "Last observed tabs",
+  "尚未收到标签页观测结果。": "No tab observations yet.",
+  "最近截图": "Last screenshot",
+  "无头浏览器最近截图": "Last headless browser screenshot",
+  "执行截图操作后，这里会显示页面预览。": "A preview appears here after a screenshot operation."
+}

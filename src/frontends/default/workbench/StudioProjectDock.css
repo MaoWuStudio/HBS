@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-field-shell.hbs-studio-session-search {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  margin: 2px 2px 4px;
+}
+
+.hbs-studio-dock-shell {
+  position: relative;
+  flex: none;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--surface-1);
+}
+
+.hbs-studio-dock-shell[data-maximized="1"] {
+  flex: 1 1 auto;
+  width: 100%;
+}
+
+.hbs-studio-dock-empty-root {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-tertiary);
+  font-size: 12.5px;
+}

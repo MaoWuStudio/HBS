@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>定投复利模拟器</title>
+  <link rel="stylesheet" href="/__hbs_kit__/ui-kit.css">
+  <script src="/__hbs_kit__/ui-kit.js"></script>
+</head>
+<body>
+  <div class="hbs-stack">
+    <div class="hbs-kpi-grid">
+      <div class="hbs-kpi">
+        <span class="hbs-kpi-label">期末总资产</span>
+        <span id="kpi-total" class="hbs-kpi-value">--</span>
+      </div>
+      <div class="hbs-kpi">
+        <span class="hbs-kpi-label">累计本金</span>
+        <span id="kpi-principal" class="hbs-kpi-value">--</span>
+      </div>
+      <div class="hbs-kpi">
+        <span class="hbs-kpi-label">复利收益</span>
+        <span id="kpi-gain" class="hbs-kpi-value">--</span>
+      </div>
+    </div>
+
+    <div class="hbs-panel">
+      <div id="chart" class="hbs-chart"></div>
+    </div>
+
+    <div class="hbs-grid-2">
+      <label class="hbs-field">
+        <span class="hbs-field-header"><span>年化收益率</span><span id="val-rate" class="hbs-field-value">6.0%</span></span>
+        <input id="in-rate" type="range" min="1" max="15" step="0.5" value="6">
+      </label>
+      <label class="hbs-field">
+        <span class="hbs-field-header"><span>定投年限</span><span id="val-years" class="hbs-field-value">15 年</span></span>
+        <input id="in-years" type="range" min="3" max="30" step="1" value="15">
+      </label>
+    </div>
+
+    <div class="hbs-actions-bar">
+      <button id="btn-attach" type="button" class="hbs-btn">带入草稿</button>
+      <button id="btn-ask" type="button" class="hbs-btn hbs-btn-primary">用当前参数追问</button>
+    </div>
+  </div>
+
+  <script>
+    const state = { rate: 6, years: 15, monthly: 3000 };
+    const rateInput = document.getElementById('in-rate');
+    const yearsInput = document.getElementById('in-years');
+
+    function compute() {
+      const labels = [];
+      const totals = [];
+      const principals = [];
+      let balance = 0;
+      const monthlyRate = state.rate / 100 / 12;
+      for (let y = 1; y <= state.years; y += 1) {
+        for (let m = 0; m < 12; m += 1) {
+          balance = (balance + state.monthly) * (1 + monthlyRate);
+        }
+        labels.push('第' + y + '年');
+        totals.push(Math.round(balance / 100) / 100);
+        principals.push(Math.round((state.monthly * 12 * y) / 100) / 100);
+      }
+      const finalTotal = totals[totals.length - 1] || 0;
+      const finalPrincipal = principals[principals.length - 1] || 0;
+      const gain = Math.max(0, finalTotal - finalPrincipal);
+      const summary = `每月定投 ${state.monthly} 元，年化 ${state.rate.toFixed(1)}%，期限 ${state.years} 年：期末总资产 ${finalTotal.toFixed(2)} 万（本金 ${finalPrincipal.toFixed(2)} 万，收益 ${gain.toFixed(2)} 万）`;
+      return { labels, totals, principals, finalTotal, finalPrincipal, gain, summary };
+    }
+
+    function render(persist) {
+      rateInput.value = String(state.rate);
+      yearsInput.value = String(state.years);
+      document.getElementById('val-rate').textContent = state.rate.toFixed(1) + '%';
+      document.getElementById('val-years').textContent = state.years + ' 年';
+      const res = compute();
+      document.getElementById('kpi-total').textContent = res.finalTotal.toFixed(2) + ' 万';
+      document.getElementById('kpi-principal').textContent = res.finalPrincipal.toFixed(2) + ' 万';
+      document.getElementById('kpi-gain').textContent = '+' + res.gain.toFixed(2) + ' 万';
+      window.hbsUi.renderLineChart(document.getElementById('chart'), {
+        labels: res.labels,
+        series: [
+          { name: '总资产(万)', values: res.totals, area: true },
+          { name: '累计本金(万)', values: res.principals },
+        ],
+      });
+      if (persist) {
+        window.hbsUi.setState({ rate: state.rate, years: state.years }, res.summary);
+      }
+    }
+
+    rateInput.addEventListener('input', () => { state.rate = Number(rateInput.value); render(true); });
+    yearsInput.addEventListener('input', () => { state.years = Number(yearsInput.value); render(true); });
+    document.getElementById('btn-attach').addEventListener('click', () => {
+      window.hbsUi.attachToDraft({ summaryText: compute().summary, label: '定投复利参数' });
+    });
+    document.getElementById('btn-ask').addEventListener('click', () => {
+      window.hbsUi.askWithParams({
+        summaryText: compute().summary,
+        promptText: '基于这组定投参数，对比通胀率 2.5% 下的实际购买力折算结果',
+        label: '定投复利参数',
+      });
+    });
+
+    window.hbsUi.onReady(({ uiState }) => {
+      if (uiState && typeof uiState.rate === 'number') state.rate = uiState.rate;
+      if (uiState && typeof uiState.years === 'number') state.years = uiState.years;
+      render(false);
+    });
+    window.hbsUi.onThemeChange(() => render(false));
+  </script>
+</body>
+</html>

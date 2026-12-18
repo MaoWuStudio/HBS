@@ -1,0 +1,102 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-usage-analysis {
+  container-type: inline-size; min-width: 0; color: var(--text-primary);
+  font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.hbs-analysis-controls, .hbs-analysis-top, .hbs-analysis-total, .hbs-analysis-metrics, .hbs-analysis-inspector {
+  display: flex; align-items: center; min-width: 0;
+}
+.hbs-analysis-controls { gap: 5px; justify-content: flex-end; }
+.hbs-analysis-controls .hbs-usage-select { max-width: min(190px, 100%); }
+.hbs-analysis-controls .hbs-usage-btn { flex: none; }
+.hbs-analysis-top { justify-content: space-between; gap: 9px 14px; flex-wrap: wrap; padding: 16px 0 12px; }
+.hbs-analysis-total { color: var(--text-secondary); font-size: 12px; }
+.hbs-analysis-total strong {
+  margin-inline-end: 8px; font-size: 24px; font-weight: 600; line-height: 1.4; color: var(--text-primary);
+  overflow-wrap: anywhere; letter-spacing: -.35px;
+}
+.hbs-analysis-total > span { flex: none; }
+.hbs-analysis-metrics { background: var(--surface-2); border-radius: 9px; padding: 3px; gap: 2px; }
+.hbs-analysis-metrics .hbs-usage-btn { padding: 5px 10px; }
+.hbs-analysis-metrics .hbs-usage-select { width: 100px; text-overflow: ellipsis; }
+.hbs-analysis-metrics:lang(en) .hbs-usage-select { width: 125px; }
+.hbs-analysis-metrics :is([aria-pressed=true], [data-active]) {
+  color: var(--text-primary); background: var(--surface-elevated); font-weight: 600; box-shadow: var(--shadow-sm);
+}
+.hbs-analysis-list {
+  overflow: auto; scrollbar-width: thin; max-height: clamp(155px, 44vh, 450px);
+  border-block: 1px solid var(--border-subtle); padding: 5px 0; scroll-padding-block: 6px;
+}
+.hbs-analysis-row {
+  display: grid; grid-template-columns: minmax(0, 27%) minmax(0, 1fr) minmax(110px, auto);
+  align-items: center; gap: 14px; width: 100%; padding: 10px 8px;
+  min-width: 0; font: inherit; line-height: 1.45; color: inherit; background: transparent; border: 0; border-radius: 7px;
+  cursor: pointer; text-align: start;
+}
+.hbs-analysis-row:focus-visible { outline: 1px solid var(--focus-border); outline-offset: -1px; }
+.hbs-analysis-list:not([data-pinned]) > .hbs-analysis-row:is(:hover, :focus-visible),
+.hbs-analysis-list:not([data-pinned]) tbody tr:is(:hover, :has(:focus-visible)) > * { background: var(--hover); }
+.hbs-analysis-row[aria-pressed=true], .hbs-analysis-list tr[data-selected] > * {
+  background: var(--accent-soft); color: var(--accent);
+}
+.hbs-analysis-name { display: flex; gap: 5px; min-width: 0; align-items: center; }
+.hbs-analysis-name span, .hbs-analysis-inspector strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hbs-analysis-name svg { flex: none; }
+.hbs-analysis-track { background: var(--surface-2); height: 9px; border-radius: 5px; }
+.hbs-analysis-track:empty { visibility: hidden; }
+.hbs-analysis-track > span { display: block; height: 100%; background: var(--accent); border-radius: inherit; }
+.hbs-analysis-track + span { font-weight: 500; text-align: end; }
+.hbs-analysis-list.hbs-usage-table { font-size: 12px; padding-block: 0; scroll-padding-block-start: 38px; }
+.hbs-analysis-list.hbs-usage-table table { border-collapse: separate; border-spacing: 0; font: inherit; }
+.hbs-analysis-list table th:first-child {
+  min-width: min(34cqi, 165px); max-width: min(34cqi, 210px); border-inline-end: 1px solid var(--border-subtle);
+}
+/* Keep scrolled numbers behind the sticky label even when the selection tint is translucent. */
+.hbs-analysis-list:not([data-pinned]) tbody tr:is(:hover, :has(:focus-visible)) th:first-child {
+  background: linear-gradient(var(--hover), var(--hover)), var(--surface-elevated);
+}
+.hbs-analysis-list tr[data-selected] th:first-child { background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface-elevated); }
+.hbs-analysis-list tbody th { padding: 0; }
+.hbs-analysis-list table .hbs-analysis-row { display: block; font-weight: 400; border-radius: 0; background: transparent; }
+.hbs-analysis-list tbody td { cursor: pointer; }
+.hbs-analysis-list th[aria-sort] { color: var(--accent); }
+.hbs-analysis-list tfoot :is(th, td) { border-bottom: 0; font-weight: 600; }
+.hbs-analysis-inspector { margin: 10px 0 7px; min-height: 28px; }
+.hbs-analysis-inspector strong { font-weight: 600; }
+.hbs-analysis-inspector .hbs-usage-btn { flex: none; }
+.hbs-analysis-inspector > button:last-child { color: var(--accent); margin-inline-start: auto; padding-inline-end: 0; }
+.hbs-analysis-summary dl { display: grid; grid-template-columns: 1fr 1.35fr 1.35fr 1fr 1fr; margin: 0; gap: 10px; }
+.hbs-analysis-summary dl > div { min-width: 0; }
+.hbs-analysis-summary dt {
+  display: flex; align-items: center; min-height: 22px; color: var(--text-secondary); font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.hbs-analysis-summary dd { margin: 3px 0 0; font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
+.hbs-analysis-empty { margin: 28px 0; color: var(--text-secondary); text-align: center; }
+@container (max-width: 640px) {
+  .hbs-analysis-summary dl { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .hbs-analysis-metrics .hbs-usage-btn { padding-inline: 7px; }
+  .hbs-analysis-total strong { font-size: 21px; }
+  .hbs-analysis-total { width: 100%; }
+}
+@container (max-width: 460px) {
+  .hbs-analysis-row { grid-template-columns: minmax(0, 1fr) auto; gap: 5px; padding: 8px 4px; }
+  .hbs-analysis-track { height: 5px; grid-column: 1/-1; grid-row: 2; }
+  .hbs-analysis-metrics { flex-wrap: wrap; }
+  .hbs-analysis-summary dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hbs-analysis-summary dd { font-size: 14px; }
+  .hbs-analysis-list table .hbs-analysis-name span {
+    white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  }
+  .hbs-analysis-summary .hbs-usage-btn { padding-inline: 4px; }
+}
+@container (max-width: 265px) {
+  .hbs-analysis-total { flex-wrap: wrap; }
+  .hbs-analysis-total strong { width: 100%; }
+  .hbs-analysis-metrics .hbs-usage-btn { padding-inline: 4px; }
+  .hbs-analysis-summary dt { min-height: 36px; line-height: 1.45; }
+}
+@media (pointer: coarse) {
+  .hbs-analysis-row, .hbs-usage-analysis :is(.hbs-usage-select,.hbs-usage-btn), .hbs-analysis-controls > * { min-height: 42px; }
+  .hbs-analysis-summary dt { min-height: 32px; }
+}

@@ -1,0 +1,7 @@
+{
+  "桌面控制已就绪": "Desktop Control Ready",
+  "当会话操控本机窗口时，标题栏状态胶囊与对话时间线会实时展示当前步骤，并支持随时暂停、继续或结束操控。": "While a conversation controls native windows, the titlebar status pill and chat timeline show live steps and let you pause, resume, or stop at any time.",
+  "空闲": "Idle",
+  "正在操控桌面": "Controlling desktop",
+  "已暂停": "Paused"
+}

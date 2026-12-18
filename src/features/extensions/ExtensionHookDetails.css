@@ -1,0 +1,5 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-extension-hook-details { margin: 8px 0; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 6px 12px; font-size: 12px; }
+.hbs-extension-hook-details dt { color: var(--text-tertiary); }
+.hbs-extension-hook-details dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.hbs-extension-hook-details pre { margin: 0; padding: 6px 8px; border-radius: 5px; background: var(--surface-2); color: var(--text-primary); font: 12px/1.5 var(--font-mono, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -1,0 +1,245 @@
+{
+  "schemaVersion": 1,
+  "component": "elkjs",
+  "version": "0.12.2",
+  "license": "EPL-2.0 OR GPL-3.0-or-later",
+  "npmGitHead": "4ef2a1def157aab8a5ba6ae0807f888c982f8f7d",
+  "npmIntegrity": "sha512-YC42gyUwsOeKWB/EVTr1abEnNhDEoz+qeLshCBufNW0qrJPcxk+/s1lih4Sbke4BOgjficJGvJ2D9jL/QTC/ew==",
+  "elkSourceRecipe": {
+    "basis": "upstream elkjs 0.12.2 release description",
+    "baseVersion": "0.12.2",
+    "baseCommit": "cd287dc28adc79628ebaaee93d4e47b9e54f4622"
+  },
+  "downloads": [
+    {
+      "file": "elkjs-source.zip",
+      "url": "https://codeload.github.com/kieler/elkjs/zip/4ef2a1def157aab8a5ba6ae0807f888c982f8f7d",
+      "final_url": "https://codeload.github.com/kieler/elkjs/zip/4ef2a1def157aab8a5ba6ae0807f888c982f8f7d",
+      "status": 200,
+      "bytes": 1971177,
+      "sha256": "cffd2fff443e0f3babb69e9078b81083c2839b8b66a0195afae365805d1a7e1f"
+    },
+    {
+      "file": "elk-source.zip",
+      "url": "https://codeload.github.com/eclipse-elk/elk/zip/cd287dc28adc79628ebaaee93d4e47b9e54f4622",
+      "final_url": "https://codeload.github.com/eclipse-elk/elk/zip/cd287dc28adc79628ebaaee93d4e47b9e54f4622",
+      "status": 200,
+      "bytes": 11330694,
+      "sha256": "772fb379875bfb2e02cc59a139a401969ea636675cfd561d0cb0e8809bb23ee4"
+    },
+    {
+      "file": "elkjs-0.12.2.tgz",
+      "url": "https://registry.npmjs.org/elkjs/-/elkjs-0.12.2.tgz",
+      "final_url": "https://registry.npmjs.org/elkjs/-/elkjs-0.12.2.tgz",
+      "status": 200,
+      "bytes": 1728798,
+      "sha256": "040103d531c9c2f8565c1f7476c6658040dfaa623e0462fe3dca15c254e086e2"
+    }
+  ],
+  "directJavaGwtSourceArchives": [
+    {
+      "name": "gwt-user",
+      "url": "https://repo.maven.apache.org/maven2/org/gwtproject/gwt-user/2.13.0/gwt-user-2.13.0.pom",
+      "file": "gwt-user.pom",
+      "bytes": 1485,
+      "sha256": "91f8b88d1b128266aa34ed8598f5728eb99eb3f7e337af1dd4633dc631dd11b0"
+    },
+    {
+      "name": "gwt-user",
+      "url": "https://repo.maven.apache.org/maven2/org/gwtproject/gwt-user/2.13.0/gwt-user-2.13.0-sources.jar",
+      "file": "gwt-user-sources.jar",
+      "bytes": 6563091,
+      "sha256": "3d306a865b59ece234e0e4acbb56f39ad14b4e79feec84d53caa3259bd7b1984",
+      "notice_paths": []
+    },
+    {
+      "name": "guava-gwt",
+      "url": "https://repo.maven.apache.org/maven2/com/google/guava/guava-gwt/31.1-jre/guava-gwt-31.1-jre.pom",
+      "file": "guava-gwt.pom",
+      "bytes": 18182,
+      "sha256": "2ecbef37886c9a9a47a8a1719ee47b7d50cadc7560b114adf6266d4dbcddea42"
+    },
+    {
+      "name": "guava-gwt",
+      "url": "https://repo.maven.apache.org/maven2/com/google/guava/guava-gwt/31.1-jre/guava-gwt-31.1-jre-sources.jar",
+      "file": "guava-gwt-sources.jar",
+      "bytes": 1212945,
+      "sha256": "d7e52f41ac6ea010787b5b3c8db7ffb54375d8d0c39c98c2badc9c38de7bf14b",
+      "notice_paths": []
+    },
+    {
+      "name": "emf-common",
+      "url": "https://repo.maven.apache.org/maven2/com/genmymodel/emf/gwt/emf-common/2.12.4/emf-common-2.12.4.pom",
+      "file": "emf-common.pom",
+      "bytes": 423,
+      "sha256": "bc4d22657ecb9c2d334421067fbd50e749d3c7d67ea1a6974f2e6db1e4939b6f"
+    },
+    {
+      "name": "emf-common",
+      "url": "https://repo.maven.apache.org/maven2/com/genmymodel/emf/gwt/emf-common/2.12.4/emf-common-2.12.4-sources.jar",
+      "file": "emf-common-sources.jar",
+      "bytes": 138710,
+      "sha256": "8dfc4e97ca8eee5474927e2b0c5f3bdbd9a52dcd5dff8c0b433b1e938b843bbe",
+      "notice_paths": []
+    },
+    {
+      "name": "emf-ecore",
+      "url": "https://repo.maven.apache.org/maven2/com/genmymodel/emf/gwt/emf-ecore/2.12.4/emf-ecore-2.12.4.pom",
+      "file": "emf-ecore.pom",
+      "bytes": 608,
+      "sha256": "086b5b55a9eec9f42dbf4691d912410e18d29655b5c6f9bab134778c36be50bc"
+    },
+    {
+      "name": "emf-ecore",
+      "url": "https://repo.maven.apache.org/maven2/com/genmymodel/emf/gwt/emf-ecore/2.12.4/emf-ecore-2.12.4-sources.jar",
+      "file": "emf-ecore-sources.jar",
+      "bytes": 655830,
+      "sha256": "dd3b8c1c3bd0a27c1fbba908bcf0ff21a999148da4e68b3546bcde1dbce7b13a",
+      "notice_paths": []
+    },
+    {
+      "name": "xtext-xbase",
+      "url": "https://repo.maven.apache.org/maven2/org/eclipse/xtext/org.eclipse.xtext.xbase.lib/2.36.0/org.eclipse.xtext.xbase.lib-2.36.0.pom",
+      "file": "xtext-xbase.pom",
+      "bytes": 726,
+      "sha256": "d3fe93f60e3d0ad01eb8f412c1c4dfe9f168de1c2be475eddedd818c8e748f36"
+    },
+    {
+      "name": "xtext-xbase",
+      "url": "https://repo.maven.apache.org/maven2/org/eclipse/xtext/org.eclipse.xtext.xbase.lib/2.36.0/org.eclipse.xtext.xbase.lib-2.36.0-sources.jar",
+      "file": "xtext-xbase-sources.jar",
+      "bytes": 109222,
+      "sha256": "5e06e3cfc74663d11e0debe4cce88e1134d00eba8122b90712fccbb3a5f6754a",
+      "notice_paths": [
+        "about_org.eclipse.xtext.xbase.lib.html"
+      ]
+    },
+    {
+      "name": "xtend-lib",
+      "url": "https://repo.maven.apache.org/maven2/org/eclipse/xtend/org.eclipse.xtend.lib/2.36.0/org.eclipse.xtend.lib-2.36.0.pom",
+      "file": "xtend-lib.pom",
+      "bytes": 1164,
+      "sha256": "adc290c598ce48c636e91a2598911dc61d50c36ec043b92a516a061bd68f9661"
+    },
+    {
+      "name": "xtend-lib",
+      "url": "https://repo.maven.apache.org/maven2/org/eclipse/xtend/org.eclipse.xtend.lib/2.36.0/org.eclipse.xtend.lib-2.36.0-sources.jar",
+      "file": "xtend-lib-sources.jar",
+      "bytes": 125962,
+      "sha256": "c06d94fbce7b4c831282f5ec818798e970cc893a498ed6524d9e1e47347d362f",
+      "notice_paths": [
+        "about_org.eclipse.xtend.lib.html"
+      ]
+    }
+  ],
+  "originalNotices": [
+    {
+      "file": "GUAVA-COPYING",
+      "url": "https://raw.githubusercontent.com/google/guava/v31.1/COPYING",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "bytes": 11358
+    },
+    {
+      "file": "GWT-COPYING",
+      "url": "https://raw.githubusercontent.com/gwtproject/gwt/2.13.0/distro-source/core/src/COPYING",
+      "sha256": "12c6d37dfddf0b524ab8e10b1702a77da71d0e708ba35fefd86d16a15a9200ef",
+      "bytes": 12371
+    },
+    {
+      "file": "LICENSE.md",
+      "url": "https://raw.githubusercontent.com/kieler/elkjs/4ef2a1def157aab8a5ba6ae0807f888c982f8f7d/LICENSE.md",
+      "sha256": "637e81f4a1b6b4079535c499fca05e238cf7605c1ff5b76d60d7da7ce96700c9",
+      "bytes": 14443
+    },
+    {
+      "file": "ELK-NOTICE.md",
+      "url": "https://raw.githubusercontent.com/eclipse-elk/elk/cd287dc28adc79628ebaaee93d4e47b9e54f4622/NOTICE.md",
+      "sha256": "bee47856ac471e04ec60be967d9014e20395d5f65292f1555b6178add8497168",
+      "bytes": 2061
+    },
+    {
+      "file": "DEPENDENCIES",
+      "url": "https://raw.githubusercontent.com/eclipse-elk/elk/cd287dc28adc79628ebaaee93d4e47b9e54f4622/DEPENDENCIES",
+      "sha256": "2ec1564f641584e69184567d1371bf793066ddb28e6f77cb27f698082403ea08",
+      "bytes": 72765
+    },
+    {
+      "file": "EPL-1.0.html",
+      "url": "https://www.eclipse.org/legal/epl/epl-v10.html",
+      "sha256": "a40741b59364cc49449255e9b9bfe1fcfe6a2e7ab4d37ca89db3bacbfb14e9d2",
+      "bytes": 12637
+    },
+    {
+      "file": "about_org.eclipse.xtext.xbase.lib.html",
+      "from_archive": "xtext-xbase-sources.jar",
+      "archive_path": "about_org.eclipse.xtext.xbase.lib.html",
+      "sha256": "ee66d2fb3b4c0d2ed2e7f698bc9ed4e3d6cf77fa5caf40ad03296125db1ac5f0",
+      "bytes": 1460
+    },
+    {
+      "file": "about_org.eclipse.xtend.lib.html",
+      "from_archive": "xtend-lib-sources.jar",
+      "archive_path": "about_org.eclipse.xtend.lib.html",
+      "sha256": "ee66d2fb3b4c0d2ed2e7f698bc9ed4e3d6cf77fa5caf40ad03296125db1ac5f0",
+      "bytes": 1460
+    }
+  ],
+  "packageFiles": [
+    {
+      "path": "LICENSE.md",
+      "sha256": "637e81f4a1b6b4079535c499fca05e238cf7605c1ff5b76d60d7da7ce96700c9"
+    },
+    {
+      "path": "README.md",
+      "sha256": "3fdbe39f1c0e6f335ed342e97ba11422abc69141f21befe86db30a09825fdaf5"
+    },
+    {
+      "path": "lib/elk-api.d.ts",
+      "sha256": "93f3c5a56c99e0f88f6d6d45e24e4b6861b5500a7a6c03ea01f8af8d46d599af"
+    },
+    {
+      "path": "lib/elk-api.js",
+      "sha256": "ccca46175c05bbd280b5de6c9853103711e52c666a101f145b717e345363e24d"
+    },
+    {
+      "path": "lib/elk-worker.d.ts",
+      "sha256": "cfd7e67195b610f808ebab6ba1065cc2b1709af17309a1975a70f52f814459cc"
+    },
+    {
+      "path": "lib/elk-worker.js",
+      "sha256": "73717d37780766964182b5366b7fa71bc6087abbe72e811cd1b0d0c959bfbeb3"
+    },
+    {
+      "path": "lib/elk-worker.min.js",
+      "sha256": "217396b27499391bf3a44890a9c54946ce9e1449fec5c2e195ad1df7f8aa7443"
+    },
+    {
+      "path": "lib/elk.bundled.d.ts",
+      "sha256": "6d5ae88a366b976d02fc68bc3cc15af8b23b287735dd506b32d55cb74452f7a3"
+    },
+    {
+      "path": "lib/elk.bundled.js",
+      "sha256": "f17e0d78eb2b7262907c4503376399f75a4c6e78cfbc6ad677c94a3def5cd54c"
+    },
+    {
+      "path": "lib/main.d.ts",
+      "sha256": "6d5ae88a366b976d02fc68bc3cc15af8b23b287735dd506b32d55cb74452f7a3"
+    },
+    {
+      "path": "lib/main.js",
+      "sha256": "2e11f2611e1bc60bf3a15c267a0f128ecb5395cb348f733cbc44cefa341f4d44"
+    },
+    {
+      "path": "package.json",
+      "sha256": "221011386e612dc11e2fa5cf23c56c4cd4b122a9473041323d74cf12cb40cc5f"
+    }
+  ],
+  "verification": {
+    "date": "2026-11-30",
+    "npmPackageMatchesInstalledFiles": true,
+    "comparedFiles": 12,
+    "javaGwtBuildRun": false,
+    "bitIdenticalWorkerReproductionProven": false,
+    "historicalMelkSnapshotResolutionKnown": false
+  }
+}

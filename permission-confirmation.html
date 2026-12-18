@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>鸿宝书 · 权限确认</title>
+    <style>
+      /* 窗口本体是透明的，遮挡层与卡片都由页面画。 */
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+      }
+      #permission-confirmation-root {
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="permission-confirmation-root"></div>
+    <script type="module" src="/src/authorization/permissionConfirmationEntry.tsx"></script>
+  </body>
+</html>

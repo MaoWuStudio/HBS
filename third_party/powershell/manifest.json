@@ -1,0 +1,19 @@
+{
+  "package": "PowerShell",
+  "version": "7.7.0",
+  "license": "MIT",
+  "sourceRepository": "https://github.com/PowerShell/PowerShell",
+  "releaseTag": "v7.7.0",
+  "archives": {
+    "x64": {
+      "fileName": "PowerShell-7.7.0-win-x64.zip",
+      "url": "https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/PowerShell-7.7.0-win-x64.zip",
+      "sha256": "7c74e03b20a75b59715847439d046a6214b1863ee79b187872980f139bb4a05f"
+    },
+    "arm64": {
+      "fileName": "PowerShell-7.7.0-win-arm64.zip",
+      "url": "https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/PowerShell-7.7.0-win-arm64.zip",
+      "sha256": "5dc7440cd98f0ba786a44d7db9205df5058474fd4db143caf7171e8375f34f75"
+    }
+  }
+}

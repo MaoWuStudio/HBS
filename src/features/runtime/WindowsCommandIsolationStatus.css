@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* Composer status uses the same surfaces and typography as its existing queue / goal strip. */
+.hbs-command-isolation { padding: 10px 16px; font-size: 12px; line-height: 1.7; color: var(--text-secondary); border-bottom: 1px solid var(--border-subtle); }
+.hbs-command-isolation__heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 500; }
+.hbs-command-isolation__heading button { font-size: 18px; padding: 0 4px; color: var(--text-tertiary); }
+.hbs-command-isolation__actions { display: flex; gap: 8px; margin: 8px 0; }
+.hbs-command-isolation__actions button { padding: 3px 10px; border: 1px solid var(--border-strong); border-radius: 7px; color: var(--text-secondary); }
+.hbs-command-isolation__actions button:first-child { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast); }
+.hbs-command-isolation button { cursor: pointer; }
+.hbs-command-isolation button:hover { background: var(--hover); }
+.hbs-command-isolation__actions button:first-child:hover { background: var(--accent); filter: brightness(.95); }
+.hbs-command-isolation button:disabled { opacity: .55; cursor: default; }
+.hbs-command-isolation button:focus-visible { outline: 1px solid var(--text-tertiary); outline-offset: 1px; }

@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.workbench-file-tree { display: flex; flex-direction: column; height: 100%; min-height: 0; font-size: 12px; color: var(--text-secondary); background: var(--surface-1); }
+.workbench-file-tree-header { position: relative; display: flex; align-items: center; flex: none; height: 32px; gap: 2px; padding: 0 6px; }
+.workbench-file-tree-header button, .workbench-file-tree-more { display: flex; align-items: center; justify-content: center; flex: none; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-tertiary); cursor: pointer; }
+.workbench-file-tree-header .workbench-file-tree-workspace { flex: 1; min-width: 0; gap: 5px; justify-content: flex-start; font: inherit; color: var(--text-secondary); }
+.workbench-file-tree-workspace > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.workbench-file-tree-workspace:disabled { opacity: 1; cursor: default; }
+.workbench-file-tree svg { flex: none; }
+.hbs-field-shell.workbench-file-tree-filter { gap: 5px; height: 26px; flex: none; margin: 0 6px 6px; padding: 0 6px; }
+.workbench-file-tree-filter input::placeholder { color: var(--text-tertiary); }
+.workbench-file-tree-notice { padding: 4px 8px; color: var(--text-tertiary); font-size: 11px; overflow-wrap: anywhere; }
+.workbench-file-tree-header button:not(:disabled):hover, .workbench-file-tree-row:hover, .workbench-file-tree-more:hover { background: var(--hover) !important; }
+.workbench-file-tree :focus-visible:where(:not(.hbs-field-shell input)) { outline: 1px solid var(--text-tertiary); outline-offset: -1px; }
+.workbench-file-tree-list { flex: 1; min-height: 0; overflow: auto; padding: 2px 6px 8px; scrollbar-gutter: stable; }
+.workbench-file-tree-row { box-sizing: border-box; display: flex; align-items: center; width: 100%; height: 24px; gap: 5px; padding: 0 5px 0 8px; border: 0; border-radius: 4px; cursor: pointer; font: inherit; color: var(--text-tertiary); text-align: left; }
+.workbench-file-tree-row > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workbench-file-tree-row .workbench-file-tree-badge { flex: none; font-size: 10px; }
+/* 行里的 > span 是给文件名写的（flex:1 + 省略号），会连图标那个 span 一起抻开；
+   .file-type-icon 自带的 flex:none 权重不够，这里和徽标那条一样抬一级。 */
+.workbench-file-tree-row .file-type-icon { flex: none; }
+.workbench-file-tree-more { width: 18px; height: 18px; opacity: 0; }
+.workbench-file-tree-row:hover .workbench-file-tree-more, .workbench-file-tree-row:focus-within .workbench-file-tree-more { opacity: 1; }
+.workbench-file-tree-label { height: 24px; display: flex; align-items: center; padding: 0 8px; color: var(--text-tertiary); font-size: 11px; }
+.workbench-file-tree-workspaces { position: absolute; top: 30px; left: 6px; right: 6px; z-index: 25; padding: 4px; max-height: 240px; overflow: auto; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-elevated); box-shadow: var(--shadow-pop); }
+.workbench-file-tree-workspaces button { width: 100%; padding: 0 5px; gap: 6px; height: 26px; font: inherit; justify-content: flex-start; }
+.workbench-file-tree-workspaces button > span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.workbench-file-tree-workspaces [aria-checked="true"] { color: var(--accent); background: var(--selected); }

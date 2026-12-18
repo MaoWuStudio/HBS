@@ -1,0 +1,7 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.prototype-confirm-shield { position: fixed; inset: 0; z-index: 132; background: var(--hover); }
+[data-hbs-window-drag='true'] { -webkit-app-region: drag; }
+[data-hbs-window-drag='true'] button { -webkit-app-region: no-drag; }
+.prototype-quick-open-shield { position: fixed; inset: 0; z-index: 118; background: var(--hover); }
+/* 快速打开器的位置与拖动光标由模板自己的 qoLeft / qoTop / qoTransform 值决定（T4 之后母版内置了拖动记位），不再用 !important 顶 inline style。 */
+.prototype-quick-open-host [data-screen-label='快速打开器'] input { cursor: text; }

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "template.gateway",
+  "version": "1.0.0",
+  "description": "适配将 Chat Completions 响应封装在 packet 字段内的网关",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "Packet 网关",
+      "contributes": {
+        "providerAdapters": [{
+          "id": "packet",
+          "label": "Packet 网关",
+          "baseProtocol": "openai-compatible",
+          "catalog": {
+            "path": "inventory/models",
+            "items": "packet.rows",
+            "fields": {
+              "id": "sku", "name": "title", "version": "revision", "aliases": "aliases",
+              "capabilities": "modes", "inputModalities": "inputs", "outputModalities": "outputs",
+              "contextWindow": "limits.context", "maxOutputTokens": "limits.output", "reasoningTiers": "effort"
+            },
+            "capabilityMap": { "text": "chat", "view": "vision", "function": "tools", "incremental": "stream" },
+            "pagination": { "query": "cursor", "next": "packet.next" },
+            "examples": [{
+              "payload": { "packet": { "rows": [{ "sku": "packet-demo", "modes": ["text", "view"], "limits": { "output": 8192 } }] } },
+              "expected": [{ "id": "packet-demo", "capabilities": ["chat", "vision"] }]
+            }]
+          },
+          "declarative": { "omitParameters": ["store"] },
+          "script": "adapter.js"
+        }]
+      }
+    }
+  }
+}

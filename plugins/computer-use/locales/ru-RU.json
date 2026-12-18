@@ -1,0 +1,10 @@
+{
+  "displayName": "Управление рабочим столом",
+  "description": "Автоматизирует нативные окна и элементы интерфейса с фоновыми действиями, визуальным захватом и мгновенным перехватом управления.",
+  "skillPresentation.computer-use.displayName": "Управление рабочим столом",
+  "apps.activity.title": "Активность рабочего стола",
+  "settings.showTargetBorder.label": "Показывать светящуюся рамку вокруг управляемых окон",
+  "settings.showTargetBorder.description": "В Windows и X11 целевое окно выделяется рамкой в цвет темы. В Wayland о показе экрана сообщает система.",
+  "settings.lockTargetWindowInput.label": "Защищать и блокировать ввод в управляемых окнах",
+  "settings.lockTargetWindowInput.description": "В Windows клавиша Esc, пауза или запрос подтверждения снимают блокировку. В X11 защита действует только для команд специальных возможностей. В Wayland ввод не блокируется."
+}

@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 2,
+  "version": "26.04.6.4-hbs.2",
+  "deployment": "hbs-collabora-zip-v1",
+  "channel": "source",
+  "repository": "https://gerrit.collaboraoffice.com/online",
+  "commit": "6494cb531b8eb2076901bb04a97f9b37376150d6",
+  "sourceCode": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6",
+  "sourceLockSha256": "49f996ce3d870a6f2b331112f7d4f958954fca2bc206d1fd6594fc34c3880705",
+  "runtimeLibraries": [
+    "concrt140.dll",
+    "msvcp140.dll",
+    "msvcp140_1.dll",
+    "msvcp140_2.dll",
+    "msvcp140_atomic_wait.dll",
+    "msvcp140_codecvt_ids.dll",
+    "vccorlib140.dll",
+    "vcruntime140.dll",
+    "vcruntime140_1.dll",
+    "vcruntime140_threads.dll"
+  ],
+  "architectures": {
+    "x64": {
+      "filename": "hbs-collabora-26.04.6.4-hbs.2-win-x64.zip",
+      "sha256": "99f20c589dde476ad5cb9631c74570b2079ba1e6682d2b31e397ec1a2c1f26d9",
+      "filesSha256": "81d4faf49c2ffd9a9169aba767f34921167dcee3b1730bc6e944dd01dd71d1ea"
+    }
+  }
+}

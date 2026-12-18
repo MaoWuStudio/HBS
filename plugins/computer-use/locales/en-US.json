@@ -1,0 +1,10 @@
+{
+  "displayName": "Desktop Control",
+  "description": "Automate native desktop windows and UI controls with background accessibility actions, visual cropping, and live takeover.",
+  "skillPresentation.computer-use.displayName": "Desktop Control",
+  "apps.activity.title": "Desktop Activity",
+  "settings.showTargetBorder.label": "Show control border indicator",
+  "settings.showTargetBorder.description": "Show a themed target border on Windows and X11. On Wayland, the system indicates sharing.",
+  "settings.lockTargetWindowInput.label": "Lock input during control",
+  "settings.lockTargetWindowInput.description": "On Windows, Esc, pause or a confirmation prompt releases the lock. X11 shields accessibility actions only. Wayland leaves input unlocked."
+}

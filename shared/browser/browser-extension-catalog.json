@@ -1,0 +1,907 @@
+{
+  "schemaVersion": 1,
+  "entries": [
+    {
+      "id": "ublock-origin-lite",
+      "name": "uBlock Origin Lite",
+      "summary": "拦截广告和跟踪请求",
+      "summaryEn": "Block ads and tracking requests",
+      "category": "adblock-privacy",
+      "featured": true,
+      "author": "Raymond Hill",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "ddkjiahejlhfcafbddmgiahcphecmpfh",
+        "cimighlppcgcoapaliogpjjdehbnofhn"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "uBlockOrigin/uBOL-home",
+        "assetPattern": "uBOLite_*.chromium.zip"
+      }
+    },
+    {
+      "id": "dark-reader",
+      "name": "Dark Reader",
+      "summary": "为网页生成深色配色，调整亮度与对比度",
+      "summaryEn": "Adjust website colors, brightness and contrast",
+      "category": "appearance-styling",
+      "featured": true,
+      "author": "Dark Reader",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "eimadpbcbfnmbkopoojfekhnkhdbieeh"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "darkreader/darkreader",
+        "assetPattern": "darkreader-chrome-mv3.zip"
+      }
+    },
+    {
+      "id": "violentmonkey",
+      "name": "Violentmonkey",
+      "summary": "管理和运行网页用户脚本",
+      "summaryEn": "Manage and run userscripts",
+      "category": "userscripts-automation",
+      "featured": true,
+      "author": "Violentmonkey",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "jinjaccalgkegednnccohejagnlnfdag"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "violentmonkey/violentmonkey",
+        "assetPattern": "Violentmonkey-mv3-v*.zip"
+      }
+    },
+    {
+      "id": "singlefile",
+      "name": "SingleFile",
+      "summary": "将完整网页保存成一个 HTML 文件",
+      "summaryEn": "Save a complete page as a single HTML file",
+      "category": "clipping-reading",
+      "featured": true,
+      "author": "Gildas Lormeau",
+      "license": "AGPL-3.0",
+      "knownExtensionIds": [
+        "mpiodijhokgodhhofbcjdecpffjipkle"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "gildas-lormeau/SingleFile-MV3",
+        "assetPattern": "singlefile-extension-chromium.zip"
+      }
+    },
+    {
+      "id": "stylus",
+      "name": "Stylus",
+      "summary": "为不同网站安装和编辑自定义样式",
+      "summaryEn": "Install and edit custom styles for websites",
+      "category": "appearance-styling",
+      "featured": false,
+      "author": "OpenStyles",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "clngdbkpkpeebahjckkjfobafhncgmne"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "openstyles/stylus",
+        "assetPattern": "stylus-chrome-mv3-v*-id.zip"
+      }
+    },
+    {
+      "id": "obsidian-web-clipper",
+      "name": "Obsidian Web Clipper",
+      "summary": "剪藏网页、摘录和高亮内容，保存为 Markdown",
+      "summaryEn": "Clip pages, selections and highlights as Markdown",
+      "category": "clipping-reading",
+      "featured": true,
+      "author": "Obsidian",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "cnjifjpddelmedmihgijeibhnjfabmlf"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "obsidianmd/obsidian-clipper",
+        "assetPattern": "obsidian-web-clipper-*-chrome.zip"
+      }
+    },
+    {
+      "id": "linguist",
+      "name": "Linguist",
+      "summary": "翻译网页和选中的文字，收藏常用译文",
+      "summaryEn": "Translate pages and selected text, and save translations",
+      "category": "translation-productivity",
+      "featured": true,
+      "author": "Linguist",
+      "license": "BSD-3-Clause",
+      "knownExtensionIds": [
+        "gbefmodhlophhakmoecijeppjblibmie"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "translate-tools/linguist",
+        "assetPattern": "chrome.zip"
+      }
+    },
+    {
+      "id": "video-speed-controller",
+      "name": "Video Speed Controller",
+      "summary": "用快捷键调节网页视频的播放速度、快进和回退",
+      "summaryEn": "Control playback speed and seek through videos with shortcuts",
+      "category": "video-enhancements",
+      "featured": false,
+      "author": "Ilya Grigorik",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "nffaoalbilbmmfgbnbgppjihopabppdk"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "igrigorik/videospeed",
+        "assetPattern": "videospeed-*.zip"
+      }
+    },
+    {
+      "id": "sponsorblock",
+      "name": "SponsorBlock",
+      "summary": "根据社区标注跳过 YouTube 视频中的赞助片段",
+      "summaryEn": "Skip community-marked sponsored segments on YouTube",
+      "category": "video-enhancements",
+      "featured": false,
+      "author": "Ajay Ramachandran",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "mnjggcdmjocbbbhaepdhchncahnbgone"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "ajayyy/SponsorBlock",
+        "assetPattern": "ChromeExtension.zip"
+      }
+    },
+    {
+      "id": "rsshub-radar",
+      "name": "RSSHub Radar",
+      "summary": "发现当前网站的 RSS 和 RSSHub 订阅源",
+      "summaryEn": "Discover RSS and RSSHub feeds on the current site",
+      "category": "clipping-reading",
+      "featured": false,
+      "author": "DIYgod",
+      "license": "AGPL-3.0",
+      "knownExtensionIds": [
+        "kefjpfngnndepjbopdmoebkipbgkggaa"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "DIYgod/RSSHub-Radar",
+        "assetPattern": "chrome-mv3-prod.zip"
+      }
+    },
+    {
+      "id": "return-youtube-dislike",
+      "name": "Return YouTube Dislike",
+      "summary": "在 YouTube 视频下显示估算的点踩数",
+      "summaryEn": "Show estimated dislike counts on YouTube videos",
+      "category": "video-enhancements",
+      "featured": false,
+      "author": "Anarios",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "gebbhagfogifgggkldgodflihgfeippi"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "Anarios/return-youtube-dislike",
+        "assetPattern": "return-youtube-dislike-chrome-*.zip"
+      }
+    },
+    {
+      "id": "adguard",
+      "name": "AdGuard 广告拦截器",
+      "summary": "按过滤规则拦截网页广告和跟踪请求",
+      "summaryEn": "Filter ads and tracking requests with customizable rules",
+      "category": "adblock-privacy",
+      "featured": true,
+      "author": "AdGuard",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "bgnkhhnnamicmpeenaelnjfhikgbkllg"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "AdguardTeam/AdguardBrowserExtension",
+        "assetPattern": "chrome-mv3.zip"
+      }
+    },
+    {
+      "id": "ghostery",
+      "name": "Ghostery",
+      "summary": "查看网站使用的跟踪器并拦截广告",
+      "summaryEn": "Inspect trackers and block ads on websites",
+      "category": "adblock-privacy",
+      "featured": false,
+      "author": "Ghostery",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "mlomiejdfkolichcflejclcbmpeaniij"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "ghostery/ghostery-extension",
+        "assetPattern": "ghostery-chromium-*.zip"
+      }
+    },
+    {
+      "id": "duckduckgo-privacy",
+      "name": "DuckDuckGo Privacy",
+      "summary": "查看网站隐私保护情况，减少第三方跟踪",
+      "summaryEn": "Review site privacy protections and reduce third-party tracking",
+      "category": "adblock-privacy",
+      "featured": false,
+      "author": "DuckDuckGo",
+      "license": "Apache-2.0",
+      "knownExtensionIds": [
+        "bkdgflcldnnnapblkhphbgpggdiikppg"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "duckduckgo/duckduckgo-privacy-extension",
+        "assetPattern": "chrome-release-*.zip"
+      }
+    },
+    {
+      "id": "ublacklist",
+      "name": "uBlacklist",
+      "summary": "在搜索结果中隐藏指定网站",
+      "summaryEn": "Hide selected sites from search results",
+      "category": "search-tools",
+      "featured": false,
+      "author": "iorate",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "pncfbmialoiaghdehhbnbhkkgmjanfhe"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "iorate/ublacklist",
+        "assetPattern": "chrome.zip"
+      }
+    },
+    {
+      "id": "search-by-image",
+      "name": "Search by Image",
+      "summary": "右键选择网页图片，用多个引擎反向搜索",
+      "summaryEn": "Reverse-search a web image with multiple search engines",
+      "category": "search-tools",
+      "featured": true,
+      "author": "Armin Sebastian",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "cnojnbdhbhnkbcieeekonklommdnndci"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "dessant/search-by-image",
+        "assetPattern": "search_by_image-*-chrome.zip"
+      }
+    },
+    {
+      "id": "web-archives",
+      "name": "Web Archives",
+      "summary": "在网页存档服务中查找当前页面的历史版本",
+      "summaryEn": "Look up older copies of a page in web archives",
+      "category": "search-tools",
+      "featured": false,
+      "author": "Armin Sebastian",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "hkligngkgcpcolhcnkgccglchdafcnao"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "dessant/web-archives",
+        "assetPattern": "web_archives-*-chrome.zip"
+      }
+    },
+    {
+      "id": "ocr-it",
+      "name": "OCR It",
+      "summary": "框选网页区域，识别并复制其中的文字",
+      "summaryEn": "Select an area of a page to recognize and copy text",
+      "category": "search-tools",
+      "featured": false,
+      "author": "thiagotigaz",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "pekiamimgjbjgpggeilimnaplklceabh"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "thiagotigaz/ocr-it",
+        "assetPattern": "ocr-it-chrome-*.zip"
+      }
+    },
+    {
+      "id": "motrix-webextension",
+      "name": "Motrix WebExtension",
+      "summary": "将下载任务交给本机运行的 Motrix",
+      "summaryEn": "Send downloads to Motrix running on your computer",
+      "category": "search-tools",
+      "featured": false,
+      "author": "Gautam Krishna",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "djlkbfdlljbachafjmfomhaciglnmkgj"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "gautamkrishnar/motrix-webextension",
+        "assetPattern": "motrix-webextension-chrome.zip"
+      }
+    },
+    {
+      "id": "scriptcat",
+      "name": "脚本猫 ScriptCat",
+      "summary": "安装和管理用户脚本，支持后台及定时任务",
+      "summaryEn": "Manage userscripts and run background or scheduled tasks",
+      "category": "userscripts-automation",
+      "featured": true,
+      "author": "CodFrm",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "ndcooeababalnlpkfedmmbbbgkljhpjf",
+        "liilgpjgabokdklappibcjfablkpcekh"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "scriptscat/scriptcat",
+        "assetPattern": "scriptcat-v*-chrome.zip"
+      }
+    },
+    {
+      "id": "chatgptbox",
+      "name": "ChatGPTBox",
+      "summary": "用配置的 AI 服务总结网页、解释选中文字",
+      "summaryEn": "Summarize pages and explain selections with a configured AI service",
+      "category": "ai-tools",
+      "featured": false,
+      "author": "ChatGPTBox",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "eobbhoofkanlmddnplfhnmkfbnlhpbbo"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "ChatGPTBox-dev/chatGPTBox",
+        "assetPattern": "chromium.zip"
+      }
+    },
+    {
+      "id": "ai-short",
+      "name": "AI Short",
+      "summary": "按场景查找和复制常用 AI 提示词",
+      "summaryEn": "Find and copy AI prompts by task",
+      "category": "ai-tools",
+      "featured": false,
+      "author": "rockbenben",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "blcgeoojgdpodnmnhfpohphdhfncblnj"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "rockbenben/ChatGPT-Shortcut",
+        "assetPattern": "ChatGPT_Shortcut-zip-*.zip"
+      }
+    },
+    {
+      "id": "page-assist",
+      "name": "Page Assist",
+      "summary": "连接 Ollama 等模型服务，围绕当前网页提问",
+      "summaryEn": "Ask about a page using Ollama or another model provider",
+      "category": "ai-tools",
+      "featured": true,
+      "author": "n4ze3m",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "jfgfiigpkhlkbnfnbobbkinehhfdhndo"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "n4ze3m/page-assist",
+        "assetPattern": "pageassist-*-chrome.zip"
+      }
+    },
+    {
+      "id": "nextai-translator",
+      "name": "NextAI Translator",
+      "summary": "用配置的 AI 模型翻译、润色或改写选中文字",
+      "summaryEn": "Translate, polish or rewrite selections with your AI model",
+      "category": "ai-tools",
+      "featured": false,
+      "author": "NextAI Translator",
+      "license": "AGPL-3.0",
+      "knownExtensionIds": [
+        "ogjibjphoadhljaoicdnjnmgokohngcc"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "nextai-translator/nextai-translator",
+        "assetPattern": "nextai-translator-chromium-extension-*.zip"
+      }
+    },
+    {
+      "id": "fluent-read",
+      "name": "流畅阅读 FluentRead",
+      "summary": "对照阅读网页原文与译文，支持多种翻译服务",
+      "summaryEn": "Read original text alongside translations from multiple providers",
+      "category": "translation-productivity",
+      "featured": false,
+      "author": "FluentRead",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "djnlaiohfaaifbibleebjggkghlmcpcj"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "FluentRead/FluentRead",
+        "assetPattern": "fluent-read-*-chrome.zip"
+      }
+    },
+    {
+      "id": "kiss-translator",
+      "name": "KISS Translator",
+      "summary": "按网站设置双语翻译规则与译文样式",
+      "summaryEn": "Customize bilingual translation rules and styles for each site",
+      "category": "translation-productivity",
+      "featured": false,
+      "author": "fishjar",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "bdiifdefkgmcblbcghdlonllpjhhjgof"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "fishjar/kiss-translator",
+        "assetPattern": "kiss-translator_v*_chrome.zip"
+      }
+    },
+    {
+      "id": "read-frog",
+      "name": "Read Frog 陪读蛙",
+      "summary": "双语阅读网页，结合上下文学习单词和句子",
+      "summaryEn": "Read bilingually and learn words and sentences in context",
+      "category": "translation-productivity",
+      "featured": true,
+      "author": "Read Frog",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "modkelfkcfjpgbfmnbnllalkiogfofhb"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "mengxi-ream/read-frog",
+        "assetPattern": "read-frogextension-*-chrome.zip"
+      }
+    },
+    {
+      "id": "sc-translator",
+      "name": "ScTranslator",
+      "summary": "划词查询多个翻译引擎的结果",
+      "summaryEn": "Compare translations for selected text across engines",
+      "category": "translation-productivity",
+      "featured": false,
+      "author": "chunibyocola",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "icfnljfpacimpcbpammmbclmhenimhfc"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "chunibyocola/sc-translator-crx",
+        "assetPattern": "v*.zip"
+      }
+    },
+    {
+      "id": "yomitan",
+      "name": "Yomitan",
+      "summary": "导入词典后悬停查词，支持制作 Anki 卡片",
+      "summaryEn": "Import dictionaries for pop-up definitions and Anki cards",
+      "category": "translation-productivity",
+      "featured": false,
+      "author": "Yomitan",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "likgccmbimhjbgkjambclfkhldnlhbnn"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "yomidevs/yomitan",
+        "assetPattern": "yomitan-chrome.zip"
+      }
+    },
+    {
+      "id": "10ten-ja-reader",
+      "name": "10ten Japanese Reader",
+      "summary": "悬停查看日语词汇、汉字读音和释义",
+      "summaryEn": "Hover over Japanese words and kanji for readings and definitions",
+      "category": "translation-productivity",
+      "featured": false,
+      "author": "Brian Birtles",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "pnmaklegiibbioifkmfkgpfnmdehdfan"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "birchill/10ten-ja-reader",
+        "assetPattern": "10ten-ja-reader-*-chrome.zip"
+      }
+    },
+    {
+      "id": "betterviewer",
+      "name": "BetterViewer",
+      "summary": "放大、旋转和查看网页图片",
+      "summaryEn": "Zoom, rotate and inspect images in the browser",
+      "category": "appearance-styling",
+      "featured": false,
+      "author": "Adem Kouki",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "llcpfkbjgkpmapiidpnohffjmmnhpmpb"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "Ademking/BetterViewer",
+        "assetPattern": "betterviewer-chrome-*.zip"
+      }
+    },
+    {
+      "id": "docs-after-dark",
+      "name": "DocsAfterDark",
+      "summary": "为 Google 文档调整编辑界面与页面的深色样式",
+      "summaryEn": "Customize dark mode for the Google Docs editor and pages",
+      "category": "appearance-styling",
+      "featured": false,
+      "author": "Raymond Wang",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "pihphjfnfjmdbhakhjifipfdgbpenobg"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "waymondrang/docsafterdark",
+        "assetPattern": "DocsAfterDark_*.zip"
+      }
+    },
+    {
+      "id": "scratch-addons",
+      "name": "Scratch Addons",
+      "summary": "自定义 Scratch 编辑器、网站界面和快捷操作",
+      "summaryEn": "Customize the Scratch editor, website and shortcuts",
+      "category": "appearance-styling",
+      "featured": false,
+      "author": "Scratch Addons",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "fbeffbjdlemaoicjdapfpikkikjoneco"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "ScratchAddons/ScratchAddons",
+        "assetPattern": "chrome-*-scratchaddons.zip"
+      }
+    },
+    {
+      "id": "md-this-page",
+      "name": ".MD this page",
+      "summary": "将网页正文转换为 Markdown，方便复制和保存",
+      "summaryEn": "Convert the main article to Markdown for copying or saving",
+      "category": "clipping-reading",
+      "featured": false,
+      "author": "Adem Kouki",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "banfcmclfmmlbkhionmemhibbjedhikm"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "Ademking/MD-This-Page",
+        "assetPattern": "chrome-mv3-prod.zip"
+      }
+    },
+    {
+      "id": "send-to-readest",
+      "name": "Send to Readest",
+      "summary": "登录 Readest 后将网页文章发送到阅读书库",
+      "summaryEn": "Send web articles to your Readest library after signing in",
+      "category": "clipping-reading",
+      "featured": false,
+      "author": "Readest",
+      "license": "AGPL-3.0",
+      "knownExtensionIds": [
+        "cphegamfebacolifgjmefhjlnoobobfi"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "readest/readest",
+        "assetPattern": "send-to-readest-*.zip"
+      }
+    },
+    {
+      "id": "maple-bookmarks",
+      "name": "Maple Bookmarks",
+      "summary": "从工具栏搜索和打开书签",
+      "summaryEn": "Search and open bookmarks from the toolbar",
+      "category": "tabs-bookmarks",
+      "featured": false,
+      "author": "Tw93",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "lgncmpklmepncbjpiebhdoejhmbcnjad"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "tw93/Maple",
+        "assetPattern": "Maple.zip"
+      }
+    },
+    {
+      "id": "nice-tab",
+      "name": "NiceTab",
+      "summary": "按组收纳、搜索和恢复多个标签页",
+      "summaryEn": "Group, search and restore sets of tabs",
+      "category": "tabs-bookmarks",
+      "featured": true,
+      "author": "web-dahuyou",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "fonflmjnjbkigocpoommgmhljdpljain"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "web-dahuyou/NiceTab",
+        "assetPattern": "nice-tab-*-chrome.zip"
+      }
+    },
+    {
+      "id": "floccus",
+      "name": "floccus",
+      "summary": "按需连接自己的存储服务，同步书签",
+      "summaryEn": "Sync bookmarks with a storage service you configure",
+      "category": "tabs-bookmarks",
+      "featured": false,
+      "author": "floccus",
+      "license": "MPL-2.0",
+      "knownExtensionIds": [
+        "fnaicdffflnofjppbagibeoednhnbjhg"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "floccusaddon/floccus",
+        "assetPattern": "floccus-build-v*-chrome.zip"
+      }
+    },
+    {
+      "id": "biliplus",
+      "name": "BiliPlus",
+      "summary": "自定义哔哩哔哩首页、搜索页和播放器",
+      "summaryEn": "Customize the Bilibili homepage, search and player",
+      "category": "video-enhancements",
+      "featured": false,
+      "author": "0xlau",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "liddcdcjkpeaiblhebgihpmcaknpgbgk"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "0xlau/biliplus",
+        "assetPattern": "biliplus.zip"
+      }
+    },
+    {
+      "id": "dearrow",
+      "name": "DeArrow",
+      "summary": "用社区提供的标题和缩略图替换 YouTube 标题党内容",
+      "summaryEn": "Replace clickbait on YouTube with community titles and thumbnails",
+      "category": "video-enhancements",
+      "featured": false,
+      "author": "Ajay Ramachandran",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "enamippconapkdmgfgjchkhakpfinmaj"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "ajayyy/DeArrow",
+        "assetPattern": "ChromeExtension.zip"
+      }
+    },
+    {
+      "id": "blocktube",
+      "name": "BlockTube",
+      "summary": "按频道、关键词或视频 ID 过滤 YouTube 内容",
+      "summaryEn": "Filter YouTube by channel, keyword or video ID",
+      "category": "video-enhancements",
+      "featured": false,
+      "author": "amitbl",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "bbeaicapbccfllodepmimpkgecanonai"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "amitbl/blocktube",
+        "assetPattern": "blocktube_chrome_v*.zip"
+      }
+    },
+    {
+      "id": "better-lyrics",
+      "name": "Better Lyrics",
+      "summary": "在 YouTube Music 中显示同步歌词和译文",
+      "summaryEn": "Show synchronized lyrics and translations in YouTube Music",
+      "category": "video-enhancements",
+      "featured": false,
+      "author": "Better Lyrics",
+      "license": "GPL-3.0",
+      "knownExtensionIds": [
+        "effdbpeggelllpfkjppbokhmmiinhlmg"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "better-lyrics/better-lyrics",
+        "assetPattern": "chrome-v*.zip"
+      }
+    },
+    {
+      "id": "rein",
+      "name": "Rein",
+      "summary": "按需隐藏 YouTube 推荐、评论和其他干扰内容",
+      "summaryEn": "Hide YouTube recommendations, comments and other distractions",
+      "category": "video-enhancements",
+      "featured": false,
+      "author": "Lawrence Hook",
+      "license": "MPL-2.0",
+      "knownExtensionIds": [
+        "cdhdichomdnlaadbndgmagohccgpejae"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "lawrencehook/remove-youtube-suggestions",
+        "assetPattern": "rys-chrome-v*.zip"
+      }
+    },
+    {
+      "id": "youtube-ambilight",
+      "name": "Ambient light for YouTube",
+      "summary": "根据视频画面在播放器周围生成动态环境光",
+      "summaryEn": "Extend the colors of a YouTube video around the player",
+      "category": "video-enhancements",
+      "featured": false,
+      "author": "Wessel Kroos",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "paponcgjfojgemddooebbgniglhkajkj"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "WesselKroos/youtube-ambilight",
+        "assetPattern": "youtube-ambilight-v*-mv3.zip"
+      }
+    },
+    {
+      "id": "jump-cutter",
+      "name": "Jump Cutter",
+      "summary": "自动加速视频中的静音和长停顿",
+      "summaryEn": "Speed through silence and long pauses in videos",
+      "category": "video-enhancements",
+      "featured": false,
+      "author": "WofWca",
+      "license": "AGPL-3.0",
+      "knownExtensionIds": [
+        "lmppdpldfpfdlipofacekcfleacbbncp"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "WofWca/jumpcutter",
+        "assetPattern": "build_chromium.zip"
+      }
+    },
+    {
+      "id": "gitako",
+      "name": "Gitako",
+      "summary": "在 GitHub 仓库侧边栏按文件树浏览代码",
+      "summaryEn": "Browse a GitHub repository in a file tree sidebar",
+      "category": "devtools-network",
+      "featured": false,
+      "author": "EnixCoda",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "giljefjcheohhamkjphiebfjnlphnokk"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "EnixCoda/Gitako",
+        "assetPattern": "Gitako.zip"
+      }
+    },
+    {
+      "id": "github-chinese",
+      "name": "GitHub 中文化",
+      "summary": "将 GitHub 界面切换为简体或繁体中文",
+      "summaryEn": "Read the GitHub interface in Simplified or Traditional Chinese",
+      "category": "devtools-network",
+      "featured": false,
+      "author": "setube",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "bgjbinlidnenibphgepagdkodcohgibe"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "setube/github-chinese",
+        "assetPattern": "github-chinese-*-chrome.zip"
+      }
+    },
+    {
+      "id": "material-icons-github",
+      "name": "Material Icons for GitHub",
+      "summary": "按文件类型为 GitHub 仓库显示不同图标",
+      "summaryEn": "Distinguish file types on GitHub with Material icons",
+      "category": "devtools-network",
+      "featured": false,
+      "author": "Material Extensions",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "bggfcpfjbdkhfhfmkjpbhnkhnpjjeomc"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "material-extensions/material-icons-browser-extension",
+        "assetPattern": "github-material-icons-chrome-extension.zip"
+      }
+    },
+    {
+      "id": "isometric-contributions",
+      "name": "Isometric Contributions",
+      "summary": "将 GitHub 贡献日历切换为立体柱状图",
+      "summaryEn": "View a GitHub contribution calendar as a 3D chart",
+      "category": "devtools-network",
+      "featured": false,
+      "author": "Jason Long",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "mjoedlfflcchnleknnceiplgaeoegien"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "jasonlong/isometric-contributions",
+        "assetPattern": "isometric-contributions-chrome.zip"
+      }
+    },
+    {
+      "id": "competitive-companion",
+      "name": "Competitive Companion",
+      "summary": "提取编程竞赛题目和样例，发送到本地编程工具",
+      "summaryEn": "Send programming problems and sample tests to a local coding tool",
+      "category": "devtools-network",
+      "featured": false,
+      "author": "Jasper van Merle",
+      "license": "MIT",
+      "knownExtensionIds": [
+        "cjnmckjndlpiamhfimnnjmnckgghkjbl"
+      ],
+      "source": {
+        "kind": "github-release",
+        "repository": "jmerle/competitive-companion",
+        "assetPattern": "competitive_companion-*-chrome.zip"
+      }
+    }
+  ]
+}

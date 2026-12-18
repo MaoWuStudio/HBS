@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: MPL-2.0
+import type { LocalGenerationModel } from '@shared/contracts/localRuntime'
+import { decideModel, type DirectoryCapability } from '@shared/providers/modelDirectory'
+import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
+import type { ApiProviderConfig } from '../../config/provider-api-key-config'
+
+type MediaKind = 'image' | 'video' | 'model3d'
+
+export function generationCapabilities(model: LocalGenerationModel): DirectoryCapability[] {
+  return model.kind === 'image-edit' ? ['image', 'image-edit'] : [model.kind]
+}
+
+/** Service registration is authoritative even when GET /models is absent or stale. */
+export function registeredGenerationTarget(
+  channel: ApiProviderConfig, kind: MediaKind, id?: string, edit = false,
+): { model?: string; options?: LocalGenerationModel; reason?: string } | undefined {
+  const runtime = channel.localRuntime
+  if (runtime?.engine !== 'generation') return undefined
+  if (typeof channel.baseUrl !== 'string' || !isLoopbackProviderEndpoint(channel.baseUrl) || channel.authType === 'oauth' || channel.protocolAdapterId ||
+    channel.modelPolicy?.disabled || channel.modelPolicyUnavailable || channel.modelAllowlistUnavailable) return { reason: 'missing_channel' }
+  const models = runtime.generationModels ?? {}
+  for (const [model, options] of Object.entries(models)) {
+    if (id && model !== id) continue
+    const policy = decideModel(channel, model)
+    if (!options.enabled || !policy.available || (!id && (!policy.visible || !policy.automatic))) continue
+    if (!generationCapabilities(options).includes(kind) || (runtime.generationProtocol === 'model3d') !== (kind === 'model3d')) continue
+    if (edit && options.kind !== 'image-edit') {
+      if (id) return { reason: 'unsupported_input' }
+      continue
+    }
+    return { model, options }
+  }
+  return { reason: 'missing_model' }
+}
+
+export function generationValue<T extends string>(configured: T | undefined, requested: T | undefined, locked?: boolean) {
+  if (locked && configured && requested && requested !== configured) throw new Error('该生成参数已固定，请检查本地模型设置。')
+  return requested ?? configured
+}

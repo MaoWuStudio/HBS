@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.provider-oauth-login { display: flex; flex-direction: column; align-items: flex-start; gap: 9px; min-width: 0; padding: 13px; margin-top: 12px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--surface-2); color: var(--text-secondary); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
+.provider-oauth-login p { margin: 0; }
+.provider-oauth-login button { padding: 5px 11px; min-height: 30px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface-1); color: var(--text-primary); font: inherit; cursor: pointer; }
+.provider-oauth-login button:hover { border-color: var(--accent); }
+.provider-oauth-login button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.provider-oauth-login__code-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; max-width: 100%; }
+.provider-oauth-login__code { color: var(--text-primary); font-family: var(--font-mono, monospace); font-size: 22px; letter-spacing: 0.1em; user-select: text; overflow-wrap: anywhere; }
+.provider-oauth-login__error { color: var(--danger); max-width: 100%; }
+.provider-oauth-login__url, .provider-oauth-login small { color: var(--text-tertiary); max-width: 100%; user-select: text; }

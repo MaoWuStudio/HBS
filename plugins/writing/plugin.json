@@ -1,0 +1,56 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "builtin.writing",
+  "version": "2026.05.19",
+  "description": "HBS 内置写作内容源；以原资产 ID 提供只读投影，不重复安装。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "写作 · 内置",
+      "icon": "icon.svg",
+      "iconDark": "icon-dark.svg",
+      "i18n": {
+        "en-US": {
+          "displayName": "Writing · Built-in",
+          "description": "Built-in HBS writing content source; provides read-only projection under canonical asset IDs."
+        },
+        "zh-TW": {
+          "displayName": "寫作 · 內建",
+          "description": "HBS 內建寫作內容來源；以原資產 ID 提供唯讀投影，不重複安裝。"
+        },
+        "ja-JP": {
+          "displayName": "ライティング · 内蔵",
+          "description": "HBS 内蔵のライティングスキルソース。正規アセット ID で読み取り専用投影を提供します。"
+        },
+        "ko-KR": {
+          "displayName": "글쓰기 · 내장",
+          "description": "HBS 내장 글쓰기 콘텐츠 소스. 표준 자산 ID로 읽기 전용 투영을 제공합니다."
+        },
+        "fr-FR": {
+          "displayName": "Rédaction · Intégré",
+          "description": "Source de compétences rédactionnelles intégrée à HBS en projection lecture seule."
+        },
+        "de-DE": {
+          "displayName": "Schreiben · Integriert",
+          "description": "Integrierte HBS-Schreibquelle mit schreibgeschützter Projektion unter kanonischen Asset-IDs."
+        },
+        "es-ES": {
+          "displayName": "Escritura · Integrado",
+          "description": "Fuente integrada de habilidades de escritura de HBS con proyección de solo lectura."
+        },
+        "ru-RU": {
+          "displayName": "Письмо · Встроенное",
+          "description": "Встроенный источник навыков письма HBS; предоставляет проекцию только для чтения под каноническими идентификаторами."
+        },
+        "pt-BR": {
+          "displayName": "Escrita · Integrado",
+          "description": "Fonte integrada de habilidades de escrita do HBS com projeção somente leitura sob IDs canônicos."
+        },
+        "it-IT": {
+          "displayName": "Scrittura · Integrato",
+          "description": "Sorgente integrata di competenze di scrittura HBS con proiezione in sola lettura tramite ID canonici."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,3 @@
+source-lock.json text eol=lf
+hbs-converter.mk text eol=lf
+patches/*.patch -text -whitespace

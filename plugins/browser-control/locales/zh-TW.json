@@ -1,0 +1,10 @@
+{
+  "displayName": "瀏覽器控制",
+  "description": "控制內建瀏覽器與獨立無頭瀏覽器，顯示真實分頁和操作狀態。",
+  "skillPresentation.browser-control.displayName": "瀏覽器控制",
+  "apps.activity.title": "瀏覽器活動",
+  "settings.showControlOverlay.label": "顯示操控邊框提示",
+  "settings.showControlOverlay.description": "操控內建網頁期間於頁面四周顯示跟隨主題配色的邊框與操作游標。",
+  "settings.lockControlledTabInput.label": "操控期間防誤觸鎖定輸入",
+  "settings.lockControlledTabInput.description": "操控網頁期間攔截誤觸點擊與輸入；暫停、等待登入/確認或按 Esc 時立即解除鎖定。"
+}

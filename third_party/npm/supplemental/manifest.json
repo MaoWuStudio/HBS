@@ -1,0 +1,739 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Version-and-integrity-bound upstream legal materials omitted from installed npm contents. Imported original files retain their bytes; assembled notices are explicitly identified by origin and documented source inputs. No claim of complete clearance.",
+  "packages": [
+    {
+      "name": "air-datepicker",
+      "version": "3.6.0",
+      "integrity": "sha512-+txUkqa949rXBJDmkQAIb/GehZECJYF4rm9XJxVYtEX22C9WvBpE/XwCUQZBopKIkpg4ycAySJ9lH3JOg9qQTw==",
+      "declaredLicense": "MIT",
+      "upstreamRepository": "https://github.com/t1m0n/air-datepicker",
+      "upstreamCommit": "7031158c6c89b8c95b229748d913aa82639e74e8",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/air-datepicker/3.6.0",
+        "metadataSha256": "34a1a2af2f2690a9c7ff00d8e3b7b1ae8109683f00dae7858a462103606f7235",
+        "gitHead": "7031158c6c89b8c95b229748d913aa82639e74e8",
+        "kind": "npm registry version gitHead",
+        "tarballIntegrityMatchesLock": true
+      },
+      "files": [
+        {
+          "path": "air-datepicker-3.6.0/LICENSE.md",
+          "sourceUrl": "https://raw.githubusercontent.com/t1m0n/air-datepicker/7031158c6c89b8c95b229748d913aa82639e74e8/LICENSE.md",
+          "upstreamPath": "LICENSE.md",
+          "sha256": "a397e2a7f45f596cced15a89e88185248da9f895febcb87e393ebd14933568ff",
+          "origin": "Upstream MIT license at the published air-datepicker revision."
+        }
+      ],
+      "unresolved": []
+    },
+    {
+      "name": "@esbuild/win32-x64",
+      "version": "0.28.2",
+      "integrity": "sha512-5ebpxr3nWMzrL/rnUI755Jkuee0bHL/Gq0WTF9lvcpv73wAp5eu8MfBUgWK9bhWvZjj7yX8etf/8tI8Ney695g==",
+      "declaredLicense": "MIT",
+      "upstreamRepository": "https://github.com/evanw/esbuild",
+      "upstreamCommit": "609683d892977362a0f99026cb74b96263d728a9",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/%40esbuild%2Fwin32-x64/0.28.2",
+        "metadataSha256": "2989be0abdb22dfcf143fbb5cd6355c90fb502d7bd5c97e4e95d5da44baa98e8",
+        "gitHead": "609683d892977362a0f99026cb74b96263d728a9",
+        "kind": "npm registry version gitHead",
+        "tarballIntegrityMatchesLock": true
+      },
+      "files": [
+        {
+          "path": "esbuild-win32-x64-0.28.2/LICENSE.md",
+          "sourceUrl": "https://raw.githubusercontent.com/evanw/esbuild/609683d892977362a0f99026cb74b96263d728a9/LICENSE.md",
+          "upstreamPath": "LICENSE.md",
+          "sha256": "b40ec5baec7bb34fa5b1c09521fa3cd52d5fad7adafed74932a2010d3612a681",
+          "origin": "esbuild project license at the published Windows package revision."
+        },
+        {
+          "path": "esbuild-win32-x64-0.28.2/xxhash-LICENSE.txt",
+          "sourceUrl": "https://raw.githubusercontent.com/evanw/esbuild/609683d892977362a0f99026cb74b96263d728a9/internal/xxhash/LICENSE.txt",
+          "upstreamPath": "internal/xxhash/LICENSE.txt",
+          "sha256": "f566a9f97bacdaf00d9f21dd991e81dc11201c4e016c86b470799429a1c9a79c",
+          "origin": "Upstream notices for the xxHash implementation linked into esbuild.exe."
+        },
+        {
+          "path": "esbuild-win32-x64-0.28.2/go-LICENSE",
+          "sourceUrl": "https://raw.githubusercontent.com/golang/go/c19862e5f8415b4f24b189d065ed739517c548ba/LICENSE",
+          "upstreamPath": "LICENSE",
+          "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad",
+          "origin": "Go runtime and standard library from the go1.26.5 source release identified in esbuild.exe."
+        },
+        {
+          "path": "esbuild-win32-x64-0.28.2/go-PATENTS",
+          "sourceUrl": "https://raw.githubusercontent.com/golang/go/c19862e5f8415b4f24b189d065ed739517c548ba/PATENTS",
+          "upstreamPath": "PATENTS",
+          "sha256": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc",
+          "origin": "Additional Go patent grant from the go1.26.5 source release."
+        }
+      ],
+      "binaryEvidence": {
+        "executable": "esbuild.exe",
+        "sha256": "c7bee37877d0aa6a046e52783fa0a2cf1a9ce5579d68bb3083bda99d4bff18ef",
+        "goVersion": "go1.26.5",
+        "goSourceCommit": "c19862e5f8415b4f24b189d065ed739517c548ba",
+        "goVendoredModules": [
+          "golang.org/x/crypto",
+          "golang.org/x/net",
+          "golang.org/x/sys",
+          "golang.org/x/text"
+        ]
+      },
+      "unresolved": []
+    },
+    {
+      "name": "@napi-rs/canvas-win32-x64-msvc",
+      "version": "1.0.13",
+      "integrity": "sha512-DUlW3lZPz63kYsf8mxgyyZuevhlH0T3/BGP9l+NazhB0F1+gL6D4hqZdnhZpw24DlWmTpATDcyYSZlJOi+DdfQ==",
+      "declaredLicense": "MIT",
+      "upstreamRepository": "https://github.com/Brooooooklyn/canvas",
+      "upstreamCommit": "00a115d9903647f116daf86eccd2c6ba36128371",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/%40napi-rs%2Fcanvas-win32-x64-msvc/1.0.13",
+        "metadataSha256": "5d8041624ccc8cca4e843360dc1abae416a693484b948efd6b6869d5b43570c8",
+        "gitHead": null,
+        "kind": "npm registry provenance statement",
+        "attestationUrl": "https://registry.npmjs.org/-/npm/v1/attestations/@napi-rs%2fcanvas-win32-x64-msvc@1.0.13",
+        "attestationSha256": "105fe7c05bebbadbd9cfc7db25c7d1a907ea6f0f6bc545ae7dff59620cfc9518",
+        "subjectDigestMatchesLockedTarball": true,
+        "signatureIndependentlyVerified": false
+      },
+      "files": [
+        {
+          "path": "napi-canvas-win32-x64-msvc-1.0.13/LICENSE",
+          "sourceUrl": "https://raw.githubusercontent.com/Brooooooklyn/canvas/00a115d9903647f116daf86eccd2c6ba36128371/LICENSE",
+          "upstreamPath": "LICENSE",
+          "sha256": "0b8e3b4f0042f33677406344854c1dcce3a2878eb3a3f6baee58c6f5752655ce"
+        }
+      ],
+      "unresolved": [],
+      "note": "Retains the complete upstream root LICENSE, including Chromium image attribution. This is not an audit of the complete Skia/native transitive component closure."
+    },
+    {
+      "name": "@nodable/entities",
+      "version": "3.1.0",
+      "integrity": "sha512-LsS/DjHr+uDM647Gru/cA8+J3a3HfhttwCKLyuoyN7yXTFCxKBtSgMQBvrW9yNPa2/zDRUNuGPaH5QUFoa4arQ==",
+      "declaredLicense": "MIT",
+      "upstreamRepository": "https://github.com/nodable/val-parsers",
+      "upstreamCommit": "ac48e7ea591da372be023a481875c747535812b3",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/%40nodable%2Fentities/3.1.0",
+        "metadataSha256": "cd4da47c204cb1f8e78e8e1d779df058edd1c079a3beac2d464e8ae37ad1ba8a",
+        "gitHead": "ac48e7ea591da372be023a481875c747535812b3",
+        "kind": "npm registry version gitHead"
+      },
+      "files": [
+        {
+          "path": "nodable-entities-3.1.0/LICENSE",
+          "sourceUrl": "https://raw.githubusercontent.com/nodable/val-parsers/ac48e7ea591da372be023a481875c747535812b3/LICENSE",
+          "upstreamPath": "LICENSE",
+          "sha256": "750cb3fb6362804957ef52caaf9b5c824015be44d494637330d7cd8834d31d40"
+        }
+      ],
+      "unresolved": []
+    },
+    {
+      "name": "format",
+      "version": "0.2.2",
+      "integrity": "sha512-wzsgA6WOq+09wrU1tsJ09udeR/YZRaeArL9e1wPbFg3GG2yDnC2ldKpxs4xunpFF9DgqCqOIra3bc1HWrJ37Ww==",
+      "declaredLicense": "MIT",
+      "upstreamRepository": "https://github.com/samsonjs/format",
+      "upstreamCommit": "4f898096759776b7c84fa7a25b13c923dadfe46e",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/format/0.2.2",
+        "metadataSha256": "d9fa5ffa9d3603136450c7d95855166c9a773f0e5139e25248c20704ec587f48",
+        "gitHead": "4f898096759776b7c84fa7a25b13c923dadfe46e",
+        "kind": "Exact npm gitHead, tarball integrity and Readme/format.js equivalence verified",
+        "designatedAuthorLicenseSite": "http://sjs.mit-license.org",
+        "licenseSiteRepository": "https://github.com/remy/mit-license",
+        "licenseSiteCommit": "73ebb8ca1e2280883e92498e18fcdb1c633c226c",
+        "licenseSiteFiles": {
+          "users/sjs.json": {
+            "url": "https://raw.githubusercontent.com/remy/mit-license/73ebb8ca1e2280883e92498e18fcdb1c633c226c/users/sjs.json",
+            "sha256": "a7ebf86c82df7f2c28c1ef515d5a2b8e93713b33d04e93fe2e571c0d3e67982e"
+          },
+          "lib/load-user.js": {
+            "url": "https://raw.githubusercontent.com/remy/mit-license/73ebb8ca1e2280883e92498e18fcdb1c633c226c/lib/load-user.js",
+            "sha256": "44ee42b9750a1f9352b94ecc29c13799fd153170b7613c0497c9bf42b5d3192f"
+          },
+          "routes/get.js": {
+            "url": "https://raw.githubusercontent.com/remy/mit-license/73ebb8ca1e2280883e92498e18fcdb1c633c226c/routes/get.js",
+            "sha256": "51c43c1fde55cdcd7714c4674bc12a1d25102820d87676eeff57d84bd032c4c2"
+          },
+          "licenses/MIT.ejs": {
+            "url": "https://raw.githubusercontent.com/remy/mit-license/73ebb8ca1e2280883e92498e18fcdb1c633c226c/licenses/MIT.ejs",
+            "sha256": "75bd0d442091ebfb2ab8f7e3a1d507686fc7c9e87a1579558e2537e7b2b447a4"
+          },
+          "lib/load-options.js": {
+            "url": "https://raw.githubusercontent.com/remy/mit-license/73ebb8ca1e2280883e92498e18fcdb1c633c226c/lib/load-options.js",
+            "sha256": "709598015612eaefd05c0246b24110cd2ae60d9627e98b255f5d215a51f3cb00"
+          }
+        },
+        "note": "The designated site online rendering could not be retrieved. Its actual server routing, author user record and default MIT template were verified from fixed source. Original package 2010 - 2014 notice retained, not current-year site rendering."
+      },
+      "files": [
+        {
+          "path": "format-0.2.2/LICENSE",
+          "origin": "assembled-from-designated-author-license-site",
+          "sourceUrl": "https://raw.githubusercontent.com/remy/mit-license/73ebb8ca1e2280883e92498e18fcdb1c633c226c/licenses/MIT.ejs",
+          "upstreamPath": "licenses/MIT.ejs (permission/condition/disclaimer paragraphs only) + format@0.2.2/Readme.md (unchanged copyright notice)",
+          "sha256": "c493ff14b5d3d5d93540b01c41846ed4492fda833adceecd559e43e5403a6c27",
+          "inputs": [
+            {
+              "sourceUrl": "https://raw.githubusercontent.com/samsonjs/format/4f898096759776b7c84fa7a25b13c923dadfe46e/Readme.md",
+              "sha256": "e078ab4217332db9ac446cdf23e932eabd21d6db7c239a6495df4d3802251f20",
+              "role": "Unchanged original copyright notice"
+            },
+            {
+              "sourceUrl": "https://raw.githubusercontent.com/remy/mit-license/73ebb8ca1e2280883e92498e18fcdb1c633c226c/licenses/MIT.ejs",
+              "sha256": "75bd0d442091ebfb2ab8f7e3a1d507686fc7c9e87a1579558e2537e7b2b447a4",
+              "role": "Complete MIT permission, condition and disclaimer paragraphs; HTML-to-text whitespace conversion only"
+            }
+          ]
+        },
+        {
+          "path": "format-0.2.2/UPSTREAM-Readme.md",
+          "origin": "upstream-original-file",
+          "sourceUrl": "https://raw.githubusercontent.com/samsonjs/format/4f898096759776b7c84fa7a25b13c923dadfe46e/Readme.md",
+          "upstreamPath": "Readme.md",
+          "sha256": "e078ab4217332db9ac446cdf23e932eabd21d6db7c239a6495df4d3802251f20"
+        }
+      ],
+      "evidenceFiles": [
+        {
+          "path": "format-0.2.2/license-site-sjs.json",
+          "url": "https://raw.githubusercontent.com/remy/mit-license/73ebb8ca1e2280883e92498e18fcdb1c633c226c/users/sjs.json",
+          "sha256": "a7ebf86c82df7f2c28c1ef515d5a2b8e93713b33d04e93fe2e571c0d3e67982e"
+        },
+        {
+          "path": "format-0.2.2/license-site-MIT.ejs",
+          "url": "https://raw.githubusercontent.com/remy/mit-license/73ebb8ca1e2280883e92498e18fcdb1c633c226c/licenses/MIT.ejs",
+          "sha256": "75bd0d442091ebfb2ab8f7e3a1d507686fc7c9e87a1579558e2537e7b2b447a4"
+        }
+      ],
+      "unresolved": []
+    },
+    {
+      "name": "rehype-katex",
+      "version": "7.0.1",
+      "integrity": "sha512-OiM2wrZ/wuhKkigASodFoo8wimG3H12LWQaH8qSPVJn9apWKFSH3YOCtbKpBorTVw/eI7cuT21XBbvwEswbIOA==",
+      "declaredLicense": "MIT",
+      "upstreamRepository": "https://github.com/remarkjs/remark-math",
+      "upstreamCommit": "88a9497e1ede93b958237c85edbf5651faeca7af",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/rehype-katex/7.0.1",
+        "metadataSha256": "12c6ea72642a8d79eaa0e4b77a8e4a59f01c8c4c7a787720161ebdbfa3fd3cc9",
+        "gitHead": "88a9497e1ede93b958237c85edbf5651faeca7af",
+        "kind": "npm registry version gitHead"
+      },
+      "files": [
+        {
+          "path": "rehype-katex-7.0.1/LICENSE",
+          "sourceUrl": "https://raw.githubusercontent.com/remarkjs/remark-math/88a9497e1ede93b958237c85edbf5651faeca7af/license",
+          "upstreamPath": "license",
+          "sha256": "cb992262f361a5359e6771c28740d33c7041e15332ae8537fae40538992591a9"
+        }
+      ],
+      "unresolved": []
+    },
+    {
+      "name": "remark-math",
+      "version": "6.0.0",
+      "integrity": "sha512-MMqgnP74Igy+S3WwnhQ7kqGlEerTETXMvJhrUzDikVZ2/uogJCb+WHUg97hK9/jcfc0dkD73s3LN8zU49cTEtA==",
+      "declaredLicense": "MIT",
+      "upstreamRepository": "https://github.com/remarkjs/remark-math",
+      "upstreamCommit": "d5d0660b150810a535bbb07eac6cc96a4510aa24",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/remark-math/6.0.0",
+        "metadataSha256": "33bf5639ec9fd728efbe86317aae6844e794e91689c1f71d8b61d403a1028f62",
+        "gitHead": "d5d0660b150810a535bbb07eac6cc96a4510aa24",
+        "kind": "npm registry version gitHead"
+      },
+      "files": [
+        {
+          "path": "remark-math-6.0.0/LICENSE",
+          "sourceUrl": "https://raw.githubusercontent.com/remarkjs/remark-math/d5d0660b150810a535bbb07eac6cc96a4510aa24/license",
+          "upstreamPath": "license",
+          "sha256": "cb992262f361a5359e6771c28740d33c7041e15332ae8537fae40538992591a9"
+        }
+      ],
+      "unresolved": []
+    },
+    {
+      "name": "standardwebhooks",
+      "version": "1.1.1",
+      "integrity": "sha512-bCbX9ZEyFkWPsRz7Bl3NuQUJohmwGSev/yhr7vhaGPlc4AfIrspIRa6cPTBuI1ItmrTDJ4d/S2hCsfe4+vQGnQ==",
+      "declaredLicense": "MIT",
+      "upstreamRepository": "https://github.com/standard-webhooks/standard-webhooks",
+      "upstreamCommit": "b4d2c14fc5b4ccff3ff271e3b087dff812254c59",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/standardwebhooks/1.1.1",
+        "metadataSha256": "99d04c194edcd30c91b31b8a10e983bed938f27d1becbf45af4a9eb3e84cc27c",
+        "gitHead": "b4d2c14fc5b4ccff3ff271e3b087dff812254c59",
+        "kind": "npm registry provenance statement",
+        "attestationUrl": "https://registry.npmjs.org/-/npm/v1/attestations/standardwebhooks@1.1.1",
+        "attestationSha256": "2626bc996dca49e39dfa32e1c93e76f91a7d103b46df6a5566963c1760771581",
+        "subjectDigestMatchesLockedTarball": true,
+        "signatureIndependentlyVerified": false
+      },
+      "files": [
+        {
+          "path": "standardwebhooks-1.1.1/LICENSE",
+          "sourceUrl": "https://raw.githubusercontent.com/standard-webhooks/standard-webhooks/b4d2c14fc5b4ccff3ff271e3b087dff812254c59/libraries/LICENSE",
+          "upstreamPath": "libraries/LICENSE",
+          "sha256": "5ec8c7b26b64d881a6706617bed25c049f97f2f35de034c756de8546fd6dbe27"
+        }
+      ],
+      "unresolved": [],
+      "note": "libraries/LICENSE is MIT and governs the JavaScript library; the repository root LICENSE is Apache-2.0 and was not substituted."
+    },
+    {
+      "name": "@esbuild/darwin-arm64",
+      "version": "0.28.2",
+      "integrity": "sha512-n4KqkOQrraxHJcgjM1RvwbigfQKIKJVpM7xp+KsxiyUSrRdIXnt73VhrPAx0fV44hgfmIVKjxMN9J1t5jySVkw==",
+      "declaredLicense": "MIT",
+      "upstreamCommit": "609683d892977362a0f99026cb74b96263d728a9",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/%40esbuild%2Fdarwin-arm64/0.28.2",
+        "metadataSha256": "71ef3c7d38a4eac3247e08b72b6a1801745139043f20c1c3d3f58c031bfa6495",
+        "gitHead": "609683d892977362a0f99026cb74b96263d728a9",
+        "kind": "npm registry version gitHead",
+        "tarballIntegrityMatchesLock": true
+      },
+      "binaryEvidence": {
+        "executable": "bin/esbuild",
+        "sha256": "10b6243df618d374bb2d5c9cfbe7052e1405f6aa4e53a6164f11a91b9f2e1384",
+        "goVersion": "go1.26.5",
+        "goSourceCommit": "c19862e5f8415b4f24b189d065ed739517c548ba"
+      },
+      "upstreamRepository": "https://github.com/evanw/esbuild",
+      "files": [
+        {
+          "path": "esbuild-win32-x64-0.28.2/LICENSE.md",
+          "sourceUrl": "https://raw.githubusercontent.com/evanw/esbuild/609683d892977362a0f99026cb74b96263d728a9/LICENSE.md",
+          "upstreamPath": "LICENSE.md",
+          "sha256": "b40ec5baec7bb34fa5b1c09521fa3cd52d5fad7adafed74932a2010d3612a681",
+          "origin": "esbuild project license at the published package revision."
+        },
+        {
+          "path": "esbuild-win32-x64-0.28.2/xxhash-LICENSE.txt",
+          "sourceUrl": "https://raw.githubusercontent.com/evanw/esbuild/609683d892977362a0f99026cb74b96263d728a9/internal/xxhash/LICENSE.txt",
+          "upstreamPath": "internal/xxhash/LICENSE.txt",
+          "sha256": "f566a9f97bacdaf00d9f21dd991e81dc11201c4e016c86b470799429a1c9a79c",
+          "origin": "Upstream notices for the xxHash implementation linked into bin/esbuild."
+        },
+        {
+          "path": "esbuild-win32-x64-0.28.2/go-LICENSE",
+          "sourceUrl": "https://raw.githubusercontent.com/golang/go/c19862e5f8415b4f24b189d065ed739517c548ba/LICENSE",
+          "upstreamPath": "LICENSE",
+          "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad",
+          "origin": "Go runtime and standard library from the go1.26.5 source release identified in bin/esbuild."
+        },
+        {
+          "path": "esbuild-win32-x64-0.28.2/go-PATENTS",
+          "sourceUrl": "https://raw.githubusercontent.com/golang/go/c19862e5f8415b4f24b189d065ed739517c548ba/PATENTS",
+          "upstreamPath": "PATENTS",
+          "sha256": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc",
+          "origin": "Additional Go patent grant from the go1.26.5 source release."
+        }
+      ],
+      "unresolved": []
+    },
+    {
+      "name": "@esbuild/darwin-x64",
+      "version": "0.28.2",
+      "integrity": "sha512-uq6suIWYP37qzGddBKPw5QEQPi6HiLGsO7UmkpfyaYNQ3D+rN6w6WfwH+nuqcGXWvawGwxOEroO4YGnFh95azw==",
+      "declaredLicense": "MIT",
+      "upstreamCommit": "609683d892977362a0f99026cb74b96263d728a9",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/%40esbuild%2Fdarwin-x64/0.28.2",
+        "metadataSha256": "f85c515e48608b52a51a4409387250b146efe3cc1e07555bcac95b5276dcf17f",
+        "gitHead": "609683d892977362a0f99026cb74b96263d728a9",
+        "kind": "npm registry version gitHead",
+        "tarballIntegrityMatchesLock": true
+      },
+      "binaryEvidence": {
+        "executable": "bin/esbuild",
+        "sha256": "7fe5c9c905fff0a05d92db98929434ab4d3b6dd92d7a7688922db74380c75df3",
+        "goVersion": "go1.26.5",
+        "goSourceCommit": "c19862e5f8415b4f24b189d065ed739517c548ba"
+      },
+      "upstreamRepository": "https://github.com/evanw/esbuild",
+      "files": [
+        {
+          "path": "esbuild-win32-x64-0.28.2/LICENSE.md",
+          "sourceUrl": "https://raw.githubusercontent.com/evanw/esbuild/609683d892977362a0f99026cb74b96263d728a9/LICENSE.md",
+          "upstreamPath": "LICENSE.md",
+          "sha256": "b40ec5baec7bb34fa5b1c09521fa3cd52d5fad7adafed74932a2010d3612a681",
+          "origin": "esbuild project license at the published package revision."
+        },
+        {
+          "path": "esbuild-win32-x64-0.28.2/xxhash-LICENSE.txt",
+          "sourceUrl": "https://raw.githubusercontent.com/evanw/esbuild/609683d892977362a0f99026cb74b96263d728a9/internal/xxhash/LICENSE.txt",
+          "upstreamPath": "internal/xxhash/LICENSE.txt",
+          "sha256": "f566a9f97bacdaf00d9f21dd991e81dc11201c4e016c86b470799429a1c9a79c",
+          "origin": "Upstream notices for the xxHash implementation linked into bin/esbuild."
+        },
+        {
+          "path": "esbuild-win32-x64-0.28.2/go-LICENSE",
+          "sourceUrl": "https://raw.githubusercontent.com/golang/go/c19862e5f8415b4f24b189d065ed739517c548ba/LICENSE",
+          "upstreamPath": "LICENSE",
+          "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad",
+          "origin": "Go runtime and standard library from the go1.26.5 source release identified in bin/esbuild."
+        },
+        {
+          "path": "esbuild-win32-x64-0.28.2/go-PATENTS",
+          "sourceUrl": "https://raw.githubusercontent.com/golang/go/c19862e5f8415b4f24b189d065ed739517c548ba/PATENTS",
+          "upstreamPath": "PATENTS",
+          "sha256": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc",
+          "origin": "Additional Go patent grant from the go1.26.5 source release."
+        }
+      ],
+      "unresolved": []
+    },
+    {
+      "name": "@esbuild/linux-arm64",
+      "version": "0.28.2",
+      "integrity": "sha512-pW4AC0P3it8c7do9MVM4p51FzHzdM/TZrerurgRcHJ2WTa1VQ1CIq18xncfpBJw4ojkiZZrKW2yIBWBP92j6Ug==",
+      "declaredLicense": "MIT",
+      "upstreamCommit": "609683d892977362a0f99026cb74b96263d728a9",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/%40esbuild%2Flinux-arm64/0.28.2",
+        "metadataSha256": "0db5155f2b74a473e1b909a1034d7cf0c23feb2bfd7cc1e53502976dd02f094a",
+        "gitHead": "609683d892977362a0f99026cb74b96263d728a9",
+        "kind": "npm registry version gitHead",
+        "tarballIntegrityMatchesLock": true
+      },
+      "binaryEvidence": {
+        "executable": "bin/esbuild",
+        "sha256": "90bd269553d258e80b19e3ccab4f98f0831f87442a2f056510ce24fd1b425fc2",
+        "goVersion": "go1.26.5",
+        "goSourceCommit": "c19862e5f8415b4f24b189d065ed739517c548ba"
+      },
+      "upstreamRepository": "https://github.com/evanw/esbuild",
+      "files": [
+        {
+          "path": "esbuild-win32-x64-0.28.2/LICENSE.md",
+          "sourceUrl": "https://raw.githubusercontent.com/evanw/esbuild/609683d892977362a0f99026cb74b96263d728a9/LICENSE.md",
+          "upstreamPath": "LICENSE.md",
+          "sha256": "b40ec5baec7bb34fa5b1c09521fa3cd52d5fad7adafed74932a2010d3612a681",
+          "origin": "esbuild project license at the published package revision."
+        },
+        {
+          "path": "esbuild-win32-x64-0.28.2/xxhash-LICENSE.txt",
+          "sourceUrl": "https://raw.githubusercontent.com/evanw/esbuild/609683d892977362a0f99026cb74b96263d728a9/internal/xxhash/LICENSE.txt",
+          "upstreamPath": "internal/xxhash/LICENSE.txt",
+          "sha256": "f566a9f97bacdaf00d9f21dd991e81dc11201c4e016c86b470799429a1c9a79c",
+          "origin": "Upstream notices for the xxHash implementation linked into bin/esbuild."
+        },
+        {
+          "path": "esbuild-win32-x64-0.28.2/go-LICENSE",
+          "sourceUrl": "https://raw.githubusercontent.com/golang/go/c19862e5f8415b4f24b189d065ed739517c548ba/LICENSE",
+          "upstreamPath": "LICENSE",
+          "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad",
+          "origin": "Go runtime and standard library from the go1.26.5 source release identified in bin/esbuild."
+        },
+        {
+          "path": "esbuild-win32-x64-0.28.2/go-PATENTS",
+          "sourceUrl": "https://raw.githubusercontent.com/golang/go/c19862e5f8415b4f24b189d065ed739517c548ba/PATENTS",
+          "upstreamPath": "PATENTS",
+          "sha256": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc",
+          "origin": "Additional Go patent grant from the go1.26.5 source release."
+        }
+      ],
+      "unresolved": []
+    },
+    {
+      "name": "@esbuild/linux-x64",
+      "version": "0.28.2",
+      "integrity": "sha512-4xTZr1FUmSoQW4XIWmit3tzQrUTZM+N3P0XV8xROKYF50XfI7xeO90+1bZvNwxIufQ9hDQVRJH5YhgPVF8A/HQ==",
+      "declaredLicense": "MIT",
+      "upstreamCommit": "609683d892977362a0f99026cb74b96263d728a9",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/%40esbuild%2Flinux-x64/0.28.2",
+        "metadataSha256": "b6b0f9925ee7be3147e3dba80c26248c2af19ad11c796bd262497af43e99c679",
+        "gitHead": "609683d892977362a0f99026cb74b96263d728a9",
+        "kind": "npm registry version gitHead",
+        "tarballIntegrityMatchesLock": true
+      },
+      "binaryEvidence": {
+        "executable": "bin/esbuild",
+        "sha256": "e1698a3d5c6c0798fee4fd3b5cc816651f460c63d390a7a26ea4beb0b1884100",
+        "goVersion": "go1.26.5",
+        "goSourceCommit": "c19862e5f8415b4f24b189d065ed739517c548ba"
+      },
+      "upstreamRepository": "https://github.com/evanw/esbuild",
+      "files": [
+        {
+          "path": "esbuild-win32-x64-0.28.2/LICENSE.md",
+          "sourceUrl": "https://raw.githubusercontent.com/evanw/esbuild/609683d892977362a0f99026cb74b96263d728a9/LICENSE.md",
+          "upstreamPath": "LICENSE.md",
+          "sha256": "b40ec5baec7bb34fa5b1c09521fa3cd52d5fad7adafed74932a2010d3612a681",
+          "origin": "esbuild project license at the published package revision."
+        },
+        {
+          "path": "esbuild-win32-x64-0.28.2/xxhash-LICENSE.txt",
+          "sourceUrl": "https://raw.githubusercontent.com/evanw/esbuild/609683d892977362a0f99026cb74b96263d728a9/internal/xxhash/LICENSE.txt",
+          "upstreamPath": "internal/xxhash/LICENSE.txt",
+          "sha256": "f566a9f97bacdaf00d9f21dd991e81dc11201c4e016c86b470799429a1c9a79c",
+          "origin": "Upstream notices for the xxHash implementation linked into bin/esbuild."
+        },
+        {
+          "path": "esbuild-win32-x64-0.28.2/go-LICENSE",
+          "sourceUrl": "https://raw.githubusercontent.com/golang/go/c19862e5f8415b4f24b189d065ed739517c548ba/LICENSE",
+          "upstreamPath": "LICENSE",
+          "sha256": "911f8f5782931320f5b8d1160a76365b83aea6447ee6c04fa6d5591467db9dad",
+          "origin": "Go runtime and standard library from the go1.26.5 source release identified in bin/esbuild."
+        },
+        {
+          "path": "esbuild-win32-x64-0.28.2/go-PATENTS",
+          "sourceUrl": "https://raw.githubusercontent.com/golang/go/c19862e5f8415b4f24b189d065ed739517c548ba/PATENTS",
+          "upstreamPath": "PATENTS",
+          "sha256": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc",
+          "origin": "Additional Go patent grant from the go1.26.5 source release."
+        }
+      ],
+      "unresolved": []
+    },
+    {
+      "name": "@img/sharp-libvips-darwin-arm64",
+      "version": "1.3.5",
+      "integrity": "sha512-MJiGpG6czDeMzK6UdnrrCLYJEouGtLtsqiZZK8MOk0i+GPuKQ+lcpt7Hdi28h5Q0PLGpgTSm1AdWtAxSn6CD+A==",
+      "declaredLicense": "LGPL-3.0-or-later",
+      "upstreamCommit": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/%40img%2Fsharp-libvips-darwin-arm64/1.3.5",
+        "metadataSha256": "11c718d796d8c1298d1b65dfdbe00b470b7b82b2d0b0064e3d4c477483a57bba",
+        "gitHead": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+        "kind": "npm registry version gitHead",
+        "tarballIntegrityMatchesLock": true
+      },
+      "versionsSha256": "d0211cc39f91a017b11f9fca1a963265d4a9be514c24a2d14f68a6034e5a9222",
+      "upstreamRepository": "https://github.com/lovell/sharp-libvips",
+      "files": [
+        {
+          "collection": "sharp",
+          "path": "GPL-3.0.txt",
+          "sourceUrl": "https://www.gnu.org/licenses/gpl-3.0.txt",
+          "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        },
+        {
+          "collection": "sharp",
+          "path": "LGPL-3.0.txt",
+          "sourceUrl": "https://www.gnu.org/licenses/lgpl-3.0.txt",
+          "sha256": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118"
+        }
+      ],
+      "unresolved": []
+    },
+    {
+      "name": "@img/sharp-libvips-darwin-x64",
+      "version": "1.3.5",
+      "integrity": "sha512-jFJxbGYWkY2heVwjNBMGq0C3p/iXO185mnTXXHmMsSU++/gUJRKRaeyEkNXAMq4/G5S+0wgI9cgJi6uPI+N1xw==",
+      "declaredLicense": "LGPL-3.0-or-later",
+      "upstreamCommit": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/%40img%2Fsharp-libvips-darwin-x64/1.3.5",
+        "metadataSha256": "c2120564af46eb6d12ba451cbad32a3d0cca7ccff6f243d1496170de2b4048e0",
+        "gitHead": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+        "kind": "npm registry version gitHead",
+        "tarballIntegrityMatchesLock": true
+      },
+      "versionsSha256": "d0211cc39f91a017b11f9fca1a963265d4a9be514c24a2d14f68a6034e5a9222",
+      "upstreamRepository": "https://github.com/lovell/sharp-libvips",
+      "files": [
+        {
+          "collection": "sharp",
+          "path": "GPL-3.0.txt",
+          "sourceUrl": "https://www.gnu.org/licenses/gpl-3.0.txt",
+          "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        },
+        {
+          "collection": "sharp",
+          "path": "LGPL-3.0.txt",
+          "sourceUrl": "https://www.gnu.org/licenses/lgpl-3.0.txt",
+          "sha256": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118"
+        }
+      ],
+      "unresolved": []
+    },
+    {
+      "name": "@img/sharp-libvips-linux-arm64",
+      "version": "1.3.5",
+      "integrity": "sha512-uobFASVW42cKPBb+Vzk/ISzq9POzJ2BurZFvZqamTctzBxcAHc8mOBg3m+kxywHoDaOFziZeTg6uCcMv3s3vkA==",
+      "declaredLicense": "LGPL-3.0-or-later",
+      "upstreamCommit": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/%40img%2Fsharp-libvips-linux-arm64/1.3.5",
+        "metadataSha256": "edd5838d5b71b712ff3bfbd0e562b8598250d983ac84adeec81147640b2ed2a5",
+        "gitHead": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+        "kind": "npm registry version gitHead",
+        "tarballIntegrityMatchesLock": true
+      },
+      "versionsSha256": "d0211cc39f91a017b11f9fca1a963265d4a9be514c24a2d14f68a6034e5a9222",
+      "upstreamRepository": "https://github.com/lovell/sharp-libvips",
+      "files": [
+        {
+          "collection": "sharp",
+          "path": "GPL-3.0.txt",
+          "sourceUrl": "https://www.gnu.org/licenses/gpl-3.0.txt",
+          "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        },
+        {
+          "collection": "sharp",
+          "path": "LGPL-3.0.txt",
+          "sourceUrl": "https://www.gnu.org/licenses/lgpl-3.0.txt",
+          "sha256": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118"
+        }
+      ],
+      "unresolved": []
+    },
+    {
+      "name": "@img/sharp-libvips-linux-x64",
+      "version": "1.3.5",
+      "integrity": "sha512-3VGDsRGFGVidz6AIeLWYxNlo6yZizVkEr0O3dgex6rsNHtCm6jgIj6bseSfOamn8Nq/Hcw6JZ9TxTT5ASjy+Sg==",
+      "declaredLicense": "LGPL-3.0-or-later",
+      "upstreamCommit": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/%40img%2Fsharp-libvips-linux-x64/1.3.5",
+        "metadataSha256": "a69c2a79bf903e757278cafdddbb1cc9ce53e1bbb7c63686898d7817cc7e5b13",
+        "gitHead": "2f980c03e4bdb18da89c4761bfd9828d6b4dd158",
+        "kind": "npm registry version gitHead",
+        "tarballIntegrityMatchesLock": true
+      },
+      "versionsSha256": "d0211cc39f91a017b11f9fca1a963265d4a9be514c24a2d14f68a6034e5a9222",
+      "upstreamRepository": "https://github.com/lovell/sharp-libvips",
+      "files": [
+        {
+          "collection": "sharp",
+          "path": "GPL-3.0.txt",
+          "sourceUrl": "https://www.gnu.org/licenses/gpl-3.0.txt",
+          "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
+        },
+        {
+          "collection": "sharp",
+          "path": "LGPL-3.0.txt",
+          "sourceUrl": "https://www.gnu.org/licenses/lgpl-3.0.txt",
+          "sha256": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118"
+        }
+      ],
+      "unresolved": []
+    },
+    {
+      "name": "@napi-rs/canvas-darwin-arm64",
+      "version": "1.0.13",
+      "integrity": "sha512-6Y2djEetL8copxfNK6hg7oig/xqTwOchv19hBOm+zBNdKc/02Z3kjZN5wrLzv/l5O04/bAQS6I/AlQpwBlXgPg==",
+      "declaredLicense": "MIT",
+      "upstreamCommit": "00a115d9903647f116daf86eccd2c6ba36128371",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/%40napi-rs%2Fcanvas-darwin-arm64/1.0.13",
+        "metadataSha256": "418967df7f3bb2bab8874202a621b763cdddda9736aa270695a22854cce36aba",
+        "gitHead": null,
+        "kind": "npm registry provenance statement",
+        "tarballIntegrityMatchesLock": true,
+        "attestationUrl": "https://registry.npmjs.org/-/npm/v1/attestations/@napi-rs%2fcanvas-darwin-arm64@1.0.13",
+        "attestationSha256": "52a30a0451dd10f72c1e324bb03dc2d1558c13a915b2e157c2a2b81def0e1840",
+        "subjectDigestMatchesLockedTarball": true,
+        "signatureIndependentlyVerified": false
+      },
+      "upstreamRepository": "https://github.com/Brooooooklyn/canvas",
+      "files": [
+        {
+          "path": "napi-canvas-win32-x64-msvc-1.0.13/LICENSE",
+          "sourceUrl": "https://raw.githubusercontent.com/Brooooooklyn/canvas/00a115d9903647f116daf86eccd2c6ba36128371/LICENSE",
+          "upstreamPath": "LICENSE",
+          "sha256": "0b8e3b4f0042f33677406344854c1dcce3a2878eb3a3f6baee58c6f5752655ce"
+        }
+      ],
+      "unresolved": []
+    },
+    {
+      "name": "@napi-rs/canvas-darwin-x64",
+      "version": "1.0.13",
+      "integrity": "sha512-OZoPwwu4TMMg8GTCFBrg8UFExwQTU/55i3uTC/izDat6PHE+ro9dimyQoOboFf91+NY7Pnn70ScR8f8I8+eZXw==",
+      "declaredLicense": "MIT",
+      "upstreamCommit": "00a115d9903647f116daf86eccd2c6ba36128371",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/%40napi-rs%2Fcanvas-darwin-x64/1.0.13",
+        "metadataSha256": "26e718a773e49ce15bd99982ed9ab2003b459efe03a78e6251508cba5a23e33f",
+        "gitHead": null,
+        "kind": "npm registry provenance statement",
+        "tarballIntegrityMatchesLock": true,
+        "attestationUrl": "https://registry.npmjs.org/-/npm/v1/attestations/@napi-rs%2fcanvas-darwin-x64@1.0.13",
+        "attestationSha256": "5fdcb775238437f7ef19e5590ae04357d1377c171f55c972edb495b606ea4e39",
+        "subjectDigestMatchesLockedTarball": true,
+        "signatureIndependentlyVerified": false
+      },
+      "upstreamRepository": "https://github.com/Brooooooklyn/canvas",
+      "files": [
+        {
+          "path": "napi-canvas-win32-x64-msvc-1.0.13/LICENSE",
+          "sourceUrl": "https://raw.githubusercontent.com/Brooooooklyn/canvas/00a115d9903647f116daf86eccd2c6ba36128371/LICENSE",
+          "upstreamPath": "LICENSE",
+          "sha256": "0b8e3b4f0042f33677406344854c1dcce3a2878eb3a3f6baee58c6f5752655ce"
+        }
+      ],
+      "unresolved": []
+    },
+    {
+      "name": "@napi-rs/canvas-linux-arm64-gnu",
+      "version": "1.0.13",
+      "integrity": "sha512-W6FzYE8ADHI93In1vi80KBL6btDtAMuj50Ch5ptkWS8xuntyzbR4h5JDUmXoakxZn2yMInksudTEqVSWoFqFGg==",
+      "declaredLicense": "MIT",
+      "upstreamCommit": "00a115d9903647f116daf86eccd2c6ba36128371",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/%40napi-rs%2Fcanvas-linux-arm64-gnu/1.0.13",
+        "metadataSha256": "1acabf8dda26738a30e5aa7151f267a037c04370f45e82025dec687c31cb7c68",
+        "gitHead": null,
+        "kind": "npm registry provenance statement",
+        "tarballIntegrityMatchesLock": true,
+        "attestationUrl": "https://registry.npmjs.org/-/npm/v1/attestations/@napi-rs%2fcanvas-linux-arm64-gnu@1.0.13",
+        "attestationSha256": "d5d296f27094cf9570e2c3a700255547fd4a13ba7087b4982484b3023190c217",
+        "subjectDigestMatchesLockedTarball": true,
+        "signatureIndependentlyVerified": false
+      },
+      "upstreamRepository": "https://github.com/Brooooooklyn/canvas",
+      "files": [
+        {
+          "path": "napi-canvas-win32-x64-msvc-1.0.13/LICENSE",
+          "sourceUrl": "https://raw.githubusercontent.com/Brooooooklyn/canvas/00a115d9903647f116daf86eccd2c6ba36128371/LICENSE",
+          "upstreamPath": "LICENSE",
+          "sha256": "0b8e3b4f0042f33677406344854c1dcce3a2878eb3a3f6baee58c6f5752655ce"
+        }
+      ],
+      "unresolved": []
+    },
+    {
+      "name": "@napi-rs/canvas-linux-x64-gnu",
+      "version": "1.0.13",
+      "integrity": "sha512-lc48IwknVHBsNzXn9Xs5OkUsRX38Ml3Z1aOybQ51mMEzZckm8+4A0qROlyYHEoBPzr1kL3IU8ZUAqDb7wtdX8w==",
+      "declaredLicense": "MIT",
+      "upstreamCommit": "00a115d9903647f116daf86eccd2c6ba36128371",
+      "revisionEvidence": {
+        "metadataUrl": "https://registry.npmjs.org/%40napi-rs%2Fcanvas-linux-x64-gnu/1.0.13",
+        "metadataSha256": "17390518b41ed3c51194f0bfee84caab811cf8988c83342c65fd8431105d999e",
+        "gitHead": null,
+        "kind": "npm registry provenance statement",
+        "tarballIntegrityMatchesLock": true,
+        "attestationUrl": "https://registry.npmjs.org/-/npm/v1/attestations/@napi-rs%2fcanvas-linux-x64-gnu@1.0.13",
+        "attestationSha256": "1e552e460e093fddc75e63bd608ad0ba6c734df7f4b9a058a4bed9c7a93c236d",
+        "subjectDigestMatchesLockedTarball": true,
+        "signatureIndependentlyVerified": false
+      },
+      "upstreamRepository": "https://github.com/Brooooooklyn/canvas",
+      "files": [
+        {
+          "path": "napi-canvas-win32-x64-msvc-1.0.13/LICENSE",
+          "sourceUrl": "https://raw.githubusercontent.com/Brooooooklyn/canvas/00a115d9903647f116daf86eccd2c6ba36128371/LICENSE",
+          "upstreamPath": "LICENSE",
+          "sha256": "0b8e3b4f0042f33677406344854c1dcce3a2878eb3a3f6baee58c6f5752655ce"
+        }
+      ],
+      "unresolved": []
+    }
+  ]
+}

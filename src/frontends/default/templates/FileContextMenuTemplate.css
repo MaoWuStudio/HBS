@@ -1,0 +1,3 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-filecontextmenu-1:hover { background: var(--hover) !important; }
+.hbs-filecontextmenu-1:disabled { opacity: .45; cursor: default; }

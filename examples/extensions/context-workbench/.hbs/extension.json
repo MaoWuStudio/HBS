@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "example.context-workbench",
+  "name": "上下文工作台",
+  "version": "0.1.0",
+  "description": "在模型区域管理当前会话的输入预算，并打开独立工作面查看实际采用值。",
+  "contributes": {
+    "actions": [{ "id": "open", "label": "上下文工作台", "placement": "activity-bar", "command": { "type": "open-app", "appId": "workspace" } }],
+    "controls": [{ "id": "budget", "label": "上下文", "placement": "composer-model-controls", "capability": "contextPolicyV1" }],
+    "apps": [{ "id": "workspace", "title": "上下文工作台", "entry": "ui/index.html", "placement": "surface", "requirements": [{ "capability": "contextPolicyV1", "access": "read-write" }] }]
+  }
+}

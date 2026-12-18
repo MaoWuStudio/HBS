@@ -1,0 +1,196 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-credits {
+  --pack-color: color-mix(in srgb, var(--success) 52%, #237c91);
+  --credit-color: var(--accent);
+  container-type: inline-size;
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+}
+
+[data-hbs-theme="eink"] .hbs-credits { --pack-color: var(--text-tertiary); }
+
+.hbs-credit-summary {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  padding: 22px 24px;
+  background: linear-gradient(110deg, color-mix(in srgb, var(--accent-soft) 68%, transparent), transparent 76%);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.hbs-credit-total, .hbs-credit-split > div, .hbs-credit-toolbar, .hbs-credit-actions,
+.hbs-credit-filter, .hbs-credit-title, .hbs-credit-meter, .hbs-credit-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.hbs-credit-total { gap: 18px; }
+.hbs-credit-total strong {
+  display: block;
+  color: var(--text-primary);
+  font-size: 28px;
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -.025em;
+  overflow-wrap: anywhere;
+}
+
+.hbs-credits small { display: block; font-size: 11px; color: var(--text-tertiary); }
+.hbs-credit-ring { position: relative; display: grid; place-items: center; width: 68px; height: 68px; flex: none; color: var(--accent); }
+.hbs-credit-ring > svg:first-child { position: absolute; inset: 0; fill: none; stroke-width: 5px; }
+.hbs-credit-split { display: grid; gap: 14px; padding-left: 26px; border-left: 1px solid var(--border-strong); }
+.hbs-credit-split i { width: 8px; height: 8px; background: var(--accent); border-radius: 50%; }
+.hbs-credit-split > div + div i { background: var(--pack-color); }
+.hbs-credit-split b { margin-left: auto; color: var(--text-primary); font-size: 14px; font-weight: 550; }
+.hbs-credit-rollover { padding: 2px 6px; background: var(--accent-soft); color: var(--accent); border-radius: 5px; font-size: 10.5px; }
+
+.hbs-credit-toolbar { justify-content: space-between; flex-wrap: wrap; padding: 14px 18px; }
+.hbs-credit-toolbar h3 { margin: 0; color: var(--text-primary); font-size: 13px; font-weight: 550; }
+.hbs-credit-toolbar > span, .hbs-credit-empty { color: var(--text-tertiary); font-size: 11.5px; }
+.hbs-credit-empty { margin: 0; text-align: center; padding: 20px; }
+.hbs-credit-actions { flex-wrap: wrap; gap: 6px; }
+.hbs-credit-filter { position: relative; }
+.hbs-credit-filter svg { position: absolute; right: 8px; pointer-events: none; color: var(--text-tertiary); }
+.hbs-credit-actions button, .hbs-credit-filter select {
+  appearance: none;
+  background: var(--surface-1);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+  height: 27px;
+  border-radius: 7px;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.hbs-credit-filter select { --hbs-select-icon: none; appearance: var(--hbs-select-appearance, none); padding: 0 24px 0 8px; }
+.hbs-credit-actions button { display: grid; place-items: center; width: 28px; }
+.hbs-credit-actions button:disabled { opacity: .45; cursor: default; }
+.hbs-credit-actions button:enabled:hover, .hbs-credit-filter select:hover, .hbs-credit-entry summary:hover { background: var(--hover); }
+.hbs-credit-entry summary:focus-visible, .hbs-credit-actions :is(select, button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.hbs-credit-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) .58fr .86fr 14px;
+  gap: 16px;
+  align-items: center;
+  padding: 12px 18px;
+}
+
+.hbs-credit-head {
+  padding-block: 8px;
+  background: color-mix(in srgb, var(--surface-2) 62%, transparent);
+  color: var(--text-tertiary);
+  font-size: 11px;
+}
+
+.hbs-credit-entry { border-top: 1px solid var(--border-subtle); }
+.hbs-credit-entry[data-source="pack"] { --credit-color: var(--pack-color); }
+.hbs-credit-entry summary { cursor: pointer; list-style: none; }
+.hbs-credit-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--credit-color) 10%, transparent);
+  color: var(--credit-color);
+}
+.hbs-credit-title > span + span { min-width: 0; }
+.hbs-credit-title b { display: block; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; margin-bottom: 3px; }
+.hbs-credit-entry b { font-weight: 500; color: var(--text-primary); }
+.hbs-credit-entry[open] .hbs-credit-title b { white-space: normal; overflow-wrap: anywhere; }
+.hbs-credit-remaining { color: var(--text-tertiary); font-size: 11px; overflow-wrap: anywhere; }
+.hbs-credit-remaining b { font-size: 12px; }
+.hbs-credit-meter { margin-top: 3px; font-size: 10.5px; }
+.hbs-credit-meter progress { width: 60%; height: 4px; border: 0; appearance: none; overflow: hidden; border-radius: 3px; }
+.hbs-credit-meter progress::-webkit-progress-bar { background: var(--border-subtle); }
+.hbs-credit-meter progress::-webkit-progress-value { background: var(--credit-color); border-radius: 3px; }
+.hbs-credit-status { gap: 5px; font-size: 11.5px; }
+.hbs-credit-end > span { display: none; }
+.hbs-credit-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--text-faint); }
+.hbs-credit-entry[data-status="available"] .hbs-credit-status::before { background: var(--success); }
+.hbs-credit-entry:not([data-status="available"]) { --credit-color: var(--text-tertiary); color: var(--text-tertiary); }
+.hbs-credit-entry[data-status="expired"] b { color: var(--text-tertiary); }
+.hbs-credit-entry[data-status="expired"] .hbs-credit-status::before { background: var(--warning); }
+.hbs-credit-arrow { color: var(--text-tertiary); }
+.hbs-credit-entry[open] .hbs-credit-arrow { transform: rotate(180deg); }
+.hbs-credit-details {
+  margin: 0 18px 14px;
+  padding: 12px;
+  background: var(--surface-2);
+  border-radius: 7px;
+  font-size: 11.5px;
+}
+.hbs-credit-entry dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(136px, 100%), 1fr));
+  gap: 12px;
+  margin: 0;
+}
+.hbs-credit-entry dt { color: var(--text-tertiary); margin-bottom: 4px; }
+.hbs-credit-entry dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
+.hbs-credit-bill, .hbs-credit-transaction, .hbs-credit-bill button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.hbs-credit-bill {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-strong);
+}
+.hbs-credit-bill > div { min-width: 0; overflow-wrap: anywhere; }
+.hbs-credit-bill small { margin-top: 3px; }
+.hbs-credit-bill .hbs-credit-payment { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.hbs-credit-transaction { flex-wrap: wrap; }
+.hbs-credit-transaction > span { color: var(--text-tertiary); }
+.hbs-credit-transaction bdi { user-select: text; font-family: var(--font-mono, monospace); }
+.hbs-credit-bill button {
+  padding: 4px;
+  font: inherit;
+  color: var(--text-secondary);
+  border-radius: 5px;
+  cursor: pointer;
+}
+.hbs-credit-bill > button {
+  color: var(--accent);
+  background: var(--surface-1);
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+}
+.hbs-credit-bill button:hover { background: var(--accent-soft); color: var(--accent-hover); }
+.hbs-credit-bill button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+@container (max-width: 565px) {
+  .hbs-credit-summary { padding: 16px; }
+  .hbs-credit-total { gap: 10px; }
+  .hbs-credit-ring { height: 52px; width: 52px; }
+  .hbs-credit-split { padding-left: 16px; }
+  .hbs-credit-head { display: none; }
+  .hbs-credit-grid:not(.hbs-credit-head) { grid-template-columns: minmax(0, 1fr) minmax(94px, .65fr) 14px; gap: 6px 10px; padding: 12px; }
+  .hbs-credit-arrow { grid-column: 3; grid-row: 1 / span 2; }
+  .hbs-credit-status, .hbs-credit-end { font-size: 11px; }
+  .hbs-credit-end > span { display: block; color: var(--text-tertiary); }
+}
+
+@container (max-width: 420px) {
+  .hbs-credit-summary { grid-template-columns: 1fr; gap: 14px; }
+  .hbs-credit-split { border-left: none; border-top: 1px solid var(--border-subtle); padding: 12px 0 0; gap: 9px; }
+  .hbs-credit-toolbar { padding: 12px; }
+  .hbs-credit-title .hbs-credit-icon { display: none; }
+}

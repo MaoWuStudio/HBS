@@ -1,0 +1,3 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/** style-hover from the master's 侧边会话选中菜单 buttons. */
+.hbs-sidesel-act:hover { background: var(--hover); }

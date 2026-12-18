@@ -1,0 +1,20 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-comparison { width: 95vw; height: 90dvh; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 16px; background: var(--surface-1); color: var(--text-primary); font-size: 13px; }
+.hbs-comparison[open] { display: flex; flex-direction: column; gap: 8px; }
+.hbs-comparison::backdrop { background: #101423ae; }
+.hbs-comparison :is(header,footer) { display: flex; align-items: center; gap: 10px; padding: 0 6px; min-height: 34px; }
+.hbs-comparison header :is(span,strong) { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hbs-comparison :is(header,footer) > button { border: 0; background: transparent; cursor: pointer; padding: 8px; color: inherit; border-radius: 7px; display: flex; }
+.hbs-comparison :is(header,footer) > button:hover { background: var(--hover); }
+.hbs-comparison header b, .hbs-comparison [aria-pressed=true] { color: var(--accent); }
+.hbs-comparison footer { font-variant-numeric: tabular-nums; }
+.hbs-comparison footer input { min-width: 0; flex: 1; accent-color: var(--accent); }
+.hbs-comparison-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-rows: minmax(0,1fr); gap: 10px; }
+.hbs-comparison-grid section { display: flex; flex-direction: column; min-height: 0; }
+.hbs-compare-media { flex: 1; min-height: 0; overflow: hidden; border-radius: 12px; background: var(--surface-2); display: grid; grid-template: minmax(0,1fr) / minmax(0,1fr); place-items: center; }
+.hbs-compare-media :is(img,video) { display: block; width: 100%; height: 100%; object-fit: contain; }
+.hbs-compare-media audio { display: none; }
+@media (max-aspect-ratio: 1/1) {
+  .hbs-comparison-grid { grid-template-columns: minmax(0,1fr); grid-template-rows: repeat(2,minmax(0,1fr)); }
+  .hbs-comparison .hbs-compare-media .hbs-scene:not([data-surface=chat]) :is(.hbs-activity-preview,.hbs-activity-stage), .hbs-comparison .hbs-compare-media .hbs-scene:not([data-surface=chat]) { min-height: 0; }
+}

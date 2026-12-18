@@ -1,0 +1,6 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-artifacts-card:focus-visible, .hbs-artifacts-2:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 2px; }
+.hbs-artifacts-1:hover { color: var(--text-primary) !important; border-color: var(--border-strong) !important; }
+.hbs-artifacts-2:hover { background: var(--hover) !important; border-color: var(--border-strong) !important; color: var(--text-primary) !important; }
+.hbs-artifacts-3:hover { background: var(--hover) !important; }
+.hbs-artifacts-4:hover { background: var(--hover) !important; }

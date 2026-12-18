@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="accent" x1="26" y1="29" x2="38" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#C8703F" />
+      <stop offset="1" stop-color="#A6482A" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" fill="#FFFFFF" />
+  <path d="M25.5 16.5C27.2 19.6 29.4 21.2 32 21.2C34.6 21.2 36.8 19.6 38.5 16.5L44.2 18.2L51.5 25.2L46.4 31.8L42.5 28.8V46.2C42.5 47.47 41.47 48.5 40.2 48.5H23.8C22.53 48.5 21.5 47.47 21.5 46.2V28.8L17.6 31.8L12.5 25.2L19.8 18.2L25.5 16.5Z" fill="#FAF7F4" stroke="#3A3530" stroke-width="2.3" stroke-linejoin="round" />
+  <path d="M25.8 17C27.5 20.6 29.6 22.3 32 22.3C34.4 22.3 36.5 20.6 38.2 17" stroke="#B0542F" stroke-width="2.1" stroke-linecap="round" />
+  <rect x="26.5" y="29.5" width="11" height="4" rx="2" fill="#F5E3D8" />
+  <circle cx="29.2" cy="39.5" r="2.4" fill="url(#accent)" />
+  <circle cx="35.6" cy="39.5" r="2.4" fill="#3A3530" />
+</svg>

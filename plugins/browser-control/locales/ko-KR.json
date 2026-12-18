@@ -1,0 +1,10 @@
+{
+  "displayName": "브라우저 제어",
+  "description": "내장 브라우저와 독립 헤드리스 브라우저를 제어하고 실시간 탭 및 작업 상태를 표시합니다.",
+  "skillPresentation.browser-control.displayName": "브라우저 제어",
+  "apps.activity.title": "브라우저 활동",
+  "settings.showControlOverlay.label": "제어 중인 탭에 글로우 테두리 및 커서 표시",
+  "settings.showControlOverlay.description": "에이전트가 내장 브라우저 탭을 제어하는 동안 테두리 광채와 작업 커서를 표시합니다.",
+  "settings.lockControlledTabInput.label": "제어 중 탭 입력 보호 및 잠금",
+  "settings.lockControlledTabInput.description": "페이지 제어 중 실수로 인한 클릭과 입력을 차단하며, 일시정지·Esc·로그인/확인 대기 또는 턴 종료 시 자동 해제됩니다."
+}

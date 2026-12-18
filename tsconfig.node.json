@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "noEmit": true
+  },
+  "include": [
+    "vite.config.mts",
+    "scripts/build/build-metadata.mts",
+    "scripts/build/development-watch.mts",
+    "scripts/build/pdf-preview-assets.mts",
+    "src/shared/rendererChunkPolicy.mts"
+  ]
+}

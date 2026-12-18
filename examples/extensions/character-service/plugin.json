@@ -1,0 +1,101 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "character-service",
+  "version": "1.0.0",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "对白索引服务",
+      "contributes": {
+        "capabilityProviders": [
+          {
+            "id": "lines",
+            "version": "1.0.0",
+            "title": "对白角色索引",
+            "capability": "character-service:speakers",
+            "contractVersion": 1,
+            "purpose": "Extract speakers from dialogue",
+            "effects": [
+              "read"
+            ],
+            "target": {
+              "server": "cast",
+              "tool": "speakers"
+            },
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "text"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "required": [
+                "characters"
+              ],
+              "properties": {
+                "characters": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          {
+            "id": "analysis",
+            "version": "1.0.0",
+            "title": "模型角色索引",
+            "capability": "character-service:speakers",
+            "contractVersion": 1,
+            "purpose": "Extract speakers from dialogue",
+            "effects": [
+              "read",
+              "metered",
+              "network"
+            ],
+            "target": {
+              "inference": "text.extract",
+              "instruction": "List the speakers in the submitted text in order of appearance. Preserve spelling and omit duplicates."
+            },
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "text"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "required": [
+                "characters"
+              ],
+              "properties": {
+                "characters": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        ]
+      }
+    }
+  }
+}

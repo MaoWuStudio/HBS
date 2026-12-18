@@ -1,0 +1,360 @@
+--- a/inference/CMakeLists.txt
++++ b/inference/CMakeLists.txt
+@@ -53,10 +53,10 @@
+     elseif(BUILD_ARCH STREQUAL "sandybridge" OR BUILD_ARCH STREQUAL "corei7-avx" OR BUILD_ARCH STREQUAL "core-avx-i" OR BUILD_ARCH STREQUAL "ivybridge")
+       set(MSVC_BUILD_ARCH "/arch:AVX")
+     elseif(BUILD_ARCH STREQUAL "nehalem" OR BUILD_ARCH STREQUAL "westmere" OR BUILD_ARCH STREQUAL "x86-64-v2" OR BUILD_ARCH STREQUAL "corei7" OR BUILD_ARCH STREQUAL "core2")
+-      set(MSVC_BUILD_ARCH "/arch:SSE2") # This is MSVC default. We won't go down to SSE because we don't support that hardware at all with intgemm. Marian recommends to only go down to SSE4.1 at most
++      set(MSVC_BUILD_ARCH "") # This is MSVC default. We won't go down to SSE because we don't support that hardware at all with intgemm. Marian recommends to only go down to SSE4.1 at most
+     else()
+       message(WARNING "Unknown BUILD_ARCH ${BUILD_ARCH} provided. Default to SSE2 for Windows build")
+-      set(MSVC_BUILD_ARCH "/arch:SSE2")
++      set(MSVC_BUILD_ARCH "")
+     endif()
+   endif(MSVC)
+ endif()
+@@ -67,14 +67,14 @@
+   set(INTRINSICS ${MSVC_BUILD_ARCH}) # ARCH we're targetting on win32. @TODO variable
+ 
+   set(CMAKE_CXX_FLAGS           "/EHsc /DWIN32 /D_WINDOWS /DUNICODE /D_UNICODE /D_CRT_NONSTDC_NO_WARNINGS /D_CRT_SECURE_NO_WARNINGS /bigobj")
+-  set(CMAKE_CXX_FLAGS_RELEASE   "${CMAKE_CXX_FLAGS} /MT /O2 ${INTRINSICS} /MP /GL /DNDEBUG")
++  set(CMAKE_CXX_FLAGS_RELEASE   "${CMAKE_CXX_FLAGS} /MT /O2 ${INTRINSICS}  /DNDEBUG")
+   set(CMAKE_CXX_FLAGS_DEBUG     "${CMAKE_CXX_FLAGS} /MTd /Od /Ob0 ${INTRINSICS} /RTC1 /Zi /D_DEBUG")
+ 
+   # ignores warning LNK4049: locally defined symbol free imported - this comes from zlib
+-  set(CMAKE_EXE_LINKER_FLAGS         "${CMAKE_EXE_LINKER_FLAGS} /DEBUG /LTCG:incremental /INCREMENTAL:NO /ignore:4049")
++  set(CMAKE_EXE_LINKER_FLAGS         "${CMAKE_EXE_LINKER_FLAGS} /DEBUG  /INCREMENTAL:NO /ignore:4049")
+   set(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS} /NODEFAULTLIB:MSVCRT")
+   set(CMAKE_EXE_LINKER_FLAGS_DEBUG   "${CMAKE_EXE_LINKER_FLAGS} /NODEFAULTLIB:MSVCRTD")
+-  set(CMAKE_STATIC_LINKER_FLAGS      "${CMAKE_STATIC_LINKER_FLAGS} /LTCG:incremental")
++  set(CMAKE_STATIC_LINKER_FLAGS      "${CMAKE_STATIC_LINKER_FLAGS} ")
+ endif(MSVC)
+ 
+ include(CMakeDependentOption)
+--- a/inference/marian-fork/CMakeLists.txt
++++ b/inference/marian-fork/CMakeLists.txt
+@@ -96,7 +96,9 @@
+     add_compile_definitions(ARM FMA SSE) #added for ARM
+   endif()
+   if(MSVC)
+-    add_compile_options(/flax-vector-conversions)
++    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
++      add_compile_options(/clang:-flax-vector-conversions)
++    endif()
+   else(MSVC)
+     add_compile_options(-flax-vector-conversions)
+   endif(MSVC)
+@@ -141,10 +143,10 @@
+     elseif(BUILD_ARCH STREQUAL "sandybridge" OR BUILD_ARCH STREQUAL "corei7-avx" OR BUILD_ARCH STREQUAL "core-avx-i" OR BUILD_ARCH STREQUAL "ivybridge")
+       set(MSVC_BUILD_ARCH "/arch:AVX")
+     elseif(BUILD_ARCH STREQUAL "nehalem" OR BUILD_ARCH STREQUAL "westmere" OR BUILD_ARCH STREQUAL "x86-64-v2" OR BUILD_ARCH STREQUAL "corei7" OR BUILD_ARCH STREQUAL "core2")
+-      set(MSVC_BUILD_ARCH "/arch:SSE2") # This is MSVC default. We won't go down to SSE because we don't support that hardware at all with intgemm. Marian recommends to only go down to SSE4.1 at most
++      set(MSVC_BUILD_ARCH "") # This is MSVC default. We won't go down to SSE because we don't support that hardware at all with intgemm. Marian recommends to only go down to SSE4.1 at most
+     else()
+       message(WARNING "Unknown BUILD_ARCH ${BUILD_ARCH} provided. Default to SSE2 for Windows build")
+-      set(MSVC_BUILD_ARCH "/arch:SSE2")
++      set(MSVC_BUILD_ARCH "")
+     endif()
+   endif(MSVC)
+ endif()
+@@ -209,7 +211,7 @@
+ # Set compilation flags
+ if(MSVC)
+ # These are used in src/CMakeLists.txt on a per-target basis
+-  list(APPEND ALL_WARNINGS /WX; /W4;)
++  list(APPEND ALL_WARNINGS /W3)
+ 
+   # Disabled bogus warnings for CPU intrinsics:
+   # C4310: cast truncates constant value
+@@ -226,15 +228,15 @@
+   # set(INTRINSICS "/arch:AVX512")
+ 
+   set(CMAKE_CXX_FLAGS                  "/EHsc /DWIN32 /D_WINDOWS /DUNICODE /D_UNICODE /D_CRT_NONSTDC_NO_WARNINGS /D_CRT_SECURE_NO_WARNINGS ${DISABLE_GLOBALLY}")
+-  set(CMAKE_CXX_FLAGS_RELEASE          "${CMAKE_CXX_FLAGS} /MT /O2 ${INTRINSICS} /MP /GL /DNDEBUG")
++  set(CMAKE_CXX_FLAGS_RELEASE          "${CMAKE_CXX_FLAGS} /MT /O2 ${INTRINSICS}  /DNDEBUG")
+   set(CMAKE_CXX_FLAGS_RELWITHDEBINFO   "${CMAKE_CXX_FLAGS_RELEASE} /Zi")
+   set(CMAKE_CXX_FLAGS_DEBUG            "${CMAKE_CXX_FLAGS} /MTd /Od /Ob0 ${INTRINSICS} /RTC1 /Zi /D_DEBUG /bigobj")
+ 
+   # ignores warning LNK4049: locally defined symbol free imported - this comes from zlib
+-  set(CMAKE_EXE_LINKER_FLAGS         "${CMAKE_EXE_LINKER_FLAGS} /DEBUG /LTCG:incremental /INCREMENTAL:NO /ignore:4049")
++  set(CMAKE_EXE_LINKER_FLAGS         "${CMAKE_EXE_LINKER_FLAGS} /DEBUG  /INCREMENTAL:NO /ignore:4049")
+   set(CMAKE_EXE_LINKER_FLAGS_RELEASE "${CMAKE_EXE_LINKER_FLAGS} /NODEFAULTLIB:MSVCRT")
+   set(CMAKE_EXE_LINKER_FLAGS_DEBUG   "${CMAKE_EXE_LINKER_FLAGS} /NODEFAULTLIB:MSVCRTD")
+-  set(CMAKE_STATIC_LINKER_FLAGS      "${CMAKE_STATIC_LINKER_FLAGS} /LTCG:incremental")
++  set(CMAKE_STATIC_LINKER_FLAGS      "${CMAKE_STATIC_LINKER_FLAGS} ")
+ 
+   find_library(SHLWAPI Shlwapi.lib)
+   set(EXT_LIBS ${EXT_LIBS} SHLWAPI)
+--- a/inference/marian-fork/src/3rd_party/intgemm/intgemm/avx2_gemm.h
++++ b/inference/marian-fork/src/3rd_party/intgemm/intgemm/avx2_gemm.h
+@@ -226,6 +226,7 @@
+   static const CPUType kUses = CPUType::AVX2;
+ };
+ 
++#include "avx-vnni.h"
+ } // namespace AVX2
+ } // namespace intgemm
+ 
+--- a/inference/marian-fork/src/3rd_party/intgemm/intgemm/intgemm.cc
++++ b/inference/marian-fork/src/3rd_party/intgemm/intgemm/intgemm.cc
+@@ -4,6 +4,7 @@
+ #include <immintrin.h>
+ #elif defined(_MSC_VER)
+ #include <intrin.h>
++#include <windows.h>
+ #else
+ // Assume GCC and clang style.
+ #include <cpuid.h>
+@@ -16,6 +17,19 @@
+ #include <stdlib.h>
+ 
+ namespace intgemm {
++namespace AVX2 {
++bool HasAVXVNNI() {
++  static const bool available = [] {
++    int cpu[4];
++    __cpuidex(cpu, 7, 0);
++    if (cpu[0] < 1) return false;
++    __cpuidex(cpu, 7, 1);
++    return (cpu[0] & (1 << 4)) != 0;
++  }();
++  return available;
++}
++}
++
+ 
+ namespace {
+ 
+@@ -65,13 +79,13 @@
+     __cpuid_count(7, 0, eax, ebx, ecx, edx);
+ #  endif
+ #  ifdef INTGEMM_COMPILER_SUPPORTS_AVX512VNNI
+-    if (ecx & (1 << 11)) return CPUType::AVX512VNNI;
++    if (IsProcessorFeaturePresent(PF_AVX512F_INSTRUCTIONS_AVAILABLE) && (ecx & (1 << 11))) return CPUType::AVX512VNNI;
+ #  endif
+ #  ifdef INTGEMM_COMPILER_SUPPORTS_AVX512BW
+-    if (ebx & (1 << 30)) return CPUType::AVX512BW;
++    if (IsProcessorFeaturePresent(PF_AVX512F_INSTRUCTIONS_AVAILABLE) && (ebx & (1 << 30))) return CPUType::AVX512BW;
+ #  endif
+ #  ifdef INTGEMM_COMPILER_SUPPORTS_AVX2
+-    if (ebx & (1 << 5)) return CPUType::AVX2;
++    if (IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) && (ebx & (1 << 5))) return CPUType::AVX2;
+ #   endif
+   }
+   if (m >= 1) {
+--- a/inference/marian-fork/src/3rd_party/intgemm/intgemm/intgemm.h
++++ b/inference/marian-fork/src/3rd_party/intgemm/intgemm/intgemm.h
+@@ -284,7 +284,7 @@
+ void (*const Int8Shift::MultiplyImpl<Callback>::run)(const uint8_t *A, const int8_t *B, Index A_rows, Index width, Index B_cols, Callback callback) = ChooseCPU(
+     OMPParallelWrap8Shift<Callback, AVX512VNNI::Kernels8>,
+     OMPParallelWrap8Shift<Callback, AVX512BW::Kernels8>,
+-    OMPParallelWrap8Shift<Callback, AVX2::Kernels8>,
++    OMPParallelWrap8Shift<Callback, AVX2::ShiftDispatch>,
+     OMPParallelWrap8Shift<Callback, SSSE3::Kernels8>, 
+     Unsupported_8bit::Multiply8Shift<Callback>, Unsupported_8bit::Multiply8Shift<Callback>);
+ 
+--- a/inference/marian-fork/src/3rd_party/sentencepiece/src/trainer_interface.cc
++++ b/inference/marian-fork/src/3rd_party/sentencepiece/src/trainer_interface.cc
+@@ -208,7 +208,7 @@
+     return false;
+   }
+ 
+-  constexpr unicode_script::ScriptType kAnyType =
++  const unicode_script::ScriptType kAnyType =
+       static_cast<unicode_script::ScriptType>(-1);
+ 
+   auto is_number = [](char32 c) { return (c >= 0x30 && c <= 0x39); };
+--- a/inference/marian-fork/src/CMakeLists.txt
++++ b/inference/marian-fork/src/CMakeLists.txt
+@@ -144,23 +144,7 @@
+ #
+ # We set MARIAN_GIT_DIR to the appropriate path, depending on whether
+ # ${CMAKE_CURRENT_SOURCE_DIR}/../.git is a directory or file.
+-set(MARIAN_GIT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../../.git)
+-if(NOT IS_DIRECTORY ${MARIAN_GIT_DIR}) # i.e., it's a submodule
+-  file(READ ${MARIAN_GIT_DIR} MARIAN_GIT_DIR)
+-  string(REGEX REPLACE "gitdir: (.*)\n" "\\1" MARIAN_GIT_DIR ${MARIAN_GIT_DIR})
+-  if(NOT IS_ABSOLUTE ${MARIAN_GIT_DIR})
+-    get_filename_component(MARIAN_GIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../${MARIAN_GIT_DIR}" ABSOLUTE)
+-  endif()
+-endif(NOT IS_DIRECTORY ${MARIAN_GIT_DIR})
+-
+-add_custom_command(OUTPUT ${CMAKE_CURRENT_SOURCE_DIR}/common/git_revision.h
+-  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+-  COMMAND git log -1 --pretty=format:\#define\ GIT_REVISION\ \"\%h\ \%ai\" > ${CMAKE_CURRENT_SOURCE_DIR}/common/git_revision.h
+-  DEPENDS ${MARIAN_GIT_DIR}/logs/HEAD
+-  VERBATIM
+-)
+-add_custom_target(marian_version DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/common/git_revision.h)
+-add_dependencies(marian marian_version) # marian must depend on it so that it gets created first
++file(WRITE "${CMAKE_CURRENT_SOURCE_DIR}/common/git_revision.h" "#define GIT_REVISION \"1de4a085\"\n")
+ # make sure all local dependencies are installed first before this is built
+ add_dependencies(marian 3rd_party_installs)
+ 
+--- a/inference/marian-fork/src/graph/expression_graph.h
++++ b/inference/marian-fork/src/graph/expression_graph.h
+@@ -516,6 +516,13 @@
+       // otherwise keep the loaded type. This is used when e.g. loading a float32 model as a float16 model as both
+       // have type class TypeClass::float_type.
+       auto loadElementType = isSameTypeClass(item.type, defaultElementType_) ? defaultElementType_ : item.type;
++      if (item.mapped) {
++        auto &params = paramsByElementType_[loadElementType];
++        if (!std::dynamic_pointer_cast<MappedParameters>(params)) {
++          params = New<MappedParameters>(loadElementType);
++          params->init(backend_);
++        }
++      }
+       param(pName, item.shape, inits::fromItem(item), loadElementType, /*fixed=*/false);
+     }
+     if(markReloaded)
+--- a/inference/src/translator/service.h
++++ b/inference/src/translator/service.h
+@@ -89,7 +89,7 @@
+ 
+   ///  Numbering requests processed through this instance. Used to keep account of arrival times of the request. This
+   ///  allows for using this quantity in priority based ordering.
+-  size_t requestId_;
++  std::atomic<size_t> requestId_;
+ 
+   /// An aggregate batching pool associated with an async translating instance, which maintains an aggregate queue of
+   /// requests compiled from  batching-pools of multiple translation models. Not thread-safe.
+@@ -180,7 +180,7 @@
+ 
+   /// Numbering requests processed through this instance. Used to keep account of arrival times of the request. This
+   /// allows for using this quantity in priority based ordering.
+-  size_t requestId_;
++  std::atomic<size_t> requestId_;
+ 
+   /// An aggregate batching pool associated with an async translating instance, which maintains an aggregate queue of
+   /// requests compiled from  batching-pools of multiple translation models. The batching pool is wrapped around one
+--- a/inference/src/translator/translation_model.cpp
++++ b/inference/src/translator/translation_model.cpp
+@@ -20,6 +20,22 @@
+     : modelId_(modelCounter_++),
+       options_(options),
+       memory_(std::move(memory)),
++      preparing_(std::async(std::launch::async, [this, models = std::move(memory_.models)] {
++        // Quantize/reorder once for this CPU. Worker graphs map the same aligned tensors.
++        for (const auto &model : models) {
++          auto items = io::loadItems(model.begin());
++          for (auto &item : items) {
++            if (item.name.compare(0, 8, "special:") == 0) continue;
++            packedWeights_.emplace_back(item.bytes->size(), 256);
++            auto &weight = packedWeights_.back();
++            std::memcpy(weight.begin(), item.bytes->data(), weight.size());
++            item.ptr = weight.begin();
++            item.mapped = true;
++            item.bytes.reset();
++          }
++          sharedItems_.emplace_back(std::move(items));
++        }
++      })),
+       vocabs_(options, std::move(memory_.vocabs)),
+ #if !defined(WASM)
+       textProcessor_(options, vocabs_, std::move(memory_.ssplitPrefixFile)),
+@@ -30,6 +46,7 @@
+       qualityEstimator_(createQualityEstimator(getQualityEstimatorModel(memory, options))) {
+   ABORT_IF(replicas == 0, "At least one replica needs to be created.");
+   backend_.resize(replicas);
++  preparing_.get();
+ 
+   // Try to load shortlist from memory-bundle. If not available, try to load from options_;
+ 
+@@ -66,28 +83,8 @@
+   graph->reserveWorkspaceMB(5);
+ 
+   // if memory_.models is populated, then all models were of binary format
+-  if (memory_.models.size() >= 1) {
+-    const std::vector<const void *> container = std::invoke([&]() {
+-      std::vector<const void *> model_ptrs(memory_.models.size());
+-      for (size_t i = 0; i < memory_.models.size(); ++i) {
+-        const AlignedMemory &model = memory_.models[i];
+-
+-        ABORT_IF(model.size() == 0 || model.begin() == nullptr, "The provided memory is empty. Cannot load the model.");
+-        ABORT_IF(
+-            (uintptr_t)model.begin() % 256 != 0,
+-            "The provided memory is not aligned to 256 bytes and will crash when vector instructions are used on it.");
+-        if (options_->get<bool>("check-bytearray", false)) {
+-          ABORT_IF(!validateBinaryModel(model, model.size()),
+-                   "The binary file is invalid. Incomplete or corrupted download?");
+-        }
+-
+-        model_ptrs[i] = model.begin();
+-        LOG(debug, "Loaded model {} of {} from memory", (i + 1), model_ptrs.size());
+-      }
+-      return model_ptrs;
+-    });
+-
+-    scorerEnsemble = createScorers(options_, container);
++  if (!sharedItems_.empty()) {
++    scorerEnsemble = createScorers(options_, sharedItems_);
+   } else {
+     // load npz format models, or a mixture of binary/npz formats
+     scorerEnsemble = createScorers(options_);
+@@ -112,9 +109,7 @@
+     scorer->clearItems();
+   }
+ 
+-  // Similarly to the scorers, there is an extra copy of the model in the MemoryBundle. Since
+-  // the ExpressionGraph is loaded, it is relatively safe to clear this memory.
+-  memory_.models.clear();
++
+ }
+ 
+ // Make request process is shared between Async and Blocking workflow of translating.
+--- a/inference/src/translator/translation_model.h
++++ b/inference/src/translator/translation_model.h
+@@ -1,6 +1,7 @@
+ #ifndef SRC_BERGAMOT_TRANSLATION_MODEL_H_
+ #define SRC_BERGAMOT_TRANSLATION_MODEL_H_
+ 
++#include <future>
+ #include <string>
+ #include <vector>
+ 
+@@ -119,6 +120,9 @@
+   size_t modelId_;
+   Config options_;
+   MemoryBundle memory_;
++  std::vector<AlignedMemory> packedWeights_;
++  std::vector<std::vector<io::Item>> sharedItems_;
++  std::future<void> preparing_;
+   Vocabs vocabs_;
+   TextProcessor textProcessor_;
+ 
+--- a/inference/src/translator/vocabs.h
++++ b/inference/src/translator/vocabs.h
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <future>
+ 
+ namespace marian {
+ namespace bergamot {
+@@ -34,6 +35,17 @@
+   void load(std::vector<std::shared_ptr<AlignedMemory>>&& vocabMemories) {
+     // At least two vocabs: src and trg
+     ABORT_IF(vocabMemories.size() < 2, "Insufficient number of vocabularies.");
++    auto loadVocab = [](Ptr<Options> options, size_t index, const std::shared_ptr<AlignedMemory> &buffer) {
++      auto vocab = New<Vocab>(options, index);
++      vocab->loadFromSerialized(absl::string_view(buffer->begin(), buffer->size()));
++      return vocab;
++    };
++    if (vocabMemories.size() == 2 && vocabMemories[0] != vocabMemories[1]) {
++      auto source = std::async(std::launch::async, loadVocab, New<Options>(options_->clone()), size_t{0}, vocabMemories[0]);
++      trgVocab_ = loadVocab(options_, 1, vocabMemories[1]);
++      srcVocabs_.push_back(source.get());
++      return;
++    }
+     srcVocabs_.resize(vocabMemories.size());
+     // hashMap is introduced to avoid double loading the same vocab
+     // loading vocabs (either from buffers or files) is the biggest bottleneck of the speed
+@@ -42,8 +54,7 @@
+     for (size_t i = 0; i < srcVocabs_.size(); i++) {
+       auto m = vmap.emplace(std::make_pair(reinterpret_cast<uintptr_t>(vocabMemories[i].get()), Ptr<Vocab>()));
+       if (m.second) {  // new: load the vocab
+-        m.first->second = New<Vocab>(options_, i);
+-        m.first->second->loadFromSerialized(absl::string_view(vocabMemories[i]->begin(), vocabMemories[i]->size()));
++        m.first->second = loadVocab(options_, i, vocabMemories[i]);
+       }
+       srcVocabs_[i] = m.first->second;
+     }

@@ -1,0 +1,72 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-session-activity {
+  flex: none;
+  width: 16px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+}
+.hbs-session-activity[data-empty] {
+  display: none;
+}
+.hbs-session-activity > .hbs-session-light {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.hbs-session-activity > svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.5;
+}
+.hbs-session-activity[data-pinned][data-session-activity="idle"] {
+  color: var(--text-tertiary);
+}
+.hbs-session-activity:not([data-session-activity="idle"]) > svg {
+  fill: color-mix(in srgb, currentColor 12%, transparent);
+}
+.hbs-session-activity:is([data-session-activity="working"], [data-session-activity="tools"], [data-session-activity="completed"]) {
+  color: color-mix(in srgb, var(--accent) 76%, var(--text-tertiary));
+}
+.hbs-session-activity[data-session-activity="waiting"] {
+  color: color-mix(in srgb, var(--warning-text) 78%, var(--text-tertiary));
+}
+.hbs-session-activity[data-session-activity="voice"] {
+  color: #0284c7;
+}
+[data-hbs-theme="dark"] .hbs-session-activity[data-session-activity="voice"] {
+  color: #38bdf8;
+}
+[data-hbs-theme="eink"] .hbs-session-activity[data-session-activity="voice"] {
+  color: var(--text-primary);
+}
+.hbs-session-activity[data-session-activity="error"] {
+  color: color-mix(in srgb, var(--danger) 68%, var(--text-tertiary));
+}
+.hbs-session-activity:is([data-session-activity="working"], [data-session-activity="tools"], [data-session-activity="voice"]) > :is(.hbs-session-light, svg) {
+  filter: drop-shadow(0 0 2.5px currentColor);
+}
+[data-hbs-theme="eink"] .hbs-session-activity > :is(.hbs-session-light, svg) {
+  filter: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-hbs-theme="eink"]) .hbs-session-activity:is([data-session-activity="working"], [data-session-activity="tools"], [data-session-activity="voice"]) > :is(.hbs-session-light, svg) {
+    animation: hbs-session-breathe 2.4s ease-in-out infinite;
+  }
+}
+@keyframes hbs-session-breathe {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+@media (forced-colors: active) {
+  .hbs-session-activity > .hbs-session-light {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  .hbs-session-activity[data-session-activity="error"] > .hbs-session-light {
+    background: LinkText;
+  }
+}

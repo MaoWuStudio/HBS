@@ -1,0 +1,17 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.context-policy-controls { display: inline-flex; align-items: center; gap: 4px; min-width: 0; flex-wrap: wrap; }
+.context-policy-control { display: inline-flex; align-items: center; gap: 4px; max-width: 150px; padding: 4px 7px; border: 0; border-radius: 7px; background: transparent; color: var(--text-secondary); cursor: pointer; font-size: 11px; white-space: nowrap; }
+.context-policy-control:hover, .context-policy-control[aria-expanded="true"] { background: var(--selected); }
+.context-policy-control span { overflow: hidden; text-overflow: ellipsis; }
+.context-policy-control small { font-size: 10px; color: var(--text-tertiary); }
+.context-policy-dialog { position: fixed; z-index: 1100; box-sizing: border-box; width: min(330px, calc(100vw - 16px)); max-height: calc(100vh - 24px); overflow: auto; padding: 14px; border: 1px solid var(--border-subtle); border-radius: 12px; color: var(--text-primary); background: var(--surface-1); box-shadow: 0 12px 36px #0002; font-size: 12px; }
+.context-policy-dialog header, .context-policy-dialog footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.context-policy-dialog p { margin: 10px 0; overflow-wrap: anywhere; }
+.context-policy-dialog label { display: flex; align-items: center; gap: 6px; }
+.context-policy-dialog button { padding: 5px 9px; border-radius: 6px; cursor: pointer; background: var(--hover); color: var(--text-primary); border: 0; }
+.context-policy-dialog button:disabled { opacity: .5; cursor: default; }
+.context-policy-dialog .context-policy-apply { background: var(--accent); color: var(--on-accent, #fff); }
+.context-policy-dialog [role="alert"] { color: var(--danger); }
+.context-policy-muted { color: var(--text-tertiary); }
+.context-policy-number { margin: 12px 0; justify-content: space-between; }
+.context-policy-number input { width: 115px; padding: 5px 7px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--surface-2); color: var(--text-primary); }

@@ -1,0 +1,3 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/** style-hover from the master's 运行位置菜单 rows. */
+.hbs-runlocation-1:hover { background: var(--hover); }

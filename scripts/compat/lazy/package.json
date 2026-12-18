@@ -1,0 +1,8 @@
+{
+  "name": "@hongbaoshu/lazy",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MPL-2.0",
+  "main": "index.cjs",
+  "types": "index.d.ts"
+}

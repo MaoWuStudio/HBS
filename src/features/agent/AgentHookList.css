@@ -1,0 +1,23 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-agent-hook { display: flex; align-items: flex-start; gap: 12px; padding: 10px 2px; border-bottom: 1px solid var(--border-subtle); }
+.hbs-agent-hook-details { flex: 1; min-width: 0; }
+.hbs-agent-hook-details summary { display: flex; align-items: center; gap: 8px; min-height: 24px; list-style: none; cursor: pointer; font-size: 12.5px; }
+.hbs-agent-hook-details summary::-webkit-details-marker { display: none; }
+.hbs-agent-hook-details summary:focus-visible, .hbs-agent-hook-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+.hbs-agent-hook-chevron { flex: none; color: var(--text-tertiary); }
+.hbs-agent-hook-details[open] > summary .hbs-agent-hook-chevron { transform: rotate(90deg); }
+.hbs-agent-hook-name { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--text-primary); }
+.hbs-agent-hook-result { display: inline-flex; align-items: center; flex: none; gap: 4px; font-size: 11px; color: var(--text-tertiary); }
+.hbs-agent-hook-result[data-error="true"], .hbs-agent-hook-error { color: var(--danger); }
+.hbs-agent-hook-record { margin: 10px 0 0 22px; font-size: 11.5px; line-height: 1.6; }
+.hbs-agent-hook-record dl { display: grid; grid-template-columns: minmax(48px, max-content) minmax(0, 1fr); gap: 5px 12px; margin: 0 0 12px; }
+.hbs-agent-hook-record dt, .hbs-agent-hook-record section > span { color: var(--text-tertiary); }
+.hbs-agent-hook-record dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.hbs-agent-hook-record pre { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px; border-radius: 6px; background: var(--surface-2); font: 11px/1.6 var(--font-mono, monospace); }
+.hbs-agent-hook-switch { flex: none; display: flex; align-items: center; width: 36px; height: 20px; margin-top: 2px; padding: 2px; border: 0; border-radius: 999px; background: var(--disabled); cursor: pointer; }
+.hbs-agent-hook-switch[aria-checked="true"] { justify-content: flex-end; background: var(--accent); }
+.hbs-agent-hook-switch span { width: 16px; height: 16px; border-radius: 50%; background: var(--surface-1); box-shadow: 0 1px 3px #0003; }
+.hbs-agent-hook-switch:disabled { cursor: default; opacity: .5; }
+.hbs-agent-hook-group > header { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; padding: 0 2px; }
+.hbs-agent-hook-group > header h2 { flex: 1; min-width: 0; margin: 0; font-size: 11px; font-weight: 500; color: var(--text-tertiary); overflow-wrap: anywhere; }
+.hbs-agent-hook-group > header > span { font-size: 11px; color: var(--text-faint); font-variant-numeric: tabular-nums; }

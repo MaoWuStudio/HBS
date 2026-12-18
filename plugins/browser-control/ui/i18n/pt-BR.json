@@ -1,0 +1,15 @@
+{
+  "请在当前会话的浏览器面板查看活动。": "Visualize a atividade no painel Navegador da conversa atual.",
+  "正在操作": "Em execução",
+  "已完成": "Concluído",
+  "等待处理": "Aguardando",
+  "结果待确认": "Resultado desconhecido",
+  "操作失败": "Falhou",
+  "已连接": "Conectado",
+  "会话已结束": "Sessão encerrada",
+  "最近观测到的标签页": "Últimas guias observadas",
+  "尚未收到标签页观测结果。": "Nenhuma observação de guia ainda.",
+  "最近截图": "Última captura de tela",
+  "无头浏览器最近截图": "Última captura de tela do navegador headless",
+  "执行截图操作后，这里会显示页面预览。": "Uma prévia aparecerá aqui após uma operação de captura de tela."
+}

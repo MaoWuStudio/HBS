@@ -1,0 +1,10 @@
+{
+  "displayName": "Controle do navegador",
+  "description": "Controla o navegador integrado e o navegador headless com status ao vivo de guias e ações.",
+  "skillPresentation.browser-control.displayName": "Controle do navegador",
+  "apps.activity.title": "Atividade do navegador",
+  "settings.showControlOverlay.label": "Mostrar borda luminosa e cursor nas guias controladas",
+  "settings.showControlOverlay.description": "Desenha um brilho suave e o cursor do agente ao redor das guias controladas.",
+  "settings.lockControlledTabInput.label": "Proteger e bloquear entrada nas guias controladas",
+  "settings.lockControlledTabInput.description": "Impede cliques e digitação acidentais enquanto o agente opera; desbloqueia automaticamente ao pausar, pressionar Esc, fazer login ou encerrar o turno."
+}

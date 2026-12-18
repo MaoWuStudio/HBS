@@ -1,0 +1,25 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-srch-body {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: 172px minmax(0, 1fr);
+  gap: 18px;
+  padding: 0 18px 18px;
+  overflow: hidden;
+}
+@media (max-width: 600px) {
+  .hbs-srch-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: max-content;
+    overflow-y: auto;
+  }
+}
+.hbs-srch-hover:hover:not(:disabled) { background: var(--hover) !important; }
+.hbs-srch-close:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-srch-add:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-srch-danger:hover { background: var(--danger-soft) !important; }
+.hbs-srch-danger-icon:hover { color: var(--danger) !important; background: var(--hover) !important; }
+.hbs-srch-link:hover { text-decoration: underline; }
+.hbs-srch-primary:hover:not(:disabled) { background: var(--accent-hover) !important; }
+.hbs-srch-input:focus { background: var(--surface-elevated) !important; border-color: var(--border-strong) !important; }

@@ -1,0 +1,10 @@
+{
+  "displayName": "Controle da área de trabalho",
+  "description": "Automatiza janelas nativas e controles de interface com ações em segundo plano, recorte visual e retomada ao vivo.",
+  "skillPresentation.computer-use.displayName": "Controle da área de trabalho",
+  "apps.activity.title": "Atividade da área de trabalho",
+  "settings.showTargetBorder.label": "Mostrar borda luminosa ao redor das janelas controladas",
+  "settings.showTargetBorder.description": "No Windows e no X11, a janela de destino exibe uma borda na cor do tema. No Wayland, o sistema indica o compartilhamento.",
+  "settings.lockTargetWindowInput.label": "Proteger e bloquear entrada nas janelas controladas",
+  "settings.lockTargetWindowInput.description": "No Windows, Esc, uma pausa ou um pedido de confirmação libera o bloqueio. O X11 protege apenas as ações de acessibilidade. O Wayland não bloqueia a entrada."
+}

@@ -1,0 +1,10 @@
+{
+  "displayName": "デスクトップ操作",
+  "description": "ネイティブのデスクトップウィンドウと UI コントロールを自動化し、視覚クロップやリアルタイム引き継ぎに対応します。",
+  "skillPresentation.computer-use.displayName": "デスクトップ操作",
+  "apps.activity.title": "デスクトップアクティビティ",
+  "settings.showTargetBorder.label": "操作中のウィンドウ周囲にグロー枠を表示",
+  "settings.showTargetBorder.description": "Windows と X11 では対象ウィンドウをテーマ色の枠で示します。Wayland ではシステムが共有状態を表示します。",
+  "settings.lockTargetWindowInput.label": "操作中のウィンドウへの入力を保護・ロック",
+  "settings.lockTargetWindowInput.description": "Windows では Esc、一時停止、確認待ちでロックを解除します。X11 ではアクセシビリティ操作中のみ入力を保護します。Wayland では入力をロックしません。"
+}

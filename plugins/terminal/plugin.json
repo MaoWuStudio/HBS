@@ -1,0 +1,91 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "hbs.terminal",
+  "version": "0.1.0",
+  "description": "交互式终端工作面；终端进程与完整输出由 HBS Host 管理。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "终端",
+      "icon": "icon.svg",
+      "iconDark": "icon-dark.svg",
+      "i18n": {
+        "en-US": {
+          "displayName": "Terminal",
+          "description": "Interactive terminal surface; PTY processes and full output history are managed by HBS Host.",
+          "apps.terminal.title": "Terminal"
+        },
+        "zh-TW": {
+          "displayName": "終端機",
+          "description": "互動式終端機工作面；終端機行程與完整輸出由 HBS Host 管理。",
+          "apps.terminal.title": "終端機"
+        },
+        "ja-JP": {
+          "displayName": "ターミナル",
+          "description": "対話型ターミナル画面。PTY プロセスと出力履歴は HBS Host が管理します。",
+          "apps.terminal.title": "ターミナル"
+        },
+        "ko-KR": {
+          "displayName": "터미널",
+          "description": "대화형 터미널 작업 화면. PTY 프로세스와 전체 출력 기록은 HBS Host가 관리합니다.",
+          "apps.terminal.title": "터미널"
+        },
+        "fr-FR": {
+          "displayName": "Terminal",
+          "description": "Surface de terminal interactif ; les processus PTY et l’historique complet sont gérés par HBS Host.",
+          "apps.terminal.title": "Terminal"
+        },
+        "de-DE": {
+          "displayName": "Terminal",
+          "description": "Interaktive Terminal-Oberfläche; PTY-Prozesse und vollständiger Ausgabeverlauf werden vom HBS Host verwaltet.",
+          "apps.terminal.title": "Terminal"
+        },
+        "es-ES": {
+          "displayName": "Terminal",
+          "description": "Superficie de terminal interactiva; los procesos PTY y el historial completo los gestiona HBS Host.",
+          "apps.terminal.title": "Terminal"
+        },
+        "ru-RU": {
+          "displayName": "Терминал",
+          "description": "Интерактивная панель терминала; процессы PTY и полная история вывода управляются HBS Host.",
+          "apps.terminal.title": "Терминал"
+        },
+        "pt-BR": {
+          "displayName": "Terminal",
+          "description": "Superfície de terminal interativa; processos PTY e histórico completo de saída são gerenciados pelo HBS Host.",
+          "apps.terminal.title": "Terminal"
+        },
+        "it-IT": {
+          "displayName": "Terminale",
+          "description": "Superficie terminale interattiva; processi PTY e cronologia completa dell’output sono gestiti da HBS Host.",
+          "apps.terminal.title": "Terminale"
+        }
+      },
+      "contributes": {
+        "apps": [
+          {
+            "id": "terminal",
+            "title": "终端",
+            "entry": "ui/index.html",
+            "placement": "surface",
+            "requirements": [
+              {
+                "capability": "terminalV1",
+                "access": "read-write",
+                "scope": "workbench"
+              },
+              {
+                "capability": "uiEnvironmentV1",
+                "access": "read"
+              },
+              {
+                "capability": "workbenchV1",
+                "access": "self"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

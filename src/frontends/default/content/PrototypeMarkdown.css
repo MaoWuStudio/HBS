@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.prototype-markdown { min-width: 0; overflow-wrap: anywhere; }
+.prototype-markdown .hbs-markdown-content > :last-child { margin-bottom: 0; }
+.prototype-markdown :is(p, ul, ol, blockquote) { margin: 0 0 10px; font-size: 14px; line-height: 1.85; color: var(--text-primary); }
+.prototype-markdown p { min-height: 1.85em; white-space: pre-wrap; }
+.prototype-markdown :is(ul, ol) { padding-left: 22px; }
+.prototype-markdown ol { list-style: decimal; }
+.prototype-markdown ul { list-style: disc; }
+.prototype-markdown ul ul { list-style: circle; }
+.prototype-markdown ul ul ul { list-style: square; }
+.prototype-markdown ul.contains-task-list { list-style: none; }
+.prototype-markdown li { margin-bottom: 4px; min-height: 1.85em; }
+.prototype-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 0 0 10px; color: var(--text-primary); font-weight: 600; line-height: 1.5; white-space: pre-wrap; }
+.prototype-markdown h1 { font-size: 26px; font-weight: 650; line-height: 1.35; margin-bottom: 18px; letter-spacing: -0.2px; }
+.prototype-markdown h2 { font-size: 18px; }
+.prototype-markdown :is(h3, h4) { font-size: 16px; }
+.prototype-markdown :is(h5, h6) { font-size: 14px; }
+.prototype-markdown blockquote { border-left: 3px solid var(--border-strong); padding: 1px 0 1px 14px; color: var(--text-secondary); white-space: pre-wrap; }
+.prototype-markdown code { font-family: 'JetBrains Mono', 'Cascadia Code', Consolas, monospace; font-size: 12.5px; background: var(--code-bg); border-radius: 4px; padding: 1px 5px; }
+.prototype-markdown table { width: 100%; border-collapse: collapse; font-size: 12.5px; line-height: 1.85; }
+.prototype-markdown th, .prototype-markdown td { border-bottom: 1px solid var(--border-subtle); padding: 6px 8px; text-align: left; }
+.prototype-markdown img { max-width: 100%; border-radius: 8px; }
+.prototype-markdown img:not([height]) { height: auto; }
+/* 思考区跟随外层的字号、行高和淡色文字；正文保留独立排版。 */
+.prototype-markdown--inherit :is(p, ul, ol) { font-size: inherit; line-height: inherit; color: inherit; }
+.prototype-markdown :is(.hljs-keyword, .hljs-selector-tag, .hljs-tag) { color: var(--file-viewer-code-token-keyword, var(--accent)); }
+.prototype-markdown :is(.hljs-string, .hljs-quote, .hljs-template-variable) { color: var(--file-viewer-code-token-string, var(--success)); }
+.prototype-markdown :is(.hljs-comment, .hljs-doctag) { color: var(--file-viewer-code-token-comment, var(--text-faint)); }
+.prototype-markdown :is(.hljs-title, .hljs-type, .hljs-built_in) { color: var(--file-viewer-code-token-type, var(--warning-text)); }

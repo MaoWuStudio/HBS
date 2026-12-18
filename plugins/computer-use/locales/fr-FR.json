@@ -1,0 +1,10 @@
+{
+  "displayName": "Contrôle du bureau",
+  "description": "Automatisez les fenêtres natives et contrôles UI avec actions d’accessibilité, recadrage visuel et reprise en direct.",
+  "skillPresentation.computer-use.displayName": "Contrôle du bureau",
+  "apps.activity.title": "Activité du bureau",
+  "settings.showTargetBorder.label": "Afficher la bordure lumineuse autour des fenêtres contrôlées",
+  "settings.showTargetBorder.description": "Sous Windows et X11, la fenêtre cible est encadrée dans la couleur du thème. Sous Wayland, le système signale le partage.",
+  "settings.lockTargetWindowInput.label": "Protéger et figer la saisie sur les fenêtres contrôlées",
+  "settings.lockTargetWindowInput.description": "Sous Windows, Échap, une pause ou une demande de confirmation déverrouillent la saisie. X11 protège uniquement les actions d’accessibilité. Sous Wayland, la saisie reste libre."
+}

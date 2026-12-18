@@ -1,0 +1,22 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.annotation-composer, .annotation-thread { width: 100%; min-width: 0; color: var(--text-primary); font-size: 12px; }
+.annotation-quote { max-height: 120px; margin: 0 0 12px; overflow: auto; border-left: 2px solid var(--border-strong); padding: 6px 10px; color: var(--text-secondary); background: var(--surface-2); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+.annotation-composer textarea { width: 100%; min-height: 90px; max-height: 260px; resize: vertical; padding: 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-1); color: var(--text-primary); font: inherit; line-height: 1.7; }
+.annotation-composer footer, .annotation-thread footer { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 10px; }
+.annotation-composer footer > span { flex: 1; color: var(--text-tertiary); font-size: 11px; }
+.annotation-composer button, .annotation-thread button { display: inline-flex; align-items: center; gap: 5px; padding: 5px 8px; border-radius: 5px; color: var(--text-secondary); background: var(--surface-2); font: inherit; }
+.annotation-composer button:hover, .annotation-thread button:hover { background: var(--hover); color: var(--text-primary); }
+.annotation-composer button:disabled, .annotation-thread button:disabled { opacity: .45; cursor: default; }
+.annotation-composer .annotation-icon-button { width: 28px; height: 28px; justify-content: center; padding: 0; background: transparent; }
+.annotation-thread > header { display: flex; align-items: center; gap: 5px; margin-bottom: 12px; }
+.annotation-thread > header strong { flex: 1; font-weight: 600; }
+.annotation-thread > header button { padding: 4px; background: transparent; }
+.annotation-thread__comment { padding: 8px 0 14px; border-bottom: 1px solid var(--border); }
+.annotation-thread__comment p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }
+.annotation-thread__comment time { display: block; margin-top: 7px; color: var(--text-faint); font-size: 10px; }
+.annotation-error { color: var(--danger); font-size: 12px; white-space: pre-wrap; }
+.annotation-attachment-list { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 8px; }
+.annotation-attachment { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); }
+.annotation-attachment img { max-width: 100px; height: 58px; object-fit: contain; border-radius: 4px; }
+.annotation-attachment > span { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.annotation-attachment button { padding: 2px; background: transparent; }

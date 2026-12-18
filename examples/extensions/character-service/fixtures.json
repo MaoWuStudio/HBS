@@ -1,0 +1,43 @@
+[
+  {
+    "input": {
+      "audio": "UklGRg==",
+      "timestamps": "segment"
+    },
+    "arguments": {
+      "audio": "UklGRg==",
+      "lang": "zh",
+      "return_segments": true
+    },
+    "response": {
+      "transcript": "今天讨论产品规划",
+      "segments": [
+        {
+          "start": 1.25,
+          "end": 3.8,
+          "content": "今天"
+        },
+        {
+          "start": 3.8,
+          "end": 5,
+          "content": "讨论产品规划"
+        }
+      ]
+    },
+    "expected": {
+      "text": "今天讨论产品规划",
+      "segments": [
+        {
+          "startMs": 1250,
+          "endMs": 3800,
+          "text": "今天"
+        },
+        {
+          "startMs": 3800,
+          "endMs": 5000,
+          "text": "讨论产品规划"
+        }
+      ]
+    }
+  }
+]

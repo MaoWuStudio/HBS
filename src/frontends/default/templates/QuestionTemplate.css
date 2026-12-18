@@ -1,0 +1,8 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-question-1:hover { color: var(--text-primary) !important; background: var(--hover) !important; }
+.hbs-question-2:hover { background: var(--hover) !important; }
+.hbs-question-3:focus { background: var(--surface-elevated) !important; border-color: var(--border-strong) !important; }
+.hbs-question-4:hover { background: var(--hover) !important; color: var(--text-primary) !important; }
+.hbs-question-5:hover { background: var(--hbs-question-5-background) !important; }
+.hbs-question-free-text { display: block; box-sizing: border-box; width: 100%; min-height: 82px; max-height: 28vh; resize: vertical; margin-top: 12px; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 9px; background: var(--surface-2); color: var(--text-primary); font: inherit; font-size: 13px; line-height: 1.6; }
+.hbs-question-free-text:focus { outline: 1px solid var(--text-tertiary); outline-offset: 1px; background: var(--surface-elevated); }

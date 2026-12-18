@@ -1,0 +1,13 @@
+diff --git a/engine/external/xmlsec/ExternalProject_xmlsec.mk b/engine/external/xmlsec/ExternalProject_xmlsec.mk
+index a37d5b6ab..16279a771 100644
+--- a/engine/external/xmlsec/ExternalProject_xmlsec.mk
++++ b/engine/external/xmlsec/ExternalProject_xmlsec.mk
+@@ -36,7 +36,7 @@ $(call gb_ExternalProject_get_state_target,xmlsec,build) :
+ 		powershell -ExecutionPolicy Bypass -File configure.ps1 crypto=mscng xslt=no iconv=no static=no \
+ 			lib=$(gb_UnpackedTarball_workdir)/libxml2 \
+ 			$(if $(filter TRUE,$(ENABLE_DBGUTIL)),debug=yes cruntime=/MDd) \
+-			cflags="$(foreach dir,$(SOLARINC),\"$(call gb_Helper_decode_path,$(dir))\") $(LIBXML_CFLAGS)" \
++			cflags="-utf-8 $(foreach dir,$(SOLARINC),\"$(call gb_Helper_decode_path,$(dir))\") $(LIBXML_CFLAGS)" \
+ 		&& nmake \
+ 	,win32)
+ 	$(call gb_Trace_EndRange,xmlsec,EXTERNAL)

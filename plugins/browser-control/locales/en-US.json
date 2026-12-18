@@ -1,0 +1,10 @@
+{
+  "displayName": "Browser Control",
+  "description": "Control the built-in browser and standalone headless browser with live tab and action status.",
+  "skillPresentation.browser-control.displayName": "Browser Control",
+  "apps.activity.title": "Browser Activity",
+  "settings.showControlOverlay.label": "Show control border indicator",
+  "settings.showControlOverlay.description": "Display a theme-matched border and cursor around built-in browser tabs during control.",
+  "settings.lockControlledTabInput.label": "Lock input during control",
+  "settings.lockControlledTabInput.description": "Prevent accidental clicks and typing while controlling a page; automatically unlocks on pause, sign-in/confirmation prompts, or pressing Esc."
+}

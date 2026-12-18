@@ -1,0 +1,42 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-mcp-discovery {
+  width: min(470px, calc(100vw - 32px));
+}
+.hbs-mcp-discovery label textarea,
+.hbs-mcp-discovery pre {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 9px;
+  padding: 8px 10px;
+  font: inherit;
+  background: var(--surface-2);
+  color: inherit;
+  resize: vertical;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.hbs-mcp-discovery pre {
+  margin: 0;
+  max-height: 45dvh;
+}
+.hbs-mcp-discovery label textarea:focus-visible {
+  outline: 1px solid var(--accent);
+}
+.hbs-mcp-discovery .hbs-plugin-picker__list > small {
+  padding: 8px 12px 4px;
+}
+.hbs-mcp-discovery .hbs-plugin-picker__list button > small {
+  flex: none;
+}
+.hbs-mcp-discovery footer button[data-mcp-confirm] {
+  background: var(--accent);
+  color: var(--accent-contrast, white);
+}
+@media (forced-colors: active) {
+  .hbs-mcp-discovery button {
+    border-color: ButtonText;
+  }
+}

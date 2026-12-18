@@ -1,0 +1,205 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* A click anywhere opens the panel. Tab still reaches native segmented entry. */
+input[data-hbs-date-field] {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  min-height: 32px;
+  padding: 5px 9px;
+  padding-inline-end: 32px !important;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  background: var(--hbs-color-surface, var(--surface-1, Canvas));
+  color: var(--hbs-color-text, var(--text-primary, CanvasText));
+  border: 1px solid var(--border-subtle, ButtonBorder);
+  border-radius: var(--hbs-radius-control, 8px);
+}
+input[data-hbs-date-field]:enabled:not(:read-only) { cursor: pointer; }
+input[data-hbs-date-field]::-webkit-calendar-picker-indicator { display: none; }
+input[data-hbs-date-field]::after {
+  content: '';
+  display: block;
+  position: absolute;
+  inset-inline-end: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  background: currentColor;
+  opacity: .73;
+  cursor: pointer;
+  mask: center / 16px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Crect x='3' y='5' width='18' height='16' rx='3'/%3E%3Cpath d='M7 3v4M17 3v4M3 10h18M8 14h1M12 14h1M16 14h1M8 17h1M12 17h1'/%3E%3C/svg%3E");
+}
+input[type=time][data-hbs-date-field]::after {
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 7v5l3 2'/%3E%3C/svg%3E");
+}
+input[data-hbs-date-field]:is(:disabled,:read-only)::after { cursor: default; opacity: .45; }
+input[data-hbs-date-field][aria-expanded=true] {
+  outline: none;
+  box-shadow: none;
+  border-color: var(--border-strong, ButtonText);
+}
+input[data-hbs-date-field]:focus-visible:not([aria-expanded=true]) {
+  outline: 1px solid var(--focus-border, Highlight);
+  outline-offset: 1px;
+  box-shadow: none;
+}
+
+/* Air Datepicker is inline inside our top-layer panel. Keep all library selectors local. */
+hbs-date-panel {
+  --cal-fg: var(--hbs-color-text, var(--text-primary, CanvasText));
+  --cal-muted: var(--text-tertiary, GrayText);
+  --cal-accent: var(--hbs-color-accent, var(--accent, Highlight));
+  --cal-on-accent: var(--accent-contrast, HighlightText);
+  --cal-hover: var(--hover, color-mix(in srgb, currentColor 8%, transparent));
+  --cal-line: var(--border-subtle, ButtonBorder);
+  --cal-radius: var(--hbs-radius-control, 7px);
+  position: fixed;
+  inset: auto;
+  z-index: 500;
+  margin: 0;
+  padding: 10px;
+  box-sizing: border-box;
+  width: min(294px, 100vw - 16px);
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--cal-line);
+  border-radius: 12px;
+  background: var(--hbs-color-surface, var(--surface-elevated, Canvas));
+  box-shadow: var(--hbs-shadow-popup, var(--shadow-pop, 0 6px 28px #0002));
+  color: var(--cal-fg);
+  font: 12.5px/1.4 var(--font-ui, system-ui, sans-serif);
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+  -webkit-app-region: no-drag;
+  user-select: none;
+}
+hbs-date-panel :is(.air-datepicker-body.-hidden-, .-only-timepicker- .air-datepicker--navigation, .-only-timepicker- .air-datepicker--content) { display: none; }
+hbs-date-panel .air-datepicker-nav { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 5px; }
+hbs-date-panel .air-datepicker-nav--title { font-weight: 600; padding: 0 10px; }
+hbs-date-panel .air-datepicker-nav--action { font-size: 21px; width: 32px; }
+hbs-date-panel .air-datepicker-body--day-names,
+hbs-date-panel .air-datepicker-body--cells {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0,1fr));
+  grid-row-gap: 2px;
+}
+hbs-date-panel .air-datepicker-body--cells:is(.-months-,.-years-) { grid-template-columns: repeat(4,minmax(0,1fr)); }
+hbs-date-panel .air-datepicker-body--day-name { text-align: center; font-size: 11px; color: var(--cal-muted); line-height: 25px; }
+hbs-date-panel [role=button], hbs-date-panel .hbs-date-actions button {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  border-radius: var(--cal-radius);
+  cursor: pointer;
+}
+hbs-date-panel .air-datepicker-cell:is(.-month-,.-year-) { min-height: 60px; }
+hbs-date-panel .air-datepicker-cell:is(.-other-month-,.-other-decade-) { color: var(--cal-muted); }
+hbs-date-panel .air-datepicker-cell.-current- { color: var(--cal-accent); text-decoration: underline; text-underline-offset: 3px; font-weight: 600; }
+hbs-date-panel .air-datepicker-cell.-in-range- { border-radius: 0; background: var(--accent-soft, var(--cal-hover)); }
+hbs-date-panel [role=button][aria-disabled=true] { cursor: default; opacity: .38; }
+hbs-date-panel [role=button]:hover:not([aria-disabled=true]) { background: var(--cal-hover); }
+hbs-date-panel [role=button].air-datepicker-cell.-selected- { background: var(--cal-accent); color: var(--cal-on-accent); }
+hbs-date-panel .air-datepicker-time { display: flex; gap: 13px; align-items: center; padding: 7px 3px 0; }
+hbs-date-panel .hbs-clock-values + .air-datepicker-time--current { display: none; }
+hbs-date-panel .hbs-clock-values {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font: 550 19px/1.4 var(--font-ui, system-ui, sans-serif);
+}
+hbs-date-panel .hbs-clock-segment { display: grid; justify-items: stretch; gap: 2px; }
+hbs-date-panel .hbs-clock-values .hbs-clock-step {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 24px;
+  padding: 0;
+  color: var(--cal-muted);
+  border: 0;
+  border-radius: var(--cal-radius);
+  background: transparent;
+  cursor: pointer;
+}
+hbs-date-panel .hbs-clock-step::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0;
+  transform: translateY(2px) rotate(-45deg);
+}
+hbs-date-panel .hbs-clock-step[data-direction=down]::before { transform: translateY(-2px) rotate(135deg); }
+hbs-date-panel .hbs-clock-values .hbs-clock-step[aria-disabled=true] { opacity: .38; cursor: default; }
+hbs-date-panel .hbs-clock-values .hbs-clock-step[aria-disabled=false]:hover {
+  color: var(--cal-accent);
+  background: var(--cal-hover);
+}
+hbs-date-panel .hbs-clock-values input[type=text] {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 2em;
+  height: 1.9em;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--cal-line);
+  border-radius: var(--cal-radius);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  color: var(--cal-fg);
+  background: var(--cal-hover);
+  user-select: text;
+}
+hbs-date-panel .hbs-clock-values input[type=text]:focus { color: var(--cal-accent); border-color: var(--cal-accent); }
+hbs-date-panel .hbs-clock-values input[aria-invalid=true] { border-color: var(--danger, Mark); }
+hbs-date-panel .air-datepicker-time--sliders { flex: 1; min-width: 0; display: grid; gap: 8px; }
+hbs-date-panel .air-datepicker-time--row input[type=range] {
+  display: block;
+  width: 100%;
+  height: 22px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  accent-color: var(--cal-accent);
+}
+@media (forced-colors: none) {
+  hbs-date-panel .air-datepicker-time--row input[type=range] { appearance: none; box-shadow: none; }
+  hbs-date-panel input[type=range]::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 4px;
+    background: linear-gradient(to right, var(--cal-accent) var(--cal-progress), var(--border-strong, var(--cal-line)) var(--cal-progress));
+  }
+  hbs-date-panel input[type=range]::-webkit-slider-thumb {
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    margin-top: -5px;
+    background: var(--cal-accent);
+    border-radius: 50%;
+  }
+}
+hbs-date-panel [role=alert]:not(:empty) { margin-top: 8px; color: var(--danger); }
+hbs-date-panel .hbs-date-actions { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--cal-line); }
+hbs-date-panel .hbs-date-actions button { min-width: 0; padding: 3px 7px; border: 0; color: var(--cal-fg); font: inherit; font-size: 12px; background: transparent; }
+hbs-date-panel .hbs-date-actions button:hover { background: var(--cal-hover); }
+hbs-date-panel .hbs-date-actions .hbs-date-cancel { margin-inline-start: auto; }
+hbs-date-panel .hbs-date-actions .hbs-date-apply { background: var(--cal-accent); color: var(--cal-on-accent); padding-inline: 11px; }
+hbs-date-panel .hbs-date-actions .hbs-date-apply:hover { background: var(--accent-hover, var(--cal-accent)); }
+hbs-date-panel :is([role=button],input,button):focus-visible { outline: 1px solid var(--focus-border, var(--cal-accent)); outline-offset: -1px; box-shadow: none; }
+hbs-date-panel .hbs-clock-values input[type=text]:focus-visible { outline: none; box-shadow: none; }
+hbs-date-panel .-selected-:focus-visible { outline: 1px solid var(--cal-on-accent); outline-offset: -3px; }
+@media (forced-colors: active) {
+  input[data-hbs-date-field]::after { forced-color-adjust: none; background: ButtonText; }
+  hbs-date-panel .air-datepicker-cell.-selected- { outline: 2px solid ButtonText; outline-offset: -3px; }
+  hbs-date-panel .hbs-date-actions button { border: 1px solid ButtonText; }
+  hbs-date-panel .air-datepicker-cell.-in-range- { text-decoration: underline; }
+  hbs-date-panel :is(button,[role=button]):focus-visible { outline: 2px dashed Highlight; }
+}

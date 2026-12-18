@@ -1,0 +1,177 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "hbs.secretary",
+  "version": "0.5.0",
+  "description": "私人秘书、监控例程与分身团队。",
+  "skills": "./skills",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "秘书",
+      "icon": "ui/icon.svg",
+      "iconDark": "ui/icon-dark.svg",
+      "i18n": {
+        "en-US": {
+          "displayName": "Secretary",
+          "description": "Personal secretary, monitoring routines, and specialist team.",
+          "widgets.secretary.label": "Secretary",
+          "apps.secretary.title": "Secretary",
+          "skillPresentation.secretary.displayName": "Secretary"
+        },
+        "zh-TW": {
+          "displayName": "秘書",
+          "description": "私人秘書、監控例行任務與分身團隊。",
+          "widgets.secretary.label": "秘書",
+          "apps.secretary.title": "秘書",
+          "skillPresentation.secretary.displayName": "秘書"
+        },
+        "ja-JP": {
+          "displayName": "秘書",
+          "description": "専属秘書、監視ルーチン、スペシャリストチーム。",
+          "widgets.secretary.label": "秘書",
+          "apps.secretary.title": "秘書",
+          "skillPresentation.secretary.displayName": "秘書"
+        },
+        "ko-KR": {
+          "displayName": "비서",
+          "description": "개인 비서, 모니터링 루틴 및 스페셜리스트 팀.",
+          "widgets.secretary.label": "비서",
+          "apps.secretary.title": "비서",
+          "skillPresentation.secretary.displayName": "비서"
+        },
+        "fr-FR": {
+          "displayName": "Secrétaire",
+          "description": "Secrétaire personnel, routines de surveillance et équipe de spécialistes.",
+          "widgets.secretary.label": "Secrétaire",
+          "apps.secretary.title": "Secrétaire",
+          "skillPresentation.secretary.displayName": "Secrétaire"
+        },
+        "de-DE": {
+          "displayName": "Sekretär",
+          "description": "Persönliche Assistenz, Überwachungsroutinen und Spezialistenteam.",
+          "widgets.secretary.label": "Sekretär",
+          "apps.secretary.title": "Sekretär",
+          "skillPresentation.secretary.displayName": "Sekretär"
+        },
+        "es-ES": {
+          "displayName": "Secretario",
+          "description": "Secretario personal, rutinas de supervisión y equipo de especialistas.",
+          "widgets.secretary.label": "Secretario",
+          "apps.secretary.title": "Secretario",
+          "skillPresentation.secretary.displayName": "Secretario"
+        },
+        "ru-RU": {
+          "displayName": "Секретарь",
+          "description": "Личный секретарь, рутины мониторинга и команда специалистов.",
+          "widgets.secretary.label": "Секретарь",
+          "apps.secretary.title": "Секретарь",
+          "skillPresentation.secretary.displayName": "Секретарь"
+        },
+        "pt-BR": {
+          "displayName": "Secretária",
+          "description": "Secretária pessoal, rotinas de monitoramento e equipe de especialistas.",
+          "widgets.secretary.label": "Secretária",
+          "apps.secretary.title": "Secretária",
+          "skillPresentation.secretary.displayName": "Secretária"
+        },
+        "it-IT": {
+          "displayName": "Segretario",
+          "description": "Assistente personale, routine di monitoraggio e team di specialisti.",
+          "widgets.secretary.label": "Segretario",
+          "apps.secretary.title": "Segretario",
+          "skillPresentation.secretary.displayName": "Segretario"
+        }
+      },
+      "contributes": {
+        "agentSurfaces": [{ "id": "secretary", "skillSlots": ["secretary.composer"] }],
+        "skillSlots": [{ "id": "secretary.composer", "kind": "ui", "name": "输入器" }],
+        "capabilityManagement": [
+          { "kind": "skill", "id": "secretary", "availability": "plugin", "management": "host" }
+        ],
+        "skillPresentation": {
+          "secretary": {
+            "displayName": "秘书",
+            "slots": ["secretary.composer"]
+          }
+        },
+        "settingsPage": "assistantHubV1",
+        "apps": [
+          {
+            "id": "secretary",
+            "title": "秘书",
+            "entry": "ui/secretary.html",
+            "placement": "workspace",
+            "scope": "workbench",
+            "chrome": "frameless",
+            "sidebarSync": true,
+            "requirements": [
+              {
+                "capability": "modelPickerV1",
+                "access": "request"
+              },
+              {
+                "capability": "commandPickerV1",
+                "access": "read",
+                "optional": true
+              },
+              {
+                "capability": "predictionV1",
+                "access": "read-write",
+                "optional": true
+              },
+              {
+                "capability": "assistantHubV1",
+                "access": "read-write",
+                "scope": "workbench"
+              },
+              {
+                "capability": "uiEnvironmentV1",
+                "access": "read"
+              },
+              {
+                "capability": "uiInteractionsV1",
+                "access": "request",
+                "optional": true
+              },
+              {
+                "capability": "workbenchV1",
+                "access": "self"
+              },
+              {
+                "capability": "browserV1",
+                "access": "read-write",
+                "scope": "workbench",
+                "optional": true
+              },
+              {
+                "capability": "fileLeasesV1",
+                "access": "read"
+              },
+              {
+                "capability": "mediaPreviewV1",
+                "access": "read-write"
+              },
+              {
+                "capability": "connectionsV1",
+                "access": "read-write"
+              }
+            ]
+          }
+        ],
+        "widgets": [
+          {
+            "id": "secretary",
+            "label": "秘书",
+            "placement": "activity-bar",
+            "value": "beta",
+            "iconMode": "mask",
+            "command": {
+              "type": "open-app",
+              "appId": "secretary"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

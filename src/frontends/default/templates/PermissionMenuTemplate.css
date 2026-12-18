@@ -1,0 +1,3 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-permissionmenu-1:hover { text-decoration: underline !important; }
+.hbs-permissionmenu-2:hover { background: var(--hover) !important; }

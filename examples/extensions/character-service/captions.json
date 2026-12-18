@@ -1,0 +1,100 @@
+{
+  "id": "captions",
+  "version": "1.0.0",
+  "capability": "speech.transcribe",
+  "contractVersion": 1,
+  "title": "分段字幕",
+  "purpose": "Convert synthetic speech timings from seconds to milliseconds",
+  "features": [
+    "segment"
+  ],
+  "mediaTypes": [
+    "audio/wav"
+  ],
+  "effects": [
+    "read"
+  ],
+  "target": {
+    "packageId": "character-service",
+    "server": "cast",
+    "tool": "sample_captions"
+  },
+  "inputSchema": {
+    "type": "object",
+    "required": [
+      "audio",
+      "timestamps"
+    ],
+    "properties": {
+      "audio": {
+        "type": "string"
+      },
+      "language": {
+        "type": "string"
+      },
+      "timestamps": {
+        "const": "segment"
+      }
+    },
+    "additionalProperties": false
+  },
+  "outputSchema": {
+    "type": "object",
+    "required": [
+      "text",
+      "segments"
+    ],
+    "properties": {
+      "text": {
+        "type": "string"
+      },
+      "segments": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      }
+    },
+    "additionalProperties": false
+  },
+  "input": {
+    "lang": {
+      "from": "language",
+      "fallback": "zh"
+    },
+    "audio": {
+      "from": "audio"
+    },
+    "return_segments": {
+      "from": "timestamps",
+      "values": {
+        "segment": true
+      }
+    }
+  },
+  "output": {
+    "text": {
+      "from": "transcript"
+    },
+    "segments": {
+      "from": "segments",
+      "each": {
+        "text": {
+          "from": "content"
+        },
+        "startMs": {
+          "from": "start",
+          "convert": "seconds-ms"
+        },
+        "endMs": {
+          "from": "end",
+          "convert": "seconds-ms"
+        },
+        "speaker": {
+          "from": "speaker",
+          "optional": true
+        }
+      }
+    }
+  }
+}

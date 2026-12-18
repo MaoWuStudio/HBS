@@ -1,0 +1,10 @@
+{
+  "displayName": "Control del navegador",
+  "description": "Controla el navegador integrado y el navegador sin cabeza con estado en vivo de pestañas y acciones.",
+  "skillPresentation.browser-control.displayName": "Control del navegador",
+  "apps.activity.title": "Actividad del navegador",
+  "settings.showControlOverlay.label": "Mostrar borde luminoso y cursor en pestañas controladas",
+  "settings.showControlOverlay.description": "Dibuja un resplandor suave y el cursor del agente alrededor de las pestañas controladas.",
+  "settings.lockControlledTabInput.label": "Proteger y congelar la entrada en pestañas controladas",
+  "settings.lockControlledTabInput.description": "Bloquea clics y escritura accidentales mientras el agente opera; se desbloquea automáticamente al pausar, pulsar Esc, iniciar sesión o finalizar el turno."
+}

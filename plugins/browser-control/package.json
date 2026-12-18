@@ -1,0 +1,9 @@
+{
+  "name": "@hongbaoshu/browser-control",
+  "version": "0.1.0",
+  "private": true,
+  "dependencies": {
+    "@playwright/mcp": "0.0.83",
+    "playwright-core": "1.64.1"
+  }
+}

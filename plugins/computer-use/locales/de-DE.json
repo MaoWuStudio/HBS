@@ -1,0 +1,10 @@
+{
+  "displayName": "Desktop-Steuerung",
+  "description": "Automatisiert native Desktop-Fenster und UI-Steuerelemente mit Hintergrundaktionen, Zuschnitt und Live-Übernahme.",
+  "skillPresentation.computer-use.displayName": "Desktop-Steuerung",
+  "apps.activity.title": "Desktop-Aktivität",
+  "settings.showTargetBorder.label": "Leuchtrahmen um gesteuerte Fenster anzeigen",
+  "settings.showTargetBorder.description": "Unter Windows und X11 erhält das Zielfenster einen Rahmen in der Designfarbe. Unter Wayland zeigt das System die Freigabe an.",
+  "settings.lockTargetWindowInput.label": "Eingaben in gesteuerten Fenstern schützen und sperren",
+  "settings.lockTargetWindowInput.description": "Unter Windows lösen Esc, eine Pause oder eine Bestätigungsanfrage die Sperre. X11 schützt nur Aktionen über die Barrierefreiheit. Unter Wayland bleibt die Eingabe frei."
+}

@@ -1,0 +1,12 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-session-cache {
+  padding: 14px var(--context-inset) 9px;
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.hbs-model-context + .hbs-session-cache { border-top: 1px solid var(--border-subtle); }
+.hbs-session-cache select { min-height: 34px; padding: 6px 8px; }
+.hbs-session-cache [role="alert"] { color: var(--danger); overflow-wrap: anywhere; }

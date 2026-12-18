@@ -1,0 +1,90 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "hbs.diff",
+  "version": "0.1.0",
+  "description": "Git 变更审阅工作面；文件、Git 执行与丢弃恢复由 HBS Host 管理。",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "Diff",
+      "icon": "icon.svg",
+      "iconDark": "icon-dark.svg",
+      "i18n": {
+        "en-US": {
+          "displayName": "Diff",
+          "description": "Git change review surface; files, Git execution, and discard recovery are managed by HBS Host.",
+          "apps.diff.title": "Diff"
+        },
+        "zh-TW": {
+          "displayName": "Diff",
+          "description": "Git 變更審閱工作面；檔案、Git 執行與捨棄復原由 HBS Host 管理。",
+          "apps.diff.title": "Diff"
+        },
+        "ja-JP": {
+          "displayName": "Diff",
+          "description": "Git 変更レビュー画面。ファイル、Git 実行、破棄の復元は HBS Host が管理します。",
+          "apps.diff.title": "Diff"
+        },
+        "ko-KR": {
+          "displayName": "Diff",
+          "description": "Git 변경사항 검토 화면. 파일, Git 실행 및 폐기 복구는 HBS Host가 관리합니다.",
+          "apps.diff.title": "Diff"
+        },
+        "fr-FR": {
+          "displayName": "Diff",
+          "description": "Surface de revue Git ; les fichiers, l’exécution Git et la restauration sont gérés par HBS Host.",
+          "apps.diff.title": "Diff"
+        },
+        "de-DE": {
+          "displayName": "Diff",
+          "description": "Git-Änderungsprüfung; Dateien, Git-Ausführung und Wiederherstellung werden vom HBS Host verwaltet.",
+          "apps.diff.title": "Diff"
+        },
+        "es-ES": {
+          "displayName": "Diff",
+          "description": "Superficie de revisión de cambios Git; archivos, ejecución Git y recuperación gestionados por HBS Host.",
+          "apps.diff.title": "Diff"
+        },
+        "ru-RU": {
+          "displayName": "Diff",
+          "description": "Панель просмотра изменений Git; файлы, выполнение Git и восстановление отменённых правок управляются HBS Host.",
+          "apps.diff.title": "Diff"
+        },
+        "pt-BR": {
+          "displayName": "Diff",
+          "description": "Superfície de revisão de alterações Git; arquivos, execução do Git e recuperação de descartes são gerenciados pelo HBS Host.",
+          "apps.diff.title": "Diff"
+        },
+        "it-IT": {
+          "displayName": "Diff",
+          "description": "Superficie di revisione modifiche Git; file, esecuzione Git e recupero degli scarti sono gestiti da HBS Host.",
+          "apps.diff.title": "Diff"
+        }
+      },
+      "contributes": {
+        "apps": [
+          {
+            "id": "diff",
+            "title": "Diff",
+            "entry": "ui/index.html",
+            "placement": "surface",
+            "requirements": [
+              {
+                "capability": "gitReviewV1",
+                "access": "read-write"
+              },
+              {
+                "capability": "workbenchV1",
+                "access": "self"
+              },
+              {
+                "capability": "uiEnvironmentV1",
+                "access": "read"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

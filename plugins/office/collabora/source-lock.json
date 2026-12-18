@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "componentRevision": "26.04.6.4-hbs.2",
+  "architecture": "x64",
+  "channel": "source",
+  "tag": "coda-26.04.6.4-2",
+  "repository": "https://gerrit.collaboraoffice.com/online",
+  "commit": "6494cb531b8eb2076901bb04a97f9b37376150d6",
+  "sourceCode": "https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6",
+  "translations": {
+    "repository": "https://gerrit.collaboraoffice.com/translations",
+    "commit": "8b3bd3b2a893b585b7c5b25750d2926f7799b88d"
+  },
+  "engine": "HBSOfficeRuntime",
+  "vendor": "MaoWuStudio",
+  "languages": [
+    "en-US",
+    "zh-CN",
+    "zh-TW"
+  ],
+  "patches": [
+    {
+      "file": "patches/0001-xmlsec-msvc-utf8.patch",
+      "sha256": "4267af4cc86bd818a97551305a7b59d157b0a67daa6fd3656061cfc479d007f3",
+      "target": "engine/external/xmlsec/ExternalProject_xmlsec.mk",
+      "resultSha256": "1bdda771443a72c3332ff6e938416dc4b80614cc2a4fb35d974a6443492109f4"
+    },
+    {
+      "file": "patches/0002-harfbuzz-msvc.patch",
+      "sha256": "52a4858bf4974e92dc52ed3d97ad3aabcd8ddab1102a0146a8807fd8711a664d",
+      "target": "engine/external/harfbuzz/ExternalProject_harfbuzz.mk",
+      "resultSha256": "624ce69dddbe22d5b66b2a56e25ec4b452fcf23dfac18fc8dec6fbab4e44e518"
+    },
+    {
+      "file": "patches/0003-nss-manifest-encoding.patch",
+      "sha256": "47f8c8695d250c19654baa1581332ac3e3f5a2007ef5df314bd4b3a08fe67b7a",
+      "target": "engine/external/nss/ExternalProject_nss.mk",
+      "resultSha256": "6f66313efd27ec84f749a8d71395eef353724e9d358320e21bcc36d6103ed11b"
+    },
+    {
+      "file": "patches/0004-respect-product-name-in-sbom.patch",
+      "sha256": "1e0bdf0ce24cc7c2bd9922298968caa9d4ab13a081b7a987fba1e0bf52b9b5b9",
+      "target": "engine/instsetoo_native/util/openoffice.lst.in",
+      "resultSha256": "a8b083e2865bb26b9568b5046346cba208e4a5a4885519e4c5f1f076171b5d89"
+    }
+  ],
+  "converterMakefileSha256": "9eaa3b652980c6669298a8f0f839f56f1808edeedf4fcd9ffab89c509a0b41d2",
+  "vcRuntime": {
+    "concrt140.dll": "8efda0374a4b4df975feeefbea3d86cafdd36802a0144c3d261295bd268071c7",
+    "msvcp140.dll": "59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685",
+    "msvcp140_1.dll": "1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9",
+    "msvcp140_2.dll": "56318c983acc3914f8523be61f6b1f1c91e6c1ae4b6c531169882aa59baaec6b",
+    "msvcp140_atomic_wait.dll": "8b10c6bd4c3c427ce7c8be96ef0fef0f8187bc236962be62a03caef834b37dcd",
+    "msvcp140_codecvt_ids.dll": "695dbb4921cc1536429d238488cbee73581357a2fa05bb5c87b0f6ae48efcaca",
+    "vccorlib140.dll": "d247b63cf9b93a5769b5ac205e10fe29029c8ddce1b800159dc6061a36a1c149",
+    "vcruntime140.dll": "eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0",
+    "vcruntime140_1.dll": "a14b4a42a2c6df04d6d53a8340816023d953406f7f3d94996c7cab30c414ff63",
+    "vcruntime140_threads.dll": "44a0a0b925242699f2b31bf40a43b54ab3513584dfe7869521d1983e40ea1f06"
+  },
+  "vcNotice": "2d69e3b0ac782d5513b503bafdf269a93c4fec0f1f8efac82bfbfa4b6296aef5",
+  "koreanDictionarySource": {
+    "filename": "hunspell-dict-ko-0.7.92.tar.gz",
+    "url": "https://codeload.github.com/spellcheck-ko/hunspell-dict-ko/tar.gz/refs/tags/0.7.92",
+    "sha256": "fb5bd5d5532f737370177fb782e5959d6e5f4c07d5473b9bc05930191d62b4d2"
+  }
+}

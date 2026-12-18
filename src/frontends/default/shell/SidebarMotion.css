@@ -1,0 +1,127 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-sidebar-motion {
+  transition: width 200ms cubic-bezier(.2, .8, .2, 1), opacity 160ms ease, visibility 0s;
+  opacity: 1;
+  visibility: visible;
+}
+
+.hbs-sidebar-motion[data-closed] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition-delay: 0s, 0s, 200ms;
+}
+
+.hbs-workbench-dock-motion {
+  width: var(--hbs-dock-width);
+  flex: none;
+  min-width: 0;
+  display: flex;
+  background: var(--surface-1);
+  overflow: clip;
+  overflow-clip-margin: 5px;
+}
+
+.hbs-workbench-dock-motion[data-closed] {
+  width: 0;
+  overflow-clip-margin: 0;
+}
+
+@starting-style {
+  .hbs-workbench-dock-motion {
+    width: 0;
+    opacity: 0;
+  }
+}
+
+.hbs-workbench-dock-motion[data-dock-side="bottom"] {
+  width: 100%;
+  height: var(--hbs-dock-height);
+  min-height: 0;
+  transition: height 200ms cubic-bezier(.2, .8, .2, 1), opacity 160ms ease, visibility 0s;
+}
+
+.hbs-workbench-dock-motion[data-dock-side="bottom"][data-closed] {
+  width: 100%;
+  height: 0;
+  overflow-clip-margin: 0;
+}
+
+@starting-style {
+  .hbs-workbench-dock-motion[data-dock-side="bottom"] {
+    width: 100%;
+    height: 0;
+    opacity: 0;
+  }
+}
+
+body[data-hbs-panel-resizing] iframe,
+body[data-hbs-panel-resizing] webview {
+  pointer-events: none !important;
+}
+
+body[data-hbs-panel-resizing] .hbs-sidebar-motion {
+  transition: none;
+}
+
+/* 一次布局切换（收回面板落地那两帧）里侧栏与停靠面板都不起过渡：新挂上的停靠面板不能再从 0 宽长出来挤正文。 */
+body[data-hbs-layout-swap] .hbs-sidebar-motion {
+  transition: none;
+}
+
+/* 放大工作面的进出场（usePrototypeWorkbench）：叠层从面板矩形长到整行、再缩回去；底下的会话与侧栏在这 200ms 里一动不动。
+   a = 起点矩形，b = 终点矩形，都由 hook 量好写进变量。enter 借 @starting-style 从 a 起步；leave 先钉在 a（不起过渡），下一次提交再滑向 b。 */
+.hbs-zoom-motion {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
+.hbs-zoom-motion[data-zoom] {
+  position: fixed;
+  z-index: 30;
+  background: var(--surface-1);
+  left: var(--hbs-zoom-b-left);
+  top: var(--hbs-zoom-b-top);
+  height: var(--hbs-zoom-b-height);
+  right: var(--hbs-zoom-b-right);
+  transition: left 200ms cubic-bezier(.2, .8, .2, 1), top 200ms cubic-bezier(.2, .8, .2, 1), height 200ms cubic-bezier(.2, .8, .2, 1), right 200ms cubic-bezier(.2, .8, .2, 1);
+}
+
+@starting-style {
+  .hbs-zoom-motion[data-zoom="enter"] {
+    left: var(--hbs-zoom-a-left);
+    top: var(--hbs-zoom-a-top);
+    height: var(--hbs-zoom-a-height);
+    right: var(--hbs-zoom-a-right);
+  }
+}
+
+.hbs-zoom-motion[data-zoom="leave-start"] {
+  left: var(--hbs-zoom-a-left);
+  top: var(--hbs-zoom-a-top);
+  height: var(--hbs-zoom-a-height);
+  right: var(--hbs-zoom-a-right);
+  transition: none;
+}
+
+[data-hbs-resize-handle] > :first-child {
+  transition: background-color 120ms ease;
+}
+
+body[data-hbs-panel-resizing] [data-hbs-resize-handle] > :first-child {
+  background: transparent !important;
+}
+
+body[data-hbs-panel-resizing="sidebar"] [data-hbs-resize-handle="sidebar"] > :first-child,
+body[data-hbs-panel-resizing="file-tree"] [data-hbs-resize-handle="file-tree"] > :first-child,
+body[data-hbs-panel-resizing="dock"] [data-hbs-resize-handle="dock"] > :first-child {
+  background: var(--text-faint) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hbs-sidebar-motion,
+  .hbs-zoom-motion[data-zoom] {
+    transition: none;
+  }
+}

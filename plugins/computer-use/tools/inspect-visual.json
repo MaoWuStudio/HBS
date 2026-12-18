@@ -1,0 +1,15 @@
+{
+  "name": "inspect_visual",
+  "description": "Capture and crop a local region around a target_ref or [x1, y1, x2, y2] box in snapshot_id (works directly on UIA-only snapshots without force_vision). Use this when UIA cannot locate a control or read its visual label/checked state.",
+  "parameters": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["snapshot_id"],
+    "properties": {
+      "snapshot_id": { "type": "string" },
+      "target_ref": { "type": "string", "description": "Element or container ref (e.g. \"@snap_1:5\" for a list, group, or unnamed item) to crop locally." },
+      "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "[x1, y1, x2, y2] box in snapshot_id coordinate_space when target_ref is omitted." },
+      "title": { "type": "string", "description": "Short step label shown live in the UI; rely on this instead of chat commentary." }
+    }
+  }
+}

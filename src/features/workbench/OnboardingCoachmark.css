@@ -1,0 +1,112 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-onboarding-coachmark {
+  position: fixed;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 268px;
+  padding: 8px 8px 8px 11px;
+  border-radius: 10px;
+  background: var(--surface-elevated);
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border-strong));
+  box-shadow: var(--shadow-pop);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 450;
+  line-height: 1.45;
+  pointer-events: auto;
+  animation: hbs-coachmark-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.hbs-onboarding-coachmark::before {
+  content: '';
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  background: var(--surface-elevated);
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border-strong));
+  transform: rotate(45deg);
+  pointer-events: none;
+}
+
+.hbs-onboarding-coachmark[data-placement="right"]::before {
+  left: -5px;
+  top: calc(var(--hbs-coachmark-arrow, 50%) - 4px);
+  border-right: none;
+  border-top: none;
+}
+
+.hbs-onboarding-coachmark[data-placement="left"]::before {
+  right: -5px;
+  top: calc(var(--hbs-coachmark-arrow, 50%) - 4px);
+  border-left: none;
+  border-bottom: none;
+}
+
+.hbs-onboarding-coachmark[data-placement="top"]::before {
+  bottom: -5px;
+  left: calc(var(--hbs-coachmark-arrow, 50%) - 4px);
+  border-left: none;
+  border-top: none;
+}
+
+.hbs-onboarding-coachmark__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.hbs-onboarding-coachmark__text {
+  min-width: 0;
+  white-space: normal;
+}
+
+.hbs-onboarding-coachmark__close {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-left: 2px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.hbs-onboarding-coachmark__close:hover {
+  background: var(--hover);
+  color: var(--text-primary);
+}
+
+.hbs-onboarding-coachmark__close:focus-visible {
+  outline: 2px solid var(--focus-border);
+  outline-offset: 1px;
+}
+
+@keyframes hbs-coachmark-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hbs-onboarding-coachmark {
+    animation: none;
+  }
+}
+
+[data-hbs-reduced-motion="reduce"] .hbs-onboarding-coachmark {
+  animation: none;
+}

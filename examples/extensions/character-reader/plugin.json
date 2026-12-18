@@ -1,0 +1,111 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "character-reader",
+  "version": "1.0.0",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "对白阅读器",
+      "contributes": {
+        "actions": [
+          {
+            "id": "open",
+            "label": "对白阅读器",
+            "placement": "activity-bar",
+            "command": {
+              "type": "open-app",
+              "appId": "reader"
+            }
+          }
+        ],
+        "apps": [
+          {
+            "id": "reader",
+            "title": "对白阅读器",
+            "entry": "ui/index.html",
+            "placement": "workspace",
+            "requirements": [
+              {
+                "capability": "businessCapabilitiesV1",
+                "access": "read-write"
+              },
+              {
+                "capability": "backgroundTasksV1",
+                "access": "read-write"
+              },
+              {
+                "capability": "fileLeasesV1",
+                "access": "read"
+              },
+              {
+                "capability": "uiEnvironmentV1",
+                "access": "read",
+                "optional": true
+              }
+            ]
+          }
+        ],
+        "consumesCapabilities": [
+          {
+            "id": "cast",
+            "appId": "reader",
+            "capability": "character-service:speakers",
+            "contractVersion": 1
+          },
+          {
+            "id": "subtitles",
+            "appId": "reader",
+            "capability": "speech.transcribe",
+            "contractVersion": 1,
+            "features": [
+              "segment"
+            ],
+            "mediaTypes": [
+              "audio/wav"
+            ]
+          }
+        ],
+        "backgroundTasks": [
+          {
+            "id": "speakers",
+            "appId": "reader",
+            "version": "1",
+            "title": "对白角色",
+            "description": "为已提交的章节建立角色索引",
+            "triggers": [
+              "manual"
+            ],
+            "publicCapability": "cast",
+            "inputSchema": {
+              "type": "object",
+              "required": [
+                "text"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            },
+            "outputSchema": {
+              "type": "object",
+              "required": [
+                "characters"
+              ],
+              "properties": {
+                "characters": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        ]
+      }
+    }
+  }
+}

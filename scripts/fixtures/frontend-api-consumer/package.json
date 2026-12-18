@@ -1,0 +1,14 @@
+{
+  "name": "frontend-api-tarball-consumer",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@hongbaoshu/frontend-api": "*",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0"
+  }
+}

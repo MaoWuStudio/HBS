@@ -1,0 +1,51 @@
+{
+  "package": "format",
+  "version": "0.2.2",
+  "packageSourceCommit": "4f898096759776b7c84fa7a25b13c923dadfe46e",
+  "packageTarball": "https://registry.npmjs.org/format/-/format-0.2.2.tgz",
+  "packageIntegrity": "sha512-wzsgA6WOq+09wrU1tsJ09udeR/YZRaeArL9e1wPbFg3GG2yDnC2ldKpxs4xunpFF9DgqCqOIra3bc1HWrJ37Ww==",
+  "packageTarballMatchesLock": true,
+  "npmReadmeMatchesGitAndInstalled": true,
+  "npmFormatCodeMatchesGitAndInstalled": true,
+  "originalCopyrightNotice": "Copyright 2010 - 2014 Sami Samhuri sami@samhuri.net",
+  "licenseDeclaration": [
+    {
+      "type": "MIT",
+      "url": "http://sjs.mit-license.org"
+    }
+  ],
+  "referencedLicenseSite": "http://sjs.mit-license.org",
+  "siteSourceRepository": "https://github.com/remy/mit-license",
+  "siteSourceCommit": "73ebb8ca1e2280883e92498e18fcdb1c633c226c",
+  "siteUserProfile": {
+    "copyright": "Sami Samhuri, http://samhuri.net",
+    "url": "http://samhuri.net",
+    "email": "sami@samhuri.net"
+  },
+  "siteFiles": {
+    "users/sjs.json": {
+      "url": "https://raw.githubusercontent.com/remy/mit-license/73ebb8ca1e2280883e92498e18fcdb1c633c226c/users/sjs.json",
+      "sha256": "a7ebf86c82df7f2c28c1ef515d5a2b8e93713b33d04e93fe2e571c0d3e67982e"
+    },
+    "lib/load-user.js": {
+      "url": "https://raw.githubusercontent.com/remy/mit-license/73ebb8ca1e2280883e92498e18fcdb1c633c226c/lib/load-user.js",
+      "sha256": "44ee42b9750a1f9352b94ecc29c13799fd153170b7613c0497c9bf42b5d3192f"
+    },
+    "routes/get.js": {
+      "url": "https://raw.githubusercontent.com/remy/mit-license/73ebb8ca1e2280883e92498e18fcdb1c633c226c/routes/get.js",
+      "sha256": "51c43c1fde55cdcd7714c4674bc12a1d25102820d87676eeff57d84bd032c4c2"
+    },
+    "licenses/MIT.ejs": {
+      "url": "https://raw.githubusercontent.com/remy/mit-license/73ebb8ca1e2280883e92498e18fcdb1c633c226c/licenses/MIT.ejs",
+      "sha256": "75bd0d442091ebfb2ab8f7e3a1d507686fc7c9e87a1579558e2537e7b2b447a4"
+    },
+    "lib/load-options.js": {
+      "url": "https://raw.githubusercontent.com/remy/mit-license/73ebb8ca1e2280883e92498e18fcdb1c633c226c/lib/load-options.js",
+      "sha256": "709598015612eaefd05c0246b24110cd2ae60d9627e98b255f5d215a51f3cb00"
+    }
+  },
+  "licenseTextAssembly": "Unchanged original package README copyright notice followed by the three complete permission/condition/disclaimer paragraphs extracted from the referenced license site actual MIT HTML template, with HTML layout whitespace flattened; not a LICENSE file supplied in the npm archive.",
+  "licenseSha256": "c493ff14b5d3d5d93540b01c41846ed4492fda833adceecd559e43e5403a6c27",
+  "upstreamReadmeSha256": "e078ab4217332db9ac446cdf23e932eabd21d6db7c239a6495df4d3802251f20",
+  "onlineRenderingNotRetrieved": true
+}

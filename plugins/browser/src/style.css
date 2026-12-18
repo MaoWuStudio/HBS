@@ -1,0 +1,73 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+*{box-sizing:border-box}html,body,#root{margin:0;width:100%;height:100%;overflow:hidden}body{font-family:var(--font-ui,system-ui,sans-serif);background:var(--surface-1);color:var(--text-primary)}button,input,textarea,select{font:inherit;color:inherit}button{border:0;background:transparent;padding:0}button:disabled{cursor:default}input:focus,input:focus-visible,textarea:focus,textarea:focus-visible,select:focus,select:focus-visible{outline:none}button:focus-visible{outline:2px solid var(--focus-border,var(--accent));outline-offset:1px}
+.hbs-browser-preview-unavailable {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--surface-1);
+  color: var(--text-tertiary);
+  font-size: 12px;
+}
+.hbs-browser-auth-handoff {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--accent, #2563eb) 7%, var(--surface-1));
+  color: var(--text-primary);
+  font-size: 12px;
+  flex: none;
+}
+.hbs-browser-auth-handoff-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  line-height: 1.4;
+}
+.hbs-browser-auth-handoff-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.hbs-browser-auth-handoff-btn {
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.hbs-browser-auth-handoff-btn:hover {
+  background: var(--hover);
+}
+.hbs-browser-auth-handoff-btn.is-primary {
+  border-color: transparent;
+  background: var(--accent, #2563eb);
+  color: var(--accent-contrast, #ffffff);
+  font-weight: 500;
+}
+.hbs-browser-auth-handoff-btn.is-primary:hover:not(:disabled) {
+  opacity: 0.92;
+  background: var(--accent, #2563eb);
+}
+.hbs-browser-auth-handoff-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.hbs-browser-auth-handoff-close {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.hbs-browser-auth-handoff-close:hover {
+  background: var(--hover);
+  color: var(--text-primary);
+}

@@ -1,0 +1,37 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.workspace-git-sync { border-bottom: 1px solid var(--border-subtle); padding: 5px 12px 6px; font-size: 12px; color: var(--text-secondary); }
+.workspace-git-sync summary { display: flex; align-items: center; gap: 6px; min-height: 28px; padding: 4px 0; cursor: pointer; list-style: none; color: var(--text-secondary); }
+.workspace-git-sync summary::-webkit-details-marker { display: none; }
+.workspace-git-sync summary:hover { color: var(--text-primary); }
+.workspace-git-sync-chevron { flex: none; color: var(--text-tertiary); transition: transform 120ms ease; }
+.workspace-git-sync[open] > summary > .workspace-git-sync-chevron,
+.workspace-git-sync-connection[open] > summary > .workspace-git-sync-chevron { transform: rotate(90deg); }
+.workspace-git-sync-title { flex: 1; min-width: 0; }
+.workspace-git-sync-count { font-size: 11px; color: var(--text-tertiary); text-align: right; }
+.workspace-git-sync-body { display: flex; flex-direction: column; gap: 8px; padding: 5px 0 4px; }
+.workspace-git-sync p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.workspace-git-sync button { min-height: 28px; padding: 4px 8px; border: 0; background: transparent; border-radius: 7px; font: inherit; color: var(--text-secondary); text-align: left; flex-shrink: 0; cursor: pointer; }
+.workspace-git-sync button:hover:not(:disabled) { background: var(--hover); color: var(--text-primary); }
+.workspace-git-sync button:disabled { color: var(--text-faint); cursor: default; }
+.workspace-git-sync :is(button, summary, input, select):focus-visible { outline: 1px solid var(--border-strong); outline-offset: 2px; box-shadow: none; }
+.workspace-git-sync :is(input, select) { min-width: 0; max-width: 100%; min-height: 28px; padding: 4px 7px; background: var(--code-bg); color: var(--text-primary); border: 1px solid var(--border-subtle); border-radius: 6px; outline: none; font: inherit; }
+.workspace-git-sync :is(input, select):disabled { color: var(--text-faint); }
+.workspace-git-sync-row, .workspace-git-sync-field { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.workspace-git-sync-field, .workspace-git-sync-field select, .workspace-git-sync-value { flex: 1; min-width: 0; }
+.workspace-git-sync-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-git-sync-label { color: var(--text-tertiary); flex: 0 0 64px; font-size: 11px; }
+.workspace-git-sync-note { font-size: 11px; color: var(--text-tertiary); line-height: 1.55; }
+.workspace-git-sync-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+.workspace-git-sync-connection { font-size: 11px; line-height: 1.55; color: var(--text-tertiary); }
+.workspace-git-sync-connection summary { color: var(--text-tertiary); }
+.workspace-git-sync-connection p { margin-top: 5px; }
+.workspace-git-sync .workspace-git-sync-add { align-self: flex-start; margin-left: -8px; color: var(--text-tertiary); }
+.workspace-git-sync form { display: flex; flex-direction: column; gap: 8px; }
+.workspace-git-sync form label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-tertiary); }
+.workspace-git-sync form input { font-size: 12px; }
+.workspace-git-sync-conflict-section { border-top: 1px solid var(--border-subtle); padding-top: 8px; }
+.workspace-git-sync-conflicts { list-style: none; padding: 0; margin: 0; }
+.workspace-git-sync-conflicts li { display: flex; gap: 4px; align-items: center; min-height: 30px; }
+.workspace-git-sync button.workspace-git-sync-file { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.workspace-git-sync [role=alert] { color: var(--danger); }
+@media (prefers-reduced-motion: reduce) { .workspace-git-sync-chevron { transition: none; } }

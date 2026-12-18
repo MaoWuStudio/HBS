@@ -1,0 +1,10 @@
+{
+  "displayName": "ブラウザー操作",
+  "description": "内蔵ブラウザーとヘッドレスブラウザーを制御し、ライブタブと操作状態を表示します。",
+  "skillPresentation.browser-control.displayName": "ブラウザー操作",
+  "apps.activity.title": "ブラウザーアクティビティ",
+  "settings.showControlOverlay.label": "操作中のタブにグロー枠とカーソルを表示",
+  "settings.showControlOverlay.description": "エージェントが内蔵ブラウザータブを操作している間、周囲にグロー効果と操作カーソルを描画します。",
+  "settings.lockControlledTabInput.label": "操作中のタブへの誤入力を保護・ロック",
+  "settings.lockControlledTabInput.description": "操作中の誤クリックや入力をブロックしてステータスピルを表示します。一時停止、Esc、ログイン確認待ち、またはターン終了時に自動解除されます。"
+}

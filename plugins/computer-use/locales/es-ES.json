@@ -1,0 +1,10 @@
+{
+  "displayName": "Control de escritorio",
+  "description": "Automatiza ventanas nativas y controles de interfaz con acciones en segundo plano, recorte visual y toma de control en vivo.",
+  "skillPresentation.computer-use.displayName": "Control de escritorio",
+  "apps.activity.title": "Actividad de escritorio",
+  "settings.showTargetBorder.label": "Mostrar borde luminoso alrededor de ventanas controladas",
+  "settings.showTargetBorder.description": "Muestra un borde del color del tema en Windows y X11. En Wayland, el sistema indica qué se comparte.",
+  "settings.lockTargetWindowInput.label": "Proteger y congelar la entrada en ventanas controladas",
+  "settings.lockTargetWindowInput.description": "En Windows, Esc, una pausa o una solicitud de confirmación liberan el bloqueo. X11 solo protege las acciones de accesibilidad. Wayland no bloquea la entrada."
+}

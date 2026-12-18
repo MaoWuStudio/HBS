@@ -1,0 +1,21 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+:root { color-scheme: light; font-family: system-ui, "Microsoft YaHei", sans-serif; color: #253d39; background: #f6f7f1; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { width: min(760px, 100%); margin: 0 auto; padding: 56px 28px; }
+header img { margin-bottom: 24px; }
+.eyebrow { font-size: 12px; letter-spacing: .16em; color: #62766e; }
+h1 { font-size: clamp(24px, 4vw, 36px); font-weight: 600; margin: 8px 0 12px; }
+.intro, .hint { color: #66786f; line-height: 1.7; }
+.notebook { margin-top: 32px; padding: 24px; background: #fffefa; border: 1px solid #d9e1d8; border-radius: 14px; box-shadow: 0 8px 30px #263c3210; }
+label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 14px; }
+textarea { display: block; width: 100%; min-height: 250px; resize: vertical; border: 0; outline: 0; background: transparent; font: inherit; color: inherit; line-height: 1.9; }
+textarea:focus-visible { outline: 2px solid #74978b; outline-offset: 6px; }
+textarea::placeholder { color: #93a098; }
+footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-top: 1px solid #e4e9e1; padding-top: 18px; }
+#status { font-size: 12px; color: #62766e; }
+button { border: 0; border-radius: 7px; background: #315c4e; color: white; font: inherit; font-size: 13px; padding: 10px 15px; cursor: pointer; }
+button:hover { background: #254b3e; }
+button:disabled { opacity: .5; cursor: default; }
+button:focus-visible { outline: 2px solid #315c4e; outline-offset: 3px; }
+.hint { font-size: 12px; text-align: center; margin-top: 20px; }

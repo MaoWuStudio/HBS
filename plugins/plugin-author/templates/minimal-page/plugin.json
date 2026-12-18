@@ -1,0 +1,46 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "template.minimal-page",
+  "version": "0.1.0",
+  "description": "免构建侧栏与工作面最小模板",
+  "extensions": {
+    "com.hongbaoshu": {
+      "schemaVersion": 1,
+      "displayName": "快捷便笺模板",
+      "i18n": {
+        "en-US": {
+          "displayName": "Quick Note Template",
+          "description": "Minimal no-build sidebar and workspace surface template",
+          "actions.open.label": "Quick Note",
+          "apps.main.title": "Quick Note",
+          "settings.placeholder.label": "Default placeholder"
+        }
+      },
+      "contributes": {
+        "actions": [
+          {
+            "id": "open",
+            "label": "快捷便笺",
+            "placement": "activity-bar",
+            "command": { "type": "open-app", "appId": "main" }
+          }
+        ],
+        "apps": [
+          {
+            "id": "main",
+            "title": "快捷便笺",
+            "entry": "ui/index.html",
+            "placement": "workspace",
+            "requirements": [
+              { "capability": "uiEnvironmentV1", "access": "read", "optional": true },
+              { "capability": "workbenchV1", "access": "self", "optional": true }
+            ]
+          }
+        ],
+        "settings": [
+          { "id": "placeholder", "label": "默认提示语", "type": "string", "default": "记录灵感或待办…" }
+        ]
+      }
+    }
+  }
+}

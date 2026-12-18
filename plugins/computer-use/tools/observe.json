@@ -1,0 +1,21 @@
+{
+  "name": "observe",
+  "description": "Inspect a desktop window via UI Automation first (without screenshot), returning @snapshot_id:seq element refs, roles, names, checked/selected states, and bounds; expand containers with root_ref + mode=\"full\" before falling back to inspect_visual local crops.",
+  "parameters": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["window_id"],
+    "properties": {
+      "window_id": { "type": "string", "description": "Window handle from window_manage." },
+      "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Optional delay before one fresh read of a loading window. Defaults to 0. No input is sent." },
+      "mode": { "type": "string", "enum": ["skeleton", "diff", "full"], "description": "Default \"skeleton\"; pass \"full\" (especially with root_ref) to expand all child controls/options; \"diff\" requires since_snapshot_id." },
+      "since_snapshot_id": { "type": "string" },
+      "root_ref": { "type": "string", "description": "Container ref (e.g. a [document], [list], or {folded=+N:use_root_ref} ref) to expand its subtree." },
+      "query": { "type": "string", "description": "Filter individual controls by name, value, automation_id, or role (e.g. button, link, checkbox, radio, list_item, edit, combobox). Never pass a window/page title here (use root_ref to scope to a container)." },
+      "surface": { "type": "string", "enum": ["main", "popup"] },
+      "force_vision": { "type": "boolean", "description": "Last-resort full-window screenshot. Leave false/omitted first; when a specific control/option lacks UIA label or state, call inspect_visual on its target_ref or region instead." },
+      "resolution": { "type": "string", "enum": ["low", "medium", "high", "ultra_high"] },
+      "title": { "type": "string", "description": "Short step label shown live in the UI; rely on this instead of chat commentary." }
+    }
+  }
+}

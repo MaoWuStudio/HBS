@@ -1,0 +1,30 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.project-memory-document button:disabled { opacity: .5; cursor: default !important; }
+.project-memory-document button:focus-visible { outline: 1px solid var(--text-tertiary); outline-offset: 1px; }
+.project-memory-page { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 44px 16px 0; box-sizing: border-box; }
+.project-memory-mode-toggle { position: absolute; top: 8px; right: 14px; display: flex; align-items: center; justify-content: center; width: 25px; height: 25px; padding: 0; border: none; border-radius: 6px; background: transparent; color: var(--text-tertiary); cursor: pointer; }
+.project-memory-mode-toggle:hover:not(:disabled) { background: var(--hover); color: var(--text-primary); }
+.project-memory-source, .project-memory-preview { flex: 1; min-height: 0; width: 100%; max-width: 640px; margin: 0 auto; }
+.project-memory-source { display: flex; overflow: hidden; }
+.project-memory-source[hidden] { display: none; }
+.project-memory-preview { overflow: auto; padding: 8px 0 26px; box-sizing: border-box; }
+.project-memory-source .code-viewer__editor { min-width: 0; min-height: 0; }
+.project-memory-source .code-viewer__editor,
+.project-memory-source .code-viewer__fallback-textarea,
+.project-memory-source .monaco-editor,
+.project-memory-source .monaco-editor-background,
+.project-memory-source .monaco-editor .margin { background: var(--surface-elevated); }
+.project-memory-source .code-viewer__fallback-textarea { box-sizing: border-box; padding-inline: 0; color: var(--text-primary); }
+.project-memory-source .code-viewer__fallback-textarea:focus,
+.project-memory-source .monaco-editor [role="textbox"]:focus { outline: none; box-shadow: none; }
+.project-memory-document-message { flex: none; width: 100%; max-width: 640px; margin: 0 auto; color: var(--text-secondary); font-size: 13px; overflow-wrap: anywhere; }
+.project-memory-document-message:empty { display: none; }
+.project-memory-document-message [role="alert"] { color: var(--danger); }
+.project-memory-unsaved { color: var(--text-tertiary); font-size: 11px; }
+.project-memory-file { flex: none; display: inline-flex; }
+.project-memory-file-name { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border: none; border-radius: 5px; background: var(--code-bg); color: var(--text-tertiary); font-size: 10.5px; line-height: 20px; white-space: nowrap; cursor: pointer; }
+.project-memory-file-name:hover, .project-memory-file-name[aria-expanded="true"] { background: var(--hover); color: var(--text-secondary); }
+.project-memory-error { display: flex; align-items: center; gap: 12px; padding-bottom: 12px; }
+.project-memory-error > p { flex: 1; min-width: 0; margin: 0; }
+.project-memory-reload { flex: none; padding: 5px 8px; border: 1px solid var(--border-subtle); border-radius: 6px; background: transparent; color: var(--text-secondary); font-size: 12px; cursor: pointer; }
+.project-memory-reload:hover:not(:disabled) { background: var(--hover); }

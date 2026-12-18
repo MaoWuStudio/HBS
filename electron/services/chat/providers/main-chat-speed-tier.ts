@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: MPL-2.0
+import { resolveModelServiceTierRoute, resolveSupportedModelSpeedTiers } from '@shared/providers/modelServiceTier'
+import { isModelSpeedTier, type ModelSpeedTier } from '@shared/providers/openaiServiceTier'
+import type { ProviderConfig } from '../../ai/types'
+import { patchMainSessionMetadataFields } from '../../persistence/database/app-database'
+import type { DispatchChatParams } from '../dispatch/chat-dispatch-support'
+
+/** A host-initiated continuation can outlive the renderer and its per-model preferences. */
+export function bindMainChatSpeedTier(
+  params: DispatchChatParams,
+  config: Readonly<ProviderConfig>,
+  metadata: Readonly<Record<string, unknown>> | null,
+): ModelSpeedTier | undefined {
+  const route = resolveModelServiceTierRoute(config)
+  const model = params.model ?? config.model
+  if (!route || !model) return undefined
+  const tiers = resolveSupportedModelSpeedTiers(model, route)
+  const stored = metadata?.lastChatSpeedSelection
+  let previousTier: ModelSpeedTier | undefined
+  if (stored && typeof stored === 'object' && 'route' in stored && stored.route === route && 'model' in stored && stored.model === model
+      && 'tier' in stored && isModelSpeedTier(stored.tier) && tiers.includes(stored.tier)) {
+    previousTier = stored.tier
+  }
+  if (params.speedTier !== undefined) {
+    if (!tiers.includes(params.speedTier)) {
+      return undefined
+    }
+    if (params.speedTier !== previousTier) {
+      patchMainSessionMetadataFields(params.sessionId, { set: { lastChatSpeedSelection: { route, model, tier: params.speedTier } } })
+    }
+    return params.speedTier
+  }
+  const continuation = params.samplingRetry || params.interruptedContinuation || params.goalContinuation
+    || params.runtimeTaskContinuation || params.inboxContinuation || params.orchestratorContinuation
+  return continuation ? previousTier : undefined
+}
+
+export function resolveOrchestratorChatSpeedTier(
+  requestedSpeedTier: ModelSpeedTier | undefined,
+  params: DispatchChatParams,
+  config: Readonly<ProviderConfig>,
+): ModelSpeedTier | undefined {
+  const route = resolveModelServiceTierRoute(config)
+  const model = params.model ?? config.model
+  if (!route || !model) return undefined
+  const tiers = resolveSupportedModelSpeedTiers(model, route)
+  if (tiers.length === 0) return undefined
+  if (requestedSpeedTier && tiers.includes(requestedSpeedTier)) {
+    return requestedSpeedTier
+  }
+  return 'standard'
+}

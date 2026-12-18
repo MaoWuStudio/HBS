@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<link rel="stylesheet" href="app.css">
+<main>
+  <strong id="source">模型选择示例</strong>
+  <h1>角色对话</h1>
+  <nav><label>当前角色 <select id="actor"><option value="guide">向导</option><option value="pilot">船长</option></select></label>
+    <label><input id="local" type="checkbox">仅限本机</label>
+  </nav>
+  <p id="state" role="status">正在读取偏好…</p>
+  <section id="catalog" aria-label="已授权的候选"></section>
+  <nav>
+    <button id="open" disabled>选择并保存</button>
+    <button id="once" disabled>临时选择</button>
+    <button id="run" disabled>发送一次测试请求（可能计费）</button>
+  </nav>
+  <details><summary>跨设备传递偏好</summary>
+    <p>只包含角色和本机要求。在其他设备导入后，重新选择该设备的模型。</p>
+    <textarea id="preferences" rows="4" aria-label="可携带偏好"></textarea>
+    <nav><button id="export">导出条件</button><button id="import">导入并重绑</button></nav>
+  </details>
+</main>
+<script type="module" src="app.mjs"></script>
+</html>

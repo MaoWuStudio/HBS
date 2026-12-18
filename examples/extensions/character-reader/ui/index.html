@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>对白阅读器</title>
+<link rel="stylesheet" href="style.css">
+<main>
+  <h1 data-en="Dialogue reader">对白阅读器</h1>
+  <textarea aria-label="对白" rows="5">林舟：你听见了吗？
+阿月：是潮水。
+林舟：我们该走了。</textarea>
+  <button id="run" data-en="Extract speakers">提取角色</button>
+  <button id="stop" disabled data-en="Stop">停止</button>
+  <button id="subtitles" data-en="Test WAV subtitles">测试 WAV 字幕</button>
+  <output aria-live="polite"></output>
+  <section aria-labelledby="tasks">
+    <h2 id="tasks" data-en="Background speaker index">后台角色索引</h2>
+    <p data-en="After submission you can close this page. Reopen it to collect the result.">提交后可关闭页面，再次打开即可领取结果。</p>
+    <button id="submit" disabled data-en="Run in background">后台提取</button>
+    <button id="refresh" disabled data-en="Refresh">刷新</button>
+    <button id="ack" hidden data-en="Confirm receipt">确认领取</button>
+    <button id="cancel" hidden data-en="Stop task">停止任务</button>
+    <p id="progress" role="status"></p>
+    <p id="result"></p>
+  </section>
+</main>
+<script src="page.js"></script>
+</html>
