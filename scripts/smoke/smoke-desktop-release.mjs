@@ -71,7 +71,9 @@ const server = createServer(async (request, response) => {
 })
 
 async function boot(check) {
-  const app = await electron.launch({ executablePath, env, chromiumSandbox: true, args: ['--user-data-dir=' + userData, '--lang=zh-CN'] })
+  const args = ['--user-data-dir=' + userData, '--lang=zh-CN']
+  if (process.platform === 'linux') args.push('--password-store=basic')
+  const app = await electron.launch({ executablePath, env, chromiumSandbox: true, args })
   try {
     const actual = await app.evaluate(({ app }) => ({
       packaged: app.isPackaged, userData: app.getPath('userData'), sandboxDisabled: app.commandLine.hasSwitch('no-sandbox'),
