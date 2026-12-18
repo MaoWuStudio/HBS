@@ -55,12 +55,14 @@ export function grantedCapabilities(provider: keyof typeof scopes, granted: stri
     'drive.read': [google + 'drive', 'files.readwrite', 'files.read.all', 'files.readwrite.all'],
     'contacts.read': [google + 'contacts', 'contacts.readwrite'],
   }
+  const grantedSet = new Set(granted)
+  const normalizedSet = new Set(normalized)
   return (Object.keys(scopes[provider]) as HbsConnectionCapability[]).filter(
     (key) =>
-      normalized.includes(scopes[provider][key].toLowerCase()) ||
-      broader[key]?.some((s) => normalized.includes(s)) ||
-      ((key === 'mail.read' || key === 'mail.send') && granted.includes('https://mail.google.com/')) ||
-      (key === 'mail.send' && normalized.includes('https://outlook.office.com/smtp.send')),
+      normalizedSet.has(scopes[provider][key].toLowerCase()) ||
+      broader[key]?.some((s) => normalizedSet.has(s)) ||
+      ((key === 'mail.read' || key === 'mail.send') && grantedSet.has('https://mail.google.com/')) ||
+      (key === 'mail.send' && normalizedSet.has('https://outlook.office.com/smtp.send')),
   )
 }
 export function scopeList(raw: unknown): string[] {

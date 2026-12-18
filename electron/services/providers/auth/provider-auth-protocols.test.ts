@@ -698,7 +698,7 @@ describe('Vertex Cloud authentication at the transport boundary', () => {
     const body = new Blob(['A'.repeat(5 * 1024 * 1024)])
     const controller = new AbortController()
     const transport = vi.fn<typeof fetch>(async (input, init) => {
-      if (String(input).includes('oauth2.googleapis.com')) return Response.json({ access_token: 'access', expires_in: 3600 })
+      if (new URL(String(input)).hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'access', expires_in: 3600 })
       expect(input).toBe(baseUrl + '/chat/completions')
       expect(init?.body).toBe(body)
       expect(init?.signal).toBe(controller.signal)
@@ -769,7 +769,7 @@ describe('Vertex Cloud authentication at the transport boundary', () => {
   it('supplies each Host observer the actual inference credentials after minting, never the exchange, and retains cache isolation', async () => {
     const target = baseUrl + '/chat/completions'
     const transport = vi.fn<typeof fetch>(async (input, init) => {
-      if (String(input).includes('oauth2.googleapis.com')) return Response.json({ access_token: 'minted-fixture-value', expires_in: 3600 })
+      if (new URL(String(input)).hostname === 'oauth2.googleapis.com') return Response.json({ access_token: 'minted-fixture-value', expires_in: 3600 })
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer minted-fixture-value')
       return Response.json({ choices: [] })
     })

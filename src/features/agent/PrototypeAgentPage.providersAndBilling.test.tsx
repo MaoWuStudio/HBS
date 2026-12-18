@@ -9,7 +9,7 @@ import type { LocalRuntimeRequest, LocalRuntimeSnapshot } from '@shared/contract
 import { useWorkbenchStore, type ModelOption } from '@/store'
 import type { PrototypeAgentSection } from './prototypeAgentModelNavigation'
 import geminiColorIcon from '@/assets/icons/providers/gemini-color.svg'
-import googleColorIcon from '@/assets/icons/providers/google-color.svg'
+import vertexaiColorIcon from '@/assets/icons/providers/vertexai-color.svg'
 import { buildUpdatedModelCatalog } from '@/hooks/workbenchBridgeModelCatalog'
 
 describe('PrototypeAgentPage — providers, billing, quotas, and section caching', () => {
@@ -551,7 +551,7 @@ describe('PrototypeAgentPage — providers, billing, quotas, and section caching
       const provider = [...h.container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.includes('我的 Google'))!
       const vertex = [...h.container.querySelectorAll<HTMLButtonElement>('button')].find((button) => button.textContent?.includes('Google Vertex AI'))!
       expect(provider.querySelector('img')?.getAttribute('src')).toBe(geminiColorIcon)
-      expect(vertex.querySelector('img')?.getAttribute('src')).toBe(googleColorIcon)
+      expect(vertex.querySelector('img')?.getAttribute('src')).toBe(vertexaiColorIcon)
       await h.click(provider)
       expect(h.apiDialog()).not.toBeNull()
       expect(h.apiDialog().querySelector('img')?.getAttribute('src')).toBe(geminiColorIcon)

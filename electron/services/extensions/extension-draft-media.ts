@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
+import { createHash } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import type { ChatStoredFile } from '@shared/chat/chatStoredFile'
 import { EXTENSION_RESOURCE_SCHEME } from '@shared/extensions/extensionContracts'
@@ -12,6 +14,21 @@ import { openWorkspaceAsset, type WorkspaceAssetLease } from './extension-worksp
 function version(stats: BigIntStats) {
   if (!stats.isFile()) throw new Error('Invalid media source.')
   return [stats.dev, stats.ino, stats.size, stats.mtimeNs, stats.ctimeNs].join(':')
+}
+
+async function digestFileHandle(handle: FileHandle, byteLength: number, signal: AbortSignal): Promise<string> {
+  const hash = createHash('sha256')
+  const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, Math.max(1, byteLength)))
+  let offset = 0
+  while (offset < byteLength) {
+    signal.throwIfAborted()
+    const length = Math.min(buffer.length, byteLength - offset)
+    const { bytesRead } = await handle.read(buffer, 0, length, offset)
+    if (bytesRead <= 0) throw new Error('Media export unavailable or changed.')
+    hash.update(buffer.subarray(0, bytesRead))
+    offset += bytesRead
+  }
+  return `sha256:${hash.digest('hex')}`
 }
 
 /** A caller supplies expectations, never read authority. Only the active
@@ -74,6 +91,10 @@ export async function retainExtensionDraftMedia(input: {
     let existing = retained.get(key)
     if (existing) {
       try { verifyChatStoredFile(existing) } catch { retained.delete(key); existing = undefined }
+      if (existing && (await digestFileHandle(source.handle, Number(info.size), signal)) !== raw.revision) {
+        retained.delete(key)
+        throw unavailable()
+      }
     }
     if (!existing) {
       unpublished = await retainChatStoredFile(source.handle.fd, Number(info.size), signal, kind)

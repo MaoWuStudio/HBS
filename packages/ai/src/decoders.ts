@@ -191,6 +191,12 @@ class GoogleDecoder implements Decoder {
   }
 }
 
+function trimTrailingSlashes(url: string): string {
+  let end = url.length
+  while (end > 0 && url.charCodeAt(end - 1) === 47) end--
+  return end === url.length ? url : url.slice(0, end)
+}
+
 export function createDecoder(protocol: ModelProtocol, route?: {
   model: string
   provider?: string | undefined
@@ -202,7 +208,7 @@ export function createDecoder(protocol: ModelProtocol, route?: {
     case 'responses': return new ResponsesDecoder(Boolean(route && route.reasoning !== false
       && usesArkReasoningContent(route.model) && (route.url === undefined
         ? route.provider === 'volcengine'
-        : route.url.replace(/\/+$/u, '') === VOLCENGINE_DEFAULT_BASE_URL + '/responses')))
+        : trimTrailingSlashes(route.url) === VOLCENGINE_DEFAULT_BASE_URL + '/responses')))
     case 'anthropic_messages': return new AnthropicDecoder()
     case 'google_generate_content': return new GoogleDecoder()
   }

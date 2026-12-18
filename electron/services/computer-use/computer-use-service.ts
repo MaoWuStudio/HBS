@@ -330,7 +330,7 @@ export function boundObserveElementsText(
     elementsText.startsWith(OUTER_UNTRUSTED_OPEN)
     && elementsText.endsWith(OUTER_UNTRUSTED_CLOSE)
     && elementsText.indexOf('<untrusted_ui_content>', OUTER_UNTRUSTED_OPEN.length) === -1
-    && elementsText.indexOf('</untrusted_ui_content>') === elementsText.length - '</untrusted_ui_content>'.length
+    && !elementsText.slice(OUTER_UNTRUSTED_OPEN.length, elementsText.length - OUTER_UNTRUSTED_CLOSE.length).includes('</untrusted_ui_content>')
   )
   const sourceBody = isOuterBlockWrapped
     ? elementsText.slice(OUTER_UNTRUSTED_OPEN.length, elementsText.length - OUTER_UNTRUSTED_CLOSE.length)

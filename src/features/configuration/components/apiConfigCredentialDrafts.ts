@@ -31,7 +31,7 @@ export function createApiKeyDraft(
 ): ApiKeyDraft {
   const now = new Date().toISOString()
   const suffix = unique
-    ? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
+    ? `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`
     : `default-${index}`
   return {
     id: `local-${providerId}-${suffix}`,

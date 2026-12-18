@@ -95,8 +95,15 @@ async function run() {
       browser.setUserPreferences({ allowedOrigins: [] })
       win.showInactive()
       await panel.webContents.executeJavaScript("(()=>{const button=document.querySelector('.btn-download');if(!button)throw new Error('Download button absent');button.click()})()")
-      await until(() => browser.getState().tabs.find(tab => tab.url?.includes('fetchv.net/') && tab.url.includes('videodownloader')), 'FetchV task page did not open')
-      const taskView = await until(() => win.contentView.children.find(view => view instanceof WebContentsView && view.webContents.getURL().includes('fetchv.net/') && view.webContents.getURL().includes('videodownloader')) as WebContentsView | undefined, 'FetchV task navigation did not commit')
+      const isFetchvVideoDownloaderUrl = (candidate?: string | null) => {
+        if (!candidate) return false
+        try {
+          const parsed = new URL(candidate)
+          return (parsed.hostname === 'fetchv.net' || parsed.hostname.endsWith('.fetchv.net')) && parsed.href.includes('videodownloader')
+        } catch { return false }
+      }
+      await until(() => browser.getState().tabs.find(tab => isFetchvVideoDownloaderUrl(tab.url)), 'FetchV task page did not open')
+      const taskView = await until(() => win.contentView.children.find(view => view instanceof WebContentsView && isFetchvVideoDownloaderUrl(view.webContents.getURL())) as WebContentsView | undefined, 'FetchV task navigation did not commit')
       const taskContents = taskView.webContents
       report.fetchvNativeIds = { task: taskContents.id, video: page.contents.id }
       // The hosted task can keep unrelated frames and resources loading

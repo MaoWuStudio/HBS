@@ -816,7 +816,7 @@ describe('extension header rules and archive packaging', () => {
     expect(warnings).toEqual([])
     const entry = document.entries[0]
     expect(parseBrowserCatalog({ schemaVersion: 1, entries: [null, entry, entry, { ...entry, id: 'other', source: { ...entry.source, repository: '../a' } }] }).skippedCount).toBe(3)
-    const name = entry.source.assetPattern.replace('*', '1.0')
+    const name = entry.source.assetPattern.replaceAll('*', '1.0')
     const asset = { id: 1, name, browser_download_url: 'https://github.com/' + entry.source.repository + '/releases/download/v1/' + name, size: 20 }
     const signal = new AbortController().signal
     const release = await latestRelease(entry, signal, async () => Response.json({ assets: [asset] }))

@@ -107,7 +107,7 @@ export function readComposerInlineLink(value: string, selection: ComposerTextSel
     }
     if (depth !== 0 || selection.end > end + 1) continue
     const destination = value.slice(labelEnd + 2, end).trim()
-    const match = /^(?:<((?:\\.|[^>])*)>|((?:\\.|[^\s])+))(.*)$/u.exec(destination)
+    const match = /^(?:<((?:\\.|[^\\>])*)>|((?:\\.|[^\\\s])+))(.*)$/u.exec(destination)
     if (!match) continue
     return { start, end: end + 1, label: unescape(value.slice(start + 1, labelEnd)), url: unescape(match[1] ?? match[2]), title: match[3] }
   }

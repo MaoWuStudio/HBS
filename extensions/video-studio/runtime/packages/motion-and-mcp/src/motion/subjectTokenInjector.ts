@@ -131,7 +131,7 @@ export function configureHtml(
 ) {
   const policy =
     '<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; script-src &apos;unsafe-inline&apos;; style-src &apos;unsafe-inline&apos;; img-src data:; base-uri &apos;none&apos;; form-action &apos;none&apos;">'
-  const dom = html.replace(/<!doctype[^>]*>/i, '')
+  const dom = html.replace(/^\uFEFF?\s*<!doctype[^>]*>/i, '')
   const init = '<script>window.__hbsStudio.configure(' + inlineJson({ tokens, params, viewport }) + ')</script>'
   const shim = dom.includes('<script>' + sdkShim + '</script>') ? '' : '<script>' + sdkShim + '</script>'
   return '<!doctype html>' + policy + shim + dom + init

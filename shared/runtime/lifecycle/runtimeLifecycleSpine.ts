@@ -836,7 +836,7 @@ function safeReasonCode(value: string): string {
   if (/^[A-Z][A-Z0-9_]+$/.test(normalized)) {
     return normalized
   }
-  if (/^[a-z][a-z0-9_]*(?:[.:_-][a-z0-9_]+)*$/.test(normalized)) {
+  if (/^[a-z][a-z0-9_]*(?:[.:-][a-z0-9_]+)*$/.test(normalized)) {
     return normalized
   }
   return 'redacted.reason_code'

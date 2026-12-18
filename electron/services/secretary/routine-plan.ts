@@ -155,7 +155,8 @@ export function preflight(store:SecretaryStore, plan:RoutinePlan,authority:HbsTa
   }
   if (!available.length) {
     problems.push('后台没有可用核查路径。请核对分身、工具、只读权限和实际访问域名。')
-    if (authority.allowedDomains?.includes('github.com') && !authority.allowedDomains.includes('api.github.com')) {
+    const allowedDomainSet = new Set(authority.allowedDomains)
+    if (allowedDomainSet.has('github.com') && !allowedDomainSet.has('api.github.com')) {
       problems.push('github.com 网页授权不包含 api.github.com。')
     }
   }

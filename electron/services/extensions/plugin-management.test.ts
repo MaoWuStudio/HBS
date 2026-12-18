@@ -571,7 +571,7 @@ describe('ExtensionRemoteUpdateScheduler & lightweight GitHub/ETag probes', () =
         infoRefsCalls++
         return new Response(buildUploadPackRefs([['HEAD', currentSha], ['refs/heads/main', currentSha]]), { status: 200, headers: { 'Content-Type': 'application/x-git-upload-pack-advertisement' } })
       }
-      if (href.includes('codeload.github.com')) {
+      if (new URL(href).hostname === 'codeload.github.com') {
         zipDownloads++
         return new Response(new Uint8Array(currentZip), { status: 200, headers: { 'Content-Type': 'application/zip' } })
       }

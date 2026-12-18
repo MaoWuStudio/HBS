@@ -28,7 +28,7 @@ export function browserActionEvidence(engine: BrowserActionEvidence['engine'], a
       try {
         const destination = new URL(String(args.url), page?.url)
         if (!['http:', 'https:'].includes(destination.protocol) && destination.href !== 'about:blank') {
-          kind = ['javascript:', 'data:'].includes(destination.protocol) ? 'script' : 'interaction'
+          kind = ['javascript:', 'data:', 'vbscript:'].includes(destination.protocol) ? 'script' : 'interaction'
         }
       } catch { kind = 'interaction' }
     }

@@ -112,12 +112,17 @@ export function getMarkdownDocumentFieldStringList(
 }
 
 export function cleanInlineMarkdown(value: string): string {
-  return value
+  let cleaned = value
     .replace(/!\[([^\]]*)\]\([^)]+\)/gu, '$1')
     .replace(/\[([^\]]+)\]\([^)]+\)/gu, '$1')
     .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/gu, (_match, target: string, alias?: string) => alias || target)
     .replace(/[`*_~>#]/gu, '')
-    .replace(/<[^>]+>/gu, '')
+  let previous: string
+  do {
+    previous = cleaned
+    cleaned = cleaned.replace(/<[^>]+>/gu, '')
+  } while (cleaned !== previous)
+  return cleaned
     .replace(/\s+/gu, ' ')
     .trim()
 }
