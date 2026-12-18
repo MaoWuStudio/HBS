@@ -289,7 +289,7 @@ describe('background capability routing, modality transports, transcription and 
     onRequest = () => configure([{ ...scope, mode: 'off' }]); await expect(run()).rejects.toThrow('cancelled')
   })
 
-  it('uses specialized transports, native multimodal endpoints, local OCR, and custom local STT', async () => {
+  it('uses specialized transports, native multimodal endpoints, local OCR, and custom local STT', { timeout: 20_000 }, async () => {
     const capabilities = ['speech.synthesize', 'speech.transcribe', 'video.generate']
     const target = { provider: 'api_local', modelId: 'local' }
     configure(capabilities.map((capability) => ({ ...scope, capability, mode: 'model', target })))

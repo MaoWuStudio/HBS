@@ -24,6 +24,7 @@ const contents = `
   import { SearchField } from './src/components/ui/SearchField'
   import { PrototypeUiProvider, usePrototypeUi } from './src/frontends/default/shell/PrototypeUi'
   import { AgentUsageFilters } from './src/features/agent/AgentUsageFilters'
+  import { useUsagePeriod } from './src/features/agent/AgentUsagePeriod'
   import { usageFormatting } from './src/features/agent/agentUsagePresentation'
   import './src/styles/variables.css'
   import './src/frontends/default/prototype.css'
@@ -38,10 +39,11 @@ const contents = `
     const [value, choose] = useState('one')
     const ref = useRef(null)
     const [query, setQuery] = useState('')
+    const range = useUsagePeriod(false)
     const { confirm } = usePrototypeUi()
     window.ask = title => confirm({ title, body: title }).then(accepted => window.decisions.push([title, accepted]))
     return <main style={{padding:20}}>
-        <AgentUsageFilters workspacePath={null} format={format} selected={selected} change={change} snapshot={snapshot}/>
+        <AgentUsageFilters workspacePath={null} format={format} range={range} providers={[]} selected={selected} change={change} snapshot={snapshot}/>
         <form>
           <ThemedSelect ref={ref} name="channel" value={value} onChange={event=>choose(event.target.value)} style={{width:130}}>
             <option value="one">{label}</option><option value="two">Second</option>
@@ -112,14 +114,16 @@ try {
     await picker.click()
     await page.keyboard.press('ArrowDown')
     await page.keyboard.press('Enter')
+    await panel.locator('.hbs-usage-panel-actions button[data-primary]').click()
     assert.equal(await trigger.locator('.hbs-usage-count').textContent(), '1')
+    await trigger.click()
     assert.ok(await panel.evaluate(menu => {
       const rect = menu.getBoundingClientRect()
       return document.body.scrollWidth <= innerWidth && rect.left >= 0 && rect.right <= innerWidth
     }))
-    await panel.locator('.hbs-usage-panel-heading button:not([data-close])').click()
+    await panel.locator('.hbs-usage-panel-actions button:not([data-primary])').click()
+    await panel.locator('.hbs-usage-panel-actions button[data-primary]').click()
     assert.equal(await trigger.locator('.hbs-usage-count').count(), 0)
-    await page.keyboard.press('Escape')
   }
   await page.fill('#query', '  中文文件名  ')
   await page.click('.hbs-field-clear')
