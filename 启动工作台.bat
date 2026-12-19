@@ -97,7 +97,7 @@ where node >nul 2>nul
 set "STEP_EXIT=%ERRORLEVEL%"
 if not "%STEP_EXIT%"=="0" (
     echo [ERROR] Node.js was not found in PATH.
-    echo         Required: Node.js ^>=22.22.2 ^(22.x^), ^>=24.15.0 ^(24.x^), or ^>=26.0.0; npm ^>=10.
+    echo         Required: Node.js ^>=22.22.2 ^(22.x^), ^>=24.15.0 ^(24.x^), or ^>=26.15.1; npm ^>=10.
     echo         Install a supported release from https://nodejs.org/ and see CONTRIBUTING.md.
     set "EXIT_CODE=1"
     goto :fail
@@ -187,7 +187,7 @@ if "%NODE_OK%"=="1" (
     echo       Node.js   OK    %NODE_VER_LABEL%
 ) else (
     echo       Node.js   FAIL  %NODE_VER_LABEL%
-    echo                 Required: Node.js ^>=22.22.2 ^(22.x^), ^>=24.15.0 ^(24.x^), or ^>=26.0.0
+    echo                 Required: Node.js ^>=22.22.2 ^(22.x^), ^>=24.15.0 ^(24.x^), or ^>=26.15.1
     echo                 Install a supported release from https://nodejs.org/ and see CONTRIBUTING.md.
     set "CHECK_FAILED=1"
 )
@@ -325,7 +325,7 @@ set "EXIT_CODE=0"
 goto :exit_now
 
 :check_node_version
-rem Matches package.json engines.node: ^22.22.2 || ^24.15.0 || >=26.0.0
+rem Matches package.json engines.node: ^22.22.2 || ^24.15.0 || >=26.15.1
 set "NODE_OK=0"
 set "NODE_MAJOR="
 set "NODE_MINOR="
@@ -350,7 +350,11 @@ if %NODE_MAJOR% EQU 24 (
     if %NODE_MINOR% GTR 15 set "NODE_OK=1"
     if %NODE_MINOR% EQU 15 if %NODE_PATCH% GEQ 0 set "NODE_OK=1"
 )
-if %NODE_MAJOR% GEQ 26 set "NODE_OK=1"
+if %NODE_MAJOR% EQU 26 (
+    if %NODE_MINOR% GTR 15 set "NODE_OK=1"
+    if %NODE_MINOR% EQU 15 if %NODE_PATCH% GEQ 1 set "NODE_OK=1"
+)
+if %NODE_MAJOR% GTR 26 set "NODE_OK=1"
 exit /b 0
 
 :check_npm_version

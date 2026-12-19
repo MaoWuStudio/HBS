@@ -624,6 +624,38 @@ describe.runIf(process.platform === 'win32')('Windows launcher preinstall guard'
     expect(fs.readFileSync(path.join(root, 'called.txt'), 'utf8').trim()).toBe('ci')
   })
 
+  it('rejects vulnerable Node 26 releases below 26.15.1 in package manifests and launcher preflight', () => {
+    const expectedEngine = '^22.22.2 || ^24.15.0 || >=26.15.1'
+    for (const manifest of ['package.json', 'packages/harness-core/package.json', 'packages/frontend-api/package.json']) {
+      const parsed = JSON.parse(fs.readFileSync(path.join(repositoryRoot, manifest), 'utf8'))
+      expect(parsed.engines?.node, manifest).toBe(expectedEngine)
+    }
+    const lockPackages = JSON.parse(fs.readFileSync(path.join(repositoryRoot, 'package-lock.json'), 'utf8')).packages
+    for (const key of ['', 'packages/harness-core', 'packages/frontend-api']) {
+      expect(lockPackages[key]?.engines?.node, key || 'root').toBe(expectedEngine)
+    }
+
+    const runCheckWithNode = (nodeVersion) => {
+      fs.writeFileSync(
+        path.join(root, 'node.cmd'),
+        `@echo off\r\necho APP_VER=1.0.2\r\necho NODE_VER=${nodeVersion}\r\necho NODE_ARCH=x64\r\necho NPM_VER=11.0.0\r\nexit /b 0\r\n`,
+      )
+      return spawnSync(process.env.ComSpec, ['/d', '/c', 'launch.bat --check --no-pause'], {
+        cwd: root,
+        windowsHide: true,
+        encoding: 'utf8',
+      })
+    }
+
+    const vulnerable = runCheckWithNode('v26.15.0')
+    expect(vulnerable.stdout).toContain('Node.js   FAIL  v26.15.0')
+    expect(vulnerable.stdout).toContain('>=26.15.1')
+    expect(vulnerable.status).toBe(1)
+
+    const patched = runCheckWithNode('v26.15.1')
+    expect(patched.stdout).toContain('Node.js   OK    v26.15.1')
+  })
+
   it('blocks npm on an exclusive file handle without touching file contents or mtime', async () => {
     const file = path.join(root, 'node_modules/better-sqlite3/prebuilds/win32-x64/better_sqlite3.node')
     fs.mkdirSync(path.dirname(file), { recursive: true })

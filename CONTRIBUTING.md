@@ -8,7 +8,7 @@
 
 ## 环境与启动
 
-- 推荐使用 [.node-version](.node-version) 指定的 Node.js 和随附的 npm，与 CI 保持一致。根清单的兼容范围为 Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`、npm `>=10`。在对应操作系统的独立目录运行 `npm ci`，各系统分别安装 Electron 和原生依赖。
+- 推荐使用 [.node-version](.node-version) 指定的 Node.js 和随附的 npm，与 CI 保持一致。根清单的兼容范围为 Node.js `^22.22.2 || ^24.15.0 || >=26.15.1`、npm `>=10`。在对应操作系统的独立目录运行 `npm ci`，各系统分别安装 Electron 和原生依赖。
 - Windows 还需要 Rust stable（含 `rustfmt`）、VS Build Tools、CMake（`>= 3.20`）与 Ninja。
 - Linux 桌面预览以 x64、glibc 和 GTK 3 为目标。开发需要 Git、Python 3、C/C++ 编译器、Linux 开发头文件、Make、tar、xz、Electron 所需系统库和 Bubblewrap。可在 WSL2 的 Linux 文件系统开发，使用 WSLg 显示窗口或 Xvfb 做隔离测试。X11、Wayland 的可选依赖和授权方式见[桌面控制](docs/manual/zh-CN/使用帮助/插件与连接.md#linux-桌面控制)。密钥环不可用时，首次配置及渠道凭据页会显示提醒。
 - macOS 使用对应 CPU 架构的 Node.js 和 Xcode Command Line Tools。构建配置面向本机内部验证，未完成真实 Mac 验收。受限命令与桌面控制暂不可用。
