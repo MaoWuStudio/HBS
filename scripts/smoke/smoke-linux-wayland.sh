@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname -- "$0")/../.."
 mkdir -p .tmp/test-artifacts
 lab=$(mktemp -d "$PWD/.tmp/test-artifacts/wayland.XXXXXXXX")
-trap 'if [[ "$lab" == "$PWD/.tmp/test-artifacts/wayland."* && ! -L "$lab" ]]; then rm -rf -- "$lab"; fi' EXIT
+trap 'if [[ "$lab" == "$PWD/.tmp/test-artifacts/wayland."* && ! -L "$lab" ]]; then fusermount3 -uz "$lab/doc" 2>/dev/null || fusermount -uz "$lab/doc" 2>/dev/null || true; rm -rf -- "$lab"; fi' EXIT
 mkdir -p "$lab/.config/xdg-desktop-portal"
 printf '[preferred]\ndefault=gnome;gtk;\n' >"$lab/.config/xdg-desktop-portal/portals.conf"
 
