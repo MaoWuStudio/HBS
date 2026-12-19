@@ -38,6 +38,10 @@ jobs:
           npm ci --no-audit
           sudo chown root:root node_modules/electron/dist/chrome-sandbox
           sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo apparmor_parser -r
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile "hbs-dev-electron" "%s/node_modules/electron/dist/electron" flags=(unconfined) {\n  userns,\n}\n' "$PWD" | sudo apparmor_parser -r
+          bwrap --ro-bind / / --unshare-user --unshare-net true
+          zsh -fc 'autoload -Uz compaudit; dirs=($(compaudit 2>/dev/null || true)); if (( ${#dirs} )); then sudo chown -R root:root "${dirs[@]}"; sudo chmod -R 755 "${dirs[@]}"; fi'
           npm run ensure:native-runtime
           npm run build:workbench-plugins
       - name: Exercise the package and an isolated X11 fixture

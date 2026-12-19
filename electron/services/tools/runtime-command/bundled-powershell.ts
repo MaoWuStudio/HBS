@@ -62,7 +62,7 @@ export function resolveBundledWindowsPowerShellCandidates(
     const seen = new Set<string>(candidates.map(entry => entry.toLowerCase()))
     for (const rel of relativeRoots) {
       const candidate = path.win32.normalize(
-        path.resolve(moduleDir, rel, 'build', 'powershell', `win32-${arch}`, 'pwsh.exe'),
+        path.win32.resolve(moduleDir, rel, 'build', 'powershell', `win32-${arch}`, 'pwsh.exe'),
       )
       const key = candidate.toLowerCase()
       if (seen.has(key)) continue

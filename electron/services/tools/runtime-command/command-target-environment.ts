@@ -141,12 +141,12 @@ async function findGitSafeDirectoryRoot(start: string): Promise<string | undefin
   let current = canonicalStart
   while (true) {
     try {
-      await fs.access(path.win32.join(current, '.git'))
+      await fs.access(path.join(current, '.git'))
       return current
     } catch {
       // Existing repositories include linked worktrees whose .git is a file.
     }
-    const parent = path.win32.dirname(current)
+    const parent = path.dirname(current)
     if (parent === current) return canonicalStart
     current = parent
   }
