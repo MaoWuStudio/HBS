@@ -125,7 +125,9 @@ describe('terminal opening and directory switching', () => {
         await waitIdle(id)
         expect(current(id).hasRunCommand).toBe(true)
         await expect(request('changeDirectory', { id, directoryId: 'forged' })).rejects.toThrow('terminal_source_directory_unavailable')
+        const beforePartial = (await drain(id)).length
         await service.input(id, 'partial')
+        await expect.poll(async () => (await drain(id)).slice(beforePartial), { timeout: 15_000 }).toContain('partial')
         await expect(request('changeDirectory', { id, directoryId: 'original' })).rejects.toThrow('terminal_directory_change_requires_prompt')
         await service.input(id, '\x03'); await waitIdle(id)
         await service.close(id)
