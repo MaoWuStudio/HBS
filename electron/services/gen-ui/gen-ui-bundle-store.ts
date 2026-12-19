@@ -153,6 +153,33 @@ function assertAllowedExtension(relativePath: string): 'text' | 'binary' {
   throw new Error(`gen_ui_unsupported_file_extension:${relativePath}`)
 }
 
+const MODULE_SPECIFIER_RE = /(?:(?:\bimport|\bexport)\s+(?:[^"'`]*?\s+from\s+)?|\bimport\s*\(|\brequire\s*\()\s*["']([^"']+)["']/gu
+
+function assertOfflineSafeModuleSpecifiers(relativePath: string, text: string): void {
+  const virtualRoot = '/__hbs_draft__'
+  const importerPosixDir = path.posix.dirname(`${virtualRoot}/${relativePath}`)
+  for (const match of text.matchAll(MODULE_SPECIFIER_RE)) {
+    const spec = (match[1] ?? '').trim()
+    if (!spec) continue
+    if (spec.startsWith('\\\\') || spec.startsWith('//')) {
+      throw new Error(`gen_ui_external_network_resource_forbidden:${relativePath}: Network/UNC path "${spec}" is forbidden in offline Interactive Views.`)
+    }
+    if (/^[a-zA-Z]:[\\/]/u.test(spec) || spec.startsWith('/')) {
+      if (spec !== '/__hbs_kit__/ui-kit.js' && spec !== '/__hbs_kit__/ui-kit.css') {
+        throw new Error(`gen_ui_import_outside_draft_forbidden:${relativePath}: Absolute path "${spec}" is forbidden; use relative paths inside the draft directory.`)
+      }
+      continue
+    }
+    if (spec === '.' || spec === '..' || spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('.\\') || spec.startsWith('..\\')) {
+      const normalizedSpec = spec.replaceAll('\\', '/')
+      const resolved = path.posix.resolve(importerPosixDir, normalizedSpec)
+      if (resolved !== virtualRoot && !resolved.startsWith(`${virtualRoot}/`)) {
+        throw new Error(`gen_ui_import_outside_draft_forbidden:${relativePath}: Relative import "${spec}" escapes the isolated session UI draft directory.`)
+      }
+    }
+  }
+}
+
 function assertOfflineSafeText(relativePath: string, text: string): void {
   const ext = path.posix.extname(relativePath).toLowerCase()
   if (ext === '.html' || ext === '.htm') {
@@ -161,10 +188,14 @@ function assertOfflineSafeText(relativePath: string, text: string): void {
         `gen_ui_external_network_resource_forbidden:${relativePath}: External http(s) scripts, stylesheets, or frames are blocked by the offline sandbox CSP. Use /__hbs_kit__/ui-kit.css and /__hbs_kit__/ui-kit.js or bundle local assets.`,
       )
     }
-  } else if (ext === '.css' && EXTERNAL_CSS_IMPORT_RE.test(text)) {
-    throw new Error(
-      `gen_ui_external_network_resource_forbidden:${relativePath}: External @import URLs are blocked by the offline sandbox CSP.`,
-    )
+  } else if (ext === '.css') {
+    if (EXTERNAL_CSS_IMPORT_RE.test(text) || /@import\s+(?:url\(\s*)?["']?(?:\\\\|\/\/|\.\.\/)/iu.test(text)) {
+      throw new Error(
+        `gen_ui_external_network_resource_forbidden:${relativePath}: External or out-of-draft @import URLs are blocked by the offline sandbox.`,
+      )
+    }
+  } else if (ext === '.tsx' || ext === '.ts' || ext === '.jsx' || ext === '.js') {
+    assertOfflineSafeModuleSpecifiers(relativePath, text)
   }
 }
 

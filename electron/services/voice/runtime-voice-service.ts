@@ -2078,22 +2078,35 @@ export async function synthesizeSpeech(
       const rawFetch = restrictLoopbackFetch(credential.effectiveBaseUrl, transport)
       try {
         if (channel.channelId.startsWith('api_') || credential.endpoint.protocol === 'openai_compatible_relay' && isLocalModalityEndpoint(credential.effectiveBaseUrl)) {
-          const response = await rawFetch(credential.endpoint.baseUrl + '/audio/speech', {
-            method: 'POST', headers: { 'Content-Type': 'application/json', ...(credential.apiKey && { Authorization: 'Bearer ' + credential.apiKey }) },
-            body: JSON.stringify({ model: channelModel, input: spokenText, voice: request.voice || openaiVoice,
-              speed: request.speed ?? deps.speechHints?.speed, voiceProfileId: request.voiceProfileId, referenceText: request.referenceText,
-              referenceAudioPath: request.referenceAudioPath }), signal: deps.signal,
-          })
-          if (!response.ok) throw new VoiceUpstreamHttpError(response.status, 'voice_tts_upstream_http_error', 'HTTP ' + response.status)
-          if (response.headers.get('content-type')?.includes('application/json')) {
-            const data: unknown = await response.json()
-            if (!isRecord(data) || typeof data.audioBase64 !== 'string' || typeof data.mimeType !== 'string') throw new Error('语音响应无效。')
-            return { ok: true, provider:'openai',channelId:channel.channelId,model:channelModel,voice:request.voice || openaiVoice,
-              audioBase64:data.audioBase64, mimeType:data.mimeType,wordTimings:transcriptionDetails({words:data.wordTimings},'').words }
+          const isLocalTarget = isLocalModalityEndpoint(credential.effectiveBaseUrl)
+          let localReference: { absolutePath: string; dispose(): void | Promise<void> } | undefined
+          try {
+            if (isLocalTarget && !deps.referenceAudioFile && typeof request.referenceAudioPath === 'string') {
+              const { prepareVoiceReferenceAudio } = await import('./voice-reference-audio')
+              localReference = await prepareVoiceReferenceAudio(request.referenceAudioPath, sessionId, config, sessionMeta, deps.signal)
+            }
+            const localReferenceAudioPath = isLocalTarget
+              ? (deps.referenceAudioFile ?? localReference?.absolutePath)
+              : undefined
+            const response = await rawFetch(credential.endpoint.baseUrl + '/audio/speech', {
+              method: 'POST', headers: { 'Content-Type': 'application/json', ...(credential.apiKey && { Authorization: 'Bearer ' + credential.apiKey }) },
+              body: JSON.stringify({ model: channelModel, input: spokenText, voice: request.voice || openaiVoice,
+                speed: request.speed ?? deps.speechHints?.speed, voiceProfileId: request.voiceProfileId, referenceText: request.referenceText,
+                ...(localReferenceAudioPath ? { referenceAudioPath: localReferenceAudioPath } : {}) }), signal: deps.signal,
+            })
+            if (!response.ok) throw new VoiceUpstreamHttpError(response.status, 'voice_tts_upstream_http_error', 'HTTP ' + response.status)
+            if (response.headers.get('content-type')?.includes('application/json')) {
+              const data: unknown = await response.json()
+              if (!isRecord(data) || typeof data.audioBase64 !== 'string' || typeof data.mimeType !== 'string') throw new Error('语音响应无效。')
+              return { ok: true, provider:'openai',channelId:channel.channelId,model:channelModel,voice:request.voice || openaiVoice,
+                audioBase64:data.audioBase64, mimeType:data.mimeType,wordTimings:transcriptionDetails({words:data.wordTimings},'').words }
+            }
+            return { ok: true, audioBase64: Buffer.from(await response.arrayBuffer()).toString('base64'),
+              mimeType: response.headers.get('content-type') ?? 'audio/mpeg', provider: 'openai', channelId: channel.channelId,
+              model: channelModel, voice: request.voice || openaiVoice }
+          } finally {
+            await localReference?.dispose()
           }
-          return { ok: true, audioBase64: Buffer.from(await response.arrayBuffer()).toString('base64'),
-            mimeType: response.headers.get('content-type') ?? 'audio/mpeg', provider: 'openai', channelId: channel.channelId,
-            model: channelModel, voice: request.voice || openaiVoice }
         }
         if (channel.channelId === GOOGLE_VERTEX_PROVIDER_ID || channel.channelId === 'google') {
           const outcome = await synthesizeViaGoogleChannel({

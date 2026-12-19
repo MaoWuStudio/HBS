@@ -51,7 +51,11 @@ function resolveCanonicalTarget(requestedAbsolutePath: string): string {
       }
       const parent = path.dirname(cursor)
       if (parent === cursor) throw new Error('workspace_path_unresolvable')
-      unresolvedSegments.unshift(path.basename(cursor))
+      const leaf = path.basename(cursor)
+      if (process.platform === 'win32' && /[. ]$/u.test(leaf)) {
+        throw new Error('workspace_path_reparse_escape')
+      }
+      unresolvedSegments.unshift(leaf)
       cursor = parent
     }
   }

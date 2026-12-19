@@ -19,7 +19,12 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { insertComposerReference } from '@/features/chat/composer/composerInsertion'
 import { useWorkbenchStore } from '@/store'
 import { requestExtensionAppPopover } from './extensionAppPopoverRequest'
-import { openExtensionApp, openExtensionWorkbenchView } from './extensionWorkbenchViews'
+import {
+  bindActiveExtensionPageDocumentClose,
+  bindExtensionSurfaceDocumentClose,
+  openExtensionApp,
+  openExtensionWorkbenchView,
+} from './extensionWorkbenchViews'
 import { resolveDocumentsModelSelection } from '@/frontend-runtime/legacyDocumentsCapability'
 import type { HbsDocumentReference, HbsDocumentsMethods } from '@hongbaoshu/frontend-api/experimental'
 import { ArrowLeft, RotateCw } from 'lucide-react'
@@ -1256,6 +1261,7 @@ export function InstalledExtensionApp({ extensionId, appId, instanceId, sessionI
   const [document, setDocument] = useState<ExtensionAppDocument | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [reload, setReload] = useState(0)
+  const closeDocumentRef = useRef<(() => Promise<void>) | undefined>(undefined)
   const navigate = useNavigate()
   const appEntry = app?.entry
   const contextAccess = app?.capabilities?.contextPolicyV1
@@ -1304,7 +1310,13 @@ export function InstalledExtensionApp({ extensionId, appId, instanceId, sessionI
         if (result.ok) {
           if (!active) { await closeDocument(result.value); return }
           issued = result.value
-          if (result.value.capabilities?.documentsV1 || result.value.closeHandshake) onDocumentCloseReady?.(() => closeDocument(result.value))
+          if (result.value.capabilities?.documentsV1 || result.value.closeHandshake) {
+            const settle = () => closeDocument(result.value)
+            closeDocumentRef.current = settle
+            onDocumentCloseReady?.(settle)
+          } else {
+            closeDocumentRef.current = undefined
+          }
           setDocument(result.value)
         } else if (active) setError(result.error.message)
       } catch (failure) { if (active) setError(failure instanceof Error ? failure.message : '应用加载失败，请重试。') }
@@ -1313,12 +1325,22 @@ export function InstalledExtensionApp({ extensionId, appId, instanceId, sessionI
         if (documentsBindingId) await documentsCapability?.release(documentsBindingId).catch(() => undefined)
       }
     })()
-    return () => { active = false; onDocumentCloseReady?.(); if (issued) void closeDocument(issued).catch(() => undefined) }
+    return () => { active = false; closeDocumentRef.current = undefined; onDocumentCloseReady?.(); if (issued) void closeDocument(issued).catch(() => undefined) }
   }, [appEntry, appId, contextAccess, capability, documentsAccess, documentsCapability, extension?.enabled, extension?.installedAt, extension?.version, extension?.generation, extensionId, instance, reload, onDocumentCloseReady, popover, safeModeShortcut])
   const activeDocument = document && document.extensionId === extensionId && document.appId === appId ? document : null
   const initialContext = useMemo(() => openDocumentId ? { documentId: openDocumentId, ...(sourceNavigation ? { sourceNavigation } : {}) } : appContext, [openDocumentId, sourceNavigation, appContext])
+  const handleBackToChat = useCallback(() => {
+    if (closeDocumentRef.current) {
+      void closeDocumentRef.current().then(
+        () => navigate('/'),
+        failure => useWorkbenchStore.getState().addToast({ type: 'error', message: failure instanceof Error ? failure.message : String(failure) }),
+      )
+      return
+    }
+    navigate('/')
+  }, [navigate])
   return <section className="extension-app" data-screen-label="扩展应用" data-extension-instance={instance}>
-    {chrome && <header>{!embedded && <button type="button" aria-label="返回 Chat" onClick={() => navigate('/')}><ArrowLeft size={15} /></button>}
+    {chrome && <header>{!embedded && <button type="button" aria-label="返回 Chat" onClick={handleBackToChat}><ArrowLeft size={15} /></button>}
       <strong>{app?.title ?? '应用'}</strong><span>{scope ? scope.scope === 'draft' ? '新对话草稿' : scope.sessionTitle ?? '会话' : extension?.name}</span>
       <button type="button" aria-label="重新加载应用" onClick={async () => {
         if (document) {
@@ -1341,9 +1363,13 @@ export function InstalledExtensionApp({ extensionId, appId, instanceId, sessionI
 
 export function ExtensionAppView() {
   const { extensionId, appId } = useParams<{ extensionId: string; appId: string }>()
-  return <InstalledExtensionApp key={extensionId + ':' + appId} extensionId={extensionId} appId={appId} />
+  return <InstalledExtensionApp key={extensionId + ':' + appId} extensionId={extensionId} appId={appId} onDocumentCloseReady={bindActiveExtensionPageDocumentClose} />
 }
 
 export function ExtensionWorkbenchView({ instance }: { instance: ExtensionWorkbenchViewState }) {
-  return <InstalledExtensionApp {...instance} embedded />
+  const onDocumentCloseReady = useCallback(
+    (close?: () => Promise<void>) => bindExtensionSurfaceDocumentClose(`extension:${instance.instanceId}`, close),
+    [instance.instanceId],
+  )
+  return <InstalledExtensionApp {...instance} embedded onDocumentCloseReady={onDocumentCloseReady} />
 }

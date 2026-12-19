@@ -135,13 +135,17 @@ export function readModelDirectory(config: Pick<AppConfig, 'providers'>, onlyPro
         return [...(off ? ['off'] : []), ...capability.supportedTiers]
       })
       const thinkingTiers = tierSets[0]?.filter(tier => tierSets.every(tiers => tiers.includes(tier))) ?? []
+      const isKnownCloudModel = Boolean(
+        entry?.ollamaCloud
+        || (settings.localRuntime && /[-:]cloud$/iu.test(model.trim().replace(/:latest$/iu, ''))),
+      )
       rows.push({
-        provider, model, label: entry?.displayName ?? model, source: entry?.ollamaCloud ? 'remote' : source,
+        provider, model, label: entry?.displayName ?? model, source: isKnownCloudModel ? 'remote' : source,
         targetId: targetId(model),
         identity: fingerprint([provider, model, scopes, entry?.modelVersion, settings.modelProtocols?.[model], overrides,
           origins.filter(e => e.version && e.evidence !== 'observation').map(e => e.version).sort()]),
         capabilities: [...caps], thinkingTiers, ...decideModel(settings, model, issue),
-        ...((entry?.availability === 'stale' || entry?.ollamaCloud || entry && referenceOnly(entry) && !approvedReference(settings, model)) && { automatic: false }),
+        ...((entry?.availability === 'stale' || isKnownCloudModel || entry && referenceOnly(entry) && !approvedReference(settings, model)) && { automatic: false }),
         ...(entry?.maxOutputTokens !== undefined && { maxOutputTokens: entry.maxOutputTokens }),
         ...(entry?.contextWindow !== undefined && { contextWindow: entry.contextWindow }),
       })

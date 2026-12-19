@@ -113,24 +113,32 @@ function preserveProviderToolCallIdentity(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
-function normalizeCanonicalWorkdir(value: unknown): string | undefined {
+function hostPathApi(platform: NodeJS.Platform = process.platform) {
+  return platform === 'win32' ? path.win32 : path.posix
+}
+
+function normalizeCanonicalWorkdir(value: unknown, platform: NodeJS.Platform = process.platform): string | undefined {
   if (typeof value !== 'string' || !value || value.includes('\0')) return undefined
-  if (!path.win32.isAbsolute(value)) return undefined
-  return path.win32.normalize(value)
+  const api = hostPathApi(platform)
+  if (!api.isAbsolute(value)) return undefined
+  return api.normalize(value)
 }
 
-function sameHostPath(left: string, right: string): boolean {
-  return path.win32.normalize(left).toLocaleLowerCase()
-    === path.win32.normalize(right).toLocaleLowerCase()
+function sameHostPath(left: string, right: string, platform: NodeJS.Platform = process.platform): boolean {
+  const api = hostPathApi(platform)
+  return platform === 'win32'
+    ? api.normalize(left).toLocaleLowerCase() === api.normalize(right).toLocaleLowerCase()
+    : api.normalize(left) === api.normalize(right)
 }
 
-function isSameOrInsideHostPath(candidate: string, root: string): boolean {
-  if (sameHostPath(candidate, root)) return true
-  const relative = path.win32.relative(root, candidate)
+function isSameOrInsideHostPath(candidate: string, root: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (sameHostPath(candidate, root, platform)) return true
+  const api = hostPathApi(platform)
+  const relative = api.relative(api.normalize(root), api.normalize(candidate))
   return relative !== ''
     && relative !== '..'
-    && !relative.startsWith(`..${path.win32.sep}`)
-    && !path.win32.isAbsolute(relative)
+    && !relative.startsWith(`..${api.sep}`)
+    && !api.isAbsolute(relative)
 }
 
 function validTimestamp(value: unknown): value is string {
@@ -154,7 +162,7 @@ export function issueHbsNativeCommandApprovalConfirmation(input: Readonly<{
   const requestId = normalizeIdentity(input.requestId)
   const providerToolCallIdentity = preserveProviderToolCallIdentity(input.providerToolCallIdentity)
   const capabilityId = normalizeIdentity(input.capabilityId)
-  const canonicalWorkdir = normalizeCanonicalWorkdir(input.canonicalWorkdir)
+  const canonicalWorkdir = normalizeCanonicalWorkdir(input.canonicalWorkdir, input.permissionState.platform)
   const invocationDigest = capabilityId
     ? createHbsToolInvocationDigest(capabilityId, input.args)
     : null
@@ -215,12 +223,13 @@ export function issueHbsReviewerCommandApprovalConfirmation(input: Readonly<{
   expiresAtUptimeMs: number
 }>): Readonly<HbsReviewerCommandApprovalConfirmation> | null {
   if (!isIssuedHbsTurnPermissionState(input.permissionState)) return null
+  const platform = input.permissionState.platform
   const reviewFacts = input.reviewFacts as Readonly<HbsApprovalReviewFacts>
   const reviewerDecision = input.reviewerDecision as Readonly<HbsApprovalReviewerDecision>
   const requestId = normalizeIdentity(input.requestId)
   const providerToolCallIdentity = preserveProviderToolCallIdentity(input.providerToolCallIdentity)
   const capabilityId = normalizeIdentity(input.capabilityId)
-  const canonicalWorkdir = normalizeCanonicalWorkdir(input.canonicalWorkdir)
+  const canonicalWorkdir = normalizeCanonicalWorkdir(input.canonicalWorkdir, platform)
   const invocationDigest = capabilityId
     ? createHbsToolInvocationDigest(capabilityId, input.args)
     : null
@@ -257,9 +266,9 @@ export function issueHbsReviewerCommandApprovalConfirmation(input: Readonly<{
     || normalizedRequest.status !== 'normalized'
     || reviewFacts.command !== normalizedRequest.input.command
     || reviewFacts.justification !== normalizedRequest.input.justification
-    || !sameHostPath(reviewFacts.canonicalWorkdir, canonicalWorkdir)
+    || !sameHostPath(reviewFacts.canonicalWorkdir, canonicalWorkdir, platform)
     || reviewFacts.workdirOutsideWorkspace !== !input.permissionState.workspaceRoots.some(
-      (root) => isSameOrInsideHostPath(canonicalWorkdir, root),
+      (root) => isSameOrInsideHostPath(canonicalWorkdir, root, platform),
     )
     || reviewFacts.expiresAt !== expiresAt
     || !validTimestamp(confirmedAt)
@@ -320,7 +329,7 @@ export function issueHbsCommandApprovalGrant(input: Readonly<{
   const requestId = normalizeIdentity(input.requestId)
   const providerToolCallIdentity = preserveProviderToolCallIdentity(input.providerToolCallIdentity)
   const capabilityId = normalizeIdentity(input.capabilityId)
-  const canonicalWorkdir = normalizeCanonicalWorkdir(input.canonicalWorkdir)
+  const canonicalWorkdir = normalizeCanonicalWorkdir(input.canonicalWorkdir, input.permissionState.platform)
   const invocationDigest = capabilityId
     ? createHbsToolInvocationDigest(capabilityId, input.args)
     : null
@@ -355,7 +364,7 @@ export function issueHbsCommandApprovalGrant(input: Readonly<{
     || candidate.providerToolCallIdentity !== providerToolCallIdentity
     || candidate.capabilityId !== capabilityId
     || candidate.invocationDigest !== invocationDigest
-    || !sameHostPath(candidate.canonicalWorkdir, canonicalWorkdir)
+    || !sameHostPath(candidate.canonicalWorkdir, canonicalWorkdir, input.permissionState.platform)
   ) return null
   consumedNativeConfirmations.add(confirmation)
   const grant: HbsCommandApprovalGrant = Object.freeze({
@@ -405,7 +414,7 @@ export function consumeHbsCommandApprovalGrant(input: Readonly<{
   const candidate = grant as HbsCommandApprovalGrant
   const providerToolCallIdentity = preserveProviderToolCallIdentity(input.providerToolCallIdentity)
   const capabilityId = normalizeIdentity(input.capabilityId)
-  const canonicalWorkdir = normalizeCanonicalWorkdir(input.canonicalWorkdir)
+  const canonicalWorkdir = normalizeCanonicalWorkdir(input.canonicalWorkdir, input.permissionState.platform)
   const invocationDigest = capabilityId
     ? createHbsToolInvocationDigest(capabilityId, input.args)
     : null
@@ -424,7 +433,7 @@ export function consumeHbsCommandApprovalGrant(input: Readonly<{
     || candidate.providerToolCallIdentity !== providerToolCallIdentity
     || candidate.capabilityId !== capabilityId
     || candidate.invocationDigest !== invocationDigest
-    || !sameHostPath(candidate.canonicalWorkdir, canonicalWorkdir)
+    || !sameHostPath(candidate.canonicalWorkdir, canonicalWorkdir, input.permissionState.platform)
   ) return false
   consumedApprovalGrants.add(grant)
   return true

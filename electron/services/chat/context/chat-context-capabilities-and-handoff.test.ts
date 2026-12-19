@@ -850,6 +850,40 @@ describe('chat Environment capability projection', () => {
       }
     },
   )
+
+  it('blocks workspace-scoped stdio MCP inspection during chat discovery unless full-access local stdio is explicitly allowed', async () => {
+    const stdioAsset = Object.freeze({
+      ...asset,
+      id: 'ws-stdio',
+      transport: 'stdio' as const,
+      command: 'node',
+      args: ['./server.js'],
+      url: undefined,
+    })
+    mcpMocks.resolve.mockReturnValue({
+      asset: stdioAsset,
+      scope: 'workspace',
+      manifestPath: 'D:\\workspace\\.hongbaoshu\\mcp\\ws-stdio\\server.json',
+      contentHash: server.contentHash,
+      workspacePath: 'D:\\workspace',
+      processDefinitionDigest: `sha256:${'e'.repeat(64)}`,
+      environment,
+    })
+    await expect(discoverChatEnvironmentMcpCapabilities({
+      mountedAssets: [stdioAsset],
+      environment,
+      workspacePath: 'D:\\workspace',
+    })).resolves.toEqual([])
+    expect(mcpMocks.inspectStub).not.toHaveBeenCalled()
+
+    await expect(discoverChatEnvironmentMcpCapabilities({
+      mountedAssets: [stdioAsset],
+      environment,
+      workspacePath: 'D:\\workspace',
+      allowWorkspaceStdio: true,
+    })).resolves.toHaveLength(1)
+    expect(mcpMocks.inspectStub).toHaveBeenCalledTimes(1)
+  })
 })
 
 

@@ -2,7 +2,8 @@
 import { selectSessionById } from '@/store/sessionIndexSelectors'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, ChevronLeft, Square } from 'lucide-react'
-import type { Components } from 'react-markdown'
+import { defaultUrlTransform, type Components } from 'react-markdown'
+import { resolveSafeMarkdownImageSource } from '@/features/chat/attachments/markdownImageSource'
 import { isAgentExecutionActive, type AgentTask } from '@shared/agents/agentTasks'
 import type { ChatMessage } from '@shared/chat/workbenchMessageProtocol'
 import { getStudioProjectState, openStudioSurface } from '@/features/extensions/studioProjectSessionState'
@@ -437,7 +438,10 @@ export function AgentTaskDetails({
               />
             ) : !active && latestResult?.result ? (
               <div className="hbs-agent-result-fallback">
-                <MarkdownContent text={latestResult.result} />
+                <MarkdownContent
+                  text={latestResult.result}
+                  urlTransform={(url, key) => (key === 'src' ? resolveSafeMarkdownImageSource(url) ?? '' : defaultUrlTransform(url))}
+                />
               </div>
             ) : !active && loading ? (
               <p className="hbs-agent-empty">{t('prototype.agentTask.loading')}</p>

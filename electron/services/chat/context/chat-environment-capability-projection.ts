@@ -195,6 +195,7 @@ export function startChatEnvironmentMcpDiscovery(input: Readonly<{
   environment?: Readonly<HbsEnvironmentPermissionSnapshot>
   mountedAssets?: readonly McpServerAsset[]
   workspacePath?: string
+  allowWorkspaceStdio?: boolean
   signal?: AbortSignal
 }>) {
   const catalog: ChatEnvironmentMcpCatalog[] = []
@@ -212,6 +213,9 @@ export function startChatEnvironmentMcpDiscovery(input: Readonly<{
         environment: input.environment,
       })
       if (!binding.asset.enabled) continue
+      if (binding.scope === 'workspace' && binding.asset.transport !== 'http' && !input.allowWorkspaceStdio) {
+        throw new Error('mcp_workspace_process_sandbox_unavailable')
+      }
       // Only a Host-verified historical alias may share a component identity.
       // Same URL/command or package-authored metadata never merges independent servers.
       const browserComponent = binding.environment ? undefined

@@ -137,6 +137,15 @@ function formatEsbuildDiagnostics(
       return `- gen_ui_package_not_allowed: Package "${nodeModulesMatch[1]}" is not allowed in the offline Interactive View sandbox.`
     }
 
+    if (
+      locFullFile
+      && loc?.file !== '__hbs_gen_ui_bootstrap__.tsx'
+      && !loc?.file?.startsWith('<')
+      && !isWithinCanonicalRoot(canonicalDraftRoot, locFullFile)
+    ) {
+      return `- gen_ui_import_outside_draft_forbidden: Module escapes the isolated session UI draft directory.`
+    }
+
     const unresolved = msg.text.match(UNRESOLVED_SPEC_RE)
     const detailText = unresolved
       ? classifyResolutionErrorText(
@@ -259,6 +268,7 @@ function runSandboxedEsbuild(input: {
       legalComments: 'none',
       sourcemap: false,
       logLevel: 'silent',
+      tsconfigRaw: '{}',
       alias: buildAllowedVendorAlias(canonicalHostNodeModules),
       define: {
         'process.env.NODE_ENV': '"production"',

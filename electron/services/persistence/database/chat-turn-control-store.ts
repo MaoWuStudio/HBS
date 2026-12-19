@@ -315,7 +315,7 @@ export class ChatTurnControlStore {
       database.prepare(`INSERT INTO chat_turn_control (session_id, revision, document_json) VALUES (?, ?, ?)
         ON CONFLICT(session_id) DO UPDATE SET revision = excluded.revision, document_json = excluded.document_json`)
         .run(next.sessionId, next.revision, JSON.stringify(next))
-    })()
+    }).immediate()
     return next
   }
 

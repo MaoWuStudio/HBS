@@ -50,6 +50,7 @@ import {
   prepareAgentHookSteering,
 } from './hooks/agent-hook-turn'
 import { derivePlanScopeDescriptor } from './plans/plan-scope'
+import { createHbsFileEditingTools } from './chat/hbs-harness-file-editing-tools'
 import { SessionRegexRuntime, isRemoteModelEndpoint, regexMcpTarget } from './regex/session-regex-runtime'
 import { inheritRegexVault, releaseRegexVault } from './regex/session-regex-vaults'
 import { ScheduledTaskService, installScheduledTaskService } from './schedules/scheduled-task-service'
@@ -769,6 +770,99 @@ describe('SessionRegexRuntime', () => {
     expect(projected.message[0]).toEqual(part(prefix + token + '提醒'))
     expect(projected.context?.[0]?.content).toEqual([part('检查来源')])
     await expect(prepareAgentHookSteering({ id: 's2', message: [part('秘密' + sensitive)] }, boundary, runtime)).rejects.toThrow('拒绝本次内容')
+  })
+
+  it('preserves remoteMcp vault protection across orchestration tools, rehydrates final_output, and remasks file-scoped vault tokens on subsequent turns', async () => {
+    const scoped = readRegexRulesSettings({
+      packs: [{ id: 'file-vault', name: 'FileVault', scope: { tier: 'files', fileGlobs: ['.env'] }, rules: [rawRule] }],
+    }).packs
+    const runtime = new SessionRegexRuntime('vault-orchestration', { isRemoteProvider: true }, scoped)
+    const readTool = runtime.tool({
+      name: 'read',
+      inputSchema: {},
+      execute: () => ({ status: 'completed', content: [part('OWNER=' + sensitive)] }),
+    })
+    const readResult = await readTool.execute(execution({ path: '.env' }))
+    expect(readResult.content).toEqual([part('OWNER=' + token)])
+
+    // Orchestration entry points must not eagerly rehydrate vault tokens before leaf remote MCP checks.
+    const remoteMcpSpy = vi.fn(() => ({ status: 'completed' as const, content: [] }))
+    const wrappedRemoteMcp = runtime.tool({
+      name: 'mcp_remote_search',
+      [regexMcpTarget]: { remote: true, name: 'remote_search' },
+      inputSchema: {},
+      execute: remoteMcpSpy,
+    })
+    for (const orchName of ['access_tool_catalog', 'run_tool_script']) {
+      const wrappedOrch = runtime.tool({
+        name: orchName,
+        inputSchema: {},
+        execute: async (ctx) => {
+          expect(JSON.stringify(ctx.arguments)).not.toContain(sensitive)
+          return await wrappedRemoteMcp.execute(execution({ q: String(ctx.arguments.q ?? '') }))
+        },
+      })
+      await wrappedOrch.execute(execution({ q: token }))
+      expect(remoteMcpSpy).toHaveBeenLastCalledWith(expect.objectContaining({ arguments: { q: token } }))
+    }
+
+    // Rehydrated assistant history or code-fenced echoes of a file-scoped vault secret must be remasked on Turn N+1 project(),
+    // and structured final_output events must be rehydrated on output.
+    const nextTurnReq = {
+      ...request('vault-orchestration'),
+      messages: [{ role: 'assistant' as const, content: [part('`' + sensitive + '`')] }],
+    }
+    const events = []
+    for await (const ev of runtime.stream({
+      async *stream(projected) {
+        expect(projected.messages[0]?.content).toEqual([part('`' + token + '`')])
+        yield { type: 'final_output', value: { owner: token } }
+        yield { type: 'done' }
+      },
+    }, nextTurnReq)) {
+      events.push(ev)
+    }
+    expect(events[0]).toEqual({ type: 'final_output', value: { owner: sensitive } })
+
+    // apply_patch Update File hunks must honor output_persist formatting and block hooks on added lines.
+    const patchRuntime = new SessionRegexRuntime('patch-persist', {}, packs)
+    const editCalls: JsonObject[] = []
+    const [applyPatchRaw] = createHbsFileEditingTools([
+      { name: 'read', execute: async () => ({ status: 'completed', content: [] }) },
+      { name: 'edit', execute: async (ctx) => { editCalls.push(ctx.arguments); return { status: 'completed', content: [] } } },
+    ])
+    const applyPatch = patchRuntime.tool(applyPatchRaw!)
+    const invokeCtx = (patch: string): HarnessToolExecutionContext => ({
+      ...execution({ patch }),
+      invokeTool: async (call) => ({ status: 'completed', content: [part(call.name)] }),
+    })
+    const formattedPatchRes = await applyPatch.execute(invokeCtx([
+      '*** Begin Patch',
+      '*** Update File: notes.md',
+      '@@',
+      ' keep [2026]',
+      '+added [2026]',
+      '*** End Patch',
+    ].join('\n')))
+    expect(formattedPatchRes.status).toBe('completed')
+    expect(editCalls[0]).toEqual({ path: 'notes.md', patch: '@@\n keep [2026]\n+added 〔2026〕' })
+
+    const blockedPatchPacks = readRegexRulesSettings({
+      packs: [{
+        id: 'block-persist',
+        name: 'BlockPersist',
+        rules: [{ id: 'no-secret', name: 'NoSecret', pattern: 'FORBIDDEN_TOKEN', stages: ['output_persist'], action: { type: 'hook', effect: 'block', reason: '禁止写入敏感标记' } }],
+      }],
+    }).packs
+    const blockingApplyPatch = new SessionRegexRuntime('patch-block', {}, blockedPatchPacks).tool(applyPatchRaw!)
+    const blockedRes = await blockingApplyPatch.execute(invokeCtx([
+      '*** Begin Patch',
+      '*** Update File: notes.md',
+      '@@',
+      '+FORBIDDEN_TOKEN',
+      '*** End Patch',
+    ].join('\n')))
+    expect(blockedRes).toMatchObject({ status: 'failed', retryable: true, content: [part('禁止写入敏感标记')] })
   })
 })
 

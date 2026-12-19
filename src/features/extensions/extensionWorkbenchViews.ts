@@ -20,6 +20,42 @@ export function isExtensionWorkbenchSurface(surface: string | null | undefined):
   return surface?.startsWith('extension:') === true
 }
 
+const activeSurfaceClosers = new Map<ExtensionWorkbenchSurface, () => Promise<void>>()
+let activePageCloser: (() => Promise<void>) | undefined
+
+export function bindExtensionSurfaceDocumentClose(surface: ExtensionWorkbenchSurface, close?: () => Promise<void>): void {
+  if (close) activeSurfaceClosers.set(surface, close)
+  else activeSurfaceClosers.delete(surface)
+}
+
+export function bindActiveExtensionPageDocumentClose(close?: () => Promise<void>): void {
+  activePageCloser = close
+}
+
+export function runAfterExtensionPageClose(proceed: () => void): void {
+  if (!activePageCloser) {
+    proceed()
+    return
+  }
+  void activePageCloser().then(proceed, error => {
+    useWorkbenchStore.getState().addToast({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+  })
+}
+
+export function closeExtensionWorkbenchSurface(surface: ExtensionWorkbenchSurface, afterClose: () => void): void {
+  const closeDoc = activeSurfaceClosers.get(surface)
+  if (!closeDoc) {
+    afterClose()
+    return
+  }
+  void closeDoc().then(() => {
+    activeSurfaceClosers.delete(surface)
+    afterClose()
+  }, error => {
+    useWorkbenchStore.getState().addToast({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+  })
+}
+
 /** Presentation only. Host document grants remain the execution/data authority. */
 export function openExtensionWorkbenchView(
   extension: InstalledExtension,

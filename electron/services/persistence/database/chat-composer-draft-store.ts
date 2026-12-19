@@ -288,6 +288,6 @@ export class ChatComposerDraftStore {
       database.prepare('DELETE FROM chat_composer_draft_unrecovered_asset_refs WHERE draft_key = ?').run(sourceDraftKey)
       this.commit(request.key, { version: 1, textRevision: current.document.textRevision + 1, body: emptyComposerDraftBody() }, current.revision + 1, request.mutationId, [])
       return { ok: true, record: bound }
-    })()
+    }).immediate()
   }
 }

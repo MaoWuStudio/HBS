@@ -12,7 +12,7 @@ import { SELECTION_AI_RUNS_PATH } from '@shared/selection-ai/selectionAiPersiste
 import { buildWorkspaceResourceId } from './resources/resource-identity'
 import type { ResolvedToolExecutionPath, ToolExecutionContext } from '@shared/tools/toolExecutionContext'
 import { captureChatFileAttachmentAuthorized, getChatFileMetadataAuthorized, retainChatFileAttachmentAuthorized } from './files/chat-file-attachment'
-import { withCheckedHostReadableFile } from '../sandbox/filesystem/host-authorized-file-read'
+import { withCheckedHostReadableFile, withCheckedHostReadableFileAsync } from '../sandbox/filesystem/host-authorized-file-read'
 import { hostReadableFileRevision } from '../sandbox/filesystem/host-authorized-file-mutation'
 import type {
   FileEditorPreferences,
@@ -343,14 +343,11 @@ export class WorkspaceManager extends WorkspaceManagerRecoveryOperations {
     fullText = false,
     revision?: string,
   ): WorkspaceFileContent {
-    if (fullText || revision) {
-      const expectedIdentity = captureHostReadableFileIdentity({ context, target })
-      if (revision && hostReadableFileRevision(expectedIdentity) !== revision) throw new Error('workspace_file_revision_changed')
-      return withCheckedHostReadableFile({ context, target, expectedIdentity, read: ({ descriptor }) => this.readFileSnapshotFromDescriptor({
-        descriptor, absolutePath: target.absolutePath, relativePath: target.scopeRelativePath, fullText,
-      }).file })
-    }
-    return this.readFile(target.scopeRoot, target.scopeRelativePath)
+    const expectedIdentity = captureHostReadableFileIdentity({ context, target })
+    if (revision && hostReadableFileRevision(expectedIdentity) !== revision) throw new Error('workspace_file_revision_changed')
+    return withCheckedHostReadableFile({ context, target, expectedIdentity, read: ({ descriptor }) => this.readFileSnapshotFromDescriptor({
+      descriptor, absolutePath: target.absolutePath, relativePath: target.scopeRelativePath, fullText,
+    }).file })
   }
 
   getChatFileMetadataAuthorized(context: ToolExecutionContext, target: ResolvedToolExecutionPath) {
@@ -367,7 +364,18 @@ export class WorkspaceManager extends WorkspaceManagerRecoveryOperations {
     target: ResolvedToolExecutionPath,
     options?: { startLine?: number; maxLines?: number },
   ): Promise<WorkspaceTextFileWindow> {
-    return this.fileCodec.readTextFileWindow(target.scopeRoot, target.scopeRelativePath, options)
+    const expectedIdentity = captureHostReadableFileIdentity({ context, target })
+    return withCheckedHostReadableFileAsync({
+      context,
+      target,
+      expectedIdentity,
+      read: ({ descriptor }) => this.readTextFileWindowFromDescriptor({
+        descriptor,
+        absolutePath: target.absolutePath,
+        relativePath: target.scopeRelativePath,
+        options,
+      }),
+    })
   }
 
   /**
@@ -418,7 +426,19 @@ export class WorkspaceManager extends WorkspaceManagerRecoveryOperations {
     query: string,
     options?: { maxMatches?: number },
   ): Promise<WorkspaceTextSearchResult> {
-    return this.fileCodec.searchTextFile(target.scopeRoot, target.scopeRelativePath, query, options)
+    const expectedIdentity = captureHostReadableFileIdentity({ context, target })
+    return withCheckedHostReadableFileAsync({
+      context,
+      target,
+      expectedIdentity,
+      read: ({ descriptor }) => this.fileCodec.searchTextFileFromDescriptor({
+        descriptor,
+        absolutePath: target.absolutePath,
+        relativePath: target.scopeRelativePath,
+        query,
+        options,
+      }),
+    })
   }
 
   authorizeMediaSource(

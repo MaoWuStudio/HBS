@@ -346,6 +346,7 @@ export async function preparePluginPackage(input: {
     return {
       directory,
       origin,
+      mcpDeclarations: mcp,
       mcpSummary,
       manifest: loaded.manifest,
       diagnostics: loaded.diagnostics,

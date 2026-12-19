@@ -116,18 +116,25 @@ interface PendingApproval {
   userDecision?: RespondHbsToolApprovalInput['decision']
 }
 
-function sameHostPath(left: string, right: string): boolean {
-  return path.win32.normalize(left).toLocaleLowerCase()
-    === path.win32.normalize(right).toLocaleLowerCase()
+function hostPathApi(platform: NodeJS.Platform = process.platform) {
+  return platform === 'win32' ? path.win32 : path.posix
 }
 
-function isSameOrInsideHostPath(candidate: string, root: string): boolean {
-  if (sameHostPath(candidate, root)) return true
-  const relative = path.win32.relative(root, candidate)
+function sameHostPath(left: string, right: string, platform: NodeJS.Platform = process.platform): boolean {
+  const api = hostPathApi(platform)
+  return platform === 'win32'
+    ? api.normalize(left).toLocaleLowerCase() === api.normalize(right).toLocaleLowerCase()
+    : api.normalize(left) === api.normalize(right)
+}
+
+function isSameOrInsideHostPath(candidate: string, root: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (sameHostPath(candidate, root, platform)) return true
+  const api = hostPathApi(platform)
+  const relative = api.relative(api.normalize(root), api.normalize(candidate))
   return relative !== ''
     && relative !== '..'
-    && !relative.startsWith(`..${path.win32.sep}`)
-    && !path.win32.isAbsolute(relative)
+    && !relative.startsWith(`..${api.sep}`)
+    && !api.isAbsolute(relative)
 }
 
 function parentTurnDeniedReadPolicy(
@@ -143,8 +150,9 @@ function parentTurnDeniedReadPolicy(
     if (entry.path.type === 'glob_pattern') return [`glob:${entry.path.pattern}`]
     const special = entry.path.value
     if (special.kind === 'project_roots') {
+      const api = hostPathApi(state.platform)
       return state.workspaceRoots.map((root) => (
-        `path:${special.subpath ? path.win32.join(root, special.subpath) : root}`
+        `path:${special.subpath ? api.join(root, special.subpath) : root}`
       ))
     }
     if (special.kind === 'tmpdir') {
@@ -335,7 +343,7 @@ export class HbsToolApprovalCoordinator {
       command: input.command.command,
       canonicalWorkdir: input.canonicalWorkdir,
       workdirOutsideWorkspace: !input.permissionState.workspaceRoots.some((root) => (
-        isSameOrInsideHostPath(input.canonicalWorkdir, root)
+        isSameOrInsideHostPath(input.canonicalWorkdir, root, input.permissionState.platform)
       )),
       justification: userFacingJustification,
       activeProfileId: activeHbsEnvironmentProfileId(
@@ -686,7 +694,7 @@ export class HbsToolApprovalCoordinator {
     const sessionId = input.executionContext.sessionId?.trim()
     const workspaceRoot = input.executionContext.workspaceRoot
     const workdirInsideWorkspace = input.permissionState.workspaceRoots.some((root) => (
-      isSameOrInsideHostPath(input.canonicalWorkdir, root)
+      isSameOrInsideHostPath(input.canonicalWorkdir, root, input.permissionState.platform)
     ))
     const permissionRequestMatches = normalized.status === 'normalized' && (
       input.requestKind === 'exec_policy'
@@ -699,9 +707,9 @@ export class HbsToolApprovalCoordinator {
       || !sessionId
       || sessionId !== input.permissionState.sessionId
       || !workspaceRoot
-      || !sameHostPath(workspaceRoot, input.permissionState.workspaceRoot)
-      || !path.win32.isAbsolute(input.canonicalWorkdir)
-      || !sameHostPath(input.canonicalWorkdir, input.command.workdir ?? '')
+      || !sameHostPath(workspaceRoot, input.permissionState.workspaceRoot, input.permissionState.platform)
+      || !hostPathApi(input.permissionState.platform).isAbsolute(input.canonicalWorkdir)
+      || !sameHostPath(input.canonicalWorkdir, input.command.workdir ?? '', input.permissionState.platform)
       || input.workdirInsideWorkspace !== workdirInsideWorkspace
       || input.command.command !== normalized.input.command
       || input.command.justification !== normalized.input.justification

@@ -1396,4 +1396,61 @@ describe('installed application bridge', () => {
       window.removeEventListener('hbs:browser-companion-open', companionSpy)
     }
   })
+
+  it('awaits extensionsCloseAppDocument while the iframe is still mounted before navigating back to Chat on closeHandshake apps', async () => {
+    const document: ExtensionAppDocument = {
+      extensionId: 'installed-a',
+      appId: 'notes',
+      title: 'Notes',
+      url: 'hbs-extension://close-handshake/.hbs-app/page',
+      srcDoc: '<p>Notes</p>',
+      closeHandshake: true,
+    }
+    const snapshot: ExtensionsSnapshot = {
+      extensions: [{
+        id: 'installed-a', packageId: 'installed.a', name: 'Notes', version: '1.0.0', generation: 1,
+        enabled: true, source: 'local', installedAt: '2026-01-01T00:00:00.000Z',
+        settings: {}, bundledCapabilities: { skills: false, mcp: false },
+        contributes: { apps: [{ id: 'notes', title: 'Notes', entry: 'index.html' }], actions: [], settings: [], themes: [] },
+      }],
+    }
+    let resolveClose!: () => void
+    let iframeMountedDuringClose = false
+    const closeSpy = vi.fn(() => {
+      iframeMountedDuringClose = container.querySelector('iframe') !== null
+      return new Promise<void>((resolve) => { resolveClose = resolve })
+    })
+    Object.defineProperty(window, 'workbench', {
+      configurable: true,
+      value: {
+        extensionsReadAppState: read,
+        extensionsWriteAppState: write,
+        extensionsReadAppDocument: vi.fn().mockResolvedValue({ ok: true, value: document }),
+        extensionsCloseAppDocument: closeSpy,
+        extensionsList: async () => ({ ok: true, value: snapshot }),
+        onExtensionsChanged: () => () => {},
+      },
+    })
+    await act(async () => root.render(
+      <MemoryRouter initialEntries={['/apps/installed-a/notes']}>
+        <ExtensionRegistryProvider>
+          <Routes>
+            <Route path="/" element={<div data-testid="chat-home">Chat</div>} />
+            <Route path="/apps/:extensionId/:appId" element={<ExtensionAppView />} />
+          </Routes>
+        </ExtensionRegistryProvider>
+      </MemoryRouter>,
+    ))
+    expect(container.querySelector('iframe')).not.toBeNull()
+    const backBtn = container.querySelector('button[aria-label="返回 Chat"]') as HTMLButtonElement
+    expect(backBtn).not.toBeNull()
+
+    await act(async () => { backBtn.click() })
+    expect(closeSpy).toHaveBeenCalledTimes(1)
+    expect(iframeMountedDuringClose).toBe(true)
+    expect(container.querySelector('iframe')).not.toBeNull()
+
+    await act(async () => { resolveClose() })
+    expect(container.querySelector('[data-testid="chat-home"]')).not.toBeNull()
+  })
 })

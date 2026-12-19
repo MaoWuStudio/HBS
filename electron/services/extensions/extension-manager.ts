@@ -1828,6 +1828,7 @@ export class ExtensionManager {
       const current = this.requireInstalled(await this.registry.read(), installationId)
       if (!isDeepStrictEqual(current, item)) throw new Error('plugin_installation_changed_during_verification')
       return { installation, integrity, fileCount: observed.files.length, identity: { id: item.id, enabled: item.enabled, generation: item.generation, contentDigest: item.contentDigest },
+        ...(!unavailable ? { mcpDeclarations: readStoredMcp(item.mcp).mcp?.declarations ?? {} } : {}),
         ...(skills?.status === 'fulfilled' ? { skills: skills.value } : {}),
         ...(mcp?.status === 'fulfilled' ? { mcp: mcp.value } : {}),
       }

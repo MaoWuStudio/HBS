@@ -993,46 +993,65 @@ function* checkedWritableDescriptorTransactionUnchecked(input: CheckedWritableDe
       if (linked) fs.unlinkSync(stagingPath)
     }
     committed = true
-    const committedStats = fs.lstatSync(current.absolutePath, { bigint: true })
-    const committedIdentity = assertSupportedObject(
-      committedStats,
-      current.absolutePath,
-      ['file'],
-      requireSingleLink(input.context),
-    )
-    const postRenameDescriptorIdentity = assertSupportedObject(
-      fs.fstatSync(descriptor, { bigint: true }),
-      current.absolutePath,
-      ['file'],
-      requireSingleLink(input.context),
-    )
-    // MoveFileEx may preserve the replaced destination's creation timestamp
-    // on Windows. The volume/file ID must remain the staging object, and the
-    // post-rename descriptor and pathname must agree on the complete state.
-    if (!sameKernelFileId(stagingIdentity, postRenameDescriptorIdentity)) {
-      throw createMutationGuardError(
-        'host_authorized_commit_staging_changed',
-        `Host-authorized staging object changed during commit: ${current.absolutePath}`,
-        'Staging object identity changed during commit.',
+    let verified = false
+    try {
+      const committedStats = fs.lstatSync(current.absolutePath, { bigint: true })
+      const committedIdentity = assertSupportedObject(
+        committedStats,
+        current.absolutePath,
+        ['file'],
+        requireSingleLink(input.context),
       )
-    }
-    assertIdentity(postRenameDescriptorIdentity, committedIdentity, current.absolutePath, true)
-    if (
-      desiredPosixPermissionMode !== null
-      && (committedStats.mode & POSIX_ALL_MODE_BITS_MASK) !== BigInt(desiredPosixPermissionMode)
-    ) {
-      throw createMutationGuardError(
-        'host_authorized_commit_mode_mismatch',
-        `Host-authorized committed file mode did not match expected permissions: ${current.absolutePath}`,
-        'Committed file permissions did not match the authorized mode.',
+      const postRenameDescriptorIdentity = assertSupportedObject(
+        fs.fstatSync(descriptor, { bigint: true }),
+        current.absolutePath,
+        ['file'],
+        requireSingleLink(input.context),
       )
-    }
-    revalidateResolvedToolExecutionMutationPath(input.context, current, 'write')
-    assertDirectoryIdentity(parentPath, parentIdentity)
-    return {
-      created: !input.expectedIdentity,
-      byteLength: Number(committedIdentity.byteLength),
-      committedIdentity,
+      // MoveFileEx may preserve the replaced destination's creation timestamp
+      // on Windows. The volume/file ID must remain the staging object, and the
+      // post-rename descriptor and pathname must agree on the complete state.
+      if (!sameKernelFileId(stagingIdentity, postRenameDescriptorIdentity)) {
+        throw createMutationGuardError(
+          'host_authorized_commit_staging_changed',
+          `Host-authorized staging object changed during commit: ${current.absolutePath}`,
+          'Staging object identity changed during commit.',
+        )
+      }
+      assertIdentity(postRenameDescriptorIdentity, committedIdentity, current.absolutePath, true)
+      if (
+        desiredPosixPermissionMode !== null
+        && (committedStats.mode & POSIX_ALL_MODE_BITS_MASK) !== BigInt(desiredPosixPermissionMode)
+      ) {
+        throw createMutationGuardError(
+          'host_authorized_commit_mode_mismatch',
+          `Host-authorized committed file mode did not match expected permissions: ${current.absolutePath}`,
+          'Committed file permissions did not match the authorized mode.',
+        )
+      }
+      revalidateResolvedToolExecutionMutationPath(input.context, current, 'write')
+      assertDirectoryIdentity(parentPath, parentIdentity)
+      verified = true
+      return {
+        created: !input.expectedIdentity,
+        byteLength: Number(committedIdentity.byteLength),
+        committedIdentity,
+      }
+    } finally {
+      if (!verified && !input.expectedIdentity) {
+        try {
+          const candidatePath = process.platform === 'win32'
+            ? current.absolutePath.replace(/[. ]+$/u, '')
+            : current.absolutePath
+          const stats = fs.lstatSync(candidatePath, { bigint: true })
+          const candidateIdentity = assertSupportedObject(stats, candidatePath, ['file'], false)
+          if (sameKernelFileId(stagingIdentity, candidateIdentity)) {
+            fs.unlinkSync(candidatePath)
+          }
+        } catch {
+          // Best-effort cleanup when a newly linked path fails post-commit revalidation.
+        }
+      }
     }
   } finally {
     if (!committed && process.platform !== 'win32') {
