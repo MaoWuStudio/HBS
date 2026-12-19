@@ -818,6 +818,17 @@ describe('Harness session codecs', () => {
     reversedPages.messages[0].content[2].slice = { pages: { startPage: 6, endPage: 2 } }
     expect(() => decodeHarnessSessionSnapshot(reversedPages)).toThrow('must be greater than or equal to startPage')
 
+    const autoVideo = structuredClone(snapshot)
+    autoVideo.messages[2].content[1].slice = { video: { processing: 'auto' } }
+    expect(decodeHarnessSessionSnapshot(autoVideo).messages[2]?.content[1]).toMatchObject({
+      type: 'file',
+      slice: { video: { processing: 'auto' } },
+    })
+
+    const invalidProcessing = structuredClone(snapshot)
+    invalidProcessing.messages[2].content[1].slice = { video: { processing: 'dynamic' } }
+    expect(() => decodeHarnessSessionSnapshot(invalidProcessing)).toThrow('video.processing is invalid')
+
     const invalidFps = structuredClone(snapshot)
     invalidFps.messages[2].content[1].slice = { video: { fps: 0 } }
     expect(() => decodeHarnessSessionSnapshot(invalidFps)).toThrow('must be in (0, 24]')

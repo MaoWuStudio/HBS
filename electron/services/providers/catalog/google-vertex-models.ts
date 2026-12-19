@@ -15,6 +15,7 @@ import { createModelCatalogRequestSignal, type ModelCatalogRequestOptions } from
 // keys support Model APIs, while ListPublisherModels rejects them with HTTP 401.
 // Sources: docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/*.
 const REFERENCE_MODELS = [
+  { id: 'google/gemini-helium', displayName: 'Gemini Helium' },
   { id: 'google/gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen' },
   { id: 'google/gemini-4-neon', displayName: 'Gemini 4 Neon' },
   { id: 'google/gemini-4-argon', displayName: 'Gemini 4 Argon' },

@@ -3,12 +3,15 @@ import { describe, expect, it } from 'vitest'
 
 import {
   describeGoogleReasoningCapability,
+  isGeminiHeliumModel,
   isGoogleAlwaysOnThinkingModel,
   isGoogleNonThinkingLegacyModel,
+  resolveGoogleHostedSearchModelSupport,
   resolveGoogleThinkingLevel,
   resolveGoogleThinkingLevelFromBudget,
   shouldOmitGoogleTemperature,
   supportsGeminiCatalogThinking,
+  supportsGeminiWriteControl,
   supportsGoogleMinimalThinkingLevel,
 } from '../providers/capabilities/google'
 import { fingerprintProviderEndpoint } from '../providers/modelCapabilities'
@@ -263,6 +266,9 @@ describe('reasoning runtime capability and tier resolution', () => {
     })
 
     it.each([
+      ['google', 'gemini-helium'],
+      ['google', 'models/gemini-helium'],
+      ['google-vertex', 'google/gemini-helium'],
       ['google', 'gemini-4-neon'],
       ['google', 'models/gemini-4-neon'],
       ['google-vertex', 'google/gemini-4-neon'],
@@ -338,6 +344,20 @@ describe('reasoning runtime capability and tier resolution', () => {
 
       expect(shouldOmitGoogleTemperature('google', 'gemini-4-hydrogen')).toBe(true)
       expect(shouldOmitGoogleTemperature('google-vertex', 'google/gemini-4-argon')).toBe(true)
+      expect(isGeminiHeliumModel('google/gemini-helium')).toBe(true)
+      expect(supportsGeminiCatalogThinking('gemini-helium')).toBe(true)
+      expect(isGoogleAlwaysOnThinkingModel('gemini-helium')).toBe(true)
+      expect(supportsGoogleMinimalThinkingLevel('gemini-helium')).toBe(true)
+      expect(resolveGoogleThinkingLevel('minimal', 'gemini-helium')).toBe('minimal')
+      expect(resolveGoogleThinkingLevel('xhigh', 'gemini-helium')).toBe('xhigh')
+      expect(resolveGoogleThinkingLevelFromBudget(256, 'gemini-helium')).toBe('minimal')
+      expect(resolveGoogleThinkingLevelFromBudget(32768, 'gemini-helium')).toBe('xhigh')
+      expect(shouldOmitGoogleTemperature('google', 'gemini-helium')).toBe(true)
+      expect(shouldOmitGoogleTemperature('google-vertex', 'google/gemini-helium')).toBe(true)
+      expect(supportsGeminiWriteControl('gemini-helium')).toBe(true)
+      expect(supportsGeminiWriteControl('models/gemini-helium')).toBe(true)
+      expect(resolveGoogleHostedSearchModelSupport('gemini-helium', 'google').support).toBe('supported')
+      expect(resolveGoogleHostedSearchModelSupport('google/gemini-helium', 'google-vertex').support).toBe('supported')
       expect(shouldOmitGoogleTemperature('google', 'gemini-nano-banana-2.1')).toBe(true)
       expect(shouldOmitGoogleTemperature('google', 'gemini-3.8-flash')).toBe(true)
       expect(shouldOmitGoogleTemperature('google', 'gemini-2.5-flash')).toBe(false)

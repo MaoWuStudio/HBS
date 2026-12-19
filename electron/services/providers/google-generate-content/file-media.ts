@@ -182,7 +182,13 @@ function projectSliceMetadata(
     : undefined
 
   const mediaProcessing: GeminiMediaProcessing | undefined = normalized.video?.processing
-    ? (normalized.video.processing === 'agentic' ? 'AGENTIC' : 'STATIC')
+    ? (
+        normalized.video.processing === 'auto'
+          ? 'AUTO'
+          : normalized.video.processing === 'agentic'
+            ? 'AGENTIC'
+            : 'STATIC'
+      )
     : undefined
 
   return {
@@ -224,6 +230,7 @@ export function projectGoogleHarnessFilePart(
     isVertex: boolean
     supportsPerPartResolution: boolean
     supportsSlicing: boolean
+    defaultAutoVideoProcessing?: boolean
   }>,
 ): GeminiPart {
   const rawName = typeof part.name === 'string' && part.name.trim() ? part.name.trim() : undefined
@@ -242,6 +249,13 @@ export function projectGoogleHarnessFilePart(
     path,
     options.supportsSlicing,
   )
+  const resolvedSliceFields = classified.category === 'video'
+    && options.defaultAutoVideoProcessing
+    && options.supportsSlicing
+    && !sliceFields.videoMetadata
+    && !sliceFields.mediaProcessing
+    ? { ...sliceFields, mediaProcessing: 'AUTO' as const }
+    : sliceFields
   const mediaResolution = projectFileMediaResolution(
     part.detail,
     classified.category,
@@ -261,7 +275,7 @@ export function projectGoogleHarnessFilePart(
     return Object.freeze({
       inlineData,
       ...(mediaResolution ? { mediaResolution } : {}),
-      ...sliceFields,
+      ...resolvedSliceFields,
     })
   }
 
@@ -283,7 +297,7 @@ export function projectGoogleHarnessFilePart(
     return Object.freeze({
       fileData,
       ...(mediaResolution ? { mediaResolution } : {}),
-      ...sliceFields,
+      ...resolvedSliceFields,
     })
   }
 

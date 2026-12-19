@@ -30,7 +30,7 @@ const operations = ['chat', 'live', 'stt-stream', 'stt', 'tts', 'image', 'image-
 // A release track is only comparable inside one channel and purpose. The wire ID
 // survives intact. Neither a common family nor the presence of a date implies an alias.
 export function catalogProduct(provider: string, row: Model, operation?: typeof operations[number]) {
-  const id = row.id.toLowerCase().replace(/^models\//u, '')
+  const id = row.id.toLowerCase().replace(provider === 'google-vertex' ? /^google\//u : /^models\//u, '')
   const chat = isChatCatalogModel(row)
   const purpose = operation ?? (chat ? 'chat' : (['live', 'stt-stream', 'stt', 'tts', 'image', 'video', 'model3d'] as const)
     .find(kind => row.capabilities?.includes(kind)))
@@ -105,7 +105,7 @@ function currentIds(provider: string, models: readonly Model[], direct: boolean)
     const supplied = byPurpose.get(product.purpose)!
     supplied.add(product.stem)
     if (/^gpt-(?:luna|terra|sol|astra)$/u.test(product.stem)) supplied.add('modern-gpt')
-    if (/^gemini-(?:carbon|argon|neon|hydrogen)$/u.test(product.stem)) supplied.add('modern-gemini')
+    if (/^gemini-(?:carbon|argon|neon|hydrogen|helium)$/u.test(product.stem)) supplied.add('modern-gemini')
     if (/^gpt-image-(?:flare|sunburst)$/u.test(product.stem)) supplied.add('image-variants')
   }
   const winners = new Map<string, typeof rows[number]>()

@@ -55,8 +55,8 @@ function selectTracks(args: JsonObject, category: 'audio' | 'video', probe?: Awa
   if (probe && !probe.hasAudio && Array.isArray(layers) && (layers.includes('audio') || layers.includes('transcript'))) {
     throw new Error('This video has no audio track.')
   }
-  if (args.processing === 'agentic' && (layers !== undefined || args.start_sec !== undefined || args.end_sec !== undefined || args.fps !== undefined)) {
-    throw new Error('Use agentic only with a whole video, without start_sec, end_sec, fps, tracks or content_layers.')
+  if ((args.processing === 'auto' || args.processing === 'agentic') && (layers !== undefined || args.start_sec !== undefined || args.end_sec !== undefined || args.fps !== undefined)) {
+    throw new Error(`Use ${args.processing} only with a whole video, without start_sec, end_sec, fps, tracks or content_layers.`)
   }
   if (args.fps !== undefined && Array.isArray(layers) && !layers.includes('frames')) throw new Error('fps requires video frames.')
   return parseGoogleMultimodalSliceInput({

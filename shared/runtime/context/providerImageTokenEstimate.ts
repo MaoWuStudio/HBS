@@ -162,6 +162,17 @@ const PROVIDER_IMAGE_TOKEN_RULES: readonly ProviderImageTokenRule[] = Object.fre
     confidence: 'approximate',
   }),
   Object.freeze({
+    providers: Object.freeze(['google', 'google-vertex']),
+    models: Object.freeze({ kind: 'family', value: 'gemini-helium' }),
+    policy: Object.freeze({
+      kind: 'resolution_tier',
+      tokens: GEMINI_MEDIA_RESOLUTION_IMAGE_TOKENS,
+      defaultResolution: 'high',
+    }),
+    source: 'provider_documented_rule',
+    confidence: 'approximate',
+  }),
+  Object.freeze({
     providers: Object.freeze(['openai', 'openai-codex']),
     models: Object.freeze({ kind: 'family', value: 'gpt-6' }),
     policy: Object.freeze({

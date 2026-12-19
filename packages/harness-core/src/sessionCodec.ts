@@ -43,7 +43,7 @@ const IMAGE_DETAILS = new Set(['auto', 'low', 'high', 'original'])
 const DOCUMENT_CONTENT_LAYERS = new Set<HarnessDocumentContentLayer>(['page_image', 'page_text'])
 const SPREADSHEET_CONTENT_LAYERS = new Set<HarnessSpreadsheetContentLayer>(['data', 'formulas', 'visual'])
 const VIDEO_CONTENT_LAYERS = new Set<HarnessVideoContentLayer>(['frames', 'audio', 'transcript'])
-const VIDEO_PROCESSING_MODES = new Set<HarnessVideoProcessingMode>(['static', 'agentic'])
+const VIDEO_PROCESSING_MODES = new Set<HarnessVideoProcessingMode>(['auto', 'static', 'agentic'])
 const TOOL_RESULT_STATUSES = new Set([
   'completed',
   'failed',

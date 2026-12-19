@@ -563,8 +563,9 @@ describe('Google Vertex catalog projection and model catalog request lifetime', 
     })
   }
 
-  it.each(['hydrogen', 'neon', 'carbon', 'argon'])('arms native compaction from trusted Gemini 4 %s metadata before discovery', name => {
-    const id = `gemini-4-${name}`
+  it.each(['helium', 'hydrogen', 'neon', 'carbon', 'argon'])('arms native compaction from trusted Gemini 4 / Helium (%s) metadata before discovery', async name => {
+    const id = name === 'helium' ? 'gemini-helium' : `gemini-4-${name}`
+    const page = name === 'helium' ? 'helium' : `4-${name}`
     const fetcher = createOfflineModelFetcher()
     const [model] = fetcher.projectProviderCatalog('google-vertex', { baseUrl: vertexBaseUrl }, [{
       id: `google/${id}`, displayName: id, provider: 'google', supportsThinking: true, contextWindowStatus: 'unknown',
@@ -576,7 +577,7 @@ describe('Google Vertex catalog projection and model catalog request lifetime', 
       maxOutputTokens: 65_536,
       contextWindowStatus: 'known',
       contextWindowSource: 'provider_catalog',
-      catalogSourceUrl: `https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-${name}`,
+      catalogSourceUrl: `https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/${page}`,
     })
     for (const modelId of [id, `google/${id}`]) {
       const executionRoute = resolveExecutionRoute({ backendType: 'native_agent', apiProvider: 'google-vertex', model: modelId })!
@@ -591,6 +592,21 @@ describe('Google Vertex catalog projection and model catalog request lifetime', 
       modelId: id,
       canonicalBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     })).toMatchObject({ status: 'known', baseTokens: 1_048_576, tokens: 996_147, autoCompactTriggerTokens: 943_718, source: 'provider_catalog' })
+
+    if (name === 'helium') {
+      vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
+        models: [{ name: 'models/gemini-helium', supportedGenerationMethods: ['generateContent'], inputTokenLimit: 1_048_576, outputTokenLimit: 65_536 }],
+      })))
+      const [studioHelium] = await fetcher.fetchProviderCatalog('google', { apiKey: 'fixture' })
+      expect(studioHelium).toMatchObject({
+        id: 'gemini-helium',
+        supportsThinking: true,
+        advertisedContextWindow: 1_048_576,
+        contextWindow: 996_147,
+        autoCompactTriggerTokens: 943_718,
+        maxOutputTokens: 65_536,
+      })
+    }
   })
 
   it('projects documented Vertex input/output token limits and display names onto Gemini 4, Gemini 3, and TTS models while excluding relays', () => {

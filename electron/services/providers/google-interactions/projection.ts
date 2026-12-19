@@ -82,8 +82,8 @@ function projectMediaProcessing(
   }
   if (type === 'video' && !hasDoc && !hasAudio) {
     if (part.videoMetadata) {
-      if (part.mediaProcessing === 'AGENTIC') return null
-      // Cloud Interactions static video processing options support Hydrogen, Neon, and Carbon, not Argon.
+      if (part.mediaProcessing === 'AGENTIC' || part.mediaProcessing === 'AUTO') return null
+      // Cloud Interactions static video processing options support Helium, Hydrogen, Neon, and Carbon, not Argon.
       if (normalizeCanonicalModelSlug(modelId) === 'gemini-4-argon') return null
       return {
         type: 'static',

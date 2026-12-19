@@ -2,6 +2,7 @@
 import { createExternalContextCursor, partitionHarnessExternalContext } from '../protocol/external-context-placement'
 import { assertObjectJsonSchema, type HarnessModelRequest } from '@hongbaoshu/harness-core'
 import {
+  isGeminiHeliumModel,
   isGoogleAlwaysOnThinkingModel,
   isGoogleNonThinkingLegacyModel,
   isGoogleThinkingBudgetModel,
@@ -127,13 +128,14 @@ export function createGoogleGenerateContentWireRequest(
   const model = endpoint.model
   const scope = googleContinuationScope(config, request.modelId)
   const interactionsScope = googleInteractionsContinuationScope(config, endpoint.canonicalEndpoint, endpoint.model)
-  // Gemini 3+ & Gemini 4+ support native file slicing and multimodal functionResponse.parts.
+  // Gemini 3+, Gemini 4+, and Gemini Helium support native file slicing and multimodal functionResponse.parts.
   const nativeFileSupport = supportsGoogleNativeFileSlicing(model)
   const multimodalFunctionResponse = nativeFileSupport
   const partOptions: GooglePartProjectionOptions = {
     isVertex: endpoint.isVertex,
     supportsPerPartResolution: nativeFileSupport,
     supportsSlicing: nativeFileSupport,
+    defaultAutoVideoProcessing: isGeminiHeliumModel(model),
   }
   const systemInstruction = projectSystemInstruction(request)
   const partitionedContext = partitionHarnessExternalContext(request.context, request.messageTimeline, request)

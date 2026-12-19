@@ -847,7 +847,7 @@ export function classifyModalityModelCapabilities(
     && !capabilities.has('video')
     && !capabilities.has('tts')
     && !capabilities.has('live')
-    && /^gemini-(?:[4-9]|\d{2,})(?:\.\d+)?-[a-z0-9.-]+$/iu.test(bare)
+    && /^gemini-(?:helium(?:-[a-z0-9.-]+)?|(?:[4-9]|\d{2,})(?:\.\d+)?-[a-z0-9.-]+)$/iu.test(bare)
     && (input.inputModalities === undefined || input.inputModalities.some((item) => item.toLowerCase() === 'audio'))
   ) {
     capabilities.add('stt')

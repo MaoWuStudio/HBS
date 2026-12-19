@@ -76,6 +76,7 @@ function extractModelVersionTuple(id: string): readonly [number, number] {
   if (geminiOmni) return parseVersionTuple(geminiOmni[1], geminiOmni[2])
   const geminiTranscribeNamed = /^gemini-transcribe(?:[-_]live)?-(\d+)(?:\.(\d+))?(?:[-_]|$)/u.exec(lower)
   if (geminiTranscribeNamed) return parseVersionTuple(geminiTranscribeNamed[1], geminiTranscribeNamed[2])
+  if (/^gemini-helium(?:[-_.]|$)/u.test(lower)) return [4, 0]
   const gemini = /^gemini-(\d+)(?:\.(\d+))?(?:[-_]|$)/u.exec(lower)
   if (gemini) return parseVersionTuple(gemini[1], gemini[2])
   const veo = /^veo-?(\d+)(?:\.(\d+))?(?:[-_]|$)/u.exec(lower)
@@ -155,6 +156,15 @@ function classifyModelFamily(model: ModelCatalogGroupable): FamilyDescriptor {
         familyName: `Gemma ${gemma[1]}`,
         tierOrder: 0,
         versionTuple: parseVersionTuple(maj, min),
+      }
+    }
+    if (/^gemini-helium(?:[-_.]|$)/u.test(lower)) {
+      return {
+        key: 'family:gemini-4',
+        kind: 'family',
+        familyName: 'Gemini 4',
+        tierOrder: 0,
+        versionTuple: [4, 0],
       }
     }
     const gemini = /^gemini-(\d+)(?:\.(\d+))?(?:[-_]|$)/u.exec(lower)

@@ -92,7 +92,7 @@ export function googleModelSpeedTiers(model: string, route?: GoogleServiceTierRo
     return []
   }
   const slug = raw.replace(/-(?:\d{4}-\d{2}-\d{2}|\d{2}-\d{4}|\d{3}|latest)$/u, '')
-  if (/^gemini-4(?:\.\d+)?-[a-z0-9-]+$/u.test(slug)) {
+  if (/^gemini-(?:helium(?:-[a-z0-9-]+)?|4(?:\.\d+)?-[a-z0-9-]+)$/u.test(slug)) {
     return route === 'google_vertex' ? ['standard', 'fast'] : ['standard', 'fast', 'flex']
   }
   // Pre-Gemini-4 chat models and unlisted IDs intentionally do not advertise service tiers.
