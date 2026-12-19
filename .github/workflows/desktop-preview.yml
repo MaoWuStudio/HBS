@@ -53,7 +53,7 @@ jobs:
           xvfb-run -a dbus-run-session -- npm run smoke:desktop -- /usr/bin/hongbaoshu --office
           xvfb-run -a dbus-run-session -- npm run smoke:desktop-forms
           xvfb-run -a dbus-run-session -- node scripts/smoke/smoke-headless-platform.mjs
-          xvfb-run -a dbus-run-session -- npm run test:app -- \
+          xvfb-run -a dbus-run-session -- npm run test:app -- --no-file-parallelism \
             electron/services/host/platform-composition.test.ts \
             electron/services/computer-use/linux-desktop.integration.test.ts \
             electron/services/computer-use/linux-desktop.test.ts \

@@ -54,12 +54,12 @@ export async function preparePersistentTerminalCommand(input: {
   const functionName = `__hbs_prompt_${nonce}`
   if (name === 'fish') {
     const fishQuote = (value: string) => `'${value.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`
-    // Fish can clear pending input without calling fish_prompt again. Have
-    // the line editor redraw the real prompt after cancellation.
+    // Fish can clear pending input without calling fish_prompt again. Report
+    // the idle prompt directly and have the line editor redraw after cancellation.
     const startup = [
       `functions -c fish_prompt ${functionName}_original`,
       `function fish_prompt; set -l hbs_status $status; ${functionName}_original; printf '${directoryMarker}' $PWD; printf '${marker}' $hbs_status; end`,
-      `function ${functionName}_cancel --on-event fish_cancel; commandline -f repaint; end`,
+      `function ${functionName}_cancel --on-event fish_cancel; set -l hbs_status $status; printf '${directoryMarker}' $PWD; printf '${marker}' $hbs_status; commandline -f repaint; end`,
     ].join('; ')
     return { argv: [...shell.argv, '-i', '-C', startup], env: interpreterEnvironment, ...(input.command === undefined ? {} : { initialInput: `source ${fishQuote(sourcePath)}\r` }) }
   }
