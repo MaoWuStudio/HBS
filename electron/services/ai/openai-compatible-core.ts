@@ -43,7 +43,7 @@ export class OpenAICompatibleProvider implements AIProvider {
         const progress = providerTransportProgress(request.cacheHint)
         const recordingSecrets = [this.config.apiKey, this.config.authToken].filter((value): value is string => typeof value === 'string')
         // Capture this route's token cache and observer; a concurrent request or config edit must not retarget either.
-        const requestFetch: typeof fetch = (observeAuthHeaders || progress) && this.config.provider === GOOGLE_VERTEX_PROVIDER_ID
+        const requestFetch: typeof fetch = this.config.provider === GOOGLE_VERTEX_PROVIDER_ID
           ? (input, init) => configuredFetch(input, init, headers => {
               observeAuthHeaders?.(headers)
               if (recordedFetch) {

@@ -38,7 +38,7 @@ export function pathRuleMatches(
 ): MatchingEntry | null {
   if (entry.missing_path_behavior === 'skip' && operation === 'read') return null
   if (entry.path.type === 'path') {
-    if (entry.missing_path_behavior === 'skip' && !fs.existsSync(entry.path.path)) return null
+    if (entry.missing_path_behavior === 'skip' && entry.access === 'write' && !fs.existsSync(entry.path.path)) return null
     if (!pathIsSameOrInside(entry.path.path, candidate, platform)) return null
     return { access: entry.access, specificity: pathSpecificity(entry.path.path, platform), matchedPath: entry.path.path }
   }

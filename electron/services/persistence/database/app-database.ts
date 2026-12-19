@@ -898,7 +898,7 @@ export function deleteSession(id: string, options: SessionDeleteOptions = {}): v
     releaseDeletedSessionImageRefs(database, [id])
     releaseDeletedSessionTextRefs(database, [id])
     clearOrphanedSessionGroupChatsAfterDelete(database, derivedData)
-  })()
+  }).immediate()
   releaseRegexVault(id)
 }
 
@@ -957,7 +957,7 @@ export function deleteSessions(ids: string[], options: SessionDeleteOptions = {}
     clearOrphanedSessionGroupChatsAfterDelete(d, derivedData)
     return deleted
   })
-  const deleted = tx(sessionIds) as number
+  const deleted = tx.immediate(sessionIds) as number
   for (const id of sessionIds) releaseRegexVault(id)
   return deleted
 }

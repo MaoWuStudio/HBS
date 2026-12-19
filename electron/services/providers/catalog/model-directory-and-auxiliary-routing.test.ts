@@ -14,6 +14,7 @@ vi.mock('electron', async () => (
 }).electronMock)
 
 import { capabilityPlan, parseAuxiliarySettings, resolveAuxiliaryPlan } from '@shared/providers/auxiliaryRouting'
+import { resolveDirectModelProtocol } from '@shared/providers/directModelProtocol'
 import { decideModel, parseModelPolicy } from '@shared/providers/modelDirectory'
 import { type ProviderCatalogModel } from '@shared/providers/providerModelCatalog'
 import type { ProviderConfig } from '../../ai/types'
@@ -551,6 +552,33 @@ describe('model directory policy and auxiliary routing', () => {
       choose.mockReturnValue({ config: { ...key, baseUrl: remote }, credentialId: 'elsewhere', reason: 'fixed' })
       expect(guardAuxiliaryProvider({ ...key, credentialRouting: { select: choose } }, true, () => true).credentialRouting!.select([])).toBeNull()
       expect(() => guardAuxiliaryProvider(key, true, () => false)).toThrow('auxiliary_route_revoked')
+
+      // Ollama localRuntime stays on openai-chat-completions (so send-time isCloudModel runs) regardless of openaiProtocol,
+      // and compatible local runtimes mark *-cloud / *:cloud models as remote & non-automatic.
+      expect(resolveDirectModelProtocol({
+        provider: 'api_local_ollama',
+        baseUrl: local,
+        model: 'gpt-5-local',
+        openaiProtocol: 'responses',
+        localRuntime: { engine: 'ollama' },
+      })).toBe('openai-chat-completions')
+
+      const compatibleCloudDir = readModelDirectory({
+        providers: {
+          api_compat_local: {
+            baseUrl: local,
+            localRuntime: { engine: 'compatible', startup: 'connect' },
+            keyless: true,
+            modelAllowlistMode: 'explicit',
+            modelAllowlist: ['qwen3:8b', 'deepseek-v3.1:671b-cloud'],
+          },
+        },
+      } as unknown as AppConfig, 'api_compat_local')
+      expect(compatibleCloudDir.find(row => row.model === 'qwen3:8b')).toMatchObject({ source: 'local' })
+      expect(compatibleCloudDir.find(row => row.model === 'deepseek-v3.1:671b-cloud')).toMatchObject({
+        source: 'remote',
+        automatic: false,
+      })
     })
   })
 })

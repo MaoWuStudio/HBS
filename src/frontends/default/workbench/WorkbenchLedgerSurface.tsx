@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { selectSessionById } from '@/store/sessionIndexSelectors'
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { defaultUrlTransform } from 'react-markdown'
+import { resolveSafeMarkdownImageSource } from '@/features/chat/attachments/markdownImageSource'
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown } from 'lucide-react'
 import type { AgentTask } from '@shared/agents/agentTasks'
@@ -400,7 +402,11 @@ export function WorkbenchLedgerSurface({
         {mode === 'render' ? (
           <div style={{ fontSize: 13, lineHeight: 1.7, color: 'var(--text-primary)' }}>
             <Suspense fallback={<PrototypeCodeBlock text={original.text} language="markdown" />}>
-              <LazyMarkdownContent text={original.text} filePreview />
+              <LazyMarkdownContent
+                text={original.text}
+                filePreview
+                urlTransform={(url, key) => (key === 'src' ? resolveSafeMarkdownImageSource(url) ?? '' : defaultUrlTransform(url))}
+              />
             </Suspense>
           </div>
         ) : (

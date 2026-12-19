@@ -260,6 +260,15 @@ describe('unified sampling', () => {
     ]).complete('question')
     expect(response.usage).toMatchObject({ inputTokens: 11, outputTokens: 3, totalTokens: 14 })
     expect(response.toolCalls).toMatchObject([{ id: 'c', name: 'lookup', arguments: { x: false } }])
+
+    // A tool_use block missing input with zero input_json_delta fragments must fail rather than fabricating {}.
+    await expect(stream('anthropic_messages', [
+      { type: 'message_start', message: { usage: { input_tokens: 1 } } },
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', name: 'lookup', id: 'missing_input' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 1 } },
+      { type: 'message_stop' },
+    ]).complete('question')).rejects.toThrow('Invalid Messages tool input.')
   })
 
   it('does not fabricate array entries or commit an open Gemini stream', async () => {

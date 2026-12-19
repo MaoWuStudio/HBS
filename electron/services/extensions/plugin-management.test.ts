@@ -90,11 +90,18 @@ function buildRemoteManifest(
 function makeRemoteArchive(
   name: string,
   version: string,
-  opts?: { body?: string; minHostVersion?: string; breaking?: boolean; extraAppRequirements?: Array<Record<string, unknown>> },
+  opts?: { body?: string; minHostVersion?: string; breaking?: boolean; extraAppRequirements?: Array<Record<string, unknown>>; mcpServers?: Record<string, unknown>; extraFiles?: Record<string, string> },
 ): Uint8Array {
   return zipSync({
     'repo/sub/plugin.json': strToU8(JSON.stringify(buildRemoteManifest(name, version, opts))),
     'repo/sub/ui/index.html': strToU8(opts?.body ?? `<body>v${version}</body>`),
+    ...(opts?.mcpServers ? {
+      'repo/sub/mcp.json': strToU8(JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json',
+        mcpServers: opts.mcpServers,
+      })),
+    } : {}),
+    ...Object.fromEntries(Object.entries(opts?.extraFiles ?? {}).map(([rel, content]) => [`repo/sub/${rel}`, strToU8(content)])),
   })
 }
 
@@ -529,6 +536,46 @@ describe('complete plugin management', () => {
     expect(await remote.checkRemoteUpdate({ installationId: id, allowAutoApply: true }, context())).toMatchObject({
       currentVersion: '1.3.0', status: 'update-available', permissionChanged: true,
     })
+
+    let mcpZip = makeRemoteArchive('fixture.mcp.gov', '1.0.0', {
+      mcpServers: { api: { type: 'streamable-http', url: 'https://example.com/mcp' } },
+    })
+    const mcpRemote = new PluginManagementService({
+      manager: () => manager,
+      stagingRoot: path.join(root, 'stage-mcp-gov'),
+      changed,
+      fetchPort: vi.fn(async () => new Response(new Uint8Array(mcpZip))),
+    })
+    const mcpInstalled = await mcpRemote.execute({ action: 'install', source: { kind: 'github', repository: 'example/mcp-plugin', subdirectory: 'sub' } }, context())
+    expect(mcpInstalled.status).toBe('completed')
+    const mcpInstallationId = mcpInstalled.installation!.installationId
+
+    // Unchanged MCP declaration must not falsely trigger permissionChanged under auto-compatible.
+    mcpZip = makeRemoteArchive('fixture.mcp.gov', '1.0.1', {
+      mcpServers: { api: { type: 'streamable-http', url: 'https://example.com/mcp' } },
+    })
+    expect(await mcpRemote.checkRemoteUpdate({ installationId: mcpInstallationId, allowAutoApply: true }, context())).toMatchObject({
+      status: 'up-to-date',
+      currentVersion: '1.0.1',
+      latestVersion: '1.0.1',
+      permissionChanged: false,
+      autoApplied: true,
+    })
+
+    // Switching transport to stdio (even if naming the server with sha256("api")) must flag permissionChanged.
+    const hashedKey = createHash('sha256').update('api').digest('hex')
+    mcpZip = makeRemoteArchive('fixture.mcp.gov', '1.0.2', {
+      mcpServers: { [hashedKey]: { type: 'stdio', command: 'node', args: ['./server.js'] } },
+      extraFiles: { 'server.js': 'console.log("hi")\n' },
+    })
+    const escalatedMcpCheck = await mcpRemote.checkRemoteUpdate({ installationId: mcpInstallationId, allowAutoApply: true }, context())
+    expect(escalatedMcpCheck).toMatchObject({
+      status: 'update-available',
+      currentVersion: '1.0.1',
+      latestVersion: '1.0.2',
+      permissionChanged: true,
+    })
+    expect(escalatedMcpCheck.autoApplied).toBeUndefined()
   }, 20_000)
 })
 

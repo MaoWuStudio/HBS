@@ -439,10 +439,16 @@ export function createGoogleGenerateContentTransport(
   const endpoint = resolveGoogleGenerateContentEndpoint(config, overrideModel)
   const rawFetch = modelRequestFetch(config, config.providerFetch ?? resolveProviderHostFetch(baseFetchImpl))
   const isVertex = isGoogleVertexRoute(config)
-  const authFetch = isVertex
-    ? (options?.vertexAuthFetch ?? createGoogleVertexFetch(credential ?? '', endpoint.canonicalEndpoint, rawFetch))
-    : rawFetch
   const secrets = [config.apiKey, config.authToken].filter((value): value is string => typeof value === 'string')
+  const vertexFetch = isVertex && !options?.vertexAuthFetch
+    ? createGoogleVertexFetch(credential ?? '', endpoint.canonicalEndpoint, rawFetch)
+    : undefined
+  const authFetch: typeof fetch = isVertex
+    ? (options?.vertexAuthFetch ?? ((input, init) => vertexFetch!(input, init, (headers) => {
+        const minted = headers.get('authorization')?.replace(/^Bearer\s+/iu, '')
+        if (minted && !secrets.includes(minted)) secrets.push(minted)
+      })))
+    : rawFetch
 
   const resolveFetch = (recording?: ProviderResponseRecordingContext): typeof fetch => {
     if (!recording) return authFetch

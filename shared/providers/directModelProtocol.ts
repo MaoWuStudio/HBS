@@ -16,6 +16,7 @@ interface DirectModelRoute {
   protocolAdapterId?: string | null
   openaiProtocol?: OpenAIProtocolPreference
   modelProtocols?: ModelProtocolOverrides
+  localRuntime?: { readonly engine?: string } | null
 }
 
 export function isGooglePublisherModel(rawModel: string | undefined): boolean {
@@ -70,6 +71,7 @@ export function resolveDirectModelProtocol(config: Readonly<DirectModelRoute>, a
   if (config.protocolAdapterId) {
     return provider === 'anthropic' || adapterProtocol === 'anthropic-messages' ? 'anthropic-messages' : 'openai-chat-completions'
   }
+  if (config.localRuntime?.engine === 'ollama') return 'openai-chat-completions'
   if (provider === 'anthropic') return 'anthropic-messages'
   if (provider === 'minimax') return usesMiniMaxAnthropicRoute(config) ? 'anthropic-messages' : 'openai-chat-completions'
   if (usesOfficialGoogleVertexAnthropic(config)) return 'anthropic-messages'

@@ -347,32 +347,46 @@ const BANNED_PREFIXES = Object.freeze([
   ['/bin/sh'], ['/bin/sh', '-c'], ['/bin/sh', '-lc'],
   ['/bin/zsh'], ['/bin/zsh', '-c'], ['/bin/zsh', '-lc'],
   ['Rscript'], ['bash'], ['bash', '-c'], ['bash', '-lc'],
-  ['bun'], ['bun', '-e'], ['bun', 'run'],
+  ['bun'], ['bun', '-e'], ['bun', 'run'], ['bunx'],
   ['cmd'], ['cmd', '/c'], ['cmd', '/k'],
   ['cmd.exe'], ['cmd.exe', '/c'], ['cmd.exe', '/k'],
   ['dash'], ['dash', '-c'], ['deno'], ['deno', 'eval'], ['env'],
   ['fish'], ['fish', '-c'], ['git'], ['julia'], ['julia', '-e'],
   ['ksh'], ['ksh', '-c'], ['lua'], ['lua', '-e'],
   ['node'], ['node', '-e'], ['nodejs'], ['nodejs', '-e'],
-  ['npm', 'run'], ['osascript'], ['perl'], ['perl', '-e'],
-  ['php'], ['php', '-r'], ['pnpm', 'run'],
+  ['npm', 'run'], ['npx'], ['osascript'], ['perl'], ['perl', '-e'],
+  ['php'], ['php', '-r'], ['pnpm', 'run'], ['pnpx'],
   ['powershell'], ['powershell', '-Command'], ['powershell', '-EncodedCommand'],
-  ['powershell', '-File'], ['powershell', '-c'],
+  ['powershell', '-File'], ['powershell', '-NoProfile'], ['powershell', '-NoProfile', '-Command'], ['powershell', '-c'],
   ['powershell.exe'], ['powershell.exe', '-Command'],
-  ['powershell.exe', '-EncodedCommand'], ['powershell.exe', '-File'],
-  ['powershell.exe', '-c'],
-  ['pwsh'], ['pwsh', '-Command'], ['pwsh', '-EncodedCommand'], ['pwsh', '-File'],
+  ['powershell.exe', '-EncodedCommand'], ['powershell.exe', '-File'], ['powershell.exe', '-NoProfile'], ['powershell.exe', '-NoProfile', '-Command'], ['powershell.exe', '-c'],
+  ['pwsh'], ['pwsh', '-Command'], ['pwsh', '-EncodedCommand'], ['pwsh', '-File'], ['pwsh', '-NoProfile'], ['pwsh', '-NoProfile', '-Command'],
   ['pwsh', '-c'], ['pwsh', '-e'], ['pwsh', '-ec'], ['pwsh', '-f'],
   ['py'], ['py', '-3'], ['pypy'], ['pypy3'], ['python'], ['python', '-'],
   ['python', '-c'], ['python3'], ['python3', '-'], ['python3', '-c'],
   ['pythonw'], ['pyw'], ['rm'], ['ruby'], ['ruby', '-e'],
-  ['sh'], ['sh', '-c'], ['sh', '-lc'], ['sudo'], ['yarn', 'run'],
+  ['sh'], ['sh', '-c'], ['sh', '-lc'], ['sudo'], ['uvx'], ['yarn', 'run'],
   ['zsh'], ['zsh', '-c'], ['zsh', '-lc'],
 ] as const)
 
+function normalizeBannedHeadToken(token: string): string {
+  const leaf = token.replace(/\\/gu, '/').split('/').pop() ?? token
+  return leaf.toLowerCase().replace(/\.exe$/u, '')
+}
+
+const BANNED_HEAD_EXECUTABLES = new Set(
+  BANNED_PREFIXES
+    .filter((entry) => entry.length === 1)
+    .map((entry) => normalizeBannedHeadToken(entry[0])),
+)
+
 function isBannedSuggestion(prefix: readonly string[]): boolean {
+  if (prefix.length === 0) return true
+  const head = normalizeBannedHeadToken(prefix[0]!)
+  if (prefix.length === 1 && BANNED_HEAD_EXECUTABLES.has(head)) return true
   return BANNED_PREFIXES.some((banned) => banned.length === prefix.length
-    && banned.every((token, index) => token === prefix[index]))
+    && normalizeBannedHeadToken(banned[0]) === head
+    && banned.slice(1).every((token, index) => token.toLowerCase() === prefix[index + 1]!.toLowerCase()))
 }
 
 function validPrefixRule(value: unknown): readonly string[] | undefined {

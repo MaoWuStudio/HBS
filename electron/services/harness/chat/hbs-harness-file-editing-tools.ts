@@ -1,6 +1,31 @@
 // SPDX-License-Identifier: MPL-2.0
 import { serializeJson, type HarnessTool, type HarnessToolExecutionContext, type HarnessToolResult, type JsonObject } from '@hongbaoshu/harness-core'
+import { RegexRuleBlockedError, regexToolExecution } from '../regex/session-regex-runtime'
 import { parseTextPatch } from '../../tools/workspace-files/text-patch'
+
+function persistPatchAddedLines(patch: string, filePath: string): string {
+  const activeRegex = regexToolExecution.getStore()
+  if (!activeRegex || !patch) return patch
+  const lines = patch.split('\n')
+  const out: string[] = []
+  let addedRun: string[] = []
+  const flushAdded = () => {
+    if (!addedRun.length) return
+    const persisted = activeRegex.persist(addedRun.join('\n'), filePath)
+    for (const line of persisted.split('\n')) out.push(`+${line}`)
+    addedRun = []
+  }
+  for (const line of lines) {
+    if (line.startsWith('+') && !line.startsWith('+++ ')) {
+      addedRun.push(line.slice(1))
+    } else {
+      flushAdded()
+      out.push(line)
+    }
+  }
+  flushAdded()
+  return out.join('\n')
+}
 
 /** Composition of admitted file tools; all reads and mutations keep their owners. */
 export function createHbsFileEditingTools(leaves: readonly (Pick<HarnessTool, 'name'> & Partial<Pick<HarnessTool, 'execute'>>)[]): readonly HarnessTool[] {
@@ -50,13 +75,18 @@ export function createHbsFileEditingTools(leaves: readonly (Pick<HarnessTool, 'n
           flushDeletes()
           if (file.kind === 'add') operations.push({ name: 'write', args: { path: file.path, content: file.content, create_only: true } })
           else {
-            if (file.patch) operations.push({ name: 'edit', args: { path: file.path, patch: file.patch } })
+            if (file.patch) operations.push({ name: 'edit', args: { path: file.path, patch: persistPatchAddedLines(file.patch, file.path) } })
             if (file.destination) operations.push({ name: 'move', args: { items: [{ path: file.path, destination_path: file.destination }] } })
           }
         }
         flushDeletes()
         return await run(context, operations)
-      } catch (error) { return { status: 'failed', content: [{ type: 'text', text: String(error) }], retryable: false } }
+      } catch (error) {
+        if (error instanceof RegexRuleBlockedError) {
+          return { status: 'failed', content: [{ type: 'text', text: error.message }], retryable: true }
+        }
+        return { status: 'failed', content: [{ type: 'text', text: String(error) }], retryable: false }
+      }
     },
   }]
 }

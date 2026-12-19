@@ -48,7 +48,7 @@ import { resolveInlinePreviewSource } from '@/features/files/components/fileView
 import { useWorkbenchCommands } from '@/features/commands/workbenchCommands'
 import { useBuiltinModules } from '@/features/extensions/BuiltinModuleRegistry'
 import { useInstalledExtensions } from '@/features/extensions/ExtensionRegistry'
-import { isExtensionWorkbenchSurface } from '@/features/extensions/extensionWorkbenchViews'
+import { closeExtensionWorkbenchSurface, isExtensionWorkbenchSurface } from '@/features/extensions/extensionWorkbenchViews'
 import { browserPageViews, useBrowserPageState } from '@/features/browser/browserPageState'
 import { browserSurfaceTarget, isBrowserPageSurface } from '@/features/browser/browserPageSurface'
 import { useBrowserControlPresence } from '@/features/browser/useBrowserControlPresence'
@@ -914,7 +914,11 @@ export function StudioProjectDock({
               const next = await window.workbench.terminalWorkbenchClose(termId)
               if (next) acceptTerminalWorkbenchState(next)
             }
-            closeStudioSurface(project.id, surface)
+            if (isExtensionWorkbenchSurface(surface)) {
+          closeExtensionWorkbenchSurface(surface, () => closeStudioSurface(project.id, surface))
+          return
+        }
+        closeStudioSurface(project.id, surface)
           })().catch((error) => addToast({ type: 'error', message: String(error) }))
           return
         }
@@ -924,6 +928,10 @@ export function StudioProjectDock({
             setStudioDockOpen(false)
             return
           }
+        }
+        if (isExtensionWorkbenchSurface(surface)) {
+          closeExtensionWorkbenchSurface(surface, () => closeStudioSurface(project.id, surface))
+          return
         }
         closeStudioSurface(project.id, surface)
       },

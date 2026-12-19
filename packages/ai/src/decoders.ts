@@ -124,7 +124,13 @@ class AnthropicDecoder implements Decoder {
     if (turn.terminationStatus !== 'completed' || (turn.finishReason !== 'stop' && turn.finishReason !== 'tool_calls')) {
       throw new Error('Invalid Messages terminal state.')
     }
-    for (const call of turn.toolCalls) this.output.calls.push(modelCall(call.id, call.name, call.argumentsJson))
+    for (const call of turn.toolCalls) {
+      if (call.status !== 'ready' && !call.issues.every(issue => issue === 'arguments_not_object')) {
+        throw new Error('Invalid Messages tool input.')
+      }
+      const parsed = modelCall(call.id, call.name, call.argumentsJson)
+      this.output.calls.push(call.status === 'ready' ? parsed : { ...parsed, arguments: null })
+    }
     return settle(turn.finishReason)
   }
 }

@@ -6,7 +6,7 @@ import type { BuiltinWorkbenchSurface, WorkbenchPanelBounds, WorkbenchSurface } 
 import { useWorkbenchStore } from '@/store'
 import { useBuiltinModules } from '@/features/extensions/BuiltinModuleRegistry'
 import { useInstalledExtensions } from '@/features/extensions/ExtensionRegistry'
-import { isExtensionWorkbenchSurface, openExtensionWorkbenchView } from '@/features/extensions/extensionWorkbenchViews'
+import { closeExtensionWorkbenchSurface, isExtensionWorkbenchSurface, openExtensionWorkbenchView } from '@/features/extensions/extensionWorkbenchViews'
 import { isGenUiWorkbenchSurface } from '@/features/gen-ui/genUiWorkbenchViews'
 import { isBuiltinModuleId } from '@shared/extensions/builtinModules'
 import { isStandaloneExtensionSurfaceApp } from '@shared/extensions/workbenchPackages'
@@ -370,6 +370,13 @@ export function useWorkbenchPanelModel(options: WorkbenchPanelModelOptions) {
             else setPlacement('docked')
           }
           setOpen(false)
+          return
+        }
+        if (isExtensionWorkbenchSurface(surface)) {
+          closeExtensionWorkbenchSurface(surface, () => {
+            closeSurface(surface)
+            fallbackZoomedAfterClose(surface)
+          })
           return
         }
         closeSurface(surface)

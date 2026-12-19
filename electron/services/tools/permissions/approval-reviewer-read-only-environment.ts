@@ -94,15 +94,22 @@ function boundedString(value: unknown, maxChars: number): string | null {
   return normalized && normalized.length <= maxChars ? normalized : null
 }
 
-function sameOrInside(root: string, candidate: string): boolean {
-  const normalizedRoot = path.win32.normalize(root)
-  const normalizedCandidate = path.win32.normalize(candidate)
-  if (normalizedRoot.toLowerCase() === normalizedCandidate.toLowerCase()) return true
-  const relative = path.win32.relative(normalizedRoot, normalizedCandidate)
+function hostPathApi(platform: NodeJS.Platform = process.platform) {
+  return platform === 'win32' ? path.win32 : path.posix
+}
+
+function sameOrInside(root: string, candidate: string, platform: NodeJS.Platform = process.platform): boolean {
+  const api = hostPathApi(platform)
+  const normalizedRoot = api.normalize(root)
+  const normalizedCandidate = api.normalize(candidate)
+  if (platform === 'win32'
+    ? normalizedRoot.toLowerCase() === normalizedCandidate.toLowerCase()
+    : normalizedRoot === normalizedCandidate) return true
+  const relative = api.relative(normalizedRoot, normalizedCandidate)
   return Boolean(relative)
     && relative !== '..'
-    && !relative.startsWith(`..${path.win32.sep}`)
-    && !path.win32.isAbsolute(relative)
+    && !relative.startsWith(`..${api.sep}`)
+    && !api.isAbsolute(relative)
 }
 
 function stableFileIdentity(stats: fs.BigIntStats) {
@@ -126,11 +133,12 @@ function readReviewerImage(
 ): Readonly<{ relativePath: string; bytes: Buffer }> {
   const requested = boundedString(requestedPath, 32_768)
   if (!requested) throw new Error('approval_reviewer_view_image_path_invalid')
+  const api = hostPathApi(permissionState.platform)
   const canonicalRoot = fs.realpathSync.native(permissionState.workspaceRoot)
-  const absolute = path.win32.isAbsolute(requested)
-    ? path.win32.normalize(requested)
-    : path.win32.resolve(canonicalRoot, requested)
-  if (isHbsReviewerReadOnlyPathDenied(permissionState, path.win32.normalize(absolute))) {
+  const absolute = api.isAbsolute(requested)
+    ? api.normalize(requested)
+    : api.resolve(canonicalRoot, requested)
+  if (isHbsReviewerReadOnlyPathDenied(permissionState, api.normalize(absolute))) {
     throw new Error('approval_reviewer_view_image_parent_read_denied')
   }
   const canonicalPath = fs.realpathSync.native(absolute)
@@ -156,11 +164,13 @@ function readReviewerImage(
     if (
       !sameFileIdentity(stableFileIdentity(descriptorIdentity), stableFileIdentity(committedDescriptor))
       || !sameFileIdentity(stableFileIdentity(descriptorIdentity), stableFileIdentity(committedPath))
-      || fs.realpathSync.native(canonicalPath).toLowerCase() !== canonicalPath.toLowerCase()
+      || (permissionState.platform === 'win32'
+        ? fs.realpathSync.native(canonicalPath).toLowerCase() !== canonicalPath.toLowerCase()
+        : fs.realpathSync.native(canonicalPath) !== canonicalPath)
     ) throw new Error('approval_reviewer_view_image_identity_changed')
     return Object.freeze({
-      relativePath: sameOrInside(canonicalRoot, canonicalPath)
-        ? path.win32.relative(canonicalRoot, canonicalPath) || '.'
+      relativePath: sameOrInside(canonicalRoot, canonicalPath, permissionState.platform)
+        ? api.relative(canonicalRoot, canonicalPath) || '.'
         : canonicalPath,
       bytes,
     })
@@ -349,9 +359,10 @@ export function createApprovalReviewerReadOnlyEnvironment(input: Readonly<{
       if (!requestedWorkdir) return unavailable('approval_reviewer_exec_command_invalid')
       let canonicalWorkdir: string
       try {
-        canonicalWorkdir = fs.realpathSync.native(path.win32.isAbsolute(requestedWorkdir)
+        const api = hostPathApi(permissionState.platform)
+        canonicalWorkdir = fs.realpathSync.native(api.isAbsolute(requestedWorkdir)
           ? requestedWorkdir
-          : path.win32.resolve(permissionState.environment.cwd, requestedWorkdir))
+          : api.resolve(permissionState.environment.cwd, requestedWorkdir))
       } catch {
         return unavailable('approval_reviewer_exec_command_workdir_invalid')
       }

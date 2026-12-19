@@ -508,5 +508,5 @@ export function commitCanonicalAssistantTurnTerminal(
       existing ? 'completed_existing' : 'inserted',
       messageCount,
     )
-  })()
+  }).immediate()
 }

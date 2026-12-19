@@ -1027,6 +1027,8 @@ async function dispatchAdmittedChatToSession(
     const discoveryInput = {
       sessionId: params.sessionId,
       ...(hostTurnPermissionState ? { environment: hostTurnPermissionState.environment } : {}),
+      allowWorkspaceStdio: hostTurnPermissionState?.sandboxMode === 'danger-full-access'
+        && hostTurnPermissionState.environmentId === 'local',
       mountedAssets: resolveMcpServerAssets(params, runtimeAssembly),
       ...(hostBoundWorkspacePath ? { workspacePath: hostBoundWorkspacePath } : {}),
       ...(dispatchSignal ? { signal: dispatchSignal } : {}),

@@ -348,6 +348,16 @@ async function executeHostMcpTool(
         binding.manifestPath !== request.capability.sourceRef.manifestPath
         || !revalidateHostMcpServerToolBinding(binding)
       ))) throw new Error('mcp_runtime_identity_conflict')
+    if (
+      binding.scope === 'workspace'
+      && binding.asset.transport !== 'http'
+      && (
+        options.permissionState.sandboxMode !== 'danger-full-access'
+        || options.permissionState.environmentId !== 'local'
+      )
+    ) {
+      throw new Error('mcp_workspace_process_sandbox_unavailable')
+    }
   } catch (error) {
     return unavailable(
       error instanceof Error ? error.message : 'mcp_server_authority_unavailable',

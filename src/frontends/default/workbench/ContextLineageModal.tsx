@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { defaultUrlTransform } from 'react-markdown'
+import { resolveSafeMarkdownImageSource } from '@/features/chat/attachments/markdownImageSource'
 import {
   ArrowLeft,
   Bot,
@@ -1661,7 +1663,11 @@ export function ContextLineageModal({
                   ) : subview.markdown && subviewMode === 'render' ? (
                     <div style={{ fontSize: 13, lineHeight: 1.7 }}>
                       <Suspense fallback={<PrototypeCodeBlock text={subview.text} language="markdown" />}>
-                        <LazyMarkdownContent text={subview.text} filePreview />
+                        <LazyMarkdownContent
+                          text={subview.text}
+                          filePreview
+                          urlTransform={(url, key) => (key === 'src' ? resolveSafeMarkdownImageSource(url) ?? '' : defaultUrlTransform(url))}
+                        />
                       </Suspense>
                     </div>
                   ) : (

@@ -11,6 +11,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { isControlledExternalMcpCommand } from '@shared/assets/mcpStdioLaunch'
+import { projectWebSourceUrl } from '@shared/runtime/readback/webSourceUrl'
 import {
   AGENT_PLUGIN_SCHEMA,
   type ExtensionManifestV1,
@@ -137,7 +138,34 @@ export interface RemoteUpdateObservedProbe {
   readonly skippedDownload: boolean
 }
 
-function collectPermissionSignature(manifest: ExtensionManifestV1, mcpServerKeys: readonly string[]): {
+function summarizeMcpPermissionSignatures(
+  declarations: Readonly<Record<string, import('./extension-mcp').PluginMcpDeclaration>> | undefined,
+  fallbackAssets?: readonly { readonly asset: { readonly id: string; readonly transport?: string; readonly url?: string; readonly command?: string; readonly args?: readonly string[]; readonly metadata?: Readonly<Record<string, unknown>> } }[],
+  fallbackSummary?: readonly ({ readonly id: string; readonly type?: string; readonly url?: string; readonly headerNames?: readonly string[]; readonly command?: string; readonly argumentCount?: number; readonly environmentNames?: readonly string[] })[],
+): string[] {
+  if (declarations) {
+    return Object.entries(declarations).map(([id, decl]) => decl.type === 'streamable-http'
+      ? JSON.stringify([id, 'streamable-http', projectWebSourceUrl(decl.url), Object.keys(decl.headers ?? {}).sort()])
+      : JSON.stringify([id, 'stdio', decl.command, decl.args ?? [], decl.cwd ?? '', Object.keys(decl.env ?? {}).sort()]))
+  }
+  if (fallbackSummary) {
+    return fallbackSummary.map(item => item.type === 'streamable-http'
+      ? JSON.stringify([item.id, 'streamable-http', item.url ?? '', [...(item.headerNames ?? [])].sort()])
+      : item.type === 'stdio'
+        ? JSON.stringify([item.id, 'stdio', item.command ?? '', item.argumentCount ?? 0, [...(item.environmentNames ?? [])].sort()])
+        : item.id)
+  }
+  return (fallbackAssets ?? []).map(({ asset }) => {
+    const rawId = typeof asset.metadata?.extensionServerId === 'string' && asset.metadata.extensionServerId
+      ? asset.metadata.extensionServerId
+      : asset.id
+    return asset.transport === 'http'
+      ? JSON.stringify([rawId, 'streamable-http', asset.url ? projectWebSourceUrl(asset.url) : ''])
+      : JSON.stringify([rawId, 'stdio', asset.command ?? '', asset.args ?? []])
+  })
+}
+
+function collectPermissionSignature(manifest: ExtensionManifestV1, mcpServerSignatures: readonly string[]): {
   capabilities: Set<string>
   mcpKeys: Set<string>
   commandHooks: Set<string>
@@ -158,6 +186,9 @@ function collectPermissionSignature(manifest: ExtensionManifestV1, mcpServerKeys
     capabilities.add('provider:' + JSON.stringify([item.id,item.capability,item.contractVersion,item.effects,item.mediaTypes,item.target,item.input,item.output]))
   }
   for (const item of manifest.contributes.consumesCapabilities ?? []) capabilities.add('consumer:' + JSON.stringify(item))
+  for (const adapter of manifest.contributes.providerAdapters ?? []) {
+    capabilities.add('provider-adapter:' + JSON.stringify(adapter))
+  }
   for (const task of manifest.contributes.backgroundTasks ?? []) {
     const key = JSON.stringify([task.appId, task.id, task.capability, task.customCapability, task.publicCapability, task.service])
     for (const trigger of task.triggers) capabilities.add('background:' + key + ':trigger:' + trigger)
@@ -171,21 +202,17 @@ function collectPermissionSignature(manifest: ExtensionManifestV1, mcpServerKeys
   }
   return {
     capabilities,
-    mcpKeys: new Set(mcpServerKeys),
+    mcpKeys: new Set(mcpServerSignatures),
     commandHooks,
   }
 }
 
 function hasExpandedPermissions(
   current: InstalledExtension,
-  currentMcpServerIds: readonly string[],
+  currentMcpSignatures: readonly string[],
   nextManifest: ExtensionManifestV1,
-  nextMcpSummary: readonly { id: string }[] | undefined,
+  nextMcpSignatures: readonly string[],
 ): boolean {
-  const currentLocalMcpKeys = currentMcpServerIds.map(id => {
-    const parts = id.split(':')
-    return parts.length >= 3 ? parts.slice(2).join(':') : id
-  })
   const prevSig = collectPermissionSignature(
     {
       schemaVersion: 1,
@@ -194,11 +221,11 @@ function hasExpandedPermissions(
       version: current.version,
       contributes: current.contributes,
     },
-    currentLocalMcpKeys,
+    currentMcpSignatures,
   )
   const nextSig = collectPermissionSignature(
     nextManifest,
-    (nextMcpSummary ?? []).map(item => item.id),
+    nextMcpSignatures,
   )
   for (const cap of nextSig.capabilities) {
     if (!prevSig.capabilities.has(cap)) return true
@@ -460,7 +487,7 @@ export class PluginManagementService {
     }
     const inspected = await manager.inspectPluginPackage(before.id, context.signal)
     const localModified = inspected.integrity === 'changed'
-    const currentMcpIds = (inspected.mcp?.assets ?? []).map(entry => entry.asset.id)
+    const currentMcpSignatures = summarizeMcpPermissionSignatures(inspected.mcpDeclarations, inspected.mcp?.assets)
 
     let source = baseSource
     const reviewedId = before.pluginOrigin?.catalogId
@@ -601,7 +628,8 @@ export class PluginManagementService {
       const hostCmp = requiredHostVersion ? compareExtensionSemver(currentHostVersion, requiredHostVersion) : null
       const hostIncompatible = hostCmp !== null && hostCmp < 0
       const breaking = Boolean(prepared.manifest.breaking) || isMajorSemverBump(before.version, prepared.manifest.version)
-      const permissionChanged = hasExpandedPermissions(before, currentMcpIds, prepared.manifest, prepared.mcpSummary)
+      const nextMcpSignatures = summarizeMcpPermissionSignatures(prepared.mcpDeclarations, undefined, prepared.mcpSummary)
+      const permissionChanged = hasExpandedPermissions(before, currentMcpSignatures, prepared.manifest, nextMcpSignatures)
 
       if (policy === 'pinned') {
         input.onProbeObserved?.({

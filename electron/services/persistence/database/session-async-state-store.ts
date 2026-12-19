@@ -268,7 +268,7 @@ export function recordSessionStopFence(
       revision: nextRevision,
       updatedAt: now,
     })
-  })()
+  }).immediate()
 }
 
 export function recordAllSessionsStopFence(
@@ -281,7 +281,7 @@ export function recordAllSessionsStopFence(
     for (const row of rows) {
       if (isNonEmptyString(row.id)) recordSessionStopFence(database, row.id, now)
     }
-  })()
+  }).immediate()
 }
 
 export function appendSessionInboxEvent(
@@ -365,7 +365,7 @@ export function appendSessionInboxEvent(
       payloadJson,
       createdAt,
     })
-  })()
+  }).immediate()
 }
 
 function decodeInboxEventRow(row: Record<string, unknown>): SessionInboxEventRecord {
@@ -876,7 +876,7 @@ export function tryClaimSessionWakeDispatch(
         updated_at = excluded.updated_at
     `).run(input.sessionId, wakeState.wakeEpoch, wakeState.stopEpoch, wakeState.revision + 1, now)
     return { claimed: true as const, wakeEpoch: wakeState.wakeEpoch, stopEpoch: wakeState.stopEpoch }
-  })()
+  }).immediate()
 }
 
 export function settleSessionWakeDispatch(
@@ -953,7 +953,7 @@ export function registerAgentTaskAlias(
       VALUES (?, ?, ?, ?)
     `).run(parentSessionId, name, taskId, now)
     return { ok: true as const }
-  })()
+  }).immediate()
 }
 
 export function findAgentTaskIdByAlias(

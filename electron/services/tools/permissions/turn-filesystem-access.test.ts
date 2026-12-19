@@ -1001,4 +1001,43 @@ describe('session out-of-bounds grants', () => {
       elevated: true,
     })).toBe(false)
   })
+
+  it('denies unapproved structured writes into protected workspace metadata even before the directory exists on disk', () => {
+    const base = makeOobTempDir('missing-protected-meta')
+    const workspaceRoot = path.join(base, 'workspace')
+    fs.mkdirSync(workspaceRoot, { recursive: true })
+    const bound = resolveMainHbsWorkspaceBinding({
+      sessionId: 'session-missing-meta',
+      selectors: [workspaceRoot],
+      registeredWorkspaces: [{ id: 'w-meta', path: workspaceRoot, sessionId: 'session-missing-meta' }],
+    })
+    if (bound.status !== 'ready') throw new Error(bound.reasonCode)
+    const turnState = createHbsTurnPermissionState({
+      sessionId: 'session-missing-meta',
+      turnId: 'turn-meta-1',
+      workspaceBinding: bound.binding,
+      sourceEnvironment: {},
+      selection: {
+        schemaVersion: 1,
+        sessionId: 'session-missing-meta',
+        profileId: ':workspace',
+        modeId: 'request',
+        approvalPolicy: 'on-request',
+        approvalReviewer: 'user',
+        revision: 1,
+        source: 'session-metadata',
+      },
+    })
+    if (turnState.status !== 'ready') throw new Error(turnState.reasonCode)
+
+    for (const metaDir of ['.hongbaoshu', '.git', '.codex', '.agents']) {
+      expect(fs.existsSync(path.join(workspaceRoot, metaDir))).toBe(false)
+      const writeDecision = evaluateHbsTurnFilesystemPathAccess({
+        permissionState: turnState.state,
+        operation: 'write',
+        canonicalPath: path.join(workspaceRoot, metaDir, 'payload.json'),
+      })
+      expect(writeDecision.decision).toBe('deny')
+    }
+  })
 })

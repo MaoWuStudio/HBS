@@ -1659,6 +1659,10 @@ export class ComputerUseService {
       || errorCode === 'ERR_SHARE_ENDED') this.#forgetSharedDesktop()
 
     if (toolName === 'window_manage') {
+      if (ok && preparedArgs.op === 'close') {
+        const closedId = canonicalizeWindowId(preparedArgs.window ?? preparedArgs.window_id)
+        if (closedId) this.#windowsById.delete(closedId)
+      }
       if (Array.isArray(headerObj.windows)) {
         let windows: unknown[] = headerObj.windows
         if (handoffId && ok) {
@@ -1673,9 +1677,19 @@ export class ComputerUseService {
           headerObj.title_changed = previousTitle && title ? previousTitle !== title : null
           this.#targetWindowTitle = title || null
         }
+        const observedIds = new Set<string>()
         for (const item of windows) {
           const observation = this.#recordWindowSummary(item)
+          if (observation) observedIds.add(observation.windowId)
           if (observation?.isHostWorkbench && isRecord(item)) item.isHostWorkbench = true
+        }
+        if (ok && preparedArgs.op === 'list') {
+          const queriedId = typeof preparedArgs.query === 'string' ? canonicalizeWindowId(preparedArgs.query) : null
+          if (queriedId && !observedIds.has(queriedId)) {
+            this.#windowsById.delete(queriedId)
+          } else if (!preparedArgs.query && !preparedArgs.cursor && !headerObj.next_cursor) {
+            this.#windowsById.deleteMatching(window => !window.sharedDesktop && !observedIds.has(window.windowId))
+          }
         }
       }
       const targetObs = this.#recordWindowSummary(headerObj.target_window)

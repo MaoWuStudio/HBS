@@ -91,16 +91,35 @@ export class SessionRegexRuntime {
   }
 
   project(request: HarnessModelRequest): HarnessModelRequest {
-    if (!this.stages.has('prompt_projection')) return request
+    const hasStage = this.stages.has('prompt_projection')
+    const remaskKnown = this.vault.size > 0 && this.context.isRemoteProvider !== false
+    if (!hasStage && !remaskKnown) return request
     const extra: HarnessExternalContext[] = []
     const projectText = (text: string, context: RegexEvaluationContext) => {
-      const result = this.evaluate(text, 'prompt_projection', context)
-      extra.push(...result.additionalContext.map(textContext))
-      return result.text
+      let next = text
+      if (hasStage) {
+        const result = this.evaluate(next, 'prompt_projection', context)
+        extra.push(...result.additionalContext.map(textContext))
+        next = result.text
+      }
+      return remaskKnown ? this.vault.maskKnownOriginals(next) : next
     }
+    const projectParts = (parts: readonly HarnessContentPart[], context: RegexEvaluationContext, out: HarnessExternalContext[]) => (
+      parts.map(part => {
+        if (part.type !== 'text') return part
+        let next = part.text
+        if (hasStage) {
+          const result = this.evaluate(next, 'prompt_projection', context)
+          out.push(...result.additionalContext.map(textContext))
+          next = result.text
+        }
+        if (remaskKnown) next = this.vault.maskKnownOriginals(next)
+        return next !== part.text ? { ...part, text: next } : part
+      })
+    )
     const messages = request.messages.map((message, index) => {
       const context = { messageDepth: request.messages.length - 1 - index }
-      const content = this.parts(message.content, 'prompt_projection', context, extra)
+      const content = projectParts(message.content, context, extra)
       const toolCalls = message.toolCalls?.map(call => {
         let changed = false
         const transform = (text: string) => {
@@ -114,14 +133,14 @@ export class SessionRegexRuntime {
       })
       return { ...message, content, ...(toolCalls && { toolCalls }) }
     })
-    const context = request.context.map(entry => ({ ...entry, content: this.parts(entry.content, 'prompt_projection', {}, extra) }))
+    const context = request.context.map(entry => ({ ...entry, content: projectParts(entry.content, {}, extra) }))
     const steering = request.steering
     const trailing = request.trailingUserInstruction === undefined ? undefined : projectText(request.trailingUserInstruction, { messageDepth: 0 })
     return { ...request, ...(trailing === undefined ? {} : { trailingUserInstruction: trailing }), messages, context: [...context, ...extra], ...(steering && { steering: {
       ...steering, receive: async () => (await steering.receive()).map(input => {
         const added: HarnessExternalContext[] = []
-        const message = this.parts(input.message, 'prompt_projection', { messageDepth: 0 }, added)
-        const projected = input.context?.map(entry => ({ ...entry, content: this.parts(entry.content, 'prompt_projection', {}, added) }))
+        const message = projectParts(input.message, { messageDepth: 0 }, added)
+        const projected = input.context?.map(entry => ({ ...entry, content: projectParts(entry.content, {}, added) }))
         return { ...input, message, context: [...projected ?? [], ...added] }
       }),
     } }) }
@@ -142,6 +161,8 @@ export class SessionRegexRuntime {
         if (event.type === 'text_delta') {
           const delta = rehydrator.push(event.delta)
           if (delta) yield { type: 'text_delta' as const, delta }
+        } else if (event.type === 'final_output' && this.vault.size) {
+          yield { ...event, value: mapObject(event.value, text => this.vault.rehydrateText(text).text) }
         } else {
           if (event.type === 'done' || event.type === 'error') {
             const delta = rehydrator.flush()
@@ -183,8 +204,10 @@ export class SessionRegexRuntime {
     const remoteMcp = target?.remote
     const name = target?.name ?? tool.name
     const logical = resolveBuiltinToolLogicalName(name)
-    // Catalog dispatch binds the actual MCP transport and validates the leaf arguments.
-    if (!target && logical === 'access_mcp_service') return { ...tool, execute: execution => regexToolExecution.run(this, () => tool.execute(execution)) }
+    // Catalog and script dispatch bind the actual leaf tool and validate its arguments.
+    if (!target && (logical === 'access_mcp_service' || logical === 'access_tool_catalog' || logical === 'run_code')) {
+      return { ...tool, execute: execution => regexToolExecution.run(this, () => tool.execute(execution)) }
+    }
     const restore = (args: JsonObject) => this.vault.size && !remoteMcp
       ? mapObject(args, text => this.vault.rehydrateText(text).text) : args
     return { ...tool,
@@ -203,7 +226,7 @@ export class SessionRegexRuntime {
           }))
           args = format(args)
         }
-        const result = await tool.execute({ ...execution, arguments: args })
+        const result = await regexToolExecution.run(this, () => tool.execute({ ...execution, arguments: args }))
         if (!this.stages.has('tool_read') || !readTools.has(logical) && !target && !name.startsWith('mcp_')) return result
         try {
           const data = result.metadata?.hbsProgramData

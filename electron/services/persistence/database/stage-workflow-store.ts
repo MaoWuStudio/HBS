@@ -67,7 +67,7 @@ export class StageWorkflowStore {
   constructor(private readonly database: () => Database.Database) {}
   initialize(): void { ensureStageWorkflowSchema(this.database()) }
   rawDatabase(): Database.Database { return this.database() }
-  transaction<T>(run: () => T): T { return this.database().transaction(run)() }
+  transaction<T>(run: () => T): T { return this.database().transaction(run).immediate() }
   private row(row: unknown): StageWorkflowDocument | undefined {
     if (row === undefined) return undefined
     if (!object(row) || typeof row.json !== 'string') throw new Error('stage_workflow_storage_invalid')

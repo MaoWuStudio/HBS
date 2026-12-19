@@ -21,8 +21,8 @@ import { desktopPlatform } from '../host/platform-composition'
 
 const SENSITIVE_EXE_PATTERNS = [
   /(?:^|[./])(?:terminal|console|konsole|xterm|kitty|alacritty|gnome-terminal|xfce4-terminal|kgx|seahorse|keepassxc|bitwarden|1password)\.desktop$/iu,
-  /(?:^|[\\/])(?:bash|zsh|fish|sh|dash|xterm|kitty|konsole|gnome-terminal(?:-server)?|kgx|xfce4-terminal|polkit-gnome-authentication-agent-1|gcr-prompter|seahorse)$/iu,
-  /(?:^|[\\/])(?:powershell|pwsh|cmd|wt|windowsterminal|conhost|mintty|alacritty|wezterm|regedit|taskmgr|mmc|keepass|keepassxc|1password|bitwarden|credentialuibroker)(?:\.exe)?$/iu,
+  /(?:^|[\\/])(?:bash|zsh|fish|sh|dash|wsl|xterm|kitty|konsole|gnome-terminal(?:-server)?|kgx|xfce4-terminal|polkit-gnome-authentication-agent-1|gcr-prompter|seahorse)(?:\.exe)?$/iu,
+  /(?:^|[\\/])(?:powershell|pwsh|cmd|wt|windowsterminal|conhost|openconsole|mintty|alacritty|wezterm|regedit|taskmgr|mmc|mshta|rundll32|wscript|cscript|keepass|keepassxc|1password|bitwarden|credentialuibroker)(?:\.exe)?$/iu,
 ]
 
 const SENSITIVE_CLASS_PATTERNS = [
@@ -35,7 +35,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function isSensitiveComputerUseExecutable(appOrExe: unknown): boolean {
   if (typeof appOrExe !== 'string') return false
-  const normalized = appOrExe.trim().replace(/^"+|"+$/gu, '').trim()
+  const normalized = appOrExe.trim().replace(/^"+|"+$/gu, '').trim().replace(/[. ]+$/gu, '')
   if (!normalized) return false
   return SENSITIVE_EXE_PATTERNS.some(pattern => pattern.test(normalized))
 }

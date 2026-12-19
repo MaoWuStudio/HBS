@@ -81,6 +81,19 @@ export class RegexSessionVault {
     return canonical ? this.canonicalToEntry.get(canonical) : undefined
   }
 
+  /** Re-masks any cleartext values already registered in this session vault. */
+  maskKnownOriginals(text: string): string {
+    if (!text || this.originalToToken.size === 0) return text
+    const pairs = [...this.originalToToken.entries()].sort((a, b) => b[0].length - a[0].length)
+    let current = text
+    for (const [original, token] of pairs) {
+      if (original && current.includes(original)) {
+        current = current.split(original).join(token)
+      }
+    }
+    return current
+  }
+
   rehydrateText(text: string): VaultRehydrationResult {
     if (!text || this.canonicalToEntry.size === 0) {
       return { text, replacedCount: 0, tokensUsed: [] }

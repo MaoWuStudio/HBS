@@ -177,6 +177,32 @@ describe('Gen UI CAS bundle store, lineage copy-on-write state, and publish_ui t
     const first = await sealGenUiBundle({ sessionId: 'sess-a', files: { 'index.html': '<!doctype html><body>Hello</body>' } })
     const second = await sealGenUiBundle({ sessionId: 'sess-b', files: { 'index.html': '<!doctype html><body>Hello</body>' } })
     expect(first.bundleDigest).toBe(second.bundleDigest)
+
+    // Pre-build specifier guards reject UNC and out-of-draft relative imports before esbuild runs,
+    // and tsconfigRaw '{}' ignores any draft tsconfig.json extends traversal.
+    await expect(sealGenUiBundle({
+      sessionId: 'sess-unc',
+      entry: 'index.tsx',
+      files: { 'index.tsx': 'import x from "\\\\\\\\127.0.0.1\\\\share\\\\mod.js"; export default () => null' },
+    })).rejects.toThrow(/gen_ui_external_network_resource_forbidden/u)
+
+    await expect(sealGenUiBundle({
+      sessionId: 'sess-escape',
+      entry: 'index.tsx',
+      files: { 'index.tsx': 'import x from "../outside.tsx"; export default () => null' },
+    })).rejects.toThrow(/gen_ui_import_outside_draft_forbidden/u)
+
+    const outsideSecretFile = path.join(storage.dir, 'outside-secret.txt')
+    fs.writeFileSync(outsideSecretFile, 'TOP_SECRET_HOST_LINE_999', 'utf8')
+    const withTsconfig = await sealGenUiBundle({
+      sessionId: 'sess-tsconfig-ignored',
+      entry: 'index.tsx',
+      files: {
+        'index.tsx': 'export default function App() { return <div>Safe</div> }',
+        'tsconfig.json': JSON.stringify({ extends: outsideSecretFile }),
+      },
+    })
+    expect(hasGenUiBundle(withTsconfig.bundleDigest)).toBe(true)
   })
 
   it('keeps identical simultaneous publications readable and propagates permanent rename failures', async () => {

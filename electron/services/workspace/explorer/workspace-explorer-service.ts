@@ -259,9 +259,9 @@ export class WorkspaceExplorerService {
       })
 
     const statCandidates = [
-      await this.host.git.git(folderPath, ['diff', '--numstat', '--find-renames', 'HEAD', '--'], true),
-      await this.host.git.git(folderPath, ['diff', '--cached', '--numstat', '--find-renames', '--'], true),
-      await this.host.git.git(folderPath, ['diff', '--numstat', '--find-renames', '--'], true),
+      await this.host.git.git(folderPath, ['diff', '--no-ext-diff', '--no-textconv', '--numstat', '--find-renames', 'HEAD', '--'], true),
+      await this.host.git.git(folderPath, ['diff', '--no-ext-diff', '--no-textconv', '--cached', '--numstat', '--find-renames', '--'], true),
+      await this.host.git.git(folderPath, ['diff', '--no-ext-diff', '--no-textconv', '--numstat', '--find-renames', '--'], true),
     ]
 
     statCandidates

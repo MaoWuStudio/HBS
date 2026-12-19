@@ -533,16 +533,16 @@ export async function controlTaskWorktree(
 
     const baseOid = row.baseOid ?? headOid
     const committedFilesRes = baseOid && headOid
-      ? await git(row.worktreePath, ['diff', '--name-status', `${baseOid}..${headOid}`])
+      ? await git(row.worktreePath, ['diff', '--no-ext-diff', '--no-textconv', '--name-status', `${baseOid}..${headOid}`])
       : { exitCode: 0, stdout: '', stderr: '' }
     const effectiveSourceOid = headOid && dirtyState === 'dirty'
       ? await createSnapshotCommitIncludingDirtyWorktree(row.worktreePath, headOid, git)
       : headOid
     const numstatRes = baseOid && effectiveSourceOid
-      ? await git(row.worktreePath, ['diff', '--numstat', baseOid, effectiveSourceOid])
+      ? await git(row.worktreePath, ['diff', '--no-ext-diff', '--no-textconv', '--numstat', baseOid, effectiveSourceOid])
       : { exitCode: 0, stdout: '', stderr: '' }
     const diffRes = baseOid && effectiveSourceOid
-      ? await git(row.worktreePath, ['diff', baseOid, effectiveSourceOid])
+      ? await git(row.worktreePath, ['diff', '--no-ext-diff', '--no-textconv', baseOid, effectiveSourceOid])
       : { exitCode: 0, stdout: '', stderr: '' }
     const stat = parseNumstat(numstatRes.stdout)
 
