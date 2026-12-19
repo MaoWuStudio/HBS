@@ -13,6 +13,7 @@ import { prepareProviderImageWireRequest } from '../assets/provider-image-reques
 import { sumGoogleCacheReads } from '@hongbaoshu/ai'
 import { googleErrorAfterOutput, googleProtocolError } from '../google-generate-content/protocol-error'
 import type { HarnessModelEvent, HarnessModelRequest, HarnessModelUsage } from '@hongbaoshu/harness-core'
+import { isGeminiHeliumModel } from '@shared/providers/capabilities/google'
 import { BoundedLruMap } from '@shared/runtime/boundedLruMap'
 import type { createProviderStreamAttempt } from '../protocol/provider-stream-attempt'
 import { isProviderContextWindowExceeded } from '@shared/providers/provider-context-window-error'
@@ -452,7 +453,7 @@ export class GoogleInteractions {
           // Only a confirmed budget stop can enter Core's bounded length recovery.
           // A missing or repeated checkpoint is not permission to raise the limit.
           const maximum = wire.generationConfig?.maxOutputTokens
-          const exhausted = status === 'incomplete' && /^gemini-4(?:\.|-)/iu.test(endpoint.model)
+          const exhausted = status === 'incomplete' && (isGeminiHeliumModel(endpoint.model) || /^gemini-4(?:\.|-)/iu.test(endpoint.model))
             && (typeof terminal.continuation_token === 'string' && !!terminal.continuation_token.trim() && !tokens.has(terminal.continuation_token)
               || maximum !== undefined && maximum > 0 && (total.outputTokens ?? 0) >= maximum)
           yield* output.hosted.finish('incomplete')

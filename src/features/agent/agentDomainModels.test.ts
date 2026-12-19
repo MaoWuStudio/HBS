@@ -486,6 +486,7 @@ describe('modelCatalogGrouping', () => {
       { id: 'gemini-4-argon', releaseDate: '2026-10-13' },
       { id: 'gemini-4-neon', releaseDate: '2026-11-18' },
       { id: 'gemini-4-carbon', releaseDate: '2026-10-25' },
+      { id: 'gemini-helium', releaseDate: '2026-12-18' },
     ])
     expect(gemini.map((group) => ({ kind: group.kind, familyName: group.familyName }))).toEqual([
       { kind: 'family', familyName: 'Gemini 4' },
@@ -494,7 +495,15 @@ describe('modelCatalogGrouping', () => {
       { kind: 'aliases', familyName: undefined },
       { kind: 'specialized', familyName: undefined },
     ])
-    expect(gemini[0]!.models.map((m) => m.id)).toEqual(['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon'])
+    expect(gemini[0]!.models.map((m) => m.id)).toEqual(['gemini-helium', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon'])
+    expect(projectCatalogSelection('google', [
+      { id: 'gemini-helium', capabilities: ['chat'] },
+      { id: 'gemini-3.8-flash', capabilities: ['chat'] },
+    ], { selection: { preset: 'current' } }, true).enabled).toEqual(['gemini-helium'])
+    expect(projectCatalogSelection('google-vertex', [
+      { id: 'google/gemini-helium', capabilities: ['chat'] },
+      { id: 'google/gemini-3.8-flash', capabilities: ['chat'] },
+    ], { selection: { preset: 'current' } }, true).enabled).toEqual(['google/gemini-helium'])
 
     const claude = groupCatalogModelsByFamily([
       { id: 'claude-sonnet-4-5-20250929' },

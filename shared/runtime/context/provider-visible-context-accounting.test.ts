@@ -45,6 +45,8 @@ describe('provider-visible context accounting', () => {
 
   describe('Provider-aware image accounting', () => {
     it.each([
+      ['google', 'gemini-helium', 1_120, 'provider_documented_rule', 'approximate'],
+      ['google-vertex', 'google/gemini-helium', 1_120, 'provider_documented_rule', 'approximate'],
       ['deepseek', 'deepseek-v4-flash-vision-exp', 1024, 'provider_documented_rule', 'upper_bound'],
       ['xai', 'grok-future', 765, 'provider_client_estimate', 'heuristic'],
       ['custom', 'future-vision', 1_844, 'generic_fallback', 'heuristic'],

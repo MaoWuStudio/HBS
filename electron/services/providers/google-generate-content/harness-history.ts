@@ -108,6 +108,7 @@ export interface GooglePartProjectionOptions {
   readonly isVertex: boolean
   readonly supportsPerPartResolution: boolean
   readonly supportsSlicing: boolean
+  readonly defaultAutoVideoProcessing?: boolean
 }
 
 function projectGoogleImagePart(part: HarnessImagePart, path: string, options: GooglePartProjectionOptions): GeminiPart {

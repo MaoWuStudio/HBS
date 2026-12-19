@@ -1869,7 +1869,7 @@ export class ModelFetcher {
         // Gemini 4+ models share a unified context window (input + thinking + output)
         // even though AI Studio reports the limit under `inputTokenLimit`; apply the
         // standard 5% reserve so Studio matches Vertex AI's catalog and `tokens.md`.
-        const isUnifiedGemini4Window = /^gemini-(?:[4-9]|\d{2,})(?:$|[.-])/u.test(id)
+        const isUnifiedGemini4Window = /^gemini-(?:helium|(?:[4-9]|\d{2,}))(?:$|[.-])/u.test(id)
         const rawInputTokenLimit = isUnifiedGemini4Window
           ? normalizeContextWindow(rawModel.inputTokenLimit)
           : undefined

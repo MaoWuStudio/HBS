@@ -14,7 +14,7 @@ export type GoogleMultimodalFileCategory =
 export type NormalizedMultimodalDocumentLayer = 'page_image' | 'page_text'
 export type NormalizedMultimodalSpreadsheetLayer = 'data' | 'formulas' | 'visual'
 export type NormalizedMultimodalVideoLayer = 'frames' | 'audio' | 'transcript'
-export type NormalizedMultimodalVideoProcessing = 'static' | 'agentic'
+export type NormalizedMultimodalVideoProcessing = 'auto' | 'static' | 'agentic'
 
 export interface NormalizedMultimodalPageSlice {
   readonly startPage?: number
@@ -385,8 +385,12 @@ export function parseGoogleMultimodalSliceInput(
     }
     let processing: NormalizedMultimodalVideoProcessing | undefined
     if (rawSlice.video.processing !== undefined) {
-      if (rawSlice.video.processing !== 'static' && rawSlice.video.processing !== 'agentic') {
-        throw new TypeError('slice.video.processing must be "static" or "agentic".')
+      if (
+        rawSlice.video.processing !== 'auto'
+        && rawSlice.video.processing !== 'static'
+        && rawSlice.video.processing !== 'agentic'
+      ) {
+        throw new TypeError('slice.video.processing must be "auto", "static", or "agentic".')
       }
       processing = rawSlice.video.processing
     }
@@ -396,7 +400,7 @@ export function parseGoogleMultimodalSliceInput(
       'slice.video.content_layers',
     )
     if (
-      processing === 'agentic'
+      (processing === 'auto' || processing === 'agentic')
       && (
         startOffsetSeconds !== undefined
         || endOffsetSeconds !== undefined
@@ -405,7 +409,7 @@ export function parseGoogleMultimodalSliceInput(
       )
     ) {
       throw new TypeError(
-        'slice.video.processing="agentic" cannot be combined with static slicing fields (start_offset_seconds, end_offset_seconds, fps, content_layers).',
+        `slice.video.processing="${processing}" cannot be combined with static slicing fields (start_offset_seconds, end_offset_seconds, fps, content_layers).`,
       )
     }
     if (

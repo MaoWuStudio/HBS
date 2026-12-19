@@ -319,6 +319,8 @@ describe('Google GenerateContent file alignment, slicing, and media uploads', ()
   })
 
   it('enforces Gemini 3+ native file slicing gate, rejects agentic+static mixing, and accepts official audio MIME types', () => {
+    expect(supportsGoogleNativeFileSlicing('gemini-helium')).toBe(true)
+    expect(supportsGoogleNativeFileSlicing('google/gemini-helium')).toBe(true)
     expect(supportsGoogleNativeFileSlicing('gemini-4-hydrogen')).toBe(true)
     expect(supportsGoogleNativeFileSlicing('gemini-3.8-flash')).toBe(true)
     expect(supportsGoogleNativeFileSlicing('google/gemini-3.1-pro-preview')).toBe(true)
@@ -328,6 +330,8 @@ describe('Google GenerateContent file alignment, slicing, and media uploads', ()
     expect(supportsGoogleNativeFileSlicing('gemini-3.8-flash-tts')).toBe(false)
 
     expect(() => parseGoogleMultimodalSliceInput({ video: { processing: 'agentic', fps: 2 } }, 'video')).toThrow(/agentic/u)
+    expect(() => parseGoogleMultimodalSliceInput({ video: { processing: 'auto', fps: 2 } }, 'video')).toThrow(/auto/u)
+    expect(() => parseGoogleMultimodalSliceInput({ video: { processing: 'auto', start_offset_seconds: 1 } }, 'video')).toThrow(/auto/u)
     expect(classifyGoogleMultimodalFileMimeType('audio/l16')).toEqual({ mimeType: 'audio/l16', category: 'audio' })
     expect(classifyGoogleMultimodalFileMimeType('audio/alaw')).toEqual({ mimeType: 'audio/alaw', category: 'audio' })
     expect(classifyGoogleMultimodalFileMimeType('audio/mulaw')).toEqual({ mimeType: 'audio/mulaw', category: 'audio' })
@@ -860,5 +864,108 @@ describe('Google GenerateContent grounding, server-side tool replay, and Harness
     expect(visibleMeta?.providerWebCitations?.citations).toHaveLength(1)
     expect(visibleMeta?.providerWebCitations?.googleSearchSuggestions).toEqual(['<div>Google Search</div>'])
     expect(visibleMeta?.providerActivities?.[0]?.status).toBe('completed')
+  })
+
+  it('defaults whole videos on gemini-helium to mediaProcessing="AUTO" while preserving explicit STATIC or videoMetadata slices', () => {
+    const call = { id: 'call-media-1', name: 'media_read', arguments: {}, argumentsJson: '{}' }
+    const heliumMessages = [
+      {
+        role: 'user' as const,
+        content: [
+          {
+            type: 'file' as const,
+            name: 'rough-cut.mp4',
+            source: { type: 'url' as const, mediaType: 'video/mp4', url: 'gs://hbs-bucket/rough-cut.mp4' },
+          },
+          {
+            type: 'file' as const,
+            name: 'fixed-window.mp4',
+            source: { type: 'url' as const, mediaType: 'video/mp4', url: 'gs://hbs-bucket/fixed-window.mp4' },
+            slice: { video: { startOffsetSeconds: 3, endOffsetSeconds: 12, fps: 2 } },
+          },
+          {
+            type: 'file' as const,
+            name: 'explicit-static.mp4',
+            source: { type: 'url' as const, mediaType: 'video/mp4', url: 'gs://hbs-bucket/explicit-static.mp4' },
+            slice: { video: { processing: 'static' as const } },
+          },
+        ],
+      },
+      { role: 'assistant' as const, content: [], toolCalls: [call] },
+      {
+        role: 'tool' as const,
+        toolResult: { callId: call.id, toolName: 'media_read', status: 'completed' as const, isError: false },
+        content: [
+          { type: 'text' as const, text: '{"ok":true}' },
+          {
+            type: 'file' as const,
+            name: 'tool-whole.mp4',
+            source: { type: 'url' as const, mediaType: 'video/mp4', url: 'gs://hbs-bucket/tool-whole.mp4' },
+          },
+        ],
+      },
+    ]
+
+    const heliumWire = createGoogleGenerateContentWireRequest(
+      vertexConfig('hbs-proj', { model: 'google/gemini-helium', temperature: 0.4 }),
+      geminiPrompt({
+        modelId: 'google/gemini-helium',
+        reasoning: { enabled: true, effort: 'minimal' },
+        messages: heliumMessages,
+      }),
+    )
+    expect(heliumWire.generationConfig).toEqual({
+      thinkingConfig: { includeThoughts: true, thinkingLevel: 'MINIMAL' },
+    })
+    expect(heliumWire.contents[0]!.parts).toEqual([
+      {
+        fileData: { mimeType: 'video/mp4', fileUri: 'gs://hbs-bucket/rough-cut.mp4' },
+        mediaProcessing: 'AUTO',
+      },
+      {
+        fileData: { mimeType: 'video/mp4', fileUri: 'gs://hbs-bucket/fixed-window.mp4' },
+        videoMetadata: { startOffset: '3s', endOffset: '12s', fps: 2 },
+      },
+      {
+        fileData: { mimeType: 'video/mp4', fileUri: 'gs://hbs-bucket/explicit-static.mp4' },
+        mediaProcessing: 'STATIC',
+      },
+    ])
+    expect(heliumWire.contents[2]!.parts[0]!.functionResponse?.parts).toEqual([
+      {
+        fileData: { mimeType: 'video/mp4', fileUri: 'gs://hbs-bucket/tool-whole.mp4' },
+        mediaProcessing: 'AUTO',
+      },
+    ])
+
+    // Non-Helium Gemini 4 models keep whole videos unsliced unless processing is explicitly specified.
+    const hydrogenWire = createGoogleGenerateContentWireRequest(
+      vertexConfig('hbs-proj', { model: 'google/gemini-4-hydrogen' }),
+      geminiPrompt({
+        modelId: 'google/gemini-4-hydrogen',
+        messages: [
+          {
+            role: 'user',
+            content: [
+              {
+                type: 'file',
+                name: 'rough-cut.mp4',
+                source: { type: 'url', mediaType: 'video/mp4', url: 'gs://hbs-bucket/rough-cut.mp4' },
+              },
+              {
+                type: 'file',
+                name: 'explicit-auto.mp4',
+                source: { type: 'url', mediaType: 'video/mp4', url: 'gs://hbs-bucket/explicit-auto.mp4' },
+                slice: { video: { processing: 'auto' } },
+              },
+            ],
+          },
+        ],
+      }),
+    )
+    expect(hydrogenWire.contents[0]!.parts).toEqual([
+      { fileData: { mimeType: 'video/mp4', fileUri: 'gs://hbs-bucket/rough-cut.mp4' } },
+      { fileData: { mimeType: 'video/mp4', fileUri: 'gs://hbs-bucket/explicit-auto.mp4' }, mediaProcessing: 'AUTO' },
+    ])
   })
 })

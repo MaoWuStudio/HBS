@@ -74,7 +74,7 @@ export interface GeminiFileData {
 export type GeminiDocumentContentLayer = 'PAGE_IMAGE' | 'PAGE_TEXT'
 export type GeminiSpreadsheetContentLayer = 'DATA' | 'FORMULAS' | 'VISUAL'
 export type GeminiVideoContentLayer = 'FRAMES' | 'AUDIO' | 'TRANSCRIPT'
-export type GeminiMediaProcessing = 'STATIC' | 'AGENTIC'
+export type GeminiMediaProcessing = 'AUTO' | 'STATIC' | 'AGENTIC'
 
 export interface GeminiDocumentMetadata {
   readonly startPage?: number

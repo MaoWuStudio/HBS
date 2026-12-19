@@ -16,17 +16,17 @@ export function disabledMediaReadRoutes(preferences?: Readonly<Record<string, bo
 }
 
 /**
- * Gemini 3+ & Gemini 4+ models (plus `gemini-robotics-er-2+`) accept multimodal
- * `functionResponse.parts`, per-part media resolution, native file slicing,
- * and Interactions API chat routing. Gemini 2.5 and earlier stay on
- * generateContent with fallback user media turns.
+ * Gemini 3+, Gemini 4+, and `gemini-helium` models (plus `gemini-robotics-er-2+`)
+ * accept multimodal `functionResponse.parts`, per-part media resolution, native
+ * file slicing, and Interactions API chat routing. Gemini 2.5 and earlier stay
+ * on generateContent with fallback user media turns.
  */
 export function supportsGoogleNativeFileSlicing(model: string): boolean {
   const bare = normalizeCanonicalModelSlug(model)
   if (!bare || /^(?:imagen|veo|gemma)(?:$|-)/u.test(bare) || /-(?:tts|transcribe|live|embedding)(?:$|-)/u.test(bare)) {
     return false
   }
-  if (/^gemini-robotics-er-(?:[2-9]|\d{2,})(?:$|[.-])/u.test(bare)) return true
+  if (/^gemini-(?:helium|robotics-er-(?:[2-9]|\d{2,}))(?:$|[.-])/u.test(bare)) return true
   const match = /^gemini-(\d+)/u.exec(bare)
   return match !== null && Number(match[1]) >= 3
 }
@@ -65,7 +65,7 @@ export function createMediaReadParameters(route?: MediaReadRoute) {
       ...(route === 'google' ? {
         detail: { type: 'string', enum: ['auto', 'low', 'high', 'original'] },
         fps: { type: 'number', maximum: 24, description: 'Video frame sampling rate in (0, 24].' },
-        processing: { type: 'string', enum: ['static', 'agentic'], description: 'Use agentic only for whole videos without sampling or track selection.' },
+        processing: { type: 'string', enum: ['auto', 'static', 'agentic'], description: 'Use auto or agentic only for whole videos without sampling or track selection.' },
         content_layers: { type: 'array', minItems: 1, items: { type: 'string', enum: ['frames', 'audio', 'transcript'] }, description: 'Video layers instead of tracks.' },
       } : {}),
     },

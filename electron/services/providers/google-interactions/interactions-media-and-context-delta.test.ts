@@ -273,6 +273,131 @@ describe('AI Studio Interactions media and context delta', () => {
     provider.destroy()
   })
 
+  it('defaults whole videos on gemini-helium Interactions to processing="auto", honors static slices, and chains Vertex v1beta1 previous_interaction_id', async () => {
+    const bodies: CapturedBody[] = []
+    const urls: string[] = []
+    const vertexHelium = new GoogleGenerateContentProvider({
+      provider: 'google-vertex',
+      apiKey: 'vertex-cloud-key',
+      baseUrl: googleVertexBaseUrl('v', 'us'),
+      model: 'google/gemini-helium',
+    }, async (url, init) => {
+      urls.push(String(url))
+      bodies.push(await new Response(init?.body).json())
+      if (bodies.length === 1) {
+        return sse([
+          created('helium-int-1'),
+          start(0, { type: 'processing_call', id: 'proc-h1' }),
+          delta(0, { type: 'processing_call', signature: 'sig-p1' }),
+          stop(0),
+          start(1, { type: 'processing_result', call_id: 'proc-h1' }),
+          delta(1, { type: 'processing_result', signature: 'sig-p2' }),
+          stop(1),
+          start(2, { type: 'model_output' }),
+          delta(2, { type: 'text', text: 'rough-cut-ready' }),
+          stop(2),
+          completed('helium-int-1', 'completed'),
+        ])
+      }
+      if (bodies.length === 2) {
+        return sse([created('helium-int-2'), ...textOutput('followup-ok'), completed('helium-int-2', 'completed')])
+      }
+      return sse([
+        created('helium-int-3'),
+        ...textOutput('partial-out'),
+        completed('helium-int-3', 'incomplete', {
+          continuation_token: 'cont-helium',
+          usage: { total_input_tokens: 40, total_output_tokens: 128, total_tokens: 168 },
+        }),
+      ])
+    })
+
+    try {
+      const turn1 = request({
+        turnId: 'ht1',
+        modelId: 'google/gemini-helium',
+        reasoning: { enabled: true, effort: 'xhigh' },
+        messages: [{
+          role: 'user',
+          content: [
+            {
+              type: 'file',
+              name: 'whole.mp4',
+              source: { type: 'url', mediaType: 'video/mp4', url: 'gs://hbs-bucket/whole.mp4' },
+            },
+            {
+              type: 'file',
+              name: 'segment.mp4',
+              source: { type: 'url', mediaType: 'video/mp4', url: 'gs://hbs-bucket/segment.mp4' },
+              slice: { video: { startOffsetSeconds: 2, endOffsetSeconds: 8, fps: 1 } },
+            },
+            {
+              type: 'file',
+              name: 'explicit-static.mp4',
+              source: { type: 'url', mediaType: 'video/mp4', url: 'gs://hbs-bucket/explicit-static.mp4' },
+              slice: { video: { processing: 'static' } },
+            },
+          ],
+        }],
+      })
+      const ev1 = await collect(vertexHelium.harnessModel.stream(turn1))
+      vertexHelium.harnessModel.releaseTurn?.('s', 'ht1')
+      expect(urls[0]).toBe('https://aiplatform.us.rep.googleapis.com/v1beta1/projects/v/locations/us/interactions')
+      expect(bodies[0]).toMatchObject({
+        model: 'gemini-helium',
+        store: true,
+        generation_config: { thinking_level: 'xhigh', thinking_summaries: 'auto' },
+        input: [{
+          type: 'user_input',
+          content: [
+            { type: 'video', mime_type: 'video/mp4', uri: 'gs://hbs-bucket/whole.mp4', processing: 'auto' },
+            {
+              type: 'video',
+              mime_type: 'video/mp4',
+              uri: 'gs://hbs-bucket/segment.mp4',
+              processing: { type: 'static', start_offset: '2s', end_offset: '8s', fps: 1 },
+            },
+            { type: 'video', mime_type: 'video/mp4', uri: 'gs://hbs-bucket/explicit-static.mp4', processing: 'static' },
+          ],
+        }],
+      })
+
+      const a1: HarnessModelMessage = {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'rough-cut-ready' }],
+        providerContinuation: ev1.find(e => e.type === 'provider_continuation')?.continuation,
+      }
+      const turn2 = request({
+        turnId: 'ht2',
+        modelId: 'google/gemini-helium',
+        reasoning: { enabled: true, effort: 'xhigh' },
+        messages: [...turn1.messages, a1, user('trim the intro')],
+      })
+      await collect(vertexHelium.harnessModel.stream(turn2))
+      expect(bodies[1]).toMatchObject({
+        model: 'gemini-helium',
+        store: true,
+        previous_interaction_id: 'helium-int-1',
+        input: [{ type: 'user_input', content: [{ type: 'text', text: 'trim the intro' }] }],
+      })
+
+      const ev3 = await collect(vertexHelium.harnessModel.stream(request({
+        sessionId: 'helium-budget',
+        turnId: 'ht3',
+        modelId: 'google/gemini-helium',
+        maxOutputTokens: 128,
+      })))
+      expect(ev3.at(-1)).toMatchObject({
+        type: 'done',
+        finishReason: 'length',
+        nextAction: 'incomplete',
+        outcome: { status: 'incomplete', reason: 'max_tokens' },
+      })
+    } finally {
+      vertexHelium.destroy()
+    }
+  })
+
   it('bypasses Interactions and falls back to GenerateContent when static video slicing targets gemini-4-argon', async () => {
     const routes: string[] = []
     const vertexArgonProvider = new GoogleGenerateContentProvider({

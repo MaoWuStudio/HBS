@@ -30,6 +30,7 @@ import { collectChatDeliveredArtifacts, readChatArtifactDeliveryResult } from '@
 import { createChatAttachmentReadAddress } from '@shared/contracts/chatAttachmentRead'
 import { parseHbsStoredFileContentUrl, readHbsStoredMediaRoute } from '@shared/providers/googleMultimodalFiles'
 import { createBuiltinCapability } from '@shared/runtime/runtimeCapabilityRegistry'
+import { createMediaReadParameters, resolveMediaReadRoute } from '@shared/tools/mediaRead'
 
 import * as appResources from '../../app-resources/app-resource-service'
 import { projectProviderToolResultBridgePayload } from '../../chat/providers/provider-tool-result-bridge-payload'
@@ -638,6 +639,23 @@ describe('HBS Harness Core workspace media, notebook, image, and artifact tools'
   })
 
   describe('media read and multimodal stored files', () => {
+    it('routes gemini-helium on AI Studio and Vertex to Google media_read and exposes processing="auto" in schema', () => {
+      expect(resolveMediaReadRoute({
+        providerName: 'google-generate-content',
+        provider: 'google',
+        model: 'gemini-helium',
+      })).toBe('google')
+      expect(resolveMediaReadRoute({
+        providerName: 'google-generate-content',
+        provider: 'google-vertex',
+        model: 'google/gemini-helium',
+      })).toBe('google')
+      expect(createMediaReadParameters('google').properties.processing).toMatchObject({
+        type: 'string',
+        enum: ['auto', 'static', 'agentic'],
+      })
+    })
+
     it('omits disabled or unsupported media routes without disabling document reads', async () => {
       for (const options of [{}, { providerMediaReadRoute: 'google' as const, providerMediaReadDisabled: true }]) {
         const { binding } = harness.createBinding(['file_read', 'media_read'], undefined, options)
@@ -703,7 +721,10 @@ describe('HBS Harness Core workspace media, notebook, image, and artifact tools'
         expect(await read.execute(invocation(old))).toMatchObject({ status: 'completed' })
         expect((await tool.execute(invocation({ path: pathArg, processing: 'agentic' }))).content[1])
           .toMatchObject({ slice: { video: { processing: 'agentic' } } })
+        expect((await tool.execute(invocation({ path: pathArg, processing: 'auto' }))).content[1])
+          .toMatchObject({ slice: { video: { processing: 'auto' } } })
         expect((await tool.execute(invocation({ ...args, processing: 'agentic' }))).status).toBe('failed')
+        expect((await tool.execute(invocation({ ...args, processing: 'auto' }))).status).toBe('failed')
         make(false)
         expect(await readChatAttachmentBytes({ content: '', storedFile: parseHbsStoredFileContentUrl(original.source.url)! })).toEqual(before)
         expect((await tool.execute(invocation(args))).status).toBe('failed')

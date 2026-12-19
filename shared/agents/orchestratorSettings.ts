@@ -176,7 +176,7 @@ const ORCHESTRATOR_TOP_TIER_MODEL_PATTERN =
   /\b(opus|carbon|pro)\b|gpt-5(?!.*(mini|nano))|gpt-6(?!.*(mini|nano))|\bo3\b|reasoner|\br1\b/i
 
 const EXECUTOR_FAST_MODEL_PATTERN =
-  /\b(neon|flash|sonnet|mini|haiku|lite|coder|argon)\b|deepseek-chat/i
+  /\b(helium|hydrogen|neon|flash|sonnet|mini|haiku|lite|coder|argon)\b|deepseek-chat/i
 
 export function resolveDefaultOrchestratorModelSlot(
   role: 'orchestrator' | 'executor',

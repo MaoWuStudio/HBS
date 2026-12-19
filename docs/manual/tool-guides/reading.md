@@ -69,7 +69,7 @@ Select `tracks:["video"]` for frames or `tracks:["audio"]` for sound. Intervals 
 
 On supported routes `read` accepts `format:"media"` with `slice.pages` for documents or `slice.spreadsheet` for cell ranges. Use `view_image` for images.
 
-On routes offering `processing: "agentic"`, use it for the whole video. Omit `start_sec`, `end_sec`, `fps`, `tracks` and `content_layers`.
+On routes offering `processing: "auto"` or `"agentic"`, use them for the whole video only, and omit `start_sec`, `end_sec`, `fps`, `tracks` and `content_layers`. Pass `processing: "static"` when fixing time ranges or `fps`.
 
 ## Notebook cells and stored images
 

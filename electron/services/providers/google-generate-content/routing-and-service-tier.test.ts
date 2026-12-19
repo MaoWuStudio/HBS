@@ -174,6 +174,8 @@ describe('Gemini service tiers across GenerateContent and Interactions API', () 
   })
 
   it.each([
+    'gemini-helium',
+    'models/gemini-helium',
     'gemini-4-carbon',
     'gemini-4-argon',
     'gemini-4-neon',
@@ -214,6 +216,7 @@ describe('Gemini service tiers across GenerateContent and Interactions API', () 
     const globalVertex = vertexConfig('hbs-project', { apiKey: 'cloud-key', model: 'google/gemini-4-hydrogen' }, 'global')
     const regionalVertex = vertexConfig('hbs-project', { apiKey: 'cloud-key', model: 'google/gemini-4-hydrogen' }, 'us-central1')
     expect(resolveGoogleServiceTierRoute(globalVertex)).toBe('google_vertex')
+    expect(googleModelSpeedTiers('google/gemini-helium', 'google_vertex')).toEqual(['standard', 'fast'])
     expect(googleModelSpeedTiers('google/gemini-4-hydrogen', 'google_vertex')).toEqual(['standard', 'fast'])
     expect(googleModelSpeedTiers('google/gemini-4-carbon', 'google_vertex')).toEqual(['standard', 'fast'])
     expect(googleModelSpeedTiers('google/gemini-3.8-flash', 'google_vertex')).toEqual([])

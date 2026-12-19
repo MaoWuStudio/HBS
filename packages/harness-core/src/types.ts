@@ -46,7 +46,7 @@ export type HarnessSpreadsheetContentLayer = 'data' | 'formulas' | 'visual'
 
 export type HarnessVideoContentLayer = 'frames' | 'audio' | 'transcript'
 
-export type HarnessVideoProcessingMode = 'static' | 'agentic'
+export type HarnessVideoProcessingMode = 'auto' | 'static' | 'agentic'
 
 export interface HarnessDocumentPageSlice {
   /** 1-indexed inclusive start page. */

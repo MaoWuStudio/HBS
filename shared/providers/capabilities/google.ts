@@ -2,8 +2,14 @@
 import type { ProviderHostedToolSupportEvidence } from '../providerHostedTools'
 import { normalizeCanonicalModelSlug } from '../modelIdentity'
 
+export function isGeminiHeliumModel(model: string | null | undefined): boolean {
+  const id = normalizeCanonicalModelSlug(model)
+  return Boolean(id) && /^gemini-helium(?:$|[.-])/u.test(id)
+}
+
 export function supportsGeminiWriteControl(model: string): boolean {
-  return /^gemini-4(?:\.\d+)?-[a-z0-9-]+$/iu.test(model.trim().replace(/^(?:google|models)\//iu, ''))
+  return isGeminiHeliumModel(model)
+    || /^gemini-4(?:\.\d+)?-[a-z0-9-]+$/iu.test(model.trim().replace(/^(?:google|models)\//iu, ''))
 }
 
 /**
@@ -85,6 +91,7 @@ export function supportsGeminiCatalogThinking(model: string): boolean {
   if (/^gemini-3\.8-live(?:-extended-thinking)?(?:$|-)/u.test(id)) return true
   if (/^gemini-(?:3\.1-flash(?:-lite)?-image|3-pro-image)(?:$|-)/u.test(id)) return true
   if (isGoogleNonThinkingLegacyModel(id)) return false
+  if (isGeminiHeliumModel(id)) return true
   if (/^gemini-2\.5-(?:[a-z0-9.-]+-)?image(?:$|-)/u.test(id)) return false
   if (/^gemini-(?:nano-banana|robotics-er)-(?:[2-9]|\d{2,})(?:$|[.-])/u.test(id)) return true
   if (/^gemini-(?:flash|flash-lite|pro)-latest$/u.test(id)) return true
@@ -116,21 +123,21 @@ export function isGoogleAlwaysOnThinkingModel(model: string): boolean {
   if (/^gemini-2\.5-flash-lite(?:$|-)/u.test(id)) return false
   if (/^gemini-2\.5-(?:[a-z0-9.-]+-)?image(?:$|-)/u.test(id)) return false
   if (/^gemini-2\.5-(?:pro|flash)(?:$|-)/u.test(id)) return true
-  return /^gemini-(?:(?:[3-9]|\d{2,})(?:$|[.-])|(?:robotics-er|nano-banana)-(?:[2-9]|\d{2,})(?:$|[.-])|3\.1-flash(?:-lite)?-image(?:$|-)|3-pro-image(?:$|-))/u.test(id)
+  return /^gemini-(?:helium(?:$|[.-])|(?:[3-9]|\d{2,})(?:$|[.-])|(?:robotics-er|nano-banana)-(?:[2-9]|\d{2,})(?:$|[.-])|3\.1-flash(?:-lite)?-image(?:$|-)|3-pro-image(?:$|-))/u.test(id)
 }
 
 /**
  * Gemini models that natively accept `thinking_level: "minimal"`:
- * `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`,
- * `gemini-3-flash-preview`, plus specialized `nano-banana-2+`, `robotics-er-2+`,
- * and `3.1-flash(-lite)?-image` models.
- * All Gemini 4+, `gemini-3.8-flash`, `gemini-3.1-pro-preview`, `gemini-3-pro-preview`,
+ * `gemini-helium`, `gemini-3.6-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`,
+ * `gemini-3.1-flash-lite`, `gemini-3-flash-preview`, plus specialized
+ * `nano-banana-2+`, `robotics-er-2+`, and `3.1-flash(-lite)?-image` models.
+ * `gemini-4-*`, `gemini-3.8-flash`, `gemini-3.1-pro-preview`, `gemini-3-pro-preview`,
  * and Gemini 2.5 models clamp `minimal` to `low`.
  */
 export function supportsGoogleMinimalThinkingLevel(model: string): boolean {
   const id = normalizeGoogleModelId(model)
   if (!id || isGoogleNonThinkingLegacyModel(id)) return false
-  return /^gemini-(?:(?:robotics-er|nano-banana)-(?:[2-9]|\d{2,})(?:$|[.-])|3\.1-flash(?:-lite)?-image(?:$|-)|3\.[56]-flash(?:$|-)|3\.1-flash-lite(?:$|-)|3-flash(?:$|-))/u.test(id)
+  return /^gemini-(?:helium(?:$|[.-])|(?:robotics-er|nano-banana)-(?:[2-9]|\d{2,})(?:$|[.-])|3\.1-flash(?:-lite)?-image(?:$|-)|3\.[56]-flash(?:$|-)|3\.1-flash-lite(?:$|-)|3-flash(?:$|-))/u.test(id)
 }
 
 export function resolveGoogleThinkingLevel(
@@ -153,7 +160,7 @@ export function resolveGoogleThinkingLevel(
   }
   if (effort === 'low') return 'low'
   if (effort === 'medium') return 'medium'
-  if ((effort === 'xhigh' || effort === 'max') && /^gemini-4(?:\.\d+)?-(?:hydrogen|neon)(?:$|[.-])/u.test(id)) {
+  if ((effort === 'xhigh' || effort === 'max') && (isGeminiHeliumModel(id) || /^gemini-4(?:\.\d+)?-(?:hydrogen|neon)(?:$|[.-])/u.test(id))) {
     return 'xhigh'
   }
   return 'high'
@@ -213,7 +220,7 @@ export function shouldOmitGoogleTemperature(provider: string, model: string): bo
   if (normalizedProvider !== 'google' && normalizedProvider !== 'google-vertex') return false
   const id = normalizeGoogleModelId(model)
   if (!id || isGoogleNonThinkingUtilityModel(id)) return false
-  if (/^gemini-(?:(?:nano-banana|robotics-er)-(?:[2-9]|\d{2,})|3\.1-flash(?:-lite)?-image|3-pro-image)(?:$|[.-])/u.test(id)) {
+  if (/^gemini-(?:helium|(?:nano-banana|robotics-er)-(?:[2-9]|\d{2,})|3\.1-flash(?:-lite)?-image|3-pro-image)(?:$|[.-])/u.test(id)) {
     return true
   }
   const generation = /^gemini-(\d+(?:\.\d+)?)/u.exec(id)?.[1]
@@ -242,7 +249,7 @@ export function describeGoogleReasoningCapability(model: string): GoogleReasonin
       codexReasoningLevelByTier: GEMINI_DEFAULT_LEVEL_BY_TIER,
     }
   }
-  if (/^gemini-4(?:\.\d+)?-(?:hydrogen|neon)(?:$|[.-])/u.test(id)) {
+  if (isGeminiHeliumModel(id) || /^gemini-4(?:\.\d+)?-(?:hydrogen|neon)(?:$|[.-])/u.test(id)) {
     return {
       offMode: 'unsupported',
       supportedTiers: GEMINI_FOUR_TIERS,
@@ -280,7 +287,8 @@ export function resolveGoogleHostedSearchModelSupport(model: string | undefined,
     }
   }
   const vertex = provider === 'google-vertex'
-  if (/^gemini-(?:[4-9]|\d{2,})(?:\.\d+)?-[a-z0-9-]+$/u.test(bare)
+  if (/^gemini-helium(?:$|[.-])/u.test(bare)
+    || /^gemini-(?:[4-9]|\d{2,})(?:\.\d+)?-[a-z0-9-]+$/u.test(bare)
     || /^gemini-3\.(?:[68]-flash|[15]-flash-lite|1-pro-preview)$/u.test(bare)
     || (vertex ? /^gemini-3\.[57]-flash$/u.test(bare) : bare === 'gemini-3-flash-preview')) {
     return {
