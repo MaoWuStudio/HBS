@@ -341,12 +341,13 @@ describe('Claude runtime subagent completion observation', () => {
       const started = { type: 'system', subtype: 'task_started', session_id: 'claude-session', task_id: 'agent-one', task_type: 'local_agent' }
       observer.observe(started, 'hbs-parent')
       observer.observe({ ...started, task_type: 'local_bash', task_id: 'command-one' }, 'hbs-parent')
-      const complete = { type: 'system', subtype: 'task_notification', session_id: 'claude-session', status: 'completed', summary: 'private task summary', output_file: 'private/result' }
+      const complete = { type: 'system', subtype: 'task_notification', session_id: 'claude-session', status: 'completed',
+        summary: '  Task finished.  ', description: 'private task description', output_file: 'private/result' }
       observer.observe({ ...complete, task_id: 'command-one' }, 'another-parent')
       observer.observe({ ...complete, task_id: 'unknown' }, 'another-parent')
       observer.observe({ ...complete, task_id: 'agent-one' }, 'another-parent')
       observer.observe({ ...complete, task_id: 'agent-one' }, 'another-parent')
-      expect(events).toEqual([{ sessionId: 'hbs-parent', id: JSON.stringify(['claude', 'claude-session', 'agent-one']) }])
+      expect(events).toEqual([{ sessionId: 'hbs-parent', id: JSON.stringify(['claude', 'claude-session', 'agent-one']), detail: 'Task finished.' }])
       expect(JSON.stringify(events)).not.toContain('private')
     } finally { stop() }
   })

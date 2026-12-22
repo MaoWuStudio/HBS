@@ -48,6 +48,7 @@ vi.mock('../extensions/extension-manager-instance', () => ({
   getExtensionManager: () => host.manager,
 }))
 vi.mock('../persistence/session-runtime-authority-lifecycle', () => ({
+  registerMainSessionRuntimeAuthorityRevoker: vi.fn(),
   getMainSessionRuntimeAuthorityGeneration: () => host.generation,
 }))
 vi.mock('../tools/permissions/session-security-instance', async () => (

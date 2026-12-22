@@ -203,9 +203,15 @@ export async function verifyWindowRecording(win: BrowserWindow, stage: (s: strin
   const window_id = 'hwnd:0x' + win.getNativeWindowHandle().readBigUInt64LE().toString(16)
   const inspect = (args: Record<string, unknown>) => service.executeTool({ toolName: 'inspect_visual', args, identity, approvedHostWindowId: window_id })
   try {
-    // WGC only accepts a mapped HWND. Keep the fixture outside the desktop and never take focus.
-    win.setSkipTaskbar(true)
-    win.setPosition(-30000, -30000)
+    // On the hosted runner keep the test HWND on its virtual desktop. Some
+    // Windows builds reject off-screen tool windows in CreateForWindow.
+    // On interactive developer machines keep the fixture out of view.
+    if (process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted') {
+      win.setPosition(0, 0)
+    } else {
+      win.setSkipTaskbar(true)
+      win.setPosition(-30000, -30000)
+    }
     win.showInactive()
     await win.webContents.executeJavaScript("new Promise(resolve => requestAnimationFrame(() => resolve(true)))")
     stage('WGC start')

@@ -64,6 +64,7 @@ export async function runBrowserProviderAcceptance(browser: BrowserWorkbenchServ
     review: async () => { throw new Error('This fixture uses an explicit scripted human approval.') },
   } }))
   let shownCaptureWindows = 0
+  const originalWindows = new Set(BrowserWindow.getAllWindows())
   const observeWindow = (_event: Electron.Event, window: BrowserWindow) => window.on('show', () => { shownCaptureWindows += 1 })
   app.on('browser-window-created', observeWindow)
   const foreignTab = await browser.createSessionTab({ sessionId: 'foreign-browser-session', workspaceId: 'foreign-browser-workspace', url: pageUrl })
@@ -231,7 +232,14 @@ export async function runBrowserProviderAcceptance(browser: BrowserWorkbenchServ
           assert.equal(image.source.mediaType, 'image/jpeg')
           fs.writeFileSync(path.join(directory, `provider-${kind}.jpg`), Buffer.from(image.source.data, 'base64'))
           screenshotPrefix = image.source.data.slice(0, 128)
-          assert.equal(BrowserWindow.getAllWindows().length, 1, 'capture windows must be released')
+          // A running tab may reuse its empty input host until the turn ends.
+          const hosts = BrowserWindow.getAllWindows().filter(window => !originalWindows.has(window))
+          assert.ok(hosts.length <= 1, 'an input host must not accumulate per screenshot')
+          for (const host of hosts) {
+            assert.equal(host.isVisible(), false)
+            assert.equal(host.isFocusable(), false)
+            assert.equal(host.contentView.children.length, 0, 'the captured page must be returned to its owner')
+          }
           assert.equal(shownCaptureWindows, 0, 'background screenshots must not show a window')
         }
         if (call.arguments.action === 'upload') { assert.match(JSON.stringify(result), /text\/plain/); assert.ok(!JSON.stringify(result).includes(Buffer.from('provider-authorized upload').toString('base64'))) }
@@ -382,6 +390,7 @@ export async function runBrowserProviderAcceptance(browser: BrowserWorkbenchServ
       const cancelledAfterClick = await tool.execute({ sessionId, turnId, modelTurn: 22, callId: `cancel_${kind}`, arguments: { action: 'click', tabId: tabId(), locator: { role: 'button', name: 'Save' } }, signal })
       assert.equal(cancelledAfterClick.status, 'indeterminate', 'cancellation after an action must not claim that no effect occurred')
       browser.finishTurn(sessionId, turnId)
+      assert.deepEqual(new Set(BrowserWindow.getAllWindows()), originalWindows, 'input hosts must be released at turn end')
       assert.equal(browser.getState().tabs.find(tab => tab.id === observedTabId)?.control?.phase, 'ended', 'The Core terminal event must clear this turn\'s browser activity')
     } finally {
       server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve()))
