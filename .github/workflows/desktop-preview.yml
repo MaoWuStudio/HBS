@@ -18,59 +18,7 @@ permissions:
 jobs:
   linux:
     if: inputs.platform != 'macos'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
-        with:
-          node-version-file: .node-version
-      - name: Build from the checked-out commit in Debian
-        run: bash scripts/build/linux-container.sh
-      - name: Install on the test runner
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --install-recommends ./release/linux-*/*.deb xvfb dbus-x11 xauth gir1.2-gtk-3.0 gir1.2-gtk-4.0 \
-            gir1.2-atspi-2.0 at-spi2-core python3-gi bubblewrap zsh fish \
-            mutter libgl1-mesa-dri pipewire wireplumber xdg-desktop-portal-gnome \
-            gir1.2-gst-plugins-base-1.0 gstreamer1.0-plugins-base gstreamer1.0-pipewire
-          npm ci --no-audit
-          sudo chown root:root node_modules/electron/dist/chrome-sandbox
-          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
-          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo apparmor_parser -r
-          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile "hbs-dev-electron" "%s/node_modules/electron/dist/electron" flags=(unconfined) {\n  userns,\n}\n' "$PWD" | sudo apparmor_parser -r
-          bwrap --ro-bind / / --unshare-user --unshare-net true
-          zsh -fc 'autoload -Uz compaudit; dirs=($(compaudit 2>/dev/null || true)); if (( ${#dirs} )); then sudo chown -R root:root "${dirs[@]}"; sudo chmod -R 755 "${dirs[@]}"; fi'
-          npm run ensure:native-runtime
-          npm run build:workbench-plugins
-      - name: Exercise the package and an isolated X11 fixture
-        env:
-          HBS_TEST_ISOLATED_X11: '1'
-          XDG_SESSION_TYPE: x11
-        run: |
-          grep -Fx 'Exec="/opt/鸿宝书/hongbaoshu" %U' /usr/share/applications/hongbaoshu.desktop
-          xvfb-run -a dbus-run-session -- npm run smoke:desktop -- /usr/bin/hongbaoshu --office
-          xvfb-run -a dbus-run-session -- npm run smoke:desktop-forms
-          xvfb-run -a dbus-run-session -- node scripts/smoke/smoke-headless-platform.mjs
-          xvfb-run -a dbus-run-session -- npm run test:app -- --no-file-parallelism \
-            electron/services/host/platform-composition.test.ts \
-            electron/services/computer-use/linux-desktop.integration.test.ts \
-            electron/services/computer-use/linux-desktop.test.ts \
-            electron/services/secretary/secretary-ui.integration.test.ts \
-            electron/services/computer-use/desktop-backend.test.ts \
-            electron/services/tools/runtime-command/command-backend.test.ts \
-            electron/services/tools/runtime-command/linux-command-sandbox.test.ts \
-            electron/services/terminal/terminal-opening.integration.test.ts \
-            electron/services/terminal/terminal-persistent-command.test.ts \
-            electron/services/terminal/terminal-posix.test.ts scripts/build/desktop-release.test.mjs
-      - name: Exercise native Wayland with a private virtual monitor and portal
-        run: bash scripts/smoke/smoke-linux-wayland.sh
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: HBS-linux-x64
-          path: release/linux-*/
-          if-no-files-found: error
+    uses: ./.github/workflows/linux-desktop.yml
 
   macos:
     if: inputs.platform != 'linux'

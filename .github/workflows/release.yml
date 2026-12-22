@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       publish_to_github:
-        description: 'Publish verified files to GitHub Releases (requires matching tag)'
+        description: 'Publish verified Windows and Linux files to GitHub Releases (requires matching tag)'
         required: false
         type: boolean
         default: false
@@ -143,8 +143,12 @@ jobs:
             ${{ steps.settings.outputs.release_dir }}/beta.yml
             ${{ steps.settings.outputs.release_dir }}/nightly.yml
 
-  publish-windows:
-    needs: release-windows
+  release-linux:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/linux-desktop.yml
+
+  publish-desktop:
+    needs: [release-windows, release-linux]
     if: github.event_name == 'workflow_dispatch' && inputs.publish_to_github && startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     permissions:
@@ -154,34 +158,43 @@ jobs:
       - name: Download this run's verified files
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name windows-release-artifacts --dir artifacts
+        shell: pwsh
+        run: |
+          gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name windows-release-artifacts --dir artifacts/windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gh run download $env:GITHUB_RUN_ID --repo $env:GITHUB_REPOSITORY --name HBS-linux-x64 --dir artifacts/linux
       - name: Verify downloaded release files
         shell: pwsh
         env:
-          EXPECTED_ASSETS: ${{ needs.release-windows.outputs.assets }}
+          WINDOWS_ASSETS: ${{ needs.release-windows.outputs.assets }}
+          LINUX_ASSETS: ${{ needs.release-linux.outputs.assets }}
         run: |
-          $expected = $env:EXPECTED_ASSETS | ConvertFrom-Json -AsHashtable
-          $files = @(Get-ChildItem -LiteralPath artifacts -Force)
-          if ($expected.Count -ne 4 -or $files.Count -ne 4) { throw 'Expected exactly four verified release files.' }
-          foreach ($file in $files) {
-            if ($file.PSIsContainer -or $file.LinkType -or $expected.Keys -cnotcontains $file.Name) {
-              throw "Unexpected release file: $($file.Name)"
+          function Confirm-ReleaseArtifacts($directory, $manifest, $count) {
+            $expected = $manifest | ConvertFrom-Json -AsHashtable
+            $files = @(Get-ChildItem -LiteralPath $directory -Force)
+            if ($expected.Count -ne $count -or $files.Count -ne $count) {
+              throw "Expected exactly $count verified files in $directory."
             }
-            $actual = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
-            if ($actual -ne $expected[$file.Name]) { throw "Release file checksum mismatch: $($file.Name)" }
+            foreach ($file in $files) {
+              if ($file.PSIsContainer -or $file.LinkType -or $expected.Keys -cnotcontains $file.Name) {
+                throw "Unexpected release file: $($file.Name)"
+              }
+              $actual = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+              if ($actual -ne $expected[$file.Name]) { throw "Release file checksum mismatch: $($file.Name)" }
+            }
           }
+          Confirm-ReleaseArtifacts 'artifacts/windows' $env:WINDOWS_ASSETS 4
+          Confirm-ReleaseArtifacts 'artifacts/linux' $env:LINUX_ASSETS 3
       - name: Publish verified binaries only
         shell: pwsh
         env:
           HBS_RELEASE_GITHUB_REPO: ${{ needs.release-windows.outputs.target }}
-          EXPECTED_ASSETS: ${{ needs.release-windows.outputs.assets }}
           GH_TOKEN: ${{ needs.release-windows.outputs.target == github.repository && github.token || secrets.HBS_RELEASE_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
           $visibility = gh repo view $env:HBS_RELEASE_GITHUB_REPO --json visibility --jq .visibility
           if ($LASTEXITCODE -ne 0 -or $visibility -ne 'PUBLIC') { throw 'The update repository must be public.' }
-          $expected = $env:EXPECTED_ASSETS | ConvertFrom-Json -AsHashtable
-          $paths = @($expected.Keys | ForEach-Object { Join-Path 'artifacts' $_ })
+          $paths = @(Get-ChildItem -LiteralPath artifacts/windows,artifacts/linux -File | ForEach-Object FullName)
           $options = @()
           if ($env:TAG.Contains('-')) { $options += '--prerelease' }
           if ($env:HBS_RELEASE_GITHUB_REPO -eq $env:GITHUB_REPOSITORY) { $options += '--verify-tag' }
@@ -190,10 +203,10 @@ jobs:
           $notes = @"
           鸿宝书（HBS）是一款免费开源的多模型 AI 桌面工作台，支持会话、文档预览、编程和工具调用。
 
-          下载 Windows x64 安装程序前，请核对版本并阅读 [Code signing policy]($source/docs/code-signing.md) 和[隐私说明]($source/docs/privacy.md)。下载后使用同名 .sha256 文件核对摘要。
+          下载 Windows x64 安装程序前，请核对版本并阅读 [Code signing policy]($source/docs/code-signing.md) 和[隐私说明]($source/docs/privacy.md)。下载后使用同名 .sha256 文件核对摘要。 Linux x64 可选择 AppImage 或 DEB，并使用 SHA256SUMS 核对摘要。
 
           [本版本源码 / Source code]($archive) · [第三方许可与对应源码 / Third-party notices and sources]($source/third_party/THIRD-PARTY-NOTICES.md)
 
-          HBS is a desktop AI workspace for chat, documents, coding and tools. See the [Code signing policy]($source/docs/code-signing.md) and [Privacy policy]($source/docs/privacy.md) before installing.
+          HBS is a desktop AI workspace for chat, documents, coding and tools. See the [Code signing policy]($source/docs/code-signing.md) and [Privacy policy]($source/docs/privacy.md) before installing. Linux x64 packages are available as AppImage and DEB. Use SHA256SUMS to verify either download.
           "@
           gh release create $env:TAG --repo $env:HBS_RELEASE_GITHUB_REPO --title $env:TAG --notes $notes @options @paths

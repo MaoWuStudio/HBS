@@ -148,8 +148,8 @@ Windows 完整验证将原生组件编译与静态检查、工作区包验证、
 
 - 将 [release.yml](.github/workflows/release.yml) 合入默认分支。把上述 PEM 全文保存为 Actions Secret `HBS_UPDATE_PRIVATE_KEY`。按 [Windows 文档组件说明](plugins/office/collabora/README.md) 核对来源与可分发性。快照仅供测试。将可分发的 Collabora Office 组件包放在源码仓库的预发布版，使用 `office-runtime-<组件版本>` 标签并设置仓库变量 `HBS_OFFICE_RUNTIME_TAG` 指向它。组件发布不可标为 Latest。开启预发布更新的稳定版客户端会跳过非版本标签。
 - 公开源码仓库可以直接承载 `public` 和 `dual` 更新，留空 `HBS_RELEASE_GITHUB_REPO` 即可。使用独立公开仓库时，设置同名变量和仅对分发仓库具有发布权限的 Secret `HBS_RELEASE_TOKEN`。客户端不需要令牌。
-- 推送匹配版本的标签仅生成内部产物。手动选中该标签和表中构建选项可试构建，额外勾选 `publish_to_github` 才会发布。切换到 Windows 证书时使用 `dual`，继续签署更新清单。现有 Authenticode 构建使用 `WIN_CSC_LINK`、`WIN_CSC_KEY_PASSWORD`，并核对主程序、自有原生组件和安装包的签名。托管签名服务需接入构建流程。
-- 构建任务校验后记录四个附件各自的文件名和 SHA-256。发布任务下载后逐项比对，多出、缺少、改名或内容不符都会停止发布。
+- 推送匹配版本的标签仅生成内部产物。手动选中该标签和表中构建选项可试构建，额外勾选 `publish_to_github` 才会发布。 正式发布会构建 Windows 和 Linux x64，并在同一个 Release 中提供 Windows 安装包及更新文件、Linux AppImage、DEB 和 `SHA256SUMS`。Linux 桌面控制会通过独立的 X11 与 Wayland 测试，Linux 更新仍需手动安装。切换到 Windows 证书时使用 `dual`，继续签署更新清单。现有 Authenticode 构建使用 `WIN_CSC_LINK`、`WIN_CSC_KEY_PASSWORD`，并核对主程序、自有原生组件和安装包的签名。托管签名服务需接入构建流程。
+- 两端构建通过后，发布任务从同一次运行下载附件并逐项核对 SHA-256。Windows 四个附件和 Linux 三个附件都匹配才会发布。
 
 ## 项目治理与许可
 
