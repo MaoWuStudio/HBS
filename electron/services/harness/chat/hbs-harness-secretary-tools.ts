@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { liveCallTools } from './live-call-tool'
+import { secretaryDeferredTools, type HbsToolDisclosureOptions } from './hbs-harness-programmatic-catalog'
 import type { HarnessTool } from '@hongbaoshu/harness-core'
 import { isRuntimeContextSourceActive } from '@shared/runtime/runtimeContextPolicy'
 import type { MediaReadRoute } from '@shared/tools/mediaRead'
@@ -7,7 +9,7 @@ import { loadConfig } from '../../config/config-store'
 import { getSessionMetadata } from '../../persistence/database/app-database'
 import { getMainSessionRuntimeAuthorityGeneration } from '../../persistence/session-runtime-authority-lifecycle'
 import { secretaryAssembly } from '../../secretary/secretary-runtime'
-import { secretaryCatalogNames, secretaryToolGrant } from '../../secretary/secretary-tool-disclosure'
+import { secretaryToolGrant } from '../../secretary/secretary-tool-disclosure'
 import { createSecretaryTools } from '../../secretary/secretary-tools'
 import type { HbsTurnPermissionState } from '../../tools/permissions/turn-permission-state'
 import { resolveSessionRuntimeContextPolicy, resolveSessionToolSurfacePolicy } from '../agents/agent-runtime-context-policy'
@@ -37,8 +39,7 @@ export function assertSecretaryToolGranted(sessionId: string, name: string, rout
   }
 }
 
-export interface SecretaryToolBindingOptions {
-  readonly activeModel?: import('./hbs-harness-programmatic-catalog').HbsToolDisclosureOptions['activeModel']
+export interface SecretaryToolBindingOptions extends HbsToolDisclosureOptions {
   readonly secretaryMediaReadRoute?: MediaReadRoute
   readonly secretaryTools?: readonly string[]
   readonly secretaryPermissionState?: () => Readonly<HbsTurnPermissionState> | undefined
@@ -58,8 +59,10 @@ export function bindSecretaryTools(sessionId: string, workspace: readonly Harnes
     if (tool.name.startsWith('mcp_')) return options.secretaryMcpTools?.has(tool.name)
     return names.has(resolveBuiltinToolLogicalName(tool.name)) || names.has(tool.name)
   })
-  const deferred = new Set(secretaryCatalogNames(admitted.map(tool => tool.name),
-    options.secretarySettingsCatalog === true && options.catalogEnabled !== false))
+  const callTools = liveCallTools(sessionId, options.liveCallId)
+  admitted.push(...callTools)
+  const deferred = new Set(secretaryDeferredTools(admitted.map(tool => tool.name),
+    options.secretarySettingsCatalog === true && options.catalogEnabled !== false, options))
   function assertCurrent(request: Parameters<HarnessTool['execute']>[0]) {
     request.signal.throwIfAborted()
     if (request.sessionId !== sessionId || getMainSessionRuntimeAuthorityGeneration(sessionId) !== generation) throw new Error('秘书工具授权已变更。')
@@ -72,7 +75,7 @@ export function bindSecretaryTools(sessionId: string, workspace: readonly Harnes
         if (tool.name.startsWith('mcp_') || tool.name === 'access_mcp_service') {
           const server = tool.name === 'access_mcp_service' ? request.arguments.server_id : options.secretaryMcpTools?.get(tool.name)
           if (typeof server !== 'string' || !currentRole(sessionId).mcp.includes(server)) throw new Error('该角色的 MCP 授权已关闭。')
-        } else assertSecretaryToolGranted(sessionId, tool.name, options.secretaryMediaReadRoute)
+        } else if (!callTools.includes(tool)) assertSecretaryToolGranted(sessionId, tool.name, options.secretaryMediaReadRoute)
         const result = await tool.execute(request)
         // The role, route preference or mounted view may have changed while the
         // reader was awaiting an attachment, an approval or the renderer.
@@ -92,8 +95,9 @@ export function bindSecretaryTools(sessionId: string, workspace: readonly Harnes
   const [catalog] = createHbsHarnessProgrammaticTools(leaves.filter(tool => deferred.has(tool.name)), false, false, undefined, options.activeModel)
   const liveNames = () => {
     const role = currentRole(sessionId)
-    return resolveManagementTools(true, name => role.tools.includes(name))
-      .names.map(resolveBuiltinToolWireAlias).filter(name => deferred.has(name))
+    const allowed = new Set(resolveManagementTools(true, name => role.tools.includes(name)).names.map(resolveBuiltinToolWireAlias))
+    return [...deferred].filter(name => allowed.has(name) || role.tools.includes(resolveBuiltinToolLogicalName(name))
+      || callTools.some(tool => tool.name === name))
   }
   return [...leaves, {
     ...catalog!,

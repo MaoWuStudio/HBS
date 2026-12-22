@@ -4,6 +4,7 @@ import { setImmediate } from 'node:timers/promises'
 import { strToU8, zip, zipSync } from 'fflate'
 import type { AppBuildInfoDto } from '@shared/app/appBuildInfo'
 import type { DiagnosticTarget } from '@shared/contracts/diagnostics'
+import { classifyToolFaultCode } from '@shared/diagnostics/toolFaultClassification'
 import { createHbsHarnessCoreTurnId } from '../../chat/dispatch/chat-dispatch-transcript-lifecycle'
 import { diagnosticKey, diagnosticTool, projectDiagnostic, statusFromCode, type DiagnosticEvent } from './diagnostic-events'
 import type { createDiagnosticJournal } from './diagnostic-journal'
@@ -22,10 +23,18 @@ function select(events: DiagnosticEvent[], target: DiagnosticTarget) {
   if (target.kind === 'recent') return events
   if (!target.sessionId) return []
   const session = diagnosticKey(target.sessionId)
+  const forTurn = (turn: string) => {
+    // Queue entries can predate admission to a turn. Only bring along
+    // entries whose input was subsequently observed in the selected turn.
+    const related = new Set(events.filter(row => row.session === session && row.turn === turn && row.kind === 'steering')
+      .map(row => row.steerInput).filter(Boolean))
+    return events.filter(row => row.session === session && (row.turn === turn
+      || (!row.turn && row.kind === 'steering' && !!row.steerInput && related.has(row.steerInput))))
+  }
   if (target.kind === 'turn') {
     if (!target.messageId) return []
     const turn = diagnosticKey(target.sessionId, createHbsHarnessCoreTurnId(target.messageId))
-    return events.filter(row => row.session === session && row.turn === turn)
+    return forTurn(turn)
   }
   const call = diagnosticKey(target.callId)
   const transcript = target.transcriptKey && diagnosticKey(target.transcriptKey)
@@ -35,7 +44,7 @@ function select(events: DiagnosticEvent[], target: DiagnosticTarget) {
   const turns = new Set(matches.map(row => row.turn))
   // A reused provider call id is not sufficient evidence to include another turn.
   if (turns.size !== 1 || !matches[0].turn) return []
-  return events.filter(row => row.session === session && row.turn === matches[0].turn)
+  return forTurn(matches[0].turn)
 }
 
 const explanations: Record<string, string> = {
@@ -57,12 +66,30 @@ const explanations: Record<string, string> = {
   provider_quota_exceeded: '模型服务额度不足',
 }
 
+const originLabels: Record<NonNullable<DiagnosticEvent['faultOrigin']>, string> = {
+  lifecycle: '归因:生命周期',
+  policy: '归因:策略审批',
+  model_args: '归因:参数与选择器',
+  target: '归因:目标环境/脚本',
+  provider: '归因:上游服务',
+  host: '归因:宿主/运行时',
+}
+
 function describe(row: DiagnosticEvent) {
   return [new Date(row.time).toISOString(), row.kind, row.tool, row.selector, row.scope, row.boundary,
     row.protocol, row.transport,
+    row.geminiWriteMode && (row.responseMode === 'delta' ? '增量请求' : '完整请求'),
+    row.geminiWriteMode && (row.geminiWriteMode === 'off' ? '请求关闭缓存写入' : '自动缓存'),
+    row.geminiWriteMode && ('缓存读取 ' + (row.cacheRead ?? '未报告')
+      + (row.cacheInput !== undefined ? ' / ' + row.cacheInput : '')),
+    row.geminiWriteMode && ('缓存写入 ' + (row.cacheWrite ?? (row.cacheWriteEvidence === 'invalid' ? '计数无效' : '未报告'))),
+    row.geminiWriteRate === '1.25x' && '公布写入费率 1.25×（默认 5 分钟）',
+    row.geminiWriteRate === 'base' && '缓存写入无额外费用',
     row.firstChunkMs !== undefined && '首批响应 ' + row.firstChunkMs + ' ms',
     row.streamMs !== undefined && '流式接收 ' + row.streamMs + ' ms',
     row.alias === true && '通过别名读取', row.state,
+    row.faultOrigin && originLabels[row.faultOrigin],
+    row.recoveredInTurn === true && '同轮已自愈',
     row.httpStatus && 'HTTP ' + row.httpStatus, row.code, row.code && explanations[row.code],
     row.durationMs !== undefined ? row.durationMs + ' ms' : null].filter(Boolean).join(' · ')
 }
@@ -101,23 +128,51 @@ export async function buildDiagnosticArchive(
   }
 
   const sessionId = aliaser('S'), turnId = aliaser('T'), callId = aliaser('C')
+  const requestId = aliaser('Q'), connectionId = aliaser('W'), responseId = aliaser('R')
+  const inputId = aliaser('I'), frameId = aliaser('F'), steerId = aliaser('A')
   const lines: string[] = []
   const selected = target.kind === 'tool' ? diagnosticKey(target.callId) : undefined
   const summary = ['HBS · 本地故障诊断', target.kind === 'recent' ? '范围 · 近期运行事件'
     : target.kind === 'tool' ? '范围 · 工具所在轮次 · ' + diagnosticTool(target.tool) : '范围 · 当前对话轮次']
   if (target.kind === 'turn' && statusFromCode(target.httpStatus)) summary.push('界面报告 HTTP ' + target.httpStatus)
+  const lastRecoveryIndexByTurn = new Map<string, number>()
+  for (const [i, row] of rows.entries()) {
+    if (!row.session || !row.turn) continue
+    if (
+      (row.kind === 'tool_result' && row.state === 'completed')
+      || (row.kind === 'turn_completed' && row.state === 'completed')
+    ) {
+      lastRecoveryIndexByTurn.set(`${row.session}:${row.turn}`, i)
+    }
+  }
   let highlighted = false
   let latest: DiagnosticEvent | undefined
   for (const [i, row] of rows.entries()) {
-    if (row.kind === 'provider_timing' && target.kind !== 'recent') summary.push(describe(row))
-    if (row.state === 'failed' || row.state === 'incomplete' || row.kind === 'renderer') latest = row
-    const { session, turn, call, transcript: _transcript, ...fields } = row
+    const inferredOrigin = row.faultOrigin
+      ?? (row.kind === 'tool_result' && (row.state === 'failed' || row.state === 'indeterminate' || row.state === 'cancelled')
+        ? classifyToolFaultCode(row.code, row.state)
+        : undefined)
+    const turnKey = row.session && row.turn ? `${row.session}:${row.turn}` : undefined
+    const recoveredInTurn = row.recoveredInTurn
+      ?? (row.kind === 'tool_result' && (row.state === 'failed' || row.state === 'indeterminate') && turnKey
+        ? (lastRecoveryIndexByTurn.get(turnKey) ?? -1) > i
+        : undefined)
+    const enrichedRow: DiagnosticEvent = inferredOrigin !== row.faultOrigin || recoveredInTurn !== row.recoveredInTurn
+      ? { ...row, faultOrigin: inferredOrigin, recoveredInTurn }
+      : row
+    if ((enrichedRow.kind === 'provider_timing' || enrichedRow.geminiWriteMode) && target.kind !== 'recent') summary.push(describe(enrichedRow))
+    if (enrichedRow.state === 'failed' || enrichedRow.state === 'incomplete' || enrichedRow.kind === 'renderer') latest = enrichedRow
+    const { session, turn, call, transcript: _transcript, request, connection, response, parentResponse,
+      comparisonResponse, steerInput, steerFrame, steerId: steer, ...fields } = enrichedRow
     const focus = selected && target.kind === 'tool' && call === selected &&
-      (target.modelTurn === undefined || row.modelTurn === target.modelTurn)
+      (target.modelTurn === undefined || enrichedRow.modelTurn === target.modelTurn)
     lines.push(JSON.stringify({ ...fields, session: sessionId(session), turn: turnId(turn),
-      call: call && callId(JSON.stringify([turn, row.modelTurn, call])), focus: focus || undefined }))
-    if (focus || (target.kind === 'turn' && (row.state === 'failed' || row.state === 'incomplete'))) {
-      summary.push(describe(row))
+      request: requestId(request), connection: connectionId(connection), response: responseId(response),
+      parentResponse: responseId(parentResponse), comparisonResponse: responseId(comparisonResponse),
+      steerInput: inputId(steerInput), steerFrame: frameId(steerFrame), steerId: steerId(steer),
+      call: call && callId(JSON.stringify([turn, enrichedRow.modelTurn, call])), focus: focus || undefined }))
+    if (focus || (target.kind === 'turn' && (enrichedRow.state === 'failed' || enrichedRow.state === 'incomplete'))) {
+      summary.push(describe(enrichedRow))
       highlighted = true
     }
     if ((i + 1) % 512 === 0) await setImmediate()

@@ -472,7 +472,7 @@ const SAFE_WINDOWS_OS_ENV_KEYS = [
   'TMP',
 ] as const
 
-function buildSidecarSpawnEnv(showTargetBorder: boolean): NodeJS.ProcessEnv {
+function buildSidecarSpawnEnv(showTargetBorder: boolean, persistentElevation = false): NodeJS.ProcessEnv {
   const envBorderOverride = process.env.HBS_CU_BORDER_ENABLED?.trim()
   const borderEnabled = envBorderOverride !== undefined && envBorderOverride.length > 0
     ? envBorderOverride
@@ -482,6 +482,7 @@ function buildSidecarSpawnEnv(showTargetBorder: boolean): NodeJS.ProcessEnv {
     HBS_CU_BORDER_ENABLED: borderEnabled,
     HBS_CU_PROTECTED_HOST_PID: protectedHostPid,
     HBS_CU_LOG: process.env.HBS_CU_LOG?.trim() || 'warn',
+    HBS_CU_PERSISTENT_ELEVATION: persistentElevation ? '1' : '0',
   }
   for (const key of SAFE_WINDOWS_OS_ENV_KEYS) {
     const value = process.env[key]
@@ -492,7 +493,137 @@ function buildSidecarSpawnEnv(showTargetBorder: boolean): NodeJS.ProcessEnv {
   return env
 }
 
+export interface WindowsPersistentElevationStatus {
+  readonly installed: boolean
+  readonly running: boolean
+  readonly elevated: boolean
+  readonly hashMatches: boolean
+}
+
+const EMPTY_PERSISTENT_ELEVATION_STATUS: Readonly<WindowsPersistentElevationStatus> = Object.freeze({
+  installed: false,
+  running: false,
+  elevated: false,
+  hashMatches: false,
+})
+
+async function runWindowsSidecarControlCommand(
+  args: readonly string[],
+  options: ComputerUseSidecarPathOptions = {},
+  signal?: AbortSignal,
+): Promise<{ readonly code: number | null; readonly stdout: string; readonly stderr: string }> {
+  signal?.throwIfAborted()
+  const executable = await resolveVerifiedComputerUseSidecarBinaryAsync(options, signal)
+  signal?.throwIfAborted()
+  return await new Promise((resolve, reject) => {
+    let settled = false
+    let stdout = ''
+    let stderr = ''
+    const finish = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      cleanupAbort?.()
+      fn()
+    }
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(executable, [...args], {
+        cwd: path.dirname(executable),
+        env: buildSidecarSpawnEnv(true, false),
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+      })
+    } catch (error) {
+      reject(error instanceof Error ? error : new Error(String(error)))
+      return
+    }
+    const onAbort = () => {
+      try { child.kill() } catch { /* Already exited. */ }
+      finish(() => reject(signal?.reason instanceof Error ? signal.reason : new Error('AbortError')))
+    }
+    let cleanupAbort: (() => void) | undefined
+    if (signal) {
+      if (signal.aborted) {
+        onAbort()
+        return
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      cleanupAbort = () => signal.removeEventListener('abort', onAbort)
+    }
+    child.stdout?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => {
+      if (stdout.length <= MAX_SIDECAR_MANIFEST_BYTES) stdout += chunk
+    })
+    child.stderr?.setEncoding('utf8')
+    child.stderr?.on('data', (chunk: string) => {
+      if (stderr.length <= MAX_SIDECAR_MANIFEST_BYTES) stderr += chunk
+    })
+    child.once('error', (error) => {
+      finish(() => reject(error))
+    })
+    child.once('close', (code) => {
+      finish(() => resolve({ code, stdout, stderr }))
+    })
+  })
+}
+
+export async function probeWindowsPersistentElevationStatus(
+  options: ComputerUseSidecarPathOptions = {},
+  signal?: AbortSignal,
+): Promise<WindowsPersistentElevationStatus> {
+  if (process.platform !== 'win32') return EMPTY_PERSISTENT_ELEVATION_STATUS
+  try {
+    const result = await runWindowsSidecarControlCommand(['--daemon-status'], options, signal)
+    if (result.code !== 0) return EMPTY_PERSISTENT_ELEVATION_STATUS
+    const parsed: unknown = JSON.parse(result.stdout.trim())
+    if (!isRecord(parsed)) return EMPTY_PERSISTENT_ELEVATION_STATUS
+    return Object.freeze({
+      installed: parsed.installed === true,
+      running: parsed.running === true,
+      elevated: parsed.elevated === true,
+      hashMatches: parsed.hashMatches === true,
+    })
+  } catch {
+    return EMPTY_PERSISTENT_ELEVATION_STATUS
+  }
+}
+
+export async function provisionWindowsPersistentElevation(
+  options: ComputerUseSidecarPathOptions = {},
+  signal?: AbortSignal,
+): Promise<void> {
+  if (process.platform !== 'win32') throw new Error('computer_use_platform_unsupported')
+  const result = await runWindowsSidecarControlCommand(['--provision-daemon'], options, signal)
+  if (result.code === 0) return
+  if (result.code === 75 || result.stderr.includes('[hbs-cu-elevate] uac_cancelled')) {
+    throw new Error('computer_use_uac_cancelled')
+  }
+  const detail = result.stderr.trim() || `exit_code_${result.code ?? 'unknown'}`
+  throw new Error(`computer_use_persistent_elevation_provision_failed:${detail}`)
+}
+
+export async function uninstallWindowsPersistentElevation(
+  options: ComputerUseSidecarPathOptions = {},
+  signal?: AbortSignal,
+): Promise<void> {
+  if (process.platform !== 'win32') return
+  const result = await runWindowsSidecarControlCommand(['--uninstall-daemon'], options, signal)
+  if (result.code === 0) return
+  if (result.code === 75 || result.stderr.includes('[hbs-cu-elevate] uac_cancelled')) {
+    throw new Error('computer_use_uac_cancelled')
+  }
+  const detail = result.stderr.trim() || `exit_code_${result.code ?? 'unknown'}`
+  throw new Error(`computer_use_persistent_elevation_uninstall_failed:${detail}`)
+}
+
 export async function windowsDesktopLaunch(options: ComputerUseSidecarPathOptions, showTargetBorder: boolean, signal?: AbortSignal) {
   const executable = await resolveVerifiedComputerUseSidecarBinaryAsync(options, signal)
-  return { executable, args: [], env: buildSidecarSpawnEnv(showTargetBorder) }
+  return {
+    executable,
+    args: options.elevated
+      ? (options.persistentElevation ? ['--elevate-bridge', '--persistent'] : ['--elevate-bridge'])
+      : [],
+    env: buildSidecarSpawnEnv(showTargetBorder, options.persistentElevation === true),
+  }
 }

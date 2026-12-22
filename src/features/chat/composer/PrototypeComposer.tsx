@@ -33,6 +33,7 @@ const PermissionMenuTemplate = lazy(() => import('@/frontends/default/templates/
 const ConfiguredModelPicker = lazy(() => import('../models/ConfiguredModelPicker').then(module => ({ default: module.ConfiguredModelPicker })))
 const ModelMenuTemplate = lazy(() => import('@/frontends/default/templates/ModelMenuTemplate').then(module => ({ default: module.ModelMenuTemplate })))
 const ModelContextWindowSettings = lazy(() => import('../models/ModelContextWindowSettings').then(module => ({ default: module.ModelContextWindowSettings })))
+const CapabilitySettings = lazy(() => import('../models/CapabilitySettings').then(module => ({ default: module.CapabilitySettings })))
 
 const fallbackModelMenuIcon = (props: { kind?: unknown; pid?: unknown; model?: unknown; size?: unknown }) => (
   props.kind === 'provider' || props.kind === 'model'
@@ -67,6 +68,9 @@ export function PrototypeComposerSurface({ model, slots }: { model: PrototypeCom
     {permissionsFor && model.draft.visible && permissionsFor === model.draft.sessionId &&
       <Suspense fallback={null}><ImageTransferPermissions key={permissionsFor} sessionId={permissionsFor} close={() => setPermissionsFor(null)} /></Suspense>}
     {model.commands.argumentsFor&&<CommandArguments commands={model.commands}/>}
+    {model.draft.invalidImage && <div role="alert" style={{ fontSize: 12, color: 'var(--danger)', padding: '4px 12px', overflowWrap: 'anywhere' }}>
+      {model.draft.invalidImage.message}
+    </div>}
     {model.draft.persistenceError && <div role="alert" style={{ fontSize: 12, color: 'var(--danger)', padding: '4px 12px' }}>
       {text('草稿尚未保存，当前输入已保留。')} {model.draft.persistenceError} <button type="button" onClick={model.draft.retryPersistence}>{text('重试')}</button>
     </div>}
@@ -122,7 +126,7 @@ export function PrototypeComposerSurface({ model, slots }: { model: PrototypeCom
         {model.menu === 'model' ? <ModelMenuTemplate values={model.getModelMenu()} slots={{
           FileIcon: slots?.FileIcon ?? fallbackModelMenuIcon,
           ChannelBar: model.channelBar ? <ModelChannelBar {...model.channelBar} /> : null,
-          DrilledPage: model.contextSettings && <ModelContextWindowSettings {...model.contextSettings}
+          DrilledPage: model.capabilitySettings && !model.capabilitySettings.dock ? <CapabilitySettings {...model.capabilitySettings} /> : model.contextSettings && <ModelContextWindowSettings {...model.contextSettings}
             sessionId={model.draft.sessionId} generating={model.draft.generating}>
             {model.sessionCache && <SessionPromptCache control={model.sessionCache} />}
           </ModelContextWindowSettings>,
@@ -137,6 +141,7 @@ export function PrototypeComposerSurface({ model, slots }: { model: PrototypeCom
             <p style={{ color: 'var(--text-tertiary)' }}>{text('编辑共享预设会影响引用它的会话。')}</p>
           </div>}</>,
         }} /> : null}
+        {model.menu === 'model' && model.capabilitySettings?.dock && <CapabilitySettings {...model.capabilitySettings} />}
         {model.menu === 'ctx' ? <><ContextEstimateTemplate values={model.getContextMenu()} slots={{ Footer: model.compaction.error &&
           <p role="alert" style={{ color: 'var(--danger)', fontSize: 12, margin: '6px 14px' }}>{model.compaction.error}</p> }} />
           {model.compaction.anchor && <ConfiguredModelPicker anchor={model.compaction.anchor}

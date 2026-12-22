@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import {
+  checkpointUserParts,
   compactionMessageGroupRanges,
+  retainedPartContent,
+  type RetainedUserPart,
+  userReferences,
   HARNESS_TOOL_RESULT_IMAGE_EVICTION_METADATA_KEY,
   isModelVisibleMessage,
   estimateHarnessContentTokens,
@@ -9,7 +13,6 @@ import {
   projectCheckpointMessages,
   latestContextResetCheckpoint,
   projectModelMessages,
-  planToolResultImageEviction,
   readApplicableToolResultImageEviction,
   selectCompactionSourcePrefix,
 } from './context.js'
@@ -146,6 +149,7 @@ function projectAnswerMessages(
   session: HarnessSessionSnapshot,
   coveredMessageCount: number,
   summary: HarnessContextCheckpoint['summary'],
+  retainedParts: readonly RetainedUserPart[],
   config: Readonly<HarnessCoreConfig>,
 ): readonly HarnessModelMessage[] {
   const eviction = readApplicableToolResultImageEviction(session)
@@ -153,6 +157,7 @@ function projectAnswerMessages(
     session.messages,
     {
       summary,
+      metadata: referenceMetadata(retainedParts),
       sourceMessageCount: coveredMessageCount,
     },
     config,
@@ -168,69 +173,121 @@ function projectCompactionVisibleMessages(
   coveredMessageCount: number,
   endMessageIndex: number,
   summary: HarnessContextCheckpoint['summary'] | undefined,
+  retained: readonly RetainedUserPart[],
   config: Readonly<HarnessCoreConfig>,
 ): readonly HarnessModelMessage[] {
   const projectedTail = projectRawSlice(session, coveredMessageCount, endMessageIndex, config)
   return summary === undefined
     ? projectedTail
-    : Object.freeze([projectCheckpointSummary(summary), ...projectedTail])
+    : Object.freeze([projectCheckpointSummary(summary, retained), ...projectedTail])
 }
 
+function referenceMetadata(refs: readonly RetainedUserPart[]): JsonObject {
+  const images: (readonly [string, number])[] = []
+  const text = new Set<string>()
+  for (const ref of refs) {
+    if ('image' in ref) images.push(Object.freeze([ref.messageId, ref.partIndex]))
+    else text.add(ref.messageId)
+  }
+  return {
+    ...(images.length ? { retainedUserImagesV1: Object.freeze(images) } : {}),
+    ...(text.size ? { retainedUserTextV1: Object.freeze([...text]) } : {}),
+  }
+}
+
+/** Retain a complete live suffix plus selected user material from the covered
+ * prefix. Never splice individual calls or results out of a tool exchange. */
 function selectTokenBoundedCompactionPrefix(input: Readonly<{
   session: HarnessSessionSnapshot
   messages: readonly HarnessMessage[]
+  previousParts: readonly RetainedUserPart[]
   messageOffset: number
   retainRecentTokens: number
   retainRecentMessages: number
   config: Readonly<HarnessCoreConfig>
   planningInputTokenEstimator: HarnessInputTokenEstimator
-}>): ReturnType<typeof selectCompactionSourcePrefix> {
-  if (!Number.isSafeInteger(input.retainRecentTokens) || input.retainRecentTokens <= 0) {
-    throw new RangeError('retainRecentTokens must be a positive safe integer.')
-  }
-  if (!Number.isSafeInteger(input.retainRecentMessages) || input.retainRecentMessages <= 0) {
-    throw new RangeError('retainRecentMessages must be a positive safe integer.')
-  }
-  if (input.messages.length === 0) {
-    return selectCompactionSourcePrefix(input.messages, 0)
-  }
-
-  const emptyProjectionTokens = estimateModelContextTokens(
-    Object.freeze([]),
-    Object.freeze([]),
-    undefined,
-    Object.freeze([]),
-    input.config,
-    input.planningInputTokenEstimator,
+}>) {
+  const { messages, config, planningInputTokenEstimator } = input
+  const groups = compactionMessageGroupRanges(messages)
+  const last = groups.at(-1)
+  if (!last) return { prefix: selectCompactionSourcePrefix(messages, 0), retained: [] }
+  const estimate = (parts: readonly HarnessModelMessage[]) => estimateModelContextTokens(
+    parts, [], undefined, [], config, planningInputTokenEstimator,
   )
-  let retainedMessageCount = 0
-  let retainedTokens = 0
-  const groups = compactionMessageGroupRanges(input.messages)
-  for (let groupIndex = groups.length - 1; groupIndex >= 0; groupIndex -= 1) {
-    const [groupStart, groupEndExclusive] = groups[groupIndex]!
-    const candidateRetainedCount = input.messages.length - groupStart
-    if (retainedMessageCount > 0
-        && candidateRetainedCount > input.retainRecentMessages) break
-
-    const groupTokens = Math.max(1, estimateModelContextTokens(
-      projectRawSlice(
-        input.session,
-        input.messageOffset + groupStart,
-        input.messageOffset + groupEndExclusive,
-        input.config,
-      ),
-      Object.freeze([]),
-      undefined,
-      Object.freeze([]),
-      input.config,
-      input.planningInputTokenEstimator,
-    ) - emptyProjectionTokens)
-    if (retainedMessageCount > 0
-        && retainedTokens + groupTokens > input.retainRecentTokens) break
-    retainedMessageCount = candidateRetainedCount
-    retainedTokens += groupTokens
+  const overhead = estimate([])
+  const cost = (parts: readonly HarnessModelMessage[]) => Math.max(1, estimate(parts) - overhead)
+  const project = (start: number, end: number) => projectRawSlice(
+    input.session, input.messageOffset + start, input.messageOffset + end, config,
+  )
+  let start = last[0]
+  let remaining = input.retainRecentTokens - cost(project(start, last[1]))
+  let retainedCount = messages.length - start
+  if (remaining <= 0 || retainedCount >= input.retainRecentMessages) {
+    return { prefix: selectCompactionSourcePrefix(messages, retainedCount), retained: [] }
   }
-  return selectCompactionSourcePrefix(input.messages, retainedMessageCount)
+
+  // This scan crosses visual tool groups without loading any of their payloads.
+  // In the covered prefix only previously retained references remain eligible.
+  const candidates = [...input.previousParts]
+  for (let i = 0; i < start; i++) {
+    const message = messages[i]!
+    if (message.role !== 'user') continue
+    for (const ref of userReferences(message, input.session.metadata)) candidates.push(ref)
+  }
+  const reserved = new Map<string, number>()
+  const selected = new Set<RetainedUserPart>()
+  function reserve(parts: readonly RetainedUserPart[]) {
+    const id = parts[0]!.messageId
+    const newMessage = !reserved.has(id)
+    if (newMessage && retainedCount >= input.retainRecentMessages) return false
+    const price = cost([{ role: 'user', content: parts.flatMap(retainedPartContent) }])
+    if (price > remaining) return false
+    remaining -= price
+    if (newMessage) retainedCount++
+    reserved.set(id, (reserved.get(id) ?? 0) + price)
+    for (const part of parts) selected.add(part)
+    return true
+  }
+  // Reserve images first, then whole user requests from newest to oldest.
+  // A long upload description must not split a correction or hide an older
+  // short requirement. Restore transcript order only after both passes.
+  for (let i = candidates.length - 1; remaining > 0 && i >= 0; i--) {
+    const ref = candidates[i]!
+    if ('image' in ref && !reserve([ref])) break
+  }
+  for (let end = candidates.length; remaining > 0 && end > 0;) {
+    let from = end - 1
+    while (from > 0 && candidates[from - 1]!.messageId === candidates[end - 1]!.messageId) from--
+    const text = candidates.slice(from, end).filter(ref => 'text' in ref)
+    if (text.length) reserve(text)
+    end = from
+  }
+
+  // Only this contiguous suffix stops at an older visual tool group. The
+  // historical user references above are independent of that boundary.
+  for (let i = groups.length - 2; i >= 0; i--) {
+    const [from, to] = groups[i]!
+    if (messages.length - from > input.retainRecentMessages) break
+    // Moving a reserved user message into the live suffix replaces its
+    // references. Charge only the difference, including the host's count limit.
+    let added = to - from
+    let credit = 0
+    for (let j = from; j < to; j++) {
+      const paid = reserved.get(messages[j]!.id)
+      if (paid !== undefined) { added--; credit += paid }
+    }
+    if (retainedCount + added > input.retainRecentMessages) break
+    const group = project(from, to)
+    if (group.some(m => m.role === 'tool' && m.content.some(p => p.type === 'image'))) break
+    const price = cost(group) - credit
+    if (price > remaining) break
+    remaining -= price
+    retainedCount += added
+    start = from
+  }
+  const prefix = selectCompactionSourcePrefix(messages, messages.length - start)
+  const live = new Set(prefix.retainedMessages.map(message => message.id))
+  return { prefix, retained: candidates.filter(ref => selected.has(ref) && !live.has(ref.messageId)) }
 }
 
 function isLegalCoveredPrefix(
@@ -293,7 +350,7 @@ export async function planHarnessContextCompaction(input: Readonly<{
    * runtime already computed it to decide whether compaction may fail soft.
    */
   estimatedBefore?: number
-  /** One-shot Host estimate used only for the automatic trigger decision. */
+  /** Current host or request-based estimate of pressure on the input window. */
   automaticTriggerEstimate?: number
   context: readonly HarnessExternalContext[]
   definitions: readonly HarnessToolDefinition[]
@@ -325,8 +382,7 @@ export async function planHarnessContextCompaction(input: Readonly<{
     || (knownTriggerEstimate !== undefined && knownTriggerEstimate < compactAt)
   )) return Object.freeze({})
 
-  const eviction = mode === 'automatic' ? undefined : planToolResultImageEviction(input.session, input.session.updatedAt)
-  const projection = compactionPlanningProjection(eviction ? { ...input.session, metadata: eviction } : input.session)
+  const projection = compactionPlanningProjection(input.session)
   const { session } = projection
   const planningInputTokenEstimator = input.planningInputTokenEstimator ?? inputTokenEstimator
   const estimatedBefore = input.estimatedBefore ?? estimateModelContextTokens(
@@ -371,10 +427,7 @@ export async function planHarnessContextCompaction(input: Readonly<{
   let carrySummary = previous?.summary.length ? previous.summary : undefined
   let estimatedAfter = estimatedBefore
   let summaryTargetTokens: number | undefined
-  const planningCapacityExceeded = Math.max(
-    estimatedBefore,
-    automaticTriggerEstimate,
-  ) > answerInputCapacityTokens
+  const planningCapacityExceeded = automaticTriggerEstimate > answerInputCapacityTokens
   const forceAggressiveCompaction = planningCapacityExceeded || mode === 'provider_overflow'
   const initiallyUncompacted = session.messages.slice(coveredMessageCount)
   if (mode === 'automatic'
@@ -383,18 +436,22 @@ export async function planHarnessContextCompaction(input: Readonly<{
       && initiallyUncompacted.length < config.context.minimumMessagesBeforeCompaction) {
     return Object.freeze({})
   }
-  const initialCompressiblePrefix = mode === 'manual'
-    ? selectCompactionSourcePrefix(initiallyUncompacted, 0)
+  const previousParts = previous ? checkpointUserParts(
+    session.messages, previous, latestContextResetCheckpoint(session)?.sourceMessageCount ?? 0, session.metadata,
+  ) : []
+  const { prefix: initialCompressiblePrefix, retained: retainedParts } = mode === 'manual'
+    ? { prefix: selectCompactionSourcePrefix(initiallyUncompacted, 0), retained: [] }
     : selectTokenBoundedCompactionPrefix({
         session,
         messages: initiallyUncompacted,
+        previousParts,
         messageOffset: coveredMessageCount,
         retainRecentTokens: forceAggressiveCompaction ? 1 : retainedMessageTokenBudget,
-        retainRecentMessages:
-          forceAggressiveCompaction ? 1 : config.context.retainRecentMessages,
+        retainRecentMessages: forceAggressiveCompaction ? 1 : config.context.retainRecentMessages,
         config,
         planningInputTokenEstimator,
       })
+  let coveredParts: readonly RetainedUserPart[] = []
   if (carrySummary === undefined
       && initialCompressiblePrefix.sourceMessageCount === 0) {
     return Object.freeze({})
@@ -432,6 +489,7 @@ export async function planHarnessContextCompaction(input: Readonly<{
       coveredMessageCount,
       offeredEnd,
       carrySummary,
+      compactionBatchCount === 0 ? previousParts : [],
       config,
     )
     if (projectedCompactionMessages.length
@@ -441,18 +499,11 @@ export async function planHarnessContextCompaction(input: Readonly<{
         'Compaction source projection lost message alignment.',
       )
     }
+    // The suffix is fixed for this transaction even if a provider only
+    // summarizes part of the offered prefix on an overflow retry.
     const selected = mode === 'manual'
       ? selectCompactionSourcePrefix(uncompacted, 0)
-      : selectTokenBoundedCompactionPrefix({
-          session,
-          messages: uncompacted,
-          messageOffset: coveredMessageCount,
-          retainRecentTokens: forceAggressiveCompaction ? 1 : retainedMessageTokenBudget,
-          retainRecentMessages:
-            forceAggressiveCompaction ? 1 : config.context.retainRecentMessages,
-          config,
-          planningInputTokenEstimator,
-        })
+      : selectCompactionSourcePrefix(uncompacted, initialCompressiblePrefix.retainedMessages.length)
     if (selected.sourceMessageCount === 0) {
       if (carrySummary === undefined) return Object.freeze({})
       // Recompress an inherited carry at most once when no raw prefix can be
@@ -465,14 +516,16 @@ export async function planHarnessContextCompaction(input: Readonly<{
     const targetTokens = summaryTargetTokens ?? Math.max(
       1,
       compactToTokens - estimateModelContextTokens(
-        projectRawSlice(session, coveredMessageCount + selected.sourceMessageCount, session.messages.length, config),
+        [
+          ...(retainedParts.length ? [projectCheckpointSummary([], retainedParts)] : []),
+          ...projectRawSlice(session, coveredMessageCount + selected.sourceMessageCount, session.messages.length, config),
+        ],
         input.context, session.systemPrompt, input.definitions, config, planningInputTokenEstimator, input.settings.finalOutput,
       ),
     )
     summaryTargetTokens = targetTokens
     const offeredRawMessages = selected.sourceMessages
-    const carriedSummaryContentTokens = carrySummary === undefined
-      ? undefined
+    const carriedSummaryContentTokens = carrySummary === undefined ? undefined
       : estimateHarnessContentTokens(carrySummary, config, planningInputTokenEstimator)
     const sourceMessages = Object.freeze(projectedCompactionMessages.slice(
       0,
@@ -540,23 +593,17 @@ export async function planHarnessContextCompaction(input: Readonly<{
         'The compactor coverage must be a whole message/tool-group prefix, or zero while replacing an existing carried summary.',
       )
     }
-    if (mode !== 'manual'
-        && recompressedCarryOnly
-        && (carriedSummaryContentTokens === undefined
-          || summaryContentTokens >= carriedSummaryContentTokens)) {
+    // A reduced first batch may replace just the carried summary. Its references
+    // have already reached the compactor and must not repeat in later batches.
+    const releasesReferences = compactionBatchCount === 1 && previousParts.length > 0
+    if (recompressedCarryOnly && !releasesReferences
+        && (mode !== 'manual' || offeredRawMessages.length > 0)
+        && (carriedSummaryContentTokens === undefined || summaryContentTokens >= carriedSummaryContentTokens)) {
       throw new HarnessContextWindowError(
         'context_compaction_ineffective',
-        'Carry-only compaction must strictly reduce the existing summary.',
-      )
-    }
-    if (mode === 'manual'
-        && recompressedCarryOnly
-        && offeredRawMessages.length > 0
-        && (carriedSummaryContentTokens === undefined
-          || summaryContentTokens >= carriedSummaryContentTokens)) {
-      throw new HarnessContextWindowError(
-        'context_compaction_ineffective',
-        'Manual rolling compaction made no progress: it covered no new transcript messages and did not reduce the carried summary.',
+        mode === 'manual'
+          ? 'Manual rolling compaction made no progress: it covered no new transcript messages and did not reduce the carried summary.'
+          : 'Carry-only compaction must strictly reduce the existing summary.',
       )
     }
     recompressedExistingCheckpoint ||= recompressedCarryOnly
@@ -574,10 +621,15 @@ export async function planHarnessContextCompaction(input: Readonly<{
       else if (nextGroupWindow !== undefined && coveredGroups === nextGroupWindow) nextGroupWindow += Math.max(1, Math.floor(coveredGroups / 2))
       continue
     }
+    if (retainedParts.length) {
+      const remainingIds = new Set(session.messages.slice(coveredMessageCount).map(message => message.id))
+      coveredParts = retainedParts.filter(ref => !remainingIds.has(ref.messageId))
+    }
     const projectedAfter = projectAnswerMessages(
       session,
       coveredMessageCount,
       summary,
+      coveredParts,
       config,
     )
     estimatedAfter = estimateModelContextTokens(
@@ -616,6 +668,7 @@ export async function planHarnessContextCompaction(input: Readonly<{
   const durableCoveredMessageCount = projection.sourcePrefixEnds
     ? projection.sourcePrefixEnds[coveredMessageCount]!
     : coveredMessageCount
+  const { retainedUserImagesV1: _imageRefs, retainedUserTextV1: _textRefs, ...compactorMetadata } = finalMetadata ?? {}
   const checkpoint = Object.freeze({
     id: input.createId('compaction'),
     createdAt: input.now(),
@@ -627,7 +680,8 @@ export async function planHarnessContextCompaction(input: Readonly<{
     estimatedTokensBefore: estimatedBefore,
     estimatedTokensAfter: estimatedAfter,
     metadata: Object.freeze({
-      ...(finalMetadata ?? {}),
+      ...compactorMetadata,
+      ...referenceMetadata(coveredParts),
       compactionBatchCount,
       contextCompactionMode: mode,
       ...(mode === 'provider_overflow'

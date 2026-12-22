@@ -10,7 +10,7 @@ export const TOOL_EXECUTION_PLAN_SCHEMA_VERSION = '2026-09-09.tool-execution-pla
 
 /**
  * 联网搜索由谁执行的用户选择。
- * auto：优先供应商托管搜索，不可用时退回自备搜索；provider / host：显式二选一，缺配置不静默切换；off：都不声明。
+ * auto 优先托管搜索，DeepSeek 只用可用的自备搜索。provider / host 显式二选一，off 都不声明。
  */
 export type WebSearchExecutionPreference = 'auto' | 'provider' | 'host' | 'off'
 
@@ -158,8 +158,8 @@ function decideSearch(input: ToolExecutionPlanInput): SearchDecision {
           ? { route: 'host', reason: 'host_only_implementation' }
           : { route: 'none', reason: 'no_search_implementation' }
       }
-      // 闸门未开时 auto 保留托管出现前的路径：有 Host 走 Host，没有就不搜索。
-      if (input.autoHostedSelection === 'deferred') {
+      // DeepSeek 原生搜索可能干扰本地函数选择。两种协议均仅在显式选择 provider 时声明。
+      if (input.autoHostedSelection === 'deferred' || input.hostedCandidate.profile.provider === 'deepseek') {
         return { route: host ? 'host' : 'none', reason: 'hosted_auto_deferred' }
       }
       if (input.hostedSearchAuthorized === false) return { route: host ? 'host' : 'none', reason: host ? 'host_after_hosted_not_authorized' : 'hosted_not_authorized' }

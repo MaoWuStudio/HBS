@@ -104,12 +104,14 @@ describe('runtime-transcribe-media-service', () => {
 
   it('uses keyless compatible speech with voice profile and reference hints', async () => {
     const configSnapshot = { activeMode: 'api', providers: { api_local: { baseUrl: 'http://[::1]:8300/v1' } }, voiceSettings: { textToSpeech: { execution: 'api_local' } } } as AppConfig
-    const result = await synthesizeSpeech({ text: 'Hello', voice: 'my-voice', speed: 1.1, voiceProfileId: 'speaker', referenceAudioPath: 'ref.wav', referenceText: 'Hello' }, {
+    const referenceAudioFile = path.resolve('.tmp/test-artifacts/ref.wav')
+    const result = await synthesizeSpeech({ text: 'Hello', voice: 'my-voice', speed: 1.1, voiceProfileId: 'speaker', referenceText: 'Hello' }, {
       configSnapshot,
+      referenceAudioFile,
       fetchImpl: async (url, init) => {
         expect(String(url)).toBe('http://[::1]:8300/v1/audio/speech')
         expect(new Headers(init?.headers).has('Authorization')).toBe(false)
-        expect(JSON.parse(String(init?.body))).toMatchObject({ voice: 'my-voice', speed: 1.1, voiceProfileId: 'speaker', referenceAudioPath: 'ref.wav', referenceText: 'Hello' })
+        expect(JSON.parse(String(init?.body))).toMatchObject({ voice: 'my-voice', speed: 1.1, voiceProfileId: 'speaker', referenceAudioPath: referenceAudioFile, referenceText: 'Hello' })
         return new Response('audio', { headers: { 'Content-Type': 'audio/mpeg' } })
       },
     })
@@ -253,9 +255,12 @@ describe('modality credential pool and media transport admission', () => {
   describe.each(['voice', 'image'])('%s credential pool admission', kind => {
     function choose(config = fixed, excluded: string[] = []) {
       const snapshot = { providers: { openai: config } }
-      return kind === 'voice'
-        ? selectNextVoiceCredential(inspectConfiguredVoiceChannel('openai', snapshot)!, 'test', excluded)
-        : selectNextModalityApiKey(inspectConfiguredModalityChannel('openai', snapshot)!, 'test', excluded)
+      if (kind === 'voice') {
+        const channel = inspectConfiguredVoiceChannel('openai', snapshot)
+        return channel && selectNextVoiceCredential(channel, 'test', excluded)
+      }
+      const channel = inspectConfiguredModalityChannel('openai', snapshot)
+      return channel && selectNextModalityApiKey(channel, 'test', excluded)
     }
 
     it('uses the fixed identity even when it is not first', () => {

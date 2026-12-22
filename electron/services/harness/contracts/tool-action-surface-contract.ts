@@ -127,16 +127,6 @@ function formatToolActionSurfaceSummary(input: {
     ...(input.visibleReadOnlyDiscoveryCapabilities.length ? [`| Visible/read-only/discovery-only capabilities | ${formatList(input.visibleReadOnlyDiscoveryCapabilities)} |`] : []),
     ...(input.unavailableCapabilities.length ? [`| Unavailable capabilities | ${formatList(input.unavailableCapabilities)} |`] : []),
   ]
-  const hasHostCustomizationTools = input.callableNativeTools.some(
-    (name) => name === 'update_settings' || name === resolveCanonicalToolWireName('update_settings')
-      || name === 'manage_plugins' || name === resolveCanonicalToolWireName('manage_plugins'),
-  )
-  const hasPluginManagementTool = input.callableNativeTools.some(
-    (name) => name === 'manage_plugins' || name === resolveCanonicalToolWireName('manage_plugins'),
-  )
-  const hasPublishUiTool = input.callableNativeTools.some(
-    (name) => name === 'publish_ui' || name === resolveCanonicalToolWireName('publish_ui'),
-  )
   const hasGenerateImageTool = input.callableNativeTools.some(
     (name) => name === 'generate_image' || name === resolveCanonicalToolWireName('generate_image'),
   )
@@ -149,12 +139,11 @@ function formatToolActionSurfaceSummary(input: {
     : '在用户明确同意后' + (input.secretary ? '创建 Goal' : '从目录创建 Goal')
   return [
     '[HongBaoShu Tool Action Surface Contract]',
-    'Initial Host workspace/application surface. The current provider schema decides direct calls, including session tools; runtime.get_status and registry/readback show installation, not callability. Visible/discovery labels grant no write capability.',
+    'The current provider schema decides direct calls; visible/discovery labels grant no write capability.',
     ...(!input.secretary || input.catalogAvailable ? [
-      'The tool catalog exposes admitted tools through existing Host owners; discovery grants no new authority. Read definitions in tool results and call the selected tool through the catalog.',
+      'The tool catalog exposes admitted tools through existing Host owners; discovery grants no new authority.',
     ] : []),
-    'An unavailable result applies to that exact call: do not generalize, retry unchanged or claim its command/MCP target started.',
-    'Use Host config APIs or callable native edit/write for application/config changes; never mutate application settings via shell commands. Execution facts require typed calls/results or runtime events, not assistant prose.',
+    'Use Host config APIs or callable native edit/write for application/config changes; never mutate application settings via shell commands.',
     ...(hasSubagentDispatchTool ? [
       input.coordinator
         ? '当前角色是 coordinator。对适合独立开展的工作，直接用 dispatch_agent_task 派发子任务。'
@@ -166,17 +155,8 @@ function formatToolActionSurfaceSummary(input: {
         : '收到 /goal 或用户明确要求建立持续目标时，直接从 access_tool_catalog 读取所需参数并创建或更新目标。已有目标时继续使用该目标。',
       `用户未提及 Goal 时，仅当任务确实需要跨多轮长时间推进并持续验证，才${goalConsent}。普通单轮可完成的多步任务直接完成，无需询问 Goal。`,
     ] : []),
-    ...(hasHostCustomizationTools ? [
-      '用户要求修改鸿宝书自身外观配色（发送按钮、底色、气泡、强调色）时走 update_settings（appearance.colors.*），不改业务工作区代码；要求生成并安装完整界面语言包时直接调用 manage_plugins({ action: "generate_language_pack", ... })；要求为鸿宝书新增左侧栏/工作面常驻插件、工具面板或导出主题扩展时，先用 skills_read 读取 hbs-plugin-author，再经 manage_plugins 的 prepare_authoring 在受管个人目录编写并安装或更新。',
-    ] : []),
-    ...(hasPluginManagementTool ? [
-      '用户询问鸿宝书插件市场有哪些插件、要求结合当前项目技术栈推荐插件，或要求发送可点击的插件卡片时，先用 manage_plugins({ action: "search_marketplace" }) 查询内置市场目录及本地安装状态（不要凭记忆猜测目录条目）；推荐真实存在的市场插件时，在回复中单独一行输出 <plugin-card catalog-id="<id>"></plugin-card> 供用户一键安装、登录或跳转市场查看。用户明确要求直接安装某个市场插件时，调用 manage_plugins({ action: "install", catalogId: "<id>" }) 走审批并自动完成装配；安装后若返回 catalogInstall.needsAuthServerId，附上对应的 <plugin-card catalog-id="<id>"></plugin-card> 方便用户直接完成登录或配置密钥。',
-    ] : []),
-    ...(hasPublishUiTool ? [
-      '需要在当前对话内交付可调参模拟器、交互图表或方案预览卡片时（会话级交互产物，不常驻侧栏、不写业务代码仓库），先用 skills_read 读取 hbs-generative-ui，再用 publish_ui 封存发布。',
-    ] : []),
     ...(hasGenerateImageTool && canAsk && input.openAiAutoImageRouting ? [
-      `当前生图自动路由走 OpenAI 官方并默认使用快速的 ${DEFAULT_OPENAI_IMAGE_MODEL}；常规生图直接省略 model 即可。仅当用户未指定模型且画面明显需要高细节成品、密集画内逐字排版或严苛多轮/多图一致性精修时，先用 ask_user_question 弹一次单选确认卡询问是否升级为 ${OPENAI_HIGH_FIDELITY_IMAGE_MODEL}（提供「使用 Sunburst（高细节/多轮一致，稍慢）」与「继续用默认 Flare（快速出图）」），用户选择 Sunburst 后传 model: "${OPENAI_HIGH_FIDELITY_IMAGE_MODEL}"，否则保持省略。`,
+      `当前生图自动路由默认使用 ${DEFAULT_OPENAI_IMAGE_MODEL}（常规生图省略 model）；仅当用户未指定模型且画面需高细节成品、密集文字排版或多轮一致性精修时，先用 ask_user_question 询问是否改用 ${OPENAI_HIGH_FIDELITY_IMAGE_MODEL}。`,
     ] : []),
     ...(tableRows.length ? [
       '',

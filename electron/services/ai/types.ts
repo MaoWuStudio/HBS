@@ -341,6 +341,7 @@ export interface AIProvider {
 
 /** Provider 配置 */
 export interface ProviderConfig extends ProviderPromptCacheSettings {
+  anthropicThinkingTitles?: boolean
   localRuntime?: import('@shared/contracts/localRuntime').LocalRuntimeSettings
   localOnly?: boolean
   openaiProtocol?: OpenAIProtocolPreference

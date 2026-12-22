@@ -52,6 +52,8 @@ interface ParsedProviderImage {
   mediaType: ProviderImageMediaType
   width: number
   height: number
+  /** First structural EOI/IEND, including the marker, when a trailer follows. */
+  payloadLength?: number
 }
 
 class HostProviderImageSidecar implements ProviderImageSidecar {
@@ -63,6 +65,7 @@ class HostProviderImageSidecar implements ProviderImageSidecar {
     readonly width: number,
     readonly height: number,
     readonly preferredDetail?: RuntimePromptImageDetail,
+    readonly payloadLength?: number,
   ) {
     this.#buffer = buffer
     this.byteLength = buffer.byteLength
@@ -118,6 +121,7 @@ export function createProviderImageSidecar(
     parsed.width,
     parsed.height,
     preferredDetail,
+    parsed.payloadLength,
   )
 }
 
@@ -133,16 +137,8 @@ export async function createDecodedProviderImageSidecar(
 ): Promise<ProviderImageSidecar> {
   const sidecar = createProviderImageSidecar(buffer, preferredDetail)
   try {
-    try {
-      // Metadata alone does not decode pixel data. Stream-decode through a 1x1
-      // downsample so corrupt streams fail without allocating full uncompressed pixels.
-      await verifyImagePixelsDecodable(buffer)
-    } catch (error) {
-      if (error instanceof SharpOperationFailedError) {
-        throw new ProviderImageValidationError('provider_image_decode_failed')
-      }
-      throw error
-    }
+    const end = sidecar instanceof HostProviderImageSidecar ? sidecar.payloadLength : undefined
+    await verifyProviderPixels(buffer, end)
     return sidecar
   } catch (error) {
     sidecar.dispose()
@@ -150,12 +146,60 @@ export async function createDecodedProviderImageSidecar(
   }
 }
 
+async function verifyProviderPixels(buffer: Buffer, end?: number, signal?: AbortSignal): Promise<void> {
+  try {
+    // Decode a 1x1 downsample, requiring a clean decode for an extracted stream.
+    await verifyImagePixelsDecodable(buffer.subarray(0, end), signal, end !== undefined)
+  } catch (error) {
+    if (error instanceof SharpOperationFailedError) throw new ProviderImageValidationError('provider_image_decode_failed')
+    throw error
+  }
+}
+
 // Reopened Core rows may have new object identities. Keep only structural facts, never their bytes.
-const inspectedDigests = new BoundedLruMap<string, Readonly<ParsedProviderImage & { byteLength: number }>>(1024)
+type ImageFacts = Readonly<ParsedProviderImage & { byteLength: number; trailerVerified?: boolean }>
+const inspectedDigests = new BoundedLruMap<string, ImageFacts>(1024)
 export function rememberInspectedImage(digest: string, sidecar: ProviderImageSidecar): void {
   if (sidecar instanceof HostProviderImageSidecar) inspectedDigests.set(digest, {
     mediaType: sidecar.mediaType, width: sidecar.width, height: sidecar.height, byteLength: sidecar.byteLength,
+    payloadLength: sidecar.payloadLength, trailerVerified: inspectedDigests.peek(digest)?.trailerVerified,
   })
+}
+
+/** Callers establish canonical base64 before looking up the content digest. */
+export function inspectProviderImageData(data: string, verifiedDigest?: string): ImageFacts & { digest: string } {
+  if (verifiedDigest) {
+    const prior = inspectedDigests.get(verifiedDigest)
+    if (prior) return { ...prior, digest: verifiedDigest }
+  }
+  const bytes = Buffer.from(data, 'base64')
+  try {
+    const digest = verifiedDigest ?? createHash('sha256').update(bytes).digest('hex')
+    const prior = inspectedDigests.get(digest)
+    if (prior) return { ...prior, digest }
+    const parsed = parseProviderImage(bytes)
+    assertProviderImageDimensions(parsed.width, parsed.height)
+    const facts = { ...parsed, byteLength: bytes.byteLength }
+    inspectedDigests.set(digest, facts)
+    return { digest, ...facts }
+  } finally {
+    bytes.fill(0)
+  }
+}
+
+/** Only anomalous files need decoder admission. Cache success by source bytes. */
+export async function verifyProviderImageTrailer(
+  data: string, facts: ImageFacts & { digest: string }, signal?: AbortSignal,
+): Promise<void> {
+  if (facts.payloadLength === undefined || facts.trailerVerified) return
+  const bytes = Buffer.from(data, 'base64')
+  try {
+    await verifyProviderPixels(bytes, facts.payloadLength, signal)
+    const { digest, ...shape } = facts
+    inspectedDigests.set(digest, { ...shape, trailerVerified: true })
+  } finally {
+    bytes.fill(0)
+  }
 }
 
 const verifiedSidecarImages = new WeakSet<object>()
@@ -245,10 +289,9 @@ function parsePng(buffer: Buffer): ParsedProviderImage {
   let height = 0
   let sawHeader = false
   let sawImageData = false
-  let sawEnd = false
   while (offset + 12 <= buffer.byteLength) {
     const chunkLength = buffer.readUInt32BE(offset)
-    const chunkType = buffer.subarray(offset + 4, offset + 8).toString('ascii')
+    const chunkType = buffer.subarray(offset + 4, offset + 8).toString('latin1')
     const chunkEnd = offset + 12 + chunkLength
     if (chunkEnd > buffer.byteLength) {
       throw new ProviderImageValidationError('provider_image_truncated')
@@ -266,18 +309,17 @@ function parsePng(buffer: Buffer): ParsedProviderImage {
     } else if (chunkType === 'IDAT') {
       sawImageData = true
     } else if (chunkType === 'IEND') {
-      if (chunkLength !== 0 || chunkEnd !== buffer.byteLength) {
+      // A decoder may stop at the last pixel and never check IEND's CRC.
+      // Only extract a prefix when the complete, fixed end chunk is present.
+      if (chunkLength !== 0 || (chunkEnd < buffer.length && buffer.readUInt32BE(offset + 8) !== 0xae426082)) {
         throw new ProviderImageValidationError('provider_image_format_unsupported')
       }
-      sawEnd = true
-      break
+      if (!sawImageData) throw new ProviderImageValidationError('provider_image_truncated')
+      return { mediaType: 'image/png', width, height, payloadLength: chunkEnd < buffer.length ? chunkEnd : undefined }
     }
     offset = chunkEnd
   }
-  if (!sawHeader || !sawImageData || !sawEnd) {
-    throw new ProviderImageValidationError('provider_image_truncated')
-  }
-  return { mediaType: 'image/png', width, height }
+  throw new ProviderImageValidationError('provider_image_truncated')
 }
 
 function parseGif(buffer: Buffer): ParsedProviderImage {
@@ -292,17 +334,19 @@ function parseGif(buffer: Buffer): ParsedProviderImage {
 }
 
 function parseJpeg(buffer: Buffer): ParsedProviderImage {
-  if (
-    buffer.byteLength < 12
-    || buffer[buffer.byteLength - 2] !== 0xff
-    || buffer[buffer.byteLength - 1] !== 0xd9
-  ) {
-    throw new ProviderImageValidationError('provider_image_truncated')
-  }
+  if (buffer.byteLength < 12) throw new ProviderImageValidationError('provider_image_truncated')
   let offset = 2
   let width = 0
   let height = 0
-  while (offset < buffer.byteLength - 2) {
+  let inScan = false
+  let sawScan = false
+  while (offset < buffer.byteLength) {
+    // APP/EXIF segments may contain embedded JPEGs. Only search for markers
+    // inside entropy-coded scans, where FF00 and restart markers are data.
+    if (inScan) {
+      offset = buffer.indexOf(0xff, offset)
+      if (offset < 0) break
+    }
     if (buffer[offset] !== 0xff) {
       throw new ProviderImageValidationError('provider_image_format_unsupported')
     }
@@ -312,8 +356,15 @@ function parseJpeg(buffer: Buffer): ParsedProviderImage {
     }
     const marker = buffer[offset]
     offset += 1
-    if (marker === 0xda || marker === 0xd9) break
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue
+    if (inScan && (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd7))) continue
+    if (marker === 0xd9) {
+      if (!width || !height) throw new ProviderImageValidationError('provider_image_format_unsupported')
+      if (!sawScan) throw new ProviderImageValidationError('provider_image_decode_failed')
+      return { mediaType: 'image/jpeg', width, height, payloadLength: offset < buffer.length ? offset : undefined }
+    }
+    if (marker === 0x01) continue
+    inScan = marker === 0xda
+    sawScan ||= inScan
     if (offset + 2 > buffer.byteLength) {
       throw new ProviderImageValidationError('provider_image_truncated')
     }
@@ -330,10 +381,7 @@ function parseJpeg(buffer: Buffer): ParsedProviderImage {
     }
     offset += segmentLength
   }
-  if (!width || !height) {
-    throw new ProviderImageValidationError('provider_image_format_unsupported')
-  }
-  return { mediaType: 'image/jpeg', width, height }
+  throw new ProviderImageValidationError('provider_image_truncated')
 }
 
 function parseWebp(buffer: Buffer): ParsedProviderImage {

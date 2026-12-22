@@ -138,12 +138,12 @@ describe('Google GenerateContent file alignment, slicing, and media uploads', ()
     )).rejects.toThrow(/20 MB/u)
   })
 
-  it('projects per-part mediaResolution on Gemini 4 user parts and FunctionResponsePart', () => {
+  it.each(['gemini-3.1-pro', 'gemini-4-hydrogen'])('projects per-part mediaResolution on %s user parts and FunctionResponsePart', modelId => {
     const call = { id: 'call-obs-1', name: 'observe', arguments: {}, argumentsJson: '{}' }
     const wire = createGoogleGenerateContentWireRequest(
-      googleConfig({ model: 'gemini-4-hydrogen' }),
+      googleConfig({ model: modelId }),
       geminiPrompt({
-        modelId: 'gemini-4-hydrogen',
+        modelId,
         tools: [{ name: 'observe', inputSchema: { type: 'object', properties: {} } }],
         messages: [
           {
@@ -213,6 +213,12 @@ describe('Google GenerateContent file alignment, slicing, and media uploads', ()
               },
               {
                 type: 'file',
+                name: 'youtube.mp4',
+                source: { type: 'url', mediaType: 'video/mp4', url: 'https://youtu.be/abcdeFG_123?feature=share' },
+                slice: { video: { startOffsetSeconds: 3, endOffsetSeconds: 9, fps: 2, contentLayers: ['frames'] } },
+              },
+              {
+                type: 'file',
                 name: 'lecture.mp4',
                 source: { type: 'url', mediaType: 'video/mp4', url: 'https://generativelanguage.googleapis.com/v1beta/files/def456' },
                 slice: { video: { processing: 'agentic' } },
@@ -257,6 +263,10 @@ describe('Google GenerateContent file alignment, slicing, and media uploads', ()
         fileData: { mimeType: 'video/mp4', fileUri: 'https://generativelanguage.googleapis.com/v1beta/files/abc123', displayName: 'demo.mp4' },
         videoMetadata: { startOffset: '5s', endOffset: '30s', fps: 1, contentLayers: ['FRAMES', 'TRANSCRIPT'] },
         mediaProcessing: 'STATIC',
+      },
+      {
+        fileData: { mimeType: 'video/mp4', fileUri: 'https://www.youtube.com/watch?v=abcdeFG_123', displayName: 'youtube.mp4' },
+        videoMetadata: { startOffset: '3s', endOffset: '9s', fps: 2, contentLayers: ['FRAMES'] },
       },
       {
         fileData: { mimeType: 'video/mp4', fileUri: 'https://generativelanguage.googleapis.com/v1beta/files/def456', displayName: 'lecture.mp4' },

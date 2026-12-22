@@ -106,7 +106,7 @@ describe('FirstRunWelcome onboarding flow', () => {
   })
   afterEach(() => { act(() => root.unmount()); container.remove(); useWorkbenchStore.setState(initialState); vi.clearAllMocks(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-  it('preselects DeepSeek chat and supported speech, preserves deselections on refresh and activates the confirmed channel', async () => {
+  it('enables the lineup but waits for an explicit chat choice and preserves it on refresh', async () => {
     const models = [
       { id: 'deepseek-asr', displayName: 'DeepSeek ASR', capabilities: ['stt'] },
       { id: 'deepseek-v4-pro', displayName: 'DeepSeek-V4-Pro', capabilities: ['chat'] },
@@ -122,7 +122,18 @@ describe('FirstRunWelcome onboarding flow', () => {
     expect(container.textContent).toContain('语音转写')
     expect(container.textContent).toContain('语音合成')
     expect(container.querySelectorAll('input[type="radio"]')).toHaveLength(2)
-    expect(container.querySelector<HTMLInputElement>('input[type="radio"]:checked')?.ariaLabel).toContain('V4.1-Flash')
+    expect(container.querySelector('input[type="radio"]:checked')).toBeNull()
+    expect(container.textContent).toContain('请选择默认对话模型')
+    expect(button('完成配置').disabled).toBe(true)
+    const flash = container.querySelector<HTMLInputElement>('input[type="radio"][aria-label*="V4.1-Flash"]')!
+    const toggleFlash = () => act(async () => flash.closest('.first-run-models__row')!.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
+    await act(async () => flash.click())
+    await toggleFlash()
+    expect(container.querySelector('input[type="radio"]:checked')).toBeNull()
+    expect(button('完成配置').disabled).toBe(true)
+    await toggleFlash()
+    expect(flash.checked).toBe(false)
+    await act(async () => flash.click())
     const help = container.querySelector<HTMLButtonElement>('button[aria-label="允许调用"]')!
     await act(async () => help.focus())
     expect(container.querySelector('[role="tooltip"]')?.textContent).toContain('语音转写 · DeepSeek ASR')
@@ -157,7 +168,9 @@ describe('FirstRunWelcome onboarding flow', () => {
     ]
     catalog.mockResolvedValueOnce({ provider: 'deepseek', status: 'ready', models, enabledModelIds: [], updatedAt: 1, checkedAt: 1 })
     await mount(); await click('继续'); await input('#welcome-key', 'test-key'); await click('保存并继续')
-    const chat = container.querySelector('input[type="radio"]:checked')!.closest('.first-run-models__row')!
+    expect(container.querySelector('input[type="radio"]:checked')).toBeNull()
+    expect(button('完成配置').disabled).toBe(true)
+    const chat = container.querySelector('input[type="radio"]')!.closest('.first-run-models__row')!
     await act(async () => chat.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
     expect(container.querySelectorAll('input[type="checkbox"]:checked')).toHaveLength(1)
     expect(container.querySelector('input[type="radio"]:checked')).toBeNull()
@@ -264,7 +277,11 @@ describe('FirstRunWelcome onboarding flow', () => {
     await mount(2); await click('继续')
     await act(async () => container.querySelector<HTMLInputElement>('input[name="welcome-provider"][value="anthropic"]')!.click())
     await click('保存并继续'); await input('input[type="search"]', 'private-model')
-    await click('添加模型「private-model」'); await click('完成配置')
+    await click('添加模型「private-model」')
+    expect(container.querySelector('input[type="radio"]:checked')).toBeNull()
+    expect(button('完成配置').disabled).toBe(true)
+    await act(async () => container.querySelector<HTMLInputElement>('input[type="radio"]')!.click())
+    await click('完成配置')
     expect(save).toHaveBeenLastCalledWith({ provider: 'anthropic', model: 'private-model', modelAllowlist: [], modelAllowlistMode: 'implicit', modelPolicy: { selection: { preset: 'current', pinned: ['private-model'] } }, initializeChatDefaults: true })
 
     providers.openai = { apiKeys: [{ id: 'saved', name: 'Saved', enabled: true, configured: true }], legacyContextWindowOverridesPresent: false, defaultModel: 'previous', modelAllowlist: ['previous', 'private'] }
@@ -388,6 +405,15 @@ describe('ComputerUseStatusCapsule and PrototypeNavigationSync', () => {
     mocks.control.mockResolvedValueOnce({ snapshot: makeSnapshot({ revision: 11, status: 'idle' }), requiresContinuationTurn: false })
     await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="结束操控桌面"]')!.click())
     expect(mocks.control).toHaveBeenLastCalledWith({ action: 'stop', sessionId: 'root-session' }); expect(container.querySelector('.hbs-cu-capsule')).toBeNull()
+
+    await act(async () => acceptComputerUseState(makeSnapshot({ revision: 12, status: 'idle', cameras: [{ sessionId: 'cam-session', names: ['USB Cam'], active: 'USB Cam' }] })))
+    const cameraCapsule = container.querySelector<HTMLElement>('.hbs-cu-capsule-dock > .hbs-cu-capsule[data-status="camera-active"]')!
+    expect(cameraCapsule).not.toBeNull()
+    expect(cameraCapsule.textContent).toContain('USB Cam')
+    mocks.control.mockResolvedValueOnce({ snapshot: makeSnapshot({ revision: 13, status: 'idle', cameras: [] }), requiresContinuationTurn: false })
+    await act(async () => cameraCapsule.querySelector<HTMLButtonElement>('button')!.click())
+    expect(mocks.control).toHaveBeenLastCalledWith({ action: 'revoke-camera', sessionId: 'cam-session' })
+    expect(container.querySelector('.hbs-cu-capsule')).toBeNull()
   })
 
   it('syncs PrototypeNavigationSync routes, retired /memory, back/forward session ownership, StrictMode settings, and extension routes', async () => {

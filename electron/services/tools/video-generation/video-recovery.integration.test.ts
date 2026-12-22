@@ -93,6 +93,90 @@ describe('Harness video delivery and recovery', () => {
     return vi.spyOn(host, 'request').mockResolvedValue({ approved: true })
   }
 
+  function configureMuse() {
+    vi.mocked(store.loadConfig).mockReturnValue({ activeMode: 'api',
+      providers: { meta_muse: { apiKeys: [{ id: 'key1', apiKey, name: 'Studio' }] } },
+      videoGenerationSettings: { execution: 'meta_muse', channelId: 'meta_muse', model: 'muse-video-2.0' },
+    })
+  }
+
+  it('pins and approves all Muse sources, preserving separate numbering and continuation', async () => {
+    configureMuse()
+    const approve = allowTransfer()
+    const clip = Buffer.from(bytes)
+    const wav = Buffer.from('RIFF0000WAVEfmt audio')
+    const mp3 = Buffer.from('ID3fixture')
+    const mov = Buffer.from('0000ftypqt  fixture')
+    const file = 'scene.mp4'
+    const sources = { [file]: clip, 'segue.mov': mov, 'sound.wav': wav, 'music.mp3': mp3 }
+    for (const [name, data] of Object.entries(sources)) writeFileSync(path.join(harness.workspaceRoot, name), data)
+    send.mockResolvedValueOnce(Response.json({ id: 'vid-muse', status: 'completed', seconds: '8' })).mockResolvedValueOnce(response())
+    const tool = await harness.resolveTool(harness.createBinding(['generate_video']).binding, 'generate_video')
+    const result = await tool.execute(harness.toolExecutionContext({
+      prompt: 'Continue the previous video with @Video1 and @Audio2', previousVideoPath: 'segue.mov',
+      referenceVideoPaths: [file], referenceAudioPaths: ['sound.wav', 'music.mp3'], durationSec: 8,
+    }, { callId: 'vid' }))
+    expect(approve, JSON.stringify(result.content)).toHaveBeenCalledOnce()
+    const event = approve.mock.calls[0]![0].event
+    expect(event).toMatchObject({ destination: expect.stringContaining('api.meta.ai') })
+    for (const name of Object.keys(sources)) expect(JSON.stringify(event)).toContain(name)
+    expect(attempts()).toBe(1)
+    expect(JSON.parse(String(send.mock.calls[0]![1]?.body))).toMatchObject({
+      previous_video: { video_url: 'data:video/quicktime;base64,' + mov.toString('base64') },
+      reference_videos: [{ video_url: 'data:video/mp4;base64,' + clip.toString('base64') }],
+      reference_audios: [{ audio_url: 'data:audio/wav;base64,' + wav.toString('base64') },
+        { audio_url: 'data:audio/mpeg;base64,' + mp3.toString('base64') }],
+    })
+    expect(send.mock.calls[1]?.[0]).toBe('https://api.meta.ai/v1/videos/vid-muse/content')
+    expect(jobData()).not.toMatch(/scene\.mp4|sound\.wav|base64|segue\.mov/u)
+    expect(jobData()).toContain('previousVideo')
+    expect(videoReceipts(db, harness.sessionId)).toHaveLength(1)
+  })
+
+  it.each([400, 413, 503])('distinguishes Muse rejection from an uncertain POST (HTTP %i)', async status => {
+    configureMuse()
+    send.mockResolvedValueOnce(new Response('private raw error', { status }))
+    await expect(generate()).rejects.toMatchObject({
+      code: status === 503 ? 'video_submission_unknown' : 'video_submission_rejected',
+    })
+    expect(JSON.parse(jobData()).phase).toBe(status === 503 ? 'submitting' : 'failed')
+    expect(jobData()).not.toContain('private raw error')
+    expect(attempts()).toBe(1)
+  })
+
+  it('resumes a Muse continuation by job ID without rereading or uploading the source again', async () => {
+    configureMuse()
+    const file = path.join(harness.workspaceRoot, 'prior.mp4')
+    writeFileSync(file, bytes)
+    send.mockResolvedValueOnce(Response.json({ id: 'muse-job' })).mockRejectedValueOnce(new Error('offline'))
+    await expect(generate({ previousVideoPath: 'prior.mp4' })).rejects.toThrow()
+    expect(pendingVideoJobs(db)[0]).toMatchObject({ phase: 'accepted', upstream: 'muse-job' })
+    unlinkSync(file)
+    send.mockResolvedValueOnce(Response.json({ id: 'muse-job', status: 'completed', seconds: '8' })).mockResolvedValueOnce(response())
+    await recoverVideoJobs({ ...options(), config: store.loadConfig() })
+    expect(attempts()).toBe(1)
+    expect(videoReceipts(db, harness.sessionId)[0]?.delivery.artifact.generation?.inputs).toEqual(['previousVideo'])
+  })
+
+  it('rejects mismatched or changed sources without sending a video request', async () => {
+    const filename = path.join(harness.workspaceRoot, 'input.wav')
+    writeFileSync(filename, 'RIFF0000WAVEcontent')
+    await expect(generate({ referenceAudioPaths: ['input.wav'] })).rejects.toThrow()
+    configureMuse()
+    await expect(generate({ previousVideoPath: 'input.wav' })).rejects.toThrow()
+    await expect(generate({ referenceVideoPaths: [null] })).rejects.toThrow()
+    await expect(generate({ referenceAudioPaths: Array(6).fill('input.wav') })).rejects.toThrow()
+    const approval = allowTransfer()
+    approval.mockImplementationOnce(async () => {
+      writeFileSync(filename, 'RIFF0000WAVEchanged')
+      return { approved: true }
+    })
+    const tool = await harness.resolveTool(harness.createBinding(['generate_video']).binding, 'generate_video')
+    const result = await tool.execute(harness.toolExecutionContext({ prompt: 'clip', referenceAudioPaths: ['input.wav'] }, { callId: 'vid' }))
+    expect(JSON.stringify(result.content)).toContain('image_transfer_source_changed')
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('binds video approval to the final credential endpoint and changes consent when credentials rotate', async () => {
     const approve = allowTransfer()
     const image = await encodeFixture({ create: { width: 32, height: 32, channels: 3, background: { r: 12, g: 23, b: 35 } } })

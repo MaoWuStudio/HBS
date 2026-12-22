@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import { withAstraTurn } from '../../providers/openai-responses/astra-turn'
+import { livePerception } from '../../voice/live-perception-coordinator'
 import { isAstra63 } from '@shared/providers/openaiAstra'
 import { SessionRegexRuntime } from '../regex/session-regex-runtime'
 import { preparePredictionPrefix } from '../../prediction/prediction-prefix'
 import { verifiedImageDigest } from '../../providers/assets/verified-image-digest'
 import { createHash } from 'node:crypto'
 import { readTurnApprovalReviews } from '../../tools/permissions/approval-review-display'
-import { withPrunedHistoricalComputerUseObservations } from '../../computer-use/computer-use-context-pruner'
-import { withFoldedBrowserObservations } from '../../browser/browser-observation-projection'
 import { currentAgentTaskService } from '../agents/agent-task-service'
 import { withRefreshedForkPrefixContext } from './agent-task-result-context'
 import { observeAgentHookModel } from '../hooks/agent-hook-turn'
@@ -46,7 +45,7 @@ import {
 } from '@shared/providers/modelCapabilities'
 import { readProviderToolDeclaration } from '../../providers/protocol/provider-request-manifest'
 import { observeProviderRequestManifests } from '../../providers/protocol/provider-request-manifest-observer'
-import { diagnosticKey } from '../runtime-events/diagnostic-events'
+import { diagnosticKey, type SpeedDiagnostics } from '../runtime-events/diagnostic-events'
 import { recordDiagnostic } from '../runtime-events/diagnostic-journal'
 import {
   createHarnessCoreToolCallReferenceScope,
@@ -527,6 +526,17 @@ function projectAnswerAttributionMessages(
   })
 }
 
+function phaseSummary(text: string) {
+  const clean = text.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/gu, ' ')
+    .replace(/!\[[^\]]*\]\([^)]+\)|^\s*\|.*$/gmu, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/gu, '$1')
+    .replace(/^\s*(?:#{1,6}|>|[-+*]|\d+[.)])\s*/gmu, '')
+    .replace(/[*_`~]/gu, '').trim()
+  const sentence = clean.match(/^.*?(?:[。！？!?]|\.(?=\s|$)|$)/mu)?.[0]?.trim() ?? ''
+  const chars = Array.from(sentence)
+  return chars.length <= 60 ? sentence : chars.slice(0, 59).join('').trimEnd() + '…'
+}
+
 function observeModelRequests(
   model: HarnessModel,
   kind: 'answer' | 'summary',
@@ -612,7 +622,7 @@ function withRawAnswerObservation(
             prediction?.manifest(manifest)
             if (readSocket) observeManifest?.(manifest, readSocket)
             else observeManifest?.(manifest)
-          }, progress)
+          }, progress, lifecycle?.tier, lifecycle?.thinkingTitle)
         : undefined
       try {
         authorizeRequest?.(request)
@@ -643,6 +653,9 @@ function withRawAnswerObservation(
         }
         if (!prepareToolPrefix) observeHbsHarnessCoreToolPrefixCapture(request, { stage: 'prepare', status: 'skipped', reason: 'route_identity_unavailable' })
         let samplingOutputObserved = false
+        const reportProgress = livePerception.bindExecutionProgress(request.sessionId)
+        let phaseText = ''
+        let hasToolCall = false
         try {
           for await (const event of model.stream(request)) {
             prediction?.observe(event)
@@ -675,6 +688,15 @@ function withRawAnswerObservation(
               }
             }
             lifecycle?.observe(event)
+            if (reportProgress) {
+              if (event.type === 'text_delta') phaseText += event.delta
+              if (event.type === 'tool_call') hasToolCall = true
+              if (event.type === 'done' && hasToolCall && phaseText && !request.signal.aborted
+                && !event.outcome && event.nextAction !== 'incomplete' && !event.discardUnfinishedToolDrafts) {
+                const summary = phaseSummary(phaseText)
+                if (summary) reportProgress({ kind: 'phase_narration', summary })
+              }
+            }
             if (hasProviderOutput(event) || event.type === 'usage') samplingOutputObserved = true
             if (!samplingOutputObserved && request.hostedTools?.length
               && event.type === 'error' && event.code === 'provider_hosted_search_unsupported') {
@@ -728,15 +750,17 @@ async function* streamHarnessCoreTurnWithPinnedProvider(
   let checkpoint: HarnessContextCheckpoint | undefined
   let summaryModelBinding: HbsHarnessCoreCompactionModel | undefined
   let compactionTelemetryAttempt: HarnessCoreContextCompactionTelemetryAttempt | undefined
-  let compactionTelemetrySettled = false
+  // A checkpoint may take several summary samples. Once it settles, the
+  // next automatic compaction in this same turn needs its own lifecycle.
   const startCompactionTelemetry = () => {
     compactionTelemetryAttempt ??= options.startContextCompactionTelemetry?.()
     return compactionTelemetryAttempt
   }
   const failCompactionTelemetry = (failureReason: string) => {
-    if (!compactionTelemetryAttempt || compactionTelemetrySettled) return
-    compactionTelemetrySettled = true
-    compactionTelemetryAttempt.fail({
+    const attempt = compactionTelemetryAttempt
+    if (!attempt) return
+    compactionTelemetryAttempt = undefined
+    attempt.fail({
       failureReason: safeCompactionFailureReason(
         failureReason,
         'harness_core_compaction_failed',
@@ -745,10 +769,11 @@ async function* streamHarnessCoreTurnWithPinnedProvider(
     })
   }
   const completeCompactionTelemetry = (compactedCheckpoint: HarnessContextCheckpoint) => {
-    if (!compactionTelemetryAttempt || compactionTelemetrySettled) return
-    compactionTelemetrySettled = true
+    const attempt = compactionTelemetryAttempt
+    if (!attempt) return
+    compactionTelemetryAttempt = undefined
     const summaryTokens = checkpointSummaryTokens(compactedCheckpoint)
-    compactionTelemetryAttempt.complete({
+    attempt.complete({
       trigger: checkpointCompactionTelemetryTrigger(compactedCheckpoint),
       checkpointStatus: 'persisted',
       tokenStats: {
@@ -781,6 +806,7 @@ async function* streamHarnessCoreTurnWithPinnedProvider(
     const providerUsageModel = params.model ?? params.hostExecutionRoute.modelId
     let retryRequestId: string | undefined
     let currentRequest: Parameters<typeof createProviderRequestLifecycle>[1]
+    let speedReceipt: SpeedDiagnostics = {}
     const reasoning = projectHbsHarnessReasoningOptions(params.reasoningConfig)
     const compactionPolicy = normalizeRuntimeContextPolicy(params.runtimeContextPolicy).compaction
     const autoCompactTriggerTokens = knownAutoCompactTriggerTokens(params, compactionPolicy)
@@ -795,25 +821,14 @@ async function* streamHarnessCoreTurnWithPinnedProvider(
     }
     const regex = durableTurn.regex ?? new SessionRegexRuntime(params.sessionId!, { workspacePath: params.cwd,
       modelId: providerUsageModel, apiProvider: params.hostExecutionRoute.providerId, backendType: params.hostExecutionRoute.backendType })
-    const sameRouteCompaction = !summaryModelBinding
     const restrictGoogleMedia = params.disabledMediaRoutes?.includes('google')
       ? (await import('../../providers/google-generate-content/file-media')).withoutGoogleMediaRead
       : (model: HarnessModel) => model
-    const prunedSummaryBaseModel = withPrunedHistoricalComputerUseObservations(
-      withFoldedBrowserObservations(restrictGoogleMedia(summaryModelBinding?.model ?? regex.model(pinnedLease.model))),
-      sameRouteCompaction ? options.providerManager : summaryModelBinding!,
-      sameRouteCompaction
-        ? {
-            ownerIdentity: pinnedLease.ownerIdentity,
-            readOnly: true,
-            ...(options.forkSourceSessionId ? { fallbackSessionId: options.forkSourceSessionId } : {}),
-          }
-        : { readOnly: true },
-    )
+    const summaryBaseModel = restrictGoogleMedia(summaryModelBinding?.model ?? regex.model(pinnedLease.model))
     const agentTaskService = currentAgentTaskService()
     const rawSummaryModel = withRefreshedForkPrefixContext(
       withRawCompactionTelemetry(
-        withHbsCompactionReasoning(withHbsCompactionDiagnostics(observeModelRequests(meterModel(prunedSummaryBaseModel, options.usageContext, {
+        withHbsCompactionReasoning(withHbsCompactionDiagnostics(observeModelRequests(meterModel(summaryBaseModel, options.usageContext, {
           kind: 'summary', provider: summaryOverride?.apiProvider ?? params.hostExecutionRoute.providerId,
           model: summaryOverride?.model ?? providerUsageModel,
           sampled: summaryModelBinding?.sampled,
@@ -834,33 +849,28 @@ async function* streamHarnessCoreTurnWithPinnedProvider(
           params.disabledMediaRoutes?.includes('openai'))
       : restrictGoogleMedia(pinnedLease.model)
     const rawAnswerModel = withRefreshedForkPrefixContext(
-      withPrunedHistoricalComputerUseObservations(
-        withFoldedBrowserObservations(withRawAnswerObservation(
-          observeModelRequests(meterModel(regex.model(answerModel), options.usageContext, {
-            kind: 'answer', provider: params.hostExecutionRoute.providerId, model: providerUsageModel,
-            isRetry: id => id !== undefined && id === retryRequestId,
-          }), 'answer', durableTurn.turnId, options.observeModelRequest),
-          params.hostContextWindowCapability?.identity,
-          options.onAnswerSamplePrepared,
-          options.onFirstAnswerSampleAccepted,
-          options.onFirstAnswerSampleCommitted,
-          params.onProviderRequestManifest,
-          request => createProviderRequestLifecycle(request, currentRequest, options.onRequestProgress, timing => {
-            recordDiagnostic({ kind: 'provider_timing', session: diagnosticKey(request.sessionId),
-              turn: diagnosticKey(request.sessionId, request.turnId), ...timing })
-          }),
-          () => checkpoint,
-          options.authorizeAnswerRequest,
-          params.capabilityEntries,
-          options.onAnswerSampleObserved,
-          options.toolPrefixDisclosure,
-          options.forkSource,
-        )),
-        options.providerManager,
-        {
-          ownerIdentity: pinnedLease.ownerIdentity,
-          ...(options.forkSourceSessionId ? { fallbackSessionId: options.forkSourceSessionId } : {}),
-        },
+      withRawAnswerObservation(
+        observeModelRequests(meterModel(regex.model(answerModel), options.usageContext, {
+          kind: 'answer', provider: params.hostExecutionRoute.providerId, model: providerUsageModel,
+          isRetry: id => id !== undefined && id === retryRequestId,
+        }), 'answer', durableTurn.turnId, options.observeModelRequest),
+        params.hostContextWindowCapability?.identity,
+        options.onAnswerSamplePrepared,
+        options.onFirstAnswerSampleAccepted,
+        options.onFirstAnswerSampleCommitted,
+        params.onProviderRequestManifest,
+        request => createProviderRequestLifecycle(request, currentRequest, options.onRequestProgress, timing => {
+          speedReceipt = { requestedSpeedTier: request.speedTier ?? 'standard', wireServiceTier: timing.wireServiceTier,
+            observedServiceTier: timing.observedServiceTier }
+          recordDiagnostic({ kind: 'provider_timing', session: diagnosticKey(request.sessionId),
+            turn: diagnosticKey(request.sessionId, request.turnId), ...speedReceipt, ...timing })
+        }),
+        () => checkpoint,
+        options.authorizeAnswerRequest,
+        params.capabilityEntries,
+        options.onAnswerSampleObserved,
+        options.toolPrefixDisclosure,
+        options.forkSource,
       ),
       agentTaskService,
     )
@@ -952,7 +962,9 @@ async function* streamHarnessCoreTurnWithPinnedProvider(
           }
         })()
       : streamBoundHarnessCoreTurn({
+          readSpeedReceipt: () => speedReceipt,
           onModelStarted: event => {
+            speedReceipt = { requestedSpeedTier: params.speedTier ?? 'standard' }
             currentRequest = event
             retryRequestId = event.requestKind === 'retry' ? event.requestId : undefined
           },

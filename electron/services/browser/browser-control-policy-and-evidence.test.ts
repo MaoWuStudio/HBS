@@ -6,8 +6,8 @@ import type { BrowserControlSessionActivity } from '@shared/browser/browserContr
 import type { BrowserWorkbenchState } from '@shared/browser/browserWorkbench'
 import type { RuntimeCapabilityExecutionRequest } from '@shared/runtime/runtimeCapabilityExecution'
 import { createBuiltinCapability } from '@shared/runtime/runtimeCapabilityRegistry'
-import type { HarnessModelMessage } from '@hongbaoshu/harness-core'
-import { foldRepeatedBrowserObservations } from './browser-observation-projection'
+import { DEFAULT_HARNESS_CONFIG, type HarnessModelMessage } from '@hongbaoshu/harness-core'
+import { createHbsHarnessCorePlanningInputTokenEstimator } from '../harness/chat/provider-manager-harness-model-adapter'
 import type { HbsTurnPermissionState } from '../tools/permissions/turn-permission-state'
 
 interface ExtensionRequest {
@@ -73,29 +73,16 @@ describe('browser observation projection', () => {
     ]
   }
 
-  it('retains distinct pages, regions and changes, folding only the repeated part of a completed input', () => {
-    const messages = [...pair('a', 'snapshot', '10'), ...pair('b', 'click', '10'), ...pair('c', 'snapshot', '11'),
-      ...pair('d', 'snapshot', '11', '#different'), ...pair('e', 'snapshot', '11', '#price', 'other'),
-      ...pair('f', 'snapshot', '11', '#price', 'tab', 2)]
-    const result = foldRepeatedBrowserObservations(messages)
-    expect(JSON.stringify(result[3])).toContain('unchangedFrom')
-    expect(result[3]!.content[0]).toMatchObject({ text: expect.stringContaining('"unchangedFrom":"a"') })
-    expect(JSON.stringify(result[3])).toContain('targetChanged')
-    expect(result.slice(4)).toEqual(messages.slice(4))
-    expect(JSON.stringify(messages)).not.toContain('unchangedFrom')
-    expect(foldRepeatedBrowserObservations(messages.slice(2))[1]).toBe(messages[3])
-  })
-
-  it('keeps images independent of text and never folds a changed image or unrelated tool', () => {
-    const messages = [...pair('a', 'screenshot', 'AA=='), ...pair('b', 'snapshot', 'text'),
-      ...pair('c', 'screenshot', 'AA=='), ...pair('d', 'screenshot', 'AQ==')]
-    const result = foldRepeatedBrowserObservations(messages)
-    expect(result[5]!.content).toHaveLength(1)
-    expect(result[5]!.content[0]).toMatchObject({ text: expect.stringContaining('"imageAvailable":false') })
-    expect(result[7]).toBe(messages[7])
-    expect(messages[5]!.content).toHaveLength(2)
-    const other = messages.map(m => m.toolResult ? { ...m, toolResult: { ...m.toolResult, toolName: 'view_image' } } : m)
-    expect(foldRepeatedBrowserObservations(other)).toBe(other)
+  it.each(['snapshot','screenshot'] as const)('counts repeated and distinct browser %s results identically before compaction', action => {
+    const estimator = createHbsHarnessCorePlanningInputTokenEstimator({ provider: 'openai', model: 'gpt-6.1-terra' })
+    const first = pair('a', action, action === 'snapshot' ? 'x'.repeat(1024) : 'AA==')
+    const repeated = pair('b', action, action === 'snapshot' ? 'x'.repeat(1024) : 'AA==')
+    const distinct = pair('b', action, action === 'snapshot' ? 'y'.repeat(1024) : 'AQ==')
+    const count = (messages: HarnessModelMessage[]) => estimator.estimateInputTokens({
+      messages, context: [], tools: [], accounting: DEFAULT_HARNESS_CONFIG.context,
+    })
+    expect(count([...first, ...repeated])).toBe(count([...first, ...distinct]))
+    expect(count([...first, ...repeated])).toBeGreaterThan(count(first))
   })
 })
 

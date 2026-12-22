@@ -43,11 +43,13 @@ import {
 import {
   RUNTIME_PROMPT_IMAGE_MAX_BYTES,
   RUNTIME_PROMPT_IMAGE_MAX_COUNT,
+  RUNTIME_PROMPT_IMAGE_MAX_TOTAL_BYTES,
   runtimePromptImageBase64ByteLength,
 } from '@shared/runtime/context/runtimePromptImage'
 import {
   projectProviderPromptImagesFromAttachments,
   ProviderPromptImageProjectionError,
+  verifyProviderPromptImageAttachment,
 } from '../../providers/assets/provider-prompt-image'
 import {
   normalizeRendererChatUserTurnQuotes,
@@ -242,6 +244,49 @@ function failure(
   return Object.freeze({ ok: false as const, reasonCode })
 }
 
+function imageFailureMessage(name: string, code: ProviderPromptImageProjectionError['code']): string {
+  const reasons: Record<ProviderPromptImageProjectionError['code'], string> = {
+    provider_prompt_image_attachments_invalid: '图片附件无效，请重新添加。',
+    provider_prompt_image_base64_invalid: '图片数据不完整或编码无效，请重新添加。',
+    provider_prompt_image_count_exceeded: `每次最多发送 ${RUNTIME_PROMPT_IMAGE_MAX_COUNT} 张图片，请分批发送。`,
+    provider_prompt_image_total_bytes_exceeded: `图片合计超过 ${RUNTIME_PROMPT_IMAGE_MAX_TOTAL_BYTES / 1024 / 1024} MiB，请分批发送。`,
+    provider_prompt_image_mime_mismatch: '声明的图片格式与文件内容不符，请核对文件类型或重新导出。',
+    provider_image_empty: '文件为空，请重新选择。',
+    provider_image_too_large: `图片超过 ${RUNTIME_PROMPT_IMAGE_MAX_BYTES / 1024 / 1024} MiB，请缩小后再发送。`,
+    provider_image_format_unsupported: '格式不受支持，请使用 PNG、JPEG、GIF 或 WebP。',
+    provider_image_truncated: '数据被截断，请重新获取完整文件。',
+    provider_image_dimensions_invalid: '尺寸无效，请重新导出。',
+    provider_image_decode_failed: '无法解码，请重新导出为 PNG 或 JPEG。',
+  }
+  return `图片「${name.replace(/[\u0000-\u001f\u007f]/gu, ' ')}」${reasons[code]}`
+}
+
+/** Validate new image submissions before committing the queue. Replays stay synchronous. */
+export async function verifyRendererChatTurnImages(attachments: unknown) {
+  const values = readDenseDataArray(attachments)
+  if (!values) return
+  let count = 0
+  let bytes = 0
+  for (const [imageAttachmentIndex, value] of values.entries()) {
+    const image = normalizeAttachmentShell(value)
+    if (!image || image.type !== 'image') continue
+    const reject = (code: ProviderPromptImageProjectionError['code']) => ({
+      ok: false as const, imageAttachmentIndex, error: imageFailureMessage(image.name, code),
+    })
+    if (++count > RUNTIME_PROMPT_IMAGE_MAX_COUNT) return reject('provider_prompt_image_count_exceeded')
+    const size = Buffer.byteLength(image.content, 'base64')
+    if (!size) return reject('provider_image_empty')
+    if (size > RUNTIME_PROMPT_IMAGE_MAX_BYTES) return reject('provider_image_too_large')
+    bytes += size
+    if (bytes > RUNTIME_PROMPT_IMAGE_MAX_TOTAL_BYTES) return reject('provider_prompt_image_total_bytes_exceeded')
+    try { await verifyProviderPromptImageAttachment(image) }
+    catch (error) {
+      if (error instanceof ProviderPromptImageProjectionError) return reject(error.code)
+      throw error
+    }
+  }
+}
+
 function contextFailure(
   reasonCode: CapturedConversationContextFailureReason,
 ): CapturedConversationContextNormalizationResult {
@@ -391,14 +436,17 @@ export function normalizeRendererChatUserTurnDraft(
 
     const imageShells = shells.filter((attachment) => attachment.type === 'image')
     if (imageShells.length > RUNTIME_PROMPT_IMAGE_MAX_COUNT) {
-      return failure('chat_user_turn_image_invalid')
+      return { ok: false, reasonCode: 'chat_user_turn_image_invalid',
+        message: imageFailureMessage(imageShells[RUNTIME_PROMPT_IMAGE_MAX_COUNT]!.name, 'provider_prompt_image_count_exceeded') }
     }
     let providerImages
     try {
       providerImages = projectProviderPromptImagesFromAttachments(imageShells)
     } catch (error) {
       if (error instanceof ProviderPromptImageProjectionError) {
-        return failure('chat_user_turn_image_invalid')
+        const image = imageShells[error.imageIndex ?? 0]
+        return { ok: false, reasonCode: 'chat_user_turn_image_invalid',
+          message: imageFailureMessage(image?.name ?? '未命名', error.code) }
       }
       throw error
     }

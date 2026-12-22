@@ -69,6 +69,7 @@ import { dictationLocation, dictationVocabulary } from './dictation-terms'
 import {
   inheritSessionSpeechToTextExecution,
   inheritSessionTextToSpeechExecution,
+  scopedVoiceConfig,
 } from '../persistence/session-modality-preferences'
 import { createGoogleVertexFetch } from '../providers/auth/google-vertex-auth'
 import {
@@ -79,6 +80,7 @@ import {
 import { googleProtocolError } from '../providers/google-generate-content/protocol-error'
 import { resolveProviderHostFetch, restrictLoopbackFetch } from '../providers/protocol/host-fetch'
 import {
+  allowsModalityKeyFailover,
   isLocalModalityEndpoint,
   isRetryableCredentialHttpStatus,
   redactModalitySecret,
@@ -113,7 +115,7 @@ export type ConnectVoiceWebSocket = (
 
 export interface ResolvedVoiceChannel {
   readonly channelId: string
-  readonly providerId: VoiceProviderId
+  readonly providerId: VoiceProviderId | 'meta_muse'
   readonly providerConfig: ApiProviderConfig
   readonly endpoint: ClassifiedVoiceEndpoint
 }
@@ -320,7 +322,8 @@ export function inferVoiceProviderFromModel(modelId: string | undefined): VoiceP
   return undefined
 }
 
-export function mapChannelToVoiceProvider(channelId: string): VoiceProviderId {
+export function mapChannelToVoiceProvider(channelId: string): ResolvedVoiceChannel['providerId'] {
+  if (channelId === 'meta_muse') return channelId
   if (channelId === GOOGLE_VERTEX_PROVIDER_ID || channelId === 'google') return 'google'
   if (channelId === 'deepseek') return 'deepseek'
   return 'openai'
@@ -342,7 +345,10 @@ export function inspectConfiguredVoiceChannel(
     return { channelId, providerId: mapChannelToVoiceProvider(channelId), providerConfig, endpoint }
   }
   if (entries.length === 0) return null
+  const fixed = !allowsModalityKeyFailover(providerConfig) && providerConfig.activeApiKeyId
+  let fallback: ResolvedVoiceChannel | undefined
   for (const entry of entries) {
+    if (channelId === 'meta_muse' && fixed && fixed !== entry.id) continue
     let effectiveBaseUrl: string | undefined
     try {
       effectiveBaseUrl = resolveProviderCredentialRouteBaseUrl({
@@ -356,14 +362,26 @@ export function inspectConfiguredVoiceChannel(
     }
     const endpoint = classifyVoiceChannelEndpoint(channelId, effectiveBaseUrl ?? providerConfig.baseUrl)
     if (endpoint.protocol === 'invalid' || endpoint.protocol === 'unconfigured') continue
-    return {
-      channelId,
-      providerId: mapChannelToVoiceProvider(channelId),
-      providerConfig,
-      endpoint,
-    }
+    const candidate = { channelId, providerId: mapChannelToVoiceProvider(channelId), providerConfig, endpoint }
+    if (channelId !== 'meta_muse' || endpoint.protocol === 'meta_official') return candidate
+    // Preserve a compatible relay for transcription without hiding another key's native voice endpoint.
+    fallback ??= candidate
   }
-  return null
+  return fallback ?? null
+}
+
+/** A new paid connection must still belong to the original enabled credential and route. */
+export function canResumeVoiceCredential(channelId: string, provider: ApiProviderConfig, previous: VoiceCredentialAttempt) {
+  if (provider.protocolAdapterId || provider.authType === 'oauth' || provider.modelPolicy?.disabled) return false
+  const entries = getProviderApiKeyEntries(provider).filter(entry => entry.enabled !== false && entry.apiKey.trim())
+  const fixed = !allowsModalityKeyFailover(provider) && provider.activeApiKeyId
+  if (fixed && fixed !== previous.credentialId) return false
+  const credential = entries.find(entry => entry.id === previous.credentialId && entry.apiKey.trim() === previous.apiKey)
+  if (!credential) return false
+  const baseUrl = resolveProviderCredentialRouteBaseUrl({
+    provider: channelId, channelBaseUrl: provider.baseUrl, credential, credentialCount: entries.length,
+  })
+  return classifyVoiceChannelEndpoint(channelId, baseUrl ?? provider.baseUrl).realtimeWsUrl === previous.endpoint.realtimeWsUrl
 }
 
 export function collectVoiceChannelSecrets(channel: ResolvedVoiceChannel): string[] {
@@ -389,7 +407,7 @@ export async function resolveCallVoice(
     for (const id of new Set(ordered)) {
       if (typeof id !== 'string' || !VOICE_CHANNEL_IDS.some(channel => channel === id)) continue
       const channel = inspectConfiguredVoiceChannel(id, config)
-      if (!channel?.endpoint.supportsLiveVoice || !channel.endpoint.supportsTextToSpeech || family && family !== channel.providerId) continue
+      if (!channel?.endpoint.supportsLiveVoice || channel.providerId === 'meta_muse' || !channel.endpoint.supportsTextToSpeech || family && family !== channel.providerId) continue
       commonChannel = id
       if (!family) {
         const fallback = channel.providerId === 'google'
@@ -1553,11 +1571,11 @@ export async function transcribeSpeech(
     explicitProvider = inferVoiceProviderFromModel(explicitModel)
   }
 
-  const config = deps.configSnapshot ?? loadConfig()
   const sessionId = typeof request.sessionId === 'string' && request.sessionId.trim()
     ? request.sessionId.trim()
     : undefined
   const sessionMeta = safeReadSessionMetadata(sessionId, deps.readSessionMetadata)
+  const config = scopedVoiceConfig(deps.configSnapshot ?? loadConfig(), sessionMeta)
   const inheritedPref = inheritSessionSpeechToTextExecution(
     sessionMeta,
     config.agentProfiles ?? [],
@@ -1639,7 +1657,7 @@ export async function transcribeSpeech(
     const live = deps.configSnapshot ?? loadConfig(['voiceSettings'])
     const current = dictationLocation(sessionId, request.workspacePath)
     if (!current.allowed || current.binding !== location.binding
-      || JSON.stringify(live.voiceSettings?.speechToText) !== JSON.stringify(stt)) {
+      || JSON.stringify(scopedVoiceConfig(live, sessionMeta).voiceSettings?.speechToText) !== JSON.stringify(stt)) {
       throw new Error('听写词汇或所属工作区已更改。')
     }
   }
@@ -1907,11 +1925,11 @@ export async function synthesizeSpeech(
     explicitProvider = inferVoiceProviderFromModel(explicitModel)
   }
 
-  const config = deps.configSnapshot ?? loadConfig()
   const sessionId = typeof request.sessionId === 'string' && request.sessionId.trim()
     ? request.sessionId.trim()
     : undefined
   const sessionMeta = safeReadSessionMetadata(sessionId, deps.readSessionMetadata)
+  const config = scopedVoiceConfig(deps.configSnapshot ?? loadConfig(), sessionMeta)
   const inheritedPref = inheritSessionTextToSpeechExecution(
     sessionMeta,
     config.agentProfiles ?? [],

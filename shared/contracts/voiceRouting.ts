@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isOfficialMetaEndpoint } from '../providers/capabilities/meta'
 import { tryReadGoogleVertexEndpoint } from '../providers/capabilities/google-vertex'
 import { isLoopbackProviderEndpoint } from '../providers/providerSourceKind'
 import {
@@ -24,8 +25,12 @@ export const VOICE_IPC_CHANNELS = Object.freeze({
   transcribe: 'voice:transcribe',
   cancelTranscription: 'voice:transcribe:cancel',
   synthesize: 'voice:synthesize',
+  liveMedia: 'voice:live:media',
+  liveSources: 'voice:live:sources',
+  mediaPermissions: 'voice:media:permissions',
   liveStart: 'voice:live:start',
   liveAudioIn: 'voice:live:audio-in',
+  livePlayback: 'voice:live:playback',
   liveAudioEnd: 'voice:live:audio-end',
   finishDictation: 'voice:dictation:finish',
   reviewDictation: 'voice:dictation:review',
@@ -33,6 +38,7 @@ export const VOICE_IPC_CHANNELS = Object.freeze({
   liveInterrupt: 'voice:live:interrupt',
   liveStop: 'voice:live:stop',
   liveEvent: 'voice:live:event',
+  liveRecordingVideo: 'voice:live:recording-video',
   liveRecordingSave: 'voice:live:recording-save',
   liveRecordingLoad: 'voice:live:recording-load',
   liveRecordingDelete: 'voice:live:recording-delete',
@@ -46,10 +52,10 @@ export const VOICE_IPC_CHANNELS = Object.freeze({
 export const VOICE_PROVIDER_IDS = ['deepseek', 'google', 'openai'] as const
 export type VoiceProviderId = (typeof VOICE_PROVIDER_IDS)[number]
 
-export const LIVE_VOICE_PROVIDER_IDS = ['google', 'openai'] as const
+export const LIVE_VOICE_PROVIDER_IDS = ['google', 'openai', 'meta_muse'] as const
 export type LiveVoiceProviderId = (typeof LIVE_VOICE_PROVIDER_IDS)[number]
 
-export const VOICE_CHANNEL_IDS = ['google-vertex', 'google', 'deepseek', 'openai'] as const
+export const VOICE_CHANNEL_IDS = ['google-vertex', 'google', 'deepseek', 'openai', 'meta_muse'] as const
 export type CustomModalityChannelId = `api_${string}` | `plugin:${string}:${string}`
 export function isCustomModalityChannelId(value: unknown): value is CustomModalityChannelId {
   return typeof value === 'string' && /^(?:api_[^\s:]+|plugin:[^\s:]+:[^\s:]+)$/u.test(value)
@@ -76,6 +82,7 @@ export const VOICE_RECOGNITION_LANGUAGES = [
 export type VoiceRecognitionLanguage = (typeof VOICE_RECOGNITION_LANGUAGES)[number]
 export const DEFAULT_VOICE_RECOGNITION_LANGUAGE: VoiceRecognitionLanguage = 'auto'
 export const DEFAULT_VOICE_MICROPHONE_DEVICE_ID = 'default' as const
+export const DEFAULT_VOICE_CAMERA_DEVICE_ID = 'default' as const
 export const MAX_RECENT_DICTATION_RECORDINGS = 20 as const
 
 export const TEXT_TO_SPEECH_EXECUTION_PREFERENCES = ['auto', 'deepseek', 'google', 'openai', 'off'] as const
@@ -85,7 +92,7 @@ export const TEXT_TO_SPEECH_CACHE_MODES = ['persistent', 'memory'] as const
 export type TextToSpeechCacheMode = (typeof TEXT_TO_SPEECH_CACHE_MODES)[number]
 export const DEFAULT_TEXT_TO_SPEECH_CACHE_MODE: TextToSpeechCacheMode = 'persistent'
 
-export const LIVE_VOICE_EXECUTION_PREFERENCES = ['auto', 'google', 'openai', 'off'] as const
+export const LIVE_VOICE_EXECUTION_PREFERENCES = ['auto', 'google', 'openai', 'meta_muse', 'off'] as const
 export type LiveVoiceExecutionPreference = (typeof LIVE_VOICE_EXECUTION_PREFERENCES)[number]
 
 export const LIVE_VOICE_TRANSCRIPT_MODES = ['card', 'bubbles'] as const
@@ -99,6 +106,16 @@ export const DEFAULT_LIVE_VOICE_RECORDING_SCOPE: LiveVoiceRecordingScope = 'both
 export const LIVE_VOICE_RECORDING_MODES = ['persistent', 'memory', 'transcript_only'] as const
 export type LiveVoiceRecordingMode = (typeof LIVE_VOICE_RECORDING_MODES)[number]
 export const DEFAULT_LIVE_VOICE_RECORDING_MODE: LiveVoiceRecordingMode = 'persistent'
+
+export const LIVE_VIDEO_SHARE_POLICIES = ['ask_per_call', 'always_ask', 'always_allow'] as const
+export type LiveVideoSharePolicy = (typeof LIVE_VIDEO_SHARE_POLICIES)[number]
+export const DEFAULT_VOICE_AUTO_START_VIDEO = false
+export const DEFAULT_LIVE_VIDEO_RECORDING_ENABLED = false
+export const DEFAULT_LIVE_VIDEO_SHARE_POLICY: LiveVideoSharePolicy = 'ask_per_call'
+
+export const LIVE_INTERACTION_REASONING_MODES = ['inherit', 'adaptive_high', 'low'] as const
+export type LiveInteractionReasoningMode = (typeof LIVE_INTERACTION_REASONING_MODES)[number]
+export const DEFAULT_LIVE_INTERACTION_REASONING_MODE: LiveInteractionReasoningMode = 'inherit'
 
 export const VOICE_DELEGATED_TURN_METADATA_KEY = 'hbsVoiceDelegatedTurnV1' as const
 
@@ -120,12 +137,22 @@ export function readStoredLiveVoiceTurnMetadata(raw: unknown) {
   return readLiveVoiceCallTurnMetadata(storedField(raw, LIVE_VOICE_CALL_TURN_METADATA_KEY))
 }
 
-export function readVoiceDelegatedTurnMetadata(raw: unknown) {
+export type VoiceDelegatedTurnMetadata = {
+  readonly schemaVersion: 1
+  readonly internal: true
+  readonly callId?: string | undefined
+  readonly spokenRequest?: string | undefined
+  readonly deliverToChat?: boolean | undefined
+  readonly continuous?: boolean | undefined
+}
+
+export function readVoiceDelegatedTurnMetadata(raw: unknown): VoiceDelegatedTurnMetadata | undefined {
   const value = metadataRecord(storedField(raw, VOICE_DELEGATED_TURN_METADATA_KEY))
   if (value?.schemaVersion !== 1 || value.internal !== true) return undefined
   return { schemaVersion: 1 as const, internal: true as const,
     ...(typeof value.callId === 'string' ? {callId:value.callId} : {}),
     ...(typeof value.spokenRequest === 'string' ? {spokenRequest:value.spokenRequest} : {}),
+    ...(typeof value.continuous === 'boolean' ? { continuous: value.continuous } : {}),
     ...(value.deliverToChat === true ? {deliverToChat:true} : {}) }
 }
 
@@ -141,6 +168,7 @@ export const DEFAULT_OPENAI_TTS_MODEL = 'gpt-realtime-2.1-mini' as const
 
 export const DEFAULT_GOOGLE_LIVE_MODEL = 'gemini-4-live' as const
 export const DEFAULT_OPENAI_LIVE_MODEL = 'gpt-realtime-2.1' as const
+export const DEFAULT_OPENAI_VIDEO_LIVE_MODEL = 'gpt-live-1.2' as const
 
 export const DEFAULT_DEEPSEEK_TTS_VOICE = 'stella' as const
 export const DEFAULT_GOOGLE_TTS_VOICE = 'Kore' as const
@@ -171,7 +199,7 @@ export const CURATED_DEEPSEEK_STT_MODELS: readonly CuratedVoiceModelOption[] = O
 
 export const CURATED_GOOGLE_STT_MODELS: readonly CuratedVoiceModelOption[] = Object.freeze([
   {
-    id: 'gemini-transcribe-1',
+    id: DEFAULT_GOOGLE_STT_MODEL,
     provider: 'google',
     label: 'Gemini Transcribe 1',
     note: '新一代长音频高精转写主力（单段最长 8 小时，支持词级时间戳与说话人分离）',
@@ -210,7 +238,7 @@ export const CURATED_GOOGLE_STT_MODELS: readonly CuratedVoiceModelOption[] = Obj
 
 export const CURATED_OPENAI_STT_MODELS: readonly CuratedVoiceModelOption[] = Object.freeze([
   {
-    id: 'gpt-transcribe',
+    id: DEFAULT_OPENAI_STT_MODEL,
     provider: 'openai',
     label: 'GPT Transcribe',
     note: 'OpenAI 新一代高精音频转写模型（替代已弃用 whisper-1）',
@@ -228,7 +256,7 @@ export const CURATED_DEEPSEEK_TTS_MODELS: readonly CuratedVoiceModelOption[] = O
 
 export const CURATED_GOOGLE_TTS_MODELS: readonly CuratedVoiceModelOption[] = Object.freeze([
   {
-    id: 'gemini-3.8-flash-tts',
+    id: DEFAULT_GOOGLE_TTS_MODEL,
     provider: 'google',
     label: 'Gemini 3.8 Flash TTS',
     note: '高表现力自然语音合成主力',
@@ -243,13 +271,13 @@ export const CURATED_GOOGLE_TTS_MODELS: readonly CuratedVoiceModelOption[] = Obj
 
 export const CURATED_OPENAI_TTS_MODELS: readonly CuratedVoiceModelOption[] = Object.freeze([
   {
-    id: 'gpt-realtime-2.1-mini',
+    id: DEFAULT_OPENAI_TTS_MODEL,
     provider: 'openai',
     label: 'GPT Realtime 2.1 Mini',
     note: 'Realtime GA 低延迟流式语音合成（替代即将停服的 /v1/audio/speech）',
   },
   {
-    id: 'gpt-realtime-2.1',
+    id: DEFAULT_OPENAI_LIVE_MODEL,
     provider: 'openai',
     label: 'GPT Realtime 2.1',
     note: 'Realtime GA 旗舰高自然度语音合成',
@@ -264,7 +292,7 @@ export const CURATED_GOOGLE_LIVE_MODELS: readonly CuratedVoiceModelOption[] = Ob
     note: 'Gemini API 实时语音对话，支持打断和工具调用',
   },
   {
-    id: 'gemini-4-live',
+    id: DEFAULT_GOOGLE_LIVE_MODEL,
     provider: 'google',
     label: 'Gemini 4 Live',
     note: '新一代旗舰全双工实时语音对话、低延迟打断与异步工具调用主力',
@@ -284,14 +312,15 @@ export const CURATED_GOOGLE_LIVE_MODELS: readonly CuratedVoiceModelOption[] = Ob
 ])
 
 export const CURATED_OPENAI_LIVE_MODELS: readonly CuratedVoiceModelOption[] = Object.freeze([
+  { id: DEFAULT_OPENAI_VIDEO_LIVE_MODEL, provider: 'openai', label: 'GPT Live 1.2', note: 'OpenAI Live WebRTC' },
   {
-    id: 'gpt-realtime-2.1',
+    id: DEFAULT_OPENAI_LIVE_MODEL,
     provider: 'openai',
     label: 'GPT Realtime 2.1',
     note: 'OpenAI Realtime GA 旗舰全双工语音对话、打断与工具调用主力',
   },
   {
-    id: 'gpt-realtime-2.1-mini',
+    id: DEFAULT_OPENAI_TTS_MODEL,
     provider: 'openai',
     label: 'GPT Realtime 2.1 Mini',
     note: 'OpenAI Realtime GA 轻量高速全双工实时通话模型',
@@ -324,6 +353,7 @@ export const OPENAI_TTS_VOICES: readonly CuratedVoicePersonaOption[] = Object.fr
 export type VoiceEndpointProtocol =
   | 'google_vertex_native'
   | 'google_native'
+  | 'meta_official'
   | 'deepseek_official'
   | 'openai_official'
   | 'openai_compatible_relay'
@@ -385,13 +415,73 @@ export interface TextToSpeechSettingsDto {
   readonly openaiVoice: string
 }
 
+export type LiveSpeechEagerness = 'low' | 'medium' | 'high'
+export type LiveMicrophoneNoiseReduction = 'near_field' | 'far_field' | null
+// Fixed event names only. Device labels, IDs and media never cross the diagnostic boundary.
+export const LIVE_AUDIO_DEVICE_EVENTS = [
+  'input_lost', 'input_changed', 'input_reopened', 'input_failed', 'input_signal',
+  'output_lost', 'output_changed', 'output_rebound', 'output_failed',
+  'mic_muted', 'mic_unmuted',
+] as const
+export type LiveMediaRequest = { callId: string } & (
+  | { type: 'audio-device'; event: typeof LIVE_AUDIO_DEVICE_EVENTS[number] }
+  | { type: 'truncate'; playbackId: number; playedMs: number }
+  | { type: 'offer'; sdp: string; drainOnHangup?: boolean }
+  | { type: 'microphone'; noiseReduction: LiveMicrophoneNoiseReduction }
+  | { type: 'rtc'; event: unknown }
+  | {
+    type: 'rtc-audio-stats'
+    source: 'mic' | 'mix' | 'none'
+    micEnabled: boolean
+    micPeak: number
+    mixRunning: boolean | null
+    packetsSent: number | null
+    totalAudioEnergy: number | null
+    packetsLost: number | null
+    recoveredReason?: 'clock_frozen' | 'zero_uplink_energy'
+  }
+  | { type: 'audio-only' }
+  | { type: 'frame'; data: string }
+)
+export interface LiveMediaResponse { model?: string; sdp?: string; command?: Record<string, unknown> }
+export interface LiveVoiceSnapshot {
+  readonly shareAudioEnabled: boolean
+  readonly shareAudioWindowId?: string | undefined
+}
+export type LiveVideoSource = { kind: 'screen' | 'browser' | 'window' | 'camera'; id: string; name: string; primary?: boolean }
+
+export type VoiceMediaPermissionKind = 'microphone' | 'camera' | 'screen'
+export type VoiceMediaAccessState = 'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown'
+export type VoiceMediaPermissionsRequestDto =
+  | { readonly action: 'status' }
+  | { readonly action: 'request'; readonly media: 'microphone' | 'camera' }
+  | { readonly action: 'arm-camera-preview' }
+  | { readonly action: 'open-system-settings'; readonly media: VoiceMediaPermissionKind }
+
+export interface VoiceMediaPermissionsStatusDto {
+  readonly platform: string
+  readonly microphone: VoiceMediaAccessState
+  readonly camera: VoiceMediaAccessState
+  readonly screen: VoiceMediaAccessState
+  readonly granted?: boolean | undefined
+}
+
 export interface LiveVoiceSettingsDto {
+  /** Omission keeps the session agent as the delegation target. */
+  readonly metaResponsesModel?: string
+  readonly metaResponsesWebSearch?: boolean
+  readonly videoModel?: string
+  readonly voiceAutoStartVideo?: boolean | undefined
+  readonly videoSharePolicy?: LiveVideoSharePolicy | undefined
+  readonly interactionReasoningMode?: LiveInteractionReasoningMode | undefined
+  readonly speechEagerness?: LiveSpeechEagerness
   readonly execution: LiveVoiceExecutionPreference
   readonly storedExecution?: unknown
   readonly preferenceRecognized: boolean
   readonly channelId?: string | undefined
   readonly transcriptMode?: LiveVoiceTranscriptMode | undefined
   readonly recordingScope?: LiveVoiceRecordingScope | undefined
+  readonly recordVideo?: boolean | undefined
   readonly recordingMode?: LiveVoiceRecordingMode | undefined
   readonly googleModel: string
   readonly openaiModel: string
@@ -403,14 +493,16 @@ export interface VoiceSettingsSnapshotDto {
   /** Eligibility of built-in automatic routes, independent of fixed session or plugin choices. */
   readonly automaticAvailability?: Readonly<{ stt: boolean; tts: boolean; live: boolean }>
   readonly microphoneDeviceId?: string | undefined
+  readonly cameraDeviceId?: string | undefined
   readonly speechToText: SpeechToTextSettingsDto
   readonly textToSpeech: TextToSpeechSettingsDto
   readonly live?: LiveVoiceSettingsDto | undefined
-  readonly channels: Readonly<Record<VoiceChannelId, VoiceChannelStatusDto>>
+  readonly channels: Readonly<Record<Exclude<VoiceChannelId, 'meta_muse'>, VoiceChannelStatusDto> & { meta_muse?: VoiceChannelStatusDto }>
 }
 
 export interface VoiceSettingsUpdatePayload {
   readonly microphoneDeviceId?: string | null | undefined
+  readonly cameraDeviceId?: string | null | undefined
   readonly speechToText?: {
     readonly dictationPolicy?: import('./dictationPolicy').DictationPolicy
     readonly previousDictationPolicy?: import('./dictationPolicy').DictationPolicy
@@ -434,10 +526,18 @@ export interface VoiceSettingsUpdatePayload {
     readonly openaiVoice?: string | undefined
   } | undefined
   readonly live?: {
+    readonly metaResponsesModel?: string | null
+    readonly metaResponsesWebSearch?: boolean
+    readonly videoModel?: string | null
+    readonly voiceAutoStartVideo?: boolean | undefined
+    readonly videoSharePolicy?: LiveVideoSharePolicy | undefined
+    readonly interactionReasoningMode?: LiveInteractionReasoningMode | undefined
+    readonly speechEagerness?: LiveSpeechEagerness
     readonly execution?: LiveVoiceExecutionPreference | undefined
     readonly channelId?: string | null | undefined
     readonly transcriptMode?: LiveVoiceTranscriptMode | undefined
     readonly recordingScope?: LiveVoiceRecordingScope | undefined
+    readonly recordVideo?: boolean | undefined
     readonly recordingMode?: LiveVoiceRecordingMode | undefined
     readonly googleModel?: string | undefined
     readonly openaiModel?: string | undefined
@@ -465,6 +565,7 @@ export type LiveVoiceDelegatedTaskStatus =
   | 'cancelled'
 
 export interface LiveVoiceSessionAgentRouteHint {
+  readonly speedTier?: import('../providers/modelSpeedTier').ModelSpeedTier | undefined
   readonly apiProvider?: string | undefined
   readonly model?: string | undefined
   readonly modelLabel?: string | undefined
@@ -476,7 +577,8 @@ export interface LiveVoiceStartRequestDto {
   readonly privateInput?: boolean
   readonly secretaryAttemptId?: string
   readonly openingMessage?: string | undefined
-  readonly mode?: 'conversation' | 'dictation' | undefined
+  readonly forceReplace?: boolean
+  readonly mode?: 'call' | 'conversation' | 'dictation' | undefined
   readonly sessionId?: string | null | undefined
   readonly workspacePath?: string | null | undefined
   readonly provider?: LiveVoiceProviderId | undefined
@@ -487,6 +589,7 @@ export interface LiveVoiceStartRequestDto {
 }
 
 export interface LiveVoiceStartResultDto {
+  readonly activeOwner?: import('../live/identity').LivePerceptionOwnerIdentity
   readonly retryAt?: number
   readonly ok: boolean
   readonly callId?: string | undefined
@@ -497,9 +600,47 @@ export interface LiveVoiceStartResultDto {
   readonly inputSampleRate?: number | undefined
   readonly outputSampleRate?: number | undefined
   readonly recordingScope?: LiveVoiceRecordingScope | undefined
+  readonly recordVideo?: boolean | undefined
   readonly recordingMode?: LiveVoiceRecordingMode | undefined
   readonly reasonCode?: string | undefined
   readonly error?: string | undefined
+}
+
+export interface LiveVoiceModalityTokens {
+  readonly text?: number | undefined
+  readonly audio?: number | undefined
+  readonly image?: number | undefined
+  readonly video?: number | undefined
+}
+
+export interface LiveVoiceResponseUsageMetadata {
+  readonly responseSequence: number
+  readonly connectionSequence?: number | undefined
+  readonly responseId?: string | undefined
+  readonly status?: string | undefined
+  readonly inputTokens?: number | undefined
+  readonly outputTokens?: number | undefined
+  readonly totalTokens?: number | undefined
+  readonly cachedInputTokens?: number | undefined
+  readonly reasoningTokens?: number | undefined
+  readonly toolUseInputTokens?: number | undefined
+  readonly inputModalities?: LiveVoiceModalityTokens | undefined
+  readonly cachedInputModalities?: LiveVoiceModalityTokens | undefined
+  readonly outputModalities?: LiveVoiceModalityTokens | undefined
+}
+
+export interface LiveVoiceCallTurnUsageMetadata {
+  readonly inputTokens?: number | undefined
+  readonly outputTokens?: number | undefined
+  readonly totalTokens?: number | undefined
+  readonly cachedInputTokens?: number | undefined
+  readonly cacheMeasuredInputTokens?: number | undefined
+  readonly reasoningTokens?: number | undefined
+  readonly toolUseInputTokens?: number | undefined
+  readonly inputModalities?: LiveVoiceModalityTokens | undefined
+  readonly cachedInputModalities?: LiveVoiceModalityTokens | undefined
+  readonly outputModalities?: LiveVoiceModalityTokens | undefined
+  readonly responses?: readonly LiveVoiceResponseUsageMetadata[] | undefined
 }
 
 export interface LiveVoiceCallTurnMetadata {
@@ -511,6 +652,7 @@ export interface LiveVoiceCallTurnMetadata {
   readonly delegated?: boolean | undefined
   readonly syntheticUserPlaceholder?: boolean | undefined
   readonly syntheticAssistantPlaceholder?: boolean | undefined
+  readonly usage?: LiveVoiceCallTurnUsageMetadata | undefined
 }
 
 export interface LiveVoiceRecordingSpanDto {
@@ -520,6 +662,27 @@ export interface LiveVoiceRecordingSpanDto {
   readonly endMs: number
   readonly text?: string | undefined
   readonly peaks?: readonly number[] | undefined
+}
+
+export interface LiveVideoSegment {
+  readonly index: number
+  readonly sourceKind: 'camera' | 'window' | 'screen' | 'tab'
+  readonly title: string
+  readonly startOffsetMs: number
+  readonly durationMs: number
+  readonly mimeType: string
+  readonly byteLength: number
+}
+
+export interface LiveVideoSegmentSaveRequest extends Omit<LiveVideoSegment, 'byteLength'> {
+  readonly sessionId: string
+  readonly callId: string
+  readonly mode: LiveVoiceRecordingMode
+  readonly bytes: Uint8Array
+}
+
+export interface LiveVideoSegmentPreview extends LiveVideoSegment {
+  readonly url: string
 }
 
 export interface LiveVoiceRecordingSaveRequestDto {
@@ -546,6 +709,7 @@ export interface LiveVoiceRecordingLoadRequestDto {
 }
 
 export interface LiveVoiceRecordingLoadResultDto {
+  readonly videoSegments?: readonly LiveVideoSegmentPreview[] | undefined
   readonly ok: boolean
   readonly found: boolean
   readonly hasAudio?: boolean | undefined
@@ -566,6 +730,8 @@ export interface LiveVoiceAudioChunkDto {
   readonly callId: string
   readonly pcmBase64: string
   readonly sampleRate: number
+  /** End of this microphone packet on the local recording clock. */
+  readonly recordingEndMs?: number
 }
 
 export interface LiveVoiceControlDto {
@@ -610,17 +776,22 @@ export function joinDictationSegments(items: readonly DictationSegment[]): strin
   return text
 }
 
-export type LiveVoiceEventDto =
+export type LiveVoiceEventDto = { readonly afterAudio?: number } & (
+  | { readonly type: 'share_audio'; readonly callId: string; readonly enabled: boolean; readonly windowId?: string | undefined }
+  | { readonly type: 'watch_audio'; readonly callId: string; readonly pcmBase64: string | null; readonly sampleRate?: number }
+  | { readonly type: 'rtc_command'; readonly callId: string; readonly command: Record<string, unknown> }
   | {
       readonly type: 'status'
       readonly callId: string
       readonly status: LiveVoiceStatus
       readonly endedAt?: number
       readonly detail?: string | undefined
+      readonly reasonCode?: string | undefined
     }
   | {
       readonly type: 'audio_out'
       readonly callId: string
+      readonly playbackId?: number
       readonly pcmBase64: string
       readonly sampleRate: number
     }
@@ -655,6 +826,11 @@ export type LiveVoiceEventDto =
       readonly type: 'turn_sealed'
       readonly callId: string
       readonly turnIndex: number
+      /** Presence opts into exact pairing. Missing sides must not consume another turn's audio. */
+      readonly recording?: {
+        readonly user?: { readonly startMs: number; readonly endMs: number }
+        readonly playbackId?: number
+      }
       readonly userText: string
       readonly assistantText: string
       readonly delegated?: boolean | undefined
@@ -680,6 +856,7 @@ export type LiveVoiceEventDto =
       readonly status: LiveVoiceDelegatedTaskStatus
       readonly detail?: string | undefined
     }
+)
 
 export interface VoiceTranscribeRequestDto {
   readonly transcriptionId?: string
@@ -949,6 +1126,268 @@ export function resolveLiveVoiceRecordingMode(
   return normalizeLiveVoiceRecordingMode(value) ?? fallback
 }
 
+export function normalizeLiveVideoSharePolicy(
+  value: unknown,
+): LiveVideoSharePolicy | undefined {
+  return typeof value === 'string'
+    && (LIVE_VIDEO_SHARE_POLICIES as readonly string[]).includes(value)
+    ? (value as LiveVideoSharePolicy)
+    : undefined
+}
+
+export function resolveLiveVideoSharePolicy(
+  value: unknown,
+  fallback: LiveVideoSharePolicy = DEFAULT_LIVE_VIDEO_SHARE_POLICY,
+): LiveVideoSharePolicy {
+  return normalizeLiveVideoSharePolicy(value) ?? fallback
+}
+
+export function normalizeLiveInteractionReasoningMode(
+  value: unknown,
+): LiveInteractionReasoningMode | undefined {
+  if (value === 'preserve') return 'inherit'
+  return typeof value === 'string'
+    && (LIVE_INTERACTION_REASONING_MODES as readonly string[]).includes(value)
+    ? (value as LiveInteractionReasoningMode)
+    : undefined
+}
+
+export function resolveLiveInteractionReasoningMode(
+  value: unknown,
+  fallback: LiveInteractionReasoningMode = DEFAULT_LIVE_INTERACTION_REASONING_MODE,
+): LiveInteractionReasoningMode {
+  return normalizeLiveInteractionReasoningMode(value) ?? fallback
+}
+
+function readNonNegativeSafeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : undefined
+}
+
+function readPositiveSafeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
+    ? value
+    : undefined
+}
+
+function readBoundedCleanString(value: unknown, maxLength: number): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > maxLength || trimmed.includes('\0')) return undefined
+  return trimmed
+}
+
+function readLiveVoiceModalityTokens(value: unknown): LiveVoiceModalityTokens | undefined {
+  const record = metadataRecord(value)
+  if (!record) return undefined
+  const text = readNonNegativeSafeInt(record.text)
+  const audio = readNonNegativeSafeInt(record.audio)
+  const image = readNonNegativeSafeInt(record.image)
+  const video = readNonNegativeSafeInt(record.video)
+  if (text === undefined && audio === undefined && image === undefined && video === undefined) {
+    return undefined
+  }
+  return {
+    ...(text !== undefined ? { text } : {}),
+    ...(audio !== undefined ? { audio } : {}),
+    ...(image !== undefined ? { image } : {}),
+    ...(video !== undefined ? { video } : {}),
+  }
+}
+
+function readLiveVoiceResponseUsageMetadata(
+  value: unknown,
+): LiveVoiceResponseUsageMetadata | undefined {
+  const record = metadataRecord(value)
+  if (!record) return undefined
+  const responseSequence = readPositiveSafeInt(record.responseSequence)
+  if (responseSequence === undefined) return undefined
+  const connectionSequence = readPositiveSafeInt(record.connectionSequence)
+  const responseId = readBoundedCleanString(record.responseId, 256)
+  const status = readBoundedCleanString(record.status, 64)
+  const inputTokens = readNonNegativeSafeInt(record.inputTokens)
+  const outputTokens = readNonNegativeSafeInt(record.outputTokens)
+  const totalTokens = readNonNegativeSafeInt(record.totalTokens)
+  const cachedInputTokens = readNonNegativeSafeInt(record.cachedInputTokens)
+  const reasoningTokens = readNonNegativeSafeInt(record.reasoningTokens)
+  const toolUseInputTokens = readNonNegativeSafeInt(record.toolUseInputTokens)
+  const inputModalities = readLiveVoiceModalityTokens(record.inputModalities)
+  const cachedInputModalities = readLiveVoiceModalityTokens(record.cachedInputModalities)
+  const outputModalities = readLiveVoiceModalityTokens(record.outputModalities)
+  if (
+    inputTokens === undefined
+    && outputTokens === undefined
+    && totalTokens === undefined
+    && cachedInputTokens === undefined
+    && reasoningTokens === undefined
+    && toolUseInputTokens === undefined
+    && !inputModalities
+    && !cachedInputModalities
+    && !outputModalities
+  ) {
+    return undefined
+  }
+  return {
+    responseSequence,
+    ...(connectionSequence !== undefined ? { connectionSequence } : {}),
+    ...(responseId !== undefined ? { responseId } : {}),
+    ...(status !== undefined ? { status } : {}),
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(toolUseInputTokens !== undefined ? { toolUseInputTokens } : {}),
+    ...(inputModalities ? { inputModalities } : {}),
+    ...(cachedInputModalities ? { cachedInputModalities } : {}),
+    ...(outputModalities ? { outputModalities } : {}),
+  }
+}
+
+function mergeModalityBuckets(
+  items: readonly (LiveVoiceModalityTokens | undefined)[],
+): LiveVoiceModalityTokens | undefined {
+  let text: number | undefined
+  let audio: number | undefined
+  let image: number | undefined
+  let video: number | undefined
+  for (const item of items) {
+    if (!item) continue
+    if (item.text !== undefined) text = (text ?? 0) + item.text
+    if (item.audio !== undefined) audio = (audio ?? 0) + item.audio
+    if (item.image !== undefined) image = (image ?? 0) + item.image
+    if (item.video !== undefined) video = (video ?? 0) + item.video
+  }
+  if (text === undefined && audio === undefined && image === undefined && video === undefined) {
+    return undefined
+  }
+  return {
+    ...(text !== undefined ? { text } : {}),
+    ...(audio !== undefined ? { audio } : {}),
+    ...(image !== undefined ? { image } : {}),
+    ...(video !== undefined ? { video } : {}),
+  }
+}
+
+export function summarizeLiveVoiceTurnResponsesUsage(
+  rawResponses: readonly LiveVoiceResponseUsageMetadata[],
+): LiveVoiceCallTurnUsageMetadata | undefined {
+  const responses = rawResponses
+    .map((entry) => readLiveVoiceResponseUsageMetadata(entry))
+    .filter((entry): entry is LiveVoiceResponseUsageMetadata => entry !== undefined)
+  if (responses.length === 0) return undefined
+
+  let inputTokens: number | undefined
+  let outputTokens: number | undefined
+  let totalTokens: number | undefined
+  let reasoningTokens: number | undefined
+  let toolUseInputTokens: number | undefined
+  let pairedCachedSum = 0
+  let pairedInputSum = 0
+  let pairedCount = 0
+
+  for (const resp of responses) {
+    if (resp.inputTokens !== undefined) inputTokens = (inputTokens ?? 0) + resp.inputTokens
+    if (resp.outputTokens !== undefined) outputTokens = (outputTokens ?? 0) + resp.outputTokens
+    if (resp.totalTokens !== undefined) totalTokens = (totalTokens ?? 0) + resp.totalTokens
+    if (resp.reasoningTokens !== undefined) reasoningTokens = (reasoningTokens ?? 0) + resp.reasoningTokens
+    if (resp.toolUseInputTokens !== undefined) {
+      toolUseInputTokens = (toolUseInputTokens ?? 0) + resp.toolUseInputTokens
+    }
+    if (
+      resp.inputTokens !== undefined
+      && resp.cachedInputTokens !== undefined
+      && resp.cachedInputTokens <= resp.inputTokens
+    ) {
+      pairedCachedSum += resp.cachedInputTokens
+      pairedInputSum += resp.inputTokens
+      pairedCount += 1
+    }
+  }
+
+  const inputModalities = mergeModalityBuckets(responses.map((r) => r.inputModalities))
+  const cachedInputModalities = mergeModalityBuckets(responses.map((r) => r.cachedInputModalities))
+  const outputModalities = mergeModalityBuckets(responses.map((r) => r.outputModalities))
+
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(pairedCount > 0
+      ? {
+          cachedInputTokens: pairedCachedSum,
+          cacheMeasuredInputTokens: pairedInputSum,
+        }
+      : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(toolUseInputTokens !== undefined ? { toolUseInputTokens } : {}),
+    ...(inputModalities ? { inputModalities } : {}),
+    ...(cachedInputModalities ? { cachedInputModalities } : {}),
+    ...(outputModalities ? { outputModalities } : {}),
+    responses,
+  }
+}
+
+function readLiveVoiceCallTurnUsageMetadata(
+  value: unknown,
+): LiveVoiceCallTurnUsageMetadata | undefined {
+  const record = metadataRecord(value)
+  if (!record) return undefined
+  const inputTokens = readNonNegativeSafeInt(record.inputTokens)
+  const outputTokens = readNonNegativeSafeInt(record.outputTokens)
+  const totalTokens = readNonNegativeSafeInt(record.totalTokens)
+  const rawCachedInputTokens = readNonNegativeSafeInt(record.cachedInputTokens)
+  const rawCacheMeasuredInputTokens = readNonNegativeSafeInt(record.cacheMeasuredInputTokens)
+  const reasoningTokens = readNonNegativeSafeInt(record.reasoningTokens)
+  const toolUseInputTokens = readNonNegativeSafeInt(record.toolUseInputTokens)
+  const inputModalities = readLiveVoiceModalityTokens(record.inputModalities)
+  const cachedInputModalities = readLiveVoiceModalityTokens(record.cachedInputModalities)
+  const outputModalities = readLiveVoiceModalityTokens(record.outputModalities)
+  const responses = Array.isArray(record.responses)
+    ? record.responses
+        .map((entry) => readLiveVoiceResponseUsageMetadata(entry))
+        .filter((entry): entry is LiveVoiceResponseUsageMetadata => entry !== undefined)
+    : undefined
+
+  const denominator = rawCacheMeasuredInputTokens ?? inputTokens
+  const hasValidPairedCache = rawCachedInputTokens !== undefined
+    && denominator !== undefined
+    && rawCachedInputTokens <= denominator
+    && (inputTokens === undefined || denominator <= inputTokens)
+  const cachedInputTokens = hasValidPairedCache ? rawCachedInputTokens : undefined
+  const cacheMeasuredInputTokens = hasValidPairedCache ? denominator : undefined
+
+  if (
+    inputTokens === undefined
+    && outputTokens === undefined
+    && totalTokens === undefined
+    && cachedInputTokens === undefined
+    && reasoningTokens === undefined
+    && toolUseInputTokens === undefined
+    && !inputModalities
+    && !cachedInputModalities
+    && !outputModalities
+    && (!responses || responses.length === 0)
+  ) {
+    return undefined
+  }
+
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+    ...(cacheMeasuredInputTokens !== undefined ? { cacheMeasuredInputTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(toolUseInputTokens !== undefined ? { toolUseInputTokens } : {}),
+    ...(inputModalities ? { inputModalities } : {}),
+    ...(cachedInputModalities ? { cachedInputModalities } : {}),
+    ...(outputModalities ? { outputModalities } : {}),
+    ...(responses && responses.length > 0 ? { responses } : {}),
+  }
+}
+
 export function readLiveVoiceCallTurnMetadata(
   value: unknown,
 ): LiveVoiceCallTurnMetadata | null {
@@ -977,6 +1416,7 @@ export function readLiveVoiceCallTurnMetadata(
     && !record.channelBadge.includes('\0')
     ? record.channelBadge.trim()
     : undefined
+  const usage = readLiveVoiceCallTurnUsageMetadata(record.usage)
   return {
     schemaVersion: 1,
     callId: record.callId.trim(),
@@ -986,6 +1426,7 @@ export function readLiveVoiceCallTurnMetadata(
     ...(record.delegated === true ? { delegated: true } : {}),
     ...(record.syntheticUserPlaceholder === true ? { syntheticUserPlaceholder: true } : {}),
     ...(record.syntheticAssistantPlaceholder === true ? { syntheticAssistantPlaceholder: true } : {}),
+    ...(usage ? { usage } : {}),
   }
 }
 
@@ -1167,6 +1608,13 @@ export function classifyVoiceChannelEndpoint(
 
   const configured = typeof rawBaseUrl === 'string' ? rawBaseUrl.trim() : ''
 
+  if (channelId === 'meta_muse' && isOfficialMetaEndpoint(configured)) {
+    return {
+      protocol: 'meta_official', origin: 'https://api.meta.ai', baseUrl: 'https://api.meta.ai/v1',
+      realtimeWsUrl: 'wss://api.meta.ai/v1/voice/realtime',
+      supportsSpeechToText: false, supportsStreamingStt: false, supportsTextToSpeech: false, supportsLiveVoice: true,
+    }
+  }
   if (channelId === VERTEX_CHANNEL_ID) {
     if (!configured) {
       return {

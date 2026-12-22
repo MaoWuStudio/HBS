@@ -68,7 +68,7 @@ export interface IsolatedSharpClientOptions {
 }
 
 export interface IsolatedSharpClient {
-  verifyPixelsDecodable(buffer: Buffer, signal?: AbortSignal): Promise<void>
+  verifyPixelsDecodable(buffer: Buffer, signal?: AbortSignal, strict?: boolean): Promise<void>
   readMetadata(buffer: Buffer, signal?: AbortSignal): Promise<SharpImageMetadata>
   transformImage(input: SharpImageTransformInput, signal: AbortSignal): Promise<Buffer>
   dispose(): void
@@ -153,7 +153,7 @@ const sharpWorkerScript = (allowElectronForTesting: boolean) => `'use strict';
     const id = header.id;
     try {
       if (header.op === 'verify_pixels') {
-        const pipeline = sharp(payload, { failOn: 'error', limitInputPixels: false })
+        const pipeline = sharp(payload, { failOn: header.strict ? 'warning' : 'error', limitInputPixels: false })
           .resize(1, 1, { fit: 'fill' })
           .raw();
         active.set(id, pipeline);
@@ -730,10 +730,10 @@ export function createIsolatedSharpClient(options: IsolatedSharpClientOptions = 
   }
 
   return {
-    async verifyPixelsDecodable(buffer, signal) {
+    async verifyPixelsDecodable(buffer, signal, strict = false) {
       signal?.throwIfAborted()
       const session = await startSession()
-      const { header, payload } = await session.sendRequest({ op: 'verify_pixels' }, buffer, signal)
+      const { header, payload } = await session.sendRequest({ op: 'verify_pixels', strict }, buffer, signal)
       if (payload.byteLength > 0) payload.fill(0)
       signal?.throwIfAborted()
       if (header.ok !== true) {
@@ -841,16 +841,16 @@ async function runSharpPipelineWithSignal(pipeline: Sharp, signal: AbortSignal):
   }
 }
 
-export async function verifyImagePixelsDecodable(buffer: Buffer, signal?: AbortSignal): Promise<void> {
+export async function verifyImagePixelsDecodable(buffer: Buffer, signal?: AbortSignal, strict = false): Promise<void> {
   signal?.throwIfAborted()
   if (shouldIsolateSharpFromElectron()) {
-    await getLinuxElectronSharpClient().verifyPixelsDecodable(buffer, signal)
+    await getLinuxElectronSharpClient().verifyPixelsDecodable(buffer, signal, strict)
     return
   }
   const { default: sharp } = await import('sharp')
   signal?.throwIfAborted()
   try {
-    const pixels = await sharp(buffer, { failOn: 'error', limitInputPixels: false })
+    const pixels = await sharp(buffer, { failOn: strict ? 'warning' : 'error', limitInputPixels: false })
       .resize(1, 1, { fit: 'fill' })
       .raw()
       .toBuffer()

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { allowLiveCamera, allowLiveDisplayCapture } from './live-video-grant'
 import type {
   BrowserWindow,
   IpcMainInvokeEvent,
@@ -14,9 +15,21 @@ export function installHostPagePermissions(session:Session, getWindow:()=>Browse
   session.setPermissionCheckHandler((contents,permission,origin,details)=>{
     if (!contents || contents!==getWindow()?.webContents) return false
     const documentUrl=details.requestingUrl || (origin==='file://' && details.isMainFrame ? contents.getURL() : origin)
+    if (details.isMainFrame && isHostPinnedAppUrl(documentUrl, location)
+      && ((permission === 'media' && details.mediaType === 'video') || String(permission) === 'videoCapture')
+      && allowLiveCamera(contents, false)) return true
+    if (details.isMainFrame && isHostPinnedAppUrl(documentUrl, location)
+      && permission === 'display-capture'
+      && allowLiveDisplayCapture(contents)) return true
     return allowsHostPagePermission(location,documentUrl,permission,'check',details)
   })
   session.setPermissionRequestHandler((contents,permission,callback,details)=>{
+    if (contents === getWindow()?.webContents && details.isMainFrame && isHostPinnedAppUrl(details.requestingUrl, location)
+      && permission === 'media' && 'mediaTypes' in details && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'video'
+      && allowLiveCamera(contents, true)) { callback(true); return }
+    if (contents === getWindow()?.webContents && details.isMainFrame && isHostPinnedAppUrl(details.requestingUrl, location)
+      && permission === 'display-capture'
+      && allowLiveDisplayCapture(contents)) { callback(true); return }
     callback(contents===getWindow()?.webContents && allowsHostPagePermission(location,details.requestingUrl,permission,'request',details))
   })
 }

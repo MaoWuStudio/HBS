@@ -10,14 +10,22 @@ export interface AssistantHubPendingDecision {
   readonly at: number
 }
 
+export interface AssistantHubComposerViewportBounds {
+  readonly left: number
+  readonly width: number
+  readonly bottom: number
+}
+
 export interface AssistantHubHostState {
   readonly activeContactSessionId: string | null
   readonly pendingDecisions: readonly AssistantHubPendingDecision[]
+  readonly composerViewportBounds: AssistantHubComposerViewportBounds | null
 }
 
 const EMPTY_STATE: AssistantHubHostState = {
   activeContactSessionId: null,
   pendingDecisions: [],
+  composerViewportBounds: null,
 }
 
 let state: AssistantHubHostState = EMPTY_STATE
@@ -94,8 +102,16 @@ export function setAssistantHubPendingDecisions(decisions: readonly AssistantHub
   emit()
 }
 
+export function setAssistantHubComposerViewportBounds(bounds: AssistantHubComposerViewportBounds | null): void {
+  const prev = state.composerViewportBounds
+  if (prev === bounds) return
+  if (prev && bounds && prev.left === bounds.left && prev.width === bounds.width && prev.bottom === bounds.bottom) return
+  state = { ...state, composerViewportBounds: bounds }
+  emit()
+}
+
 export function clearAssistantHubHostState(): void {
-  if (state.activeContactSessionId === null && state.pendingDecisions.length === 0) return
+  if (state.activeContactSessionId === null && state.pendingDecisions.length === 0 && state.composerViewportBounds === null) return
   state = EMPTY_STATE
   emit()
 }

@@ -337,6 +337,21 @@ describe('ConfigStore provider secrets, allowlists, prompt cache TTLs, and endpo
     expect(stored()).not.toHaveProperty('modelAllowlistUnavailable')
   })
 
+  it('round-trips the Claude titles opt-in independently of the prompt cache and rejects foreign settings', () => {
+    const { configDirectory, settingsPath } = harness
+    mkdirSync(configDirectory, { recursive: true })
+    writeFileSync(settingsPath, JSON.stringify({ providers: {
+      anthropic: { anthropicPromptCacheTtl: '1h', anthropicThinkingTitles: 'true' },
+    } }))
+    const read = () => projectConfigForRenderer(loadConfig()).providers.anthropic
+    expect(read().anthropicThinkingTitles).toBeUndefined()
+    applyProviderConfiguration({ provider: 'anthropic', anthropicThinkingTitles: true })
+    expect(read()).toMatchObject({ anthropicThinkingTitles: true, anthropicPromptCacheTtl: '1h' })
+    applyProviderConfiguration({ provider: 'anthropic', anthropicThinkingTitles: false })
+    expect(read().anthropicThinkingTitles).toBeUndefined()
+    expect(() => applyProviderConfiguration({ provider: 'google', anthropicThinkingTitles: true })).toThrow('config_anthropic_thinking_titles_invalid')
+  })
+
   it('ignores obsolete background settings and round-trips native prompt cache choices', () => {
     const { configDirectory, settingsPath } = harness
     mkdirSync(configDirectory, { recursive: true })

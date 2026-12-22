@@ -424,6 +424,38 @@ describe('secretary routine scheduling, evidence, recovery and delivery', () => 
     expect(JSON.stringify(enqueue.mock.calls[5])).toContain(String(start+2*step))
   })
 
+  it('keeps explicit watchMode changed=false runs silent even when wording shifts and falls back to observation on closing summary', async () => {
+    const enqueue = vi.fn()
+    bindSecretaryQueue(enqueue)
+    const chief = chiefSession(), { tick } = clock()
+    const task = await secretaryRequest('routine', {
+      action: 'create', title: '网页动态巡检', prompt: '核对新版本发布，无实质变化保持静默',
+      at: new Date(start).toISOString(), every_ms: step, end_at: new Date(start + 2 * step).toISOString(),
+      watchMode: true, plan: { kind: 'agent', observation: 'web', finalReport: true },
+    }) as HbsAssistantHubRoutine
+    const complete = async (callIndex: number, payload: object, answerId: string) => {
+      const [runSession, runKey] = enqueue.mock.calls[callIndex]!
+      getDb().prepare('INSERT INTO secretary_source_observations VALUES(?,?,?,?,?)').run(runSession, 'obs-' + callIndex, 'web_fetch', null, null)
+      await finishSecretaryTurn(runSession, '', JSON.stringify(payload), answerId, runKey)
+    }
+
+    tick(start)
+    await complete(0, { changed: false, observation: '最新正式版 v1.0', summary: '' }, 'ans-0')
+    expect(getMessages(chief)).toHaveLength(0)
+
+    tick(start + step)
+    await complete(1, { changed: false, observation: '当前最新正式版仍为 v1.0', summary: '' }, 'ans-1')
+    expect(getMessages(chief)).toHaveLength(0)
+    expect((await history(task.id))[0]).toMatchObject({ outcome: 'unchanged', verificationStatus: 'verified_unchanged' })
+    expect(getDb().prepare('SELECT baselineObservation FROM secretary_routines WHERE id=?').pluck().get(task.id)).toBe('当前最新正式版仍为 v1.0')
+
+    tick(start + 2 * step)
+    await complete(2, { changed: false, observation: '巡检期满，最新正式版仍为 v1.0', summary: '' }, 'ans-2')
+    await vi.waitFor(() => expect(getMessages(chief)).toHaveLength(1))
+    expect(getMessages(chief)[0]!.content).toContain('巡检结束')
+    expect(getMessages(chief)[0]!.content).toContain('巡检期满，最新正式版仍为 v1.0')
+  })
+
   it('fills transient gaps after all three managed repos, counting attempts and sharing the recovered PR list with Reviews',async()=>{
     const {secretaryWorkTestHooks}=await import('./secretary-work-service')
     await withWorkAccountTestHooks(async()=>{

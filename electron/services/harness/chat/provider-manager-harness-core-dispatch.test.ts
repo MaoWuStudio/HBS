@@ -1,26 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 import { describe, expect, it, vi } from 'vitest'
-
 import {
   UTF8_APPROXIMATE_INPUT_TOKEN_ESTIMATOR,
-  createHarnessCore,
-  createInMemoryHarnessStorage,
-  createModelHarnessCompactor,
-  type HarnessContextCheckpoint,
   type HarnessEvent,
   type HarnessExternalContext,
-  type HarnessHostedToolDescriptor,
-  type HarnessInputTokenEstimator,
   type HarnessModel,
   type HarnessModelEvent,
   type HarnessModelRequest,
-  type HarnessSessionSnapshot,
   type HarnessToolDefinition,
 } from '@hongbaoshu/harness-core'
-import type {
-  ChatChunk,
-  DirectModelChatParams,
-} from '../../ai/types'
+import type { DirectModelChatParams } from '../../ai/types'
 import { getCapabilityBroker } from '../../ai/capability-broker'
 import { OpenAIResponsesProvider } from '../../providers/openai-responses/provider'
 import { GoogleGenerateContentProvider } from '../../providers/google-generate-content/provider'
@@ -29,262 +18,89 @@ import * as diagnostics from '../runtime-events/diagnostic-journal'
 import { buildProviderRequestManifest } from '../../providers/protocol/provider-request-manifest'
 import { providerTransportProgress, publishProviderRequestManifest } from '../../providers/protocol/provider-request-manifest-observer'
 import { createTestHarnessModelRequest } from '../../providers/test-support'
+import { HBS_HARNESS_CORE_IMAGE_TOKEN_UPPER_BOUND } from './provider-manager-harness-model-adapter'
+import type { BindDurableHbsHarnessCoreRuntime, DurableHbsHarnessCoreRuntimeBindingInput } from './durable-hbs-harness-core-runtime'
+import { createHarnessCoreAwareProviderStreamFactory, type HarnessCoreAnswerSampleObservation } from './provider-manager-harness-core-dispatch'
 import {
-  HBS_HARNESS_CORE_IMAGE_TOKEN_UPPER_BOUND,
-  type HarnessCoreRuntimeBinding,
-} from './provider-manager-harness-model-adapter'
-import type {
-  BindDurableHbsHarnessCoreRuntime,
-  DurableHbsHarnessCoreRuntimeBindingInput,
-} from './durable-hbs-harness-core-runtime'
-import { projectHbsChatMessageToHarnessContent } from './provider-manager-harness-message-codec'
-import {
-  createHarnessCoreAwareProviderStreamFactory,
-  type HarnessCoreAnswerSampleObservation,
-  type HarnessCoreContextCompactionTelemetryAttempt,
-  type HarnessCoreAwareProviderStreamFactoryOptions,
-} from './provider-manager-harness-core-dispatch'
-
-const ROUTE = Object.freeze({
-  kind: 'direct_model' as const,
-  backendType: 'native_agent' as const,
-  providerId: 'anthropic',
-  modelId: 'claude-test',
-  authOwner: 'host' as const,
-})
-
-const ONE_PIXEL_PNG_BASE64 =
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
-
-function params(
-  overrides: Partial<DirectModelChatParams> = {},
-): DirectModelChatParams {
-  return {
-    messages: [{ role: 'user', content: 'hello' }],
-    sessionId: 'session-1',
-    model: 'claude-test',
-    hostExecutionRoute: ROUTE,
-    hostContextWindowCapability: {
-      status: 'known',
-      tokens: 20_000,
-      source: 'user_override',
-    },
-    allowedTools: [],
-    capabilityEntries: [],
-    mcpServerAssets: [],
-    requiresStructuredTools: false,
-    ...overrides,
-  }
-}
-
-async function collect<T>(source: AsyncIterable<T>): Promise<T[]> {
-  const values: T[] = []
-  for await (const value of source) values.push(value)
-  return values
-}
-
-function chunks(values: readonly ChatChunk[]): AsyncGenerator<ChatChunk> {
-  return (async function* () {
-    for (const value of values) yield value
-  })()
-}
-
-function rawModel(
-  events: readonly HarnessModelEvent[],
-  requests: HarnessModelRequest[] = [],
-  capabilities?: HarnessModel['capabilities'],
-): HarnessModel {
-  return Object.freeze({
-    ...(capabilities === undefined ? {} : { capabilities }),
-    async *stream(request: HarnessModelRequest) {
-      requests.push(request)
-      for (const event of events) yield event
-    },
-  })
-}
-
-function contextCheckpoint(
-  overrides: Partial<HarnessContextCheckpoint> = {},
-): HarnessContextCheckpoint {
-  return Object.freeze({
-    id: 'checkpoint-1',
-    createdAt: 2,
-    sourceMessageCount: 1,
-    sourceMessageIds: Object.freeze(['historical-user-1']),
-    summary: Object.freeze([{ type: 'text' as const, text: 'retained summary' }]),
-    estimatedTokensBefore: 500,
-    estimatedTokensAfter: 120,
-    ...overrides,
-  })
-}
-
-function completedSession(
-  checkpoints: readonly HarnessContextCheckpoint[] = Object.freeze([]),
-): HarnessSessionSnapshot {
-  return Object.freeze({
-    schemaVersion: 1,
-    id: 'session-1',
-    revision: 3,
-    createdAt: 1,
-    updatedAt: 4,
-    messages: Object.freeze([]),
-    turns: Object.freeze([{
-      id: 'turn-1',
-      status: 'completed' as const,
-      startedAt: 2,
-      completedAt: 4,
-      inputMessageId: 'user-1',
-      assistantMessageId: 'assistant-1',
-      outputMessageIds: Object.freeze(['assistant-1']),
-    }]),
-    contextCheckpoints: Object.freeze([...checkpoints]),
-  })
-}
-
-async function bindRuntime(
-  input: Readonly<DurableHbsHarnessCoreRuntimeBindingInput>,
-  maxAttempts = 1,
-): Promise<HarnessCoreRuntimeBinding> {
-  const runtime = createHarnessCore({
-    model: input.answerModel,
-    storage: createInMemoryHarnessStorage(),
-    tools: [],
-    compactor: createModelHarnessCompactor(input.summaryModel),
-    inputTokenEstimator: input.inputTokenEstimator,
-    planningInputTokenEstimator: input.planningInputTokenEstimator,
-    config: { retry: { maxAttempts } },
-  })
-  return {
-    runtime,
-    turnInput: {
-      sessionId: input.sessionId,
-      turnId: input.turnId,
-      inputMessageId: input.inputMessageId,
-      assistantMessageId: input.assistantMessageId,
-      message: projectHbsChatMessageToHarnessContent(input.currentUserMessage),
-      context: input.externalContext,
-      ...(input.hostedTools === undefined ? {} : { hostedTools: input.hostedTools }),
-      ...(input.model === undefined ? {} : { modelId: input.model }),
-      ...(input.systemPrompt === undefined ? {} : { systemPrompt: input.systemPrompt }),
-      ...(input.systemPromptCachePrefixLength === undefined
-        ? {} : { systemPromptCachePrefixLength: input.systemPromptCachePrefixLength }),
-      ...(input.inputCapacityTokens === undefined
-        ? {} : { inputCapacityTokens: input.inputCapacityTokens }),
-      ...(input.autoCompactTriggerTokens === undefined
-        ? {} : { autoCompactTriggerTokens: input.autoCompactTriggerTokens }),
-      ...(input.initialInputTokenEstimate === undefined
-        ? {} : { initialInputTokenEstimate: input.initialInputTokenEstimate }),
-      ...(input.automaticTokenCompaction === undefined
-        ? {} : { automaticTokenCompaction: input.automaticTokenCompaction }),
-      ...(input.maxOutputTokens === undefined
-        ? {} : { maxOutputTokens: input.maxOutputTokens }),
-      ...(input.reasoning === undefined ? {} : { reasoning: input.reasoning }),
-      ...(input.signal === undefined ? {} : { signal: input.signal }),
-    },
-  }
-}
-
-function durableTurn(
-  overrides: Partial<NonNullable<
-    Parameters<typeof createHarnessCoreAwareProviderStreamFactory>[0]['durableTurn']
-  >> = {},
-) {
-  return {
-    bindRuntime,
-    turnId: 'turn-1',
-    inputMessageId: 'user-1',
-    assistantMessageId: 'assistant-1',
-    runtimeAuthorityGeneration: 1,
-    ...overrides,
-  }
-}
-
-function factory(input: Readonly<{
-  createParams?: () => DirectModelChatParams
-  model?: HarnessModel
-  leaseError?: ChatChunk
-  transcriptHistoryProvenance?: 'host_history' | 'observed_core_v1'
-  hasRawHarnessModel?: boolean
-  includeDurableTurn?: boolean
-  bindRuntime?: BindDurableHbsHarnessCoreRuntime
-  externalContext?: readonly HarnessExternalContext[]
-  providerName?: string
-  providerImageTokenUpperBound?: number
-  planningInputTokenEstimator?: Readonly<HarnessInputTokenEstimator>
-  hasLegacyRuntimeTaskNotificationPrompt?: boolean
-  onFirstAnswerSampleAccepted?: () => unknown
-  onFirstAnswerSampleCommitted?: () => unknown
-  authorizeAnswerRequest?: (request: Readonly<HarnessModelRequest>) => void
-  authorizeSummaryRequest?: HarnessCoreAwareProviderStreamFactoryOptions['authorizeSummaryRequest']
-  observeModelRequest?: HarnessCoreAwareProviderStreamFactoryOptions['observeModelRequest']
-  onRequestProgress?: HarnessCoreAwareProviderStreamFactoryOptions['onRequestProgress']
-  hostedTools?: readonly HarnessHostedToolDescriptor[]
-  onAnswerSamplePrepared?: (observation: HarnessCoreAnswerSampleObservation) => void
-  onAnswerSampleObserved?: HarnessCoreAwareProviderStreamFactoryOptions['onAnswerSampleObserved']
-  onContextCompacted?: (checkpoint: HarnessContextCheckpoint) => void | Promise<void>
-  startContextCompactionTelemetry?: () => HarnessCoreContextCompactionTelemetryAttempt
-}> = {}) {
-  const release = vi.fn()
-  const acquire = vi.fn(() => ({
-    ...(input.model === undefined ? {} : { model: input.model }),
-    ...(input.leaseError === undefined ? {} : { error: input.leaseError }),
-    ownerIdentity: 'owner-1',
-    toolCallReferenceProtocol: 'anthropic-messages' as const,
-    release,
-  }))
-  const bind = input.bindRuntime ?? bindRuntime
-  const result = createHarnessCoreAwareProviderStreamFactory({
-    providerManager: {
-      acquireHarnessCoreSessionModelLease: acquire,
-    },
-    createParams: input.createParams ?? (() => params()),
-    providerHistoryOwnership: 'host_full',
-    transcriptHistoryProvenance: input.transcriptHistoryProvenance ?? 'host_history',
-    providerName: input.providerName ?? 'anthropic-messages',
-    hasRawHarnessModel: input.hasRawHarnessModel ?? true,
-    planningInputTokenEstimator: input.planningInputTokenEstimator
-      ?? UTF8_APPROXIMATE_INPUT_TOKEN_ESTIMATOR,
-    continuation: false,
-    hasDirectToolPromptProjection: false,
-    externalContext: input.externalContext ?? Object.freeze([]),
-    ...(input.providerImageTokenUpperBound === undefined
-      ? {} : { providerImageTokenUpperBound: input.providerImageTokenUpperBound }),
-    ...(input.hasLegacyRuntimeTaskNotificationPrompt === undefined
-      ? {}
-      : {
-          hasLegacyRuntimeTaskNotificationPrompt:
-            input.hasLegacyRuntimeTaskNotificationPrompt,
-        }),
-    ...(input.onFirstAnswerSampleAccepted === undefined
-      ? {} : { onFirstAnswerSampleAccepted: input.onFirstAnswerSampleAccepted }),
-    ...(input.onFirstAnswerSampleCommitted === undefined
-      ? {} : { onFirstAnswerSampleCommitted: input.onFirstAnswerSampleCommitted }),
-    ...(input.authorizeAnswerRequest === undefined ? {} : { authorizeAnswerRequest: input.authorizeAnswerRequest }),
-    ...(input.authorizeSummaryRequest === undefined ? {} : { authorizeSummaryRequest: input.authorizeSummaryRequest }),
-    ...(input.observeModelRequest === undefined ? {} : { observeModelRequest: input.observeModelRequest }),
-    onRequestProgress: input.onRequestProgress,
-    ...(input.onAnswerSamplePrepared === undefined
-      ? {} : { onAnswerSamplePrepared: input.onAnswerSamplePrepared }),
-    ...(input.onAnswerSampleObserved === undefined
-      ? {} : { onAnswerSampleObserved: input.onAnswerSampleObserved }),
-    ...(input.onContextCompacted === undefined
-      ? {} : { onContextCompacted: input.onContextCompacted }),
-    ...(input.startContextCompactionTelemetry === undefined
-      ? {} : { startContextCompactionTelemetry: input.startContextCompactionTelemetry }),
-    hasPersistedContextReplacement: false,
-    ...(input.includeDurableTurn === false
-      ? {}
-      : {
-          durableTurn: durableTurn({
-            ...(input.hostedTools === undefined ? {} : { hostedTools: input.hostedTools }),
-            bindRuntime: bind,
-          }),
-        }),
-  })
-  return { result, acquire, release }
-}
+  ROUTE,
+  ONE_PIXEL_PNG_BASE64,
+  params,
+  collect,
+  chunks,
+  rawModel,
+  completedSession,
+  bindRuntime,
+  durableTurn,
+  factory,
+} from './test-support/provider-dispatch-fixture'
 
 describe('Harness Core Provider dispatch ownership', () => {
+  it('narrates only visible text from a live answer sample that continues with a tool call', async () => {
+    const { livePerception } = await import('../../voice/live-perception-coordinator')
+    const sessionId = 'session-1'
+    const { callId } = await livePerception.start({ sessionId, rootSessionId: sessionId, actorLabel: 'test', actorKind: 'chat' },
+      false, async id => ({ ok: true, callId: id }), async () => true)
+    const progress = vi.spyOn(livePerception, 'reportExecutionProgress')
+    const tool = { type: 'tool_call', call: { id: 'first', name: 'act', arguments: {}, argumentsJson: '{}' } } as const
+    const samples: HarnessModelEvent[][] = [
+      [{ type: 'reasoning_delta', delta: 'private' }, { type: 'text_delta', delta: '```ts\nprivate\n```\n**我先' },
+        { type: 'text_delta', delta: '打开**[设置](https://example.test)。下一步。' }, tool, { type: 'done', nextAction: 'host_tools' }],
+      [{ type: 'text_delta', delta: '我继续' + '检查'.repeat(50) }, tool, { type: 'done' }],
+      [{ type: 'text_delta', delta: '```js\nprivate\n```' }, tool, { type: 'done' }],
+      [{ type: 'text_delta', delta: '无效' }, tool, { type: 'done', nextAction: 'incomplete' }],
+      [{ type: 'reasoning_delta', delta: 'private' }, tool, { type: 'done' }],
+    ]
+    try {
+      const { result } = factory({
+        model: { async *stream() {
+          yield* samples.shift() ?? [{ type: 'text_delta' as const, delta: '终态' }, { type: 'done' as const }]
+        } },
+        bindRuntime: async input => {
+          const request = createTestHarnessModelRequest({ sessionId: input.sessionId, turnId: input.turnId })
+          while (samples.length) await collect(input.answerModel.stream(request))
+          return bindRuntime(input)
+        },
+      })
+      await collect(result!.createStream())
+      expect(progress).toHaveBeenCalledTimes(2)
+      expect(progress).toHaveBeenNthCalledWith(1, sessionId, { kind: 'phase_narration', summary: '我先打开设置。' })
+      expect(progress.mock.calls[1]?.[1]).toMatchObject({ summary: '我继续' + '检查'.repeat(28) + '…' })
+    } finally {
+      progress.mockRestore()
+      livePerception.end(callId!)
+    }
+  })
+
+  it('sends repeated browser captures unchanged to both answer and summary models', async () => {
+    const requests: HarnessModelRequest[] = []
+    const observations = ['snapshot', 'screenshot', 'snapshot', 'screenshot'].flatMap((action, index) => {
+      const id = 'browser-' + index
+      const args = { action, tabId: 'tab' }
+      const data = { ...args, documentRevision: 1, outcome: 'completed', currentUrl: 'https://example.test/',
+        ...(action === 'snapshot' ? { snapshot: 'heading', content: { text: 'Price' } } : { imageAvailable: true }) }
+      return [
+        { role: 'assistant' as const, content: [], toolCalls: [{ id, name: 'browser', arguments: args, argumentsJson: JSON.stringify(args) }] },
+        { role: 'tool' as const, toolResult: { callId: id, toolName: 'browser', status: 'completed' as const, isError: false },
+          content: [{ type: 'text' as const, text: JSON.stringify({ data }) }, ...(action === 'screenshot'
+            ? [{ type: 'image' as const, source: { type: 'base64' as const, mediaType: 'image/png' as const, data: ONE_PIXEL_PNG_BASE64 } }]
+            : [])] },
+      ]
+    })
+    const { result } = factory({
+      model: rawModel([{ type: 'text_delta', delta: 'ok' }, { type: 'done' }], requests),
+      bindRuntime: async input => {
+        const request = createTestHarnessModelRequest({ messages: observations, sessionId: input.sessionId, turnId: input.turnId })
+        await collect(input.answerModel.stream(request))
+        await collect(input.summaryModel.stream(request))
+        return bindRuntime(input)
+      },
+    })
+    if (!result) throw new Error('Expected a durable stream')
+    await collect(result.createStream())
+    expect(requests[0]?.messages).toEqual(observations)
+    expect(requests[1]?.messages).toEqual(observations)
+  })
+
   it.each(['google_interactions', 'google_generate_content'] as const)('reports the actual %s wire and sends Low', async openaiProtocol => {
     const model = 'gemini-4-hydrogen'
     const interactions = openaiProtocol === 'google_interactions'
@@ -297,14 +113,14 @@ describe('Harness Core Provider dispatch ownership', () => {
         { event_type: 'step.start', index: 0, step: { type: 'model_output' } },
         { event_type: 'step.delta', index: 0, delta: { type: 'text', text: 'ok' } },
         { event_type: 'step.stop', index: 0 },
-        { event_type: 'interaction.completed', interaction: { id: 'i', status: 'completed' } },
-      ] : [{ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'ok' }] } }] }]
+        { event_type: 'interaction.completed', interaction: { id: 'i', status: 'completed', service_tier: 'standard' } },
+      ] : [{ serviceTier: 'standard', candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'ok' }] } }] }]
       return new Response(frames.map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join(''), { headers: { 'content-type': 'text/event-stream' } })
     })
     try {
       const test = factory({
         providerName: provider.name, model: provider.harnessModel,
-        createParams: () => params({ model, hostExecutionRoute: { ...ROUTE, providerId: 'google', modelId: model },
+        createParams: () => params({ model, speedTier: 'fast', hostExecutionRoute: { ...ROUTE, providerId: 'google', modelId: model },
           reasoningConfig: createReasoningRuntimeConfig({ provider: 'google', model, tier: 'low' }) }),
       })
       const chunks = await collect(test.result.createStream())
@@ -314,9 +130,45 @@ describe('Harness Core Provider dispatch ownership', () => {
         : { generationConfig: { thinkingConfig: { thinkingLevel: 'LOW' } } })
       const timings = record.mock.calls.flat().filter(event => event.kind === 'provider_timing')
       expect(timings).toHaveLength(1)
+      expect(timings[0]).toMatchObject({ requestedSpeedTier: 'fast', wireServiceTier: 'priority', observedServiceTier: 'standard' })
       expect(timings[0]).toMatchObject({ protocol: interactions ? 'google-interactions' : 'google-generate-content',
         transport: 'http', modelTurn: 1, attempt: 1, wire: 1, firstChunkMs: expect.any(Number), streamMs: 0 })
     } finally { record.mockRestore(); provider.destroy() }
+  })
+
+  it('keeps tier receipts per wire and omits arbitrary upstream values from diagnostics', async () => {
+    const { observeProviderRequestManifests, observeServiceTier, ProviderReceiveTiming } = await import('../../providers/protocol/provider-request-manifest-observer')
+    const { createProviderRequestLifecycle } = await import('../../providers/protocol/provider-request-lifecycle')
+    const { projectDiagnostic } = await import('../runtime-events/diagnostic-events')
+    const hint = {}
+    const receipts: unknown[] = []
+    const life = createProviderRequestLifecycle({ requestId: 'test', signal: new AbortController().signal },
+      { requestId: 'test', modelTurn: 1, attempt: 1 }, undefined, timing => {
+        receipts.push(projectDiagnostic({ kind: 'provider_timing', time: 1, requestedSpeedTier: 'fast', ...timing }))
+      })!
+    const off = observeProviderRequestManifests(hint, vi.fn(), life.transport, life.tier)
+    const send = providerTransportProgress(hint)!
+    try {
+      for (const [wire, reply] of [
+        [{ service_tier: 'priority' }, { response: { service_tier: 'default' } }],
+        [{ speed: 'fast' }, { message: { usage: { service_tier: 'standard' } } }],
+        [{ service_tier: 'ultrafast' }, { service_tier: 'fast' }],
+        [{ service_tier: 'private text' }, { service_tier: 'private text' }],
+      ]) {
+        observeServiceTier(hint, 'wire', wire)
+        send('sent')
+        const sample = new ProviderReceiveTiming('websocket')
+        send('connected', sample)
+        sample.receive()
+        observeServiceTier(hint, 'receipt', reply)
+      }
+      life.close()
+      expect(receipts[0]).toMatchObject({ wireServiceTier: 'priority', observedServiceTier: 'default' })
+      expect(receipts[1]).toMatchObject({ wireServiceTier: 'fast', observedServiceTier: 'standard' })
+      expect(receipts[2]).toMatchObject({ wireServiceTier: 'ultrafast', observedServiceTier: 'fast' })
+      expect(receipts[3]).toMatchObject({ wireServiceTier: undefined, observedServiceTier: undefined })
+      expect(JSON.stringify(receipts)).not.toContain('private text')
+    } finally { off() }
   })
 
   it('keeps progress and manifest callbacks live for normal answers', async () => {
@@ -419,152 +271,6 @@ describe('Harness Core Provider dispatch ownership', () => {
     expect(observeModelRequest.mock.calls.map(([observation]) => observation).filter(observation => observation.phase === 'finished'))
       .toEqual([expect.objectContaining({ kind: 'answer', hasActivity: active })])
   })
-  it('maps configured auto policy without initializing an unused summary Provider', async () => {
-    const policy = { enabled: false,
-      summaryPrompt: 'Keep exact decisions.', summaryModel: { backendType: 'codex', model: 'unavailable-until-used' } }
-    const bind = vi.fn(async (input: Readonly<DurableHbsHarnessCoreRuntimeBindingInput>) => {
-      expect(input).toMatchObject({ automaticTokenCompaction: false, autoCompactTriggerTokens: 18_947, compactionPolicy: policy })
-      return bindRuntime(input)
-    })
-    const { result, release } = factory({ model: rawModel([{ type: 'text_delta', delta: 'answer' }, { type: 'done' }]),
-      createParams: () => params({ runtimeContextPolicy: { compaction: policy } }), bindRuntime: bind })
-    const output = await collect(result.createStream())
-    expect(output.filter((chunk) => chunk.type === 'error')).toEqual([])
-    expect(output).toContainEqual(expect.objectContaining({ type: 'text', content: 'answer' }))
-    expect(release).toHaveBeenCalledOnce()
-  })
-
-  it.each([
-    { known: true, explicitSame: false }, { known: false, explicitSame: false }, { known: true, explicitSame: true },
-  ])('applies the conversation budget to real Core history compaction (known=$known, explicitSame=$explicitSame)', async ({ known, explicitSame }) => {
-    const storage = createInMemoryHarnessStorage()
-    const seed = createHarnessCore({ model: rawModel([{ type: 'text_delta', delta: 'stored' }, { type: 'done', finishReason: 'stop' }]), storage, tools: [] })
-    for (let index = 0; index < 4; index += 1) await collect(seed.runTurn({
-      sessionId: 'session-1', turnId: `seed-${index}`, inputMessageId: `seed-user-${index}`, assistantMessageId: `seed-assistant-${index}`,
-      message: [{ type: 'text', text: `Prior ${index}: ` + 'important detail '.repeat(500) }],
-      inputCapacityTokens: 200_000, automaticTokenCompaction: false,
-    }))
-    expect((await storage.load('session-1'))?.messages.length).toBe(8)
-    expect((await storage.load('session-1'))?.contextCheckpoints).toEqual([])
-    const observations: Array<{ kind: string; phase: string }> = []
-    const answers: HarnessCoreAnswerSampleObservation[] = []
-    const samplingRequests: HarnessModelRequest[] = []
-    const bind: BindDurableHbsHarnessCoreRuntime = async (input) => ({
-      ...await bindRuntime(input),
-      runtime: createHarnessCore({ model: input.answerModel, storage, tools: [], compactor: createModelHarnessCompactor(input.summaryModel),
-        inputTokenEstimator: input.inputTokenEstimator, planningInputTokenEstimator: input.planningInputTokenEstimator, config: { retry: { maxAttempts: 1 } } }),
-    })
-    const test = factory({
-      createParams: () => params({ hostInputTokenBudget: 6_000,
-        runtimeContextPolicy: { compaction: { enabled: true, summaryReasoning: 'low',
-          ...(explicitSame ? { summaryModel: { backendType: ROUTE.backendType, apiProvider: ROUTE.providerId, model: ROUTE.modelId } } : {}) } },
-        reasoningConfig: { enabled: true, codexReasoningLevel: 'high', summary: { requested: true, supported: true }, capability: { supportsBudgetTokens: false } } as DirectModelChatParams['reasoningConfig'],
-        hostContextWindowCapability: known ? { status: 'known', tokens: 20_000, source: 'provider_metadata' } : { status: 'unknown', tokens: 0, source: 'unknown' },
-        messages: [{ role: 'user', content: 'Continue with the retained decisions.' }],
-      }),
-      model: rawModel([{ type: 'text_delta', delta: 'Retained decisions and the requested result.' }, { type: 'done', finishReason: 'stop' }], samplingRequests),
-      bindRuntime: bind,
-      observeModelRequest: (event) => observations.push(event),
-      onAnswerSamplePrepared: (event) => answers.push(event),
-    })
-    const output = await collect(test.result.createStream())
-    expect(output.filter((chunk) => chunk.type === 'error')).toEqual([])
-    expect(observations.some((event) => event.kind === 'summary' && event.phase === 'started'), JSON.stringify({ observations, answerMessages: answers[0]?.attributionMessages.length })).toBe(true)
-    expect(answers).toHaveLength(1)
-    expect(samplingRequests.filter(request => request.trailingUserInstruction).map(request => request.reasoning?.effort)).toEqual(expect.arrayContaining(['low']))
-    expect(samplingRequests.every(request => request.sessionId === 'session-1')).toBe(true)
-    expect(samplingRequests.at(-1)?.reasoning?.effort).toBe('high')
-    expect(answers[0]!.attributionMessages.at(-1)?.content).toBe('Continue with the retained decisions.')
-    const saved = await storage.load('session-1')
-    expect(saved!.contextCheckpoints.length).toBeGreaterThan(0)
-    // Compaction is a projection: original conversation data remains durable.
-    expect(saved!.messages.some((message) => message.id === 'seed-user-0')).toBe(true)
-  })
-
-  it('passes the 90%-of-base trigger separately from the 95%-of-base hard capacity', async () => {
-    const bind = vi.fn(async (
-      input: Readonly<DurableHbsHarnessCoreRuntimeBindingInput>,
-    ) => {
-      expect(input.inputCapacityTokens).toBe(950_000)
-      expect(input.autoCompactTriggerTokens).toBe(900_000)
-      expect(input.initialInputTokenEstimate).toBe(875_000)
-      expect(input.automaticTokenCompaction).toBe(true)
-      expect(input).not.toHaveProperty('compactionMaxOutputTokens')
-      expect(input.planningInputTokenEstimator)
-        .toBe(UTF8_APPROXIMATE_INPUT_TOKEN_ESTIMATOR)
-      return await bindRuntime(input)
-    })
-    const test = factory({
-      createParams: () => params({
-        hostContextWindowCapability: {
-          status: 'known',
-          tokens: 950_000,
-          baseTokens: 1_000_000,
-          autoCompactTriggerTokens: 900_000,
-          source: 'user_override',
-        },
-        hostInitialInputTokenEstimate: 875_000,
-      }),
-      bindRuntime: bind,
-      model: rawModel([
-        { type: 'text_delta', delta: 'core' },
-        { type: 'done', finishReason: 'stop' },
-      ]),
-    })
-
-    await collect(test.result.createStream())
-
-    expect(bind).toHaveBeenCalledOnce()
-  })
-
-  it('does not add a compaction-only ceiling to the Main-resolved model request', async () => {
-    const bind = vi.fn(async (
-      input: Readonly<DurableHbsHarnessCoreRuntimeBindingInput>,
-    ) => {
-      expect(input.maxOutputTokens).toBe(2_048)
-      expect(input).not.toHaveProperty('compactionMaxOutputTokens')
-      return await bindRuntime(input)
-    })
-    const test = factory({
-      createParams: () => params({ hostMaxOutputTokens: 2_048 }),
-      bindRuntime: bind,
-      model: rawModel([
-        { type: 'text_delta', delta: 'core' },
-        { type: 'done', finishReason: 'stop' },
-      ]),
-    })
-
-    await collect(test.result.createStream())
-
-    expect(bind).toHaveBeenCalledOnce()
-  })
-
-  it('preserves raw model capabilities through answer and compaction wrappers', async () => {
-    const capabilities = Object.freeze({
-      toolCalls: false,
-      reasoning: true,
-      finalOutputJsonSchema: true,
-    })
-    const bind = vi.fn(async (
-      input: Readonly<DurableHbsHarnessCoreRuntimeBindingInput>,
-    ) => {
-      expect(input.answerModel.capabilities).toBe(capabilities)
-      expect(input.summaryModel.capabilities).toBe(capabilities)
-      return await bindRuntime(input)
-    })
-    const test = factory({
-      model: rawModel([
-        { type: 'text_delta', delta: 'core' },
-        { type: 'done', finishReason: 'stop' },
-      ], [], capabilities),
-      bindRuntime: bind,
-    })
-
-    await collect(test.result.createStream())
-
-    expect(bind).toHaveBeenCalledOnce()
-  })
-
   it('runs an admitted direct-model turn only through the retained raw model', async () => {
     const requests: HarnessModelRequest[] = []
     const test = factory({
@@ -1450,201 +1156,6 @@ describe('Harness Core Provider dispatch ownership', () => {
     expect(Object.isFrozen(observedArguments)).toBe(true)
     expect(Reflect.set(observedArguments as object, 'target', 'mutated')).toBe(false)
     expect(providerArguments).toEqual({ target: 'sample' })
-  })
-
-  it('attributes the next answer sample to the recovered session checkpoint', async () => {
-    const recoveredCheckpoint = contextCheckpoint({ id: 'checkpoint-recovered' })
-    const onAnswerSamplePrepared = vi.fn()
-    const bind: BindDurableHbsHarnessCoreRuntime = async (input) => ({
-      ...await bindRuntime(input),
-      recoveredCheckpoint,
-    })
-    const test = factory({
-      bindRuntime: bind,
-      onAnswerSamplePrepared,
-      model: rawModel([
-        { type: 'text_delta', delta: 'continued answer' },
-        { type: 'done', finishReason: 'stop' },
-      ]),
-    })
-
-    await collect(test.result.createStream())
-
-    expect(onAnswerSamplePrepared).toHaveBeenCalledWith({
-      attributionMessages: [{ role: 'user', content: 'hello' }],
-      sampledSystemPrompt: undefined, sampledTurnId: 'turn-1', externalPromptContext: [],
-      checkpoint: recoveredCheckpoint,
-    })
-  })
-
-  it.each([undefined, 450])('replaces recovered checkpoint attribution and excludes partial cache reads (paired input %s)', async paired => {
-    const captureSummaryUsage = vi.fn()
-    const recoveredCheckpoint = contextCheckpoint({ id: 'checkpoint-recovered' })
-    const compactedCheckpoint = contextCheckpoint({
-      id: 'checkpoint-new',
-      metadata: {
-        outputTokens: 25,
-        contextRecovery: {
-          schemaVersion: 1,
-          kind: 'model_context_overflow',
-        },
-      },
-    })
-    const complete = vi.fn()
-    const fail = vi.fn()
-    const onAnswerSamplePrepared = vi.fn()
-    const observeModelRequest = vi.fn()
-    const authorizeSummaryRequest = vi.fn()
-    const session = completedSession([compactedCheckpoint])
-    const bind: BindDurableHbsHarnessCoreRuntime = async (input) => {
-      const base = await bindRuntime(input)
-      const modelRequest: HarnessModelRequest = createTestHarnessModelRequest({
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        modelId: undefined,
-        messages: Object.freeze([]),
-        cacheHint: Object.freeze({ key: 'test-prefix', stablePrefixMessageCount: 0 }),
-      })
-      return {
-        ...base,
-        recoveredCheckpoint,
-        runtime: Object.freeze({
-          async *runTurn(): AsyncGenerator<HarnessEvent> {
-            await collect(input.summaryModel.stream(modelRequest))
-            yield {
-              type: 'context_compacted',
-              sequence: 1,
-              sessionId: input.sessionId,
-              turnId: input.turnId,
-              timestamp: 3,
-              checkpoint: compactedCheckpoint,
-            }
-            await collect(input.answerModel.stream(modelRequest))
-            yield {
-              type: 'turn_completed',
-              sequence: 2,
-              sessionId: input.sessionId,
-              turnId: input.turnId,
-              timestamp: 4,
-              finishReason: 'stop',
-              session,
-            }
-          },
-          async getSession() {
-            return session
-          },
-        }),
-      }
-    }
-    const test = factory({
-      bindRuntime: bind,
-      onAnswerSamplePrepared,
-      observeModelRequest, authorizeSummaryRequest,
-      startContextCompactionTelemetry: () => ({
-        captureSummaryUsage,
-        complete,
-        fail,
-      }),
-      model: rawModel([
-        { type: 'usage', usage: { inputTokens: 500, outputTokens: 25, cachedInputTokens: 400, cacheWriteInputTokens: 70, cacheMeasuredInputTokens: paired } },
-        { type: 'done', finishReason: 'stop' },
-      ]),
-    })
-
-    await collect(test.result.createStream())
-
-    expect(captureSummaryUsage).toHaveBeenCalledWith({
-      inputTokens: 500, outputTokens: 25, ...(paired === undefined ? { cacheReadInputTokens: 400 } : {}), cacheWriteInputTokens: 70,
-      requestSequence: 1, usageEventSemantics: 'final_snapshot',
-    })
-    expect(complete).toHaveBeenCalledOnce()
-    expect(complete).toHaveBeenCalledWith({
-      trigger: 'overflow_retry',
-      checkpointStatus: 'persisted',
-      tokenStats: {
-        inputTokensBefore: 500,
-        inputTokensAfter: 120,
-        summaryTokens: 25,
-      },
-    })
-    expect(fail).not.toHaveBeenCalled()
-    expect(authorizeSummaryRequest).toHaveBeenCalledOnce()
-    const observations = observeModelRequest.mock.calls.map(([entry]) => entry)
-    expect(observations.map(entry => `${entry.kind}:${entry.phase}`)).toEqual(['summary:started', 'summary:usage', 'summary:finished', 'answer:started', 'answer:usage', 'answer:finished'])
-    expect(new Set(observations.map(entry => entry.requestId)).size).toBe(2)
-    expect(onAnswerSamplePrepared).toHaveBeenCalledWith({
-      attributionMessages: [], sampledSystemPrompt: undefined, sampledTurnId: 'turn-1', externalPromptContext: [],
-      checkpoint: compactedCheckpoint,
-    })
-  })
-
-  it('reports a started compaction attempt without a persisted checkpoint as failed', async () => {
-    const complete = vi.fn()
-    const fail = vi.fn()
-    const session = completedSession()
-    const bind: BindDurableHbsHarnessCoreRuntime = async (input) => {
-      const base = await bindRuntime(input)
-      const modelRequest: HarnessModelRequest = createTestHarnessModelRequest({
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        modelId: undefined,
-        messages: Object.freeze([]),
-        cacheHint: Object.freeze({ key: 'test-prefix', stablePrefixMessageCount: 0 }),
-      })
-      return {
-        ...base,
-        runtime: Object.freeze({
-          async *runTurn(): AsyncGenerator<HarnessEvent> {
-            try {
-              await collect(input.summaryModel.stream(modelRequest))
-            } catch {
-              // Soft automatic compaction may continue with the legal raw context.
-            }
-            await collect(input.answerModel.stream(modelRequest))
-            yield {
-              type: 'turn_completed',
-              sequence: 1,
-              sessionId: input.sessionId,
-              turnId: input.turnId,
-              timestamp: 4,
-              finishReason: 'stop',
-              session,
-            }
-          },
-          async getSession() {
-            return session
-          },
-        }),
-      }
-    }
-    let modelRequestCount = 0
-    const test = factory({
-      bindRuntime: bind,
-      startContextCompactionTelemetry: () => ({
-        captureSummaryUsage: vi.fn(),
-        complete,
-        fail,
-      }),
-      model: Object.freeze({
-        async *stream() {
-          modelRequestCount += 1
-          if (modelRequestCount === 1) {
-            throw new Error('summary provider unavailable')
-          }
-          yield { type: 'done' as const, finishReason: 'stop' as const }
-        },
-      }),
-    })
-
-    await collect(test.result.createStream())
-
-    expect(modelRequestCount).toBe(2)
-    expect(complete).not.toHaveBeenCalled()
-    expect(fail).toHaveBeenCalledOnce()
-    expect(fail).toHaveBeenCalledWith({
-      failureReason: 'harness_core_compaction_stream_closed',
-      checkpointStatus: 'failed',
-    })
   })
 
   it('accepts projected external context exactly before the first raw answer sample', async () => {

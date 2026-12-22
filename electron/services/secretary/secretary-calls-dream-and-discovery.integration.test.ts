@@ -379,7 +379,9 @@ describe('secretary voice calls, invitations, and dream memory', () => {
     const { publishWorkbenchAttention } = await import('../notifications/workbench-notification-events')
     const bridge = createHostLiveVoiceSessionAgentBridge(), received = vi.fn()
     expect(bridge.readVoicePersona!(sessionId)).toContain('继续自然聊天')
+    expect(bridge.allowPhaseNarration!(sessionId)).toBe(true)
     await secretaryRequest('updateProfile', { nickname: '青禾', voiceTaskHabit: 'focused' })
+    expect(bridge.allowPhaseNarration!(sessionId)).toBe(false)
     expect(bridge.readVoicePersona!(sessionId)).toContain('保持专注')
     expect(bridge.readVoicePersona!(sessionId)).toContain('青禾')
     const turnId = 'hbs-core-turn:answer'

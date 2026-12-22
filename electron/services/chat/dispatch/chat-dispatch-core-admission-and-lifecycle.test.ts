@@ -534,7 +534,7 @@ describe('chat Harness Core workspace tool binding admission', () => {
       compiledSurface: surface,
       toolBindingAuthorityAvailable: true,
     })
-    const expected = [...TOOL_NAMES, 'transcribe_media', 'file_move', 'file_delete']
+    const expected = [...TOOL_NAMES, 'transcribe_media', 'extract_keyframes', 'file_move', 'file_delete']
     expect(projected.providerAllowedTools).toEqual(expected)
     expect(projected.compiledSurface.executableToolNames).toEqual(expected)
     expect(tryCreateDeferredChatHarnessCoreWorkspaceToolBinding(deferredBindingInput({

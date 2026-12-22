@@ -9,6 +9,7 @@ import {
   projectCompactionSourceMessages,
   projectModelMessages,
   readToolSizedImageHint,
+  retainInputTextForHistory,
   selectCompactionSourcePrefix,
 } from '../src/context.js'
 import { resolveHarnessConfig } from '../src/defaultConfig.js'
@@ -31,6 +32,35 @@ const session = (
 ) => persistedSession('session-1', messages, contextCheckpoints)
 
 describe('model context projection', () => {
+  it('reads legacy compact tool receipts across hidden rows and summaries, retaining untouched image hints and raw results', () => {
+    const image = { type: 'image' as const, source: { type: 'base64' as const, mediaType: 'image/png', data: 'AQ==' } }
+    const original = message('tool', 'tool', '', {
+      content: [text('original'), image, image],
+      toolResult: { callId: 'a', toolName: 'mixed', status: 'completed', isError: false },
+      metadata: { [HARNESS_TOOL_SIZED_IMAGE_INDICES]: [1] },
+    })
+    const source = session([
+      message('u', 'user', 'question'), message('a', 'assistant', 'answer'),
+      message('hidden', 'assistant', 'hidden', { modelVisibility: 'history_only' }),
+      original, message('current', 'user', 'continue'),
+    ], [{
+      id: 'summary', createdAt: 5, sourceMessageCount: 2, sourceMessageIds: ['u', 'a'],
+      summary: [text('summary')], estimatedTokensBefore: 20, estimatedTokensAfter: 5,
+    }])
+    const config = resolveHarnessConfig()
+    const projected = projectModelMessages(source, config)
+    const metadata = { compactedToolPartsV1: {
+      tool: { callId: 'a', toolName: 'mixed', parts: { 0: 'short', 1: 'old capture' } },
+      current: { callId: 'a', toolName: 'mixed', parts: { 0: 'cannot replace user content' } },
+    } }
+    const view = projectModelMessages({ ...source, metadata }, config)
+    expect(view[1]!.content).toEqual([text('short'), text('old capture'), image])
+    expect(view[1]!.content.filter(p => p.type === 'image').map(readToolSizedImageHint)).toEqual([false])
+    expect(projected[1]!.content).toEqual(original.content)
+    expect(view[2]!.content).toEqual([text('continue')])
+    expect(retainInputTextForHistory(metadata, source.messages.slice(0, 3))?.compactedToolPartsV1).toEqual({})
+  })
+
   it('rebases transcript boundaries across a checkpoint and history-only entries', () => {
     const messages = [
       message('m1', 'user', 'first'),

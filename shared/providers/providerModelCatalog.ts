@@ -44,6 +44,8 @@ export interface ProviderCatalogModel {
   inputModalities?: readonly string[]
   outputModalities?: readonly string[]
   supportedGenerationMethods?: readonly string[]
+  /** Per-operation statements from the account catalog, before host protocol checks. */
+  declaredOperations?: Partial<Record<DirectoryCapability, boolean>>
   capabilities?: readonly DirectoryCapability[]
   aliases?: readonly string[]
   availability?: 'current' | 'stale' | 'removed'

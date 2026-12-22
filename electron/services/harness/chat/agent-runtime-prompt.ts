@@ -1,19 +1,37 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isRuntimeContextSourceActive } from '@shared/runtime/runtimeContextPolicy'
+import { isSessionToolSelected } from '@shared/tools/toolConfiguration'
+import { sceneAllowsBuiltin } from '@shared/workspace/workspaceCollections'
 import { isSkillCatalogDeferred } from '../../assets/skill-discovery'
 import type { SessionRuntimeAssemblyResult } from '../agents/agent-runtime-assembly'
-import { ABOUT_YOU_SETTINGS_POLICY } from '@shared/settings/settingsOperations'
+import { ABOUT_YOU_SETTINGS_POLICY, UPDATE_SETTINGS_TOOL_NAME } from '@shared/settings/settingsOperations'
 import { buildChatDispatchSystemPromptParts, type ChatDispatchSystemPromptParts } from './chat-dispatch-system-prompt-inventory'
+import { toolPolicyAllows } from './hbs-harness-programmatic-catalog'
 import { RUNTIME_CONTEXT_HYDRATION_AUTHORITY_INSTRUCTION } from './runtime-context-hydration'
 import { buildNarrationGuidance, buildAgentPresetSystemPrompt } from './runtime-instruction-guidance'
 
-type PromptAssembly = Pick<SessionRuntimeAssemblyResult, 'promptParts' | 'runtimeContextPolicy' | 'modelTuning' | 'envelopeMode' | 'capabilityPolicy'> | null | undefined
+type PromptAssembly = (Pick<SessionRuntimeAssemblyResult, 'promptParts' | 'runtimeContextPolicy' | 'modelTuning' | 'envelopeMode' | 'capabilityPolicy'>
+  & Partial<Pick<SessionRuntimeAssemblyResult, 'secretarySession' | 'extensionAgent' | 'builtinTools' | 'toolPreferences' | 'route'>>) | null | undefined
+
+function shouldIncludeAboutYouSettingsPolicy(assembly: PromptAssembly, childTask = false): boolean {
+  if (childTask || assembly?.secretarySession || assembly?.extensionAgent) return false
+  if (!isRuntimeContextSourceActive(assembly?.runtimeContextPolicy, 'tools')) return false
+  if (!sceneAllowsBuiltin(assembly?.builtinTools, UPDATE_SETTINGS_TOOL_NAME)) return false
+  const catalogAllowed = sceneAllowsBuiltin(assembly?.builtinTools, 'access_tool_catalog')
+    && toolPolicyAllows(assembly?.capabilityPolicy, 'access_tool_catalog')
+  if (!toolPolicyAllows(assembly?.capabilityPolicy, UPDATE_SETTINGS_TOOL_NAME, catalogAllowed)) return false
+  return isSessionToolSelected(UPDATE_SETTINGS_TOOL_NAME, assembly?.toolPreferences, {
+    provider: assembly?.route?.apiProvider ?? '',
+    model: assembly?.route?.model ?? undefined,
+  })
+}
 
 export function assembleRuntimeSystemPromptParts(
   assembly: PromptAssembly,
   current: ChatDispatchSystemPromptParts,
   narration = buildNarrationGuidance,
   modelTuning = assembly?.modelTuning,
+  options?: { childTask?: boolean },
 ): ChatDispatchSystemPromptParts {
   const effective = resolveEffectiveAgentRuntimePrompt(assembly)
   if (assembly?.envelopeMode === 'bare') return buildChatDispatchSystemPromptParts({
@@ -23,7 +41,10 @@ export function assembleRuntimeSystemPromptParts(
     'agent-preset': effective.persona,
     'skills-catalog': effective.skills.content,
     'model-tuning': modelTuning?.content,
-    'narration-guidance': [narration(), ABOUT_YOU_SETTINGS_POLICY].filter(Boolean).join('\n\n'),
+    'narration-guidance': [
+      narration(),
+      shouldIncludeAboutYouSettingsPolicy(assembly, options?.childTask) && ABOUT_YOU_SETTINGS_POLICY,
+    ].filter(Boolean).join('\n\n'),
     'context-scope': RUNTIME_CONTEXT_HYDRATION_AUTHORITY_INSTRUCTION,
     ...current,
     ...(assembly?.envelopeMode === 'autonomous' && { 'narration-guidance': undefined }),

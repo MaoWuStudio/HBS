@@ -5,7 +5,7 @@ import {
   type ChatUserTurnDraft,
   type ChatUserTurnDraftQuote,
 } from '@shared/chat/chatUserTurnDraft'
-import type { ChatQueuedMessage, ChatTurnControlSnapshot } from '@shared/chat/chatTurnControl'
+import { isVoiceDelegatedQueuedMessage, type ChatQueuedMessage, type ChatTurnControlSnapshot } from '@shared/chat/chatTurnControl'
 import type { ChatAttachment, ChatMessage } from '@shared/chat/workbenchMessageProtocol'
 import type { PendingAttachment } from '@/app/workbenchStoreTypes'
 import type { ComposerQuote } from '../history/useChatHistoryRewindDraft'
@@ -176,6 +176,9 @@ export function collectInStreamProjectedQueueItems(
   if (!snapshot) return []
   let afterCompact = false
   return snapshot.queue.filter((item) => {
+    if (isVoiceDelegatedQueuedMessage(item)) {
+      return false
+    }
     if (item.send.commandAction === 'compact') {
       if (item.status !== 'editing') {
         afterCompact = true

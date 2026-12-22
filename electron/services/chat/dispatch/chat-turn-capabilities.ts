@@ -11,7 +11,7 @@ import { isSessionToolSelected, mcpToolPreferenceKey } from '@shared/tools/toolC
 import type { RuntimeToolSurfaceCompilerResult } from '@shared/tools/runtimeToolSurfaceCompiler'
 import type { ProviderConfig } from '../../ai/types'
 import { resolveProviderPromptImageSupport } from '../../ai/provider-vision-capability'
-import { loadRuntimeWebSearchProviderSettingsFromConfig, type AppConfig } from '../../config/config-store'
+import { loadRuntimeWebSearchProviderSettingsFromConfig, lookupRuntimeWebSearchSecretFromConfig, type AppConfig } from '../../config/config-store'
 import type { HbsToolPrefixDisclosure } from '../../harness/chat/hbs-harness-core-tool-prefix'
 import {
   createHbsHarnessCorePlanningInputTokenEstimator,
@@ -23,6 +23,7 @@ import { resolveVideoRoute } from '../../tools/video-generation/runtime-video-ge
 import { listProviderNeutralCommandTasks } from '../../tools/runtime-command/provider-neutral-command-executor'
 import { listRuntimeCommandTasks } from '../../tools/runtime-command/runtime-command-task-registry'
 import { isRuntimeWebSearchProviderEnabled, listRuntimeWebSearchProviderSettingsForScope } from '../../tools/web-search/runtime-web-search-provider-settings'
+import { createRuntimeWebSearchProviderRegistry, resolveRuntimeWebSearchProvider } from '../../tools/web-search/runtime-web-search-provider'
 
 /** Inspect the selected route once before compiling this turn's tool surface. */
 export function resolveChatTurnCapabilities(input: Readonly<{
@@ -68,7 +69,16 @@ export function resolveChatTurnCapabilities(input: Readonly<{
     sessionId,
     workspacePath,
   }).at(0) ?? loadRuntimeWebSearchProviderSettingsFromConfig()
-  const webSearchAvailable = isRuntimeWebSearchProviderEnabled(runtimeWebSearchSettings)
+  let webSearchAvailable = isRuntimeWebSearchProviderEnabled(runtimeWebSearchSettings)
+  if (webSearchAvailable && provider === 'deepseek' && input.sessionMetadata?.webSearchExecution === 'auto') {
+    // Enabled settings may retain a reference to a removed key. Check only the
+    // user's active service, using the same credential rules as the executor.
+    const providerId = runtimeWebSearchSettings.activeProviderId
+    const selected = runtimeWebSearchSettings.providerConfigs.find(config => config.providerId === providerId)
+    webSearchAvailable = !!selected
+      && resolveRuntimeWebSearchProvider(createRuntimeWebSearchProviderRegistry(), providerId).status === 'available'
+      && lookupRuntimeWebSearchSecretFromConfig({ providerId, apiKeyRef: selected.apiKeyRef }).status === 'resolved'
+  }
   const providerViewImageAllowed = (
     providerVisionCapabilityAllowsImageAttempt(providerVisionCapability)
     && (providerImageMediaTypes?.length ?? 0) > 0
@@ -91,6 +101,7 @@ export function resolveChatTurnCapabilities(input: Readonly<{
     && (entry.name !== 'generate_3d' || Boolean(workspacePath) && toolSurfacePolicy.generateModel3d && !resolveModel3dRoute(generation, {}, []).reason)
     && (entry.name !== 'generate_video' || Boolean(workspacePath) && toolSurfacePolicy.generateVideo && !resolveVideoRoute(generation, {}, []).reason)
     && (entry.name !== 'view_image' || providerViewImageAllowed)
+    && (entry.name !== 'extract_keyframes' || providerViewImageAllowed)
     && (entry.name !== 'generate_image' || imageGenerationAvailable || Boolean(workspacePath) && hasImageSteps(sessionId))
     && (entry.name !== 'transcribe_media' || transcribeMediaAvailable)
     && (entry.kind !== 'mcp.tool' || isSessionToolSelected(mcpToolPreferenceKey(entry.sourceRef.id, entry.name), input.toolPreferences)))

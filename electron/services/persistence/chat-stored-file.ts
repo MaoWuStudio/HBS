@@ -48,8 +48,8 @@ export async function retainChatStoredFile(descriptor: number, byteLength: numbe
 }
 
 /** Promote legacy inline attachments to the same versioned store as current file uploads. */
-export async function retainChatStoredBytes(bytes: Buffer, signal: AbortSignal): Promise<ChatStoredFile> {
-  return retainOriginal(bytes, bytes.byteLength, signal)
+export async function retainChatStoredBytes(bytes: Buffer, signal: AbortSignal, mediaDelivery?: ChatStoredFile['mediaDelivery']): Promise<ChatStoredFile> {
+  return retainOriginal(bytes, bytes.byteLength, signal, mediaDelivery)
 }
 
 async function retainOriginal(source: number | Buffer, byteLength: number, signal?: AbortSignal, mediaDelivery?: ChatStoredFile['mediaDelivery']): Promise<ChatStoredFile> {

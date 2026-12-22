@@ -442,6 +442,51 @@ describe('Responses streaming deltas, usage, metadata, and capabilities', () => 
     if (cachedTokens !== 0) expect(observation.metadata.providerNativeUsage).not.toHaveProperty('input_tokens_details')
   })
 
+  it.each(['gpt-5.6', 'gpt-5.6-terra', 'gpt-6-luna', 'gpt-6.1-terra-2026-10-20', 'gpt-6.2-sol', 'gpt-6.3-astra'])(
+    'compares only completed official %s responses for the same session, credential and endpoint', async modelId => {
+      let config = createTestProviderConfig({ provider: 'openai', model: modelId, apiKey: 'fixture-a', credentialIdentity: 'a' })
+      const requests: Parameters<ResponsesHarnessModelTransport['stream']>[0][] = []
+      const { model } = createModelWithTransport({
+        async stream(body) {
+          const id = 'resp_' + requests.push(body)
+          return immediateStream([completedEvent([assistantMessageOutput('OK')], { id, model: body.model })])
+        },
+      }, () => config)
+      const sample = async (sessionId = 'session', selected = modelId) => {
+        const events = await collectModelEvents(model.stream(modelRequest({ sessionId, modelId: selected })))
+        expect(events.at(-1)).toMatchObject({ type: 'done' })
+        return requests.at(-1)?.prompt_cache_options?.comparison_response_id
+      }
+      expect(await sample()).toBeUndefined()
+      expect(await sample()).toBe('resp_1')
+      expect(await sample('other')).toBeUndefined()
+      config = { ...config, apiKey: 'fixture-b', credentialIdentity: 'b' }
+      expect(await sample('other')).toBeUndefined()
+      config = { ...config, baseUrl: 'https://eu.api.openai.com/v1' }
+      expect(await sample('other')).toBeUndefined()
+      expect(await sample('other')).toBe('resp_5')
+      expect(await sample('other', 'gpt-6-astra')).toBeUndefined()
+    },
+  )
+
+  it.each<ProviderConfig>([
+    { provider: 'openai', model: 'gpt-5.5' },
+    { provider: 'openai', model: 'gpt-6.1-terra', baseUrl: 'https://relay.example/v1' },
+    { provider: 'openai', model: 'gpt-6.1-terra', protocolAdapterId: 'adapter' },
+    { provider: 'openai-codex', model: 'gpt-6.1-terra' },
+  ])('never sends a diagnostic ID on unsupported routes ($provider $model $baseUrl)', async config => {
+    const requests: Parameters<ResponsesHarnessModelTransport['stream']>[0][] = []
+    const { model } = createModelWithTransport({
+      async stream(body) {
+        requests.push(body)
+        return immediateStream([completedEvent([assistantMessageOutput('OK')], { id: 'resp_fixture', model: body.model })])
+      },
+    }, () => config)
+    for (let i = 0; i < 2; i++) await collectModelEvents(model.stream(modelRequest({ modelId: config.model })))
+    expect(requests).toHaveLength(2)
+    expect(requests[1]?.prompt_cache_options?.comparison_response_id).toBeUndefined()
+  })
+
   it('retains native response counters independently of normalized usage for each Core sampling', async () => {
     let sampling = 0
     const normalized: HarnessModelEvent[] = []
@@ -703,6 +748,36 @@ describe('Responses structured final_output reconciliation', () => {
 })
 
 describe('Responses length and incomplete terminal phases', () => {
+  it('does not invent billing data or replace the completed comparison baseline when steering omits usage', async () => {
+    const modelId = 'gpt-6.1-terra'
+    const bodies: Parameters<ResponsesHarnessModelTransport['stream']>[0][] = []
+    const { model } = createModelWithTransport({
+      async stream(body) {
+        const id = 'resp_' + bodies.push(body)
+        if (bodies.length === 2) return immediateStream([wireEvent({
+          type: 'response.incomplete', sequence_number: 2,
+          response: completedResponse([], { id, model: modelId, status: 'incomplete',
+            incomplete_details: { reason: 'steered' }, usage: null, service_tier: null }),
+        })])
+        return immediateStream([completedEvent([assistantMessageOutput('OK')], { id, model: modelId })])
+      },
+    }, () => ({ provider: 'openai', model: modelId, apiKey: 'fixture' }))
+    const sample = () => collectModelEvents(model.stream(modelRequest({ modelId })))
+    await sample()
+    const interrupted = await sample()
+    expect(interrupted.at(-1)).toMatchObject({ type: 'done', nextAction: 'provider_continuation' })
+    expect(interrupted.some(event => event.type === 'usage')).toBe(false)
+    const receipt = interrupted.find(event => event.type === 'metadata')?.metadata
+    expect(receipt).not.toHaveProperty('openaiCacheDiagnostics')
+    expect(receipt?.providerNativeUsage).toMatchObject({ source: 'response', responseId: 'resp_2',
+      comparisonResponseId: 'resp_1', incomplete_details: { reason: 'steered' } })
+    for (const field of ['input_tokens', 'input_tokens_details', 'service_tier', 'previousResponseId']) {
+      expect(receipt?.providerNativeUsage).not.toHaveProperty(field)
+    }
+    await sample()
+    expect(bodies[2]?.prompt_cache_options?.comparison_response_id).toBe('resp_1')
+  })
+
   it('never hands off complete-looking function arguments after a failed terminal response', async () => {
     const call = functionCallOutput('fc-1', 'call-1', 'read', '{"path":"README.md"}')
     const events = await collectModelEvents(createModelWithTransport({

@@ -20,6 +20,224 @@ import {
 describe('LiveVoiceSessionManager dual-layer delegation, queueing, and tool lifecycle', () => {
   installLiveVoiceCleanup()
 
+  it('lets server VAD commit, survives an empty commit and a rejected video offer, and logs only safe categories', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    const events: LiveVoiceEventDto[] = []
+    const { callId } = await manager.startSession({ sessionId: 'audio-recovery' }, {
+      configSnapshot: createOpenAiLiveConfig({ openaiModel: 'gpt-realtime-2.1-mini' }),
+      connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({}),
+      fetchImpl: async () => Response.json({ error: {
+        code: 'invalid_value', param: 'session.input[0].private-text', message: 'private-message',
+      } }, { status: 400 }),
+      onEvent: event => events.push(event),
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      const socket = ws.sockets[0]!
+      expect(manager.sendAudioStreamEnd(callId!)).toBe(true)
+      expect(socket.sent.some(p => p.type === 'input_audio_buffer.commit')).toBe(false)
+      socket.serverSendJson({ type: 'error', error: { code: 'input_audio_buffer_commit_empty', message: 'private-message' } })
+      socket.serverSendJson({ type: 'error', error: { message: 'Error committing input audio buffer: buffer too small. Expected at least 100ms of audio.' } })
+      expect(events.some(e => e.type === 'status' && e.status === 'error')).toBe(false)
+      await expect(manager.handleMedia({ type: 'offer', callId, sdp: 'v=0\r\nm=audio private-sdp' }))
+        .rejects.toThrow('live_offer_rejected_400')
+      expect(warn).toHaveBeenCalledWith('[LiveVoice] Provider error', expect.objectContaining({
+        stage: 'offer', status: 400, code: 'invalid_value', field: 'input',
+      }))
+      await manager.handleMedia({ callId, type: 'audio-device', event: 'input_reopened', label: 'private-label' })
+      await expect(manager.handleMedia({ callId, type: 'audio-device', event: 'private-label' })).rejects.toThrow('live_media_invalid')
+      expect(info).toHaveBeenCalledWith('[LiveVoice] Audio device', expect.objectContaining({ event: 'input_reopened' }))
+      expect(socket.closed).toBe(false)
+      manager.sendAudioChunk({ callId, pcmBase64: 'AAE=', sampleRate: 24000 })
+      expect(socket.sent.at(-1)).toMatchObject({ type: 'input_audio_buffer.append' })
+      socket.serverSendJson({ type: 'error', error: { code: 'private-code', message: 'unrelated provider error' } })
+      expect(events.at(-1)).toMatchObject({ type: 'status', status: 'error' })
+      expect(JSON.stringify([warn.mock.calls, info.mock.calls])).not.toContain('private-')
+    } finally {
+      warn.mockRestore()
+      info.mockRestore()
+      await manager.shutdownAll()
+    }
+  })
+
+  it.each([false, true])('lets Muse Responses own the spoken result with web search = %s', async webSearch => {
+    const manager = new LiveVoiceSessionManager()
+    const sent: string[] = []
+    const events: LiveVoiceEventDto[] = []
+    const delegateTask = vi.fn()
+    const model = 'muse-ember-1.1'
+    let wire!: import('./runtime-voice-service').VoiceWebSocketObserver
+    const receive = (type: string, message: Record<string, unknown>) => wire.message(JSON.stringify({ type, message: { type, ...message } }))
+    const started = await manager.startSession({ sessionId: 'server-side' }, {
+      configSnapshot: { activeMode: 'api', providers: { meta_muse: { apiKey: 'fixture' } },
+        voiceSettings: { live: { execution: 'meta_muse', metaResponsesModel: model, metaResponsesWebSearch: webSearch } } },
+      readSessionMetadata: () => ({}), persistTurn: async () => true,
+      sessionAgentBridge: { delegateTask, cancelTask: vi.fn(), getInitialTaskStatus: () => 'waiting_approval' },
+      onEvent: e => events.push(e),
+      connectWebSocket: (_url, _headers, listener) => {
+        wire = listener
+        queueMicrotask(() => { wire.opened(); receive('session.created', {}) })
+        return { send: data => sent.push(data), close: vi.fn() }
+      },
+    })
+    expect(started.ok).toBe(true)
+    const handshake = () => JSON.parse(sent.at(-1)!).session.delegation
+    const expected = { type: 'RESPONSES', responses: { model, ...(webSearch && { tools: [{ type: 'web_search' }] }) } }
+    expect(handshake()).toEqual(expected)
+    receive('conversation.item.input_audio_transcription.completed', { transcript: '查资料' })
+    receive('conversation.delegation.created', { delegation_id: 'a' })
+    receive('conversation.delegation.created', { delegation_id: 'b' })
+    receive('delegation.response.done', { delegation_id: 'a', status: 'superseded' })
+    receive('delegation.response.done', { delegation_id: 'b', status: 'completed', output_text: '服务端结果' })
+    receive('response.created', {})
+    receive('response.output_audio_transcript.done', { transcript: '口头回答' })
+    receive('response.done', {})
+    expect(events.filter(e => e.type === 'delegation_status').map(e => e.status)).toEqual(['working', 'working', 'completed'])
+    expect(events.find(e => e.type === 'turn_sealed')).toMatchObject({ delegated: true, assistantText: '口头回答' })
+    expect(delegateTask).not.toHaveBeenCalled()
+    expect(sent).toHaveLength(1)
+    wire.closed(1008, 'session duration limit')
+    await vi.waitFor(() => expect(sent).toHaveLength(2))
+    expect(handshake()).toEqual(expected)
+    await manager.stopSession(started.callId!)
+  })
+
+  it('does not open a paid session when its selected Responses model is excluded', async () => {
+    const connect = vi.fn()
+    const result = await new LiveVoiceSessionManager().startSession({ provider: 'meta_muse' }, {
+      configSnapshot: { activeMode: 'api', providers: { meta_muse: { apiKey: 'fixture',
+        modelAllowlistMode: 'explicit', modelAllowlist: ['muse-realtime-voice-1.0'] } },
+        voiceSettings: { live: { metaResponsesModel: 'muse-spark-1.3' } } },
+      connectWebSocket: connect,
+    })
+    expect(result).toMatchObject({ ok: false, reasonCode: 'meta_delegation_model_unavailable' })
+    expect(connect).not.toHaveBeenCalled()
+  })
+
+  it('keeps Meta credentials off relays and never starts a task without the agent bridge', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const config = { ...createOpenAiLiveConfig(), providers: { meta_muse: { apiKey: 'meta-test-key' } } }
+    const sent: string[] = []
+    const connect = vi.fn<import('./runtime-voice-service').ConnectVoiceWebSocket>((_url, _headers, observer) => {
+      queueMicrotask(() => {
+        observer.opened()
+        observer.message(JSON.stringify({ type: 'session.created', message: {} }))
+        observer.message(JSON.stringify({ type: 'conversation.delegation.created', message: { delegation_id: 'id' } }))
+      })
+      return { send: data => sent.push(data), close: vi.fn() }
+    })
+    const args = { provider: 'meta_muse', model: 'muse-realtime-voice-1.0' }
+    const blocked = await manager.startSession(args, {
+      configSnapshot: { ...config, providers: { meta_muse: { apiKey: 'meta-test-key', baseUrl: 'https://relay.example/v1' } } },
+      connectWebSocket: connect,
+    })
+    expect(blocked.ok).toBe(false)
+    expect(connect).not.toHaveBeenCalled()
+    const started = await manager.startSession(args, { configSnapshot: config, connectWebSocket: connect })
+    expect(started.ok).toBe(true)
+    expect(JSON.parse(sent[0]!).session).not.toHaveProperty('delegation')
+    expect(sent).toHaveLength(1)
+    await manager.stopSession(started.callId!)
+  })
+
+  it('uses only call checkpoints on Muse continuation and stops before reusing a revoked credential', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const sent: string[] = []
+    const wires: import('./runtime-voice-service').VoiceWebSocketObserver[] = []
+    const provider = { apiKey: 'original' }
+    const recallHistory = vi.fn(() => [{ at: 1234, role: 'assistant', text: '本次通话摘要' }])
+    const events: LiveVoiceEventDto[] = []
+    const start = await manager.startSession({ sessionId: 'checkpoint', provider: 'meta_muse' }, {
+      configSnapshot: { activeMode: 'api', providers: { meta_muse: provider } },
+      sessionAgentBridge: { delegateTask: vi.fn(), cancelTask: vi.fn(), recallHistory },
+      readSessionMetadata: () => ({}), onEvent: event => events.push(event),
+      connectWebSocket: (_url, _headers, wire) => {
+        wires.push(wire)
+        queueMicrotask(() => {
+          wire.opened()
+          wire.message(JSON.stringify({ type: 'session.created', message: {} }))
+        })
+        return { send: data => sent.push(data), close: vi.fn() }
+      },
+    })
+    expect(start.ok).toBe(true)
+    wires[0]!.closed(1008, 'session duration limit')
+    await vi.waitFor(() => expect(sent).toHaveLength(2))
+    expect(recallHistory).toHaveBeenCalledWith('checkpoint', {}, start.callId)
+    expect(JSON.parse(sent[1]!).session.preseeded_history).toEqual([{ role: 'assistant', text: '本次通话摘要' }])
+    provider.apiKey = 'revoked'
+    wires[1]!.closed(1008, 'session duration limit')
+    await vi.waitFor(() => expect(manager.hasActiveCall()).toBe(false))
+    expect(sent).toHaveLength(2)
+    expect(events.at(-1)).toMatchObject({ status: 'error' })
+  })
+
+  it('delegates one Muse transcript, sends the final result by ID and preserves the call across expiry', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const events: LiveVoiceEventDto[] = []
+    const wires: import('./runtime-voice-service').VoiceWebSocketObserver[] = []
+    const sent: string[] = []
+    const delegateTask = vi.fn().mockResolvedValue({ ok: true, delivery: 'started', summary: '已启动' })
+    const persistTurn = vi.fn().mockResolvedValue(true)
+    const event = (type: string, fields = {}) => wires.at(-1)!.message(JSON.stringify({ type, message: { type, ...fields } }))
+    const started = await manager.startSession({ sessionId: 'muse' }, {
+      configSnapshot: { ...createOpenAiLiveConfig(), providers: { meta_muse: { apiKey: 'meta-test-key' } },
+        voiceSettings: { live: { execution: 'meta_muse' } } },
+      connectWebSocket: (url, headers, observer) => {
+        expect(url).toBe('wss://api.meta.ai/v1/voice/realtime')
+        expect(headers).toEqual({})
+        wires.push(observer)
+        queueMicrotask(() => { observer.opened(); event('session.created') })
+        return { send: data => sent.push(data), close: vi.fn() }
+      },
+      sessionAgentBridge: { delegateTask, cancelTask: vi.fn() }, readSessionMetadata: () => ({}),
+      onEvent: value => events.push(value), persistTurn,
+    })
+    expect(started).toMatchObject({ ok: true, provider: 'meta_muse', inputSampleRate: 24000, outputSampleRate: 24000 })
+    expect(JSON.parse(sent[0]!)).toMatchObject({ authorization: { access_token: 'meta-test-key' },
+      model: 'muse-realtime-voice-1.0', session: { delegation: { type: 'CLIENT' } } })
+    const callId = started.callId!
+    manager.sendAudioChunk({ callId, pcmBase64: 'AAAAAA==', sampleRate: 24000 })
+    expect(JSON.parse(sent.at(-1)!)).toMatchObject({ type: 'input_audio_buffer.append', message: { audio: 'AAAAAA==' } })
+    event('input_audio_buffer.speech_started')
+    for (const delta of ['检查', '测试']) event('conversation.item.input_audio_transcription.delta', { delta })
+    event('response.created')
+    for (let i = 0; i < 2; i++) event('conversation.delegation.created', { delegation_id: 'opaque/1' })
+    await vi.waitFor(() => expect(delegateTask).toHaveBeenCalledTimes(1))
+    expect(delegateTask).toHaveBeenCalledWith(expect.objectContaining({ request: '检查测试', callId }))
+    event('conversation.item.input_audio_transcription.completed', { transcript: '检查测试。' })
+    event('response.output_audio.delta', { delta: 'AQI=' })
+    event('response.output_audio_transcript.done', { transcript: '好的。' })
+    event('response.done')
+    manager.pushSessionUpdate('muse', { kind: 'incomplete', status: 'working', summary: '', triggerVoiceResponse: false })
+    manager.pushSessionUpdate('muse', { kind: 'approval', status: 'waiting_approval', summary: '需要审批', triggerVoiceResponse: true })
+    expect(sent.join('')).not.toContain('delegation_output')
+    manager.pushSessionUpdate('muse', { kind: 'completed', status: 'completed', summary: '通过', triggerVoiceResponse: true })
+    expect(JSON.parse(sent.at(-2)!)).toMatchObject({ type: 'conversation.item.create', message: { item: {
+      type: 'commentary', role: 'delegation_output', delegation_id: 'opaque/1', content: [{ type: 'input_text', text: '通过' }],
+    } } })
+    expect(JSON.parse(sent.at(-1)!)).toMatchObject({ type: 'response.create', message: { type: 'response.create' } })
+    expect(sent.join('')).not.toContain('"role":"user"')
+    event('response.created')
+    event('input_audio_buffer.speech_started')
+    event('response.output_audio.delta', { delta: 'late' })
+    expect(events.filter(e => e.type === 'audio_out')).toHaveLength(1)
+    event('error', { error: { message: 'meta-test-key' } })
+    expect(events.at(-1)).toMatchObject({ type: 'status', status: 'listening', detail: expect.any(String) })
+    expect(manager.hasActiveCall()).toBe(true)
+    wires[0]!.closed(1008, 'session duration limit')
+    await vi.waitFor(() => expect(wires).toHaveLength(2))
+    expect(JSON.parse(sent.at(-1)!)).toMatchObject({ session: { preseeded_history: [
+      { role: 'user', text: '检查测试。' }, { role: 'assistant', text: '好的。' },
+    ] } })
+    await manager.stopSession(callId)
+    expect(persistTurn).toHaveBeenCalledWith(expect.objectContaining({ liveVoiceCallTurn: expect.objectContaining({ delegated: true }) }))
+    expect(events.at(-1)).toMatchObject({ status: 'ended' })
+    expect(JSON.stringify(events)).not.toContain('meta-test-key')
+  })
+
   it('supports OpenAI dual-layer session delegation, startup context seeding, mid-speech response queueing, remain_silent, and task survival on hangup', async () => {
     const events: LiveVoiceEventDto[] = []
     let permitWrite!: () => void
@@ -54,7 +272,7 @@ describe('LiveVoiceSessionManager dual-layer delegation, queueing, and tool life
           model: 'claude-sonnet-4-6',
           modelLabel: 'Claude Sonnet 4.6',
           providerLabel: 'Anthropic API',
-          thinkingTier: 'medium',
+          thinkingTier: 'medium', speedTier: 'fast',
         },
       },
       {
@@ -127,7 +345,7 @@ describe('LiveVoiceSessionManager dual-layer delegation, queueing, and tool life
           model: 'claude-sonnet-4-6',
           modelLabel: 'Claude Sonnet 4.6',
           providerLabel: 'Anthropic API',
-          thinkingTier: 'medium',
+          thinkingTier: 'medium', speedTier: 'fast',
         },
       })
       expect(
@@ -136,11 +354,11 @@ describe('LiveVoiceSessionManager dual-layer delegation, queueing, and tool life
         ),
       ).toBe(true)
     })
-    // While resp_del_1 is still active, response.create is queued rather than colliding!
+    // Successful handoff updates the conversation without prompting a second spoken response.
     expect(sock.sent.filter((m) => m.type === 'response.create')).toHaveLength(0)
 
     sock.serverSendJson({ type: 'response.done', response: { id: 'resp_del_1' } })
-    expect(sock.sent.filter((m) => m.type === 'response.create')).toHaveLength(1)
+    expect(sock.sent.filter((m) => m.type === 'response.create')).toHaveLength(0)
     expect(events.some((e) => e.type === 'delegation_status' && e.status === 'working')).toBe(true)
 
     // Assistant speaks acknowledgement; sealed immediately for audio spans and buffered until hangup
@@ -308,6 +526,9 @@ describe('LiveVoiceSessionManager dual-layer delegation, queueing, and tool life
         turnComplete: false,
       },
     })
+
+    pushUpdateToVoice?.({ kind: 'incomplete', status: 'working', summary: '已打开窗口', triggerVoiceResponse: true })
+    expect(sock.sent.at(-1)).toMatchObject({ clientContent: { turnComplete: false } })
 
     // Model is mid-speech when approval attention arrives -> queued until turnComplete so speech is not cut off!
     sock.serverSendJson({
@@ -673,6 +894,139 @@ describe('LiveVoiceSessionManager dual-layer delegation, queueing, and tool life
 
     sock.serverSendJson({ serverContent: { outputTranscription: { text: '已经完成。' }, interactionStatus: 'IDLE' } })
     expect(events.filter((e) => e.type === 'turn_sealed')).toHaveLength(1)
+    await manager.stopSession(started.callId!)
+  })
+
+  it('forwards recognitionLanguage to OpenAI Live, avoids racing server_vad during speech, and recovers gracefully from conversation_already_has_active_response', async () => {
+    const events: LiveVoiceEventDto[] = []
+    let pushUpdateToVoice: ((update: LiveVoiceSessionUpdate) => void) | undefined
+    const wsHarness = createAutoHandshakeWebSocketHarness()
+    const manager = new LiveVoiceSessionManager()
+    const started = await manager.startSession(
+      { sessionId: 'sess-openai-vad-race' },
+      {
+        configSnapshot: {
+          activeMode: 'api',
+          localePreference: 'zh-CN',
+          providers: { openai: { apiKey: 'sk-openai-vad-race' } },
+          voiceSettings: {
+            live: { execution: 'openai' },
+            speechToText: { recognitionLanguage: 'zh-CN' },
+          },
+        },
+        connectWebSocket: wsHarness.connectWebSocket,
+        readSessionMetadata: () => ({}),
+        sessionAgentBridge: {
+          delegateTask: vi.fn(),
+          cancelTask: vi.fn(),
+          subscribeSessionUpdates: (_sid, listener) => {
+            pushUpdateToVoice = listener
+            return () => {}
+          },
+        },
+        onEvent: (event) => events.push(event),
+      },
+    )
+    expect(started.ok).toBe(true)
+    const sock = wsHarness.sockets[0]!
+    const setupFrame = sock.sent[0] as {
+      session: { instructions: string; audio: { input: { transcription: { language?: string; prompt?: string } } } }
+    }
+    expect(setupFrame.session.audio.input.transcription.language).toBe('zh')
+    expect(setupFrame.session.audio.input.transcription.prompt).toContain('GPT Realtime 2.1')
+    expect(setupFrame.session.instructions).toContain('默认使用中文')
+    expect(setupFrame.session.instructions).toContain('Reddit')
+    expect(setupFrame.session.instructions).toContain('GPT-4.1 mini')
+    expect(setupFrame.session.instructions).toContain('GPT Realtime 2.1 Mini')
+
+    // User starts speaking via server_vad; an arriving task completion queues response.create instead of racing server_vad
+    sock.serverSendJson({ type: 'input_audio_buffer.speech_started' })
+    sock.serverSendJson({ type: 'input_audio_buffer.speech_stopped' })
+    const sentBeforeUpdate = sock.sent.length
+    pushUpdateToVoice?.({
+      kind: 'completed',
+      status: 'completed',
+      summary: '已切到群聊窗口。',
+      triggerVoiceResponse: true,
+    })
+    expect(sock.sent.slice(sentBeforeUpdate).some((m) => m.type === 'response.create')).toBe(false)
+
+    // Server VAD creates its own response, then finishes -> queued response flushes cleanly
+    sock.serverSendJson({ type: 'response.created', response: { id: 'resp_vad_1' } })
+    sock.serverSendJson({ type: 'response.done', response: { id: 'resp_vad_1' } })
+    expect(sock.sent.slice(sentBeforeUpdate).filter((m) => m.type === 'response.create')).toHaveLength(1)
+
+    // Even if OpenAI emits a race warning error, the call stays healthy without emitting status='error'
+    sock.serverSendJson({
+      type: 'error',
+      error: {
+        code: 'conversation_already_has_active_response',
+        message: 'Conversation already has an active response in progress: resp_ExCiNYPD. Wait until the response is finished before creating a new one.',
+      },
+    })
+    expect(events.some((e) => e.type === 'status' && e.status === 'error')).toBe(false)
+    sock.serverSendJson({ type: 'response.done', response: { id: 'resp_ExCiNYPD' } })
+    await manager.stopSession(started.callId!)
+  })
+
+  it('suppresses duplicate OpenAI post-delegation response.create when the voice model already acknowledged before delegating', async () => {
+    const delegateTask = vi.fn().mockResolvedValue({
+      ok: true,
+      delivery: 'started' as const,
+      requestId: 'voice-delegate-preack',
+      summary: '已在当前会话启动任务执行。',
+    })
+    const wsHarness = createAutoHandshakeWebSocketHarness()
+    const manager = new LiveVoiceSessionManager()
+    const started = await manager.startSession(
+      { sessionId: 'sess-openai-preack' },
+      {
+        configSnapshot: createOpenAiLiveConfig({ apiKey: 'sk-openai-preack' }),
+        connectWebSocket: wsHarness.connectWebSocket,
+        readSessionMetadata: () => ({}),
+        sessionAgentBridge: {
+          delegateTask,
+          cancelTask: vi.fn(),
+          subscribeSessionUpdates: () => () => {},
+        },
+      },
+    )
+    expect(started.ok).toBe(true)
+    const sock = wsHarness.sockets[0]!
+    const sentBefore = sock.sent.length
+
+    // Model speaks a brief ack ("好，马上。") in the same response turn as calling delegate_to_session_agent
+    sock.serverSendJson({ type: 'response.created', response: { id: 'resp_preack_1' } })
+    sock.serverSendJson({
+      type: 'response.output_audio_transcript.delta',
+      item_id: 'item_ack_1',
+      delta: '好，马上。',
+    })
+    sock.serverSendJson({
+      type: 'response.function_call_arguments.done',
+      call_id: 'call_preack_1',
+      name: 'delegate_to_session_agent',
+      arguments: JSON.stringify({ request: '给神山飞羽真发送10条提醒消息' }),
+    })
+
+    await vi.waitFor(() => {
+      expect(delegateTask).toHaveBeenCalledTimes(1)
+      expect(
+        sock.sent.slice(sentBefore).some(
+          (m) => m.type === 'conversation.item.create' && (m.item as { type?: string })?.type === 'function_call_output',
+        ),
+      ).toBe(true)
+    })
+
+    sock.serverSendJson({
+      type: 'response.output_audio_transcript.done',
+      item_id: 'item_ack_1',
+      transcript: '好，马上。',
+    })
+    sock.serverSendJson({ type: 'response.done', response: { id: 'resp_preack_1' } })
+
+    // No redundant second response.create is sent to recite defensive plan details!
+    expect(sock.sent.slice(sentBefore).filter((m) => m.type === 'response.create')).toHaveLength(0)
     await manager.stopSession(started.callId!)
   })
 })

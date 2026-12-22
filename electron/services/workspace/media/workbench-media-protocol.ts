@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import { Readable } from 'node:stream'
 
 import { resolveIssuedSessionImage } from './session-image-preview-capability'
-import { openIssuedWorkbenchMediaPreview } from './workbench-media-preview-registry'
+import { openIssuedWorkbenchMediaPreview, resolveMemoryMediaPreview } from './workbench-media-preview-registry'
 
 type ByteRange = Readonly<{ start: number; end: number }>
 
@@ -112,12 +112,12 @@ export function createWorkbenchMediaProtocolHandler(rendererOrigin?: string, ses
     }
     const sessionImage = resolveIssuedSessionImage(request.url)
     if (sessionImage) return sessionImageResponse(request, sessionImage, sessionImageOrigin)
-    const opened = await openIssuedWorkbenchMediaPreview(request.url)
+    const opened = resolveMemoryMediaPreview(request.url) ?? await openIssuedWorkbenchMediaPreview(request.url)
     if (!opened) return unavailableResponse()
 
     const range = parseSingleByteRange(request.headers.get('range'), opened.byteLength)
     if (range === 'invalid') {
-      closeQuietly(opened.descriptor)
+      if ('descriptor' in opened) closeQuietly(opened.descriptor)
       return invalidRangeResponse(opened.byteLength)
     }
 
@@ -144,10 +144,13 @@ export function createWorkbenchMediaProtocolHandler(rendererOrigin?: string, ses
     if (range) headers.set('content-range', `bytes ${start}-${end}/${opened.byteLength}`)
 
     if (request.method === 'HEAD' || opened.byteLength === 0) {
-      closeQuietly(opened.descriptor)
+      if ('descriptor' in opened) closeQuietly(opened.descriptor)
       return new Response(null, { status: range ? 206 : 200, headers })
     }
 
+    if ('bytes' in opened) {
+      return new Response(Uint8Array.from(opened.bytes.subarray(start, end + 1)), { status: range ? 206 : 200, headers })
+    }
     const stream = fs.createReadStream(opened.absolutePath ?? '', {
       fd: opened.descriptor,
       autoClose: true,

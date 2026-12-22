@@ -132,7 +132,7 @@ export function createAdmittedChatHarnessCoreDurableTurn(input: Readonly<{
     await input.transcriptLifecycle.acceptCoreTurnTerminal(event)
     if (event.type === 'turn_completed' && !event.outcome) discovery?.(event.sessionId, event.turnId)
     finishBrowserTurn(event.sessionId, event.turnId)
-    finishComputerUseTurn(event.sessionId, event.turnId)
+    finishComputerUseTurn(event.sessionId, event.turnId, event.type === 'turn_completed')
     const cancelled = event.type === 'turn_cancelled'
     const facts = { cwd: input.params.cwd, sessionId: event.sessionId, turnId: event.turnId }
     // These events observe an already durable result. They still run after a

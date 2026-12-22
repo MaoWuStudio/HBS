@@ -19,6 +19,7 @@ import { BrowserUserPreferencesStore } from './browser-user-preferences'
 import { runBrowserProviderAcceptance } from './browser-provider-acceptance.fixture'
 import { mkdirSync } from 'node:fs'
 
+if (process.argv[4] === '--camera-check') app.commandLine.appendSwitch('use-fake-device-for-media-stream')
 const directory = process.argv[2]
 app.setPath('userData', path.join(directory, 'user-data'))
 mkdirSync(path.join(directory, 'downloads'), { recursive: true })
@@ -58,6 +59,12 @@ async function run() {
   let completeSlowNavigation: (() => void) | undefined
   let inlinePdf: Buffer | undefined
   server.on('request', (request, response) => {
+    if (request.url === '/recording') {
+      response.setHeader('Content-Type', 'text/html')
+      response.end(`<!doctype html><style>@keyframes change{to{background:blue}}button{border:0;width:320px;height:180px;background:red;animation:change .4s infinite alternate}</style>
+        <button onclick="const c=new AudioContext();const s=c.createOscillator();s.connect(c.destination);s.start();s.stop(c.currentTime+0.6)">Tone</button>`)
+      return
+    }
     if (request.url === '/inline-document' && inlinePdf) {
       response.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': inlinePdf.length })
       response.end(inlinePdf)
@@ -128,6 +135,21 @@ async function run() {
   await assert.rejects(() => service.performAction({ tabId: first, action: 'snapshot' }), /browser_control_plugin_not_installed_or_enabled/)
   const installation = await getExtensionManager().installDirectory(process.argv[3])
   assert.equal(await ensureBrowserControlPlugin(), true)
+  if (process.argv[4] === '--camera-check') {
+    const { verifyCamera } = await import('./browser-recording.fixture')
+    await verifyCamera(markStage)
+    return
+  }
+  if (process.argv[4] === '--window-recording') {
+    const { verifyWindowRecording } = await import('./browser-recording.fixture')
+    await verifyWindowRecording(win, markStage)
+    return
+  }
+  if (process.argv[4] === '--recording') {
+    markStage('recording')
+    await runBrowserProviderAcceptance(service, directory, url + '/recording', markStage)
+    return
+  }
   if (process.argv[4] === '--provider-acceptance') {
     stage = 'provider-acceptance'
     await runBrowserProviderAcceptance(service, directory, url)
@@ -230,6 +252,26 @@ async function run() {
         await pending
       }
     }
+    markStage('background-surface-turn-reuse')
+    service.selectTab(second)
+    let retained: BrowserWindow | undefined
+    for (const callId of ['first', 'second']) {
+      await resetButton()
+      service.beginControl(first, { sessionId: 'surface', turnId: 'reuse', callId })
+      const operation = service.performAction({ tabId: first, action: 'click', locator: { frames, selector: '#pending' }, timeoutMs: 8000 })
+      const window = await until(surface)
+      if (retained) assert.equal(window, retained)
+      retained = window
+      await frame.executeJavaScript('document.querySelector("button").disabled=false')
+      assert.equal((await operation).ok, true)
+      service.completeControl(first, callId)
+      assert.equal(window.contentView.children.length, 0)
+      assert.equal(win.contentView.children.includes(firstView), true)
+      assert.equal(firstView.getVisible(), false)
+    }
+    service.finishTurn('surface', 'reuse')
+    assert.equal(retained?.isDestroyed(), true)
+    assert.equal(BrowserWindow.getAllWindows().length, windowsBefore)
     markStage('background-input-close-tab')
     service.selectTab(second)
     await resetButton()
@@ -816,4 +858,8 @@ async function run() {
   assert.equal(secondView.webContents.isDestroyed(), false)
   service.closeTab(second)
 }
+// Report errors from native callbacks as fixture failures instead of waiting
+// behind Electron's modal error window on the build machine.
+process.on('uncaughtException', error => { void finish(error) })
+process.on('unhandledRejection', error => { void finish(error) })
 void run().then(() => finish(), finish)

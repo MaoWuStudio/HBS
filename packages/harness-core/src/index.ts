@@ -4,7 +4,6 @@ export {
   serializeCanonicalJson,
 } from './cache.js'
 export {
-  RETAINED_RECENT_TOOL_RESULT_IMAGE_MESSAGES,
   HARNESS_TOOL_SIZED_IMAGE_INDICES,
   readToolSizedImageHint,
   readToolSizedImageIndices,

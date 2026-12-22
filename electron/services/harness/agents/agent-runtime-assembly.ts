@@ -501,6 +501,9 @@ export function resolveSessionRuntimeAssembly(
       const identity = extractAgentIdentity(metadata.agentConfig)
       const profile = (identity && resolveAgentProfileFromIdentity(profiles, identity)) ?? resolveDefaultAgentProfile(profiles)
       const scene = extensionAgent && !config.appearance?.customizationSafeMode ? extensionAgentScene(metadata) : undefined
+      if (extensionAgent && scene?.builtinTools?.mode === 'allowlist' && sceneAllowsBuiltin(scene.builtinTools, 'live_watch')) {
+        permittedTools.push('live_watch')
+      }
       if (extensionAgent && !scene) throw new Error('Extension session profile unavailable.')
       if (scene && Array.isArray(metadata.extensionPromptModules)) {
         scene.promptModuleIds = [...new Set([...scene.promptModuleIds, ...metadata.extensionPromptModules.filter((id): id is string => typeof id === 'string')
@@ -604,7 +607,7 @@ export function resolveSessionRuntimeAssembly(
       ...(options.inheritedMcpServerIds ? { mcpRefs: options.inheritedMcpServerIds.map(id => ({ kind: 'mcp-server' as const, id })), headlessBrowserEnabled: true } : {}),
       tools: {
         ...Object.fromEntries(agentToolList.map(name => [name, false])),
-        browser: false,
+        browser: false, live_watch: false,
         ...Object.fromEntries(COMPUTER_USE_TOOL_NAMES.map(name => [name, false])),
         ...Object.fromEntries(options.inheritedToolNames.map(name => [name, true])),
       },

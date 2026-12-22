@@ -11,7 +11,7 @@ import type {
   HarnessModelRequest,
 } from '@hongbaoshu/harness-core'
 import { isChatAttachmentReadAddress } from '@shared/contracts/chatAttachmentRead'
-import { supportsGoogleMediaRead } from '@shared/tools/mediaRead'
+import { canonicalYoutubeUrl, supportsGoogleMediaRead } from '@shared/tools/mediaRead'
 import {
   classifyGoogleMultimodalFileMimeType,
   formatGoogleDurationSeconds,
@@ -27,7 +27,7 @@ import { readSessionFileAttachment } from '../../persistence/database/session-fi
 import { inheritProviderImageRequestPreparation } from '../assets/provider-image-request-budget'
 import { GOOGLE_SINGLE_IMAGE_UPLOAD_BYTES, googleImageBytes, isGoogleBase64Image, resolveGoogleImages, type MediaOptions } from './image-upload'
 import { peekGeminiUploadedFileCache } from './wire-client'
-import { usesOfficialGoogleGenerateContent } from './endpoint'
+import { supportsGoogleNativeFileSlicing, usesOfficialGoogleGenerateContent } from './endpoint'
 import type {
   GeminiAudioMetadata,
   GeminiDocumentMetadata,
@@ -209,7 +209,8 @@ function isCanonicalBase64(value: string): boolean {
   }
 }
 
-export function isAllowedRemoteGeminiFileUri(rawUrl: string, isVertex: boolean): boolean {
+export function isAllowedRemoteGeminiFileUri(rawUrl: unknown, isVertex: boolean): boolean {
+  if (typeof rawUrl !== 'string') return false
   let parsed: URL
   try {
     parsed = new URL(rawUrl)
@@ -217,6 +218,9 @@ export function isAllowedRemoteGeminiFileUri(rawUrl: string, isVertex: boolean):
     return false
   }
   if (parsed.username || parsed.password || parsed.hash) return false
+  if (parsed.protocol === 'https:' && ['www.youtube.com', 'm.youtube.com', 'youtube.com', 'youtu.be'].includes(parsed.hostname)) {
+    return !isVertex && !!canonicalYoutubeUrl(rawUrl)
+  }
   if (isVertex) {
     return parsed.protocol === 'gs:' || parsed.protocol === 'https:'
   }
@@ -280,13 +284,15 @@ export function projectGoogleHarnessFilePart(
   }
 
   if (part.source.type === 'url') {
-    const uri = part.source.url.trim()
+    const youtube = canonicalYoutubeUrl(part.source.url)
+    if (youtube && mimeType !== 'video/mp4') fileIntegrationError(path, 'YouTube requires a video/mp4 file part.')
+    const uri = youtube ?? part.source.url.trim()
     if (!isAllowedRemoteGeminiFileUri(uri, options.isVertex)) {
       fileIntegrationError(
         `${path}.source.url`,
         options.isVertex
           ? 'Vertex AI file parts require a resolved inline payload, gs:// URI, or HTTPS URI.'
-          : 'Google Gemini Developer API file parts require a resolved inline payload or https://generativelanguage.googleapis.com/ files URI.',
+          : 'Google Gemini Developer API file parts require a resolved inline payload, a Google Files URI or a public YouTube video.',
       )
     }
     const fileData: GeminiFileData = Object.freeze({
@@ -440,8 +446,15 @@ export async function resolveGoogleHarnessRequestFiles(
   // are budgeted later, in the actual Interactions delta or full wire order.
   const images = new Map<HarnessContentPart, HarnessContentPart>()
   if (usesFilesApi) {
-    const large = [...request.messages, ...request.context].flatMap(entry => entry.content.filter(isGoogleBase64Image))
-      .filter(part => googleImageBytes(part) > GOOGLE_SINGLE_IMAGE_UPLOAD_BYTES)
+    // A tool image may already be in the server cursor. Do not pre-upload
+    // the entire tool history before Interactions has selected its delta.
+    const interactions = options.config.openaiProtocol !== 'google_generate_content'
+      && options.config.requestMode !== 'non_streaming' && !request.finalOutput && supportsGoogleNativeFileSlicing(endpoint.model)
+    const large = [...request.messages, ...request.context].flatMap(entry => entry.content.filter(isGoogleBase64Image)
+      .filter(part => {
+        const transient = interactions && (('role' in entry && entry.role === 'tool') || part.name === 'live.jpg' || part.name === 'live.png')
+        return googleImageBytes(part) > (transient ? GOOGLE_INLINE_FILE_UPLOAD_THRESHOLD_BYTES : GOOGLE_SINGLE_IMAGE_UPLOAD_BYTES)
+      }))
     const files = await resolveGoogleImages(large, options, GOOGLE_INLINE_FILE_UPLOAD_THRESHOLD_BYTES)
     files.forEach((file, i) => {
       if (file) images.set(large[i]!, { ...large[i]!, source: { type: 'url', url: file.fileUri, mediaType: file.mimeType } })
@@ -486,6 +499,11 @@ export async function resolveGoogleHarnessRequestFiles(
           `${partPath}.source.mediaType`,
           `Google Gemini native multimodal file input does not accept MIME type "${part.source.mediaType}".`,
         )
+      }
+      if (part.source.type === 'url' && canonicalYoutubeUrl(part.source.url) && !usesFilesApi) {
+        changed = true
+        nextParts.push({ type: 'text', text: '[YouTube media requires the official Gemini Developer API.]' })
+        continue
       }
       let resolvedLocal
       try {

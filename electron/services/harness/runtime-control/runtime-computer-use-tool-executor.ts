@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { livePerception } from '../../voice/live-perception-coordinator'
+import { executeLiveWatch } from '../../voice/live-watch'
 import { randomUUID } from 'node:crypto'
 import { isComputerUseToolName, type ComputerUseToolName } from '@shared/computer-use/computerUseTools'
 import type {
@@ -9,11 +11,13 @@ import { createRuntimeRecoveryPolicy } from '@shared/runtime/recoveryPolicy'
 import { createBuiltinCapability } from '@shared/runtime/runtimeCapabilityRegistry'
 import {
   approveComputerUseAction,
+  approveComputerUseUacElevation,
   canRememberComputerUseTargetWindow,
   isProtectedDesktopTarget,
   ComputerUseActionApprovalError,
   computerUseActionEvidence,
 } from '../../computer-use/computer-use-action-approval'
+import { currentSettingsApprovalHost } from '../../config/settings-approval-host'
 import { ensureComputerUsePlugin } from '../../computer-use/computer-use-plugin'
 import {
   canonicalizeWindowId,
@@ -49,7 +53,7 @@ function readSessionApiProvider(sessionId: string): string | undefined {
 }
 
 function buildComputerUseFailureRecoveryPolicy(
-  toolName: ComputerUseToolName,
+  toolName: ComputerUseToolName | 'live_watch',
   reasonCode: string,
   data: Record<string, unknown>,
   explicitRetryable?: boolean,
@@ -66,10 +70,10 @@ function buildComputerUseFailureRecoveryPolicy(
       severity: 'warning',
       retryable: false,
       action: 'observe_desktop_window',
-      title: 'Desktop action interrupted by user input',
-      summary: 'Human mouse movement or Escape interrupted desktop control.',
-      modelInstruction: 'Human input preempted this desktop action. Do not replay the interrupted action automatically; run observe if you need to inspect current state or ask the user before continuing.',
-      userMessage: '检测到人工鼠标或 Esc 操作，已立即让出桌面控制权。',
+      title: 'Desktop control interrupted',
+      summary: 'Desktop control was interrupted.',
+      modelInstruction: 'Stop desktop input until the user asks to resume. Re-observe before continuing and never replay an unverified action.',
+      userMessage: '已让出桌面控制权，等待你继续。',
       details: { reasonCode, toolName },
     })
   }
@@ -102,6 +106,41 @@ function buildComputerUseFailureRecoveryPolicy(
       summary: 'The desktop did not allow the target window to become active.',
       modelInstruction: 'Do not repeat focus or pointer input. Ask the user to activate the target window, then observe it again before continuing.',
       userMessage: '系统未允许切换到目标窗口。请将目标窗口切到前台，再继续操作。',
+      details: { reasonCode, toolName },
+    })
+  }
+
+  if (reasonCode === 'ERR_UIPI_ELEVATION_CANCELLED') {
+    return createRuntimeRecoveryPolicy({
+      code: reasonCode,
+      kind: 'tool_precondition_failed',
+      scope: 'runtime',
+      severity: 'blocked',
+      retryable: false,
+      action: 'stop_desktop_action',
+      title: 'Windows UAC elevation declined',
+      summary: 'The user cancelled the Windows UAC elevation prompt.',
+      modelInstruction: 'The user declined Windows UAC elevation for this Administrator window. Do not retry controlling it automatically; respect the user’s choice and continue with read-only observation or non-desktop tools if helpful.',
+      userMessage: '已取消 Windows UAC 管理员权限授权，未对该窗口执行操控。',
+      details: { reasonCode, toolName },
+    })
+  }
+
+  if (reasonCode === 'ERR_UIPI_ELEVATION_REQUIRED') {
+    const rawMessage = typeof data.message === 'string' && !data.message.startsWith('Failed to ')
+      ? data.message
+      : 'Target window runs at higher integrity (Administrator); Windows UIPI blocks focus and input injection from a standard-user HBS process.'
+    return createRuntimeRecoveryPolicy({
+      code: reasonCode,
+      kind: 'tool_precondition_failed',
+      scope: 'runtime',
+      severity: 'blocked',
+      retryable: false,
+      action: 'stop_desktop_action',
+      title: 'Target window runs as Administrator (Windows UIPI)',
+      summary: rawMessage,
+      modelInstruction: 'Do not ask the user to manually bring the window to the foreground or check screen-recording/accessibility settings—manual focus cannot bypass Windows UIPI. Explain clearly that the target application is running with Administrator privileges while HBS runs as a standard user, so HBS can view the screen but Windows UIPI blocks focus and input control across privilege levels.',
+      userMessage: '目标窗口以管理员权限运行，受 Windows 用户界面特权隔离（UIPI）限制，普通权限下的鸿宝书只能查看画面，无法聚焦或操控该窗口。',
       details: { reasonCode, toolName },
     })
   }
@@ -174,7 +213,7 @@ export async function executeHostComputerUseTool(
 ): Promise<RuntimeCapabilityExecutionResult> {
   const startedAt = new Date().toISOString()
   const rawName = request.capability.name
-  if (!isComputerUseToolName(rawName)) {
+  if (!isComputerUseToolName(rawName) && rawName !== 'live_watch') {
     const completedAt = new Date().toISOString()
     return {
       ok: false,
@@ -195,7 +234,7 @@ export async function executeHostComputerUseTool(
     }
   }
 
-  const toolName: ComputerUseToolName = rawName
+  const toolName = rawName
   const settle = (
     status: RuntimeCapabilityExecutionResult['status'],
     data: Record<string, unknown>,
@@ -223,7 +262,7 @@ export async function executeHostComputerUseTool(
       ...(!ok && !sideEffectUnknown ? { targetStarted, executed: targetStarted } : {}),
     }
 
-    const recoveryPolicy = !ok && reasonCode && status !== 'blocked'
+    const recoveryPolicy = !ok && reasonCode && (status !== 'blocked' || reasonCode === 'ERR_UIPI_ELEVATION_CANCELLED')
       ? buildComputerUseFailureRecoveryPolicy(toolName, reasonCode, payloadData, explicitRetryable)
       : undefined
     if (!ok && recoveryPolicy && typeof payloadData.retryable !== 'boolean') {
@@ -310,6 +349,26 @@ export async function executeHostComputerUseTool(
 
   try {
     assertCurrent()
+    if (toolName === 'live_watch') {
+      assertCurrent()
+      const result = await executeLiveWatch(sessionId, request.args, options.signal, async (window, audio) => {
+        const evidence = computerUseActionEvidence('inspect_visual', { action: 'record_start', audio }, window)
+        await approveComputerUseAction(request, evidence, { permissionState, providerToolCallIdentity: options.providerToolCallIdentity!,
+          signal: options.signal, waitForUser: options.waitForUser })
+        assertCurrent()
+      })
+      assertCurrent()
+      if (result.ok && result.frame && options.onProviderMediaReady) {
+        const { createProviderImageSidecar } = await import('../../providers/assets/provider-image-sidecar')
+        options.onProviderMediaReady(createProviderImageSidecar(Buffer.from(result.frame.data, 'base64')))
+      }
+      return settle(result.ok ? 'completed' : 'failed', result.data, result.error)
+    }
+    if (process.platform !== 'win32' && toolName === 'inspect_visual' && !request.args?.camera
+      && typeof request.args?.action === 'string' && request.args.action.startsWith('record_')) {
+      return settle('failed', { reasonCode: 'desktop_recording_unavailable', targetStarted: false },
+        'Window recording is not available on this platform.')
+    }
     if (!await ensureComputerUsePlugin(toolName)) {
       throw new Error('computer_use_plugin_not_installed_or_enabled')
     }
@@ -323,22 +382,34 @@ export async function executeHostComputerUseTool(
       permissionState.turnId,
       options.providerToolCallIdentity,
     )
+    const epoch = toolName === 'act' ? service.controlEpochFor(identity.rootSessionId) : undefined
     const windowId = typeof args.window_id === 'string' ? args.window_id : undefined
     const apiProvider = request.apiProvider ?? readSessionApiProvider(sessionId)
     const targetId = toolName === 'inspect_visual'
       ? service.inspectWindowForApproval(identity.rootSessionId,args,apiProvider,request.model) : windowId
     let targetWindow = service.getCachedWindow(targetId)
-    if (!targetWindow && targetId && !(toolName === 'window_manage' && args.op === 'list')) {
+    if (!targetWindow && targetId && !targetId.startsWith('monitor:') && !(toolName === 'window_manage' && args.op === 'list')) {
       // Resolve only the supplied HWND. Unknown/changed targets still meet the native guard.
       await service.executeTool({toolName:'window_manage',args:{op:'list',query:canonicalizeWindowId(targetId)},identity,
         signal:options.signal,waitForUser:options.waitForUser})
       assertCurrent()
       targetWindow = service.getCachedWindow(targetId)
     }
+    await service.ensurePersistentElevationSynced()
+    assertCurrent()
+    const elevationGranted = service.isElevationGranted(identity.rootSessionId)
+    const monitorId = targetId && canonicalizeWindowId(targetId)
+    if (monitorId?.startsWith('monitor:') && toolName !== 'window_manage') {
+      if (!service.ownsMonitor(identity.rootSessionId, monitorId)) {
+        throw new ComputerUseServiceError('ERR_SHARE_ENDED', '请先用 window_manage share 授权该显示器。', true, false)
+      }
+      // A live grant can precede the first native share response.
+      targetWindow ??= { windowId: monitorId, title: monitorId, sharedDesktop: true, exeName: null, className: null, elevated: false }
+    }
     const targetElement = toolName === 'act'
       ? service.resolveTargetElementSummary(identity.rootSessionId, args)
       : null
-    const evidence = computerUseActionEvidence(toolName, args, targetWindow, targetElement)
+    const evidence = computerUseActionEvidence(toolName, args, targetWindow, targetElement, { elevationGranted })
 
     const wrappedWaitForUser: typeof options.waitForUser = options.waitForUser
       ? async (wait) => {
@@ -351,28 +422,99 @@ export async function executeHostComputerUseTool(
       }
       : undefined
 
-    await approveComputerUseAction(request, evidence, {
-      permissionState,
-      providerToolCallIdentity: options.providerToolCallIdentity,
-      signal: options.signal,
-      waitForUser: wrappedWaitForUser,
-    })
-    assertCurrent()
-    if (service.stopRevision !== stopRevision) {
-      throw new ComputerUseServiceError('computer_use_stopped_by_user', 'Desktop control was stopped by the user.', false, false)
+    const approvedHostWindowId = !monitorId?.startsWith('monitor:') && isProtectedDesktopTarget(targetWindow)
+      && evidence.action !== 'window_manage:list'
+      && evidence.action !== 'window_manage:unshare'
+      ? targetWindow?.windowId
+      : undefined
+
+    const runExecuteTool = (useTransientElevation?: boolean) => {
+      if (epoch !== undefined && epoch !== service.controlEpochFor(identity.rootSessionId)) {
+        throw new ComputerUseServiceError('USER_INTERRUPTED', '等待期间目标或控制权已变化，请重新观察。', false, false)
+      }
+      return service.executeTool({
+        toolName,
+        args,
+        ...(approvedHostWindowId ? { approvedHostWindowId } : {}),
+        ...(useTransientElevation ? { useTransientElevation: true } : {}),
+        identity,
+        ...(apiProvider ? { apiProvider } : {}),
+        ...(request.model ? { model: request.model } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+        ...(wrappedWaitForUser ? { waitForUser: wrappedWaitForUser } : {}),
+      })
     }
 
-    const result = await service.executeTool({
-      toolName,
-      args,
-      approvedHostWindowId: isProtectedDesktopTarget(targetWindow)
-        && evidence.action !== 'window_manage:list' && evidence.action !== 'window_manage:unshare' ? targetWindow?.windowId : undefined,
-      identity,
-      ...(apiProvider ? { apiProvider } : {}),
-      ...(request.model ? { model: request.model } : {}),
-      ...(options.signal ? { signal: options.signal } : {}),
-      ...(wrappedWaitForUser ? { waitForUser: wrappedWaitForUser } : {}),
-    })
+    const providerToolCallIdentity = options.providerToolCallIdentity
+    const promptAndElevate = async (): Promise<'persistent' | 'once'> => {
+      const scope = await approveComputerUseUacElevation(request, evidence, {
+        permissionState,
+        providerToolCallIdentity,
+        signal: options.signal,
+        waitForUser: wrappedWaitForUser,
+      })
+      assertCurrent()
+      if (service.stopRevision !== stopRevision) {
+        throw new ComputerUseServiceError('computer_use_stopped_by_user', 'Desktop control was stopped by the user.', false, false)
+      }
+      const elevateCall = () => service.requestElevation({
+        rootSessionId: identity.rootSessionId,
+        scope,
+        signal: options.signal,
+      })
+      await (wrappedWaitForUser ? wrappedWaitForUser(elevateCall) : elevateCall())
+      assertCurrent()
+      if (service.stopRevision !== stopRevision) {
+        throw new ComputerUseServiceError('computer_use_stopped_by_user', 'Desktop control was stopped by the user.', false, false)
+      }
+      return scope
+    }
+
+    const canOfferInteractiveUac = service.isElevationSupported()
+      && !elevationGranted
+      && Boolean(currentSettingsApprovalHost())
+    const needsProactiveUac = canOfferInteractiveUac && evidence.riskReason === 'elevated_target_window'
+
+    let result
+    if (needsProactiveUac) {
+      if (isProtectedDesktopTarget(targetWindow)) {
+        await approveComputerUseAction(request, evidence, {
+          permissionState,
+          providerToolCallIdentity: options.providerToolCallIdentity,
+          elevationGranted,
+          signal: options.signal,
+          waitForUser: wrappedWaitForUser,
+        })
+        assertCurrent()
+        if (service.stopRevision !== stopRevision) {
+          throw new ComputerUseServiceError('computer_use_stopped_by_user', 'Desktop control was stopped by the user.', false, false)
+        }
+      }
+      const uacScope = await promptAndElevate()
+      result = await runExecuteTool(uacScope === 'once')
+    } else {
+      const liveShare = evidence.action === 'window_manage:share' && args.source === 'monitor'
+        && livePerception.hasMonitor(identity.rootSessionId, typeof args.monitor_id === 'string' ? args.monitor_id : 'monitor:primary')
+      const grantedRead = evidence.kind === 'observation' && targetId && service.ownsMonitor(identity.rootSessionId, targetId)
+      if (!liveShare && !grantedRead) await approveComputerUseAction(request, evidence, {
+        permissionState,
+        providerToolCallIdentity: options.providerToolCallIdentity,
+        elevationGranted,
+        signal: options.signal,
+        waitForUser: wrappedWaitForUser,
+      })
+      assertCurrent()
+      if (service.stopRevision !== stopRevision) {
+        throw new ComputerUseServiceError('computer_use_stopped_by_user', 'Desktop control was stopped by the user.', false, false)
+      }
+      result = await runExecuteTool(false)
+      if (!result.ok && result.errorCode === 'ERR_UIPI_ELEVATION_REQUIRED' && canOfferInteractiveUac
+        && !targetId?.startsWith('monitor:') && result.data.delivery === 'not_delivered' && (result.data.completed_steps ?? 0) === 0 && result.data.retry !== 'unsafe') {
+        result.imageSidecar?.dispose()
+        const uacScope = await promptAndElevate()
+        result = await runExecuteTool(uacScope === 'once')
+      }
+    }
 
     if (result.imageSidecar) {
       if (result.ok && options.onProviderMediaReady) {
@@ -397,13 +539,15 @@ export async function executeHostComputerUseTool(
       const rawTargetWindow = isRecord(result.data.target_window) ? result.data.target_window : undefined
       const launchedWindowId = typeof rawTargetWindow?.window_id === 'string' ? rawTargetWindow.window_id : undefined
       const launchedWindow = service.getCachedWindow(launchedWindowId)
-      if (canRememberComputerUseTargetWindow(launchedWindow)) {
+      const nowElevated = service.isElevationGranted(identity.rootSessionId)
+      if (canRememberComputerUseTargetWindow(launchedWindow, { elevationGranted: nowElevated })) {
         rememberSessionDesktopWindow({
           sessionId,
           windowId: launchedWindow.windowId,
           exeName: launchedWindow.exeName,
           className: launchedWindow.className,
           elevated: launchedWindow.elevated,
+          allowElevated: nowElevated,
         })
       }
     }
@@ -419,7 +563,9 @@ export async function executeHostComputerUseTool(
     }
     if (error instanceof ComputerUseServiceError) {
       return settle(
-        error.reasonCode === 'computer_use_stopped_by_user' ? 'blocked' : 'failed',
+        error.reasonCode === 'computer_use_stopped_by_user' || error.reasonCode === 'ERR_UIPI_ELEVATION_CANCELLED'
+          ? 'blocked'
+          : 'failed',
         {
           reasonCode: error.reasonCode,
           error_code: error.reasonCode,

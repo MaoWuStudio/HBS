@@ -15,6 +15,7 @@ export type ModelMenuTemplateValues = {
   "mdRoot"?: boolean;
   "modelRows"?: readonly {
     ref?: React.Ref<HTMLButtonElement>;
+    expanded?: boolean;
     "click"?: React.EventHandler<React.SyntheticEvent<HTMLElement>>;
     "hasIco"?: boolean;
     "iconKind"?: "provider" | "model";
@@ -186,7 +187,7 @@ export function ModelMenuTemplate({
               </span>
             </div>
           ) : (
-            <button ref={mrw.ref} type="button" onClick={mrw?.click} className={["hbs-modelmenu-1"].filter(Boolean).join(' ')} style={{
+            <button ref={mrw.ref} type="button" aria-expanded={mrw.expanded} onClick={mrw?.click} className="hbs-modelmenu-1" style={{
               "width": "100%",
               "display": "flex",
               "alignItems": "center",

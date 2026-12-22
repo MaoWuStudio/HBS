@@ -92,10 +92,10 @@ async function verify() {
       if(method==='followUp' && input.action==='list')value={matters:[],events:[{id:'timeline-item',source:'mail',title:'跟进通知详情',body:'来信已收到',at:1400,state:'sent',matterIds:[]}]};
       if(method==='context'){
         window.lastContext=input;
-        if(input.action==='requests')value={kind:'requests',rows:[{id:'first',model:'Actual',at:1200,status:'completed',usage:{inputTokens:100,cachedInputTokens:60,outputTokens:6,final:true}}]};
-        if(input.action==='request')value={kind:'request',request:input.requestId,at:1200,activity:'day',turn:'turn',sessionId:input.sessionId,
+        if(input.action==='requests')value={kind:'requests',rows:[{id:'first',activity:'day',turn:'turn',reason:'append',routeChanged:0,model:'Actual',at:1200,status:'completed',usage:{inputTokens:100,cachedInputTokens:60,outputTokens:6,final:true}}]};
+        if(input.action==='request')value={kind:'request',request:input.requestId,at:1200,activity:'day',turn:'turn',sessionId:input.sessionId,purpose:'answer',
           facts:{model:'Actual',start:'initial',route:{provider:'test'},systemVersion:'hash'},
-          index:{systemTokens:8},parts:{system:'past-system',declarations:[],segments:[],messages:[]}};
+          index:{systemTokens:182,messageTokens:1800},parts:{system:'past-system',declarations:[],segments:[{title:'协作与进度沟通',source:'buildNarrationGuidance',placement:'policy-system',cacheAffinity:'policy',version:'c43b6b886f9d3edd7c70f6d65dfa6478bdee27eda637bac9ccc8de9b33be8168',tokens:182,body:'narration-body'}],messages:[{role:'user',parts:[{type:'text',version:'57a3b898bf603a8e3a6e13f77ade2eca653d81b5d052a70c4f4c0a7541a3387c',tokens:1400}]},...Array.from({length:19},(_,idx)=>({role:idx%2?'user':'assistant',parts:[{type:'text',body:'msg-'+idx,tokens:20}]}))]}};
         if(input.action==='preview')value={kind:'preview',reason:'append',provider:'test',model:'Next',duration:{minutes:30},sessionId:input.sessionId,
           historyPolicy:{activities:6,messages:12,budget:4096},segments:[{title:'规则',body:'preview-only',version:'x'.repeat(100)}],
           compaction:{mode:'host_summary',enabled:true,instruction:'compress'},approval:{systemPrompt:'review',tools:[]}};
@@ -110,7 +110,7 @@ async function verify() {
           estimatedTokensBefore:8000,estimatedTokensAfter:600};
         if(input.action==='turn')value={kind:'turn',messages:[{id:input.messageId,role:'user',text:'original-'+input.messageId,at:1234}]};
         if(input.action==='tool')value={kind:'tool',messageId:input.messageId,at:1300,toolName:'web_fetch',callId:'call',argumentsText:'{}',content:[{text:'saved-result'}]};
-        if(input.action==='background')value={kind:'background',tasks:[],operations:[],delegations:[],accounts:[],research:[],
+        if(input.action==='background')value={kind:'background',tasks:[],operations:Array.from({length:15},(_,idx)=>({id:'op-'+idx,at:1500+idx,kind:'operation',operation:'prediction_plugin',trigger:'plugin_event',status:'cancelled',provider:'test',model:'Chat',requests:1,estimatedInputTokens:476})),delegations:[],accounts:[],research:[],
           followUps:[{id:'timeline-item',source:'mail',at:1400,state:'sent',matters:0}]};
       }
       if(method==='memory'){
@@ -207,7 +207,9 @@ async function verify() {
   try {
     await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(shell))
     const frame = win.webContents.mainFrame.frames[0]
-    const js = (script:string)=>frame.executeJavaScript(script,true)
+    const js = (script:string)=>frame.executeJavaScript(script,true).catch((cause: unknown) => {
+      throw new Error(`Secretary fixture failed while executing ${script.slice(0, 240)}`, { cause })
+    })
     const until = (test:string)=>js(`new Promise((resolve,reject)=>{const end=Date.now()+5000;function check(){if(${test})resolve(true);else if(Date.now()>end)reject(Error(JSON.stringify({body:document.body.innerText,test:${JSON.stringify(test)}})));else setTimeout(check,15)}check()})`)
     await until("document.querySelector('#flow').textContent.includes('你好')")
     if(process.argv[4]==='follow') {
@@ -351,7 +353,12 @@ async function verify() {
       return
     }
     assert.equal(await js("document.querySelector('.contacts').offsetWidth"),236)
-    assert.equal(await js("getComputedStyle(document.querySelector('.profile')).borderRadius"),'18px')
+    assert.equal(await js("getComputedStyle(document.querySelector('#side')).position === 'relative' && parseFloat(getComputedStyle(document.querySelector('#side')).borderLeftWidth) > 0"),true)
+    assert.equal(await js("document.querySelectorAll('.inspector-tabs [role=tab]').length"),2)
+    await js("document.querySelector('.inspector-feed-item').click()")
+    await until("!!document.querySelector('.inspector-timeline') && !!document.querySelector('#side [aria-label=返回活动列表]')")
+    await js("document.querySelector('#side [aria-label=返回活动列表]').click()")
+    await until("!!document.querySelector('.inspector-tabs')")
     assert.equal(await js("typeof window.workbench"),'undefined')
     assert.equal(await js("document.querySelector('[data-message=hello]').hasAttribute('tabindex')"),false)
     await js("[...document.querySelectorAll('.profile-link')].find(x=>x.innerText.includes('近期活动')).click()")
@@ -376,41 +383,40 @@ async function verify() {
     await js("document.querySelector('[data-message=hello] [aria-label=更多消息操作]').click()")
     await until("document.querySelector('#menu').innerText.includes('查看本次请求')")
     await js("[...document.querySelectorAll('#menu button')].find(b=>b.textContent.includes('查看本次请求')).click()")
-    await until("!!document.querySelector('[data-request-id=first]')")
+    await until("!!document.querySelector('[data-request-id=first]') && !!document.querySelector('.ledger-filter-banner')")
     assert.equal(await win.webContents.executeJavaScript('window.lastContext.messageId'),'hello')
-    assert.ok(await js("document.querySelector('.ledger-body').innerText.includes('60.0%')"))
+    assert.deepEqual(await js("[...document.querySelectorAll('.context-panel .activity-filters button')].map(b=>b.dataset.tab)"),['preview','ledger','background'])
+    assert.ok(await js("document.querySelector('.ledger-body').innerText.includes('60.0%') && !document.querySelector('.ledger-body').innerText.includes('· 0')"))
     await js("document.querySelector('[data-request-id=first]').click()")
     await until("document.querySelector('.ledger-body')?.textContent.includes('past-system')")
     assert.equal(await js("document.querySelector('.ledger-body').textContent.includes('preview-only')"),false)
+    assert.equal(await js("(()=>{const text=document.querySelector('.ledger-body').textContent;return text.includes('对话回复') && text.includes('系统规则') && text.includes('182 tok') && text.includes('原文未重复留存') && !text.includes('· answer') && !text.includes('policy-system') && !text.includes('buildNarrationGuidance') && !text.includes('c43b6b88') && !text.includes('57a3b898')})()"),true)
+    assert.equal(await js("(()=>{const tips=[...document.querySelectorAll('.ledger-body [title]')].map(el=>el.title);return tips.some(t=>t.includes('buildNarrationGuidance')&&t.includes('c43b6b88')) && tips.some(t=>t.includes('57a3b898'))})()"),true)
+    assert.equal(await js("(()=>{const body=document.querySelector('.ledger-body');return body.scrollHeight>body.clientHeight && [...body.querySelectorAll(':scope > .ledger-fold, :scope > .ledger-jump-group')].every(el=>el.getBoundingClientRect().height>=36)})()"),true)
     await js("document.querySelector('#editor [aria-label=返回]').click()")
-    await until("!!document.querySelector('[data-request-id=first]')")
-    await js("document.querySelector('[data-tab=preview]').click()")
-    await until("document.querySelector('.ledger-body')?.textContent.includes('preview-only')")
-    assert.equal(await js("document.querySelector('.ledger-body').textContent.includes('past-system')"),false)
-    await js("document.querySelector('#editor').style.width='320px';for(const d of document.querySelectorAll('.ledger-body details'))d.open=true")
-    assert.equal(await js("document.querySelector('.ledger-body').scrollWidth<=document.querySelector('.ledger-body').clientWidth"),true)
-    await js("document.querySelector('[data-tab=activities]').click()")
-    await until("!!document.querySelector('[data-activity-id=day]')")
-    await js("document.querySelector('[data-activity-id=day]').click()")
-    await until("document.querySelectorAll('[data-checkpoint-id]').length===3")
+    await until("!!document.querySelector('[data-request-id=first]') && !!document.querySelector('.ledger-filter-banner')")
+    await js("document.querySelector('.ledger-filter-banner button').click()")
+    await until("document.querySelectorAll('[data-checkpoint-id]').length===3 && !!document.querySelector('[data-turn-id=turn]')")
     assert.equal(await js("document.querySelector('.ledger-body').textContent.includes('summary-b')"),false)
     await js("document.querySelector('[data-checkpoint-id=b]').click()")
     await until("document.querySelector('.ledger-body')?.textContent.includes('summary-b')")
-    assert.equal(await js("document.querySelector('.ledger-body').scrollWidth<=document.querySelector('.ledger-body').clientWidth"),true)
-    await js("[...document.querySelectorAll('.ledger-row')].find(b=>b.textContent.includes('边界后首条')).click()")
-    await until("document.querySelector('.ledger-body')?.textContent.includes('original-after')")
-    const backLedger = () => js("document.querySelector('#editor [aria-label=返回]').click()")
-    await backLedger()
-    await until("document.querySelector('.ledger-body')?.textContent.includes('summary-b')")
-    await backLedger()
-    await until("!!document.querySelector('[data-tool-message=result]')")
-    await js("const tool=document.querySelector('[data-tool-message=result]');tool.closest('details').open=true;tool.click()")
+    await js("[...document.querySelectorAll('[data-boundary-turn]')].find(el=>el.textContent.includes('边界后首条')).click()")
+    await until("document.querySelector('.ledger-chat-bubble')?.textContent.includes('original-after')")
+    await js("document.querySelector('[data-turn-id=turn] > summary').click()")
+    await until("[...document.querySelectorAll('.ledger-chat-bubble')].some(el=>el.textContent.includes('original-hello'))")
+    await js("document.querySelector('[data-tool-message=result]').click()")
     await until("document.querySelector('.ledger-body')?.textContent.includes('saved-result')")
-    await backLedger()
-    await until("!!document.querySelector('[data-checkpoint-id=c]')")
-    assert.ok(await js("document.querySelector('[data-tool-message=result]').closest('details').open"))
+    await js("document.querySelector('#editor').style.width='320px';for(const d of document.querySelectorAll('.ledger-body details'))d.open=true")
+    assert.equal(await js("document.querySelector('.ledger-body').scrollWidth<=document.querySelector('.ledger-body').clientWidth"),true)
+    await js("document.querySelector('[data-tab=preview]').click()")
+    await until("document.querySelector('.ledger-body')?.textContent.includes('preview-only') && !!document.querySelector('.ledger-overview-card .ledger-bar')")
+    assert.equal(await js("document.querySelector('.ledger-body').textContent.includes('past-system')"),false)
+    assert.equal(await js("[...document.querySelectorAll('.ledger-body > .ledger-fold, .ledger-body > .ledger-jump-group')].every(el=>el.getBoundingClientRect().height>=36)"),true)
+    await js("for(const d of document.querySelectorAll('.ledger-body details'))d.open=true")
+    assert.equal(await js("document.querySelector('.ledger-body').scrollWidth<=document.querySelector('.ledger-body').clientWidth"),true)
     await js("document.querySelector('#editor').style.width='';document.querySelector('[data-tab=background]').click()")
-    await until("document.querySelector('.ledger-body')?.textContent.includes('分身委托')")
+    await until("document.querySelector('.ledger-body')?.textContent.includes('分身委托') && !!document.querySelector('.ledger-standby-card')")
+    assert.equal(await js("(()=>{const pred=[...document.querySelectorAll('.ledger-body .ledger-fold')].find(el=>el.textContent.includes('输入预测'));if(!pred)return false;pred.open=true;const text=pred.textContent;return pred.getBoundingClientRect().height>400 && text.includes('插件事件 · 已取消') && !text.includes('plugin_event') && !text.includes('cancelled')})()"),true)
     await js("const eventRow=document.querySelector('[data-follow-event=timeline-item]');eventRow.closest('details').open=true;eventRow.click()")
     await until("document.querySelector('#editor')?.textContent.includes('跟进通知详情')")
     await js("document.querySelector('#editor').close()")
@@ -424,10 +430,14 @@ async function verify() {
     assert.ok(await js("document.querySelector('#menu').innerText.includes('置顶')"))
     await js("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))")
     const center = () => js("{const r=document.querySelector('#composer').getBoundingClientRect();[r.x,r.width]}")
+    const chatWidth = () => js("document.querySelector('.chat').getBoundingClientRect().width")
     const profileBounds = await center()
+    const dockedChatWidth = await chatWidth()
     assert.equal(await js("document.querySelector('#send button').getAttribute('aria-label')"), '实时语音通话')
     await js("document.querySelector('#send button').onclick()")
     assert.equal(await win.webContents.executeJavaScript('window.lastIntent'), 'call')
+    await js("document.querySelector('[aria-label=资料卡]').click()")
+    assert.ok((await chatWidth() as number) > (dockedChatWidth as number))
     await js("document.querySelector('[aria-label=资料卡]').click()")
     assert.deepEqual(await center(), profileBounds)
     await js("if(!document.querySelector('.pills'))document.querySelector('[aria-label=资料卡]').click();document.querySelector('.pills button:last-child').click()")
@@ -1207,6 +1217,19 @@ async function verify() {
     await waitDisplay("document.querySelector('pre').hidden===false")
     await floating.webContents.executeJavaScript("document.querySelector('#mic').click()",true)
     assert.deepEqual(actions,['mic'])
+    desktop.update(invitation.id,readDesktopCall({
+      name:'青禾',
+      status:'通话未接通',
+      phase:'error',
+      error:'OpenAI 通话需要自动使用 gpt-transcribe（或 gpt-live-transcribe）转写，请在「智能体 › 模型与渠道 › OpenAI」中检查该模型的启用范围和自动匹配设置。',
+      settings:true,
+      settingsLabel:'管理模型与渠道',
+    }))
+    await waitDisplay("document.querySelector('#settings')?.hidden===false && document.querySelector('#settings')?.textContent==='管理模型与渠道'")
+    const errorLayout = await floating.webContents.executeJavaScript("({innerHeight,footerBottom:Math.round(document.querySelector('footer').getBoundingClientRect().bottom),hangupBottom:Math.round(document.querySelector('#hangup').getBoundingClientRect().bottom)})")
+    assert.ok(errorLayout.footerBottom <= errorLayout.innerHeight && errorLayout.hangupBottom <= errorLayout.innerHeight, 'Call footer clipped in error state: ' + JSON.stringify(errorLayout))
+    desktop.update(invitation.id,state)
+    await waitDisplay("document.querySelector('#settings')?.hidden===true")
     await floating.webContents.executeJavaScript("document.querySelector('#mini').click()",true)
     await waitDisplay("document.querySelector('main').dataset.mini==='true'")
     assert.deepEqual(await floating.webContents.executeJavaScript("['width','height'].map(k=>document.querySelector('main').getBoundingClientRect()[k])"),[52,52])

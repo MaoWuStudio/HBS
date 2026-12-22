@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { endCallDefinition, inviteCallDefinition } from './live-call-tool'
 import { runtimeToolNames } from '@shared/gen-ui/runtimePreview'
 import { assertObjectJsonSchema, type HarnessToolDefinition } from '@hongbaoshu/harness-core'
 import { AGENT_TASK_TOOL_NAMES, buildAgentTaskToolDescription, createAgentTaskToolParameters } from '@shared/agents/agentTaskTools'
@@ -31,10 +32,10 @@ import { createHbsHarnessSettingsToolRegistrations, resolveManagementTools } fro
 import { createHbsHarnessInteractionTools, asyncToolModeForRoute } from './hbs-harness-interaction-tools'
 import { createHbsFileEditingTools } from './hbs-harness-file-editing-tools'
 import { createSecretaryTools } from '../../secretary/secretary-tools'
-import { secretaryCatalogEnabled, secretaryCatalogNames } from '../../secretary/secretary-tool-disclosure'
+import { secretaryCatalogEnabled } from '../../secretary/secretary-tool-disclosure'
 import { createHbsScheduleTools } from './hbs-harness-schedule-tools'
 import { sceneAllowsBuiltin } from '@shared/workspace/workspaceCollections'
-import { projectToolAccessDefinitions, isProgrammaticToolCandidate, toolPolicyAllows } from './hbs-harness-programmatic-catalog'
+import { projectToolAccessDefinitions, isProgrammaticToolCandidate, secretaryDeferredTools, toolPolicyAllows } from './hbs-harness-programmatic-catalog'
 import { projectHbsMcpToolDefinition, projectMcpServiceCatalog, type MountedMcpServiceSummary } from './hbs-harness-mcp-tools'
 import { orderHbsToolDeclarations, projectHbsHarnessWorkspaceToolDefinitions } from './hbs-harness-workspace-runtime-tools'
 import { projectHbsHarnessSessionReadToolDefinition } from './hbs-harness-session-attachment-tools'
@@ -60,6 +61,9 @@ export function projectHbsHarnessCoreRequestToolDefinitions(input: Readonly<{
   protocolAdapterId?: string | null
   providerMediaReadRoute?: MediaReadRoute
   promotedTool?: string
+  promotedTools?: ReadonlySet<string> | readonly string[]
+  liveCallId?: string
+  allowCallInvite?: boolean
   onDeferredTools?: (tools: readonly HarnessToolDefinition[]) => void
   sessionReadAvailable?: boolean
   userMessagesEnabled?: boolean
@@ -78,7 +82,7 @@ export function projectHbsHarnessCoreRequestToolDefinitions(input: Readonly<{
   if (assembly?.extensionAgent) {
     if (!enabled) return []
     return [
-      ...projectHbsHarnessWorkspaceToolDefinitions(input.activeTools.filter(name => name === 'web_search' && policyAllows(name) && assembly.permittedTools.includes(name))),
+      ...projectHbsHarnessWorkspaceToolDefinitions(input.activeTools.filter(name => (name === 'web_search' || name === 'live_watch') && policyAllows(name) && assembly.permittedTools.includes(name))),
       ...assembly.capabilityEntries.filter(entry => entry.kind === 'mcp.tool' && entry.enabled && entry.mounted && entry.audit.executable && mcpAllowed(entry.sourceRef.id) && assembly.selectedMcpServerIds?.includes(entry.sourceRef.id))
         .map(entry => projectHbsMcpToolDefinition(entry, entry.name, 'catalog')),
     ]
@@ -93,7 +97,7 @@ export function projectHbsHarnessCoreRequestToolDefinitions(input: Readonly<{
   const asyncToolsEnabled = asyncToolModeForRoute(input.provider, input.model, input.endpoint, input.protocolAdapterId)
   const mediaRoute = !input.orchestratorPhase && input.providerMediaReadRoute
     && assembly?.toolPreferences?.[mediaReadImplementationKey(input.providerMediaReadRoute)] !== false
-    && (input.workspaceAvailable || input.sessionReadAvailable) ? input.providerMediaReadRoute : undefined
+    ? input.providerMediaReadRoute : undefined
   const leaves: HarnessToolDefinition[] = [...projectHbsHarnessWorkspaceToolDefinitions(
     enabled ? input.activeTools.filter(name => (name !== 'media_read' || mediaRoute)
       && selected(name) && (!assembly || assembly.permittedTools.includes(name))) : [],
@@ -186,22 +190,26 @@ export function projectHbsHarnessCoreRequestToolDefinitions(input: Readonly<{
       }
     }
   }
+  const disclosure = {
+    capabilityPolicy: assembly?.capabilityPolicy,
+    promotedTool: input.promotedTool,
+    promotedTools: input.promotedTools,
+    directSkillsList: shouldDeclareSkillsListDirectly(assembly),
+  }
+  // The dispatch pins this capability. Execution still checks the exact live lease.
+  if (enabled && input.liveCallId && input.sessionId && policyAllows(endCallDefinition.name)) leaves.push(endCallDefinition)
+  if (enabled && input.allowCallInvite && input.sessionId && selected(inviteCallDefinition.name)) leaves.push(inviteCallDefinition)
   if (assembly?.secretarySession) {
     if (!enabled || !input.sessionId) return []
     const allowed = new Set(assembly.permittedTools.filter(selected))
-    const firstParty = leaves.filter(tool => allowed.has(resolveBuiltinToolLogicalName(tool.name)) || allowed.has(tool.name)
+    const firstParty = leaves.filter(tool => tool === endCallDefinition || allowed.has(resolveBuiltinToolLogicalName(tool.name)) || allowed.has(tool.name)
       || tool.name.startsWith('mcp_') || tool === mcpCatalog)
-    const names = new Set(secretaryCatalogNames(firstParty.map(tool => tool.name), secretaryCatalogEnabled(assembly, true)))
+    const names = new Set(secretaryDeferredTools(firstParty.map(tool => tool.name), secretaryCatalogEnabled(assembly, true), disclosure))
     const deferred = firstParty.filter(tool => names.has(tool.name))
     input.onDeferredTools?.(deferred)
     return [...firstParty.filter(tool => !names.has(tool.name)), ...createSecretaryTools(input.sessionId, [...allowed], 0),
       ...(deferred.length ? projectToolAccessDefinitions(deferred, false) : [])]
       .map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))
-  }
-  const disclosure = {
-    capabilityPolicy: assembly?.capabilityPolicy,
-    promotedTool: input.promotedTool,
-    directSkillsList: shouldDeclareSkillsListDirectly(assembly),
   }
   const programmatic = catalogAllowed ? leaves.filter(tool => isProgrammaticToolCandidate(tool, disclosure)) : []
   input.onDeferredTools?.(programmatic)

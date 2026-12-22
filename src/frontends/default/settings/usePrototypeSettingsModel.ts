@@ -12,7 +12,7 @@ import { createUserProfilePromptModule, type UserProfilePatch } from '@shared/ag
 import { useNavigate } from 'react-router-dom'
 import { extensionAppPath, useInstalledExtensions } from '@/features/extensions/ExtensionRegistry'
 import { usePrototypeUi } from '../shell/PrototypeUi'
-import { downloadPercent, shutdownWaitCopy, useAppUpdates } from '@/features/configuration/useAppUpdates'
+import { downloadPercent, shutdownWaitCopy, updateTransferNote, useAppUpdates } from '@/features/configuration/useAppUpdates'
 import { formatAppVersionDisplay } from '@shared/app/appBuildInfo'
 import { BUILTIN_SETTINGS, windowClosePreferences } from '@shared/settings/settingsRegistry'
 import { useSettingsDraft, useSettingsDraftRef } from './settingsSectionDrafts'
@@ -260,7 +260,8 @@ export function useAboutSettings(form: SettingsSectionForm): SettingsSectionMode
     if (updateState.status === 'available' || updateState.status === 'downloading') {
       const pct = downloadPercent(updateState)
       return {
-        label: updateState.availableVersion
+        desc: updateTransferNote(updateState, uiText),
+        label: updateState.preparing ? uiText("正在准备更新…") : updateState.availableVersion
           ? uiText("正在下载 {{version}}", { version: updateState.availableVersion })
           : uiText("正在下载更新"),
         isRO: true,
@@ -270,6 +271,7 @@ export function useAboutSettings(form: SettingsSectionForm): SettingsSectionMode
     if (updateState.status === 'downloaded' || updateState.status === 'installing') {
       const installing = updateState.status === 'installing'
       return {
+        desc: updateTransferNote(updateState, uiText),
         label: updateState.availableVersion
           ? uiText("{{version}} 已就绪", { version: updateState.availableVersion })
           : uiText("更新已就绪"),

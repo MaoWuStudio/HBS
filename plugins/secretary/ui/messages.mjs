@@ -137,9 +137,14 @@ function proposalCard(proposal, handlers) {
   } else if (isExtension) {
     channelLabel.append(icon('layers', 15), extPackage ? t('扩展动作 · ', 'Extension · ') + extPackage : t('扩展待决动作', 'Extension action'));
   } else if (isCompose) {
-    channelLabel.append(icon('mail', 15), t('新建邮件草稿', 'New email draft'));
+    const mailTag = proposal.email?.accountLabel || proposal.email?.accountEmail;
+    const baseComposeLabel = proposal.status === 'executed'
+      ? t('外发新邮件', 'Outbound email')
+      : t('新建邮件草稿', 'New email draft');
+    channelLabel.append(icon('mail', 15), mailTag ? baseComposeLabel + ' · ' + mailTag : baseComposeLabel);
   } else {
-    channelLabel.append(icon('mail', 15), t('专属工作邮箱', 'Work email'));
+    const mailTag = proposal.email?.accountLabel || proposal.email?.accountEmail;
+    channelLabel.append(icon('mail', 15), mailTag ? t('专属工作邮箱', 'Work email') + ' · ' + mailTag : t('专属工作邮箱', 'Work email'));
   }
   const statusText = proposal.status === 'pending'
     ? t('待你确认', 'Pending')

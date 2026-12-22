@@ -187,6 +187,21 @@ describe('runtime-voice-service (STT, TTS, caching, and channel routing)', () =>
       .toMatchObject({ ok: true, channelId: 'google-vertex', model: 'gemini-4-carbon' })
   })
 
+  it('applies a chat speech route to the outbound request and leaves other chats on their defaults', async () => {
+    const configSnapshot = makeTestConfig({ providers: { openai: { apiKey: 'sk-unit-test' } },
+      voiceSettings: { speechToText: { execution: 'off' }, textToSpeech: { execution: 'openai' } } })
+    const fetchImpl = vi.fn(async () => jsonResponse({ text: 'ok' }))
+    const deps = { configSnapshot, fetchImpl, readSessionMetadata: (id: string) => id === 'one'
+      ? { speechToTextRoute: { channelId: 'openai', model: 'gpt-4o-mini-transcribe' }, textToSpeechRoute: 'off' } : {} }
+    const request = { audioBase64: SAMPLE_WAV_BASE64, mimeType: 'audio/wav' }
+    expect(await transcribeSpeech({ ...request, sessionId: 'one' }, deps)).toMatchObject({
+      ok: true, channelId: 'openai', model: 'gpt-4o-mini-transcribe',
+    })
+    expect(await transcribeSpeech({ ...request, sessionId: 'two' }, deps)).toMatchObject({ reasonCode: 'speech_to_text_disabled' })
+    expect(await synthesizeSpeech({ text: 'hello', sessionId: 'one' }, deps)).toMatchObject({ reasonCode: 'text_to_speech_disabled' })
+    expect(fetchImpl).toHaveBeenCalledOnce()
+  })
+
   it('uses only eligible Vertex keys for STT and respects a fixed global key', async () => {
     const keys = ['global', 'eu'].map(id => ({
       id, name: id, enabled: true, apiKey: `AQ.${id}`, baseUrl: googleVertexBaseUrl('hbs-test', id),
@@ -756,6 +771,42 @@ describe('LiveVoiceRecordingStore and modality config persistence', () => {
     voiceHarness.baseDir = ''
   })
 
+  it.each(['persistent', 'memory'] as const)('serves ranged call videos without IPC audio, respects deletion and isolates segments in %s mode', async mode => {
+    const { createWorkbenchMediaProtocolHandler } = await import('../workspace/media/workbench-media-protocol')
+    const serve = createWorkbenchMediaProtocolHandler()
+    mkdirSync(ARTIFACT_ROOT, { recursive: true })
+    const dir = mkdtempSync(path.join(ARTIFACT_ROOT, 'voice-video-'))
+    try {
+      const create = () => createLiveVoiceRecordingStore({ resolveBaseDir: () => dir })
+      const store = create()
+      const ids = { sessionId: 'video-sess', callId: 'video-call' }
+      const segment = { ...ids, mode, index: 1, sourceKind: 'window', title: 'Board', mimeType: 'video/webm;codecs=vp9',
+        startOffsetMs: 100, durationMs: 1500, bytes: new Uint8Array([10, 11, 12, 13]) }
+      for (const bad of [{ index: '../' }, { index: -1 }, { mode: 'transcript_only' }, { mimeType: 'video/html' }]) {
+        expect((await store.saveVideo({ ...segment, ...bad })).ok).toBe(false)
+      }
+      expect((await store.saveVideo(segment)).ok).toBe(true)
+      expect(await store.load(ids)).toMatchObject({ found: true, hasAudio: false })
+      await Promise.all([store.save({ ...ids, mode, mimeType: 'audio/webm', audioBase64: 'YWJj', spans: [] }),
+        store.saveVideo({ ...segment, index: 2, sourceKind: 'camera' })])
+      const reader = mode === 'memory' ? store : create()
+      const result = await reader.load({ ...ids, includeAudio: false })
+      expect(result.hasAudio).toBe(true)
+      expect(result.audioBase64).toBeUndefined()
+      expect(result.videoSegments?.map(item => item.index)).toEqual([1, 2])
+      const url = result.videoSegments![0]!.url
+      expect(url).toMatch(/^hbs-media:/u)
+      const response = await serve(new Request(url, { headers: { Range: 'bytes=1-2' } }))
+      expect(response.status).toBe(206)
+      expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([11, 12])
+      if (mode === 'memory') expect(await readdir(dir)).toEqual([])
+      expect(await reader.delete(ids)).toBe(true)
+      expect((await serve(new Request(url))).ok).toBe(false)
+      expect((await reader.load(ids)).found).toBe(false)
+      expect((await readdir(dir, { recursive: true })).some(file => file.endsWith('.bin'))).toBe(false)
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('persists WebM audio + timeline spans atomically, supports metadata-only probes, and cleans up on permanent session deletion', async () => {
     mkdirSync(ARTIFACT_ROOT, { recursive: true })
     const runDirectory = mkdtempSync(path.join(ARTIFACT_ROOT, 'live-voice-rec-store-'))
@@ -803,6 +854,18 @@ describe('LiveVoiceRecordingStore and modality config persistence', () => {
       expect(full.found).toBe(true)
       expect(Buffer.from(full.audioBase64!, 'base64').equals(sampleBytes)).toBe(true)
 
+      const video = { sessionId: session.id, callId: 'live-call-1', mode: 'persistent', index: 1,
+        sourceKind: 'camera', title: 'Camera', bytes: new Uint8Array([1, 2, 3]), mimeType: 'video/webm',
+        durationMs: 1000, startOffsetMs: 120 }
+      expect((await store.saveConfiguredVideo(video)).ok).toBe(false)
+      saveModalitySettings({ voice: { live: { recordVideo: true, recordingMode: 'memory' } } })
+      expect((await store.saveConfiguredVideo(video)).ok).toBe(false)
+      saveModalitySettings({ voice: { live: { recordingMode: 'transcript_only' } } })
+      expect((await store.saveConfiguredVideo({ ...video, mode: 'memory' })).ok).toBe(false)
+      saveModalitySettings({ voice: { live: { recordingMode: 'persistent' } } })
+      expect((await store.saveConfiguredVideo(video)).ok).toBe(true)
+      expect((await coldStore.load({ ...video, includeAudio: false })).videoSegments).toHaveLength(1)
+
       trashSession(session.id)
       expect((await coldStore.load({ sessionId: session.id, callId: 'live-call-1', includeAudio: false })).found).toBe(true)
 
@@ -810,6 +873,7 @@ describe('LiveVoiceRecordingStore and modality config persistence', () => {
       await vi.waitFor(async () => {
         expect((await createLiveVoiceRecordingStore().load({ sessionId: session.id, callId: 'live-call-1' })).found).toBe(false)
       })
+      expect((await store.saveConfiguredVideo(video)).ok).toBe(false)
       const cacheRoot = path.join(runDirectory, '.cache', 'voice-call-recordings')
       if (existsSync(cacheRoot)) {
         expect(readdirSync(cacheRoot)).toHaveLength(0)
@@ -890,15 +954,16 @@ describe('LiveVoiceRecordingStore and modality config persistence', () => {
       expect(loadModalitySettings().voice?.live).toMatchObject({
         transcriptMode: 'card',
         recordingScope: 'both',
-        recordingMode: 'persistent',
+        recordingMode: 'persistent', recordVideo: false,
       })
+      expect(() => saveModalitySettings({ voice: { live: { recordVideo: 'true' as never } } })).toThrow('live_video_recording_invalid')
 
       expect(saveModalitySettings({
-        voice: { live: { transcriptMode: 'bubbles', recordingScope: 'assistant_only', recordingMode: 'memory' } },
+        voice: { live: { transcriptMode: 'bubbles', recordingScope: 'assistant_only', recordingMode: 'memory', recordVideo: true } },
       }).voice?.live).toMatchObject({
         transcriptMode: 'bubbles',
         recordingScope: 'assistant_only',
-        recordingMode: 'memory',
+        recordingMode: 'memory', recordVideo: true,
       })
 
       const rawSaved = JSON.parse(await readFile(cfgPath, 'utf8')) as {
@@ -1223,6 +1288,27 @@ describe('dictation review, safety guards, and vocabulary disclosure policy', ()
     expect(() => prepareModalitySettingsUpdate(update(accepted, accepted), cleared, { ...cleared })).toThrow(/已在别处更改/u)
     expect(cleared.voiceSettings?.speechToText?.dictationPolicy?.terms).toEqual([])
     expect(resolveDictationPolicy({ mode: 'natural', model: { provider: 'broken' } }).mode).toBe('faithful')
+
+    expect(toModalitySettingsSnapshotDto({ providers: {} }).voice?.live?.interactionReasoningMode).toBe('inherit')
+    const adaptiveReasoning = prepareModalitySettingsUpdate(
+      { voice: { live: { interactionReasoningMode: 'adaptive_high' } } },
+      {},
+      {},
+    )
+    expect(toModalitySettingsSnapshotDto({ ...adaptiveReasoning, providers: {} }).voice?.live?.interactionReasoningMode)
+      .toBe('adaptive_high')
+    const lowReasoning = prepareModalitySettingsUpdate(
+      { voice: { live: { interactionReasoningMode: 'low' } } },
+      adaptiveReasoning,
+      { ...adaptiveReasoning },
+    )
+    expect(toModalitySettingsSnapshotDto({ ...lowReasoning, providers: {} }).voice?.live?.interactionReasoningMode)
+      .toBe('low')
+    expect(() => prepareModalitySettingsUpdate(
+      { voice: { live: { interactionReasoningMode: 'invalid_mode' } } },
+      {},
+      {},
+    )).toThrow('live_interaction_reasoning_mode_invalid')
 
     expect(dictationLocation(null, 123 as unknown as string).allowed).toBe(false)
     const vocabulary = ['ASR']

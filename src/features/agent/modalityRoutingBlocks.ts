@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { voiceRouteExecution } from '@shared/contracts/sessionVoiceRoutes'
+import { META_IMAGE, META_LIVE } from '@shared/providers/capabilities/meta'
 import {
   isCustomModalityChannelId,
   toGoogleLiveTranscribeModel,
@@ -44,6 +46,7 @@ import {
   LIVE_VOICE_RECORDING_SCOPES,
   LIVE_VOICE_TRANSCRIPT_MODES,
   supportsLiveModelForChannel,
+  supportsLiveVideoInput,
   supportsVideoModelForChannel,
   type Model3dExecutionPreference,
   videoExecutionForChannel,
@@ -319,6 +322,15 @@ export function buildModalityPickerChannels(
       })
     }
 
+    const meta = discoveredByChannel.get('meta_muse')
+    if (slot === 'live' && meta?.supportsLiveVoice && meta.hasEnabledApiKey) {
+      result.push({
+        channelId: 'meta_muse', displayName: meta.displayName, providerFamily: 'meta_muse', kind: 'builtin',
+        defaultModelId: META_LIVE, defaultModelLabel: 'Muse Realtime Voice',
+        isRelay: false, ready: true, statusHint: uiText('按连接时长计费，静默也计费。'),
+        models: mergeModels([], meta.models, 'live'),
+      })
+    }
     if (slot === 'stt' || slot === 'tts') {
       for (const extra of discoveredCatalog?.channels ?? []) {
         if (result.some((item) => item.channelId === extra.channelId)) continue
@@ -461,6 +473,7 @@ export function buildModalityPickerChannels(
       ready: extra.hasEnabledApiKey && extra.supportsImageGeneration,
       directoryOnly: extra.generationOnly === true,
       statusHint: '',
+      ...(extra.channelId === 'meta_muse' && !extra.isRelay && { defaultModelId: META_IMAGE, defaultModelLabel: 'Muse Image 2' }),
       models: imgModels,
     })
   }
@@ -482,6 +495,7 @@ export function resolveModalitySlotSelection(
   modalitySettings: ModalitySettingsSnapshotDto | null,
   channels: readonly ModalityPickerChannelOption[],
   session?: ModalityRoutingBlocksInput['session'],
+  voiceExecution?: unknown,
 ): ResolvedSlotSelection {
   const voice = modalitySettings?.voice
   const pickActive = (selectedChannelId: string | undefined, selectedModelId: string | undefined) => {
@@ -514,14 +528,14 @@ export function resolveModalitySlotSelection(
   }
 
   if (slot === 'stt') {
-    const execution = voice?.speechToText.execution ?? 'auto'
+    const execution = normalizeSpeechToTextExecutionPreference(voiceExecution) ?? voice?.speechToText.execution ?? 'auto'
     if (execution === 'auto') return automatic()
     if (isCustomModalityChannelId(execution)) {
-      const selectedChannelId = voice?.speechToText.channelId ?? execution
+      const selectedChannelId = voice?.speechToText.execution === execution ? voice.speechToText.channelId ?? execution : execution
       const selectedModelId = voice?.speechToText.openaiModel
       return { execution, selectedChannelId, selectedModelId, ...pickActive(selectedChannelId, selectedModelId) }
     }
-    const storedChannel = voice?.speechToText.channelId
+    const storedChannel = voice?.speechToText.execution === execution ? voice.speechToText.channelId : undefined
     const selectedChannelId = execution === 'google'
       ? storedChannel ?? (voice?.channels['google-vertex']?.supportsSpeechToText ? 'google-vertex' : 'google')
       : execution === 'deepseek'
@@ -540,14 +554,14 @@ export function resolveModalitySlotSelection(
   }
 
   if (slot === 'tts') {
-    const execution = voice?.textToSpeech.execution ?? 'auto'
+    const execution = normalizeTextToSpeechExecutionPreference(voiceExecution) ?? voice?.textToSpeech.execution ?? 'auto'
     if (execution === 'auto') return automatic()
     if (isCustomModalityChannelId(execution)) {
-      const selectedChannelId = voice?.textToSpeech.channelId ?? execution
+      const selectedChannelId = voice?.textToSpeech.execution === execution ? voice.textToSpeech.channelId ?? execution : execution
       const selectedModelId = voice?.textToSpeech.openaiModel
       return { execution, selectedChannelId, selectedModelId, ...pickActive(selectedChannelId, selectedModelId) }
     }
-    const storedChannel = voice?.textToSpeech.channelId
+    const storedChannel = voice?.textToSpeech.execution === execution ? voice.textToSpeech.channelId : undefined
     const selectedChannelId = execution === 'google'
       ? storedChannel ?? (voice?.channels['google-vertex']?.supportsTextToSpeech ? 'google-vertex' : 'google')
       : execution === 'deepseek'
@@ -566,9 +580,10 @@ export function resolveModalitySlotSelection(
   }
 
   if (slot === 'live') {
-    const execution = voice?.live?.execution ?? 'auto'
+    const execution = normalizeLiveVoiceExecutionPreference(voiceExecution) ?? voice?.live?.execution ?? 'auto'
     if (execution === 'auto') return automatic()
-    const storedChannel = voice?.live?.channelId
+    if (execution === 'meta_muse') return { execution, selectedChannelId: execution, selectedModelId: META_LIVE, ...pickActive(execution, META_LIVE) }
+    const storedChannel = voice?.live?.execution === execution ? voice.live.channelId : undefined
     const selectedChannelId = execution === 'google'
       ? storedChannel ?? (voice?.channels['google-vertex']?.supportsLiveVoice ? 'google-vertex' : 'google')
       : execution === 'openai'
@@ -609,6 +624,10 @@ export function resolveModalitySlotSelection(
     const selectedModelId = modalitySettings?.imageGeneration.openaiModel
     return { execution, selectedChannelId, selectedModelId, ...pickActive(selectedChannelId, selectedModelId) }
   }
+  if (execution === 'meta_muse') {
+    const selectedModelId = modalitySettings?.imageGeneration.metaModel ?? META_IMAGE
+    return { execution, selectedChannelId: execution, selectedModelId, ...pickActive(execution, selectedModelId) }
+  }
   const storedChannel = modalitySettings?.imageGeneration.channelId
   const selectedChannelId = execution === 'google'
     ? 'google'
@@ -623,13 +642,10 @@ export function resolveModalitySlotSelection(
   return { execution, selectedChannelId, selectedModelId, ...pickActive(selectedChannelId, selectedModelId) }
 }
 
-function renderPickerButtonValue(
-  resolved: ResolvedSlotSelection,
+export function renderPickerButtonValue(
+  resolved: Omit<ResolvedSlotSelection, 'execution'> & { execution: ResolvedSlotSelection['execution'] | 'model' },
   uiText: PrototypeText,
 ): ReactNode {
-  if (resolved.execution === 'auto') {
-    return [uiText('自动跟随会话渠道'), resolved.activeChannel?.displayName].filter(Boolean).join(' · ')
-  }
   if (resolved.execution === 'off') {
     return uiText('已关闭')
   }
@@ -643,6 +659,9 @@ function renderPickerButtonValue(
           : resolved.selectedChannelId === 'openai'
             ? 'OpenAI'
             : resolved.selectedChannelId ?? '')
+  if (resolved.execution === 'auto') {
+    return [uiText('自动跟随会话渠道'), channelLabel].filter(Boolean).join(' · ')
+  }
   const modelText = resolved.activeModel?.label ?? resolved.selectedModelId ?? ''
   return createElement(
     'span',
@@ -715,6 +734,9 @@ export interface ModalityRoutingBlocksInput {
     speechToTextExecution?: SpeechToTextExecutionPreference
     textToSpeechExecution?: TextToSpeechExecutionPreference
     liveVoiceExecution?: LiveVoiceExecutionPreference
+    speechToTextRoute?: null
+    textToSpeechRoute?: null
+    liveVoiceRoute?: null
   }) => Promise<boolean> | void
 }
 
@@ -799,6 +821,87 @@ function buildScopeOverrideSelectRow<T extends string>(input: {
   }
 }
 
+export interface ResolvedLiveVideoModelDisplay {
+  readonly off: boolean
+  readonly savedId: string
+  readonly savedNotEnabled: boolean
+  readonly activeLiveProvider: 'google' | 'openai'
+  readonly chosen: { readonly id: string; readonly label: string }
+  readonly options: readonly { readonly id: string; readonly label: string }[]
+  readonly enabledCount: number
+}
+
+export function resolveLiveVideoModelDisplay(
+  modalitySettings: ModalitySettingsSnapshotDto | null,
+  discoveredCatalog: DiscoveredModalityCatalogDto | null,
+  uiText: PrototypeText,
+  session?: ModalityRoutingBlocksInput['session'],
+  precomputedChannels?: readonly ModalityPickerChannelOption[],
+  precomputedSelection?: ResolvedSlotSelection,
+): ResolvedLiveVideoModelDisplay {
+  const voice = modalitySettings?.voice
+  const liveChannels = precomputedChannels ?? buildModalityPickerChannels('live', modalitySettings, discoveredCatalog, uiText)
+  const liveSelection = precomputedSelection ?? resolveModalitySlotSelection('live', modalitySettings, liveChannels, session)
+  if (liveSelection.execution === 'off') {
+    const closed = { id: '', label: uiText('已关闭') }
+    return {
+      off: true,
+      savedId: '',
+      savedNotEnabled: false,
+      activeLiveProvider: 'google',
+      chosen: closed,
+      options: [closed],
+      enabledCount: 0,
+    }
+  }
+  const activeLiveProvider = resolveEffectiveVoicePersonaProvider(liveSelection) === 'openai' ? 'openai' : 'google'
+  const videoOptions = liveChannels
+    .filter(channel => liveSelection.execution === 'auto' || channel.providerFamily === activeLiveProvider)
+    .flatMap(channel => channel.models.filter(model => supportsLiveVideoInput(channel.channelId, model.id)))
+  const dedupedEnabled = [...new Map(videoOptions.map(m => [m.id, { id: m.id, label: m.label }])).values()]
+  const autoOption = { id: '', label: uiText('自动') }
+  const savedId = voice?.live?.videoModel?.trim() ?? ''
+  if (!savedId) {
+    return {
+      off: false,
+      savedId: '',
+      savedNotEnabled: false,
+      activeLiveProvider,
+      chosen: autoOption,
+      options: [autoOption, ...dedupedEnabled],
+      enabledCount: dedupedEnabled.length,
+    }
+  }
+  const enabledMatch = dedupedEnabled.find(m => m.id.toLowerCase() === savedId.toLowerCase())
+  if (enabledMatch) {
+    return {
+      off: false,
+      savedId,
+      savedNotEnabled: false,
+      activeLiveProvider,
+      chosen: enabledMatch,
+      options: [autoOption, ...dedupedEnabled],
+      enabledCount: dedupedEnabled.length,
+    }
+  }
+  const curatedLabel = [...CURATED_OPENAI_LIVE_MODELS, ...CURATED_GOOGLE_LIVE_MODELS]
+    .find(item => item.id.toLowerCase() === savedId.toLowerCase())?.label ?? savedId
+  const catalogLoaded = discoveredCatalog !== null
+  const fallbackOption = {
+    id: savedId,
+    label: catalogLoaded ? `${curatedLabel} · ${uiText('运行时未启用')}` : curatedLabel,
+  }
+  return {
+    off: false,
+    savedId,
+    savedNotEnabled: catalogLoaded,
+    activeLiveProvider,
+    chosen: fallbackOption,
+    options: [autoOption, fallbackOption, ...dedupedEnabled],
+    enabledCount: dedupedEnabled.length,
+  }
+}
+
 function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFormBlockInput[] {
   const {
     modalitySettings,
@@ -811,6 +914,7 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
     onOpenModalityPicker,
     uiText,
     onOpenVoiceSettings,
+    onSectionChange,
     onUpdateSettings,
     onUpdateProfile,
     onPatchSession,
@@ -1029,8 +1133,10 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
   const liveSelection = resolveModalitySlotSelection('live', modalitySettings, liveChannels, session)
   const liveRows: PrototypeFormRowInput[] = [
     {
-      label: uiText('通话模型'),
-      desc: unsupportedSetting(voice?.live?.preferenceRecognized === false, uiText),
+      label: uiText('纯语音默认模型'),
+      desc: liveSelection.activeChannel?.channelId === 'meta_muse' || liveSelection.execution === 'meta_muse'
+        ? uiText('按连接时长计费，静默也计费。')
+        : unsupportedSetting(voice?.live?.preferenceRecognized === false, uiText),
       isSelect: true,
       value: renderPickerButtonValue(liveSelection, uiText),
       valColor: liveSelection.execution === 'off' ? 'var(--text-tertiary)' : 'var(--text-primary)',
@@ -1042,7 +1148,81 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
   ]
 
   if (liveSelection.execution !== 'off') {
+    const metaLive = liveSelection.activeChannel?.channelId === 'meta_muse' || liveSelection.execution === 'meta_muse'
+    const muse = discoveredCatalog?.channels.find(row => row.channelId === 'meta_muse')
+    if (metaLive || (liveSelection.execution === 'auto' && muse?.hasEnabledApiKey && muse.supportsLiveVoice)) {
+      const model = voice?.live?.metaResponsesModel
+      const targets = [{ id: '', label: uiText('当前会话智能体') }, ...(muse?.metaResponsesModels ?? [])]
+      const selected = targets.find(item => item.id === (model ?? ''))
+      liveRows.push({
+        label: uiText('Meta 语音委派'), isSelect: true, locked: busy,
+        desc: targets.length === 1 && !model
+          ? uiText('在 Meta Muse 渠道启用推理模型后，可选择由 Meta 接手语音任务。')
+          : uiText('选择 Muse 模型后，Meta 使用同一密钥处理对话，模型用量与联网搜索另行计费。'),
+        value: selected?.label ?? model ?? '',
+        click: () => setPopup(popup === 'meta-voice-delegation' ? null : 'meta-voice-delegation'),
+        ddOpen: popup === 'meta-voice-delegation', ddClose: () => setPopup(null),
+        ddOptions: targets.map(target => ({ name: target.label, active: target.id === selected?.id, live: true, click: () => {
+          setPopup(null)
+          onUpdateSettings({ voice: { live: { metaResponsesModel: target.id || null } } })
+        } })),
+      })
+      if (model) liveRows.push({
+        label: uiText('Meta 委派联网搜索'), isSeg: true,
+        segs: segList(['off', 'on'] as const, voice?.live?.metaResponsesWebSearch ? 'on' : 'off', value => {
+          onUpdateSettings({ voice: { live: { metaResponsesWebSearch: value === 'on' } } })
+        }, value => value === 'on' ? uiText('开启') : uiText('关闭')),
+      })
+    }
     const activeLiveProvider = resolveEffectiveVoicePersonaProvider(liveSelection)
+    if (!metaLive) {
+      const videoDisplay = resolveLiveVideoModelDisplay(
+        modalitySettings,
+        discoveredCatalog,
+        uiText,
+        session,
+        liveChannels,
+        liveSelection,
+      )
+      const showManageModelsOption = videoDisplay.savedNotEnabled || (discoveredCatalog !== null && videoDisplay.enabledCount === 0)
+      liveRows.push({
+        label: uiText('实时画面模型'),
+        isSelect: true,
+        value: videoDisplay.chosen.label,
+        valColor: videoDisplay.savedNotEnabled ? 'var(--text-tertiary)' : 'var(--text-primary)',
+        locked: busy,
+        click: () => setPopup(popup === 'live-video-model' ? null : 'live-video-model'),
+        ddOpen: popup === 'live-video-model',
+        ddClose: () => setPopup(null),
+        ddOptions: [
+          ...videoDisplay.options.map(m => ({
+            name: m.label,
+            active: videoDisplay.chosen.id.toLowerCase() === m.id.toLowerCase(),
+            live: true,
+            click: () => {
+              setPopup(null)
+              onUpdateSettings({ voice: { live: { videoModel: m.id || null } } })
+            },
+          })),
+          ...(showManageModelsOption
+            ? [{
+                name: uiText('去「模型与渠道」›'),
+                active: false,
+                click: () => {
+                  setPopup(null)
+                  onSectionChange('exec')
+                },
+              }]
+            : []),
+        ],
+      })
+    }
+    if (!metaLive && (activeLiveProvider === 'openai' || liveSelection.execution === 'auto')) liveRows.push({
+      label: uiText('接话积极度'), isSeg: true,
+      segs: segList(['low','medium','high'] as const, voice?.live?.speechEagerness ?? 'medium', value => {
+        if (value === 'low' || value === 'medium' || value === 'high') onUpdateSettings({ voice: { live: { speechEagerness: value } } })
+      }, value => value === 'low' ? uiText('低') : value === 'high' ? uiText('高') : uiText('中')),
+    })
     const activeLiveVoiceId = activeLiveProvider === 'openai'
       ? (voice?.live?.openaiVoice ?? voice?.textToSpeech.openaiVoice ?? DEFAULT_OPENAI_TTS_VOICE)
       : (voice?.live?.googleVoice ?? voice?.textToSpeech.googleVoice ?? DEFAULT_GOOGLE_TTS_VOICE)
@@ -1058,7 +1238,7 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
       voice?.live?.recordingScope,
       DEFAULT_LIVE_VOICE_RECORDING_SCOPE,
     )
-    liveRows.push(
+    if (!metaLive) liveRows.push(
       buildDynamicVoicePersonaRow({
         popupKey: 'voice-live-active-persona',
         label: uiText('通话音色'),
@@ -1077,6 +1257,8 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
           })
         },
       }),
+    )
+    liveRows.push(
       {
         label: uiText('通话记录展示'),
         isSeg: true,
@@ -1156,7 +1338,8 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
   // 4. Optional Per-Agent / Per-Session Scope Overrides (compact, non-intrusive)
   if (profile || session) {
     const hasActiveOverride = Boolean(
-      (profile?.speechToTextExecution && profile.speechToTextExecution !== 'auto')
+      voiceRouteExecution(session?.metadata, 'stt') || voiceRouteExecution(session?.metadata, 'tts') || voiceRouteExecution(session?.metadata, 'live')
+      || (profile?.speechToTextExecution && profile.speechToTextExecution !== 'auto')
       || (profile?.textToSpeechExecution && profile.textToSpeechExecution !== 'auto')
       || (profile?.liveVoiceExecution && profile.liveVoiceExecution !== 'auto')
       || (session?.metadata?.speechToTextExecution && session.metadata.speechToTextExecution !== 'auto')
@@ -1183,6 +1366,7 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
         { value: 'off', label: '已关闭' },
       ]
       const liveOptions: readonly { value: LiveVoiceExecutionPreference; label: string }[] = [
+        { value: 'meta_muse', label: 'Meta Muse' },
         { value: 'auto', label: '自动跟随会话渠道' },
         { value: 'google', label: '优先 Gemini / Vertex' },
         { value: 'openai', label: '优先 OpenAI' },
@@ -1235,34 +1419,34 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
             popupKey: 'voice-scope-sess-stt',
             label: '当前会话 · 语音识别',
             options: sttTtsOptions,
-            rawValue: session.metadata?.speechToTextExecution,
+            rawValue: voiceRouteExecution(session.metadata, 'stt') ?? session.metadata?.speechToTextExecution,
             normalize: normalizeSpeechToTextExecutionPreference,
             popup,
             setPopup,
             uiText,
-            onChange: (speechToTextExecution) => onPatchSession({ speechToTextExecution }),
+            onChange: (speechToTextExecution) => onPatchSession({ speechToTextExecution, speechToTextRoute: null }),
           }),
           buildScopeOverrideSelectRow({
             popupKey: 'voice-scope-sess-tts',
             label: '当前会话 · 语音朗读',
             options: sttTtsOptions,
-            rawValue: session.metadata?.textToSpeechExecution,
+            rawValue: voiceRouteExecution(session.metadata, 'tts') ?? session.metadata?.textToSpeechExecution,
             normalize: normalizeTextToSpeechExecutionPreference,
             popup,
             setPopup,
             uiText,
-            onChange: (textToSpeechExecution) => onPatchSession({ textToSpeechExecution }),
+            onChange: (textToSpeechExecution) => onPatchSession({ textToSpeechExecution, textToSpeechRoute: null }),
           }),
           buildScopeOverrideSelectRow({
             popupKey: 'voice-scope-sess-live',
             label: '当前会话 · 实时通话',
             options: liveOptions,
-            rawValue: session.metadata?.liveVoiceExecution,
+            rawValue: voiceRouteExecution(session.metadata, 'live') ?? session.metadata?.liveVoiceExecution,
             normalize: normalizeLiveVoiceExecutionPreference,
             popup,
             setPopup,
             uiText,
-            onChange: (liveVoiceExecution) => onPatchSession({ liveVoiceExecution }),
+            onChange: (liveVoiceExecution) => onPatchSession({ liveVoiceExecution, liveVoiceRoute: null }),
           }),
         )
       }

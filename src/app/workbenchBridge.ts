@@ -151,6 +151,7 @@ export async function sendChatMessage(
     modelLabel?: string;
     providerLabel?: string;
     thinkingTier?: ReasoningTier;
+    speedTier?: RendererChatSendRequest['speedTier'];
     astra?: RendererChatSendRequest['astra'];
     toolSurfaceContext?: ToolSurfaceEntryContext;
     historyExclusionContent?: string;
@@ -184,7 +185,7 @@ export async function sendChatMessage(
     ?? options?.historyExclusionContent
     ?? content
   const requestId = uid()
-  const speedTier = readChatModelSpeedTier(useWorkbenchStore.getState().availableModels.find(
+  const speedTier = options.speedTier ?? readChatModelSpeedTier(useWorkbenchStore.getState().availableModels.find(
     model => model.providerId === options.apiProvider && model.modelId === options.model,
   ))
   const requestedToolSurfaceContext = normalizeToolSurfaceEntryContext(options.toolSurfaceContext)

@@ -91,7 +91,7 @@ function inputSummary(inputs: readonly string[], t: PrototypeText) {
   const referenceLabel = t('参考图')
   const labels: Record<string, string> = {
     firstFrame: t('首帧'), lastFrame: t('尾帧'), reference: referenceLabel, sourceImage: t('源图'),
-    markup: t('批注'), mask: t('蒙版'),
+    markup: t('批注'), mask: t('蒙版'), referenceVideo: t('参考视频'), referenceAudio: t('参考音频'), previousVideo: t('续拍原片'),
   }
   const counts = new Map<string, number>()
   for (const input of inputs) {

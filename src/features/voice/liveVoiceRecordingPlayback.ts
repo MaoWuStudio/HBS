@@ -2,6 +2,7 @@
 import {
   DEFAULT_LIVE_VOICE_RECORDING_SCOPE,
   resolveLiveVoiceRecordingScope,
+  type LiveVideoSegmentPreview,
   type LiveVoiceRecordingScope,
   type LiveVoiceRecordingSpanDto,
 } from '@shared/contracts/modalityRouting'
@@ -9,6 +10,7 @@ import {
 export interface LiveVoiceCallRecordingMeta {
   readonly sessionId: string
   readonly callId: string
+  readonly videoSegments?: readonly LiveVideoSegmentPreview[] | undefined
   readonly found: boolean
   readonly hasAudio: boolean
   readonly mimeType: string
@@ -155,6 +157,7 @@ export function registerFreshCallRecording(input: {
     mimeType: input.mimeType || 'audio/webm',
     durationMs: Math.max(0, Math.round(input.durationMs)),
     recordingScope: input.recordingScope,
+    videoSegments: existing?.meta.videoSegments,
     spans: [...input.spans],
   }
   recordingCache.set(key, {
@@ -187,6 +190,20 @@ export function getCachedCallRecordingMeta(
   const entry = recordingCache.get(makeCacheKey(sessionId, callId))
   if (!entry || entry.metaPromise) return null
   return entry.meta
+}
+
+export async function refreshCallVideo(sessionId: string, callId: string) {
+  const key = makeCacheKey(sessionId, callId)
+  const cached = recordingCache.get(key)
+  if (!cached) return probeCallRecordingMetadata(sessionId, callId)
+  if (cached.metaPromise) await cached.metaPromise
+  const result = await window.workbench.loadLiveVoiceRecording({ sessionId, callId, includeAudio: false })
+  const entry = recordingCache.get(key)
+  if (entry && result.ok) {
+    entry.meta = { ...entry.meta, videoSegments: result.videoSegments, found: result.found || entry.meta.found }
+    notifyCacheListeners()
+  }
+  return entry?.meta
 }
 
 export async function probeCallRecordingMetadata(
@@ -234,6 +251,7 @@ export async function probeCallRecordingMetadata(
           result.recordingScope,
           DEFAULT_LIVE_VOICE_RECORDING_SCOPE,
         ),
+        videoSegments: result.videoSegments,
         spans: result.spans ?? [],
       }
     })
@@ -323,6 +341,7 @@ export async function ensureCallRecordingLoaded(
           result.recordingScope,
           DEFAULT_LIVE_VOICE_RECORDING_SCOPE,
         ),
+        videoSegments: result.videoSegments,
         spans: mergedSpans,
       }
       recordingCache.set(key, {

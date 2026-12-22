@@ -69,5 +69,5 @@ export function useComposerSessionPreset(sessionId: string | null, active: boole
     } catch (failure) { if (current.current === startingSession || current.current === target) setError(String(failure)) }
     finally { saving.current = false; if (current.current === startingSession || current.current === target) setBusy(false) }
   }
-  return { profiles, profile, available, busy, error, pick }
+  return { profiles, profile, metadata, available, busy, error, pick }
 }

@@ -28,7 +28,9 @@ export function checkpointVoiceTranscript(sessionId: string, event: TranscriptEv
     return
   }
   if (!event.userText.trim() && !event.autonomous) return
-  const insert = db.prepare('INSERT OR IGNORE INTO voice_pending_transcript VALUES(?,?,?,?,?,?)')
+  const insert = db.prepare(`INSERT INTO voice_pending_transcript VALUES(?,?,?,?,?,?)
+    ON CONFLICT(session,call,turn,role) DO UPDATE SET text=excluded.text
+    WHERE text <> excluded.text`)
   const at = Date.now()
   db.transaction(() => {
     for (const [role, text] of [['user', event.userText], ['assistant', event.assistantText]] as const) {

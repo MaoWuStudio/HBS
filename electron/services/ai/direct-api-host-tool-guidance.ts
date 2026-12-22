@@ -78,9 +78,7 @@ function buildDirectApiToolLoopCommonGuidance(options: DirectApiToolLoopGuidance
   return [
     '[HongBaoShu Native Tool Guidance]',
     ...(budgetGuidance ? [budgetGuidance] : []),
-    'Call only tools present in current schemas or the run_tool_script catalog; never assume unadvertised capabilities.',
-    'Batch independent tool calls together; when a call depends on an earlier result, wait for it instead of guessing arguments.',
-    'Resolve relevant uncertainty with visible tools. Do not claim observations or completion without returned tool evidence; if a repeated call is blocked by the Host, use the earlier result instead of retrying.',
+    'Call only tools present in current schemas or the run_tool_script catalog; never assume unadvertised capabilities. Do not claim observations or completion without returned tool evidence.',
     'Continue until the user request is fully handled when feasible; if blocked, state the blocker and remaining work.',
   ]
 }
@@ -94,14 +92,14 @@ function buildNativeTodoGuidance() {
   ]
 }
 
-function buildToolProgressGuidance() {
+function buildToolProgressGuidance(hasRunToolScript: boolean) {
   return [
     '[HBS Tool Progress Guidance]',
-    'Call once for a single action. Batch independent reads in one turn. When available, use run_tool_script for deterministic pagination, filtering and aggregation. Return evidence and gaps for a new model step when interpretation or quality changes the next action.',
-    'Judge progress from actual tool arguments/results, not announced intentions. completed can include a nonzero exit, failed verification or incomplete results; inspect them before claiming success.',
-    'Reuse successful results unless polling changing state, checking external changes, or repeating by user request.',
-    'Invalid-input tests must actually send invalid arguments. Distinguish local schema rejection from reaching the service; if the schema cannot express the test, use an authorized isolated client/fixture or report it untested.',
-    'Correct the actual error. Observe unknown side effects before retrying, without blind replay; continue independent useful work and honor user stop requests.',
+    [
+      'Batch independent calls in one turn; wait for dependent results instead of guessing arguments.',
+      ...(hasRunToolScript ? ['Use run_tool_script for deterministic pagination, filtering and aggregation.'] : []),
+    ].join(' '),
+    'Judge progress from actual tool arguments/results (inspect nonzero exits or incomplete results before claiming success), reuse prior results unless polling changing state or repeating by user request, and observe unknown side effects before retrying.',
   ]
 }
 
@@ -186,9 +184,7 @@ function buildNativeRunCommandGuidance(
   )
   const guidance = [
     '[HongBaoShu Run Command Guidance]',
-    usesExecCommandWire
-      ? `For ${runCommand} requests, call ${runCommand} directly with an exact cmd and optional schema fields (e.g. workdir, yield_time_ms, login, tty, max_output_tokens). ${transportGuidance}`
-      : `For ${runCommand} requests, call ${runCommand} directly with an exact command and optional schema fields (workdir, timeout, description, run_in_background). ${transportGuidance}`,
+    `For ${runCommand} requests, call ${runCommand} directly with an exact ${usesExecCommandWire ? 'cmd' : 'command'}. ${transportGuidance}`,
     `If ${runCommand} returns a blocked or unavailable status, report that returned status instead of inventing a fallback, exit code, or output.`,
   ]
   if (intent === 'command_gate_probe') {
@@ -283,7 +279,9 @@ export function buildDirectApiToolLoopGuidance(
     guidance.push(...buildNativeTodoGuidance())
   }
   if (guidanceIntent !== 'tool_surface_diagnostic' && hasTools) {
-    guidance.push(...buildToolProgressGuidance())
+    const hasRunToolScript = hasExposedRuntimeTool('run_code')
+      || Boolean(params?.allowedTools?.some((name) => name === 'run_code' || name === 'run_tool_script'))
+    guidance.push(...buildToolProgressGuidance(hasRunToolScript))
   }
   return guidance.join('\n')
 }

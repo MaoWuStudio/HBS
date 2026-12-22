@@ -16,6 +16,7 @@ import {
   buildProviderRequestManifest,
   createIncrementalProviderManifest,
   readProviderToolDeclaration,
+  withWireImageDimensions,
 } from './provider-request-manifest'
 import {
   observeProjectedProviderRequestManifests,
@@ -181,6 +182,13 @@ describe('Provider request prompt estimate manifest', () => {
     expect(changedOptions.wireOptionsHash).not.toBe(first.wireOptionsHash)
     const longLived = manifestFor({ ...body, prompt_cache_options: { ttl: '12h' } })
     expect(longLived.wireOptionsHash).not.toBe(first.wireOptionsHash)
+    const comparison = { comparison_response_id: 'resp_private' }
+    const compared = manifestFor({ ...body, prompt_cache_options: comparison })
+    expect(compared.wireOptionsHash).toBe(first.wireOptionsHash)
+    expect(compared.wireOptionHashes).toEqual(first.wireOptionHashes)
+    expect(manifestFor({ ...body, prompt_cache_options: { ttl: '12h', ...comparison } }).wireOptionsHash)
+      .toBe(longLived.wireOptionsHash)
+    expect(comparison.comparison_response_id).toBe('resp_private')
     expect(longLived.messagesHash).toBe(first.messagesHash)
     expect(JSON.stringify(first)).not.toContain('PRIVATE')
     expect(JSON.stringify(first)).not.toContain('private_option')
@@ -364,6 +372,21 @@ describe('Provider request prompt estimate manifest', () => {
     expect(large.promptTokenEstimate.messageTokens).toBeLessThan(600)
   })
 
+  it('recovers missing dimensions from cloned image blocks without passing through the payload', () => {
+    const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+    const image_url = 'data:image/png;base64,' + data
+    const prepared = withWireImageDimensions({ type: 'input_image', image_url, detail: 'original' }, { width: 1600, height: 896 })
+    const imageTokenEstimator = vi.fn(() => ({ tokens: 2, source: 'provider_documented_rule' as const, confidence: 'upper_bound' as const }))
+    const manifest = buildProviderRequestManifest({
+      protocol: 'openai-responses', operation: 'responses.create', imageTokenEstimator,
+      messages: [{ role: 'user', content: [prepared, { ...prepared }] }],
+    })
+    expect(imageTokenEstimator).toHaveBeenNthCalledWith(1, { detail: 'original', width: 1600, height: 896 })
+    expect(imageTokenEstimator).toHaveBeenNthCalledWith(2, { detail: 'original', width: 1, height: 1 })
+    expect(JSON.stringify(manifest)).not.toContain(data)
+    expect(prepared).toEqual({ type: 'input_image', image_url, detail: 'original' })
+  })
+
   it('preserves Responses input_image detail for Provider/model-aware pricing', () => {
     const imageTokenEstimator = vi.fn(() => ({ tokens: 308, source: 'provider_documented_rule' as const, confidence: 'upper_bound' as const }))
     const manifest = buildProviderRequestManifest({
@@ -502,12 +525,14 @@ describe('sampling request progress', () => {
       const socket = new ProviderReceiveTiming('websocket')
       socket.receive()
       lifecycle.transport('connected', socket)
+      socket.socket = { steerBytes: 5137, steerState: 'accepted', closeCode: 1006 }
       clock.mockReturnValue(500)
       lifecycle.transport('sent')
       lifecycle.close()
       expect(timing.mock.calls.flat()).toEqual([
         { modelTurn: 3, attempt: 2, wire: 1, protocol: 'google-interactions', transport: 'http', firstChunkMs: 55, streamMs: 45 },
-        { modelTurn: 3, attempt: 2, wire: 2, protocol: 'openai-responses', transport: 'websocket', firstChunkMs: 18, streamMs: 0 },
+        { modelTurn: 3, attempt: 2, wire: 2, protocol: 'openai-responses', transport: 'websocket', firstChunkMs: 18, streamMs: 0,
+          steerBytes: 5137, steerState: 'accepted', closeCode: 1006 },
       ])
       expect(emit.mock.calls.map(([step]) => step.status)).toEqual(['sent', 'connected', 'sent', 'connected', 'sent', 'cancelled'])
     } finally { clock.mockRestore() }

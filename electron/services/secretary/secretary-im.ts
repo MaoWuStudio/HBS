@@ -8,11 +8,10 @@ import { readToolCallSourceIcons } from '@shared/runtime/readback/toolCallDispla
 import { readWebCitationsForContent } from '@shared/providers/providerWebCitations'
 import { projectWebSources, type WebSource } from '@shared/runtime/readback/webSources'
 import { RENDERER_MESSAGE_PAGE_SIZE } from '@shared/chat/rendererMessagePage'
-import { collectChatDeliveredArtifacts } from '@shared/chat/chatArtifactDelivery'
+import { projectAttachments, projectSecretaryBody } from './secretary-message-body'
 import { collectChatDeliveredUiArtifacts, type ChatDeliveredUiArtifact } from '@shared/chat/chatUiArtifactDelivery'
 import { readGenUiState, readStoredUiArtifactToolCalls } from '../gen-ui/gen-ui-state-store'
 import { listRendererSessionIndexByIds } from '../persistence/session-index-read-model'
-import { inferPreviewMimeTypeFromPath } from '@shared/workspace/mediaPreview'
 import { projectRendererHistoryMessage } from '../persistence/renderer-message-page-read-model'
 import type { HbsAssistantAttachment, HbsAssistantHistory, HbsAssistantHubEvent, HbsAssistantMessage, HbsAssistantResolvedUiArtifact, HbsAssistantUiArtifactSummary } from '@hongbaoshu/frontend-api/plugin'
 import { readStoredLiveVoiceTurnMetadata, readVoiceDelegatedTurnMetadata } from '@shared/contracts/voiceRouting'
@@ -68,7 +67,6 @@ function decoded(raw?: string | null): unknown {
   if (!raw) return null
   try { return JSON.parse(raw) } catch { return null }
 }
-type HistoryMessage = ReturnType<typeof projectRendererHistoryMessage>
 
 function uiArtifactSummaryText(sessionId: string, item: ChatDeliveredUiArtifact): string {
   try {
@@ -82,20 +80,6 @@ function summarizeUiArtifact(sessionId: string, item: ChatDeliveredUiArtifact): 
   const { artifactId, revision, title, preferredLayout, bridgeProtocol } = item
   return { artifactId, revision, title, preferredLayout, summaryText: uiArtifactSummaryText(sessionId, item),
     ...(bridgeProtocol ? { bridgeProtocol } : {}) }
-}
-
-function projectAttachments(message: HistoryMessage) {
-  const attachments: NonNullable<HbsAssistantMessage['attachments']> = (message.attachments ?? []).map(file => ({
-    type: file.type, name: file.name, mimeType: file.mimeType || inferPreviewMimeTypeFromPath(file.name),
-    size: file.storedFile?.byteLength ?? (file.content ? Buffer.byteLength(file.content, 'base64') : undefined),
-  }))
-  for (const item of collectChatDeliveredArtifacts(message.toolCalls ?? [])) {
-    attachments.push({ type: item.kind === 'image' ? 'image' : 'file', name: item.name,
-      artifactId: item.id, mimeType: item.mimeType ?? inferPreviewMimeTypeFromPath(item.path), size: item.byteLength,
-      kind: item.kind === 'image' || item.kind === 'video' || item.kind === 'audio' ? item.kind : 'file',
-      durationSec: item.durationSec, markers: item.markers, hasPoster: Boolean(item.posterPath) })
-  }
-  return attachments
 }
 
 function webReferences(row: DbMessage, displayed: string) {
@@ -144,11 +128,20 @@ function project(row: DbMessage): HbsAssistantMessage[] {
   if (delegated && row.role === 'user') return []
   const missed = record(metadata) && record(metadata.secretaryReport) && metadata.secretaryReport.kind === 'missed-call'
   const message = projectRendererHistoryMessage(row.sessionId, row)
-  const attachments = projectAttachments(message)
   const uiArtifacts = row.role === 'assistant'
     ? collectChatDeliveredUiArtifacts(message.toolCalls ?? []).map(item => summarizeUiArtifact(row.sessionId, item))
     : []
-  const text = voice || delegated && !delegated.deliverToChat && !attachments.length && !uiArtifacts.length ? '' : row.content
+  const body = projectSecretaryBody(message, !!delegated && !delegated.deliverToChat, !!uiArtifacts.length,
+    !!voice || missed || row.content.startsWith('[未接来电提醒]'))
+  if (!body) {
+    // Text and voice turns can both finish with a card and no body. Keep the
+    // completed assistant ID until projectPage joins cards and drops empty rows.
+    return row.role === 'assistant'
+      ? [{ id: row.id, role: row.role, text: '', at: row.timestamp }]
+      : []
+  }
+  const { attachments } = body
+  const text = voice ? '' : body.text
   return [{ ...webReferences(row, text), id: row.id, role: row.role, text, at: row.timestamp, attachments,
     ...(uiArtifacts.length ? { uiArtifacts } : {}),
     ...(voice ? { call: { id: voice.callId, start: voice.callStartedAt ?? row.timestamp } } : missed || row.content.startsWith('[未接来电提醒]') ? { call: { id: row.id.replace(/^secretary-report:/u,''), start: row.timestamp, missed: true } } : {}) }]

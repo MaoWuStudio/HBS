@@ -12,9 +12,29 @@ import accessibility
 from common import Rejected, content, pixel_region, require, untrusted
 
 
+def patch_limited_size(width, height, edge, grid, budget):
+    # Search in visible pixels. Grid padding counts toward the budget only.
+    ratio = max(width, height) / min(width, height)
+    lo, hi = 1, min(edge, max(width, height))
+    while lo < hi:
+        long = (lo + hi + 1) // 2
+        short = max(1, round(long / ratio))
+        if ((long + grid - 1) // grid) * ((short + grid - 1) // grid) <= budget:
+            lo = long
+        else:
+            hi = long - 1
+    short = max(1, round(lo / ratio))
+    return (lo, short) if width >= height else (short, lo)
+
+
 def encode(image, sizing):
     edge = sizing.get('max_long_edge')
-    if edge:
+    grid, budget = sizing.get('grid_multiple'), sizing.get('max_patches')
+    if edge and grid in (28, 32) and isinstance(budget, int) and budget > 0:
+        target = patch_limited_size(*image.size, edge, grid, budget)
+        if target != image.size:
+            image = image.resize(target, Image.Resampling.LANCZOS)
+    elif edge:
         image.thumbnail((edge, edge), Image.Resampling.LANCZOS)
     output = io.BytesIO()
     image.save(output, 'PNG')

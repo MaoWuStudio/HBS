@@ -7,6 +7,7 @@ import {
   stripGoogleVertexAnthropicModelPrefix,
 } from '@shared/providers/googleVertex'
 import { VERTEX_ANTHROPIC_VERSION } from '../anthropic/vertex-anthropic-endpoint'
+import { claude56Limits } from '@shared/providers/capabilities/anthropic'
 import { createGoogleVertexFetch } from '../auth/google-vertex-auth'
 import { resolveProviderHostFetch } from '../protocol/host-fetch'
 import { createModelCatalogRequestSignal, type ModelCatalogRequestOptions } from './model-catalog-request'
@@ -76,7 +77,8 @@ const CONTEXT_LIMITS = new Map<string, GoogleVertexContextLimit>([
   ['gemini-3.5-transcribe-live', LIVE_CONTEXT_WINDOW],
 ])
 
-export function lookupGoogleVertexContextLimit(modelId: string) {
+export function lookupGoogleVertexContextLimit(modelId: string): GoogleVertexContextLimit | undefined {
+  if (modelId.startsWith('anthropic/')) return claude56Limits(modelId)
   return CONTEXT_LIMITS.get(modelId.trim().replace(/^(?:google|models)\//iu, '').toLowerCase())
 }
 

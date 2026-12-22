@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-import { existsSync } from 'fs'
+import { execFile } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs'
 import path from 'path'
 
 export const APP_ICON_ASSET = 'brand/hongbaoshu-app-icon.png'
@@ -99,4 +100,109 @@ export function applyWindowsWindowBrandDetails(
   // Electron writes it first in a combined call, before the icon is available.
   window.setAppDetails({ appId: options.appId })
   return true
+}
+
+export interface WindowsToastAppIdentityOptions {
+  readonly isPackaged: boolean
+  readonly platform?: NodeJS.Platform
+  readonly appUserModelId: string
+  readonly appDisplayName: string
+  readonly iconSourcePath?: string | null
+  readonly appStorageBaseDir?: string
+  readonly runReg?: (args: readonly string[]) => Promise<{ exitCode: number; stdout: string; stderr: string }>
+}
+
+function defaultRunToastReg(
+  args: readonly string[],
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  const regExe = path.win32.join(
+    process.env.SystemRoot?.trim() || 'C:\\Windows',
+    'System32',
+    'reg.exe',
+  )
+  return new Promise((resolve) => {
+    execFile(
+      regExe,
+      [...args],
+      { windowsHide: true, encoding: 'utf8' },
+      (error, stdout, stderr) => {
+        const rawCode = error && typeof (error as { code?: unknown }).code === 'number'
+          ? (error as { code: number }).code
+          : error ? 1 : 0
+        resolve({
+          exitCode: rawCode,
+          stdout: typeof stdout === 'string' ? stdout : '',
+          stderr: typeof stderr === 'string' ? stderr : '',
+        })
+      },
+    )
+  })
+}
+
+function resolveUnpackedToastIconPath(options: WindowsToastAppIdentityOptions): string | null {
+  const sourcePath = options.iconSourcePath?.trim()
+  if (!sourcePath) return null
+  if (!options.isPackaged) {
+    return existsSync(sourcePath) ? sourcePath : null
+  }
+  const normalizedLower = sourcePath.toLowerCase()
+  if (!normalizedLower.includes('.asar\\') && !normalizedLower.includes('.asar/')) {
+    return existsSync(sourcePath) ? sourcePath : null
+  }
+  const storageRoot = options.appStorageBaseDir?.trim()
+  if (!storageRoot) return null
+  try {
+    const sourceBytes = readFileSync(sourcePath)
+    const targetDir = path.join(storageRoot, 'brand')
+    const targetPath = path.join(targetDir, path.basename(sourcePath) || 'hongbaoshu-app-icon.png')
+    const existingSize = existsSync(targetPath) ? statSync(targetPath).size : -1
+    if (existingSize !== sourceBytes.byteLength) {
+      mkdirSync(targetDir, { recursive: true })
+      writeFileSync(targetPath, sourceBytes)
+    }
+    return targetPath
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Registers per-user `HKCU\Software\Classes\AppUserModelId\<AUMID>` DisplayName and IconUri
+ * so Windows Toast / Notification Center attributes notifications to "鸿宝书" instead of "Electron"
+ * in both unpackaged development runs and portable / installed packaged builds.
+ */
+export async function ensureWindowsToastAppIdentity(
+  options: WindowsToastAppIdentityOptions,
+): Promise<boolean> {
+  if ((options.platform ?? process.platform) !== 'win32') return false
+  const appId = options.appUserModelId.trim()
+  const displayName = options.appDisplayName.trim()
+  if (!appId || !displayName) return false
+
+  const iconUri = resolveUnpackedToastIconPath(options)
+  const regKey = `HKCU\\Software\\Classes\\AppUserModelId\\${appId}`
+  const runReg = options.runReg ?? defaultRunToastReg
+
+  const [existingName, existingIcon] = await Promise.all([
+    runReg(['query', regKey, '/v', 'DisplayName']),
+    iconUri ? runReg(['query', regKey, '/v', 'IconUri']) : Promise.resolve({ exitCode: 0, stdout: '', stderr: '' }),
+  ])
+  if (
+    existingName.exitCode === 0
+    && existingName.stdout.includes(displayName)
+    && (!iconUri || (existingIcon.exitCode === 0 && existingIcon.stdout.includes(iconUri)))
+  ) {
+    return true
+  }
+
+  const operations: (readonly string[])[] = [
+    ['add', regKey, '/v', 'DisplayName', '/t', 'REG_SZ', '/d', displayName, '/f'],
+    ...(iconUri ? [['add', regKey, '/v', 'IconUri', '/t', 'REG_SZ', '/d', iconUri, '/f'] as const] : []),
+  ]
+  let allSucceeded = true
+  for (const args of operations) {
+    const res = await runReg(args)
+    if (res.exitCode !== 0) allSucceeded = false
+  }
+  return allSucceeded
 }

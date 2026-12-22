@@ -2,7 +2,7 @@
 import { useSectionDraft, useSectionDraftRef } from '@/features/configuration/sectionDrafts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ProviderConfigUpdate, ProviderPromptCacheSettings, RendererApiProviderConfig } from '@shared/contracts/providerConfig'
-import { editCatalogSelection, primaryCatalog, projectCatalogSelection } from '@shared/providers/catalogSelection'
+import { primaryCatalog, projectCatalogSelection } from '@shared/providers/catalogSelection'
 import type { ProviderModelPolicy } from '@shared/providers/modelDirectory'
 import { channelCacheControls } from '@shared/providers/promptCacheOptions'
 import { effectiveOpenAIChatCacheTtl } from '@shared/providers/openaiPromptCacheTtl'
@@ -53,8 +53,10 @@ function editConfig(provider: string, config: RendererApiProviderConfig, name: s
     protocolAdapterId: config.protocolAdapterIdUnavailable ? null : config.protocolAdapterId ?? '',
     openaiPromptCacheTtl: config.openaiPromptCacheTtl ?? '30m',
     openaiChatPromptCacheTtl: effectiveOpenAIChatCacheTtl(config),
+    metaPromptCacheRetention: config.metaPromptCacheRetention ?? 'default',
     openaiPromptCacheRetention: config.openaiPromptCacheRetention ?? 'default',
     anthropicPromptCacheTtl: config.anthropicPromptCacheTtl ?? '5m',
+    anthropicThinkingTitles: config.anthropicThinkingTitles === true,
     kimiPromptCacheTtl: config.kimiPromptCacheTtl ?? '5m',
     kimiChatPromptCacheTtl: config.kimiChatPromptCacheTtl ?? '5m',
     kimiMessagesPromptCacheTtl: config.kimiMessagesPromptCacheTtl ?? '5m',
@@ -215,7 +217,7 @@ export function useProviderChannelManager(options: {
     [catalog, options.models])
   const selection = !explicitList ? selectedPolicy.selection : undefined
   const selectionFor = (next: string[]) => selection
-    ? { policy: { ...selectedPolicy, selection: editCatalogSelection(selection, projection.generated, enabledIds, next) } }
+    ? { policy: { ...selectedPolicy, selection: projection.edit(enabledIds, next) } }
     : { allowlist: next, allowlistMode: 'explicit' as const }
   const projection = useMemo(() => projectCatalogSelection(provider, candidates, selectedPolicy, direct, saved.defaultModel),
     [provider, candidates, selectedPolicy, direct, saved.defaultModel])
@@ -323,8 +325,7 @@ export function useProviderChannelManager(options: {
       : { ...draft, policy: selectedPolicy }
     const { allowlist, allowlistMode } = applied
     const policy = fresh && draft.importedModel && applied.policy.selection ? {
-      ...applied.policy, selection: editCatalogSelection(applied.policy.selection, projection.generated, enabledIds,
-        [...enabledIds, draft.importedModel]),
+      ...applied.policy, selection: projection.edit(enabledIds, [...enabledIds, draft.importedModel], applied.policy.selection),
     } : applied.policy
     const modelSelectionChanged = allowlistMode !== previous.allowlistMode
       || JSON.stringify(allowlist) !== JSON.stringify(previous.allowlist)
@@ -346,6 +347,8 @@ export function useProviderChannelManager(options: {
     }
     const update: ProviderConfigUpdate = {
       ...cacheChanges,
+      ...(id === 'anthropic' && draft.anthropicThinkingTitles !== previous.anthropicThinkingTitles
+        ? { anthropicThinkingTitles: draft.anthropicThinkingTitles } : {}),
       provider: id, displayName: name,
       ...(draft.customIcon !== previous.customIcon ? { customIcon: draft.customIcon } : {}),
       ...(endpointUnavailable ? {} : { baseUrl: url }), authType: oauth ? 'oauth' : 'api_key',

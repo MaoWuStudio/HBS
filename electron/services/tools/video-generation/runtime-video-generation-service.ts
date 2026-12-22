@@ -13,6 +13,7 @@ import type { VideoInvocationOptions } from './video-execution'
 import { generateTrackedMedia, type GenerationHooks } from './tracked-media-generation'
 import { resolveVideoRoute } from './video-routing'
 import { receiveGeneratedFile, type VideoMedia } from './video-storage'
+import { videoInputs } from './video-inputs'
 import { requestVideo } from './video-transport'
 import { VideoGenerationError } from './video-lifecycle'
 
@@ -60,6 +61,11 @@ export async function withGeneratedVideo<T>(args: VideoArgs, files: Record<strin
     merged[key] = value
   }
   const params = { ...videoParameters(merged, model) }
+  if (channelId === 'meta_muse') {
+    params.durationSec ??= 10
+    params.aspectRatio ??= '16:9'
+    params.resolution ??= '720p'
+  }
   if (local) {
     const resolution = generationValue(local.resolution, typeof params.resolution === 'string' ? params.resolution : undefined, local.locked)
     if (resolution) params.resolution = resolution
@@ -69,6 +75,7 @@ export async function withGeneratedVideo<T>(args: VideoArgs, files: Record<strin
   const recorded = { ...params }
   if (google) delete recorded.fps
   if (google === 'omni') delete recorded.generateAudio
+  if (channelId === 'meta_muse') recorded.generateAudio = true
   if ((channelId === 'volcengine' || google === 'omni') && typeof params.resolution === 'string') {
     recorded.resolution = params.resolution.toLowerCase()
   }
@@ -90,12 +97,9 @@ export async function generateVideoArtifact(
   signal: AbortSignal, readOnly: boolean, options: VideoInvocationOptions = {},
 ) {
   signal.throwIfAborted()
-  const references = args.referenceImagePaths ?? []
-  if (!Array.isArray(references)) throw new VideoGenerationError('video_invalid_media', '无效的参考图。')
   return generateTrackedMedia({
     kind: 'video', output: args.saveToPath,
-    inputs: { firstFrame: args.firstFramePath, lastFrame: args.lastFramePath,
-      ...Object.fromEntries(references.map((p, i) => ['reference' + i, p])) },
+    inputs: videoInputs(args),
     resolve: resolveVideoRoute, generate: withGeneratedVideo,
   }, args, sessionId, context, authority, signal, readOnly, options)
 }

@@ -3,6 +3,7 @@ import { ipcMain, type BrowserWindow } from 'electron'
 import { CHAT_TURN_CONTROL_CHANNEL, parseChatTurnControlRequest, type ChatTurnControlResult } from '@shared/chat/chatTurnControl'
 import { currentChatTurnControlService, projectImmediateQueueImages } from '../../../services/harness/chat/chat-turn-control-service'
 import { currentChatGoalController } from '../../../services/harness/chat/chat-goal-controller'
+import { verifyRendererChatTurnImages } from '../../../services/chat/dispatch/chat-user-turn-admission'
 import { assertHostPinnedMainFrame, type HostPinnedAppLocation } from '../../runtime/host-pinned-app-trust'
 
 export function registerChatTurnControlHandler(
@@ -18,6 +19,10 @@ export function registerChatTurnControlHandler(
       await loadRuntime()
       const service = currentChatTurnControlService()
       if (!service) return { ok: false, error: 'chat_turn_control_unavailable' }
+      if ((request.type === 'enqueue' || request.type === 'goal_create') && request.send?.userTurn.attachments?.length) {
+        const invalidImage = await verifyRendererChatTurnImages(request.send.userTurn.attachments)
+        if (invalidImage) return invalidImage
+      }
       if (request.type === 'preferences') return { ok: true, defaultMode: service.preferences(request.defaultMode) }
       if (request.type === 'read') return { ok: true, snapshot: service.read(request.sessionId) }
       if (request.type === 'goal_create' || request.type === 'goal_action') {

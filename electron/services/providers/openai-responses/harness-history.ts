@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { compatibleImageDetail } from '@shared/runtime/context/providerImagePolicy'
+import { withWireImageDimensions } from '../protocol/provider-request-manifest'
 import { resolveMainArkWebSearch } from '../capabilities/main-context-capability-registry'
 import { clientVideoItem } from './astra-media'
 import {
@@ -354,16 +356,16 @@ function projectPortableContent(
         integrationError(path, 'image URL must be credential-free HTTPS.')
       }
       budget.urlCount += 1
-      inputContent.push({ type: 'input_image', image_url: url, detail: part.detail ?? 'auto' })
+      inputContent.push(withWireImageDimensions({ type: 'input_image' as const, image_url: url, detail: part.detail ?? 'auto' }, part))
       continue
     }
     const image = projectHarnessImage(part, `${path}[${index}]`, budget.provider)
     images.push(image)
-    inputContent.push(Object.freeze({
+    inputContent.push(withWireImageDimensions(Object.freeze({
       type: 'input_image' as const,
       image_url: runtimePromptImageDataUrl(image),
-      detail: budget.legacyCodex ? 'auto' : image.detail === 'original' && !usesOpenAIResponsesFormat(budget.provider) ? 'high' as const : image.detail,
-    }))
+      detail: budget.legacyCodex ? 'auto' : compatibleImageDetail(image.detail, usesOpenAIResponsesFormat(budget.provider)),
+    }), image))
   }
   budget.images.push(...images)
   return Object.freeze({
@@ -740,10 +742,13 @@ export function projectHarnessModelRequestToResponses(
     ) {
       integrationError('trailingUserInstruction', 'expected a non-empty string.')
     }
-    history.push(userResponsesInputEntry(Object.freeze([Object.freeze({
+    const suffix = Object.freeze([Object.freeze({
       type: 'input_text' as const,
       text: request.trailingUserInstruction,
-    })])))
+    })])
+    if (request.internalCompactionInstruction && (scope?.provider === 'openai' || scope?.provider === 'openai-codex')) {
+      history.push({ kind: 'responses_input', item: { role: 'developer', content: [...suffix] } })
+    } else history.push(userResponsesInputEntry(suffix))
   }
   if (!options?.allowEmptyHistory && history.length === 0) {
     integrationError('messages', 'xAI Responses request history is empty.')

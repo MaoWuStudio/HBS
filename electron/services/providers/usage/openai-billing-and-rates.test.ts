@@ -117,6 +117,18 @@ describe('official OpenAI costs adapter', () => {
   const page = (data: unknown[], next_page: string | null = null) => ({ object: 'page', data, has_more: next_page !== null, next_page })
   const response = (payload: unknown) => new Response(JSON.stringify(payload))
 
+  it('separates full list totals from actual input and cache charges across pages', async () => {
+    const line = (token_type: string, value: number, price: number) =>
+      ({ ...result(value), token_type, list_amount: { value: price, currency: 'usd' } })
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(response(page([bucket(0, [line('input', 0.1, 0.2), { ...result(2, 'eur'), list_amount: null }])], 'next')))
+      .mockResolvedValueOnce(response(page([bucket(1, [line('input_cache_write_30m', 0.2, 0.3),
+        line('input_cache_write_12h', 0.3, 0.4), { ...result(1, 'eur'), list_amount: { currency: 'eur', value: 2 } }])])))
+    expect((await readOpenAICosts(transport, { adminKey: 'test' }, now)).costs?.amounts).toEqual([
+      { currency: 'EUR', amount: '3' }, { currency: 'USD', amount: '0.6', listAmount: '0.9' },
+    ])
+  })
+
   it('reads all pages for the selected scope and adds decimals without converting costs into balances', async () => {
     const transport = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(response(page([bucket(0, [result(0.1), result(1e-8, 'eur')])], 'next / cursor')))

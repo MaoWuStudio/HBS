@@ -206,6 +206,10 @@ export type BrowserWorkbenchPrimitiveAction =
   | 'handle_dialog'
   | 'snapshot'
   | 'screenshot'
+  | 'record_start'
+  | 'record_checkpoint'
+  | 'record_stop'
+  | 'record_clip'
   | 'double_click'
   | 'wait'
   | 'scroll'
@@ -238,7 +242,34 @@ export interface BrowserWorkbenchScrollOptions {
   y?: number
 }
 
-export interface BrowserWorkbenchActionRequest {
+export interface BrowserRecordingOptions {
+  durationMs?: number
+  maxDurationMs?: number
+  quality?: 'low' | 'medium' | 'high'
+  audio?: 'none' | 'tab'
+  muteOutput?: boolean
+}
+
+export type BrowserRecordingResult = { status: 'recording'; maxDurationMs: number } | {
+  status: 'completed'
+  attachmentId: string
+  attachmentUri: string
+  name: string
+  mimeType: string
+  byteLength: number
+  sha256: string
+  durationMs: number
+  width: number
+  height: number
+  fps: number
+  hasAudio: boolean
+  audioCapture: 'captured' | 'silent_stripped' | 'disabled' | 'unavailable'
+  recordingActive?: boolean
+  segmentIndex?: number
+  autoFinalized?: boolean
+}
+
+export interface BrowserWorkbenchActionRequest extends BrowserRecordingOptions {
   /** Automation never resolves the UI's active tab implicitly. */
   tabId?: string
   locator?: BrowserWorkbenchLocator
@@ -305,6 +336,7 @@ export interface BrowserWorkbenchActionFeedbackTarget {
 }
 
 export interface BrowserWorkbenchActionResult {
+  recording?: BrowserRecordingResult
   tabId?: string
   documentRevision?: number
   /** An interrupted action may already have affected the page and must not be replayed. */

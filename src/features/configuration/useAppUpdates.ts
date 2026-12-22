@@ -8,6 +8,7 @@ import {
   type AppUpdateSnapshotDto,
 } from '@shared/app/appUpdates'
 import type { PrototypeText } from '@/i18n/usePrototypeText'
+import { formatBytes } from '@/features/files/components/fileViewerFormatting'
 import { useWorkbenchStore } from '@/store'
 
 import { createConfigurationReadCache } from './configurationReadCache'
@@ -152,6 +153,7 @@ export function useAppUpdateShellSignals(
   uiText: PrototypeText,
 ): void {
   const notifiedVersionRef = useRef<string | null>(null)
+  const fallbackVersionRef = useRef<string | null>(null)
   const notice = useRef<(() => void) | null>(null)
   const uiTextRef = useRef(uiText)
   uiTextRef.current = uiText
@@ -175,6 +177,13 @@ export function useAppUpdateShellSignals(
 
   useEffect(() => {
     const state = updates.state
+    if (state?.transfer === 'fallback' && state.availableVersion && fallbackVersionRef.current !== state.availableVersion) {
+      fallbackVersionRef.current = state.availableVersion
+      useWorkbenchStore.getState().addToast({
+        type: 'info',
+        message: uiTextRef.current('增量不可用，已转为完整下载'),
+      })
+    }
     if (state?.status !== 'downloaded' || (updates.shutdown && updates.shutdown.phase !== 'idle')) {
       if (notice.current) {
         const store = useWorkbenchStore.getState()
@@ -228,6 +237,20 @@ export function shutdownWaitCopy(shutdown: AppShutdownSnapshot, uiText: Prototyp
   return { title, note }
 }
 
+export function updateTransferNote(state: AppUpdateSnapshotDto, text: PrototypeText) {
+  const { progress, transfer } = state
+  if (transfer === 'cached') return text('已复用本地安装包')
+  const mode = transfer === 'differential' ? text('增量下载')
+    : transfer === 'fallback' ? text('增量不可用，已转为完整下载')
+      : transfer === 'full' ? text('完整下载') : undefined
+  const bytes = progress && progress.totalBytes > 0
+    ? state.status === 'downloading' && !state.preparing
+      ? formatBytes(progress.transferredBytes) + ' / ' + formatBytes(progress.totalBytes)
+      : formatBytes(progress.transferredBytes)
+    : undefined
+  return [mode, bytes].filter(Boolean).join(' · ') || undefined
+}
+
 function projectActivityBarUpdateValues(
   state: AppUpdateSnapshotDto | null,
   menuOpen: boolean,
@@ -249,7 +272,8 @@ function projectActivityBarUpdateValues(
   const version = state.availableVersion ?? ''
   if (state.status === 'available' || state.status === 'downloading') {
     const percent = downloadPercent(state)
-    const title = version ? uiText('正在下载 {{version}}', { version }) : uiText('正在下载更新')
+    const title = state.preparing ? uiText('正在准备更新…')
+      : version ? uiText('正在下载 {{version}}', { version }) : uiText('正在下载更新')
     const tooltip = percent === undefined ? title : version
       ? uiText('正在下载 {{version}} · {{percent}}%', { version, percent: String(percent) })
       : uiText('正在下载更新 · {{percent}}%', { percent: String(percent) })
@@ -262,6 +286,7 @@ function projectActivityBarUpdateValues(
       updAria: tooltip,
       updTooltip: tooltip,
       updTitle: title,
+      updNote: updateTransferNote(state, uiText),
       updColor: 'var(--text-secondary)',
       updBtnBg: menuOpen ? 'var(--selected)' : 'transparent',
     }
@@ -277,6 +302,7 @@ function projectActivityBarUpdateValues(
       updReady: true,
       updAria: tooltip,
       updTooltip: tooltip,
+      updNote: updateTransferNote(state, uiText),
       updTitle: version
         ? uiText('{{version}} 已就绪', { version })
         : uiText('更新已就绪'),
@@ -290,7 +316,7 @@ function projectActivityBarUpdateValues(
 
 export function downloadPercent(state: AppUpdateSnapshotDto) {
   const { progress } = state
-  if (state.status !== 'downloading' || !progress || !Number.isFinite(progress.percent) || !(progress.totalBytes > 0)) return undefined
+  if (state.status !== 'downloading' || state.preparing || !progress || !Number.isFinite(progress.percent) || !(progress.totalBytes > 0)) return undefined
   return clampUpdatePercent(progress.percent)
 }
 

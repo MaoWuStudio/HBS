@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { createProviderStreamAttempt } from '../protocol/provider-stream-attempt'
 import { googleErrorAfterOutput } from './protocol-error'
 import { cacheCounterEvidence, emitNativeRuntimeObservation } from '../diagnostics/native-runtime-observer'
+import { recordGeminiCacheReceipt } from './cache-receipt'
 import {
   cloneFrozenJsonValue,
   isJsonObject,
@@ -22,7 +23,7 @@ import { prepareProviderImageWireRequest } from '../assets/provider-image-reques
 import { createProviderContinuation } from '../protocol/provider-continuation'
 import { isRetryableTransportConnectionError, withProviderRequestFailure } from '../protocol/provider-request-failure'
 import { buildProviderRequestManifest, createIncrementalProviderManifest } from '../protocol/provider-request-manifest'
-import { hasProviderRequestManifestObserver, providerTransportProgress, publishProviderRequestManifest } from '../protocol/provider-request-manifest-observer'
+import { observeServiceTier, hasProviderRequestManifestObserver, providerTransportProgress, publishProviderRequestManifest } from '../protocol/provider-request-manifest-observer'
 import { projectGoogleVisitedSources, projectGoogleWebCitations } from '../protocol/provider-web-citations'
 import {
   DEFAULT_GOOGLE_GENERATE_CONTENT_MODEL,
@@ -129,6 +130,7 @@ export function createGoogleGenerateContentHarnessModel(
         Boolean(request.hostedTools?.some((tool) => tool.capability === 'web.search')),
       )
       let serverToolObserved = false
+      let recordInterruptedUsage: (() => void) | undefined
       const recording = {
         sessionId: request.sessionId,
         turnId: request.turnId,
@@ -150,12 +152,14 @@ export function createGoogleGenerateContentHarnessModel(
         let rememberArgumentStreamRejection = false
         const prepareWire = async () => {
           cachedUris.clear()
+          const start = performance.now()
           const resolved = await resolveGoogleHarnessRequestFiles(request, media)
+          const filePreparationMs = Math.round(performance.now() - start)
           const projectWire = (candidate: HarnessModelRequest, turnContextIndex?: number) => createGoogleGenerateContentWireRequest(
             config, applyResolvedGoogleFiles(candidate, request, resolved),
             { streaming: config.requestMode !== 'non_streaming', disableStreamFunctionCallArguments, turnContextIndex },
           )
-          return { wire: projectWire(request), projectWire }
+          return { wire: projectWire(request), projectWire, filePreparationMs }
         }
         let prepared: Awaited<ReturnType<typeof prepareWire>>
         try {
@@ -425,6 +429,14 @@ export function createGoogleGenerateContentHarnessModel(
         }
 
         let activeContinuationToken: string | undefined
+        const startedAt = Date.now()
+        recordInterruptedUsage = () => {
+          const partial = usage.event(false, false)
+          if (partial) recordGeminiCacheReceipt(request, config, model, {
+            protocol: 'google-generate-content', startedAt, mode: 'full', final: false,
+            writesDisabled: wireRequest.cacheControl?.mode === 'OFF', usage: partial.usage,
+          })
+        }
         const seenContinuationTokens = new Set<string>()
         let settledFinal = false
         while (true) {
@@ -435,15 +447,18 @@ export function createGoogleGenerateContentHarnessModel(
           // Only previous hops have settled if transport fails during this continuation.
           const settledUsage = activeContinuationToken ? usage.event(settledFinal, false) : null
 
+          observeServiceTier(request.cacheHint, 'wire', hopWireRequest, vertexSharedRequestType)
           const inference = { signal: controller.signal, recording, vertexSharedRequestType,
             onTransportProgress: providerTransportProgress(request.cacheHint) }
           try {
             if (config.requestMode === 'non_streaming') {
               const response = await transport.generateContent(hopWireRequest, inference)
+              observeServiceTier(request.cacheHint, 'receipt', response)
               for (const event of consumeChunk(response, hop)) yield event
             } else {
               const stream = transport.streamGenerateContent(hopWireRequest, inference)
               for await (const rawChunk of attempt.watch(stream)) {
+                observeServiceTier(request.cacheHint, 'receipt', rawChunk)
                 for (const event of consumeChunk(rawChunk, hop)) yield event
               }
             }
@@ -540,7 +555,15 @@ export function createGoogleGenerateContentHarnessModel(
         }
 
         const finalUsage = usage.event(settledFinal, false)
-        if (finalUsage) yield finalUsage
+        recordInterruptedUsage = undefined
+        if (finalUsage) {
+          recordGeminiCacheReceipt(request, config, model, {
+            protocol: 'google-generate-content', startedAt, mode: 'full',
+            writesDisabled: wireRequest.cacheControl?.mode === 'OFF', usage: finalUsage.usage, final: settledFinal,
+            failed: Boolean(promptBlockReason || (lastFinishReason && BLOCKED_FINISH_REASONS.has(lastFinishReason))),
+          })
+          yield finalUsage
+        }
 
         const outputFiltered = !promptBlockReason && lastFinishReason !== undefined
           && ['SAFETY', 'IMAGE_SAFETY', 'RECITATION', 'IMAGE_RECITATION'].includes(lastFinishReason)
@@ -744,6 +767,9 @@ export function createGoogleGenerateContentHarnessModel(
         yield attempt.failure(transportError(error, Boolean(request.hostedTools?.length), config), serverToolObserved || hosted.hasActivity)
       } finally {
         attempt.dispose()
+        // Preserve observed counters on cancellation, even if the consumer
+        // stopped reading the generator. Never settle a second usage event.
+        try { recordInterruptedUsage?.() } catch { /* Diagnostics only. */ }
       }
     },
   })

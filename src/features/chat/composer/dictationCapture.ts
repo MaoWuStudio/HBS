@@ -141,7 +141,7 @@ export function startDictationCapture(input: {
       return
     }
     callId = started.callId
-    provider = started.provider
+    provider = started.provider === 'meta_muse' ? undefined : started.provider
     model = started.model
     for (const chunk of pending.splice(0)) push(chunk)
   }

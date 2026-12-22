@@ -17,6 +17,44 @@ vi.mock('./liveVoiceController', () => ({
 }))
 vi.mock('./speechPlayback', () => ({ toggleReplySpeech: ports.tts }))
 
+describe('muted live voice transport', () => {
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  it.each([false, true])('sends only zeroed samples when silenceWhileMuted=%s', async silenceWhileMuted => {
+    const { startLivePcmMicStream } = await import('./liveAudioBridge')
+    const track = { enabled: true, stop: vi.fn() }
+    const stream = { getAudioTracks: () => [track], getTracks: () => [track] }
+    vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => stream } })
+    const node = () => ({ connect: vi.fn(), disconnect: vi.fn(), gain: { value: 1 } })
+    type Samples = { inputBuffer: { getChannelData: () => Float32Array } }
+    const processor = { ...node(), onaudioprocess: null as ((event: Samples) => void) | null }
+    vi.stubGlobal('AudioContext', class {
+      state = 'running'
+      sampleRate = 48000
+      destination = {}
+      createGain = node
+      createMediaStreamSource = node
+      createScriptProcessor = () => processor
+      close = async () => {}
+    })
+    const onChunk = vi.fn()
+    const mic = await startLivePcmMicStream({ targetSampleRate: 24000, silenceWhileMuted, onChunk })
+    const capture = () => processor.onaudioprocess?.({
+      inputBuffer: { getChannelData: () => new Float32Array(2048).fill(0.75) },
+    })
+    try {
+      mic.setMuted(true)
+      expect(track.enabled).toBe(false)
+      capture()
+      if (silenceWhileMuted) expect(onChunk).toHaveBeenCalledWith(Buffer.alloc(2048).toString('base64'), 24000)
+      else expect(onChunk).not.toHaveBeenCalled()
+      mic.setMuted(false)
+      capture()
+      expect(onChunk.mock.lastCall?.[0]).not.toBe(Buffer.alloc(2048).toString('base64'))
+    } finally { await mic.stop() }
+  })
+})
+
 describe('dictation review coalescing and cancellation', () => {
   afterEach(() => { vi.unstubAllGlobals() })
 

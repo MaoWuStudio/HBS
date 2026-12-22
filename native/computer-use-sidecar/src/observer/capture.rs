@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use image::{
-    ImageBuffer, Rgba,
-    imageops::{FilterType, resize},
-};
+use libwebp_sys as webp;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -33,7 +29,7 @@ use windows::Win32::System::WinRT::Direct3D11::{
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::core::Interface;
 
-use crate::protocol::ObserveSurface;
+use crate::protocol::{ObserveSurface, TargetSizingSpec};
 use crate::win32::{
     OwnedPopupWindow, RectPx, VirtualDesktopMetrics, get_extended_frame_bounds,
     get_window_raw_rect, hwnd_from_isize, window_exists,
@@ -41,10 +37,16 @@ use crate::win32::{
 
 const WGC_FRAME_BUDGET: Duration = Duration::from_millis(200);
 const WGC_RESIZE_FRAME_BUDGET: Duration = Duration::from_millis(90);
+const WGC_SATURATED_REFRESH_BUDGET: Duration = Duration::from_millis(40);
 const WGC_FAST_POLL_SLICE: Duration = Duration::from_millis(1);
 const WGC_SLOW_POLL_SLICE: Duration = Duration::from_millis(5);
+const WGC_POOL_BUFFER_COUNT: u32 = 2;
 const MAX_POPUP_CANVAS_SPAN_PX: i32 = 5120;
 pub const PERSISTENT_WGC_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn pool_was_saturated(drained: usize, resized: bool) -> bool {
+    !resized && drained >= WGC_POOL_BUFFER_COUNT as usize
+}
 
 pub struct SharedD3dDevice {
     device: ID3D11Device,
@@ -120,6 +122,101 @@ fn capture_via_wgc(d3d: &SharedD3dDevice, hwnd: isize) -> Result<BgraFrame, Stri
             .CreateForWindow(hwnd_from_isize(hwnd))
             .map_err(|e| format!("CreateForWindow: {e}"))?
     };
+    capture_item(d3d, item)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CaptureTarget {
+    Window(isize),
+    Monitor(isize),
+}
+
+impl CaptureTarget {
+    fn alive(self) -> bool {
+        match self {
+            Self::Window(hwnd) => window_exists(hwnd),
+            Self::Monitor(handle) => crate::win32::monitor::displays()
+                .iter()
+                .any(|m| m.handle.0 as isize == handle),
+        }
+    }
+}
+
+pub(super) fn capture_monitor(
+    d3d: &SharedD3dDevice,
+    pool: &mut Option<PersistentWgcCapture>,
+    handle: windows::Win32::Graphics::Gdi::HMONITOR,
+) -> Result<BgraFrame, String> {
+    capture_pooled(d3d, pool, CaptureTarget::Monitor(handle.0 as isize))
+}
+
+fn capture_pooled(
+    d3d: &SharedD3dDevice,
+    pool: &mut Option<PersistentWgcCapture>,
+    target: CaptureTarget,
+) -> Result<BgraFrame, String> {
+    reuse_or_start(
+        pool,
+        |s| s.target == target,
+        |s| s.capture_or_refresh(d3d),
+        || PersistentWgcCapture::start(d3d, target),
+    )
+}
+
+fn reuse_or_start<T, F>(
+    pool: &mut Option<T>,
+    matches: impl FnOnce(&T) -> bool,
+    refresh: impl FnOnce(&mut T) -> Result<F, String>,
+    start: impl FnOnce() -> Result<(T, F), String>,
+) -> Result<F, String> {
+    if let Some(session) = pool.as_mut() {
+        if matches(session) {
+            if let Ok(frame) = refresh(session) {
+                return Ok(frame);
+            }
+        }
+    }
+    // Drop the old session and staging texture before allocating replacements.
+    *pool = None;
+    let (session, frame) = start()?;
+    *pool = Some(session);
+    Ok(frame)
+}
+
+#[test]
+fn monitor_sessions_reuse_switch_and_release_on_failure() {
+    use std::rc::Rc;
+    let first = Rc::new(CaptureTarget::Monitor(9));
+    let mut slot = Some(first.clone());
+    let read = |s: &mut Rc<CaptureTarget>| Ok(**s);
+    let result = reuse_or_start(
+        &mut slot,
+        |s| **s == CaptureTarget::Monitor(9),
+        read,
+        || panic!("cold start"),
+    );
+    assert_eq!(result.unwrap(), *first);
+    let next = CaptureTarget::Window(9);
+    reuse_or_start(
+        &mut slot,
+        |s| **s == next,
+        read,
+        || {
+            assert_eq!(Rc::strong_count(&first), 1);
+            Ok((Rc::new(next), next))
+        },
+    )
+    .unwrap();
+    let failed: Result<(), String> = reuse_or_start(
+        &mut slot,
+        |_| true,
+        |_| Err("closed".into()),
+        || Err("offline".into()),
+    );
+    assert!(failed.is_err() && slot.is_none());
+}
+
+fn capture_item(d3d: &SharedD3dDevice, item: GraphicsCaptureItem) -> Result<BgraFrame, String> {
     let size: SizeInt32 = item.Size().map_err(|e| format!("item.Size: {e}"))?;
     if size.Width <= 0 || size.Height <= 0 {
         return Err("WGC item has zero size".to_string());
@@ -221,12 +318,12 @@ fn readback_wgc_frame(
     )
 }
 
-/// Reusable live WGC session bound to the currently controlled `hwnd` so consecutive
+/// Reusable live WGC session bound to the currently controlled target so consecutive
 /// pixel observations read the latest DWM frame in ~1–3ms instead of paying 15–45ms
 /// session startup overhead per call. Closed automatically on `turn_ended`, window switch,
 /// idle timeout, or worker shutdown.
 pub struct PersistentWgcCapture {
-    hwnd: isize,
+    pub(super) target: CaptureTarget,
     item: GraphicsCaptureItem,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
@@ -237,7 +334,10 @@ pub struct PersistentWgcCapture {
 }
 
 impl PersistentWgcCapture {
-    fn start(d3d: &SharedD3dDevice, hwnd: isize) -> Result<(Self, BgraFrame), String> {
+    pub(super) fn start(
+        d3d: &SharedD3dDevice,
+        target: CaptureTarget,
+    ) -> Result<(Self, BgraFrame), String> {
         if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
             return Err("WGC not supported".to_string());
         }
@@ -245,9 +345,12 @@ impl PersistentWgcCapture {
             windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
                 .map_err(|e| format!("IGraphicsCaptureItemInterop factory: {e}"))?;
         let item: GraphicsCaptureItem = unsafe {
-            interop
-                .CreateForWindow(hwnd_from_isize(hwnd))
-                .map_err(|e| format!("CreateForWindow: {e}"))?
+            match target {
+                CaptureTarget::Window(hwnd) => interop.CreateForWindow(hwnd_from_isize(hwnd)),
+                CaptureTarget::Monitor(handle) => interop
+                    .CreateForMonitor(windows::Win32::Graphics::Gdi::HMONITOR(handle as *mut _)),
+            }
+            .map_err(|e| format!("WGC capture item: {e}"))?
         };
         let size: SizeInt32 = item.Size().map_err(|e| format!("item.Size: {e}"))?;
         if size.Width <= 0 || size.Height <= 0 {
@@ -257,7 +360,7 @@ impl PersistentWgcCapture {
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &d3d.winrt_device,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
+            WGC_POOL_BUFFER_COUNT as i32,
             size,
         )
         .map_err(|e| format!("CreateFreeThreaded: {e}"))?;
@@ -307,7 +410,7 @@ impl PersistentWgcCapture {
         match read_res {
             Ok(initial) => {
                 let sess = Self {
-                    hwnd,
+                    target,
                     item,
                     pool,
                     session,
@@ -326,8 +429,50 @@ impl PersistentWgcCapture {
         }
     }
 
-    fn capture_or_refresh(&mut self, d3d: &SharedD3dDevice) -> Result<BgraFrame, String> {
-        if !window_exists(self.hwnd) {
+    /// Release queued pre-settle surfaces, including a saturated two-buffer pool.
+    pub(super) fn flush_pending(&self) {
+        while let Ok(frame) = self.pool.TryGetNextFrame() {
+            let _ = frame.Close();
+        }
+    }
+
+    pub(super) fn poll_post_frame(
+        &mut self,
+        d3d: &SharedD3dDevice,
+        earliest: i64,
+    ) -> Result<Option<BgraFrame>, String> {
+        let mut newest = None;
+        while let Ok(frame) = self.pool.TryGetNextFrame() {
+            if let Some(old) = newest.replace(frame) {
+                let _ = old.Close();
+            }
+        }
+        let Some(frame) = newest else { return Ok(None) };
+        if !frame
+            .SystemRelativeTime()
+            .is_ok_and(|t| t.Duration >= earliest)
+        {
+            let _ = frame.Close();
+            return Ok(None);
+        }
+        let res = readback_wgc_frame(d3d, &mut self.staging_cache, &frame);
+        let _ = frame.Close();
+        let image = res?;
+        if (image.width, image.height)
+            != (self.pool_size.Width as u32, self.pool_size.Height as u32)
+        {
+            return Err("Capture target resized".into());
+        }
+        self.last_used = Instant::now();
+        self.last_frame = image.clone();
+        Ok(Some(image))
+    }
+
+    pub(super) fn capture_or_refresh(
+        &mut self,
+        d3d: &SharedD3dDevice,
+    ) -> Result<BgraFrame, String> {
+        if !self.target.alive() {
             return Err("Target window closed".to_string());
         }
         let cur_size = self
@@ -345,7 +490,7 @@ impl PersistentWgcCapture {
                 .Recreate(
                     &d3d.winrt_device,
                     DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                    2,
+                    WGC_POOL_BUFFER_COUNT as i32,
                     cur_size,
                 )
                 .map_err(|e| format!("Direct3D11CaptureFramePool::Recreate: {e}"))?;
@@ -354,10 +499,45 @@ impl PersistentWgcCapture {
         }
 
         // Drain all queued frames to always pick the freshest composited DWM surface
+        let mut drained = 0usize;
         let mut newest = None;
         while let Ok(f) = self.pool.TryGetNextFrame() {
+            drained += 1;
             if let Some(older) = newest.replace(f) {
                 let _ = older.Close();
+            }
+        }
+
+        if pool_was_saturated(drained, resized) {
+            // A full 2-buffer WinRT pool stops accepting newer DWM frames until freed.
+            // Release all buffers now and briefly poll for the live post-action frame.
+            if let Some(stale) = newest.take() {
+                let read_res = readback_wgc_frame(d3d, &mut self.staging_cache, &stale);
+                let _ = stale.Close();
+                let fallback = read_res?;
+                let deadline = Instant::now() + WGC_SATURATED_REFRESH_BUDGET;
+                while Instant::now() < deadline {
+                    std::thread::sleep(WGC_FAST_POLL_SLICE);
+                    while let Ok(f) = self.pool.TryGetNextFrame() {
+                        if let Some(older) = newest.replace(f) {
+                            let _ = older.Close();
+                        }
+                    }
+                    if newest.is_some() {
+                        break;
+                    }
+                }
+                if let Some(fresh) = newest {
+                    let res = readback_wgc_frame(d3d, &mut self.staging_cache, &fresh);
+                    let _ = fresh.Close();
+                    let bgra = res?;
+                    self.last_frame = bgra.clone();
+                    self.last_used = Instant::now();
+                    return Ok(bgra);
+                }
+                self.last_frame = fallback.clone();
+                self.last_used = Instant::now();
+                return Ok(fallback);
             }
         }
 
@@ -398,7 +578,7 @@ impl PersistentWgcCapture {
     }
 
     pub fn is_idle(&self, max_idle: Duration) -> bool {
-        self.last_used.elapsed() >= max_idle || !window_exists(self.hwnd)
+        self.last_used.elapsed() >= max_idle || !self.target.alive()
     }
 }
 
@@ -609,17 +789,7 @@ pub fn capture_single_window_bgra_with_pool(
     }
     if let Some(ref d3d) = *d3d_slot {
         if use_persistent_pool {
-            if wgc_slot.as_ref().is_some_and(|s| s.hwnd != hwnd) {
-                *wgc_slot = None;
-            }
-            if let Some(ref mut sess) = *wgc_slot {
-                if let Ok(frame) = sess.capture_or_refresh(d3d) {
-                    return Ok(frame);
-                }
-                *wgc_slot = None;
-            }
-            if let Ok((sess, frame)) = PersistentWgcCapture::start(d3d, hwnd) {
-                *wgc_slot = Some(sess);
+            if let Ok(frame) = capture_pooled(d3d, wgc_slot, CaptureTarget::Window(hwnd)) {
                 return Ok(frame);
             }
         } else if let Ok(frame) = capture_via_wgc(d3d, hwnd) {
@@ -695,16 +865,11 @@ fn scale_bgra_if_dpi_virtualized(frame: BgraFrame, expected_bounds: RectPx) -> B
     // DPI-virtualized (System / Unaware) windows capture at logical size (< physical bounds)
     // with matching aspect ratio; stretch to physical bounds so 0..1000 coordinates stay exact.
     if scale_x > 1.04 && (scale_x - scale_y).abs() <= 0.06 {
-        if let Some(src_buf) = ImageBuffer::<Rgba<u8>, &[u8]>::from_raw(
-            frame.width,
-            frame.height,
-            frame.pixels.as_slice(),
-        ) {
-            let resized = resize(&src_buf, ew, eh, FilterType::Triangle);
+        if let Ok(pixels) = resample_pixels::<false>(&frame, ew, eh) {
             return BgraFrame {
                 width: ew,
                 height: eh,
-                pixels: resized.into_raw(),
+                pixels,
             };
         }
     }
@@ -899,8 +1064,8 @@ pub fn crop_bgra_subrect(
 /// Encodes a `BgraFrame` into Base64 lossy `image/webp` in a single pass with proportional sizing.
 pub fn encode_bgra_to_webp_base64(
     frame: &BgraFrame,
-    max_long_edge: u32,
-    grid_multiple: Option<u32>,
+    default_edge: u32,
+    sizing: Option<&TargetSizingSpec>,
     quality: f32,
 ) -> Result<(String, u32, u32), String> {
     if frame.width == 0 || frame.height == 0 {
@@ -909,87 +1074,108 @@ pub fn encode_bgra_to_webp_base64(
     let (target_w, target_h) = compute_target_dimensions(
         frame.width,
         frame.height,
-        max_long_edge.max(64),
-        grid_multiple,
+        sizing.map_or(default_edge, |s| s.max_long_edge).max(64),
+        sizing.and_then(|s| s.grid_multiple),
+        sizing.and_then(|s| s.max_patches),
     );
 
-    // Combined 2x2 box-filter decimation + BGRA->RGBA swizzle when shrinking >= 2x (e.g. 1440p/4K -> 1024px)
-    let (img_w, img_h, pixels, is_bgra) = if frame.width >= target_w.saturating_mul(2)
-        && frame.height >= target_h.saturating_mul(2)
-        && frame.width >= 4
-        && frame.height >= 4
+    // Reject dimensions outside the encoder ABI before allocating the output grid.
+    if target_w.max(target_h) > webp::WEBP_MAX_DIMENSION as u32 {
+        return Err("Invalid WebP dimensions".into());
+    }
+    let rgba = resample_pixels::<true>(frame, target_w, target_h)?;
+    let encoded = encode_rgba_webp(&rgba, target_w, target_h, quality.clamp(50.0, 95.0))?;
+    Ok((encoded, target_w, target_h))
+}
+
+// Q12 leaves room for the full two-axis weighted sum and rounding in u32.
+const UNIT: u32 = 1 << 12;
+
+fn sample_axis(src: u32, dst: u32) -> impl Iterator<Item = (usize, usize, u32)> {
+    (0..dst).map(move |i| {
+        // Map pixel centres and clamp both edges, including single-pixel axes.
+        let centre = (2 * i as u128 + 1) * src as u128 * UNIT as u128;
+        let pos = ((centre / dst as u128) as u64).saturating_sub(UNIT as u64) / 2;
+        let lo = (pos / UNIT as u64) as usize;
+        (lo, (lo + 1).min(src as usize - 1), pos as u32 % UNIT)
+    })
+}
+
+fn resample_pixels<const SWAP_RB: bool>(
+    frame: &BgraFrame,
+    w: u32,
+    h: u32,
+) -> Result<Vec<u8>, String> {
+    let invalid = "Invalid BGRA frame layout";
+    let size = |w: u32, h: u32| {
+        (w as usize)
+            .checked_mul(h as usize)?
+            .checked_mul(4)
+            .filter(|&n| n > 0 && n <= isize::MAX as usize)
+    };
+    if size(frame.width, frame.height) != Some(frame.pixels.len()) {
+        return Err(invalid.into());
+    }
+    let len = size(w, h).ok_or(invalid)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(len).map_err(|_| invalid)?;
+    let channels = if SWAP_RB { [2, 1, 0, 3] } else { [0, 1, 2, 3] };
+    if (w, h) == (frame.width, frame.height) {
+        for p in frame.pixels.chunks_exact(4) {
+            out.extend(channels.map(|c| p[c]));
+        }
+        return Ok(out);
+    }
+
+    // At exactly 2x the bilinear footprint already averages a 2x2 box.
+    let half;
+    let src = if frame.width / 2 >= w
+        && frame.height / 2 >= h
+        && (frame.width / 2 > w || frame.height / 2 > h)
     {
-        let hw = (frame.width / 2) as usize;
-        let hh = (frame.height / 2) as usize;
-        let src_stride = (frame.width as usize) * 4;
-        let mut half_rgba = vec![0u8; hw * hh * 4];
-        for y in 0..hh {
-            let row0 = (y * 2) * src_stride;
-            let row1 = row0 + src_stride;
-            let dst_row = y * hw * 4;
-            for x in 0..hw {
-                let p00 = row0 + (x * 2) * 4;
-                let p10 = p00 + 4;
-                let p01 = row1 + (x * 2) * 4;
-                let p11 = p01 + 4;
-                let d = dst_row + x * 4;
-                let b = (frame.pixels[p00] as u16
-                    + frame.pixels[p10] as u16
-                    + frame.pixels[p01] as u16
-                    + frame.pixels[p11] as u16
-                    + 2)
-                    >> 2;
-                let g = (frame.pixels[p00 + 1] as u16
-                    + frame.pixels[p10 + 1] as u16
-                    + frame.pixels[p01 + 1] as u16
-                    + frame.pixels[p11 + 1] as u16
-                    + 2)
-                    >> 2;
-                let r = (frame.pixels[p00 + 2] as u16
-                    + frame.pixels[p10 + 2] as u16
-                    + frame.pixels[p01 + 2] as u16
-                    + frame.pixels[p11 + 2] as u16
-                    + 2)
-                    >> 2;
-                let a = (frame.pixels[p00 + 3] as u16
-                    + frame.pixels[p10 + 3] as u16
-                    + frame.pixels[p01 + 3] as u16
-                    + frame.pixels[p11 + 3] as u16
-                    + 2)
-                    >> 2;
-                half_rgba[d] = r as u8;
-                half_rgba[d + 1] = g as u8;
-                half_rgba[d + 2] = b as u8;
-                half_rgba[d + 3] = a as u8;
+        let width = frame.width / 2;
+        let height = frame.height / 2;
+        let stride = frame.width as usize * 4;
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(width as usize * height as usize * 4)
+            .map_err(|_| invalid)?;
+        for rows in frame.pixels.chunks_exact(stride * 2) {
+            let (a, b) = rows.split_at(stride);
+            for (a, b) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
+                for c in 0..4 {
+                    let sum = a[c] as u16 + a[c + 4] as u16 + b[c] as u16 + b[c + 4] as u16;
+                    pixels.push(((sum + 2) >> 2) as u8);
+                }
             }
         }
-        (hw as u32, hh as u32, Cow::Owned(half_rgba), false)
+        half = BgraFrame {
+            width,
+            height,
+            pixels,
+        };
+        &half
     } else {
-        (
-            frame.width,
-            frame.height,
-            Cow::Borrowed(frame.pixels.as_slice()),
-            true,
-        )
+        frame
     };
 
-    // Triangle resampling treats R and B identically. Borrow the capture and
-    // swizzle only the output pixels when a smaller image is requested.
-    let img = ImageBuffer::<Rgba<u8>, _>::from_raw(img_w, img_h, pixels)
-        .ok_or_else(|| "Failed to construct RGBA ImageBuffer".to_string())?;
-    let mut raw_rgba = if target_w != img_w || target_h != img_h {
-        resize(&img, target_w, target_h, FilterType::Triangle).into_raw()
-    } else {
-        img.into_raw().into_owned()
-    };
-    if is_bgra {
-        for pixel in raw_rgba.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
+    let mut cols = Vec::new();
+    cols.try_reserve_exact(w as usize).map_err(|_| invalid)?;
+    cols.extend(sample_axis(src.width, w));
+    let stride = src.width as usize * 4;
+    for (y0, y1, dy) in sample_axis(src.height, h) {
+        let top = &src.pixels[y0 * stride..(y0 + 1) * stride];
+        let bottom = &src.pixels[y1 * stride..(y1 + 1) * stride];
+        for &(x0, x1, dx) in &cols {
+            out.extend(channels.map(|c| {
+                let blend =
+                    |row: &[u8]| row[4 * x0 + c] as u32 * (UNIT - dx) + row[4 * x1 + c] as u32 * dx;
+                let sum = blend(top) * (UNIT - dy) + blend(bottom) * dy;
+                ((sum + UNIT * UNIT / 2) >> 24) as u8
+            }));
         }
     }
-    let (out_w, out_h) = (target_w, target_h);
-    let encoded = encode_rgba_webp(&raw_rgba, out_w, out_h, quality.clamp(50.0, 95.0))?;
-    Ok((encoded, out_w, out_h))
+    Ok(out)
 }
 
 fn encode_rgba_webp(rgba: &[u8], width: u32, height: u32, quality: f32) -> Result<String, String> {
@@ -999,32 +1185,73 @@ fn encode_rgba_webp(rgba: &[u8], width: u32, height: u32, quality: f32) -> Resul
     let stride = width.checked_mul(4).ok_or(invalid)?;
     if width == 0
         || height == 0
+        || width.max(height) > webp::WEBP_MAX_DIMENSION
         || (stride as usize).checked_mul(height as usize) != Some(rgba.len())
     {
         return Err(invalid.into());
     }
 
-    struct Output(*mut u8);
-    impl Drop for Output {
+    // SAFETY: The C initializers receive writable storage including zeroed padding.
+    let mut config = std::mem::MaybeUninit::zeroed();
+    if unsafe { webp::WebPConfigInit(config.as_mut_ptr()) } == 0 {
+        return Err("WebP config initialization failed".into());
+    }
+    let mut config = unsafe { config.assume_init() };
+    config.quality = quality;
+    config.method = 1;
+    // SAFETY: WebPConfigInit initialized the configuration.
+    if !quality.is_finite() || unsafe { webp::WebPValidateConfig(&config) } == 0 {
+        return Err("Invalid WebP configuration".into());
+    }
+
+    struct Encoder {
+        picture: webp::WebPPicture,
+        writer: webp::WebPMemoryWriter,
+    }
+    impl Drop for Encoder {
         fn drop(&mut self) {
-            if !self.0.is_null() {
-                // SAFETY: WebPEncodeRGBA transfers one libwebp allocation to this owner.
-                unsafe { libwebp_sys::WebPFree(self.0.cast()) }
+            // SAFETY: Both initialized structures own their allocations even on failure.
+            unsafe {
+                webp::WebPPictureFree(&mut self.picture);
+                webp::WebPMemoryWriterClear(&mut self.writer);
             }
         }
     }
-    let mut output = Output(std::ptr::null_mut());
-    // SAFETY: The complete, tightly packed RGBA rows were checked above.
-    // The encoder reads them synchronously and writes to a valid pointer slot.
-    let len = unsafe {
-        libwebp_sys::WebPEncodeRGBA(rgba.as_ptr(), width, height, stride, quality, &mut output.0)
-    };
-    if len == 0 || len > isize::MAX as usize || output.0.is_null() {
-        return Err("WebP encoding failed".into());
+    extern "C" fn write(data: *const u8, len: usize, picture: *const webp::WebPPicture) -> i32 {
+        // SAFETY: Called only by WebPEncode with its encoded chunk and our live writer.
+        unsafe { webp::WebPMemoryWrite(data, len, picture) }
     }
-    // SAFETY: libwebp returned this many initialized bytes. The output owner
-    // stays alive until base64 encoding has finished reading them.
-    let bytes = unsafe { std::slice::from_raw_parts(output.0, len) };
+    let mut picture = std::mem::MaybeUninit::zeroed();
+    // SAFETY: Only use the picture after successful initialization.
+    if unsafe { webp::WebPPictureInit(picture.as_mut_ptr()) } == 0 {
+        return Err("WebP picture initialization failed".into());
+    }
+    let picture = unsafe { picture.assume_init() };
+    // SAFETY: Zero is valid for the writer's pointer, size and padding fields.
+    let mut writer = unsafe { std::mem::zeroed() };
+    unsafe { webp::WebPMemoryWriterInit(&mut writer) };
+    let mut encoder = Encoder { picture, writer };
+    let picture = &mut encoder.picture;
+    picture.use_argb = 1;
+    picture.width = width;
+    picture.height = height;
+    picture.writer = Some(write);
+    picture.custom_ptr = std::ptr::addr_of_mut!(encoder.writer).cast();
+    // SAFETY: All RGBA rows are checked above. The writer stays at a stable
+    // address throughout the synchronous import and encoding calls.
+    unsafe {
+        if webp::WebPPictureImportRGBA(picture, rgba.as_ptr(), stride) == 0
+            || webp::WebPEncode(&config, picture) == 0
+        {
+            return Err("WebP encoding failed".into());
+        }
+    }
+    let webp::WebPMemoryWriter { mem, size, .. } = encoder.writer;
+    if size == 0 || size > isize::MAX as usize || mem.is_null() {
+        return Err("Invalid WebP output".into());
+    }
+    // SAFETY: The writer owns these initialized bytes until the guard drops.
+    let bytes = unsafe { std::slice::from_raw_parts(mem, size) };
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
@@ -1033,6 +1260,7 @@ fn compute_target_dimensions(
     src_h: u32,
     max_long_edge: u32,
     grid_multiple: Option<u32>,
+    max_patches: Option<u32>,
 ) -> (u32, u32) {
     let long_edge = src_w.max(src_h);
     let scale = if long_edge > max_long_edge {
@@ -1045,15 +1273,43 @@ fn compute_target_dimensions(
 
     if let Some(grid) = grid_multiple.filter(|&g| g == 28 || g == 32) {
         if w >= grid * 4 && h >= grid * 4 && scale < 1.0 {
-            let snap = |v: u32| ((v + grid / 2) / grid).max(1) * grid;
-            let sw = snap(w).min(max_long_edge);
-            let sh = snap(h).min(max_long_edge);
+            let snap = |v: u32| {
+                let grid = grid as u64;
+                (((v as u64 + grid / 2) / grid) * grid).min(max_long_edge as u64) as u32
+            };
+            let sw = snap(w);
+            let sh = snap(h);
             // Keep aspect distortion strictly below 2.5% so normalized coordinates remain accurate
             let orig_ratio = (src_w as f64) / (src_h as f64);
             let new_ratio = (sw as f64) / (sh as f64);
             if ((new_ratio - orig_ratio) / orig_ratio).abs() <= 0.025 {
                 w = sw;
                 h = sh;
+            }
+        }
+        if let Some(limit) = max_patches.filter(|&n| n > 0) {
+            let fits = |a: u32, b: u32| {
+                u64::from(a.div_ceil(grid)) * u64::from(b.div_ceil(grid)) <= u64::from(limit)
+            };
+            if !fits(w, h) {
+                // Keep actual sent pixels aligned with the coordinate anchor. Account
+                // for padding, but don't draw it or resample the screenshot twice.
+                let ratio = long_edge as f64 / src_w.min(src_h) as f64;
+                let short = |edge: u32| (edge as f64 / ratio).round_ties_even().max(1.0) as u32;
+                let (mut lo, mut hi) = (1, long_edge.min(max_long_edge));
+                while lo < hi {
+                    let mid = lo + (hi - lo).div_ceil(2);
+                    if fits(mid, short(mid)) {
+                        lo = mid;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                return if src_w >= src_h {
+                    (lo, short(lo))
+                } else {
+                    (short(lo), lo)
+                };
             }
         }
     }
@@ -1129,48 +1385,105 @@ mod encoding_tests {
             pixels,
         };
         // Offsets [0, 1, 2, 3] in each 2x2 block have a rounded mean of 2.
-        let half = ImageBuffer::from_fn(128, 64, |x, y| Rgba([y as u8 + 2, 102, x as u8 + 2, 255]));
         for (w, h) in [(128, 64), (64, 32)] {
-            let rgba = if w == half.width() {
-                half.clone()
-            } else {
-                resize(&half, w, h, FilterType::Triangle)
-            };
-            let expected = encode_rgba_webp(rgba.as_raw(), w, h, 76.0).unwrap();
-            let (encoded, out_w, out_h) =
-                encode_bgra_to_webp_base64(&frame, w, None, 76.0).unwrap();
-            assert_eq!((out_w, out_h), (w, h));
-            assert_eq!(encoded, expected);
+            let scale = 128 / w;
+            let rgba = resample_pixels::<true>(&frame, w, h).unwrap();
+            for (i, px) in rgba.chunks_exact(4).enumerate() {
+                let mean = |n: u32| (n * scale + scale / 2 + 2) as u8;
+                assert_eq!(px, [mean(i as u32 / w), 102, mean(i as u32 % w), 255]);
+            }
+            let expected = encode_rgba_webp(&rgba, w, h, 76.0).unwrap();
+            assert_eq!(
+                encode_bgra_to_webp_base64(&frame, w, None, 76.0).unwrap(),
+                (expected, w, h)
+            );
         }
     }
 
     #[test]
-    fn resizing_borrowed_bgra_preserves_the_original_rgba_webp_and_dimensions() {
-        let (width, height) = (128, 96);
-        let frame = BgraFrame {
-            width,
-            height,
-            pixels: (0..width * height * 4)
-                .map(|i| ((i * 37 + i / 5) % 251) as u8)
-                .collect(),
+    fn resampling_checks_layout_and_blends_all_channels() {
+        let mut frame = BgraFrame {
+            width: 3,
+            height: 1,
+            pixels: vec![0, 20, 40, 60, 100, 120, 140, 160, 200, 220, 240, 252],
         };
-        for edge in [96, 128] {
-            let (w, h) = compute_target_dimensions(width, height, edge, None);
-            let mut bytes = frame.pixels.clone();
-            for pixel in bytes.chunks_exact_mut(4) {
-                pixel.swap(0, 2);
-            }
-            let original = ImageBuffer::<Rgba<u8>, _>::from_raw(width, height, bytes).unwrap();
-            let pixels = if (w, h) == (width, height) {
-                original
-            } else {
-                resize(&original, w, h, FilterType::Triangle)
-            };
-            let expected = encode_rgba_webp(pixels.as_raw(), w, h, 76.0).unwrap();
+        assert_eq!(
+            resample_pixels::<true>(&frame, 3, 1).unwrap(),
+            [40, 20, 0, 60, 140, 120, 100, 160, 240, 220, 200, 252]
+        );
+        assert_eq!(
+            resample_pixels::<true>(&frame, 2, 1).unwrap(),
+            [65, 45, 25, 85, 215, 195, 175, 229]
+        );
+        assert!(resample_pixels::<true>(&frame, 1, 0).is_err());
+        assert!(encode_rgba_webp(&frame.pixels, 3, 1, f32::NAN).is_err());
+        frame.pixels.pop();
+        assert!(encode_bgra_to_webp_base64(&frame, 64, None, 76.0).is_err());
+    }
+
+    #[test]
+    fn invalid_dimensions_fail_before_grid_allocation_or_ffi_import() {
+        let frame = BgraFrame {
+            width: u32::MAX,
+            height: u32::MAX,
+            pixels: vec![],
+        };
+        let mut spec = desktop_sizing();
+        spec.max_long_edge = u32::MAX - 1;
+        assert!(encode_bgra_to_webp_base64(&frame, 1600, Some(&spec), 76.0).is_err());
+        spec.max_long_edge = 1600;
+        assert!(encode_bgra_to_webp_base64(&frame, 1600, Some(&spec), 76.0).is_err());
+        let width = webp::WEBP_MAX_DIMENSION as u32 + 1;
+        let pixels = vec![0; width as usize * 4];
+        assert!(encode_rgba_webp(&pixels, width, 1, 76.0).is_err());
+    }
+
+    fn desktop_sizing() -> TargetSizingSpec {
+        serde_json::from_str(r#"{"max_long_edge":1600,"grid_multiple":32}"#).unwrap()
+    }
+
+    #[test]
+    fn padded_patch_budget_prevents_server_rescaling_in_either_orientation() {
+        for (w, h, expected) in [
+            (3840, 2160, (1456, 819)),
+            (1075, 1520, (924, 1307)),
+            (2048, 2048, (1092, 1092)),
+            (640, 480, (640, 480)),
+        ] {
             assert_eq!(
-                encode_bgra_to_webp_base64(&frame, edge, None, 76.0).unwrap(),
-                (expected, w, h)
+                compute_target_dimensions(w, h, 1568, Some(28), Some(1568)),
+                expected
             );
+        }
+        assert_eq!(
+            compute_target_dimensions(3840, 2160, 1568, Some(28), None),
+            (1568, 896)
+        );
+    }
+
+    #[test]
+    fn desktop_frames_snap_to_grid_and_encode_valid_webp() {
+        for (width, height) in [(2560, 1440), (1920, 1080)] {
+            let frame = BgraFrame {
+                width,
+                height,
+                pixels: [13, 57, 199, 127].repeat((width * height) as usize),
+            };
+            let (w, h) = compute_target_dimensions(width, height, 1600, Some(32), None);
+            assert_eq!((w, h), (1600, 896));
+            let rgba = resample_pixels::<true>(&frame, w, h).unwrap();
+            assert_eq!(rgba, [199, 57, 13, 127].repeat((w * h) as usize));
+            let (encoded, ow, oh) =
+                encode_bgra_to_webp_base64(&frame, 1600, Some(&desktop_sizing()), 76.0).unwrap();
+            assert_eq!((ow, oh), (w, h));
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap();
+            let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::WebP)
+                .unwrap()
+                .into_rgba8();
+            assert_eq!(decoded.dimensions(), (w, h));
+            assert_eq!(decoded[(w / 2, h / 2)][3], 127);
         }
     }
 }
@@ -1347,5 +1660,19 @@ fn draw_rect_border_bgra(frame: &mut BgraFrame, x1: i32, y1: i32, x2: i32, y2: i
     for y in y1..y2 {
         set_px_bgra(frame, x1, y, bgra);
         set_px_bgra(frame, (x2 - 1).max(x1), y, bgra);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saturated_wgc_pool_triggers_live_refresh_unless_resized() {
+        assert!(!pool_was_saturated(0, false));
+        assert!(!pool_was_saturated(1, false));
+        assert!(pool_was_saturated(2, false));
+        assert!(pool_was_saturated(3, false));
+        assert!(!pool_was_saturated(2, true));
     }
 }

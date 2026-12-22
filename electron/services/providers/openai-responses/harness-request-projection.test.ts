@@ -413,6 +413,13 @@ describe('Responses raw HarnessModel request projection', () => {
     expect(compactInput.at(-1)).toEqual({ role: 'user', content: [{ type: 'input_text', text: 'Create the continuation summary.' }] })
     expect(compact.instructions).toBe(normal.instructions)
     expect(compact.tools).toEqual(normal.tools)
+    const config = createTestProviderConfig({ provider: 'openai', model: 'gpt-5' })
+    const request = { ...prefix, modelId: 'gpt-5', trailingUserInstruction: 'Built-in summary' }
+    const builtIn = createResponsesHarnessModelRequest(config, modelRequest({ ...request, internalCompactionInstruction: true }))
+    const custom = createResponsesHarnessModelRequest(config, modelRequest(request))
+    expect(builtIn.input.slice(0, -1)).toEqual(custom.input.slice(0, -1))
+    expect(builtIn.input.at(-1)).toMatchObject({ role: 'developer' })
+    expect(custom.input.at(-1)).toMatchObject({ role: 'user' })
   })
 
   it('keeps ordered external contexts at the tail when history has no user message', () => {
@@ -455,6 +462,26 @@ describe('Responses raw HarnessModel request projection', () => {
     const after = project([...sampled, result('slow')])
     expect(JSON.stringify(after.slice(0, before.length))).toBe(JSON.stringify(before))
     expect(after.slice(before.length)).toEqual([{ type: 'function_call_output', call_id: 'slow', output: [{ type: 'input_text', text: 'slow' }] }])
+  })
+
+  it('preserves explicit original on TokenHub Responses for both uploads and tool results', () => {
+    const model = 'hy4'
+    const config = createTestProviderConfig({ provider: 'tencent_hunyuan', baseUrl: 'https://tokenhub.tencentmaas.com/v1', model })
+    const call = createTestToolCall('image', 'inspect', {})
+    const original = { ...image, detail: 'original' as const }
+    const wire = createResponsesHarnessModelRequest(config, modelRequest({
+      modelId: model,
+      messages: [
+        { role: 'user', content: [original] },
+        { role: 'assistant', content: [], toolCalls: [call] },
+        { ...createTestToolResultMessage(call, 'Done'), content: [original] },
+      ],
+    }))
+    expect(wire.input).toMatchObject([
+      { role: 'user', content: [{ type: 'input_image', detail: 'original' }] },
+      { type: 'function_call' },
+      { type: 'function_call_output', output: [{ type: 'input_image', detail: 'original' }] },
+    ])
   })
 
   it('projects strictly paired tool history with ordered text outputs and deferred images', () => {

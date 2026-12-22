@@ -47,7 +47,7 @@ import { resolveAppStorageBaseDir, resolveAppStorageBaseDirAsync } from './app-s
 import { openChatStoredFile, retainChatStoredBytes } from './chat-stored-file'
 import { resolveDatabasePath } from './database/app-database'
 import { HbsHarnessStorage } from './database/hbs-harness-storage'
-import { needsWorkbenchMigration } from './database/workbench-schema'
+import { ensureWorkbenchSchema, needsWorkbenchMigration } from './database/workbench-schema'
 import { ExpiringLruCache } from './expiring-lru-cache'
 import {
   hardenOwnerOnlySecretFile,
@@ -587,6 +587,22 @@ describe('offline workbench maintenance', () => {
     } finally { await reopened.handle.close() }
     await expect(restoreWorkbench(backup, source)).rejects.toThrow('destination_exists')
     await expect(backupWorkbench(source, path.join(source, 'ui-bundles', 'backup'))).rejects.toThrow('inside_source')
+  })
+
+  it('checks session recording references and original digests through backup and restore', async () => {
+    const file = await retainChatStoredBytes(Buffer.from('test recording'), new AbortController().signal, 'video')
+    const db = new Database(filename(source))
+    try {
+      ensureWorkbenchSchema(db)
+      db.prepare('INSERT INTO session_recordings(session_id, attachment_id, stored_file) VALUES (?, ?, ?)')
+        .run('release-fixture', 'recording-' + 'a'.repeat(32), JSON.stringify(file))
+    } finally { db.close() }
+    expect((await backupWorkbench(source, backup)).issues).toEqual([])
+    expect((await restoreWorkbench(backup, restored)).issues).toEqual([])
+    const original = path.join(restored, 'chat-original-files', file.id)
+    fs.writeFileSync(original, Buffer.alloc(file.byteLength))
+    expect(checkWorkbench(restored).issues).toEqual([{ sessionId: 'release-fixture', issue: 'session_recording_invalid' }])
+    expect(checkWorkbench(source).issues).toEqual([])
   })
 
   it('retains broken originals without granting them a fresh identity or losing healthy attachments', async () => {

@@ -5,7 +5,7 @@ import { GENERATE_IMAGE_TOOL_NAME } from '@shared/contracts/modalityRouting'
 import type { ToolCall } from '@shared/chat/workbenchMessageProtocol'
 import type { RuntimeCapabilityChainItem } from '@shared/runtime/capabilities/runtimeCapabilityChatChain'
 import type { ActivityTimelineItem } from '@/features/chat/activity/chatRenderParts'
-import { describeToolActivity, describeToolProgress, extractStreamingToolArguments, readStreamingToolArguments, isRunningToolCall, type ToolActivityKind, type Translator } from '@/features/chat/message-list/toolCallPresentation'
+import { browserRecordingReceipt, describeToolActivity, describeToolProgress, extractStreamingToolArguments, isRecordingActionCall, readStreamingToolArguments, isRunningToolCall, type ToolActivityKind, type Translator } from '@/features/chat/message-list/toolCallPresentation'
 import {
   describeRuntimeCapabilityShortLine,
   getRuntimeCapabilityItemState, getRuntimeShortLineKind,
@@ -43,6 +43,7 @@ export type ActivityRunSummary = {
 export type ActivityStepDescriptor = {
   call: ToolCall
   kind: ActivityRunKind
+  mediaKind?: 'video' | 'clip' | 'audio'
   target: string
   /** 目标是一个能点名的具体对象（某个文件、某条命令），而不是工具名兜底。 */
   concrete: boolean
@@ -154,7 +155,7 @@ export function describePendingToolTitle(
   t: Translator,
 ): { title: string; mono?: string; hasSpecificTitle: boolean } {
   const call = step.call
-  if (step.kind === 'video' || step.kind === 'model3d') return { title: step.running, hasSpecificTitle: true }
+  if (step.kind === 'video' || step.kind === 'model3d' || step.kind === 'media') return { title: step.running, hasSpecificTitle: true }
   if (call.name === GENERATE_IMAGE_TOOL_NAME || resolveBuiltinToolLogicalName(call.name) === 'generate_image') {
     return { title: t('prototype.chat.imageGenComposingPrompt'), hasSpecificTitle: true }
   }
@@ -221,6 +222,34 @@ function buildActivityStep(call: ToolCall, t: Translator, tasks: readonly AgentT
       failed: t('prototype.agentTask.toolFailed', { target }) }
   }
   const logicalName = resolveBuiltinToolLogicalName(call.name)
+  const recording = browserRecordingReceipt(call)
+  if (recording) {
+    const mediaKind = recording.hasAudio ? 'video' : 'clip'
+    return {
+      call,
+      kind: 'media',
+      mediaKind,
+      target: recording.name,
+      concrete: true,
+      running: t('messageList.toolActivity.runningRecordClip'),
+      completed: t(recording.hasAudio ? 'messageList.toolActivity.completedMediaVideo' : 'messageList.toolActivity.completedMediaClip'),
+      parentLabel: t(recording.hasAudio ? 'messageList.toolActivity.completedMediaVideoOne' : 'messageList.toolActivity.completedMediaClipOne'),
+      failed: t('messageList.toolActivity.failedMedia'),
+    }
+  }
+  if (isRecordingActionCall(effectiveCall)) {
+    return {
+      call,
+      kind: 'media',
+      mediaKind: 'clip',
+      target: localizeTool(call.name, t).label,
+      concrete: false,
+      running: t('messageList.toolActivity.runningRecordClip'),
+      completed: t('messageList.toolActivity.completedMediaClip'),
+      parentLabel: t('messageList.toolActivity.completedMediaClipOne'),
+      failed: t('messageList.toolActivity.failedMedia'),
+    }
+  }
   if (isComputerUseToolName(logicalName)) {
     const rawTarget = readArgument(effectiveCall, 'title')
       || readArgument(effectiveCall, 'app')
@@ -300,6 +329,7 @@ function buildActivityStep(call: ToolCall, t: Translator, tasks: readonly AgentT
   return {
     call,
     kind: inferredKind,
+    ...(activity.mediaKind ? { mediaKind: activity.mediaKind } : {}),
     mcp: activity.mcp,
     parentLabel: activity.parentLabel,
     target: activity.compactTarget ?? activity.target ?? call.name,
@@ -369,6 +399,16 @@ function describeManySteps(kind: ActivityRunKind, steps: ActivityStepDescriptor[
       ? t('messageList.toolActivity.completedReadFiles', { count: new Set(steps.map((step) => step.target)).size })
       : t('messageList.toolActivity.completedReadMany', { count })
     case 'video': return t('messageList.toolActivity.completedVideoGenerationMany', { count })
+    case 'media': {
+      const kinds = new Set(steps.map(step => step.mediaKind ?? 'video'))
+      if (kinds.size === 1) {
+        const only = [...kinds][0]
+        if (only === 'audio') return t('messageList.toolActivity.completedMediaAudioMany', { count })
+        if (only === 'clip') return t('messageList.toolActivity.completedMediaClipMany', { count })
+        return t('messageList.toolActivity.completedMediaVideoMany', { count })
+      }
+      return t('messageList.toolActivity.completedMediaMixedMany', { count })
+    }
     case 'model3d': return t('messageList.toolActivity.completedModel3dGenerationMany', { count })
     case 'image': return steps.every(step => step.call.name === GENERATE_IMAGE_TOOL_NAME || resolveBuiltinToolLogicalName(step.call.name) === 'generate_image')
       ? t('messageList.toolActivity.completedImageGenerationMany', { count })
@@ -387,7 +427,7 @@ function describeManySteps(kind: ActivityRunKind, steps: ActivityStepDescriptor[
 }
 
 const PRIORITY: readonly (readonly ActivityRunKind[])[] = [
-  ['workflow'], ['agent'], ['edit', 'delete'], ['delivery'], ['image', 'video', 'model3d', 'voice'], ['browser', 'computer-use'],
+  ['workflow'], ['agent'], ['edit', 'delete'], ['delivery'], ['image', 'video', 'media', 'model3d', 'voice'], ['browser', 'computer-use'],
   ['mcp'], ['command'], ['skill'], ['goal', 'schedule', 'clarify', 'todo', 'plan'], ['project-memory'],
   ['web'], ['search'], ['read'], ['compaction'], ['settings'], ['runtime'], ['thinking'],
 ]
@@ -409,6 +449,13 @@ function collectSteps(items: readonly ActivityTimelineItem[], t: Translator, tas
   const runtime: RuntimeCapabilityChainItem[] = []
   let kind: ActivityRunKind = 'runtime', priority = PRIORITY.length
   let running: { kind: ActivityRunKind; step?: ActivityStepDescriptor; label?: string } | undefined
+  const parentsWithChildren = new Set<string>()
+  for (const item of items) {
+    if (item.type !== 'tool-call' && item.type !== 'tool-group' && item.type !== 'plan-tool-chain') continue
+    for (const call of item.type === 'tool-call' ? [item.toolCall] : item.toolCalls) {
+      if (call.parentCallId) parentsWithChildren.add(call.parentCallId)
+    }
+  }
   const observe = (candidate: ActivityRunKind) => {
     const rank = PRIORITY.findIndex(group => group.includes(candidate))
     if (rank < priority) { kind = candidate; priority = rank }
@@ -429,6 +476,11 @@ function collectSteps(items: readonly ActivityTimelineItem[], t: Translator, tas
       observe(item.type === 'thinking' ? 'thinking' : 'compaction')
     } else {
       for (const call of item.type === 'tool-call' ? [item.toolCall] : item.toolCalls) {
+        if (!isRunningToolCall(call) && call.status === 'completed'
+          && resolveBuiltinToolLogicalName(call.name) === 'run_code'
+          && parentsWithChildren.has(call.id)) {
+          continue
+        }
         const step = describeActivityStep(call, t, tasks, workflows)
         steps.push(step)
         observe(step.kind)

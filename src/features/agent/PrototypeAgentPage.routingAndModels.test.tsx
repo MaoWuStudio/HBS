@@ -475,8 +475,9 @@ describe('PrototypeAgentPage — auxiliary, capability routing, and orchestrator
       const delegationNotice = h.container.querySelector<HTMLButtonElement>('button[aria-label="关于搜索执行方式"]')
       expect(delegationNotice?.getAttribute('data-hbs-tooltip')).toContain('无法逐条预审')
       expect(delegationNotice?.getAttribute('data-hbs-tooltip')).toContain('收取工具费用')
+      expect(delegationNotice?.getAttribute('data-hbs-tooltip')).toContain('DeepSeek 在自动模式下只使用已配置的自备搜索')
       const option = (name: string, scope: number) => [...h.container.querySelectorAll('button')].filter((button) => button.textContent?.trim() === name)[scope]
-      await h.click(option('自动，优先供应商', 0))
+      await h.click(option('自动，按渠道选择', 0))
       expect(setSettings).toHaveBeenCalledExactlyOnceWith({ execution: 'auto' })
       expect(patchSession).not.toHaveBeenCalled()
       expect(h.mocks.savedProfiles).not.toHaveBeenCalled()
@@ -740,6 +741,7 @@ describe('PrototypeAgentPage — auxiliary, capability routing, and orchestrator
               ...(patch.voice?.live?.recordingMode ? { recordingMode: patch.voice.live.recordingMode } : {}),
               ...(patch.voice?.live?.googleModel ? { googleModel: patch.voice.live.googleModel } : {}),
               ...(patch.voice?.live?.openaiModel ? { openaiModel: patch.voice.live.openaiModel } : {}),
+              ...(patch.voice?.live?.metaResponsesModel ? { metaResponsesModel: patch.voice.live.metaResponsesModel } : {}),
               channelId: patch.voice?.live?.channelId === null ? undefined : (patch.voice?.live?.channelId ?? modalitySnapshot.voice!.live!.channelId),
             },
           },
@@ -752,6 +754,10 @@ describe('PrototypeAgentPage — auxiliary, capability routing, and orchestrator
           channelId: 'google-vertex', displayName: 'Google Vertex AI', providerFamily: 'google', isRelay: false,
           configured: true, hasEnabledApiKey: true, governed: true, models: [],
           automaticDefaults: ['gemini-3.8-flash-tts', 'gemini-transcribe-live-1', 'gemini-4-live'],
+        }, {
+          channelId: 'meta_muse', displayName: 'Meta Muse', providerFamily: 'meta_muse', isRelay: false,
+          hasEnabledApiKey: true, supportsLiveVoice: true, models: [{ id: 'muse-realtime-voice-1.0', label: 'Muse Realtime Voice', capabilities: ['live'] }],
+          metaResponsesModels: [{ id: 'muse-ember-1.1', label: 'Muse Ember 1.1' }],
         }, {
           channelId: 'custom-relay', displayName: 'My Relay Hub', providerFamily: 'openai', isRelay: true, configured: true, hasEnabledApiKey: true,
           supportsImageGeneration: true, supportsSpeechToText: true, supportsStreamingStt: false, supportsTextToSpeech: false, supportsLiveVoice: false,
@@ -811,6 +817,12 @@ describe('PrototypeAgentPage — auxiliary, capability routing, and orchestrator
       expect(setModalitySettings).toHaveBeenCalledWith({ voice: { textToSpeech: { cacheMode: 'memory' } } })
       expect(h.container.querySelector('[aria-label="音频缓存"]')?.getAttribute('data-hbs-tooltip')).toContain('仅保留在运行内存中')
 
+      expect(h.container.textContent).toContain('Meta 语音委派')
+      expect(h.container.textContent).not.toContain('Meta 委派联网搜索')
+      await h.click(findButton('当前会话智能体'))
+      await h.click(findButton('Muse Ember 1.1', document))
+      expect(setModalitySettings).toHaveBeenCalledWith({ voice: { live: { metaResponsesModel: 'muse-ember-1.1' } } })
+      expect(h.container.textContent).toContain('Meta 委派联网搜索')
       expect(h.container.textContent).toContain('通话记录展示')
       expect(h.container.textContent).toContain('通话原声缓存')
       expect(h.container.textContent).toContain('录音轨道范围')

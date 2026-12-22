@@ -53,6 +53,7 @@ import { createProviderContinuation } from '../protocol/provider-continuation'
 import { readProviderRequestFailure } from '../protocol/provider-request-failure'
 import { approximateFullProviderRequestTokens, buildProviderRequestManifest, type ProviderRequestManifest } from '../protocol/provider-request-manifest'
 import { observeProviderRequestManifests } from '../protocol/provider-request-manifest-observer'
+import { createProviderRequestLifecycle } from '../protocol/provider-request-lifecycle'
 import { collectModelEvents, createTestHarnessModelRequest, textPart } from '../test-support'
 import { anthropicClientWireOptions, clearAnthropicRelayAuthCacheForTests } from './anthropic-client-options'
 import { AnthropicMessagesProvider } from './anthropic-messages'
@@ -311,8 +312,56 @@ describe('Anthropic SDK upgrade keeps the HBS wire contract', () => {
     } finally { manager.destroyAll() }
   })
 
+  it('keeps streamed Claude 5.6 titles on request progress while the SDK retains every signed block', async () => {
+    const model = 'claude-sonnet-5-6'
+    const input: HarnessModelRequest = { ...request(), modelId: model, requestId: 'titles',
+      reasoning: { enabled: true, effort: 'medium' } }
+    const progress = vi.fn()
+    const lifecycle = createProviderRequestLifecycle(input, { modelTurn: 1, attempt: 1, requestId: 'titles' }, progress)!
+    const stop = observeProviderRequestManifests(input.cacheHint, () => {}, lifecycle.transport, lifecycle.tier, lifecycle.thinkingTitle)
+    transport.fetch.mockImplementation(async (resource, init) => {
+      const wire = new Request(resource, init)
+      expect(wire.headers.get('anthropic-beta')).toContain('thinking-display-titles-2026-12-01')
+      expect(wire.headers.get('anthropic-beta')).toContain('thinking-binding-controls-2026-08-01')
+      expect(await wire.json()).toMatchObject({ model, thinking: { type: 'adaptive', display: 'titles' } })
+      return anthropicEventSseResponse([
+        { type: 'message_start', message: { type: 'message', id: 'msg_titles', role: 'assistant', model, content: [],
+          stop_reason: null, stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } },
+        ...['Alpha\n', '', 'Beta\n'].map(thinking => ({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking } })),
+        { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'fixture-signature' } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
+        { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'done' } },
+        { type: 'content_block_stop', index: 1 },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 8 } },
+        { type: 'message_stop' },
+      ])
+    })
+    const provider = new AnthropicMessagesProvider({ provider: 'anthropic', apiKey: 'fixture-only', model,
+      maxTokens: 4096, anthropicThinkingTitles: true })
+    try {
+      const events = []
+      for await (const event of provider.harnessModel.stream(input)) {
+        lifecycle.observe(event)
+        events.push(event)
+      }
+      lifecycle.ended()
+      expect(events.at(-1), JSON.stringify(events)).toMatchObject({ type: 'done' })
+      expect(events.some(event => event.type === 'reasoning_delta')).toBe(false)
+      expect(JSON.stringify(events.find(event => event.type === 'provider_continuation'))).toContain('fixture-signature')
+      expect(progress.mock.calls.filter(([p]) => p.status === 'responding').map(([p]) => p.thinkingTitle))
+        .toEqual(['Alpha', 'Beta', undefined])
+    } finally {
+      stop()
+      provider.destroy()
+    }
+  })
+
   it.each([
     { model: 'claude-opus-5-5', enabled: true },
+    { model: 'claude-opus-5-6', enabled: true },
+    { model: 'claude-sonnet-5-6', enabled: true },
     { model: 'claude-sonnet-5-5', enabled: true },
     { model: 'claude-fable-5-2', enabled: true },
     { model: 'claude-mythos-5-2', enabled: true },
@@ -321,6 +370,7 @@ describe('Anthropic SDK upgrade keeps the HBS wire contract', () => {
     { model: 'claude-opus-5-5', baseUrl: 'https://anthropic-compatible.example', enabled: false },
   ])('preserves historical redacted thinking with the supported streaming policy for $model $baseUrl $reasoning', async ({ model, baseUrl, reasoning, enabled }) => {
     const historicalContent: JsonObject[] = [
+      { type: 'thinking', thinking: '', signature: 'signed-empty-block' },
       { type: 'redacted_thinking', data: 'redacted-fixture-state' },
       { type: 'text', text: 'Earlier answer.' },
     ]

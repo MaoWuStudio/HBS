@@ -39,6 +39,7 @@ vi.mock('electron', async () => (
 }).electronMock)
 vi.mock('../../ipc/runtime/host-pinned-app-trust', () => ({ assertHostPinnedMainFrame: vi.fn() }))
 vi.mock('../persistence/session-runtime-authority-lifecycle', () => ({
+  registerMainSessionRuntimeAuthorityRevoker: vi.fn(),
   getMainSessionRuntimeAuthorityGeneration: () => authority.generation,
 }))
 vi.mock('../tools/permissions/session-security-instance', async () => (
@@ -80,8 +81,12 @@ import {
   createHbsHarnessSettingsToolResolver,
   resolveManagementTools,
 } from '../harness/chat/hbs-harness-settings-tools'
-import { publishWorkbenchAttention, subscribeWorkbenchAttention } from '../notifications/workbench-notification-events'
-import { WorkbenchNotificationService } from '../notifications/workbench-notification-service'
+import { isInternalChatSession, publishWorkbenchAttention, subscribeWorkbenchAttention } from '../notifications/workbench-notification-events'
+import {
+  compactNotificationPreview,
+  formatWorkbenchNotificationCopy,
+  WorkbenchNotificationService,
+} from '../notifications/workbench-notification-service'
 import { ensureChatTurnControlSchema } from '../persistence/database/chat-turn-control-store'
 import { SettingsChangeStore } from '../persistence/database/settings-change-store'
 import { providerAuthStoreTestHooks } from '../providers/auth/provider-auth-store'
@@ -301,6 +306,19 @@ describe('application settings through the Host service', () => {
       approval?.cancelAll()
       vi.useRealTimers()
     }
+  })
+
+  it('persists and undoes capture defaults without accepting microphone scope', async () => {
+    const scope = 'mediaCapture.defaultAudioScope'
+    const mute = 'mediaCapture.muteBrowserOutputWhileRecording'
+    const initial = await service.execute({ read: [scope, mute] }, context('read-recording'))
+    expect(initial.values.map(entry => entry.value)).toEqual(['target', false])
+    const change = await service.execute(changes([scope, 'system_exclude_hbs'], [mute, true]), context('set-recording'))
+    expect(change.status).toBe('changed')
+    expect(loadConfig().mediaCapture).toEqual({ defaultAudioScope: 'system_exclude_hbs', muteBrowserOutputWhileRecording: true })
+    expect((await service.execute(changes([scope, 'microphone']), context('bad-recording'))).status).toBe('failed')
+    expect((await service.undo(change.changeId!, 's')).status).toBe('undone')
+    expect(loadConfig().mediaCapture).toEqual({ defaultAudioScope: 'target', muteBrowserOutputWhileRecording: false })
   })
 
   it('reads, writes, validates, and undoes terminal shell, prediction policy, public search, extension theme, command layout, and colors', async () => {
@@ -813,6 +831,19 @@ describe('Main-owned workbench notification policy', () => {
   const attention = (kind: 'approval' | 'question', id: string = kind) => publishWorkbenchAttention({ window, kind, id, sessionId: 'session' })
   const complete = (id = 'turn') => publishWorkbenchAttention({ window, kind: 'completed', sessionId: 'session', id })
 
+  it('mutes only completed work for the active live session while preserving actionable notifications', () => {
+    focused = false
+    const live = new WorkbenchNotificationService({ readStored: () => ({ schemaVersion: 1, completed: 'always', subagentCompleted: true, sound: true }),
+      writeStored: vi.fn(), desktopSupported: () => true, sessionTitle: () => 'Test', desktop, sound,
+      isSessionInLiveVoiceCall: id => id === 'speaking' })
+    for (const kind of ['completed', 'subagent_completed', 'approval', 'question', 'failed'] as const) {
+      live.observe({ window, kind, id: kind, sessionId: 'speaking' })
+    }
+    live.observe({ window, kind: 'completed', id: 'other', sessionId: 'other' })
+    expect(desktop.mock.calls.map(([, item]) => item.kind)).toEqual(['approval', 'question', 'failed', 'completed'])
+    expect(sound).not.toHaveBeenCalled()
+  })
+
   it('respects focus for Main terminal facts and leaves Renderer errors and model completions as projections only', () => {
     complete('focused')
     expect(desktop).not.toHaveBeenCalled()
@@ -834,7 +865,37 @@ describe('Main-owned workbench notification policy', () => {
     expect(desktop).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps internal task sessions out of top-level chat notifications', () => {
+    expect(isInternalChatSession({ hbsAgentTask: { parentSessionId: 'parent' } })).toBe(true)
+    expect(isInternalChatSession({ extensionBackground: true })).toBe(true)
+    expect(isInternalChatSession({ secretaryBackground: true })).toBe(true)
+    expect(isInternalChatSession({ parentSessionId: 'branch' })).toBe(false)
+    expect(isInternalChatSession(null)).toBe(false)
+  })
+
+  it('defaults child reminders off and preserves stored choices and unknown preferences', () => {
+    expect(service.read().preferences.subagentCompleted).toBe(false)
+    for (const subagentCompleted of [false, true]) {
+      stored = { schemaVersion: 1, future: 42, subagentCompleted }
+      expect(service.update({ sound: true }).preferences.subagentCompleted).toBe(subagentCompleted)
+      expect(stored).toMatchObject({ future: 42, subagentCompleted })
+    }
+    const child = { window, kind: 'subagent_completed' as const, sessionId: 'session', id: 'focused' }
+    publishWorkbenchAttention(child)
+    expect(desktop).not.toHaveBeenCalled()
+    service.update({ completed: 'always' })
+    publishWorkbenchAttention({ ...child, id: 'always' })
+    expect(desktop).toHaveBeenCalledOnce()
+  })
+
+  it('cleans table delimiters without stripping pipes from prose or inline code', () => {
+    expect(compactNotificationPreview('| 仓库 | 跟踪分支 |\n|---|:---:|\n| 模块 || 主线 |')).toBe('仓库 跟踪分支 模块 主线')
+    expect(compactNotificationPreview('列一 | 列二\n---|---\n甲 | 乙\n丙 | 丁')).toBe('列一 列二 甲 乙 丙 丁')
+    expect(compactNotificationPreview('保留 a | b 和 `x || y`')).toBe('保留 a | b 和 x || y')
+  })
+
   it('controls subagent completion independently from main-turn reminders and keeps duplicate suppression across parent turns', () => {
+    focused = false
     service.update({ completed: 'never', subagentCompleted: true })
     const event = { window, kind: 'subagent_completed' as const, sessionId: 'session', id: 'child-task-one' }
     publishWorkbenchAttention(event)
@@ -886,5 +947,50 @@ describe('Main-owned workbench notification policy', () => {
     expect(() => attention('approval')).not.toThrow()
     expect(failure).toHaveBeenCalled()
     failure.mockRestore()
+  })
+
+  it('formats detailed ChatGPT/secretary-style notification titles and plain-text summaries without leaking failure diagnostics', () => {
+    expect(compactNotificationPreview('**清理完成。**\n```powershell\nRemove-Item C:\\temp\n```\nC 盘可用空间从 `6.32 GiB` 增至 [10.06 GiB](https://example.com)。'))
+      .toBe('清理完成。 C 盘可用空间从 6.32 GiB 增至 10.06 GiB。')
+
+    expect(formatWorkbenchNotificationCopy({
+      kind: 'completed',
+      baseTitle: '排查并清理 C 盘驱动残留',
+      detail: '**清理完成。** C 盘可用空间从 `6.32 GiB` 增至 `10.06 GiB`。',
+    })).toEqual({
+      title: '排查并清理 C 盘驱动残留',
+      body: '清理完成。 C 盘可用空间从 6.32 GiB 增至 10.06 GiB。',
+    })
+
+    expect(formatWorkbenchNotificationCopy({
+      kind: 'completed',
+      baseTitle: '秘书',
+      contactName: '秘书',
+      topicHint: '帮我检查收件箱并发一封测试邮件',
+      detail: '我看了最新 5 封未读邮件，测试邮件已发送至 recipient@example.org。',
+    })).toEqual({
+      title: '秘书 · 帮我检查收件箱并发一封测试邮件',
+      body: '我看了最新 5 封未读邮件，测试邮件已发送至 recipient@example.org。',
+    })
+
+    expect(formatWorkbenchNotificationCopy({
+      kind: 'approval',
+      baseTitle: '新对话',
+      topicHint: '运行项目定向单元测试',
+      detail: '执行命令 npm',
+    })).toEqual({
+      title: '运行项目定向单元测试',
+      body: '等待批准：执行命令 npm',
+    })
+
+    expect(formatWorkbenchNotificationCopy({
+      kind: 'failed',
+      baseTitle: '秘书',
+      contactName: '秘书',
+      detail: 'raw internal diagnostic details sk-secret',
+    })).toEqual({
+      title: '秘书',
+      body: '这一轮因错误停下，请查看会话。',
+    })
   })
 })

@@ -42,6 +42,21 @@ describe('model capacity and compaction settings', () => {
   const active = () => container.querySelector('[aria-pressed="true"]')?.textContent
   const titleValue = () => container.querySelector('.hbs-model-context-label strong:last-child')?.textContent
 
+  it('shows the standard price boundary separately from the full window, including after selecting maximum', async () => {
+    const options = { defaultTokens: 1_050_000, defaultEffectiveTokens: 997_500, maximumTokens: 1_050_000, longContextThresholdTokens: 272_000 }
+    await render({ ...model, contextWindowOptions: options })
+    expect(titleValue()).toBe('272K')
+    expect(active()).toBe('默认')
+    expect(button('最大').textContent).toBe('最大1.05M')
+    expect(container.textContent).toContain('单次输入超过 272K')
+    await render({ ...model, contextWindowOptions: { ...options, selection: { mode: 'maximum' } } })
+    expect(titleValue()).toBe('1.05M')
+    expect(button('默认').textContent).toBe('默认272K')
+    expect(modelContextWindowControl({ ...model, contextWindowOptions: {
+      defaultTokens: 240_000, maximumTokens: 240_000, longContextThresholdTokens: 200_000,
+    } })).not.toBeNull()
+  })
+
   it('offers a truthful maximum, saves the exact channel/model selection, and shows Host-confirmed capacity and compaction', async () => {
     await render()
     expect(titleValue()).toBe('272K')

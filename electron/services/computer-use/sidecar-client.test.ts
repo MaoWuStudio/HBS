@@ -52,6 +52,28 @@ const meta = {
   'io.modelcontextprotocol/clientInfo': { name: 'hbs-computer-use-host', version: '0.1.0' },
 }
 
+it('binds input wait notifications to one outstanding request without replaying it', async () => {
+  const worker = new WorkerFixture()
+  fixture.spawn.mockReturnValue(worker)
+  const client = new ComputerUseSidecarClient()
+  const onInputWait = vi.fn()
+  const notify = (progressToken: number, message: string) => worker.stdout.write(JSON.stringify({
+    jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken, progress: 1, message },
+  }) + '\n')
+  await client.callTool('act', {}, { onInputWait, onRequestDispatched() {
+    const { id, params } = worker.requests.at(-1)!
+    expect(params).toMatchObject({ _meta: { progressToken: id } })
+    notify(id + 1, 'input_busy')
+    notify(id, 'input_busy')
+    notify(id, 'input_ready')
+    worker.reply(id)
+    notify(id, 'input_busy')
+  } })
+  expect(onInputWait.mock.calls).toEqual([[true], [false]])
+  expect(worker.requests.filter(item => item.method === 'tools/call')).toHaveLength(1)
+  await client.shutdown()
+})
+
 it('uses protocol cancellation for a worker that handles asynchronous requests', async () => {
   const worker = new WorkerFixture()
   fixture.spawn.mockReturnValue(worker)

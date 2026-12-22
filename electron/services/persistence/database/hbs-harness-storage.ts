@@ -71,7 +71,6 @@ import {
   decodeHarnessSessionSnapshot,
   decodeHarnessSessionSnapshotBoundary,
   createHarnessDeferredMessage,
-  RETAINED_RECENT_TOOL_RESULT_IMAGE_MESSAGES,
   decodeHarnessDeferredSessionSnapshot,
   decodeHarnessTextMessage,
   DEFAULT_HARNESS_RUNTIME_SERVICES,
@@ -1302,6 +1301,49 @@ export function readCoreNotificationTurnsInDatabase(database: Database.Database,
   return { turns }
 }
 
+/** Read only committed inputs in this branch. Compaction keeps the original
+ * transcript, including the messages covered by the summary. Never hydrate
+ * visual history just to check which spoken lines were already included. */
+export function readCompletedCoreInputs(database: Database.Database, sessionId: string, ids: readonly string[]) {
+  if (!ids.length) return []
+  return database.transaction(() => {
+    if (resolveHarnessSessionTranscriptOwnerInDatabase(database, sessionId) !== 'core_v1') return []
+    if (!database.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(HBS_HARNESS_CORE_SESSION_STATE_TABLE)) return []
+    const state = readCoreState(database, sessionId)
+    if (!state || state.schemaVersion !== HARNESS_SESSION_SNAPSHOT_SCHEMA_VERSION) return []
+    const rows = database.prepare(`WITH finished AS (
+      SELECT input_message_id, steering_message_ids_json FROM ${HBS_HARNESS_CORE_TURNS_TABLE}
+        WHERE session_id = ? AND status = 'completed' AND outcome_json IS NULL
+    ) SELECT ${MESSAGE_SELECT_COLUMNS} FROM messages
+      WHERE session_id = ? AND role = 'user' AND is_complete = 1
+        AND id IN (SELECT value FROM json_each(?))
+        AND id IN (SELECT input_message_id FROM finished UNION ALL
+          SELECT value FROM finished, json_each(steering_message_ids_json))
+      ORDER BY history_sequence`).all(sessionId, sessionId, JSON.stringify(ids)) as CoreMessageRow[]
+    if (!rows.length) return []
+    const position = readCoreCheckpointReadProofStamp(database, sessionId, state.revision)
+      ? undefined : getSessionHistoryLineageHead(database, sessionId)
+    return readCoreInputBodies(database, sessionId, rows, position) ?? []
+  }).deferred()
+}
+
+function readCoreInputBodies(database: Database.Database, sessionId: string, rows: CoreMessageRow[],
+  position: ReturnType<typeof getSessionHistoryLineageHead> | undefined) {
+  const messages: HarnessMessage[] = []
+  const hydrated = unpackSessionTextRows(database,
+    hydrateInheritedPlainMessagePage(database, rows, { imageRead: 'text' }), row => [row.sessionId, row.id])
+  for (const row of hydrated) {
+    if (row.isComplete !== 1) return
+    if (position) {
+      const archived = readPackedSessionHistoryMessageAtPosition(database, { sessionId, position, messageId: row.id })
+      const archivedText = archived && unpackSessionTexts(database, archived.owner, archived.message)
+      if (!archivedText || !sessionHistoryMessagesEqual(row, archivedText)) return
+    }
+    messages.push(decodeHarnessMessageFromHbsDbMessage({ ...projectPackedImageReferences(row), isComplete: true }))
+  }
+  return messages
+}
+
 /** Hydration hints read the Core text parts, including model-only user text. */
 export function readPriorCoreHydrationTexts(database: Database.Database, sessionId: string, currentId?: string): string[] | undefined {
   try {
@@ -1332,19 +1374,9 @@ export function readPriorCoreHydrationTexts(database: Database.Database, session
         if (prefix.length !== start || prefix.some((id, index) => id !== ids[index])) return
       }
       const texts: string[] = []
-      const hydrated = unpackSessionTextRows(
-        database,
-        hydrateInheritedPlainMessagePage(database, rows, { imageRead: 'text' }),
-        row => [row.sessionId, row.id],
-      )
-      for (const row of hydrated) {
-        if (row.isComplete !== 1) return
-        if (unprovedPosition) {
-          const archived = readPackedSessionHistoryMessageAtPosition(database, { sessionId, position: unprovedPosition, messageId: row.id })
-          const archivedText = archived && unpackSessionTexts(database, archived.owner, archived.message)
-          if (!archivedText || !sessionHistoryMessagesEqual(row, archivedText)) return
-        }
-        const message = decodeHarnessMessageFromHbsDbMessage({ ...projectPackedImageReferences(row), isComplete: true })
+      const messages = readCoreInputBodies(database, sessionId, rows, unprovedPosition)
+      if (!messages) return
+      for (const message of messages) {
         const joined = message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
         if (joined) texts.push(joined)
       }
@@ -1372,7 +1404,8 @@ function readVerifiedCoreCheckpointMessagesInDatabase(
       hydrateInheritedPlainMessagePage(database, rows, { imageRead: 'text' }),
       row => [row.sessionId, row.id],
     )
-    let remaining = RETAINED_RECENT_TOOL_RESULT_IMAGE_MESSAGES
+    // Eager hydration only. All earlier images remain available through the deferred reader.
+    let remaining = 6
     const messages = new Array<HarnessMessage>(rows.length)
     for (let index = rows.length - 1; index >= 0; index--) {
       const row = rows[index]!

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, el, hub, t, showError, showNotice } from './view.mjs';
+import { button, el, hub, icon, t, showError, showNotice } from './view.mjs';
 import { timeZoneField } from './time-zone.mjs';
 
 export async function openLearning(dialog, refresh, snapshot, initial = 'chief') {
@@ -31,16 +31,34 @@ export async function openLearning(dialog, refresh, snapshot, initial = 'chief')
     const { policy, route, defaults } = state;
     const source = { role:t('角色指定','Role'), plugin:t('秘书默认','Secretary'), task:t('全局 Dream','Dream task'),
       global:t('全局辅助模型','Global auxiliary'), chat:t('角色聊天模型','Role chat model') }[route.source];
-    line([source, route.localOnly && t('仅本机','Local only'), !route.available && t('模型不可用','Model unavailable')].filter(Boolean).join(' · '));
-    for (const m of route.models) line([m.id, m.reason || (m.local ? t('本机','Local') : t('远程','Remote'))].join(' · '));
-    add(t('秘书默认整理模型','Secretary default model'), () => {
+    const summaryCard = el('section', null, 'hub-summary-card');
+    summaryCard.append(el('strong', [source, route.localOnly && t('仅本机', 'Local only'), !route.available && t('模型不可用', 'Model unavailable')].filter(Boolean).join(' · ')));
+    for (const m of route.models) summaryCard.append(el('small', [m.id, m.reason || (m.local ? t('本机', 'Local') : t('远程', 'Remote'))].join(' · '), 'memory-note'));
+    if (!state.allowed) summaryCard.append(el('small', t('角色私有记忆或学习目标已关闭。', 'Private memory or learning targets are disabled.'), 'memory-note'));
+    if (!state.automatic) summaryCard.append(el('small', t('秘书自动整理总开关已关闭。', 'Automatic consolidation is off for all roles.'), 'memory-note'));
+    summaryCard.append(el('small', [t('待整理', 'Pending') + ' · ' + state.rounds, state.next && new Date(state.next).toLocaleString()].filter(Boolean).join(' · '), 'memory-note'));
+    const actionBar = el('div', null, 'hub-action-bar');
+    const run = button(state.running ? t('正在整理…', 'Running…') : t('立即整理', 'Run now'), async () => {
+      const result = await request('run');
+      if (!result.started) showNotice(t('暂无可整理的新素材。', 'No eligible new material.'));
+      await reload();
+    }, 'toolbar-btn is-accent');
+    run.disabled = state.running || !state.allowed || !route.available || !state.rounds;
+    const refreshBtn = button(t('刷新记录', 'Refresh'), reload, 'toolbar-btn');
+    actionBar.append(run, refreshBtn);
+    summaryCard.append(actionBar);
+    editor.append(summaryCard);
+
+    const configGroup = el('div', null, 'hub-config-list');
+    const defaultModelRow = button('', () => {
       const f = dialog(t('秘书默认整理模型','Secretary default model'));
       const model = modelField(f,t('整理模型','Model'),defaults.model);
       const local = f.field(t('仅在本机整理','Local only'),defaults.localOnly,'checkbox');
       line(t('所有跟随秘书默认的角色都将使用此设置。上级的仅本机限制始终有效。','Applies to all inheriting roles. Parent local-only restrictions always apply.'));
       f.finish(button(t('保存','Save'), () => submit(f,'defaults',{ model:model.value,localOnly:local.checked,expectedRevision:defaults.revision }), 'primary'));
-    });
-    add(t('角色模型与学习范围','Role model & learning scope'), () => {
+    }, 'settings-row');
+    defaultModelRow.append(el('strong', t('秘书默认整理模型', 'Secretary default model')), icon('chevron', 14));
+    const roleScopeRow = button('', () => {
       const f = dialog(t('角色模型与学习范围','Role model & learning scope'));
       const model = modelField(f,t('角色整理模型','Role model'),policy.model);
       const schedule = f.field(t('空闲时整理','While idle'),policy.schedule,'text',[
@@ -76,20 +94,14 @@ export async function openLearning(dialog, refresh, snapshot, initial = 'chief')
           minimum:Number(minimum.value),prompt:prompt.value,...Object.fromEntries(controls.map(([key,c]) => [key,c.checked])),
         } });
       },'primary'));
-    });
-    if (!state.allowed) line(t('角色私有记忆或学习目标已关闭。','Private memory or learning targets are disabled.'));
-    if (!state.automatic) line(t('秘书自动整理总开关已关闭。','Automatic consolidation is off for all roles.'));
-    line([t('待整理','Pending') + ' · ' + state.rounds, state.next && new Date(state.next).toLocaleString()].filter(Boolean).join(' · '));
-    const run = add(state.running ? t('正在整理…','Running…') : t('立即整理','Run now'), async () => {
-      const result = await request('run');
-      if (!result.started) showNotice(t('暂无可整理的新素材。','No eligible new material.'));
-      await reload();
-    });
-    run.disabled = state.running || !state.allowed || !route.available || !state.rounds;
-    add(t('刷新记录','Refresh'),reload,'inline-link-btn');
-    editor.append(el('h3',t('人格与学习结果','Persona and learning results')));
+    }, 'settings-row');
+    roleScopeRow.append(el('strong', t('角色模型与学习范围', 'Role model & learning scope')), icon('chevron', 14));
+    configGroup.append(defaultModelRow, roleScopeRow);
+    editor.append(configGroup);
+
+    editor.append(el('h3', t('人格与学习结果', 'Persona and learning results'), 'hub-section-heading'));
     line(t('手写模块优先。自动更新会在下次活动或压缩重建时使用，恢复旧版本后会自动锁定。','Handwritten modules take priority. Automatic changes apply at the next activity or compaction rebuild. Restored versions are locked.'));
-    add(t('新建手写人格模块','New handwritten persona module'), () => {
+    const newPersonaBtn = button('', () => {
       const f = dialog(t('手写人格','Handwritten persona'));
       const preset = state.presets?.length && f.field(t('从人格预设复制表达内容','Copy expression from a preset'),'','text',
         [['',t('自行填写','Write my own')],...state.presets.map(p => [p.id,p.name])]);
@@ -110,7 +122,9 @@ export async function openLearning(dialog, refresh, snapshot, initial = 'chief')
         };
       }
       f.finish(button(t('保存并启用','Save and enable'), () => submit(f,'persona',{ title:title.value,text:text.value }),'primary'));
-    });
+    }, 'settings-row is-action');
+    newPersonaBtn.append(icon('plus', 15), el('strong', t('新建手写人格模块', 'New handwritten persona module')));
+    editor.append(newPersonaBtn);
     const kinds = { phrasing:t('预测画像','Prediction style'),persona:t('手写人格','Handwritten persona'),preference:t('服务偏好','Service preference'),module:t('学习模块','Learned module'),skill:t('Skill 候选','Skill candidate') };
     const details = item => {
       const meta = item.learning;
@@ -143,26 +157,39 @@ export async function openLearning(dialog, refresh, snapshot, initial = 'chief')
         },'danger-btn'));
       },'inline-link-btn');
     };
+    const statusLabels = { removed: t('已移出', 'Removed'), review: t('待复核', 'Needs review'), expired: t('已过期', 'Expired') };
+    const triggerLabels = { manual: t('手动整理', 'Manual'), daily: t('每日定时', 'Daily'), clock: t('定时整理', 'Scheduled'), idle: t('空闲整理', 'Idle'), threshold: t('素材达标', 'Threshold'), auto: t('自动整理', 'Auto') };
     for (const item of state.entries) {
       const meta = item.learning;
       const row = add('',() => details(item),'settings-row');
       row.append(el('strong',meta?.title || item.id),el('small',[
         kinds[meta?.kind] || t('事实','Fact'), 'V' + item.version, item.pinned && t('已锁定','Locked'),
-        item.status !== 'active' ? item.status : meta && !meta.enabled && t('未启用','Inactive'),
+        item.status !== 'active' ? (statusLabels[item.status] ?? item.status) : meta && !meta.enabled && t('未启用','Inactive'),
       ].filter(Boolean).join(' · ')));
     }
-    editor.append(el('h3',t('整理记录','Consolidation history')));
+    editor.append(el('h3', t('整理记录', 'Consolidation history'), 'hub-section-heading'));
+    if (!state.history.length) line(t('暂无整理记录。', 'No consolidation history yet.'));
     for (const record of state.history) {
-      const row = el('details',null,'memory-entry');
-      row.append(el('summary',new Date(record.at).toLocaleString() + ' · ' + record.trigger + ' · ' + record.changes.length));
-      row.append(el('p',[record.model, record.usage.totalTokens != null && record.usage.totalTokens + ' tokens',
-        record.usage.credits != null && record.usage.credits + ' credits',record.error].filter(Boolean).join(' · ')));
-      row.append(el('small',t('素材序号','Evidence') + ' · ' + record.refs.join(', ')));
-      for (const reason of record.skipped) row.append(el('p',reason));
+      const row = el('details', null, 'ledger-fold');
+      const sum = el('summary');
+      sum.append(
+        el('span', new Date(record.at).toLocaleString() + ' · ' + (triggerLabels[record.trigger] ?? record.trigger), 'ledger-fold-title'),
+        el('span', String(record.changes.length), 'ledger-fold-meta'),
+      );
+      const arrow = el('span', null, 'ledger-fold-arrow');
+      arrow.append(icon('chevron', 12));
+      sum.append(arrow);
+      row.append(sum);
+      const detailBody = el('div', null, 'ledger-fold-list');
+      detailBody.append(el('p', [record.model, record.usage.totalTokens != null && record.usage.totalTokens + ' tokens',
+        record.usage.credits != null && record.usage.credits + ' credits', record.error].filter(Boolean).join(' · '), 'ledger-note'));
+      detailBody.append(el('small', t('素材序号', 'Evidence') + ' · ' + record.refs.join(', '), 'memory-note'));
+      for (const reason of record.skipped) detailBody.append(el('p', reason, 'ledger-note'));
       for (const change of record.changes) {
         const item = state.entries.find(entry => entry.key === change.key);
-        if (item) row.append(button([item.learning?.title || item.id,'V' + change.before + ' → V' + change.after].join(' · '),() => details(item),'secondary-action'));
+        if (item) detailBody.append(button([item.learning?.title || item.id, 'V' + change.before + ' → V' + change.after].join(' · '), () => details(item), 'secondary-action'));
       }
+      row.append(detailBody);
       editor.append(row);
     }
   };

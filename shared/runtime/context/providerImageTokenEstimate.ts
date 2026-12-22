@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
-import { DEEPSEEK_FLASH_MODEL_IDS } from '../../providers/capabilities/deepseek'
+import {
+  claudeLimits, geminiImageResolution, resolveProviderImagePolicy,
+  type ProviderImageMediaResolution, type ProviderImageTokenEstimateConfidence,
+  type ProviderImageTokenEstimateSource, type ProviderImageTokenModel, type ProviderImageTokenRule,
+} from './providerImagePolicy'
+import { claudeImageTokens, deepSeekImageTokens, openAIImagePatches, qwenImageTokens } from './providerImageGeometry'
+import { inlineImageDimensions } from './inlineImageDimensions'
 import {
   RUNTIME_PROMPT_RESIZED_IMAGE_TOKEN_ESTIMATE,
   type RuntimePromptImageDetail,
 } from './runtimePromptImage'
 
-export type ProviderImageTokenEstimateSource =
-  | 'provider_documented_rule'
-  | 'provider_client_estimate'
-  | 'generic_fallback'
-
-export type ProviderImageTokenEstimateConfidence =
-  | 'upper_bound'
-  | 'approximate'
-  | 'heuristic'
+export type {
+  ProviderImageMediaResolution, ProviderImageTokenEstimateConfidence, ProviderImageTokenEstimateSource, ProviderImageTokenModel,
+} from './providerImagePolicy'
 
 export interface ProviderImageTokenEstimate {
   readonly tokens: number
@@ -21,23 +21,13 @@ export interface ProviderImageTokenEstimate {
   readonly confidence: ProviderImageTokenEstimateConfidence
 }
 
-export type ProviderImageMediaResolution =
-  | 'low'
-  | 'medium'
-  | 'high'
-  | 'ultra_high'
-
 export interface ProviderImageTokenEstimateImage {
   readonly detail?: RuntimePromptImageDetail
   readonly width?: number
   readonly height?: number
-}
-
-export interface ProviderImageTokenModel {
-  readonly provider?: string | null
-  readonly model?: string | null
-  /** Provider request option; distinct from the OpenAI-compatible image detail. */
-  readonly mediaResolution?: ProviderImageMediaResolution | null
+  /** Legacy prompt images can have inline bytes without prepared dimensions. */
+  readonly data?: string
+  readonly source?: Readonly<{ type: string; data?: string }>
 }
 
 export interface ProviderImageTokenEstimateInput extends ProviderImageTokenModel {
@@ -45,219 +35,6 @@ export interface ProviderImageTokenEstimateInput extends ProviderImageTokenModel
 }
 
 const DEEPSEEK_IMAGE_TOKEN_UPPER_BOUND = 1024
-
-const GEMINI_MEDIA_RESOLUTION_IMAGE_TOKENS: Readonly<Record<ProviderImageMediaResolution, number>> =
-  Object.freeze({
-    low: 280,
-    medium: 560,
-    high: 1_120,
-    ultra_high: 2_240,
-  })
-
-const GPT_6_PATCH_SIZE = 32
-const GPT_6_TOKEN_MULTIPLIER = 1.2
-const GPT_6_PATCH_CAPS = Object.freeze({
-  low: 256,
-  high: 2_500,
-  original: 30_000,
-  auto: 30_000,
-} as const)
-
-const ANTHROPIC_MAX_LONG_EDGE = 1_568
-const ANTHROPIC_PIXEL_DIVISOR = 750
-const ANTHROPIC_FALLBACK_IMAGE_TOKENS = 1_600
-
-const ZHIPU_PATCH_SIZE = 28
-const ZHIPU_PATCH_CAPS = Object.freeze({
-  low: 256,
-  high: 2_304,
-  original: 2_304,
-  auto: 2_304,
-} as const)
-
-const XAI_PROVIDER_CLIENT_IMAGE_ESTIMATE = 765
-const MOONSHOT_PROVIDER_CLIENT_IMAGE_ESTIMATE = 2_000
-
-type ProviderImageModelSelector =
-  | Readonly<{ kind: 'exact', value: string }>
-  | Readonly<{ kind: 'family', value: string }>
-  | Readonly<{ kind: 'any' }>
-
-type ProviderImageTokenPolicy =
-  | Readonly<{ kind: 'fixed', tokens: number }>
-  | Readonly<{ kind: 'openai_tiles'; base: number; tile: number }>
-  | Readonly<{
-      kind: 'resolution_tier'
-      tokens: Readonly<Record<ProviderImageMediaResolution, number>>
-      defaultResolution: ProviderImageMediaResolution
-    }>
-  | Readonly<{
-      kind: 'patch_grid'
-      patchSize: number
-      estimateMissingDimensions?: boolean
-      multiplier: number
-      patchCaps: Readonly<Record<RuntimePromptImageDetail, number>>
-    }>
-  | Readonly<{
-      kind: 'pixel_divisor'
-      maxLongEdge: number
-      divisor: number
-      fallbackTokens: number
-    }>
-
-interface ProviderImageTokenRule {
-  readonly providers: readonly string[]
-  readonly models: ProviderImageModelSelector
-  readonly policy: ProviderImageTokenPolicy
-  readonly source: ProviderImageTokenEstimateSource
-  readonly confidence: ProviderImageTokenEstimateConfidence
-}
-
-const openAIProviders = ['openai', 'openai-codex'] as const
-function familyRule(providers: readonly string[], family: string, policy: ProviderImageTokenPolicy): ProviderImageTokenRule {
-  return { providers, models: { kind: 'family', value: family }, policy, source: 'provider_documented_rule', confidence: 'approximate' }
-}
-function patches(patchSize: number, multiplier: number, caps: number | Readonly<Record<RuntimePromptImageDetail, number>>): ProviderImageTokenPolicy {
-  return { kind: 'patch_grid', patchSize, multiplier, estimateMissingDimensions: true,
-    patchCaps: typeof caps === 'number' ? { low: caps, high: caps, original: caps, auto: caps } : caps }
-}
-
-/**
- * Image planning policies. Known OpenAI patch grids also size browsing copies.
- * Capability discovery and image admission are independent of these estimates.
- */
-const PROVIDER_IMAGE_TOKEN_RULES: readonly ProviderImageTokenRule[] = Object.freeze([
-  familyRule(openAIProviders, 'gpt-5.6', patches(32, 1.2, GPT_6_PATCH_CAPS)),
-  familyRule(openAIProviders, 'gpt-5.5', patches(32, 1.2, { low: 256, high: 2500, original: 10000, auto: 10000 })),
-  familyRule(openAIProviders, 'gpt-5.4', patches(32, 1.2, { low: 6144, high: 2500, original: 10000, auto: 2500 })),
-  familyRule(openAIProviders, 'gpt-5.2', patches(32, 1.2, 6144)),
-  familyRule(openAIProviders, 'gpt-5-mini', patches(32, 1.2, 1536)),
-  familyRule(openAIProviders, 'gpt-5-nano', patches(32, 1.5, 1536)),
-  familyRule(openAIProviders, 'gpt-4.1-mini', patches(32, 1.62, 6144)),
-  familyRule(openAIProviders, 'gpt-4.1-nano', patches(32, 2.46, 1536)),
-  familyRule(openAIProviders, 'gpt-4o-mini', { kind: 'openai_tiles', base: 2833, tile: 5667 }),
-  familyRule(openAIProviders, 'gpt-4o', { kind: 'openai_tiles', base: 85, tile: 170 }),
-  familyRule(openAIProviders, 'gpt-4.1', { kind: 'openai_tiles', base: 85, tile: 170 }),
-  familyRule(openAIProviders, 'gpt-5', { kind: 'openai_tiles', base: 70, tile: 140 }),
-  familyRule(['qwen'], 'qwen2.5-vl', patches(28, 1, 16384)),
-  ...['qwen3-vl', 'qwen3.5', 'qwen3.6', 'qwen3.7', 'qwen3.8', 'qwen-vl-max', 'qwen-vl-plus'].map(
-    family => familyRule(['qwen'], family, patches(32, 1, 16384)),
-  ),
-  ...DEEPSEEK_FLASH_MODEL_IDS.map(value => Object.freeze({
-    providers: Object.freeze(['deepseek']),
-    models: Object.freeze({ kind: 'exact', value }),
-    policy: Object.freeze({ kind: 'fixed', tokens: DEEPSEEK_IMAGE_TOKEN_UPPER_BOUND }),
-    source: 'provider_documented_rule',
-    confidence: 'upper_bound',
-  } as const)),
-  Object.freeze({
-    providers: Object.freeze(['google', 'google-vertex']),
-    models: Object.freeze({ kind: 'family', value: 'gemini-4' }),
-    policy: Object.freeze({
-      kind: 'resolution_tier',
-      tokens: GEMINI_MEDIA_RESOLUTION_IMAGE_TOKENS,
-      defaultResolution: 'high',
-    }),
-    source: 'provider_documented_rule',
-    confidence: 'approximate',
-  }),
-  Object.freeze({
-    providers: Object.freeze(['google', 'google-vertex']),
-    models: Object.freeze({ kind: 'family', value: 'gemini-helium' }),
-    policy: Object.freeze({
-      kind: 'resolution_tier',
-      tokens: GEMINI_MEDIA_RESOLUTION_IMAGE_TOKENS,
-      defaultResolution: 'high',
-    }),
-    source: 'provider_documented_rule',
-    confidence: 'approximate',
-  }),
-  Object.freeze({
-    providers: Object.freeze(['openai', 'openai-codex']),
-    models: Object.freeze({ kind: 'family', value: 'gpt-6' }),
-    policy: Object.freeze({
-      kind: 'patch_grid',
-      patchSize: GPT_6_PATCH_SIZE,
-      estimateMissingDimensions: true,
-      multiplier: GPT_6_TOKEN_MULTIPLIER,
-      patchCaps: GPT_6_PATCH_CAPS,
-    }),
-    source: 'provider_documented_rule',
-    confidence: 'upper_bound',
-  }),
-  Object.freeze({
-    providers: Object.freeze(['anthropic', 'google-vertex']),
-    models: Object.freeze({ kind: 'family', value: 'claude' }),
-    policy: Object.freeze({
-      kind: 'pixel_divisor',
-      maxLongEdge: ANTHROPIC_MAX_LONG_EDGE,
-      divisor: ANTHROPIC_PIXEL_DIVISOR,
-      fallbackTokens: ANTHROPIC_FALLBACK_IMAGE_TOKENS,
-    }),
-    source: 'provider_documented_rule',
-    confidence: 'approximate',
-  }),
-  Object.freeze({
-    providers: Object.freeze(['zhipuai']),
-    models: Object.freeze({ kind: 'family', value: 'glm-4.6v' }),
-    policy: Object.freeze({
-      kind: 'patch_grid',
-      patchSize: ZHIPU_PATCH_SIZE,
-      multiplier: 1,
-      patchCaps: ZHIPU_PATCH_CAPS,
-    }),
-    source: 'provider_documented_rule',
-    confidence: 'upper_bound',
-  }),
-  Object.freeze({
-    providers: Object.freeze(['zhipuai']),
-    models: Object.freeze({ kind: 'family', value: 'glm-5' }),
-    policy: Object.freeze({
-      kind: 'patch_grid',
-      patchSize: ZHIPU_PATCH_SIZE,
-      multiplier: 1,
-      patchCaps: ZHIPU_PATCH_CAPS,
-    }),
-    source: 'provider_documented_rule',
-    confidence: 'upper_bound',
-  }),
-  Object.freeze({
-    providers: Object.freeze(['zhipuai']),
-    models: Object.freeze({ kind: 'family', value: 'glm-5v' }),
-    policy: Object.freeze({
-      kind: 'patch_grid',
-      patchSize: ZHIPU_PATCH_SIZE,
-      multiplier: 1,
-      patchCaps: ZHIPU_PATCH_CAPS,
-    }),
-    source: 'provider_documented_rule',
-    confidence: 'upper_bound',
-  }),
-  Object.freeze({
-    providers: Object.freeze(['xai']),
-    models: Object.freeze({ kind: 'any' }),
-    policy: Object.freeze({ kind: 'fixed', tokens: XAI_PROVIDER_CLIENT_IMAGE_ESTIMATE }),
-    source: 'provider_client_estimate',
-    confidence: 'heuristic',
-  }),
-  Object.freeze({
-    providers: Object.freeze(['moonshotai']),
-    models: Object.freeze({ kind: 'any' }),
-    policy: Object.freeze({ kind: 'fixed', tokens: MOONSHOT_PROVIDER_CLIENT_IMAGE_ESTIMATE }),
-    source: 'provider_client_estimate',
-    confidence: 'heuristic',
-  }),
-])
-
-/** A regular send copy targets the model's high-detail grid, even with automatic detail. */
-export function openAIHighDetailPatchBudget(providerId: string, modelId?: string): number | undefined {
-  const provider = normalizeIdentifier(providerId)
-  if (provider !== 'openai' && provider !== 'openai-codex') return undefined
-  const model = normalizeIdentifier(modelId)
-  const policy = PROVIDER_IMAGE_TOKEN_RULES.find(rule =>
-    rule.providers.includes(provider) && matchesModelSelector(model, rule.models))?.policy
-  return policy?.kind === 'patch_grid' && policy.patchSize === 32 ? policy.patchCaps.high : undefined
-}
 
 /**
  * Estimates one image for context planning only. It deliberately does not
@@ -267,73 +44,86 @@ export function openAIHighDetailPatchBudget(providerId: string, modelId?: string
 export function estimateProviderImageTokens(
   input: ProviderImageTokenEstimateInput,
 ): ProviderImageTokenEstimate {
-  const provider = normalizeIdentifier(input.provider)
-  const rawModel = normalizeIdentifier(input.model)
-  const model = provider === 'google' && rawModel.startsWith('models/')
-    ? rawModel.slice('models/'.length)
-    : provider === 'google-vertex' && rawModel.startsWith('google/')
-      ? rawModel.slice('google/'.length)
-      : provider === 'google-vertex' && rawModel.startsWith('anthropic/') ? rawModel.slice('anthropic/'.length) : rawModel
+  const { model, rule } = resolveProviderImagePolicy(input)
+  return rule ? applyProviderImageTokenRule(rule, model, input) : genericFallback()
+}
 
-  if (!provider || !model) return genericFallback()
-  const rule = PROVIDER_IMAGE_TOKEN_RULES.find((candidate) => (
-    candidate.providers.includes(provider)
-    && matchesModelSelector(model, candidate.models)
-  ))
-  return rule ? applyProviderImageTokenRule(rule, input) : genericFallback()
+function planningDimensions(image: Readonly<ProviderImageTokenEstimateImage>) {
+  if (isPositiveSafeInteger(image.width) && isPositiveSafeInteger(image.height)) {
+    return { width: image.width, height: image.height }
+  }
+  // Do not invoke lazy media accessors or fetch URLs just to price a message.
+  const source: ProviderImageTokenEstimateImage['source'] = Object.getOwnPropertyDescriptor(image, 'source')?.value
+  const data: unknown = Object.getOwnPropertyDescriptor(source?.type === 'base64' ? source : image, 'data')?.value
+  return typeof data === 'string' ? inlineImageDimensions(data) : undefined
 }
 
 function applyProviderImageTokenRule(
   rule: ProviderImageTokenRule,
+  model: string,
   input: ProviderImageTokenEstimateInput,
 ): ProviderImageTokenEstimate {
   let tokens: number
-  const dimensionsKnown = isPositiveSafeInteger(input.image.width) && isPositiveSafeInteger(input.image.height)
-  // Wire data URLs can omit dimensions. Use a representative 1024px square for planning.
-  const width = dimensionsKnown ? input.image.width! : 1024
-  const height = dimensionsKnown ? input.image.height! : 1024
   let confidence = rule.confidence
   if (rule.policy.kind === 'fixed') {
     tokens = rule.policy.tokens
   } else if (rule.policy.kind === 'openai_tiles') {
-    const scale = 768 / Math.min(width, height)
-    const tiles = Math.ceil(width * scale / 512) * Math.ceil(height * scale / 512)
+    const dimensions = planningDimensions(input.image)
+    const { width, height } = dimensions ?? { width: 1024, height: 1024 }
+    // Non-patch OpenAI models never enlarge a small image.
+    const scale = Math.min(1, 2048 / Math.max(width, height), 768 / Math.min(width, height))
+    const tilesOn = (edge: number) => Math.max(1, Math.ceil(Math.floor(edge * scale) / 512))
+    const tiles = tilesOn(width) * tilesOn(height)
     tokens = rule.policy.base + (input.image.detail === 'low' ? 0 : tiles * rule.policy.tile)
-    if (!dimensionsKnown && input.image.detail !== 'low') confidence = 'heuristic'
+    if (!dimensions && input.image.detail !== 'low') confidence = 'heuristic'
+  } else if (rule.policy.kind === 'gemini_tiles') {
+    const size = planningDimensions(input.image)
+    if (!size) return genericFallback()
+    const crop = Math.max(1, Math.floor(Math.min(size.width, size.height) / 1.5))
+    tokens = Math.max(size.width, size.height) <= 384
+      ? 258 : 258 * Math.ceil(size.width / crop) * Math.ceil(size.height / crop)
   } else if (rule.policy.kind === 'resolution_tier') {
-    const detailResolution: ProviderImageMediaResolution | undefined = input.image.detail === 'low'
-      ? 'low'
-      : input.image.detail === 'original'
-        ? 'ultra_high'
-        : input.image.detail === 'high'
-          ? 'high'
-          : undefined
     const resolution = normalizeMediaResolution(input.mediaResolution)
-      ?? detailResolution
+      ?? geminiImageResolution(input.image.detail)
       ?? rule.policy.defaultResolution
     tokens = rule.policy.tokens[resolution]
-  } else if (rule.policy.kind === 'pixel_divisor') {
-    const width = input.image.width
-    const height = input.image.height
-    if (!isPositiveSafeInteger(width) || !isPositiveSafeInteger(height)) {
-      tokens = rule.policy.fallbackTokens
-    } else {
-      const longEdge = Math.max(width, height)
-      const scale = longEdge > rule.policy.maxLongEdge ? rule.policy.maxLongEdge / longEdge : 1
-      const scaledWidth = Math.max(1, Math.floor(width * scale))
-      const scaledHeight = Math.max(1, Math.floor(height * scale))
-      tokens = Math.max(1, Math.ceil((scaledWidth * scaledHeight) / rule.policy.divisor))
-    }
+  } else if (rule.policy.kind === 'deepseek') {
+    const dimensions = input.image.detail === 'low' ? { width: 512, height: 512 } : planningDimensions(input.image)
+    tokens = dimensions ? deepSeekImageTokens(dimensions) : DEEPSEEK_IMAGE_TOKEN_UPPER_BOUND
+    if (!dimensions) confidence = 'upper_bound'
+  } else if (rule.policy.kind === 'claude') {
+    const dimensions = planningDimensions(input.image)
+    const { maxEdge, maxTokens } = claudeLimits(model)
+    tokens = dimensions ? claudeImageTokens(dimensions, maxEdge, maxTokens) : maxTokens
+    if (!dimensions) confidence = 'upper_bound'
+  } else if (rule.policy.kind === 'qwen') {
+    const dimensions = planningDimensions(input.image)
+    // HBS omits automatic detail on Chat. Qwen4 defaults to high when omitted.
+    const { grid, min, max } = rule.policy
+    const cap = input.image.detail === 'low' ? rule.policy.low ?? max : max
+    tokens = dimensions ? qwenImageTokens(dimensions, grid, min, cap) : cap + 2
+    if (!dimensions) confidence = 'upper_bound'
+  } else if (rule.policy.kind === 'seed') {
+    const dimensions = input.image.detail === 'low' ? planningDimensions(input.image) : undefined
+    const grid = rule.policy.grid
+    tokens = dimensions
+      ? Math.min(1280, Math.max(grid === 64 ? 4 : 1, Math.ceil(dimensions.width * dimensions.height / (grid * grid))))
+      : 1280
+    if (!dimensions && input.image.detail === 'low') confidence = 'upper_bound'
+  } else if (rule.policy.kind === 'hy_vision') {
+    // https://cloud.tencent.com/document/product/1823/136956
+    // Tencent publishes two examples, not a general grid or resizing algorithm.
+    const size = planningDimensions(input.image)
+    if (!size || size.width !== size.height || (size.width !== 768 && size.width !== 1024)) return genericFallback()
+    tokens = size.width === 768 ? 602 : 1058
   } else {
     const detail = input.image.detail ?? 'auto'
     const patchCap = rule.policy.patchCaps[detail]
-    const patchCount = resolveBoundedPatchCount(
-      rule.policy.estimateMissingDimensions ? width : input.image.width,
-      rule.policy.estimateMissingDimensions ? height : input.image.height,
-      patchCap,
-      rule.policy.patchSize,
-    )
-    if (!dimensionsKnown && rule.policy.estimateMissingDimensions && patchCount < patchCap) confidence = 'heuristic'
+    const dimensions = planningDimensions(input.image)
+    if (!dimensions && rule.source === 'provider_documented_rule') confidence = 'upper_bound'
+    const patchCount = dimensions && rule.policy.edgeCaps
+      ? openAIImagePatches(dimensions, rule.policy.edgeCaps[detail], patchCap)
+      : resolveBoundedPatchCount(dimensions?.width, dimensions?.height, patchCap, rule.policy.patchSize)
     tokens = Math.ceil(patchCount * rule.policy.multiplier)
   }
   return {
@@ -360,19 +150,6 @@ function isPositiveSafeInteger(value: number | undefined): value is number {
   return Number.isSafeInteger(value) && Number(value) > 0
 }
 
-function belongsToVersionedModelFamily(model: string, family: string): boolean {
-  if (model === family) return true
-  const nextCharacter = model.at(family.length)
-  return model.startsWith(family) && (nextCharacter === '-' || nextCharacter === '.')
-}
-
-function matchesModelSelector(model: string, selector: ProviderImageModelSelector): boolean {
-  if (selector.kind === 'any') return true
-  return selector.kind === 'exact'
-    ? model === selector.value
-    : belongsToVersionedModelFamily(model, selector.value)
-}
-
 function normalizeMediaResolution(
   value: ProviderImageMediaResolution | null | undefined,
 ): ProviderImageMediaResolution | undefined {
@@ -382,10 +159,6 @@ function normalizeMediaResolution(
     || value === 'ultra_high'
     ? value
     : undefined
-}
-
-function normalizeIdentifier(value: string | null | undefined): string {
-  return typeof value === 'string' ? value.trim().toLowerCase() : ''
 }
 
 function genericFallback(): ProviderImageTokenEstimate {

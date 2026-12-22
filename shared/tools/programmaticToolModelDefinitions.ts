@@ -23,10 +23,11 @@ export function describeProgrammaticToolOutput(name: string, namespace: 'hbs' | 
     inspect_visual: 'data contains crop_id, snapshot_id, window_id, coordinate_space, crop_box_norm and crop_image_size_px. The zoomed crop image is attached in content when supported.',
     act: [
       'data contains status, delivery (not_delivered, delivered_unverified, delivered_verified), retry (safe, unsafe), completed_steps, total_steps, optional observation_required, optional feedback and optional post_observation (fresh snapshot_id, elements_text and parsed elements:[{ref,seq,role,bbox,name,automation_id?,value?,flags?,added_or_changed?}]). For a portal share, call observe to verify the effect.',
-      'Steps accept target_ref ("@snap:seq" or "@seq") or live target ({name,role,automation_id,index} + wait_ms). Never replay an action whose delivery is delivered_unverified without observing first.',
+      'Reuse snapshot_id and target_ref for predictable batch steps. Use target ({name,role,automation_id,index} + wait_ms) for newly opened controls. On Windows, post_observe_ref requests local feedback. If post_observation.scope_ref is present, only that subtree was refreshed. Inspect steps and verify any delivered_unverified result before continuing. Never replay uncertain input blindly.',
       'Scripted combo example:\n```javascript\nconst win = (await tools.hbs.window_manage({op:"focus", window_id, title:"聚焦目标窗口"})).data;\nconst obs = win.initial_observation ?? (await tools.hbs.observe({window_id, title:"读取控件"})).data;\nconst edit = obs.elements.find(e => e.role === "edit");\nconst save = obs.elements.find(e => e.role === "button" && e.name.includes("保存"));\nconst res = (await tools.hbs.act({window_id, snapshot_id:obs.snapshot_id, title:"填写并保存", batch:[{action:"set_value", target_ref:edit.ref, text:"hello"}, {action:"click", target_ref:save.ref}]})).data;\nreturn {delivery:res.delivery, nextSnap:res.post_observation?.snapshot_id};\n```',
     ].join(' '),
     view_image: 'data contains disclosed image metadata such as mediaType, byteLength, width, height and imageAvailable. Pixels are typed image parts in content and are forwarded with the program result; imageAvailable is not image bytes.',
+    extract_keyframes: 'data contains path, name, sourceVersion, durationSec, mode, frameCount and frames:[{index,timestampSec,mediaType,width,height,byteLength}]. Extracted frames are typed image parts in content and are forwarded with the program result.',
     deliver_artifact: 'data contains type, schemaVersion and artifact with id, kind, name, path and optional previewText, revision or size metadata. artifact.previewText is a card preview, not the complete file. Local files are checked; a delivered web URL is not fetched by delivery.',
     inspect_runtime: 'List active views with no arguments. Specify target and action to read a view, with an image for frame.',
     control_runtime: 'Returns the reply from the active interactive view. Use only actions declared by inspect_runtime.',
@@ -77,7 +78,21 @@ export const PROGRAMMATIC_TOOL_MODEL_DEFINITIONS = {
       'Discovery: await tools.catalog.search({query?}) -> [{name,path,concurrency}]; await tools.catalog.get({name}) -> {name,description,inputSchema,outputDescription}. Inspect unfamiliar catalog leaves before calling.',
       'Execution: leaf calls return ToolResult={status,content,data?,resultRef} (throws {name,message,status,content,data?,resultRef} on non-completed; observe before retrying ToolOutcomeUnknown). await tools.results.read({resultRef}) rereads retained session results. Await all spawned calls (use Promise.allSettled for independent batches) and return concise JSON. The Host summary counts settled child calls, not coverage. Inspect toolCalls for caught failures or unknown outcomes before claiming success.',
     ].join('\n'),
-    createParameters: () => ({ type: 'object', properties: { code: { type: 'string', description: 'JavaScript async function body. Supports await and return.' } }, required: ['code'], additionalProperties: false }),
+    createParameters: () => ({
+      type: 'object',
+      properties: {
+        title: {
+          type: 'string',
+          description: 'Brief user-facing intent label (4-16 chars, e.g. "切换视频并核对播放状态"). Omit tool names.',
+        },
+        code: {
+          type: 'string',
+          description: 'JavaScript async function body. Supports await and return.',
+        },
+      },
+      required: ['code'],
+      additionalProperties: false,
+    }),
   },
   read_program_result: {
     description: 'Read only a retained session result by resultRef (tool-result:<callId>) without re-executing. Check status, retention and range. For a visual check of a saved image, use view_image with the retained path. Missing data and expired web cursors do not imply complete coverage.',

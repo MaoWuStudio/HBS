@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-import { withFoldedBrowserObservations } from '../../browser/browser-observation-projection'
 import { withSessionPromptCache } from '../../chat/providers/session-prompt-cache'
 import { withCompactionSource, type VerifiedHandoff } from './compaction-source'
 import { resolveHostEffectiveRegexPacks } from '../../config/regex-rules-settings'
@@ -383,7 +382,7 @@ export function createHbsHarnessCoreManualCompaction(
         }, dependencies)
       }
       let prefixObservation: JsonObject = { source: 'rebuilt', status: 'missing', reason: 'not_recorded' }
-      const summaryBase = withFoldedBrowserObservations(summaryModelBinding?.model ?? regex.model(lease.model))
+      const summaryBase = summaryModelBinding?.model ?? regex.model(lease.model)
       const permittedSummary = resolveSessionToolSurfacePolicy(appConfig, metadata).disabledMediaRoutes?.includes('google')
         ? (await import('../../providers/google-generate-content/file-media')).withoutGoogleMediaRead(summaryBase)
         : summaryBase

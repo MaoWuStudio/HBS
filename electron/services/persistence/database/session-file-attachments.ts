@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
+import { createHash, randomUUID } from 'node:crypto'
+import { readChatStoredFile } from '@shared/chat/chatStoredFile'
 import type { JsonObject } from '@hongbaoshu/harness-core'
-import { createChatAttachmentReadAddress, parseChatAttachmentReadAddress } from '@shared/contracts/chatAttachmentRead'
-import { readChatAttachmentBytes } from '../chat-stored-file'
+import { createChatAttachmentReadAddress, isChatAttachmentReadAddress, parseChatAttachmentReadAddress } from '@shared/contracts/chatAttachmentRead'
+import { discardUnpublishedChatStoredFile, readChatAttachmentBytes, retainChatStoredBytes, retainChatStoredFile } from '../chat-stored-file'
 import { getDb, getMessagesByIds, getSessionById, type DbMessage } from './app-database'
 import { readHbsHarnessCoreAttachmentMetadata } from './hbs-harness-core-presentation'
-import { decodeHarnessMessageFromHbsDbMessage, HBS_HARNESS_CORE_MESSAGE_METADATA_KEY } from './hbs-harness-message-codec'
+import { decodeHarnessMessageFromHbsDbMessage, HBS_HARNESS_CORE_MESSAGE_METADATA_KEY, isRasterAttachmentMediaType } from './hbs-harness-message-codec'
+import { record } from './session-image-format'
 import {
   createHbsUserImageAttachmentId,
   HBS_USER_FILE_ATTACHMENTS_METADATA_KEY,
@@ -55,12 +58,13 @@ export type HbsSessionAttachmentEntry =
       readonly image: HbsSessionImageAttachment
     }
 
-interface RawUserImageCandidateRow {
+interface RawImageCandidateRow {
   readonly id: string
   readonly sessionId: string
   readonly role: string
   readonly content: string
   readonly historySequence: number | null
+  readonly timestamp: number
   readonly metadata: string | null
   readonly attachments: string | null
   readonly segments: string | null
@@ -68,15 +72,25 @@ interface RawUserImageCandidateRow {
   readonly toolCalls: string | null
 }
 
-function queryUserImageCandidateRows(sessionId: string): RawUserImageCandidateRow[] {
+function queryImageCandidateRows(sessionId: string, role: 'user' | 'tool' | 'both', options?: {
+  sequence?: number
+  before?: number
+  list?: boolean
+}): Iterable<RawImageCandidateRow> {
   const database = getDb()
   const inherited = `$.${INHERITED_PLAIN_MESSAGE_METADATA_KEY}`
+  const parameters: (string | number)[] = [sessionId]
+  let where = "m.role IN ('user','tool')"
+  if (role !== 'both') { where = 'm.role = ?'; parameters.push(role) }
+  if (options?.sequence !== undefined) { where += ' AND m.history_sequence = ?'; parameters.push(options.sequence) }
+  if (options?.before !== undefined) { where += ' AND m.history_sequence <= ?'; parameters.push(options.before) }
   return database.prepare(`
     SELECT
       m.id,
       m.session_id AS sessionId,
       m.role,
       m.content,
+      m.timestamp,
       m.history_sequence AS historySequence,
       m.metadata,
       m.attachments,
@@ -84,11 +98,12 @@ function queryUserImageCandidateRows(sessionId: string): RawUserImageCandidateRo
       m.thinking,
       m.tool_calls AS toolCalls
     FROM messages m
-    WHERE m.session_id = ? AND m.role = 'user' AND (
+    WHERE m.session_id = ? AND ${where} AND (
       m.metadata IS NULL
       OR NOT json_valid(m.metadata)
       OR json_type(m.metadata, '$.hbsStoredImageSlotsV1') = 'array'
       OR m.metadata LIKE '%"type":"image"%'
+      ${options?.list ? `OR m.role = 'user' AND m.metadata LIKE '%"${HBS_USER_FILE_ATTACHMENTS_METADATA_KEY}"%'` : ''}
       OR (
         json_type(m.metadata, '${inherited}') = 'array'
         AND EXISTS (
@@ -102,15 +117,137 @@ function queryUserImageCandidateRows(sessionId: string): RawUserImageCandidateRo
               NOT json_valid(entry.payload_json)
               OR json_extract(entry.payload_json, '$.message.metadata') LIKE '%"hbsStoredImageSlotsV1"%'
               OR json_extract(entry.payload_json, '$.message.metadata') LIKE '%"type":"image"%'
+              ${options?.list ? `OR m.role = 'user' AND json_extract(entry.payload_json, '$.message.metadata') LIKE '%"${HBS_USER_FILE_ATTACHMENTS_METADATA_KEY}"%'` : ''}
             )
         )
       )
     )
-    ORDER BY m.history_sequence ASC, m.rowid ASC
-  `).all(sessionId) as RawUserImageCandidateRow[]
+    ORDER BY ${options?.list ? 'm.history_sequence DESC, m.rowid DESC' : 'm.history_sequence ASC, m.rowid ASC'}
+  `).iterate(...parameters) as Iterable<RawImageCandidateRow>
 }
 
-/** Read only the canonical originals visible in the session's current history. */
+// Recalled tool pixels are only for a fresh authorized view_image. They do
+// not become user attachments or grant write/source_attachment or generation.
+interface HistoryImage {
+  source: 'user' | 'tool'
+  tool?: string
+  path: string
+  timestamp: number
+  mimeType: string
+  name?: string
+  width?: number
+  height?: number
+}
+
+function toolImages(row: RawImageCandidateRow, inspected: ReturnType<typeof inspectMessageImageContentSlots>) {
+  const { toolName, slots, coreMetadata } = inspected
+  // Orchestrators forward their children's content. Only index the actual
+  // source, never wrapper copies, readbacks or file-only delivery receipts.
+  if (!toolName || ['access_tool_catalog', 'run_tool_script', 'read_tool_result'].includes(toolName)) return []
+  const data = coreMetadata?.hbsProgramData
+  if (record(data) && (data.delivery === 'file_only' || toolName === 'view_image' && isChatAttachmentReadAddress(data.path))) return []
+  return slots.filter(slot => isRasterAttachmentMediaType(slot.mediaType)).map(slot => {
+    const binding = createHash('sha256').update(JSON.stringify([
+      row.sessionId, row.id, row.historySequence, slot.contentIndex, toolName, slot.digest ?? row.metadata,
+    ])).digest('hex')
+    const path = createChatAttachmentReadAddress(`history-${row.historySequence}-${binding}`)
+    return { contentIndex: slot.contentIndex, image: {
+      source: 'tool' as const, tool: toolName, path, timestamp: row.timestamp, mimeType: slot.mediaType,
+      ...(slot.width && { width: slot.width }), ...(slot.height && { height: slot.height }),
+    } }
+  })
+}
+
+function userImages(row: RawImageCandidateRow, inspected: ReturnType<typeof inspectMessageImageContentSlots>) {
+  const images: HistoryImage[] = inspected.slots.map(slot => ({
+    source: 'user', timestamp: row.timestamp, mimeType: slot.mediaType,
+    path: createChatAttachmentReadAddress(createHbsUserImageAttachmentId(row.id, slot.imageIndex)),
+    ...(slot.name && { name: slot.name }), ...(slot.width && { width: slot.width }), ...(slot.height && { height: slot.height }),
+  }))
+  for (const file of readHbsUserFileAttachments(inspected.coreMetadata as JsonObject | undefined)) {
+    if (file.mimeType && isRasterAttachmentMediaType(file.mimeType)) {
+      images.push({ source: 'user', name: file.name, timestamp: row.timestamp, mimeType: file.mimeType,
+        path: createChatAttachmentReadAddress(file.attachmentId) })
+    }
+  }
+  return images
+}
+
+/** A newest-first metadata page, scoped to the live branch even across compaction. */
+export function listSessionHistoryImages(sessionId: string, options: { source?: 'user' | 'tool'; limit: number; cursor?: string }) {
+  const database = getDb()
+  return database.transaction(() => {
+    if (!getSessionById(sessionId)) throw new Error('Image history unavailable.')
+    const [sequence, offset] = options.cursor?.split('.').map(Number) ?? []
+    const images: HistoryImage[] = []
+    const rows = queryImageCandidateRows(sessionId, options.source ?? 'both', { list: true, ...(sequence !== undefined && { before: sequence }) })
+    for (const row of rows) {
+      if (row.historySequence === null) continue
+      const inspected = inspectMessageImageContentSlots(database, row)
+      const items = row.role === 'user' ? userImages(row, inspected) : toolImages(row, inspected).map(item => item.image)
+      for (const [index, item] of items.entries()) {
+        if (sequence === row.historySequence && index < (offset ?? 0)) continue
+        if (images.length === options.limit) return { images, nextCursor: `${row.historySequence}.${index}` }
+        images.push(item)
+      }
+    }
+    return { images, nextCursor: null }
+  })()
+}
+
+export async function readSessionViewImageBytes(sessionId: string, address: string): Promise<Buffer> {
+  const id = parseChatAttachmentReadAddress(address).attachmentId
+  if (!id?.startsWith('history-')) return (await readSessionAttachmentBytes(sessionId, address)).bytes
+  const sequence = Number(/^history-(\d+)-[a-f0-9]{64}$/u.exec(id)?.[1])
+  const database = getDb()
+  return database.transaction(() => {
+    if (Number.isSafeInteger(sequence) && getSessionById(sessionId)) {
+      for (const row of queryImageCandidateRows(sessionId, 'tool', { sequence })) {
+        const selected = toolImages(row, inspectMessageImageContentSlots(database, row)).find(slot => slot.image.path === address)
+        if (selected) return readMessageImageContentBytes(database, row, selected.contentIndex)
+      }
+    }
+    throw new Error('History image unavailable in this session. Query @images again.')
+  })()
+}
+
+/** Recordings have their own stable delivery locator, independent of uncommitted tool messages. */
+function recordingFile(value: unknown) {
+  if (!value || typeof value !== 'object' || !('attachment_id' in value) || !('stored_file' in value)
+    || typeof value.attachment_id !== 'string' || !/^recording-[a-f0-9]{32}(?:-mp4)?$/u.test(value.attachment_id)
+    || typeof value.stored_file !== 'string') return
+  let raw: unknown
+  try { raw = JSON.parse(value.stored_file) } catch { return }
+  const storedFile = readChatStoredFile(raw)
+  if (!storedFile?.byteLength || storedFile.mediaDelivery !== 'video') return
+  const attachmentId = value.attachment_id
+  return {
+    attachmentId, messageId: attachmentId, attachmentIndex: 0, type: 'file' as const,
+    name: attachmentId + (attachmentId.endsWith('-mp4') ? '.mp4' : '.webm'), mimeType: attachmentId.endsWith('-mp4') ? 'video/mp4' : 'video/webm', content: '', storedFile,
+  }
+}
+
+export async function retainSessionRecording(sessionId: string, bytes: Buffer | { descriptor: number; byteLength: number }, signal: AbortSignal, format: 'webm' | 'mp4' = 'webm') {
+  if (!sessionId || !bytes.byteLength) throw new Error('browser_recording_empty')
+  const storedFile = Buffer.isBuffer(bytes)
+    ? await retainChatStoredBytes(bytes, signal, 'video')
+    : await retainChatStoredFile(bytes.descriptor, bytes.byteLength, signal, 'video')
+  try {
+    signal.throwIfAborted()
+    const attachmentId = 'recording-' + randomUUID().replaceAll('-', '') + (format === 'mp4' ? '-mp4' : '')
+    const serialized = JSON.stringify(storedFile)
+    const file = recordingFile({ attachment_id: attachmentId, stored_file: serialized })
+    if (!file || !getSessionById(sessionId)) throw new Error('browser_recording_session_unavailable')
+    getDb().prepare('INSERT INTO session_recordings(session_id, attachment_id, stored_file) VALUES (?, ?, ?)')
+      .run(sessionId, attachmentId, serialized)
+    return { attachmentId, attachmentUri: createChatAttachmentReadAddress(attachmentId),
+      name: file.name, mimeType: file.mimeType, byteLength: storedFile.byteLength, sha256: storedFile.sha256 }
+  } catch (error) {
+    await discardUnpublishedChatStoredFile(storedFile)
+    throw error
+  }
+}
+
 export function readSessionFileAttachments(sessionId: string) {
   const database = getDb()
   return database.transaction(() => {
@@ -139,8 +276,11 @@ export function readSessionFileAttachments(sessionId: string) {
         ELSE json_type(m.metadata, '${core}') IS NOT 'object' OR json_type(m.metadata, '${files}') IS NOT NULL
       END ORDER BY m.history_sequence ASC
     `).pluck().all(sessionId) as string[]
-    return getMessagesByIds(sessionId, candidates).flatMap(row =>
+    const uploads = getMessagesByIds(sessionId, candidates).flatMap(row =>
       readHbsUserFileAttachments(decodeHarnessMessageFromHbsDbMessage(row).metadata).map(file => ({ ...file, messageId: row.id })))
+    const recordings = database.prepare('SELECT attachment_id, stored_file FROM session_recordings WHERE session_id = ? ORDER BY rowid')
+      .all(sessionId).flatMap(row => recordingFile(row) ?? [])
+    return [...uploads, ...recordings]
   })()
 }
 
@@ -152,7 +292,7 @@ export function readSessionImageAttachments(sessionId: string): readonly HbsSess
   const database = getDb()
   return database.transaction(() => {
     if (!getSessionById(sessionId)) throw new Error('找不到此会话，原始附件未被修改。')
-    const rows = queryUserImageCandidateRows(sessionId)
+    const rows = queryImageCandidateRows(sessionId, 'user')
     const results: HbsSessionImageAttachment[] = []
     for (const row of rows) {
       const inspected = inspectMessageImageContentSlots(database, row)
@@ -204,7 +344,7 @@ export function readSessionAttachments(sessionId: string): readonly HbsSessionAt
     }
     const sequenceByMessageId = new Map<string, number>()
     for (const image of images) sequenceByMessageId.set(image.messageId, image.historySequence)
-    const missingFileMessageIds = [...new Set(files.map(file => file.messageId).filter(id => !sequenceByMessageId.has(id)))]
+    const missingFileMessageIds = [...new Set(files.filter(file => file.messageId !== file.attachmentId && !sequenceByMessageId.has(file.messageId)).map(file => file.messageId))]
     if (missingFileMessageIds.length > 0) {
       const placeholders = missingFileMessageIds.map(() => '?').join(', ')
       const rows = database.prepare(`
@@ -227,7 +367,9 @@ export function readSessionAttachments(sessionId: string): readonly HbsSessionAt
       }
       return entry
     }
-    for (const file of files) bucket(file.messageId, sequenceByMessageId.get(file.messageId) ?? 0).files.push(file)
+    // A recording has no user message row. Keep its stable insertion order after history.
+    for (const file of files) bucket(file.messageId, sequenceByMessageId.get(file.messageId)
+      ?? (file.messageId === file.attachmentId ? Number.MAX_SAFE_INTEGER : 0)).files.push(file)
     for (const image of images) bucket(image.messageId, image.historySequence).images.push(image)
 
     const ordered: HbsSessionAttachmentEntry[] = []
@@ -283,7 +425,7 @@ export function readSessionImageAttachmentBytes(sessionId: string, source: strin
   const database = getDb()
   return database.transaction(() => {
     if (!getSessionById(sessionId)) throw new Error('找不到此会话，原始附件未被修改。')
-    const rows = queryUserImageCandidateRows(sessionId)
+    const rows = queryImageCandidateRows(sessionId, 'user')
     const legacyMatches = new Set<string>()
     for (const row of rows) {
       const inspected = inspectMessageImageContentSlots(database, row)
@@ -397,6 +539,10 @@ export function readSessionFileAttachment(sessionId: string, source: string | { 
     file = readSessionFileAttachments(sessionId).find(file => id !== undefined && file.attachmentId === id)
   } else if (getSessionById(sessionId)) {
     const row = getMessagesByIds(sessionId, [source.messageId]).find(message => message.id === source.messageId && message.role === 'user')
+    if (!row && source.attachmentIndex === 0 && source.messageId.startsWith('recording-')) {
+      file = recordingFile(getDb().prepare('SELECT attachment_id, stored_file FROM session_recordings WHERE session_id = ? AND attachment_id = ?')
+        .get(sessionId, source.messageId))
+    }
     if (row) {
       const attachment = cache ? cache.read(row, source.attachmentIndex) : userFileAtIndex(row, source.attachmentIndex)
       if (attachment) file = { ...attachment, messageId: row.id }

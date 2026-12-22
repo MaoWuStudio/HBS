@@ -135,6 +135,12 @@ internal static class SetupTests
             File.WriteAllText(Path.Combine(target, "鸿宝书.exe"), "");
             File.WriteAllText(Path.Combine(target, "Uninstall 鸿宝书.exe"), "");
             Require(engine.Check(target) == 0 && engine.Check(Path.Combine(target, "child")) == InstallEngine.Occupied, "upgrade");
+            string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "hongbaoshu-workbench");
+            Require(engine.Check(profile) == InstallEngine.InvalidPath &&
+                engine.Check(Path.Combine(profile, "versions")) == InstallEngine.InvalidPath, "profile isolation");
+            Set("SIZE", "8000000000000");
+            Require(new InstallEngine().Check(target) == InstallEngine.NoSpace, "upgrade needs space alongside current app");
+            Set("SIZE", "0");
             Set("TEST_RESULT", "aborted");
             Require(engine.Install(target, false, delegate {}) == 2, "zero without receipt");
             Set("TEST_RESULT", "complete");

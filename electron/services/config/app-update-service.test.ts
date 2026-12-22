@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events'
 import type { UpdateCheckResult, UpdateInfo } from 'electron-updater'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppShutdownCoordinator } from './app-shutdown-coordinator'
-import { AppUpdateService, type AppUpdaterDriver } from './app-update-service'
+import { AppUpdateService, type AppUpdaterDriver, type AppUpdateServiceOptions } from './app-update-service'
 import { windowsUpdatePayload } from './windows-update-manifest.mts'
 
 class FakeUpdaterDriver extends EventEmitter implements AppUpdaterDriver {
@@ -272,11 +272,12 @@ describe('AppUpdateService', () => {
   }
   const signed = { ...info, hbsSignature: sign(null, windowsUpdatePayload(info), keys.privateKey).toString('base64') }
 
-  function updateFixture() {
+  function updateFixture(prepareWindowsUpdate?: AppUpdateServiceOptions['prepareWindowsUpdate']) {
     const driver = new FakeUpdaterDriver()
     const requestApplicationQuit = vi.fn()
     const service = new AppUpdateService({
       currentVersion: '1.0.0', isPackaged: true, platform: 'win32', env: {},
+      prepareWindowsUpdate,
       readUpdateConfig: () => ({ ...github, hbsUpdatePublicKey }), loadUpdater: async () => driver, requestApplicationQuit,
     })
     return { service, driver, requestApplicationQuit }
@@ -288,6 +289,81 @@ describe('AppUpdateService', () => {
     driver.emit('update-downloaded', signed)
     return { service, driver, requestApplicationQuit }
   }
+
+  it.each(['quit', 'update'] as const)('stages while running and switches only on final %s', async intent => {
+    const prepared = { verify: vi.fn(async () => {}), activate: vi.fn(() => true) }
+    let finish!: (result: typeof prepared) => void
+    const { driver, service, requestApplicationQuit } = updateFixture(() => new Promise(resolve => { finish = resolve }))
+    try {
+      await service.checkForUpdates()
+      driver.emit('update-available', signed)
+      driver.emit('download-progress', { percent: 100, total: 3, transferred: 3 })
+      driver.emit('update-downloaded', signed)
+      expect(service.getState()).toMatchObject({ status: 'downloading', preparing: true, transfer: 'differential' })
+      expect(await service.recheckForInstall(intent)).toBe(false)
+      expect(service.handleAppQuit(0)).toBe(false)
+      expect(requestApplicationQuit).not.toHaveBeenCalled()
+      finish(prepared)
+      await vi.waitFor(() => expect(service.getState().status).toBe('downloaded'))
+      expect(service.getState().progress?.transferredBytes).toBe(3)
+      driver.offer(signed)
+      expect(await service.recheckForInstall(intent)).toBe(true)
+      expect(prepared.verify).toHaveBeenCalledOnce()
+      if (intent === 'update') service.restartAndInstall()
+      expect(prepared.activate).not.toHaveBeenCalled()
+      expect(service.handleAppQuit(0)).toBe(true)
+      expect(service.handleAppQuit(0)).toBe(false)
+      expect(prepared.activate).toHaveBeenCalledExactlyOnceWith(intent === 'update')
+      expect(driver.install).not.toHaveBeenCalled()
+    } finally { service.dispose() }
+  })
+
+  it('does not run the staging executable when its download event differs from the signed release', async () => {
+    const prepare = vi.fn()
+    const { driver, service } = updateFixture(prepare)
+    try {
+      await service.checkForUpdates()
+      driver.emit('update-available', signed)
+      driver.emit('update-downloaded', { ...signed, hbsSignature: '' })
+      expect(service.getState().status).toBe('error')
+      expect(prepare).not.toHaveBeenCalled()
+    } finally { service.dispose() }
+  })
+
+  it('reports a full-download fallback and never installs an unprepared candidate', async () => {
+    const { driver, service } = updateFixture(async () => { throw new Error('disk full') })
+    try {
+      await service.checkForUpdates()
+      driver.emit('update-available', signed)
+      driver.emit('download-progress', { percent: 50, total: 4, transferred: 2 })
+      driver.logger?.error('Cannot download differentially, fallback to full download: 404')
+      expect(service.getState().progress).toBeUndefined()
+      driver.emit('download-progress', { percent: 100, total: 9, transferred: 9 })
+      expect(service.getState()).toMatchObject({ transfer: 'fallback', progress: { totalBytes: 9 } })
+      driver.emit('update-downloaded', signed)
+      await vi.waitFor(() => expect(service.getState()).toMatchObject({ status: 'error', errorMessage: 'disk full' }))
+      expect(service.handleAppQuit(0)).toBe(false)
+      expect(driver.install).not.toHaveBeenCalled()
+    } finally { service.dispose() }
+  })
+
+  it('rejects a changed staged inventory even when the release is still current', async () => {
+    const activate = vi.fn()
+    const { driver, service } = updateFixture(async () => ({
+      verify: async () => { throw new Error('stage changed') }, activate,
+    }))
+    try {
+      await service.checkForUpdates()
+      driver.emit('update-downloaded', signed)
+      await vi.waitFor(() => expect(service.getState()).toMatchObject({ status: 'downloaded', transfer: 'cached' }))
+      driver.offer(signed)
+      await expect(service.recheckForInstall('update')).rejects.toThrow('stage changed')
+      expect(service.getState().status).toBe('error')
+      expect(service.handleAppQuit(0)).toBe(false)
+      expect(activate).not.toHaveBeenCalled()
+      expect(driver.install).not.toHaveBeenCalled()
+    } finally { service.dispose() }
+  })
 
   it.each(['1.2.0', '1.1.0'])('replaces the pending binary with the latest signed installer (%s)', async version => {
     const { service, driver, requestApplicationQuit } = await downloaded()

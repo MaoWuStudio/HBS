@@ -4,7 +4,7 @@
 
 ## 1. 协议范围与 Chat 准入边界
 
-HBS 固定使用 `@modelcontextprotocol/client` `2.5.0`，默认采用 **AUTO 协商：优先 `2026-07-28`，按连接回退 SDK 支持的旧版本**（`2025-11-25`、`2025-06-18`、`2025-03-26`、`2024-11-05`、`2024-10-07`；依据[官方版本规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning)与 [TS SDK 协商说明](https://ts.sdk.modelcontextprotocol.io/v2/protocol-versions)）。支持的传输为 **stdio** 与 **Streamable HTTP**（遵循宿主代理配置），客户端握手宣告 **`io.modelcontextprotocol/ui`（`text/html;profile=mcp-app`，MCP Apps `2026-01-26`）** 扩展能力；已弃用的独立 legacy HTTP+SSE、Roots、Sampling、Logging 不提供支持，Tasks / Skills-over-MCP 等其他可选扩展在未实现真实消费者前不宣告支持。
+HBS 固定使用 `@modelcontextprotocol/client` `2.6.0`，默认采用 **AUTO 协商：优先 `2026-07-28`，按连接回退 SDK 支持的旧版本**（`2025-11-25`、`2025-06-18`、`2025-03-26`、`2024-11-05`、`2024-10-07`；依据[官方版本规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning)与 [TS SDK 协商说明](https://ts.sdk.modelcontextprotocol.io/v2/protocol-versions)）。支持的传输为 **stdio** 与 **Streamable HTTP**（遵循宿主代理配置），客户端握手宣告 **`io.modelcontextprotocol/ui`（`text/html;profile=mcp-app`，MCP Apps `2026-01-26`）** 扩展能力；已弃用的独立 legacy HTTP+SSE、Roots、Sampling、Logging 不提供支持，Tasks / Skills-over-MCP 等其他可选扩展在未实现真实消费者前不宣告支持。
 
 <a id="mcp-chat-boundary"></a>
 

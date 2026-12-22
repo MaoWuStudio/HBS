@@ -1017,7 +1017,8 @@ describe('stable exec policy, host executables, and dangerous-command heuristics
       expect(rememberHbsExecPolicyAllowPrefix(banned)).toBe(false)
     }
     expect(rememberHbsExecPolicyAllowPrefix(['bash', 'script.sh'])).toBe(true)
-    expect(rememberHbsExecPolicyAllowPrefix(['pwsh.exe'])).toBe(true)
+    expect(rememberHbsExecPolicyAllowPrefix(['pwsh.exe'])).toBe(false)
+    expect(rememberHbsExecPolicyAllowPrefix(['C:\\Program Files\\PowerShell\\7\\PWSH.EXE'])).toBe(false)
     expect(rememberHbsExecPolicyAllowPrefix(['Set-Content'])).toBe(true)
     expect((await evaluate('untrusted', 'Set-Content a x; Remove-Item b')).decision).toBe('prompt')
     expect((await evaluate('on-request', 'Set-Content a x; Remove-Item b')).bypassSandbox).toBe(false)

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { hasDeepSeekServerToolUsage } from '@shared/providers/capabilities/deepseek'
+import { diagnosticServiceTier } from '../../harness/runtime-events/diagnostic-events'
 import { isResponsesRemoteExecutionFrame } from './types'
 import { mapResponsesUsage } from './stream-aggregator'
 import { withOverflowLimit } from '../protocol/provider-overflow-evidence'
@@ -68,27 +69,58 @@ export function normalizedToolCalls(
   )
 }
 
-/** Independent of the assembler's normalized usage; retain only reported counters. */
-export function nativeResponseUsage(event: Readonly<OpenAIResponsesStreamEvent>): JsonObject | undefined {
+function reportedCounters(value: unknown, keys: readonly string[]): Record<string, number> {
+  const counters: Record<string, number> = {}
+  if (isJsonObject(value)) {
+    for (const key of keys) {
+      const count = safeNonNegativeInteger(value[key])
+      if (count !== undefined) counters[key] = count
+    }
+  }
+  return counters
+}
+
+export function readCacheDiagnostics(value: unknown): JsonObject | undefined {
+  if (!isJsonObject(value)) return
+  const result: Record<string, string | number> = reportedCounters(value, ['comparison_reusable_tokens', 'cache_missed_tokens'])
+  if (typeof value.type === 'string' && /^[a-z_]+$/u.test(value.type)) result.status = value.type
+  if (typeof value.reason === 'string' && /^[a-z_]+$/u.test(value.reason)) result.reason = value.reason
+  return Object.keys(result).length ? result : undefined
+}
+
+/** Main-only evidence for a single response. Never feed these counters into usage totals. */
+export function nativeResponseUsage(event: Readonly<OpenAIResponsesStreamEvent>, openai?: {
+  previousResponseId?: string
+  request?: Readonly<OpenAIResponsesRequestBody>
+}): JsonObject | undefined {
   if (event.type !== 'response.completed' && event.type !== 'response.incomplete' && event.type !== 'response.failed') return undefined
   const response = event.response
-  if (typeof response.id !== 'string' || !isJsonObject(response.usage)) return undefined
-  const usage = response.usage
-  const inputTokens = safeNonNegativeInteger(usage.input_tokens)
-  const outputTokens = safeNonNegativeInteger(usage.output_tokens)
-  const cachedTokens = isJsonObject(usage.input_tokens_details)
-    ? safeNonNegativeInteger(usage.input_tokens_details.cached_tokens) : undefined
-  const cacheWriteTokens = isJsonObject(usage.input_tokens_details)
-    ? safeNonNegativeInteger(usage.input_tokens_details.cache_write_tokens) : undefined
-  const inputDetails = {
-    ...(cachedTokens === undefined ? {} : { cached_tokens: cachedTokens }),
-    ...(cacheWriteTokens === undefined ? {} : { cache_write_tokens: cacheWriteTokens }),
-  }
+  const usage = isJsonObject(response.usage) ? response.usage : undefined
+  if (typeof response.id !== 'string' || (!usage && !openai)) return undefined
+  const input = usage?.input_tokens_details
+  const inputDetails = reportedCounters(input, ['cached_tokens', 'cache_write_tokens'])
+  const writes = openai && isJsonObject(input)
+    ? reportedCounters(input.cache_write_tokens_details, ['ttl_30m_tokens', 'ttl_12h_tokens']) : {}
+  const outputDetails = openai ? reportedCounters(usage?.output_tokens_details, ['reasoning_tokens']) : {}
+  const reason = event.type === 'response.incomplete' ? response.incomplete_details?.reason : undefined
+  const previous = response.previous_response_id ?? openai?.previousResponseId
+  const comparison = openai?.request?.prompt_cache_options?.comparison_response_id
+  const requested = diagnosticServiceTier(openai?.request?.service_tier)
+  const observed = diagnosticServiceTier(response.service_tier)
   return Object.freeze({
-    source: 'response.usage', responseId: response.id,
-    ...(inputTokens === undefined ? {} : { input_tokens: inputTokens }),
-    ...(outputTokens === undefined ? {} : { output_tokens: outputTokens }),
-    ...(Object.keys(inputDetails).length > 0 ? { input_tokens_details: inputDetails } : {}),
+    source: usage ? 'response.usage' : 'response', responseId: response.id,
+    ...(openai && {
+      ...(typeof previous === 'string' && previous && { previousResponseId: previous }),
+      ...(comparison && { comparisonResponseId: comparison }),
+      ...(requested && { requestedServiceTier: requested }),
+      ...(observed && { service_tier: observed }),
+      ...(typeof reason === 'string' && /^[a-z_]+$/u.test(reason) && { incomplete_details: { reason } }),
+    }),
+    ...reportedCounters(usage, openai ? ['input_tokens', 'output_tokens', 'total_tokens'] : ['input_tokens', 'output_tokens']),
+    ...((Object.keys(inputDetails).length || Object.keys(writes).length) && { input_tokens_details: {
+      ...inputDetails, ...(Object.keys(writes).length && { cache_write_tokens_details: writes }),
+    } }),
+    ...(Object.keys(outputDetails).length && { output_tokens_details: outputDetails }),
   })
 }
 
@@ -135,7 +167,7 @@ export function metadataForTurn(
     provider,
     protocol: 'openai-responses',
     providerWebCitations: projectResponsesWebCitations(turn.outputItems, turn.content,
-      provider === 'xai' ? 'unicode_code_points' : 'utf16') as unknown as JsonObject,
+      provider === 'xai' || provider === 'deepseek' ? 'unicode_code_points' : 'utf16') as unknown as JsonObject,
     ...(turn.visitedSources.length > 0 ? { providerVisitedSources: turn.visitedSources as unknown as JsonObject[] } : {}),
     ...(turn.hostedActivities.length > 0 ? {
       providerHostedActivityCounts: summarizeProviderHostedActivityCounts(turn.hostedActivities),

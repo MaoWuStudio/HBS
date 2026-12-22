@@ -907,8 +907,16 @@ describe('HBS raw HarnessModel boundary adapter', () => {
       width: 64,
       height: 32,
     }])
-    expect(imageAllowance('openai', 'gpt-6', gptImages)).toBe(308 + 3)
-    expect(imageAllowance('openai', 'gpt-5.6', gptImages)).toBe(308 + 3)
+    expect(imageAllowance('openai', 'gpt-6', gptImages)).toBe(2 + 3)
+    expect(imageAllowance('openai', 'gpt-5.6', gptImages)).toBe(2 + 3)
+    const unresolved = input([{
+      type: 'image', detail: 'original',
+      source: { type: 'base64', mediaType: 'image/png', get data(): string { throw new Error('lazy bytes read') } },
+    }, {
+      type: 'image', detail: 'high',
+      source: { type: 'url', url: 'https://images.example.test/photo.png' },
+    }])
+    expect(imageAllowance('openai-codex', 'gpt-6.3-astra', unresolved)).toBe(36_000 + 3_000)
   })
 
   it('does not count Base64 payload length as planning text', () => {

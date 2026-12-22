@@ -9,6 +9,52 @@ import {
 } from '../../../shared/browser/browserActionEvidence.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { BrowserWorkspaceFiles } from './workspace-files.mjs'
+import { watchBrowserActionUpdates } from '../../../shared/browser/browserActionUpdates.ts'
+
+// The SDK owns request completion, navigation and modal races. Replace only
+// the passive settle waits inside an input, never an explicit browser_wait_for.
+async function completeInput(tab, previous, callback, signal) {
+  let probe
+  let closed = false
+  let responseAt
+  const finished = () => { responseAt = performance.now() }
+  const dispose = handle => {
+    // A modal can block page JS until a later tool handles it.
+    void handle.evaluate(state => state.dispose()).catch(() => {}).finally(() => handle.dispose().catch(() => {}))
+  }
+  tab.page.on('requestfinished', finished)
+  tab.page.on('requestfailed', finished)
+  try {
+    tab.waitForTimeout = async ms => {
+      if (signal.aborted) return
+      if (probe) {
+        // The SDK may call us a second time after a slow fetch. An earlier
+        // placeholder must not count as the response's completed render.
+        const sinceResponse = responseAt === undefined ? undefined : performance.now() - responseAt
+        try { await probe.evaluate((state, timing) => state.wait(timing), { budget: ms, sinceResponse }); return }
+        catch { /* A navigation destroyed the originating execution context. */ }
+      }
+      if (!signal.aborted) await previous.waitForTimeout.call(tab, ms)
+    }
+    return await previous.waitForCompletion.call(tab, async () => {
+      signal.throwIfAborted()
+      if (!tab.modalStates().length && typeof tab.page.evaluateHandle === 'function') {
+        const handle = await tab.page.evaluateHandle(watchBrowserActionUpdates).catch(() => undefined)
+        if (closed && handle) dispose(handle)
+        else probe = handle
+      }
+      signal.throwIfAborted()
+      if (closed || tab.modalStates().length) return
+      return callback()
+    })
+  } finally {
+    closed = true
+    tab.page.off('requestfinished', finished)
+    tab.page.off('requestfailed', finished)
+    tab.waitForTimeout = previous.waitForTimeout
+    if (probe) dispose(probe)
+  }
+}
 
 async function translationContent(page, entry, expression, action) {
   // The bundled in-process Playwright driver owns a utility world on Chromium,
@@ -178,7 +224,7 @@ export class BrowserPageControl {
       const ensureTab = context.ensureTab, newTab = context.newTab
       const bind = tab => {
         if (tab && !bound.has(tab)) {
-          const previous = { actionTimeoutOptions: tab.actionTimeoutOptions, navigationTimeoutOptions: tab.navigationTimeoutOptions, expectTimeoutOptions: tab.expectTimeoutOptions, waitForCompletion: tab.waitForCompletion, navigate: tab.navigate, checkUrlAndNavigate: tab.checkUrlAndNavigate }
+          const previous = { actionTimeoutOptions: tab.actionTimeoutOptions, navigationTimeoutOptions: tab.navigationTimeoutOptions, expectTimeoutOptions: tab.expectTimeoutOptions, waitForCompletion: tab.waitForCompletion, waitForTimeout: tab.waitForTimeout, navigate: tab.navigate, checkUrlAndNavigate: tab.checkUrlAndNavigate }
           bound.set(tab, previous)
           for (const key of ['actionTimeoutOptions', 'navigationTimeoutOptions', 'expectTimeoutOptions']) tab[key] = { ...previous[key], signal: actionSignal }
           tab.navigate = url => this.withNavigationCancellation(tab.page, actionSignal, () => previous.navigate.call(tab, url))
@@ -186,12 +232,12 @@ export class BrowserPageControl {
           // Modal arrival may settle the SDK's wait before its input callback.
           // Keep cancellable input work owned until it has stopped; a later dialog
           // handler must never resume this call's typing/submission sequence.
-          if (['browser_click', 'browser_drag', 'browser_type'].includes(definition.schema.name)) tab.waitForCompletion = callback => previous.waitForCompletion.call(tab, () => {
+          if (['browser_click', 'browser_drag', 'browser_type', 'browser_press_key', 'browser_select_option'].includes(definition.schema.name)) tab.waitForCompletion = callback => completeInput(tab, previous, () => {
             const action = Promise.resolve().then(() => { actionSignal.throwIfAborted(); return callback() })
             pendingActions.add(action)
             void action.finally(() => pendingActions.delete(action)).catch(() => {})
             return action
-          })
+          }, actionSignal)
         }
         return tab
       }

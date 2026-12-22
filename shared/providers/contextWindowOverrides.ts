@@ -11,6 +11,8 @@ export interface ModelContextWindowOptions {
   defaultEffectiveTokens?: number
   maximumTokens?: number
   defaultAutoCompactTriggerTokens?: number
+  /** Standard input price boundary for the official route, used only without a user selection. */
+  longContextThresholdTokens?: number
   defaultSource?: CanonicalContextWindowSource
   selection?: ContextWindowOverride
 }
@@ -35,9 +37,15 @@ export function resolveModelContextWindow(options: ModelContextWindowOptions): D
   const { selection, defaultTokens, defaultEffectiveTokens, maximumTokens } = options
   if (typeof selection === 'number') return deriveContextWindowCapacity({ effectiveTokens: selection })
   if (selection?.mode === 'maximum' && maximumTokens === undefined) return undefined
-  const requested = selection?.mode === 'maximum' ? maximumTokens : selection?.tokens
+  const requested = selection?.mode === 'maximum' ? maximumTokens : selection?.tokens ?? options.longContextThresholdTokens
   if (requested !== undefined) {
     const baseTokens = maximumTokens === undefined ? requested : Math.min(requested, maximumTokens)
+    // Scaling an already rounded 1,048,576-token window can lose another token at 200K.
+    const standard = selection === undefined && deriveContextWindowCapacity({ baseTokens: defaultTokens })
+    if (standard && (!defaultEffectiveTokens || defaultEffectiveTokens === standard.effectiveTokens)
+      && (!options.defaultAutoCompactTriggerTokens || options.defaultAutoCompactTriggerTokens === standard.autoCompactTriggerTokens)) {
+      return deriveContextWindowCapacity({ baseTokens })
+    }
     const ratio = defaultTokens && defaultEffectiveTokens ? Math.min(1, defaultEffectiveTokens / defaultTokens) : EFFECTIVE_CONTEXT_WINDOW_RATIO
     const capacity = deriveContextWindowCapacity({ baseTokens, effectiveTokens: Math.max(1, Math.floor(baseTokens * ratio)) })!
     if (defaultTokens && options.defaultAutoCompactTriggerTokens) capacity.autoCompactTriggerTokens = Math.min(capacity.effectiveTokens, Math.floor(baseTokens * options.defaultAutoCompactTriggerTokens / defaultTokens))

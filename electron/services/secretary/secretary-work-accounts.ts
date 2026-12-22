@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import type {
   HbsAssistantEmailAccountPublic,
+  HbsAssistantEmailDecisionMode,
   HbsAssistantEmailPreset,
   HbsAssistantGithubAccountPublic,
   HbsAssistantWorkAccountsSnapshot,
@@ -50,6 +51,8 @@ export interface StoredGithubWorkAccount {
 }
 
 export interface StoredEmailWorkAccount {
+  id: string
+  label: string
   authType: 'password' | 'oauth2'
   enabled: boolean
   preset: HbsAssistantEmailPreset
@@ -63,7 +66,8 @@ export interface StoredEmailWorkAccount {
   smtpPort: number
   smtpTls: boolean
   pollIntervalSec: number
-  decisionMode: HbsAssistantWorkDecisionMode
+  decisionMode: HbsAssistantEmailDecisionMode
+  allowDirectSend: boolean
   instructions: string
   lastCheckedAt: number | null
   lastError: string | null
@@ -73,7 +77,10 @@ interface StoredWorkSecrets {
   githubTokenOrigin?: string
   githubToken?: string
   emailPassword?: string
+  emailPasswords?: Record<string, string>
 }
+
+export const PRIMARY_EMAIL_ACCOUNT_ID = 'primary' as const
 
 const defaultGithubAccount: StoredGithubWorkAccount = {
   enabled: false,
@@ -88,6 +95,8 @@ const defaultGithubAccount: StoredGithubWorkAccount = {
 }
 
 const defaultEmailAccount: StoredEmailWorkAccount = {
+  id: PRIMARY_EMAIL_ACCOUNT_ID,
+  label: '',
   authType: 'password',
   enabled: false,
   preset: 'gmail',
@@ -102,6 +111,7 @@ const defaultEmailAccount: StoredEmailWorkAccount = {
   smtpTls: EMAIL_PROVIDER_PRESETS.gmail.smtpTls,
   pollIntervalSec: 60,
   decisionMode: 'confirm',
+  allowDirectSend: true,
   instructions: '',
   lastCheckedAt: null,
   lastError: null,
@@ -111,10 +121,17 @@ function readWorkSecrets(): StoredWorkSecrets {
   const doc = readOwnerOnlySecretStoreDocument()
   const raw = doc[SECRET_BUCKET_KEY]
   if (!record(raw)) return {}
+  const emailPasswords: Record<string, string> = {}
+  if (record(raw.emailPasswords)) {
+    for (const [key, value] of Object.entries(raw.emailPasswords)) {
+      if (typeof value === 'string' && value) emailPasswords[key] = value
+    }
+  }
   return {
     ...(typeof raw.githubTokenOrigin === 'string' ? {githubTokenOrigin:raw.githubTokenOrigin} : {}),
     ...(typeof raw.githubToken === 'string' && raw.githubToken ? { githubToken: raw.githubToken } : {}),
     ...(typeof raw.emailPassword === 'string' && raw.emailPassword ? { emailPassword: raw.emailPassword } : {}),
+    ...(Object.keys(emailPasswords).length ? { emailPasswords } : {}),
   }
 }
 
@@ -124,8 +141,17 @@ export function readGithubWorkToken(apiBaseUrl?:string): string | null {
   return secrets.githubToken ?? null
 }
 
-export function readEmailWorkPassword(): string | null {
-  return readWorkSecrets().emailPassword ?? null
+export function readAllEmailWorkPasswords(): Record<string, string> {
+  const secrets = readWorkSecrets()
+  const out: Record<string, string> = { ...(secrets.emailPasswords ?? {}) }
+  if (secrets.emailPassword && !out[PRIMARY_EMAIL_ACCOUNT_ID]) {
+    out[PRIMARY_EMAIL_ACCOUNT_ID] = secrets.emailPassword
+  }
+  return out
+}
+
+export function readEmailWorkPassword(accountId: string = PRIMARY_EMAIL_ACCOUNT_ID): string | null {
+  return readAllEmailWorkPasswords()[accountId] ?? null
 }
 
 function saveWorkAccountSecret(slot: 'githubToken' | 'emailPassword', value: string | null, origin?:string): void {
@@ -147,9 +173,48 @@ function saveWorkAccountSecret(slot: 'githubToken' | 'emailPassword', value: str
   })
 }
 
+export function saveEmailWorkPassword(accountId: string, value: string | null): void {
+  const safeId = accountId.trim() || PRIMARY_EMAIL_ACCOUNT_ID
+  if (value !== null) {
+    const trimmed = value.trim()
+    if (!trimmed || CONTROL_CHAR_RE.test(trimmed)) throw new Error('凭据格式无效。')
+    value = trimmed
+  }
+  assertOwnerSecretStoreEncrypted()
+  updateOwnerOnlySecretStoreDocument((current) => {
+    const prior = record(current[SECRET_BUCKET_KEY]) ? { ...current[SECRET_BUCKET_KEY] } : {}
+    const passwords: Record<string, string> = {}
+    if (record(prior.emailPasswords)) {
+      for (const [key, item] of Object.entries(prior.emailPasswords)) {
+        if (typeof item === 'string' && item) passwords[key] = item
+      }
+    }
+    if (typeof prior.emailPassword === 'string' && prior.emailPassword && !passwords[PRIMARY_EMAIL_ACCOUNT_ID]) {
+      passwords[PRIMARY_EMAIL_ACCOUNT_ID] = prior.emailPassword
+    }
+    if (value === null) delete passwords[safeId]
+    else passwords[safeId] = value
+    if (safeId === PRIMARY_EMAIL_ACCOUNT_ID) delete prior.emailPassword
+    if (Object.keys(passwords).length) prior.emailPasswords = passwords
+    else delete prior.emailPasswords
+    return {
+      ...current,
+      [SECRET_BUCKET_KEY]: prior,
+    }
+  })
+}
+
 export function parseDecisionMode(value: unknown, fallback: HbsAssistantWorkDecisionMode): HbsAssistantWorkDecisionMode {
   if (value === undefined) return fallback
   if (value !== 'confirm' && value !== 'autonomous') throw new Error('无效的决策方式，仅支持 confirm 或 autonomous。')
+  return value
+}
+
+export function parseEmailDecisionMode(value: unknown, fallback: HbsAssistantEmailDecisionMode): HbsAssistantEmailDecisionMode {
+  if (value === undefined) return fallback
+  if (value !== 'read_only' && value !== 'confirm' && value !== 'autonomous') {
+    throw new Error('无效的邮箱权限档位，仅支持 read_only、confirm 或 autonomous。')
+  }
   return value
 }
 
@@ -228,38 +293,85 @@ export function readStoredGithubAccount(db: Database.Database): StoredGithubWork
   }
 }
 
-export function readStoredEmailAccount(db: Database.Database): StoredEmailWorkAccount {
+function normalizeStoredEmailAccountRecord(parsed: Record<string, unknown>, fallbackId: string): StoredEmailWorkAccount {
+  const preset: HbsAssistantEmailPreset = parsed.preset === 'gmail' || parsed.preset === 'outlook' || parsed.preset === 'qq'
+    || parsed.preset === '163' || parsed.preset === 'feishu' || parsed.preset === 'exmail_qq' || parsed.preset === 'custom'
+    ? parsed.preset
+    : 'gmail'
+  const decisionMode: HbsAssistantEmailDecisionMode = parsed.decisionMode === 'read_only'
+    ? 'read_only'
+    : parsed.decisionMode === 'autonomous'
+      ? 'autonomous'
+      : 'confirm'
+  const id = typeof parsed.id === 'string' && parsed.id.trim() ? parsed.id.trim() : fallbackId
+  return {
+    id,
+    label: typeof parsed.label === 'string' ? parsed.label.trim().slice(0, 40) : '',
+    enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : false,
+    preset,
+    authType: parsed.authType === 'oauth2' ? 'oauth2' : 'password',
+    emailAddress: typeof parsed.emailAddress === 'string' ? parsed.emailAddress : '',
+    displayName: typeof parsed.displayName === 'string' ? parsed.displayName : '',
+    username: typeof parsed.username === 'string' ? parsed.username : '',
+    imapHost: typeof parsed.imapHost === 'string' ? parsed.imapHost : defaultEmailAccount.imapHost,
+    imapPort: typeof parsed.imapPort === 'number' ? parsed.imapPort : defaultEmailAccount.imapPort,
+    imapTls: typeof parsed.imapTls === 'boolean' ? parsed.imapTls : true,
+    smtpHost: typeof parsed.smtpHost === 'string' ? parsed.smtpHost : defaultEmailAccount.smtpHost,
+    smtpPort: typeof parsed.smtpPort === 'number' ? parsed.smtpPort : defaultEmailAccount.smtpPort,
+    smtpTls: typeof parsed.smtpTls === 'boolean' ? parsed.smtpTls : true,
+    pollIntervalSec: typeof parsed.pollIntervalSec === 'number' && parsed.pollIntervalSec >= 30 ? parsed.pollIntervalSec : defaultEmailAccount.pollIntervalSec,
+    decisionMode,
+    allowDirectSend: typeof parsed.allowDirectSend === 'boolean' ? parsed.allowDirectSend : true,
+    instructions: typeof parsed.instructions === 'string' ? parsed.instructions : '',
+    lastCheckedAt: typeof parsed.lastCheckedAt === 'number' ? parsed.lastCheckedAt : null,
+    lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null,
+  }
+}
+
+function writeStoredEmailAccounts(db: Database.Database, accounts: readonly StoredEmailWorkAccount[]): void {
+  const primary = accounts[0]
+  const payload = primary
+    ? { ...primary, version: 2, accounts }
+    : { ...defaultEmailAccount, version: 2, accounts: [] }
+  db.prepare("INSERT OR REPLACE INTO secretary_work_accounts(kind, document) VALUES('email', ?)").run(JSON.stringify(payload))
+}
+
+export function readStoredEmailAccounts(db: Database.Database): StoredEmailWorkAccount[] {
   const row = db.prepare("SELECT document FROM secretary_work_accounts WHERE kind='email'").get() as { document: string } | undefined
-  if (!row) return { ...defaultEmailAccount }
+  if (!row) return []
   try {
     const parsed: unknown = JSON.parse(row.document)
-    if (!record(parsed)) return { ...defaultEmailAccount }
-    const preset: HbsAssistantEmailPreset = parsed.preset === 'gmail' || parsed.preset === 'outlook' || parsed.preset === 'qq'
-      || parsed.preset === '163' || parsed.preset === 'feishu' || parsed.preset === 'exmail_qq' || parsed.preset === 'custom'
-      ? parsed.preset
-      : 'gmail'
-    return {
-      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : false,
-      preset,
-      authType: parsed.authType === 'oauth2' ? 'oauth2' : 'password',
-      emailAddress: typeof parsed.emailAddress === 'string' ? parsed.emailAddress : '',
-      displayName: typeof parsed.displayName === 'string' ? parsed.displayName : '',
-      username: typeof parsed.username === 'string' ? parsed.username : '',
-      imapHost: typeof parsed.imapHost === 'string' ? parsed.imapHost : defaultEmailAccount.imapHost,
-      imapPort: typeof parsed.imapPort === 'number' ? parsed.imapPort : defaultEmailAccount.imapPort,
-      imapTls: typeof parsed.imapTls === 'boolean' ? parsed.imapTls : true,
-      smtpHost: typeof parsed.smtpHost === 'string' ? parsed.smtpHost : defaultEmailAccount.smtpHost,
-      smtpPort: typeof parsed.smtpPort === 'number' ? parsed.smtpPort : defaultEmailAccount.smtpPort,
-      smtpTls: typeof parsed.smtpTls === 'boolean' ? parsed.smtpTls : true,
-      pollIntervalSec: typeof parsed.pollIntervalSec === 'number' && parsed.pollIntervalSec >= 30 ? parsed.pollIntervalSec : defaultEmailAccount.pollIntervalSec,
-      decisionMode: parsed.decisionMode === 'autonomous' ? 'autonomous' : 'confirm',
-      instructions: typeof parsed.instructions === 'string' ? parsed.instructions : '',
-      lastCheckedAt: typeof parsed.lastCheckedAt === 'number' ? parsed.lastCheckedAt : null,
-      lastError: typeof parsed.lastError === 'string' ? parsed.lastError : null,
+    if (!record(parsed)) return []
+    if (Array.isArray(parsed.accounts)) {
+      const seen = new Set<string>()
+      const accounts: StoredEmailWorkAccount[] = []
+      for (let i = 0; i < parsed.accounts.length; i++) {
+        const entry = parsed.accounts[i]
+        if (!record(entry)) continue
+        const normalized = normalizeStoredEmailAccountRecord(entry, i === 0 ? PRIMARY_EMAIL_ACCOUNT_ID : `mail-${i + 1}`)
+        if (seen.has(normalized.id)) continue
+        seen.add(normalized.id)
+        accounts.push(normalized)
+      }
+      return accounts
     }
+    const legacy = normalizeStoredEmailAccountRecord(parsed, PRIMARY_EMAIL_ACCOUNT_ID)
+    const configured = Boolean(
+      legacy.emailAddress || legacy.enabled || legacy.authType === 'oauth2' || legacy.lastCheckedAt !== null || readEmailWorkPassword(PRIMARY_EMAIL_ACCOUNT_ID),
+    )
+    return configured ? [legacy] : []
   } catch {
-    return { ...defaultEmailAccount }
+    return []
   }
+}
+
+export function readStoredEmailAccount(db: Database.Database, accountId?: string): StoredEmailWorkAccount {
+  const accounts = readStoredEmailAccounts(db)
+  if (accountId !== undefined) {
+    const found = accounts.find(item => item.id === accountId)
+    return found ?? { ...defaultEmailAccount, id: accountId.trim() || PRIMARY_EMAIL_ACCOUNT_ID }
+  }
+  return accounts.find(item => item.enabled) ?? accounts[0] ?? { ...defaultEmailAccount }
 }
 
 export function updateStoredGithubAccount(db: Database.Database, input: Record<string, unknown>): StoredGithubWorkAccount {
@@ -287,9 +399,22 @@ export function updateStoredGithubAccount(db: Database.Database, input: Record<s
 }
 
 export function updateStoredEmailAccount(db: Database.Database, input: Record<string, unknown>): StoredEmailWorkAccount {
-  const current = readStoredEmailAccount(db)
-  if (input.clearPassword === true) saveWorkAccountSecret('emailPassword', null)
-  else if (typeof input.password === 'string' && input.password.trim()) saveWorkAccountSecret('emailPassword', input.password)
+  const accounts = readStoredEmailAccounts(db)
+  const rawEmail = typeof input.emailAddress === 'string' ? input.emailAddress.trim() : undefined
+  const requestedId = typeof input.accountId === 'string' && input.accountId.trim()
+    ? input.accountId.trim()
+    : typeof input.id === 'string' && input.id.trim()
+      ? input.id.trim()
+      : undefined
+  const existingByEmail = rawEmail
+    ? accounts.find(item => item.emailAddress && item.emailAddress.toLowerCase() === rawEmail.toLowerCase())
+    : undefined
+  const targetId = requestedId ?? existingByEmail?.id ?? accounts[0]?.id ?? PRIMARY_EMAIL_ACCOUNT_ID
+  const existingIndex = accounts.findIndex(item => item.id === targetId)
+  const current = existingIndex >= 0 ? accounts[existingIndex]! : { ...defaultEmailAccount, id: targetId }
+
+  if (input.clearPassword === true) saveEmailWorkPassword(targetId, null)
+  else if (typeof input.password === 'string' && input.password.trim()) saveEmailWorkPassword(targetId, input.password)
   const presetInput = input.preset
   if (presetInput !== undefined && presetInput !== 'gmail' && presetInput !== 'outlook' && presetInput !== 'qq'
       && presetInput !== '163' && presetInput !== 'feishu' && presetInput !== 'exmail_qq' && presetInput !== 'custom') {
@@ -297,11 +422,17 @@ export function updateStoredEmailAccount(db: Database.Database, input: Record<st
   }
   const preset: HbsAssistantEmailPreset = (presetInput as HbsAssistantEmailPreset | undefined) ?? current.preset
   const defaults = preset !== 'custom' ? EMAIL_PROVIDER_PRESETS[preset] : undefined
-  const emailAddress = typeof input.emailAddress === 'string' ? input.emailAddress.trim() : current.emailAddress
+  const emailAddress = rawEmail !== undefined ? rawEmail : current.emailAddress
   if (emailAddress && (CONTROL_CHAR_RE.test(emailAddress) || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(emailAddress))) {
     throw new Error('请输入有效的邮箱地址。')
   }
+  if (emailAddress && accounts.some(item => item.id !== targetId && item.emailAddress.toLowerCase() === emailAddress.toLowerCase())) {
+    throw new Error('该邮箱地址已存在，请直接编辑对应邮箱账号。')
+  }
+  const decisionMode = parseEmailDecisionMode(input.decisionMode, current.decisionMode)
   const next: StoredEmailWorkAccount = {
+    id: targetId,
+    label: typeof input.label === 'string' ? input.label.trim().slice(0, 40) : current.label,
     authType: input.authType === 'oauth2' ? 'oauth2' : input.password || input.clearPassword || input.authType === 'password' ? 'password' : current.authType,
     enabled: typeof input.enabled === 'boolean' ? input.enabled : current.enabled,
     preset,
@@ -315,23 +446,65 @@ export function updateStoredEmailAccount(db: Database.Database, input: Record<st
     smtpPort: normalizePort(input.smtpPort ?? defaults?.smtpPort, current.smtpPort, 'SMTP '),
     smtpTls: typeof input.smtpTls === 'boolean' ? input.smtpTls : (defaults?.smtpTls ?? current.smtpTls),
     pollIntervalSec: normalizePollInterval(input.pollIntervalSec, current.pollIntervalSec, 30),
-    decisionMode: parseDecisionMode(input.decisionMode, current.decisionMode),
+    decisionMode,
+    allowDirectSend: typeof input.allowDirectSend === 'boolean' ? input.allowDirectSend : current.allowDirectSend,
     instructions: typeof input.instructions === 'string' ? input.instructions.trim() : current.instructions,
     lastCheckedAt: current.lastCheckedAt,
     lastError: null,
   }
   if (next.enabled) {
-    if (!next.emailAddress || !next.imapHost || !next.smtpHost) throw new Error('启用工作邮箱前请填写完整的邮箱地址与 IMAP/SMTP 服务器。')
-    if (next.authType === 'password' && !readEmailWorkPassword()) throw new Error('启用工作邮箱前请先填写邮箱授权码或应用专用密码。')
+    if (!next.emailAddress || !next.imapHost || (next.decisionMode !== 'read_only' && !next.smtpHost)) {
+      throw new Error('启用工作邮箱前请填写完整的邮箱地址与服务器配置。')
+    }
+    if (next.authType === 'password' && !readEmailWorkPassword(targetId)) {
+      throw new Error('启用工作邮箱前请先填写邮箱授权码或应用专用密码。')
+    }
   }
-  db.prepare("INSERT OR REPLACE INTO secretary_work_accounts(kind, document) VALUES('email', ?)").run(JSON.stringify(next))
+  const updated = existingIndex >= 0
+    ? accounts.map((item, idx) => (idx === existingIndex ? next : item))
+    : [...accounts, next]
+  writeStoredEmailAccounts(db, updated)
   return next
+}
+
+export function deleteStoredEmailAccount(db: Database.Database, accountId: string): StoredEmailWorkAccount | null {
+  const safeId = required(accountId)
+  const accounts = readStoredEmailAccounts(db)
+  const target = accounts.find(item => item.id === safeId) ?? null
+  if (!target) return null
+  const remaining = accounts.filter(item => item.id !== safeId)
+  writeStoredEmailAccounts(db, remaining)
+  saveEmailWorkPassword(safeId, null)
+  db.prepare('DELETE FROM secretary_work_cursors WHERE scope=?').run(`email:inbox:${safeId}`)
+  if (safeId === PRIMARY_EMAIL_ACCOUNT_ID) {
+    db.prepare('DELETE FROM secretary_work_cursors WHERE scope=?').run('email:inbox')
+  }
+  return target
+}
+
+export function patchEmailAccountRuntimeStatus(
+  db: Database.Database,
+  accountId: string,
+  patch: { lastCheckedAt?: number; lastError?: string | null },
+): void {
+  const accounts = readStoredEmailAccounts(db)
+  const idx = accounts.findIndex(item => item.id === accountId)
+  if (idx < 0) return
+  const current = accounts[idx]!
+  const next: StoredEmailWorkAccount = {
+    ...current,
+    ...(patch.lastCheckedAt !== undefined ? { lastCheckedAt: patch.lastCheckedAt } : {}),
+    ...(patch.lastError !== undefined ? { lastError: patch.lastError } : {}),
+  }
+  const updated = accounts.map((item, i) => (i === idx ? next : item))
+  writeStoredEmailAccounts(db, updated)
 }
 
 export function patchWorkAccountRuntimeStatus(
   db: Database.Database,
   kind: 'github' | 'email',
   patch: { lastCheckedAt?: number; lastError?: string | null; accountLogin?: string },
+  accountId?: string,
 ): void {
   if (kind === 'github') {
     const current = readStoredGithubAccount(db)
@@ -343,23 +516,54 @@ export function patchWorkAccountRuntimeStatus(
     }
     db.prepare("INSERT OR REPLACE INTO secretary_work_accounts(kind, document) VALUES('github', ?)").run(JSON.stringify(next))
   } else {
-    const current = readStoredEmailAccount(db)
-    const next: StoredEmailWorkAccount = {
-      ...current,
-      ...(patch.lastCheckedAt !== undefined ? { lastCheckedAt: patch.lastCheckedAt } : {}),
-      ...(patch.lastError !== undefined ? { lastError: patch.lastError } : {}),
-    }
-    db.prepare("INSERT OR REPLACE INTO secretary_work_accounts(kind, document) VALUES('email', ?)").run(JSON.stringify(next))
+    const targetId = accountId ?? readStoredEmailAccount(db).id
+    patchEmailAccountRuntimeStatus(db, targetId, patch)
+  }
+}
+
+function toPublicEmailAccount(
+  email: StoredEmailWorkAccount,
+  passwords: Readonly<Record<string, string>>,
+  idleConnected: boolean,
+): HbsAssistantEmailAccountPublic {
+  return {
+    id: email.id,
+    label: email.label,
+    enabled: email.enabled,
+    authType: email.authType,
+    hasPassword: Boolean(passwords[email.id]),
+    preset: email.preset,
+    emailAddress: email.emailAddress,
+    displayName: email.displayName,
+    username: email.username,
+    imapHost: email.imapHost,
+    imapPort: email.imapPort,
+    imapTls: email.imapTls,
+    smtpHost: email.smtpHost,
+    smtpPort: email.smtpPort,
+    smtpTls: email.smtpTls,
+    pollIntervalSec: email.pollIntervalSec,
+    decisionMode: email.decisionMode,
+    allowDirectSend: email.allowDirectSend,
+    instructions: email.instructions,
+    idleConnected,
+    lastCheckedAt: email.lastCheckedAt,
+    lastError: email.lastError,
   }
 }
 
 export function projectWorkAccountsSnapshot(
   db: Database.Database,
-  options: { emailIdleConnected?: boolean; oauthClients:HbsAssistantWorkAccountsSnapshot['oauthClients'] },
+  options: {
+    emailIdleConnected?: boolean
+    emailIdleAccountIds?: ReadonlySet<string>
+    oauthClients: HbsAssistantWorkAccountsSnapshot['oauthClients']
+  },
 ): HbsAssistantWorkAccountsSnapshot {
   const secrets = readWorkSecrets()
+  const passwords = readAllEmailWorkPasswords()
   const github = readStoredGithubAccount(db)
-  const email = readStoredEmailAccount(db)
+  const storedEmails = readStoredEmailAccounts(db)
   const pendingCount = Number(
     db.prepare("SELECT COUNT(*) FROM secretary_work_proposals WHERE status='pending'").pluck().get() ?? 0,
   )
@@ -376,31 +580,19 @@ export function projectWorkAccountsSnapshot(
     lastCheckedAt: github.lastCheckedAt,
     lastError: github.lastError,
   }
-  const emailPublic: HbsAssistantEmailAccountPublic = {
-    enabled: email.enabled,
-    authType:email.authType,
-    hasPassword: Boolean(secrets.emailPassword),
-    preset: email.preset,
-    emailAddress: email.emailAddress,
-    displayName: email.displayName,
-    username: email.username,
-    imapHost: email.imapHost,
-    imapPort: email.imapPort,
-    imapTls: email.imapTls,
-    smtpHost: email.smtpHost,
-    smtpPort: email.smtpPort,
-    smtpTls: email.smtpTls,
-    pollIntervalSec: email.pollIntervalSec,
-    decisionMode: email.decisionMode,
-    instructions: email.instructions,
-    idleConnected: options?.emailIdleConnected ?? false,
-    lastCheckedAt: email.lastCheckedAt,
-    lastError: email.lastError,
-  }
+  const emailsPublic = storedEmails.map(acc =>
+    toPublicEmailAccount(
+      acc,
+      passwords,
+      options.emailIdleAccountIds ? options.emailIdleAccountIds.has(acc.id) : (options.emailIdleConnected ?? false),
+    ),
+  )
+  const primaryEmail = emailsPublic[0] ?? toPublicEmailAccount({ ...defaultEmailAccount }, passwords, false)
   return {
-    oauthClients:options.oauthClients,
+    oauthClients: options.oauthClients,
     github: githubPublic,
-    email: emailPublic,
+    email: primaryEmail,
+    emails: emailsPublic,
     pendingProposalCount: pendingCount,
   }
 }
@@ -419,7 +611,7 @@ export interface StoredWorkProposalRow {
   channel: HbsAssistantWorkProposal['channel']
   kind: HbsAssistantWorkProposal['kind']
   status: HbsAssistantWorkProposal['status']
-  decisionMode: HbsAssistantWorkDecisionMode
+  decisionMode: HbsAssistantEmailDecisionMode
   sourceSession: string
   sourceTurn: string
   sourceCall: string
@@ -470,6 +662,9 @@ export function toPublicProposal(row: StoredWorkProposalRow): HbsAssistantWorkPr
         }
       : row.channel !== 'email' ? { actionLabel:String(parsed.actionLabel ?? '') } : {
           email: {
+            ...(typeof parsed.accountId === 'string' && parsed.accountId ? { accountId: parsed.accountId } : {}),
+            ...(typeof parsed.accountLabel === 'string' && parsed.accountLabel ? { accountLabel: parsed.accountLabel } : {}),
+            ...(typeof parsed.sender === 'string' && parsed.sender ? { accountEmail: parsed.sender } : {}),
             uid: typeof parsed.uid==='string' ? parsed.uid : Number(parsed.uid ?? 0),
             from: String(parsed.from ?? ''),
             replyTo: String(parsed.replyTo ?? parsed.from ?? ''),
@@ -487,7 +682,7 @@ export function createOrReplaceWorkProposal(
     channel: HbsAssistantWorkProposal['channel']
     kind: HbsAssistantWorkProposal['kind']
     status: 'pending' | 'executed' | 'dismissed' | 'failed'
-    decisionMode: HbsAssistantWorkDecisionMode
+    decisionMode: HbsAssistantEmailDecisionMode
     sourceSession: string
     sourceTurn: string
     sourceCall: string

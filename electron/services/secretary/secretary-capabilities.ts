@@ -45,8 +45,8 @@ const secretaryLabels: Record<string, [string, string]> = {
 const groups = [
   ['日常助理核心', '管理记忆、例程、联系人及工作账号，处理日常沟通。', ['secretary_history','secretary_memory','secretary_matter','secretary_routines','secretary_specialists','secretary_work_accounts','secretary_github','secretary_email','secretary_calendar','secretary_drive','secretary_call_user','secretary_presence','secretary_reaction','ask_user_question','get_goal','create_goal','update_goal']],
   ['联网检索与受控浏览器', '检索公开信息，使用已启用的浏览器查看和展示网页。', ['web_search','web_fetch','browser','present_browser']],
-  ['表情、语音与多模态创作', '查看图片、读取音视频、管理头像与表情，生成或转写媒体。', ['view_image','media_read','secretary_avatar','secretary_stickers','send_sticker','send_voice_message','generate_video', 'generate_3d', 'generate_image','transcribe_media']],
-  ['本机命令与桌面控制', '运行本机命令，观察和操作已授权的桌面窗口。', ['run_command','task_output','window_manage','observe','inspect_visual','act']],
+  ['表情、语音与多模态创作', '查看图片、读取音视频、管理头像与表情，生成或转写媒体。', ['view_image','media_read','extract_keyframes','secretary_avatar','secretary_stickers','send_sticker','send_voice_message','generate_video', 'generate_3d', 'generate_image','transcribe_media']],
+  ['本机命令与桌面控制', '运行本机命令，观察和操作已授权的桌面窗口。', ['run_command','task_output','live_watch','window_manage','observe','inspect_visual','act']],
   ['文件交付与跨会话协同', '查阅文件、交付成果，并与其他工作区会话协作。', ['deliver_artifact','publish_ui','inspect_runtime','secretary_handoff_coding','file_read','glob_files','search_files']],
   ['技能、插件与系统配置','创建与管理技能、插件、MCP 服务、模型渠道、本地模型及应用与助手偏好设置。',secretaryGovernanceTools],
 ] as const

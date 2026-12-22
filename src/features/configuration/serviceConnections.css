@@ -17,7 +17,19 @@
 .hbs-service-dialog input, .hbs-service-dialog select { width: 100%; min-width: 0; box-sizing: border-box; border: 1px solid var(--border-subtle); border-radius: 7px; padding: 8px 10px; color: var(--text-primary); background: var(--surface-primary); }
 .hbs-service-message { padding: 10px; border-radius: 7px; background: var(--surface-secondary); line-height: 1.6; }
 .hbs-service-secret { z-index: 220; }
-.hbs-service-secret-dialog { width: min(440px, 92vw); }
+.hbs-service-floating-anchor { position: fixed; z-index: 220; pointer-events: none; display: flex; justify-content: center; max-width: calc(100vw - 24px); }
+.hbs-service-floating-anchor.is-centered-bottom { left: 50%; bottom: 92px; transform: translateX(-50%); width: min(480px, calc(100vw - 32px)); }
+.hbs-service-floating-anchor.is-docked-composer { max-width: calc(100vw - 24px); }
+.hbs-service-secret-dialog { width: min(460px, 100%); }
+.hbs-service-secret-dialog.is-floating-card { pointer-events: auto; padding: 16px 18px; border-radius: 14px; border: 1px solid var(--border-subtle); box-shadow: var(--shadow-pop, 0 12px 32px rgb(0 0 0 / 16%)); }
+.hbs-service-secret-head { display: grid; gap: 3px; margin-bottom: 10px; }
+.hbs-service-secret-head h2 { margin: 0; font-size: 15px; }
+.hbs-service-destination { margin: 0; font-size: 12.5px; color: var(--text-secondary); }
+.hbs-service-instructions { margin: 0 0 10px; padding: 9px 11px; border-radius: 9px; background: var(--surface-secondary); color: var(--text-primary); font-size: 12.5px; line-height: 1.55; }
+.hbs-service-guide-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+.hbs-service-guide-btn.is-accent { border-color: var(--text-primary); background: var(--surface-primary); font-weight: 500; }
+.hbs-service-dialog .hbs-service-actions { justify-content: flex-end; }
+.hbs-service-dialog .hbs-service-actions button.is-primary { background: var(--text-primary); color: var(--surface-primary); border-color: var(--text-primary); font-weight: 500; }
 .hbs-service-detail { width: min(560px, 94vw); }
 .hbs-service-dialog header h2 { margin: 0; font-size: 16px; }
 .hbs-service-dialog header > button { padding: 2px 8px; border: 0; background: transparent; font-size: 22px; color: var(--text-tertiary); }

@@ -140,6 +140,34 @@ export function createHbsHarnessProgrammaticTools(leaves: readonly HarnessTool[]
       const definitions = [...new Set(names)].map(item => readDefinition(item) ?? { name: item, error: delegatedTask ? 'Tool unavailable in this delegated task.' : 'Tool unavailable in this catalog.' })
       return { status: 'completed', content: [{ type: 'text', text: serializeJson(definitions) }] }
     }
+    if (name === undefined && query === '@images') {
+      if (delegatedTask || !leaves.some(tool => tool.name === 'view_image')
+        || context.availableToolNames && !context.availableToolNames.includes('view_image')) {
+        return fail('Image history requires view_image in the current main session.')
+      }
+      let args: unknown
+      try { args = raw === undefined ? {} : typeof raw === 'string' ? JSON.parse(raw) : null } catch { args = null }
+      if (!isJsonObject(args) || Object.keys(args).some(key => !['source', 'limit', 'cursor'].includes(key))
+        || (args.source !== undefined && args.source !== 'user' && args.source !== 'tool')
+        || (args.limit !== undefined && (typeof args.limit !== 'number' || !Number.isSafeInteger(args.limit) || args.limit < 1))
+        || (args.cursor !== undefined && (typeof args.cursor !== 'string' || !/^\d+\.\d+$/u.test(args.cursor)
+          || !args.cursor.split('.').every(item => Number.isSafeInteger(Number(item)))))) {
+        return fail('Use @images alone or pass arguments_json with optional source ("user" or "tool"), positive limit and returned cursor.')
+      }
+      try {
+        const { listSessionHistoryImages } = await import('../../persistence/database/session-file-attachments')
+        context.signal.throwIfAborted()
+        const page = listSessionHistoryImages(context.sessionId, {
+          limit: args.limit ?? 25, ...(args.source && { source: args.source }), ...(args.cursor && { cursor: args.cursor }),
+        })
+        return { status: 'completed', content: [{ type: 'text', text: JSON.stringify({
+          ...page, usage: 'Newest first. Use view_image(path) for a selected image. Tool images show the historical capture, not current screen state. Optional arguments_json filters: source ("user" or "tool"), limit, cursor (nextCursor).',
+        }) }] }
+      } catch {
+        context.signal.throwIfAborted()
+        return fail('Cannot read image history for the current session.')
+      }
+    }
     if (name === undefined && query === '@models') {
       if (delegatedTask) return fail('Model directory unavailable in this delegated task.')
       const available = context.availableToolNames && new Set(context.availableToolNames)
@@ -181,10 +209,24 @@ export function createHbsHarnessProgrammaticTools(leaves: readonly HarnessTool[]
       id: `catalog_${randomUUID()}`, name: definition.name, arguments: args, argumentsJson: raw,
     }, context.signal)
     // The nested call owns the UI receipt. Forward its model content and image sizing once.
-    const protectedImage = ['generate_image', 'view_image', 'read'].includes(definition.name)
+    const protectedImage = ['generate_image', 'view_image', 'extract_keyframes', 'read'].includes(definition.name)
       && result.content.some(part => part.type === 'image')
     const sized = result.metadata?.[HARNESS_TOOL_SIZED_IMAGE_INDICES]
-    return { status: result.status, content: result.content, ...(result.retryable === undefined ? {} : { retryable: result.retryable }),
+    // Offer the next admitted calls only after a real window lookup. Keep both
+    // the model's tool prefix and single-definition catalog reads unchanged.
+    const data = result.metadata?.hbsProgramData
+    const desktopReady = result.status === 'completed' && definition.name === 'window_manage'
+      && args.op === 'list' && !args.wait_ms && !args.cursor
+      && isJsonObject(data) && Array.isArray(data.windows) && data.windows.length > 0
+      && active.some(entry => entry.tool.name === 'observe') && active.some(entry => entry.tool.name === 'act')
+    const content = desktopReady ? [...result.content, { type: 'text' as const, text: [
+      'Use the listed window_id with observe({window_id}). Reuse snapshot_id and returned refs for act({window_id,snapshot_id,batch:[{action:"click",target_ref:ref}]}).',
+      runCodeEnabled && context.availableToolNames?.includes('run_tool_script')
+        ? 'Use run_tool_script to chain tools.hbs.observe and tools.hbs.act locally when the steps are predictable.'
+        : 'Use access_tool_catalog with name and arguments_json. Read missing definitions together with names.',
+      'Check delivery and post_observation before further input.',
+    ].join(' ') }] : result.content
+    return { status: result.status, content, ...(result.retryable === undefined ? {} : { retryable: result.retryable }),
       ...(sized === undefined && !protectedImage ? {} : { metadata: {
         ...(sized !== undefined && { [HARNESS_TOOL_SIZED_IMAGE_INDICES]: sized }), ...(protectedImage && { protectedImage }),
       } }) }
@@ -251,7 +293,7 @@ export function createHbsHarnessProgrammaticTools(leaves: readonly HarnessTool[]
     return { status: completed.status === 'completed' && unawaited ? 'failed' : completed.status,
       content: forwarded.content,
       metadata: { programRunId, programCalls: outcomes, programStatus: completed.status,
-        ...(outcomes.some(({ toolName }) => toolName === 'generate_image' || toolName === 'view_image' || toolName === 'read') && { protectedImage: true }), ...forwarded.metadata }, retryable: false }
+        ...(outcomes.some(({ toolName }) => toolName === 'generate_image' || toolName === 'view_image' || toolName === 'extract_keyframes' || toolName === 'read') && { protectedImage: true }), ...forwarded.metadata }, retryable: false }
   }
   return Object.freeze(definitions.map((definition): HarnessTool => definition.name === 'read_tool_result'
     ? { ...definition, concurrency: 'parallel_safe', execute: read }

@@ -195,6 +195,7 @@ function useArtifactFileActions(sessionId?: string) {
 }
 
 export const ArtifactTurnContext = createContext<{
+  sessionId?: string
   group: readonly ChatDeliveredArtifact[]
   scope: 'main' | 'side'
   readOnly: boolean

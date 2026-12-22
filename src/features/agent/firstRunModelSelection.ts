@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { RendererApiProviderConfig } from '@shared/contracts/providerConfig'
-import { compareModelPreference, primaryCatalog, projectCatalogSelection, referenceOnly } from '@shared/providers/catalogSelection'
+import { primaryCatalog, projectCatalogSelection, referenceOnly } from '@shared/providers/catalogSelection'
 import { decideModel, isChatCatalogModel, type ProviderModelPolicy } from '@shared/providers/modelDirectory'
 import { resolveProviderModelCatalogSelectionMode, type ProviderModelCatalogSnapshot } from '@shared/providers/providerModelCatalog'
 
@@ -35,23 +35,13 @@ export function firstRunModelSelection(
   const policy = firstRunPolicy(provider, config, catalog)
   const rows = catalog?.models ?? []
   const saved = config.defaultModel
-  if (!policy) {
-    const enabled = [...new Set(config.modelAllowlist ?? catalog?.enabledModelIds ?? [])]
-    const byId = new Map(rows.map(row => [row.id, row]))
-    const chat = (id: string) => isChatCatalogModel(byId.get(id) ?? { id })
-    return { enabled, defaultId: saved && enabled.includes(saved) && chat(saved) ? saved : enabled.find(chat) ?? '' }
-  }
   const direct = isDirect(provider, config, catalog)
-  const { enabled } = projectCatalogSelection(provider, rows, policy, direct, saved)
-  const allowed = new Set(enabled)
-  const chat = rows.filter(row => !referenceOnly(row) && !row.incompleteScope && isChatCatalogModel(row) && row.availability !== 'removed' && row.availability !== 'stale'
-    && row.lifecycle !== 'retired' && !row.ollamaCloud && decideModel(config, row.id).automatic && decideModel(config, row.id).visible)
-  // A single fresh deployment can be confirmed in the wizard. Do not follow
-  // a different deployment when the gateway's catalog changes later.
-  const single = !direct && !config.modelPolicy?.selection && !allowed.size && singleChatDeployment(catalog, policy)
-  if (single) allowed.add(single)
-  const ranked = chat.filter(row => allowed.has(row.id)).sort((a, b) => compareModelPreference(provider, a, b, policy))
-  const existing = saved && allowed.has(saved) && isChatCatalogModel(rows.find(row => row.id === saved) ?? { id: saved })
-  const defaultId = existing ? saved : ranked[0]?.id ?? ''
-  return { enabled: [...allowed], defaultId }
+  const enabled = policy
+    ? projectCatalogSelection(provider, rows, policy, direct, saved).enabled
+    : [...new Set(config.modelAllowlist ?? catalog?.enabledModelIds ?? [])]
+  // Enabling a deployment never selects it as the user's chat model.
+  const single = policy && !direct && !config.modelPolicy?.selection && !enabled.length && singleChatDeployment(catalog, policy)
+  if (single) enabled.push(single)
+  const existing = saved && enabled.includes(saved) && isChatCatalogModel(rows.find(row => row.id === saved) ?? { id: saved })
+  return { enabled, defaultId: existing ? saved : '' }
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { describe, expect, it, vi } from 'vitest'
-import { catalogProduct, editCatalogSelection, projectCatalogSelection } from '@shared/providers/catalogSelection'
+import { catalogProduct, projectCatalogSelection } from '@shared/providers/catalogSelection'
 import { firstRunModelSelection } from './firstRunModelSelection'
 import type { ProviderCatalogModel, ProviderModelCatalogSnapshot } from '@shared/providers/providerModelCatalog'
 import type { PromptModuleSourcePage } from '@shared/assets/promptModuleSource'
@@ -36,6 +36,7 @@ import {
 import {
   buildModalityPickerChannels,
   buildModalityRoutingBlocks,
+  resolveLiveVideoModelDisplay,
   resolveModalitySlotSelection,
 } from './modalityRoutingBlocks'
 import {
@@ -134,6 +135,22 @@ describe('modalityRoutingBlocks', () => {
       }],
     }
   }
+
+  it('separates Muse image, video and live models in the governed picker', () => {
+    const catalog = sampleCatalog()
+    const models = [
+      { id: 'muse-image-2.0', label: 'Image', capabilities: ['image'] as const },
+      { id: 'muse-video-2.0', label: 'Video', capabilities: ['video'] as const },
+      { id: 'muse-realtime-voice-1.0', label: 'Voice', capabilities: ['live'] as const },
+    ]
+    const meta = { ...catalog.channels[0]!, channelId: 'meta_muse', providerFamily: 'meta_muse' as const, governed: true,
+      isRelay: false, supportsLiveVoice: true, supportsVideoGeneration: true, supportsSpeechToText: false, supportsTextToSpeech: false, models }
+    const discovered = { ...catalog, channels: [meta], videoChannels: ['meta_muse'] }
+    for (const model of models) {
+      const choices = buildModalityPickerChannels(model.capabilities[0], baseSettings(), discovered, uiText)
+      expect(choices.find(row => row.channelId === 'meta_muse')?.models.map(item => item.id)).toEqual([model.id])
+    }
+  })
 
   it('offers Gemini Live 1 only on the Developer API and keeps the existing default', () => {
     const channels = buildModalityPickerChannels('live', baseSettings(), sampleCatalog(), uiText)
@@ -349,6 +366,19 @@ describe('first-run model defaults', () => {
     return { provider: 'fixture', models, enabledModelIds: models.map(model => model.id), status: 'ready', checkedAt: 1, updatedAt: 1 }
   }
 
+  it.each([
+    'https://api.moonshot.cn/v1', 'https://api.moonshot.ai/v1', 'https://api.moonshot.cn/anthropic',
+  ])('avoids retiring Kimi choices on first run and preserves an existing default at %s', baseUrl => {
+    const snapshot = catalog([
+      ...['kimi-k2.6', 'kimi-k2.7-code', 'kimi-k2.7-code-highspeed'].map(id => ({ ...row(id), lifecycle: 'deprecated' as const })),
+      row('kimi-k3'), row('kimi-k3.1-pro'), row('kimi-k3.1-pro-highspeed'),
+    ])
+    expect(firstRunModelSelection('moonshotai', { ...config, baseUrl }, snapshot)).toEqual({
+      enabled: ['kimi-k3', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed'], defaultId: '',
+    })
+    expect(firstRunModelSelection('moonshotai', { ...config, baseUrl, defaultModel: 'kimi-k2.6' }, snapshot).defaultId).toBe('kimi-k2.6')
+  })
+
   it('picks distinct chat roles and matching executor defaults without opting into every snapshot or specialty', () => {
     const rows = [
       ...Array.from({ length: 120 }, (_, i) => row(`gpt-5.${i}-2026-01-01`)),
@@ -357,7 +387,7 @@ describe('first-run model defaults', () => {
       row('gpt-realtime-2.1', ['live']), row('gpt-image-2.6-flare', ['image']),
       row('whisper-1', ['stt']), row('embedding', []),
     ]
-    const expected = { defaultId: 'gpt-6.2-sol', enabled: ['gpt-6.2-mini', 'gpt-6.2-sol', 'gpt-image-2.6-flare',
+    const expected = { defaultId: '', enabled: ['gpt-6.2-mini', 'gpt-6.2-sol', 'gpt-image-2.6-flare',
       'gpt-realtime-2.1', 'gpt-realtime-2.1-mini', 'gpt-transcribe'] }
     expect(firstRunModelSelection('openai', config, catalog(rows))).toEqual(expected)
     expect(firstRunModelSelection('openai', config, catalog(rows.reverse()))).toEqual(expected)
@@ -372,7 +402,7 @@ describe('first-run model defaults', () => {
     ])
     expect(firstRunModelSelection('google', { ...config,
       modelPolicy: { hidden: ['gemini-4-neon'], manualOnly: ['gemini-transcribe-live-1'] } }, snapshot))
-      .toEqual({ defaultId: 'gemini-4-flash', enabled: ['gemini-4-flash', 'gemini-4-neon', 'gemini-3.8-flash-tts', 'gemini-transcribe-1', 'gemini-transcribe-live-1'].sort() })
+      .toEqual({ defaultId: '', enabled: ['gemini-4-flash', 'gemini-4-neon', 'gemini-3.8-flash-tts', 'gemini-transcribe-1', 'gemini-transcribe-live-1'].sort() })
     expect(firstRunModelSelection('google', { ...config, modelAllowlistMode: 'explicit', modelAllowlist: [] }, snapshot).enabled).toEqual([])
     expect(firstRunModelSelection('google', { ...config, modelAllowlistUnavailable: true, modelAllowlist: ['private'] }, snapshot).enabled).toEqual(['private'])
   })
@@ -387,7 +417,7 @@ describe('first-run model defaults', () => {
     const selection = firstRunModelSelection('google', config, catalog(rows))
     expect(selection.enabled).toEqual(['audiochat-1', 'audiochat-2', 'gemini-3.0-flash', 'gemini-3.0-pro',
       'gemini-4-hydrogen', 'gemini-transcribe-1', 'gemini-transcribe-live-1'])
-    expect(selection.defaultId).toMatch(/^gemini-3/u)
+    expect(selection.defaultId).toBe('')
     expect(projectCatalogSelection('google', rows.slice(0, 1), {}, true).enabled).toEqual(['gemini-3.5-transcribe'])
   })
 
@@ -399,13 +429,63 @@ describe('first-run model defaults', () => {
     rows.push(...media.map(id => row(id, ['image'])), row('gpt-image-2.5-flare', ['image']))
     const first = projectCatalogSelection('openai', rows, {}, true)
     expect(first.enabled).toEqual([...current, ...media].sort())
-    const selection = editCatalogSelection({ preset: 'current' }, first.generated, first.enabled,
+    const selection = first.edit(first.enabled,
       [...first.enabled.filter(id => id !== 'gpt-6-luna'), 'gpt-6.2-astra'])
     expect(selection).toEqual({ preset: 'current', pinned: ['gpt-6.2-astra'], excluded: ['gpt-6-luna'] })
     rows.push(row('gpt-6.4-astra'), row('gpt-6.5-terra'))
     const second = projectCatalogSelection('openai', rows.reverse(), { selection }, true, 'gpt-6.1-terra')
     expect(second.enabled).toEqual(['gpt-6.2-astra', 'gpt-6.4-astra', 'gpt-6.1-terra', 'gpt-6.5-terra', 'gpt-6.2-sol', ...media].sort())
-    expect(firstRunModelSelection('openai', config, catalog(rows)).defaultId).toBe('gpt-6.5-terra')
+    expect(firstRunModelSelection('openai', config, catalog(rows)).defaultId).toBe('')
+  })
+
+  it('restores the best non-excluded release without pinning it, but still allows intentional older pins', () => {
+    const models = ['gpt-6-luna', 'gpt-6.3-luna', 'gpt-6.4-luna'].map(id => row(id))
+    const excluded = ['gpt-6.3-luna', 'gpt-6.4-luna']
+    const view = projectCatalogSelection('openai', models, { selection: { preset: 'current', excluded } }, true)
+    expect(view.enabled).toEqual(['gpt-6-luna'])
+    const selection = view.edit(view.enabled, [...view.enabled, 'gpt-6.3-luna'])
+    expect(selection).toEqual({ preset: 'current', excluded: ['gpt-6.4-luna'] })
+    const restored = projectCatalogSelection('openai', models, { selection }, true)
+    expect(restored.enabled).toEqual(['gpt-6.3-luna'])
+    expect(restored.edit(restored.enabled, [...restored.enabled, 'gpt-6-luna']).pinned).toEqual(['gpt-6-luna'])
+    expect(projectCatalogSelection('openai', [...models, row('gpt-6.5-luna')], { selection }, true).enabled)
+      .toEqual(['gpt-6.5-luna'])
+  })
+
+  it('never promotes a date or deployment revision to a GPT generation', () => {
+    for (const modelVersion of ['20261202', '17', 'v7']) {
+      const models = [{ ...row('gpt-4o'), modelVersion }, row('o3'), row('gpt-5.2')]
+      expect(projectCatalogSelection('openai', models, {}, true).enabled).toEqual(['gpt-4o', 'gpt-5.2', 'o3'])
+      expect(projectCatalogSelection('openai', [...models, row('gpt-7-astra')], {}, true).enabled).toEqual(['gpt-7-astra'])
+    }
+  })
+
+  it('updates only the eligible branch and keeps a saved chat choice across a release', () => {
+    const models = [
+      ...['gpt-6-luna', 'gpt-6.3-luna', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-7-astra', 'gpt-ada'].map(id => row(id)),
+      ...['gpt-realtime-2.1', 'gpt-realtime-2.2', 'gpt-realtime-2.3-preview', 'gpt-realtime-2.2-mini'].map(id => row(id, ['live'])),
+    ]
+    const result = projectCatalogSelection('openai', models, { selection: { preset: 'current', excluded: ['gpt-realtime-2.2'] } }, true)
+    expect(result.enabled).toEqual(['gpt-6.2-sol', 'gpt-6.3-luna', 'gpt-7-astra', 'gpt-ada', 'gpt-realtime-2.1', 'gpt-realtime-2.2-mini'])
+    const saved = firstRunModelSelection('openai', { ...config, defaultModel: 'gpt-6-luna' }, catalog(models))
+    expect(saved.defaultId).toBe('gpt-6-luna')
+    expect(saved.enabled).toContain('gpt-6-luna')
+    expect(saved.enabled).toContain('gpt-6.3-luna')
+  })
+
+  it('uses declared releases and scoped canonical identities without using a family as a replacement rule', () => {
+    const models = [
+      { ...row('first-99'), productLine: 'studio', modelVersion: 'v1' },
+      { ...row('second-3'), productLine: 'studio', modelVersion: 'v2' },
+      { ...row('second-3-mini'), productLine: 'studio', modelVersion: 'v2' },
+      { ...row('gpt-6-luna'), catalogHints: { family: 'gpt' } },
+      { ...row('gpt-6.2-sol'), catalogHints: { family: 'gpt' } },
+      { ...row('deployment'), catalogHints: { canonical_model_id: 'openai/gpt-6.3-luna' } },
+      { ...row('unrelated'), catalogHints: { canonical_model_id: 'another/gpt-8-sol' } },
+    ]
+    expect(projectCatalogSelection('openai', models, {}, true).enabled)
+      .toEqual(['deployment', 'gpt-6.2-sol', 'second-3', 'second-3-mini', 'unrelated'])
+    expect(projectCatalogSelection('openai', models, {}, false).enabled).toEqual([])
   })
 
   it('compares versions only within a branch, even when the vendor has one family or no undated stable ID', () => {
@@ -429,7 +509,9 @@ describe('first-run model defaults', () => {
     expect(firstRunModelSelection('openai', relay, snapshot)).toEqual({ enabled: [], defaultId: '' })
     expect(firstRunModelSelection('openai', { ...relay, defaultModel: 'b' }, snapshot))
       .toEqual({ enabled: ['b'], defaultId: 'b' })
-    expect(firstRunModelSelection('api_relay', config, catalog([row('only')])).defaultId).toBe('only')
+    expect(firstRunModelSelection('api_relay', config, catalog([row('only')]))).toEqual({ enabled: ['only'], defaultId: '' })
+    expect(firstRunModelSelection('openai', { ...config, modelAllowlist: ['only'], modelAllowlistMode: 'explicit' },
+      catalog([row('only')]))).toEqual({ enabled: ['only'], defaultId: '' })
   })
 })
 
@@ -537,6 +619,8 @@ describe('modelCatalogGrouping', () => {
   })
 
   it('groups image, voice, and video/audio modality families and formats display names and context windows', () => {
+    expect(groupModalityModelsByFamily([{ id: 'gpt-live-1.2' }, { id: 'gpt-live-2.1-mini' }, { id: 'gpt-realtime-2.1' }])
+      .map(group => group.familyName)).toEqual(expect.arrayContaining(['GPT Live 1.2', 'GPT Live 2.1', 'GPT Realtime 2.1']))
     const googleImages = groupModalityModelsByFamily([
       { id: 'gemini-nano-banana-2.1' }, { id: 'gemini-3-pro-image' }, { id: 'gemini-3.1-flash-lite-image' },
       { id: 'gemini-2.5-flash-image' }, { id: 'gemini-3-pro-image-preview' }, { id: 'gemini-3.1-flash-image-preview' },
@@ -581,6 +665,46 @@ describe('modelCatalogGrouping', () => {
     expect(formatCatalogModelDisplayName('gpt-6.2-sol', 'GPT-6.2-Sol')).toBe('GPT-6.2 Sol')
     expect(formatCatalogModelDisplayName('o3-2025-04-16', 'o3-2025-04-16')).toBe('o3 (2025-04-16)')
     expect(formatCatalogModelDisplayName('claude-sonnet-4-6')).toBe('Claude Sonnet 4.6')
+
+    const passthroughText = ((s: string) => s) as PrototypeText
+    const openaiLiveModality = {
+      imageGeneration: { execution: 'auto', preferenceRecognized: true, googleModel: 'gemini-3.1-flash-image', openaiModel: 'gpt-image-2.6-flare' },
+      channels: {},
+      voice: {
+        speechToText: { execution: 'deepseek', preferenceRecognized: true, googleModel: 'gemini-transcribe-1', openaiModel: 'gpt-transcribe' },
+        textToSpeech: { execution: 'deepseek', preferenceRecognized: true, cacheMode: 'persistent', googleModel: 'gemini-3.8-flash-tts', openaiModel: 'gpt-realtime-2.1-mini', deepseekVoice: 'stella', googleVoice: 'Kore', openaiVoice: 'marin' },
+        live: { execution: 'openai', preferenceRecognized: true, transcriptMode: 'card', recordingScope: 'both', recordingMode: 'persistent', googleModel: 'gemini-4-live', openaiModel: 'gpt-realtime-2.1', videoModel: 'gpt-live-1.2', googleVoice: 'Kore', openaiVoice: 'marin' },
+        channels: {
+          openai: { channelId: 'openai', configured: true, hasEnabledApiKey: true, protocol: 'openai_official', supportsSpeechToText: true, supportsStreamingStt: true, supportsTextToSpeech: true, supportsLiveVoice: true },
+        },
+      },
+    } as unknown as ModalitySettingsSnapshotDto
+    const governedWithoutVideoModel: DiscoveredModalityCatalogDto = {
+      updatedAt: 1,
+      channels: [{
+        channelId: 'openai', displayName: 'OpenAI', providerFamily: 'openai', isRelay: false,
+        configured: true, hasEnabledApiKey: true, governed: true,
+        supportsImageGeneration: true, supportsSpeechToText: true, supportsStreamingStt: true, supportsTextToSpeech: true, supportsLiveVoice: true,
+        models: [{ id: 'gpt-realtime-2.1', label: 'GPT Realtime 2.1', capabilities: ['live', 'tts'] }],
+      }],
+    }
+    const unenabledDisplay = resolveLiveVideoModelDisplay(openaiLiveModality, governedWithoutVideoModel, passthroughText)
+    expect(unenabledDisplay.savedNotEnabled).toBe(true)
+    expect(unenabledDisplay.chosen).toEqual({ id: 'gpt-live-1.2', label: 'GPT Live 1.2 · 运行时未启用' })
+
+    const governedWithVideoModel: DiscoveredModalityCatalogDto = {
+      ...governedWithoutVideoModel,
+      channels: [{
+        ...governedWithoutVideoModel.channels[0]!,
+        models: [
+          { id: 'gpt-realtime-2.1', label: 'GPT Realtime 2.1', capabilities: ['live', 'tts'] },
+          { id: 'gpt-live-1.2', label: 'GPT Live 1.2', capabilities: ['live'] },
+        ],
+      }],
+    }
+    const enabledDisplay = resolveLiveVideoModelDisplay(openaiLiveModality, governedWithVideoModel, passthroughText)
+    expect(enabledDisplay.savedNotEnabled).toBe(false)
+    expect(enabledDisplay.chosen).toEqual({ id: 'gpt-live-1.2', label: 'GPT Live 1.2' })
     expect(formatCatalogModelDisplayName('opencode/gpt-6.2-sol')).toBe('GPT-6.2 Sol')
     expect(formatCatalogModelDisplayName('private-custom-id')).toBe('private-custom-id')
     expect(formatCatalogModelDisplayName('gemini-omni-1.2-flash')).toBe('Gemini Omni 1.2 Flash')
@@ -653,13 +777,15 @@ describe('providerQuotaPoolPresentation', () => {
   it('presents OpenAI costs separately from web credit balances and counts stale observations once per identity', () => {
     const reading: ProviderQuotaChannel['reading'] = {
       windows: [], balances: [],
-      costs: { scope: 'organization', startTime: Date.UTC(2026, 10, 1), endTime: Date.UTC(2026, 10, 9), amounts: [{ currency: 'USD', amount: '12.34' }] },
+      costs: { scope: 'organization', startTime: Date.UTC(2026, 10, 1), endTime: Date.UTC(2026, 10, 9), amounts: [{ currency: 'USD', amount: '12.34', listAmount: '18.20' }] },
     }
     const costRows: ProviderQuotaChannel[] = ['a', 'b'].map((id) => ({ ...channel(id, reading), provider: 'openai', source: 'openai_costs' }))
     const [costPool] = presentProviderQuotaPools(costRows, 'zh-CN', text)
     expect(costPool.presentation.summary).toContain('累计消费 · 整个组织')
     expect(costPool.presentation.summary).toContain('$12.34')
     expect(costPool.presentation.summary).not.toContain('$24.68')
+    expect(costPool.presentation.costs[0]?.note).toContain('折扣前 $18.20')
+    expect(costPool.presentation.summary).not.toContain('$18.20')
     reading.costs!.amounts = []
     expect(presentProviderQuotaPools([costRows[0]], 'zh-CN', text)[0].presentation.summary).toContain('暂无费用记录')
 

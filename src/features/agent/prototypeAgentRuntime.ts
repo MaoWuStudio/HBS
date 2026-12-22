@@ -5,7 +5,6 @@ import { CircleAlert } from 'lucide-react'
 import { isStandardWebSearchProvider } from '@shared/contracts/webSearch'
 import type {
   DiscoveredModalityCatalogDto,
-  ModalitySettingsSnapshotDto,
   ModalitySettingsUpdatePayload,
 } from '@shared/contracts/modalityRouting'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
@@ -41,9 +40,9 @@ import { AgentHookList } from './AgentHookList'
 import { agentToolContributionName } from './agentToolContributionName'
 import { useInstalledExtensions } from '@/features/extensions/ExtensionRegistry'
 import { useThemeOptional } from '@/theme/ThemeProvider'
-import { isCustomModalityChannelId } from '@shared/contracts/voiceRouting'
+import { modalityCache, saveModalitySettings, voiceModelUpdate, type VoiceChoice } from './modalitySettings'
 import { resolveSessionAgentProfile } from '@shared/agents/agentAssetAssembly'
-import { ModalityModelPicker, type ModalityPickerChannelOption, type ModalitySlotId } from './ModalityModelPicker'
+import { ModalityModelPicker, type ModalitySlotId } from './ModalityModelPicker'
 import { publishLiveVoiceTranscriptMode } from '@/features/voice/liveVoiceTranscriptPreferences'
 import { publishVoicePersonalPreferences } from '@/features/voice/voicePersonalPreferences'
 import {
@@ -62,9 +61,6 @@ const contextCache = createConfigurationReadCache<[RuntimeContextDefaults, Runti
 })
 const hooksCache = createConfigurationReadCache<AgentHooksSnapshot>((bridge, invalidate) => {
   bridge.onAgentHooksChanged?.(invalidate)
-})
-const modalityCache = createConfigurationReadCache<ModalitySettingsSnapshotDto>((bridge, invalidate) => {
-  bridge.onConfigAck?.(ack => { if (ack.success && ack.modelCatalogInvalidated !== false) invalidate() })
 })
 
 function useRuntimeAction() {
@@ -740,11 +736,8 @@ export function usePrototypeAgentRouting(
     : undefined
   const updateModalitySettings = (patch: ModalitySettingsUpdatePayload) => {
     return execute(async () => {
-      const updated = await window.workbench.setModalitySettings(patch)
+      const updated = await saveModalitySettings(patch)
       if (patch.videoGeneration || patch.model3dGeneration) setGenerationTarget(undefined)
-      modalityCache.write('modality', updated)
-      publishLiveVoiceTranscriptMode(updated?.voice?.live?.transcriptMode)
-      publishVoicePersonalPreferences(updated?.voice)
       setModalitySettings(updated)
     })
   }
@@ -878,77 +871,12 @@ export function usePrototypeAgentRouting(
     test: () => { void webSearch.testConnection() },
     save: () => { void webSearch.saveProvider().then((ok) => { if (ok) setSearchDialog(null) }) },
   }
-  const applyModalitySlotSelection = (
-    slot: ModalitySlotId,
-    choice:
-      | { readonly kind: 'auto' }
-      | { readonly kind: 'off' }
-      | { readonly kind: 'model'; readonly providerFamily: ModalityPickerChannelOption['providerFamily']; readonly channelId: string; readonly modelId: string },
-  ) => {
-    if (slot === 'stt') {
-      updateModalitySettings({
-        voice: {
-          speechToText: choice.kind === 'auto'
-            ? { execution: 'auto', channelId: null }
-            : choice.kind === 'off'
-              ? { execution: 'off', channelId: null }
-              : isCustomModalityChannelId(choice.channelId)
-                ? { execution: choice.channelId, channelId: choice.channelId, openaiModel: choice.modelId }
-                : {
-                    execution: choice.providerFamily === 'google' || choice.providerFamily === 'deepseek' ? choice.providerFamily : 'openai',
-                    channelId: choice.channelId,
-                    ...(choice.providerFamily === 'google'
-                      ? { googleModel: choice.modelId }
-                      : choice.providerFamily === 'openai'
-                        ? { openaiModel: choice.modelId }
-                        : {}),
-                  },
-        },
-      })
-      return
-    }
-    if (slot === 'tts') {
-      updateModalitySettings({
-        voice: {
-          textToSpeech: choice.kind === 'auto'
-            ? { execution: 'auto', channelId: null }
-            : choice.kind === 'off'
-              ? { execution: 'off', channelId: null }
-              : isCustomModalityChannelId(choice.channelId)
-                ? { execution: choice.channelId, channelId: choice.channelId, openaiModel: choice.modelId }
-                : {
-                    execution: choice.providerFamily === 'google' || choice.providerFamily === 'deepseek' ? choice.providerFamily : 'openai',
-                    channelId: choice.channelId,
-                    ...(choice.providerFamily === 'google'
-                      ? { googleModel: choice.modelId }
-                      : choice.providerFamily === 'openai'
-                        ? { openaiModel: choice.modelId }
-                        : {}),
-                  },
-        },
-      })
-      return
-    }
-    if (slot === 'live') {
-      updateModalitySettings({
-        voice: {
-          live: choice.kind === 'auto'
-            ? { execution: 'auto', channelId: null }
-            : choice.kind === 'off'
-              ? { execution: 'off', channelId: null }
-              : {
-                  execution: choice.providerFamily === 'openai' ? 'openai' : 'google',
-                  channelId: choice.channelId,
-                  ...(choice.providerFamily === 'openai'
-                    ? { openaiModel: choice.modelId }
-                    : { googleModel: choice.modelId }),
-                },
-        },
-      })
-    }
-  }
   const modalityPickerElement = (() => {
     if (!modalityPicker) return null
+    const { slot } = modalityPicker
+    const applyChoice = (choice: VoiceChoice) => {
+      if (slot === 'stt' || slot === 'tts' || slot === 'live') void updateModalitySettings(voiceModelUpdate(slot, choice))
+    }
     const pickerChannels = buildModalityPickerChannels(
       modalityPicker.slot,
       modalitySettings,
@@ -975,9 +903,9 @@ export function usePrototypeAgentRouting(
       channels: pickerChannels,
       busy,
       refreshing: discoveringModality,
-      onSelectAuto: () => applyModalitySlotSelection(modalityPicker.slot, { kind: 'auto' }),
-      onSelectOff: () => applyModalitySlotSelection(modalityPicker.slot, { kind: 'off' }),
-      onSelectModel: (selection) => applyModalitySlotSelection(modalityPicker.slot, { kind: 'model', ...selection }),
+      onSelectAuto: () => applyChoice({ kind: 'auto' }),
+      onSelectOff: () => applyChoice({ kind: 'off' }),
+      onSelectModel: selection => applyChoice({ kind: 'model', ...selection }),
       onRefreshCatalog: refreshModalityCatalog,
       onManageChannels: () => onSectionChange('exec'),
       onClose: () => setModalityPicker(null),

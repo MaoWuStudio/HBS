@@ -20,12 +20,28 @@ type Control = 'pause' | 'takeover' | 'resume' | 'finish' | 'close'
 type Event = Parameters<CompanionTabPort['subscribe']>[0]
 interface Operation {
   controller: AbortController
+  authority?: () => void
+  retain?: boolean
+  owner?: BrowserControllerIdentity
+  revision: number
+  url: string
+  port?: CompanionTabPort
   attachedPort?: CompanionTabPort
   event?: Event
   detached?: (reason: string) => void
   automation?: BrowserAutomation
 }
-interface Connection { profile: Profile; peer: CompanionPeer; operations: Map<string, Operation> }
+interface Connection {
+  profile: Profile
+  peer: CompanionPeer
+  operations: Map<string, Operation>
+  releasing: Map<string, Promise<void>>
+}
+
+function sameTurn(a: BrowserControllerIdentity | undefined, b: BrowserControllerIdentity | undefined) {
+  return a && b && a.sessionId === b.sessionId && a.turnId === b.turnId && a.turnId.length > 0
+    && a.taskId === b.taskId && a.executionId === b.executionId && a.rootSessionId === b.rootSessionId
+}
 export class CompanionService {
   private connections = new Map<string, Connection>()
   private bridge: CompanionBridge
@@ -61,12 +77,26 @@ export class CompanionService {
   }
   private abort(conn: Connection, id: string, reason: string) {
     const op = conn.operations.get(id)
-    if (op) { op.controller.abort(new Error(reason)); op.detached?.(reason) }
+    if (!op) return
+    op.controller.abort(new Error(reason))
+    if (op.authority) op.detached?.(reason)
+    else void this.release(conn, id, op)
+  }
+  private release(conn: Connection, id: string, op: Operation) {
+    if (conn.operations.get(id) !== op) return conn.releasing.get(id)
+    conn.operations.delete(id)
+    const closing = (op.automation?.close() ?? Promise.resolve()).catch(() => {}).finally(() => {
+      if (conn.releasing.get(id) === closing) conn.releasing.delete(id)
+    })
+    conn.releasing.set(id, closing)
+    return closing
   }
   private disconnect(peer: CompanionPeer) {
     for (const [id, conn] of this.connections) if (conn.peer === peer) {
-      this.connections.delete(id)
+      // Detaching can synchronously deliver final CDP events. Retire the
+      // operation before removing its profile so these have no recipient.
       for (const tabId of conn.operations.keys()) this.abort(conn, tabId, 'companion_disconnected')
+      this.connections.delete(id)
       this.changed()
     }
   }
@@ -78,7 +108,7 @@ export class CompanionService {
       if (this.registrations[profile.browser] !== 'registered' || current && (current.profile.profileId !== profile.profileId || current.profile.browser !== profile.browser)) throw new Error('companion_profile_denied')
       const previous = this.connections.get(profile.profileId)
       if (previous && previous.peer !== peer) throw new Error('companion_profile_in_use')
-      const conn = previous ?? { profile, peer, operations: new Map<string, Operation>() }
+      const conn: Connection = previous ?? { profile, peer, operations: new Map(), releasing: new Map() }
       for (const old of conn.profile.tabs) {
         const tab = profile.tabs.find(t => t.target.tabId === old.target.tabId)
         if (tab && old.control) {
@@ -86,8 +116,12 @@ export class CompanionService {
           if (tab.phase === 'waiting' && old.phase === 'running') tab.phase = 'running'
           if (tab.phase === 'paused' || tab.phase === 'human' || tab.phase === 'ended') tab.control = { ...old.control, phase: tab.phase }
         }
-        if (!tab || tab.phase === 'human' || tab.phase === 'paused') this.abort(conn, old.target.tabId, 'browser_user_takeover')
-        else if (tab.documentRevision !== old.documentRevision || tab.url !== old.url) conn.operations.get(old.target.tabId)?.automation?.documentChanged()
+        if (!tab || tab.phase === 'human' || tab.phase === 'paused' || tab.phase === 'ended') this.abort(conn, old.target.tabId, 'browser_user_takeover')
+        else if (tab.documentRevision !== old.documentRevision || tab.url !== old.url) {
+          const op = conn.operations.get(old.target.tabId)
+          if (op?.authority) op.automation?.documentChanged()
+          else if (op) void this.release(conn, old.target.tabId, op)
+        }
       }
       conn.profile = profile; this.connections.set(profile.profileId, conn); this.changed(); return
     }
@@ -108,6 +142,11 @@ export class CompanionService {
     return conn
   }
   tab(target: Target) { return this.connections.get(target.profileId)?.profile.tabs.find(tab => tab.target.tabId === target.tabId) }
+  watchTarget(sessionId: string, tabId: string) {
+    const tabs = [...this.connections.values()].flatMap(conn => conn.profile.tabs.filter(tab =>
+      tab.target.tabId === tabId && tab.control?.owner.sessionId === sessionId && !['human','paused','ended'].includes(tab.phase)))
+    return tabs.length === 1 ? tabs[0]?.target : undefined
+  }
   async create(profileId: string, url: string) {
     const conn = this.connection(profileId)
     if (!conn.profile.allowNewTabs) throw new Error('companion_new_tab_denied')
@@ -115,9 +154,21 @@ export class CompanionService {
     const target: Target = { engine: 'companion', profileId, tabId: identity(result.tabId) }
     return { target }
   }
-  async navigate(target: Target, action: string, url: unknown) {
+  async navigate(target: Target, action: string, url: unknown, assertCurrent: () => void) {
     const conn = this.connection(target.profileId)
+    const initial = this.tab(target)
+    const prior = conn.operations.get(target.tabId)
+    if (prior?.authority) throw new Error('browser_tab_busy')
+    if (prior) await this.release(conn, target.tabId, prior)
+    else if (conn.releasing.has(target.tabId)) await conn.releasing.get(target.tabId)
+    assertCurrent()
+    if (!this.enabled()) throw new Error('browser_module_disabled')
     if (conn.operations.has(target.tabId)) throw new Error('browser_tab_busy')
+    const tab = this.tab(target)
+    if (!tab || conn !== this.connections.get(target.profileId)) throw new Error('companion_tab_not_authorized')
+    if (tab.phase === 'human' || tab.phase === 'paused') throw new Error('browser_user_takeover')
+    if (tab !== initial) throw new Error('browser_action_target_changed')
+    if (tab.control?.observationRequired) throw new Error('browser_observation_required')
     await conn.peer.request('navigate', { tabId: target.tabId, navigation: action, ...(action === 'open' ? {url: webUrl(url)} : {}) })
   }
   finishTurn(sessionId: string, turnId?: string) {
@@ -142,7 +193,7 @@ export class CompanionService {
       this.changed()
     }
   }
-  private async operate<T>(target: Target, assertCurrent: () => void, signal: AbortSignal | undefined, fn: (op: Operation, port: CompanionTabPort, check: () => void, tab: () => Tab) => Promise<T>) {
+  private async operate<T>(target: Target, assertCurrent: () => void, signal: AbortSignal | undefined, fn: (op: Operation, port: CompanionTabPort, check: () => void, tab: () => Tab) => Promise<T>, owner?: BrowserControllerIdentity) {
     const conn = this.connection(target.profileId), id = target.tabId
     const tab = () => {
       const current = this.tab(target)
@@ -150,15 +201,36 @@ export class CompanionService {
       if (current.phase === 'human' || current.phase === 'paused') throw new Error('browser_user_takeover')
       return current
     }
-    if (conn.operations.has(id)) throw new Error('browser_tab_busy')
-    const op: Operation = { controller: new AbortController() }
-    const check = () => { if (!this.enabled()) throw new Error('browser_module_disabled'); tab(); op.controller.signal.throwIfAborted(); signal?.throwIfAborted(); assertCurrent() }
-    check()
-    conn.operations.set(id, op); this.changed()
+    if (conn.releasing.has(id)) await conn.releasing.get(id)
+    let previous = conn.operations.get(id)
+    if (previous?.authority) throw new Error('browser_tab_busy')
+    signal?.throwIfAborted()
+    assertCurrent()
+    const current = tab()
+    if (previous && (!sameTurn(previous.owner, owner) || previous.revision !== current.documentRevision
+      || previous.url !== current.url || previous.automation?.isClosed() || !previous.attachedPort)) {
+      await this.release(conn, id, previous)
+      if (conn.operations.has(id)) throw new Error('browser_tab_busy')
+      previous = undefined
+    }
+    const op: Operation = previous ?? { controller: new AbortController(), owner, revision: tab().documentRevision, url: tab().url }
+    if (previous) op.controller = new AbortController()
+    // A retained Playwright bridge owns a connection, never the previous call's
+    // grant. Every CDP dispatch resolves the live assertion for this operation.
+    const check = () => {
+      if (!this.enabled()) throw new Error('browser_module_disabled')
+      if (conn.operations.get(id) !== op || !op.authority) throw new Error('browser_control_ended')
+      tab()
+      op.controller.signal.throwIfAborted()
+      op.authority()
+    }
+    op.retain = false
+    op.authority = () => { signal?.throwIfAborted(); assertCurrent() }
+    conn.operations.set(id, op)
     const abort = () => op.controller.abort(signal?.reason)
     signal?.addEventListener('abort', abort, { once: true })
     const leaseId = randomUUID()
-    const port: CompanionTabPort = {
+    const port: CompanionTabPort = op.port ?? {
       async request(action, fields) {
         if (action !== 'release') check()
         else op.attachedPort = undefined
@@ -168,16 +240,25 @@ export class CompanionService {
       },
       subscribe(event, detached) { op.event = event; op.detached = detached; return () => { op.event = undefined; op.detached = undefined } },
     }
-    try { return await fn(op, port, check, tab) }
+    op.port = port
+    try {
+      check()
+      this.changed()
+      return await fn(op, port, check, tab)
+    }
     finally {
       signal?.removeEventListener('abort', abort)
-      try { await op.automation?.close() }
-      finally {
-        conn.operations.delete(id)
-        const page = this.tab(target)
-        if (page?.control?.phase === 'running') { page.phase = 'waiting'; page.control = { ...page.control, phase: page.phase } }
-        this.changed()
+      op.authority = undefined
+      const page = this.tab(target)
+      const retain = op.retain && !op.controller.signal.aborted && op.attachedPort && !op.automation?.isClosed()
+        && !op.automation?.isBusy() && page?.control?.phase === 'running'
+        && page.documentRevision === op.revision && page.url === op.url
+      if (page?.control?.phase === 'running' && conn === this.connections.get(target.profileId)) {
+        page.phase = 'waiting'
+        page.control = { ...page.control, phase: page.phase }
       }
+      if (!retain) await this.release(conn, id, op)
+      this.changed()
     }
   }
   async perform(target: Target, input: BrowserWorkbenchActionRequest, assertCurrent: () => void, authorize: BrowserActionAuthorizer, owner: BrowserControllerIdentity, signal?: AbortSignal) {
@@ -190,7 +271,7 @@ export class CompanionService {
       this.changed()
       const revision = page.documentRevision, url = page.url
       const checkDocument = () => { check(); if (tab().documentRevision !== revision || tab().url !== url) throw new Error('browser_action_target_changed') }
-      op.automation = this.automation({ tabId: target.tabId, assertCurrent: check,
+      op.automation ??= this.automation({ tabId: target.tabId, assertCurrent: check,
         createTransport: (assertLease, onInput) => new CompanionTabTransport(tab, port, assertLease, onInput),
         publicUrl: () => this.tab(target)?.url ?? null, documentRevision: () => this.tab(target)?.documentRevision ?? revision, keepAwake: () => () => {},
         stopInspection: async () => {}, activity: () => this.changed(),
@@ -202,8 +283,9 @@ export class CompanionService {
       })
       const result = await op.automation.run(input, checkDocument, op.controller.signal, check, authorize)
       if (op.controller.signal.aborted && !signal?.aborted) return { ...result, ok: false, reasonCode: op.controller.signal.reason instanceof Error ? op.controller.signal.reason.message : 'browser_user_takeover' }
+      op.retain = result.ok && result.outcome === 'completed' && !signal?.aborted
       return result
-    })
+    }, owner)
   }
   completeObservation(target: Target, callId: string) {
     const control = this.tab(target)?.control
@@ -235,10 +317,11 @@ export class CompanionService {
     const op = this.connections.get(target.profileId)?.operations.get(target.tabId)
     const tab = this.tab(target)
     const port = op?.attachedPort
-    if (!op?.automation || !port || tab?.control?.phase !== 'running') return null
+    if (!op?.authority || !op.automation || !port || tab?.control?.phase !== 'running') return null
+    const authority = op.authority
     const image = await this.capture(port)
     const current = this.tab(target)
-    if (op.controller.signal.aborted || op.attachedPort !== port || current?.control?.phase !== 'running'
+    if (op.authority !== authority || op.controller.signal.aborted || op.attachedPort !== port || current?.control?.phase !== 'running'
       || current.documentRevision !== tab.documentRevision || current.url !== tab.url) return null
     return { target, ...image, capturedAt: Date.now(), documentRevision: tab.documentRevision }
   }

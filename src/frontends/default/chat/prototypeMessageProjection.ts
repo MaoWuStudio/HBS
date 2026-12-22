@@ -17,7 +17,7 @@ import {
   type ChatDisplayBlock,
   type LiveVoiceCallTurnEntry,
 } from '@/features/chat/activity/chatReplyTimeline'
-import { isInlineTraceSystemMessage } from '@/features/chat/activity/chatRenderParts'
+import { buildChatRenderParts, isInlineTraceSystemMessage } from '@/features/chat/activity/chatRenderParts'
 import { collectMessageReferenceWorkspaces } from '@/features/chat/attachments/chatReferenceWorkspace'
 import { collectTurnArtifactDeliveries, collectTurnDeliveredArtifacts, projectGeneratedDeliveries, type TurnArtifactDelivery } from '@/features/chat/attachments/artifactDeliveryPresentation'
 import { collectTurnEditedFiles, type ChatEditedFile } from '@/features/chat/attachments/editedFilesProjection'
@@ -70,6 +70,22 @@ interface ExtractedVoiceTurn {
   readonly endsWithBoundary: boolean
 }
 
+function isHiddenVoiceDelegatedUser(message: ChatMessage) {
+  return message.role === 'user' && Boolean(readVoiceDelegatedTurnMetadata(message.meta))
+}
+
+function displayMembers(message: ChatMessage): ChatMessage[] {
+  if (isInlineTraceSystemMessage(message) || isHiddenVoiceDelegatedUser(message)) return []
+  const delegated = message.role === 'assistant' && readVoiceDelegatedTurnMetadata(message.meta)
+  if (!delegated || delegated.deliverToChat) return [message]
+  const stripped = { ...message, content: '',
+    ...(message.segments && { segments: message.segments.filter(segment => segment.type !== 'text') }) }
+  if (message.toolCalls?.length || message.meta?.providerWebCitations || buildChatRenderParts(stripped).some(
+    part => part.type === 'activity-timeline' ? part.items.some(item => item.type !== 'thinking')
+      : part.type !== 'text' && part.type !== 'thinking')) return [stripped]
+  return []
+}
+
 function tryExtractCasualVoiceTurn(turn: TurnProjection): ExtractedVoiceTurn | null {
   if (turn.blocks.length === 0) return null
   if (
@@ -84,7 +100,7 @@ function tryExtractCasualVoiceTurn(turn: TurnProjection): ExtractedVoiceTurn | n
   ) {
     return null
   }
-  const visible = turn.messages.filter((m) => !isInlineTraceSystemMessage(m))
+  const visible = turn.messages.filter(m => !isInlineTraceSystemMessage(m) && !isHiddenVoiceDelegatedUser(m))
   if (visible.length === 0) return null
 
   let sharedCallId: string | null = null
@@ -330,7 +346,7 @@ export function projectPrototypeMessages(
       const members = messages.slice(start, end)
       const boundaries = members.map(safeBreakAfter)
       try {
-        const visible = members.filter(message => !isInlineTraceSystemMessage(message))
+        const visible = members.flatMap(displayMembers)
         const boundaryById = new Set(members.filter((_, index) => boundaries[index]).map(message => message.id))
         const grouped = groupChatMessagesForDisplay(visible, message => boundaryById.has(message.id))
         const activeVisibleIds = new Set(grouped.flatMap(block => block.kind === 'reply'
@@ -349,8 +365,8 @@ export function projectPrototypeMessages(
         const uiDeliveries = collectTurnUiArtifactDeliveries(members)
         const editedFiles = collectTurnEditedFiles(members, activeVisibleIds, { includeDiffSnapshots: true })
         const sources = collectTurnWebSources(members, activeVisibleIds)
-        const summaryOwner = members.find(message => message.role === 'assistant' && activeVisibleIds.has(message.id) && typeof message.content === 'string' && message.content.trim())
-          ?? members.find(message => message.role === 'assistant' && typeof message.content === 'string' && message.content.trim())
+        const summaryOwner = visible.find(message => message.role === 'assistant' && activeVisibleIds.has(message.id) && typeof message.content === 'string' && message.content.trim())
+          ?? visible.find(message => message.role === 'assistant' && typeof message.content === 'string' && message.content.trim())
         const summary = summaryOwner?.content ?? ''
         turn = { messages: members, boundaries, toolArtifacts, summaryFromTail: summaryOwner === members.at(-1), blocks: grouped.map((block, index) => {
           const entries = block.kind === 'reply' ? block.members : [block.message]
@@ -374,18 +390,26 @@ export function projectPrototypeMessages(
           }
         }) }
       } catch {
-        turn = buildFallbackTurn(members, boundaries)
+        turn = buildFallbackTurn(members.filter(message => {
+          const delegated = message && readVoiceDelegatedTurnMetadata(message.meta)
+          return !delegated || message.role === 'assistant' && delegated.deliverToChat
+        }), boundaries)
       }
     }
     turns.set(key, turn)
     orderedTurns.push(turn)
     start = end
   }
-  for (let index = 1; index < messages.length; index++) if (messages[index]?.role === 'user') appendTurn(index)
+  for (let index = 1; index < messages.length; index++) {
+    const message = messages[index]
+    if (!message || isHiddenVoiceDelegatedUser(message)) continue
+    const followingCall = message.role === 'assistant' && readVoiceDelegatedTurnMetadata(message.meta)
+      && messages[start]?.meta?.[LIVE_VOICE_CALL_TURN_METADATA_KEY]
+    if (message.role === 'user' || followingCall) appendTurn(index)
+  }
   appendTurn(messages.length)
 
   const pushBlock = (block: PrototypeMessageBlock) => {
-    if (block.block.kind==='user' && readVoiceDelegatedTurnMetadata(block.block.message.meta)) return
     const previousIndex = previous?.blockByMessageId.get(block.messageIds[0]!)
     const cached = previousIndex === undefined ? undefined : previous?.blocks[previousIndex]
     if (cached && cached !== block && cached.id === block.id && block.block.kind === 'reply' && cached.last !== block.last) {

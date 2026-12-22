@@ -118,7 +118,7 @@ function hasProviderImageMediaTypesForViewImage(input: Readonly<{
   providerImageMediaTypes?: readonly RuntimePromptImageMediaType[]
   compiledSurface: Readonly<RuntimeToolSurfaceCompilerResult>
 }>): boolean {
-  if (!input.compiledSurface.executableToolNames.includes('view_image')) return true
+  if (!input.compiledSurface.executableToolNames.includes('view_image') && !input.compiledSurface.executableToolNames.includes('extract_keyframes')) return true
   return Array.isArray(input.providerImageMediaTypes)
     && input.providerImageMediaTypes.length > 0
     && input.providerImageMediaTypes.every(isRuntimePromptImageMediaType)
@@ -210,6 +210,7 @@ type WorkspaceToolBindingInput = Readonly<{
   providerImageMediaTypes?: readonly RuntimePromptImageMediaType[]
   providerMultimodalFileSupport?: boolean
   providerMediaReadRoute?: MediaReadRoute
+  youtubeDisabled?: boolean
   providerMediaReadDisabled?: boolean
   compiledSurface: Readonly<RuntimeToolSurfaceCompilerResult>
   mcpServerAssets?: readonly McpServerAsset[]
@@ -248,6 +249,7 @@ function prepareWorkspaceToolBinding(
       ? { providerImageMediaTypes: input.providerImageMediaTypes }
       : {}),
     providerMediaReadRoute: input.providerMediaReadRoute,
+    youtubeDisabled: input.youtubeDisabled,
     providerMediaReadDisabled: input.providerMediaReadDisabled,
     ...(input.providerMultimodalFileSupport !== undefined
       ? { providerMultimodalFileSupport: input.providerMultimodalFileSupport }
@@ -312,7 +314,9 @@ export function createChatHarnessCoreToolAdmission(input: Readonly<{
   /** Captured before session-only read exposure; attachment availability never issues filesystem authority. */
   workspaceFileReadAvailable?: boolean
   workspaceMediaReadAvailable?: boolean
+  workspaceExtractKeyframesAvailable?: boolean
   providerMediaReadRoute?: MediaReadRoute
+  youtubeDisabled?: boolean
   providerMediaReadDisabled?: boolean
   params: Pick<DispatchChatParams, 'sessionId' | 'userMessageId' | 'model' | 'reasoningConfig'>
   assistantMessageId: string | undefined
@@ -346,10 +350,14 @@ export function createChatHarnessCoreToolAdmission(input: Readonly<{
   const sessionFileReadEnabled = input.providerAllowedTools.includes('file_read')
   const sessionMediaReadEnabled = Boolean(input.providerMediaReadRoute && !input.providerMediaReadDisabled
     && input.providerAllowedTools.includes('media_read'))
-  const hasSessionRead = input.sessionAttachmentsAvailable === true
-    && (sessionFileReadEnabled || sessionMediaReadEnabled) && isExactHostToolSurface(input)
+  const sessionExtractKeyframesEnabled = Boolean(input.providerImageMediaTypes?.length
+    && input.providerAllowedTools.includes('extract_keyframes'))
+  const hasSessionRead = (sessionMediaReadEnabled
+    || (sessionExtractKeyframesEnabled && input.workspaceExtractKeyframesAvailable === false)
+    || (input.sessionAttachmentsAvailable === true && sessionFileReadEnabled)) && isExactHostToolSurface(input)
   const withoutSessionOnlyRead = (name: string) => (name !== 'file_read' || input.workspaceFileReadAvailable !== false)
     && (name !== 'media_read' || input.workspaceMediaReadAvailable !== false)
+    && (name !== 'extract_keyframes' || input.workspaceExtractKeyframesAvailable !== false)
   const workspaceSurface = hasSessionRead ? {
     ...input.compiledSurface,
     allowedTools: input.compiledSurface.allowedTools.filter(withoutSessionOnlyRead),
@@ -371,6 +379,7 @@ export function createChatHarnessCoreToolAdmission(input: Readonly<{
       : {}),
     providerMultimodalFileSupport,
     providerMediaReadRoute: input.providerMediaReadRoute,
+    youtubeDisabled: input.youtubeDisabled,
     providerMediaReadDisabled: input.providerMediaReadDisabled,
     compiledSurface: workspaceSurface,
     pendingMcp: input.pendingMcp,
@@ -405,8 +414,9 @@ export function createChatHarnessCoreToolAdmission(input: Readonly<{
       sessionId: input.params.sessionId, turnId, runtimeAuthorityGeneration: input.runtimeAuthorityGeneration,
       ...(input.providerImageMediaTypes ? { providerImageMediaTypes: input.providerImageMediaTypes } : {}),
       providerMultimodalFileSupport: input.providerSessionPdfSupport ? 'pdf' : providerMultimodalFileSupport,
-      sessionFileReadEnabled, sessionMediaReadEnabled,
+      sessionFileReadEnabled, sessionMediaReadEnabled, sessionExtractKeyframesEnabled,
       providerMediaReadRoute: input.providerMediaReadRoute,
+      youtubeDisabled: input.youtubeDisabled,
       providerMediaReadDisabled: input.providerMediaReadDisabled,
       ...(toolBinding ? { workspaceBinding: toolBinding } : {}),
       ...(input.dispatchSignal ? { dispatchSignal: input.dispatchSignal } : {}),

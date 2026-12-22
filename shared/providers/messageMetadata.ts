@@ -432,6 +432,8 @@ export interface ProviderMessageMetadata extends Record<string, unknown> {
   providerWebCitations?: ProviderWebCitations
   providerStats?: ProviderStatsMetadata
   providerSafetyBuffering?: boolean | null
+  /** Transient renderer projection only. Excluded from normalized history and provider replay. */
+  providerThinkingTitle?: string | null
   hasCompletedToolSteps?: boolean
   providerRecovery?: ProviderRecoveryState | null
   projectMemory?: ProjectMemoryState

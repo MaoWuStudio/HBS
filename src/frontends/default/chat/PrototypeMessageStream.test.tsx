@@ -401,13 +401,15 @@ describe('PrototypeMessageStream core conversation & UI flows', () => {
 
     // Verified provider citations + Google search suggestions
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-    const content = 'Alpha Beta'
+    const firstText = 'Alpha\uE200cite\uE202turn688481search0\uE202turn688481search1\uE201 '
+    const content = firstText + 'Beta'
     const citations = { schemaVersion: 1, contentLength: content.length, contentFingerprint: webCitationContentFingerprint(content), googleSearchSuggestions: ['<div>Google Search</div>'], citations: [
-      { offset: 5, source: projectWebSource({ url: 'https://first.example.com/page', title: 'First source' })! },
-      { offset: 10, source: projectWebSource({ url: 'https://second.example.com/page', title: 'Second source' })! },
+      { offset: firstText.length - 1, source: projectWebSource({ url: 'https://first.example.com/page', title: 'First source' })! },
+      { offset: content.length, source: projectWebSource({ url: 'https://second.example.com/page', title: 'Second source' })! },
     ] }
-    const citedReply: ChatMessage = { ...answer(0), content, meta: { providerWebCitations: citations }, segments: [{ type: 'text', content: 'Alpha ' }, { type: 'thinking', content: 'Thought' }, { type: 'text', content: 'Beta' }] }
+    const citedReply: ChatMessage = { ...answer(0), content, meta: { providerWebCitations: citations }, segments: [{ type: 'text', content: firstText }, { type: 'thinking', content: 'Thought' }, { type: 'text', content: 'Beta' }] }
     await render(column('side', [question(0), citedReply], true))
+    expect(container.textContent).not.toContain('turn688481search')
     expect([...container.querySelectorAll('sup')].map((e) => e.textContent)).toEqual(['1', '2'])
     expect(container.querySelectorAll('iframe[title="Google Search"]')).toHaveLength(1)
     await click([...container.querySelectorAll('sup [aria-label]')].find((e) => e.getAttribute('aria-label')?.includes('Second source')) ?? null)

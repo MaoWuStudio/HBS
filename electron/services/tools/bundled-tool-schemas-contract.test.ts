@@ -98,6 +98,28 @@ it('validates goals, skills, scheduling, orchestrator phases and read-only appro
   }
 })
 
+it('checks recording bounds and rejects microphone or system audio at both browser boundaries', () => {
+  const schema = projectHbsHarnessWorkspaceToolDefinitions(['browser'])[0]!.inputSchema
+  assertObjectJsonSchema(schema)
+  const start = { action: 'record_start', tabId: 'tab', locator: { selector: 'video' } }
+  const clip = { action: 'record_clip', target: { engine: 'embedded', tabId: 'tab' } }
+  for (const args of [start, clip, { ...clip, durationMs: 60000, audio: 'none', muteOutput: false },
+    { ...start, maxDurationMs: 120000, quality: 'high', audio: 'tab' },
+    { action: 'record_checkpoint', tabId: 'tab' }, { action: 'record_checkpoint', tabId: 'tab', maxDurationMs: 45000 },
+    { action: 'record_stop', tabId: 'tab' }]) {
+    expect(validateToolArguments(schema, args).valid).toBe(true)
+    expect(() => parseBrowserActionRequest({ ...args, target: undefined })).not.toThrow()
+  }
+  for (const args of [{ ...start, audio: 'mic' }, { ...start, audio: 'system' }, { ...start, muteOutput: 1 },
+    { ...start, maxDurationMs: 999 }, { ...start, maxDurationMs: 120001 }, { ...start, quality: 'ultra' },
+    { action: 'record_checkpoint', tabId: 'tab', maxDurationMs: 999 },
+    { ...clip, durationMs: 999 }, { ...clip, durationMs: 60001 }]) {
+    expect(validateToolArguments(schema, args).valid).toBe(false)
+    expect(() => parseBrowserActionRequest({ ...args, target: undefined })).toThrow('browser_recording_options_invalid')
+  }
+  expect(() => parseBrowserActionRequest({ action: 'record_checkpoint', tabId: 'tab', locator: { selector: 'video' } })).toThrow('browser_recording_options_invalid')
+})
+
 it('matches the browser parser for optional postSnapshot locators in the installed tool', () => {
   const schema = projectHbsHarnessWorkspaceToolDefinitions(['browser'])[0]!.inputSchema
   assertObjectJsonSchema(schema)

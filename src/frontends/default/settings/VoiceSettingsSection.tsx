@@ -11,22 +11,33 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ChevronDown, ChevronRight, Copy, Mic, Pencil, Play, RotateCcw, Square, Trash2, X } from 'lucide-react'
+import { Camera, ChevronDown, ChevronRight, Copy, Info, Mic, Pencil, Play, RotateCcw, ShieldCheck, Square, Trash2, X } from 'lucide-react'
 import {
   DEFAULT_GOOGLE_TTS_VOICE,
+  DEFAULT_LIVE_INTERACTION_REASONING_MODE,
+  DEFAULT_LIVE_VIDEO_SHARE_POLICY,
   DEFAULT_OPENAI_TTS_VOICE,
+  DEFAULT_VOICE_CAMERA_DEVICE_ID,
   DEFAULT_VOICE_MICROPHONE_DEVICE_ID,
   DEFAULT_VOICE_RECOGNITION_LANGUAGE,
   GOOGLE_TTS_VOICES,
   normalizeVoiceMicrophoneDeviceId,
   normalizeVoiceVocabularyList,
   OPENAI_TTS_VOICES,
+  resolveLiveInteractionReasoningMode,
+  resolveLiveVideoSharePolicy,
   resolveVoiceRecognitionLanguage,
   type DictationRecordingItemDto,
+  type DiscoveredModalityCatalogDto,
+  type LiveInteractionReasoningMode,
+  type LiveVideoSharePolicy,
   type ModalitySettingsSnapshotDto,
   type ModalitySettingsUpdatePayload,
+  type VoiceMediaAccessState,
+  type VoiceMediaPermissionsStatusDto,
   type VoiceRecognitionLanguage,
 } from '@shared/contracts/modalityRouting'
+import { resolveLiveVideoModelDisplay } from '@/features/agent/modalityRoutingBlocks'
 import { BUILTIN_SETTINGS } from '@shared/settings/settingsRegistry'
 import { useWorkbenchCommands, type WorkbenchCommandId } from '@/features/commands/workbenchCommands'
 import { useNativeSurfaceOverlay } from '@/features/workbench/nativeSurfaceVisibility'
@@ -76,13 +87,22 @@ export function VoiceSettingsSection() {
 
   const micSelectId = useId()
   const langSelectId = useId()
+  const cameraSelectId = useId()
+  const videoSharePolicySelectId = useId()
+  const interactionReasoningSelectId = useId()
   const dictTitleId = useId()
   const dictInputId = useId()
 
   const [modality, setModality] = useState<ModalitySettingsSnapshotDto | null>(null)
+  const [discoveredCatalog, setDiscoveredCatalog] = useState<DiscoveredModalityCatalogDto | null>(null)
   const [devices, setDevices] = useState<readonly AudioDeviceOption[]>([
     { deviceId: 'default', label: uiText('系统默认') },
   ])
+  const [cameraDevices, setCameraDevices] = useState<readonly AudioDeviceOption[]>([
+    { deviceId: 'default', label: uiText('系统默认') },
+  ])
+  const [mediaPermissions, setMediaPermissions] = useState<VoiceMediaPermissionsStatusDto | null>(null)
+  const [checkingPermissions, setCheckingPermissions] = useState(false)
   const [recordings, setRecordings] = useState<readonly DictationRecordingItemDto[]>([])
   const [recordingsTotalBytes, setRecordingsTotalBytes] = useState(0)
   const [unavailableCount, setUnavailableCount] = useState(0)
@@ -95,6 +115,11 @@ export function VoiceSettingsSection() {
   const [testingMic, setTestingMic] = useState(false)
   const [micLevel, setMicLevel] = useState(0)
   const activeMicTestRef = useRef<ActiveWavRecording | null>(null)
+
+  // Camera preview test state
+  const [testingCamera, setTestingCamera] = useState(false)
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null)
+  const cameraStreamRef = useRef<MediaStream | null>(null)
 
   // Recent recordings playback & retranscription state
   const [playingId, setPlayingId] = useState<string | null>(null)
@@ -140,14 +165,34 @@ export function VoiceSettingsSection() {
     setMicLevel(0)
   }, [])
 
+  const stopCameraTest = useCallback(() => {
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop())
+    cameraStreamRef.current = null
+    setCameraStream(null)
+    setTestingCamera(false)
+  }, [])
+
   useEffect(() => {
     const unregisterStopper = registerExclusiveVoicePlaybackStopper(stopAudioPlayback)
     return () => {
       unregisterStopper()
       stopAudioPlayback()
       stopMicTest()
+      stopCameraTest()
     }
-  }, [stopAudioPlayback, stopMicTest])
+  }, [stopAudioPlayback, stopCameraTest, stopMicTest])
+
+  const refreshMediaPermissions = useCallback(async () => {
+    if (typeof window === 'undefined' || typeof window.workbench?.voiceMediaPermissions !== 'function') {
+      return
+    }
+    try {
+      const status = await window.workbench.voiceMediaPermissions({ action: 'status' })
+      setMediaPermissions(status)
+    } catch {
+      // Fault-isolated: do not block settings rendering if OS query fails.
+    }
+  }, [])
 
   const refreshDevices = useCallback(async () => {
     const listed = await listAudioMediaDevices(uiText)
@@ -161,6 +206,18 @@ export function VoiceSettingsSection() {
         ? normalizedInputs
         : [{ deviceId: 'default', label: uiText('系统默认') }],
     )
+    try {
+      const raw = (await navigator.mediaDevices?.enumerateDevices?.()) ?? []
+      const cameras = raw
+        .filter((d) => d.kind === 'videoinput' && d.deviceId)
+        .map((d, index) => ({
+          deviceId: d.deviceId,
+          label: d.label || `${uiText('摄像头')} ${index + 1}`,
+        }))
+      setCameraDevices([{ deviceId: 'default', label: uiText('系统默认') }, ...cameras])
+    } catch {
+      setCameraDevices([{ deviceId: 'default', label: uiText('系统默认') }])
+    }
   }, [uiText])
 
   const refreshRecordings = useCallback(async () => {
@@ -182,8 +239,14 @@ export function VoiceSettingsSection() {
   const refreshAll = useCallback(async () => {
     try {
       if (typeof window !== 'undefined' && typeof window.workbench?.getModalitySettings === 'function') {
-        const snap = await window.workbench.getModalitySettings()
+        const [snap, catalog] = await Promise.all([
+          window.workbench.getModalitySettings(),
+          typeof window.workbench.discoverModalityCatalog === 'function'
+            ? window.workbench.discoverModalityCatalog().catch(() => null)
+            : Promise.resolve(null),
+        ])
         setModality(snap)
+        if (catalog) setDiscoveredCatalog(catalog)
         if (snap?.voice) {
           publishVoicePersonalPreferences(snap.voice)
         }
@@ -197,6 +260,7 @@ export function VoiceSettingsSection() {
   useEffect(() => {
     void refreshAll()
     void refreshDevices()
+    void refreshMediaPermissions()
     void refreshRecordings()
 
     const stopSettings = window.workbench?.onSettingsChanged?.((event) => {
@@ -206,6 +270,7 @@ export function VoiceSettingsSection() {
     })
     const onDeviceChange = () => {
       void refreshDevices()
+      void refreshMediaPermissions()
     }
     if (typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.addEventListener === 'function') {
       navigator.mediaDevices.addEventListener('devicechange', onDeviceChange)
@@ -216,7 +281,7 @@ export function VoiceSettingsSection() {
         navigator.mediaDevices?.removeEventListener('devicechange', onDeviceChange)
       }
     }
-  }, [refreshAll, refreshDevices, refreshRecordings])
+  }, [refreshAll, refreshDevices, refreshMediaPermissions, refreshRecordings])
 
   // Shortcut capture handler
   useEffect(() => {
@@ -344,6 +409,21 @@ export function VoiceSettingsSection() {
     voice?.microphoneDeviceId,
     DEFAULT_VOICE_MICROPHONE_DEVICE_ID,
   )
+  const selectedCameraId = normalizeVoiceMicrophoneDeviceId(
+    voice?.cameraDeviceId,
+    DEFAULT_VOICE_CAMERA_DEVICE_ID,
+  )
+  const selectedVideoSharePolicy = resolveLiveVideoSharePolicy(
+    voice?.live?.videoSharePolicy,
+    DEFAULT_LIVE_VIDEO_SHARE_POLICY,
+  )
+  const selectedInteractionReasoningMode = resolveLiveInteractionReasoningMode(
+    voice?.live?.interactionReasoningMode,
+    DEFAULT_LIVE_INTERACTION_REASONING_MODE,
+  )
+  const interactionReasoningTooltip = uiText(
+    '跟随会话：沿用当前会话的推理档位，不中途改写思考参数，确保 OpenAI、Anthropic 等渠道的前缀缓存（Prompt Cache）稳定命中。自动限高：仅在共享画面执行即时点击或按键且会话处于高推理档位时自动降档提速（中、低档不变）。固定低推理：画面即时操控统一使用低推理追求更低首动延迟，但跨档位切换可能触发前缀缓存重算。',
+  )
   const selectedLanguage = resolveVoiceRecognitionLanguage(
     voice?.speechToText.recognitionLanguage,
     DEFAULT_VOICE_RECOGNITION_LANGUAGE,
@@ -366,12 +446,131 @@ export function VoiceSettingsSection() {
     ]
   }, [devices, selectedMicId, uiText])
 
+  const cameraOptions = useMemo(() => {
+    const hasSelected = cameraDevices.some((d) => d.deviceId === selectedCameraId)
+    if (hasSelected) return cameraDevices
+    return [
+      ...cameraDevices,
+      {
+        deviceId: selectedCameraId,
+        label: `${selectedCameraId} · ${uiText('未连接')}`,
+      },
+    ]
+  }, [cameraDevices, selectedCameraId, uiText])
+
+  const liveVideoDisplay = useMemo(
+    () => resolveLiveVideoModelDisplay(modality, discoveredCatalog, uiText),
+    [discoveredCatalog, modality, uiText],
+  )
+
+  const permissionStatusLabel = (state: VoiceMediaAccessState | undefined): string => {
+    if (state === 'granted') return uiText('已授权')
+    if (state === 'denied' || state === 'restricted') return uiText('未授权')
+    if (state === 'not-determined') return uiText('待授权')
+    return uiText('待检测')
+  }
+
+  const permissionStatusTone = (state: VoiceMediaAccessState | undefined): 'ok' | 'warn' | 'muted' => {
+    if (state === 'granted') return 'ok'
+    if (state === 'denied' || state === 'restricted') return 'warn'
+    return 'muted'
+  }
+
+  const handleRequestMediaPermissions = async () => {
+    if (checkingPermissions) return
+    setCheckingPermissions(true)
+    setError(null)
+    try {
+      const api = window.workbench?.voiceMediaPermissions
+      if (typeof api === 'function') {
+        await api({ action: 'request', media: 'microphone' }).catch(() => null)
+        await api({ action: 'request', media: 'camera' }).catch(() => null)
+        await api({ action: 'arm-camera-preview' }).catch(() => null)
+      }
+      if (typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function') {
+        const videoStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false }).catch(() => null)
+        videoStream?.getTracks().forEach((track) => track.stop())
+      }
+      await refreshMediaPermissions()
+      await refreshDevices()
+      ui.notify(uiText('已刷新设备与画面采集权限状态。'), 'info')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCheckingPermissions(false)
+    }
+  }
+
+  const handleOpenSystemPrivacySettings = () => {
+    const api = window.workbench?.voiceMediaPermissions
+    if (typeof api !== 'function') return
+    const targetMedia = mediaPermissions?.camera === 'denied' || mediaPermissions?.camera === 'restricted'
+      ? 'camera'
+      : mediaPermissions?.microphone === 'denied' || mediaPermissions?.microphone === 'restricted'
+        ? 'microphone'
+        : mediaPermissions?.screen === 'denied' || mediaPermissions?.screen === 'restricted'
+          ? 'screen'
+          : 'camera'
+    void api({ action: 'open-system-settings', media: targetMedia }).catch(() => {})
+  }
+
+  const handleToggleCameraTest = async () => {
+    if (testingCamera) {
+      stopCameraTest()
+      return
+    }
+    setError(null)
+    try {
+      await window.workbench?.voiceMediaPermissions?.({ action: 'arm-camera-preview' })
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: selectedCameraId === DEFAULT_VOICE_CAMERA_DEVICE_ID ? true : { deviceId: { exact: selectedCameraId } },
+        audio: false,
+      })
+      cameraStreamRef.current?.getTracks().forEach((track) => track.stop())
+      cameraStreamRef.current = stream
+      setCameraStream(stream)
+      setTestingCamera(true)
+      void refreshDevices()
+      void refreshMediaPermissions()
+    } catch (err) {
+      stopCameraTest()
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleSelectCamera = (nextDeviceId: string) => {
+    const wasTesting = testingCamera
+    void updateVoiceSettings({
+      cameraDeviceId: nextDeviceId === DEFAULT_VOICE_CAMERA_DEVICE_ID ? null : nextDeviceId,
+    }).then(async (saved) => {
+      if (!saved || !wasTesting) return
+      try {
+        await window.workbench?.voiceMediaPermissions?.({ action: 'arm-camera-preview' })
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: nextDeviceId === DEFAULT_VOICE_CAMERA_DEVICE_ID ? true : { deviceId: { exact: nextDeviceId } },
+          audio: false,
+        })
+        cameraStreamRef.current?.getTracks().forEach((track) => track.stop())
+        cameraStreamRef.current = stream
+        setCameraStream(stream)
+        setTestingCamera(true)
+      } catch (err) {
+        stopCameraTest()
+        setError(err instanceof Error ? err.message : String(err))
+      }
+    })
+  }
+
   const liveSummary = useMemo(() => {
     const live = voice?.live
     const execution = live?.execution ?? 'auto'
     if (execution === 'off') {
       return { off: true, label: uiText('已关闭') }
     }
+    const onlyMuse = execution === 'auto' && voice?.channels.meta_muse?.supportsLiveVoice
+      && ![voice.channels['google-vertex'], voice.channels.google, voice.channels.openai].some(channel =>
+        channel?.hasEnabledApiKey && channel.supportsLiveVoice)
+    if (execution === 'meta_muse' || onlyMuse) return { off: false, label: 'Meta Muse · Jade' }
     const useOpenAi = execution === 'openai'
       || (execution === 'auto'
         && !voice?.channels['google-vertex']?.hasEnabledApiKey
@@ -700,6 +899,46 @@ export function VoiceSettingsSection() {
               </ThemedSelect>
             </div>
           </div>
+
+          <div className="hbs-voice-row">
+            <div className="hbs-voice-row-main">
+              <span className="hbs-voice-row-label">{uiText('设备与画面权限')}</span>
+              <span className="hbs-voice-row-desc">
+                {uiText('检查麦克风、摄像头与屏幕采集权限；如系统已拒绝可一键打开系统隐私设置')}
+              </span>
+              <div className="hbs-voice-perm-pills">
+                <span className="hbs-voice-perm-pill" data-tone={permissionStatusTone(mediaPermissions?.microphone)}>
+                  <i />{uiText('麦克风')} · {permissionStatusLabel(mediaPermissions?.microphone)}
+                </span>
+                <span className="hbs-voice-perm-pill" data-tone={permissionStatusTone(mediaPermissions?.camera)}>
+                  <i />{uiText('摄像头')} · {permissionStatusLabel(mediaPermissions?.camera)}
+                </span>
+                <span className="hbs-voice-perm-pill" data-tone={permissionStatusTone(mediaPermissions?.screen)}>
+                  <i />{uiText('屏幕采集')} · {permissionStatusLabel(mediaPermissions?.screen)}
+                </span>
+              </div>
+            </div>
+            <div className="hbs-voice-row-right">
+              <button
+                type="button"
+                className="hbs-voice-btn"
+                disabled={checkingPermissions}
+                onClick={() => { void handleRequestMediaPermissions() }}
+              >
+                <ShieldCheck size={13} aria-hidden="true" />
+                <span>{checkingPermissions ? uiText('检测中…') : uiText('检测并授权')}</span>
+              </button>
+              {typeof window !== 'undefined' && typeof window.workbench?.voiceMediaPermissions === 'function' && (
+                <button
+                  type="button"
+                  className="hbs-voice-btn"
+                  onClick={handleOpenSystemPrivacySettings}
+                >
+                  <span>{uiText('系统隐私设置')}</span>
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       </section>
 
@@ -727,6 +966,178 @@ export function VoiceSettingsSection() {
                 onClick={() => navigate('/agent?section=route&tab=voice')}
               >
                 <span>{uiText('路由与音色 ›')}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="hbs-voice-row">
+            <div className="hbs-voice-row-main">
+              <label htmlFor={cameraSelectId} className="hbs-voice-row-label">
+                {uiText('摄像头')}
+              </label>
+              <span className="hbs-voice-row-desc">
+                {uiText('用于实时通话画面共享的默认摄像头设备')}
+              </span>
+            </div>
+            <div className="hbs-voice-row-right">
+              <button
+                type="button"
+                className="hbs-voice-btn"
+                onClick={() => { void handleToggleCameraTest() }}
+              >
+                <Camera size={13} aria-hidden="true" />
+                <span>{testingCamera ? uiText('停止预览') : uiText('检测画面')}</span>
+              </button>
+              <ThemedSelect
+                id={cameraSelectId}
+                className="hbs-voice-select"
+                value={selectedCameraId}
+                disabled={busy || !modality}
+                onChange={(event) => handleSelectCamera(event.currentTarget.value)}
+              >
+                {cameraOptions.map((device) => (
+                  <option key={device.deviceId} value={device.deviceId}>
+                    {device.label}
+                  </option>
+                ))}
+              </ThemedSelect>
+            </div>
+          </div>
+          {testingCamera && cameraStream && (
+            <div className="hbs-voice-camera-preview">
+              <video
+                muted
+                autoPlay
+                playsInline
+                aria-label={uiText('摄像头预览')}
+                ref={(el) => { if (el) el.srcObject = cameraStream }}
+              />
+            </div>
+          )}
+
+          <div className="hbs-voice-row">
+            <div className="hbs-voice-row-main">
+              <span className="hbs-voice-row-label">{uiText('实时画面模型')}</span>
+              <span className="hbs-voice-row-desc">
+                {uiText('开启桌面或摄像头共享时使用的支持实时画面输入的 Live 模型')}
+              </span>
+            </div>
+            <div className="hbs-voice-row-right">
+              <span className="hbs-voice-persona-pill">
+                <span
+                  className="hbs-voice-persona-dot"
+                  data-off={liveVideoDisplay.off || liveVideoDisplay.savedNotEnabled ? 'true' : 'false'}
+                />
+                <span>{liveVideoDisplay.chosen.label}</span>
+              </span>
+              <button
+                type="button"
+                className="hbs-voice-link-btn"
+                onClick={() => navigate(liveVideoDisplay.savedNotEnabled ? '/agent?section=models' : '/agent?section=route&tab=voice')}
+              >
+                <span>{uiText(liveVideoDisplay.savedNotEnabled ? '去「模型与渠道」›' : '前往语音能力路由 ›')}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="hbs-voice-row">
+            <div className="hbs-voice-row-main">
+              <label htmlFor={videoSharePolicySelectId} className="hbs-voice-row-label">
+                {uiText('画面共享确认')}
+              </label>
+              <span className="hbs-voice-row-desc">
+                {uiText('控制点击实时画面按钮时是否先弹出快速同意授权提示')}
+              </span>
+            </div>
+            <div className="hbs-voice-row-right">
+              <ThemedSelect
+                id={videoSharePolicySelectId}
+                className="hbs-voice-select"
+                value={selectedVideoSharePolicy}
+                disabled={busy || !modality}
+                onChange={(event) => {
+                  void updateVoiceSettings({
+                    live: { videoSharePolicy: event.currentTarget.value as LiveVideoSharePolicy },
+                  })
+                }}
+              >
+                <option value="ask_per_call">{uiText('每次通话首次确认（推荐）')}</option>
+                <option value="always_ask">{uiText('每次共享前确认')}</option>
+                <option value="always_allow">{uiText('始终允许（一键直享）')}</option>
+              </ThemedSelect>
+            </div>
+          </div>
+
+          <div className="hbs-voice-row">
+            <div className="hbs-voice-row-main">
+              <span className="hbs-voice-row-label">{uiText('允许语音指令直接开启画面共享')}</span>
+              <span className="hbs-voice-row-desc">
+                {uiText('默认关闭，语音请求共享画面时需点击一次确认。开启后，当前通话中明确要求共享或切换画面即可直接开启。')}
+              </span>
+            </div>
+            <div className="hbs-voice-row-right">
+              <button type="button" role="switch" className="hbs-voice-toggle"
+                aria-label={uiText('允许语音指令直接开启画面共享')}
+                data-hbs-tooltip={uiText('仅适用于通话中的语音指令。共享整屏也会授权本会话使用该显示器。')}
+                aria-checked={voice?.live?.voiceAutoStartVideo === true}
+                disabled={busy || !modality}
+                onClick={() => { void updateVoiceSettings({ live: { voiceAutoStartVideo: !voice?.live?.voiceAutoStartVideo } }) }}>
+                <span className="hbs-voice-toggle-thumb" />
+              </button>
+            </div>
+          </div>
+
+          <div className="hbs-voice-row">
+            <div className="hbs-voice-row-main">
+              <label htmlFor={interactionReasoningSelectId} className="hbs-voice-row-label">
+                {uiText('实时交互推理策略')}
+              </label>
+              <span className="hbs-voice-row-desc">
+                {uiText('控制共享实时画面期间委派即时点击、按键等操作时的后台推理档位')}
+              </span>
+            </div>
+            <div className="hbs-voice-row-right">
+              <button
+                type="button"
+                className="hbs-voice-subtle-btn"
+                aria-label={uiText('实时交互推理策略说明')}
+                data-hbs-tooltip={interactionReasoningTooltip}
+                data-hbs-tooltip-placement="top"
+              >
+                <Info size={14} aria-hidden="true" />
+              </button>
+              <ThemedSelect
+                id={interactionReasoningSelectId}
+                className="hbs-voice-select"
+                value={selectedInteractionReasoningMode}
+                disabled={busy || !modality}
+                onChange={(event) => {
+                  void updateVoiceSettings({
+                    live: { interactionReasoningMode: event.currentTarget.value as LiveInteractionReasoningMode },
+                  })
+                }}
+              >
+                <option value="inherit">{uiText('跟随会话（默认，保缓存）')}</option>
+                <option value="adaptive_high">{uiText('自动限高（仅高推理降档）')}</option>
+                <option value="low">{uiText('固定低推理（低延迟优先）')}</option>
+              </ThemedSelect>
+            </div>
+          </div>
+
+          <div className="hbs-voice-row">
+            <div className="hbs-voice-row-main">
+              <span className="hbs-voice-row-label">{uiText('本地录制通话共享画面')}</span>
+              <span className="hbs-voice-row-desc">
+                {uiText('开启后，实时通话期间共享的屏幕或摄像头画面将以低码率分段缓存在本地，便于功能复查与问题复现（默认关闭）')}
+              </span>
+            </div>
+            <div className="hbs-voice-row-right">
+              <button type="button" role="switch" className="hbs-voice-toggle"
+                aria-label={uiText('本地录制通话共享画面')}
+                aria-checked={voice?.live?.recordVideo === true}
+                disabled={busy || !modality}
+                onClick={() => { void updateVoiceSettings({ live: { recordVideo: !voice?.live?.recordVideo } }) }}>
+                <span className="hbs-voice-toggle-thumb" />
               </button>
             </div>
           </div>

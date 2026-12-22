@@ -584,7 +584,57 @@ describe('Anthropic HarnessModel capabilities and pre-dispatch validation', () =
     expect(createModelWithTransport(transport, () => customEndpointOverrideConfig).model.capabilities).toMatchObject({ finalOutputJsonSchema: true })
   })
 
-  it.each(['claude-opus-5-5', 'claude-custom-model'])('dispatches structured output for %s without a local allowlist gate', async (model) => {
+  it.each(['claude-opus-5-6', 'claude-sonnet-5-6'])('sends only opted-in %s titles to progress, preserving signed native content', async model => {
+    const content = [
+      { type: 'thinking', thinking: 'First\nSecond\n', signature: 'signed' },
+      { type: 'text', text: 'answer' },
+    ]
+    const stream = vi.fn<AnthropicHarnessModelTransport['stream']>(() => immediateStream(
+      ['First\n', '', 'Second\n'].map(thinking => ({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking } })),
+      finalMessage({ content }),
+    ))
+    const request = modelRequest({ modelId: model, reasoning: { enabled: true, effort: 'medium' } })
+    const title = vi.fn()
+    const close = observeProviderRequestManifests(request.cacheHint, () => {}, undefined, undefined, title)
+    const fixture = createModelWithTransport({ stream }, () => anthropicConfig({ model, anthropicThinkingTitles: true }))
+    try {
+      const events = await collectModelEvents(fixture.model.stream(request))
+      expect(events.at(-1)).toMatchObject({ type: 'done' })
+      expect(stream.mock.calls[0]![0].thinking).toMatchObject({ type: 'adaptive', display: 'titles',
+        block_binding: { prefix_mismatch_behavior: 'drop_block' } })
+      expect(stream.mock.calls[0]![1].headers?.['anthropic-beta']).toContain('thinking-display-titles-2026-12-01')
+      expect(title.mock.calls).toEqual([['First'], ['Second']])
+      expect(events.some(e => e.type === 'reasoning_delta')).toBe(false)
+      expect(JSON.stringify(events.find(e => e.type === 'provider_continuation'))).toContain('signed')
+      for (const config of [anthropicConfig({ model }), anthropicConfig({
+        model, anthropicThinkingTitles: true, baseUrl: 'https://gateway.example/v1',
+      })]) {
+        const ordinary = createModelWithTransport({ stream }, () => config)
+        const result = await collectModelEvents(ordinary.model.stream(request))
+        expect(result.some(e => e.type === 'reasoning_delta')).toBe(true)
+        expect(stream.mock.lastCall![0].thinking).toMatchObject({ display: 'summarized' })
+        expect(stream.mock.lastCall![1].headers?.['anthropic-beta'] ?? '').not.toContain('thinking-display-titles')
+      }
+      expect(title).toHaveBeenCalledTimes(2)
+    } finally { close() }
+  })
+
+  it.each(['streaming', 'non_streaming'] as const)('rejects schema failures before parsing or invoking tools in %s', async requestMode => {
+    const model = 'claude-sonnet-5-6'
+    const message = finalMessage({ stopReason: 'schema_enforcement_failed', content: [
+      { type: 'text', text: '{"direction":"north"}' }, { type: 'tool_use', id: 'bad', name: 'bad', input: {} },
+    ] })
+    const create = vi.fn<NonNullable<AnthropicHarnessModelTransport['create']>>(async () => message)
+    const fixture = createModelWithTransport({ stream: () => immediateStream([], message), create },
+      () => anthropicConfig({ model, requestMode, anthropicThinkingTitles: true }))
+    const events = await collectModelEvents(fixture.model.stream(modelRequest({ modelId: model, finalOutput: FINAL_OUTPUT })))
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'anthropic_schema_enforcement_failed' })
+    expect(events.some(e => e.type === 'usage' && e.final)).toBe(true)
+    expect(events.some(e => ['tool_call', 'final_output', 'provider_continuation', 'done'].includes(e.type))).toBe(false)
+    if (requestMode === 'non_streaming') expect(JSON.stringify(create.mock.calls)).not.toContain('thinking-display-titles')
+  })
+
+  it.each(['claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-custom-model'])('dispatches structured output for %s without a local allowlist gate', async (model) => {
     const config = anthropicConfig({ model })
     const transport = {
       stream: vi.fn<AnthropicHarnessModelTransport['stream']>(() => immediateStream([], finalMessage({ content: [{ type: 'text', text: '{"direction":"north"}' }] }))),

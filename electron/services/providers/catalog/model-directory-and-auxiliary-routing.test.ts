@@ -58,6 +58,82 @@ describe('model directory policy and auxiliary routing', () => {
     while (cleanup.length) cleanup.pop()!()
   })
 
+  it('preserves the OpenAI image selection when enabling Muse and scopes explicit image bindings', async () => {
+    const { generationUpdate, generationScope } = await import('@shared/contracts/generationScopes')
+    const { prepareModalitySettingsUpdate, generationSettingsSnapshot } = await import('../../config/modality-settings')
+    const { scopedGenerationConfig } = await import('../../persistence/session-generation')
+    const { resolveImageRoute } = await import('../../tools/image-generation/runtime-image-generation-service')
+    const original = { execution: 'openai', openaiModel: 'gpt-image-2.6-sunburst' }
+    const current = { imageGenerationSettings: original }
+    const choice = { channelId: 'meta_muse', model: 'muse-image-2.0' }
+    const patch = prepareModalitySettingsUpdate({ ...generationUpdate('image', choice) }, current, current)
+    expect(patch.imageGenerationSettings).toMatchObject({ openaiModel: original.openaiModel, metaModel: choice.model })
+    expect(generationScope('image', generationSettingsSnapshot(patch), null, null).global).toEqual(choice)
+    const app: AppConfig = { ...patch, activeMode: 'api', providers: { openai: { apiKey: 'test' }, meta_muse: { apiKey: 'key' } } }
+    expect(resolveImageRoute(scopedGenerationConfig(app, {}))).toMatchObject({ provider: 'meta_muse', model: choice.model })
+    const restored = prepareModalitySettingsUpdate({ imageGeneration: { execution: 'openai', channelId: null } }, patch, { ...patch })
+    expect(resolveImageRoute({ ...app, ...restored })).toMatchObject({ provider: 'openai', model: original.openaiModel })
+    expect(resolveImageRoute(scopedGenerationConfig(app, { imageGenerationRoute: { ...choice, model: 'wrong' } }))).toHaveProperty('reason', 'missing_model')
+  })
+
+  it('keeps mixed Meta credentials scoped to the active key or eligible pool', async () => {
+    const { inspectConfiguredVoiceChannel } = await import('../../voice/runtime-voice-service')
+    const { toModalitySettingsSnapshotDto } = await import('../../config/modality-settings')
+    const { discoverModalityCatalog } = await import('./modality-model-discovery')
+    const { inspectConfiguredModalityChannel } = await import('../../tools/modality-provider-credentials')
+    const provider: ApiProviderConfig = { apiKeys: [
+      { id: 'relay', name: 'Relay', apiKey: 'test1', baseUrl: 'https://gateway.test/v1' },
+      { id: 'native', name: 'Native', apiKey: 'test2', baseUrl: 'https://api.meta.ai/v1' },
+    ], activeApiKeyId: 'relay' }
+    const app: AppConfig = { activeMode: 'api', providers: { meta_muse: provider } }
+    const live = async () => (await discoverModalityCatalog({ configSnapshot: app })).channels.find(c => c.channelId === 'meta_muse')?.supportsLiveVoice
+    expect(inspectConfiguredModalityChannel('meta_muse', app)?.endpoint.protocol).toBe('openai_compatible_relay')
+    expect(inspectConfiguredVoiceChannel('meta_muse', app)?.endpoint.supportsLiveVoice).toBe(false)
+    expect(await live()).toBe(false)
+    expect(toModalitySettingsSnapshotDto(app).voice?.channels.meta_muse?.supportsLiveVoice).toBe(false)
+    expect(toModalitySettingsSnapshotDto(app).channels.meta_muse?.supportsImageEdit).toBe(false)
+    provider.activeApiKeyId = 'native'
+    expect(inspectConfiguredModalityChannel('meta_muse', app)?.endpoint.protocol).toBe('meta_official')
+    expect(inspectConfiguredVoiceChannel('meta_muse', app)?.endpoint.supportsLiveVoice).toBe(true)
+    expect(await live()).toBe(true)
+    expect(toModalitySettingsSnapshotDto(app).voice?.channels.meta_muse?.supportsLiveVoice).toBe(true)
+    expect(toModalitySettingsSnapshotDto(app).channels.meta_muse?.supportsImageEdit).toBe(true)
+    provider.keyRotationMode = 'failover'
+    expect(toModalitySettingsSnapshotDto(app).voice?.automaticAvailability?.live).toBe(true)
+    expect(inspectConfiguredVoiceChannel('meta_muse', app)?.endpoint.supportsLiveVoice).toBe(true)
+    expect(await live()).toBe(true)
+  })
+
+  it('round trips the Meta backend and only offers enabled reasoning models from its channel', async () => {
+    const { prepareModalitySettingsUpdate, toModalitySettingsSnapshotDto } = await import('../../config/modality-settings')
+    const { discoverModalityCatalog } = await import('./modality-model-discovery')
+    const model = 'muse-spark-1.3'
+    const app: AppConfig = { activeMode: 'api', providers: { meta_muse: { apiKey: 'fixture',
+      modelAllowlistMode: 'explicit', modelAllowlist: [model, 'muse-video-2.0', 'muse-realtime-voice-1.0', 'muse-spark-1.3-contributor'] } } }
+    const catalog = await discoverModalityCatalog({ configSnapshot: app })
+    expect(catalog.channels.find(c => c.channelId === 'meta_muse')?.metaResponsesModels?.map(item => item.id)).toEqual([model])
+    const live = { execution: 'meta_muse', metaResponsesModel: model, metaResponsesWebSearch: true }
+    const settings = prepareModalitySettingsUpdate({ voice: { live } }, {}, {})
+    expect(toModalitySettingsSnapshotDto({ ...app, ...settings }).voice?.live).toMatchObject(live)
+    const reset = prepareModalitySettingsUpdate({ voice: { live: { metaResponsesModel: null } } }, settings, { ...settings })
+    expect(reset.voiceSettings?.live).not.toHaveProperty('metaResponsesModel')
+    expect(reset.voiceSettings?.live).not.toHaveProperty('metaResponsesWebSearch')
+    for (const invalid of ['muse-image-2.0', 'muse-spark-1.3-contributor', 'gpt-4.1', 1]) {
+      expect(() => prepareModalitySettingsUpdate({ voice: { live: { metaResponsesModel: invalid } } }, {}, {})).toThrow()
+    }
+  })
+
+  it('keeps distinct audio and video live model selections on the configured provider', async () => {
+    const { toModalitySettingsSnapshotDto } = await import('../../config/modality-settings')
+    const settings: ApiProviderConfig = { apiKey: 'fixture', modelAllowlistMode: 'explicit', modelAllowlist: ['gpt-realtime-2.1-mini', 'gpt-live-3.1'] }
+    const app: AppConfig = { activeMode: 'api', providers: { openai: settings },
+      voiceSettings: { live: { execution: 'openai', openaiModel: 'gpt-realtime-2.1-mini', videoModel: 'gpt-live-3.1', speechEagerness: 'high' } } }
+    expect(toModalitySettingsSnapshotDto(app).voice?.live).toMatchObject({
+      openaiModel: 'gpt-realtime-2.1-mini', videoModel: 'gpt-live-3.1', speechEagerness: 'high',
+    })
+    expect(decideProviderModel('openai', settings, 'gpt-live-3.1', 'live').available).toBe(true)
+  })
+
   it('reuses one read per channel for voice settings and resolves automatic media in the background', async () => {
     const { toModalitySettingsSnapshotDto } = await import('../../config/modality-settings')
     const { voiceDestination } = await import('../../extensions/background-modality-routing')
@@ -138,6 +214,65 @@ describe('model directory policy and auxiliary routing', () => {
     ids = [next]
     await reopened.read('openai', sources, { force: true })
     expect(reopened.snapshot('openai', sources).enabledModelIds).toEqual([next])
+  })
+
+  it('uses the same allowed voice for settings and connection without borrowing a chat or transcription model', async () => {
+    const { discoverModalityCatalog } = await import('./modality-model-discovery')
+    const { toModalitySettingsSnapshotDto } = await import('../../config/modality-settings')
+    const settings: ApiProviderConfig = {
+      apiKey: 'fixture', modelAllowlistMode: 'explicit', modelAllowlist: ['gpt-7-astra', 'gpt-live-transcribe', 'gpt-live-1.3'],
+    }
+    const app: AppConfig = { activeMode: 'api', providers: { openai: settings } }
+    const catalog = install(async () => settings.modelAllowlist!.map(id => model(id, { provider: 'openai' })))
+    await catalog.read('openai', buildProviderModelSources('openai', settings), { force: true })
+    const targets = async () => (await discoverModalityCatalog({ configSnapshot: app })).channels
+      .find(channel => channel.channelId === 'openai')?.automaticTargets
+    expect((await targets())?.['gpt-realtime-2.1']).toBe('gpt-live-1.3')
+    expect(automaticProviderModel('openai', settings, 'live', 'gpt-realtime-2.1')).toBe('gpt-live-1.3')
+    expect(toModalitySettingsSnapshotDto(app).voice?.automaticAvailability?.live).toBe(true)
+    settings.modelPolicy = { manualOnly: ['gpt-live-1.3'] }
+    expect((await targets())?.['gpt-realtime-2.1']).toBeUndefined()
+    expect(toModalitySettingsSnapshotDto(app).voice?.automaticAvailability?.live).toBe(false)
+  })
+
+  it('keeps a retiring voice available for a pin without reselecting it as the automatic preset', async () => {
+    const id = 'gpt-realtime-2.1'
+    const settings: ApiProviderConfig = { apiKey: 'fixture', modelPolicy: { selection: { preset: 'current', pinned: [id] } } }
+    const catalog = install(async () => [model(id, { provider: 'openai', shutdownDate: '2099-01-01' })])
+    await catalog.read('openai', buildProviderModelSources('openai', settings), { force: true })
+    const policy = { automatic: false, available: true }
+    expect(decideProviderModel('openai', settings, id, 'live')).toMatchObject(policy)
+    expect(readModelDirectory({ providers: { openai: settings } }).find(item => item.model === id)).toMatchObject(policy)
+  })
+
+  it('follows confirmed product lines for automatic executors and respects exclusions, pins and fixed lists', async () => {
+    const settings: ApiProviderConfig = { apiKey: 'fixture', modelPolicy: { selection: { preset: 'current' } } }
+    const catalog = install(async () => [
+      model('gpt-realtime-2.1'), model('gpt-realtime-2.2'), model('gpt-realtime-2.2-mini'),
+      model('gpt-live-1.3'), model('gpt-live-1.4-preview'), model('gpt-transcribe'),
+      model('sonata', { productLine: 'gpt-realtime', modelVersion: '3', declaredOperations: { live: true } }),
+      model('unrelated-99', { declaredOperations: { live: true } }),
+      model('gpt-image-2.6-flare', { productLine: 'illustration', modelVersion: '2' }),
+      model('new-painter', { productLine: 'illustration', modelVersion: '3', declaredOperations: { image: true } }),
+    ])
+    await catalog.read('openai', buildProviderModelSources('openai', settings), { force: true })
+    const live = () => automaticProviderModel('openai', settings, 'live', 'gpt-realtime-2.1')
+    expect(live()).toBe('sonata')
+    expect(automaticProviderModel('openai', settings, 'live', 'gpt-live-1.2')).toBe('gpt-live-1.3')
+    expect(automaticProviderModel('openai', settings, 'tts', 'gpt-realtime-2.1-mini')).toBe('gpt-realtime-2.2-mini')
+    expect(automaticProviderModel('openai', settings, 'image', 'gpt-image-2.6-flare')).toBe('new-painter')
+    settings.modelPolicy!.selection!.excluded = ['sonata']
+    expect(live()).toBe('gpt-realtime-2.2')
+    settings.modelPolicy!.selection!.excluded.push('gpt-realtime-2.2')
+    expect(live()).toBe('gpt-realtime-2.1')
+    expect(decideProviderModel('openai', settings, live(), 'live').automatic).toBe(true)
+    settings.modelPolicy!.selection = { preset: 'current', pinned: ['gpt-realtime-2.1'] }
+    settings.modelPolicy!.favorites = ['gpt-realtime-2.1']
+    expect(live()).toBe('gpt-realtime-2.1')
+    settings.modelPolicy!.favorites = []
+    settings.modelAllowlistMode = 'explicit'
+    settings.modelAllowlist = ['gpt-realtime-2.1']
+    expect(live()).toBe('gpt-realtime-2.1')
   })
 
   it('recomputes subscriptions on refresh, keeps discovery separate and rechecks execution without fetching', async () => {

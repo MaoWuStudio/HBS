@@ -64,6 +64,7 @@ export function projectResponsesVisitedSources(outputItems: unknown, reportedSou
     ? reportedSources.map((source) => typeof source === 'string' ? { url: source } : source) : []
   for (const item of Array.isArray(outputItems) ? outputItems : []) {
     if (!isRecord(item)) continue
+    if (item.type === 'web_search_call' && isRecord(item.page)) sources.push(item.page)
     if (item.type === 'web_search_call' && isRecord(item.action) && Array.isArray(item.action.sources)) {
       sources.push(...item.action.sources)
     }

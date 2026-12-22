@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ChatTurnControlRequest, ChatTurnControlSnapshot } from '@shared/chat/chatTurnControl'
 import { fingerprintProviderEndpoint } from '@shared/providers/modelCapabilities'
 import { normalizeAgentProfiles } from '@shared/agents/agentProfiles'
+import { parseAuxiliarySettings, type AuxiliarySettings } from '@shared/providers/auxiliaryRouting'
 import type { HbsCustomPermissionProfileId } from '@shared/permissions/permissionProfiles'
 import { useWorkbenchStore } from '@/store'
 import { insertComposerReference } from './composerInsertion'
@@ -119,6 +120,271 @@ describe('PrototypeComposer — model selector, modes, permissions, and channel 
       await act(async () => saved.resolve({ sessionId: h.sessionId, updatedAt: 1, metadata: { agentConfig: { id: 'b', name: 'Preset B' } } }))
       await act(async () => lateRead.resolve(previous))
       expect(rootPreset().textContent).toContain('Preset B')
+    })
+
+    it('opens four session routes directly below the model, edits voice slots and unwinds one level per Escape', async () => {
+      const voice = {
+        speechToText: { execution: 'auto' }, textToSpeech: { execution: 'auto' }, live: { execution: 'auto' },
+        channels: {
+          google: { channelId: 'google', configured: true, hasEnabledApiKey: true, supportsLiveVoice: true, supportsSpeechToText: true },
+          openai: { channelId: 'openai', protocol: 'openai_compatible_relay', supportsSpeechToText: true },
+        },
+      }
+      let metadata: Record<string, unknown> = { liveVoiceExecution: 'auto', speechToTextExecution: 'auto' }
+      const save = vi.fn(async ({ patch }: { patch: { set: Record<string, unknown> } }) => {
+        if (patch.set.speechToTextRoute === 'off') throw new Error('保存失败')
+        metadata = { ...metadata, ...patch.set }
+        return { sessionId: h.sessionId, metadata }
+      })
+      const discover = vi.fn().mockResolvedValue({ channels: [{
+        channelId: 'google', displayName: 'Gemini', governed: true,
+        models: [{ id: 'gemini-4-live', label: 'Gemini 4 Live', capabilities: ['live'] }],
+      }] })
+      Object.assign(window.workbench, {
+        loadAgentProfiles: async () => [], getSessionMetadata: async () => metadata, patchSessionState: save,
+        getModalitySettings: vi.fn().mockResolvedValue({ voice }), setModalitySettings: vi.fn(), discoverModalityCatalog: discover,
+      })
+      await h.render()
+      await h.click('模型与推理设置')
+      const menu = document.querySelector('[data-screen-label="模型选择器"]')!
+      const rows = [...menu.querySelectorAll('button')]
+      const row = rows.find(button => button.textContent?.startsWith('能力路由'))!
+      expect(row.textContent).toBe('能力路由')
+      expect(menu.textContent).not.toContain('语音模型')
+      expect(rows[rows.indexOf(row) - 1].textContent).toMatch(/^模型/)
+      expect(discover).not.toHaveBeenCalled()
+      await act(async () => row.click())
+      await act(async () => { await vi.dynamicImportSettled() })
+      expect([...document.querySelectorAll<HTMLElement>('[data-route]')].map(item => item.dataset.route)).toEqual(['voice', 'image', 'video', 'auxiliary'])
+      expect(discover).not.toHaveBeenCalled()
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-route="voice"]')!.click())
+      const [stt, live, tts] = document.querySelectorAll<HTMLButtonElement>('.hbs-route-picker')
+      const picker = () => document.querySelector<HTMLElement>('[data-modality-model-picker]')!
+      const option = (name: string) => [...picker().querySelectorAll<HTMLButtonElement>('[role="option"]')].find(item => item.textContent?.startsWith(name))!
+      expect(live.textContent).toBe('自动跟随会话渠道')
+      await act(async () => live.click())
+      expect(picker().textContent).not.toContain('OpenAI')
+      expect(picker().textContent).not.toContain('沿用默认')
+      expect(option('自动跟随会话渠道').getAttribute('aria-selected')).toBe('true')
+      await act(async () => picker().querySelector<HTMLButtonElement>('[data-vendor-id="google"]')!.click())
+      await act(async () => option('Gemini 4 Live').click())
+      expect(save).toHaveBeenCalledWith(expect.objectContaining({ sessionId: h.sessionId,
+        patch: { set: { liveVoiceRoute: { channelId: 'google', model: 'gemini-4-live' } } } }))
+      expect(live.textContent).toContain('Gemini · Gemini 4 Live')
+      await act(async () => stt.click())
+      expect(picker().textContent).toContain('OpenAI')
+      await act(async () => option('已关闭').click())
+      expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ patch: { set: { speechToTextRoute: 'off' } } }))
+      expect(document.querySelector('.hbs-capability-settings [role="alert"]')?.textContent).toContain('保存失败')
+      expect(stt.textContent).toBe('自动跟随会话渠道')
+      expect(live.textContent).toContain('Gemini 4 Live')
+      await act(async () => live.click())
+      await act(async () => option('自动跟随会话渠道').click())
+      expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ patch: { set: { liveVoiceRoute: 'auto' } } }))
+      expect(document.querySelector('.hbs-capability-settings [role="alert"]')).toBeNull()
+      expect(row.textContent).toContain('1 项自定义')
+      await act(async () => live.click())
+      await act(async () => option('恢复默认').click())
+      expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ patch: { set: { liveVoiceRoute: null } } }))
+      expect(live.textContent).toBe('自动跟随会话渠道')
+      expect(row.textContent).toBe('能力路由')
+      await act(async () => tts.click())
+      expect(picker().textContent).not.toContain('Gemini 4 Live')
+      await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+      expect(picker()).toBeNull()
+      expect(document.activeElement).toBe(tts)
+      await act(async () => { live.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+      expect(document.activeElement?.getAttribute('data-route')).toBe('voice')
+      await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+      expect(document.activeElement).toBe(row)
+      expect(window.workbench.setModalitySettings).not.toHaveBeenCalled()
+      expect(h.mocks.select).not.toHaveBeenCalled()
+    })
+
+    it('shows automatic models in the compact route list and per voice slot, without saving a selection', async () => {
+      const preview = vi.fn(async () => ({
+        live: { channelId: 'openai', model: 'gpt-realtime-2.1' }, stt: { channelId: 'google-vertex', model: 'gemini-transcribe-1' },
+        tts: { channelId: 'openai', model: 'gpt-realtime-2.1-mini' }, image: { channelId: 'openai', model: 'gpt-image-2' },
+      }))
+      const settings = parseAuxiliarySettings({ groups: [], tasks: {} })
+      Object.assign(window.workbench, {
+        loadAgentProfiles: async () => [], getSessionMetadata: async () => ({ generationDefaults: { image: 'auto', video: 'auto' } }),
+        getModalitySettings: async () => ({ imageGeneration: { execution: 'auto' }, voice: {
+          speechToText: { execution: 'auto' }, textToSpeech: { execution: 'auto' }, live: { execution: 'auto' }, channels: {},
+        } }),
+        previewAutomaticModalityModels: preview, patchSessionState: vi.fn(),
+        getAuxiliaryRouting: async () => ({ settings, models: [] }), setAuxiliaryRouting: vi.fn(),
+      })
+      await h.render()
+      await h.click('模型与推理设置')
+      expect(preview).not.toHaveBeenCalled()
+      const menu = document.querySelector('[data-screen-label="模型选择器"]')!
+      const row = [...menu.querySelectorAll('button')].find(button => button.textContent?.startsWith('能力路由'))!
+      await act(async () => row.click())
+      await act(async () => { await vi.dynamicImportSettled() })
+      expect(preview).toHaveBeenCalledWith(h.sessionId, 'channel-a')
+      expect(document.querySelector<HTMLElement>('.hbs-route-dock')?.style.width).toBe('260px')
+      const route = (key: string) => document.querySelector<HTMLButtonElement>('[data-route="' + key + '"]')!
+      expect(route('voice').textContent).toContain('自动（gpt-realtime-2.1）')
+      expect(route('voice').dataset.hbsTooltip).toContain('自动（gemini-transcribe-1）')
+      expect(route('voice').dataset.hbsTooltip).toContain('自动（gpt-realtime-2.1-mini）')
+      expect(route('image').textContent).toContain('自动（gpt-image-2）')
+      expect(route('video').textContent).toContain('自动（暂无可用模型）')
+      expect(route('auxiliary').textContent).toContain('自动（model-a）')
+      await act(async () => route('voice').click())
+      const triggers = [...document.querySelectorAll<HTMLButtonElement>('.hbs-route-picker')]
+      expect(triggers.map(b => b.textContent)).toEqual(['自动跟随会话渠道 · Google Vertex AI', '自动跟随会话渠道 · OpenAI', '自动跟随会话渠道 · OpenAI'])
+      expect(triggers[0].dataset.hbsTooltip).toBe('自动（gemini-transcribe-1）')
+      expect(triggers[2].dataset.hbsTooltip).toBe('自动（gpt-realtime-2.1-mini）')
+      expect(document.querySelector('.hbs-route-fields')?.textContent).not.toContain('沿用默认')
+      expect(row.textContent).toBe('能力路由')
+      expect(window.workbench.patchSessionState).not.toHaveBeenCalled()
+      expect(window.workbench.setAuxiliaryRouting).not.toHaveBeenCalled()
+    })
+
+    it('discards a previous preview and distinguishes unavailable routes from a failed lookup', async () => {
+      const late = deferred<{ image: { channelId: string; model: string } }>()
+      const preview = vi.fn().mockReturnValueOnce(late.promise).mockResolvedValueOnce({ image: { channelId: 'openai', model: 'new-image' }, video: null })
+      Object.assign(window.workbench, {
+        getModalitySettings: async () => ({ imageGeneration: { execution: 'auto' } }),
+        loadAgentProfiles: async () => [], getSessionMetadata: async () => null,
+        previewAutomaticModalityModels: preview, patchSessionState: vi.fn(),
+      })
+      await h.render()
+      await h.click('模型与推理设置')
+      const toggle = () => act(async () => document.querySelector<HTMLButtonElement>('.hbs-modelmenu-1[aria-expanded]')!.click())
+      await toggle()
+      await act(async () => { await vi.dynamicImportSettled() })
+      await toggle()
+      await toggle()
+      await act(async () => late.resolve({ image: { channelId: 'openai', model: 'old-image' } }))
+      expect(document.querySelector('[data-route="image"]')?.textContent).toContain('自动（new-image）')
+      expect(document.querySelector('[data-route="video"]')?.textContent).toContain('自动（暂无法预览）')
+      expect(document.querySelector('[data-route="voice"]')?.textContent).toContain('自动（暂无可用模型）')
+    })
+
+    it('preserves a saved voice model when its catalog cannot load', async () => {
+      const save = vi.fn()
+      Object.assign(window.workbench, {
+        getModalitySettings: vi.fn().mockResolvedValue({ voice: {
+          speechToText: { execution: 'auto' }, textToSpeech: { execution: 'auto' }, channels: {},
+          live: { execution: 'openai', channelId: 'openai', openaiModel: 'saved-live-model' },
+        } }),
+        patchSessionState: save, discoverModalityCatalog: vi.fn().mockRejectedValue(new Error('目录不可用')),
+        loadAgentProfiles: async () => [], getSessionMetadata: async () => null,
+      })
+      await h.render()
+      await h.click('模型与推理设置')
+      const menu = document.querySelector('[data-screen-label="模型选择器"]')!
+      const row = [...menu.querySelectorAll('button')].find(button => button.textContent?.startsWith('能力路由'))!
+      await act(async () => row.click())
+      await act(async () => { await vi.dynamicImportSettled() })
+      const voice = document.querySelector<HTMLButtonElement>('[data-route="voice"]')!
+      expect(voice.textContent).toContain('saved-live-model')
+      await act(async () => voice.click())
+      const live = document.querySelector<HTMLButtonElement>('button[aria-label="通话模型"]')!
+      expect(live.textContent).toContain('OpenAI · saved-live-model')
+      expect(document.querySelector('.hbs-capability-settings [role="alert"]')?.textContent).toBe('目录不可用')
+      expect(save).not.toHaveBeenCalled()
+    })
+
+    it('creates a provisional chat only when a route is changed, keeps the editor open and isolates the next chat', async () => {
+      useWorkbenchStore.setState({ currentSessionId: null })
+      let metadata: Record<string, unknown> = {}
+      const prepare = vi.fn(async () => {
+        useWorkbenchStore.setState({ currentSessionId: h.sessionId })
+        return h.sessionId
+      })
+      const patchSessionState = vi.fn(async ({ sessionId, patch }: { sessionId: string; patch: { set: Record<string, unknown> } }) => {
+        metadata = { ...metadata, ...patch.set }
+        return { sessionId, metadata }
+      })
+      Object.assign(window.workbench, {
+        loadAgentProfiles: async () => [], getSessionMetadata: async (id: string) => id === h.sessionId ? metadata : {},
+        getModalitySettings: async () => ({ imageGeneration: { execution: 'auto' }, channels: { openai: { supportsImageGeneration: true } } }),
+        patchSessionState,
+      })
+      await h.render({ ensureProvisionalSession: prepare })
+      const click = (name: string) => act(async () => [...document.querySelectorAll('.hbs-composer-menu button')]
+        .find(b => b.textContent?.startsWith(name))!.dispatchEvent(new MouseEvent('click', { bubbles: true })))
+      await h.click('模型与推理设置')
+      await click('能力路由')
+      await act(async () => { await vi.dynamicImportSettled() })
+      await click('生图')
+      expect(prepare).not.toHaveBeenCalled()
+      await click('已关闭')
+      expect(prepare).toHaveBeenCalledOnce()
+      expect(patchSessionState).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: h.sessionId, patch: { set: { imageGenerationRoute: 'off' } },
+      }))
+      expect(document.querySelector('.hbs-capability-settings')).not.toBeNull()
+      await click('完成')
+      expect(document.querySelector('[data-route="image"]')?.textContent).toContain('已关闭')
+      await act(async () => useWorkbenchStore.setState({ currentSessionId: 'another-chat' }))
+      expect(document.querySelector('.hbs-capability-settings')).toBeNull()
+      await h.click('模型与推理设置')
+      expect(document.querySelector('[data-screen-label="模型选择器"] .hbs-modelmenu-1[aria-expanded]')?.textContent).toBe('能力路由')
+      expect(h.mocks.select).not.toHaveBeenCalled()
+    })
+
+    it('uses the single-page layout in a narrow column, counts only visible overrides and restores creation defaults', async () => {
+      vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(390)
+      let metadata: Record<string, unknown> = {
+        generationDefaults: { image: { channelId: 'openai', model: 'gpt-image-2' }, video: 'auto' },
+        model3dGenerationRoute: 'off', generativeUiPolicy: 'off', liveVoiceExecution: 'auto',
+      }
+      let settings = parseAuxiliarySettings({ groups: [], tasks: {} })
+      const models = [{ name: 'Small', channel: 'Test', provider: 'test', modelId: 'small', supportedTiers: [], local: true }]
+      Object.assign(window.workbench, {
+        loadAgentProfiles: async () => [], getSessionMetadata: async () => metadata,
+        getModalitySettings: async () => ({ imageGeneration: { execution: 'auto' }, channels: { openai: { supportsImageGeneration: true } } }),
+        patchSessionState: async ({ patch }: { patch: { set: Record<string, unknown> } }) => {
+          metadata = { ...metadata, ...patch.set }
+          return { metadata, sessionId: h.sessionId }
+        },
+        getAuxiliaryRouting: async () => ({ settings, models }),
+        setAuxiliaryRouting: async (next: AuxiliarySettings) => {
+          settings = next
+          return { settings, models }
+        },
+      })
+      await h.render()
+      await h.click('模型与推理设置')
+      const menu = document.querySelector('[data-screen-label="模型选择器"]')!
+      const select = (selector: string) => act(async () => menu.querySelector<HTMLButtonElement>(selector)!.click())
+      const press = (name: string) => act(async () => [...menu.querySelectorAll('button')].find(b => b.textContent?.startsWith(name))!.click())
+      expect(menu.textContent).not.toContain('沿用默认')
+      await press('能力路由')
+      await act(async () => { await vi.dynamicImportSettled() })
+      expect(document.querySelector('.hbs-route-dock')).toBeNull()
+      expect(menu.querySelector('[data-route="image"]')?.textContent).toContain('gpt-image-2')
+      await select('[data-route="image"]')
+      expect(menu.textContent).not.toContain('沿用默认')
+      expect(menu.textContent).not.toContain('恢复默认')
+      await press('已关闭')
+      expect(metadata.imageGenerationRoute).toBe('off')
+      await press('恢复默认')
+      expect(metadata.imageGenerationRoute).toBeNull()
+      await press('完成')
+      await select('[data-route="video"]')
+      expect(menu.querySelector('.hbs-route-option[aria-pressed="true"]')?.textContent).toBe('自动')
+      expect(menu.textContent).not.toContain('沿用默认')
+      await press('已关闭')
+      expect(metadata.videoGenerationRoute).toBe('off')
+      await press('完成')
+      await select('[data-route="auxiliary"]')
+      for (const field of menu.querySelectorAll('select')) await act(async () => {
+        field.value = JSON.stringify(['test', 'small'])
+        field.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      expect(settings.scopes?.['session:' + h.sessionId]).toMatchObject({
+        compaction: { target: { modelId: 'small' } }, prediction: { target: { modelId: 'small' } },
+      })
+      expect(settings.tasks.compaction.target).toBeUndefined()
+      await press('完成')
+      await select('button[aria-label="返回"]')
+      expect(menu.textContent).toContain('2 项自定义')
+      expect(metadata.model3dGenerationRoute).toBe('off')
     })
 
     it.each([128_000, 272_000])('places context settings inside the real model selector for a %s default window', async defaultTokens => {
@@ -524,6 +790,38 @@ describe('PrototypeComposer — model selector, modes, permissions, and channel 
       await act(async () => buttons().find((button) => button.textContent?.startsWith('渠道'))!.click())
       await act(async () => buttons().find((button) => button.textContent?.startsWith('Anthropic API'))!.click())
       expect(h.mocks.select).toHaveBeenLastCalledWith({ modelId: 'native::claude-sonnet' })
+    })
+
+    it.each([
+      ['openai', 'responses', 'gpt-6.2-sol'],
+      ['openai-codex', 'subscription', 'gpt-6.2-sol'],
+      ['google', 'google_ai_studio', 'gemini-4-hydrogen'],
+      ['google-vertex', 'google_vertex', 'google/gemini-4-hydrogen'],
+      ['anthropic', 'anthropic_api', 'claude-opus-5-5'],
+    ] as const)('dials with the selected %s entry even when a second channel shares its model id', async (providerId, serviceTierRoute, modelId) => {
+      const { resetGlobalLiveVoiceForTesting } = await import('@/features/voice/liveVoiceController')
+      const { __resetVoicePersonalPreferencesForTests } = await import('@/features/voice/voicePersonalPreferences')
+      __resetVoicePersonalPreferencesForTests()
+      const mic = h.setupDictation()
+      mic.getModalitySettings.mockResolvedValue({ voice: {
+        speechToText: { execution: 'auto' }, live: { execution: 'auto' }, automaticAvailability: { live: true },
+      } })
+      mic.startLiveVoiceCall.mockResolvedValue({ ok: false, reasonCode: 'call_cancelled' })
+      const selected = { ...useWorkbenchStore.getState().availableModels[0]!, id: 'native::model-a', providerId,
+        name: modelId, modelId, serviceTierRoute }
+      useWorkbenchStore.setState({ selectedModel: selected.id,
+        availableModels: [{ ...selected, id: 'native::other', providerId: 'other' }, selected] })
+      window.localStorage.setItem('hbs-model-selector.v1', JSON.stringify({ speedByModel: { [selected.id]: 'fast' } }))
+      try {
+        await h.render()
+        await h.click('实时语音通话')
+        await vi.waitFor(() => expect(mic.startLiveVoiceCall).toHaveBeenCalledWith(expect.objectContaining({
+          sessionAgentRoute: expect.objectContaining({ apiProvider: providerId, model: modelId, speedTier: 'fast' }),
+        })))
+      } finally {
+        await act(async () => resetGlobalLiveVoiceForTesting())
+        __resetVoicePersonalPreferencesForTests()
+      }
     })
 
     it('merges the inline speed regulator after the model name, hiding on unsupported models and cycling multipliers by channel and model capability', async () => {

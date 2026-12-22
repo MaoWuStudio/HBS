@@ -533,6 +533,32 @@ describe('diagnostic journal and archive export', () => {
     return files
   }
 
+  it('links steering, interrupted receipts and successors using archive-local aliases only', async () => {
+    const journal = createDiagnosticJournal(directory)
+    const session = diagnosticKey('s'), turn = diagnosticKey('s', createHbsHarnessCoreTurnId('m'))
+    const steerInput = diagnosticKey('s', 'PRIVATE-input'), request = diagnosticKey('s', 'PRIVATE-request')
+    const parentResponse = diagnosticKey('s', 'PRIVATE-parent'), response = diagnosticKey('s', 'PRIVATE-child')
+    const link = { session, turn, request, connection: diagnosticKey('s', 'PRIVATE-socket') }
+    journal.record({ kind: 'steering', session, steerInput, steerState: 'queued', voiceDelegated: true })
+    journal.record({ kind: 'steering', session, steerInput: diagnosticKey('s', 'not-related'), steerState: 'queued' })
+    journal.record({ kind: 'steering', ...link, steerInput, steerState: 'sent', steerFrame: diagnosticKey('frame'), steerBytes: 194 })
+    journal.record({ kind: 'response_receipt', ...link, response: parentResponse, receiptInput: 62000, cacheRead: 0,
+      cacheWrite: 0, responseStatus: 'incomplete', incompleteReason: 'steered', cacheReason: 'PRIVATE text' })
+    journal.record({ kind: 'steering', ...link, steerInput, steerState: 'applied', parentResponse, response, steerId: diagnosticKey('steer') })
+    journal.record({ kind: 'response_receipt', ...link, request: diagnosticKey('q2'), response, parentResponse,
+      responseMode: 'automatic', cacheRead: 61997, steerId: 'PRIVATE raw' })
+    const files = unpack(await buildDiagnosticArchive({ kind: 'turn', sessionId: 's', messageId: 'm' }, build, journal, vi.fn()))
+    const data = files['events.jsonl']
+    expect(data).not.toMatch(/PRIVATE|[a-f0-9]{64}/u)
+    expect(data.split('\n').map(line => JSON.parse(line))).toMatchObject([
+      { kind: 'steering', steerInput: 'I1', steerState: 'queued', voiceDelegated: true },
+      { kind: 'steering', steerInput: 'I1', steerFrame: 'F1', steerBytes: 194, connection: 'W1', request: 'Q1' },
+      { kind: 'response_receipt', response: 'R1', request: 'Q1', cacheRead: 0, cacheWrite: 0, incompleteReason: 'steered' },
+      { kind: 'steering', steerInput: 'I1', steerId: 'A1', parentResponse: 'R1', response: 'R2' },
+      { kind: 'response_receipt', request: 'Q2', parentResponse: 'R1', response: 'R2', cacheRead: 61997 },
+    ])
+  })
+
   it('keeps only the failed tool’s turn, using its provider reference even when ids repeat, and records subsequent recovery', async () => {
     const journal = createDiagnosticJournal(directory)
     const sessionId = 'PRIVATE-session'
@@ -738,6 +764,88 @@ describe('diagnostic journal and archive export', () => {
     expect(files['events.jsonl']).toContain('"alias":true')
     expect(files['events.jsonl']).toContain('extension:hbs.computer-use:computer-use')
     expect(files['events.jsonl']).toContain('turn_completed')
+  })
+
+  it('records faultOrigin and recoveredInTurn attribution across recovered and failed turns', async () => {
+    const journal = createDiagnosticJournal(directory)
+    const sessionId = 'PRIVATE-session-attr'
+    const runTurn = (msgId: string, recover: boolean) => {
+      const observe = observeChatDiagnostics({ protocol: 'openai-responses', transcriptKey: 'PRIVATE-' + msgId }, journal.record)
+      const base = { sequence: 1, sessionId, turnId: createHbsHarnessCoreTurnId(msgId), timestamp: 100 }
+      const stubSession = {
+        schemaVersion: 1 as const,
+        id: sessionId,
+        revision: 1,
+        createdAt: 100,
+        updatedAt: 180,
+        messages: [],
+        turns: [],
+        contextCheckpoints: [],
+      }
+      const call1 = { id: 'call-1', name: 'browser', arguments: {}, argumentsJson: '{}' }
+      const call2 = { id: 'call-2', name: 'browser', arguments: {}, argumentsJson: '{}' }
+      observe({
+        ...base,
+        type: 'turn_started',
+        inputMessage: { id: msgId, role: 'user', content: [{ type: 'text', text: 'PRIVATE' }], createdAt: 100 },
+      })
+      observe({ ...base, type: 'tool_call', call: call1 })
+      observe({
+        ...base,
+        type: 'tool_result',
+        call: call1,
+        timestamp: 120,
+        result: {
+          status: 'failed',
+          content: [{ type: 'text', text: 'PRIVATE' }],
+          metadata: { reasonCode: 'browser_action_target_unavailable' },
+        },
+      })
+      if (recover) {
+        observe({ ...base, type: 'tool_call', call: call2, timestamp: 130 })
+        observe({
+          ...base,
+          type: 'tool_result',
+          call: call2,
+          timestamp: 150,
+          result: { status: 'completed', content: [{ type: 'text', text: 'ok' }] },
+        })
+        observe({ ...base, type: 'turn_completed', timestamp: 180, session: stubSession })
+      } else {
+        observe({ ...base, type: 'turn_failed', code: 'internal_error', message: 'PRIVATE', timestamp: 180, session: stubSession })
+      }
+    }
+    runTurn('recovered-msg', true)
+    runTurn('failed-msg', false)
+    await journal.flush()
+
+    const recoveredFiles = unpack(await buildDiagnosticArchive(
+      { kind: 'turn', sessionId, messageId: 'recovered-msg' },
+      build,
+      createDiagnosticJournal(directory),
+      vi.fn(),
+    ))
+    const recoveredRows = recoveredFiles['events.jsonl'].split('\n').map(line => JSON.parse(line))
+    expect(recoveredRows.find(row => row.kind === 'tool_result' && row.state === 'failed')).toMatchObject({
+      faultOrigin: 'target',
+      recoveredInTurn: true,
+    })
+    expect(recoveredRows.find(row => row.kind === 'turn_completed')).toMatchObject({ recoveredInTurn: true })
+    expect(recoveredFiles['summary.txt']).toContain('归因:目标环境/脚本')
+    expect(recoveredFiles['summary.txt']).toContain('同轮已自愈')
+
+    const failedFiles = unpack(await buildDiagnosticArchive(
+      { kind: 'turn', sessionId, messageId: 'failed-msg' },
+      build,
+      createDiagnosticJournal(directory),
+      vi.fn(),
+    ))
+    const failedRows = failedFiles['events.jsonl'].split('\n').map(line => JSON.parse(line))
+    expect(failedRows.find(row => row.kind === 'tool_result' && row.state === 'failed')).toMatchObject({
+      faultOrigin: 'target',
+      recoveredInTurn: false,
+    })
+    expect(failedRows.find(row => row.kind === 'turn_failed')).toMatchObject({ recoveredInTurn: false })
   })
 })
 

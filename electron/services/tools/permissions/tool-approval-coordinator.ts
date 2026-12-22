@@ -502,7 +502,10 @@ export class HbsToolApprovalCoordinator {
       presentHumanDecision(requestId, () => {
         try {
           window!.webContents.send(HBS_TOOL_APPROVAL_REQUESTED_CHANNEL, projection)
-          publishWorkbenchAttention({ window: window!, kind: 'approval', sessionId: projection.sessionId, id: projection.requestId })
+          const commandName = projection.command.trim().split(/\s+/u)[0] ?? ''
+          const detail = projection.justification?.trim()
+            || (commandName ? `执行命令 ${commandName.slice(0, 32)}` : '执行终端命令')
+          publishWorkbenchAttention({ window: window!, kind: 'approval', sessionId: projection.sessionId, id: projection.requestId, detail })
         } catch {
           this.settle(
             record,

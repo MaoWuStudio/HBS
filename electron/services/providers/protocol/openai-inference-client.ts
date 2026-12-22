@@ -14,6 +14,24 @@ class OpenAI extends SdkOpenAI {
       timeout: options.timeout ?? NO_SDK_INFERENCE_DEADLINE,
     })
     this.transport = options.fetch
+    // SDK 7.80 also applies the timeout after receiving non-2xx headers.
+    // Our zero means "no deadline", not an expired HTTP response. Scope the
+    // compatibility hook to this client; SDK status mapping and retries stay intact.
+    const sdkReadError: unknown = Reflect.get(this, 'readResponseError')
+    if (typeof sdkReadError === 'function') {
+      Object.defineProperty(this, 'readResponseError', {
+        value: (...args: [Response, RequestInit, number, AbortController, number, AbortSignal?]) => {
+          const [response, request, timeout, controller, , signal] = args
+          if (timeout !== NO_SDK_INFERENCE_DEADLINE) return Reflect.apply(sdkReadError, this, args)
+          const signals = [controller.signal, request.signal, signal].filter((s): s is AbortSignal => Boolean(s))
+          return readInferenceBody(response, AbortSignal.any(signals)).catch((error: unknown) => {
+            if (error instanceof OpenAI.APIUserAbortError) throw error
+            // Keep the HTTP status and Retry-After even if the error body was lost.
+            return ''
+          })
+        },
+      })
+    }
   }
 
   override async fetchWithTimeout(...args: Parameters<SdkOpenAI['fetchWithTimeout']>): Promise<Response> {
@@ -23,6 +41,21 @@ class OpenAI extends SdkOpenAI {
   }
 }
 export { OpenAI as OpenAIInferenceClient }
+
+async function readInferenceBody(response: Response, signal?: AbortSignal): Promise<string> {
+  if (!signal) return response.text()
+  if (signal.aborted) throw new OpenAI.APIUserAbortError()
+  let abort: (() => void) | undefined
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      abort = () => reject(new OpenAI.APIUserAbortError())
+      signal.addEventListener('abort', abort, { once: true })
+      void response.text().then(resolve, reject)
+    })
+  } finally {
+    if (abort) signal.removeEventListener('abort', abort)
+  }
+}
 
 /** The SDK's public raw response retains its status errors and retry policy. */
 export async function readOpenAIBufferedInference<T>(
@@ -40,18 +73,7 @@ export async function readOpenAIBufferedInference<T>(
   const json = mediaType?.includes('application/json') || mediaType?.endsWith('+json')
   if (json && response.headers.get('content-length') === '0') return undefined as T
 
-  let abort: (() => void) | undefined
-  let text: string
-  try {
-    text = signal ? await new Promise<string>((resolve, reject) => {
-      abort = () => reject(new OpenAI.APIUserAbortError())
-      signal.addEventListener('abort', abort, { once: true })
-      if (signal.aborted) abort()
-      void response.text().then(resolve, reject)
-    }) : await response.text()
-  } finally {
-    if (abort) signal?.removeEventListener('abort', abort)
-  }
+  const text = await readInferenceBody(response, signal)
   if (!text) return undefined as T
   if (!json) {
     const trimmed = text.trimStart()

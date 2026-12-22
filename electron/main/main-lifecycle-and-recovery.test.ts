@@ -250,7 +250,7 @@ describe('main database recovery', () => {
     const fresh = new Database(dbPath)
     try {
       ensureWorkbenchSchema(fresh)
-      expect(fresh.prepare('SELECT storage FROM workbench_format').pluck().all()).toEqual(['session-ledger/4'])
+      expect(fresh.prepare('SELECT storage FROM workbench_format').pluck().all()).toEqual(['session-ledger/5'])
     } finally {
       fresh.close()
     }

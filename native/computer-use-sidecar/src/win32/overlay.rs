@@ -88,18 +88,20 @@ fn record_shield_hit() {
     LAST_SHIELD_HIT_MS.store(monotonic_ms(), Ordering::Relaxed);
 }
 
+pub(super) fn intercepts_pointer(hwnd: isize) -> bool {
+    hwnd != 0
+        && hwnd == SHIELD_BORDER_HWND.load(Ordering::Relaxed)
+        && SHIELD_INTERCEPT_ACTIVE.load(Ordering::Relaxed)
+        && PASSTHROUGH_DEPTH.load(Ordering::Relaxed) == 0
+}
+
 unsafe extern "system" fn overlay_wndproc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let is_shield_window = hwnd_to_isize(hwnd) != 0
-        && hwnd_to_isize(hwnd) == SHIELD_BORDER_HWND.load(Ordering::Relaxed)
-        && SHIELD_INTERCEPT_ACTIVE.load(Ordering::Relaxed)
-        && PASSTHROUGH_DEPTH.load(Ordering::Relaxed) == 0;
-
-    if is_shield_window {
+    if intercepts_pointer(hwnd_to_isize(hwnd)) {
         match msg {
             WM_NCHITTEST => return LRESULT(HTCLIENT as isize),
             WM_MOUSEACTIVATE => {
@@ -202,84 +204,85 @@ struct PillGlyphMask {
 
 fn cached_shield_hint_glyph_mask() -> &'static PillGlyphMask {
     static MASK: OnceLock<PillGlyphMask> = OnceLock::new();
-    MASK.get_or_init(|| {
-        let utf16: Vec<u16> = SHIELD_HINT_TEXT.encode_utf16().collect();
-        unsafe {
-            let screen_dc = GetDC(None);
-            let mem_dc = CreateCompatibleDC(Some(screen_dc));
-            let mut lf = LOGFONTW {
-                lfHeight: -13,
-                lfWeight: 500,
-                lfQuality: ANTIALIASED_QUALITY,
-                ..Default::default()
-            };
-            for (dst, src) in lf
-                .lfFaceName
-                .iter_mut()
-                .zip("Microsoft YaHei UI".encode_utf16())
-            {
-                *dst = src;
-            }
-            let hfont = CreateFontIndirectW(&lf);
-            let old_font = SelectObject(mem_dc, hfont.into());
-
-            let mut extent = SIZE::default();
-            let _ = GetTextExtentPoint32W(mem_dc, &utf16, &mut extent);
-            let w = (extent.cx.max(120) + 4).min(640);
-            let h = (extent.cy.max(16) + 4).min(48);
-
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w,
-                    biHeight: -h,
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
-            let mut alpha = vec![0u8; (w as usize) * (h as usize)];
-
-            if let Ok(dib) =
-                CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-            {
-                let old_bmp = SelectObject(mem_dc, dib.into());
-                if !bits.is_null() {
-                    let bgra = core::slice::from_raw_parts_mut(
-                        bits as *mut u8,
-                        (w as usize) * (h as usize) * 4,
-                    );
-                    bgra.fill(0);
-                    let _ = SetBkMode(mem_dc, TRANSPARENT);
-                    let _ = SetTextColor(mem_dc, COLORREF(0x00FF_FFFF));
-                    let _ = TextOutW(mem_dc, 2, 2, &utf16);
-                    for (i, px) in bgra.chunks_exact(4).enumerate() {
-                        // Max RGB channel of white-on-black GDI antialiased glyph
-                        alpha[i] = px[0].max(px[1]).max(px[2]);
-                    }
-                }
-                let _ = SelectObject(mem_dc, old_bmp);
-                let _ = DeleteObject(dib.into());
-            }
-
-            let _ = SelectObject(mem_dc, old_font);
-            if !hfont.is_invalid() {
-                let _ = DeleteObject(hfont.into());
-            }
-            let _ = DeleteDC(mem_dc);
-            let _ = ReleaseDC(None, screen_dc);
-
-            PillGlyphMask {
-                width: w as usize,
-                height: h as usize,
-                alpha,
-            }
-        }
-    })
+    MASK.get_or_init(|| glyphs(SHIELD_HINT_TEXT))
 }
+fn glyphs(text: &str) -> PillGlyphMask {
+    let utf16: Vec<u16> = text.encode_utf16().collect();
+    unsafe {
+        let screen_dc = GetDC(None);
+        let mem_dc = CreateCompatibleDC(Some(screen_dc));
+        let mut lf = LOGFONTW {
+            lfHeight: -13,
+            lfWeight: 500,
+            lfQuality: ANTIALIASED_QUALITY,
+            ..Default::default()
+        };
+        for (dst, src) in lf
+            .lfFaceName
+            .iter_mut()
+            .zip("Microsoft YaHei UI".encode_utf16())
+        {
+            *dst = src;
+        }
+        let hfont = CreateFontIndirectW(&lf);
+        let old_font = SelectObject(mem_dc, hfont.into());
+
+        let mut extent = SIZE::default();
+        let _ = GetTextExtentPoint32W(mem_dc, &utf16, &mut extent);
+        let w = (extent.cx.max(120) + 4).min(640);
+        let h = (extent.cy.max(16) + 4).min(48);
+
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
+        let mut alpha = vec![0u8; (w as usize) * (h as usize)];
+
+        if let Ok(dib) = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let old_bmp = SelectObject(mem_dc, dib.into());
+            if !bits.is_null() {
+                let bgra = core::slice::from_raw_parts_mut(
+                    bits as *mut u8,
+                    (w as usize) * (h as usize) * 4,
+                );
+                bgra.fill(0);
+                let _ = SetBkMode(mem_dc, TRANSPARENT);
+                let _ = SetTextColor(mem_dc, COLORREF(0x00FF_FFFF));
+                let _ = TextOutW(mem_dc, 2, 2, &utf16);
+                for (i, px) in bgra.chunks_exact(4).enumerate() {
+                    // Max RGB channel of white-on-black GDI antialiased glyph
+                    alpha[i] = px[0].max(px[1]).max(px[2]);
+                }
+            }
+            let _ = SelectObject(mem_dc, old_bmp);
+            let _ = DeleteObject(dib.into());
+        }
+
+        let _ = SelectObject(mem_dc, old_font);
+        if !hfont.is_invalid() {
+            let _ = DeleteObject(hfont.into());
+        }
+        let _ = DeleteDC(mem_dc);
+        let _ = ReleaseDC(None, screen_dc);
+
+        PillGlyphMask {
+            width: w as usize,
+            height: h as usize,
+            alpha,
+        }
+    }
+}
+
+mod annotations;
 
 struct CachedDibSurface {
     mem_dc: HDC,
@@ -1254,6 +1257,7 @@ impl Drop for ScopedPassThroughGuard {
 }
 
 pub struct OverlayBorder {
+    marks: Vec<annotations::Mark>,
     hw_available: bool,
     config: OverlayConfigWire,
     user_wait: bool,
@@ -1274,11 +1278,19 @@ pub struct OverlayBorder {
     started_at: Instant,
 }
 
+static BORDER_ENABLED_OVERRIDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+pub fn set_border_enabled_override(enabled: bool) {
+    let _ = BORDER_ENABLED_OVERRIDE.set(enabled);
+}
+
 impl OverlayBorder {
     pub fn new() -> Self {
-        let hw_available = std::env::var("HBS_CU_BORDER_ENABLED")
-            .map(|v| v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false"))
-            .unwrap_or(true);
+        let hw_available = BORDER_ENABLED_OVERRIDE.get().copied().unwrap_or_else(|| {
+            std::env::var("HBS_CU_BORDER_ENABLED")
+                .map(|v| v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false"))
+                .unwrap_or(true)
+        });
 
         let (border_hwnd, cursor_hwnd) = if hw_available {
             (
@@ -1292,6 +1304,7 @@ impl OverlayBorder {
         SHIELD_INTERCEPT_ACTIVE.store(false, Ordering::Relaxed);
 
         Self {
+            marks: Vec::new(),
             hw_available,
             config: OverlayConfigWire::default(),
             user_wait: false,
@@ -1313,6 +1326,12 @@ impl OverlayBorder {
         }
     }
 
+    pub fn clear_annotations(&mut self) {
+        self.marks.clear();
+    }
+    pub fn needs_tick(&self) -> bool {
+        self.is_active() || !self.marks.is_empty()
+    }
     pub fn is_active(&self) -> bool {
         self.border_visible && self.target_hwnd != 0
     }
@@ -1328,7 +1347,8 @@ impl OverlayBorder {
     }
 
     fn should_render_surface(&self) -> bool {
-        self.hw_available
+        !self.config.cursor_only
+            && self.hw_available
             && self.border_hwnd != 0
             && (self.config.enabled || (self.config.lock_input && !self.user_wait))
     }
@@ -1340,7 +1360,7 @@ impl OverlayBorder {
         let prev_enabled = self.config.enabled;
         self.config = cfg;
         self.last_painted_bounds = None;
-        if !self.config.enabled && !self.config.lock_input {
+        if self.config.cursor_only || (!self.config.enabled && !self.config.lock_input) {
             self.hide();
             return;
         }
@@ -1354,6 +1374,9 @@ impl OverlayBorder {
     }
 
     pub fn set_user_wait(&mut self, waiting: bool) {
+        if self.user_wait && !waiting {
+            super::raw_input::end_user_wait();
+        }
         self.user_wait = waiting;
         if !waiting {
             self.esc_thawed_for_target = false;
@@ -1579,6 +1602,7 @@ impl OverlayBorder {
     /// - Detects physical `Esc` press to unfreeze target window input immediately between tool calls.
     /// - Advances breathing micro-glow, circulating perimeter shimmer, Z-order, and hint capsule fade.
     pub fn tick(&mut self) {
+        self.marks.retain_mut(annotations::Mark::tick);
         if !self.is_active() {
             return;
         }
@@ -1633,6 +1657,9 @@ impl OverlayBorder {
 
     /// Stronger active target-window aura while L3 physical hardware input is active.
     pub fn show_active_l3_for_window(&mut self, root_hwnd: isize, bounds: RectPx) {
+        if self.config.cursor_only {
+            return;
+        }
         if !self.should_render_surface() {
             return;
         }
@@ -1743,6 +1770,7 @@ impl OverlayBorder {
         force_topmost: bool,
         ct: &CancellationToken,
     ) -> u64 {
+        let _timer = crate::timing::measure(crate::timing::Phase::Pointer);
         if !self.hw_available || is_window_minimized(root_hwnd) {
             return 0;
         }
@@ -1776,13 +1804,13 @@ impl OverlayBorder {
         let dist = ((target_x - start.0) as f32).hypot((target_y - start.1) as f32);
         let (glide_frames, glide_ms, ripple_frames, ripple_ms): (usize, u64, usize, u64) =
             match speed_tier {
-                PointerSpeedTier::RapidCombo => (if dist < 8.0 { 0 } else { 1 }, 6, 1, 6),
-                PointerSpeedTier::Compact => (if dist < 8.0 { 0 } else { 2 }, 7, 2, 7),
-                PointerSpeedTier::Normal => (if dist < 8.0 { 0 } else { 4 }, 7, 3, 7),
+                PointerSpeedTier::RapidCombo => (if dist < 16.0 { 0 } else { 1 }, 3, 0, 0),
+                PointerSpeedTier::Compact => (if dist < 16.0 { 0 } else { 1 }, 4, 1, 4),
+                PointerSpeedTier::Normal => (if dist < 16.0 { 0 } else { 2 }, 5, 1, 4),
             };
 
         for step in 1..=glide_frames {
-            if ct.is_cancelled() {
+            if ct.is_cancelled() || crate::win32::raw_input::collision() {
                 return anim_started.elapsed().as_millis() as u64;
             }
             let t = (step as f32) / (glide_frames as f32);
@@ -1806,7 +1834,7 @@ impl OverlayBorder {
 
         if pulse_click && !ct.is_cancelled() {
             for step in 0..ripple_frames {
-                if ct.is_cancelled() {
+                if ct.is_cancelled() || crate::win32::raw_input::collision() {
                     break;
                 }
                 let p = (step as f32 + 0.5) / (ripple_frames as f32);
@@ -1842,6 +1870,9 @@ impl OverlayBorder {
             0.0,
             force_topmost,
         );
+        if self.config.cursor_only {
+            self.hide_cursor_only();
+        }
         self.last_cursor_pos = Some((target_x, target_y));
         pump_thread_messages_briefly();
         anim_started.elapsed().as_millis() as u64

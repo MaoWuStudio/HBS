@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { localOptionsFor } from '../local/runtime-options'
 import { gatewayCatalogHint } from '@shared/providers/capabilities/catalog'
+import { claude56Limits } from '@shared/providers/capabilities/anthropic'
 import { bailianResponsesInputLimit } from '@shared/providers/capabilities/qwen'
 import type { ExecutionRoute } from '@shared/providers/executionRoute'
 import { matchesOfficialAutoResponsesAllowlist } from '@shared/providers/openaiProtocol'
@@ -24,6 +25,7 @@ import {
   resolveMainGoogleVertexModelCapability,
 } from './main-context-capability-registry'
 import { resolveContextWindowOverflowObservation } from './context-window-overflow-observation-store'
+import { longContextThreshold } from './long-context-pricing'
 import {
   isTrustedMaintainedCatalogRoute,
   lookupMaintainedModelContextWindow,
@@ -159,11 +161,10 @@ function resolveEndpointCapacity(input: DispatchContextInput, modelId: string, s
       selectedBaseUrl: input.canonicalBaseUrl,
       productRoute: descriptor.productRoute,
     })
-  const vertexLimit = trustedRoute
-    && input.executionRoute.kind === 'direct_model'
-    && (input.executionRoute.providerId === GOOGLE_VERTEX_PROVIDER_ID || input.executionRoute.providerId === 'google')
-    ? lookupGoogleVertexContextLimit(modelId)
-    : undefined
+  const publishedLimit = !trustedRoute || input.executionRoute.kind !== 'direct_model' ? undefined
+    : input.executionRoute.providerId === 'anthropic' ? claude56Limits(modelId)
+      : input.executionRoute.providerId === GOOGLE_VERTEX_PROVIDER_ID || input.executionRoute.providerId === 'google'
+        ? lookupGoogleVertexContextLimit(modelId) : undefined
   const inherited = !trustedRoute && !input.protocolAdapterId && descriptor.productRoute === descriptor.provider
     ? gatewayCatalogHint(descriptor.provider, modelId) : undefined
   const maintained = (trustedRoute || inherited) && input.executionRoute.kind === 'direct_model'
@@ -191,27 +192,32 @@ function resolveEndpointCapacity(input: DispatchContextInput, modelId: string, s
     && descriptor.productRoute === input.executionRoute.providerId
     ? (versionedOverrideKey ? input.endpointScopedOverrides?.[versionedOverrideKey] : undefined) ?? input.endpointScopedOverrides?.[modelId]
     : undefined
-  const vertexCapacity = vertexLimit
+  const publishedCapacity = publishedLimit
     ? deriveContextWindowCapacity(
-        'inputTokenLimit' in vertexLimit
-          ? { effectiveTokens: vertexLimit.inputTokenLimit }
-          : { baseTokens: vertexLimit.contextWindow },
+        'inputTokenLimit' in publishedLimit
+          ? { effectiveTokens: publishedLimit.inputTokenLimit }
+          : { baseTokens: publishedLimit.contextWindow },
       )
     : undefined
-  const contextWindowOptions = registered?.contextWindowOptions ?? (vertexCapacity
+  const contextWindowOptions = registered?.contextWindowOptions ?? (publishedCapacity
     ? {
-        ...(vertexCapacity.baseTokens ? { defaultTokens: vertexCapacity.baseTokens } : {}),
-        defaultEffectiveTokens: vertexCapacity.effectiveTokens,
-        maximumTokens: vertexCapacity.baseTokens ?? vertexCapacity.effectiveTokens,
-        defaultAutoCompactTriggerTokens: vertexCapacity.autoCompactTriggerTokens,
+        ...(publishedCapacity.baseTokens ? { defaultTokens: publishedCapacity.baseTokens } : {}),
+        defaultEffectiveTokens: publishedCapacity.effectiveTokens,
+        maximumTokens: publishedCapacity.baseTokens ?? publishedCapacity.effectiveTokens,
+        defaultAutoCompactTriggerTokens: publishedCapacity.autoCompactTriggerTokens,
         defaultSource: 'provider_catalog' as const,
       }
     : maintained
       ? { defaultTokens: maintained.contextWindow, maximumTokens: maintained.contextWindow, defaultSource: 'maintained_catalog' as const }
       : {})
   const selectedCapacity = selection === undefined ? undefined : resolveModelContextWindow({ ...contextWindowOptions, selection })
-  const restoredDefault = registered?.source === 'user_override' && selection === undefined
-    ? resolveModelContextWindow({ ...contextWindowOptions, selection: undefined }) : undefined
+  // Dispatch may run before the first catalog projection, or just after clearing a saved override.
+  const threshold = selection === undefined && input.executionRoute.kind === 'direct_model'
+    && descriptor.productRoute === descriptor.provider && !input.protocolAdapterId && !input.protocolConfig?.protocolAdapterId
+    && (!registered || registered.contextWindowOptions || registered.status === 'unknown')
+    ? longContextThreshold(descriptor.provider, input.canonicalBaseUrl, modelId, contextWindowOptions) : undefined
+  const restoredDefault = (registered?.source === 'user_override' || threshold) && selection === undefined
+    ? resolveModelContextWindow({ ...contextWindowOptions, selection: undefined, longContextThresholdTokens: threshold }) : undefined
   let resolved: ContextWindowCapability
   if (selectedCapacity && identity) {
     const capacity = selectedCapacity
@@ -246,12 +252,12 @@ function resolveEndpointCapacity(input: DispatchContextInput, modelId: string, s
         ? { compactionCompatibilityId: registered.compactionCompatibilityId }
         : {}),
     }
-  } else if (vertexCapacity && identity) {
+  } else if (publishedCapacity && identity) {
     resolved = {
       status: 'known',
-      tokens: vertexCapacity.effectiveTokens,
-      ...(vertexCapacity.baseTokens ? { baseTokens: vertexCapacity.baseTokens } : {}),
-      autoCompactTriggerTokens: vertexCapacity.autoCompactTriggerTokens,
+      tokens: publishedCapacity.effectiveTokens,
+      ...(publishedCapacity.baseTokens ? { baseTokens: publishedCapacity.baseTokens } : {}),
+      autoCompactTriggerTokens: publishedCapacity.autoCompactTriggerTokens,
       source: 'provider_catalog',
       identity,
     }

@@ -897,6 +897,7 @@ export type DispatchHistoryMessage = {
 export type DispatchChatParams = {
   /** Durable Main queue provenance, independent of the task's latest delivery. */
   scheduledDelivery?: true
+  inheritSessionSpeed?: boolean
   /** Main snapshots this at turn start; never accepted from a Renderer request. */
   contextInputPolicy?: import('@shared/chat/conversationContextPolicy').ConversationInputBudgetPolicy
   /** Main-issued child execution; never accepted from Renderer/Provider envelopes. */

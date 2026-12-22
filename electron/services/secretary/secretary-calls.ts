@@ -100,7 +100,7 @@ export async function hangupSecretarySession(session: string) {
   return true
 }
 export async function withSecretaryCall(payload: unknown, busy: () => boolean,
-  start: (observe: (event: LiveVoiceEventDto) => void) => Promise<LiveVoiceStartResultDto>,
+  start: (observe: (event: LiveVoiceEventDto) => void, signal?: AbortSignal) => Promise<LiveVoiceStartResultDto>,
   stop: (id: string) => Promise<boolean>): Promise<LiveVoiceStartResultDto> {
   if (!record(payload) || payload.mode === 'dictation' || typeof payload.sessionId !== 'string' || !hasSecretaryProfile(getSessionMetadata(payload.sessionId))) return start(() => { })
   const session = payload.sessionId, incoming = typeof payload.openingMessage === 'string'
@@ -143,7 +143,7 @@ export async function withSecretaryCall(payload: unknown, busy: () => boolean,
         finish(call, event.status === 'error' ? 'failed' : 'completed', event.detail, event.endedAt)
       }
     }
-    const result = await start(observe)
+    const result = await start(observe, call.abort.signal)
     if (call.abort.signal.aborted && result.callId) await stop(result.callId)
     else if (result.ok) {
       call.connectedAt = Date.now()

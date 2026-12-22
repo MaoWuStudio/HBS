@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { HarnessFilePart } from '@hongbaoshu/harness-core'
-import { isJsonObject, type HarnessModel, type HarnessModelRequest, type JsonObject } from '@hongbaoshu/harness-core'
+import { isJsonObject, type HarnessModel, type HarnessModelRequest } from '@hongbaoshu/harness-core'
 import { isAstra63, parseAstraTurnOptions, type AstraTurnOptions } from '@shared/providers/openaiAstra'
 import type { ProviderConfig } from '../../ai/types'
 import { inheritProviderImageRequestPreparation } from '../assets/provider-image-request-budget'
@@ -130,16 +130,4 @@ export async function bindAstraMedia(wire: Wire, request: HarnessModelRequest, t
     return { wire: { ...base, input, ...(tools.length ? { tools } : {}) }, seconds,
       videoId: source.kind === 'video' ? source.id : undefined, turn: resolved }
   })
-}
-
-export function readCacheDiagnostics(value: unknown): JsonObject | undefined {
-  if (!isJsonObject(value)) return
-  const result: Record<string, string | number> = {}
-  if (typeof value.type === 'string' && /^[a-z_]+$/.test(value.type)) result.status = value.type
-  if (typeof value.reason === 'string' && /^[a-z_]+$/.test(value.reason)) result.reason = value.reason
-  for (const key of ['comparison_reusable_tokens', 'cache_missed_tokens']) {
-    const tokens = value[key]
-    if (typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens >= 0) result[key] = tokens
-  }
-  return Object.keys(result).length ? result : undefined
 }

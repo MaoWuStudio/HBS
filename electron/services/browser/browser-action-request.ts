@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import type { BrowserWorkbenchActionRequest, BrowserWorkbenchActionTarget, BrowserWorkbenchLocator, BrowserWorkbenchPrimitiveAction } from '@shared/browser/browserWorkbench'
+import type { BrowserRecordingOptions, BrowserWorkbenchActionRequest, BrowserWorkbenchActionTarget, BrowserWorkbenchLocator, BrowserWorkbenchPrimitiveAction } from '@shared/browser/browserWorkbench'
 
 function record(value: unknown): Record<string, unknown> {
   if (value === undefined || value === null) return {}
@@ -28,6 +28,7 @@ function optionalBoolean(value: unknown): boolean | undefined {
   return value
 }
 function primitiveAction(value: unknown): BrowserWorkbenchPrimitiveAction {
+  if (value === 'record_start' || value === 'record_checkpoint' || value === 'record_stop' || value === 'record_clip') return value
   if (value === 'upload' || value === 'handle_dialog') return value
   if (value === 'snapshot' || value === 'screenshot' || value === 'double_click' || value === 'wait' || value === 'scroll' || value === 'find_text' || value === 'focus' || value === 'hover' || value === 'click' || value === 'type' || value === 'clear' || value === 'select' || value === 'checkbox' || value === 'send_keys' || value === 'dropdown_options') return value
   throw new Error('browser_action_invalid')
@@ -44,6 +45,18 @@ function actionLocator(value: unknown): BrowserWorkbenchLocator | undefined {
   if (input.text != null) return { text: requiredString(input.text), exact, frames }
   return { selector: requiredString(input.selector), frames }
 }
+function recordingOptions(input: Record<string, unknown>): BrowserRecordingOptions {
+  const { action, durationMs, maxDurationMs, quality, audio, muteOutput } = input
+  if (action !== 'record_start' && action !== 'record_checkpoint' && action !== 'record_clip' && action !== 'record_stop') return {}
+  if ((durationMs !== undefined && (action !== 'record_clip' || typeof durationMs !== 'number' || !Number.isInteger(durationMs) || durationMs < 1000 || durationMs > 60000))
+    || (maxDurationMs !== undefined && ((action !== 'record_start' && action !== 'record_checkpoint') || typeof maxDurationMs !== 'number' || !Number.isInteger(maxDurationMs) || maxDurationMs < 1000 || maxDurationMs > 120000))
+    || (quality !== undefined && (action === 'record_checkpoint' || (quality !== 'low' && quality !== 'medium' && quality !== 'high')))
+    || (audio !== undefined && (action === 'record_checkpoint' || (audio !== 'none' && audio !== 'tab')))
+    || (muteOutput !== undefined && (action === 'record_checkpoint' || typeof muteOutput !== 'boolean'))
+    || ((action === 'record_stop' || action === 'record_checkpoint') && input.locator != null)) throw new Error('browser_recording_options_invalid')
+  return { durationMs, maxDurationMs, quality, audio, muteOutput }
+}
+
 export function parseBrowserActionRequest(value: unknown): BrowserWorkbenchActionRequest {
   const input = record(value)
   const timeoutMs = optionalNumber(input.timeoutMs), waitMs = optionalNumber(input.waitMs)
@@ -60,6 +73,7 @@ export function parseBrowserActionRequest(value: unknown): BrowserWorkbenchActio
   })()
   if (scroll?.mode != null && scroll.mode !== 'by' && scroll.mode !== 'to') throw new Error('browser_action_scroll_invalid')
   return {
+    ...recordingOptions(input),
     action: primitiveAction(input.action), tabId: optionalString(input.tabId), locator: actionLocator(input.locator), target: actionTarget(input.target),
     postSnapshot: actionLocator(input.postSnapshot),
     timeoutMs, waitMs, text: optionalString(input.text), value: optionalString(input.value), keys: optionalString(input.keys), checked: optionalBoolean(input.checked), replace: optionalBoolean(input.replace),

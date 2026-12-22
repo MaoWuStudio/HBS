@@ -5,16 +5,24 @@ import { required, record } from '../secretary/secretary-store'
 import { browserSessionAvailable } from '../secretary/secretary-sites'
 import { currentServiceConfigurationService } from '../config/service-configuration'
 import {
-  readStoredEmailAccount,
+  PRIMARY_EMAIL_ACCOUNT_ID,
   readEmailWorkPassword,
   readGithubWorkToken,
+  readStoredEmailAccounts,
   readStoredGithubAccount,
   updateStoredEmailAccount,
   updateStoredGithubAccount,
 } from '../secretary/secretary-work-accounts'
 import { reconcileSecretaryWorkWatchers } from '../secretary/secretary-work-service'
 import { recheckAuxiliaryRuns } from '../config/auxiliary-routing-settings'
-import { accountOAuthRequest, connectionEntry, disconnectAccount, openAccountAuthorization } from './account-oauth'
+import {
+  accountOAuthRequest,
+  allSecretaryMailOAuthEntries,
+  connectionEntry,
+  disconnectAccount,
+  disconnectSecretaryEmailOAuth,
+  openAccountAuthorization,
+} from './account-oauth'
 import { scopeList, grantedCapabilities } from './connection-scopes'
 import { redactConnectionText, redactConnectionValue } from './connection-redaction'
 
@@ -35,9 +43,16 @@ export async function connectionRequest(
   owner.assertCurrent()
   const permits = (p: HbsConnectionProvider) => !filter || filter.includes(p)
   const namespace = owner.bundledSecretary ? undefined : owner
-  const accounts = providers
-    .filter(permits)
-    .map((provider) => ({ provider, data: connectionEntry(provider, namespace) }))
+  const accounts: Array<{ provider: (typeof providers)[number]; accountId?: string; data: Record<string, unknown> }> = owner.bundledSecretary
+    ? [
+        ...allSecretaryMailOAuthEntries()
+          .filter(({ data }) => (data.provider === 'google' || data.provider === 'microsoft') && permits(data.provider))
+          .map(({ accountId, data }) => ({ provider: data.provider as 'google' | 'microsoft', accountId, data })),
+        ...(permits('github') ? [{ provider: 'github' as const, data: connectionEntry('github', undefined) }] : []),
+      ]
+    : providers
+        .filter(permits)
+        .map((provider) => ({ provider, data: connectionEntry(provider, namespace) }))
   if (owner.bundledSecretary && permits('github') && readGithubWorkToken()) {
     const github = readStoredGithubAccount(db)
     const entry = accounts.find((a) => a.provider === 'github')!
@@ -49,13 +64,10 @@ export async function connectionRequest(
       host: new URL(github.apiBaseUrl).hostname.replace(/^api\./u, ''),
     }
   }
-  const passwordMail =
-    owner.bundledSecretary &&
-    permits('email') &&
-    readStoredEmailAccount(db).authType === 'password' &&
-    !!readEmailWorkPassword()
-      ? readStoredEmailAccount(db)
-      : undefined
+  const passwordMails =
+    owner.bundledSecretary && permits('email')
+      ? readStoredEmailAccounts(db).filter((acc) => acc.authType === 'password' && Boolean(acc.emailAddress) && Boolean(readEmailWorkPassword(acc.id)))
+      : []
   if (raw.type === 'connections:list') {
     const connections: HbsConnectionSummary[] = []
     for (const { provider, data } of accounts) {
@@ -76,13 +88,13 @@ export async function connectionRequest(
         browserSessionAvailable: await browserSessionAvailable(domain),
       })
     }
-    if (passwordMail)
+    for (const passwordMail of passwordMails)
       connections.push({
-        id: 'email',
+        id: passwordMail.id === PRIMARY_EMAIL_ACCOUNT_ID ? 'email' : 'email:' + passwordMail.id,
         provider: 'email',
-        label: passwordMail.emailAddress,
+        label: passwordMail.label ? `${passwordMail.label} (${passwordMail.emailAddress})` : passwordMail.emailAddress,
         grantedScopes: [],
-        capabilities: ['mail.read', 'mail.send'],
+        capabilities: passwordMail.decisionMode === 'read_only' ? ['mail.read'] : ['mail.read', 'mail.send'],
         browserSessionAvailable: await browserSessionAvailable(passwordMail.emailAddress.split('@')[1]!),
       })
     if (permits('mcp')) {
@@ -118,24 +130,35 @@ export async function connectionRequest(
     )
   }
   if (raw.type !== 'connections:probe-cli' && access !== 'read-write') throw new Error('需要连接读写权限。')
-  if (raw.type === 'connections:disconnect' && raw.connectionId === 'email' && passwordMail) {
-    updateStoredEmailAccount(db, { clearPassword: true, enabled: false })
-    recheckAuxiliaryRuns()
-    reconcileSecretaryWorkWatchers()
-    return { ok: true }
+  if (raw.type === 'connections:disconnect') {
+    const matchedPasswordMail = passwordMails.find(
+      (acc) => (acc.id === PRIMARY_EMAIL_ACCOUNT_ID ? 'email' : 'email:' + acc.id) === raw.connectionId,
+    )
+    if (matchedPasswordMail) {
+      updateStoredEmailAccount(db, { accountId: matchedPasswordMail.id, clearPassword: true, enabled: false })
+      recheckAuxiliaryRuns()
+      reconcileSecretaryWorkWatchers()
+      return { ok: true }
+    }
   }
   const byId = raw.type === 'connections:disconnect' || raw.type === 'connections:upgrade-scopes'
-  const p = byId
-    ? accounts.find(({ data }) => data.connectionId === required(raw.connectionId))?.provider
-    : raw.provider
+  const matched = byId ? accounts.find(({ data }) => data.connectionId === required(raw.connectionId)) : undefined
+  const p = byId ? matched?.provider : raw.provider
   if ((p !== 'google' && p !== 'microsoft' && p !== 'github') || !permits(p)) throw new Error('未授权的连接。')
   if (raw.type === 'connections:disconnect') {
-    disconnectAccount(p, namespace)
-    recheckAuxiliaryRuns()
-    if (owner.bundledSecretary) {
-      if (p === 'github') updateStoredGithubAccount(db, { clearToken: true, enabled: false })
-      else updateStoredEmailAccount(db, { authType: 'password', clearPassword: true, enabled: false })
+    if (owner.bundledSecretary && p !== 'github') {
+      const targetAccountId = matched?.accountId ?? PRIMARY_EMAIL_ACCOUNT_ID
+      disconnectSecretaryEmailOAuth(targetAccountId, typeof matched?.data.email === 'string' ? matched.data.email : undefined)
+      updateStoredEmailAccount(db, { accountId: targetAccountId, authType: 'password', clearPassword: true, enabled: false })
+      recheckAuxiliaryRuns()
       reconcileSecretaryWorkWatchers()
+    } else {
+      disconnectAccount(p, namespace)
+      recheckAuxiliaryRuns()
+      if (owner.bundledSecretary && p === 'github') {
+        updateStoredGithubAccount(db, { clearToken: true, enabled: false })
+        reconcileSecretaryWorkWatchers()
+      }
     }
     return { ok: true }
   }
@@ -172,6 +195,7 @@ export async function connectionRequest(
     {
       action,
       provider: p,
+      ...(matched?.accountId ? { accountId: matched.accountId } : {}),
       openIn: raw.openIn,
       capabilities: raw.capabilities,
       confirmed: raw.confirmed,

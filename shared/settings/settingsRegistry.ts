@@ -72,6 +72,19 @@ export const BUILTIN_SETTINGS = {
     section:'conversation',scope:'device',agentAccess:'always_ask',owner:'command-layout',type:'json',default:[],label:'输入器布局',
     description:'仅保存布局差异。按 global、main、side、secretary、工作面@工作区或 plugin:项目分层，items 记录命令 id、place 与 shortcut，order 为顺序。位置支持 bar、menu、more、hidden。'
   },
+  'mediaCapture.defaultAudioScope': {
+    section: 'conversation', scope: 'device', agentAccess: 'follow_mode', owner: 'media-capture', type: 'choice', default: 'target',
+    label: '录制音频范围', description: '浏览器录制仅支持当前标签页音频或仅画面。',
+    options: [
+      { value: 'none', label: '仅画面' },
+      { value: 'target', label: '目标标签页或应用（推荐）' },
+      { value: 'system_exclude_hbs', label: '系统声音（排除鸿宝书）' },
+    ],
+  },
+  'mediaCapture.muteBrowserOutputWhileRecording': {
+    section: 'conversation', scope: 'device', agentAccess: 'follow_mode', owner: 'media-capture', type: 'boolean', default: false,
+    label: '录制网页时静音外放',
+  },
   'conversation.runningSendMode': {
     section: 'conversation', scope: 'device', agentAccess: 'follow_mode', owner: 'chat-turn-control', type: 'choice', default: 'queue', label: '运行中发送消息',
     description: '排队等待当前轮结束；引导在当前轮可接收时加入。只影响之后发送的消息。', aliases: ['queue', 'steer'],

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { voiceRouteExecution } from '@shared/contracts/sessionVoiceRoutes'
 import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { isTransientWorkspacePath } from '@shared/workspace/workspacePathGuards'
 import { isLocalTemporaryConversationSession } from '../context/conversationContext'
@@ -61,8 +62,8 @@ export function useComposerDictation(
   const privateInput = isLocalTemporaryConversationSession(draft.currentSession) || isTransientWorkspacePath(workspacePath)
     || !!(metadata?.private || metadata?.privacyMode || metadata?.temporary || metadata?.incognito
       || metadata?.historyDisabled || metadata?.historyEnabled === false)
-  const execution = metadata?.speechToTextExecution ?? voice.speechExecution ?? 'auto'
-  const liveExecution = metadata?.liveVoiceExecution ?? voice.liveExecution ?? 'auto'
+  const execution = voiceRouteExecution(metadata, 'stt') ?? metadata?.speechToTextExecution ?? voice.speechExecution ?? 'auto'
+  const liveExecution = voiceRouteExecution(metadata, 'live') ?? metadata?.liveVoiceExecution ?? voice.liveExecution ?? 'auto'
   const liveAllowed = liveExecution !== 'off' && (liveExecution !== 'auto' || voice.automaticAvailability?.live !== false)
   const enabled = !!onMic || micState !== 'idle' || (execution !== 'off'
     && (execution !== 'auto' || voice.automaticAvailability?.stt !== false)

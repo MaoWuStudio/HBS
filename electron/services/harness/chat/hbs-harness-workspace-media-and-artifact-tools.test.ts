@@ -639,6 +639,35 @@ describe('HBS Harness Core workspace media, notebook, image, and artifact tools'
   })
 
   describe('media read and multimodal stored files', () => {
+    it('normalizes YouTube URLs and rejects invalid paths and conflicting slices before local staging', async () => {
+      const { isAllowedRemoteGeminiFileUri } = await import('../../providers/google-generate-content/file-media')
+      const resolve = (providerMediaReadRoute: 'openai' | 'google') => harness.resolveTool(
+        harness.createBinding(['media_read'], undefined, { providerMediaReadRoute }).binding, 'media_read')
+      const tool = await resolve('google')
+      let sequence = 0
+      const call = (args: JsonObject) => tool.execute(harness.toolExecutionContext(args, { callId: 'youtube-' + ++sequence }))
+      const id = 'abcdeFG_123'
+      const path = 'https://www.youtube.com/watch?v=' + id
+      for (const url of [path, 'https://m.youtube.com/shorts/' + id + '?feature=share', 'https://youtu.be/' + id, 'https://youtube.com/watch?v=' + id]) {
+        expect(isAllowedRemoteGeminiFileUri(url, false)).toBe(true)
+        expect(isAllowedRemoteGeminiFileUri(url, true)).toBe(false)
+        expect((await call({ path: url, tracks: ['video'], fps: 1 })).content[1]).toMatchObject({
+          source: { url: path, mediaType: 'video/mp4' }, slice: { video: { contentLayers: ['frames'], fps: 1 } },
+        })
+      }
+      for (const url of [path + '#x', path + '&v=' + id, 'https://youtube.com.evil.org/watch?v=' + id, 'https://youtu.be/foo',
+        'https://me:pw@youtu.be/' + id, 'https://youtube.com/watch', 'http://youtu.be/' + id, 'https://youtube.com/embed/' + id]) {
+        expect(isAllowedRemoteGeminiFileUri(url, false)).toBe(false)
+        expect((await call({ path: url })).status).toBe('failed')
+      }
+      for (const args of [{ end_sec: 0 }, { fps: 0 }, { tracks: ['audio'], fps: 2 }, { tracks: ['video'], content_layers: ['audio'] },
+        { processing: 'agentic', start_sec: 1 }] as JsonObject[]) expect((await call({ path, ...args })).status).toBe('failed')
+      const openai = await resolve('openai')
+      const failure = await openai.execute(harness.toolExecutionContext({ path: 'https://example.org/video.mp4' }))
+      expect(failure.status).toBe('failed')
+      expect(JSON.stringify(failure.content)).toMatch(/record_start.*record_stop.*attachmentUri/u)
+    })
+
     it('routes gemini-helium on AI Studio and Vertex to Google media_read and exposes processing="auto" in schema', () => {
       expect(resolveMediaReadRoute({
         providerName: 'google-generate-content',

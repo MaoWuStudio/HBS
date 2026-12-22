@@ -319,11 +319,12 @@ describe('chat dispatch skills, project memory, steering, and queues', () => {
     } else {
       expect(requests[0]!.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['skills_list', 'skills_read']))
     }
-    expect(requests[0]!.systemPrompt?.includes('[HongBaoShu Agent Preset]')).toBe(preset)
+    expect(requests[0]!.systemPrompt?.includes('### 基础协作身份')).toBe(preset)
+    expect(requests[0]!.systemPrompt).not.toContain('不要逐字倾倒')
     const preview = await readAgentContextPreview({ profileId: 'master' })
     expect(preview.skills.content.includes('SOURCE_GATE_SKILL_DESCRIPTION')).toBe(skills)
     expect(preview.skills.skillCount > 0).toBe(skills)
-    expect(preview.persona.content.includes('[HongBaoShu Agent Preset]')).toBe(preset)
+    expect(preview.persona.content.includes('### 基础协作身份')).toBe(preset)
     if (skills) expect(requests[0]!.systemPrompt).toContain(preview.skills.content)
     const ledger = resolveRuntimeContextLedger({ sessionId, workspacePath: workspaceRoot, detailLevel: 'full' })
     expect(ledger.contextPolicy.sources.find(source => source.id === 'skills')?.enabled).toBe(skills)

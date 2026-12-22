@@ -6,7 +6,7 @@ import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { useWorkbenchUi } from '@/components/ui/workbenchUi'
 import { useSessionConversationInterruptions } from '@/frontend-runtime/SessionConversationRuntime'
 import { useInterruptionPresentation } from '../turn-control/interruptionPresentation'
-import { requiresSeparateChatTurn, type ChatGoal, type ChatGoalActionRequest, type ChatQueuedMessage } from '@shared/chat/chatTurnControl'
+import { isVoiceDelegatedQueuedMessage, requiresSeparateChatTurn, type ChatGoal, type ChatGoalActionRequest, type ChatQueuedMessage } from '@shared/chat/chatTurnControl'
 import type { ChatTurnControlModel } from '../turn-control/useChatTurnControl'
 import { collectInStreamProjectedQueueItems } from './pendingUserTurnProjection'
 import './PrototypeComposerTurnControl.css'
@@ -111,7 +111,7 @@ export function PrototypeComposerTurnControl({ control, onEdit, queueEditId, onR
   const hasQueueEdit = snapshot?.queue.some(item => item.status === 'editing')
   const activeQueueEditId = snapshot?.queue.find(item => item.id === queueEditId && item.status === 'editing')?.id
   const projectedIds = new Set(collectInStreamProjectedQueueItems(snapshot).map(item => item.id))
-  const queue = snapshot?.queue.filter(item => !projectedIds.has(item.id)) ?? []
+  const queue = snapshot?.queue.filter(item => !projectedIds.has(item.id) && !isVoiceDelegatedQueuedMessage(item)) ?? []
   const isolated = snapshot?.isolatedQueue ?? []
   const visibleGoal = snapshot?.goal && snapshot.goal.status !== 'achieved' && snapshot.goal.status !== 'ended' ? snapshot.goal : null
   useEffect(() => { setExpanded(false) }, [snapshot?.sessionId])

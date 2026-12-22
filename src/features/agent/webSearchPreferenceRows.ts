@@ -6,8 +6,8 @@ import type { PrototypeText } from '@/i18n/usePrototypeText'
 import { useWorkbenchStore } from '@/store'
 import type { PrototypeAgentResources } from './prototypeAgentResources'
 
-export const SEARCH_EXECUTION_LABELS: Record<WebSearchExecutionPreference, string> = { auto: '自动，优先供应商', provider: '供应商搜索', host: '自备搜索', off: '关闭搜索' }
-export const SEARCH_DISCLOSURE = '选择自动或供应商搜索，即允许模型供应商在获授权的请求中自行生成查询并执行搜索，可能使用搜索合作方并收取工具费用。HBS 无法逐条预审这些查询。需要逐条审查时选自备搜索；关闭搜索可停止后续声明。'
+export const SEARCH_EXECUTION_LABELS: Record<WebSearchExecutionPreference, string> = { auto: '自动，按渠道选择', provider: '供应商搜索', host: '自备搜索', off: '关闭搜索' }
+export const SEARCH_DISCLOSURE = '自动模式通常优先使用供应商搜索。DeepSeek 在自动模式下只使用已配置的自备搜索，如需原生联网，请手动选择「供应商搜索」。供应商可能自行生成查询、使用搜索合作方并收取工具费用。HBS 无法逐条预审这些查询。需要逐条审查时选自备搜索，关闭搜索可停止后续声明。'
 
 /** The tool detail and routing page must always write to the same three independent scopes. */
 export function webSearchPreferenceRows(
