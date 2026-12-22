@@ -13,6 +13,7 @@ import { readWorkbenchWidthIntents, writeWorkbenchWidthIntent } from './workbenc
 vi.mock('@hongbaoshu/frontend-api/experimental', () => ({
   useHbsAppWindowActions: () => ({ minimize: vi.fn(), toggleMaximized: vi.fn(), requestClose: vi.fn() }),
   useHbsSessionActions: () => ({ activate: vi.fn(), beginDraft: vi.fn() }),
+  useHbsConversationActions: () => ({ send: vi.fn() }),
 }))
 const mockChatProps = vi.hoisted(() => ({ latest: null as { visible?: boolean; assistant?: { app: { id: string; title: string } } | null } | null }))
 const mockExtensions = vi.hoisted(() => ({ value: [] as Array<{ id: string; packageId?: string; enabled: boolean; contributes: { actions?: unknown[]; apps: Array<{ id: string; title: string; placement?: string; hostSurface?: 'chat'; sessionProfile?: string }>; settings: never[]; themes?: never[] } }> }))
