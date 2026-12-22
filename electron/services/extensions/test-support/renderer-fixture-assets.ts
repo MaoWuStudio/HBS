@@ -6,6 +6,18 @@ import type { Plugin } from 'esbuild'
 export const rendererFixtureAssets: Plugin = {
   name: 'renderer-fixture-assets',
   setup(builder) {
+    // Vite loads these modules in a worker/worklet global, never in the page.
+    builder.onResolve({ filter: /\?worker&url$/ }, async args => {
+      const resolved = await builder.resolve(args.path.split('?')[0]!, { kind: args.kind, resolveDir: args.resolveDir })
+      return resolved.errors.length ? { errors: resolved.errors }
+        : { path: resolved.path + '.js', namespace: 'vite-worker-url', pluginData: resolved.path }
+    })
+    builder.onLoad({ filter: /.*/, namespace: 'vite-worker-url' }, async args => {
+      const worker = await builder.esbuild.build({
+        entryPoints: [args.pluginData], bundle: true, platform: 'browser', format: 'esm', write: false,
+      })
+      return { contents: worker.outputFiles[0]!.contents, loader: 'file' }
+    })
     builder.onResolve({ filter: /\?url$/ }, async args => {
       const resolved = await builder.resolve(args.path.slice(0, -4), { kind: args.kind, resolveDir: args.resolveDir })
       return resolved.errors.length ? { errors: resolved.errors } : { path: resolved.path, namespace: 'vite-url-asset' }
