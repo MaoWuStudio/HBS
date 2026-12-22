@@ -23,6 +23,7 @@ const authority = vi.hoisted(() => ({ generation: 0 }))
 const docRuntime = vi.hoisted(() => ({ prepareForSkill: vi.fn() }))
 vi.mock('../../tools/programmatic/programmatic-runtime', () => ({ runProgrammaticCode: vi.fn() }))
 vi.mock('../../persistence/session-runtime-authority-lifecycle', () => ({
+  registerMainSessionRuntimeAuthorityRevoker: vi.fn(),
   getMainSessionRuntimeAuthorityGeneration: () => authority.generation,
 }))
 vi.mock('../../workspace/files/document-runtime', async (original) => ({

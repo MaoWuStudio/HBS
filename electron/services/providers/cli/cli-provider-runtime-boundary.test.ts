@@ -523,8 +523,10 @@ describe('CLI provider runtime boundary', () => {
     try {
       await collect(provider, { ...workspace.params, messages: [{ role: 'user', content: 'Delegate the task.' }] })
       proc.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'task_started', task_type: 'local_agent', task_id: 'child-one', session_id: 'native-parent' })}\n`)
-      proc.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'task_notification', task_id: 'child-one', status: 'completed', session_id: 'native-parent', summary: 'Private result.' })}\n`)
-      expect(events).toEqual([{ sessionId: 'persistent-claude-child-completion', id: JSON.stringify(['claude', 'native-parent', 'child-one']) }])
+      proc.stdout.write(`${JSON.stringify({ type: 'system', subtype: 'task_notification', task_id: 'child-one', status: 'completed',
+        session_id: 'native-parent', summary: ' ', description: '  Child completed.  ', output_file: 'private/result' })}\n`)
+      expect(events).toEqual([{ sessionId: 'persistent-claude-child-completion',
+        id: JSON.stringify(['claude', 'native-parent', 'child-one']), detail: 'Child completed.' }])
     } finally { unsubscribe(); provider.destroy() }
   })
 
