@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isModelSpeedTier } from '@shared/providers/modelSpeedTier'
+import { syncSecretaryWorkAfterResume } from '../../secretary/secretary-work-service'
+import { liveFrameAttachments, livePerception } from '../../voice/live-perception-coordinator'
 import { isAppShutdownCommitted, registerAppShutdownActivity } from '../../config/app-shutdown-activity'
 import { net, powerMonitor } from 'electron'
 import { voiceDelegationForInput,voiceDelegationContext } from '../../voice/voice-delegated-turn'
@@ -73,7 +76,7 @@ import {
   enableAutoSessionTitleGeneration,
   shutdownAutoSessionTitleGenerations,
 } from '../../harness/chat/session-title-generator'
-import { publishWorkbenchAttention } from '../../notifications/workbench-notification-events'
+import { isInternalChatSession, publishWorkbenchAttention } from '../../notifications/workbench-notification-events'
 import { AgentTaskStore } from '../../persistence/database/agent-task-store'
 import {
   clearLegacyProviderTranscriptRowsForSession,
@@ -371,7 +374,7 @@ export function initializeChatRuntime(
         userMessageId: user.messageId, requestId: send.requestId, displayContent: user.displayContent,
         delegated, quotes: user.quotes, attachments: user.attachments,
       })
-      const projectedParts = projectHbsChatMessageToHarnessContent({ role: 'user', content: [projected.params.content,voiceDelegationContext(delegated)].filter(Boolean).join('\n\n'),
+      const projectedParts = projectHbsChatMessageToHarnessContent({ role: 'user', content: [projected.params.content,voiceDelegationContext(delegated, send.sessionId, user.messageId, boundary)].filter(Boolean).join('\n\n'),
         images: projectProviderPromptImagesFromAttachments(user.attachments) })
       const manifest = buildHbsUserTurnAttachmentManifest(
         user.messageId,
@@ -423,16 +426,22 @@ export function initializeChatRuntime(
     if ('outcome' in result && isRecord(result.outcome) && result.outcome.status === 'incomplete') throw new Error('Plugin agent turn ended before completion.')
     return result.assistantResponseText
   }, handleChatStop)
-  bindSecretaryQueue((sessionId, requestId, content, model, attachments, quotes) => {
+  bindSecretaryQueue((sessionId, requestId, content, model, attachments, quotes, speedSelection) => {
     const metadata = getSessionMetadata(sessionId)
     const secretary = hasSecretaryProfile(metadata)
     const route = secretary ? secretaryAdmissionRoute(sessionId) : metadata
     const engineering = secretary ? null : readPreferredSessionExecutionRoute(metadata)
+    const preferred = secretary ? readPreferredSessionExecutionRoute(route) : undefined
+    const speedTier = preferred && !model && metadata?.secretaryBackground === false
+      && isRecord(speedSelection) && speedSelection.apiProvider === preferred.apiProvider
+      && speedSelection.model === preferred.model && isModelSpeedTier(speedSelection.speedTier)
+      ? speedSelection.speedTier : undefined
     const backendType = engineering?.backendType ?? (metadata?.preferredBackendType === 'codex' || metadata?.preferredBackendType === 'claude_code' ? metadata.preferredBackendType : 'native_agent')
     if (secretary && !route?.preferredModelId) throw new Error('请在「设置 → 扩展 → 秘书」选择可用的默认对话模型。')
     const send = normalizeQueuedChatSendRequest(hydrateSessionExecutionRoute({
       sessionId, requestId, content, backendType, model: model ?? engineering?.selectionId ?? (typeof route?.preferredModelId === 'string' ? route.preferredModelId : undefined),
       apiProvider: engineering?.apiProvider ?? (typeof route?.preferredApiProvider === 'string' ? route.preferredApiProvider : undefined),
+      ...(speedTier ? { speedTier } : {}),
       thinkingTier: normalizeReasoningTier(route?.preferredThinkingTier, 'off'),
       userTurn: { version: 1, messageId: requestId + ':input', displayContent: content, attachments: attachments ?? [], quotes: quotes ?? [] },
     }, route))
@@ -449,8 +458,7 @@ export function initializeChatRuntime(
     },
     afterResume: () => {
       void resumeResearch().catch(() => {})
-      void import('../../secretary/secretary-work-service')
-        .then(module => module.syncSecretaryWorkAfterResume())
+      void syncSecretaryWorkAfterResume()
         .catch(error => console.warn('[Secretary] Resume:', error))
     },
     deliver: (task, requestId, meta) => {
@@ -575,10 +583,12 @@ export function initializeChatRuntime(
     },
     adapter: createNativeAgentTaskAdapter({
       dispatch: (input) => {
+        const origin = voiceDelegationForInput(input.sessionId, input.userMessageId)
+        const frame = origin?.callId ? livePerception.latest(input.sessionId, origin.callId) : undefined
         const projected = projectRendererChatSendParams({ sessionId: input.sessionId, requestId: input.requestId, content: input.content,
           backendType: 'native_agent', apiProvider: input.apiProvider, ...(input.model ? { model: input.model } : {}),
           thinkingTier: input.thinkingTier, ...(input.allowedTools ? { allowedTools: input.allowedTools } : {}),
-          userTurn: { version: 1, messageId: input.userMessageId, displayContent: input.content, attachments: [], quotes: [] } })
+          userTurn: { version: 1, messageId: input.userMessageId, displayContent: input.content, attachments: liveFrameAttachments(frame), quotes: [] } })
         if (!projected.ok) throw new Error('agent_task_dispatch_invalid')
         return beginChatDispatchToSession({
           ...projected.params,
@@ -900,6 +910,7 @@ type ChatDispatchEntry = {
   abortController: AbortController
   turnProjection: AdmittedChatTurnProjection
   stopRequested: boolean
+  stopOriginLiveCallId?: string | undefined
   goalControlStop?: boolean
   stopMutation?: DbSessionHistoryMutationWithSessionResult
   runtimeAuthorityRevoked: boolean
@@ -1195,7 +1206,8 @@ function revokeChatDispatchEntryRuntimeAuthority(
   if (entry.goalControlStop && reason === 'chat_generation_stopped') return
   if (entry.runtimeAuthorityRevoked) return
   entry.runtimeAuthorityRevoked = true
-  revokeMainSessionRuntimeAuthority(entry.params.sessionId, reason)
+  revokeMainSessionRuntimeAuthority(entry.params.sessionId, reason, entry.stopOriginLiveCallId
+    ? { originLiveCallId: entry.stopOriginLiveCallId } : undefined)
 }
 
 function settleQueuedChatDispatch(
@@ -1552,11 +1564,10 @@ function commitOrdinaryAssistantTerminal(
 /** A reminder observes an admitted task; projection or notification failure cannot settle it. */
 function publishAdmittedChatTerminal(sessionId: string, entry: ChatDispatchEntry, kind: 'completed' | 'incomplete' | 'failed'): void {
   if (!entry.userDurablyCommitted || entry.params.emitResponses === false) return
-  const metadata = getSessionMetadata(sessionId)
-  if (metadata?.extensionBackground === true || metadata?.secretaryBackground === true) return
   const id = entry.requestId ?? entry.turnProjection.assistantMessageId ?? entry.userMessageId
   if (!id) return
   try {
+    if (isInternalChatSession(getSessionMetadata(sessionId)) || currentAgentTaskService()?.documentForChild(sessionId)) return
     const window = getMainWindow()
     if (window && !window.isDestroyed()) publishWorkbenchAttention({ window, kind, sessionId, id, ...(entry.turnProjection.assistantMessageId ? {assistantMessageId:entry.turnProjection.assistantMessageId} : {}) })
   } catch (error) { console.warn('[ChatHandler] Could not present committed task attention:', error) }
@@ -1767,6 +1778,7 @@ function startChatDispatch(
   const operationAdmission = tryAcquireChatSessionOperation({
     sessionId,
     owner: 'chat_dispatch',
+    inputMessageId: entry.userMessageId,
   })
   if (!operationAdmission.ok) {
     settleQueuedChatDispatch(
@@ -2173,6 +2185,9 @@ export function beginChatDispatchToSession(params: DispatchChatParams): ChatDisp
   } else if (params.agentTaskWork) {
     return settledChatDispatchHandle(emitChatDispatchAdmissionError(params, sessionId, 'chat_dispatch_invalid_request', 'agent_task_session_missing'))
   }
+  if (!params.model && !params.apiProvider && params.userTurnAdmission && !params.agentTaskWork) {
+    params = { ...params, inheritSessionSpeed: true }
+  }
   params = hydrateSessionExecutionRoute(params, getSessionMetadata(sessionId))
   if (params.backendType !== 'native_agent') {
     return settledChatDispatchHandle(emitChatDispatchAdmissionError(
@@ -2339,7 +2354,14 @@ export async function handleChatContinue(params: ChatContinueParams) {
   }
 }
 
-export async function handleChatStop(sessionId?: string): Promise<RendererChatStopResult> {
+export async function handleChatStop(sessionId?: string, origin?: { originLiveCallId: string }): Promise<RendererChatStopResult> {
+  // A detached watch can outlive the dispatch that started it.
+  if (sessionId?.trim()) livePerception.revoke(sessionId.trim(), origin?.originLiveCallId)
+  else if (sessionId === undefined) {
+    const { call, watch } = livePerception.snapshot()
+    if (call) livePerception.revoke(call.owner.sessionId)
+    if (watch) livePerception.revoke(watch.owner.sessionId)
+  }
   if (sessionId) currentChatTurnControlService()?.pause(sessionId, 'user_stopped')
   else currentChatTurnControlService()?.pauseAll('user_stopped')
   if (sessionId) currentChatGoalController()?.pause(sessionId, 'user_stopped')
@@ -2369,6 +2391,7 @@ export async function handleChatStop(sessionId?: string): Promise<RendererChatSt
         ))
 
   for (const entry of activeEntries) {
+    entry.stopOriginLiveCallId = origin?.originLiveCallId
     entry.goalControlStop = false
     entry.stopRequested = true
   }

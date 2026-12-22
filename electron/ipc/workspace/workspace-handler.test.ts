@@ -402,19 +402,19 @@ describe('workspace IPC Main-owned registry boundary', () => {
     const readFile = (relativePath: string, revision?: string) => Promise.resolve(handler('workspace:read-file')(
       { sender: 'renderer' }, { folderPath: workspace.path, relativePath, ...(revision ? { revision } : {}) },
     ))
-    await expect(readFile('missing.md')).rejects.toThrow(/^workspace_file_not_found$/)
-    await expect(readFile('notes.md')).resolves.toMatchObject({ content: 'existing document' })
-    await expect(readFile('folder.md')).rejects.toThrow('目标不是文件')
-    for (const code of ['EACCES', 'EPERM', 'EIO']) {
-      const failure = Object.assign(new Error(`read failed: ${code}`), { code })
-      readFileAuthorized.mockImplementationOnce(() => { throw failure })
-      await expect(readFile('notes.md')).rejects.toBe(failure)
-    }
-    const parseFailure = new Error('ENOENT text inside an unrelated parse error')
-    readFileAuthorized.mockImplementationOnce(() => { throw parseFailure })
-    await expect(readFile('notes.md')).rejects.toBe(parseFailure)
     const release = installWorkspaceFilesystemAuthorityPort(createMainOwnedWorkspaceFilesystemAuthorityPort({ loadWorkspaces: registry.loadWorkspaces }))
     try {
+      await expect(readFile('missing.md')).rejects.toThrow(/^workspace_file_not_found$/)
+      await expect(readFile('notes.md')).resolves.toMatchObject({ content: 'existing document' })
+      await expect(readFile('folder.md')).rejects.toThrow('目标不是文件')
+      for (const code of ['EACCES', 'EPERM', 'EIO']) {
+        const failure = Object.assign(new Error(`read failed: ${code}`), { code })
+        readFileAuthorized.mockImplementationOnce(() => { throw failure })
+        await expect(readFile('notes.md')).rejects.toBe(failure)
+      }
+      const parseFailure = new Error('ENOENT text inside an unrelated parse error')
+      readFileAuthorized.mockImplementationOnce(() => { throw parseFailure })
+      await expect(readFile('notes.md')).rejects.toBe(parseFailure)
       const metadata = await handler(CHAT_FILE_METADATA_CHANNEL)({ sender: 'renderer' }, { folderPath: workspace.path, relativePath: 'notes.md' }) as { revision: string }
       await expect(readFile('notes.md', metadata.revision)).resolves.toMatchObject({ content: 'existing document' })
       fs.writeFileSync(path.join(root, 'notes.md'), 'replacement')

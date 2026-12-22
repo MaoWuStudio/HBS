@@ -274,6 +274,18 @@ const migrations = [
   },
   { version: 3, name: 'prediction-history', sql: PREDICTION_HISTORY_SCHEMA_SQL },
   { version: 4, name: 'session-handoffs', sql: HANDOFF_SCHEMA_SQL },
+  {
+    version: 5,
+    name: 'session-recordings',
+    sql: `
+      CREATE TABLE IF NOT EXISTS session_recordings (
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        attachment_id TEXT NOT NULL,
+        stored_file TEXT NOT NULL,
+        PRIMARY KEY (session_id, attachment_id)
+      );
+    `,
+  },
 ].map(({ version, name, sql }, index) => {
   if (version !== index + 1) throw new Error('Invalid workbench migration order.')
   const checksum = createHash('sha256').update(sql.replace(/\r\n?/gu, '\n')).digest('hex')
@@ -323,7 +335,8 @@ function readVersion(database: Database.Database): number | null {
     }
   }
   const required = [...(version >= 3 ? ['prediction_batches', 'prediction_candidates'] : []),
-    ...(version >= 4 ? ['chat_handoff_operations', 'chat_handoff_revisions'] : [])]
+    ...(version >= 4 ? ['chat_handoff_operations', 'chat_handoff_revisions'] : []),
+    ...(version >= 5 ? ['session_recordings'] : [])]
   if (required.some(name => !tableExists(database, name))) {
     throw new WorkbenchSchemaError('Incomplete prediction or handoff tables.', 'unknown_format')
   }

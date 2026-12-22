@@ -6,7 +6,7 @@
   "extensions": {
     "com.hongbaoshu": {
       "schemaVersion": 1,
-      "displayName": "桌面控制",
+      "displayName": "地爬 Groundcrawl · 桌面控制",
       "icon": "icon.svg",
       "iconDark": "icon-dark.svg",
       "contributes": {

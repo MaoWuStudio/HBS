@@ -456,6 +456,20 @@ describe('ModelFetcher core discovery and projection', () => {
       expect(models).toMatchObject([{ provider: 'private-gateway', id: 'private-model' }])
     })
 
+    it('fills missing Claude 5.6 capacities on the official route only and respects smaller account limits', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => catalogResponse({ data: [
+        { id: 'claude-sonnet-5-6' }, { id: 'claude-opus-5-6', max_input_tokens: 200_000, max_tokens: 32_000 },
+      ], has_more: false })))
+      const load = (baseUrl: string) => createOfflineModelFetcher().fetchProviderCatalog('anthropic', { apiKey: 'test-key', baseUrl })
+      const official = await load('https://api.anthropic.com')
+      expect(official.find(m => m.id === 'claude-sonnet-5-6')).toMatchObject({
+        advertisedContextWindow: 1_000_000, supportsThinking: true, maxOutputTokens: 128_000,
+      })
+      expect(official.find(m => m.id === 'claude-opus-5-6')).toMatchObject({ contextWindow: 200_000, maxOutputTokens: 32_000 })
+      const custom = await load('https://gateway.example')
+      expect(custom.find(m => m.id === 'claude-sonnet-5-6')?.advertisedContextWindow).toBeUndefined()
+    })
+
     it('uses Anthropic SDK pagination to collect every page and rejects if a later page fails', async () => {
       const requestedCursors: Array<string | null> = []
       vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
@@ -619,6 +633,45 @@ describe('ModelFetcher core discovery and projection', () => {
       expect(requestedUrls[0]).not.toContain('custom-google-key')
       expect(authorizations).toEqual(['Bearer custom-google-key'])
       expect(result['api:google'][0]).toMatchObject({ id: 'gemini-custom', provider: 'google', contextWindow: 1_900_000_000, advertisedContextWindow: 2_000_000_000, contextWindowSource: 'provider_metadata' })
+    })
+
+    it('projects long-context pricing on the official API without replacing the real maximum or the saved selection', () => {
+      const fetcher = createOfflineModelFetcher()
+      const id = 'gpt-6.1-terra'
+      const models = [id, 'gpt-5.6-sol-2026-08-01', 'gpt-5.4-mini', 'gpt-6.1-terra-other'].map(model => ({
+        id: model, provider: 'openai', displayName: model, supportsThinking: true,
+        advertisedContextWindow: 1_050_000, contextWindow: 997_500, contextWindowSource: 'provider_metadata' as const,
+        contextWindowOptions: { defaultTokens: 1_050_000, defaultEffectiveTokens: 997_500, maximumTokens: 1_050_000 },
+      }))
+      const project = (config = {}) => fetcher.projectProviderCatalog('openai', config, models)
+      const defaults = project()
+      expect(defaults.map(entry => entry.contextWindow)).toEqual([258_400, 258_400, 997_500, 997_500])
+      expect(defaults[0]).toMatchObject({
+        advertisedContextWindow: 272_000, autoCompactTriggerTokens: 244_800, contextWindowSource: 'provider_metadata',
+        contextWindowOptions: { maximumTokens: 1_050_000, longContextThresholdTokens: 272_000 },
+      })
+      expect(project({ contextWindowOverrides: { [id]: { mode: 'maximum' } } })[0]).toMatchObject({
+        contextWindow: 997_500, advertisedContextWindow: 1_050_000, contextWindowSource: 'user_override',
+        contextWindowOptions: { selection: { mode: 'maximum' }, longContextThresholdTokens: 272_000 },
+      })
+      for (const config of [{ baseUrl: 'https://relay.example/v1' }, { productRoute: 'openai-codex' }, { adapterIdentity: 'adapter' }]) {
+        expect(project(config)[0].contextWindow).toBe(997_500)
+      }
+      expect(fetcher.projectProviderCatalog('openai-codex', {}, models)[0].contextWindow).toBe(997_500)
+      expect(fetcher.projectProviderCatalog('openai', {}, [{ ...models[0], contextWindow: 121_600,
+        contextWindowOptions: { defaultTokens: 128_000, maximumTokens: 1_050_000 } }])[0].contextWindow).toBe(121_600)
+    })
+
+    it('keeps Gemini input-only units and leaves flat-rate models alone', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => catalogResponse({
+        models: ['gemini-3.1-pro-preview', 'gemini-3.8-flash', 'gemini-4-carbon'].map(id => ({
+          name: 'models/' + id, inputTokenLimit: 1_048_576, supportedGenerationMethods: ['generateContent'],
+        })),
+      })))
+      const result = await createOfflineModelFetcher().fetchAll({ google: { apiKey: 'configured' } })
+      // Gemini 4 reports a unified window. Its ordinary 5% reserve still applies.
+      expect(result['api:google'].map(entry => entry.contextWindow)).toEqual([200_000, 1_048_576, 996_147])
+      expect(result['api:google'][0].contextWindowOptions).toMatchObject({ longContextThresholdTokens: 200_000, maximumTokens: 1_048_576 })
     })
 
     it('keeps API and CLI catalogs separate when they map to the same provider', async () => {

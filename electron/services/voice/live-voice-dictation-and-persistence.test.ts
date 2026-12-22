@@ -4,26 +4,31 @@ import {
   createAutoHandshakeWebSocketHarness,
   createGoogleLiveConfig,
   createMockWebSocketHarness,
+  createOpenAiLiveConfig,
   installLiveVoiceCleanup,
   startDictation,
   withIsolatedVoiceDatabase,
 } from './test-support/live-voice-harness'
 import { describe, expect, it, vi } from 'vitest'
+import { LiveRecordingClock } from './live-recording-clock'
 import { PROVISIONAL_SESSION_METADATA_KEY } from '@shared/chat/provisionalSessionLifecycle'
 import { googleVertexBaseUrl } from '@shared/providers/googleVertex'
 import {
   LIVE_VOICE_CALL_TURN_METADATA_KEY,
+  readStoredLiveVoiceTurnMetadata,
   type LiveVoiceEventDto,
 } from '@shared/contracts/voiceRouting'
 import type { AppConfig } from '../config/config-store'
 import {
   getDb,
   getMessagePage,
+  getSessionById,
   getSessionMetadata,
 } from '../persistence/database/app-database'
 import { HBS_HARNESS_CORE_SESSION_PROFILE_METADATA_KEY } from '../persistence/database/hbs-harness-core-session-profile'
 import { createMainOwnedSession } from '../persistence/main-owned-session-service'
 import { projectRendererMessagePage } from '../persistence/renderer-message-page-read-model'
+import { readSessionCacheUsageInDatabase } from '../persistence/session-cache-usage-read-model'
 import { tryAcquireMainSessionOperation } from '../session-operations/main-session-operation-admission'
 import {
   defaultPersistLiveVoiceTurn,
@@ -326,6 +331,24 @@ describe('LiveVoiceSessionManager dictation streaming and canonical SQLite turn 
         }),
       ).toBe(false)
       expect(getMessagePage({ sessionId, limit: 20 }).messages).toHaveLength(2)
+      expect(getSessionById(sessionId)?.title).toBe('实时语音通话')
+
+      // Provisional draft created with default title '新对话' is renamed from the first spoken user turn
+      const draft = createMainOwnedSession({
+        title: '新对话',
+        provisional: true,
+      })
+      expect(
+        await defaultPersistLiveVoiceTurn({
+          sessionId: draft.id,
+          userText: '帮我梳理一下今天需要处理的邮件',
+          assistantText: '好的，我马上帮你整理。',
+          modelId: 'gpt-live-1.2',
+          providerLabel: 'OpenAI Realtime',
+        }),
+      ).toBe(true)
+      expect(getSessionMetadata(draft.id)?.[PROVISIONAL_SESSION_METADATA_KEY]).toBeUndefined()
+      expect(getSessionById(draft.id)?.title).toBe('帮我梳理一下今天需要处理的邮件')
     })
   })
 
@@ -566,5 +589,564 @@ describe('LiveVoiceSessionManager dictation streaming and canonical SQLite turn 
       },
     })
     await manager.stopSession(dictation.callId!)
+  })
+
+  it('keeps late WebRTC receipts on a sealed delegation and separates response IDs that share an item', async () => {
+    await withIsolatedVoiceDatabase('live-late-usage-', async () => {
+      const sessionId = createMainOwnedSession({ title: '用量归属', provisional: false }).id
+      const manager = new LiveVoiceSessionManager()
+      const persistTurn = vi.fn().mockResolvedValue(true)
+      const { callId } = await manager.startSession({ sessionId }, {
+        configSnapshot: createOpenAiLiveConfig({ openaiModel: 'gpt-live-1.2' }), persistTurn,
+        sessionAgentBridge: { delegateTask: async () => ({ ok: true, delivery: 'started' }), cancelTask: vi.fn() },
+        fetchImpl: async () => Response.json({ transport: { sdp: 'v=0\r\na' } }),
+      })
+      const send = (event: unknown) => manager.handleMedia({ type: 'rtc', callId, event })
+      try {
+        await manager.handleMedia({ callId, type: 'offer', sdp: 'v=0\r\nm=audio 9' })
+        await send({ type: 'session.started' })
+        await send({ type: 'session.input_transcript.delta', delta: '整理文档' })
+        await send({ type: 'session.delegation.created', delegation: { id: 'work', request: '整理文档' } })
+        await send({ type: 'session.usage', response_id: 'one', item_id: 'same', usage: { input_tokens: 21 } })
+        await send({ type: 'session.input_transcript.delta', delta: '进展如何' })
+        await send({ type: 'session.output_transcript.delta', delta: '正在整理' })
+        await send({ type: 'session.output_audio.done', response_id: 'two', item_id: 'same', usage: { input_tokens: 31 } })
+        await send({ type: 'response.completed', response: { id: 'one', usage: { output_tokens: 5 } } })
+        await manager.stopSession(callId!)
+        expect(persistTurn.mock.calls.map(([turn]) => turn.liveVoiceCallTurn.usage)).toMatchObject([
+          { inputTokens: 21, outputTokens: 5, responses: [{ responseId: 'one' }] },
+          { inputTokens: 31, responses: [{ responseId: 'two' }] },
+        ])
+        const facts = getDb().prepare("SELECT inputTokens, outputTokens FROM agent_usage_facts WHERE capability='voice.live' ORDER BY inputTokens").all()
+        expect(facts).toEqual([{ inputTokens: 21, outputTokens: 5 }, { inputTokens: 31, outputTokens: null }])
+      } finally { await manager.shutdownAll() }
+    })
+  })
+
+  it('maps a 16-minute recording across mute gaps, late lookups, missing clocks and reconnect', () => {
+    const clock = new LiveRecordingClock(24000)
+    // 20ms packets. A microphone disconnect inserts 40 seconds of local time at minute five.
+    for (let end = 20; end <= 920_000; end += 20) {
+      clock.append(480, end <= 300_000 ? end : end + 40_000)
+    }
+    expect(clock.locate(913_000, 'start')).toBe(953_000)
+    expect(clock.locate(920_000, 'end')).toBe(960_000)
+    expect(clock.locate(300_000, 'end')).toBe(300_000)
+    expect(clock.locate(300_000, 'start')).toBe(340_000)
+    expect(clock.locate(58_123, 'start')).toBe(58_123)
+    expect(clock.locate(920_001, 'end')).toBeUndefined()
+    clock.reset()
+    clock.append(480, undefined)
+    clock.append(480, 961_040)
+    expect(clock.locate(0, 'start')).toBeUndefined()
+    expect(clock.locate(20, 'start')).toBe(961_020)
+    expect(clock.locate(NaN, 'end')).toBeUndefined()
+  })
+
+  it.each(['before', 'after'] as const)('keeps an empty STT final %s the reply off the following recording', async order => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    const events: LiveVoiceEventDto[] = []
+    const persisted: string[] = []
+    const { callId } = await manager.startSession({ sessionId: 'empty-asr' }, {
+      configSnapshot: createOpenAiLiveConfig(), connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({}),
+      onEvent: event => events.push(event),
+      persistTurn: async turn => { persisted.push(turn.userText + '/' + turn.assistantText); return true },
+    })
+    const { serverSendJson: send } = ws.sockets[0]!
+    const final = (item_id: string, transcript: string) =>
+      send({ type: 'conversation.item.input_audio_transcription.completed', item_id, transcript })
+    try {
+      for (const [i, id] of ['a', 'b', 'c'].entries()) {
+        manager.sendAudioChunk({ callId, pcmBase64: Buffer.alloc(4800).toString('base64'), sampleRate: 24000, recordingEndMs: 1100 + 9000 * i })
+        send({ type: 'input_audio_buffer.speech_started', item_id: id, audio_start_ms: 100 * i })
+        send({ type: 'input_audio_buffer.speech_stopped', item_id: id, audio_end_ms: 100 * i + 100 })
+        if (id !== 'a') final(id, 'ask ' + id)
+        else if (order === 'before') final(id, '')
+        send({ type: 'response.created', response: { id } })
+        send({ type: 'response.output_audio_transcript.done', item_id: 'reply-' + id, transcript: 'say ' + id })
+        send({ type: 'response.done', response: { id } })
+        if (id === 'a' && order === 'after') final(id, '')
+      }
+      final('a', 'corrected')
+      expect(events.filter(e => e.type === 'turn_sealed')).toMatchObject([
+        { turnIndex: 1, userText: 'ask b', assistantText: 'say b', recording: { playbackId: 2, user: { startMs: 10000, endMs: 10100 } } },
+        { turnIndex: 2, userText: 'ask c', assistantText: 'say c', recording: { playbackId: 3 } },
+        { turnIndex: 0, userText: 'corrected', assistantText: 'say a', recording: { playbackId: 1 } },
+      ])
+    } finally { await manager.shutdownAll() }
+    expect(persisted).toEqual(['corrected/say a', 'ask b/say b', 'ask c/say c'])
+  })
+
+  it('routes a late output final and a multi-part correction by response and output item', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    const events: LiveVoiceEventDto[] = []
+    const persisted: string[] = []
+    await manager.startSession({ sessionId: 'late-final' }, {
+      configSnapshot: createOpenAiLiveConfig(), connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({}),
+      onEvent: event => events.push(event),
+      persistTurn: async turn => { persisted.push(turn.userText + '/' + turn.assistantText); return true },
+    })
+    const { serverSendJson: send } = ws.sockets[0]!
+    const start = (id: string) => {
+      send({ type: 'input_audio_buffer.speech_started', item_id: id })
+      send({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, transcript: id })
+      send({ type: 'response.created', response: { id } })
+      send({ type: 'response.output_audio.delta', item_id: 'out-' + id, response_id: id, delta: 'AAAAAA==' })
+    }
+    const finish = (response_id: string, item_id: string, transcript?: string) =>
+      send({ type: 'response.output_audio_transcript.done', response_id, item_id, transcript })
+    try {
+      start('a')
+      send({ type: 'response.done', response: { id: 'a' } })
+      start('b')
+      send({ type: 'response.output_audio_transcript.delta', item_id: 'out-b', response_id: 'b', delta: 'first' })
+      finish('a', 'out-a', 'late')
+      finish('b', 'out-b')
+      finish('b', 'out-b2', 'draft')
+      finish('b', 'out-b2', 'second')
+      expect(events.filter(e => e.type === 'turn_sealed')).toContainEqual(expect.objectContaining({
+        userText: 'a', assistantText: 'late', recording: { playbackId: 1 },
+      }))
+    } finally { await manager.shutdownAll() }
+    expect(persisted).toEqual(['a/late', 'b/first\n\nsecond'])
+  })
+
+  it('pairs late Realtime transcripts by input id and checkpoints corrections on the original turn only', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    const sealed: Array<{ turnIndex?: number; userText: string; assistantText: string }> = []
+    const persisted: string[] = []
+    const { callId } = await manager.startSession({ sessionId: 'ordered-inputs' }, {
+      configSnapshot: createOpenAiLiveConfig(), connectWebSocket: ws.connectWebSocket,
+      readSessionMetadata: () => ({}),
+      sessionAgentBridge: {
+        delegateTask: vi.fn(), cancelTask: vi.fn(),
+        observeTranscript: (_, event) => { if (event.type === 'turn_sealed') sealed.push(event) },
+      },
+      persistTurn: async turn => { persisted.push(turn.userText + '/' + turn.assistantText); return true },
+    })
+    expect(callId).toBeTruthy()
+    const { serverSendJson: send } = ws.sockets[0]!
+    const speak = (id: string) => {
+      const offset = id === 'a' ? 0 : 100
+      manager.sendAudioChunk({ callId, pcmBase64: Buffer.alloc(4800).toString('base64'),
+        sampleRate: 24000, recordingEndMs: id === 'a' ? 1100 : 10100 })
+      send({ type: 'input_audio_buffer.speech_started', item_id: id, audio_start_ms: offset })
+      send({ type: 'input_audio_buffer.speech_stopped', item_id: id, audio_end_ms: offset + 100 })
+      send({ type: 'input_audio_buffer.committed', item_id: id })
+      send({ type: 'response.created', response: { id: 'response-' + id } })
+      send({ type: 'response.output_audio.delta', item_id: 'answer-' + id, delta: 'AAAAAA==' })
+      send({ type: 'response.output_audio_transcript.done', item_id: 'answer-' + id, transcript: 'answer ' + id })
+      send({ type: 'response.done', response: { id: 'response-' + id } })
+    }
+    const finish = (item_id: string, transcript: string) =>
+      send({ type: 'conversation.item.input_audio_transcription.completed', item_id, transcript })
+    try {
+      speak('a')
+      speak('b')
+      finish('b', 'second')
+      finish('a', 'first draft')
+      finish('a', 'first')
+      finish('a', 'first')
+      send({ type: 'input_audio_buffer.speech_started', item_id: 'c' })
+      finish('c', 'third')
+      send({ type: 'response.created', response: { id: 'response-c' } })
+      send({ type: 'response.output_audio_transcript.delta', item_id: 'answer-c', delta: 'ongoing reply' })
+      send({ type: 'response.output_audio_transcript.done', item_id: 'answer-b', transcript: 'corrected answer b' })
+      send({ type: 'response.output_audio_transcript.done', item_id: 'answer-b', transcript: 'corrected answer b' })
+      send({ type: 'response.output_audio_transcript.done', item_id: 'answer-c' })
+      send({ type: 'response.done', response: { id: 'response-c' } })
+      const first = { user: { startMs: 1000, endMs: 1100 }, playbackId: 1 }
+      const second = { user: { startMs: 10000, endMs: 10100 }, playbackId: 2 }
+      expect(sealed.slice(0, 4)).toMatchObject([second, first, first, second].map(recording => ({ recording })))
+      expect(sealed.map(t => [t.turnIndex, t.userText, t.assistantText])).toEqual([
+        [1, 'second', 'answer b'], [0, 'first draft', 'answer a'],
+        [0, 'first', 'answer a'], [1, 'second', 'corrected answer b'],
+        [2, 'third', 'ongoing reply'],
+      ])
+    } finally { await manager.shutdownAll() }
+    expect(persisted).toEqual(['first/answer a', 'second/corrected answer b', 'third/ongoing reply'])
+  })
+
+  it('persists OpenAI Realtime cache hit telemetry across multi-hop tools, interrupts, and connection resume without polluting sessionCacheUsage', async () => {
+    await withIsolatedVoiceDatabase('live-voice-openai-cache-usage-', async () => {
+      const session = createMainOwnedSession({ title: 'Realtime 缓存遥测测试', provisional: false })
+      const wsHarness = createAutoHandshakeWebSocketHarness()
+      const config = createOpenAiLiveConfig({ openaiModel: 'gpt-realtime-2.1', openaiVoice: 'marin' })
+      const manager = new LiveVoiceSessionManager()
+
+      const started = await manager.startSession(
+        { sessionId: session.id },
+        {
+          configSnapshot: config,
+          connectWebSocket: wsHarness.connectWebSocket,
+          readSessionMetadata: () => ({}),
+          sessionAgentBridge: {
+            recallHistory: () => [{ at: 1_700_000_000_000, role: 'user', text: '上次讨论了缓存' }],
+            delegateTask: async () => ({ ok: true, delivery: 'started', requestId: 'req-1' }),
+            cancelTask: async () => ({ ok: true, stopped: false }),
+          },
+        },
+      )
+      expect(started.ok).toBe(true)
+      const callId = started.callId!
+      const sock1 = wsHarness.sockets[0]!
+
+      // Turn 0, hop 1: tool-only response completes BEFORE user ASR transcript arrives
+      sock1.serverSendJson({ type: 'response.created', response: { id: 'resp_tool_1' } })
+      sock1.serverSendJson({
+        type: 'response.function_call_arguments.done',
+        call_id: 'fc_recall_1',
+        name: 'recall_session_history',
+        arguments: '{}',
+      })
+      sock1.serverSendJson({
+        type: 'response.done',
+        response: {
+          id: 'resp_tool_1',
+          status: 'completed',
+          usage: {
+            input_tokens: 1800,
+            output_tokens: 40,
+            total_tokens: 1840,
+            input_token_details: {
+              cached_tokens: 1200,
+              text_tokens: 1300,
+              audio_tokens: 500,
+              cached_tokens_details: { text_tokens: 1200, audio_tokens: 0 },
+            },
+            output_token_details: { text_tokens: 40, audio_tokens: 0 },
+          },
+        },
+      })
+
+      // Late user ASR transcript arrives, followed by hop 2 spoken response
+      sock1.serverSendJson({
+        type: 'conversation.item.input_audio_transcription.completed',
+        item_id: 'item_u0',
+        transcript: '帮我回忆一下上次说了什么',
+      })
+      await vi.waitFor(() => {
+        expect(sock1.sent.some((m) => m.type === 'response.create')).toBe(true)
+      })
+      sock1.serverSendJson({ type: 'response.created', response: { id: 'resp_speak_2' } })
+      sock1.serverSendJson({
+        type: 'response.output_audio_transcript.done',
+        item_id: 'item_a0',
+        transcript: '你上次讨论了缓存命中率。',
+      })
+      sock1.serverSendJson({
+        type: 'response.done',
+        response: {
+          id: 'resp_speak_2',
+          status: 'completed',
+          usage: {
+            input_tokens: 2100,
+            output_tokens: 95,
+            total_tokens: 2195,
+            input_token_details: {
+              cached_tokens: 1800,
+              text_tokens: 1550,
+              audio_tokens: 550,
+              cached_tokens_details: { text_tokens: 1300, audio_tokens: 500 },
+            },
+            output_token_details: { text_tokens: 25, audio_tokens: 70 },
+          },
+        },
+      })
+
+      // Turn 1: interrupted mid-speech; cancelled response.done arrives AFTER speech_started
+      sock1.serverSendJson({
+        type: 'conversation.item.input_audio_transcription.completed',
+        item_id: 'item_u1',
+        transcript: '再详细讲讲',
+      })
+      sock1.serverSendJson({ type: 'response.created', response: { id: 'resp_cancel_3' } })
+      sock1.serverSendJson({
+        type: 'response.output_audio_transcript.delta',
+        item_id: 'item_a1',
+        delta: '具体来说，文本和音频前缀——',
+      })
+      sock1.serverSendJson({ type: 'input_audio_buffer.speech_started' })
+      sock1.serverSendJson({
+        type: 'response.done',
+        response: {
+          id: 'resp_cancel_3',
+          status: 'cancelled',
+          usage: {
+            input_tokens: 2400,
+            output_tokens: 30,
+            total_tokens: 2430,
+            input_token_details: {
+              cached_tokens: 2100,
+              text_tokens: 1600,
+              audio_tokens: 800,
+              cached_tokens_details: { text_tokens: 1550, audio_tokens: 550 },
+            },
+            output_token_details: { text_tokens: 10, audio_tokens: 20 },
+          },
+        },
+      })
+
+      // Simulate duration-limit rollover onto connectionSequence = 2
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60 * 60_000)
+      try {
+        sock1.callbacks.closed(1000, 'Your session hit the maximum duration of 60 minutes.')
+      } finally { clock.mockRestore() }
+      await vi.waitFor(() => {
+        expect(wsHarness.sockets).toHaveLength(2)
+      })
+      const sock2 = wsHarness.sockets[1]!
+      await vi.waitFor(() => {
+        expect(sock2.sent.some((m) => m.type === 'conversation.item.create')).toBe(true)
+      })
+
+      // Turn 2 on resumed connection (connectionSequence = 2, cold cache miss)
+      sock2.serverSendJson({
+        type: 'conversation.item.input_audio_transcription.completed',
+        item_id: 'item_u2',
+        transcript: '换连接后还能听到吗？',
+      })
+      sock2.serverSendJson({ type: 'response.created', response: { id: 'resp_resumed_4' } })
+      sock2.serverSendJson({
+        type: 'response.output_audio_transcript.done',
+        item_id: 'item_a2',
+        transcript: '可以听到，已切到新连接。',
+      })
+      sock2.serverSendJson({
+        type: 'response.done',
+        response: {
+          id: 'resp_resumed_4',
+          status: 'completed',
+          usage: {
+            input_tokens: 1600,
+            output_tokens: 50,
+            total_tokens: 1650,
+            input_token_details: {
+              cached_tokens: 0,
+              text_tokens: 1400,
+              audio_tokens: 200,
+              cached_tokens_details: { text_tokens: 0, audio_tokens: 0 },
+            },
+            output_token_details: { text_tokens: 15, audio_tokens: 35 },
+          },
+        },
+      })
+
+      await manager.stopSession(callId)
+
+      const dbPage = getMessagePage({ sessionId: session.id, limit: 20 })
+      expect(dbPage.messages).toHaveLength(6)
+
+      // User rows never duplicate turn usage
+      for (const userRow of dbPage.messages.filter((m) => m.role === 'user')) {
+        expect(readStoredLiveVoiceTurnMetadata(userRow.metadata)?.usage).toBeUndefined()
+      }
+
+      const projected = projectRendererMessagePage(session.id, dbPage)
+      const assistantMetas = projected.messages
+        .filter((m) => m.role === 'assistant')
+        .map((m) => m.meta?.[LIVE_VOICE_CALL_TURN_METADATA_KEY] as Record<string, unknown>)
+
+      expect(assistantMetas).toHaveLength(3)
+      expect(assistantMetas[0]?.usage).toEqual({
+        inputTokens: 3900,
+        outputTokens: 135,
+        totalTokens: 4035,
+        cachedInputTokens: 3000,
+        cacheMeasuredInputTokens: 3900,
+        inputModalities: { text: 2850, audio: 1050 },
+        cachedInputModalities: { text: 2500, audio: 500 },
+        outputModalities: { text: 65, audio: 70 },
+        responses: [
+          expect.objectContaining({
+            responseSequence: 1,
+            connectionSequence: 1,
+            responseId: 'resp_tool_1',
+            status: 'completed',
+            inputTokens: 1800,
+            cachedInputTokens: 1200,
+          }),
+          expect.objectContaining({
+            responseSequence: 2,
+            connectionSequence: 1,
+            responseId: 'resp_speak_2',
+            status: 'completed',
+            inputTokens: 2100,
+            cachedInputTokens: 1800,
+          }),
+        ],
+      })
+
+      expect(assistantMetas[1]?.usage).toEqual({
+        inputTokens: 2400,
+        outputTokens: 30,
+        totalTokens: 2430,
+        cachedInputTokens: 2100,
+        cacheMeasuredInputTokens: 2400,
+        inputModalities: { text: 1600, audio: 800 },
+        cachedInputModalities: { text: 1550, audio: 550 },
+        outputModalities: { text: 10, audio: 20 },
+        responses: [
+          expect.objectContaining({
+            responseSequence: 3,
+            connectionSequence: 1,
+            responseId: 'resp_cancel_3',
+            status: 'cancelled',
+          }),
+        ],
+      })
+
+      expect(assistantMetas[2]?.usage).toMatchObject({
+        inputTokens: 1600,
+        cachedInputTokens: 0,
+        cacheMeasuredInputTokens: 1600,
+        responses: [
+          expect.objectContaining({
+            responseSequence: 4,
+            connectionSequence: 2,
+            responseId: 'resp_resumed_4',
+            cachedInputTokens: 0,
+          }),
+        ],
+      })
+
+      // Main text-agent sessionCacheUsage remains untouched
+      expect(readSessionCacheUsageInDatabase(getDb(), { sessionId: session.id })).toMatchObject({
+        cachedInputTokens: null,
+        cacheMeasuredInputTokens: null,
+        hasAssistantMessage: true,
+      })
+    })
+  })
+
+  it('persists Google Gemini Live usageMetadata across progressive snapshots and trailing standalone usage frames', async () => {
+    await withIsolatedVoiceDatabase('live-voice-google-cache-usage-', async () => {
+      const session = createMainOwnedSession({ title: 'Gemini Live 缓存遥测测试', provisional: false })
+      const wsHarness = createAutoHandshakeWebSocketHarness()
+      const config = createGoogleLiveConfig({ googleModel: 'gemini-3.8-live' })
+      const manager = new LiveVoiceSessionManager()
+
+      const started = await manager.startSession(
+        { sessionId: session.id },
+        {
+          configSnapshot: config,
+          connectWebSocket: wsHarness.connectWebSocket,
+          readSessionMetadata: () => ({}),
+        },
+      )
+      expect(started.ok).toBe(true)
+      const callId = started.callId!
+      const sock = wsHarness.sockets[0]!
+
+      // Turn 0: progressive usageMetadata in the same generation is replaced by final snapshot
+      sock.serverSendJson({
+        serverContent: {
+          inputTranscription: { text: '第一轮测试' },
+          outputTranscription: { text: '收到第一轮' },
+        },
+        usageMetadata: {
+          promptTokenCount: 1000,
+          cachedContentTokenCount: 600,
+          responseTokenCount: 10,
+          totalTokenCount: 1010,
+        },
+      })
+      sock.serverSendJson({
+        serverContent: {
+          outputTranscription: { text: '，缓存正常。' },
+          turnComplete: true,
+        },
+        usageMetadata: {
+          promptTokenCount: 1000,
+          cachedContentTokenCount: 600,
+          responseTokenCount: 35,
+          thoughtsTokenCount: 15,
+          totalTokenCount: 1050,
+          promptTokensDetails: [
+            { modality: 'TEXT', tokenCount: 700 },
+            { modality: 'AUDIO', tokenCount: 300 },
+          ],
+          cacheTokensDetails: [{ modality: 'TEXT', tokenCount: 600 }],
+          responseTokensDetails: [{ modality: 'AUDIO', tokenCount: 35 }],
+        },
+      })
+
+      // Turn 1: turnComplete arrives first, followed by a standalone trailing usage_metadata frame
+      sock.serverSendJson({
+        serverContent: {
+          inputTranscription: { text: '第二轮测试' },
+          outputTranscription: { text: '第二轮命中更高了。' },
+          turnComplete: true,
+        },
+      })
+      sock.serverSendJson({
+        usage_metadata: {
+          prompt_token_count: 1400,
+          cached_content_token_count: 1000,
+          response_token_count: 40,
+          total_token_count: 1440,
+          prompt_tokens_details: [
+            { modality: 'TEXT', token_count: 750 },
+            { modality: 'AUDIO', token_count: 650 },
+          ],
+          cache_tokens_details: [
+            { modality: 'TEXT', token_count: 700 },
+            { modality: 'AUDIO', token_count: 300 },
+          ],
+        },
+      })
+
+      await manager.stopSession(callId)
+
+      const dbPage = getMessagePage({ sessionId: session.id, limit: 10 })
+      const projected = projectRendererMessagePage(session.id, dbPage)
+      const assistantMetas = projected.messages
+        .filter((m) => m.role === 'assistant')
+        .map((m) => m.meta?.[LIVE_VOICE_CALL_TURN_METADATA_KEY] as Record<string, unknown>)
+
+      expect(assistantMetas).toHaveLength(2)
+      expect(assistantMetas[0]?.usage).toEqual({
+        inputTokens: 1000,
+        outputTokens: 35,
+        totalTokens: 1050,
+        cachedInputTokens: 600,
+        cacheMeasuredInputTokens: 1000,
+        reasoningTokens: 15,
+        inputModalities: { text: 700, audio: 300 },
+        cachedInputModalities: { text: 600 },
+        outputModalities: { audio: 35 },
+        responses: [
+          expect.objectContaining({
+            responseSequence: 1,
+            connectionSequence: 1,
+            inputTokens: 1000,
+            cachedInputTokens: 600,
+            outputTokens: 35,
+            reasoningTokens: 15,
+          }),
+        ],
+      })
+      expect(assistantMetas[1]?.usage).toEqual({
+        inputTokens: 1400,
+        outputTokens: 40,
+        totalTokens: 1440,
+        cachedInputTokens: 1000,
+        cacheMeasuredInputTokens: 1400,
+        inputModalities: { text: 750, audio: 650 },
+        cachedInputModalities: { text: 700, audio: 300 },
+        responses: [
+          expect.objectContaining({
+            responseSequence: 2,
+            connectionSequence: 1,
+            inputTokens: 1400,
+            cachedInputTokens: 1000,
+            outputTokens: 40,
+          }),
+        ],
+      })
+    })
   })
 })

@@ -316,13 +316,15 @@ describe('official provider model discovery', () => {
       data: [
         { id: 'muse-spark-1.3-contributor' }, { id: 'muse-ember-1.1' },
         { id: 'muse-spark-1.3', context_window: 131072, max_output_tokens: 16384 },
+        { id: 'muse-image-2.0' }, { id: 'muse-video-2.0' }, { id: 'muse-realtime-voice-1.0' },
         { id: 'muse-image-1.0' }, { id: 'muse-voice-transcribe-1.0' }, { id: 'sam-3.1' }, { id: 'muse-spark-2.0' },
       ],
     }))
     vi.stubGlobal('fetch', museTransport)
     const muse = await createOfflineModelFetcher().fetchProviderCatalog('meta_muse', { apiKey: 'fixture', includeModalities: true })
     expect(catalogRequestUrl(museTransport.mock.calls[0][0]).href).toBe('https://api.meta.ai/v1/models')
-    expect(muse.map(model => model.id)).toEqual(['muse-ember-1.1', 'muse-spark-1.3', 'muse-spark-2.0'])
+    expect(muse.map(model => model.id)).toEqual(['muse-ember-1.1', 'muse-spark-1.3', 'muse-image-2.0', 'muse-video-2.0', 'muse-realtime-voice-1.0', 'muse-spark-2.0'])
+    expect(muse.slice(2, 5).map(row => row.capabilities)).toEqual([['image', 'image-edit'], ['video'], ['live']])
     expect(muse[0]).toMatchObject({ provider: 'meta_muse', supportsThinking: true, inputModalities: ['text', 'image'], contextWindowOptions: { defaultTokens: 1048576 } })
     expect(muse[1]).toMatchObject({ maxOutputTokens: 16384, contextWindowOptions: { defaultTokens: 131072 } })
     expect(muse[2]).not.toHaveProperty('contextWindow')
@@ -633,7 +635,10 @@ describe('Google Vertex catalog projection and model catalog request lifetime', 
       contextWindowStatus: 'known',
       contextWindowSource: 'provider_catalog',
     })
-    expect(pro31).toMatchObject({ displayName: 'Gemini 3.1 Pro Preview', advertisedContextWindow: 1_048_576, maxOutputTokens: 65_536, contextWindowStatus: 'known' })
+    expect(pro31).toMatchObject({
+      displayName: 'Gemini 3.1 Pro Preview', advertisedContextWindow: 200_000, maxOutputTokens: 65_536, contextWindowStatus: 'known',
+      contextWindowOptions: { defaultTokens: 1_048_576, maximumTokens: 1_048_576, longContextThresholdTokens: 200_000 },
+    })
     expect(transcribe).toMatchObject({ contextWindowStatus: 'unknown' })
     expect(transcribe).not.toHaveProperty('contextWindow')
     expect(tts).not.toHaveProperty('catalogSource')

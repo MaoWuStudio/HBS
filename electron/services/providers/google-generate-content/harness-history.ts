@@ -11,11 +11,13 @@ import {
   type JsonObject,
 } from '@hongbaoshu/harness-core'
 import { isGoogleNonThinkingLegacyModel } from '@shared/providers/capabilities/google'
+import { geminiImageLevel } from '@shared/runtime/context/providerImagePolicy'
 import { isProviderToolWireName } from '@shared/providers/providerToolProtocol'
 import { verifiedImageDigest } from '../assets/verified-image-digest'
 import { isRuntimePromptImageMediaType, parseRuntimePromptImage } from '@shared/runtime/context/runtimePromptImage'
 import { projectHarnessSystemInstructionText } from '../protocol/harness-model-primitives'
 import { type ProviderContinuationScope } from '../protocol/provider-continuation'
+import { canonicalYoutubeUrl } from '@shared/tools/mediaRead'
 import { isAllowedRemoteGeminiFileUri, projectGoogleHarnessFilePart } from './file-media'
 import { googleWireImageSources, isGoogleBase64Image } from './image-upload'
 import { readGoogleContinuation, readGoogleInteractionsContinuationAsParts, SKIP_THOUGHT_SIGNATURE_VALIDATOR } from './continuation'
@@ -97,11 +99,8 @@ function projectGeminiMediaResolution(
   detail: HarnessImagePart['detail'],
   supportsPerPartResolution: boolean,
 ): GeminiMediaResolution | undefined {
-  if (!supportsPerPartResolution) return undefined
-  if (detail === 'low') return Object.freeze({ level: 'MEDIA_RESOLUTION_LOW' as const })
-  if (detail === 'high') return Object.freeze({ level: 'MEDIA_RESOLUTION_HIGH' as const })
-  if (detail === 'original') return Object.freeze({ level: 'MEDIA_RESOLUTION_ULTRA_HIGH' as const })
-  return undefined
+  const level = supportsPerPartResolution ? geminiImageLevel(detail) : undefined
+  return level ? Object.freeze({ level }) : undefined
 }
 
 export interface GooglePartProjectionOptions {
@@ -114,7 +113,7 @@ export interface GooglePartProjectionOptions {
 function projectGoogleImagePart(part: HarnessImagePart, path: string, options: GooglePartProjectionOptions): GeminiPart {
   const resolution = projectGeminiMediaResolution(part.detail, options.supportsPerPartResolution)
   const fields = resolution ? { mediaResolution: resolution } : {}
-  if (part.source.type === 'url' && isAllowedRemoteGeminiFileUri(part.source.url, options.isVertex)) {
+  if (part.source.type === 'url' && !canonicalYoutubeUrl(part.source.url) && isAllowedRemoteGeminiFileUri(part.source.url, options.isVertex)) {
     if (!isRuntimePromptImageMediaType(part.source.mediaType)) integrationError(path, 'remote image requires a supported image MIME type.')
     return { fileData: { fileUri: part.source.url.trim(), mimeType: part.source.mediaType }, ...fields }
   }

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import {
-  isGeminiTranscribe1Model, supportsVertexTranscribe1,
+  isGeminiTranscribe1Model, supportsLiveVideoInput, supportsVertexTranscribe1,
   type DiscoveredModalityCatalogDto, type DiscoveredModalityChannelCatalogDto,
   type DiscoveredModalityModelDto, type ModalityCapabilityKind,
 } from '@shared/contracts/modalityRouting'
+import { isMetaResponsesModel, isOfficialMetaEndpoint } from '@shared/providers/capabilities/meta'
 import { automaticModalityModels } from '@shared/providers/modelDefaults'
 import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
 import { loadConfig, type AppConfig } from '../../config/config-store'
@@ -14,7 +15,7 @@ import { providerAdmission } from './model-admission'
 import { executableSources, readModelDirectory } from './model-directory'
 
 const labels = new Map([
-  ['google-vertex', 'Google Vertex AI'], ['google', 'Google Gemini'], ['deepseek', 'DeepSeek'], ['openai', 'OpenAI'],
+  ['google-vertex', 'Google Vertex AI'], ['google', 'Google Gemini'], ['deepseek', 'DeepSeek'], ['openai', 'OpenAI'], ['meta_muse', 'Meta Muse'],
 ])
 const skip = new Set(['anthropic', 'openai-codex', 'claude_code', 'codex', 'grok_build'])
 
@@ -35,7 +36,8 @@ export async function discoverModalityCatalog(options: {
     const valid = pool.filter(source => !config.providerApiKeyStoreUnavailable || source.config.keyless)
     if (!valid.length && !labels.has(channelId)) return null
     if (options.force && catalog && valid.length) await catalog.read(channelId, sources, { force: true })
-    const flags = channelFeatures(channelId, valid[0]?.config.baseUrl)
+    const muse = channelId === 'meta_muse' && valid.find(source => isOfficialMetaEndpoint(source.config.baseUrl))
+    const flags = channelFeatures(channelId, muse ? muse.config.baseUrl : valid[0]?.config.baseUrl)
     const disabled = settings?.modelPolicy?.disabled === true
     const excludeTranscribe = channelId === 'google-vertex' && !valid.some(s => supportsVertexTranscribe1(s.config.baseUrl))
     const presets = automaticModalityModels.get(channelId)
@@ -44,14 +46,19 @@ export async function discoverModalityCatalog(options: {
       if (!admission || excludeTranscribe && isGeminiTranscribe1Model(preset)) return []
       const target = admission.resolve(kind, preset)
       if (!admission.decide(target, kind).automatic) return []
-      if (kind === 'live' && channelId === 'openai' && presets?.some(([operation, id]) =>
+      if (kind === 'live' && channelId === 'openai' && !supportsLiveVideoInput(channelId, target) && presets?.some(([operation, id]) =>
         operation === 'stt' && !admission.decide(admission.resolve('stt', id), 'stt').automatic)) return []
       return [[preset, target]]
     }))
     const models: DiscoveredModalityModelDto[] = []
+    const metaResponsesModels: { id: string; label: string }[] = []
     if (valid.length && !disabled) {
       for (const item of readModelDirectory(config, channelId)) {
         if (!item.visible) continue
+        if (channelId === 'meta_muse' && flags.supportsLiveVoice && item.available
+          && item.capabilities.includes('chat') && isMetaResponsesModel(item.model)) {
+          metaResponsesModels.push({ id: item.model, label: item.label })
+        }
         const capabilities = item.capabilities.filter((kind): kind is ModalityCapabilityKind =>
           kind === 'stt' || kind === 'tts' || kind === 'live' || kind === 'image' || kind === 'video' || kind === 'model3d')
         if (capabilities.length) models.push({ id: item.model, label: item.label, capabilities })
@@ -72,10 +79,11 @@ export async function discoverModalityCatalog(options: {
         supportsSpeechToText: false, supportsStreamingStt: false, supportsTextToSpeech: false, supportsLiveVoice: false,
       }
     }
-    const providerFamily = channelId === 'volcengine' ? 'volcengine' : channelId === 'google' || channelId === 'google-vertex' ? 'google'
+    const providerFamily = channelId === 'meta_muse' ? 'meta_muse' : channelId === 'volcengine' ? 'volcengine' : channelId === 'google' || channelId === 'google-vertex' ? 'google'
       : channelId === 'deepseek' ? 'deepseek' : channelId === 'tencent_hunyuan' ? 'tencent_hunyuan' : 'openai'
     return {
       ...flags, channelId, local, providerFamily, governed: !!settings, disabled, models,
+      ...(metaResponsesModels.length && { metaResponsesModels }),
       ...(presets && { automaticTargets, automaticDefaults: Object.values(automaticTargets) }),
       acceptsVideoModelId: valid.length > 0 && !disabled && flags.supportsVideoGeneration,
       supportsVideoGeneration: flags.supportsVideoGeneration && models.some(item => item.capabilities.includes('video')),

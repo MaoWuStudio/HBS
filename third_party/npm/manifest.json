@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "generator": "scripts/generate-third-party-notices.mjs",
-  "packageLockSha256": "71e301a71ada26ae2bdce372135314477ac494e0c825ab0b797a6705de6d096f",
+  "packageLockSha256": "8f240cf438310d54038bcf3976be18bc53f22a3457421c55740c97bd4aad7937",
   "supplementalManifestSha256": "2c1789194be4c6e626f0d93e09ce444530dfedb96f9e2d30b63185d714c5ad64",
   "scope": "Installed non-dev package-lock entries; HBS workspaces excluded. Nested legal files include dist; nested node_modules and .git are excluded. All selected files are retained in full. Unresolved items describe collection/provenance gaps, not full compliance status. This is not complete license clearance, source delivery, or a list of final packaged modules.",
   "summary": {
-    "installedPackages": 449,
-    "collectedFiles": 505,
-    "collectedBytes": 1068905,
+    "installedPackages": 443,
+    "collectedFiles": 500,
+    "collectedBytes": 1070553,
     "supplementedPackages": 8,
     "packagesWithUnresolvedItems": 0,
     "notInstalledPackages": 61
@@ -41,11 +41,11 @@
     },
     {
       "name": "@anthropic-ai/sdk",
-      "version": "1.22.0",
+      "version": "1.24.0",
       "lockPath": "node_modules/@anthropic-ai/sdk",
-      "lockVersion": "1.22.0",
-      "resolved": "https://registry.npmjs.org/@anthropic-ai/sdk/-/sdk-1.22.0.tgz",
-      "integrity": "sha512-tZtRGKEw0dNh9OSwvsAwwZ18QYmSLfHQEDc4sTWfqpe0LfU5Qk2MUj7FvO9zFA5n+XigfpZOLvy0+44Mobxj5g==",
+      "lockVersion": "1.24.0",
+      "resolved": "https://registry.npmjs.org/@anthropic-ai/sdk/-/sdk-1.24.0.tgz",
+      "integrity": "sha512-FvU0d+67HEz7d/66DA10xmhW6Qi8krvlVvGPv6tdWQ+RZKmXRh6pcWAwo/eb+SwpWTiaXtdznoR9FcPC9DWILw==",
       "repository": "github:anthropics/anthropic-sdk-typescript",
       "homepage": null,
       "license": "Apache-2.0",
@@ -1151,11 +1151,11 @@
     },
     {
       "name": "@modelcontextprotocol/client",
-      "version": "2.5.0",
+      "version": "2.6.0",
       "lockPath": "node_modules/@modelcontextprotocol/client",
-      "lockVersion": "2.5.0",
-      "resolved": "https://registry.npmjs.org/@modelcontextprotocol/client/-/client-2.5.0.tgz",
-      "integrity": "sha512-timRBD/kfCcYsLoo8IVonaNJmMx5HHBe74gpdCqShZwykkW9XyhUXbvO6M6Fq1KYrs3bOnJ8VKw36hji8lSscQ==",
+      "lockVersion": "2.6.0",
+      "resolved": "https://registry.npmjs.org/@modelcontextprotocol/client/-/client-2.6.0.tgz",
+      "integrity": "sha512-I7lOxh0EitQQ8NkzuA7uQ5iF2adnJerxi0TVoLm5ARl7SnlrzpxeO6oH5QjedITWgndGT/j1gJJeUDLbqPOY3A==",
       "repository": {
         "type": "git",
         "url": "git+https://github.com/modelcontextprotocol/typescript-sdk.git"
@@ -1200,11 +1200,11 @@
     },
     {
       "name": "@modelcontextprotocol/core",
-      "version": "2.5.0",
+      "version": "2.6.0",
       "lockPath": "node_modules/@modelcontextprotocol/core",
-      "lockVersion": "2.5.0",
-      "resolved": "https://registry.npmjs.org/@modelcontextprotocol/core/-/core-2.5.0.tgz",
-      "integrity": "sha512-rnEcZtyZm/TLb0jmeeHpq4vRGFqUWjwx/6Jrlp3Bd41xAIDD6V27h8E+551bI6NjRIBybN74dUA5rWdKlKeD4A==",
+      "lockVersion": "2.6.0",
+      "resolved": "https://registry.npmjs.org/@modelcontextprotocol/core/-/core-2.6.0.tgz",
+      "integrity": "sha512-FQ6rdYfD52Nn+wQCUYi+QpHNvFfiBobEcWyUYsWCo4gbmwHoaDwaTTjRQccRW7d4MtfQgdG1JlNlkGh5OzR5bA==",
       "repository": {
         "type": "git",
         "url": "git+https://github.com/modelcontextprotocol/typescript-sdk.git"
@@ -5010,11 +5010,11 @@
     },
     {
       "name": "dompurify",
-      "version": "3.5.0",
+      "version": "3.5.2",
       "lockPath": "node_modules/dompurify",
-      "lockVersion": "3.5.0",
-      "resolved": "https://registry.npmjs.org/dompurify/-/dompurify-3.5.0.tgz",
-      "integrity": "sha512-LYC0ZkE8P1V42JsRYTwMdme/2ET8SpOc5AA2eOFjP/IadvRd2fwiT4TVz5vkfy0XUx12aS2UaRkTnfVPNOv9vw==",
+      "lockVersion": "3.5.2",
+      "resolved": "https://registry.npmjs.org/dompurify/-/dompurify-3.5.2.tgz",
+      "integrity": "sha512-RvrJuC66vrhoj+qX7KJCM8b4831WYkav0NakRZhnAT283CIBYTfl87wAkqO6r9OPKJDoaNcMexNQRIDW94azOg==",
       "repository": {
         "type": "git",
         "url": "git://github.com/cure53/DOMPurify.git"
@@ -5221,11 +5221,11 @@
     },
     {
       "name": "es-toolkit",
-      "version": "1.53.0",
+      "version": "1.54.0",
       "lockPath": "node_modules/es-toolkit",
-      "lockVersion": "1.53.0",
-      "resolved": "https://registry.npmjs.org/es-toolkit/-/es-toolkit-1.53.0.tgz",
-      "integrity": "sha512-3+AYXp9fmJ/UhHBMYj2/U+RaUouMD90SzoItyDOB2Za7W6dB7fQApFGnZPl2MF6K8/Tv1koh1JyirSx/kju6Pw==",
+      "lockVersion": "1.54.0",
+      "resolved": "https://registry.npmjs.org/es-toolkit/-/es-toolkit-1.54.0.tgz",
+      "integrity": "sha512-FJGi3boRWj37yPXkjLxSJnz0NZoDrBZbmWFz1EBu4bi57oeiOubUrucPwm4TEF4z5G4RIfD28utqMrXa/evTNQ==",
       "repository": {
         "type": "git",
         "url": "https://github.com/toss/es-toolkit.git"
@@ -5534,11 +5534,11 @@
     },
     {
       "name": "fflate",
-      "version": "0.8.3",
+      "version": "0.8.4",
       "lockPath": "node_modules/fflate",
-      "lockVersion": "0.8.3",
-      "resolved": "https://registry.npmjs.org/fflate/-/fflate-0.8.3.tgz",
-      "integrity": "sha512-tbZNuJrLwGUp3zshBtdy4W+ORxZuIh8a5ilyIEQDC5rY1f3U20JMry0Ll3WBzU58EZKsEuJFXhb5gwv8CsPvgA==",
+      "lockVersion": "0.8.4",
+      "resolved": "https://registry.npmjs.org/fflate/-/fflate-0.8.4.tgz",
+      "integrity": "sha512-31zLjOeUJqsPvFbeH42HtJbWsD1yuoqmx8qkBr34rC7FbWbN8R8wdFydoXLcT2zM+LjOdXZxUQ6e7lcub5vuoQ==",
       "repository": "https://github.com/101arrowz/fflate",
       "homepage": "https://101arrowz.github.io/fflate",
       "license": "MIT",
@@ -5837,11 +5837,11 @@
     },
     {
       "name": "hast-util-from-html",
-      "version": "2.0.3",
+      "version": "2.1.0",
       "lockPath": "node_modules/hast-util-from-html",
-      "lockVersion": "2.0.3",
-      "resolved": "https://registry.npmjs.org/hast-util-from-html/-/hast-util-from-html-2.0.3.tgz",
-      "integrity": "sha512-CUSRHXyKjzHov8yKsQjGOElXy/3EKpyX56ELnkHH34vDVw1N1XSQ1ZcAvTyAPtGqLTuKP/uxM+aLkSPqF/EtMw==",
+      "lockVersion": "2.1.0",
+      "resolved": "https://registry.npmjs.org/hast-util-from-html/-/hast-util-from-html-2.1.0.tgz",
+      "integrity": "sha512-873p9AuH93gBnATbH8rU3YvjTKxyrIeWd/M9tiLMzn3G82Os0xhQurctfnbYUSrDXoyjbJGpJ2qmTpefMw7ZaQ==",
       "repository": "syntax-tree/hast-util-from-html",
       "homepage": null,
       "license": "MIT",
@@ -5851,8 +5851,8 @@
         {
           "path": "license",
           "kind": "legal",
-          "bytes": 1099,
-          "sha256": "e620971c29d750df627f71f4e629618ef8fcbbea134ab95b344fc0c1a757cad1",
+          "bytes": 1094,
+          "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
           "utf8": true
         }
       ],
@@ -5876,58 +5876,6 @@
           "kind": "legal",
           "bytes": 1101,
           "sha256": "fb5678944a6345b1d30a8fe006aef2be2f6bb1c22431a7cc92674fb0944a7578",
-          "utf8": true
-        }
-      ],
-      "unresolved": []
-    },
-    {
-      "name": "entities",
-      "version": "6.0.1",
-      "lockPath": "node_modules/hast-util-from-html/node_modules/entities",
-      "lockVersion": "6.0.1",
-      "resolved": "https://registry.npmjs.org/entities/-/entities-6.0.1.tgz",
-      "integrity": "sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==",
-      "repository": {
-        "type": "git",
-        "url": "git://github.com/fb55/entities.git"
-      },
-      "homepage": null,
-      "license": "BSD-2-Clause",
-      "lockfileLicense": "BSD-2-Clause",
-      "legacyLicenses": null,
-      "files": [
-        {
-          "path": "LICENSE",
-          "kind": "legal",
-          "bytes": 1260,
-          "sha256": "cb992345949ccd6e8394b2cd6c465f7b897c864f845937dbf64e8997f389e164",
-          "utf8": true
-        }
-      ],
-      "unresolved": []
-    },
-    {
-      "name": "parse5",
-      "version": "7.3.0",
-      "lockPath": "node_modules/hast-util-from-html/node_modules/parse5",
-      "lockVersion": "7.3.0",
-      "resolved": "https://registry.npmjs.org/parse5/-/parse5-7.3.0.tgz",
-      "integrity": "sha512-IInvU7fabl34qmi9gY8XOVxhYyMyuH2xUNpb2q8/Y+7552KlejkRvqvD19nMoUW/uQGGbqNpA6Tufu5FL5BZgw==",
-      "repository": {
-        "type": "git",
-        "url": "git://github.com/inikulin/parse5.git"
-      },
-      "homepage": "https://parse5.js.org",
-      "license": "MIT",
-      "lockfileLicense": "MIT",
-      "legacyLicenses": null,
-      "files": [
-        {
-          "path": "LICENSE",
-          "kind": "legal",
-          "bytes": 1109,
-          "sha256": "8c535800331e1e4439835555b3f9edc7fe9dee2fab0d8bbbd5a982e8b8343d4d",
           "utf8": true
         }
       ],
@@ -6004,11 +5952,11 @@
     },
     {
       "name": "hast-util-raw",
-      "version": "9.1.0",
+      "version": "9.2.2",
       "lockPath": "node_modules/hast-util-raw",
-      "lockVersion": "9.1.0",
-      "resolved": "https://registry.npmjs.org/hast-util-raw/-/hast-util-raw-9.1.0.tgz",
-      "integrity": "sha512-Y8/SBAHkZGoNkpzqqfCldijcuUKh7/su31kEBp67cFY09Wy0mTRgtsLYsiIxMJxlu0f6AA5SUTbDR8K0rxnbUw==",
+      "lockVersion": "9.2.2",
+      "resolved": "https://registry.npmjs.org/hast-util-raw/-/hast-util-raw-9.2.2.tgz",
+      "integrity": "sha512-JAT3l8Hv/HxrKo/6IyR5kz/5HYgrBHgT7NNTqFEQS+zngD8qVprN746bvWw2CdfIArPQBqJzCxMuJ5W7uCNd/g==",
       "repository": "syntax-tree/hast-util-raw",
       "homepage": null,
       "license": "MIT",
@@ -6020,58 +5968,6 @@
           "kind": "legal",
           "bytes": 1094,
           "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-          "utf8": true
-        }
-      ],
-      "unresolved": []
-    },
-    {
-      "name": "entities",
-      "version": "6.0.1",
-      "lockPath": "node_modules/hast-util-raw/node_modules/entities",
-      "lockVersion": "6.0.1",
-      "resolved": "https://registry.npmjs.org/entities/-/entities-6.0.1.tgz",
-      "integrity": "sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==",
-      "repository": {
-        "type": "git",
-        "url": "git://github.com/fb55/entities.git"
-      },
-      "homepage": null,
-      "license": "BSD-2-Clause",
-      "lockfileLicense": "BSD-2-Clause",
-      "legacyLicenses": null,
-      "files": [
-        {
-          "path": "LICENSE",
-          "kind": "legal",
-          "bytes": 1260,
-          "sha256": "cb992345949ccd6e8394b2cd6c465f7b897c864f845937dbf64e8997f389e164",
-          "utf8": true
-        }
-      ],
-      "unresolved": []
-    },
-    {
-      "name": "parse5",
-      "version": "7.3.0",
-      "lockPath": "node_modules/hast-util-raw/node_modules/parse5",
-      "lockVersion": "7.3.0",
-      "resolved": "https://registry.npmjs.org/parse5/-/parse5-7.3.0.tgz",
-      "integrity": "sha512-IInvU7fabl34qmi9gY8XOVxhYyMyuH2xUNpb2q8/Y+7552KlejkRvqvD19nMoUW/uQGGbqNpA6Tufu5FL5BZgw==",
-      "repository": {
-        "type": "git",
-        "url": "git://github.com/inikulin/parse5.git"
-      },
-      "homepage": "https://parse5.js.org",
-      "license": "MIT",
-      "lockfileLicense": "MIT",
-      "legacyLicenses": null,
-      "files": [
-        {
-          "path": "LICENSE",
-          "kind": "legal",
-          "bytes": 1109,
-          "sha256": "8c535800331e1e4439835555b3f9edc7fe9dee2fab0d8bbbd5a982e8b8343d4d",
           "utf8": true
         }
       ],
@@ -6991,29 +6887,6 @@
       "unresolved": []
     },
     {
-      "name": "lodash.isequal",
-      "version": "4.5.0",
-      "lockPath": "node_modules/lodash.isequal",
-      "lockVersion": "4.5.0",
-      "resolved": "https://registry.npmjs.org/lodash.isequal/-/lodash.isequal-4.5.0.tgz",
-      "integrity": "sha512-pDo3lu8Jhfjqls6GkMgpahsF9kCyayhgykjyLMNFTKWrpVdAQtYyB4muAMWozBB4ig/dtWAmsMxLEI8wuz+DYQ==",
-      "repository": "lodash/lodash",
-      "homepage": "https://lodash.com/",
-      "license": "MIT",
-      "lockfileLicense": "MIT",
-      "legacyLicenses": null,
-      "files": [
-        {
-          "path": "LICENSE",
-          "kind": "legal",
-          "bytes": 1950,
-          "sha256": "e159c6d48c989185448658f276375bfb2300362ec6d4ae5525a2d49c4bcb947d",
-          "utf8": true
-        }
-      ],
-      "unresolved": []
-    },
-    {
       "name": "longest-streak",
       "version": "3.1.0",
       "lockPath": "node_modules/longest-streak",
@@ -7128,11 +7001,11 @@
     },
     {
       "name": "mammoth",
-      "version": "1.13.0",
+      "version": "1.13.1",
       "lockPath": "node_modules/mammoth",
-      "lockVersion": "1.13.0",
-      "resolved": "https://registry.npmjs.org/mammoth/-/mammoth-1.13.0.tgz",
-      "integrity": "sha512-2cawcYFcP7ISfXbBcL9lmVgTNWo88v/52ND1gnywHtVT/pX0//puPnf0iMPV9ZgmuvNOE+zkIhDgZ9M2c2dDDg==",
+      "lockVersion": "1.13.1",
+      "resolved": "https://registry.npmjs.org/mammoth/-/mammoth-1.13.1.tgz",
+      "integrity": "sha512-DfEUYgI3VP4nJtY8zcW+0+u1yHC2lthlfLYVPDQHQhISwGIqHZiBqIvdMBNOslADb0PHipJG7IvhFe6snZlAuw==",
       "repository": {
         "type": "git",
         "url": "https://github.com/mwilliamson/mammoth.js.git"
@@ -7687,11 +7560,11 @@
     },
     {
       "name": "mermaid",
-      "version": "12.4.0",
+      "version": "12.4.1",
       "lockPath": "node_modules/mermaid",
-      "lockVersion": "12.4.0",
-      "resolved": "https://registry.npmjs.org/mermaid/-/mermaid-12.4.0.tgz",
-      "integrity": "sha512-j2gvsGUFeS/53WdYLl9H5G2YtMZX9G/PlCvV3E5Pf4j5XSnK19DwazU6wki7OTcKeYKed7+qujRDLhy8NV2zBg==",
+      "lockVersion": "12.4.1",
+      "resolved": "https://registry.npmjs.org/mermaid/-/mermaid-12.4.1.tgz",
+      "integrity": "sha512-8uCLCSeow+N6CrNzAB54lbNFipC1DOPXZeOTeSlfvJaNUohg0A9eebmJNxs4Ik/OyEDqmF2thvyCzkwkmNnTtg==",
       "repository": {
         "type": "git",
         "url": "https://github.com/mermaid-js/mermaid"
@@ -8701,11 +8574,11 @@
     },
     {
       "name": "openai",
-      "version": "7.74.0",
+      "version": "7.80.0",
       "lockPath": "node_modules/openai",
-      "lockVersion": "7.74.0",
-      "resolved": "https://registry.npmjs.org/openai/-/openai-7.74.0.tgz",
-      "integrity": "sha512-oXCaHYpjeG8YjWS6IwO885iX3895x+b7Dfbo2McTyuhMVjPJVvhy8ptjk3jlVYjRE8Pw6Z19UoDhtLfimzrQww==",
+      "lockVersion": "7.80.0",
+      "resolved": "https://registry.npmjs.org/openai/-/openai-7.80.0.tgz",
+      "integrity": "sha512-rC8hHxlGzmoMkXXA9W+2yGTvUev4tc4BxdFJA5y7Lv0PSP3r/4Smdok/acY2qD9W4kGMjteNaQzBIDHxLBkuUg==",
       "repository": "github:openai/openai-node",
       "homepage": null,
       "license": "Apache-2.0",
@@ -9767,11 +9640,11 @@
     },
     {
       "name": "react-router",
-      "version": "7.18.7",
+      "version": "7.18.8",
       "lockPath": "node_modules/react-router",
-      "lockVersion": "7.18.7",
-      "resolved": "https://registry.npmjs.org/react-router/-/react-router-7.18.7.tgz",
-      "integrity": "sha512-nXl672FFobymVY/Ywbo0DnlXV/+VXOB5pOslCeuVqoegwwL7sau2yASdyGoWHvPRxAoqUBrAiFZRdli4nT7Wow==",
+      "lockVersion": "7.18.8",
+      "resolved": "https://registry.npmjs.org/react-router/-/react-router-7.18.8.tgz",
+      "integrity": "sha512-LnPnMZTy6gMR7HWjFAC30coppvwdLOfLgjG0qCkagWg5lc6mwlZngf1UxIW4iONj/DM91q+uttSr4w298Jytsw==",
       "repository": {
         "type": "git",
         "url": "https://github.com/remix-run/react-router",
@@ -9794,11 +9667,11 @@
     },
     {
       "name": "react-router-dom",
-      "version": "7.18.7",
+      "version": "7.18.8",
       "lockPath": "node_modules/react-router-dom",
-      "lockVersion": "7.18.7",
-      "resolved": "https://registry.npmjs.org/react-router-dom/-/react-router-dom-7.18.7.tgz",
-      "integrity": "sha512-EBWBKV1TjvScebAIvidowN0Bfh9Bg7p54IDBRVJkFXz0wBKTBblDNLxUvCewx/GdzTiC7VWV/MOjWqsLWEMygA==",
+      "lockVersion": "7.18.8",
+      "resolved": "https://registry.npmjs.org/react-router-dom/-/react-router-dom-7.18.8.tgz",
+      "integrity": "sha512-tBoMzcF25ShzymD2MtGwU7DZ08PXebgwGbHXS2VZS13Y0Ghm0K0cKxire4/WFaPxcZlpNFJNpa4byabt6l1sAQ==",
       "repository": {
         "type": "git",
         "url": "https://github.com/remix-run/react-router",
@@ -11144,32 +11017,6 @@
       "unresolved": []
     },
     {
-      "name": "turndown-plugin-gfm",
-      "version": "1.0.2",
-      "lockPath": "node_modules/turndown-plugin-gfm",
-      "lockVersion": "1.0.2",
-      "resolved": "https://registry.npmjs.org/turndown-plugin-gfm/-/turndown-plugin-gfm-1.0.2.tgz",
-      "integrity": "sha512-vwz9tfvF7XN/jE0dGoBei3FXWuvll78ohzCZQuOb+ZjWrs3a0XhQVomJEb2Qh4VHTPNRO4GPZh0V7VRbiWwkRg==",
-      "repository": {
-        "type": "git",
-        "url": "https://github.com/domchristie/turndown-plugin-gfm.git"
-      },
-      "homepage": null,
-      "license": "MIT",
-      "lockfileLicense": "MIT",
-      "legacyLicenses": null,
-      "files": [
-        {
-          "path": "LICENSE",
-          "kind": "legal",
-          "bytes": 1069,
-          "sha256": "a055e3a15db4b4cbb5af381230eba085603126d7d5d8c4dae45ee85b877a9729",
-          "utf8": true
-        }
-      ],
-      "unresolved": []
-    },
-    {
       "name": "typescript",
       "version": "6.0.3",
       "lockPath": "node_modules/typescript",
@@ -11621,11 +11468,11 @@
     },
     {
       "name": "vscode-textmate",
-      "version": "9.3.2",
+      "version": "9.4.1",
       "lockPath": "node_modules/vscode-textmate",
-      "lockVersion": "9.3.2",
-      "resolved": "https://registry.npmjs.org/vscode-textmate/-/vscode-textmate-9.3.2.tgz",
-      "integrity": "sha512-n2uGbUcrjhUEBH16uGA0TvUfhWwliFZ1e3+pTjrkim1Mt7ydB41lV08aUvsi70OlzDWp6X7Bx3w/x3fAXIsN0Q==",
+      "lockVersion": "9.4.1",
+      "resolved": "https://registry.npmjs.org/vscode-textmate/-/vscode-textmate-9.4.1.tgz",
+      "integrity": "sha512-E783VjU3LhOf9CPCZno+lL/zLtLJzFCBaCXobHiOW1Z6PdWeW0RQy3StXtuEUWyklSbXj2e623EOe7utDmQGOg==",
       "repository": {
         "type": "git",
         "url": "https://github.com/microsoft/vscode-textmate"
@@ -11640,6 +11487,13 @@
           "kind": "legal",
           "bytes": 1083,
           "sha256": "b5cb7ff7859e7d282d98fc43ab081b0dda5dc659dc3385cf65740c759a7e6a6c",
+          "utf8": true
+        },
+        {
+          "path": "ThirdPartyNotices.txt",
+          "kind": "legal",
+          "bytes": 9410,
+          "sha256": "2289f752bdfa57d43059b7522b5c7fd96b316915a3fe556d89ea4a3ec239fd34",
           "utf8": true
         }
       ],
@@ -11749,11 +11603,11 @@
     },
     {
       "name": "ws",
-      "version": "8.23.1",
+      "version": "8.23.4",
       "lockPath": "node_modules/ws",
-      "lockVersion": "8.23.1",
-      "resolved": "https://registry.npmjs.org/ws/-/ws-8.23.1.tgz",
-      "integrity": "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==",
+      "lockVersion": "8.23.4",
+      "resolved": "https://registry.npmjs.org/ws/-/ws-8.23.4.tgz",
+      "integrity": "sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==",
       "repository": {
         "type": "git",
         "url": "git+https://github.com/websockets/ws.git"
@@ -11987,11 +11841,11 @@
     },
     {
       "name": "zustand",
-      "version": "5.1.0",
+      "version": "5.1.1",
       "lockPath": "node_modules/zustand",
-      "lockVersion": "5.1.0",
-      "resolved": "https://registry.npmjs.org/zustand/-/zustand-5.1.0.tgz",
-      "integrity": "sha512-ciJZlP48M1PTQbVQq81CGVFxHTLpZNrFjKqwjtCU34AWuXTZT/jrF3p9+fI84Cf1eSCMLapxqBy/SNTfwOBuqA==",
+      "lockVersion": "5.1.1",
+      "resolved": "https://registry.npmjs.org/zustand/-/zustand-5.1.1.tgz",
+      "integrity": "sha512-gFaQOZA92bF7cdh3zdiL66Xu3tXPqiSTzCmQBUYqGwwOaEUX+khKyJfY4mSauIOuZ2fJ7f02roWTGBFwa5a0cg==",
       "repository": {
         "type": "git",
         "url": "git+https://github.com/pmndrs/zustand.git"

@@ -57,7 +57,7 @@ import { isComputerUseToolName, type ComputerUseToolName } from '../computer-use
 export const PERMISSION_APPROVAL_SETTINGS_GET = 'permission-approval-settings:get'
 export const PERMISSION_APPROVAL_SETTINGS_UPDATE = 'permission-approval-settings:update'
 
-export const APPROVAL_READ_TOOLS = ['file_read', 'view_image', 'media_read', 'list_files', 'glob_files', 'search_files', 'web_search', 'web_fetch'] as const
+export const APPROVAL_READ_TOOLS = ['file_read', 'view_image', 'media_read', 'extract_keyframes', 'list_files', 'glob_files', 'search_files', 'web_search', 'web_fetch'] as const
 export const APPROVAL_WRITE_TOOLS = ['file_write', 'file_edit'] as const
 export type ApprovalBuiltinToolName = typeof APPROVAL_READ_TOOLS[number] | typeof APPROVAL_WRITE_TOOLS[number] | 'browser' | ComputerUseToolName
 export function isApprovalBuiltinToolName(value: unknown): value is ApprovalBuiltinToolName {

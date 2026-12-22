@@ -55,6 +55,8 @@
 | voice.dictationBufferEnabled | Recent recordings | Buffer the 20 most recent dictation clips on this device for re-transcription | boolean | true | Follow permission mode |
 | voice.vocabulary | Voice dictionary | Proper nouns, names, project terms, or phrases prioritized during dictation | json | [] | Follow permission mode |
 | commandLayout | Composer layout | Stores layout overrides only. Scoped across global, main, side, secretary, surface@workspace, or plugin:project layers; items record command id, place, and shortcut, and order sets sequence. Supported placements: bar, menu, more, hidden. | json | [] | Always ask |
+| mediaCapture.defaultAudioScope | Recording audio source | Browser recordings can include only the current tab’s audio or no audio. | none (Video only), target (Target tab or app (recommended)), system_exclude_hbs (System audio (excluding HBS)) | "target" | Follow permission mode |
+| mediaCapture.muteBrowserOutputWhileRecording | Mute local playback while recording a tab |  | boolean | false | Follow permission mode |
 | conversation.runningSendMode | Send while running | Queue for the next turn, or steer at a receptive boundary in the current turn. Applies to future messages. | queue (Queue), steer (Steer) | "queue" | Follow permission mode |
 | instructionPrediction.enabled | Smart instruction prediction | Predict the next instruction or continue your draft via shortcut or composer button | boolean | true | Follow permission mode |
 | instructionPrediction.showComposerButton | Show composer prediction button | Keep a one-click prediction & continuation button in the composer bar | boolean | true | Follow permission mode |
@@ -66,7 +68,7 @@
 | workbenchNotifications.completed | Turn completed | When AI finishes a turn | always (Always), unfocused (When unfocused), never (Never) | "unfocused" | Follow permission mode |
 | workbenchNotifications.approval | Approval needed | When the permission mode requires your approval | boolean | true | Follow permission mode |
 | workbenchNotifications.question | Answer needed | When AI needs your answer to continue | boolean | true | Follow permission mode |
-| workbenchNotifications.subagentCompleted | Subagent completed | When a delegated task has a result | boolean | true | Follow permission mode |
+| workbenchNotifications.subagentCompleted | Subagent completed | When a delegated task has a result | boolean | false | Follow permission mode |
 | workbenchNotifications.failed | Stopped by an error | When a task stops because of an error | boolean | true | Follow permission mode |
 | workbenchNotifications.system | System notifications | Use the system notification center, including when the app is in the background | boolean | true | Follow permission mode |
 | workbenchNotifications.sound | Sound |  | boolean | false | Follow permission mode |

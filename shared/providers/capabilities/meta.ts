@@ -3,6 +3,21 @@ import { parseRuntimeUrl } from '../../runtime/runtimeUrl'
 import { META_DEFAULT_BASE_URL } from '../providerDefaults'
 import { reasoning, type CompatibleModelPolicy, type PolicyInput } from './types'
 
+export const META_IMAGE = 'muse-image-2.0'
+export const META_VIDEO = 'muse-video-2.0'
+export const META_LIVE = 'muse-realtime-voice-1.0'
+export const META_MEDIA = [
+  { id: META_IMAGE, label: 'Muse Image 2', kind: 'image' },
+  { id: META_VIDEO, label: 'Muse Video 2', kind: 'video' },
+  { id: META_LIVE, label: 'Muse Realtime Voice', kind: 'live' },
+] as const
+
+/** Only reasoning models can be the Responses backend of a Muse voice call. */
+export function isMetaResponsesModel(value: unknown): value is string {
+  return typeof value === 'string' && /^muse-(?:wonder|spark|ember)-[a-z0-9.-]+$/u.test(value)
+    && !value.endsWith('-contributor')
+}
+
 export function isOfficialMetaEndpoint(value?: string): boolean {
   return parseRuntimeUrl(value?.trim() || META_DEFAULT_BASE_URL)?.toString().replace(/\/+$/u, '') === META_DEFAULT_BASE_URL
 }

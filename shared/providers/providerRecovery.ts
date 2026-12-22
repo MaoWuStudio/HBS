@@ -6,6 +6,7 @@ export interface ProviderRequestProgress {
   readonly turnSequence: number
   readonly attempt: number
   readonly wire: number
+  readonly thinkingTitle?: string
   readonly status: 'sent' | 'connected' | 'responding' | 'completed' | 'failed' | 'cancelled'
 }
 
@@ -17,6 +18,8 @@ export function isProviderRequestProgress(value: unknown): value is ProviderRequ
     && Number.isSafeInteger(raw.attempt) && Number(raw.attempt) > 0
     && Number.isSafeInteger(raw.wire) && Number(raw.wire) >= 0
     && typeof raw.status === 'string'
+    && (raw.thinkingTitle === undefined || (raw.status === 'responding'
+      && typeof raw.thinkingTitle === 'string' && Boolean(raw.thinkingTitle.trim())))
     && ['sent', 'connected', 'responding', 'completed', 'failed', 'cancelled'].includes(raw.status)
     && (Number(raw.wire) > 0 || (raw.status !== 'sent' && raw.status !== 'connected'))
 }
@@ -29,6 +32,7 @@ export function advancesProviderRequest(previous: ProviderRequestProgress | unde
   if (next.wire > previous.wire) return true
   if (next.status === 'sent') return false
   if (next.status === 'connected') return previous.status === 'sent'
+  if (next.status === 'responding' && previous.status === 'responding') return next.thinkingTitle !== previous.thinkingTitle
   return next.status !== previous.status
 }
 

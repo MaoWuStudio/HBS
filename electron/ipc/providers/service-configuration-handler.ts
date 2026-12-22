@@ -26,7 +26,7 @@ export function registerServiceConfigurationHandlers(getWindow: () => BrowserWin
   ipcMain.handle(SERVICE_CONNECTION_CHANNELS.credentialReply, (event, payload: unknown) => {
     assertHostPinnedMainFrame(event, getWindow, location)
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false
-    const input = payload as { requestId?: unknown; value?: unknown; cancelled?: unknown }
+    const input = payload as { requestId?: unknown; value?: unknown; cancelled?: unknown; confirmed?: unknown; openGuide?: unknown }
     return reply(input)
   })
 }

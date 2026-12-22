@@ -32,6 +32,7 @@ import {
   findRecordedTurnSpan,
   getCachedCallRecordingMeta,
   hydrateCallRecordingSpanPeaks,
+  refreshCallVideo,
   probeCallRecordingMetadata,
   registerExclusiveVoicePlaybackStopper,
   retainCallRecordingAudio,
@@ -682,6 +683,10 @@ export const LiveVoiceTranscriptCard = memo(function LiveVoiceTranscriptCard({
     }
   }, [callId, expanded, sessionId])
 
+  const [selectedVideo, setSelectedVideo] = useState<number | null>(null)
+  useEffect(() => { setSelectedVideo(null) }, [sessionId, callId])
+  const segments = recordingMeta?.videoSegments ?? []
+  const video = segments.find(item => item.index === selectedVideo)
   const hasRecordingAudio = Boolean(recordingMeta?.found && recordingMeta.hasAudio)
 
   // Hydrate real acoustic decibel peaks for existing persisted WebM recordings when expanded
@@ -1085,6 +1090,15 @@ export const LiveVoiceTranscriptCard = memo(function LiveVoiceTranscriptCard({
           <span className="hbs-voice-transcript-card__meta">{headerMetaParts}</span>
         </div>
 
+        {segments.length > 0 && (
+          <button type="button" className="hbs-voice-video-btn" aria-expanded={!!video}
+            onClick={() => {
+              setSelectedVideo(video ? null : segments[0]!.index)
+              if (!video && sessionId) void refreshCallVideo(sessionId, callId).catch(() => {})
+            }}>
+            {uiText(video ? '收起录制画面' : '查看录制画面')}
+          </button>
+        )}
         <button
           type="button"
           className="hbs-voice-transcript-card__toggle-btn"
@@ -1107,6 +1121,21 @@ export const LiveVoiceTranscriptCard = memo(function LiveVoiceTranscriptCard({
           </span>
         </button>
       </header>
+
+      {video && (
+        <div className="hbs-voice-video-player">
+          {segments.length > 1 && <div className="hbs-voice-video-segments">
+            {segments.map(item => (
+              <button key={item.index} type="button" className="hbs-voice-video-btn"
+                aria-pressed={item.index === selectedVideo} onClick={() => setSelectedVideo(item.index)}>
+                {uiText('片段')} {item.index} · {item.sourceKind === 'screen' ? uiText('整个屏幕') : item.title || uiText('画面')}
+                {' · '}{formatClockSeconds(item.durationMs / 1000)}
+              </button>
+            ))}
+          </div>}
+          <video key={video.index} controls preload="metadata" src={video.url} aria-label={uiText('录制画面')} />
+        </div>
+      )}
 
       {!expanded && summaryPreview && (
         <p className="hbs-voice-transcript-card__summary">{summaryPreview}</p>

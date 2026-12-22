@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { HarnessEvent } from '@hongbaoshu/harness-core'
-import { diagnosticKey, statusFromCode, type DiagnosticInput } from './diagnostic-events'
+import { classifyToolFaultCode } from '@shared/diagnostics/toolFaultClassification'
+import { diagnosticKey, statusFromCode, type DiagnosticInput, type SpeedDiagnostics } from './diagnostic-events'
 import { recordDiagnostic } from './diagnostic-journal'
 
 /** Per-stream state, released with the generator. Never retain a HarnessEvent or model content. */
 export function observeChatDiagnostics(
-  scope?: { transcriptKey?: string; protocol?: string; model?: string },
+  scope?: { readSpeedReceipt?: () => SpeedDiagnostics; transcriptKey?: string; protocol?: string; model?: string },
   record: (input: DiagnosticInput) => void = recordDiagnostic,
 ) {
   const calls = new Map<string, number>()
@@ -13,6 +14,7 @@ export function observeChatDiagnostics(
   let modelStart: number | undefined
   let firstOutput = false
   let started: number | undefined
+  let hadFailedToolInTurn = false
   let usage: { modelTurn?: number; inputTokens?: number; outputTokens?: number } | undefined
   const transcript = scope?.transcriptKey && diagnosticKey(scope.transcriptKey)
   const protocol = scope?.protocol
@@ -33,7 +35,10 @@ export function observeChatDiagnostics(
           if (firstOutput) return
           firstOutput = true
           break
-        case 'turn_started': started = timestamp; break
+        case 'turn_started':
+          started = timestamp
+          hadFailedToolInTurn = false
+          break
         case 'tool_call': case 'tool_result': case 'turn_completed': case 'turn_failed':
         case 'turn_cancelled': case 'retry_scheduled': case 'context_compacted': break
         default: return
@@ -43,11 +48,12 @@ export function observeChatDiagnostics(
         transcript, protocol, modelTurn,
       }
       if (usage) {
-        record({ ...base, kind: 'usage', ...usage })
+        record({ ...base, kind: 'usage', ...usage, ...scope?.readSpeedReceipt?.() })
         usage = undefined
       }
       switch (type) {
-        case 'model_started': record({ ...base, kind: type, modelFamily, attempt: event.attempt }); break
+        case 'model_started': record({ ...base, kind: type, modelFamily, attempt: event.attempt,
+          request: diagnosticKey(event.sessionId, event.requestId) }); break
         case 'turn_started': case 'context_compacted': record({ ...base, kind: type }); break
         case 'text_delta': case 'reasoning_delta': case 'tool_call_delta':
           record({ ...base, kind: 'first_output', durationMs: modelStart === undefined ? undefined : timestamp - modelStart })
@@ -66,8 +72,17 @@ export function observeChatDiagnostics(
           } else {
             const start = calls.get(call)
             calls.delete(call)
+            const rawCode = event.result.metadata?.reasonCode ?? event.result.metadata?.code
+            const code = typeof rawCode === 'string' ? rawCode : undefined
+            const isFailureOrCancel = event.result.status === 'failed'
+              || event.result.status === 'indeterminate'
+              || event.result.status === 'cancelled'
+            const faultOrigin = isFailureOrCancel ? classifyToolFaultCode(code, event.result.status) : undefined
+            if (event.result.status === 'failed' || event.result.status === 'indeterminate') {
+              hadFailedToolInTurn = true
+            }
             record({ ...base, kind: 'tool_result', tool, call, modelTurn: event.modelTurn ?? modelTurn,
-              state: event.result.status, code: event.result.metadata?.reasonCode ?? event.result.metadata?.code,
+              state: event.result.status, code: rawCode, faultOrigin,
               targetStarted: event.result.metadata?.targetStarted, retryable: event.result.retryable,
               durationMs: start === undefined ? undefined : timestamp - start })
           }
@@ -75,13 +90,17 @@ export function observeChatDiagnostics(
         }
         case 'turn_cancelled': case 'turn_completed': case 'turn_failed': {
           const durationMs = started === undefined ? undefined : timestamp - started
+          const recoveredInTurn = hadFailedToolInTurn
+            ? event.type === 'turn_completed' && !event.outcome
+            : undefined
+          hadFailedToolInTurn = false
           if (event.type === 'turn_failed') {
-            record({ ...base, kind: type, state: 'failed', durationMs,
+            record({ ...base, kind: type, state: 'failed', durationMs, recoveredInTurn,
               httpStatus: httpStatus ?? statusFromCode(event.code), code: providerReason ?? event.code, retryable: event.retryable })
           } else if (event.type === 'turn_completed' && event.outcome) {
-            record({ ...base, kind: 'turn_incomplete', state: 'incomplete', durationMs })
+            record({ ...base, kind: 'turn_incomplete', state: 'incomplete', durationMs, recoveredInTurn })
           } else {
-            record({ ...base, kind: type, state: type === 'turn_cancelled' ? 'cancelled' : 'completed', durationMs })
+            record({ ...base, kind: type, state: type === 'turn_cancelled' ? 'cancelled' : 'completed', durationMs, recoveredInTurn })
           }
           break
         }

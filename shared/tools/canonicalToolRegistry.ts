@@ -31,6 +31,7 @@ import { TODO_WRITE_TOOL_NAME } from '../runtime/runtimeTodoContracts'
 import { UPDATE_SETTINGS_TOOL_NAME } from '../settings/settingsOperations'
 import { CONFIGURE_SERVICE_TOOL_NAME, CONFIGURE_SERVICE_DESCRIPTION } from '../contracts/serviceConnections'
 import { MANAGE_SKILLS_TOOL_NAME, MANAGE_SKILLS_DESCRIPTION } from '../contracts/skillManagement'
+import { EXTRACT_KEYFRAMES_DESCRIPTION, EXTRACT_KEYFRAMES_TOOL_NAME } from './extractKeyframes'
 import {
   DEDICATED_RUNTIME_TOOL_SCHEMA_SOURCE,
   type DedicatedRuntimeToolSchemaReference,
@@ -171,6 +172,7 @@ const HONGBAOSHU_BUILTIN_TOOL_CATALOG_ITEMS = [
   },
   { name: 'get_resource_index', risk: 'low', actionKind: 'read', concurrencySafe: true },
   { name: DELIVER_ARTIFACT_TOOL_NAME, risk: 'low', actionKind: 'read', concurrencySafe: true, description: DELIVER_ARTIFACT_MODEL_DESCRIPTION },
+  { name: 'live_watch', risk: 'medium', actionKind: 'read', description: 'Watch one authorized window, display or browser tab silently until a condition occurs, or use observe_clip for a timed visual and optional audio sample. Use status or stop for this session.' },
   { name: 'inspect_runtime', risk: 'low', actionKind: 'read', description: 'List active interactive views in this conversation or inspect a supported state, frame or picked object.' },
   { name: 'control_runtime', risk: 'low', actionKind: 'write', description: 'Control one live sandboxed interactive view by its advertised actions. Invokes only the registered simulation callback.' },
   { name: PUBLISH_UI_TOOL_NAME, risk: 'low', actionKind: 'read', concurrencySafe: true, description: PUBLISH_UI_MODEL_DESCRIPTION },
@@ -180,7 +182,13 @@ const HONGBAOSHU_BUILTIN_TOOL_CATALOG_ITEMS = [
   { name: 'probe_media', risk: 'low' },
   { name: TRANSCRIBE_MEDIA_TOOL_NAME, risk: 'low', actionKind: 'read', concurrencySafe: true, description: TRANSCRIBE_MEDIA_MODEL_DESCRIPTION },
   { name: 'extract_ocr_text', risk: 'low' },
-  { name: 'extract_keyframes', risk: 'low' },
+  {
+    name: EXTRACT_KEYFRAMES_TOOL_NAME,
+    risk: 'low',
+    actionKind: 'read',
+    concurrencySafe: true,
+    description: EXTRACT_KEYFRAMES_DESCRIPTION,
+  },
   { name: 'convert_document_structure', risk: 'low' },
   { name: 'batch_process_resources', risk: 'low' },
   { name: 'create_compatible_copy', risk: 'low' },
@@ -320,6 +328,7 @@ const CLAUDE_HOST_MANAGED_BUILTIN_TOOL_NAME_ORDER = [
   'list_files',
   'file_read',
   'view_image',
+  EXTRACT_KEYFRAMES_TOOL_NAME,
   'file_write',
   'file_edit',
   'create_destructive_action_candidate',
@@ -337,7 +346,9 @@ const RUNTIME_OBSERVATION_TOOL_NAME_ORDER = [
   'list_files',
   'file_read',
   'view_image',
+  'live_watch',
   'media_read',
+  EXTRACT_KEYFRAMES_TOOL_NAME,
   'inspect_runtime',
   TRANSCRIBE_MEDIA_TOOL_NAME,
   'web_fetch',
@@ -378,7 +389,9 @@ const RUNTIME_NATIVE_DISPATCHABLE_TOOL_NAME_ORDER = [
   'list_files',
   'file_read',
   'view_image',
+  'live_watch',
   'media_read',
+  EXTRACT_KEYFRAMES_TOOL_NAME,
   'web_fetch',
   'web_search',
   'ask_user_question',

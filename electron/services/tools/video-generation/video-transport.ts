@@ -3,6 +3,7 @@ import { openAsBlob, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { classifyModalityEndpoint, googleVideoProtocol } from '@shared/contracts/modalityRouting'
+import { META_VIDEO } from '@shared/providers/capabilities/meta'
 import { classifyVoiceChannelEndpoint } from '@shared/contracts/voiceRouting'
 import { inferPreviewMimeTypeFromPath } from '@shared/workspace/mediaPreview'
 import { isExtensionRecord } from '../../extensions/extension-validation'
@@ -11,6 +12,8 @@ import { resolveGoogleGenerateContentEndpoint } from '../../providers/google-gen
 import { ensureGenerationService } from '../../providers/local/generation-service'
 import { restrictLoopbackFetch } from '../../providers/protocol/host-fetch'
 import { isLocalModalityEndpoint } from '../modality-provider-credentials'
+import { VideoGenerationError } from './video-lifecycle'
+import { videoInputKind, videoInputMime } from './video-inputs'
 import { requestArkVideo } from './ark-video'
 import { requestOmniVideo } from './google-omni-video'
 import {
@@ -115,13 +118,61 @@ async function requestGoogleVideo(input: VideoRequest): Promise<VideoResponse> {
   return { response: await sendVideoRequest(send, target.href, { signal, headers }) }
 }
 
+// https://dev.meta.ai/docs/muse-video
+async function metaVideoBody({ params, files, signal }: VideoRequest) {
+  const { model, durationSec: duration = 10, aspectRatio: ratio = '16:9', resolution = '720p' } = params
+  if (model !== META_VIDEO || typeof duration !== 'number' || !Number.isInteger(duration) || duration < 4 || duration > 30
+    || typeof ratio !== 'string' || !['16:9', '9:16', '4:3', '3:4', '1:1', '21:9'].includes(ratio)
+    || typeof resolution !== 'string' || resolution.toLowerCase() !== '720p') {
+    throw new VideoGenerationError('video_invalid_parameters', 'Muse Video 2 支持 4 至 30 秒的整数时长、720p 和指定画幅。')
+  }
+  if (params.negativePrompt !== undefined || params.seed !== undefined || params.fps !== undefined || params.generateAudio === false) {
+    throw new VideoGenerationError('video_invalid_parameters', 'Muse Video 2 自带音频，不支持负向提示、种子、帧率或关闭音频。')
+  }
+  // Each media type has its own one-based tag sequence. A continuation is not a reference slot.
+  const entries = Object.entries(files)
+  const images = entries.filter(([name]) => videoInputKind(name) === 'image')
+  const videos = entries.filter(([name]) => videoInputKind(name) === 'video' && name !== 'previousVideo')
+  const audios = entries.filter(([name]) => videoInputKind(name) === 'audio')
+  if (images.length > 20 || videos.length > 5 || audios.length > 5) {
+    throw new VideoGenerationError('video_invalid_media', 'Muse Video 2 最多接受 20 张参考图、5 段参考视频和 5 段参考音频。')
+  }
+  let audioBytes = 0
+  for (const [, file] of audios) audioBytes += (await fs.stat(file)).size
+  if (audioBytes > 128 * 1024 * 1024) throw new VideoGenerationError('video_invalid_media', 'Muse Video 2 的参考音频合计不能超过 128 MiB。')
+  const encode = async (name: string, file: string) => {
+    const mime = videoInputMime(name, file)
+    return 'data:' + mime + ';base64,' + await fs.readFile(file, { encoding: 'base64', signal })
+  }
+  const referenceImages = [], referenceVideos = [], referenceAudios = [], hints = []
+  for (const [name, file] of images) {
+    if (!/^(?:firstFrame|lastFrame|reference\d+)$/u.test(name)) throw new Error('不支持的参考素材。')
+    referenceImages.push({ image_url: await encode(name, file) })
+    if (name === 'firstFrame' || name === 'lastFrame') {
+      hints.push('Use @Image' + referenceImages.length + ' as the ' + (name === 'firstFrame' ? 'first' : 'last') + ' frame.')
+    }
+  }
+  for (const [name, file] of videos) referenceVideos.push({ video_url: await encode(name, file) })
+  for (const [name, file] of audios) referenceAudios.push({ audio_url: await encode(name, file) })
+  return JSON.stringify({
+    model, duration, ratio, resolution: '720p', prompt: [params.prompt, ...hints].join('\n'),
+    ...(referenceImages.length && { reference_images: referenceImages }),
+    ...(referenceVideos.length && { reference_videos: referenceVideos }),
+    ...(referenceAudios.length && { reference_audios: referenceAudios }),
+    ...(files.previousVideo && { previous_video: { video_url: await encode('previousVideo', files.previousVideo) } }),
+  })
+}
+
 export async function requestCompatibleMedia(input: VideoRequest, kind: 'video' | 'model3d'): Promise<VideoResponse> {
   const { channelId, config, files, signal, params, lifecycle } = input
   const local = isLocalModalityEndpoint(config.providers[channelId]?.baseUrl)
   const scene = kind === 'model3d'
   if (scene && !local) throw new Error('本地 3D 模型需要本机端点。')
-  const key = bindVideoCredential(input, scene ? 'local-model3d' : 'openai-videos', url => {
-    const base = classifyModalityEndpoint(channelId, url).openAiBaseUrl
+  const meta = channelId === 'meta_muse' && !scene
+  const key = bindVideoCredential(input, scene ? 'local-model3d' : meta ? 'meta-videos' : 'openai-videos', url => {
+    const endpoint = classifyModalityEndpoint(channelId, url)
+    if (meta && endpoint.protocol !== 'meta_official') return null
+    const base = endpoint.openAiBaseUrl
     if (!base || (local && !isLocalModalityEndpoint(base))) return null
     return { base }
   })
@@ -138,21 +189,34 @@ export async function requestCompatibleMedia(input: VideoRequest, kind: 'video' 
   if (lifecycle?.resume) {
     id = taskId(lifecycle.resume.id)
   } else {
-    const form = new FormData()
-    const names: Record<string, string> = {
-      durationSec: 'seconds', resolution: 'size', generateAudio: 'generate_audio',
-      aspectRatio: 'aspect_ratio', negativePrompt: 'negative_prompt',
-    }
-    for (const [name, value] of Object.entries(params)) form.append(names[name] ?? name, String(value))
-    for (const [name, filename] of Object.entries(files)) {
-      const blob = await openAsBlob(filename, { type: inferPreviewMimeTypeFromPath(filename) })
-      form.append(name === 'firstFrame' ? 'input_reference' : name, blob, path.basename(filename))
+    let body: string | FormData
+    if (meta) {
+      body = await metaVideoBody(input)
+    } else {
+      const form = new FormData()
+      const names: Record<string, string> = {
+        durationSec: 'seconds', resolution: 'size', generateAudio: 'generate_audio',
+        aspectRatio: 'aspect_ratio', negativePrompt: 'negative_prompt',
+      }
+      for (const [name, value] of Object.entries(params)) form.append(names[name] ?? name, String(value))
+      for (const [name, filename] of Object.entries(files)) {
+        const blob = await openAsBlob(filename, { type: inferPreviewMimeTypeFromPath(filename) })
+        form.append(name === 'firstFrame' ? 'input_reference' : name, blob, path.basename(filename))
+      }
+      body = form
     }
     signal.throwIfAborted()
     await lifecycle?.authorizeSubmission?.(url, key.credentialId)
     signal.throwIfAborted()
     lifecycle?.submitting(key.identity)
-    const response = await sendVideoRequest(send, url, { method: 'POST', headers, signal, body: form })
+    const response = await sendVideoRequest(send, url, {
+      method: 'POST', headers: meta ? { ...headers, 'Content-Type': 'application/json' } : headers, signal, body,
+    }, status => {
+      // Only a definite rejection of the create request settles the job. Never retry uncertain submissions.
+      if (!meta || ![400, 401, 402, 403, 404, 413, 415, 422, 429].includes(status)) return
+      lifecycle?.settled('failed')
+      throw new VideoGenerationError('video_submission_rejected', 'Meta 未接受视频任务（HTTP ' + status + '）。')
+    })
     const type = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
     if (scene ? type === 'model/gltf-binary' || type === 'application/octet-stream' : type?.startsWith('video/')) {
       lifecycle?.progress('receiving')
@@ -170,7 +234,8 @@ export async function requestCompatibleMedia(input: VideoRequest, kind: 'video' 
     if (job.id !== undefined && job.id !== id) throw new Error(scene ? '3D 任务编号不匹配。' : '视频任务编号不匹配。')
     if (job.status === 'completed') {
       lifecycle?.progress('receiving')
-      return { response: await read(jobUrl + '/content') }
+      const seconds = typeof job.seconds === 'string' || typeof job.seconds === 'number' ? Number(job.seconds) : undefined
+      return { response: await read(jobUrl + '/content'), ...(meta && seconds !== undefined && Number.isInteger(seconds) && seconds > 0 && { durationSec: seconds }) }
     }
     if (job.status === 'failed' || job.status === 'expired' || job.status === 'cancelled' || job.status === 'canceled') {
       lifecycle?.settled(job.status === 'canceled' ? 'cancelled' : job.status)
@@ -182,13 +247,16 @@ export async function requestCompatibleMedia(input: VideoRequest, kind: 'video' 
     const queued = job.status === 'queued' || job.status === 'pending'
     const percent = typeof job.progress === 'number' && job.progress >= 0 && job.progress <= 100 ? job.progress : undefined
     lifecycle?.progress(queued ? 'queued' : 'generating', percent)
-    await delay(1500, undefined, { signal })
+    await delay(meta ? 10_000 : 1500, undefined, { signal })
     job = await readVideoJob(await read(jobUrl))
   }
 }
 
 export async function requestVideo(input: VideoRequest): Promise<VideoResponse> {
   input.signal.throwIfAborted()
+  if (input.channelId !== 'meta_muse' && Object.keys(input.files).some(name => videoInputKind(name) !== 'image')) {
+    throw new Error('当前视频渠道不支持参考音视频或视频续拍。')
+  }
   if (input.channelId === 'volcengine') return requestArkVideo(input)
   if (!input.lifecycle?.resume && input.params.durationSec === -1) throw new Error('当前视频协议不支持自动时长。')
   if (input.channelId === 'google' || input.channelId === 'google-vertex') return requestGoogleVideo(input)

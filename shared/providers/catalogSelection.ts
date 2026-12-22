@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isOfficialMetaEndpoint } from './capabilities/meta'
+import { officialDualProtocolEndpoints } from './openaiProtocol'
 import { isChatCatalogModel, matchesModelRule, type ProviderModelPolicy } from './modelDirectory'
 import { isOfficialAnthropicMessagesBaseUrl, isOfficialGoogleGenerateContentBaseUrl, isOfficialGoogleVertexOpenApiBaseUrl,
   OFFICIAL_API_PROVIDER_PRESETS, resolveOfficialOpenAICodexEndpoint, resolveOfficialOpenAIEndpoint } from './providerDefaults'
@@ -11,9 +13,12 @@ const preview = /(?:^|[-_.])(?:preview|experimental|exp|beta|alpha|rc\d*)(?:$|[-
 const specialist = /(?:^|[-_.])(?:healthcare|medical|cyber|coding|codex|search|research|computer-use|instruct|audio|translate|translation|safety|guard|diarize|robotics|browser|deepthink)(?:$|[-_.])/iu
 const snapshotDate = /[-_](20\d{2})-?(\d{2})-?(\d{2})$/u
 const version = /(?:^|[-_])v?(\d+(?:[.-]\d+)*)(?=$|[-_])/iu
+const compactVariant = /-(?:mini|lite|nano)$/u
 
 export function primaryCatalog(provider: string, endpoint?: string | null, adapter?: string | null): boolean {
   if (adapter) return false
+  if (provider === 'meta_muse') return isOfficialMetaEndpoint(endpoint ?? undefined)
+  if (provider === 'moonshotai') return !!officialDualProtocolEndpoints(provider, endpoint ?? undefined)
   if (provider === 'deepseek' && endpoint) return /^https:\/\/api\.deepseek\.com(?:\/v1)?\/?$/iu.test(endpoint)
   if (provider === 'openai') return !!resolveOfficialOpenAIEndpoint(endpoint)
   if (provider === 'google') return isOfficialGoogleGenerateContentBaseUrl(endpoint)
@@ -27,6 +32,17 @@ export function primaryCatalog(provider: string, endpoint?: string | null, adapt
 
 const operations = ['chat', 'live', 'stt-stream', 'stt', 'tts', 'image', 'image-edit', 'video', 'model3d'] as const
 
+// A generic family can contain several parallel products. Only a scoped, canonical
+// identity can describe the release behind an opaque deployment ID.
+function productName(provider: string, row: Model, id: string) {
+  const canonical = row.catalogHints?.canonical_model_id?.toLowerCase()
+  if (!canonical || row.productLine || id.includes('/') || version.test(id.replace(snapshotDate, ''))) return id
+  const vendor = provider === 'google-vertex' ? 'google' : provider
+  const name = canonical.startsWith(vendor + '/') ? canonical.slice(vendor.length + 1) : canonical
+  if (name.includes('/') || !version.test(name) || compactVariant.test(id) !== compactVariant.test(name)) return id
+  return name
+}
+
 // A release track is only comparable inside one channel and purpose. The wire ID
 // survives intact. Neither a common family nor the presence of a date implies an alias.
 export function catalogProduct(provider: string, row: Model, operation?: typeof operations[number]) {
@@ -34,26 +50,35 @@ export function catalogProduct(provider: string, row: Model, operation?: typeof 
   const chat = isChatCatalogModel(row)
   const purpose = operation ?? (chat ? 'chat' : (['live', 'stt-stream', 'stt', 'tts', 'image', 'video', 'model3d'] as const)
     .find(kind => row.capabilities?.includes(kind)))
-  const dated = id.match(snapshotDate)
-  const base = id.replace(snapshotDate, '').replace(/[-_.](?:preview|experimental|exp|beta|alpha|rc\d*)(?:[-_.]\d+)*$/u, '')
+  const name = productName(provider, row, id)
+  const dated = id.match(snapshotDate) ?? name.match(snapshotDate)
+  const base = name.replace(snapshotDate, '').replace(/[-_.](?:preview|experimental|exp|beta|alpha|rc\d*)(?:[-_.]\d+)*$/u, '')
   const labeledVersion = provider === 'deepseek' ? row.displayName?.match(/deepseek[ -]v(\d+(?:\.\d+)?)/iu)?.[1] : undefined
   const series = base.match(version)
-  const release = series?.[1]?.replaceAll('-', '.') ?? labeledVersion
-    ?? (row.modelVersion?.match(/^v?(\d+(?:\.\d+)*)$/iu)?.[1] ?? '')
+  const line = row.productLine?.trim().toLowerCase()
+  const declared = row.modelVersion?.match(/^v?(\d+(?:\.\d+)*)$/iu)?.[1]
+  const numbered = series?.[1]?.replaceAll('-', '.') ?? labeledVersion
+  // Only an explicit GPT generation in the product name can retire an older lineup.
+  // Provider revisions may be counters or compact dates.
+  const generation = Number(base.match(/^gpt-(\d+)(?:[.-]|$)/u)?.[1])
+  // Some gateways return the same deployment revision for every model.
+  const release = (line ? declared : undefined) ?? numbered ?? declared ?? ''
   const stem = base.replace(version, '').replace(/[-_]+/gu, '-')
   // Preserve the position of version tokens for unfamiliar numbering schemes.
   // Google Transcribe restarted numbering after 3.5 (see voiceRouting).
   const transcribe = (provider === 'google' || provider === 'google-vertex')
     && /^gemini-transcribe(?:-live)?$/u.test(stem)
   const restarted = transcribe && /^gemini-transcribe-(?:live-)?\d/u.test(base)
-  const branch = row.productLine?.trim().toLowerCase() || (transcribe || stem === 'gpt-transcribe' || !series || provider === 'deepseek'
-    ? stem : base.replace(version, '-#'))
+  const variant = stem.match(compactVariant)?.[0]
+  const branch = line ? line + (variant && !line.endsWith(variant) ? variant : '')
+    : transcribe || stem === 'gpt-transcribe' || !series || provider === 'deepseek' || base.endsWith(series[0] + (variant ?? ''))
+      ? stem : base.replace(version, '-#')
   // These are alternate products or aliases, never a replacement for the general line.
   const special = specialist.test(provider === 'openai-codex' ? id.replace(/-codex(?=-|$)/u, '') : id)
     || /(?:^|[-_.])latest(?:$|[-_.])/u.test(id) || /^(?:ft:|chatgpt-|gpt-(?:realtime-whisper|live-transcribe))/u.test(id)
     || /^(?:embedding|rerank|moderation)$/u.test(row.catalogHints?.type ?? '')
-  return { branchId: [provider, purpose, branch].join(':'), purpose, stem, release, restarted,
-    variantKind: special ? 'specialist' : 'general', preview: preview.test(id),
+  return { branchId: [provider, purpose, branch].join(':'), purpose, stem, release, numbered, generation, restarted,
+    variantKind: special ? 'specialist' : 'general', preview: preview.test(id) || preview.test(name),
     date: dated ? dated.slice(1).join('') : '', time: Date.parse(row.releaseDate ?? '') || 0 }
 }
 
@@ -62,6 +87,7 @@ function compare(a: Product, b: Product) {
   return Number(a.preview) - Number(b.preview)
     || Number(b.restarted) - Number(a.restarted)
     || versionOrder.compare(b.release, a.release)
+    || versionOrder.compare(b.numbered ?? '', a.numbered ?? '')
     || Number(!!a.date) - Number(!!b.date)
     || b.date.localeCompare(a.date) || b.time - a.time
 }
@@ -80,7 +106,7 @@ function previousLineup(provider: string, item: Product, supplied: Set<string>) 
   if (provider === 'openai') {
     if (item.purpose === 'chat' && supplied.has('modern-gpt')) {
       return /^(?:gpt-4o.*|o\d.*)$/u.test(item.stem)
-        || /^(?:gpt|gpt-(?:mini|nano|pro|turbo))$/u.test(item.stem) && Number.parseInt(item.release) < 6
+        || /^(?:gpt|gpt-(?:mini|nano|pro|turbo))$/u.test(item.stem) && item.generation < 6
     }
     if (item.purpose === 'stt' && supplied.has('gpt-transcribe')) return /^(?:whisper|gpt-4o.*)$/u.test(item.stem)
     if ((item.purpose === 'image' || item.purpose === 'image-edit') && supplied.has('image-variants')) return /^(?:gpt-image|gpt-image-mini|dall-e)$/u.test(item.stem)
@@ -92,8 +118,7 @@ function previousLineup(provider: string, item: Product, supplied: Set<string>) 
   return provider === 'deepseek' && supplied.has('deepseek-flash') && /^deepseek-(?:chat|reasoner)$/u.test(item.stem)
 }
 
-function currentIds(provider: string, models: readonly Model[], direct: boolean) {
-  if (!direct) return []
+function currentIds(provider: string, models: readonly Model[], excluded: ReadonlySet<string>) {
   const rows = models.filter(eligible).flatMap(row => operations.flatMap(purpose => {
     if (purpose === 'chat' ? !isChatCatalogModel(row) : !row.capabilities?.includes(purpose)) return []
     const product = catalogProduct(provider, row, purpose)
@@ -104,20 +129,20 @@ function currentIds(provider: string, models: readonly Model[], direct: boolean)
     if (product.preview || !product.purpose) continue
     const supplied = byPurpose.get(product.purpose)!
     supplied.add(product.stem)
-    if (/^gpt-(?:luna|terra|sol|astra)$/u.test(product.stem)) supplied.add('modern-gpt')
+    if (product.generation >= 6 && !compactVariant.test(product.stem)) supplied.add('modern-gpt')
     if (/^gemini-(?:carbon|argon|neon|hydrogen|helium)$/u.test(product.stem)) supplied.add('modern-gemini')
     if (/^gpt-image-(?:flare|sunburst)$/u.test(product.stem)) supplied.add('image-variants')
   }
   const winners = new Map<string, typeof rows[number]>()
   for (const candidate of rows) {
     const { product, row } = candidate
-    if (!product.purpose || previousLineup(provider, product, byPurpose.get(product.purpose)!)) continue
+    if (excluded.has(row.id) || !product.purpose || previousLineup(provider, product, byPurpose.get(product.purpose)!)) continue
     const previous = winners.get(product.branchId)
     if (!previous || (compare(product, previous.product) || row.id.localeCompare(previous.row.id)) < 0) {
       winners.set(product.branchId, candidate)
     }
   }
-  return [...new Set([...winners.values()].map(({ row }) => row.id))]
+  return new Set([...winners.values()].map(({ row }) => row.id))
 }
 
 export function compareModelPreference(provider: string, a: Model, b: Model, policy?: ProviderModelPolicy) {
@@ -125,7 +150,7 @@ export function compareModelPreference(provider: string, a: Model, b: Model, pol
   return Number(!!policy?.favorites?.includes(b.id)) - Number(!!policy?.favorites?.includes(a.id))
     || Number(left.variantKind === 'specialist') - Number(right.variantKind === 'specialist')
     || Number(left.preview) - Number(right.preview)
-    || Number(/-(?:mini|lite|nano)$/u.test(left.stem)) - Number(/-(?:mini|lite|nano)$/u.test(right.stem))
+    || Number(compactVariant.test(left.stem)) - Number(compactVariant.test(right.stem))
     || compare(left, right) || a.id.localeCompare(b.id)
 }
 
@@ -134,33 +159,41 @@ export function compareModelPreference(provider: string, a: Model, b: Model, pol
 export function projectCatalogSelection(provider: string, models: readonly Model[], policy: ProviderModelPolicy,
   direct: boolean, defaultModel?: string) {
   const selection = policy.selection ?? { preset: 'current' }
-  const generated = new Set(selection.preset === 'current' ? currentIds(provider, models, direct) : [])
-  for (const row of models) if (eligible(row) && matchesModelRule(row, policy.autoInclude)) generated.add(row.id)
+  const excluded = new Set(selection.excluded)
+  function generate(omitted: ReadonlySet<string>) {
+    const ids = direct && selection.preset === 'current' ? currentIds(provider, models, omitted) : new Set<string>()
+    if (policy.autoInclude) for (const row of models) {
+      if (!omitted.has(row.id) && eligible(row) && matchesModelRule(row, policy.autoInclude)) ids.add(row.id)
+    }
+    return ids
+  }
+  const generated = generate(excluded)
   const allowed = new Set([...generated, ...selection.pinned ?? []])
   if (defaultModel) allowed.add(defaultModel)
   for (const row of models) {
     if (row.retainedBy?.length && !row.incompleteScope && !referenceOnly(row) && !row.ollamaCloud
       && row.availability !== 'removed' && row.lifecycle !== 'retired') allowed.add(row.id)
   }
-  for (const id of selection.excluded ?? []) allowed.delete(id)
-  return { generated, enabled: [...allowed].sort() }
-}
+  for (const id of excluded) allowed.delete(id)
 
-/** Apply only actual changes. Preserve exceptions for IDs no longer present or
- * temporarily absent from a provider response, including explicitly excluded IDs. */
-export function editCatalogSelection(selection: Selection, generated: ReadonlySet<string>,
-  before: readonly string[], after: readonly string[]): Selection {
-  const pinned = new Set(selection.pinned)
-  const excluded = new Set(selection.excluded)
-  const current = new Set(before), next = new Set(after)
-  for (const id of current) if (!next.has(id)) {
-    pinned.delete(id)
-    excluded.add(id)
+  // Restore exclusions before deciding which additions really need to be pinned.
+  // An older choice is automatic when all newer releases are still excluded.
+  function edit(before: readonly string[], after: readonly string[], previous: Selection = selection): Selection {
+    const pinned = new Set(previous.pinned)
+    const omitted = new Set(previous.excluded)
+    const current = new Set(before), next = new Set(after)
+    for (const id of current) if (!next.has(id)) {
+      pinned.delete(id)
+      omitted.add(id)
+    }
+    const additions = [...next].filter(id => !current.has(id))
+    for (const id of additions) omitted.delete(id)
+    if (additions.length) {
+      const automatic = generate(omitted)
+      for (const id of additions) if (!automatic.has(id)) pinned.add(id)
+    }
+    return { preset: previous.preset, ...(pinned.size && { pinned: [...pinned].sort() }),
+      ...(omitted.size && { excluded: [...omitted].sort() }) }
   }
-  for (const id of next) if (!current.has(id)) {
-    excluded.delete(id)
-    if (!generated.has(id)) pinned.add(id)
-  }
-  return { preset: selection.preset, ...(pinned.size && { pinned: [...pinned].sort() }),
-    ...(excluded.size && { excluded: [...excluded].sort() }) }
+  return { generated, enabled: [...allowed].sort(), edit }
 }

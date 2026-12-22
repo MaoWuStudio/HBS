@@ -73,7 +73,7 @@ interface StoredMessageImageSlotDescriptor {
 }
 
 /**
- * Inspects image parts of a persisted user/assistant message without loading
+ * Inspects image parts of a persisted message without loading
  * BLOB payloads from `session_image_blobs`. Supports live packed rows,
  * inherited forked rollout rows, and legacy inline base64 rows.
  */
@@ -82,13 +82,14 @@ export function inspectMessageImageContentSlots<T extends ImageFields & {
 }>(
   db: Database.Database,
   row: T,
-): { slots: readonly StoredMessageImageSlotDescriptor[]; coreMetadata?: Record<string, unknown> } {
+): { slots: readonly StoredMessageImageSlotDescriptor[]; coreMetadata?: Record<string, unknown>; toolName?: string } {
   const hydrated = hydrateInheritedPlainMessageRow(db, row, undefined, { imageRead: 'references' })
-  if (!projectionMayContainSessionImages(hydrated)) return { slots: [] }
+  if (!projectionMayContainSessionImages(hydrated) && row.role !== 'user') return { slots: [] }
   const metadata = parseJson(hydrated.metadata)
   const content = coreContent(metadata)
   if (!record(metadata) || !content) return { slots: [] }
   const envelope = metadata.harnessCoreMessageV1 as Record<string, unknown>
+  if (row.role === 'user' && envelope.modelVisibility === 'history_only') return { slots: [] }
   const coreMetadata = record(envelope.metadata) ? envelope.metadata : undefined
   const packed = new Map<number, string>()
   const manifestSlots = metadata[MANIFEST]
@@ -142,7 +143,12 @@ export function inspectMessageImageContentSlots<T extends ImageFields & {
     })
     imageIndex++
   }
-  return { slots, ...(coreMetadata ? { coreMetadata } : {}) }
+  const result = envelope.toolResult
+  const toolName = row.role === 'tool' && record(result) && result.status === 'completed' && result.isError !== true
+    && typeof result.toolName === 'string'
+    && (envelope.modelVisibility !== 'history_only' || record(coreMetadata?.harnessNestedToolV1))
+    ? result.toolName : undefined
+  return { slots, ...(coreMetadata ? { coreMetadata } : {}), ...(toolName ? { toolName } : {}) }
 }
 
 /**

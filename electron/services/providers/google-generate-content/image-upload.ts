@@ -54,6 +54,7 @@ export async function resolveGoogleImages(
   options: MediaOptions,
   batchThreshold: number,
   lockedInlineIndexes?: ReadonlySet<number>,
+  preferInlineIndexes?: ReadonlySet<number>,
 ) {
   const files: (GoogleImageFile | undefined)[] = []
   if (!images.length) return files
@@ -82,7 +83,8 @@ export async function resolveGoogleImages(
       options.cachedUris?.add(cached.fileUri)
       options.forceUploadDigests?.add(key)
       files[index] = { fileUri: cached.fileUri, mimeType: cached.mimeType }
-    } else if (!lockedInline && (size > GOOGLE_SINGLE_IMAGE_UPLOAD_BYTES || options.forceUploadDigests?.has(key))) {
+    } else if (!lockedInline && ((size > GOOGLE_SINGLE_IMAGE_UPLOAD_BYTES && !preferInlineIndexes?.has(index))
+      || options.forceUploadDigests?.has(key))) {
       schedule(index, sha256)
     } else {
       inlineBytes += size

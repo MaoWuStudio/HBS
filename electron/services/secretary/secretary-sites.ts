@@ -8,6 +8,23 @@ import { currentBrowserCompanion } from '../browser/companion/companion-service'
 import { EMAIL_PROVIDER_PRESETS } from './secretary-work-accounts'
 import { record, required, type SecretaryStore } from './secretary-store'
 
+const EMAIL_PROVIDER_INSTRUCTIONS: Readonly<Record<string, string>> = {
+  'qq.com': '登录网页版 QQ 邮箱 → 设置 → 账号与安全 → 安全设置 → 开启「POP3/IMAP/SMTP服务」，验证后生成 16 位授权码粘贴至下方。',
+  'foxmail.com': '登录网页版 QQ 邮箱 → 设置 → 账号与安全 → 安全设置 → 开启「POP3/IMAP/SMTP服务」，验证后生成 16 位授权码粘贴至下方。',
+  '163.com': '登录网易网页邮箱 → 设置 → POP3/SMTP/IMAP → 开启「IMAP/SMTP服务」，新增授权密码后粘贴至下方。',
+  '126.com': '登录网易网页邮箱 → 设置 → POP3/SMTP/IMAP → 开启「IMAP/SMTP服务」，新增授权密码后粘贴至下方。',
+  'yeah.net': '登录网易网页邮箱 → 设置 → POP3/SMTP/IMAP → 开启「IMAP/SMTP服务」，新增授权密码后粘贴至下方。',
+  'gmail.com': '无需配置 OAuth：开启 Google 两步验证后，在官方「应用专用密码」页创建 16 位密码粘贴至下方即可直连收发。',
+  'outlook.com': '进入 Microsoft 账户安全高级选项，开启两步验证后创建「应用密码」粘贴至下方即可直连。',
+  'hotmail.com': '进入 Microsoft 账户安全高级选项，开启两步验证后创建「应用密码」粘贴至下方即可直连。',
+  'live.com': '进入 Microsoft 账户安全高级选项，开启两步验证后创建「应用密码」粘贴至下方即可直连。',
+  'exmail.qq.com': '登录腾讯企业邮网页版 → 设置 → 客户端设置 → 开启 IMAP/SMTP 并生成客户端专用密码。',
+  'icloud.com': '登录 Apple 账户管理页 → 登录和安全 → App 专用密码，生成后粘贴至下方。',
+  'feishu.cn': '在桌面飞书的设置 → 邮箱 → 第三方邮箱客户端登录中生成专用密码。',
+  'sina.com': '登录网页邮箱，进入设置 → 客户端 POP/IMAP/SMTP，启用服务后生成授权码。',
+  'aliyun.com': '登录网页邮箱，在设置 → 账户与安全中启用三方客户端密码。',
+}
+
 export function resolveEmailProvider(emailAddress:string): HbsAssistantEmailProvider | null {
   const address = /^[^\s@]+@([^\s@]+)$/u.exec(emailAddress.trim())
   if (!address) throw new Error('请输入有效的邮箱地址。')
@@ -25,9 +42,9 @@ export function resolveEmailProvider(emailAddress:string): HbsAssistantEmailProv
   if (!entry) return null
   const host = domain === 'icloud.com' ? 'mail.me.com' : domain
   const settings = entry[0] ? EMAIL_PROVIDER_PRESETS[entry[0]] : {imapHost:'imap.'+host,imapPort:993,imapTls:true,smtpHost:'smtp.'+host,smtpPort:domain==='icloud.com'?587:465,smtpTls:domain!=='icloud.com'}
+  const instructions = EMAIL_PROVIDER_INSTRUCTIONS[domain]
   return {domain,...settings,settingsUrl:entry[1],
-    ...(['aliyun.com','sina.com','feishu.cn'].includes(domain) && {instructions:domain === 'feishu.cn' ? '在桌面飞书的设置 → 邮箱 → 第三方邮箱客户端登录中生成专用密码。' :
-      domain === 'sina.com' ? '登录网页邮箱，进入设置 → 客户端 POP/IMAP/SMTP，启用服务后生成授权码。' : '登录网页邮箱，在设置 → 账户与安全中启用三方客户端密码。'}),
+    ...(instructions ? { instructions } : {}),
     recommendedAuth:entry[0]==='gmail'||entry[0]==='outlook'?'oauth2':'app_password'}
 }
 const presets = [
@@ -45,6 +62,75 @@ const presets = [
 ] as const
 const SESSION_COOKIE_NAME_RE = /session|auth|token|sid|user_session|sessdata|mspssl/iu
 const inFlightSiteLists = new WeakMap<SecretaryStore, Promise<{ items: HbsAssistantBrowserSite[] }>>()
+const cachedCookieDomains = new Set<string>()
+let cookieObserverAttached = false
+let cookieRefreshTimer: ReturnType<typeof setTimeout> | undefined
+
+function browserSessionCookies(): Electron.Cookies | null {
+  try {
+    return session?.fromPartition?.(BROWSER_PARTITION)?.cookies ?? null
+  } catch {
+    return null
+  }
+}
+
+function updateCookieDomainCacheFromCookies(cookies: readonly Electron.Cookie[], sites: readonly { domain: string }[]): void {
+  const nowSec = Date.now() / 1000
+  for (const site of sites) {
+    if (domainHasSessionCookies(cookies, site.domain, nowSec)) cachedCookieDomains.add(site.domain)
+    else cachedCookieDomains.delete(site.domain)
+  }
+}
+
+function ensureCookieCacheObserver(store: Pick<SecretaryStore, 'db'>): void {
+  if (cookieObserverAttached) return
+  const cookies = browserSessionCookies()
+  if (!cookies || typeof cookies.on !== 'function') return
+  cookieObserverAttached = true
+  cookies.on('changed', () => {
+    if (cookieRefreshTimer) clearTimeout(cookieRefreshTimer)
+    cookieRefreshTimer = setTimeout(() => {
+      cookieRefreshTimer = undefined
+      void cookies.get({}).then(all => {
+        if (!store.db.open) return
+        updateCookieDomainCacheFromCookies(all, registeredSites(store))
+      }).catch(() => {})
+    }, 300)
+    cookieRefreshTimer.unref?.()
+  })
+}
+
+export function readActiveBrowserSiteConnections(store: Pick<SecretaryStore, 'db'>): Array<{
+  id: string
+  name: string
+  domain: string
+  via: 'builtin' | 'companion' | 'builtin+companion'
+}> {
+  ensureCookieCacheObserver(store)
+  const sites = registeredSites(store)
+  const hosts = companionTabHosts()
+  const out: Array<{ id: string; name: string; domain: string; via: 'builtin' | 'companion' | 'builtin+companion' }> = []
+  for (const site of sites) {
+    const hasCookie = cachedCookieDomains.has(site.domain)
+    const hasCompanion = domainHasCompanionTab(hosts, site.domain)
+    if (!hasCookie && !hasCompanion) continue
+    out.push({
+      id: site.id,
+      name: site.name,
+      domain: site.domain,
+      via: hasCookie && hasCompanion ? 'builtin+companion' : hasCompanion ? 'companion' : 'builtin',
+    })
+  }
+  return out
+}
+
+export function resetBrowserSiteCacheForTest(): void {
+  cachedCookieDomains.clear()
+  if (cookieRefreshTimer) {
+    clearTimeout(cookieRefreshTimer)
+    cookieRefreshTimer = undefined
+  }
+}
 
 function cookieMatchesDomain(cookie: Electron.Cookie, domain: string, allowSubdomain: boolean, nowSec: number) {
   const host = cookie.domain?.replace(/^\./u, '')
@@ -56,13 +142,17 @@ function domainHasSessionCookies(cookies: readonly Electron.Cookie[], domain: st
     && (cookie.session || SESSION_COOKIE_NAME_RE.test(cookie.name)))
 }
 async function matchingCookies(domain:string) {
-  const cookies=session.fromPartition(BROWSER_PARTITION).cookies
+  const cookies = browserSessionCookies()
+  if (!cookies) return []
   const allowSubdomain = Boolean(getDomain(domain, { allowPrivateDomains: true }))
   const nowSec = Date.now() / 1000
   return (await cookies.get({domain})).filter(cookie => cookieMatchesDomain(cookie, domain, allowSubdomain, nowSec))
 }
 export async function browserSessionAvailable(domain:string) {
-  return (await matchingCookies(domain)).some(cookie => cookie.session || SESSION_COOKIE_NAME_RE.test(cookie.name))
+  const available = (await matchingCookies(domain)).some(cookie => cookie.session || SESSION_COOKIE_NAME_RE.test(cookie.name))
+  if (available) cachedCookieDomains.add(domain)
+  else cachedCookieDomains.delete(domain)
+  return available
 }
 function registeredSites(store:Pick<SecretaryStore,'db'>) {
   const {db} = store
@@ -97,8 +187,49 @@ export async function inspectSiteSession(store:Pick<SecretaryStore,'db'>,id:stri
   if(!site || domains && !domains.some(domain=>domain.toLowerCase()===site.domain.toLowerCase()))throw new Error('站点未授权。')
   return {...site,...await sitePresence(site.domain)}
 }
+export async function setupSecretaryBrowserSite(
+  store: SecretaryStore,
+  input: { siteId?: string; url?: string; name?: string; openLogin?: boolean },
+  open: (url: string) => Promise<void>,
+): Promise<{ site: HbsAssistantBrowserSite; created: boolean; openedLogin: boolean }> {
+  const sites = registeredSites(store)
+  const rawSiteId = typeof input.siteId === 'string' ? input.siteId.trim().toLowerCase() : ''
+  const rawUrl = typeof input.url === 'string' ? input.url.trim() : ''
+  let matched = rawSiteId
+    ? sites.find(item => item.id.toLowerCase() === rawSiteId || item.domain.toLowerCase() === rawSiteId || item.name.toLowerCase() === rawSiteId)
+    : undefined
+  let created = false
+  if (!matched) {
+    if (!rawUrl) throw new Error('请提供已知站点标识 siteId，或提供完整的 HTTP/HTTPS 网址 url。')
+    const parsed = new URL(/^https?:\/\//iu.test(rawUrl) ? rawUrl : 'https://' + rawUrl)
+    if (!['https:', 'http:'].includes(parsed.protocol) || parsed.password || parsed.username) {
+      throw new Error('请输入完整的 HTTP/HTTPS 站点网址。')
+    }
+    const targetDomain = (getDomain(parsed.hostname, { allowPrivateDomains: true }) ?? parsed.hostname).toLowerCase()
+    matched = sites.find(item => item.domain.toLowerCase() === targetDomain)
+    if (!matched) {
+      const id = randomUUID()
+      const displayName = typeof input.name === 'string' && input.name.trim() ? input.name.trim() : parsed.hostname
+      store.db.exec('CREATE TABLE IF NOT EXISTS secretary_browser_sites(id TEXT PRIMARY KEY,name TEXT NOT NULL,url TEXT NOT NULL)')
+      store.db.prepare('INSERT INTO secretary_browser_sites VALUES(?,?,?)').run(id, displayName, parsed.href)
+      matched = { id, name: displayName, url: parsed.href, loginUrl: parsed.href, domain: targetDomain, custom: true }
+      created = true
+    }
+  }
+  const presence = await sitePresence(matched.domain)
+  const site: HbsAssistantBrowserSite = { ...matched, ...presence }
+  const shouldOpen = input.openLogin === true || (input.openLogin !== false && !presence.hasSessionCookies && !presence.companionTabAvailable)
+  let openedLogin = false
+  if (shouldOpen) {
+    await open(site.loginUrl)
+    openedLogin = true
+  }
+  return { site, created, openedLogin }
+}
+
 export async function browserSites(store:SecretaryStore,input:Record<string,unknown>,open:(url:string)=>Promise<void>) {
   if (input.action === 'inspect_import_sources') return (await import('../browser/browser-import-summary')).inspectBrowserImportSources(input)
+  ensureCookieCacheObserver(store)
   const {db}=store,sites=registeredSites(store)
   if (input.action==='add_custom') {
     const url = new URL(required(input.url))
@@ -108,14 +239,15 @@ export async function browserSites(store:SecretaryStore,input:Record<string,unkn
     db.prepare('INSERT INTO secretary_browser_sites VALUES(?,?,?)').run(id,typeof input.name==='string' && input.name.trim() || url.hostname,url.href)
     return {ok:true,id}
   }
-  const cookies = session.fromPartition(BROWSER_PARTITION).cookies
+  const cookies = browserSessionCookies()
   const matching = (domain:string) => matchingCookies(domain)
   if (input.action==='list') {
     const existing = inFlightSiteLists.get(store)
     if (existing) return existing
     const pending = (async () => {
-      const [allCookies, hosts] = await Promise.all([cookies.get({}), companionTabHosts()])
+      const [allCookies, hosts] = await Promise.all([cookies ? cookies.get({}) : Promise.resolve([]), companionTabHosts()])
       const nowSec = Date.now() / 1000
+      updateCookieDomainCacheFromCookies(allCookies, sites)
       return {
         items: sites.map(site => ({
           ...site,
@@ -133,8 +265,14 @@ export async function browserSites(store:SecretaryStore,input:Record<string,unkn
   if (!site) throw new Error('站点不存在。')
   if (input.action==='open_login') await open(site.loginUrl)
   else if (input.action==='clear_site') {
-    for (const cookie of await matching(site.domain)) await cookies.remove((cookie.secure?'https://':'http://')+cookie.domain!.replace(/^\./u,'')+(cookie.path || '/'),cookie.name)
-  } else if (input.action==='remove_custom' && site.custom) db.prepare('DELETE FROM secretary_browser_sites WHERE id=?').run(site.id)
+    if (cookies) {
+      for (const cookie of await matching(site.domain)) await cookies.remove((cookie.secure?'https://':'http://')+cookie.domain!.replace(/^\./u,'')+(cookie.path || '/'),cookie.name)
+    }
+    cachedCookieDomains.delete(site.domain)
+  } else if (input.action==='remove_custom' && site.custom) {
+    db.prepare('DELETE FROM secretary_browser_sites WHERE id=?').run(site.id)
+    cachedCookieDomains.delete(site.domain)
+  }
   else throw new Error('无效的站点操作。')
   return {ok:true}
 }

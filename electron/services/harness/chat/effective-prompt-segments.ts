@@ -7,7 +7,6 @@ import type { PromptSegmentPlacement } from '@shared/prompts/prompt-envelope/typ
 import { estimateModelTextTokens, type TextTokenFamily } from '@shared/runtime/context/providerTextTokenEstimate'
 import type { PromptSegmentContent, EffectivePromptSegment } from '@shared/runtime/runtimeContextLedgerContract'
 import type { ChatDispatchSystemPromptBlockId } from './chat-dispatch-system-prompt-inventory'
-import { AGENT_PRESET_SYSTEM_PROMPT_HEADER } from './runtime-instruction-guidance'
 
 export const systemPromptBlockTitles: Record<ChatDispatchSystemPromptBlockId, string> = {
   'narration-guidance': '协作与进度沟通', 'project-memory-guidance': '项目记忆使用规则',
@@ -30,9 +29,6 @@ export function projectSystemPromptBlock(
   const { id, placement, source, text: content } = block
   if (id === 'agent-preset' && sections?.length) {
     if (sections.map(section => section.content).join('\n\n') === content) return sections.map(section => projectPromptSegment(section, placement, family))
-    const parts: PromptSegmentContent[] = [{ id: 'agent-preset-header', title: '人格装配说明', source,
-      category: 'host-policy', content: AGENT_PRESET_SYSTEM_PROMPT_HEADER }, ...sections]
-    if (parts.map(part => part.content).join('\n\n') === content) return parts.map(part => projectPromptSegment(part, placement, family))
   }
   const category = id === 'model-tuning' ? 'model-tuning' : id === 'agent-preset' ? 'persona-preset'
     : placement === 'capability-contract' ? 'capability-surface' : 'host-policy'

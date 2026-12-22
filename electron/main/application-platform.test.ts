@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { EventEmitter } from 'node:events'
 import path from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { detectHostEnvironment } from '../services/host/platform-environment'
@@ -11,6 +12,7 @@ import {
   APP_ICON_ASSET,
   APP_USER_MODEL_ID,
   applyWindowsWindowBrandDetails,
+  ensureWindowsToastAppIdentity,
   resolveAppUserModelId,
   resolveBrandAssetPath,
   resolveExistingBrandAssetPath,
@@ -31,6 +33,116 @@ const mocks = vi.hoisted(() => ({
   execFileSync: vi.fn(),
   fsOpen: vi.fn(),
   fsStat: vi.fn(),
+  ipcHandlers: new Map<string, (event: unknown, raw?: unknown) => unknown>(),
+  islandWindows: [] as Array<{
+    options: Record<string, unknown>
+    visible: boolean
+    loading: boolean
+    destroyed: boolean
+    contentProtected: boolean
+    alwaysOnTop: [boolean, string?] | null
+    bounds: { x: number; y: number; width: number; height: number } | null
+    ignoreMouseEvents: boolean
+    webContents: {
+      send: ReturnType<typeof vi.fn>
+      on: ReturnType<typeof vi.fn>
+      once: ReturnType<typeof vi.fn>
+      off: ReturnType<typeof vi.fn>
+      isDestroyed: () => boolean
+      isLoading: () => boolean
+      setWindowOpenHandler: ReturnType<typeof vi.fn>
+      mainFrame: { url: string }
+      getURL: () => string
+    }
+    emitWebContents: (event: string) => void
+    showInactive: ReturnType<typeof vi.fn>
+    hide: ReturnType<typeof vi.fn>
+    destroy: ReturnType<typeof vi.fn>
+  }>,
+  desktopService: {
+    subscribeState: vi.fn(() => () => {}),
+    pause: vi.fn(async () => ({ snapshot: { status: 'paused' }, requiresContinuationTurn: false })),
+    resume: vi.fn(async () => ({ snapshot: { status: 'running' }, requiresContinuationTurn: true })),
+    stop: vi.fn(async () => ({ snapshot: { status: 'idle' }, requiresContinuationTurn: false })),
+    interrupt: vi.fn(),
+  },
+}))
+
+vi.mock('electron', async () => {
+  const { createElectronMock } = await import('../test-support/electron-mock')
+  class FakeBrowserWindow {
+    options: Record<string, unknown>
+    visible = false
+    loading = true
+    destroyed = false
+    contentProtected = false
+    alwaysOnTop: [boolean, string?] | null = null
+    bounds: { x: number; y: number; width: number; height: number } | null = null
+    ignoreMouseEvents = false
+    #wcListeners = new Map<string, Array<() => void>>()
+    #winListeners = new Map<string, Array<() => void>>()
+    webContents = {
+      send: vi.fn(),
+      on: vi.fn((event: string, cb: () => void) => {
+        const list = this.#wcListeners.get(event) ?? []
+        list.push(cb)
+        this.#wcListeners.set(event, list)
+      }),
+      once: vi.fn(),
+      off: vi.fn(),
+      isDestroyed: () => this.destroyed,
+      isLoading: () => this.loading,
+      setWindowOpenHandler: vi.fn(),
+      mainFrame: { url: 'http://localhost:5173/#live-island' },
+      getURL: () => 'http://localhost:5173/#live-island',
+    }
+    constructor(options: Record<string, unknown>) {
+      this.options = options
+      mocks.islandWindows.push(this)
+    }
+    emitWebContents(event: string) {
+      for (const cb of this.#wcListeners.get(event) ?? []) cb()
+    }
+    setContentProtection(value: boolean) { this.contentProtected = value }
+    setAlwaysOnTop(value: boolean, level?: string) { this.alwaysOnTop = [value, level] }
+    setBounds(rect: { x: number; y: number; width: number; height: number }) { this.bounds = rect }
+    setIgnoreMouseEvents(ignore: boolean) { this.ignoreMouseEvents = ignore }
+    isDestroyed() { return this.destroyed }
+    isVisible() { return this.visible }
+    showInactive = vi.fn(() => { this.visible = true })
+    hide = vi.fn(() => { this.visible = false })
+    once(event: string, cb: () => void) {
+      const list = this.#winListeners.get(event) ?? []
+      list.push(cb)
+      this.#winListeners.set(event, list)
+    }
+    loadURL = vi.fn(async () => undefined)
+    destroy = vi.fn(() => {
+      this.destroyed = true
+      for (const cb of this.#winListeners.get('closed') ?? []) cb()
+    })
+  }
+  return createElectronMock({
+    BrowserWindow: FakeBrowserWindow,
+    ipcMain: {
+      handle: (channel: string, handler: (event: unknown, raw?: unknown) => unknown) => {
+        mocks.ipcHandlers.set(channel, handler)
+      },
+      removeHandler: (channel: string) => { mocks.ipcHandlers.delete(channel) },
+    },
+    screen: {
+      getPrimaryDisplay: () => ({
+        bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+        workArea: { x: 0, y: 40, width: 1920, height: 1040 },
+      }),
+      on: vi.fn(),
+      off: vi.fn(),
+    },
+  }).electronMock
+})
+
+vi.mock('../services/computer-use/computer-use-service', () => ({
+  getComputerUseService: () => mocks.desktopService,
 }))
 
 vi.mock('node:child_process', async (importOriginal) => ({
@@ -38,7 +150,8 @@ vi.mock('node:child_process', async (importOriginal) => ({
   execFileSync: mocks.execFileSync,
 }))
 
-vi.mock('node:fs/promises', () => ({
+vi.mock('node:fs/promises', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:fs/promises')>()),
   open: mocks.fsOpen,
   stat: mocks.fsStat,
 }))
@@ -572,5 +685,219 @@ describe('ensureWindowsMarkdownOpenWithAssociation', () => {
       // Must never clobber HKCU\Software\Classes\.md (Default)
       expect(addCalls.some((entry) => entry[1] === `HKCU\\Software\\Classes\\${ext}` && entry.includes('/ve'))).toBe(false)
     }
+  })
+
+  it('registers Windows Toast AppUserModelId DisplayName and IconUri and skips redundant writes', async () => {
+    const iconPath = path.resolve('public/brand/hongbaoshu-app-icon.png')
+    const calls: string[][] = []
+    let registered = false
+    const runReg = vi.fn(async (args: readonly string[]) => {
+      calls.push([...args])
+      if (args[0] === 'query') {
+        if (!registered) return { exitCode: 1, stdout: '', stderr: 'not found' }
+        const val = args[3] === 'DisplayName' ? '鸿宝书' : iconPath
+        return { exitCode: 0, stdout: `    ${args[3]}    REG_SZ    ${val}\r\n`, stderr: '' }
+      }
+      registered = true
+      return { exitCode: 0, stdout: '', stderr: '' }
+    })
+
+    expect(await ensureWindowsToastAppIdentity({
+      isPackaged: false,
+      platform: 'win32',
+      appUserModelId: 'com.hongbaoshu.workbench.dev',
+      appDisplayName: '鸿宝书',
+      iconSourcePath: iconPath,
+      runReg,
+    })).toBe(true)
+
+    const addCalls = calls.filter((entry) => entry[0] === 'add')
+    expect(addCalls).toContainEqual([
+      'add',
+      'HKCU\\Software\\Classes\\AppUserModelId\\com.hongbaoshu.workbench.dev',
+      '/v',
+      'DisplayName',
+      '/t',
+      'REG_SZ',
+      '/d',
+      '鸿宝书',
+      '/f',
+    ])
+    expect(addCalls).toContainEqual([
+      'add',
+      'HKCU\\Software\\Classes\\AppUserModelId\\com.hongbaoshu.workbench.dev',
+      '/v',
+      'IconUri',
+      '/t',
+      'REG_SZ',
+      '/d',
+      iconPath,
+      '/f',
+    ])
+
+    calls.length = 0
+    expect(await ensureWindowsToastAppIdentity({
+      isPackaged: false,
+      platform: 'win32',
+      appUserModelId: 'com.hongbaoshu.workbench.dev',
+      appDisplayName: '鸿宝书',
+      iconSourcePath: iconPath,
+      runReg,
+    })).toBe(true)
+    expect(calls.filter((entry) => entry[0] === 'add')).toEqual([])
+  })
+
+  it('registers Live Dynamic Island with content protection, workArea top-center layout, did-finish-load reveal, preview, and command forwarding', async () => {
+    mocks.ipcHandlers.clear()
+    mocks.islandWindows.length = 0
+    mocks.desktopService.resume.mockClear()
+    const { registerLiveIsland } = await import('./live-dynamic-island')
+    const { livePerception } = await import('../services/voice/live-perception-coordinator')
+    const { LIVE_ISLAND_IPC } = await import('@shared/live/liveIslandState')
+    const { WORKBENCH_NOTIFICATION_OPEN_CHANNEL } = await import('@shared/contracts/workbenchNotifications')
+
+    const mainFrame = { url: 'http://localhost:5173/' }
+    let focused = true, minimized = false
+    const mainWin = Object.assign(new EventEmitter(), {
+      isVisible: () => true,
+      isFocused: () => focused,
+      isMinimized: () => minimized,
+      isDestroyed: () => false,
+      webContents: {
+        isDestroyed: () => false,
+        send: vi.fn(),
+        mainFrame,
+        getURL: () => 'http://localhost:5173/',
+      },
+    })
+    const focus = vi.fn()
+    registerLiveIsland(
+      () => mainWin as unknown as Electron.BrowserWindow,
+      { kind: 'development-origin', origin: 'http://localhost:5173' },
+      focus,
+    )
+
+    const owner = { sessionId: 'chief', rootSessionId: 'chief', actorKind: 'secretary' as const, actorLabel: '秘书' }
+    const started = await livePerception.start(
+      owner,
+      true,
+      async callId => ({ ok: true, callId, provider: 'openai', channelId: 'openai', model: 'gpt-live-1.2', voice: 'marin', inputSampleRate: 24_000, outputSampleRate: 24_000 }),
+      async () => true,
+    )
+    expect(started.ok).toBe(true)
+    const callId = started.callId!
+
+    expect(mocks.islandWindows).toHaveLength(0)
+    focused = false
+    mainWin.emit('blur')
+    expect(mocks.islandWindows).toHaveLength(1)
+    const islandWin = mocks.islandWindows[0]!
+    expect(islandWin.contentProtected).toBe(true)
+    expect(islandWin.alwaysOnTop).toEqual([true, 'screen-saver'])
+    // The 316 × 40 pill has 10 px on each side and 6 + 10 px of vertical padding.
+    expect(islandWin.bounds).toEqual({ x: 792, y: 46, width: 336, height: 56 })
+    // Window stays hidden while loading, then reveals cleanly on did-finish-load.
+    expect(islandWin.showInactive).not.toHaveBeenCalled()
+    islandWin.loading = false
+    islandWin.emitWebContents('did-finish-load')
+    expect(islandWin.showInactive).toHaveBeenCalledTimes(1)
+
+    expect(mainWin.webContents.send).toHaveBeenLastCalledWith(LIVE_ISLAND_IPC.changed, expect.objectContaining({ hostVisible: true }))
+    focused = true
+    mainWin.emit('focus')
+    expect(islandWin.visible).toBe(false)
+    expect(mainWin.webContents.send).toHaveBeenLastCalledWith(LIVE_ISLAND_IPC.changed, expect.objectContaining({ hostVisible: false }))
+    const pinned = { sender: islandWin.webContents, senderFrame: islandWin.webContents.mainFrame }
+    await mocks.ipcHandlers.get(LIVE_ISLAND_IPC.bounds)?.(pinned, { width: 350, height: 45 })
+    expect(islandWin.visible).toBe(false)
+    minimized = true
+    mainWin.emit('minimize')
+    expect(islandWin.visible).toBe(true)
+    minimized = false
+    mainWin.emit('restore')
+    expect(islandWin.visible).toBe(false)
+    focused = false
+    mainWin.emit('blur')
+    expect(islandWin.visible).toBe(true)
+
+    // Preview IPC serves active tapped frame.
+    livePerception.authorizeSource(callId, { sourceKind: 'screen', monitorId: 'monitor:primary', title: '主显示器' })
+    expect(livePerception.tap({
+      callId,
+      frame: { sourceKind: 'screen', width: 1280, height: 720, capturedAt: 100, mimeType: 'image/jpeg', data: '/9j/4AAQ' },
+    })).toBe(true)
+    const trustedEvent = { sender: islandWin.webContents, senderFrame: islandWin.webContents.mainFrame }
+    const preview = await mocks.ipcHandlers.get(LIVE_ISLAND_IPC.preview)?.(trustedEvent)
+    expect(preview).toMatchObject({ sourceKind: 'screen', title: '主显示器', mimeType: 'image/jpeg', data: '/9j/4AAQ' })
+
+    // stop-video forwards to main window without hanging up.
+    const controlHandler = mocks.ipcHandlers.get(LIVE_ISLAND_IPC.control)!
+    expect(await controlHandler(trustedEvent, { type: 'set-share-audio', callId, enabled: 'true' })).toBe(false)
+    expect(await controlHandler(trustedEvent, { type: 'toggle-share-audio', callId: 'wrong' })).toBe(false)
+    expect(await controlHandler(trustedEvent, { type: 'set-share-audio', callId, enabled: false })).toBe(true)
+    expect(livePerception.snapshot().call?.shareAudioEnabled).toBe(false)
+    expect(await controlHandler(trustedEvent, { type: 'stop-video', callId })).toBe(true)
+    expect(mainWin.webContents.send).toHaveBeenCalledWith(LIVE_ISLAND_IPC.command, { type: 'stop-video', callId })
+
+    // resume-desktop forwards continue-desktop-session when requiresContinuationTurn is true.
+    livePerception.setDesktop({
+      revision: 2,
+      supported: true,
+      pluginReady: true,
+      status: 'paused',
+      targetScope: 'desktop',
+      sessionId: 'child',
+      rootSessionId: 'chief',
+      turnId: 't1',
+      controllerLabel: '秘书',
+      targetWindowId: 'monitor:primary',
+      targetWindowTitle: '主显示器',
+      activeToolName: 'act',
+      activeStepTitle: '暂停中',
+      stepCount: 1,
+      updatedAt: 200,
+      lastError: null,
+    })
+    expect(await controlHandler(trustedEvent, { type: 'resume-desktop', sessionId: 'chief' })).toBe(false)
+    expect(await livePerception.handoffDesktop(callId, 'chief', 'resume')).toBe(true)
+    expect(await controlHandler(trustedEvent, { type: 'resume-desktop', sessionId: 'child' })).toBe(true)
+    expect(mocks.desktopService.resume).toHaveBeenCalledWith('child')
+    expect(mainWin.webContents.send).toHaveBeenCalledWith(LIVE_ISLAND_IPC.command, {
+      type: 'continue-desktop-session',
+      sessionId: 'chief',
+    })
+
+    // open-video-picker focuses main window, opens owner session, and forwards picker command.
+    expect(await controlHandler(trustedEvent, { type: 'open-video-picker', callId })).toBe(true)
+    expect(focus).toHaveBeenCalled()
+    expect(mainWin.webContents.send).toHaveBeenCalledWith(WORKBENCH_NOTIFICATION_OPEN_CHANNEL, {
+      sessionId: 'chief',
+      pluginId: undefined,
+      appId: undefined,
+    })
+    expect(mainWin.webContents.send).toHaveBeenCalledWith(LIVE_ISLAND_IPC.command, { type: 'open-video-picker', callId })
+
+    // open-route hangs up failed/specified call and navigates.
+    expect(await controlHandler(trustedEvent, { type: 'open-route', route: '/agent?section=models', hangupCallId: callId })).toBe(true)
+    expect(mainWin.webContents.send).toHaveBeenCalledWith(LIVE_ISLAND_IPC.command, { type: 'open-route', route: '/agent?section=models' })
+
+    livePerception.setDesktop({
+      revision: 3,
+      supported: true,
+      pluginReady: true,
+      status: 'idle',
+      sessionId: null,
+      rootSessionId: null,
+      turnId: null,
+      controllerLabel: null,
+      targetWindowId: null,
+      targetWindowTitle: null,
+      activeToolName: null,
+      activeStepTitle: null,
+      stepCount: 0,
+      updatedAt: 300,
+      lastError: null,
+    })
+    expect(islandWin.hide).toHaveBeenCalled()
   })
 })

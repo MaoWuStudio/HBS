@@ -39,6 +39,7 @@
   "shared/i18n/localeContract.ts",
   "shared/links/codec.ts",
   "shared/links/hongbaoshuAddress.ts",
+  "shared/live/identity.ts",
   "shared/providers/anthropicPromptCacheTtl.ts",
   "shared/providers/auxiliaryRouting.ts",
   "shared/providers/capabilities/anthropic.ts",

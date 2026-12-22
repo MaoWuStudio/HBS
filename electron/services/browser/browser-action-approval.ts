@@ -12,7 +12,7 @@ import { currentSettingsApprovalHost } from '../config/settings-approval-host'
 import { projectWebSourceUrl } from '@shared/runtime/readback/webSourceUrl'
 import { autonomousSecretarySession } from '../secretary/secretary-runtime'
 
-const observations = new Set(['tabs', 'downloads', 'snapshot', 'screenshot', 'wait', 'find_text', 'dropdown_options', 'browser_snapshot', 'browser_take_screenshot', 'browser_console_messages', 'browser_network_requests', 'browser_network_request', 'browser_find', 'browser_wait_for'])
+const observations = new Set(['tabs', 'downloads', 'snapshot', 'screenshot', 'record_start', 'record_checkpoint', 'record_stop', 'record_clip', 'wait', 'find_text', 'dropdown_options', 'browser_snapshot', 'browser_take_screenshot', 'browser_console_messages', 'browser_network_requests', 'browser_network_request', 'browser_find', 'browser_wait_for'])
 const navigation = new Set(['open', 'back', 'forward', 'reload', 'browser_navigate', 'browser_navigate_back'])
 const interfaces = new Set(['close', 'stop', 'scroll', 'hover', 'focus', 'browser_hover', 'browser_resize', 'browser_close', 'browser_emulate_media'])
 const transfers = new Set(['download', 'upload', 'browser_file_upload', 'browser_drop'])

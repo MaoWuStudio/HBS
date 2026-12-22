@@ -25,7 +25,7 @@ import type { ChatDeliveredUiArtifact } from '@shared/chat/chatUiArtifactDeliver
 import { placeUiArtifactDeliveries, type TurnUiArtifactDelivery } from '@/features/chat/attachments/uiArtifactDeliveryPresentation'
 import { PrototypeEditedFiles } from './PrototypeEditedFiles'
 import { PrototypeGenUiCards } from './PrototypeGenUiCards'
-import { projectWebCitationsToText } from '@/features/chat/attachments/webCitationMarkdown'
+import { projectWebCitationsToText, visibleCitationText } from '@/features/chat/attachments/webCitationMarkdown'
 import { resolveSessionBoundWorkspace } from '@/features/workspace/workspaceDisplayNames'
 import { UserMessageTemplate } from '../templates/UserMessageTemplate'
 import { AssistantMessageTemplate } from '../templates/AssistantMessageTemplate'
@@ -520,7 +520,7 @@ const Message = memo(function Message({ visible, optimistic, message, sessionId,
 })
 
 function buildReplyCopyText(inline: readonly ReplyTimelineEntry[], t: ReturnType<typeof useI18n>['t']): string {
-  const textParts = inline.flatMap((entry) => entry.part.type === 'text' && entry.part.content.trim() ? [entry.part.content] : [])
+  const textParts = inline.flatMap((entry) => entry.part.type === 'text' && entry.part.content.trim() ? [visibleCitationText(entry.part.content).text] : [])
   if (textParts.length === 1) return textParts[0]
   if (textParts.length > 1) return textParts.map((content) => content.trim()).join('\n\n')
   return inline.flatMap((entry) => {
@@ -952,9 +952,10 @@ const ReplyGroup = memo(function ReplyGroup({ members, sessionId, workspace, bou
   const surfacePriority = composerScope === 'side' ? 0 : 1
   const artifactTurn = useMemo(() => ({
     group: deliveries.length ? mergeDeliveredArtifacts(deliveries) : artifacts,
+    sessionId: sessionId ?? undefined,
     scope: composerScope,
     readOnly, visible: surfaceVisible,
-  }), [artifacts, deliveries, composerScope, readOnly, surfaceVisible])
+  }), [artifacts, deliveries, composerScope, readOnly, surfaceVisible, sessionId])
   // 已就地交付的产物只在末尾显示汇总入口，图片由画廊负责。
   const summaryArtifacts = compactDeliveriesByEntry.size >= 2
     ? [...compactDeliveriesByEntry.values(), ...(unplacedArtifacts.length ? [unplacedArtifacts] : [])].flat()
@@ -1078,7 +1079,8 @@ const Part = memo(function Part({ part, cacheSyntax, workspaceRoot, sessionId, c
     const projectedCitations = displayContent === part.content
       ? projectWebCitationsToText(citations, fullContent ?? part.content, part.content)
       : undefined
-    return <PrototypeMarkdown cacheSyntax={cacheSyntax} content={displayContent} workspaceRoot={workspaceRoot} sessionId={sessionId} citations={projectedCitations} citationSourceOrder={citationSourceOrder} />
+    const visible = visibleCitationText(displayContent, projectedCitations)
+    return <PrototypeMarkdown cacheSyntax={cacheSyntax} content={visible.text} workspaceRoot={workspaceRoot} sessionId={sessionId} citations={visible.citations} citationSourceOrder={citationSourceOrder} />
   }
   return <PrototypeActivityPart part={part} workspaceRoot={workspaceRoot} sessionId={sessionId} thinkingDisplayMode={thinkingDisplayMode} streaming={streaming} sources={sources} canRetry={canRetry} />
 })

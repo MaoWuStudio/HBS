@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: MPL-2.0
+import type { LiveVideoSource, LiveVoiceDelegatedTaskStatus, LiveVoiceSnapshot, LiveVoiceStatus } from '../contracts/voiceRouting'
+import type { ComputerUseStatusSnapshot } from '../computer-use/computerUseState'
+
+import type { LivePerceptionOwnerIdentity } from './identity'
+export type { LivePerceptionActorKind, LivePerceptionOwnerIdentity } from './identity'
+
+export interface LiveVideoTarget {
+  readonly sourceKind: 'screen' | 'window' | 'camera' | 'tab'
+  readonly windowId?: string
+  readonly monitorId?: string
+  readonly tabId?: string
+  readonly title?: string
+}
+
+export interface LiveVideoFrame extends LiveVideoTarget {
+  readonly width: number
+  readonly height: number
+  readonly capturedAt: number
+  readonly mimeType: 'image/jpeg' | 'image/png'
+  readonly data: string
+}
+export interface LiveIslandPreviewFrame {
+  readonly sourceKind: LiveVideoTarget['sourceKind']
+  readonly title?: string
+  readonly width: number
+  readonly height: number
+  readonly capturedAt: number
+  readonly mimeType: 'image/jpeg' | 'image/png'
+  readonly data: string
+}
+export type LiveWatchPacket =
+  | { readonly type: 'open' | 'close'; readonly id: string }
+  | { readonly type: 'frame'; readonly id: string; readonly data: string; readonly pcm?: string; readonly sampleRate?: number }
+
+export type LiveWatchMedia =
+  | { readonly type: 'offer'; readonly callId: string; readonly sdp: string }
+  | { readonly type: 'rtc'; readonly callId: string; readonly event: Record<string, unknown> }
+  | { readonly type: 'failed'; readonly callId: string }
+
+export interface LiveVideoFrameTap {
+  readonly callId: string
+  readonly frame: LiveVideoFrame | null
+  readonly tabAudioAvailable?: boolean
+}
+export interface LiveCallLevels {
+  readonly muted: boolean
+  readonly speakerMuted: boolean
+  readonly micLevel: number
+  readonly outputLevel: number
+  readonly elapsedSeconds: number
+  readonly secretaryName?: string
+  readonly secretaryAvatar?: string
+}
+export interface LiveIslandCall extends LiveCallLevels, LiveVoiceSnapshot {
+  readonly callId: string
+  readonly owner: LivePerceptionOwnerIdentity
+  readonly status: LiveVoiceStatus
+  readonly videoActive: boolean
+  readonly videoSourceKind: LiveVideoTarget['sourceKind'] | null
+  readonly videoTitle?: string
+  readonly delegatedTaskStatus: LiveVoiceDelegatedTaskStatus
+  readonly errorReasonCode?: string
+  readonly errorMessage?: string
+  readonly settingsRoute?: string
+  readonly settingsLabel?: string
+}
+export interface LiveIslandWatch {
+  readonly watchId: string
+  readonly owner: LivePerceptionOwnerIdentity
+  readonly targetTitle: string
+  readonly targetScope: 'window' | 'desktop' | 'tab'
+  readonly conditionSummary: string
+  readonly startedAt: number
+  readonly reusedCallId?: string
+}
+export interface LiveIslandSnapshot {
+  readonly hostVisible: boolean
+  readonly phase: 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'watching' | 'working'
+    | 'paused' | 'compacting' | 'waiting_approval' | 'waiting_question' | 'error'
+  readonly call: LiveIslandCall | null
+  readonly watch: LiveIslandWatch | null
+  readonly desktopControl: Pick<ComputerUseStatusSnapshot, 'sessionId' | 'rootSessionId' | 'status' | 'targetScope'
+    | 'controllerLabel' | 'targetWindowTitle' | 'activeStepTitle' | 'waitingForInput' | 'queuedControllers'>
+    & { readonly observing?: boolean; readonly betweenSteps?: boolean; readonly failed?: boolean } | null
+  readonly expanded: boolean
+}
+export type LiveVideoRequest = {
+  readonly action: 'share_camera' | 'share_screen' | 'share_window'
+  readonly query?: string
+}
+export type LiveVideoCommand = LiveVideoRequest | { readonly action: 'stop' } | { readonly action: 'open_picker' }
+
+export function matchLiveVideoSource(request: LiveVideoRequest, sources: readonly LiveVideoSource[]) {
+  if (request.action === 'share_camera') return sources.find(source => source.kind === 'camera')
+  if (request.action === 'share_screen') return sources.find(source => source.kind === 'screen' && source.primary)
+  const normalize = (s: string) => s.normalize('NFKC').replace(/\s+/gu, '').toLowerCase()
+  const query = request.query && normalize(request.query)
+  if (!query) return
+  const candidates = sources.filter(s => (s.kind === 'window' || s.kind === 'browser') && normalize(s.name).includes(query))
+  return candidates.length === 1 ? candidates[0] : undefined
+}
+
+export type LiveIslandControlAction =
+  | { readonly type: 'invite-call'; readonly sessionId: string; readonly request?: LiveVideoRequest }
+  | { readonly type: 'request-video'; readonly callId: string; readonly request: LiveVideoRequest; readonly voiceToken?: string }
+  | { readonly type: 'set-share-audio'; readonly callId: string; readonly enabled: boolean; readonly windowId?: string | null }
+  | { readonly type: 'toggle-share-audio' | 'toggle-mic' | 'toggle-speaker' | 'hangup' | 'stop-video' | 'open-video-picker'; readonly callId: string }
+  | { readonly type: 'stop-watch'; readonly watchId: string }
+  | { readonly type: 'pause-desktop' | 'resume-desktop' | 'stop-desktop' | 'focus-owner-session' | 'continue-desktop-session'; readonly sessionId: string }
+  | { readonly type: 'open-route'; readonly route: string; readonly hangupCallId?: string }
+  | { readonly type: 'set-expanded'; readonly expanded: boolean }
+
+export interface LiveIslandBounds {
+  readonly width: number
+  readonly height: number
+  readonly ignoreMouseEvents?: boolean
+}
+export const LIVE_ISLAND_IPC = {
+  get: 'live-island:get', changed: 'live-island:changed', control: 'live-island:control',
+  bounds: 'live-island:bounds', preview: 'live-island:preview', levels: 'live-island:levels', command: 'live-island:command',
+  watchMedia: 'live-watch:media', watchPacket: 'live-watch:packet',
+  frame: 'live-voice:frame-tap',
+} as const

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
+import { readChatModelSpeedTier } from '@/features/chat/models/modelSelectorPreferences'
+import { useComposerCapabilityRoutes, type Capability } from '../models/useComposerCapabilityRoutes'
 import { leadingComposerCommand, parseComposerCommand } from '@shared/commands/composerCommandMatching'
-import { createElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { createElement, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { useWorkbenchStore } from '@/store'
+import { WorkbenchUiContext } from '@/components/ui/workbenchUi'
+import type { LiveVideoRequest } from '@shared/live/liveIslandState'
 import { resolveSessionBoundWorkspace } from '@/features/workspace/workspaceDisplayNames'
 import { useNativeSurfaceOverlay } from '@/features/workbench/nativeSurfaceVisibility'
 import { matchingSessionRateSample, useSessionRateLimits } from '../context/useSessionRateLimits'
@@ -71,6 +75,9 @@ import { useWorkbenchCommand } from '@/features/commands/workbenchCommands'
 
 type Menu = 'perm' | 'model' | 'ctx' | null
 const COMPOSER_MENU_WIDTH = 236
+const ROUTES_WIDTH = 260
+const ROUTE_DETAIL_WIDTH = 300
+const ROUTES_GAP = 8
 const COMPOSER_MODEL_LIST_WIDTH = 276
 const COMPOSER_CONTEXT_WIDTH = 364
 const CONTEXT_PANEL_WIDTH = 280
@@ -204,8 +211,9 @@ export function usePrototypeComposerModel(options: PrototypeComposerOptions) {
   }, [menu, formatQuotas])
   const [position, setPosition] = useState({ left: 8, right: 8, bottom: 100, maxHeight: 500, maxWidth: 500 })
   const [modelPage, setModelPage] = useState<
-    'channel' | 'model' | 'reasoning' | 'context' | 'preset' | 'orchestrator-reasoning' | null
+    'channel' | 'model' | 'routes' | 'reasoning' | 'context' | 'preset' | 'orchestrator-reasoning' | null
   >(null)
+  const [routeDetail, setRouteDetail] = useState<Capability | null>(null)
   const { orchestrator } = draft
   const selectorPrefs = useModelSelectorPreferences()
   const [optimisticModelId, setOptimisticModelId] = useState<string | null>(null)
@@ -221,12 +229,21 @@ export function usePrototypeComposerModel(options: PrototypeComposerOptions) {
   const preset = draft.preset
   const windowControl = modelContextWindowControl(draft.currentModel)
   const sessionCache = useSessionPromptCache(menu === 'model', draft.sessionId, draft.currentModel)
+  const routesOpen = modelPage === 'routes'
+  const lead = orchestrator.enabled ? orchestrator.effectiveOrchestratorSlot : null
+  const routes = useComposerCapabilityRoutes(menu === 'model', { sessionId: draft.sessionId, workspacePath, preset,
+    preview: routesOpen, provider: lead?.provider ?? draft.currentModel?.providerId, chatModel: lead?.model ?? draft.currentModel?.modelId,
+    prepare: options.ensureProvisionalSession ?? draft.prepareContextSession, main: draft.draftScope === 'main' })
+  const docked = routesOpen && position.maxWidth >= COMPOSER_MENU_WIDTH + ROUTES_WIDTH + ROUTES_GAP
+  const routeWidth = routeDetail ? Math.min(ROUTE_DETAIL_WIDTH, position.maxWidth - (docked ? COMPOSER_MENU_WIDTH + ROUTES_GAP : 0)) : ROUTES_WIDTH
+  const settingsPage = modelPage === 'context' || routesOpen
   const contextRow = useRef<HTMLButtonElement>(null)
-  const returningFromContext = useRef(false)
+  const routesRow = useRef<HTMLButtonElement>(null)
+  const returnRow = useRef<typeof contextRow | null>(null)
   useLayoutEffect(() => {
-    if (menu === 'model' && !modelPage && returningFromContext.current) contextRow.current?.focus()
-    returningFromContext.current = menu === 'model' && modelPage === 'context'
-  }, [menu, modelPage])
+    if (menu === 'model' && !modelPage) returnRow.current?.current?.focus()
+    returnRow.current = menu === 'model' && settingsPage ? (routesOpen ? routesRow : contextRow) : null
+  }, [menu, modelPage, routesOpen, settingsPage])
   const [ctxMore, setCtxMore] = useState(false)
   const projectRateProvider = quotaProvider === 'openai' || quotaProvider === 'google' || quotaProvider === 'google-vertex'
   const rateLimits = useSessionRateLimits(menu === 'ctx' ? draft.sessionId : null, projectRateProvider ? draft.currentModel?.modelId : undefined)
@@ -268,23 +285,39 @@ export function usePrototypeComposerModel(options: PrototypeComposerOptions) {
   const commands = usePrototypeComposerCommands(draft, workspace, command, options.onOpenExtensionApp)
   useEffect(() => { if (commands.slash.on) caps.close() }, [commands.slash.on, caps.close])
   useEffect(() => { if (imageEditor.session) { caps.close(); closeMenusOnly(); setPreviewTarget(null) } }, [imageEditor.session, caps.close, closeMenusOnly])
-  useEffect(() => { close(); setModelPage(null) }, [close, draft.sessionId, draft.visible])
+  useEffect(() => {
+    // The first route edit can create the provisional session underneath the open editor.
+    if (routesOpen && routes && draft.visible && draft.sessionId
+      && (routes.preparing.current === true || routes.preparing.current === draft.sessionId)) {
+      routes.preparing.current = null
+      return
+    }
+    close()
+    setModelPage(null)
+  }, [close, draft.sessionId, draft.visible])
   useEffect(() => {
     if (!menu) return
     const pointer = (event: globalThis.MouseEvent) => { if (event.target instanceof Element && event.target.closest('[data-configured-model-picker]')) return; if (event.target instanceof Node && !menuRoot.current?.contains(event.target) && !anchor.current?.contains(event.target)) setMenu(null) }
     const key = (event: globalThis.KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
-      if (menu === 'model' && modelPage === 'context') setModelPage(null)
+      if (menu === 'model' && routesOpen && routeDetail) setRouteDetail(null)
+      else if (menu === 'model' && settingsPage) setModelPage(null)
       else setMenu(null)
     }
-    const resize = () => { if (anchor.current?.isConnected) place(anchor.current, menu === 'perm' ? 314 : menu === 'ctx' ? CONTEXT_PANEL_WIDTH : menu === 'model' && modelPage === 'context' ? COMPOSER_CONTEXT_WIDTH : menu === 'model' && modelPage === 'model' ? COMPOSER_MODEL_LIST_WIDTH : COMPOSER_MENU_WIDTH); else setMenu(null) }
+    const resize = () => {
+      const width = menu === 'perm' ? 314 : menu === 'ctx' ? CONTEXT_PANEL_WIDTH
+        : routesOpen ? docked ? COMPOSER_MENU_WIDTH + routeWidth + ROUTES_GAP : routeWidth
+          : settingsPage ? COMPOSER_CONTEXT_WIDTH : modelPage === 'model' ? COMPOSER_MODEL_LIST_WIDTH : COMPOSER_MENU_WIDTH
+      if (anchor.current?.isConnected) place(anchor.current, width)
+      else setMenu(null)
+    }
     resize()
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(resize)
     const column = draft.textareaRef.current?.closest<HTMLElement>('[data-surface="chat"]') ?? values.rootRef.current
     if (column) observer?.observe(column)
     document.addEventListener('mousedown', pointer); document.addEventListener('keydown', key); window.addEventListener('resize', resize)
     return () => { observer?.disconnect(); document.removeEventListener('mousedown', pointer); document.removeEventListener('keydown', key); window.removeEventListener('resize', resize) }
-  }, [menu, modelPage])
+  }, [menu, modelPage, settingsPage, routesOpen, routeDetail, routeWidth, docked])
 
   const extensionSkills = commands.skills.mounted.filter((entry) => typeof entry.asset.metadata?.extensionId === 'string')
   const skillGroups = [...new Map(extensionSkills.map((entry) => [String(entry.asset.metadata!.extensionId), { id: String(entry.asset.metadata!.extensionId), name: typeof entry.asset.metadata!.extensionName === 'string' ? entry.asset.metadata!.extensionName : String(entry.asset.metadata!.extensionId) }])).values()]
@@ -340,19 +373,26 @@ export function usePrototypeComposerModel(options: PrototypeComposerOptions) {
   const composerBlocked = Boolean(options.blocked || draft.closing || draft.hydrating)
   const origins = usePredictionOrigins(draft)
   const dictation = useComposerDictation(draft, workspacePath, origins, composerBlocked, options.onMic)
-  const canLiveCall = dictation.liveAllowed && typeof window !== 'undefined' && typeof window.workbench?.startLiveVoiceCall === 'function'
+  const hasSelectedChatModel = Boolean(activeModel) && !draft.modelUnavailable
+  const canLiveCall = hasSelectedChatModel && dictation.liveAllowed && typeof window !== 'undefined' && typeof window.workbench?.startLiveVoiceCall === 'function'
   const ensureLiveSession = useCallback(async (): Promise<string | null> => {
-    const prepare = options.prepareSessionBeforeSend ?? (!draft.sessionId ? options.ensureSessionBeforeSend : undefined)
+    if (!draft.sessionId && options.ensureProvisionalSession) {
+      return await options.ensureProvisionalSession()
+    }
+    if (draft.sessionId) return draft.sessionId
+    const prepare = options.prepareSessionBeforeSend ?? options.ensureSessionBeforeSend
     if (prepare) {
       return await prepare({ content: uiText('实时语音通话'), now: Date.now() })
     }
-    return draft.sessionId ?? null
-  }, [draft.sessionId, options.ensureSessionBeforeSend, options.prepareSessionBeforeSend, uiText])
-  const handleLiveCall = useCallback(() => {
+    return null
+  }, [draft.sessionId, options.ensureProvisionalSession, options.ensureSessionBeforeSend, options.prepareSessionBeforeSend, uiText])
+  const startCall = useCallback((requestedVideo?: LiveVideoRequest) => {
     void startGlobalLiveVoiceCall({
+      ...(requestedVideo ? { requestedVideo } : {}),
       sessionId: draft.sessionId ?? null,
       workspacePath,
       sessionAgentRoute: {
+        speedTier: readChatModelSpeedTier(draft.currentModel),
         ...(draft.currentModel?.providerId ? { apiProvider: draft.currentModel.providerId } : {}),
         ...(draft.currentModel?.modelId ? { model: draft.currentModel.modelId } : {}),
         ...(draft.currentModel?.name ? { modelLabel: draft.currentModel.name } : {}),
@@ -365,12 +405,42 @@ export function usePrototypeComposerModel(options: PrototypeComposerOptions) {
       uiText,
     })
   }, [draft.currentModel, draft.sessionId, draft.thinkingTier, ensureLiveSession, uiText, workspacePath])
+  const handleLiveCall = useCallback(() => startCall(), [startCall])
+  const confirm = useContext(WorkbenchUiContext)?.confirm
+  const inviteHandler = useRef(startCall)
+  useLayoutEffect(() => { inviteHandler.current = startCall }, [startCall])
+  useEffect(() => {
+    if (!confirm || !draft.visible || !draft.sessionId || !canLiveCall || composerBlocked || typeof window === 'undefined') return
+    const controller = new AbortController()
+    let pending = false
+    const off = window.workbench?.onLiveIslandCommand?.(action => {
+      if (action.type !== 'invite-call' || action.sessionId !== draft.sessionId || pending || getLiveVoiceRuntimeSnapshot().active) return
+      const video = action.request
+      const english = locale.startsWith('en')
+      const target = video?.action === 'share_camera' ? (english ? 'camera' : '摄像头')
+        : video?.action === 'share_screen' ? (english ? 'screen' : '屏幕') : (english ? 'window or tab' : '窗口或标签页')
+      pending = true
+      void confirm({
+        title: english ? 'Answer the voice call?' : '接听助手的语音通话？',
+        body: english ? 'Answering enables the microphone.' + (video ? ' You can choose whether to share your ' + target + ' next.' : '')
+          : '接听后将开启麦克风。' + (video ? '随后可选择是否共享' + target + '。' : ''),
+        label: english ? 'Answer' : '接听', tone: 'primary', signal: controller.signal,
+      }).then(accepted => {
+        if (accepted && !controller.signal.aborted && !getLiveVoiceRuntimeSnapshot().active) inviteHandler.current(video)
+      }).finally(() => { pending = false })
+    })
+    return () => { controller.abort(); off?.() }
+  }, [draft.visible, draft.sessionId, canLiveCall, composerBlocked, confirm, locale])
   useWorkbenchCommand(
     'voice.live-call',
     () => {
       const liveSnap = getLiveVoiceRuntimeSnapshot()
       if (liveSnap.active && liveSnap.status !== 'ended' && liveSnap.status !== 'error') {
-        void hangupGlobalLiveVoiceCall()
+        if (liveSnap.sessionId === (draft.sessionId ?? null)) {
+          void hangupGlobalLiveVoiceCall()
+          return
+        }
+        handleLiveCall()
         return
       }
       if (canLiveCall) {
@@ -640,9 +710,9 @@ export function usePrototypeComposerModel(options: PrototypeComposerOptions) {
       cardRef: modelCardRef,
       chipRight: `${position.right}px`,
       chipBottom: `${position.bottom}px`,
-      mdRoot: !modelPage,
-      mdDrilled: Boolean(modelPage),
-      width: modelPage === 'context'
+      mdRoot: !modelPage || docked,
+      mdDrilled: Boolean(modelPage) && !docked,
+      width: routesOpen ? docked ? '236px' : routeWidth : settingsPage
         ? `${COMPOSER_CONTEXT_WIDTH}px`
         : modelPage === 'model'
           ? `${COMPOSER_MODEL_LIST_WIDTH}px`
@@ -673,6 +743,13 @@ export function usePrototypeComposerModel(options: PrototypeComposerOptions) {
           trailingAction: orchestrator.enabled ? orchestratorGearAction : speedAction,
           click: () => setModelPage('model'),
         },
+        ...(routes ? [{
+          ref: routesRow,
+          label: uiText('能力路由'),
+          value: routes.summary,
+          expanded: routesOpen,
+          click: () => { routes.clearError(); setRouteDetail(null); setModelPage(routesOpen ? null : 'routes') },
+        }] : []),
         orchestrator.enabled && orchestrator.effectiveOrchestratorSlot
           ? {
               label: uiText('推理强度'),
@@ -817,7 +894,7 @@ export function usePrototypeComposerModel(options: PrototypeComposerOptions) {
               : [],
     }
   }
-  const channelBar: ModelChannelBarProps | null = menu === 'model' && !modelPage && selectorPrefs.channelLayout === 'bar' && orderedSources.length > 0
+  const channelBar: ModelChannelBarProps | null = menu === 'model' && (!modelPage || docked) && selectorPrefs.channelLayout === 'bar' && orderedSources.length > 0
     ? {
         items: orderedSources.map((source) => {
           const remembered = resolveChannelTargetModel(draft.models.items, source.id, selectorPrefs.lastModelByChannel)
@@ -990,6 +1067,12 @@ export function usePrototypeComposerModel(options: PrototypeComposerOptions) {
     previewTarget: draft.visible ? previewTarget : null, closePreviewTarget: () => setPreviewTarget(null),
     emptyModelCatalog: draft.models.items.length === 0,
     presetSettings: modelPage === 'preset' ? preset : null,
+    capabilitySettings: routesOpen && routes ? {
+      control: routes, maxHeight: position.maxHeight - 14, detail: routeDetail,
+      onSelect: (value: Capability | null) => { routes.clearError(); setRouteDetail(value) },
+      onBack: () => setModelPage(null), onClose: close,
+      dock: docked ? { width: routeWidth, right: position.right + COMPOSER_MENU_WIDTH + ROUTES_GAP, bottom: position.bottom } : null,
+    } : null,
     sessionCache: modelPage === 'context' ? sessionCache : null,
     contextSettings: modelPage === 'context' && draft.currentModel ? {
       model: draft.currentModel, options: windowControl, maxHeight: position.maxHeight, onBack: () => setModelPage(null),

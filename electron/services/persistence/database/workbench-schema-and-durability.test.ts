@@ -139,12 +139,13 @@ describe('workbench database schema initialization', () => {
   it('bootstraps a brand-new empty database with the release layout', () => {
     ensureWorkbenchSchema(database)
     ensureWorkbenchSchema(database)
-    expect(database.prepare('SELECT storage FROM workbench_format').pluck().all()).toEqual(['session-ledger/4'])
+    expect(database.prepare('SELECT storage FROM workbench_format').pluck().all()).toEqual(['session-ledger/5'])
     expect(database.prepare('SELECT version, name, checksum FROM workbench_migrations').all()).toEqual([
       { version: 1, name: 'session-ledger-baseline', checksum: '899c534ce9ccd1a41c9357d6668781f83388459b4402b60ac023e8ee9490e044' },
       { version: 2, name: 'session-activity-order', checksum: '3d57b28acc9f70c8ef18f40b3cc2447b4e4fba2bd91edd6204e7f969e525b4f0' },
       { version: 3, name: 'prediction-history', checksum: expect.stringMatching(/^[0-9a-f]{64}$/u) },
       { version: 4, name: 'session-handoffs', checksum: expect.stringMatching(/^[0-9a-f]{64}$/u) },
+      { version: 5, name: 'session-recordings', checksum: expect.stringMatching(/^[0-9a-f]{64}$/u) },
     ])
     expect(needsWorkbenchMigration(database)).toBe(false)
     expect(tableExists(database, 'app_schema_generations')).toBe(false)
@@ -280,7 +281,7 @@ describe('workbench database schema initialization', () => {
 
   it('rejects a newer release at preflight and in the write transaction', () => {
     ensureWorkbenchSchema(database)
-    database.exec("UPDATE workbench_format SET storage='session-ledger/5'")
+    database.exec("UPDATE workbench_format SET storage='session-ledger/6'")
     const before = database.serialize()
     for (const check of [needsWorkbenchMigration, ensureWorkbenchSchema]) {
       expect(() => check(database)).toThrow(expect.objectContaining({ reason: 'newer_than_supported' }))

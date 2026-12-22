@@ -24,6 +24,7 @@ export type ComputerUseActionKind =
   | 'high_risk'
 
 export interface ComputerUseTargetWindowObservation {
+  readonly visibleMonitorId?: string
   readonly pid?: number
   readonly isHostWorkbench?: boolean
   /** A system-selected surface can contain HBS even when no PID is available. */
@@ -66,12 +67,19 @@ export interface ComputerUseActionApprovalFailure {
 export type ComputerUseLeaseStatus = 'idle' | 'running' | 'paused'
 
 export interface ComputerUseStatusSnapshot {
+  readonly targetScope?: 'window' | 'desktop'
+  readonly queuedControllers?: readonly { readonly rootSessionId: string; readonly label: string }[]
+  readonly cameras?: readonly { sessionId: string; names: string[]; active?: string }[]
   readonly callId?: string
   /** Transient owner-bound preview. Never serialize the observed pixels into state. */
   readonly previewId?: string
   readonly revision: number
   readonly supported: boolean
   readonly pluginReady: boolean
+  readonly elevated?: boolean
+  readonly elevationPersistent?: boolean
+  readonly elevationInstalled?: boolean
+  readonly elevationSupported?: boolean
   readonly status: ComputerUseLeaseStatus
   readonly sessionId: string | null
   readonly rootSessionId: string | null
@@ -81,12 +89,19 @@ export interface ComputerUseStatusSnapshot {
   readonly targetWindowTitle: string | null
   readonly activeToolName: ComputerUseToolName | null
   readonly activeStepTitle: string | null
+  readonly waitingForInput?: boolean
   readonly stepCount: number
   readonly updatedAt: number
   readonly lastError: string | null
 }
 
-export type ComputerUseControlAction = 'pause' | 'resume' | 'stop'
+export type ComputerUseControlAction =
+  | 'pause'
+  | 'resume'
+  | 'stop'
+  | 'revoke-camera'
+  | 'request-elevation'
+  | 'revoke-elevation'
 
 export interface ComputerUseControlRequest {
   readonly action: ComputerUseControlAction
@@ -101,6 +116,10 @@ export interface ComputerUseControlResult {
 export function createIdleComputerUseStatusSnapshot(input?: {
   supported?: boolean
   pluginReady?: boolean
+  elevated?: boolean
+  elevationPersistent?: boolean
+  elevationInstalled?: boolean
+  elevationSupported?: boolean
   revision?: number
   updatedAt?: number
 }): ComputerUseStatusSnapshot {
@@ -108,6 +127,10 @@ export function createIdleComputerUseStatusSnapshot(input?: {
     revision: input?.revision ?? 0,
     supported: input?.supported ?? false,
     pluginReady: input?.pluginReady ?? false,
+    elevated: input?.elevated ?? false,
+    elevationPersistent: input?.elevationPersistent ?? false,
+    elevationInstalled: input?.elevationInstalled ?? false,
+    elevationSupported: input?.elevationSupported ?? false,
     status: 'idle' as const,
     sessionId: null,
     rootSessionId: null,

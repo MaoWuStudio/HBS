@@ -314,6 +314,73 @@ describe('CompanionRegistry, native host bridge and security hardening', () => {
 })
 
 describe('CompanionService, tab transport and MV3 extension worker', () => {
+  it('reuses only the owning turn and document, revokes idle input, and drains release before a new attach', async () => {
+    const base = path.resolve('.tmp/test-artifacts', randomUUID())
+    const registry = new CompanionRegistry({ base, home: base, bundle: base, platform: process.platform, executable: process.execPath })
+    vi.spyOn(registry, 'statusAsync').mockResolvedValue('registered')
+    vi.spyOn(registry, 'detected').mockReturnValue(true)
+    const target = { engine: 'companion', tabId: '7', profileId: 'profile' } as const
+    const events: string[] = []
+    const peer = { close: vi.fn(), async request(action: string) {
+      events.push(action)
+      if (action === 'release') {
+        await Promise.resolve()
+        events.push('detached')
+      }
+      return action === 'attach' ? { targetId: 'page' } : {}
+    } } as unknown as CompanionPeer
+    let current!: () => void
+    let started = 0
+    const service = new CompanionService(registry, () => {}, async () => {}, host => {
+      const transport = host.createTransport(host.assertCurrent)
+      current = host.assertCurrent
+      let attached = false
+      return {
+        async run(input) {
+          host.assertCurrent()
+          if (!attached) { await transport.start(); attached = true }
+          await transport.focus(true)
+          started++
+          return { action: input.action, ok: true, executed: true, outcome: 'completed', currentUrl: host.publicUrl() }
+        },
+        close: () => transport.close(), isBusy: () => false, isClosed: () => transport.isClosed(), documentChanged: () => {},
+      }
+    })
+    const profile = (documentRevision: number) => service.receive(peer, {
+      kind: 'profile', profileId: target.profileId, profileName: 'Default', browser: 'chrome', allowNewTabs: false,
+      tabs: [{ tabId: target.tabId, active: true, managed: true, windowId: 1, url: 'https://example.test/', title: 'Page', phase: 'waiting', documentRevision }],
+    })
+    const run = (turnId: string, assertCurrent = () => {}) => service.perform(target, { action: 'snapshot' }, assertCurrent,
+      async () => {}, { sessionId: 's', turnId, callId: randomUUID() })
+    try {
+      await service.start()
+      profile(1)
+      let expired = false
+      await run('one', () => { if (expired) throw new Error('old grant reused') })
+      expired = true
+      expect(() => current()).toThrow('browser_control_ended')
+      await run('one')
+      expect(events).toEqual(['attach', 'cdp', 'cdp'])
+      await run('two')
+      expect(events.slice(-4)).toEqual(['release', 'detached', 'attach', 'cdp'])
+      service.finishTurn('s', 'one')
+      expect(events.at(-1)).toBe('cdp')
+      const abort = new AbortController()
+      const navigation = service.navigate(target, 'reload', undefined, () => abort.signal.throwIfAborted())
+      abort.abort(new Error('expired while detaching'))
+      await expect(navigation).rejects.toThrow('expired while detaching')
+      expect(events).not.toContain('navigate')
+      await run('two')
+      profile(2)
+      await run('two')
+      expect(events.slice(-4)).toEqual(['release', 'detached', 'attach', 'cdp'])
+      service.receive(peer, { kind: 'tab_detached', tabId: '7', phase: 'human' })
+      await expect(run('two')).rejects.toThrow('browser_user_takeover')
+      expect(started).toBe(5)
+      expect(events.filter(e => e === 'release')).toHaveLength(4)
+    } finally { service.close() }
+  })
+
   it.each(['chrome', 'edge'])('borrows only the running %s operation for a chat thumbnail without attaching a second debugger', async browser => {
     const base = path.resolve('.tmp/test-artifacts', randomUUID())
     const registry = new CompanionRegistry({ base, home: base, bundle: base, platform: process.platform, executable: process.execPath })

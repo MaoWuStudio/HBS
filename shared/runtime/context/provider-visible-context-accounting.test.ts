@@ -82,7 +82,7 @@ describe('provider-visible context accounting', () => {
       expect(estimate.estimatedProviderPromptTokens).toBe(300)
       expect(estimate.usageSource).toBe('provider_usage')
       expect(estimate.imageTokenEstimates).toEqual([{
-        tokens: 1_229, source: 'provider_documented_rule', confidence: 'heuristic',
+        tokens: 36_000, source: 'provider_documented_rule', confidence: 'upper_bound',
       }])
     })
   })

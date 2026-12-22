@@ -25,11 +25,12 @@ import { getMainSessionRuntimeAuthorityGeneration, revokeMainSessionRuntimeAutho
 import { initializeSessionRuntimeCacheLifecycle, shutdownSessionRuntimeCacheLifecycle } from '../../chat/history/chat-session-runtime-cache-lifecycle'
 import { tryAcquireMainSessionOperation } from '../../session-operations/main-session-operation-admission'
 import { createHbsHarnessSessionReadToolBinding } from './hbs-harness-workspace-runtime-tools'
+import { createHbsHarnessProgrammaticTools } from './hbs-harness-programmatic-tools'
 import { createHbsHarnessSessionReadToolResolver } from './hbs-harness-session-attachment-tools'
 import { hasHbsSessionFileAttachments } from './hbs-harness-session-attachment-tools'
 import { MediaToolingService } from '../../workspace/media/media-tooling'
 import { initializeAttachmentDocumentCache, shutdownAttachmentDocumentCache } from './attachment-document-cache'
-import { readSessionFileAttachments } from '../../persistence/database/session-file-attachments'
+import { readSessionAttachmentBytes, readSessionFileAttachments, readSessionViewImageBytes } from '../../persistence/database/session-file-attachments'
 import { readChatAttachmentBytes, retainChatStoredFile } from '../../persistence/chat-stored-file'
 import { readChatAttachmentPreviewTarget } from '../../persistence/chat-attachment-preview-target'
 import { normalizeRendererChatUserTurnDraft } from '../../chat/dispatch/chat-user-turn-admission'
@@ -686,6 +687,122 @@ describe('retained session attachment authority and original bytes', () => {
       format: 'media',
       slice: { spreadsheet: { sheet_index: 1 } },
     })).toMatchObject({ status: 'failed' })
+  })
+
+  function imageQuery(id: string, args: JsonObject = {}, available = true, delegated = false) {
+    const view: HarnessTool = { name: 'view_image', inputSchema: { type: 'object' }, execute() { throw new Error('Listing must never invoke a tool.') } }
+    const catalog = createHbsHarnessProgrammaticTools([view], false, delegated).find(tool => tool.name === 'access_tool_catalog')!
+    return catalog.execute({
+      sessionId: id, callId: randomUUID(), turnId: 't', modelTurn: 1, signal: new AbortController().signal,
+      availableToolNames: available ? ['view_image', 'access_tool_catalog'] : ['access_tool_catalog'],
+      arguments: { query: '@images', arguments_json: JSON.stringify(args) },
+    })
+  }
+
+  async function imagePage(id: string, args?: JsonObject) {
+    const result = await imageQuery(id, args)
+    expect(result.status).toBe('completed')
+    expect(result.content).toHaveLength(1)
+    const part = result.content[0]
+    if (part?.type !== 'text') throw new Error('Image catalog must be metadata only')
+    return JSON.parse(part.text) as { images: Array<{ path: string; source: string; tool?: string }>; nextCursor: string | null }
+  }
+
+  it('restricts @images to the admitted main-session viewer and finds raster file uploads without opening them', async () => {
+    expect(await imagePage(sessionId)).toMatchObject({ images: [{ source: 'user', name: 'pixel.png' }], nextCursor: null })
+    expect((await imageQuery(sessionId, {}, false)).status).toBe('failed')
+    expect((await imageQuery(sessionId, {}, true, true)).status).toBe('failed')
+    const invalid: JsonObject[] = [{ sessionId: 'other' }, { cursor: '../other' }, { source: 'other' }, { limit: 0 }]
+    for (const args of invalid) {
+      expect((await imageQuery(sessionId, args)).status).toBe('failed')
+    }
+    getDb().prepare(`UPDATE messages SET metadata=json_set(metadata, '$.harnessCoreMessageV1.modelVisibility', 'history_only')
+      WHERE session_id = ? AND role = 'user'`).run(sessionId)
+    expect((await imagePage(sessionId)).images).toEqual([])
+  })
+
+  it('recalls selected screenshots after compaction under current view authority without making copies into new attachments', async () => {
+    const id = 'image-history-' + randomUUID()
+    createSession({ id, title: 'Screenshots', createdAt: 1, updatedAt: 20, hbsHarnessCoreSessionProfileSeed: HBS_HARNESS_CORE_SESSION_PROFILE, harnessSessionTranscriptOwnerSeed: 'core_v1' })
+    const raw = await encodeFixture({ create: { width: 18, height: 12, channels: 4, background: { r: 200, g: 80, b: 10, alpha: 1 } } })
+    const image = { type: 'image' as const, source: { type: 'base64' as const, mediaType: 'image/png', data: raw.toString('base64') }, width: 18, height: 12 }
+    const calls = ['observe', 'browser', 'extract_keyframes', 'read_tool_result', 'view_image', 'generate_image']
+      .map((name, i) => ({ name, id: `c${i}`, arguments: {}, argumentsJson: '{}' }))
+    const receipts: Record<string, JsonObject> = {
+      view_image: { path: createChatAttachmentReadAddress('history-1') },
+      generate_image: { delivery: 'file_only' },
+    }
+    const messages: HarnessSessionSnapshot['messages'] = [
+      { id: 'u1', role: 'user', createdAt: 1, content: [{ type: 'text', text: 'Check the design' }, { ...image, name: 'design.png' }] },
+      { id: 'a1', role: 'assistant', createdAt: 2, content: [], toolCalls: calls },
+      ...calls.map(({ id: callId, name: toolName }, i) => ({
+        id: `r${i}`, role: 'tool' as const, createdAt: 3 + i, content: i === 2 ? [image, image] : [image],
+        toolResult: { toolName, callId, status: 'completed' as const, isError: false },
+        ...(receipts[toolName] && { metadata: { hbsProgramData: receipts[toolName] } }),
+      })),
+      { id: 'final', role: 'assistant', createdAt: 12, content: [{ type: 'text', text: 'Done' }] },
+    ]
+    await new HbsHarnessStorage({ resolveDatabase: getDb }).save({
+      schemaVersion: 1, id, revision: 0, createdAt: 1, updatedAt: 20, messages,
+      turns: [{ id: 't1', status: 'completed', inputMessageId: 'u1', assistantMessageId: 'final', outputMessageIds: messages.slice(1).map(m => m.id), startedAt: 1, completedAt: 12 }],
+      contextCheckpoints: [{ id: 'cp', sourceMessageCount: messages.length, sourceMessageIds: messages.map(m => m.id),
+        createdAt: 14, summary: [{ type: 'text', text: 'Finished' }], estimatedTokensBefore: 5000, estimatedTokensAfter: 50 }],
+    }, null)
+
+    const first = await imagePage(id, { limit: 1 })
+    expect(first.images).toMatchObject([{ tool: 'extract_keyframes' }])
+    expect(first.nextCursor).toBeTruthy()
+    const next = await imagePage(id, { cursor: first.nextCursor })
+    expect(next.images).toMatchObject([{ tool: 'extract_keyframes' }, { tool: 'browser' }, { tool: 'observe' }, { source: 'user', name: 'design.png' }])
+    expect(next.images[0]!.path).not.toBe(first.images[0]!.path)
+    expect(JSON.stringify(next)).not.toContain(raw.toString('base64'))
+    expect((await imagePage(id, { source: 'user' })).images).toEqual([next.images[3]])
+    const address = next.images[2]!.path
+    await expect(readSessionViewImageBytes(id, next.images[3]!.path)).resolves.toEqual(raw)
+    await expect(readSessionAttachmentBytes(id, address)).rejects.toThrow()
+    await expect(readSessionViewImageBytes(sessionId, address)).rejects.toThrow('unavailable')
+    const workspace = path.join(fixture.root, 'history-workspace')
+    fs.mkdirSync(workspace)
+    const deps = { loadWorkspaces: () => [{ id: 'ws', name: 'History', path: workspace, branch: '', sessionId: id }] }
+    const context = issueMainOwnedWorkspaceContext(deps, { workspaceId: 'ws', folderPath: workspace, accessMode: 'read-only', sessionId: id, actor: 'user', persistence: 'runtime' })
+    try {
+      const capability = createBuiltinCapability('view_image')
+      const args = { path: address, detail: 'original' }
+      const authorize = vi.fn(async (name: string, bytes: Buffer, reread: () => Promise<Buffer>) => {
+        expect(name).toBe(address)
+        expect(bytes).toEqual(raw)
+        expect(await reread()).toEqual(raw)
+      })
+      const view = () => executeMainOwnedManualWorkspaceCapability({ capability, args, sessionId: id, workspacePath: workspace }, {
+        executionContext: context, manualGrant: issueManualWorkbenchWorkspaceCapabilityGrant({ executionContext: context, capabilityId: capability.id, args })!,
+        filesystemAuthority: createMainOwnedWorkspaceFilesystemAuthorityPort(deps), authorizeImageRead: authorize,
+        providerImageMaxBytes: 1024 * 1024, createProviderImageSidecar: (bytes, detail) => createDecodedProviderImageSidecar(bytes, detail),
+        onProviderMediaReady: sidecar => sidecar.dispose(),
+      })
+      authorize.mockRejectedValueOnce(new Error('transfer denied'))
+      await expect(view()).rejects.toThrow('transfer denied')
+      expect(await view()).toMatchObject({ ok: true, data: { imageAvailable: true, width: 18, height: 12, detail: 'original' } })
+      expect(authorize).toHaveBeenCalledTimes(2)
+      authorize.mockImplementationOnce(async () => { revokeMainSessionRuntimeAuthority(id, 'context_reset') })
+      await expect(view()).rejects.toThrow('revoked')
+    } finally { releaseMainWorkspaceToolExecutionContext(context) }
+
+    const fork = id + '-fork'
+    createHbsHarnessCoreSessionBranchThrough({ sourceSessionId: id, throughMessageId: 'final', targetSession: { id: fork, title: 'Fork', createdAt: 21, updatedAt: 21 } })
+    const forked = await imagePage(fork, { source: 'tool' })
+    expect(forked.images).toHaveLength(4)
+    const forkAddress = forked.images[3]!.path
+    expect(forkAddress).not.toBe(address)
+    await expect(readSessionViewImageBytes(fork, address)).rejects.toThrow('unavailable')
+    beginSessionHistoryRewind({ sessionId: id, userMessageId: 'u1', requestId: 'rewind-images', expectedHistoryRevision: getSessionHistoryRevision(id) })
+    expect((await imagePage(id)).images).toEqual([])
+    await expect(readSessionViewImageBytes(id, address)).rejects.toThrow('unavailable')
+    await expect(readSessionViewImageBytes(fork, forkAddress)).resolves.toEqual(raw)
+    // Listing probes lengths only. An external change to the indexed blob is
+    // caught on the exact read, even though the previously listed path exists.
+    getDb().prepare('UPDATE session_image_blobs SET bytes = zeroblob(length(bytes)) WHERE bytes = ?').run(raw)
+    expect((await imagePage(fork, { source: 'tool' })).images).toEqual(forked.images)
+    await expect(readSessionViewImageBytes(fork, forkAddress)).rejects.toThrow('session_image_blob_invalid')
   })
 
   it('exposes inline chat-uploaded images through hongbaoshu://attachment for read, write, view_image, generate_image, fork, and rewind', async () => {

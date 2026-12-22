@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { readChatModelSpeedTier } from '@/features/chat/models/modelSelectorPreferences'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useScopedConfirmation } from '@/components/ui/useScopedConfirmation'
 import { redactSensitiveReadbackText } from '@shared/runtime/readback/runtimeReadbackRedaction'
@@ -1072,6 +1073,7 @@ export function useChatRuntimeTaskController({
           displayContent: content,
         },
         backendType: selectedBackendType,
+        speedTier: readChatModelSpeedTier(currentModel),
         apiProvider: currentModel?.providerId,
         model: currentModel?.modelId ?? selectedModel,
         modelLabel: currentModel?.name ?? selectedModel,

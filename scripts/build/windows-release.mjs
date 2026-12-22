@@ -2,7 +2,7 @@
 
 import { execFileSync } from 'node:child_process'
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from 'node:crypto'
-import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { appendFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,6 +15,32 @@ const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.me
 const office = JSON.parse(readFileSync(new URL('../../plugins/office/runtime/collabora-lock.json', import.meta.url), 'utf8'))
 const channel = manifest.version.split('-')[1]?.split('.')[0] || 'latest'
 const keyFile = path.join(homedir(), '.hbs-release', 'windows-update-key.pem')
+const setupRoot = fileURLToPath(new URL('../../build/installer/', import.meta.url))
+
+// NSIS starts after resource editing and signing. Hash those final bytes, including
+// the feed and native modules, and embed the inventory inside the signed installer.
+async function inventoryWindowsPayload({ targetPresentableName, file }) {
+  if (targetPresentableName !== 'nsis') return
+  const root = path.join(path.dirname(file), 'win-unpacked')
+  const installer = path.resolve(path.dirname(file), '../../build/installer')
+  const lines = []
+  async function add(filename, relative) {
+    const hash = createHash('sha256')
+    for await (const bytes of createReadStream(filename)) hash.update(bytes)
+    lines.push(hash.digest('hex') + '\t' + relative)
+  }
+  async function visit(directory) {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const child = path.join(directory, entry.name)
+      if (entry.isDirectory()) await visit(child)
+      else if (entry.isFile()) await add(child, path.relative(root, child))
+      else throw new Error('Unexpected link in Windows payload: ' + child)
+    }
+  }
+  await visit(root)
+  await add(path.join(installer, 'launcher', '鸿宝书.exe'), 'HbsUpdate.exe')
+  writeFileSync(path.join(installer, 'payload.sha256'), lines.sort().join('\n') + '\n')
+}
 
 function initUpdateKey() {
   mkdirSync(path.dirname(keyFile), { recursive: true, mode: 0o700 })
@@ -62,6 +88,7 @@ export default function windowsReleaseConfig() {
 
 function buildConfig({ mode, target, publicKey }) {
   const config = structuredClone(manifest.build)
+  config.artifactBuildStarted = inventoryWindowsPayload
   // Windows terminals use our ConPTY broker, never a second PTY binary.
   config.files.push('!**/node_modules/node-pty{,/**/*}')
   // A developer may keep older archives in the same folder. Ship only the locked Windows engine.
@@ -174,6 +201,7 @@ function checkNativeFiles(unpacked, stage = 'verify') {
   }
   if (stage === 'signed') {
     signed.push(fileURLToPath(new URL('../../build/installer/HbsSetup.exe', import.meta.url)))
+    signed.push(path.join(setupRoot, 'launcher', '鸿宝书.exe'))
     verifySignatures(path.join(unpacked, manifest.build.productName + '.exe'), signed)
   }
   if (stage !== 'verify') {

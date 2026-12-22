@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import type { BrowserWorkbenchActionRequest, BrowserWorkbenchActionResult, BrowserWorkbenchBounds } from './browserWorkbench'
+import type { BrowserRecordingResult, BrowserWorkbenchActionRequest, BrowserWorkbenchActionResult, BrowserWorkbenchBounds } from './browserWorkbench'
 import type { BrowserActionObservation } from './browserActionEvidence'
 
 /** Main-only approval callback, bound to the observed target and this operation's cancellation. */
@@ -31,6 +31,7 @@ export interface BrowserAutomationHost {
   /** Host-owned rendering lifetime for input in background frame widgets. */
   isInputSurfaceVisible?(): boolean
   prepareInput?(signal: BrowserAutomationSignal, pointer: boolean): Promise<() => void>
+  record?(request: BrowserWorkbenchActionRequest, signal: AbortSignal, turnSignal?: BrowserAutomationSignal, measureRegion?: () => Promise<BrowserWorkbenchBounds>): Promise<BrowserRecordingResult>
   capture(signal: BrowserAutomationSignal, measureRegion?: () => Promise<BrowserWorkbenchBounds>): Promise<string>
   activity(value: BrowserControlActivity): void
   pointer?(value: { x: number; y: number; action: 'move' | 'click' | 'double_click' }): void | Promise<void>

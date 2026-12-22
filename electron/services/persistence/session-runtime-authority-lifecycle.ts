@@ -2,6 +2,7 @@
 export type MainSessionRuntimeAuthorityRevocationReason =
   | 'context_reset'
   | 'messages_cleared'
+  | 'session_archived'
   | 'session_deleted'
   | 'sessions_deleted'
   | 'session_trashed'
@@ -17,6 +18,7 @@ export type MainSessionRuntimeAuthorityRevocationReason =
 export interface MainSessionRuntimeAuthorityRevocation {
   readonly sessionId: string
   readonly generation: number
+  readonly originLiveCallId?: string
   readonly reason: MainSessionRuntimeAuthorityRevocationReason
   /** Present only for `history_rewound`: the Core turns that left the history. */
   readonly archivedTurnIds?: readonly string[]
@@ -74,22 +76,25 @@ export interface MainSessionHistoryRewindDetails {
   readonly archivedToolCallIds?: readonly string[]
 }
 
+type RevocationDetails = MainSessionHistoryRewindDetails & { readonly originLiveCallId?: string }
+
 export function revokeMainSessionRuntimeAuthority(
   sessionIdInput: unknown,
   reason: MainSessionRuntimeAuthorityRevocationReason,
-  archivedTurnsOrDetails?: readonly string[] | Readonly<MainSessionHistoryRewindDetails>,
+  archivedTurnsOrDetails?: readonly string[] | Readonly<RevocationDetails>,
 ): Readonly<MainSessionRuntimeAuthorityRevocation> {
   const sessionId = normalizeSessionId(sessionIdInput)
   if (!sessionId) throw new Error('session_runtime_authority_session_id_invalid')
   const generation = (generations.get(sessionId) ?? 0) + 1
   generations.set(sessionId, generation)
-  const details: MainSessionHistoryRewindDetails | undefined = Array.isArray(archivedTurnsOrDetails)
+  const details: RevocationDetails | undefined = Array.isArray(archivedTurnsOrDetails)
     ? { archivedTurnIds: archivedTurnsOrDetails }
-    : archivedTurnsOrDetails as MainSessionHistoryRewindDetails | undefined
+    : archivedTurnsOrDetails as RevocationDetails | undefined
   const revocation = Object.freeze({
     sessionId,
     generation,
     reason,
+    ...(reason === 'chat_generation_stopped' && details?.originLiveCallId ? { originLiveCallId: details.originLiveCallId } : {}),
     ...(reason === 'history_rewound'
       ? {
           archivedTurnIds: Object.freeze([...details?.archivedTurnIds ?? []]),

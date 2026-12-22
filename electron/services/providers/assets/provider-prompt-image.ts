@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
-import { createHash } from 'node:crypto'
-
 import type {
   RuntimePromptImage,
   RuntimePromptImageDetail,
 } from '@shared/runtime/context/runtimePromptImage'
 import {
+  isCanonicalRuntimeImageBase64,
   RUNTIME_PROMPT_IMAGE_MAX_BYTES,
   RUNTIME_PROMPT_IMAGE_MAX_COUNT,
   RUNTIME_PROMPT_IMAGE_MAX_TOTAL_BYTES,
 } from '@shared/runtime/context/runtimePromptImage'
 import {
-  createProviderImageSidecar,
+  inspectProviderImageData,
   ProviderImageValidationError,
+  verifyProviderImageTrailer,
 } from './provider-image-sidecar'
 
 export type ProviderPromptImageProjectionErrorCode =
@@ -24,7 +24,7 @@ export type ProviderPromptImageProjectionErrorCode =
   | ProviderImageValidationError['code']
 
 export class ProviderPromptImageProjectionError extends Error {
-  constructor(readonly code: ProviderPromptImageProjectionErrorCode) {
+  constructor(readonly code: ProviderPromptImageProjectionErrorCode, readonly imageIndex?: number) {
     super(code)
     this.name = 'ProviderPromptImageProjectionError'
   }
@@ -35,7 +35,7 @@ function canonicalBase64ByteLength(value: string): number | null {
     value.length === 0
     || value.length % 4 !== 0
     || value.length > Math.ceil(RUNTIME_PROMPT_IMAGE_MAX_BYTES / 3) * 4
-    || !/^[A-Za-z0-9+/]*={0,2}$/u.test(value)
+    || !isCanonicalRuntimeImageBase64(value)
   ) return null
   const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0
   const byteLength = (value.length / 4) * 3 - padding
@@ -48,68 +48,58 @@ function normalizePromptImageDetail(value: unknown): RuntimePromptImageDetail {
     : 'auto'
 }
 
-/** Validates one original image; upload batch admission belongs to its caller. */
-export function projectProviderPromptImage(attachment: Readonly<{
+type PromptImageAttachment = Readonly<{
   content: unknown
   mimeType?: unknown
   name?: unknown
   detail?: unknown
-}>): RuntimePromptImage {
+}>
+
+function inspectAttachment(attachment: PromptImageAttachment) {
   const content = attachment.content
-  if (typeof content !== 'string') {
+  if (typeof content !== 'string' || canonicalBase64ByteLength(content) === null) {
     throw new ProviderPromptImageProjectionError('provider_prompt_image_base64_invalid')
-  }
-  const expectedByteLength = canonicalBase64ByteLength(content)
-  if (expectedByteLength === null) {
-    throw new ProviderPromptImageProjectionError('provider_prompt_image_base64_invalid')
-  }
-  const buffer = Buffer.from(content, 'base64')
-  if (
-    buffer.byteLength !== expectedByteLength
-    || buffer.toString('base64') !== content
-  ) {
-    buffer.fill(0)
-    throw new ProviderPromptImageProjectionError('provider_prompt_image_base64_invalid')
-  }
-  const sha256 = `sha256:${createHash('sha256').update(buffer).digest('hex')}`
-  let sidecar
-  try {
-    sidecar = createProviderImageSidecar(buffer)
-  } catch (error) {
-    buffer.fill(0)
-    if (error instanceof ProviderImageValidationError) {
-      throw new ProviderPromptImageProjectionError(error.code)
-    }
-    throw error
   }
   try {
+    const facts = inspectProviderImageData(content)
     const declaredMimeType = typeof attachment.mimeType === 'string'
       ? attachment.mimeType.trim().toLowerCase()
       : ''
-    if (declaredMimeType && declaredMimeType !== sidecar.mediaType) {
+    if (declaredMimeType && declaredMimeType !== facts.mediaType) {
       throw new ProviderPromptImageProjectionError('provider_prompt_image_mime_mismatch')
     }
-    const data = sidecar.takeBase64()
-    if (!data) {
-      throw new ProviderPromptImageProjectionError('provider_prompt_image_base64_invalid')
-    }
-    const name = typeof attachment.name === 'string'
-      ? attachment.name.trim()
-      : ''
-    const detail = normalizePromptImageDetail(attachment.detail)
-    return Object.freeze({
-      type: 'image' as const,
-      mediaType: sidecar.mediaType,
-      data,
-      detail,
-      sha256,
-      width: sidecar.width,
-      height: sidecar.height,
-      ...(name ? { name } : {}),
-    })
-  } finally {
-    sidecar.dispose()
+    return { data: content, facts }
+  } catch (error) {
+    if (error instanceof ProviderImageValidationError) throw new ProviderPromptImageProjectionError(error.code)
+    throw error
   }
+}
+
+/** Pixel verification for structurally complete images with extra bytes, before enqueue. */
+export async function verifyProviderPromptImageAttachment(attachment: PromptImageAttachment): Promise<void> {
+  const { data, facts } = inspectAttachment(attachment)
+  try {
+    await verifyProviderImageTrailer(data, facts)
+  } catch (error) {
+    if (error instanceof ProviderImageValidationError) throw new ProviderPromptImageProjectionError(error.code)
+    throw error
+  }
+}
+
+/** Preserve the original bytes and identity through history and replay. */
+export function projectProviderPromptImage(attachment: PromptImageAttachment): RuntimePromptImage {
+  const { data, facts } = inspectAttachment(attachment)
+  const name = typeof attachment.name === 'string' ? attachment.name.trim() : ''
+  return Object.freeze({
+    type: 'image' as const,
+    mediaType: facts.mediaType,
+    data,
+    detail: normalizePromptImageDetail(attachment.detail),
+    sha256: `sha256:${facts.digest}`,
+    width: facts.width,
+    height: facts.height,
+    ...(name ? { name } : {}),
+  })
 }
 
 /** Converts a newly uploaded batch, retaining the user-selected 50 / 50 MiB contract. */
@@ -123,19 +113,24 @@ export function projectProviderPromptImagesFromAttachments(raw: unknown): Runtim
     && (value as Record<string, unknown>).type === 'image'
   )) as Array<Record<string, unknown>>
   if (imageAttachments.length > RUNTIME_PROMPT_IMAGE_MAX_COUNT) {
-    throw new ProviderPromptImageProjectionError('provider_prompt_image_count_exceeded')
+    throw new ProviderPromptImageProjectionError('provider_prompt_image_count_exceeded', RUNTIME_PROMPT_IMAGE_MAX_COUNT)
   }
   let totalBytes = 0
-  for (const attachment of imageAttachments) {
+  for (const [index, attachment] of imageAttachments.entries()) {
     const byteLength = typeof attachment.content === 'string'
       ? canonicalBase64ByteLength(attachment.content) : null
-    if (byteLength === null) throw new ProviderPromptImageProjectionError('provider_prompt_image_base64_invalid')
+    if (byteLength === null) throw new ProviderPromptImageProjectionError('provider_prompt_image_base64_invalid', index)
     totalBytes += byteLength
     if (totalBytes > RUNTIME_PROMPT_IMAGE_MAX_TOTAL_BYTES) {
-      throw new ProviderPromptImageProjectionError('provider_prompt_image_total_bytes_exceeded')
+      throw new ProviderPromptImageProjectionError('provider_prompt_image_total_bytes_exceeded', index)
     }
   }
-  return imageAttachments.map(attachment => projectProviderPromptImage({
-    content: attachment.content, mimeType: attachment.mimeType, name: attachment.name,
-  }))
+  return imageAttachments.map((attachment, index) => {
+    try {
+      return projectProviderPromptImage({ content: attachment.content, mimeType: attachment.mimeType, name: attachment.name })
+    } catch (error) {
+      if (error instanceof ProviderPromptImageProjectionError) throw new ProviderPromptImageProjectionError(error.code, index)
+      throw error
+    }
+  })
 }

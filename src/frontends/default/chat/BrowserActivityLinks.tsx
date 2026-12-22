@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ActivityPreview } from '@/features/chat/activity/ActivityPreview'
 import type { ToolCall } from '@shared/chat/workbenchMessageProtocol'
 import { browserActivityDocument, browserActivityFrame } from '@shared/browser/browserActivityFrame'
@@ -18,12 +18,16 @@ interface BrowserActivityProps {
   sessionId?: string
   sessions?: readonly string[]
   expanded?: boolean
+  activeRun?: boolean
+  scriptRunning?: boolean
 }
 interface PageReference {
   target: BrowserPageTarget
   page?: BrowserPageView
   call?: ToolCall
   owned?: boolean
+  matchedCall?: ToolCall
+  bridged?: boolean
 }
 
 function browserFailure(raw?: string) {
@@ -53,11 +57,23 @@ function actionLabel(call: ToolCall | undefined, page: BrowserPageView, t: Retur
   }
 }
 
-function BrowserActivityCard({ item, canHandoff, preview, documentKey }: {
+function pageTabLabel(entry: PageReference, t: ReturnType<typeof useI18n>['t']) {
+  const { page, target } = entry
+  if (!page) return t('messageList.browser.activityClosed')
+  if (!page.available) return t('messageList.browser.activityUnavailable')
+  if (page.privatePage) return t('messageList.browser.activityPrivate')
+  if (page.title) return page.title
+  return target.engine === 'embedded' ? t('messageList.browser.activityEmbedded')
+    : target.engine === 'headless' ? t('messageList.browser.activityHeadless')
+      : page.companionBrowser === 'edge' ? 'Edge' : page.companionBrowser === 'chrome' ? 'Chrome' : target.engine
+}
+
+function BrowserActivityCard({ item, canHandoff, preview, documentKey, tabStrip }: {
   documentKey?: string
   item: PageReference
   canHandoff: boolean
   preview: ReturnType<typeof browserActivityFrame>
+  tabStrip?: ReactNode
 }) {
   const { t } = useI18n()
   const { page, target, call, owned } = item
@@ -65,20 +81,20 @@ function BrowserActivityCard({ item, canHandoff, preview, documentKey }: {
   const [pending, setPending] = useState(false)
   const card = useRef<HTMLDivElement>(null)
   const live = useBrowserActivityFrame(card, preview && { ...preview, target })
-  const [last, setLast] = useState<{ key: string; url: string; thumbnail?: boolean }>()
+  const [last, setLast] = useState<{ key: string; url: string; thumbUrl?: string }>()
   useLayoutEffect(() => {
-    if (live && documentKey) setLast({ key: documentKey, url: live })
+    if (live && documentKey) setLast(prev => prev?.key === documentKey && prev.url === live ? prev : { key: documentKey, url: live })
     else setLast(previous => previous?.key === documentKey ? previous : undefined)
   }, [documentKey, live])
   const control = owned && page?.available && page.control?.phase !== 'ended' ? page.control : undefined
   const phase = control?.phase
   const human = phase === 'human' || phase === 'paused'
   const failed = call?.status === 'failed'
-  const frozen = last && last.key === documentKey ? last.url : undefined
-  const image = live || (failed || phase === 'paused' || phase === 'waiting' || !phase ? frozen : undefined)
   const compact = !phase && !failed
+  const frozen = last && last.key === documentKey ? (compact ? last.thumbUrl ?? last.url : last.url) : undefined
+  const image = live || (documentKey || failed || phase === 'paused' || phase === 'waiting' || !phase ? frozen : undefined)
   useEffect(() => {
-    if (!compact || !last || last.thumbnail || last.key !== documentKey) return
+    if (!compact || !last || last.thumbUrl || last.key !== documentKey) return
     const img = new Image()
     img.onload = () => {
       const canvas = document.createElement('canvas')
@@ -88,8 +104,8 @@ function BrowserActivityCard({ item, canHandoff, preview, documentKey }: {
       const ctx = canvas.getContext('2d')
       if (!ctx) return
       ctx.drawImage(img, (160 - img.width * scale) / 2, (96 - img.height * scale) / 2, img.width * scale, img.height * scale)
-      const url = canvas.toDataURL('image/webp')
-      setLast(current => current === last ? { key: last.key, url, thumbnail: true } : current)
+      const thumbUrl = canvas.toDataURL('image/webp')
+      setLast(current => current === last ? { ...last, thumbUrl } : current)
     }
     img.src = last.url
     return () => { img.onload = null }
@@ -144,6 +160,7 @@ function BrowserActivityCard({ item, canHandoff, preview, documentKey }: {
       {!floating && controls}
     </div>
   return <div ref={card} className="hbs-browser-card" data-hbs-browser-card={phase ?? 'settled'}>
+    {tabStrip}
     <ActivityPreview label={heading} phase={failed ? 'failed' : compact ? 'settled' : human ? 'paused' : phase === 'waiting' ? 'waiting' : 'running'}
       header={header} compact={compact} toolbar={floating && controls}>
       {image && <button type="button" className="hbs-browser-card-preview" disabled={pending} onClick={() => { void show() }} aria-label={t('messageList.browser.activityView')}>
@@ -155,28 +172,106 @@ function BrowserActivityCard({ item, canHandoff, preview, documentKey }: {
   </div>
 }
 
-export function BrowserActivityLinks({ calls = [], sessionId, sessions = [], expanded = true }: BrowserActivityProps) {
+export function BrowserActivityLinks({ calls = [], sessionId, sessions = [], expanded = true, activeRun = false, scriptRunning = false }: BrowserActivityProps) {
+  const { t } = useI18n()
   const state = useBrowserPageState()
   const pages = browserPageViews(state)
+  const [matchedTurns, setMatchedTurns] = useState<readonly string[]>([])
+  const [selectedTab, setSelectedTab] = useState<{ autoKey: string; manualKey: string } | null>(null)
   const references = new Map<string, PageReference>()
   for (const call of calls) for (const target of browserToolTargets(call)) references.set(browserPageKey(target), { target, call })
+  const newlyMatchedTurns: string[] = []
   for (const page of pages) {
     const key = browserPageKey(page.target), owner = page.control?.owner
+    const turnKey = owner ? `${owner.sessionId}:${owner.turnId}` : undefined
     const child = Boolean(owner && sessions.includes(owner.sessionId))
-    const match = owner && owner.sessionId === sessionId && calls.find(call => browserControllerMatchesCall(owner, call))
+    const match = owner && owner.sessionId === sessionId ? calls.find(call => browserControllerMatchesCall(owner, call)) : undefined
+    if (match && turnKey && !matchedTurns.includes(turnKey)) newlyMatchedTurns.push(turnKey)
+    const bridged = Boolean(owner && owner.sessionId === sessionId && page.control?.phase !== 'ended'
+      && (scriptRunning || (activeRun && turnKey && matchedTurns.includes(turnKey))))
     const reference = references.get(key)
-    if (match || child || reference || page.sessionId && sessions.includes(page.sessionId)) {
-      references.set(key, { target: page.target, page, call: match || reference?.call, owned: Boolean(match || child) })
+    if (match || bridged || child || reference || page.sessionId && sessions.includes(page.sessionId)) {
+      references.set(key, {
+        target: page.target,
+        page,
+        call: match || reference?.call,
+        owned: Boolean(match || bridged || child),
+        matchedCall: match,
+        bridged,
+      })
     }
   }
-  const cards = [...references.values()].flatMap(item => {
-    const { target, page, owned, call } = item
-    if (!expanded && (!page?.available || !owned && page.control)) return []
-    const canHandoff = target.engine !== 'headless' || Boolean(state?.controlSessions?.some(session =>
-      session.sessionId === target.sessionId && session.connectionId === target.connectionId && session.capabilities?.handoff))
-    const preview = owned && (call ? call.status === 'running' : page?.control?.phase === 'running') ? browserActivityFrame(state, target) : null
-    const documentKey = owned && page?.available ? browserActivityDocument(state, target)?.documentKey : undefined
-    return <BrowserActivityCard key={browserPageKey(target)} item={item} canHandoff={canHandoff} preview={preview} documentKey={documentKey} />
-  })
-  return cards.length ? <div className="hbs-browser-activity">{cards}</div> : null
+  const newlyMatchedTurnsKey = newlyMatchedTurns.join('\0')
+  useLayoutEffect(() => {
+    if (!newlyMatchedTurnsKey) return
+    const incoming = newlyMatchedTurnsKey.split('\0')
+    setMatchedTurns(prev => {
+      const additions = incoming.filter(turn => !prev.includes(turn))
+      return additions.length > 0 ? [...prev, ...additions] : prev
+    })
+  }, [newlyMatchedTurnsKey])
+  const visibleItems = [...references.values()].filter(({ page, owned }) => expanded || (Boolean(page?.available) && (Boolean(owned) || !page?.control)))
+  if (visibleItems.length === 0) return null
+  const visibleByKey = new Map(visibleItems.map(entry => [browserPageKey(entry.target), entry] as const))
+  let autoActiveKey: string | undefined
+  for (let i = visibleItems.length - 1; i >= 0; i -= 1) {
+    const item = visibleItems[i]!
+    const phase = item.owned && item.page?.available ? item.page.control?.phase : undefined
+    if (phase === 'human' || phase === 'paused') { autoActiveKey = browserPageKey(item.target); break }
+  }
+  if (!autoActiveKey) {
+    for (let i = visibleItems.length - 1; i >= 0; i -= 1) {
+      const item = visibleItems[i]!
+      const phase = item.owned && item.page?.available ? item.page.control?.phase : undefined
+      if (phase === 'running' || phase === 'waiting' || phase === 'pausing') { autoActiveKey = browserPageKey(item.target); break }
+    }
+  }
+  if (!autoActiveKey) {
+    for (let i = calls.length - 1; i >= 0 && !autoActiveKey; i -= 1) {
+      const targets = browserToolTargets(calls[i]!)
+      for (let j = targets.length - 1; j >= 0; j -= 1) {
+        const key = browserPageKey(targets[j]!)
+        if (visibleByKey.has(key)) { autoActiveKey = key; break }
+      }
+    }
+  }
+  autoActiveKey ??= browserPageKey(visibleItems.at(-1)!.target)
+  const activeKey = (selectedTab?.autoKey === autoActiveKey && visibleByKey.has(selectedTab.manualKey)
+    ? selectedTab.manualKey
+    : undefined) ?? autoActiveKey
+  const activeItem = visibleByKey.get(activeKey) ?? visibleItems.at(-1)!
+  const { target, page, owned, matchedCall, bridged } = activeItem
+  const canHandoff = target.engine !== 'headless' || Boolean(state?.controlSessions?.some(session =>
+    session.sessionId === target.sessionId && session.connectionId === target.connectionId && session.capabilities?.handoff))
+  const preview = owned && (matchedCall ? matchedCall.status === 'running' : bridged || page?.control?.phase === 'running')
+    ? browserActivityFrame(state, target)
+    : null
+  const documentKey = owned && page?.available ? browserActivityDocument(state, target)?.documentKey : undefined
+  const tabStrip = visibleItems.length > 1 ? (
+    <div className="hbs-browser-card-tabs" role="tablist">
+      {visibleItems.map(entry => {
+        const key = browserPageKey(entry.target)
+        const selected = key === browserPageKey(activeItem.target)
+        const activeControl = Boolean(entry.owned && entry.page?.available && entry.page.control && entry.page.control.phase !== 'ended')
+        const label = pageTabLabel(entry, t)
+        return (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            className="hbs-browser-card-tab"
+            title={label}
+            onClick={() => setSelectedTab({ autoKey: autoActiveKey, manualKey: key })}
+          >
+            {activeControl && <span className="hbs-browser-card-tab-dot" aria-hidden="true" />}
+            <span>{label}</span>
+          </button>
+        )
+      })}
+    </div>
+  ) : undefined
+  return <div className="hbs-browser-activity">
+    <BrowserActivityCard key={browserPageKey(target)} item={activeItem} canHandoff={canHandoff} preview={preview} documentKey={documentKey} tabStrip={tabStrip} />
+  </div>
 }

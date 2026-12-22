@@ -1,13 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { LiveVoiceRecordingScope } from '@shared/contracts/modalityRouting'
+import {
+  buildLiveAudioTrackConstraints,
+  classifyLiveAudioCaptureProfile,
+  type LiveAudioCaptureProfile,
+} from './audioDeviceProfile'
 import { resampleFloat32Mono } from './wavRecorder'
+import { LivePcmOutput, workletUrl, type PlaybackSegment } from './livePcmOutput'
+import { LivePcmSchedule } from './livePcmSchedule'
 
 export interface AudioDeviceOption {
   readonly deviceId: string
   readonly label: string
+  /** Physical endpoint behind a system alias, when the browser identifies one unambiguously. */
+  readonly endpointId?: string
 }
 
 export interface RecordedAudioSpan {
+  playbackId?: number
   startMs: number
   endMs: number
   peaks?: number[] | undefined
@@ -20,43 +30,8 @@ export interface FinalizedCallRecording {
   readonly recordingScope: LiveVoiceRecordingScope
 }
 
-interface ScheduledEnvelopeSegment {
-  readonly startAt: number
-  readonly endAt: number
-  readonly level: number
-}
-
-const PCM_CAPTURE_WORKLET_SOURCE = `
-class HbsLivePcmCaptureProcessor extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this._buffer = new Float32Array(2048);
-    this._offset = 0;
-  }
-  process(inputs) {
-    const input = inputs[0];
-    const channel = input && input[0];
-    if (!channel || channel.length === 0) return true;
-    let idx = 0;
-    while (idx < channel.length) {
-      const space = this._buffer.length - this._offset;
-      const copyCount = Math.min(space, channel.length - idx);
-      this._buffer.set(channel.subarray(idx, idx + copyCount), this._offset);
-      this._offset += copyCount;
-      idx += copyCount;
-      if (this._offset >= this._buffer.length) {
-        const chunk = this._buffer.slice(0);
-        this.port.postMessage(chunk, [chunk.buffer]);
-        this._offset = 0;
-      }
-    }
-    return true;
-  }
-}
-registerProcessor('hbs-live-pcm-capture', HbsLivePcmCaptureProcessor);
-`
-
-const PCM_CAPTURE_WORKLET_DATA_URL = `data:text/javascript;charset=utf-8,${encodeURIComponent(PCM_CAPTURE_WORKLET_SOURCE)}`
+// Also used for the final quiet window before closing a remote Live track.
+export const REMOTE_SPEECH_HOLD_MS = 240
 
 function computeNormalizedRms(samples: Float32Array, gain = 4): number {
   if (samples.length === 0) return 0
@@ -107,12 +82,16 @@ export function encodeFloat32ToBase64Pcm16(samples: Float32Array): string {
   return bytes.toBase64()
 }
 
+
 export class GaplessPcmPlayer {
   private ctx: AudioContext | null = null
   private masterGain: GainNode | null = null
   private nextStartTime = 0
+  private readonly schedule = new LivePcmSchedule()
+  private output?: LivePcmOutput
+  private lastCutMs = 0
   private readonly activeSources = new Set<AudioBufferSourceNode>()
-  private readonly envelopes: ScheduledEnvelopeSegment[] = []
+  private readonly envelopes: PlaybackSegment[] = []
   private muted = false
   private sinkDeviceId = 'default'
   private disposed = false
@@ -128,6 +107,7 @@ export class GaplessPcmPlayer {
   private recordingActive = false
   private openAssistantSpan: RecordedAudioSpan | null = null
   private readonly sealedAssistantSpans: RecordedAudioSpan[] = []
+  private readonly recordedPlayback = new Map<number, RecordedAudioSpan>()
 
   private ensureContext(): AudioContext | null {
     if (this.disposed || typeof window === 'undefined') return null
@@ -181,6 +161,7 @@ export class GaplessPcmPlayer {
         : new MediaRecorder(dest.stream)
       this.recordedChunks = []
       this.sealedAssistantSpans.length = 0
+      this.recordedPlayback.clear()
       this.openAssistantSpan = null
       this.recordingDest = dest
       this.recordingScope = scope
@@ -200,6 +181,115 @@ export class GaplessPcmPlayer {
       this.cleanupRecordingNodes()
       return false
     }
+  }
+
+  private remote?: MediaStreamAudioSourceNode
+  private remoteAnalyser?: AnalyserNode
+  private remoteAnalyserBuf?: Float32Array<ArrayBuffer>
+  private remoteAudio?: HTMLAudioElement
+  private remoteGate?: GainNode
+  private remoteSpeaking = false
+  private remoteInterrupted = false
+  private remoteLastSound = -1
+
+  private detachRemoteStreamNodes(): void {
+    try {
+      this.remote?.disconnect()
+    } catch {
+      // Ignore disconnect errors.
+    }
+    this.remote = undefined
+    try {
+      this.remoteAnalyser?.disconnect()
+    } catch {
+      // Ignore disconnect errors.
+    }
+    this.remoteAnalyser = undefined
+    this.remoteAnalyserBuf = undefined
+    this.remoteGate?.disconnect()
+    this.remoteGate = undefined
+    this.remoteSpeaking = this.remoteInterrupted = false
+    this.remoteLastSound = -1
+    if (this.remoteAudio) {
+      this.remoteAudio.pause()
+      this.remoteAudio.srcObject = null
+      this.remoteAudio = undefined
+    }
+  }
+
+  attachRemoteStream(stream: MediaStream | null) {
+    this.detachRemoteStreamNodes()
+    if (!stream || this.disposed) return
+    // A handoff to Live must not play the remainder of the old WebSocket reply.
+    if (this.nextStartTime > 0) this.flush()
+    const ctx = this.ensureContext()
+    if (!ctx || typeof ctx.createMediaStreamSource !== 'function') return
+    this.remote = ctx.createMediaStreamSource(stream)
+    const gate = this.remoteGate = ctx.createGain()
+    this.remote.connect(gate)
+    if (this.recordingDest) gate.connect(this.recordingDest)
+    // Let Chromium play the negotiated track directly. Web Audio only meters and
+    // records it, unless the device or autoplay policy prevents native playout.
+    const audio = this.remoteAudio = document.createElement('audio')
+    audio.muted = this.muted
+    audio.srcObject = stream
+    void this.playRemote(audio, gate)
+    if (typeof ctx.createAnalyser === 'function') {
+      try {
+        const analyser = ctx.createAnalyser()
+        // Cover the interval between 80 ms meter ticks, including short syllables.
+        analyser.fftSize = 4096
+        this.remote.connect(analyser)
+        this.remoteAnalyser = analyser
+        this.remoteAnalyserBuf = new Float32Array(new ArrayBuffer(analyser.fftSize * 4))
+      } catch {
+        this.remoteAnalyser = undefined
+        this.remoteAnalyserBuf = undefined
+      }
+    }
+  }
+
+  private async playRemote(audio: HTMLAudioElement, gate: GainNode) {
+    try {
+      if (this.sinkDeviceId !== 'default') await audio.setSinkId(this.sinkDeviceId)
+      if (audio !== this.remoteAudio) return
+      await audio.play()
+    } catch {
+      if (audio !== this.remoteAudio || !this.ctx) return
+      audio.pause()
+      audio.srcObject = null
+      this.remoteAudio = undefined
+      gate.connect(this.masterGain ?? this.ctx.destination)
+    }
+  }
+
+  private interruptRemote(interrupted: boolean) {
+    this.remoteInterrupted = interrupted
+    if (this.remoteAudio) this.remoteAudio.muted = this.muted || interrupted
+    if (this.remoteGate) this.remoteGate.gain.value = interrupted ? 0 : 1
+  }
+
+  private sampleRemote(now: number) {
+    if (!this.remoteAnalyser || !this.remoteAnalyserBuf) return 0
+    this.remoteAnalyser.getFloatTimeDomainData(this.remoteAnalyserBuf)
+    const level = computeNormalizedRms(this.remoteAnalyserBuf, 4.2)
+    if (level >= 0.015) this.remoteLastSound = now
+    const speaking = this.remoteLastSound >= 0 && (now - this.remoteLastSound) * 1000 < REMOTE_SPEECH_HOLD_MS
+    if (!speaking && this.remoteInterrupted) this.interruptRemote(false)
+    this.remoteSpeaking = speaking && !this.remoteInterrupted
+    if (!this.remoteSpeaking || level < 0.015) return 0
+    if (this.recordingActive) {
+      const endMs = this.getRecordingElapsedMs()
+      if (this.openAssistantSpan?.playbackId !== undefined) {
+        this.sealedAssistantSpans.push(this.openAssistantSpan)
+        this.openAssistantSpan = null
+      }
+      this.openAssistantSpan ??= { startMs: Math.max(0, endMs - 80), endMs, peaks: [] }
+      this.openAssistantSpan.endMs = endMs
+      const peaks = this.openAssistantSpan.peaks
+      if (peaks && peaks.length < 1_200) peaks.push(Math.round(level * 100))
+    }
+    return this.muted ? 0 : level
   }
 
   attachRecordingMicStream(stream: MediaStream | null): void {
@@ -244,15 +334,20 @@ export class GaplessPcmPlayer {
     return Math.max(0, Math.round(nowPerf - this.recordingStartPerfMs))
   }
 
-  consumeAssistantSpan(): RecordedAudioSpan | null {
+  recordedAssistantSpan(playbackId: number) {
+    return this.recordedPlayback.get(playbackId)
+  }
+
+  consumeAssistantSpan(remote = false): RecordedAudioSpan | null {
+    while (this.sealedAssistantSpans.length > 0) {
+      const span = this.sealedAssistantSpans.shift()!
+      if (remote && span.playbackId !== undefined) continue
+      if (span.endMs > span.startMs) return span
+    }
     if (this.openAssistantSpan) {
       const span = this.openAssistantSpan
       this.openAssistantSpan = null
       return span.endMs > span.startMs ? span : null
-    }
-    while (this.sealedAssistantSpans.length > 0) {
-      const span = this.sealedAssistantSpans.shift()!
-      if (span.endMs > span.startMs) return span
     }
     return null
   }
@@ -329,12 +424,40 @@ export class GaplessPcmPlayer {
     }
   }
 
-  enqueuePcm16Base64(pcmBase64: string, sampleRate = 24_000): void {
+  preparePlayback(callId: string, onAudio: () => void) {
+    const ctx = this.ensureContext()
+    if (!ctx || this.output) return
+    this.output = new LivePcmOutput(callId, part => {
+      if (this.disposed) return
+      this.scheduled(part)
+      onAudio()
+    }, at => this.cutPlayback(at, false))
+    void this.output.connect(ctx, this.masterGain ?? ctx.destination, this.recordingDest)
+  }
+
+  afterAudio(sequence: number, run: () => void) {
+    if (this.output) this.output.after(sequence, run)
+    else run()
+  }
+
+  getLastCutMs() { return this.lastCutMs }
+
+  enqueuePcm16Base64(pcmBase64: string, sampleRate = 24_000, playbackId?: number): void {
     if (this.disposed || !pcmBase64) return
     const ctx = this.ensureContext()
     if (!ctx) return
     const floatSamples = decodeBase64Pcm16ToFloat32(pcmBase64)
     if (floatSamples.length === 0) return
+
+    const now = ctx.currentTime
+    const isUnderrunOrFresh = this.nextStartTime <= now
+    const level = computeNormalizedRms(floatSamples, 4.2)
+    if (isUnderrunOrFresh && floatSamples.length >= 240) {
+      const ramp = Math.min(Math.round(sampleRate * 0.002), floatSamples.length)
+      for (let i = 0; i < ramp; i += 1) {
+        floatSamples[i] = floatSamples[i]! * (i / ramp)
+      }
+    }
 
     const audioBuffer = ctx.createBuffer(1, floatSamples.length, sampleRate)
     audioBuffer.getChannelData(0).set(floatSamples)
@@ -354,44 +477,51 @@ export class GaplessPcmPlayer {
       }
     }
 
-    const now = ctx.currentTime
-    const startAt = Math.max(now + 0.01, this.nextStartTime)
+    const startAt = this.schedule.start(now, this.nextStartTime || -1)
     const endAt = startAt + audioBuffer.duration
-    this.nextStartTime = endAt
+    this.schedule.scheduled(endAt)
     this.activeSources.add(source)
-    this.envelopes.push({
-      startAt,
-      endAt,
-      level: computeNormalizedRms(floatSamples, 4.2),
-    })
-
-    if (this.recordingActive) {
-      const startMs = Math.max(0, Math.round((startAt - this.recordingStartCtxTime) * 1000))
-      const endMs = Math.max(startMs, Math.round((endAt - this.recordingStartCtxTime) * 1000))
-      if (this.openAssistantSpan) {
-        this.openAssistantSpan.endMs = Math.max(this.openAssistantSpan.endMs, endMs)
-      } else {
-        this.openAssistantSpan = { startMs, endMs, peaks: [] }
-      }
-      if (!this.openAssistantSpan.peaks) {
-        this.openAssistantSpan.peaks = []
-      }
-      appendSamplesToPeaks(this.openAssistantSpan.peaks, floatSamples, sampleRate, 4.2)
-    }
+    this.scheduled({ startAt, endAt, level, playbackId, queuedAt: now }, floatSamples, sampleRate)
 
     source.onended = () => {
       this.activeSources.delete(source)
-      try {
-        source.disconnect()
-      } catch {
-        // Ignore disconnect errors.
-      }
+      source.disconnect()
     }
     source.start(startAt)
   }
 
+  private scheduled(part: PlaybackSegment, samples?: Float32Array, rate = 24_000) {
+    const { startAt, endAt, level } = part
+    this.nextStartTime = endAt
+    this.envelopes.push(part)
+    this.output?.track(part)
+    if (this.recordingActive) {
+      const startMs = Math.max(0, Math.round((startAt - this.recordingStartCtxTime) * 1000))
+      const endMs = Math.max(startMs, Math.round((endAt - this.recordingStartCtxTime) * 1000))
+      if (this.openAssistantSpan && this.openAssistantSpan.playbackId !== part.playbackId) {
+        this.sealedAssistantSpans.push(this.openAssistantSpan)
+        this.openAssistantSpan = null
+      }
+      if (this.openAssistantSpan) {
+        this.openAssistantSpan.endMs = Math.max(this.openAssistantSpan.endMs, endMs)
+      } else {
+        this.openAssistantSpan = { startMs, endMs, peaks: [] }
+        if (part.playbackId !== undefined) {
+          this.openAssistantSpan.playbackId = part.playbackId
+          this.recordedPlayback.set(part.playbackId, this.openAssistantSpan)
+        }
+      }
+      if (!this.openAssistantSpan.peaks) {
+        this.openAssistantSpan.peaks = []
+      }
+      if (samples) appendSamplesToPeaks(this.openAssistantSpan.peaks, samples, rate, 4.2)
+      else if (this.openAssistantSpan.peaks.length < 1_200) this.openAssistantSpan.peaks.push(Math.round(level * 100))
+    }
+  }
+
   setMuted(nextMuted: boolean): void {
     this.muted = nextMuted
+    if (this.remoteAudio) this.remoteAudio.muted = nextMuted || this.remoteInterrupted
     if (this.masterGain) {
       this.masterGain.gain.value = nextMuted ? 0 : 1
     }
@@ -404,38 +534,77 @@ export class GaplessPcmPlayer {
   async setSinkId(deviceId: string): Promise<boolean> {
     this.sinkDeviceId = deviceId || 'default'
     if (!this.ctx) return true
-    return this.applySinkId(this.sinkDeviceId)
+    const audio = this.remoteAudio
+    if (audio) {
+      try {
+        await audio.setSinkId(this.sinkDeviceId === 'default' ? '' : this.sinkDeviceId)
+      } catch {
+        return false
+      }
+    }
+    const applied = await this.applySinkId(this.sinkDeviceId)
+    return !!audio || applied
   }
 
   isPlaying(): boolean {
-    return this.activeSources.size > 0
+    return this.getRemainingPlaybackMs() > 0 || this.remoteSpeaking
   }
 
   getOutputLevel(): number {
-    if (this.disposed || this.muted || !this.ctx || this.activeSources.size === 0) {
-      return 0
-    }
-    const now = this.ctx.currentTime
-    while (this.envelopes.length > 0 && this.envelopes[0]!.endAt < now - 0.02) {
-      this.envelopes.shift()
-    }
-    for (const seg of this.envelopes) {
-      if (now >= seg.startAt - 0.02 && now <= seg.endAt + 0.02) {
-        return seg.level
+    if (this.disposed || !this.ctx) return 0
+    if (this.remote) return this.sampleRemote(this.ctx.currentTime)
+    if (this.nextStartTime > this.ctx.currentTime) {
+      const now = this.ctx.currentTime
+      while (this.envelopes.length > 0 && this.envelopes[0]!.endAt < now - 0.02) {
+        this.envelopes.shift()
       }
+      if (this.muted) return 0
+      for (const seg of this.envelopes) {
+        if (now >= seg.startAt - 0.02 && now <= seg.endAt + 0.02) {
+          return seg.level
+        }
+      }
+      return this.envelopes[0]?.level ?? 0
     }
-    return this.envelopes[0]?.level ?? 0
+    this.envelopes.length = 0
+    return 0
   }
 
   getRemainingPlaybackMs(): number {
-    if (this.disposed || !this.ctx || this.activeSources.size === 0) return 0
+    if (this.disposed || !this.ctx) return 0
+    if (this.remote) {
+      if (this.remoteLastSound < 0 || this.remoteInterrupted || this.ctx.state === 'suspended') return 0
+      return Math.max(0, REMOTE_SPEECH_HOLD_MS - (this.ctx.currentTime - this.remoteLastSound) * 1000)
+    }
     return Math.max(0, (this.nextStartTime - this.ctx.currentTime) * 1000)
   }
 
   flush(): void {
+    if (this.remoteAnalyser && this.ctx && !this.remoteInterrupted) {
+      this.remoteLastSound = this.ctx.currentTime
+      this.interruptRemote(true)
+      this.remoteSpeaking = false
+    }
+    this.flushPcm()
+  }
+
+  // A delayed WebSocket/VAD cut must not silence a newly attached WebRTC track.
+  flushPcm(): void {
+    this.cutPlayback(this.ctx?.currentTime ?? 0, true)
+  }
+
+  private cutPlayback(at: number, local: boolean): void {
+    this.output?.flush(at, local)
+    this.lastCutMs = Math.max(0, Math.round((at - this.recordingStartCtxTime) * 1000))
+    // Multiple items may already be scheduled ahead of the playback cursor.
+    for (let i = this.sealedAssistantSpans.length - 1; i >= 0; i--) {
+      const span = this.sealedAssistantSpans[i]!
+      if (span.endMs <= this.lastCutMs) break
+      span.endMs = Math.max(span.startMs, this.lastCutMs)
+    }
     if (this.recordingActive && this.openAssistantSpan) {
       const prevDuration = Math.max(1, this.openAssistantSpan.endMs - this.openAssistantSpan.startMs)
-      const cutMs = this.getRecordingElapsedMs()
+      const cutMs = this.lastCutMs
       this.openAssistantSpan.endMs = Math.max(
         this.openAssistantSpan.startMs,
         Math.min(this.openAssistantSpan.endMs, cutMs),
@@ -464,13 +633,17 @@ export class GaplessPcmPlayer {
     }
     this.activeSources.clear()
     this.envelopes.length = 0
-    this.nextStartTime = this.ctx ? this.ctx.currentTime : 0
+    this.schedule.reset()
+    this.nextStartTime = 0
   }
 
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.output?.dispose()
+    this.output = undefined
     this.flush()
+    this.detachRemoteStreamNodes()
     if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
       try {
         this.mediaRecorder.onstop = null
@@ -497,6 +670,7 @@ export class GaplessPcmPlayer {
 }
 
 export interface LivePcmMicController {
+  readonly mixShare?: (stream?: MediaStream) => void
   readonly setMuted: (muted: boolean) => void
   readonly getStream?: (() => MediaStream) | undefined
   readonly stop: () => Promise<void>
@@ -505,12 +679,13 @@ export interface LivePcmMicController {
 export async function listAudioMediaDevices(uiText?: (key: string) => string): Promise<{
   readonly inputs: readonly AudioDeviceOption[]
   readonly outputs: readonly AudioDeviceOption[]
+  readonly unavailable?: boolean
 }> {
   const label = uiText ?? ((s: string) => s)
   const fallbackInputs: AudioDeviceOption[] = [{ deviceId: 'default', label: label('默认麦克风') }]
   const fallbackOutputs: AudioDeviceOption[] = [{ deviceId: 'default', label: label('默认扬声器') }]
   if (typeof navigator === 'undefined' || typeof navigator.mediaDevices?.enumerateDevices !== 'function') {
-    return { inputs: fallbackInputs, outputs: fallbackOutputs }
+    return { inputs: fallbackInputs, outputs: fallbackOutputs, unavailable: true }
   }
   try {
     const raw = await navigator.mediaDevices.enumerateDevices()
@@ -520,13 +695,20 @@ export async function listAudioMediaDevices(uiText?: (key: string) => string): P
     let spkIdx = 1
     for (const device of raw) {
       if (!device.deviceId) continue
+      const endpoints = device.deviceId === 'default' && device.groupId
+        ? raw.filter(other => other.kind === device.kind && other.groupId === device.groupId
+          && other.deviceId && other.deviceId !== 'default' && other.deviceId !== 'communications')
+        : []
+      const endpoint = endpoints.length === 1 ? { endpointId: endpoints[0]!.deviceId } : {}
       if (device.kind === 'audioinput') {
         inputs.push({
+          ...endpoint,
           deviceId: device.deviceId,
           label: device.label.trim() || (device.deviceId === 'default' ? label('默认麦克风') : `${label('麦克风')} ${micIdx++}`),
         })
       } else if (device.kind === 'audiooutput') {
         outputs.push({
+          ...endpoint,
           deviceId: device.deviceId,
           label: device.label.trim() || (device.deviceId === 'default' ? label('默认扬声器') : `${label('扬声器')} ${spkIdx++}`),
         })
@@ -537,26 +719,67 @@ export async function listAudioMediaDevices(uiText?: (key: string) => string): P
       outputs: outputs.length > 0 ? outputs : fallbackOutputs,
     }
   } catch {
-    return { inputs: fallbackInputs, outputs: fallbackOutputs }
+    return { inputs: fallbackInputs, outputs: fallbackOutputs, unavailable: true }
   }
+}
+
+async function resolveEnumeratedDeviceLabels(
+  deviceId: string | undefined,
+  knownInputLabel: string | undefined,
+  knownOutputLabel: string | undefined,
+): Promise<{ readonly inputLabel: string; readonly outputLabel: string }> {
+  let inputLabel = knownInputLabel?.trim() ?? ''
+  let outputLabel = knownOutputLabel?.trim() ?? ''
+  if ((inputLabel && outputLabel) || typeof navigator === 'undefined' || typeof navigator.mediaDevices?.enumerateDevices !== 'function') {
+    return { inputLabel, outputLabel }
+  }
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices()
+    if (!inputLabel) {
+      const inputs = devices.filter((d) => d.kind === 'audioinput')
+      const matchedInput = deviceId && deviceId !== 'default'
+        ? inputs.find((d) => d.deviceId === deviceId)
+        : (inputs.find((d) => d.deviceId === 'default') ?? inputs[0])
+      inputLabel = matchedInput?.label?.trim() ?? ''
+    }
+    if (!outputLabel) {
+      const outputs = devices.filter((d) => d.kind === 'audiooutput')
+      const matchedOutput = outputs.find((d) => d.deviceId === 'default') ?? outputs[0]
+      outputLabel = matchedOutput?.label?.trim() ?? ''
+    }
+  } catch {
+    // Ignore device enumeration failure before permission grant.
+  }
+  return { inputLabel, outputLabel }
 }
 
 export async function startLivePcmMicStream(input: {
   readonly targetSampleRate: number
+  /** A reconnect must not silently open a different microphone. */
+  readonly requireSelectedDevice?: boolean
   readonly deviceId?: string | undefined
+  readonly inputDeviceLabel?: string | undefined
+  readonly outputDeviceLabel?: string | undefined
   readonly initialMuted?: boolean | undefined
+  readonly needsPcm?: () => boolean
+  /** Keep the capture clock for transports that require continuous PCM, including while muted. */
+  readonly silenceWhileMuted?: boolean
   readonly onChunk: (pcmBase64: string, sampleRate: number) => void
   readonly onLevel?: ((rms: number) => void) | undefined
 }): Promise<LivePcmMicController> {
   if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
     throw new Error('当前环境不支持麦克风实时采集。')
   }
-  const baseAudioConstraints: MediaTrackConstraints = {
-    channelCount: 1,
-    echoCancellation: true,
-    noiseSuppression: true,
-    autoGainControl: true,
-  }
+  const resolvedLabels = await resolveEnumeratedDeviceLabels(
+    input.deviceId,
+    input.inputDeviceLabel,
+    input.outputDeviceLabel,
+  )
+  let desiredProfile: LiveAudioCaptureProfile = classifyLiveAudioCaptureProfile({
+    inputLabel: resolvedLabels.inputLabel,
+    outputLabel: resolvedLabels.outputLabel,
+  })
+  const baseAudioConstraints = buildLiveAudioTrackConstraints(desiredProfile)
   let stream: MediaStream
   if (input.deviceId && input.deviceId !== 'default') {
     try {
@@ -566,13 +789,41 @@ export async function startLivePcmMicStream(input: {
           deviceId: { exact: input.deviceId },
         },
       })
-    } catch {
+    } catch (error) {
+      if (input.requireSelectedDevice) throw error
       stream = await navigator.mediaDevices.getUserMedia({ audio: baseAudioConstraints })
     }
   } else {
     stream = await navigator.mediaDevices.getUserMedia({ audio: baseAudioConstraints })
   }
 
+  const grantedTrack = stream.getAudioTracks?.()[0]
+  const grantedLabel = grantedTrack?.label?.trim() || resolvedLabels.inputLabel
+  if (grantedLabel && grantedLabel !== resolvedLabels.inputLabel) {
+    const postGrantProfile = classifyLiveAudioCaptureProfile({
+      inputLabel: grantedLabel,
+      outputLabel: resolvedLabels.outputLabel,
+    })
+    if (
+      postGrantProfile.echoCancellation !== desiredProfile.echoCancellation
+      || postGrantProfile.noiseSuppression !== desiredProfile.noiseSuppression
+      || postGrantProfile.autoGainControl !== desiredProfile.autoGainControl
+    ) {
+      desiredProfile = postGrantProfile
+      await grantedTrack?.applyConstraints?.(buildLiveAudioTrackConstraints(postGrantProfile)).catch(() => {})
+    }
+  }
+
+  const applied = stream.getAudioTracks?.()[0]?.getSettings?.()
+  if (
+    (desiredProfile.echoCancellation && applied?.echoCancellation === false)
+    || (desiredProfile.noiseSuppression && applied?.noiseSuppression === false)
+    || (desiredProfile.autoGainControl && applied?.autoGainControl === false)
+  ) {
+    console.warn('[LiveVoice] Microphone processing differs from requested settings', {
+      echoCancellation: applied.echoCancellation, noiseSuppression: applied.noiseSuppression, autoGainControl: applied.autoGainControl,
+    })
+  }
   const AudioCtx = window.AudioContext
     ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
   if (!AudioCtx) {
@@ -586,6 +837,8 @@ export async function startLivePcmMicStream(input: {
   }
   const sourceRate = audioContext.sampleRate || 48_000
   const sourceNode = audioContext.createMediaStreamSource(stream)
+  let captureNode: AudioNode
+  let share: MediaStreamAudioSourceNode | undefined
   const muteGain = audioContext.createGain()
   muteGain.gain.value = 0
 
@@ -600,14 +853,22 @@ export async function startLivePcmMicStream(input: {
   }
 
   const handleSamples = (channelData: Float32Array) => {
-    if (stopped || muted) {
+    if (stopped) {
       input.onLevel?.(0)
       return
     }
     if (channelData.length === 0) return
-    input.onLevel?.(computeNormalizedRms(channelData, 4))
+    if (muted) {
+      input.onLevel?.(0)
+      if (!share && !input.silenceWhileMuted) return
+    } else {
+      input.onLevel?.(computeNormalizedRms(channelData, 4))
+    }
 
-    const resampled = resampleFloat32Mono(channelData, sourceRate, input.targetSampleRate)
+    if (input.needsPcm && !input.needsPcm()) return
+    // A worklet frame queued before setMuted can still contain real microphone samples.
+    const samples = muted && !share ? new Float32Array(channelData.length) : channelData
+    const resampled = resampleFloat32Mono(samples, sourceRate, input.targetSampleRate)
     if (resampled.length === 0) return
     const pcmBase64 = encodeFloat32ToBase64Pcm16(resampled)
     input.onChunk(pcmBase64, input.targetSampleRate)
@@ -621,13 +882,14 @@ export async function startLivePcmMicStream(input: {
     && typeof AudioWorkletNode === 'function'
   ) {
     try {
-      await audioContext.audioWorklet.addModule(PCM_CAPTURE_WORKLET_DATA_URL)
+      await audioContext.audioWorklet.addModule(workletUrl)
       const workletNode = new AudioWorkletNode(audioContext, 'hbs-live-pcm-capture')
       workletNode.port.onmessage = (event: MessageEvent<unknown>) => {
         if (event.data instanceof Float32Array) {
           handleSamples(event.data)
         }
       }
+      captureNode = workletNode
       sourceNode.connect(workletNode)
       workletNode.connect(muteGain)
       muteGain.connect(audioContext.destination)
@@ -651,6 +913,7 @@ export async function startLivePcmMicStream(input: {
     processorNode.onaudioprocess = (event) => {
       handleSamples(event.inputBuffer.getChannelData(0))
     }
+    captureNode = processorNode
     sourceNode.connect(processorNode)
     processorNode.connect(muteGain)
     muteGain.connect(audioContext.destination)
@@ -668,6 +931,14 @@ export async function startLivePcmMicStream(input: {
 
   return {
     getStream: () => stream,
+    mixShare: shared => {
+      share?.disconnect()
+      share = undefined
+      if (!stopped && shared) {
+        share = audioContext.createMediaStreamSource(shared)
+        share.connect(captureNode)
+      }
+    },
     setMuted: (nextMuted: boolean) => {
       muted = nextMuted
       const tracks = typeof stream.getAudioTracks === 'function' ? stream.getAudioTracks() : stream.getTracks()
@@ -679,6 +950,7 @@ export async function startLivePcmMicStream(input: {
     stop: async () => {
       if (stopped) return
       stopped = true
+      share?.disconnect()
       cleanupNode?.()
       for (const track of stream.getTracks()) {
         try {

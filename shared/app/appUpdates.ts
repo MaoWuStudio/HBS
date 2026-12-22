@@ -37,6 +37,9 @@ export interface AppUpdateSnapshotDto {
   readonly availableVersion?: string
   readonly releaseDate?: string
   readonly progress?: AppUpdateProgressDto
+  readonly transfer?: 'differential' | 'full' | 'fallback' | 'cached'
+  /** The payload is local, but extraction and verification have not completed. */
+  readonly preparing?: boolean
   readonly checkedAt?: number
   readonly errorMessage?: string
   readonly unsupportedReason?: AppUpdateUnsupportedReason

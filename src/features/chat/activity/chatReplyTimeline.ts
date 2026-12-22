@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { readVoiceDelegatedTurnMetadata } from '@shared/contracts/voiceRouting'
 import type { ChatMessage } from '@shared/chat/workbenchMessageProtocol'
 import { buildChatRenderParts, type ActivityTimelineItem, type ChatRenderPart } from '@/features/chat/activity/chatRenderParts'
 import type { WebSource } from '@shared/runtime/readback/webSources'
@@ -42,6 +43,7 @@ export function isSupersededReplyMember(
   if (index < 0 || index >= members.length) return false
   if (index === members.length - 1 && !options?.trailingIncompleteSuperseded) return false
   const message = members[index]
+  if (readVoiceDelegatedTurnMetadata(message.meta)) return false
   const incomplete = readProviderIncompletePresentation(message)
   if (incomplete) {
     return incomplete.kind !== 'persistence' && (

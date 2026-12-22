@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { issueWorkbenchMediaPreviewUrl } from '../workspace/media/workbench-media-preview-registry'
+import { issueMemoryMediaPreviewUrl, issueWorkbenchMediaPreviewUrl } from '../workspace/media/workbench-media-preview-registry'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, open, readdir, readFile, rename, rm, rmdir, stat } from 'node:fs/promises'
 import path from 'node:path'
@@ -9,6 +9,8 @@ import {
   normalizeLiveVoiceRecordingMode,
   normalizeLiveVoiceRecordingScope,
   resolveLiveVoiceRecordingMode,
+  type LiveVideoSegment,
+  type LiveVideoSegmentPreview,
   type LiveVoiceRecordingDeleteRequestDto,
   type LiveVoiceRecordingLoadRequestDto,
   type LiveVoiceRecordingLoadResultDto,
@@ -19,6 +21,7 @@ import {
   type LiveVoiceRecordingSpanDto,
 } from '@shared/contracts/voiceRouting'
 import { loadConfig } from '../config/config-store'
+import { getSessionById } from '../persistence/database/app-database'
 import { resolveAppStorageBaseDir } from '../persistence/app-storage-paths'
 
 interface CachedLiveVoiceRecordingEntry {
@@ -33,6 +36,7 @@ interface CachedLiveVoiceRecordingEntry {
 }
 
 interface PersistedLiveVoiceRecordingMetadata {
+  readonly videoSegments?: readonly LiveVideoSegment[]
   readonly schemaVersion: 1
   readonly sessionId: string
   readonly callId: string
@@ -181,6 +185,17 @@ async function writeAtomicFile(targetPath: string, payload: Buffer | string): Pr
   }
 }
 
+function segmentMetadata(raw: unknown): LiveVideoSegment | undefined {
+  if (!isRecord(raw)) return
+  const { index, sourceKind, title, startOffsetMs, durationMs, mimeType, byteLength } = raw
+  const integer = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+  if (!integer(index) || !integer(startOffsetMs) || !integer(durationMs) || !integer(byteLength) || !byteLength
+    || typeof title !== 'string' || /[\0\r\n]/u.test(title)
+    || sourceKind !== 'window' && sourceKind !== 'screen' && sourceKind !== 'camera' && sourceKind !== 'tab'
+    || typeof mimeType !== 'string' || !/^video\/(?:webm(?:;codecs=vp[89])?|mp4)$/u.test(mimeType)) return
+  return { index, sourceKind, title, startOffsetMs, durationMs, mimeType, byteLength }
+}
+
 function parsePersistedMetadata(raw: unknown): PersistedLiveVoiceRecordingMetadata | null {
   if (!isRecord(raw) || raw.schemaVersion !== 1) return null
   const sessionId = normalizeSafeId(raw.sessionId)
@@ -190,10 +205,13 @@ function parsePersistedMetadata(raw: unknown): PersistedLiveVoiceRecordingMetada
   if (
     typeof raw.byteLength !== 'number'
     || !Number.isSafeInteger(raw.byteLength)
-    || raw.byteLength <= 0
+    || raw.byteLength < 0
   ) {
     return null
   }
+  const videos = Array.isArray(raw.videoSegments)
+    ? raw.videoSegments.map(segmentMetadata).filter((item): item is LiveVideoSegment => !!item) : []
+  if (!raw.byteLength && !videos.length) return null
   const durationMs = typeof raw.durationMs === 'number' && Number.isFinite(raw.durationMs) && raw.durationMs >= 0
     ? Math.round(raw.durationMs)
     : 0
@@ -207,6 +225,7 @@ function parsePersistedMetadata(raw: unknown): PersistedLiveVoiceRecordingMetada
     callId,
     mimeType,
     byteLength: raw.byteLength,
+    ...(videos.length ? { videoSegments: videos } : {}),
     durationMs,
     recordingScope,
     spans: normalizeSpans(raw.spans),
@@ -215,6 +234,104 @@ function parsePersistedMetadata(raw: unknown): PersistedLiveVoiceRecordingMetada
 }
 
 export class LiveVoiceRecordingStore {
+  private readonly memoryVideos = new Map<string, Map<number, { meta: LiveVideoSegment; bytes: Buffer }>>()
+  private readonly pending = new Map<string, Promise<unknown>>()
+
+  private serial<T>(raw: unknown, action: () => Promise<T>): Promise<T> {
+    const key = isRecord(raw) ? memoryEntryKey(normalizeSafeId(raw.sessionId) ?? '', normalizeSafeId(raw.callId) ?? '') : ''
+    const op = Promise.resolve(this.pending.get(key)).catch(() => {}).then(action)
+    this.pending.set(key, op)
+    return op.finally(() => { if (this.pending.get(key) === op) this.pending.delete(key) })
+  }
+
+  saveConfiguredVideo(raw: unknown): Promise<LiveVoiceRecordingSaveResultDto> {
+    const live = loadConfig().voiceSettings?.live
+    const mode = resolveLiveVoiceRecordingMode(live?.recordingMode, DEFAULT_LIVE_VOICE_RECORDING_MODE)
+    const session = isRecord(raw) && normalizeSafeId(raw.sessionId)
+    if (!session || !isRecord(raw) || live?.recordVideo !== true || mode === 'transcript_only'
+      || mode === 'memory' && raw.mode !== 'memory' || !getSessionById(session)) {
+      return Promise.resolve({ ok: false, error: 'video_recording_unavailable' })
+    }
+    return this.saveVideo(raw)
+  }
+
+  async saveVideo(raw: unknown): Promise<LiveVoiceRecordingSaveResultDto> {
+    if (!isRecord(raw) || !(raw.bytes instanceof Uint8Array)) return { ok: false, error: 'invalid_video_payload' }
+    const mode = normalizeLiveVoiceRecordingMode(raw.mode)
+    const sessionId = normalizeSafeId(raw.sessionId)
+    const callId = normalizeSafeId(raw.callId)
+    const meta = segmentMetadata({ ...raw, byteLength: raw.bytes.byteLength })
+    if (!meta || !mode || mode === 'transcript_only' || !sessionId || !callId) return { ok: false, error: 'invalid_video_segment' }
+    const bytes = Buffer.from(raw.bytes)
+    return this.serial(raw, async () => {
+      const key = memoryEntryKey(sessionId, callId)
+      if (mode === 'memory') {
+        const videos = this.memoryVideos.get(key) ?? new Map<number, { meta: LiveVideoSegment; bytes: Buffer }>()
+        videos.set(meta.index, { meta, bytes })
+        this.memoryVideos.set(key, videos)
+        return { ok: true, byteLength: bytes.length }
+      }
+      const base = this.resolveBaseDir()
+      if (!base) return { ok: false, error: 'video_storage_unavailable' }
+      const dir = path.join(base, sessionDirName(sessionId))
+      const prefix = path.join(dir, callFilePrefix(callId))
+      const videoPath = prefix + '.video-' + meta.index + '.bin'
+      try {
+        await mkdir(dir, { recursive: true, mode: 0o700 })
+        let previous: PersistedLiveVoiceRecordingMetadata | null = null
+        try {
+          const parsed: unknown = JSON.parse(stripUtf8Bom(await readFile(prefix + '.meta.json', 'utf8')))
+          previous = parsePersistedMetadata(parsed)
+          if (previous?.sessionId !== sessionId || previous.callId !== callId) throw new Error('invalid_call_metadata')
+        } catch (error) {
+          if (!isRecord(error) || error.code !== 'ENOENT') throw error
+        }
+        const existing = previous?.videoSegments ?? []
+        if (existing.some(segment => segment.index === meta.index)) return { ok: false, error: 'duplicate_video_segment' }
+        const metadata: PersistedLiveVoiceRecordingMetadata = {
+          schemaVersion: 1, sessionId, callId, mimeType: 'audio/webm', byteLength: 0, durationMs: 0,
+          spans: [], recordingScope: DEFAULT_LIVE_VOICE_RECORDING_SCOPE, createdAt: Date.now(),
+          ...previous, videoSegments: [...existing, meta].sort((a, b) => a.index - b.index),
+        }
+        await writeAtomicFile(videoPath, bytes)
+        try { await writeAtomicFile(prefix + '.meta.json', JSON.stringify(metadata)) }
+        catch (error) { await rm(videoPath, { force: true }); throw error }
+        return { ok: true, byteLength: bytes.length }
+      } catch { return { ok: false, error: 'video_storage_failed' } }
+    })
+  }
+
+  private async previews(sessionId: string, callId: string): Promise<LiveVideoSegmentPreview[]> {
+    const key = memoryEntryKey(sessionId, callId)
+    const memory = this.memoryVideos.get(key)
+    if (memory) return [...memory.values()].map(({ meta }) => ({
+      ...meta, url: issueMemoryMediaPreviewUrl(meta.mimeType, () => {
+        const current = this.memoryVideos.get(key)?.get(meta.index)
+        return current?.meta === meta ? current.bytes : undefined
+      }),
+    })).sort((a, b) => a.index - b.index)
+    if (this.memoryEntries.has(key)) return []
+    const base = this.resolveBaseDir()
+    if (!base) return []
+    const prefix = path.join(base, sessionDirName(sessionId), callFilePrefix(callId))
+    const data: unknown = JSON.parse(stripUtf8Bom(await readFile(prefix + '.meta.json', 'utf8')))
+    const meta = parsePersistedMetadata(data)
+    if (meta?.sessionId !== sessionId || meta.callId !== callId) return []
+    const result: LiveVideoSegmentPreview[] = []
+    for (const item of meta.videoSegments ?? []) {
+      const absolutePath = prefix + '.video-' + item.index + '.bin'
+      try {
+        const handle = await open(absolutePath, 'r')
+        try {
+          if ((await handle.stat()).size !== item.byteLength) continue
+          const url = issueWorkbenchMediaPreviewUrl({ descriptor: handle.fd, absolutePath, mimeType: item.mimeType })
+          result.push({ ...item, url })
+        } finally { await handle.close() }
+      } catch { /* A damaged segment does not invalidate the audio or other segments. */ }
+    }
+    return result
+  }
+
   private readonly memoryEntries = new Map<string, CachedLiveVoiceRecordingEntry>()
   private readonly persistentHotEntries = new Map<string, CachedLiveVoiceRecordingEntry>()
   private readonly backedUpCorruptSignatures = new Map<string, string>()
@@ -250,7 +367,11 @@ export class LiveVoiceRecordingStore {
     }
   }
 
-  async save(rawInput: unknown): Promise<LiveVoiceRecordingSaveResultDto> {
+  save(rawInput: unknown) {
+    return this.serial(rawInput, () => this.saveAudio(rawInput))
+  }
+
+  private async saveAudio(rawInput: unknown): Promise<LiveVoiceRecordingSaveResultDto> {
     if (!isRecord(rawInput)) {
       return { ok: false, error: 'Invalid voice call recording payload.' }
     }
@@ -323,10 +444,13 @@ export class LiveVoiceRecordingStore {
       const prefix = callFilePrefix(callId)
       const audioPath = path.join(sessionDir, `${prefix}.audio.bin`)
       const metaPath = path.join(sessionDir, `${prefix}.meta.json`)
+      let videos: readonly LiveVideoSegment[] | undefined
       try {
         const existingMetaBytes = await readFile(metaPath)
         const existingParsed = JSON.parse(stripUtf8Bom(existingMetaBytes.toString('utf8'))) as unknown
-        if (!parsePersistedMetadata(existingParsed)) {
+        const previous = parsePersistedMetadata(existingParsed)
+        if (previous?.sessionId === sessionId && previous.callId === callId) videos = previous.videoSegments
+        if (!previous) {
           await this.preserveCorruptMetadataBackup(metaPath, existingMetaBytes)
         }
       } catch (existingErr) {
@@ -340,6 +464,7 @@ export class LiveVoiceRecordingStore {
         callId,
         mimeType,
         byteLength: bytes.byteLength,
+        ...(videos?.length ? { videoSegments: videos } : {}),
         durationMs,
         recordingScope,
         spans,
@@ -354,7 +479,19 @@ export class LiveVoiceRecordingStore {
     return { ok: true, byteLength: bytes.byteLength }
   }
 
-  async load(rawInput: unknown): Promise<LiveVoiceRecordingLoadResultDto> {
+  load(rawInput: unknown): Promise<LiveVoiceRecordingLoadResultDto> {
+    return this.serial(rawInput, async () => {
+      const audio = await this.loadAudio(rawInput)
+      if (!audio.ok || !isRecord(rawInput)) return audio
+      const session = normalizeSafeId(rawInput.sessionId)
+      const call = normalizeSafeId(rawInput.callId)
+      if (!session || !call) return audio
+      const videoSegments = await this.previews(session, call).catch(() => [])
+      return videoSegments.length ? { ...audio, found: true, hasAudio: !!audio.hasAudio, videoSegments } : audio
+    })
+  }
+
+  private async loadAudio(rawInput: unknown): Promise<LiveVoiceRecordingLoadResultDto> {
     if (!isRecord(rawInput)) {
       return { ok: false, found: false, error: 'Invalid voice call recording load request.' }
     }
@@ -414,6 +551,7 @@ export class LiveVoiceRecordingStore {
         return { ok: true, found: false }
       }
 
+      if (!meta.byteLength) return { ok: true, found: false }
       if (!includeAudio) {
         const audioStat = await stat(audioPath)
         if (!audioStat.isFile() || audioStat.size !== meta.byteLength) {
@@ -487,7 +625,11 @@ export class LiveVoiceRecordingStore {
     return pending ? { bytes: Uint8Array.from(pending.bytes), mimeType: pending.mimeType } : null
   }
 
-  async delete(rawInput: unknown): Promise<boolean> {
+  delete(rawInput: unknown) {
+    return this.serial(rawInput, () => this.deleteCall(rawInput))
+  }
+
+  private async deleteCall(rawInput: unknown): Promise<boolean> {
     if (!isRecord(rawInput)) return false
     const input = rawInput as Partial<LiveVoiceRecordingDeleteRequestDto>
     const sessionId = normalizeSafeId(input.sessionId)
@@ -501,16 +643,19 @@ export class LiveVoiceRecordingStore {
     }
 
     const key = memoryEntryKey(sessionId, callId)
+    this.memoryVideos.delete(key)
     this.memoryEntries.delete(key)
     this.persistentHotEntries.delete(key)
     const baseDir = this.resolveBaseDir()
     if (!baseDir) return true
     const sessionDir = path.join(baseDir, sessionDirName(sessionId))
     const prefix = callFilePrefix(callId)
-    await Promise.all([
-      rm(path.join(sessionDir, `${prefix}.audio.bin`), { force: true }).catch(() => {}),
-      rm(path.join(sessionDir, `${prefix}.meta.json`), { force: true }).catch(() => {}),
-    ])
+    try {
+      const names = await readdir(sessionDir)
+      await rm(path.join(sessionDir, prefix + '.meta.json'), { force: true })
+      await Promise.all(names.filter(name => name.startsWith(prefix) && /^(?:\.audio|\.video-\d+)\.bin$/u.test(name.slice(prefix.length)))
+        .map(name => rm(path.join(sessionDir, name), { force: true })))
+    } catch (error) { return isRecord(error) && error.code === 'ENOENT' }
     return true
   }
 
@@ -519,6 +664,8 @@ export class LiveVoiceRecordingStore {
     if (validIds.length === 0) return
     const idSet = new Set(validIds)
 
+    await Promise.allSettled([...this.pending].filter(([key]) => !key.endsWith('\0') && idSet.has(key.split('\0')[0]!)).map(([, job]) => job))
+    for (const key of this.memoryVideos.keys()) if (idSet.has(key.split('\0')[0]!)) this.memoryVideos.delete(key)
     for (const key of [...this.memoryEntries.keys()]) {
       const sep = key.indexOf('\0')
       const ownerSessionId = sep >= 0 ? key.slice(0, sep) : ''
@@ -548,6 +695,8 @@ export class LiveVoiceRecordingStore {
   }
 
   async clearAll(): Promise<{ readonly deletedFiles: number; readonly freedBytes: number }> {
+    await Promise.allSettled(this.pending.values())
+    this.memoryVideos.clear()
     this.memoryEntries.clear()
     this.persistentHotEntries.clear()
 
@@ -573,7 +722,7 @@ export class LiveVoiceRecordingStore {
     }
 
     const sessionDirPattern = /^s-[a-f0-9]{64}$/iu
-    const callFilePattern = /^c-[a-f0-9]{64}\.(?:audio\.bin|meta\.json)(?:\.[0-9a-f-]{36}\.tmp)?$/iu
+    const callFilePattern = /^c-[a-f0-9]{64}\.(?:audio\.bin|video-\d+\.bin|meta\.json)(?:\.[0-9a-f-]{36}\.tmp)?$/iu
     let deletedFiles = 0
     let freedBytes = 0
 

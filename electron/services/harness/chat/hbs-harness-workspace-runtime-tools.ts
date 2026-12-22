@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { inviteCallTool, liveCallTools } from './live-call-tool'
+import { livePerception } from '../../voice/live-perception-coordinator'
 import { regexToolExecution } from '../regex/session-regex-runtime'
 import { hasRequiredControlPlugin } from '../../host/control-tool-availability'
 import { getBrowserControlToolDefinition } from '../../browser/browser-control-plugin'
@@ -74,8 +76,12 @@ import {
 import { readChatStoredFile } from '@shared/chat/chatStoredFile'
 import { classifyGoogleMultimodalFileMimeType, createHbsStoredFileContentUrl } from '@shared/providers/googleMultimodalFiles'
 import { createMediaReadParameters, type MediaReadRoute } from '@shared/tools/mediaRead'
-import { discardUnpublishedChatStoredFile } from '../../persistence/chat-stored-file'
-import { legacyMediaSliceValidation, projectHbsHarnessMediaRead } from './hbs-harness-media-read'
+import { discardUnpublishedChatStoredFile, retainChatStoredBytes } from '../../persistence/chat-stored-file'
+import { readSessionAttachments } from '../../persistence/database/session-file-attachments'
+import { createChatAttachmentReadAddress, parseChatAttachmentReadAddress } from '@shared/contracts/chatAttachmentRead'
+import { EXTRACT_KEYFRAMES_TOOL_NAME } from '@shared/tools/extractKeyframes'
+import { legacyMediaSliceValidation, projectHbsHarnessMediaRead, projectRemoteMediaRead } from './hbs-harness-media-read'
+import { projectHbsHarnessExtractKeyframes } from './hbs-harness-extract-keyframes'
 import {
   getCanonicalToolRegistryEntry,
   type CanonicalToolRegistryEntry,
@@ -176,6 +182,7 @@ export interface CreateHbsHarnessWorkspaceRuntimeToolBindingInput {
   /** Native document slicing is independent of proactive audio/video reading. */
   readonly providerMultimodalFileSupport?: boolean
   readonly providerMediaReadRoute?: MediaReadRoute
+  readonly youtubeDisabled?: boolean
   readonly providerMediaReadDisabled?: boolean
   readonly resolveDurableExecutionObserver?: MainHostDurableExecutionObserverResolver
   /** Main-owned per-dispatch approval channel; never obtained from a Provider adapter. */
@@ -370,6 +377,7 @@ export function createHbsHarnessProgrammaticToolBinding(workspaceBinding: Readon
     extensionTools?: readonly string[]
     asyncToolsEnabled?: boolean | 'claude'
     userMessageModel?: string
+    sendCallInvite?: Parameters<typeof inviteCallTool>[1]
     sceneToolAllowed?: (name: string) => boolean
     delegatedTask?: boolean
     signal?: AbortSignal
@@ -385,6 +393,8 @@ export function createHbsHarnessProgrammaticToolBinding(workspaceBinding: Readon
       if (options?.secretaryTools) {
         return bindSecretaryTools(context.sessionId, await workspaceBinding.resolveTools(context), options)
       }
+      const callTools = liveCallTools(context.sessionId, options?.liveCallId)
+      if (options?.sendCallInvite) callTools.push(inviteCallTool(context.sessionId, options.sendCallInvite))
       const asyncToolsEnabled = options?.asyncToolsEnabled ?? true
       const scheduleLeaves = createHbsScheduleTools({
         sessionId: context.sessionId,
@@ -392,7 +402,7 @@ export function createHbsHarnessProgrammaticToolBinding(workspaceBinding: Readon
         signal: options?.signal ?? context.signal,
       })
         .filter(tool => selectedSessionTool(resolveBuiltinToolLogicalName(tool.name)))
-      const leaves = [...await workspaceBinding.resolveTools(context), ...scheduleLeaves].filter(tool => !options?.sceneToolAllowed || options.sceneToolAllowed(tool.name)).map((tool): HarnessTool => Object.freeze({
+      const leaves = [...await workspaceBinding.resolveTools(context), ...callTools, ...scheduleLeaves].filter(tool => !options?.sceneToolAllowed || options.sceneToolAllowed(tool.name)).map((tool): HarnessTool => Object.freeze({
         ...tool,
         ...(tool.name === 'ask_user_question' && asyncToolsEnabled === true ? {
           inputSchema: (() => {
@@ -491,6 +501,7 @@ interface WorkspaceRuntimeToolSnapshot {
   readonly providerImageMediaTypes?: ReadonlySet<RuntimePromptImageMediaType>
   readonly providerMultimodalFileSupport?: boolean
   readonly providerMediaReadRoute?: MediaReadRoute
+  readonly youtubeDisabled?: boolean
   readonly resolveDurableExecutionObserver?: MainHostDurableExecutionObserverResolver
   readonly requestCommandApproval?: HbsCommandApprovalRequester
   readonly clarificationRequestHandler?: ClarificationRequestHandler
@@ -593,6 +604,11 @@ function createHostToolParameters(
   if (isComputerUseToolName(logicalName)) {
     const definition = getComputerUseToolDefinition(logicalName)
     if (!definition) throw new Error('computer_use_plugin_not_installed_or_enabled')
+    // A previously installed desktop plugin can still declare the old controls.
+    if (logicalName === 'observe' && isJsonObject(definition.parameters.properties)) {
+      const { resolution: _old, screenshot_resolution: _preset, ...properties } = definition.parameters.properties
+      return { ...definition.parameters, properties }
+    }
     return definition.parameters
   }
   if (logicalName === TODO_WRITE_TOOL_NAME) return createRuntimeTodoWriteJsonSchema()
@@ -612,7 +628,7 @@ function hostToolDescription(
 
 function snapshotAdmittedTools(
   input: Readonly<Pick<CreateHbsHarnessWorkspaceRuntimeToolBindingInput,
-    'capabilityEntries' | 'executableToolNames' | 'providerMediaReadRoute' | 'providerMediaReadDisabled'>>,
+    'capabilityEntries' | 'executableToolNames' | 'providerMediaReadRoute' | 'providerMediaReadDisabled' | 'youtubeDisabled'>>,
 ): readonly Readonly<AdmittedRuntimeTool>[] {
   if (!Array.isArray(input.capabilityEntries) || !Array.isArray(input.executableToolNames)) {
     throw new TypeError('The admitted tool surface must contain arrays.')
@@ -656,7 +672,7 @@ function snapshotAdmittedTools(
     capabilityIds.add(capability.id)
     wireNames.add(canonical.wireName)
     const inputSchema = logicalName === 'media_read'
-      ? createMediaReadParameters(input.providerMediaReadRoute)
+      ? createMediaReadParameters(input.providerMediaReadRoute, input.providerMediaReadRoute === 'google' && !input.youtubeDisabled)
       : createHostToolParameters(logicalName, capability)
     assertObjectJsonSchema(inputSchema)
     const description = hostToolDescription(
@@ -669,6 +685,22 @@ function snapshotAdmittedTools(
         capabilityId: capability.id,
         ...(logicalName === 'file_read' && executableNames.has('media_read') && !input.providerMediaReadDisabled && input.providerMediaReadRoute === 'google'
           ? legacyMediaSliceValidation(inputSchema) : {}),
+        // Validate historical hints without adding them to the model's schema.
+        ...(logicalName === 'observe'
+          ? {
+              schemaValidation: 'host' as const,
+              validate(args: unknown) {
+                if (isJsonObject(args)) {
+                  const { resolution, screenshot_resolution, ...rest } = args
+                  const hint = resolution ?? screenshot_resolution
+                  if ((resolution === undefined || screenshot_resolution === undefined)
+                    && typeof hint === 'string' && ['low', 'medium', 'high', 'ultra_high'].includes(hint)) {
+                    return validateToolArguments(inputSchema, rest)
+                  }
+                }
+                return validateToolArguments(inputSchema, args)
+              },
+            } : {}),
         ...(logicalName === CLARIFICATION_TOOL_NAME ? { executionKind: 'interaction' as const } : {}),
         definition: Object.freeze({
           name: canonical.wireName,
@@ -921,8 +953,9 @@ function isEffectfulTool(tool: Readonly<AdmittedRuntimeTool>, args: Readonly<Rec
   if (tool.capability.kind !== 'builtin.tool') return false
   if (tool.capability.name === 'browser') return typeof args.action !== 'string'
     || !['tabs', 'downloads', 'snapshot', 'screenshot', 'wait', 'find_text', 'dropdown_options'].includes(args.action)
-  if (tool.capability.name === 'act') return true
-  if (tool.capability.name === 'window_manage') return typeof args.op !== 'string' || args.op !== 'list'
+  if (tool.capability.name === 'act') return !!args.batch || !['annotate', 'clear_annotations'].includes(String(args.action))
+  if (tool.capability.name === 'live_watch') return args.action !== 'status'
+  if (tool.capability.name === 'window_manage') return typeof args.op !== 'string' || !['list', 'list_monitors'].includes(args.op)
   return isDurableFileMutation(tool)
     || tool.capability.name === 'generate_3d'
     || tool.capability.name === 'generate_video'
@@ -1214,7 +1247,7 @@ function projectRuntimeExecutionMedia(
       }
       return outcome
     }
-    const isDesktopObservationTool = tool.capability.kind === 'builtin.tool' && isComputerUseToolName(tool.capability.name)
+    const isDesktopObservationTool = tool.capability.kind === 'builtin.tool' && (isComputerUseToolName(tool.capability.name) || tool.capability.name === 'live_watch')
     if (tool.capability.kind !== 'builtin.tool' || (tool.capability.name !== 'view_image' && tool.capability.name !== 'browser' && tool.capability.name !== 'file_read' && !isDesktopObservationTool)) {
       return sidecar
         ? failedOutcome('hbs_workspace_runtime_tool_unexpected_media_sidecar')
@@ -1509,7 +1542,7 @@ async function executeWorkspaceRuntimeToolBody(
   if (!tool || tool.registration.definition.name !== request.toolName) {
     return failedOutcome('hbs_workspace_runtime_tool_binding_invalid')
   }
-  if (tool.capability.kind === 'builtin.tool' && ['file_read', 'media_read', 'view_image', 'list_files', 'glob_files', 'search_files', 'web_fetch', 'file_write', 'file_edit', 'file_move', 'file_delete'].includes(tool.capability.name)) request.reportTargetState?.('not_started')
+  if (tool.capability.kind === 'builtin.tool' && ['file_read', 'media_read', 'extract_keyframes', 'view_image', 'list_files', 'glob_files', 'search_files', 'web_fetch', 'file_write', 'file_edit', 'file_move', 'file_delete'].includes(tool.capability.name)) request.reportTargetState?.('not_started')
   const linked = linkAbortSignals([request.signal, snapshot.dispatchSignal])
   let completedExecution: MainHostRuntimeCapabilityExecutionSuccess | null = null
   let unpublishedMedia: ReturnType<typeof readChatStoredFile> = null
@@ -1527,6 +1560,48 @@ async function executeWorkspaceRuntimeToolBody(
     }
     if (tool.capability.kind === 'builtin.tool') {
       const name = tool.capability.name, args = request.arguments
+      if (name === 'media_read' && snapshot.providerMediaReadRoute) {
+        const remote = projectRemoteMediaRead(args, snapshot.providerMediaReadRoute, snapshot.youtubeDisabled)
+        if (remote) return remote
+      }
+      if (name === EXTRACT_KEYFRAMES_TOOL_NAME && isChatAttachmentReadAddress(args.path)) {
+        const entries = readSessionAttachments(snapshot.sessionId)
+        const id = parseChatAttachmentReadAddress(args.path).attachmentId
+        const entry = id === undefined ? undefined : entries.find(candidate => candidate.attachmentId === id)
+        if (entry?.kind !== 'file') {
+          return {
+            status: 'failed', retryable: false, reasonCode: 'extract_keyframes_failed',
+            content: [{ type: 'text', text: 'Select an available video attachment in this session.' }],
+          }
+        }
+        const file = entry.file
+        const storedFile = file.storedFile ?? await retainChatStoredBytes(Buffer.from(file.content, 'base64'), linked.signal)
+        try {
+          const projected = await projectHbsHarnessExtractKeyframes({
+            args, path: createChatAttachmentReadAddress(file.attachmentId), name: file.name, storedFile,
+            providerImageMediaTypes: snapshot.providerImageMediaTypes ? [...snapshot.providerImageMediaTypes] : undefined,
+            signal: linked.signal,
+          })
+          const failure = currentAuthorityFailure(snapshot, linked.signal)
+          if (failure) return cancelledOutcome(failure)
+          if (!readSessionAttachments(snapshot.sessionId).some(candidate =>
+            candidate.kind === 'file' && candidate.attachmentId === file.attachmentId
+            && candidate.file.content === file.content && candidate.file.storedFile?.id === file.storedFile?.id)) {
+            return {
+              status: 'failed', retryable: false, reasonCode: 'extract_keyframes_failed',
+              content: [{ type: 'text', text: 'Attachment history changed while reading. Read the current attachment list again.' }],
+            }
+          }
+          return projected
+        } catch (error) {
+          return linked.signal.aborted ? cancelledOutcome('hbs_workspace_runtime_tool_cancelled') : {
+            status: 'failed', retryable: false, reasonCode: 'extract_keyframes_failed',
+            content: [{ type: 'text', text: error instanceof Error ? error.message : 'Keyframe extraction failed.' }],
+          }
+        } finally {
+          if (!file.storedFile) await discardUnpublishedChatStoredFile(storedFile)
+        }
+      }
       const viewsSessionAttachment = name === 'view_image' && isChatAttachmentReadAddress(args.path)
       if (isAppResourcePath(args.path) && !viewsSessionAttachment) {
         if (name !== 'file_read' && name !== 'glob_files' && name !== 'search_files') return failedOutcome('app_resource_read_only')
@@ -1583,7 +1658,9 @@ async function executeWorkspaceRuntimeToolBody(
       ...(snapshot.apiProvider && { apiProvider: snapshot.apiProvider }),
       imageFeedback: !!snapshot.providerImageMediaTypes?.size,
       ...(snapshot.reasoningEffort ? { reasoningEffort: snapshot.reasoningEffort } : {}),
-      executionSignal: linked.signal,
+      // A detached recording must still observe turn cancellation after this call settles.
+      executionSignal: tool.capability.name === 'browser' && request.arguments.action === 'record_start' && snapshot.dispatchSignal
+        ? AbortSignal.any([request.signal, snapshot.dispatchSignal]) : linked.signal,
       waitForUser: request.waitForUser,
       onFileMutationTargetStart: () => request.reportTargetState?.('started'),
       onSearchProgress: progress => request.reportProgress?.({ ...progress }),
@@ -1613,7 +1690,7 @@ async function executeWorkspaceRuntimeToolBody(
       return transactionRejectionOutcome(transactionExecution)
     }
     completedExecution = transactionExecution
-    if (tool.capability.kind === 'builtin.tool' && tool.capability.name === 'media_read' && transactionExecution.result.ok) {
+    if (tool.capability.kind === 'builtin.tool' && (tool.capability.name === 'media_read' || tool.capability.name === EXTRACT_KEYFRAMES_TOOL_NAME) && transactionExecution.result.ok) {
       const output = transactionExecution.result.output
       if (isRecord(output) && isRecord(output.data)) unpublishedMedia = readChatStoredFile(output.data.hbsMultimodalStoredFile)
     }
@@ -1663,6 +1740,28 @@ async function executeWorkspaceRuntimeToolBody(
         return linked.signal.aborted ? cancelledOutcome('hbs_workspace_runtime_tool_cancelled') : {
           status: 'failed', retryable: false, reasonCode: 'media_read_failed',
           content: [{ type: 'text', text: error instanceof Error ? error.message : 'Media read failed.' }],
+        }
+      }
+    }
+    if (tool.capability.kind === 'builtin.tool' && tool.capability.name === EXTRACT_KEYFRAMES_TOOL_NAME && execution.result.ok) {
+      const output = execution.result.output
+      const data = isRecord(output) && isRecord(output.data) ? output.data : undefined
+      if (!unpublishedMedia || typeof data?.name !== 'string' || typeof data.path !== 'string') {
+        return failedOutcome('extract_keyframes_source_invalid')
+      }
+      try {
+        const projected = await projectHbsHarnessExtractKeyframes({
+          path: data.path, name: data.name, args: request.arguments, signal: linked.signal,
+          storedFile: unpublishedMedia,
+          providerImageMediaTypes: snapshot.providerImageMediaTypes ? [...snapshot.providerImageMediaTypes] : undefined,
+        })
+        const failure = currentAuthorityFailure(snapshot, linked.signal)
+        if (failure) return cancelledOutcome(failure)
+        return projected
+      } catch (error) {
+        return linked.signal.aborted ? cancelledOutcome('hbs_workspace_runtime_tool_cancelled') : {
+          status: 'failed', retryable: false, reasonCode: 'extract_keyframes_failed',
+          content: [{ type: 'text', text: error instanceof Error ? error.message : 'Keyframe extraction failed.' }],
         }
       }
     }
@@ -1750,7 +1849,14 @@ async function executeWorkspaceRuntimeTool(snapshot: Readonly<WorkspaceRuntimeTo
       }
     }
     // Fresh admission and permissions see the validated effective input.
+    const toolName = tool.capability.name
+    const reportProgress = isComputerUseToolName(toolName) ? undefined : livePerception.bindExecutionProgress(snapshot.sessionId)
+    const stepTitle = typeof effective.arguments.title === 'string' ? effective.arguments.title.trim() : ''
+    if (stepTitle) reportProgress?.({ kind: 'step', toolName, stepTitle })
     const result = await executeWorkspaceRuntimeToolBody(snapshot, effective)
+    if (result.status === 'failed') {
+      reportProgress?.({ kind: 'step', toolName, stepTitle, result: result.reasonCode ?? '失败' })
+    }
     try {
       await evaluateAgentLifecycleHooks({ ...facts, event: 'PostToolUse', details: effective.arguments,
         payload: { model: snapshot.model, tool_input: effective.arguments, tool_response: result.programData ?? result.content, status: result.status } })
@@ -1791,7 +1897,7 @@ export function createHbsHarnessWorkspaceRuntimeToolBinding(
     || Boolean(input.providerMediaReadRoute && !input.providerMediaReadDisabled))
   const providerImageMediaTypes = snapshotProviderImageMediaTypes(input.providerImageMediaTypes)
   if (
-    tools.some((tool) => tool.capability.kind === 'builtin.tool' && tool.capability.name === 'view_image')
+    tools.some((tool) => tool.capability.kind === 'builtin.tool' && (tool.capability.name === 'view_image' || tool.capability.name === EXTRACT_KEYFRAMES_TOOL_NAME))
     && (!providerImageMediaTypes || providerImageMediaTypes.size === 0)
   ) {
     throw new Error('hbs_workspace_runtime_view_image_media_types_unavailable')
@@ -1822,7 +1928,7 @@ export function createHbsHarnessWorkspaceRuntimeToolBinding(
     ...(providerImageMediaTypes ? { providerImageMediaTypes } : {}),
     ...(input.providerMultimodalFileSupport === true ? { providerMultimodalFileSupport: true } : {}),
     ...(!input.providerMediaReadDisabled && input.executableToolNames.includes('media_read') && input.providerMediaReadRoute
-      ? { providerMediaReadRoute: input.providerMediaReadRoute } : {}),
+      ? { providerMediaReadRoute: input.providerMediaReadRoute, youtubeDisabled: input.youtubeDisabled } : {}),
     ...(input.resolveDurableExecutionObserver
       ? { resolveDurableExecutionObserver: input.resolveDurableExecutionObserver }
       : {}),
@@ -2046,9 +2152,11 @@ export function createHbsHarnessSessionReadToolBinding(input: Readonly<{
   providerImageMediaTypes?: readonly RuntimePromptImageMediaType[]
   providerMultimodalFileSupport?: boolean | 'pdf'
   providerMediaReadRoute?: MediaReadRoute
+  youtubeDisabled?: boolean
   providerMediaReadDisabled?: boolean
   sessionFileReadEnabled?: boolean
   sessionMediaReadEnabled?: boolean
+  sessionExtractKeyframesEnabled?: boolean
   dispatchSignal?: AbortSignal
 }>): Readonly<HbsHarnessWorkspaceRuntimeToolBinding> {
   const sessionId = requireIdentifier(input.sessionId, 'sessionId')
@@ -2059,13 +2167,20 @@ export function createHbsHarnessSessionReadToolBinding(input: Readonly<{
     const workspaceTools = input.workspaceBinding ? await input.workspaceBinding.resolveTools(context) : []
     const readName = getCanonicalToolRegistryEntry('file_read')!.wireName
     const mediaName = getCanonicalToolRegistryEntry('media_read')!.wireName
+    const keyframesName = getCanonicalToolRegistryEntry(EXTRACT_KEYFRAMES_TOOL_NAME)!.wireName
     const workspaceReader = workspaceTools.find(tool => tool.name === readName)
     const workspaceMediaReader = workspaceTools.find(tool => tool.name === mediaName)
+    const workspaceKeyframesReader = workspaceTools.find(tool => tool.name === keyframesName)
     const resolveRead = createHbsHarnessSessionReadToolResolver({
-      ...input, sessionId, turnId, workspaceReader, workspaceMediaReader,
+      ...input, sessionId, turnId, workspaceReader, workspaceMediaReader, workspaceKeyframesReader,
     })
     const sessionReaders = await resolveRead(context)
-    return Object.freeze([...workspaceTools.filter(tool => !sessionReaders.some(reader => reader.name === tool.name)), ...sessionReaders])
+    const sessionByName = new Map(sessionReaders.map(reader => [reader.name, reader]))
+    const merged = workspaceTools.map(tool => sessionByName.get(tool.name) ?? tool)
+    for (const reader of sessionReaders) {
+      if (!workspaceTools.some(tool => tool.name === reader.name)) merged.push(reader)
+    }
+    return Object.freeze(merged)
   }
   const binding = Object.freeze({ [workspaceRuntimeToolBindingBrand]: true as const, resolveTools })
   issuedWorkspaceRuntimeToolBindings.add(binding)

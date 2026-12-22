@@ -202,6 +202,7 @@ export function usePrototypeComposerCapsules(
         ? [uiText('{{count}} 行', { count: pastedSummary.lineCount }), sizeText].filter(Boolean).join(' · ')
         : sizeText + (annotated ? ` · ${uiText('已标注')}` : '')
     const previewUrl = image ? resolveSafeChatImagePreview(attachment) : undefined
+    const imageError = draft.invalidImage?.id === attachment.id ? draft.invalidImage.message : undefined
 
     return {
       id: attachment.id,
@@ -214,7 +215,7 @@ export function usePrototypeComposerCapsules(
       annotated,
       pastedTitle: pastedSummary?.title,
       pastedLineCount: pastedSummary?.lineCount,
-      subtitle: reviewLabel || brickSubtitle || undefined,
+      subtitle: imageError || reviewLabel || brickSubtitle || undefined,
       onPrimaryClick: canPreview ? preview : (hasSource ? openSource : undefined),
       onEdit: image ? editImage(attachment.id) : (hasSource ? openSource : undefined),
       onExpandToTextarea: expandToTextarea,
@@ -224,7 +225,7 @@ export function usePrototypeComposerCapsules(
         id: attachment.id,
         no: index + 1,
         quote: pastedSummary ? pastedSummary.title : attachment.name,
-        comment: reviewLabel || commentText,
+        comment: imageError || reviewLabel || commentText,
         isImage: image,
         notImage: !image,
         previewUrl,

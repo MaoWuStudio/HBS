@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { readChatModelSpeedTier } from '@/features/chat/models/modelSelectorPreferences'
 import type {
   HbsConversationSendInput,
 } from '@hongbaoshu/frontend-api/experimental'
@@ -283,6 +284,7 @@ export function createLegacyConversationCommandCoordinator(
                 displayContent: input.text,
               },
               backendType: 'native_agent',
+              speedTier: readChatModelSpeedTier(currentModel),
               apiProvider: currentModel.providerId,
               model: currentModel.modelId,
               modelLabel: currentModel.name,

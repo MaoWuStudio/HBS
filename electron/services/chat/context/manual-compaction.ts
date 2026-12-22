@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { livePerception } from '../../voice/live-perception-coordinator'
 import type { BrowserWindow } from 'electron'
 import type {
   ContextCompactionCommandInput,
@@ -92,15 +93,19 @@ export async function executeManualCompaction(
   const phase = (running: boolean) => project(win => emitProtocolMessage(win, {
     type: 'manual_compaction_activity', sessionId: input.sessionId, payload: running,
   }))
+  const finishLiveCompaction = input.mode === 'commit' ? livePerception.startCompaction(input.sessionId) : undefined
+  let compacted = false
   try {
     if (input.mode === 'commit') phase(true)
     const result = await contextCompactionCommandService.compactContext(input)
+    compacted = result.status === 'compacted'
     project(win => publishManualContextCompactionTelemetry(win, input.sessionId, result))
     return result
   } catch (error) {
     console.error('[ContextCompactionCommand] command failed:', error)
     return failedCompactionResult('context_compaction_service_failed')
   } finally {
+    finishLiveCompaction?.(compacted)
     operationAdmission.lease.release()
     if (input.mode === 'commit') phase(false)
   }

@@ -17,6 +17,8 @@ import type {
   OpenAIResponsesRequestBody,
 } from './types'
 import { runtimePromptImageDataUrl } from '@shared/runtime/context/runtimePromptImage'
+import { compatibleImageDetail } from '@shared/runtime/context/providerImagePolicy'
+import { withWireImageDimensions } from '../protocol/provider-request-manifest'
 
 export const OPENAI_RESPONSES_PATH = '/responses' as const
 
@@ -51,11 +53,11 @@ function lowerProviderTranscriptEntry(
         ? [{
             type: 'input_text',
             text: entry.content,
-          }, ...entry.images.map((image) => ({
+          }, ...entry.images.map((image) => withWireImageDimensions({
             type: 'input_image' as const,
             image_url: runtimePromptImageDataUrl(image),
-            detail: image.detail === 'original' ? 'high' as const : image.detail,
-          }))]
+            detail: compatibleImageDetail(image.detail, false),
+          }, image))]
         : entry.content,
     }]
   }
@@ -100,11 +102,11 @@ function lowerHistoryEntry(entry: Readonly<OpenAIResponsesHistoryEntry>): Respon
   }
   const content = [
     ...(entry.content ? [{ type: 'input_text' as const, text: entry.content }] : []),
-    ...(entry.images ?? []).map((image) => ({
+    ...(entry.images ?? []).map((image) => withWireImageDimensions({
       type: 'input_image' as const,
       image_url: runtimePromptImageDataUrl(image),
-      detail: image.detail === 'original' ? 'high' as const : image.detail,
-    })),
+      detail: compatibleImageDetail(image.detail, false),
+    }, image)),
   ]
   return [{
     role: entry.role,
@@ -140,7 +142,11 @@ export function buildOpenAIResponsesRequest(
   const topP = finiteNumber(options.topP, 'topP')
   const input = options.history.flatMap(lowerHistoryEntry)
   const declaredTools = (options.tools ?? []).map((definition) => lowerToolDefinition(definition, options.customTools))
-  const hostedTools = options.hostedTools ?? []
+  // A forced local function cannot select hosted search. DeepSeek rejects
+  // that combination with HTTP 400. Leave automatic discovery unchanged.
+  const hostedTools = typeof options.toolChoice === 'object' && options.toolChoice.type === 'function'
+    ? (options.hostedTools ?? []).filter(tool => tool.type !== 'deepseek_web_search')
+    : options.hostedTools ?? []
   // The wire namespace is shared: the tool plan must have already excluded the
   // function/custom tool a hosted tool replaces. Failing here keeps that mistake loud
   // instead of letting the Provider reject the request as a duplicate.

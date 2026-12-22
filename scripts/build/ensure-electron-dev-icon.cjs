@@ -6,6 +6,7 @@ const path = require('node:path')
 
 const repoRoot = path.resolve(__dirname, '../..')
 const STAMP_FILENAME = '.hbs-dev-icon-stamp.json'
+const DEFAULT_PRODUCT_NAME = '鸿宝书'
 const LOCKED_ERROR_CODES = new Set(['EBUSY', 'EPERM', 'EACCES'])
 
 function sha256(buffer) {
@@ -103,6 +104,9 @@ function ensureElectronDevIcon(options = {}) {
     return { status: 'skipped', reason: 'missing-asset' }
   }
 
+  const productName = typeof options.productName === 'string' && options.productName.trim()
+    ? options.productName.trim()
+    : DEFAULT_PRODUCT_NAME
   const iconBuffer = fs.readFileSync(iconPath)
   const iconSha256 = sha256(iconBuffer)
   const exeStat = fs.statSync(exePath)
@@ -111,6 +115,7 @@ function ensureElectronDevIcon(options = {}) {
   if (
     stamp
     && stamp.iconSha256 === iconSha256
+    && stamp.productName === productName
     && stamp.exeSize === exeStat.size
     && stamp.exeMtimeMs === exeStat.mtimeMs
   ) {
@@ -134,6 +139,15 @@ function ensureElectronDevIcon(options = {}) {
     targetGroup.lang,
     iconFile.icons.map((icon) => icon.data),
   )
+  if (resedit.Resource.VersionInfo) {
+    const version = resedit.Resource.VersionInfo.fromEntries(resource.entries)[0]
+      ?? resedit.Resource.VersionInfo.createEmpty()
+    version.setStringValues({ lang: 1033, codepage: 1200 }, {
+      ProductName: productName,
+      FileDescription: productName,
+    })
+    version.outputToResourceEntries(resource.entries)
+  }
   resource.outputResource(executable)
   const patchedBuffer = Buffer.from(executable.generate())
 
@@ -154,6 +168,7 @@ function ensureElectronDevIcon(options = {}) {
     stampPath,
     JSON.stringify({
       iconSha256,
+      productName,
       exeSize: updatedStat.size,
       exeMtimeMs: updatedStat.mtimeMs,
     }),

@@ -73,17 +73,27 @@ internal sealed class InstallEngine
             File.Exists(Path.Combine(path, "Uninstall " + Brand + ".exe"));
     }
 
-    // The old uninstaller owns its directory recursively. Never point it at a
-    // root, a junction or an unrelated folder, even during a silent update.
+    static bool OverlapsProfile(string path)
+    {
+        string[] profiles = {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "hongbaoshu-workbench"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HongBaoShu-Trial-Profile")
+        };
+        return profiles.Any(profile => (path + "\\").StartsWith(profile + "\\", StringComparison.OrdinalIgnoreCase)
+            || (profile + "\\").StartsWith(path + "\\", StringComparison.OrdinalIgnoreCase));
+    }
+
+    // A manual uninstall still owns its directory recursively. In-place updates
+    // only add a version and change the launcher pointer.
     internal int Check(string path)
     {
         try
         {
-            if (!Valid(path)) return InvalidPath;
+            if (!Valid(path) || OverlapsProfile(path)) return InvalidPath;
             string previous = Previous.TrimEnd('\\');
             if (Previous.Length > 0)
             {
-                if (!Valid(previous)) return InvalidPath;
+                if (!Valid(previous) || OverlapsProfile(previous)) return InvalidPath;
                 if (Exists(previous) && (IsLink(previous) || !Directory.Exists(previous) ||
                     (!Registered(previous) && Directory.EnumerateFileSystemEntries(previous).Any()))) return Occupied;
                 if (path.StartsWith(previous + "\\", StringComparison.OrdinalIgnoreCase)) return Occupied;
@@ -91,7 +101,7 @@ internal sealed class InstallEngine
             if (Exists(path) && (IsLink(path) || !Directory.Exists(path) ||
                 (!Same(path, previous) && Directory.EnumerateFileSystemEntries(path).Any()))) return Occupied;
             long free;
-            if (Bytes > 0 && !Same(previous, path) && FreeSpace(path, out free) && free < Bytes) return NoSpace;
+            if (Bytes > 0 && FreeSpace(path, out free) && free < Bytes) return NoSpace;
             return 0;
         }
         catch (UnauthorizedAccessException) { return Denied; }

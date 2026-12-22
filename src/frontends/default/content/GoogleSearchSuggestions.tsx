@@ -21,6 +21,10 @@ export function GoogleSearchSuggestions({ html, sessionId }: { html: string; ses
       ALLOWED_TAGS: ['style', 'div', 'span', 'a', 'img', 'svg', 'g', 'path', 'circle', 'rect', 'defs', 'clipPath', 'title'],
       FORBID_ATTR: ['ping', 'download', 'target', 'xlink:href', 'srcset', 'autofocus'],
     })
+    if (!content) {
+      doc.body.replaceChildren()
+      return
+    }
     for (const link of content.querySelectorAll('a')) {
       const href = link.getAttribute('href') ?? ''
       const url = URL.parse(href)

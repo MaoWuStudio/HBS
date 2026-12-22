@@ -64,12 +64,15 @@ export function linuxDesktopTool(
   const parameters = structuredClone(definition.parameters)
   const properties = parameters.properties
   if (!record(properties)) throw new Error('computer_use_plugin_incomplete_toolset')
+  for (const key of ['annotations', 'region', 'label', 'style', 'ttl_ms']) if (definition.name === 'act') delete properties[key]
   const x11 = session === 'x11'
   const sharing = !x11 && features.sources.length > 0
   const pointer = (x11 || sharing) && features.pointer
   const keyboard = (x11 || sharing) && features.keyboard
   let description: string
   if (definition.name === 'window_manage') {
+    delete properties.monitor_id
+    delete properties.source
     const operations = ['list', 'focus', 'restore', 'launch']
     description = 'List local Linux windows, request focus or restore, or launch an installed desktop application by ID. List again after launch.'
     if (sharing) {
@@ -98,6 +101,7 @@ export function linuxDesktopTool(
       }
     } else {
       delete properties.force_vision
+      delete properties.screenshot_resolution
       delete properties.resolution
     }
   } else if (definition.name === 'inspect_visual') {
@@ -137,6 +141,7 @@ export function linuxDesktopTool(
     properties.auto_observe = { type: 'string', enum: ['full', 'skeleton', 'diff', 'none'], description: 'Post-action AT-SPI controls (default full). For portal images call observe separately.' }
     if (!x11) delete properties.post_visual_region
     delete properties.keep_foreground
+    delete properties.post_observe_ref
   }
   return { name: definition.name, description, parameters }
 }

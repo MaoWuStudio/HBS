@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import Database from 'better-sqlite3'
+import { readChatStoredFile } from '@shared/chat/chatStoredFile'
 import { checkArchivedChatFile } from './chat-stored-file'
 import { requireContextCompactionSessionHistoryState } from './database/context-compaction-schema'
 import { readCoreForeignKeyFaults } from './database/hbs-harness-storage-schema'
@@ -51,7 +52,27 @@ function coreSessions(database: Database.Database) {
     ? database.prepare('SELECT 1 FROM hbs_harness_core_session_state WHERE session_id=?') : undefined
 }
 
-function health(database: Database.Database) {
+function checkRecording(root: string, serialized: unknown) {
+  if (typeof serialized !== 'string') return false
+  const file = readChatStoredFile(JSON.parse(serialized))
+  if (!file || file.mediaDelivery !== 'video') return false
+  const filename = path.join(root, 'chat-original-files', file.id)
+  if (requireFile(filename).size !== BigInt(file.byteLength)) return false
+  const digest = createHash('sha256')
+  const buffer = Buffer.allocUnsafe(64 * 1024)
+  const fd = fs.openSync(filename, 'r')
+  try {
+    for (;;) {
+      const n = fs.readSync(fd, buffer)
+      if (!n) break
+      digest.update(buffer.subarray(0, n))
+    }
+  } finally { fs.closeSync(fd) }
+  const hash = digest.digest('hex')
+  return file.sha256 === 'sha256:' + hash && checkArchivedChatFile(filename, hash, false)
+}
+
+function health(database: Database.Database, root: string) {
   return database.transaction(() => {
     const version = inspectWorkbenchVersion(database)
     if (database.pragma('integrity_check', { simple: true }) !== 'ok') throw new Error('workbench_integrity_check_failed')
@@ -64,6 +85,13 @@ function health(database: Database.Database) {
         WHERE a.activity_at IS NOT COALESCE((SELECT MAX(timestamp) FROM messages WHERE session_id = s.id), s.updated_at)
         ORDER BY s.id`).pluck().all() as string[]
       for (const sessionId of mismatches) issues.push({ sessionId, issue: 'session_activity_invalid' })
+    }
+    if (version >= 5) {
+      for (const row of database.prepare('SELECT session_id, stored_file FROM session_recordings').iterate()) {
+        if (!row || typeof row !== 'object' || !('session_id' in row) || typeof row.session_id !== 'string') continue
+        try { if ('stored_file' in row && checkRecording(root, row.stored_file)) continue } catch { /* isolate damaged originals */ }
+        issues.push({ sessionId: row.session_id, issue: 'session_recording_invalid' })
+      }
     }
     const core = coreSessions(database)
     const sessions = database.prepare('SELECT id FROM sessions ORDER BY id').pluck().all() as string[]
@@ -85,7 +113,7 @@ function health(database: Database.Database) {
 
 export function checkWorkbench(root: string) {
   const database = sourceDatabase(root)
-  try { return health(database) }
+  try { return health(database, root) }
   finally { database.close() }
 }
 
@@ -201,8 +229,8 @@ export async function backupWorkbench(root: string, destination: string) {
     inspectWorkbenchVersion(database)
     return await publish(source, destination, async staging => {
       await copyDatabase(database, staging)
-      const report = checkWorkbench(staging)
       const { manifest, originals } = await copyArchiveAssets(source, staging)
+      const report = checkWorkbench(staging)
       const attachments = attachmentReport(staging, originals, false)
       if (database.pragma('data_version', { simple: true }) !== stamp) throw new Error('workbench_database_changed')
       fs.writeFileSync(path.join(staging, manifestPath), JSON.stringify(manifest), { flag: 'wx', mode: 0o600, flush: true })

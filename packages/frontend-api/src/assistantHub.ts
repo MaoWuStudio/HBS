@@ -61,6 +61,7 @@ export interface HbsAssistantProfile {
   sleepNoticeSeen?: boolean
   onboardingDismissed?: boolean
   dreamPrompt?: string
+  conductPrompt?: string
   approvalMode?: HbsAssistantApprovalMode
   ringback?: 'classic' | 'gentle' | 'mute' | 'custom'
   ringtone?: 'chime' | 'classic' | 'mute' | 'custom'
@@ -204,6 +205,7 @@ export interface HbsAssistantMessage {
   call?: { id: string; start: number; endedAt?: number; endedBy?: 'user' | 'assistant' | 'system'; summary?: string; durationMs?: number; missed?: boolean; outcome?: 'completed' | 'cancelled' | 'busy' | 'declined' | 'missed' | 'failed'; direction?: 'incoming' | 'outgoing'  }
 }
 export type HbsAssistantWorkDecisionMode = 'confirm' | 'autonomous'
+export type HbsAssistantEmailDecisionMode = 'read_only' | 'confirm' | 'autonomous'
 export type HbsAssistantEmailPreset = 'gmail' | 'outlook' | 'qq' | '163' | 'feishu' | 'exmail_qq' | 'custom'
 export interface HbsAssistantGithubAccountPublic {
   enabled: boolean
@@ -219,6 +221,8 @@ export interface HbsAssistantGithubAccountPublic {
   lastError: string | null
 }
 export interface HbsAssistantEmailAccountPublic {
+  id: string
+  label: string
   connectionId?:string
   grantedScopes?:string[]
   capabilities?:HbsConnectionCapability[]
@@ -236,14 +240,15 @@ export interface HbsAssistantEmailAccountPublic {
   smtpPort: number
   smtpTls: boolean
   pollIntervalSec: number
-  decisionMode: HbsAssistantWorkDecisionMode
+  decisionMode: HbsAssistantEmailDecisionMode
+  allowDirectSend?: boolean
   instructions: string
   idleConnected: boolean
   lastCheckedAt: number | null
   lastError: string | null
 }
 export type HbsAssistantWorkAccountRequest =
-  | { action:'get' | 'save_github' | 'save_email' | 'test_github' | 'test_email' | 'sync'; [key:string]:unknown }
+  | { action:'get' | 'save_github' | 'save_email' | 'delete_email' | 'test_github' | 'test_email' | 'sync'; [key:string]:unknown }
   | { action:'resolve_email_provider'; emailAddress:string }
   | { action:'probe_github_cli' }
   | { action:'connect_github_cli'; confirmed:true }
@@ -253,10 +258,10 @@ export type HbsAssistantWorkAccountRequest =
   | { action:'poll_github_oauth'; deviceFlowId:string }
   | { action:'save_email_oauth_client'; provider:'google'|'microsoft'; clientId:string; clientSecret?:string; tenant?:'common'|'consumers' }
   | { action:'probe_cli'; provider:'github'|'google' }
-  | { action:'connect_cli'; provider:'github'|'google';confirmed:true }
-  | { action:'upgrade_scopes'; provider:'google'|'microsoft'; capabilities: readonly HbsConnectionCapability[]; openIn?:'external'|'builtin' }
-  | { action:'start_email_oauth'; capabilities?: readonly HbsConnectionCapability[]; provider:'google'|'microsoft'; openIn?:'external'|'builtin' }
-  | { action:'cancel_email_oauth'; provider?:'google'|'microsoft' }
+  | { action:'connect_cli'; provider:'github'|'google'; confirmed:true; accountId?:string }
+  | { action:'upgrade_scopes'; provider:'google'|'microsoft'; capabilities: readonly HbsConnectionCapability[]; openIn?:'external'|'builtin'; accountId?:string }
+  | { action:'start_email_oauth'; capabilities?: readonly HbsConnectionCapability[]; provider:'google'|'microsoft'; openIn?:'external'|'builtin'; accountId?:string }
+  | { action:'cancel_email_oauth'; provider?:'google'|'microsoft'; accountId?:string }
 export interface HbsAssistantOAuthClientStatus { configured:boolean; clientIdHint?:string; source:'builtin'|'custom'|'none' }
 export type HbsAssistantOAuthResult =
   | { ok:true; flowId:string }
@@ -269,6 +274,7 @@ export interface HbsAssistantWorkAccountsSnapshot {
   oauthClients: Record<'google'|'microsoft'|'github', HbsAssistantOAuthClientStatus>
   github: HbsAssistantGithubAccountPublic
   email: HbsAssistantEmailAccountPublic
+  emails: readonly HbsAssistantEmailAccountPublic[]
   pendingProposalCount: number
 }
 export interface HbsAssistantWorkProposal {
@@ -281,7 +287,7 @@ export interface HbsAssistantWorkProposal {
   kind: 'email_compose' | 'pr_review' | 'email_triage' | 'extension_action'
   actionLabel?: string
   status: 'pending' | 'confirmed' | 'executed' | 'dismissed' | 'failed'
-  decisionMode: HbsAssistantWorkDecisionMode
+  decisionMode: HbsAssistantEmailDecisionMode
   title: string
   summary: string
   recommendedAction: 'confirm' | 'merge' | 'approve' | 'close' | 'comment' | 'reply' | 'archive' | 'mark_read'
@@ -297,6 +303,9 @@ export interface HbsAssistantWorkProposal {
     commentBody?: string
   }
   email?: {
+    accountId?: string
+    accountLabel?: string
+    accountEmail?: string
     uid: number | string
     from: string
     replyTo: string
@@ -546,6 +555,8 @@ export interface HbsAssistantHubSnapshot {
   sleepNoticePending: boolean
   defaultDreamPrompt: string
   dreamPrompt: string
+  defaultConductPrompt: string
+  conductPrompt: string
   autostart: boolean
   activitiesTotal: number
   pendingDecisions?: readonly HbsAssistantPendingDecision[]
@@ -586,4 +597,4 @@ export type HbsAssistantHubResponse = import('./browserCompanion.js').HbsBrowser
   | HbsAssistantConversationModels | import('./assistantFollowUp.js').HbsFollowUpSnapshot | import('./assistantDiscovery.js').HbsDiscoverySnapshot
   | HbsAssistantOAuthResult | {items:string[];nextPage:number|null}
   | { items: HbsAssistantHubSnapshot['activities']; next:{beforeAt:number;beforeId:string}|null } | { items:HbsAssistantRoutineRun[] } | { items: HbsAssistantLifecycleSessionItem[] } | readonly HbsAssistantFileReference[] | HbsAssistantFileReference | HbsAssistantResolvedUiArtifact | HbsAssistantHistorySearchPage | {id:string;author?:string} | HbsAssistantHubSnapshot | HbsAssistantWorkAccountsSnapshot | HbsAssistantWorkProposal | HbsAssistantHubRoutine | HbsAssistantHubRoutine[] | { ok: true; count: number; routines: HbsAssistantHubRoutine[] } | { ok: true; [key: string]: unknown } | { tabId: string; url: string | null } | { deleted: true; id: string }
-  | { sessionId: string; voice?: string } | { started: boolean } | string | {id:string;name:string} | { transcript:{role:'user'|'assistant';text:string}[]; audio?:{url:string} | {mimeType:string;bytes:Uint8Array} | null } | {url:string;name:string;mimeType:string;byteLength?:number;startLine?:number;endLine?:number;posterUrl?:string;storedFile?:{id:string;byteLength:number;sha256:string}} | {external:string} | Pick<HbsAssistantHubSnapshot,'skills'|'tools'|'mcpServers'|'toolGroups'|'workspaces'|'resolvedDefaultWorkspacePath'> | Pick<HbsAssistantHubSnapshot,'profile'|'autostart'|'browser'|'desktop'|'tray'|'dreamPrompt'|'defaultDreamPrompt'|'chiefTools'|'toolGroups'|'models'|'voices'|'workspaces'|'resolvedDefaultWorkspacePath'> | HbsAssistantHubSnapshot['chapters'] | HbsAssistantThread[] | HbsAssistantHistory | { avatar: string } | { requestId: string } | null
+  | { sessionId: string; voice?: string } | { started: boolean } | string | {id:string;name:string} | { transcript:{role:'user'|'assistant';text:string}[]; audio?:{url:string} | {mimeType:string;bytes:Uint8Array} | null } | {url:string;name:string;mimeType:string;byteLength?:number;startLine?:number;endLine?:number;posterUrl?:string;storedFile?:{id:string;byteLength:number;sha256:string}} | {external:string} | Pick<HbsAssistantHubSnapshot,'skills'|'tools'|'mcpServers'|'toolGroups'|'workspaces'|'resolvedDefaultWorkspacePath'> | Pick<HbsAssistantHubSnapshot,'profile'|'autostart'|'browser'|'desktop'|'tray'|'dreamPrompt'|'defaultDreamPrompt'|'conductPrompt'|'defaultConductPrompt'|'chiefTools'|'toolGroups'|'models'|'voices'|'workspaces'|'resolvedDefaultWorkspacePath'> | HbsAssistantHubSnapshot['chapters'] | HbsAssistantThread[] | HbsAssistantHistory | { avatar: string } | { requestId: string } | null

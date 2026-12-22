@@ -27,7 +27,7 @@ export interface ModalityPickerChannelOption {
   readonly defaultModelId?: string
   readonly automaticAllowed?: boolean
   readonly defaultModelLabel?: string | undefined
-  readonly providerFamily: 'google' | 'openai' | 'deepseek' | 'volcengine' | 'tencent_hunyuan' | 'plugin'
+  readonly providerFamily: 'meta_muse' | 'google' | 'openai' | 'deepseek' | 'volcengine' | 'tencent_hunyuan' | 'plugin'
   readonly kind?: 'builtin' | 'custom-api' | 'plugin' | undefined
   readonly isLocal?: boolean | undefined
   readonly isRelay: boolean
@@ -127,7 +127,7 @@ export function ModalityModelPicker({
         ...(upwards
           ? { bottom: Math.max(8, window.innerHeight - rect.top + 6) }
           : { top: Math.max(8, rect.bottom + 6) }),
-        maxHeight: Math.max(120, (upwards ? above : below) - 54),
+        maxHeight: Math.max(1, (upwards ? above : below) - 54),
       })
     }
     place()

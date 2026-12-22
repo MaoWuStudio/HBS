@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-import type { ElementHandle, FrameLocator, Locator, Page } from 'playwright-core'
+import type { ElementHandle, FrameLocator, JSHandle, Locator, Page } from 'playwright-core'
+import { watchBrowserActionUpdates } from '@shared/browser/browserActionUpdates'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { BrowserWorkbenchActionRequest, BrowserWorkbenchActionResult, BrowserWorkbenchBounds, BrowserWorkbenchLocator } from '@shared/browser/browserWorkbench'
 import type { BrowserActionAuthorizer, BrowserAutomationHost, BrowserAutomationSignal } from '@shared/browser/browserControlPlugin'
@@ -175,16 +176,16 @@ function locate(page: Page, input: BrowserWorkbenchLocator): Locator {
 function visibleActionLocator(locator: Locator, action: BrowserWorkbenchActionRequest['action']): Locator {
   if (action === 'upload' || action === 'wait' || typeof locator.filter !== 'function') return locator
   const filtered = locator.filter({ visible: true }) as Partial<Locator>
-  return filtered && (typeof filtered.waitFor === 'function' || typeof filtered.ariaSnapshot === 'function')
+  return filtered && (typeof filtered.waitFor === 'function' || typeof filtered.ariaSnapshot === 'function' || typeof filtered.count === 'function')
     ? filtered as Locator
     : locator
 }
 
-async function diagnoseExactMismatch(page: Page, input: BrowserWorkbenchLocator, options: { timeout: number; signal: AbortSignal }): Promise<BrowserWorkbenchActionResult['locatorDiagnostics']> {
+async function diagnoseExactMismatch(page: Page, input: BrowserWorkbenchLocator, options: { timeout: number; signal: AbortSignal }, knownMissing = false): Promise<BrowserWorkbenchActionResult['locatorDiagnostics']> {
   if ('selector' in input || ('role' in input ? !input.name : input.exact === false)) return undefined
   const initial = locate(page, input)
   const visibleInitial = typeof initial.filter === 'function' ? initial.filter({ visible: true }) : initial
-  if (await visibleInitial.count() !== 0) return undefined
+  if (!knownMissing && await visibleInitial.count() !== 0) return undefined
   const broadened = input.exact === false ? visibleInitial : locate(page, { ...input, exact: false })
   let candidates = typeof broadened.filter === 'function' ? broadened.filter({ visible: true }) : broadened
   let matchedBy: 'role' | 'label' | 'text' = 'role' in input ? 'role' : 'label' in input ? 'label' : 'text'
@@ -224,6 +225,11 @@ async function readSnapshot(scope: Locator, options: { timeout: number; signal: 
   const snapshot = await scope.ariaSnapshot(options)
   const content = await readBrowserRenderedContent(scope, options)
   return { snapshot, content }
+}
+
+async function disposeUpdates(handle: JSHandle<ReturnType<typeof watchBrowserActionUpdates>>) {
+  await handle.evaluate(state => state.dispose()).catch(() => {})
+  await handle.dispose().catch(() => {})
 }
 
 async function readPostSnapshot(page: Page, input: BrowserWorkbenchLocator, options: { timeout: number; signal: AbortSignal }) {
@@ -381,6 +387,7 @@ export class BrowserTabAutomation {
     let pointerRetargeted = false
     let feedbackBefore: NonNullable<BrowserWorkbenchActionResult['feedback']>['before'] | undefined
     let feedbackText: string | undefined
+    let updates: JSHandle<ReturnType<typeof watchBrowserActionUpdates>> | undefined
     let timer: ReturnType<typeof setTimeout> | undefined
     let interruption: Error | undefined
     const captureCancellation = new AbortController()
@@ -421,7 +428,7 @@ export class BrowserTabAutomation {
       signal?.addEventListener('abort', aborted, { once: true })
       signal?.throwIfAborted()
       // The caller can choose 0 (no timeout), matching Playwright's API.
-      const timeout = request.timeoutMs ?? 30_000
+      const timeout = request.timeoutMs ?? (request.action === 'record_clip' ? 0 : 30_000)
       let remainingMs = timeout, budgetStartedAt = Date.now()
       const resumeDeadline = () => {
         budgetStartedAt = Date.now()
@@ -451,7 +458,10 @@ export class BrowserTabAutomation {
       restoreAwake = this.owner.keepAwake()
       if (!bridge.interaction().dialog) await bridge.focus(true)
       const locator = request.locator ? visibleActionLocator(locate(page, request.locator), request.action) : null
-      const feedbackScope = request.locator ? locatorRoot(page, request.locator).locator('body') : page.locator('body')
+      // A requested result region and editable fields have their own evidence.
+      // Never describe a scoped observation as a whole-page text comparison.
+      const feedbackScope = !request.postSnapshot && ['click', 'double_click', 'select', 'checkbox', 'send_keys'].includes(request.action)
+        ? (request.locator ? locatorRoot(page, request.locator) : page).locator('body') : undefined
       const target = () => { if (!locator) throw new Error('browser_action_locator_required'); return locator }
       const inputTarget = () => approvedTarget.element ?? feedbackTarget.element ?? target()
       const options = { timeout, signal: captureCancellation.signal }
@@ -466,24 +476,33 @@ export class BrowserTabAutomation {
         void bridge!.settleInteraction().then(resolve, reject)
       } })
       const execute = async () => {
-        if (locator && ['click', 'double_click', 'hover', 'focus', 'type', 'clear', 'select', 'checkbox', 'send_keys', 'upload', 'scroll', 'snapshot', 'screenshot', 'dropdown_options'].includes(request.action)) {
+        if (locator && ['click', 'double_click', 'hover', 'focus', 'type', 'clear', 'select', 'checkbox', 'send_keys', 'upload', 'scroll', 'snapshot', 'screenshot', 'record_start', 'record_clip', 'dropdown_options'].includes(request.action)) {
           resolvingTarget = true
           // An explicit deadline retains Playwright's waiting contract. With the
           // default, a visible longer/differently named target is actionable
           // diagnostic evidence, not a reason to wait 30 seconds or click it.
-          if (request.timeoutMs === undefined && request.locator && request.action !== 'upload') {
-            locatorDiagnostics = await diagnoseExactMismatch(page, request.locator, options)
-            if (locatorDiagnostics) throw new Error('browser_action_target_unavailable')
-          }
           // Default clicks and scoped reads resolve against the current page. An
           // explicit timeout (including zero) opts into waiting for a future match.
           const checkNow = request.timeoutMs === undefined &&
-            ['snapshot', 'screenshot', 'click', 'double_click'].includes(request.action)
+            ['snapshot', 'screenshot', 'record_start', 'record_clip', 'click', 'double_click'].includes(request.action)
           if (checkNow && typeof locator.count === 'function') {
-            const matchCount = await locator.count()
-            if (matchCount === 0) throw new Error('browser_action_target_unavailable')
+            // Capture the currently visible candidate once. Never re-resolve a
+            // replacement for dispatch. Approval still verifies identity below.
+            const handles = (request.action === 'click' || request.action === 'double_click')
+              && typeof locator.elementHandles === 'function' ? await locator.elementHandles() : undefined
+            const matchCount = handles ? handles.length : await locator.count()
+            if (handles?.length === 1) rawLocatedTarget.element = handles[0] as ElementHandle<HTMLElement | SVGElement>
+            else if (handles?.length) await Promise.all(handles.map(handle => handle.dispose().catch(() => {})))
+            if (matchCount === 0) {
+              if (request.locator) locatorDiagnostics = await diagnoseExactMismatch(page, request.locator, options, true)
+              throw new Error('browser_action_target_unavailable')
+            }
             if (matchCount > 1) throw new Error(`strict mode violation: locator resolved to ${matchCount} elements`)
           } else {
+            if (request.timeoutMs === undefined && request.locator && request.action !== 'upload') {
+              locatorDiagnostics = await diagnoseExactMismatch(page, request.locator, options)
+              if (locatorDiagnostics) throw new Error('browser_action_target_unavailable')
+            }
             await locator.waitFor({ ...options, state: request.action === 'upload' ? 'attached' : 'visible' })
           }
           resolvingTarget = false
@@ -497,7 +516,7 @@ export class BrowserTabAutomation {
           let observedLocator = request.action === 'wait' || request.action === 'find_text' ? null : locator
           if (!observedLocator && request.action === 'send_keys') observedLocator = await page.locator(':focus').count() ? page.locator(':focus') : page.locator('body')
           if (observedLocator) {
-            rawLocatedTarget.element = await observedLocator.elementHandle(options)
+            rawLocatedTarget.element ??= await observedLocator.elementHandle(options)
             if (!rawLocatedTarget.element) throw new Error('browser_action_target_unavailable')
             if (isPointerAction) {
               const resolved = await resolveSameCardPointerTarget(rawLocatedTarget.element)
@@ -539,7 +558,7 @@ export class BrowserTabAutomation {
         this.assertAuthorized?.()
         assertDocument()
         if (!approvedTarget.element && isPointerAction && locator) {
-          const rawHandle = await locator.elementHandle(options).catch(() => null)
+          const rawHandle = rawLocatedTarget.element ?? await locator.elementHandle(options).catch(() => null)
           if (rawHandle) {
             rawLocatedTarget.element = rawHandle
             const resolved = await resolveSameCardPointerTarget(rawHandle)
@@ -553,8 +572,12 @@ export class BrowserTabAutomation {
           // never be silently re-resolved for either input or its feedback.
           try {
             feedbackTarget.element ??= approvedTarget.element ?? (locator ? await locator.elementHandle(options) : null)
-            feedbackBefore = { url: page.url(), target: feedbackTarget.element ? await feedbackTarget.element.evaluate(observeBrowserFeedbackTarget) : null }
-            feedbackText = await observeFeedbackTextDigest(feedbackScope, options)
+            const [targetBefore, digest] = await Promise.all([
+              feedbackTarget.element ? feedbackTarget.element.evaluate(observeBrowserFeedbackTarget) : null,
+              feedbackScope ? observeFeedbackTextDigest(feedbackScope, options).catch(() => undefined) : undefined,
+            ])
+            feedbackBefore = { url: page.url(), target: targetBefore }
+            feedbackText = digest
           } catch { /* Optional observation must not alter input authority. */ }
           captureCancellation.signal.throwIfAborted()
           signal?.throwIfAborted()
@@ -563,6 +586,24 @@ export class BrowserTabAutomation {
         if ((request.locator?.frames?.length || !this.owner.isInputSurfaceVisible?.()) && ['click', 'double_click', 'hover', 'checkbox', 'type', 'clear', 'send_keys'].includes(request.action)) {
           restoreInputSurface = await this.owner.prepareInput?.(captureCancellation.signal, isPointerAction || request.action === 'checkbox')
           captureCancellation.signal.throwIfAborted()
+          this.owner.assertCurrent()
+          this.assertAuthorized?.()
+          assertDocument()
+        }
+        if (request.postSnapshot && feedbackBefore && typeof page.evaluateHandle === 'function') {
+          const scope = visibleActionLocator(locate(page, request.postSnapshot), 'snapshot')
+          const matches = await scope.elementHandles().catch(() => [])
+          // A regional observation must not be unblocked by unrelated changes
+          // elsewhere, for example a page clock or a notification badge.
+          const probe = matches.length === 1
+            ? await matches[0].evaluateHandle(watchBrowserActionUpdates).catch(() => undefined)
+            : await page.evaluateHandle(watchBrowserActionUpdates, undefined).catch(() => undefined)
+          for (const match of matches) void match.dispose().catch(() => {})
+          if (captureCancellation.signal.aborted) {
+            if (probe) void disposeUpdates(probe)
+            captureCancellation.signal.throwIfAborted()
+          }
+          updates = probe
           this.owner.assertCurrent()
           this.assertAuthorized?.()
           assertDocument()
@@ -577,6 +618,18 @@ export class BrowserTabAutomation {
             break
           case 'snapshot': {
             Object.assign(result, await readSnapshot(locator ?? page.locator('body'), options))
+            break
+          }
+          case 'record_start':
+          case 'record_checkpoint':
+          case 'record_stop':
+          case 'record_clip': {
+            if (!this.owner.record) throw new Error('browser_recording_requires_embedded_tab')
+            if (locator) rawLocatedTarget.element ??= approvedTarget.element ?? await locator.elementHandle(options)
+            const element = rawLocatedTarget.element
+            if (locator && !element) throw new Error('browser_action_target_unavailable')
+            result.recording = await this.owner.record(request, captureCancellation.signal, signal, element ? () => measureScreenshotRegion(element) : undefined)
+            assertDocument()
             break
           }
           case 'screenshot': {
@@ -681,15 +734,27 @@ export class BrowserTabAutomation {
         } catch { /* Feedback cannot change an already settled action result. */ }
       }
       captureCancellation.signal.throwIfAborted()
+      let observationFailed = false
+      if (updates && !needsInteraction) {
+        try {
+          assertDocument()
+          const budget = timeout ? Math.min(500, Math.max(0, remainingMs - (Date.now() - budgetStartedAt))) : 500
+          await Promise.race([updates.evaluate((state, ms) => state.wait({ budget: ms }), budget), interrupted, interaction])
+          captureCancellation.signal.throwIfAborted()
+          this.owner.assertCurrent()
+          this.assertAuthorized?.()
+          assertDocument()
+        } catch { observationFailed = true }
+      }
       if (feedbackBefore) {
         result.feedback = { before: feedbackBefore, status: 'unavailable', reason: needsInteraction ? 'interaction_pending' : 'observation_failed' }
-        if (!needsInteraction) {
+        if (!needsInteraction && !observationFailed) {
           try {
             // Feedback uses the remaining operation lifetime. Its failure cannot
             // change a settled click into an unknown input or trigger a replay.
             const after = await Promise.race([Promise.all([
               feedbackTarget.element ? feedbackTarget.element.evaluate(observeBrowserFeedbackTarget) : Promise.resolve(null),
-              observeFeedbackTextDigest(feedbackScope, options),
+              feedbackScope && feedbackText !== undefined ? observeFeedbackTextDigest(feedbackScope, options) : undefined,
             ]), interrupted, interaction])
             this.owner.assertCurrent()
             this.assertAuthorized?.()
@@ -703,6 +768,7 @@ export class BrowserTabAutomation {
         // The input has settled. Never turn a missing panel or navigation into a failed click.
         try {
           assertDocument()
+          if (observationFailed) throw new Error('browser_observation_failed')
           const snapshot = await Promise.race([readPostSnapshot(page, request.postSnapshot, options), interrupted, interaction])
           assertDocument()
           this.owner.assertCurrent()
@@ -757,11 +823,12 @@ export class BrowserTabAutomation {
       report(outcomeUnknown ? 'unknown' : 'failed', detail)
       const failureCode = invalidKeys
         ? 'browser_action_invalid_keys'
-        : error instanceof Error && /^browser_(?:action_[a-z_]+|dialog_not_found|file_chooser_not_found|automation_timeout)$/.test(error.message)
+        : error instanceof Error && /^browser_(?:action_[a-z_]+|recording_[a-z_]+|dialog_not_found|file_chooser_not_found|automation_timeout)$/.test(error.message)
           ? error.message
           : 'browser_automation_failed'
       return { ...base, currentUrl: this.owner.publicUrl(), ok: false, executed: false, outcome: outcomeUnknown ? 'unknown' : 'not-started', reasonCode: targetAmbiguous ? 'browser_action_target_ambiguous' : targetUnavailable ? 'browser_action_target_unavailable' : targetFailed ? 'browser_action_locator_failed' : interruption?.message ?? (signal?.aborted ? 'browser_automation_cancelled' : failureCode), error: detail, ...(locatorDiagnostics ? { locatorDiagnostics } : {}) }
     } finally {
+      if (updates) void disposeUpdates(updates)
       const handlesToDispose = new Set([feedbackTarget.element, approvedTarget.element, rawLocatedTarget.element])
       for (const handle of handlesToDispose) {
         if (handle) await handle.dispose().catch(() => {})

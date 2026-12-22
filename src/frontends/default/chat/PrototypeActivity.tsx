@@ -3,12 +3,13 @@ import { resolveBuiltinToolLogicalName } from '@shared/tools/builtinToolWireName
 import { isFileBatchTool } from '@/features/chat/message-list/fileBatchPresentation'
 import { localizeTool } from '@shared/tools/toolUserPresentation'
 import { readToolCallDisplayData, readToolCallProjectMemory } from '@shared/runtime/readback/toolCallDisplay'
+import { classifyToolCallDiagnosticSurface, isNonFaultToolSettlement } from '@shared/diagnostics/toolFaultClassification'
 import { DiagnosticExportButton } from '@/components/common/DiagnosticExportButton'
 import { providerToolCallIdentityKey } from '@shared/providers/providerToolCallReference'
 import { readFileBatchResult } from '@shared/workspace/fileBatchOperations'
 import { ProjectMemoryFileLink } from './ProjectMemoryActivity'
 import { MessagePresentationScope, useMessagePresentationState } from '@/features/chat/activity/messagePresentationState'
-import { lazy, Suspense, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useContext, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { useApprovalReviewLookup } from '@/features/chat/message-list/ApprovalReviewContext'
 import { readCommandIsolationFailure } from '@/features/runtime/windowsCommandSandboxDiagnosticsDisplay'
 import type { ContextCompactionFold, ToolCall } from '@shared/chat/workbenchMessageProtocol'
@@ -19,7 +20,7 @@ import type { ActivityTimelineItem, ChatRenderPart } from '@/features/chat/activ
 import { mcpActivityIdentity } from '@/features/chat/activity/mcpActivityIdentity'
 import { activityItemIdentity, coalesceCommandPollTimelineItems, consecutiveMcpRailItems, groupActivityRenderSteps, groupCallsBySamplingStep, nextActivityPresentationKey } from '@/features/chat/activity/activityDisplayGrouping'
 import { runtimeActivityKind, describeActivityRun, describeActivityStep, describeCompletedViewImages, describePendingToolTitle, type ActivityRunKind } from '@/features/chat/activity/activityRunSummary'
-import { describeToolProgress, isRunningToolCall, parseToolResultRecord, readMcpReissueCount } from '@/features/chat/message-list/toolCallPresentation'
+import { browserRecordingReceipt, describeToolProgress, isRunningToolCall, parseToolResultRecord, readMcpReissueCount } from '@/features/chat/message-list/toolCallPresentation'
 import { useI18n } from '@/i18n/I18nProvider'
 import { buildRuntimeTodoToolPreview, pickRuntimeTodoCurrentRow, RUNTIME_TODO_MARKS } from '@/features/chat/activity/runtimeTodoActivityPreview'
 import { getRuntimeCapabilityItemState, summarizeRuntimeCapabilityShortLine } from '@/features/runtime/runtimeCapabilityShortLine'
@@ -35,6 +36,9 @@ import { PROTOTYPE_ICONS } from '../prototypePresentation'
 import { useWorkbenchFileActionsOptional } from '../workbench/WorkbenchFileActions'
 import { describeCompletedStepMeta, extractStepEditSnapshot, PrototypeToolStepReadback } from './PrototypeToolStepReadback'
 import { PrototypeArtifactActivityPreview } from './PrototypeArtifactActivity'
+import { storedDeliveryHandle } from '@/features/chat/attachments/storedMediaDelivery'
+import { ArtifactTurnContext } from '../content/PrototypeArtifacts'
+import { SentMediaDeliveries } from '../content/SentMediaDeliveries'
 import { PrototypeViewImageStrip } from './PrototypeViewImageActivity'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
 const ProviderIncompleteNotice = lazy(() => import('@/features/chat/components/ProviderIncompleteNotice').then(module => ({ default: module.ProviderIncompleteNotice })))
@@ -91,7 +95,7 @@ function PrototypeActivityStep({ icon, title, mono, meta, sweep = false, default
 /** 折叠行图标：有思考用大脑，否则跟第一项工具的类别。 */
 const RUN_ICONS: Record<ActivityRunKind, keyof typeof PROTOTYPE_ICONS> = {
   model3d: 'model3d',
-  thinking: 'context', read: 'read', image: 'image', video: 'video', search: 'search', edit: 'edit', delete: 'trash', voice: 'voice',
+  thinking: 'context', read: 'read', image: 'image', video: 'video', media: 'video', search: 'search', edit: 'edit', delete: 'trash', voice: 'voice',
   web: 'web', browser: 'web', 'computer-use': 'window', command: 'command', plan: 'planIco', todo: 'todo',
   compaction: 'compact', delivery: 'fileVer', runtime: 'tools', workflow: 'workflow', agent: 'delegate',
   'project-memory': 'memory', skill: 'skills', clarify: 'conversation', mcp: 'mcp', goal: 'goal', schedule: 'schedule', settings: 'settings',
@@ -138,8 +142,11 @@ function PrototypeTodoStep({ call }: { call: ToolCall }) {
 
 function hasToolFailure(call: ToolCall) {
   if (call.status !== 'failed') return false
-  const settlement = readToolCallDisplayData(call.displayJson)?.settlement
-  return settlement !== 'cancelled' && settlement !== 'cancelled_before_execution'
+  return !isNonFaultToolSettlement(readToolCallDisplayData(call.displayJson)?.settlement)
+}
+
+function isHostDefectToolCall(call: ToolCall, allCalls: readonly ToolCall[]) {
+  return classifyToolCallDiagnosticSurface(call, allCalls).severity === 'host_defect'
 }
 
 function toolExport(call: ToolCall, sessionId?: string) {
@@ -148,26 +155,32 @@ function toolExport(call: ToolCall, sessionId?: string) {
     transcriptKey: ref?.transcriptKey, modelTurn: ref?.turnSequence }} />
 }
 
-function withToolExport(step: ReactNode, call: ToolCall, sessionId?: string) {
-  return hasToolFailure(call)
+function withToolExport(step: ReactNode, call: ToolCall, allCalls: readonly ToolCall[], sessionId?: string) {
+  return isHostDefectToolCall(call, allCalls)
     ? <div className="hbs-failed-tool-row"><div>{step}</div>{toolExport(call, sessionId)}</div>
     : step
 }
 
-function PrototypeToolStep({ call, workspaceRoot }: { call: ToolCall; workspaceRoot?: string }) {
+function PrototypeToolStep({ call, workspaceRoot, childCalls }: { call: ToolCall; workspaceRoot?: string; childCalls?: readonly ToolCall[] }) {
   const { t } = useI18n()
   const uiText = usePrototypeText()
   const fileActions = useWorkbenchFileActionsOptional()
   const step = describeActivityStep(call, t)
   const running = isRunningToolCall(call)
   const pendingPresentation = call.status === 'pending' ? describePendingToolTitle(step, t) : undefined
+  const derivedScriptTitle = !running && call.status === 'completed'
+    && !step.concrete
+    && resolveBuiltinToolLogicalName(call.name) === 'run_code'
+    && childCalls && childCalls.length > 0
+    ? describeActivityRun([{ type: 'tool-group', key: call.id, toolCalls: [...childCalls] }], t).title
+    : undefined
   const title = pendingPresentation
     ? pendingPresentation.title
     : call.status === 'failed'
       ? step.failed
       : running
         ? step.runningTitle ?? step.running
-        : step.completedTitle ?? step.completed
+        : derivedScriptTitle || step.completedTitle || step.completed
   const detail = call.result ?? call.argumentsJson ?? JSON.stringify(call.arguments, null, 2)
   const reissued = readMcpReissueCount(call.result)
   const review = useApprovalReviewLookup()(call)
@@ -234,7 +247,34 @@ function compactionDetail(fold: ContextCompactionFold): string {
   return [fold.summary, ...(fold.retained ?? []), ...(fold.omitted ?? []), ...(fold.recoveryPoints ?? [])].filter(Boolean).join('\n\n')
 }
 
-function ActivityRunItem({ item, quoted, workspaceRoot, sessionId, callKeys }: { item: ActivityTimelineItem; quoted: boolean; workspaceRoot?: string; sessionId?: string; callKeys: ReadonlyMap<ToolCall, string> }) {
+function RecordingStep({ receipt, sessionId }: {
+  receipt: NonNullable<ReturnType<typeof browserRecordingReceipt>>
+  sessionId: string
+}) {
+  const { t } = useI18n()
+  const text = usePrototypeText()
+  const turn = useContext(ArtifactTurnContext)
+  const [open, setOpen] = useMessagePresentationState('recording:' + receipt.attachmentId, false)
+  const { name, durationMs, sha256, attachmentId } = receipt
+  const label = t(receipt.hasAudio ? 'messageList.toolActivity.completedMediaVideo' : 'messageList.toolActivity.completedMediaClip')
+  const summary = `${label} · ${(durationMs / 1000).toFixed(1)}s`
+  if (turn?.sessionId && turn.sessionId !== sessionId) return null
+  return <div data-hbs-recording={receipt.attachmentUri} style={{ minWidth: 0, maxWidth: '100%' }}>
+    <button className="hbs-activity-1" type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+      style={{ display: 'flex', alignItems: 'center', gap: 7, maxWidth: '100%', height: 26, fontSize: 12, borderRadius: 7,
+        color: 'var(--text-tertiary)', paddingInline: 8, marginInlineStart: -8, cursor: 'pointer' }}>
+      <svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" style={{ flex: 'none' }}>
+        {PROTOTYPE_ICONS.video.map(path => <path key={path} d={path} />)}
+      </svg>
+      <span style={{ overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', fontVariantNumeric: 'tabular-nums' }}>{summary}</span>
+      <span style={{ flex: 'none', color: 'var(--text-secondary)' }}>{open ? text('收起') : text('预览')}</span>
+    </button>
+    {open && <SentMediaDeliveries deliveries={[storedDeliveryHandle(sessionId, attachmentId, 0, name, 'video', sha256)]}
+      scope={turn?.scope ?? 'main'} visible={turn?.visible ?? true} readOnly={turn?.readOnly ?? false} pending={false} />}
+  </div>
+}
+
+function ActivityRunItem({ item, quoted, workspaceRoot, sessionId, callKeys, allCalls }: { item: ActivityTimelineItem; quoted: boolean; workspaceRoot?: string; sessionId?: string; callKeys: ReadonlyMap<ToolCall, string>; allCalls: readonly ToolCall[] }) {
   const { t } = useI18n()
   const uiText = usePrototypeText()
   const reviewFor = useApprovalReviewLookup()
@@ -246,20 +286,26 @@ function ActivityRunItem({ item, quoted, workspaceRoot, sessionId, callKeys }: {
   if (item.type === 'runtime-capability-chain') return <TranscriptStepWindow name="runtime" rows={item.items} rowKey={entry => entry.id} renderRow={entry => <MessagePresentationScope key={entry.id} name={entry.id}><PrototypeActivityStep icon={RUN_ICONS[runtimeActivityKind(entry)]} sweep={getRuntimeCapabilityItemState(entry) === 'running'} title={summarizeRuntimeCapabilityShortLine([entry], t).label}><PrototypeCodeBlock text={JSON.stringify(entry.outputSummary ?? {}, null, 2)} language="json" /></PrototypeActivityStep></MessagePresentationScope>} />
   if (item.type === 'provider_activity') return <PrototypeActivityStep icon={item.activity.action === 'open_page' || item.activity.action === 'find_in_page' ? 'web' : 'search'} sweep={providerActivityIsRunning(item.activity)} title={describeProviderActivity(item.activity, t)}><Suspense fallback={null}><ProviderActivityDetails activity={item.activity} /></Suspense></PrototypeActivityStep>
   const calls = item.type === 'tool-call' ? [item.toolCall] : item.toolCalls
-  const renderSingleCall = (call: ToolCall) => {
-    const step = reviewFor(call) && !isFileBatchTool(call.name) && resolveBuiltinToolLogicalName(call.name) !== UPDATE_SETTINGS_TOOL_NAME ? <PrototypeToolStep key={call.id} call={call} workspaceRoot={workspaceRoot} /> : describeActivityStep(call, t).kind === 'todo'
+  const renderSingleCall = (call: ToolCall, indentParent = true) => {
+    const recording = browserRecordingReceipt(call)
+    const childCalls = resolveBuiltinToolLogicalName(call.name) === 'run_code'
+      ? allCalls.filter(candidate => candidate.parentCallId === call.id)
+      : undefined
+    const step = recording && sessionId && !reviewFor(call)
+      ? <RecordingStep receipt={recording} sessionId={sessionId} />
+      : reviewFor(call) && !isFileBatchTool(call.name) && resolveBuiltinToolLogicalName(call.name) !== UPDATE_SETTINGS_TOOL_NAME ? <PrototypeToolStep key={call.id} call={call} workspaceRoot={workspaceRoot} childCalls={childCalls} /> : describeActivityStep(call, t).kind === 'todo'
       ? <PrototypeTodoStep key={call.id} call={call} />
       : isStageWorkflowTool(call.name) ? <StageWorkflowActivityStep key={call.id} call={call} workspaceRoot={workspaceRoot} sessionId={sessionId} />
         : isAgentTaskTool(call.name) ? <AgentTaskActivityStep key={call.id} call={call} workspaceRoot={workspaceRoot} sessionId={sessionId} />
           : isFileBatchTool(call.name) ? <PrototypeFileBatchStep key={call.id} call={call} review={reviewFor(call)} />
             : resolveBuiltinToolLogicalName(call.name) === UPDATE_SETTINGS_TOOL_NAME ? <PrototypeSettingsChangeStep key={call.id} call={call} sessionId={sessionId} review={reviewFor(call)} />
-              : <PrototypeToolStep key={call.id} call={call} workspaceRoot={workspaceRoot} />
+              : <PrototypeToolStep key={call.id} call={call} workspaceRoot={workspaceRoot} childCalls={childCalls} />
     const key = callKeys.get(call)!
-    const row = withToolExport(step, call, sessionId)
-    return <MessagePresentationScope key={key} name={key}>{call.parentCallId ? <div data-parent-tool-call-id={call.parentCallId} style={{ paddingInlineStart: 12 }}>{row}</div> : row}</MessagePresentationScope>
+    const row = withToolExport(step, call, allCalls, sessionId)
+    return <MessagePresentationScope key={key} name={key}>{indentParent && call.parentCallId ? <div data-parent-tool-call-id={call.parentCallId} style={{ paddingInlineStart: 12 }}>{row}</div> : row}</MessagePresentationScope>
   }
-  const windowCalls = (entries: readonly ToolCall[]) => <TranscriptStepWindow
-    name="calls" rows={entries} rowKey={call => callKeys.get(call)!} renderRow={renderSingleCall}
+  const windowCalls = (entries: readonly ToolCall[], indentParent = true) => <TranscriptStepWindow
+    name="calls" rows={entries} rowKey={call => callKeys.get(call)!} renderRow={call => renderSingleCall(call, indentParent)}
   />
   const grouped = groupActivityRenderSteps(calls, (call) => {
     const review = reviewFor(call)
@@ -349,29 +395,55 @@ function ActivityRunItem({ item, quoted, workspaceRoot, sessionId, callKeys }: {
         </MessagePresentationScope>
       )
     }
+    if (entry.kind === 'browser-batch' || entry.kind === 'computer-use-batch') {
+      const parentCallId = entry.calls[0]?.parentCallId
+      const batchTitle = entry.kind === 'browser-batch'
+        ? t('messageList.toolActivity.completedBrowserMany', { count: entry.calls.length })
+        : t('messageList.toolActivity.completedComputerUseMany', { count: entry.calls.length })
+      const step = (
+        <PrototypeActivityStep icon={entry.kind === 'browser-batch' ? 'web' : 'window'} title={batchTitle}>
+          <div style={{ paddingInlineStart: 14 }}>
+            {windowCalls(entry.calls, false)}
+          </div>
+        </PrototypeActivityStep>
+      )
+      return (
+        <MessagePresentationScope key={key} name={key}>
+          {parentCallId ? <div data-parent-tool-call-id={parentCallId} style={{ paddingInlineStart: 12 }}>{step}</div> : step}
+        </MessagePresentationScope>
+      )
+    }
     if (entry.kind === 'read-batch') {
+      const parentCallId = entry.calls[0]?.parentCallId
       const descriptors = entry.calls.map((c) => describeActivityStep(c, t))
       const batchTitle = descriptors.every((d) => d.concrete)
         ? t('messageList.toolActivity.completedReadFiles', { count: new Set(descriptors.map((d) => d.target)).size })
         : t('messageList.toolActivity.completedReadMany', { count: entry.calls.length })
+      const step = (
+        <PrototypeActivityStep icon="read" title={batchTitle}>
+          <div style={{ paddingInlineStart: 14 }}>
+            {windowCalls(entry.calls, false)}
+          </div>
+        </PrototypeActivityStep>
+      )
       return (
         <MessagePresentationScope key={key} name={key}>
-          <PrototypeActivityStep icon="read" title={batchTitle}>
-            <div style={{ paddingInlineStart: 14 }}>
-              {windowCalls(entry.calls)}
-            </div>
-          </PrototypeActivityStep>
+          {parentCallId ? <div data-parent-tool-call-id={parentCallId} style={{ paddingInlineStart: 12 }}>{step}</div> : step}
         </MessagePresentationScope>
       )
     }
+    const parentCallId = entry.calls[0]?.parentCallId
     const batchTitle = uiText('已列出 {{count}} 次目录', { count: entry.calls.length })
+    const step = (
+      <PrototypeActivityStep icon="search" title={batchTitle}>
+        <div style={{ paddingInlineStart: 14 }}>
+          {windowCalls(entry.calls, false)}
+        </div>
+      </PrototypeActivityStep>
+    )
     return (
       <MessagePresentationScope key={key} name={key}>
-        <PrototypeActivityStep icon="search" title={batchTitle}>
-          <div style={{ paddingInlineStart: 14 }}>
-            {windowCalls(entry.calls)}
-          </div>
-        </PrototypeActivityStep>
+        {parentCallId ? <div data-parent-tool-call-id={parentCallId} style={{ paddingInlineStart: 12 }}>{step}</div> : step}
       </MessagePresentationScope>
     )
   }} /></Suspense>
@@ -389,7 +461,7 @@ function ActivityRunDetails({ items, calls, quoted, workspaceRoot, sessionId }: 
       : nextActivityPresentationKey(activityItemIdentity(item), occurrences),
   }))
   return <TranscriptStepWindow name="rail" rows={rows} rowKey={row => row.key} renderRow={({ item, key }) => {
-    const row = <ActivityRunItem key={key} item={item} quoted={quoted} workspaceRoot={workspaceRoot} sessionId={sessionId} callKeys={callKeys} />
+    const row = <ActivityRunItem key={key} item={item} quoted={quoted} workspaceRoot={workspaceRoot} sessionId={sessionId} callKeys={callKeys} allCalls={calls} />
     // Calls keep their original disclosure scope when a live message splits into persisted samples.
     if ('toolCall' in item || 'toolCalls' in item) return row
     return <MessagePresentationScope key={key} name={key}>{row}</MessagePresentationScope>
@@ -492,7 +564,7 @@ export function PrototypeActivityRun({ items, workspaceRoot, sessionId, thinking
     : null
   const withWorkflowCards = (content: ReactNode) => {
     const single = foldVisible.length === 1 && foldVisible[0].type === 'tool-call' ? foldVisible[0].toolCall : undefined
-    const row = single ? withToolExport(content, single, sessionId) : content
+    const row = single ? withToolExport(content, single, allCalls, sessionId) : content
     return workflowCards ? <>{row}{workflowCards}</> : row
   }
   const foldVisible: readonly ActivityTimelineItem[] = surfacedWorkflowCallIds.size === 0
@@ -506,16 +578,18 @@ export function PrototypeActivityRun({ items, workspaceRoot, sessionId, thinking
         return [item]
       })
   const allCalls = foldVisible.flatMap(item => item.type === 'tool-call' ? [item.toolCall] : item.type === 'tool-group' || item.type === 'plan-tool-chain' ? item.toolCalls : [])
-  const browserState = useBrowserPageState(allCalls.some(call => isBrowserTool(call.name, call.displayJson) || call.status === 'running' && call.name.startsWith('mcp_')))
+  const scriptRunning = allCalls.some(call => resolveBuiltinToolLogicalName(call.name) === 'run_code' && isRunningToolCall(call))
+  const activeRun = streaming || scriptRunning
+  const browserState = useBrowserPageState(scriptRunning || allCalls.some(call => isBrowserTool(call.name, call.displayJson) || call.status === 'running' && call.name.startsWith('mcp_')))
   const browserPages = browserPageViews(browserState)
   const browserCalls = allCalls.filter(call => isBrowserTool(call.name, call.displayJson) || call.status === 'running' && browserPages.some(page => browserControllerMatchesCall(page.control?.owner, call)))
   const browserTaskSessions = agentCalls.flatMap(call => { const task = agentTaskForCall(call, agentState.tasks); return task ? [task.childSessionId] : [] })
   const desktopCalls = allCalls.filter(call => isComputerUseToolName(resolveBuiltinToolLogicalName(call.name)))
-  const desktopCard = (desktopCalls.length > 0 || browserTaskSessions.length > 0) && <Suspense fallback={null}>
-    <DesktopActivity calls={desktopCalls} sessionId={sessionId} childSessions={browserTaskSessions} />
+  const desktopCard = (desktopCalls.length > 0 || browserTaskSessions.length > 0 || scriptRunning) && <Suspense fallback={null}>
+    <DesktopActivity calls={desktopCalls} sessionId={sessionId} childSessions={browserTaskSessions} activeRun={activeRun} scriptRunning={scriptRunning} />
   </Suspense>
-  const browserCards = (browserCalls.length > 0 || browserTaskSessions.length > 0) && (
-    <Suspense fallback={null}><BrowserActivityLinks calls={browserCalls} sessions={browserTaskSessions} sessionId={sessionId} expanded={open} /></Suspense>
+  const browserCards = (browserCalls.length > 0 || browserTaskSessions.length > 0 || scriptRunning) && (
+    <Suspense fallback={null}><BrowserActivityLinks calls={browserCalls} sessions={browserTaskSessions} sessionId={sessionId} expanded={open} activeRun={activeRun} scriptRunning={scriptRunning} /></Suspense>
   )
   if (visible.length === 0) return null
   if (foldVisible.length === 0) return workflowCards
@@ -570,7 +644,7 @@ export function PrototypeActivityRun({ items, workspaceRoot, sessionId, thinking
       const name = resolveBuiltinToolLogicalName(call.name)
       return name === 'generate_video' || name === 'generate_3d'
     })
-  const failedCall = !open && !generationOnly ? allCalls.filter(hasToolFailure).at(-1) : undefined
+  const failedCall = !open && !generationOnly ? allCalls.filter(call => isHostDefectToolCall(call, allCalls)).at(-1) : undefined
   const hasCollapsedActionNodes = !open && Boolean(
     failedCall || collapsedSingleFileCall || collapsedSingleSettingsCall || foldPluginCalls.length > 0,
   )

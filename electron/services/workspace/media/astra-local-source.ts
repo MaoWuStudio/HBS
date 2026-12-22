@@ -131,7 +131,9 @@ export async function prepareLocalAstraSource(
  * Revalidate the Host receipt around every FFmpeg access, including stateless replay. */
 export async function prepareAstraToolSource(part: HarnessFilePart, signal: AbortSignal): Promise<AstraSource> {
   const ref = part.source.type === 'url' && readHbsStoredMediaRoute(part.source.url) === 'openai' && parseHbsStoredFileContentUrl(part.source.url)
-  if (!ref || !/^(audio|video)\//u.test(part.source.mediaType)) throw new Error('音视频版本不可用。')
+  if (!ref || part.source.type !== 'url' || !/^(audio|video)\//u.test(part.source.mediaType)
+    || (part.source.sha256 !== undefined && part.source.sha256 !== ref.sha256 && 'sha256:' + part.source.sha256 !== ref.sha256)
+    || (part.source.byteLength !== undefined && part.source.byteLength !== ref.byteLength)) throw new Error('音视频版本不可用。')
   const stored = await openChatStoredFile(ref)
   try {
     const source = await prepareLocalAstraSource(stored.absolutePath, ref.sha256, { kind: 'read', part }, signal)

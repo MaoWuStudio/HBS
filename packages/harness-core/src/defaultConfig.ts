@@ -21,7 +21,7 @@ export interface HarnessCoreConfig {
     messageOverheadTokens: number
     imageTokenEstimate: number
     minimumMessagesBeforeCompaction: number
-    /** Token budget for the newest complete message groups kept outside the summary. */
+    /** Shared retention budget for user images, original user text and complete recent groups. */
     retainRecentTokens: number
     /** Compatibility ceiling applied after the token budget. */
     retainRecentMessages: number
@@ -85,7 +85,7 @@ export const DEFAULT_HARNESS_CONFIG: Readonly<HarnessCoreConfig> = Object.freeze
     messageOverheadTokens: 4,
     imageTokenEstimate: 1_843,
     minimumMessagesBeforeCompaction: 8,
-    retainRecentTokens: 20_000,
+    retainRecentTokens: 64_000,
     retainRecentMessages: Number.MAX_SAFE_INTEGER,
   }),
   toolLoop: Object.freeze({

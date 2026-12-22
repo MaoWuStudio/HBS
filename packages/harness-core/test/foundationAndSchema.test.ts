@@ -114,7 +114,7 @@ describe('Harness Core foundation', () => {
     expect(Object.isFrozen(DEFAULT_HARNESS_CONFIG.transcript)).toBe(true)
     expect(Object.isFrozen(DEFAULT_HARNESS_CONFIG.context)).toBe(true)
     expect(resolveHarnessConfig().context.compactionMaxOutputTokens).toBeUndefined()
-    expect(resolveHarnessConfig().context.retainRecentTokens).toBe(20_000)
+    expect(resolveHarnessConfig().context.retainRecentTokens).toBe(64_000)
     expect(resolveHarnessConfig().context.compactToRatio).toBeLessThan(
       resolveHarnessConfig().context.compactAtRatio,
     )

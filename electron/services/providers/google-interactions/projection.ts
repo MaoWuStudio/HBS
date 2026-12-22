@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { withWireImageDimensions } from '../protocol/provider-request-manifest'
 import { createHash } from 'node:crypto'
 import { isJsonObject, serializeCanonicalJson, type HarnessModelMessage, type HarnessModelRequest, type JsonObject } from '@hongbaoshu/harness-core'
 import { normalizeCanonicalModelSlug } from '@shared/providers/modelIdentity'
@@ -160,7 +161,7 @@ export function projectInteraction(request: HarnessModelRequest, wire: GeminiGen
   const projectContent = (part: GeminiPart) => {
     const block = content(part, scope.modelId)
     const source = googleWireImageSources.get(part)
-    if (block && source) images.push({ block, source })
+    if (block && source) images.push({ block: withWireImageDimensions(block, source), source })
     return block
   }
   const assistants = request.messages.map((message, index) => ({ message, index })).filter(entry => entry.message.role === 'assistant')

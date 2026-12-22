@@ -327,7 +327,7 @@ describe('HbsHarnessStorage images, branching, and lineage integrity', () => {
       await expect(createStorage().loadForTurn(child.sessionId)).rejects.toThrow(/diverges/u)
     })
 
-    it.each(['verified checkpoint', 'cold uncompressed'] as const)('summarizes image history without expanding archived BLOBs (%s)', async mode => {
+    it.each(['verified checkpoint', 'cold uncompressed'] as const)('reads each active screenshot for summarization and keeps the archived source (%s)', async mode => {
       const id = 'compact-image-window'
       const { seed, content } = seedToolImageHistory(id)
       await createStorage().save(mode === 'verified checkpoint' ? seed : { ...seed, contextCheckpoints: [] }, null)
@@ -348,12 +348,58 @@ describe('HbsHarnessStorage images, branching, and lineage integrity', () => {
       })
       const result = await core.compactSession({ sessionId: id })
       expect(result.status).toBe('compacted')
-      expect(summarized.flat().find(message => message.toolResult?.callId === 'c0')?.content.some(part => part.type === 'image')).toBe(false)
-      expect(reads.mock.calls.filter(([sql]) => sql.includes('SELECT b.bytes'))).toHaveLength(mode === 'verified checkpoint' ? 6 : 14)
+      expect(summarized.flat().filter(message => message.role === 'tool').map(message => message.content))
+        .toEqual(Array.from({ length: 8 }, (_, index) => content(index)))
+      expect(reads.mock.calls.filter(([sql]) => sql.includes('SELECT b.bytes'))).toHaveLength(mode === 'verified checkpoint' ? 8 : 16)
       await closeDatabase()
       const reopened = await createStorage().loadForTurn(id)
       expect(reopened!.messages.find(message => message.id === 'r-0')!.content).toEqual(content(0))
       reads.mockRestore()
+    })
+
+    it('restores user wording and images from their sources after automatic compaction, reopening and forking', async () => {
+      const id = 'retained-user-reference'
+      const { seed, content } = seedToolImageHistory(id)
+      const reference = content(9)[1]!
+      const storage = createStorage()
+      await storage.save({
+        ...seed, messages: seed.messages.map(message => message.id === 'u2'
+          ? { ...message, content: [...message.content, reference] } : message),
+      }, null)
+      const requests: HarnessModelRequest[] = []
+      const core = createHarnessCore({
+        storage,
+        model: { async *stream(request) {
+          requests.push(request)
+          yield { type: 'text_delta', delta: 'done' }
+          yield { type: 'done' }
+        } },
+        compactor: { async compact() { return { summary: [{ type: 'text', text: 'Prior observations' }] } } },
+      })
+      const events = []
+      for await (const event of core.runTurn({
+        sessionId: id, message: [{ type: 'text', text: 'continue' }],
+        inputCapacityTokens: 200_000, autoCompactTriggerTokens: 10_000,
+      })) events.push(event)
+      expect(events.at(-1)?.type).toBe('turn_completed')
+      expect(events.filter(event => event.type === 'context_compacted')).toHaveLength(1)
+      expect(requests[0]!.messages.flatMap(m => m.content.filter(p => p.type === 'image'))).toEqual([reference])
+      expect(requests[0]!.messages[0]!.content).toContainEqual({ type: 'text', text: 'first' })
+      expect(requests[0]!.messages[0]!.content).toContainEqual({ type: 'text', text: 'second' })
+      await closeDatabase()
+      const branch = createHbsHarnessCoreSessionBranchThrough({
+        sourceSessionId: id,
+        targetSession: { id: 'retained-user-fork', title: 'Branch', createdAt: Date.now(), updatedAt: Date.now() },
+      })
+      for (const sessionId of [id, branch.sessionId]) {
+        await closeDatabase()
+        const reopened = (await createStorage().loadForTurn(sessionId))!
+        const messages = projectModelMessages(reopened, core.config)
+        expect(messages.flatMap(m => m.content.filter(p => p.type === 'image'))).toEqual([reference])
+        expect(messages[0]!.content).toEqual(requests[0]!.messages[0]!.content)
+        expect(messages[0]!.content).not.toContainEqual({ type: 'text', text: 'archived' })
+        expect(reopened.messages.find(message => message.id === 'r-0')!.content).toEqual(content(0))
+      }
     })
 
     it('reads retained user text without image bytes and defers older tool images at their immutable checkpoint position', async () => {

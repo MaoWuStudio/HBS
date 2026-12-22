@@ -8,10 +8,22 @@ import { parseRuntimeUrl } from '../../runtime/runtimeUrl'
 
 export type AnthropicThinkingOffMode = 'disabled' | 'between_tools' | 'unsupported' | 'unknown'
 
-// Exact documented contracts, checked 2026-12-09. Unlisted models and custom
+// Exact documented contracts. Unlisted models and custom
 // gateways keep an attempt; this is not an allowed-model list.
 // https://platform.claude.com/docs/en/build-with-claude/thinking-troubleshooting
-const ALWAYS_ON_MODELS = new Set([
+export const CLAUDE_56_MODELS = ['claude-opus-5-6', 'claude-sonnet-5-6'] as const
+
+/** Reference limits only for official, exact IDs. Account metadata takes precedence. */
+export function claude56Limits(model: string) {
+  const id = stripGoogleVertexAnthropicModelPrefix(model).replace(/@default$/u, '')
+  return CLAUDE_56_MODELS.some(alias => alias === id) ? {
+    contextWindow: 1_000_000, outputTokenLimit: 128_000,
+    sourceUrl: 'https://platform.claude.com/docs/en/models/overview',
+  } : undefined
+}
+
+const ALWAYS_ON_MODELS = new Set<string>([
+  ...CLAUDE_56_MODELS,
   'claude-opus-5-5', 'claude-mythos-preview', 'claude-mythos-5',
   'claude-fable-5', 'claude-mythos-5-1', 'claude-fable-5-1', 'claude-fable-5-2', 'claude-mythos-5-2',
 ])
@@ -60,6 +72,7 @@ export function resolveAnthropicThinkingOffMode(input: Readonly<{
 }
 
 const ANTHROPIC_DOCUMENTED_WEB_SEARCH_MODELS = new Set([
+  ...CLAUDE_56_MODELS,
   'claude-fable-5-2', 'claude-mythos-5-2',
   'claude-fable-5-1', 'claude-mythos-5-1',
   'claude-fable-5', 'claude-mythos-5', 'claude-mythos-preview',

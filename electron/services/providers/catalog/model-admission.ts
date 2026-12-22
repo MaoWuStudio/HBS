@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isGeminiTranscribe1Model } from '@shared/contracts/modalityRouting'
 import { referenceOnly } from '@shared/providers/catalogSelection'
-import { automaticModalityTarget } from '@shared/providers/modelDefaults'
+import { automaticModalityTarget, type AutomaticPurpose } from '@shared/providers/modelDefaults'
 import type { DirectoryCapability } from '@shared/providers/modelDirectory'
 import { decideModel } from '@shared/providers/modelDirectory'
+import { isRetiringModel } from '@shared/providers/providerModelCatalog'
 import type { ApiProviderConfig } from '../../config/provider-api-key-config'
 import type { ProviderModelCatalogService, ProviderModelCatalogSource } from './provider-model-catalog'
 
@@ -43,7 +44,11 @@ export function providerAdmission(provider: string, channel: ApiProviderConfig) 
   const byId = new Map(snapshot?.models.map(row => [row.id, row]))
   const dynamic = channel.modelPolicy?.selection && channel.modelAllowlistMode !== 'explicit'
     && (channel.modelAllowlistMode === 'implicit' || !channel.modelAllowlist?.length)
-  function resolve(purpose: DirectoryCapability, preset: string) {
+  function resolve(purpose: AutomaticPurpose, preset: string) {
+    if (purpose === 'live' && channel.modelAllowlistMode === 'explicit' && !decide(preset, purpose).automatic) {
+      return automaticModalityTarget(provider, purpose, preset, snapshot?.models ?? [],
+        new Set(channel.modelAllowlist), channel.modelPolicy, 'explicit') ?? preset
+    }
     if (!dynamic || !snapshot?.dynamicSelection) return preset
     return automaticModalityTarget(provider, purpose, preset, snapshot.models, enabled, channel.modelPolicy) ?? preset
   }
@@ -59,6 +64,7 @@ export function providerAdmission(provider: string, channel: ApiProviderConfig) 
       : purpose && row?.capabilities && !row.capabilities.includes(purpose) && (purpose === 'chat' || !referenceOnly(row))
         ? 'unsupported_capability' : undefined
     const unverified = row && (row.availability === 'stale' || row.ollamaCloud || referenceOnly(row) && !approvedReference(channel, model)
+      || dynamic && isRetiringModel(row)
       || purpose && row.capabilities && !row.capabilities.includes(purpose))
     return { ...decideModel(channel, model, issue), ...(unverified && { automatic: false }) }
   }
@@ -66,8 +72,8 @@ export function providerAdmission(provider: string, channel: ApiProviderConfig) 
 }
 
 export function automaticProviderModel(provider: string, channel: ApiProviderConfig | undefined,
-  purpose: DirectoryCapability, preset: string) {
-  if (!channel?.modelPolicy?.selection || channel.modelAllowlistMode === 'explicit') return preset
+  purpose: AutomaticPurpose, preset: string) {
+  if (!channel || purpose !== 'live' && (!channel.modelPolicy?.selection || channel.modelAllowlistMode === 'explicit')) return preset
   return providerAdmission(provider, channel).resolve(purpose, preset)
 }
 

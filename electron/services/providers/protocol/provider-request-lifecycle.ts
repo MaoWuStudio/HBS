@@ -12,6 +12,8 @@ interface ProviderResponseTiming {
   transport: 'http' | 'websocket'
   firstChunkMs: number
   streamMs: number
+  wireServiceTier?: string
+  observedServiceTier?: string
 }
 
 /** Usage, empty role frames and diagnostics are not model output. */
@@ -33,22 +35,28 @@ export function createProviderRequestLifecycle(
   let wire = 0
   let complete = false
   let protocol: ProviderRequestProtocol | undefined
+  let nextTier: string | undefined
+  let wireServiceTier: string | undefined
+  let observedServiceTier: string | undefined
   let sentAt = 0
   let received: ProviderReceiveTiming | undefined
   let wireProtocol: ProviderRequestProtocol | undefined
   const flushTiming = () => {
     if (!received) return
-    const { first, last, transport } = received
+    const { first, last, transport, media, socket } = received
     received = undefined
     if (first === undefined || last === undefined) return
     try {
-      recordTiming?.({ modelTurn: turnSequence, attempt, wire, protocol: wireProtocol, transport,
+      recordTiming?.({ modelTurn: turnSequence, attempt, wire, protocol: wireProtocol, transport, ...media, ...socket,
+        ...(wireServiceTier ? { wireServiceTier } : {}),
+        ...(observedServiceTier ? { observedServiceTier } : {}),
         firstChunkMs: Math.round(first - sentAt), streamMs: Math.round(last - first) })
     } catch { /* Diagnostics cannot interrupt sampling. */ }
   }
-  const publish = (status: ProviderRequestProgress['status']) => {
+  const publish = (status: ProviderRequestProgress['status'], thinkingTitle?: string) => {
     if (request.signal.aborted) status = 'cancelled'
-    const next = { requestId, turnSequence, attempt, wire, status }
+    const next = { requestId, turnSequence, attempt, wire, status,
+      ...(status === 'responding' && thinkingTitle ? { thinkingTitle } : {}) }
     if (!advancesProviderRequest(last, next)) return
     last = next
     try { emit?.(next) } catch { /* Presentation must not interrupt sampling. */ }
@@ -57,6 +65,8 @@ export function createProviderRequestLifecycle(
     if (request.signal.aborted) return
     if (phase === 'sent') {
       flushTiming()
+      wireServiceTier = nextTier
+      observedServiceTier = undefined
       sentAt = performance.now()
       wire++
     } else {
@@ -68,12 +78,17 @@ export function createProviderRequestLifecycle(
   }
   return {
     transport,
+    thinkingTitle(title: string) { publish('responding', title) },
+    tier(phase: 'wire' | 'receipt', value: string | undefined) {
+      if (phase === 'wire') nextTier = value
+      else observedServiceTier = value
+    },
     manifest(value: ProviderRequestProtocol) { protocol = value },
     observe(event: HarnessModelEvent) {
       if (event.type === 'error') publish('failed')
       else if (event.type === 'done' && event.finishReason === 'cancelled') publish('cancelled')
       else if (event.type === 'done') complete = event.nextAction !== 'incomplete' && !event.outcome
-      else if (last?.status !== 'responding' && hasProviderOutput(event)) publish('responding')
+      else if ((last?.status !== 'responding' || last.thinkingTitle) && hasProviderOutput(event)) publish('responding')
     },
     ended() { publish(complete ? 'completed' : 'failed') },
     failed(error: unknown) { publish(error instanceof HarnessAbortError ? 'cancelled' : 'failed') },

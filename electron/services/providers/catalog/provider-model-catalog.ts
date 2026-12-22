@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { primaryCatalog, projectCatalogSelection, referenceOnly } from '@shared/providers/catalogSelection'
 import { matchesModelRule, type ProviderModelPolicy } from '@shared/providers/modelDirectory'
+import { isAutomaticModalityPreset } from '@shared/providers/modelDefaults'
 import { isGeminiTranscribe1Model, supportsVertexTranscribe1 } from '@shared/contracts/modalityRouting'
 import { isOfficialMetaEndpoint, isRetiredMetaModel } from '@shared/providers/capabilities/meta'
 import { describeSource, displayScope, mergeDirectoryRows, sourceKey } from './directory-projection'
@@ -45,6 +46,8 @@ export interface ProviderModelCatalogCacheRecord {
   initialModelIds?: string[]
   /** Selected IDs absent from a later successful refresh of this exact source. */
   removedIds?: string[]
+  /** Only the release line survives removal. Never carry capabilities or access forward. */
+  removedPresetLines?: Record<string, string>
   /** Read-only diagnostic for a recognizable snapshot with damaged entries. */
   unreadableEntries?: number
 }
@@ -217,6 +220,8 @@ export class ProviderModelCatalogService {
       }
       const retained = [...missing].map(id => ({
         id, provider, displayName: id, supportsThinking: false, availability: 'removed' as const, capabilities: [],
+        ...(record?.removedPresetLines && Object.hasOwn(record.removedPresetLines, id)
+          && { productLine: record.removedPresetLines[id] }),
         origins: [{ scope: displayScope(sourceKey(provider, source)), status: 'removed' as const, updatedAt: record?.updatedAt ?? null,
           evidence: 'metadata' as const, capabilities: [] }],
       }))
@@ -379,10 +384,23 @@ export class ProviderModelCatalogService {
             const previous = new Set([...state.record?.removedIds ?? [], ...state.record?.models.map(item => item.id) ?? []])
             const bindings = (dependencies ?? state.record?.dependencies ?? []).filter(d => previous.has(d.id))
             for (const binding of bindings) retained.add(binding.id)
+            // Remember only actual executor presets seen on this exact credential and
+            // endpoint. A returning ID always supplies its own fresh metadata.
+            const removedPresetLines = new Map(Object.entries(state.record?.removedPresetLines ?? {}))
+            for (const row of state.record?.models ?? []) {
+              if (row.productLine && !referenceOnly(row) && isAutomaticModalityPreset(provider, row.id)) {
+                removedPresetLines.set(row.id, row.productLine)
+              }
+            }
+            for (const id of removedPresetLines.keys()) {
+              if (currentIds.has(id) || !isAutomaticModalityPreset(provider, id)) removedPresetLines.delete(id)
+              else retained.add(id)
+            }
             const removedIds = [...previous].filter(id => retained.has(id) && !currentIds.has(id))
             state.record = { models, updatedAt: this.now(), initialModelIds: state.initialModelIds,
               ...(bindings.length && { dependencies: bindings }),
               ...(removedIds.length && { removedIds }),
+              ...(removedPresetLines.size && { removedPresetLines: Object.fromEntries(removedPresetLines) }),
               ...(clientVersion ? { clientVersion } : {}) }
             state.reason = undefined
             try { this.options.storage?.write(sourceKey(provider, source), state.record) } catch {

@@ -294,6 +294,49 @@ describe('service credential input and connections dialog', () => {
     expect(container.querySelector('input')).toBeNull()
   })
 
+  it('supports non-blocking guide actions without closing the card and browser_login confirmation mode', async () => {
+    await act(async () => root.render(<ServiceCredentialPrompt />))
+    await act(async () => receive({
+      requestId: 'mail-req',
+      title: '激活托管邮箱 · 个人 QQ',
+      destination: 'demo@qq.com · 仅只读巡检',
+      instructions: '在 QQ 邮箱安全设置开启 IMAP 后生成 16 位授权码。',
+      secretLabel: '授权码 / 应用专用密码',
+      submitLabel: '验证并激活',
+      guideUrl: 'https://wx.mail.qq.com/account#/security',
+      guideLabel: '在右侧浏览器打开取码页',
+      externalGuideLabel: '默认浏览器打开',
+      secretarySessionId: 'chief-session',
+    }))
+    expect(container.textContent).toContain('在 QQ 邮箱安全设置开启 IMAP')
+    await act(async () => button('在右侧浏览器打开取码页').click())
+    expect(reply).toHaveBeenCalledWith({ requestId: 'mail-req', openGuide: 'builtin' })
+    expect(container.querySelector('input[type="password"]')).not.toBeNull()
+
+    await act(async () => button('默认浏览器打开').click())
+    expect(reply).toHaveBeenCalledWith({ requestId: 'mail-req', openGuide: 'external' })
+    expect(container.querySelector('input[type="password"]')).not.toBeNull()
+
+    await input(container.querySelector('input[type="password"]')!, 'qq-16-char-code')
+    await act(async () => { container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+    expect(reply).toHaveBeenCalledWith({ requestId: 'mail-req', value: 'qq-16-char-code' })
+    expect(container.querySelector('input')).toBeNull()
+
+    await act(async () => receive({
+      requestId: 'site-req',
+      title: '登录托管站点 · 小红书',
+      destination: 'xiaohongshu.com',
+      mode: 'browser_login',
+      submitLabel: '我已完成登录',
+      guideUrl: 'https://www.xiaohongshu.com/',
+      guideLabel: '在右侧浏览器打开登录页',
+      secretarySessionId: 'chief-session',
+    }))
+    expect(container.querySelector('input[type="password"]')).toBeNull()
+    await act(async () => button('我已完成登录').click())
+    expect(reply).toHaveBeenCalledWith({ requestId: 'site-req', confirmed: true })
+  })
+
   it('creates a local connection with configurable session mounting and passes active sessionId', async () => {
     configure.mockImplementation(async request =>
       request.action === 'runtimes'

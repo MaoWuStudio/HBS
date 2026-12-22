@@ -10,11 +10,25 @@ export function bindMainChatSpeedTier(
   params: DispatchChatParams,
   config: Readonly<ProviderConfig>,
   metadata: Readonly<Record<string, unknown>> | null,
+  parent?: Readonly<Record<string, unknown>> | null,
 ): ModelSpeedTier | undefined {
   const route = resolveModelServiceTierRoute(config)
   const model = params.model ?? config.model
   if (!route || !model) return undefined
   const tiers = resolveSupportedModelSpeedTiers(model, route)
+  if (metadata?.secretaryBackground === true || (metadata?.secretaryBackground === false
+    && (params.scheduledDelivery || params.requestId?.startsWith('work-mail:')))) {
+    return tiers.includes('standard') ? 'standard' : undefined
+  }
+  if (params.agentTaskWork && !params.speedTier) {
+    const selection = parent?.lastChatSpeedSelection
+    if (parent?.secretaryBackground === true || !selection || typeof selection !== 'object'
+      || !('model' in selection) || typeof selection.model !== 'string'
+      || !('route' in selection) || selection.route !== route || !('tier' in selection)
+      || !isModelSpeedTier(selection.tier) || !tiers.includes(selection.tier)
+      || !resolveSupportedModelSpeedTiers(selection.model, route).includes(selection.tier)) return undefined
+    params = { ...params, speedTier: selection.tier }
+  }
   const stored = metadata?.lastChatSpeedSelection
   let previousTier: ModelSpeedTier | undefined
   if (stored && typeof stored === 'object' && 'route' in stored && stored.route === route && 'model' in stored && stored.model === model
@@ -32,6 +46,8 @@ export function bindMainChatSpeedTier(
   }
   const continuation = params.samplingRetry || params.interruptedContinuation || params.goalContinuation
     || params.runtimeTaskContinuation || params.inboxContinuation || params.orchestratorContinuation
+    || params.scheduledDelivery || params.inheritSessionSpeed || params.userMessageId?.startsWith('voice-user-')
+    || metadata?.secretaryBackground === false
   return continuation ? previousTier : undefined
 }
 

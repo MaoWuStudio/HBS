@@ -95,6 +95,7 @@ function projectProviderConfigForRenderer(
     ...(isOpenAIProtocolPreference(value.openaiProtocol) ? { openaiProtocol: value.openaiProtocol } : {}),
     ...(Object.keys(modelProtocols).length > 0 ? { modelProtocols } : {}),
     ...projectPromptCacheSettings(providerId, value, value.authType),
+    ...(providerId === 'anthropic' && value.anthropicThinkingTitles === true ? { anthropicThinkingTitles: true } : {}),
     ...(value.openaiChatPromptCacheTtlUnavailable && { openaiChatPromptCacheTtlUnavailable: true as const }),
     ...projectStoredProviderRequestModes(value.requestModesByEndpoint),
     ...(value.requestModeIssues ? { requestModeIssues: value.requestModeIssues } : {}),
@@ -512,6 +513,13 @@ export function applyProviderConfiguration(config: ProviderConfigUpdate): Render
   }
   if (cache.openaiChatPromptCacheTtl) delete nextProvider.openaiChatPromptCacheTtlUnavailable
   Object.assign(nextProvider, cache)
+  if (config.anthropicThinkingTitles !== undefined) {
+    if (providerName !== 'anthropic' || typeof config.anthropicThinkingTitles !== 'boolean') {
+      throw new Error('config_anthropic_thinking_titles_invalid')
+    }
+    if (config.anthropicThinkingTitles) nextProvider.anthropicThinkingTitles = true
+    else delete nextProvider.anthropicThinkingTitles
+  }
   if (config.requestMode !== undefined) {
     const modeKey = config.requestModeKeyId === undefined ? undefined
       : getProviderApiKeyEntries(nextProvider).find(key => key.id === config.requestModeKeyId)

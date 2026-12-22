@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::mem::ManuallyDrop;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -13,8 +13,8 @@ use uiautomation::patterns::{
     UIValuePattern,
 };
 use uiautomation::types::{
-    ControlType, ExpandCollapseState, Handle, ScrollAmount, TextPatternRangeEndpoint, ToggleState,
-    TreeScope, UIProperty,
+    ControlType, ExpandCollapseState, Handle, PropertyConditionFlags, ScrollAmount,
+    TextPatternRangeEndpoint, ToggleState, TreeScope, UIProperty,
 };
 use uiautomation::{UIAutomation, UIElement, UITreeWalker};
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
@@ -50,8 +50,54 @@ const MAX_FULL_SCANNED_SIBLINGS_PER_PARENT: usize = 600;
 
 static FIRST_TOUCH: Mutex<()> = Mutex::new(());
 
+struct ThreadUiaSuite {
+    uia: UIAutomation,
+    caches: PrefetchCacheSuite,
+    walker: UITreeWalker,
+}
+
 thread_local! {
     static THREAD_UIA: OnceCell<ManuallyDrop<UIAutomation>> = const { OnceCell::new() };
+    static THREAD_UIA_SUITE: OnceCell<ManuallyDrop<ThreadUiaSuite>> = const { OnceCell::new() };
+    static WOKEN_CHROMIUM_HWNDS: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+}
+
+fn was_chromium_hwnd_woken(hwnd: isize) -> bool {
+    WOKEN_CHROMIUM_HWNDS.with(|cell| cell.borrow().contains(&hwnd))
+}
+
+fn mark_chromium_hwnd_woken(hwnd: isize) {
+    WOKEN_CHROMIUM_HWNDS.with(|cell| {
+        let mut list = cell.borrow_mut();
+        if !list.contains(&hwnd) {
+            if list.len() >= 64 {
+                list.remove(0);
+            }
+            list.push(hwnd);
+        }
+    });
+}
+
+fn with_worker_uia_suite<R>(
+    f: impl FnOnce(&UIAutomation, &PrefetchCacheSuite, &UITreeWalker) -> Result<R, SidecarErrorCode>,
+) -> Result<R, SidecarErrorCode> {
+    let uia = worker_uia_client().map_err(|_| SidecarErrorCode::ErrInternal)?;
+    THREAD_UIA_SUITE.with(|cell| {
+        if cell.get().is_none() {
+            let caches =
+                build_prefetch_cache_suite(&uia).map_err(|_| SidecarErrorCode::ErrInternal)?;
+            let walker = uia
+                .get_control_view_walker()
+                .map_err(|_| SidecarErrorCode::ErrInternal)?;
+            let _ = cell.set(ManuallyDrop::new(ThreadUiaSuite {
+                uia: uia.clone(),
+                caches,
+                walker,
+            }));
+        }
+        let suite = cell.get().ok_or(SidecarErrorCode::ErrInternal)?;
+        f(&suite.uia, &suite.caches, &suite.walker)
+    })
 }
 
 pub fn worker_uia_client() -> Result<UIAutomation, String> {
@@ -294,141 +340,169 @@ pub fn walk_window_and_popups(
         return Err(SidecarErrorCode::ErrAppUnresponsive);
     }
 
-    let uia = worker_uia_client().map_err(|_| SidecarErrorCode::ErrInternal)?;
-    let caches = build_prefetch_cache_suite(&uia).map_err(|_| SidecarErrorCode::ErrInternal)?;
-    let walker = uia
-        .get_control_view_walker()
-        .map_err(|_| SidecarErrorCode::ErrInternal)?;
-    let mut state = WalkBudgetState::new(mode, start_element.is_some(), canvas_clip);
+    with_worker_uia_suite(|uia, caches, walker| {
+        let mut state = WalkBudgetState::new(mode, start_element.is_some(), canvas_clip);
 
-    if let Some(sub_root) = start_element {
-        let mut nodes = Vec::new();
-        if let Ok(updated_sub) = sub_root.build_updated_cache(&caches.root_and_children) {
-            walk_subtree_recursive(
-                &walker,
-                &caches,
-                &updated_sub,
-                true,
-                None,
-                0,
-                0,
-                false,
-                false,
-                &mut state,
-                ct,
-                &mut nodes,
-            )?;
-        } else {
-            walk_subtree_recursive(
-                &walker, &caches, sub_root, false, None, 0, 0, false, false, &mut state, ct,
-                &mut nodes,
-            )?;
+        if let Some(sub_root) = start_element {
+            let mut nodes = Vec::new();
+            if let Ok(updated_sub) = sub_root.build_updated_cache(&caches.root_and_children) {
+                walk_subtree_recursive(
+                    walker,
+                    caches,
+                    &updated_sub,
+                    true,
+                    None,
+                    0,
+                    0,
+                    false,
+                    false,
+                    &mut state,
+                    ct,
+                    &mut nodes,
+                )?;
+            } else {
+                walk_subtree_recursive(
+                    walker, caches, sub_root, false, None, 0, 0, false, false, &mut state, ct,
+                    &mut nodes,
+                )?;
+            }
+            return Ok(UiaWalkOutcome {
+                nodes,
+                folded_containers: state.folded_containers,
+                folded_items_total: state.folded_items_total,
+                total_nodes_capped: state.total_nodes_capped,
+            });
         }
-        return Ok(UiaWalkOutcome {
+
+        let mut nodes = Vec::new();
+        // Walk active popups first so open menus/dialogs appear prominently and remain clickable
+        for popup in popups {
+            if ct.is_cancelled() {
+                return Err(SidecarErrorCode::ErrCancelled);
+            }
+            if is_window_pumping(popup.hwnd, 180) {
+                if let Ok(p_root) = uia.element_from_handle_build_cache(
+                    Handle::from(popup.hwnd),
+                    &caches.root_and_children,
+                ) {
+                    walk_subtree_recursive(
+                        walker, caches, &p_root, true, None, 0, 0, true, false, &mut state, ct,
+                        &mut nodes,
+                    )?;
+                }
+            }
+        }
+
+        let root_el = uia
+            .element_from_handle_build_cache(Handle::from(root_hwnd), &caches.root_and_children)
+            .map_err(|_| SidecarErrorCode::ErrWindowNotFound)?;
+
+        let popup_count_before_main = nodes.len();
+        walk_subtree_recursive(
+            walker, caches, &root_el, true, None, 0, 0, false, false, &mut state, ct, &mut nodes,
+        )?;
+
+        // Lazy accessibility wakeup settle ONLY for cold Chromium / Electron / WPF trees with <8 controls.
+        // Electron desktop apps (such as QQ NT or HBS dialogs) frequently expose rich interactive trees
+        // under `pane`/`custom` containers without a `document` node; re-walking an already-populated or
+        // previously woken window would waste 180ms+ and 3 redundant COM tree walks on every click.
+        let cls = get_window_class_name(root_hwnd);
+        if !ct.is_cancelled() {
+            let main_len = nodes.len().saturating_sub(popup_count_before_main);
+            if cls.starts_with("Chrome_WidgetWin_") {
+                let has_document = nodes[popup_count_before_main..]
+                    .iter()
+                    .any(|n| n.role == "document");
+                if has_document || main_len >= 8 {
+                    mark_chromium_hwnd_woken(root_hwnd);
+                } else if !was_chromium_hwnd_woken(root_hwnd) {
+                    let render_hwnds = find_chromium_render_widget_hwnds(root_hwnd);
+                    if main_len <= 2 || !render_hwnds.is_empty() {
+                        for rh in &render_hwnds {
+                            let _ = uia.element_from_handle(Handle::from(*rh));
+                        }
+                        let attempts = if render_hwnds.is_empty() { 1 } else { 2 };
+                        for _ in 0..attempts {
+                            if ct.is_cancelled() {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(35));
+                            if let Ok(re_root) = uia.element_from_handle_build_cache(
+                                Handle::from(root_hwnd),
+                                &caches.root_and_children,
+                            ) {
+                                nodes.truncate(popup_count_before_main);
+                                state.folded_containers = 0;
+                                state.folded_items_total = 0;
+                                state.total_nodes_capped = false;
+                                walk_subtree_recursive(
+                                    walker, caches, &re_root, true, None, 0, 0, false, false,
+                                    &mut state, ct, &mut nodes,
+                                )?;
+                                let refreshed_len =
+                                    nodes.len().saturating_sub(popup_count_before_main);
+                                if refreshed_len >= 8
+                                    || nodes[popup_count_before_main..]
+                                        .iter()
+                                        .any(|n| n.role == "document")
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                        mark_chromium_hwnd_woken(root_hwnd);
+                    }
+                }
+            } else if main_len <= 2 && cls.starts_with("HwndWrapper[") {
+                std::thread::sleep(Duration::from_millis(35));
+                if let Ok(re_root) = uia.element_from_handle_build_cache(
+                    Handle::from(root_hwnd),
+                    &caches.root_and_children,
+                ) {
+                    nodes.truncate(popup_count_before_main);
+                    state.folded_containers = 0;
+                    state.folded_items_total = 0;
+                    state.total_nodes_capped = false;
+                    walk_subtree_recursive(
+                        walker, caches, &re_root, true, None, 0, 0, false, false, &mut state, ct,
+                        &mut nodes,
+                    )?;
+                }
+            }
+        }
+
+        Ok(UiaWalkOutcome {
             nodes,
             folded_containers: state.folded_containers,
             folded_items_total: state.folded_items_total,
             total_nodes_capped: state.total_nodes_capped,
-        });
-    }
-
-    let mut nodes = Vec::new();
-    // Walk active popups first so open menus/dialogs appear prominently and remain clickable
-    for popup in popups {
-        if ct.is_cancelled() {
-            return Err(SidecarErrorCode::ErrCancelled);
-        }
-        if is_window_pumping(popup.hwnd, 180) {
-            if let Ok(p_root) = uia.element_from_handle_build_cache(
-                Handle::from(popup.hwnd),
-                &caches.root_and_children,
-            ) {
-                walk_subtree_recursive(
-                    &walker, &caches, &p_root, true, None, 0, 0, true, false, &mut state, ct,
-                    &mut nodes,
-                )?;
-            }
-        }
-    }
-
-    let root_el = uia
-        .element_from_handle_build_cache(Handle::from(root_hwnd), &caches.root_and_children)
-        .map_err(|_| SidecarErrorCode::ErrWindowNotFound)?;
-
-    let popup_count_before_main = nodes.len();
-    walk_subtree_recursive(
-        &walker, &caches, &root_el, true, None, 0, 0, false, false, &mut state, ct, &mut nodes,
-    )?;
-
-    // Lazy accessibility wakeup settle for Chromium / Electron / WPF thin initial trees.
-    // Chromium browsers (Edge / Chrome) immediately expose ~20 browser-chrome toolbar nodes while
-    // the active tab's `Chrome_RenderWidgetHostHWND` initializes its web `Document` tree asynchronously.
-    let cls = get_window_class_name(root_hwnd);
-    if !ct.is_cancelled() {
-        let main_len = nodes.len().saturating_sub(popup_count_before_main);
-        if cls.starts_with("Chrome_WidgetWin_") {
-            let has_document = nodes[popup_count_before_main..]
-                .iter()
-                .any(|n| n.role == "document");
-            let render_hwnds = if !has_document {
-                find_chromium_render_widget_hwnds(root_hwnd)
-            } else {
-                Vec::new()
-            };
-            if main_len <= 2 || (!has_document && !render_hwnds.is_empty()) {
-                for rh in &render_hwnds {
-                    let _ = uia.element_from_handle(Handle::from(*rh));
-                }
-                let attempts = if render_hwnds.is_empty() { 1 } else { 3 };
-                for _ in 0..attempts {
-                    if ct.is_cancelled() {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(60));
-                    if let Ok(re_root) = uia.element_from_handle_build_cache(
-                        Handle::from(root_hwnd),
-                        &caches.root_and_children,
-                    ) {
-                        nodes.truncate(popup_count_before_main);
-                        state.folded_containers = 0;
-                        state.folded_items_total = 0;
-                        state.total_nodes_capped = false;
-                        walk_subtree_recursive(
-                            &walker, &caches, &re_root, true, None, 0, 0, false, false, &mut state,
-                            ct, &mut nodes,
-                        )?;
-                        if nodes[popup_count_before_main..]
-                            .iter()
-                            .any(|n| n.role == "document")
-                        {
-                            break;
-                        }
-                    }
-                }
-            }
-        } else if main_len <= 2 && cls.starts_with("HwndWrapper[") {
-            std::thread::sleep(Duration::from_millis(50));
-            if let Ok(re_root) = uia
-                .element_from_handle_build_cache(Handle::from(root_hwnd), &caches.root_and_children)
-            {
-                nodes.truncate(popup_count_before_main);
-                state.folded_containers = 0;
-                state.folded_items_total = 0;
-                state.total_nodes_capped = false;
-                walk_subtree_recursive(
-                    &walker, &caches, &re_root, true, None, 0, 0, false, false, &mut state, ct,
-                    &mut nodes,
-                )?;
-            }
-        }
-    }
-
-    Ok(UiaWalkOutcome {
-        nodes,
-        folded_containers: state.folded_containers,
-        folded_items_total: state.folded_items_total,
-        total_nodes_capped: state.total_nodes_capped,
+        })
     })
+}
+
+/// Refresh a specific feedback surface. Include the root itself (a checkbox,
+/// for example), unlike the children-only observe(root_ref) drilldown.
+pub(super) fn read_feedback_subtree(
+    anchor: &super::CachedElementAnchor,
+    canvas: RectPx,
+    ct: &CancellationToken,
+) -> Option<UiaWalkOutcome> {
+    let (root, _) = refresh_anchor(anchor, false).ok()?;
+    with_worker_uia_suite(|_, caches, walker| {
+        let mut state = WalkBudgetState::new(ObserveMode::Skeleton, false, Some(canvas));
+        let mut nodes = Vec::new();
+        walk_subtree_recursive(
+            walker, caches, &root, false, None, 1, 0, false, false, &mut state, ct, &mut nodes,
+        )?;
+        Ok(UiaWalkOutcome {
+            nodes,
+            folded_containers: state.folded_containers,
+            folded_items_total: state.folded_items_total,
+            total_nodes_capped: state.total_nodes_capped,
+        })
+    })
+    .ok()
+    .filter(|out| !out.nodes.is_empty())
 }
 
 fn fetch_cached_children_batch(
@@ -786,28 +860,35 @@ fn extract_text_pattern_viewport_preview(tp: &UITextPattern, max_chars: usize) -
 
     if let Ok(ranges) = tp.get_visible_ranges() {
         if !ranges.is_empty() {
-            let more_above = match (&doc_range, ranges.first()) {
-                (Some(doc), Some(first)) => first
-                    .compare_endpoints(
-                        TextPatternRangeEndpoint::Start,
-                        doc,
-                        TextPatternRangeEndpoint::Start,
-                    )
-                    .map(|cmp| cmp > 0)
-                    .unwrap_or(false),
-                _ => false,
-            };
-            let more_below = match (&doc_range, ranges.last()) {
-                (Some(doc), Some(last)) => last
-                    .compare_endpoints(
-                        TextPatternRangeEndpoint::End,
-                        doc,
-                        TextPatternRangeEndpoint::End,
-                    )
-                    .map(|cmp| cmp < 0)
-                    .unwrap_or(false),
-                _ => false,
-            };
+            // Static labels usually expose exactly one complete range. One
+            // comparison suffices for both endpoints without losing clipped
+            // viewport indicators, selected text or distinct text values.
+            let complete = matches!((&doc_range, ranges.as_slice()), (Some(doc), [only])
+                if only.compare(doc).unwrap_or(false));
+            let more_above = !complete
+                && match (&doc_range, ranges.first()) {
+                    (Some(doc), Some(first)) => first
+                        .compare_endpoints(
+                            TextPatternRangeEndpoint::Start,
+                            doc,
+                            TextPatternRangeEndpoint::Start,
+                        )
+                        .map(|cmp| cmp > 0)
+                        .unwrap_or(false),
+                    _ => false,
+                };
+            let more_below = !complete
+                && match (&doc_range, ranges.last()) {
+                    (Some(doc), Some(last)) => last
+                        .compare_endpoints(
+                            TextPatternRangeEndpoint::End,
+                            doc,
+                            TextPatternRangeEndpoint::End,
+                        )
+                        .map(|cmp| cmp < 0)
+                        .unwrap_or(false),
+                    _ => false,
+                };
 
             let mut collected = String::new();
             let mut collected_chars = 0usize;
@@ -972,12 +1053,19 @@ fn inspect_node_candidate(
             raw_value = Some("[REDACTED_PASSWORD]".to_string());
         }
     } else if let Some(ref tp) = cached_text_pattern {
+        let read_started = Instant::now();
         let viewport_budget = if mode == ObserveMode::Full {
             MAX_VIEWPORT_TEXT_FULL_CHARS
         } else {
             MAX_VIEWPORT_TEXT_SKELETON_CHARS
         };
-        match extract_text_pattern_viewport_preview(tp, viewport_budget) {
+        let preview = extract_text_pattern_viewport_preview(tp, viewport_budget);
+        tracing::trace!(
+            role,
+            elapsed_us = read_started.elapsed().as_micros() as u64,
+            "desktop.text"
+        );
+        match preview {
             Some(preview) => {
                 if !preview.trim().is_empty() {
                     raw_value = Some(preview);
@@ -1172,45 +1260,65 @@ fn is_ambiguous_com_timeout(err: &uiautomation::Error) -> bool {
 
 /// Validates that a cached UIA element is still enabled, retains its control role, and has not
 /// drifted substantially when visible on screen (`ERR_STALE_REF` if disabled/destroyed/mutated or shifted > 24px).
-pub fn verify_live_element_freshness(
-    el: &UIElement,
-    expected_bounds: RectPx,
-    expected_role: &str,
+pub fn refresh_anchor(
+    anchor: &super::CachedElementAnchor,
     allow_minimized: bool,
-) -> Result<(), SidecarErrorCode> {
-    let enabled = el.is_enabled().map_err(|_| SidecarErrorCode::ErrStaleRef)?;
-    if !enabled {
-        return Err(SidecarErrorCode::ErrStaleRef);
+) -> Result<(UIElement, RectPx), SidecarErrorCode> {
+    let stale = SidecarErrorCode::ErrStaleRef;
+    let old = anchor.live_uia.as_ref().ok_or(stale)?;
+    // Refresh a single UIA element, including its identity, in one provider call. The
+    // cached raw Name can differ from the displayed name (help text / child promotion).
+    let fresh = with_worker_uia_suite(|_, caches, _| {
+        old.build_updated_cache(&caches.element_only)
+            .map_err(|_| stale)
+    })?;
+    let (role, _) = classify_control_type(fresh.get_cached_control_type().map_err(|_| stale)?);
+    if !fresh.is_cached_enabled().unwrap_or(false)
+        || role != anchor.role
+        || fresh.is_cached_password().unwrap_or(anchor.secure) != anchor.secure
+        || !identity_matches(
+            old.get_cached_automation_id().ok(),
+            fresh.get_cached_automation_id().ok(),
+        )
+        || !identity_matches(old.get_cached_name().ok(), fresh.get_cached_name().ok())
+    {
+        return Err(stale);
     }
-    if !expected_role.is_empty() && expected_role != "ocr_text" {
-        let live_ct = el
-            .get_control_type()
-            .map_err(|_| SidecarErrorCode::ErrStaleRef)?;
-        let (live_role, _) = classify_control_type(live_ct);
-        if live_role != expected_role {
-            return Err(SidecarErrorCode::ErrStaleRef);
-        }
-    }
+    let mut bounds = anchor.bounds_abs;
     if !allow_minimized {
-        if let Ok(rect) = el.get_bounding_rectangle() {
-            let live = RectPx {
-                left: rect.get_left(),
-                top: rect.get_top(),
-                right: rect.get_right(),
-                bottom: rect.get_bottom(),
-            };
-            if !live.is_empty() && !expected_bounds.is_empty() {
-                let exp_cx = (expected_bounds.left + expected_bounds.right) / 2;
-                let exp_cy = (expected_bounds.top + expected_bounds.bottom) / 2;
-                let cur_cx = (live.left + live.right) / 2;
-                let cur_cy = (live.top + live.bottom) / 2;
-                if (exp_cx - cur_cx).abs() > 24 || (exp_cy - cur_cy).abs() > 24 {
-                    return Err(SidecarErrorCode::ErrStaleRef);
-                }
-            }
+        let r = fresh.get_cached_bounding_rectangle().map_err(|_| stale)?;
+        let live = RectPx {
+            left: r.get_left(),
+            top: r.get_top(),
+            right: r.get_right(),
+            bottom: r.get_bottom(),
+        };
+        if !bounds.is_empty()
+            && (live.is_empty()
+                || fresh.is_cached_offscreen().unwrap_or(false)
+                || ((bounds.left + bounds.right) / 2 - (live.left + live.right) / 2).abs() > 24
+                || ((bounds.top + bounds.bottom) / 2 - (live.top + live.bottom) / 2).abs() > 24)
+        {
+            return Err(stale);
         }
+        bounds = live;
     }
-    Ok(())
+    Ok((fresh, bounds))
+}
+
+fn identity_matches(previous: Option<String>, current: Option<String>) -> bool {
+    previous.is_none_or(|s| s.is_empty() || current.as_ref() == Some(&s))
+}
+
+#[test]
+fn recycled_control_with_same_role_and_bounds_must_retain_its_identity() {
+    let name = Some(String::from("Chat A"));
+    assert!(identity_matches(name.clone(), name.clone()));
+    assert!(!identity_matches(
+        name.clone(),
+        Some(String::from("Chat B"))
+    ));
+    assert!(!identity_matches(name, None));
 }
 
 pub fn try_l1_click(el: &UIElement) -> UiaPatternOutcome {
@@ -1277,6 +1385,39 @@ pub fn try_l1_click(el: &UIElement) -> UiaPatternOutcome {
         }
     }
 
+    // Chromium exposes aria-pressed buttons through Toggle. Legacy DoDefaultAction
+    // may acknowledge a click without dispatching it. A click is a single toggle,
+    // never an idempotent check with retries.
+    if let Ok(toggle) = el.get_pattern::<UITogglePattern>() {
+        let before = toggle.get_toggle_state().ok();
+        let result = toggle.toggle();
+        let verified = result.is_ok()
+            && before.is_some_and(|old| toggle.get_toggle_state().is_ok_and(|now| now != old));
+        return UiaPatternOutcome {
+            delivered: true,
+            delivery: if verified {
+                DeliveryState::DeliveredVerified
+            } else {
+                DeliveryState::DeliveredUnverified
+            },
+            retry: RetrySafety::Unsafe,
+            channel: Some(DeliveryChannel::Uia),
+            error_code: result.err().map(|err| {
+                if is_ambiguous_com_timeout(&err) {
+                    SidecarErrorCode::ErrAppUnresponsive
+                } else {
+                    SidecarErrorCode::ErrInternal
+                }
+            }),
+            detail: if verified {
+                "TogglePattern changed state."
+            } else {
+                "TogglePattern dispatched once; state change not confirmed."
+            }
+            .to_string(),
+        };
+    }
+
     if let Ok(leg) = el.get_pattern::<UILegacyIAccessiblePattern>() {
         if leg
             .get_default_action()
@@ -1336,10 +1477,16 @@ pub fn try_l1_set_value(el: &UIElement, text: &str, is_secure: bool) -> UiaPatte
         return match vp.set_value(text) {
             Ok(()) => UiaPatternOutcome {
                 delivered: true,
-                delivery: if is_secure {
-                    DeliveryState::DeliveredUnverified
-                } else {
+                delivery: if !is_secure
+                    && el.is_password().is_ok_and(|password| !password)
+                    && el
+                        .get_cached_control_type()
+                        .is_ok_and(|kind| kind != ControlType::Document)
+                    && vp.get_value().is_ok_and(|value| value == text)
+                {
                     DeliveryState::DeliveredVerified
+                } else {
+                    DeliveryState::DeliveredUnverified
                 },
                 retry: RetrySafety::Unsafe,
                 channel: Some(DeliveryChannel::Uia),
@@ -1377,7 +1524,11 @@ pub fn try_l1_set_value(el: &UIElement, text: &str, is_secure: bool) -> UiaPatte
                         return match rp.set_value(num) {
                             Ok(()) => UiaPatternOutcome {
                                 delivered: true,
-                                delivery: DeliveryState::DeliveredVerified,
+                                delivery: if rp.get_value().is_ok_and(|actual| actual == num) {
+                                    DeliveryState::DeliveredVerified
+                                } else {
+                                    DeliveryState::DeliveredUnverified
+                                },
                                 retry: RetrySafety::Unsafe,
                                 channel: Some(DeliveryChannel::Uia),
                                 error_code: None,
@@ -1783,6 +1934,93 @@ fn selector_role_matches(node_role: &str, query_role: &str) -> bool {
     role_matches_alias(node_role, query_role)
 }
 
+// Ask the provider for exact candidates before materializing every other
+// control, its patterns, and its viewport text. Indexed/fuzzy matches and
+// ambiguous surfaces still use the original ranked traversal below.
+fn find_unique_control(
+    hwnd: isize,
+    selector: &ActTargetSelector,
+    clip: Option<RectPx>,
+    ct: &CancellationToken,
+) -> Option<LiveTargetMatch> {
+    let name = selector
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let id = selector
+        .automation_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if selector.index.is_some() || (name.is_none() && id.is_none()) {
+        return None;
+    }
+    with_worker_uia_suite(|uia, caches, _| {
+        let unavailable = |_| SidecarErrorCode::ErrStaleRef;
+        let root = uia
+            .element_from_handle(Handle::from(hwnd))
+            .map_err(unavailable)?;
+        let mut condition = uia.get_control_view_condition().map_err(unavailable)?;
+        for (property, value) in [(UIProperty::AutomationId, id), (UIProperty::Name, name)] {
+            if let Some(value) = value {
+                let prop = uia
+                    .create_property_condition(
+                        property,
+                        value.into(),
+                        Some(PropertyConditionFlags::IgnoreCase),
+                    )
+                    .map_err(unavailable)?;
+                condition = uia
+                    .create_and_condition(condition, prop)
+                    .map_err(unavailable)?;
+            }
+        }
+        let matches = root
+            .find_all_build_cache(TreeScope::Descendants, &condition, &caches.element_only)
+            .map_err(unavailable)?;
+        let [candidate] = matches.as_slice() else {
+            return Ok(None);
+        };
+        if ct.is_cancelled()
+            || !candidate.is_cached_enabled().unwrap_or(false)
+            || candidate.is_cached_offscreen().unwrap_or(true)
+        {
+            return Ok(None);
+        }
+        let Some(found) = inspect_node_candidate(candidate, false, false, ObserveMode::Full, clip)
+        else {
+            return Ok(None);
+        };
+        let node = found.node;
+        if !node.is_interactive
+            || selector
+                .role
+                .as_ref()
+                .is_some_and(|r| !selector_role_matches(node.role, r))
+            || name.is_some_and(|s| node.raw_name.trim().to_lowercase() != s.to_lowercase())
+            || id.is_some_and(|s| node.automation_id.trim().to_lowercase() != s.to_lowercase())
+        {
+            return Ok(None);
+        }
+        Ok(Some(LiveTargetMatch::from(node)))
+    })
+    .ok()
+    .flatten()
+}
+
+impl From<UiaWalkNode> for LiveTargetMatch {
+    fn from(node: UiaWalkNode) -> Self {
+        Self {
+            role: node.role,
+            checked_state: node.checked_state,
+            bounds_abs: node.bounds_abs,
+            secure: node.password,
+            live_element: node.live_element,
+        }
+    }
+}
+
 /// Resolves a live UIA element across `root_hwnd` and its active owned popups/dialogs,
 /// waking immediately on target-process WinEvents (up to `wait_ms`, capped at `5000ms`) so newly
 /// opened menus/dialogs in `act.batch` are targeted in a single turn without blind polling delay.
@@ -1832,6 +2070,14 @@ pub fn find_live_element_by_selector(
         let vdesk = VirtualDesktopMetrics::query().rect();
         let clip = get_extended_frame_bounds(root_hwnd).map(|b| b.intersect(vdesk));
 
+        if popups.is_empty()
+            && is_window_pumping(root_hwnd, 300)
+            && let Some(found) = find_unique_control(root_hwnd, selector, clip, ct)
+        {
+            tracing::debug!("desktop.selector.exact");
+            return Ok(found);
+        }
+        tracing::debug!("desktop.selector.walk");
         if let Ok(outcome) =
             walk_window_and_popups(root_hwnd, &popups, ObserveMode::Full, None, clip, ct)
         {
@@ -1891,13 +2137,7 @@ pub fn find_live_element_by_selector(
 
             scored.sort_by_key(|(k, _)| *k);
             if let Some((_, chosen)) = scored.into_iter().nth(match_idx) {
-                return Ok(LiveTargetMatch {
-                    role: chosen.role,
-                    checked_state: chosen.checked_state,
-                    bounds_abs: chosen.bounds_abs,
-                    secure: chosen.password,
-                    live_element: chosen.live_element,
-                });
+                return Ok(chosen.into());
             }
         }
 

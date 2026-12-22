@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { model3dViewNames } from './model3dGeneration'
 import { createMediaReadParameters } from './mediaRead'
+import { createExtractKeyframesParameters, EXTRACT_KEYFRAMES_TOOL_NAME } from './extractKeyframes'
 import { DESKTOP_BUILTIN_TOOL_MODEL_DEFINITIONS as BUILTIN_TOOL_MODEL_DEFINITIONS } from './desktopBuiltinToolModelDefinitions'
 import {
   createExecCommandJsonSchema,
@@ -107,7 +108,7 @@ const DEDICATED_RUNTIME_TOOL_SCHEMA_DEFINITIONS = [
       operation: { type: 'string', enum: [...nativeImageOperations], description: 'Only for explicit Nano Banana 3 native operations. upscale requires sourceImages and 2K/4K/8K, no text or aspectRatio. layer_decomposition requires one source and layerCount. SVG + PNG, layers and multiple upscales deliver one ZIP. Extract and select raster files before reusing them. Check actual dimensions and partial delivery in the receipt. Omit operation for ordinary generation or edits.' },
       layerCount: { type: 'integer', minimum: 3, maximum: 6, description: 'Total raster layers including the background.' },
       prompt: { type: 'string', description: 'Required for ordinary generation, editing and svg_layering. Optional layer directions for layer_decomposition.' },
-      provider: { type: 'string', enum: [...MODALITY_PROVIDER_IDS], description: '"google" or "openai" when requested.' },
+      provider: { type: 'string', enum: [...MODALITY_PROVIDER_IDS], description: '"google", "openai" or "meta_muse" when requested.' },
       channelId: { type: 'string', description: 'Exact configured generation channel for this call, e.g. a local service. Omit provider when using channelId.' },
       model: { type: 'string', description: 'Exact image model ID for this call. Pair a local ID with its channelId.' },
       seed: { type: 'integer', description: 'Optional seed for a registered local image service.' },
@@ -120,7 +121,7 @@ const DEDICATED_RUNTIME_TOOL_SCHEMA_DEFINITIONS = [
       frameCount: { type: 'integer', ...GIF_FRAME_COUNT, description: 'Optional number of animation frames for GIF output only.' },
       frameDurationMs: { type: 'integer', ...GIF_FRAME_DURATION_MS, description: 'Optional milliseconds per GIF frame. OpenAI rounds to 10 ms.' },
       quality: { type: 'string', enum: [...OPENAI_IMAGE_QUALITY_VALUES], description: 'OpenAI quality.' },
-      size: { type: 'string', description: 'OpenAI pixel size (e.g. "1024x1024", "auto").' },
+      size: { type: 'string', description: 'OpenAI or Muse Image pixel size (e.g. "1024x1024", "auto").' },
       background: { type: 'string', enum: ['auto', 'transparent', 'opaque'], description: 'Background mode for OpenAI images and Gemini Nano Banana 3 ("auto", "transparent", or "opaque").' },
       aspectRatio: { type: 'string', enum: [...GEMINI_IMAGE_ASPECT_RATIO_VALUES], description: 'Gemini aspect ratio.' },
       imageSize: { type: 'string', enum: [...GEMINI_IMAGE_SIZE_VALUES], description: 'Gemini resolution. Omit for the model default, or use 1K, 2K, 4K, or 8K (8K is supported by gemini-nano-banana-3; 0.5K is only supported by gemini-3.1-flash-image).' },
@@ -150,11 +151,29 @@ const DEDICATED_RUNTIME_TOOL_SCHEMA_DEFINITIONS = [
       delivery: deliveryPreference(), title: { type: 'string' }, seed: { type: 'integer' }, fps: { type: 'number' },
       prompt: { type: 'string' }, negativePrompt: { type: 'string' }, provider: { type: 'string' }, channelId: { type: 'string' }, model: { type: 'string' },
       aspectRatio: { type: 'string' }, durationSec: { type: 'number' }, resolution: { type: 'string' }, generateAudio: { type: 'boolean' },
-      firstFramePath: { type: 'string', description: 'First frame. For all video inputs use workspace PNG, JPEG or WebP files or the path returned by generate_image with file_only.' },
+      firstFramePath: { type: 'string', description: 'First frame. For image inputs use workspace PNG, JPEG or WebP files or the path returned by generate_image with file_only.' },
+      referenceVideoPaths: { type: 'array', items: { type: 'string' }, description: 'Muse Video 2 only. Local MP4 or MOV clips at 24 fps. Refer to them as @Video1, @Video2, etc.' },
+      referenceAudioPaths: { type: 'array', items: { type: 'string' }, description: 'Muse Video 2 only. Local MP3, WAV, OGG, FLAC or M4A files, tagged @Audio1, @Audio2, etc.' },
+      previousVideoPath: { type: 'string', description: 'Muse Video 2 only. Continue a local MP4 or MOV clip from its last frame. Use "the previous video" in the prompt.' },
       lastFramePath: { type: 'string' }, referenceImagePaths: { type: 'array', items: { type: 'string' } }, saveToPath: { type: 'string' },
     },
   })),
+  defineDedicatedRuntimeToolSchema('live_watch', () => ({
+    type: 'object', additionalProperties: false, required: ['action'],
+    properties: {
+      action: { type: 'string', enum: ['start', 'status', 'stop'] },
+      mode: { type: 'string', enum: ['watch_condition', 'observe_clip'], description: 'Default watch_condition. Use observe_clip to sample for duration_seconds and return available observations and a frame, without saving a recording.' },
+      duration_seconds: { type: 'integer', minimum: 1, description: 'Required for observe_clip. Wait for the selected duration, starting with the first frame.' },
+      condition: { type: 'string', minLength: 1, description: 'Required to start. Describe the event to wait for or what the clip observation should focus on.' },
+      window_id: { type: 'string', description: 'For start choose exactly one window_id, monitor_id or tab_id.' },
+      monitor_id: { type: 'string', description: 'Previously shared monitor handle.' },
+      tab_id: { type: 'string', description: 'Browser tab owned by this session.' },
+      wait: { type: 'boolean', description: 'Default true. For watch_condition only, false returns watch_id immediately and sends the event to this session later.' },
+      audio: { type: 'string', enum: ['none', 'process', 'system_exclude_hbs'], description: 'Default none. Use loopback only for requested audio events.' },
+    },
+  })),
   defineDedicatedRuntimeToolSchema('media_read', createMediaReadParameters),
+  defineDedicatedRuntimeToolSchema(EXTRACT_KEYFRAMES_TOOL_NAME, createExtractKeyframesParameters),
   defineDedicatedRuntimeToolSchema(TRANSCRIBE_MEDIA_TOOL_NAME, () => ({
     type: 'object',
     properties: {

@@ -6,13 +6,15 @@ import {
 } from '@shared/contracts/modalityRouting'
 import { isChatCatalogModel, type DirectoryCapability, type DirectoryOrigin } from '@shared/providers/modelDirectory'
 import { isOfficialHunyuanEndpoint } from '@shared/providers/capabilities/hunyuan'
+import { isRetiringKimiModel } from '@shared/providers/capabilities/moonshotai'
+import { officialDualProtocolEndpoints } from '@shared/providers/openaiProtocol'
 import { isOfficialMetaEndpoint, isRetiredMetaModel } from '@shared/providers/capabilities/meta'
 import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
 import { isOfficialArkEndpoint } from '@shared/providers/capabilities/volcengine'
 import { isRetiringModel, type ProviderCatalogModel } from '@shared/providers/providerModelCatalog'
 import { isOfficialAnthropicMessagesBaseUrl, OFFICIAL_API_PROVIDER_PRESETS, resolveOfficialOpenAIEndpoint } from '@shared/providers/providerDefaults'
 import { parseModelShutdownDate } from './official-provider-model-catalog'
-import { buildCuratedBaselineForChannel, filterCapabilitiesForChannel } from './directory-modalities'
+import { buildCuratedBaselineForChannel, catalogOperation, filterCapabilitiesForChannel } from './directory-modalities'
 import type { ProviderModelCatalogSource } from './provider-model-catalog'
 
 export function sourceKey(provider: string, { config }: ProviderModelCatalogSource) {
@@ -49,7 +51,8 @@ export function channelFeatures(provider: string, baseUrl?: string) {
     supportsTextToSpeech: voice.supportsTextToSpeech, supportsLiveVoice: voice.supportsLiveVoice,
     supportsModel3dGeneration: provider === 'tencent_hunyuan' && isOfficialHunyuanEndpoint(baseUrl),
     // Protocol support is only a prerequisite. A callable video model is resolved separately.
-    supportsVideoGeneration: provider === 'volcengine' ? isOfficialArkEndpoint(baseUrl)
+    supportsVideoGeneration: provider === 'meta_muse' ? media.protocol === 'meta_official'
+      : provider === 'volcengine' ? isOfficialArkEndpoint(baseUrl)
       : vertex ? voice.protocol === 'google_vertex_native'
         : provider === 'google' ? voice.protocol === 'google_native'
           : Boolean(media.openAiBaseUrl && (provider === 'openai' || custom || isLoopbackProviderEndpoint(baseUrl))),
@@ -81,6 +84,7 @@ export function describeSource(provider: string, source: ProviderModelCatalogSou
   const openai = direct && provider === 'openai' && resolveOfficialOpenAIEndpoint(config.baseUrl) !== undefined
   const ark = direct && provider === 'volcengine' && isOfficialArkEndpoint(config.baseUrl)
   const hy = direct && provider === 'tencent_hunyuan' && isOfficialHunyuanEndpoint(config.baseUrl)
+  const kimi = direct && provider === 'moonshotai' && officialDualProtocolEndpoints(provider, config.baseUrl)
   const meta = provider === 'meta_muse' && isOfficialMetaEndpoint(config.baseUrl)
   // Discovery already excludes Contributor IDs. Keep saved selections visible as removed.
   if (meta) {
@@ -99,10 +103,24 @@ export function describeSource(provider: string, source: ProviderModelCatalogSou
     const explicit = model.capabilities
     const types = new Set<DirectoryCapability>(explicit)
     const outputs = outputModalities?.map(kind => kind.toLowerCase())
-    if (!explicit && isChatCatalogModel(model) && (outputs ? outputs.includes('text') : !isNonChatGeminiCatalogModelId(id))) types.add('chat')
+    const declared: Partial<Record<DirectoryCapability, boolean>> = {}
+    if (!config.adapterIdentity) {
+      const hint = catalogOperation(model.catalogHints?.type)
+      if (hint && !explicit && !model.declaredOperations && !supportedGenerationMethods?.length) declared[hint] = true
+      for (const method of supportedGenerationMethods ?? []) {
+        const kind = catalogOperation(method)
+        if (kind) declared[kind] = true
+      }
+      Object.assign(declared, model.declaredOperations)
+    }
+    if (declared['image-edit']) declared.image ??= true
+    const declaredMedia = Object.entries(declared).some(([kind, supported]) => supported && kind !== 'chat')
+    const generatesText = supportedGenerationMethods?.includes('generateContent') && outputs?.includes('text')
+    if (declared.chat || !explicit && (!declaredMedia || generatesText) && isChatCatalogModel(model)
+      && (outputs ? outputs.includes('text') : !isNonChatGeminiCatalogModelId(id))) types.add('chat')
     const media = new Set<ModalityCapabilityKind>(baseline.get(id)?.capabilities)
     if (!config.adapterIdentity) {
-      for (const kind of classifyModalityModelCapabilities({ id, inputModalities, outputModalities, supportedGenerationMethods,
+      for (const kind of classifyModalityModelCapabilities({ id, inputModalities, outputModalities, supportedGenerationMethods, declared,
         isRelay: flags.isRelay, providerHint: provider })) media.add(kind)
     }
     for (const kind of types) if (mediaKind(kind)) { media.add(kind); types.delete(kind) }
@@ -110,10 +128,12 @@ export function describeSource(provider: string, source: ProviderModelCatalogSou
     types.delete('stt-stream')
     if (canSupplyMedia) {
       for (const kind of filterCapabilitiesForChannel(provider, [...media], id, flags)) types.add(kind)
-      if (types.has('image') && flags.supportsImageEdit && (baseline.has(id) || explicit?.includes('image-edit')
+      if (types.has('image') && declared.image !== false && flags.supportsImageEdit && (declared['image-edit'] || baseline.has(id) || explicit?.includes('image-edit')
         || inputModalities?.includes('image') || supportedGenerationMethods?.includes('editImage'))) types.add('image-edit')
-      if (flags.supportsStreamingStt && types.has('stt') && /transcribe-live|realtime/iu.test(id)) types.add('stt-stream')
+      if (flags.supportsStreamingStt && types.has('stt') && declared.stt !== false && /transcribe-live|realtime/iu.test(id)) types.add('stt-stream')
     }
+    for (const kind of types) if (declared[kind] === false) types.delete(kind)
+    if (outputs?.length && !outputs.includes('text') && !config.adapterIdentity) types.delete('chat')
     // Transcription output is text, even when the model cannot take a chat turn.
     if ((provider === 'google-vertex' || provider === 'google') && isGeminiTranscribe1Model(id)) types.delete('chat')
     if (types.has('chat') && inputModalities?.includes('image')) types.add('vision')
@@ -129,14 +149,15 @@ export function describeSource(provider: string, source: ProviderModelCatalogSou
     const protocol = (protocols && Object.hasOwn(protocols, id) ? protocols[id] : undefined)
       ?? config.capabilityRoute?.openaiProtocol ?? config.productRoute ?? provider
     // Re-evaluate cached dates on each read, even when model discovery is offline.
-    const lifecycle = meta && isRetiredMetaModel(id) ? 'retired' : claude || hy ? model.lifecycle : undefined
+    const lifecycle = meta && isRetiredMetaModel(id) ? 'retired'
+      : kimi && isRetiringKimiModel(id) ? 'deprecated' : claude || hy ? model.lifecycle : undefined
     const shutdownDate = openai || lifecycle === 'deprecated' || lifecycle === 'retired'
       ? parseModelShutdownDate(model.shutdownDate) : undefined
     // Claude may revise an overdue retirement. Only its lifecycle confirms retirement.
     const expired = lifecycle === 'retired' || (openai && shutdownDate && Date.parse(shutdownDate) <= now)
     const status = expired ? 'removed' : stale ? 'stale' : 'current'
     // Endpoint support alone never makes a media-only ID a chat model.
-    if (!outputs?.includes('text') && !explicit?.includes('chat') && (types.has('video') || types.has('live')
+    if (!declared.chat && !outputs?.includes('text') && !explicit?.includes('chat') && (types.has('video') || types.has('live')
       || types.has('tts') || types.has('stt') && /transcribe|whisper|asr/iu.test(id))) types.delete('chat')
     if (isHunyuan3dModel(provider, id)) {
       types.clear()
@@ -144,7 +165,7 @@ export function describeSource(provider: string, source: ProviderModelCatalogSou
     }
     const capabilities = expired ? [] : [...types]
     const evidence: DirectoryOrigin['evidence'] = config.adapterIdentity ? 'declaration' : model.catalogSource ? 'reference'
-      : inputModalities || outputModalities || supportedGenerationMethods ? 'metadata' : 'inferred'
+      : inputModalities || outputModalities || supportedGenerationMethods || model.declaredOperations || explicit?.length ? 'metadata' : 'inferred'
     const origins: DirectoryOrigin[] = [{ scope, status, updatedAt, protocol, capabilities, evidence,
       ...(reason ? { reason } : {}), ...(model.modelVersion && { version: model.modelVersion }) }]
     if (tool?.observedAt && tool.structuredToolsAvailability === 'available') {
@@ -203,6 +224,10 @@ export function mergeDirectoryRows(target: Map<string, ProviderCatalogModel>, ro
       if (previous[field] !== entry[field]) delete merged[field]
     }
     if (JSON.stringify(previous.catalogHints) !== JSON.stringify(entry.catalogHints)) delete merged.catalogHints
+    if (JSON.stringify(previous.declaredOperations) !== JSON.stringify(entry.declaredOperations)) delete merged.declaredOperations
+    if (previous.supportedGenerationMethods || entry.supportedGenerationMethods) {
+      merged.supportedGenerationMethods = previous.supportedGenerationMethods?.filter(method => entry.supportedGenerationMethods?.includes(method))
+    }
     const a = previous.reasoningCapability
     const b = entry.reasoningCapability
     if (JSON.stringify(a) !== JSON.stringify(b)) {

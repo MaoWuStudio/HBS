@@ -34,6 +34,7 @@ export function modelDependencies(provider: string, candidates: Map<string, stri
     config.imageGenerationSettings, config.videoGenerationSettings, config.model3dGenerationSettings]) {
     if (!option || !option.execution || option.execution === 'off' || option.execution === 'auto') continue
     const channel = option.channelId ?? option.execution
+    if ('videoModel' in option) add('route', option.videoModel, channel)
     add('route', 'model' in option ? option.model : channel === 'google' || channel === 'google-vertex'
       ? 'googleModel' in option && option.googleModel : 'openaiModel' in option && option.openaiModel, channel)
   }

@@ -7,6 +7,8 @@ vi.mock('electron', async () => {
 })
 
 import { GoogleFunctionCallStream } from '@hongbaoshu/ai'
+import { recordGeminiCacheReceipt } from './cache-receipt'
+import * as journal from '../../harness/runtime-events/diagnostic-journal'
 import {
   createHarnessCore,
   decodeHarnessSessionSnapshot,
@@ -176,6 +178,67 @@ defineHarnessModelContractTests({
 })
 
 describe('Google GenerateContent streaming, usage, and progress', () => {
+  it('retains the partial cache read once when a consumer interrupts generation', async () => {
+    const report = vi.spyOn(journal, 'recordDiagnostic').mockImplementation(() => {})
+    try {
+      const provider = generateContentFixture(googleConfig({ model: 'gemini-4-carbon' }), async () => createSseResponse([
+        { candidates: [{ content: { role: 'model', parts: [{ text: 'partial' }] } }],
+          usageMetadata: { promptTokenCount: 101, cachedContentTokenCount: 90 } },
+        { candidates: [{ finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 202 } },
+      ]))
+      for await (const event of provider.harnessModel.stream(geminiPrompt())) {
+        if (event.type === 'text_delta') break
+      }
+      expect(report.mock.calls.filter(([v]) => v.kind === 'response_receipt')).toEqual([[expect.objectContaining({
+        responseStatus: 'incomplete', cacheRead: 90, cacheInput: 101, cacheWriteEvidence: 'missing',
+      })]])
+    } finally { report.mockRestore() }
+  })
+  it('uses the published Gemini 4 schedule, keeping raw writes and reads separate from unknown input', () => {
+    const record = vi.fn()
+    const send = (startedAt: number, writesDisabled: boolean, cacheWriteInputTokens?: number) =>
+      recordGeminiCacheReceipt(geminiPrompt(), googleConfig(), 'gemini-4-carbon', {
+        startedAt, writesDisabled, protocol: 'google-generate-content', mode: 'full', final: true,
+        usage: { inputTokens: 120, cachedInputTokens: 100, cacheWriteInputTokens },
+      }, record)
+    const change = Date.UTC(2027, 0, 12)
+    send(change - 1, false)
+    expect(record.mock.lastCall?.[0]).toMatchObject({ geminiWriteRate: 'base', cacheRead: 100, cacheWriteEvidence: 'missing' })
+    send(change, false)
+    expect(record.mock.lastCall?.[0]).toMatchObject({ geminiWriteRate: '1.25x', cacheWrite: undefined })
+    send(change, true)
+    expect(record.mock.lastCall?.[0]).toMatchObject({ geminiWriteRate: 'disabled', cacheRead: 100, cacheWrite: undefined })
+    for (const n of [0, 7]) {
+      send(change, false, n)
+      expect(record.mock.lastCall?.[0]).toMatchObject({ cacheWriteEvidence: 'reported', cacheWrite: n })
+    }
+    send(change, false, 21)
+    expect(record.mock.lastCall?.[0]).toMatchObject({ cacheWriteEvidence: 'invalid', cacheWrite: undefined })
+    for (const [config, model] of [[vertexConfig(), 'gemini-4-carbon'], [googleConfig(), 'gemini-3.5-flash'],
+      [googleConfig({ baseUrl: 'https://gateway.example' }), 'gemini-4-carbon']] as const) {
+      recordGeminiCacheReceipt(geminiPrompt(), config, model, {
+        startedAt: change, writesDisabled: false, protocol: 'google-generate-content', mode: 'full', final: true, usage: {},
+      }, record)
+    }
+    expect(record).toHaveBeenCalledTimes(6)
+  })
+
+  it('records one cache receipt for a streamed response with repeated usage, without changing the ledger', async () => {
+    const report = vi.spyOn(journal, 'recordDiagnostic').mockImplementation(() => {})
+    try {
+      const usageMetadata = { promptTokenCount: 100, cachedContentTokenCount: 90, candidatesTokenCount: 3 }
+      const provider = generateContentFixture(googleConfig({ model: 'gemini-4-carbon', geminiCacheWritesEnabled: false }),
+        async () => createSseResponse([
+          { candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] } }], usageMetadata },
+          { candidates: [{ finishReason: 'STOP' }], usageMetadata },
+        ]))
+      const events = await collectModelEvents(provider.harnessModel.stream(geminiPrompt()))
+      expect(events.filter(e => e.type === 'usage' && e.final)).toHaveLength(1)
+      expect(report.mock.calls.filter(([v]) => v.kind === 'response_receipt')).toEqual([[expect.objectContaining({
+        protocol: 'google-generate-content', geminiWriteMode: 'off', cacheRead: 90, cacheInput: 100, cacheWriteEvidence: 'missing',
+      })]])
+    } finally { report.mockRestore() }
+  })
   it.each([undefined, 0, 7])('retains Vertex streaming cache evidence without inferring missing counters (%s)', async (cached) => {
     const provider = generateContentFixture(vertexConfig('fixture', { apiKey: 'fixture-cloud-key' }), async () => createSseResponse([
       {

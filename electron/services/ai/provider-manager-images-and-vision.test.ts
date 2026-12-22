@@ -24,6 +24,8 @@ vi.mock('../providers/testing/provider-vcr-harness', async importOriginal => ({
 }))
 
 import type { ProviderConfig } from './types'
+import { OFFICIAL_API_PROVIDER_PRESETS } from '@shared/providers/providerDefaults'
+import { resolveComputerUseVisionBudget } from '../computer-use/vision-budget-adapter'
 import {
   estimateProviderImageTokens,
   type ProviderImageMediaResolution,
@@ -67,6 +69,33 @@ async function collectEvents(events: AsyncIterable<HarnessEvent>) {
 describe('estimateProviderImageTokens', () => {
   const AUTO_IMAGE = Object.freeze({ detail: 'auto' as const })
 
+  it('covers every API preset with one desktop policy and a traceable planning estimate', () => {
+    // Width/height are the actual 16:9 outputs after Windows grid snapping.
+    const cases = [
+      ['openai', 'gpt-6.3-astra', 1600, 896, 'original', 1680, 'provider_documented_rule'],
+      ['deepseek', 'deepseek-flash', 1280, 720, 'high', 578, 'provider_documented_rule'],
+      ['anthropic', 'claude-sonnet-5-6', 1568, 896, 'auto', 1792, 'provider_documented_rule'],
+      ['google', 'gemini-4-neon', 1920, 1080, 'original', 2240, 'provider_documented_rule'],
+      ['google-vertex', 'google/gemini-3-pro', 1920, 1080, 'original', 2240, 'provider_documented_rule'],
+      ['qwen', 'qwen4-max', 1280, 720, 'high', 882, 'provider_documented_rule'],
+      ['volcengine', 'doubao-seed-2-1-pro-260915', 1280, 720, 'high', 1280, 'provider_documented_rule'],
+      ['zhipuai', 'glm-5.4', 1344, 756, 'high', 1296, 'provider_client_estimate'],
+      ['xai', 'grok-4.5', 1280, 720, 'high', 765, 'provider_client_estimate'],
+      ['moonshotai', 'kimi-k3', 1280, 720, 'high', 2000, 'provider_client_estimate'],
+      ['tencent_hunyuan', 'hy4', 1280, 720, 'high', 1844, 'generic_fallback'],
+      ['minimax', 'MiniMax-M3.1-Flash', 1280, 720, 'high', 1844, 'generic_fallback'],
+      ['xiaomi_mimo', 'mimo-v2.6-pro', 1280, 720, 'high', 1844, 'generic_fallback'],
+      ['meta_muse', 'muse-spark-1.1', 1280, 720, 'high', 1844, 'generic_fallback'],
+    ] as const
+    expect(cases.map(([id]) => id).sort()).toEqual(OFFICIAL_API_PROVIDER_PRESETS.map(item => item.id).sort())
+    for (const [provider, model, width, height, detail, tokens, source] of cases) {
+      const { targetSizing } = resolveComputerUseVisionBudget({ provider, model })
+      expect(targetSizing, provider).toMatchObject({ max_long_edge: width, detail_hint: detail })
+      expect(estimateProviderImageTokens({ provider, model, image: { width, height, detail: targetSizing.detail_hint } }),
+        provider).toMatchObject({ tokens, source })
+    }
+  })
+
   it.each(['deepseek-flash', 'deepseek-v4-flash', ' DEEPSEEK-V4-FLASH-VISION-EXP '])('uses the Flash vision upper bound for %s', model => {
     expect(estimateProviderImageTokens({ provider: ' DeepSeek ', model, image: AUTO_IMAGE })).toEqual({
       tokens: 1024,
@@ -82,6 +111,54 @@ describe('estimateProviderImageTokens', () => {
       source: 'generic_fallback',
       confidence: 'heuristic',
     })
+  })
+
+  it.each([
+    [1024, 576, 366], [1280, 720, 578], [720, 1280, 591],
+    [1600, 900, 882], [1920, 1080, 968], [3840, 2160, 968],
+    [512, 512, 184],
+  ])('matches the Flash calculator at %d × %d without charging the full cap', (width, height, tokens) => {
+    for (const model of ['deepseek-flash', 'deepseek-v4.1-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp']) {
+      for (const detail of ['auto', 'high', 'original'] as const) {
+        expect(estimateProviderImageTokens({ provider: 'deepseek', model, image: { width, height, detail } }))
+          .toMatchObject({ tokens, confidence: 'approximate' })
+      }
+    }
+  })
+
+  it.each([
+    ['anthropic', 'claude-opus-4-6', 1075, 1520, 1551],
+    ['anthropic', 'claude-opus-4-7', 1075, 1520, 2145],
+    ['anthropic', 'claude-opus-4-6-20260501', 3840, 2160, 1560],
+    ['anthropic', 'claude-sonnet-5-6', 3840, 2160, 4784],
+    ['google-vertex', 'publishers/anthropic/models/claude-opus-5-6@default', 2048, 1152, 3108],
+    ['google-vertex', 'anthropic/claude-sonnet-4-6@20260205', 2000, 1500, 1564],
+    ['google-vertex', 'publishers/google/models/gemini-3.1-pro', 1024, 768, 2240],
+    ['google', 'models/gemini-3.8-flash', 1280, 720, 2240],
+    ['qwen', 'qwen4-max', 1280, 720, 882],
+    ['qwen', 'qwen4-plus', 1280, 752, 962],
+    ['qwen', 'qwen4-flash', 32, 32, 66],
+    ['qwen', 'qwen4-max', 8192, 8192, 16386],
+    ['qwen', 'qwen3.8-plus', 8192, 8192, 2502],
+    ['volcengine', 'doubao-seed-2-1-pro-260915', 1280, 960, 1280],
+    ['volcengine', 'doubao-seed-2.2-turbo', 3840, 2160, 1280],
+    ['tencent_hunyuan', 'hy-vision', 768, 768, 602],
+    ['tencent_hunyuan', 'hunyuan-vision', 1024, 1024, 1058],
+  ] as const)('uses model-specific geometry for %s / %s at %d × %d', (provider, model, width, height, tokens) => {
+    expect(estimateProviderImageTokens({ provider, model, image: { width, height, detail: 'original' } }))
+      .toMatchObject({ tokens, source: 'provider_documented_rule' })
+  })
+
+  it('uses low detail only where its meaning is documented and leaves other identities alone', () => {
+    const low = (provider: string, model: string) =>
+      estimateProviderImageTokens({ provider, model, image: { detail: 'low', width: 1280, height: 960 } })
+    expect(low('deepseek', 'deepseek-flash').tokens).toBe(184)
+    expect(low('volcengine', 'doubao-seed-2-0-pro').tokens).toBe(697)
+    expect(low('volcengine', 'doubao-seed-2-2-pro').tokens).toBe(300)
+    for (const [provider, model] of [
+      ['tencent_hunyuan', 'hy-vision'], ['tencent_hunyuan', 'deepseek-flash'], ['volcengine', 'ep-123'],
+      ['volcengine', 'doubao-seed-2-12-pro'], ['qwen', 'qwen40-max'], ['deepseek', 'deepseek-v4.1-flash-other'],
+    ] as const) expect(low(provider, model).source).toBe('generic_fallback')
   })
 
   it.each([
@@ -141,11 +218,11 @@ describe('estimateProviderImageTokens', () => {
     }).tokens).toBe(2_240)
   })
 
-  it('does not broaden Gemini rules to another provider or a non-Gemini-4 generation', () => {
+  it('does not broaden Gemini rules to another provider or an unrelated generation', () => {
     for (const input of [
       { provider: 'custom', model: 'gemini-4-hydrogen' },
       { provider: 'custom', model: 'gemini-4-argon' },
-      { provider: 'google', model: 'gemini-3.8-flash' },
+      { provider: 'google', model: 'gemini-30-flash' },
       { provider: 'google', model: 'gemini-40-argon' },
       { provider: 'google-vertex', model: 'google/gemini-40-argon' },
     ]) {
@@ -159,6 +236,9 @@ describe('estimateProviderImageTokens', () => {
 
   it.each([
     ['low', 1_024, 1_024, 308],
+    ['low', 3840, 2160, 173],
+    ['high', 4096, 512, 2458],
+    ['high', 2048, 2048, 3000],
     ['high', 1_600, 1_600, 3_000],
     ['original', 3_200, 3_200, 12_000],
     ['auto', 6_400, 4_800, 36_000],
@@ -197,22 +277,55 @@ describe('estimateProviderImageTokens', () => {
 
   it.each([
     ['low', 308],
-    ['high', 1_229],
-    ['original', 1_229],
-    ['auto', 1_229],
-  ] as const)('uses a standard-sized GPT-6 %s image when dimensions are absent or incomplete', (detail, tokens) => {
+    ['high', 3_000],
+    ['original', 36_000],
+    ['auto', 36_000],
+  ] as const)('uses the GPT-6 %s cap when dimensions are absent or incomplete', (detail, tokens) => {
     expect(estimateProviderImageTokens({
       provider: 'openai',
       model: 'gpt-6.1-terra',
       image: { detail, width: 640 },
     }).tokens).toBe(tokens)
+    expect(estimateProviderImageTokens({
+      provider: 'openai-codex',
+      model: 'gpt-6.3-astra',
+      image: { detail, data: 'AAAA' },
+    })).toMatchObject({ tokens, confidence: 'upper_bound' })
+  })
+
+  it('uses each model’s actual detail caps and keeps independent provider heuristics', () => {
+    const estimate = (provider: string, model: string) => estimateProviderImageTokens({
+      provider, model, image: { detail: 'original', width: NaN, height: 16 },
+    })
+    expect(estimate('openai', 'gpt-5.4').tokens).toBe(12_000)
+    expect(estimate('openai', 'gpt-5-nano').tokens).toBe(2_304)
+    expect(estimate('qwen', 'qwen3-vl')).toMatchObject({ tokens: 2562, confidence: 'upper_bound' })
+    expect(estimate('anthropic', 'claude-sonnet-4-6').tokens).toBe(1_568)
+    expect(estimate('anthropic', 'claude-sonnet-5-6').tokens).toBe(4_784)
+  })
+
+  it.each(['png', 'jpeg', 'gif', 'webp'] as const)('recovers legacy %s attachment size from inline bytes', async format => {
+    const bytes = await encodeFixture(
+      { create: { width: 97, height: 65, channels: 4, background: 'blue' } },
+      format === 'gif' ? { format, delay: [100] } : { format },
+    )
+    const model = { provider: 'openai', model: 'gpt-6.1-terra' }
+    const image = { data: bytes.toString('base64'), detail: 'original' as const }
+    expect(estimateProviderImageTokens({ ...model, image }).tokens).toBe(15)
+    expect(estimateProviderImageTokens({ ...model, image: { ...image, width: 1600, height: 896 } }).tokens).toBe(1_680)
+    expect(estimateProviderImageTokens({ ...model, image: { ...image, data: image.data.slice(0, 12) } }).tokens).toBe(36_000)
   })
 
   it.each([
     ['openai', 'gpt-4o', 1024, 1024, 765],
+    ['openai', 'gpt-4o', 512, 512, 255],
+    ['openai', 'gpt-4o', 4096, 512, 765],
+    ['google', 'gemini-2.5-pro', 384, 384, 258],
+    ['google-vertex', 'google/gemini-2.5-flash', 960, 540, 1548],
+    ['qwen', 'qwen3.5-plus', 32, 32, 66],
     ['openai', 'gpt-4.1-mini', 32, 32, 2],
     ['openai', 'gpt-5.1', 1024, 1024, 630],
-    ['qwen', 'qwen2.5-vl', 280, 280, 100],
+    ['qwen', 'qwen2.5-vl', 280, 280, 102],
   ] as const)('estimates %s %s from known dimensions', (provider, model, width, height, tokens) => {
     expect(estimateProviderImageTokens({ provider, model, image: { width, height } }).tokens).toBe(tokens)
   })
@@ -230,7 +343,7 @@ describe('estimateProviderImageTokens', () => {
     }
   })
 
-  it('uses planning heuristics for xAI/Kimi and documented rules for GPT-6 mini, Claude, and GLM', () => {
+  it('distinguishes client estimates for xAI, Kimi and GLM from official GPT and Claude rules', () => {
     expect(estimateProviderImageTokens({ provider: ' XAI ', model: ' Grok-4.5 ', image: AUTO_IMAGE })).toEqual({
       tokens: 765,
       source: 'provider_client_estimate',
@@ -255,7 +368,7 @@ describe('estimateProviderImageTokens', () => {
       model: 'claude-sonnet-4-6',
       image: { detail: 'auto', width: 1_568, height: 896 },
     })).toEqual({
-      tokens: Math.ceil((1_568 * 896) / 750),
+      tokens: 1_560,
       source: 'provider_documented_rule',
       confidence: 'approximate',
     })
@@ -265,8 +378,8 @@ describe('estimateProviderImageTokens', () => {
       image: { detail: 'high', width: 1_344, height: 756 },
     })).toEqual({
       tokens: 48 * 27,
-      source: 'provider_documented_rule',
-      confidence: 'upper_bound',
+      source: 'provider_client_estimate',
+      confidence: 'heuristic',
     })
   })
 
@@ -467,6 +580,34 @@ describe('image adaptation at the pinned model lease', () => {
     const data = await encodeFixture({ create: { width, height, channels: 4, background: 'blue' } })
     return { type: 'image' as const, source: { type: 'base64' as const, mediaType: 'image/png', data: data.toString('base64') } }
   }
+
+  it.each(['google', 'openai'] as const)('strips trailing bytes only on the %s send copy, including original images', async provider => {
+    const create = { width: 22, height: 16, channels: 3 as const, background: 'blue' }
+    const jpeg = await encodeFixture({ create }, { format: 'jpeg' })
+    const png = await encodeFixture({ create })
+    const attached = (bytes: Buffer) => Buffer.concat([bytes, Buffer.alloc(1_604, 123)]).toString('base64')
+    const originals = [attached(jpeg), attached(png)]
+    const calls: HarnessModelRequest[] = []
+    const lease = prepareHarnessModelLeaseImages({
+      model: { async *stream(request) { calls.push(request); yield { type: 'done' } } }, release() {},
+    }, createTestProviderConfig({ provider }), boundary)
+    const request = createTestHarnessModelRequest({
+      sessionId: boundary.sessionId, modelId: 'vision', turnId: 'attachments',
+      messages: [{ role: 'user', content: [
+        { type: 'image', detail: 'original', source: { type: 'base64', mediaType: 'image/jpeg', data: originals[0]! } },
+        { type: 'image', detail: 'high', source: { type: 'base64', mediaType: 'image/png', data: originals[1]! } },
+      ] }],
+    })
+    const images = (input: HarnessModelRequest) => input.messages[0]!.content.flatMap(part =>
+      part.type === 'image' && part.source.type === 'base64' ? [part.source.data] : [])
+    try {
+      for (let i = 0; i < 2; i++) {
+        for await (const event of lease.model!.stream(request)) expect(event.type).toBe('done')
+        expect(images(calls[i]!)).toEqual([jpeg.toString('base64'), png.toString('base64')])
+        expect(images(request)).toEqual(originals)
+      }
+    } finally { lease.release() }
+  })
 
   it('keeps only receipts for prior tool images on replay without changing the original or active observations', async () => {
     const image = await picture()
@@ -876,7 +1017,9 @@ describe('image adaptation at the pinned model lease', () => {
     }))
     const lease = scope.wrap({ model: { async *stream() { yield { type: 'done' } } }, release() {} }, createTestProviderConfig({ ...config, baseUrl: 'https://api.x.ai' }), boundary)
     try {
-      for (const data of ['AAAA', 'BBBB', 'BBBB', 'AAAA']) {
+      const first = (await picture(10, 10)).source.data
+      const second = (await picture(12, 10)).source.data
+      for (const data of [first, second, second, first]) {
         const events = []
         for await (const event of lease.model!.stream(createTestHarnessModelRequest({
           sessionId: boundary.sessionId,

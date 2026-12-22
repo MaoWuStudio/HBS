@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import type { MediaCapturePreferences } from '@shared/settings/mediaCapture'
 
 import type * as Electron from 'electron'
 import type { PreloadBridgeContext } from './preload-ipc-cache'
@@ -44,8 +45,8 @@ export function createSystemPreloadApi({ ipcRenderer }: PreloadBridgeContext) {
       ipcRenderer.invoke(DIAGNOSTIC_CHANNELS.renderer, fault),
     getNotificationSettings: (): Promise<WorkbenchNotificationSettings> => ipcRenderer.invoke(WORKBENCH_NOTIFICATION_SETTINGS_CHANNEL),
     updateNotificationSettings: (patch: WorkbenchNotificationPreferencesPatch): Promise<WorkbenchNotificationSettings> => ipcRenderer.invoke(WORKBENCH_NOTIFICATION_UPDATE_CHANNEL, patch),
-    onNotificationOpenSession: (callback: (value: { sessionId: string }) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, value: { sessionId: string }) => callback(value)
+    onNotificationOpenSession: (callback: (value: { sessionId: string; pluginId?: string; appId?: string }) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, value: { sessionId: string; pluginId?: string; appId?: string }) => callback(value)
     ipcRenderer.on(WORKBENCH_NOTIFICATION_OPEN_CHANNEL, handler)
     return () => ipcRenderer.removeListener(WORKBENCH_NOTIFICATION_OPEN_CHANNEL, handler)
   },
@@ -148,6 +149,9 @@ export function createSystemPreloadApi({ ipcRenderer }: PreloadBridgeContext) {
     ipcRenderer.invoke('config:system-languages:get'),
     setLocalePreference: (localePreference: LocalePreference): Promise<LocalePreference> =>
     ipcRenderer.invoke('config:locale-preference:set', localePreference),
+    getMediaCaptureSettings: (): Promise<MediaCapturePreferences> => ipcRenderer.invoke('config:media-capture:get'),
+    setMediaCaptureSettings: (updates: Partial<MediaCapturePreferences>): Promise<MediaCapturePreferences> =>
+      ipcRenderer.invoke('config:media-capture:set', updates),
     getArchiveSettings: (): Promise<ArchiveSettingsDto> =>
     ipcRenderer.invoke('config:archive-settings:get'),
     setArchiveSettings: (payload: ArchiveSettingsUpdatePayload): Promise<ArchiveSettingsDto> =>

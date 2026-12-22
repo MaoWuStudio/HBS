@@ -15,7 +15,7 @@ import {
 } from '@hongbaoshu/harness-core'
 import { isOfficialOpenAIAPIRoute } from '../openai-responses/model-policy'
 import { resolveProviderStreamIdleTimeoutMs } from '../../../../shared/providers/provider-stream-idle-timeout'
-import { hasProviderRequestManifestObserver } from '../protocol/provider-request-manifest-observer'
+import { observeServiceTier, hasProviderRequestManifestObserver } from '../protocol/provider-request-manifest-observer'
 import { readChatCompletionError } from '@shared/providers/openai-compatible/openai-compatible-provider-turn'
 import { ChatCompletionDecoder } from '@hongbaoshu/ai'
 import { createChatCompletionStreamNormalizer } from '../../../../shared/providers/openai-compatible/openai-compatible-google-stream'
@@ -98,6 +98,8 @@ export function createOpenAICompatibleHarnessModel(
         let localInput: ReturnType<typeof beginGoogleRateRequest>
         const observeRates = responseRateObserver(rateScope)
         let responseHeaders: Headers | undefined
+        // The provider's fetch wrapper observes the authorized HTTP send and
+        // response bytes. SDK dispatch and decoded chunks are not extra sends.
         const completion = await createOpenAICompatibleHarnessCompletion(
           client,
           wireRequest,
@@ -113,13 +115,18 @@ export function createOpenAICompatibleHarnessModel(
             adaptUnsupportedFields: !isOfficialOpenAIAPIRoute(config),
             explicitReasoning: request.reasoning !== undefined,
             ...(hasProviderRequestManifestObserver(request.cacheHint) ? {
-              onRequestPrepared: prepared => publishOpenAICompatibleRequestManifest(prepared, request.cacheHint, config),
+              onRequestPrepared: prepared => {
+                observeServiceTier(request.cacheHint, 'wire', prepared)
+                publishOpenAICompatibleRequestManifest(prepared, request.cacheHint, config)
+              },
             } : {}),
             onRateHeaders: (headers, status) => {
               responseHeaders = headers
               observeRates(headers, status)
             },
-            onRequestSent: isGoogleCompatible ? () => { localInput = beginGoogleRateRequest(rateScope) } : undefined,
+            onRequestSent: () => {
+              if (isGoogleCompatible) localInput = beginGoogleRateRequest(rateScope)
+            },
             onHttpRequestId: id => { providerHttpRequestId = id },
           },
           {
@@ -168,6 +175,7 @@ export function createOpenAICompatibleHarnessModel(
           ? new DeepSeekHostedSearchObserver('deepseek', hostedSearchDeclared)
           : undefined
         function* observePayload(payload: unknown, streaming: boolean): Generator<HarnessModelEvent> {
+          observeServiceTier(request.cacheHint, 'receipt', payload)
           if (deepSeekHostedSearch) {
             nativeUsageObservation = nativeDeepSeekUsage(payload) ?? nativeUsageObservation
             yield* deepSeekHostedSearch.observePayload(payload, streaming)

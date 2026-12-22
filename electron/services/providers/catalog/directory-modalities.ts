@@ -19,6 +19,47 @@ import {
   type DiscoveredModalityModelDto,
   type ModalityCapabilityKind,
 } from '@shared/contracts/modalityRouting'
+import { META_MEDIA } from '@shared/providers/capabilities/meta'
+import type { DirectoryCapability } from '@shared/providers/modelDirectory'
+
+// Operation identifiers only. Never use catalog-supplied addresses as destinations.
+export function catalogOperation(value: unknown): DirectoryCapability | undefined {
+  if (typeof value !== 'string') return
+  switch (value.trim().toLowerCase().replace(/^\/?(?:v1\/)?/u, '').replace(/[-_]/gu, '')) {
+    case 'chat': case 'chat/completions': case 'chatcompletions': return 'chat'
+    case 'live': case 'realtimevoice': case 'bidigeneratecontent': return 'live'
+    case 'stt': case 'asr': case 'speechtotext': case 'transcription': case 'audio/transcriptions': return 'stt'
+    case 'tts': case 'texttospeech': case 'synthesizespeech': case 'audio/speech': return 'tts'
+    case 'image': case 'imagegeneration': case 'generateimage': case 'images/generations': return 'image'
+    case 'imageedit': case 'editimage': case 'images/edits': return 'image-edit'
+    case 'video': case 'videogeneration': case 'generatevideo': return 'video'
+  }
+}
+
+export function readDeclaredOperations(raw: Record<string, unknown>, inputs?: readonly string[], outputs?: readonly string[]) {
+  const result: Partial<Record<DirectoryCapability, boolean>> = {}
+  const add = (value: unknown, supported: boolean) => {
+    // Responses also hosts media-only models. Its URL alone says nothing about text output.
+    if (typeof value === 'string' && /^\/?(?:v1\/)?responses$/iu.test(value.trim()) && outputs?.includes('text')) value = 'chat'
+    // The realtime endpoint also serves dedicated transcription models.
+    if (typeof value === 'string' && /^\/?(?:v1\/)?realtime$/iu.test(value.trim())
+      && inputs?.includes('audio') && outputs?.includes('audio')) value = 'live'
+    const kind = catalogOperation(value)
+    if (kind && result[kind] !== false) result[kind] = supported
+  }
+  add(raw.model_type ?? raw.modelType ?? raw.type, true)
+  for (const list of [raw.supported_endpoints, raw.supportedEndpoints, raw.capabilities]) {
+    if (Array.isArray(list)) for (const item of list) add(item, true)
+  }
+  const fields = raw.capabilities
+  if (fields && typeof fields === 'object' && !Array.isArray(fields)) {
+    for (const [key, value] of Object.entries(fields)) {
+      const flag: unknown = value && typeof value === 'object' && 'supported' in value ? value.supported : value
+      if (typeof flag === 'boolean') add(key, flag)
+    }
+  }
+  return Object.keys(result).length ? result : undefined
+}
 
 export function buildCuratedBaselineForChannel(
   channelId: string,
@@ -26,6 +67,7 @@ export function buildCuratedBaselineForChannel(
 ): DiscoveredModalityModelDto[] {
   if (channelId === 'tencent_hunyuan') return HUNYUAN_3D_MODELS.map(item => ({ ...item, capabilities: ['model3d'] }))
   if (isRelay) return []
+  if (channelId === 'meta_muse') return META_MEDIA.map(({ id, label, kind }) => ({ id, label, capabilities: [kind], curated: true }))
   if (channelId === 'google-vertex' || channelId === 'google') {
     const byId = new Map<string, { label: string; note?: string | undefined; caps: Set<ModalityCapabilityKind> }>()
     const add = (id: string, label: string, note: string, cap: ModalityCapabilityKind) => {

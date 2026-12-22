@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { FollowUpService } from './follow-up'
+import { windowsVersionInstallation } from '../config/windows-version-update'
 import { identity, inactive } from './follow-up-records'
 import { startDiscovery, refreshDiscovery, forgetDiscoveryMatter, discoveryRequest, allowsDiscoveryCollaboration } from './discovery'
 import { collaborationExcerpt, collaborationSessions } from '../harness/sessions/session-collaboration-service'
@@ -15,14 +16,16 @@ import { routineObservations } from './routine-observations'
 import { abortRoutineJobs,drainInspection,stopInspections } from './routine-execution'
 import { taskAuthority,allowedTaskTools,assertTaskRead } from './task-authority'
 import { emailConnection,redactWorkValue } from '../connections/account-oauth'
-import { readGithubWorkToken,readStoredEmailAccount,readStoredGithubAccount } from './secretary-work-accounts'
+import { PRIMARY_EMAIL_ACCOUNT_ID, readEmailWorkPassword, readGithubWorkToken, readStoredEmailAccounts, readStoredGithubAccount } from './secretary-work-accounts'
+import { readActiveBrowserSiteConnections, resolveEmailProvider, setupSecretaryBrowserSite, browserSites as secretaryBrowserSites } from './secretary-sites'
+import { currentServiceConfigurationService } from '../config/service-configuration'
 import { readExtensionEvent, proposeExtensionAction, decideExtensionProposal } from './secretary-extension-events'
 import { collaborationWorkspaces, secretaryRepositoryHint } from '../harness/sessions/session-collaboration-workspaces'
 import { resolveMainHbsSessionWorkspaceBinding } from '../tools/permissions/session-workspace-root-selection'
 import { listRendererSessionIndexByIds } from '../persistence/session-index-read-model'
 import { changeSessionLifecycle, deleteScopedSessions } from '../session-operations/scoped-session-lifecycle'
 import { listSecretaryLifecycle, installSecretarySessionCleanup, detachMissingRoutineRoles } from './secretary-session-lifecycle'
-import { DEFAULT_SECRETARY_DREAM_PROMPT, chiefDefaultTools, roleConfig } from './secretary-store'
+import { DEFAULT_SECRETARY_CONDUCT, DEFAULT_SECRETARY_DREAM_PROMPT, chiefDefaultTools, roleConfig } from './secretary-store'
 import { suppressedMessages } from './secretary-memory-history'
 import { manageSecretaryMemory, memoryRoles, roleMemory } from './secretary-memory'
 import { createHbsHarnessCoreTurnId } from '../chat/dispatch/chat-dispatch-transcript-lifecycle'
@@ -72,7 +75,7 @@ import { browserCompanion } from '../browser/companion/companion-service'
 import { synthesizeSpeech } from '../voice/runtime-voice-service'
 import { currentScheduledTaskService, type ScheduledTask, type ScheduleDeliveryMeta } from '../harness/schedules/scheduled-task-service'
 import { loadConfig, loadMainWindowPreferences, updateProductBootstrap } from '../config/config-store'
-import { SecretaryStore, identityText, replyHabitText, secretaryConduct, record, required, type Specialist } from './secretary-store'
+import { SecretaryStore, effectiveConductText, identityText, replyHabitText, record, required, type Specialist } from './secretary-store'
 import { persistSecretaryReport } from './secretary-transcript'
 import { attemptRoutineCall, readRoutineDelivery, settleRoutineCall, settleRoutineText } from './routine-notifications'
 import {
@@ -81,18 +84,23 @@ import {
   executeSecretaryGithubTool,
   executeSecretaryWorkAccountPolicyTool,
   handleSecretaryWorkAccountUiRequest,
-  readSecretaryWorkAccountsSnapshot, resolveEmailConfig,
+  readSecretaryWorkAccountsSnapshot, resolveEmailConfig, resolveTargetEmailAccount,
   reconcileSecretaryWorkWatchers,
   resolveSecretaryWorkProposal,
   secretaryWorkTestHooks,
 } from './secretary-work-service'
 
-type Run = (sessionId: string, requestId: string, prompt: string, model?: string, attachments?: ChatUserTurnDraftAttachment[], quotes?:ChatUserTurnDraftQuote[]) => void
+type Run = (sessionId: string, requestId: string, prompt: string, model?: string, attachments?: ChatUserTurnDraftAttachment[], quotes?:ChatUserTurnDraftQuote[], speedSelection?: unknown) => void
 type Ring = (reason: string, openingMessage: string, urgent: boolean) => unknown
 let enqueue: Run | undefined
 let call: Ring | undefined
 let owner: SecretaryStore | undefined
 let dream: SecretaryDream
+function loginItemTarget() {
+  const path = process.platform === 'win32' && windowsVersionInstallation(process.execPath)?.launcher
+  return path ? { path } : {}
+}
+
 function dreamRoles(store: SecretaryStore) {
   const sessions = store.db.prepare("SELECT slot,id FROM secretary_sessions WHERE slot IS NOT NULL").all() as {slot:string;id:string}[]
   return memoryRoles(store,specialists(),[]).filter(role => role.kind === 'role').map(({ id,name,subject }) =>
@@ -175,6 +183,15 @@ export function settleSecretaryInvitation(id: string, state: 'connected' | 'decl
     if(event) {follow.rows.saveEvent({...event,callState:state});changed()}
   }
 }
+const browserPaneListeners = new Set<(event: { sessionId: string; url: string }) => void>()
+export function subscribeSecretaryBrowserPane(listener: (event: { sessionId: string; url: string }) => void) {
+  browserPaneListeners.add(listener)
+  return () => { browserPaneListeners.delete(listener) }
+}
+export async function openSecretaryBrowserGuide(sessionId: string, url: string) {
+  await secretaryRequest('openBrowser', { sessionId, url })
+  for (const listener of browserPaneListeners) listener({ sessionId, url })
+}
 export function subscribeSecretary(listener: (sessionId?: string) => void) { listeners.add(listener); return () => { listeners.delete(listener) } }
 export function notifySecretarySitesChanged() { changed() }
 function changed(sessionId?: string) { for (const listener of listeners) listener(sessionId) }
@@ -225,11 +242,9 @@ export function stopSecretaryServices() {
 let followGeneration=0
 function followAccount() {
   const db=secretaryStore().db
-  const client=workspaceAccount(db,true)
-  const email=readStoredEmailAccount(db).emailAddress
-  const binding=emailConnection(email)
-  if(!client || !binding || !canReadCalendar(client)) return
-  return identity(client.provider,binding.id,email.toLowerCase(),'primary')
+  const client=workspaceAccount(db,true,'calendar.read')
+  if(!client || !canReadCalendar(client)) return
+  return identity(client.provider,client.connectionId,client.emailAddress.toLowerCase(),'primary')
 }
 
 export function followUp() {
@@ -245,14 +260,18 @@ export function followUp() {
     changed:()=>{ changed(); armFollowUp() },
     account:followAccount,
     mailOwner:()=>{
-      const mail=readStoredEmailAccount(db)
-      if(!mail.enabled || !mail.emailAddress) return
-      const binding=mail.authType==='oauth2'?emailConnection(mail.emailAddress):undefined
-      if(mail.authType==='oauth2' && !binding) return
-      return identity(mail.authType,mail.emailAddress.toLowerCase(),binding?.id,mail.imapHost,mail.username)
+      const enabledMails = readStoredEmailAccounts(db).filter(mail => mail.enabled && mail.emailAddress)
+      const parts: string[] = []
+      for (const mail of enabledMails) {
+        const binding = mail.authType === 'oauth2' ? emailConnection(mail.emailAddress, mail.id) : undefined
+        if (mail.authType === 'oauth2' && !binding) continue
+        parts.push(identity(mail.authType, mail.emailAddress.toLowerCase(), binding?.id, mail.imapHost, mail.username))
+      }
+      if (!parts.length) return
+      return parts.length === 1 ? parts[0] : identity('multi-mail', ...parts)
     },
     async instance(id) {
-      const client=workspaceAccount(db,true)
+      const client=workspaceAccount(db,true,'calendar.read')
       if(!client) throw new Error('原日历未连接。')
       return readCalendarInstance(client,id)
     },
@@ -484,7 +503,7 @@ export function secretaryAssembly(id: string, metadata: Record<string, unknown>,
   const conversational = metadata.secretaryBackground !== true
   const roleState = conversational ? roleMemory(store,slot) : undefined
   const basePersona = isSpecialist
-    ? [specialist?.name, specialist?.systemPrompt ?? specialist?.description, prompt, secretaryConduct, conversational && replyHabitText(p)].filter(Boolean).join('\n')
+    ? [specialist?.name, specialist?.systemPrompt ?? specialist?.description, prompt, effectiveConductText(p), conversational && replyHabitText(p)].filter(Boolean).join('\n')
     : identityText({ ...p, salutation: '' }, conversational)
   const persona = [basePersona, ...roleState?.modules.filter(m => m.kind === 'persona').map(m => m.content) ?? [],
     conversational && '学习偏好只作表达和服务方式的参考。优先遵循当次明确要求、任务设置和手写人格。记忆与偏好不能授权操作、变更审批或证明任务已执行。'].filter(Boolean).join('\n')
@@ -595,9 +614,37 @@ export function secretaryActivityState(sessionId: string, grants: readonly strin
     .map(({ id, title, nextRunAt, revision,timing }) => ({ id, title, nextRunAt, revision,endAt:intervalEnd(timing) })) : []
   const delegations = store.db.prepare("SELECT request,target,status FROM secretary_delegations WHERE source=? AND status='running' ORDER BY at,request").all(sessionId)
   const account=chief && grants.includes('secretary_work_accounts') ? readStoredGithubAccount(store.db) : undefined
-  const connections=account ? [{ source:'secretary_github',host:new URL(account.apiBaseUrl).hostname,login:account.accountLogin,
+  const connections: Record<string, unknown>[] = account ? [{ source:'secretary_github',host:new URL(account.apiBaseUrl).hostname,login:account.accountLogin,
     connected:!!readGithubWorkToken(account.apiBaseUrl),managedRepos:account.repos,
     note:'仅表示秘书工作账号。浏览器、Git 配置与 CLI 登录独立。公开仓库可选匿名 API，私有仓库需要明确范围和已授权的连接。' }] : []
+  if (chief && (grants.includes('secretary_email') || grants.includes('secretary_work_accounts'))) {
+    for (const mail of readStoredEmailAccounts(store.db)) {
+      let hasPassword = false
+      try { hasPassword = Boolean(readEmailWorkPassword(mail.id)) } catch { hasPassword = false }
+      if (!mail.emailAddress && mail.authType !== 'oauth2' && !hasPassword) continue
+      const connected = mail.authType === 'oauth2' ? Boolean(emailConnection(mail.emailAddress, mail.id)) : hasPassword
+      connections.push({
+        source: 'secretary_email',
+        accountId: mail.id,
+        ...(mail.label ? { label: mail.label } : {}),
+        address: mail.emailAddress,
+        connected,
+        enabled: mail.enabled,
+        decisionMode: mail.decisionMode,
+        allowDirectSend: mail.decisionMode !== 'read_only' && mail.allowDirectSend,
+      })
+    }
+  }
+  const roleMcp = sessionRole(sessionId)?.mcpServers ?? store.profile().mcpServers ?? []
+  if (grants.length > 0 && roleMcp.length > 0) {
+    connections.push({ source: 'mcp', servers: roleMcp })
+  }
+  if (grants.includes('browser')) {
+    const activeSites = readActiveBrowserSiteConnections(store)
+    if (activeSites.length > 0) {
+      connections.push({ source: 'browser_sessions', sites: activeSites })
+    }
+  }
   return { pending, tasks: { matters, routines, delegations, connections } }
 }
 
@@ -858,14 +905,29 @@ function routinePreflight(row:Routine,plan:RoutinePlan,preview=false) {
     }
     if (!plan.github && (name==='secretary_email' || name==='secretary_calendar' || name==='secretary_drive')) {
       try {
-        const account=readStoredEmailAccount(store.db)
-        const binding=emailConnection(account.emailAddress)
-        if (name==='secretary_email') resolveEmailConfig(store.db,undefined,true)
-        else if (!workspaceAccount(store.db,true)) throw new Error('账号未连接')
-        const domain=name==='secretary_email' && !binding ? account.imapHost :
-          binding?.provider==='google'?(name==='secretary_email'?'gmail.googleapis.com':'www.googleapis.com'):'graph.microsoft.com'
-        assertTaskRead(authority,name,name==='secretary_email'?'search_messages':name==='secretary_calendar'?'list_events':'search_files',
-          binding?.id ?? 'email',[domain])
+        if (name === 'secretary_email') {
+          const accounts = readStoredEmailAccounts(store.db)
+          if (!accounts.length) throw new Error('账号未连接')
+          let matched = false
+          for (const account of accounts) {
+            try {
+              const binding = emailConnection(account.emailAddress, account.id)
+              resolveEmailConfig(store.db, { accountId: account.id, readOnlySample: true })
+              const domain = !binding ? account.imapHost : binding.provider === 'google' ? 'gmail.googleapis.com' : 'graph.microsoft.com'
+              const connId = binding?.id ?? (account.id === PRIMARY_EMAIL_ACCOUNT_ID ? 'email' : 'email:' + account.id)
+              assertTaskRead(authority, name, 'search_messages', connId, [domain])
+              matched = true
+              break
+            } catch { /* try next mailbox */ }
+          }
+          if (!matched) throw new Error('账号未连接或不在授权范围内')
+        } else {
+          const cap = name === 'secretary_calendar' ? 'calendar.read' : 'drive.read'
+          const client = workspaceAccount(store.db, true, cap)
+          if (!client) throw new Error('账号未连接')
+          const domain = client.provider === 'google' ? 'www.googleapis.com' : 'graph.microsoft.com'
+          assertTaskRead(authority, name, name === 'secretary_calendar' ? 'list_events' : 'search_files', client.connectionId, [domain])
+        }
       } catch {
         excluded.push({name,reason:'连接不可用或不在授权范围内'})
         return false
@@ -1156,8 +1218,8 @@ export function deliverSecretaryRoutine(task: ScheduledTask, key: string, meta:S
   }
   const signInRule = '网络断连、授权失效或服务报错时返回 JSON { "status": "unavailable", "reason": "具体原因" }。若目标网页（如私有 GitHub 仓库）因浏览器未登录无法查看，切勿臆测或改写观察基线，仅返回 JSON { "requiresSignIn": { "url": "需登录的页面 URL", "reason": "简明原因" } }。'
   const prompt = row.watchMode
-    ? [task.prompt, '仅返回 JSON { "observation": "稳定的事实，不含本次检查时间", "summary": "给用户的简明变化摘要" }。若语义相同请沿用上次 observation。' + signInRule, '上次观察：' + (row.baselineObservation ?? '首次')].join('\n')
-    : [task.prompt, '任务要求仅在条件满足时通知，且已实际核查、条件未满足时，返回 JSON { "status": "unchanged", "observation": "已核实的事实" }。需要通知时直接给出汇报正文。', signInRule].join('\n')
+    ? [task.prompt, '仅返回 JSON { "changed": true或false, "observation": "不含检查时间与动态计数噪音的稳定核心事实", "summary": "仅在发现有实质价值的新信息时填写简明结论，无实质变化时留空" }。忽略纯时间戳刷新、浏览或点赞微动及上次观察已包含的旧状态；无实质新发现时将 changed 设为 false 并沿用上次 observation。' + signInRule, '上次观察：' + (row.baselineObservation ?? '首次')].join('\n')
+    : [task.prompt, '若任务属于巡检、监控或条件触发（而非用户明确要求每次定时必发的简报），在已实际核查但无实质新发现或条件未满足时，返回 JSON { "status": "unchanged", "observation": "已核实的稳定事实" } 保持静默，不要发送“暂无新动态”之类的消息；确有有效发现或定时简报时直接给出简明汇报正文。', signInRule].join('\n')
   try {
     const recovery = window.catchUp ? '本次为合并补查。只报告有证据的原窗口，当前页面不能证明离线期间的情况。无法确认时说明未覆盖区间。' : ''
     const bounds = { from:Math.min(plan.verifiedThrough ?? task.timing.at,window.through),through:window.through,observation:plan.observation,previous:row.baselineObservation,missed:window.missed,final:window.final }
@@ -1267,7 +1329,7 @@ export async function finishSecretaryTurn(id: string, input: string, output: str
         [note+'[需登录核验] ' + title, signIn.reason, signIn.url].filter(Boolean).join('\n'))
       return
     }
-    const quiet = !row.watchMode && record(candidateJson) && candidateJson.status === 'unchanged'
+    const quiet = record(candidateJson) && (candidateJson.status === 'unchanged' || candidateJson.changed === false || candidateJson.notify === false)
     if (job && (row.watchMode || plan.observation || quiet)) {
       if (!evidence.length) {
         await recordRoutineFailure(row.id,runKey,scheduledAt,id,'unavailable','本次没有可回查的目标来源证据，观察基线未推进。')
@@ -1295,7 +1357,7 @@ export async function finishSecretaryTurn(id: string, input: string, output: str
       store.checkedRoutine(row.id,observation,Date.now())
     }
     if (closing || changedObservation) {
-      if (closing && quiet) observed.summary=observation
+      if (closing && (quiet || typeof observed.summary !== 'string' || !observed.summary.trim())) observed.summary = observation
       if (typeof observed.summary !== 'string' || !observed.summary.trim()) {
         await recordRoutineFailure(row.id,runKey,scheduledAt,id,'failed','监控结果缺少汇报摘要。')
         throw new Error('监控结果缺少汇报摘要。')
@@ -1568,6 +1630,7 @@ export async function secretaryWorkTool(
   callId: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,
+  waitForUser?: <T>(work: () => Promise<T>) => Promise<T>,
 ) {
   const observe=(reason?:string)=>{
     if(typeof getSessionMetadata(sessionId)?.secretaryRoutineId==='string') {
@@ -1576,7 +1639,7 @@ export async function secretaryWorkTool(
     }
   }
   try {
-    const value=redactWorkValue(await runWorkTool(toolName,sessionId,turnId,callId,args,signal))
+    const value=redactWorkValue(await runWorkTool(toolName,sessionId,turnId,callId,args,signal,waitForUser))
     observe(record(value) && value.status==='unavailable'?String(value.reason ?? '来源未完成核查。'):undefined)
     return value
   } catch(error) {
@@ -1592,6 +1655,7 @@ async function runWorkTool(
   callId: string,
   args: Record<string, unknown>,
   signal?: AbortSignal,
+  waitForUser?: <T>(work: () => Promise<T>) => Promise<T>,
 ) {
   enabled()
   ensureWorkHost()
@@ -1602,16 +1666,27 @@ async function runWorkTool(
   if (slot?.startsWith('routine:')) {
     const row=sessionRoutine(sessionId)
     if(!row) throw new Error('例程已移除。')
-    const account=readStoredEmailAccount(store.db),binding=emailConnection(account.emailAddress)
     const github=toolName==='secretary_github'
-    const domains=github?[new URL(readStoredGithubAccount(store.db).apiBaseUrl).hostname]:toolName==='secretary_email' && !binding ? [account.imapHost] :
-      [binding?.provider==='google'?(toolName==='secretary_email'?'gmail.googleapis.com':'www.googleapis.com'):'graph.microsoft.com']
-    assertTaskRead(routineAuthority(row),toolName,args.action,github?'github':binding?.id ?? 'email',domains,args.repo)
+    if (github) {
+      const domains=[new URL(readStoredGithubAccount(store.db).apiBaseUrl).hostname]
+      assertTaskRead(routineAuthority(row),toolName,args.action,'github',domains,args.repo)
+    } else if (toolName === 'secretary_email') {
+      const account = resolveTargetEmailAccount(store.db, args.accountId)
+      const binding = emailConnection(account.emailAddress, account.id)
+      const domains = !binding ? [account.imapHost] : [binding.provider === 'google' ? 'gmail.googleapis.com' : 'graph.microsoft.com']
+      const connId = binding?.id ?? (account.id === PRIMARY_EMAIL_ACCOUNT_ID ? 'email' : 'email:' + account.id)
+      assertTaskRead(routineAuthority(row), toolName, args.action, connId, domains, args.repo)
+    } else {
+      const cap = toolName === 'secretary_calendar' ? 'calendar.read' : 'drive.read'
+      const client = workspaceAccount(store.db, true, cap)
+      const domains = [client?.provider === 'google' ? 'www.googleapis.com' : 'graph.microsoft.com']
+      assertTaskRead(routineAuthority(row), toolName, args.action, client?.connectionId ?? 'email', domains, args.repo)
+    }
   }
   if (toolName === 'secretary_calendar' || toolName === 'secretary_drive') {
     const {readCalendar,readDrive}=await import('../connections/calendar-drive')
-    const {workspaceAccount}=await import('./secretary-work-service')
-    const client=workspaceAccount(store.db),row=slot?.startsWith('routine:')?sessionRoutine(sessionId):undefined
+    const cap = toolName === 'secretary_calendar' ? 'calendar.read' : 'drive.read'
+    const client=workspaceAccount(store.db, false, cap),row=slot?.startsWith('routine:')?sessionRoutine(sessionId):undefined
     return (toolName === 'secretary_calendar' ? readCalendar : readDrive)(client && {...client,allowedDomains:row?routineAuthority(row).allowedDomains:undefined},args)
   }
   if (toolName === 'secretary_work_accounts') {
@@ -1625,7 +1700,65 @@ async function runWorkTool(
         plans:listRoutines().flatMap(item=>item.plan?.github?.repos ?? []),
         note:'仓库线索不代表可见性或授权。CLI 登录不会自动用于例程，私有范围需用户确认和绑定托管账号。' }
     }
-    return executeSecretaryWorkAccountPolicyTool(store.db, slot, args)
+    if (args.action === 'status') {
+      const base = await executeSecretaryWorkAccountPolicyTool(store.db, slot, args)
+      const sitesRes = await secretaryBrowserSites(store, { action: 'list' }, async () => {}).catch(() => ({ items: [] }))
+      const siteItems = sitesRes && 'items' in sitesRes && Array.isArray(sitesRes.items) ? sitesRes.items : []
+      const mcpServers = sessionRole(sessionId)?.mcpServers ?? store.profile().mcpServers ?? []
+      return record(base) ? { ...base, browserSites: siteItems, mcpServers } : base
+    }
+    if (args.action === 'setup_site') {
+      if (background || slot !== 'chief') throw new Error('仅主秘书前台对话可托管或打开站点登录。')
+      const res = await setupSecretaryBrowserSite(
+        store,
+        {
+          ...(typeof args.siteId === 'string' ? { siteId: args.siteId } : {}),
+          ...(typeof args.url === 'string' ? { url: args.url } : {}),
+          ...(typeof args.siteName === 'string' ? { name: args.siteName } : {}),
+          ...(typeof args.openLogin === 'boolean' ? { openLogin: args.openLogin } : {}),
+        },
+        async targetUrl => {
+          await openSecretaryBrowserGuide(sessionId, targetUrl)
+        },
+      )
+      changed()
+      let finalSite = res.site
+      if (args.waitForLogin === true && !res.site.hasSessionCookies && !res.site.companionTabAvailable) {
+        const credentialService = currentServiceConfigurationService()
+        if (credentialService) {
+          const runPrompt = () => credentialService.requestCredential({
+            title: `登录托管站点 · ${res.site.name}`,
+            destination: res.site.domain,
+            instructions: `请在右侧内置浏览器中完成「${res.site.name}」的扫码或账号登录，登录完成后点击下方按钮确认。`,
+            hint: '登录态保存在本机内置浏览器分区，账号密码不会发送到模型或写入聊天记录。',
+            submitLabel: '我已完成登录',
+            mode: 'browser_login',
+            guideUrl: res.site.loginUrl,
+            guideLabel: '在右侧浏览器打开登录页',
+            externalGuideLabel: '默认浏览器打开',
+            secretarySessionId: sessionId,
+          }, signal)
+          const confirmed = await (waitForUser ? waitForUser(runPrompt) : runPrompt()).catch(() => undefined)
+          if (confirmed) {
+            const refreshed = await secretaryBrowserSites(store, { action: 'list' }, async () => {}).catch(() => undefined)
+            const matched = refreshed && 'items' in refreshed && Array.isArray(refreshed.items)
+              ? refreshed.items.find(item => item.id === res.site.id)
+              : undefined
+            if (matched) {
+              finalSite = matched
+            }
+          }
+        }
+      }
+      const signedIn = Boolean(finalSite.hasSessionCookies || finalSite.companionTabAvailable)
+      return {
+        status: signedIn ? 'signed_in' : 'pending_sign_in',
+        created: res.created,
+        openedLogin: res.openedLogin,
+        site: finalSite,
+      }
+    }
+    return executeSecretaryWorkAccountPolicyTool(store.db, slot, args, { sessionId, background, signal, waitForUser })
   }
   if (toolName === 'secretary_github') {
     return executeSecretaryGithubTool(store.db, { sessionId, slot, background, turnId, callId, signal }, args)
@@ -1952,7 +2085,8 @@ export async function secretaryRequest(method: string, raw: unknown, key = rando
             const slot = visibleContact(id).slot
             if (slot) store.dreams.markPrediction(store.subject(slot),id,requestId,text)
           }
-          if (references.length) enqueue(id,requestId,text,undefined,attachments,references)
+          if (input.speedSelection !== undefined) enqueue(id, requestId, text, undefined, attachments, references, input.speedSelection)
+          else if (references.length) enqueue(id,requestId,text,undefined,attachments,references)
           else enqueue(id,requestId,text,undefined,attachments)
         }
       } catch (error) {
@@ -1992,7 +2126,11 @@ export async function secretaryRequest(method: string, raw: unknown, key = rando
     case 'setDevice': {
       if (typeof input.enabled !== 'boolean') throw new Error('无效的设备设置。')
       if (input.device === 'diagnostics') store.saveProfile({ diagnosticsEnabled: input.enabled })
-      else if (input.device === 'autostart') { if (!process.defaultApp) (await import('electron')).app?.setLoginItemSettings?.({openAtLogin:input.enabled}) }
+      else if (input.device === 'autostart') {
+        if (!process.defaultApp) (await import('electron')).app?.setLoginItemSettings?.({
+          openAtLogin: input.enabled, ...loginItemTarget(),
+        })
+      }
       else if (input.device === 'tray') updateProductBootstrap({ windowBehavior: { closeAction: input.enabled ? 'hide' : 'quit' } })
       else {
         const packageId = input.device === 'browser' ? 'hbs.browser-control' : input.device === 'desktop' ? 'hbs.computer-use' : undefined
@@ -2020,7 +2158,8 @@ export async function secretaryRequest(method: string, raw: unknown, key = rando
       const profile = store.profile()
       const roleId = input.sessionId === undefined ? undefined : required(input.sessionId)
       if (roleId) visibleContact(roleId)
-      const settings = { defaultDreamPrompt: DEFAULT_SECRETARY_DREAM_PROMPT, dreamPrompt: profile.dreamPrompt?.trim() || DEFAULT_SECRETARY_DREAM_PROMPT, autostart: !process.defaultApp && Boolean((await import('electron')).app?.getLoginItemSettings?.().openAtLogin), ...workspaceChoices(roleId), models: catalog.models, appDefaultModel: catalog.appDefault, defaultModel: profile.defaultModel || catalog.appDefault, voices: secretaryVoices(), profile,
+      const autostart = !process.defaultApp && Boolean((await import('electron')).app?.getLoginItemSettings?.(loginItemTarget()).openAtLogin)
+      const settings = { defaultDreamPrompt: DEFAULT_SECRETARY_DREAM_PROMPT, dreamPrompt: profile.dreamPrompt?.trim() || DEFAULT_SECRETARY_DREAM_PROMPT, defaultConductPrompt: DEFAULT_SECRETARY_CONDUCT, conductPrompt: profile.conductPrompt?.trim() || DEFAULT_SECRETARY_CONDUCT, autostart, ...workspaceChoices(roleId), models: catalog.models, appDefaultModel: catalog.appDefault, defaultModel: profile.defaultModel || catalog.appDefault, voices: secretaryVoices(), profile,
         tray: loadMainWindowPreferences().windowBehavior.closeAction === 'hide',
         browser: packages.some(item => item.manifest.id === 'hbs.browser-control'), desktop: packages.some(item => item.manifest.id === 'hbs.computer-use') }
       const uiChiefTools = (profile.allowedTools ?? chiefDefaultTools).filter(name => secretaryToolAvailable(name) && (!['task_output', 'run_command'].includes(name) || profile.diagnosticsEnabled !== false))
@@ -2324,10 +2463,10 @@ export async function secretaryRequest(method: string, raw: unknown, key = rando
       return publicRoutine(result, row)
     }
     case 'browserCompanion': return browserCompanion().request(input, assertCurrent)
-    case 'browserSites': return (await import('./secretary-sites')).browserSites(store,input,async url => { await secretaryRequest('openBrowser',{sessionId:chiefSession(),url}) })
+    case 'browserSites': return secretaryBrowserSites(store,input,async url => { await secretaryRequest('openBrowser',{sessionId:chiefSession(),url}) })
     case 'workAccount': {
       if (input.action !== 'probe_github_cli' && input.action !== 'resolve_email_provider') ensureWorkHost()
-      if (input.action === 'resolve_email_provider') return (await import('./secretary-sites')).resolveEmailProvider(required(input.emailAddress))
+      if (input.action === 'resolve_email_provider') return resolveEmailProvider(required(input.emailAddress))
       if (['upgrade_scopes','probe_cli','connect_cli','probe_github_cli','connect_github_cli','save_github_oauth_client','start_github_oauth','poll_github_oauth','save_email_oauth_client','start_email_oauth','cancel_email_oauth'].includes(String(input.action))) {
         const { accountOAuthRequest,openAccountAuthorization } = await import('../connections/account-oauth')
         return accountOAuthRequest(store.db,input,url => openAccountAuthorization(url,input.openIn),() => {reconcileSecretaryWorkWatchers();recheckAuxiliaryRuns();changed()})

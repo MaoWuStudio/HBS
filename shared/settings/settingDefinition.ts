@@ -17,7 +17,7 @@ export type BuiltinSettingDefinition = (WithoutId<ExtensionSettingContribution> 
   scope: 'account' | 'device'
   agentAccess: 'never' | 'always_ask' | 'follow_mode'
   /** The owner remains responsible for persistence, validation, notifications and side effects. */
-  owner: 'secretary' | 'product-bootstrap' | 'locale' | 'voice' | 'user-profile' | 'notifications' | 'file-icons' | 'reading-width' | 'chat-navigation' | 'model-selector' | 'command-layout' | 'interaction-preferences' | 'chat-turn-control' | 'instruction-prediction' | 'permissions' | 'archive' | 'config-readonly' | 'web-search' | 'terminal'
+  owner: 'media-capture' | 'secretary' | 'product-bootstrap' | 'locale' | 'voice' | 'user-profile' | 'notifications' | 'file-icons' | 'reading-width' | 'chat-navigation' | 'model-selector' | 'command-layout' | 'interaction-preferences' | 'chat-turn-control' | 'instruction-prediction' | 'permissions' | 'archive' | 'config-readonly' | 'web-search' | 'terminal'
   aliases?: readonly string[]
   /** Suggested UI choices do not restrict strings/numbers accepted by the existing owner. */
   suggestions?: readonly SettingOption[]

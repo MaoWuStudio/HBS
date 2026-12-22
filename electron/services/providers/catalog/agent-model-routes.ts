@@ -1,23 +1,26 @@
 // SPDX-License-Identifier: MPL-2.0
 import { resolveSessionAgentProfile } from '@shared/agents/agentAssetAssembly'
 import { generationScope } from '@shared/contracts/generationScopes'
-import { DEFAULT_GOOGLE_LIVE_MODEL, DEFAULT_OPENAI_LIVE_MODEL, DEFAULT_OPENAI_STT_MODEL,
+import { DEFAULT_GOOGLE_LIVE_MODEL, DEFAULT_OPENAI_LIVE_MODEL,
   resolveLiveVoiceExecutionPreference, resolveSpeechToTextExecutionPreference, resolveTextToSpeechExecutionPreference } from '@shared/contracts/voiceRouting'
-import { supportsLiveModelForChannel, supportsVideoModelForChannel } from '@shared/contracts/modalityRouting'
+import { META_LIVE } from '@shared/providers/capabilities/meta'
+import { supportsLiveModelForChannel, supportsVideoModelForChannel, type AutomaticModalityModels } from '@shared/contracts/modalityRouting'
 import { modelAccessPlan, type ModelPurpose } from './agent-model-access'
 import type { DirectoryItem } from '@shared/providers/modelDirectory'
+import { readModelDirectory } from './model-directory'
 import type { AppConfig } from '../../config/config-store'
 import { generationSettingsSnapshot } from '../../config/modality-settings'
 import { storedAuxiliarySettings } from '../../config/stored-capability-routes'
 import { scopedGenerationConfig } from '../../persistence/session-generation'
-import { inheritSessionLiveVoiceExecution, inheritSessionSpeechToTextExecution, inheritSessionTextToSpeechExecution } from '../../persistence/session-modality-preferences'
+import { inheritSessionLiveVoiceExecution, inheritSessionSpeechToTextExecution, inheritSessionTextToSpeechExecution, scopedVoiceConfig } from '../../persistence/session-modality-preferences'
+import { sessionVoiceRoute } from '@shared/contracts/sessionVoiceRoutes'
 import { voiceDestination } from '../../extensions/background-modality-routing'
 import { resolveImageRoute } from '../../tools/image-generation/runtime-image-generation-service'
 import { resolveVideoRoute } from '../../tools/video-generation/video-routing'
 import { resolveModel3dRoute } from '../../tools/model3d-generation/model3d-routing'
 import { inspectConfiguredModalityChannel } from '../../tools/modality-provider-credentials'
 import { inspectConfiguredVoiceChannel } from '../../voice/runtime-voice-service'
-import { buildOrderedLiveChannels } from '../../voice/live-voice-session-service'
+import { buildOrderedLiveChannels, openAiLiveReadiness } from '../../voice/live-voice-session-service'
 import { registeredGenerationTarget } from '../local/generation-models'
 import { providerAdmission } from './model-admission'
 
@@ -30,7 +33,7 @@ export function sessionModelScope(config: AppConfig, metadata: Metadata, active?
   const settings = generationSettingsSnapshot(config)
   const scoped = scopedGenerationConfig(config, metadata, profile)
   const profiles = config.agentProfiles ?? []
-  const voice = config.voiceSettings
+  const voice = scopedVoiceConfig(config, metadata).voiceSettings
   const stt = resolveSpeechToTextExecutionPreference(inheritSessionSpeechToTextExecution(metadata, profiles, voice?.speechToText?.execution), 'auto')
   const tts = resolveTextToSpeechExecutionPreference(inheritSessionTextToSpeechExecution(metadata, profiles, voice?.textToSpeech?.execution), 'auto')
   const live = resolveLiveVoiceExecutionPreference(inheritSessionLiveVoiceExecution(metadata, profiles, voice?.live?.execution), 'auto')
@@ -51,8 +54,7 @@ export function sessionModelScope(config: AppConfig, metadata: Metadata, active?
   function liveReady(provider: string, model: string) {
     if (!supportsLiveModelForChannel(provider, model) || !inspectConfiguredVoiceChannel(provider, config)?.endpoint.supportsLiveVoice) return false
     if (provider !== 'openai') return true
-    const view = admission(provider)
-    return view.decide(view.resolve('stt', DEFAULT_OPENAI_STT_MODEL), 'stt').automatic
+    return openAiLiveReadiness(config, model, admission(provider)).ready
   }
 
   function destination(purpose: ModelPurpose): Destination {
@@ -71,11 +73,16 @@ export function sessionModelScope(config: AppConfig, metadata: Metadata, active?
         for (const provider of voiceOrder) {
           if (!Object.hasOwn(config.providers, provider)) continue
           const view = admission(provider)
-          const preset = provider === 'openai' ? DEFAULT_OPENAI_LIVE_MODEL : DEFAULT_GOOGLE_LIVE_MODEL
-          const saved = provider === 'openai' ? voice?.live?.openaiModel : voice?.live?.googleModel
+          const preset = provider === 'meta_muse' ? META_LIVE : provider === 'openai' ? DEFAULT_OPENAI_LIVE_MODEL : DEFAULT_GOOGLE_LIVE_MODEL
+          const saved = provider === 'meta_muse' ? META_LIVE : provider === 'openai' ? voice?.live?.openaiModel : voice?.live?.googleModel
           const model = live === 'auto' ? view.resolve('live', preset) : saved || preset
-          const policy = view.decide(model, 'live')
-          if (policy.available && (live !== 'auto' || policy.automatic) && liveReady(provider, model)) return { provider, model }
+          for (const candidate of new Set([model, voice?.live?.videoModel])) {
+            if (!candidate) continue
+            const policy = view.decide(candidate, 'live')
+            if (policy.available && (live !== 'auto' || policy.automatic) && liveReady(provider, candidate)) {
+              return { provider, model: candidate }
+            }
+          }
         }
         return { reason: 'missing_model' }
     }
@@ -89,16 +96,18 @@ export function sessionModelScope(config: AppConfig, metadata: Metadata, active?
     const choice = generation?.session ?? (purpose === 'chat' ? chat : purpose === 'stt' ? stt : purpose === 'tts' ? tts : live)
     const voiceKey = purpose === 'stt' ? 'speechToText' : purpose === 'tts' ? 'textToSpeech' : 'live'
     const voicePreference = voice?.[voiceKey]
+    const executionKey = voiceKey === 'live' ? 'liveVoiceExecution' : voiceKey + 'Execution'
+    const voiceOverride = (purpose === 'stt' || purpose === 'tts' || purpose === 'live') && sessionVoiceRoute(metadata, purpose)
     const source = generation ? generation.sessionSource === 'agent' ? generation.agentInherited ? 'global' : 'profile'
       : generation.sessionSource === 'created' ? 'created' : 'session'
-      : purpose === 'chat' ? 'active' : metadata[voiceKey + 'Execution'] !== undefined ? 'session'
-        : profile && Object.hasOwn(profile, voiceKey + 'Execution') ? 'profile' : 'global'
+      : purpose === 'chat' ? 'active' : voiceOverride || metadata[executionKey] !== undefined ? 'session'
+        : profile && Object.hasOwn(profile, executionKey) ? 'profile' : 'global'
     const blocked = generation?.sessionBlocked || choice === 'off' || plan.reason === 'disabled'
     const target = blocked ? { reason: 'disabled' } : destination(purpose)
     return { source, mode: blocked ? 'off' : choice === 'auto' ? 'auto' : 'fixed', target,
       localOnly: plan.localOnly, revision: [choice, plan, profile?.id, installationId, metadata.extensionAgentScope,
         metadata.workspacePath, metadata.workspaceSlot, metadata.secretaryRoleId,
-        ...(generation || purpose === 'chat' ? [] : [voicePreference?.channelId, voicePreference?.googleModel, voicePreference?.openaiModel])] }
+        ...(generation || purpose === 'chat' ? [] : [voicePreference?.channelId, voicePreference?.googleModel, voicePreference?.openaiModel, purpose === 'live' ? voice?.live?.videoModel : undefined])] }
   }
 
   function supports(item: DirectoryItem, purpose: ModelPurpose) {
@@ -128,4 +137,26 @@ export function sessionModelScope(config: AppConfig, metadata: Metadata, active?
     }
   }
   return { preference, supports, scoped, chat, profile, settings }
+}
+
+/** Preview the automatic option even if the session currently pins a different
+ * model. Only the chosen channel and model IDs cross the renderer boundary. */
+export function previewAutomaticModalityModels(config: AppConfig, metadata: Metadata, provider?: string): AutomaticModalityModels {
+  const scope = sessionModelScope(config, {
+    ...metadata, speechToTextRoute: 'auto', liveVoiceRoute: 'auto', textToSpeechRoute: 'auto',
+    imageGenerationRoute: 'auto', videoGenerationRoute: 'auto',
+  }, provider ? { provider } : undefined)
+  const models: AutomaticModalityModels = {}
+  for (const kind of ['stt', 'live', 'tts', 'image', 'video'] as const) {
+    try {
+      const { mode, target, localOnly } = scope.preference(kind)
+      if (mode !== 'auto' || target.reason || !target.model || !target.provider) continue
+      if (localOnly && !readModelDirectory(config, target.provider).some(row => row.source === 'local' && row.model === target.model)) continue
+      models[kind] = { channelId: target.provider, model: target.model }
+    } catch {
+      // An unavailable directory or plugin must not hide unrelated previews.
+      models[kind] = null
+    }
+  }
+  return models
 }

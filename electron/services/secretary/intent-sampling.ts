@@ -18,9 +18,10 @@ import { listRecentInboxMessages, syncInboxMessages } from './secretary-email-cl
 import { pollRepoOpenPulls } from './secretary-github-client'
 import { skipMail } from './mail-search'
 import {
+  PRIMARY_EMAIL_ACCOUNT_ID,
   readEmailWorkPassword,
   readGithubWorkToken,
-  readStoredEmailAccount,
+  readStoredEmailAccounts,
   readStoredGithubAccount,
 } from './secretary-work-accounts'
 import { resolveEmailConfig, resolveGithubConfig, watchedGithubRepo, workspaceAccount } from './secretary-work-service'
@@ -66,9 +67,9 @@ const labels = {
   browser_site: '内置浏览器站点登录状态',
 }
 export async function intentSuggestions(store: SecretaryStore) {
-  const email = readStoredEmailAccount(store.db),
+  const emails = readStoredEmailAccounts(store.db),
     github = readStoredGithubAccount(store.db)
-  const connected = email.authType === 'oauth2' ? !!emailConnection(email.emailAddress) : !!readEmailWorkPassword()
+  const connected = emails.some((email) => email.authType === 'oauth2' ? !!emailConnection(email.emailAddress, email.id) : !!readEmailWorkPassword(email.id))
   const items: {
     intentId: string
     source: HbsIntentSample['source']
@@ -88,7 +89,7 @@ export async function intentSuggestions(store: SecretaryStore) {
     })
   if (connected) add('email', '帮我留意需要处理的邮件')
   if (readGithubWorkToken() && github.repos.length) add('github', '帮我跟进托管仓库的新 PR')
-  if (emailConnection(email.emailAddress)?.capabilities.includes('calendar.read'))
+  if (emails.some((email) => emailConnection(email.emailAddress, email.id)?.capabilities.includes('calendar.read')))
     add('calendar', '每日日程冲突与会前提醒')
   const sites = await browserSites(store, { action: 'list' }, async () => {})
   if ('items' in sites)
@@ -181,7 +182,6 @@ export async function sampleIntent(
       }
       if (owner && connectionEntry('github', owner).connectionId !== binding?.connectionId) throw new Error('连接已更换。')
     } else {
-      const account = owner ? undefined : readStoredEmailAccount(store.db)
       const connection = owner
         ? (['google', 'microsoft'] as const)
             .filter((p) => owner.providers.includes(p))
@@ -189,9 +189,10 @@ export async function sampleIntent(
             .find((c) => c && (!authority.allowedConnections || authority.allowedConnections.includes(c.id)))
         : undefined
       if (owner && !connection) throw new Error('该插件尚未连接授权账号。')
-      const client = owner ? connection : workspaceAccount(store.db, previous === undefined),
-        id = connection?.id ?? (account && emailConnection(account.emailAddress)?.id) ?? 'email'
       if (source === 'calendar') {
+        const secretaryClient = owner ? undefined : workspaceAccount(store.db, previous === undefined, 'calendar.read')
+        const client = owner ? connection : secretaryClient
+        const id = connection?.id ?? secretaryClient?.connectionId ?? 'email'
         assertTaskRead(authority, 'secretary_calendar', 'list_events', id, [
           client?.provider === 'google' ? 'www.googleapis.com' : 'graph.microsoft.com',
         ])
@@ -230,29 +231,21 @@ export async function sampleIntent(
               deadline: Date.parse(e.start),
               why: '所选日历中有即将开始的日程。',
             })
-      } else {
-        const config = owner ? undefined : resolveEmailConfig(store.db, undefined, previous === undefined),
-          rest = owner ? client : config?.rest
+        if (owner && connection && connectionEntry(connection.provider, owner).connectionId !== id) throw new Error('连接已更换。')
+      } else if (owner) {
+        const rest = connection!
+        const id = rest.id
         assertTaskRead(authority, 'secretary_email', 'search_messages', id, [
-          rest ? (rest.provider === 'google' ? 'gmail.googleapis.com' : 'graph.microsoft.com') : account!.imapHost,
+          rest.provider === 'google' ? 'gmail.googleapis.com' : 'graph.microsoft.com',
         ])
         let messages
-        if (previous && rest) {
+        if (previous) {
           const delta = await syncRestMail(rest, typeof previous[id] === 'string' ? previous[id] : null, false)
           cursor[id] = delta.cursor
           messages = delta.messages
-        } else if (previous && config) {
-          const prior = previous[id],
-            delta = await syncInboxMessages(
-              config,
-              record(prior) ? { uidValidity: Number(prior.uidValidity), lastUid: Number(prior.lastUid) } : null,
-            )
-          cursor[id] = { uidValidity: delta.uidValidity, lastUid: delta.lastUid }
-          messages = delta.messages
-        } else
-          messages = rest
-            ? await searchRestMail(rest, { limit: 10 })
-            : await listRecentInboxMessages(config!, { limit: 10 })
+        } else {
+          messages = await searchRestMail(rest, { limit: 10 })
+        }
         for (const m of messages) {
           if (skipMail(m.from, m.subject)) {
             skipped++
@@ -269,8 +262,65 @@ export async function sampleIntent(
           })
         }
         if (skipped) categories.push('营销或安全验证邮件')
+        if (connectionEntry(rest.provider, owner).connectionId !== id) throw new Error('连接已更换。')
+      } else {
+        const storedAccounts = readStoredEmailAccounts(store.db)
+        const targetAccounts = storedAccounts.filter((acc) => acc.enabled)
+        const accountsToSample = targetAccounts.length ? targetAccounts : storedAccounts.slice(0, 1)
+        if (!accountsToSample.length) throw new Error('尚未配置秘书工作邮箱。')
+        let succeeded = 0
+        let firstError: unknown
+        for (const account of accountsToSample) {
+          try {
+            const binding = account.authType === 'oauth2' ? emailConnection(account.emailAddress, account.id) : undefined
+            const connId = binding?.id ?? (account.id === PRIMARY_EMAIL_ACCOUNT_ID ? 'email' : 'email:' + account.id)
+            const config = resolveEmailConfig(store.db, { accountId: account.id, readOnlySample: previous === undefined })
+            const rest = config.rest
+            assertTaskRead(authority, 'secretary_email', 'search_messages', connId, [
+              rest ? (rest.provider === 'google' ? 'gmail.googleapis.com' : 'graph.microsoft.com') : account.imapHost,
+            ])
+            const cursorKey = binding?.id ?? (account.id === PRIMARY_EMAIL_ACCOUNT_ID ? 'email' : 'email:' + account.id)
+            let messages
+            if (previous && rest) {
+              const delta = await syncRestMail(rest, typeof previous[cursorKey] === 'string' ? previous[cursorKey] : null, false)
+              cursor[cursorKey] = delta.cursor
+              messages = delta.messages
+            } else if (previous) {
+              const prior = previous[cursorKey],
+                delta = await syncInboxMessages(
+                  config,
+                  record(prior) ? { uidValidity: Number(prior.uidValidity), lastUid: Number(prior.lastUid) } : null,
+                )
+              cursor[cursorKey] = { uidValidity: delta.uidValidity, lastUid: delta.lastUid }
+              messages = delta.messages
+            } else {
+              messages = rest
+                ? await searchRestMail(rest, { limit: 10 })
+                : await listRecentInboxMessages(config, { limit: 10 })
+            }
+            succeeded++
+            for (const m of messages) {
+              if (skipMail(m.from, m.subject)) {
+                skipped++
+                continue
+              }
+              const thread = m.subject.replace(/^(?:(?:re|fw|fwd|回复|转发)\s*[:：]\s*)+/iu, '').trim()
+              candidates.push({
+                matterKey: JSON.stringify([connId, m.from.toLowerCase(), thread]),
+                suppressionRevision: thread,
+                revision: m.date,
+                title: m.subject,
+                summary: account.label ? `[${account.label}] ${m.from}` : m.from,
+                why: '已连接邮箱中的来信。',
+              })
+            }
+          } catch (accountError) {
+            if (firstError === undefined) firstError = accountError
+          }
+        }
+        if (succeeded === 0 && firstError !== undefined) throw firstError
+        if (skipped) categories.push('营销或安全验证邮件')
       }
-      if (owner && connection && connectionEntry(connection.provider, owner).connectionId !== id) throw new Error('连接已更换。')
     }
     owner?.assertCurrent()
     const preview: HbsIntentPreview = {

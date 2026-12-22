@@ -216,6 +216,20 @@ describe('Main-owned session creation', () => {
     expect(() => patch({ model3dGenerationRoute: { channelId: 'openai', model: 'invalid' } })).toThrow('generation_route_invalid')
   })
 
+  it('validates per-chat voice targets and keeps the initial execution mode when cleared', () => {
+    const initialMetadata = { liveVoiceExecution: 'google' }
+    const created = createMainOwnedSession({ title: 'Voice', initialMetadata, provisional: false })
+    const patch = (set: RendererSafeSessionMetadata) => patchMainOwnedSessionState({ sessionId: created.id, patch: { set } })
+    const liveVoiceRoute = { channelId: 'openai', model: 'gpt-realtime-2.1' }
+    patch({ liveVoiceRoute, speechToTextRoute: 'off' })
+    expect(getSessionById(created.id)?.metadata).toMatchObject({ ...initialMetadata, liveVoiceRoute, speechToTextRoute: 'off' })
+    expect(() => patch({ liveVoiceRoute: { ...liveVoiceRoute, apiKey: 'bad' } })).toThrow('voice_route_invalid')
+    expect(() => patch({ liveVoiceRoute: { ...liveVoiceRoute, channelId: 'deepseek' } })).toThrow('voice_route_invalid')
+    expect(() => patch({ textToSpeechRoute: { model: 'bad' } })).toThrow('voice_route_invalid')
+    patch({ liveVoiceRoute: null })
+    expect(getSessionById(created.id)?.metadata).toMatchObject({ ...initialMetadata, liveVoiceRoute: null, speechToTextRoute: 'off' })
+  })
+
   it('distinguishes saved legacy preferences from creation evidence and explicit dynamic inheritance', () => {
     const snapshot = generationSettingsSnapshot({
       imageGenerationSettings: { execution: 'local-photo', channelId: 'local-photo', openaiModel: 'photo' },

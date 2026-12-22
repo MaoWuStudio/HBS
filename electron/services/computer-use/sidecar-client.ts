@@ -47,6 +47,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 interface PendingRpcRequest {
+  readonly onInputWait?: (waiting: boolean) => void
   readonly method: string
   readonly resolve: (value: unknown) => void
   readonly reject: (error: Error) => void
@@ -104,6 +105,7 @@ export class ComputerUseSidecarClient {
       readonly showTargetBorder?: boolean
       readonly signal?: AbortSignal
       readonly onRequestDispatched?: () => void
+      readonly onInputWait?: (waiting: boolean) => void
     } = {},
   ): Promise<SidecarToolCallResult> {
     options.signal?.throwIfAborted()
@@ -114,6 +116,7 @@ export class ComputerUseSidecarClient {
       { name, arguments: args },
       options.signal,
       options.onRequestDispatched,
+      options.onInputWait,
     )
     if (!isRecord(rawResult) || !Array.isArray(rawResult.content)) {
       throw new Error('computer_use_sidecar_invalid_tool_result')
@@ -126,6 +129,8 @@ export class ComputerUseSidecarClient {
 
   async configureOverlay(payload: {
     readonly overlay?: Readonly<Record<string, unknown>>
+    readonly control_epoch?: number
+    readonly yield_before_epoch?: number
     readonly user_wait?: boolean
   }): Promise<void> {
     if (this.#starting || !this.isAlive()) return
@@ -232,10 +237,14 @@ export class ComputerUseSidecarClient {
       child.stdout.on('data', (chunk: string) => {
         if (this.#child === child) this.#handleStdoutChunk(chunk)
       })
+      let sawUacCancelled = false
       child.stderr.setEncoding('utf8')
       child.stderr.on('data', (chunk: string) => {
         const trimmed = chunk.trim()
         if (trimmed) {
+          if (trimmed.includes('[hbs-cu-elevate] uac_cancelled')) {
+            sawUacCancelled = true
+          }
           console.warn('[ComputerUseSidecar]', trimmed)
         }
       })
@@ -244,7 +253,7 @@ export class ComputerUseSidecarClient {
       }
       const handlePipeFailure = () => {
         if (this.#child !== child) return
-        handleDisconnect('computer_use_sidecar_pipe_closed')
+        handleDisconnect(sawUacCancelled ? 'computer_use_uac_cancelled' : 'computer_use_sidecar_pipe_closed')
         try { child.kill() } catch { /* Already exited. */ }
       }
       child.stdin.on('error', handlePipeFailure)
@@ -255,7 +264,9 @@ export class ComputerUseSidecarClient {
       })
       child.once('exit', (code, exitSignal) => {
         handleDisconnect(
-          `computer_use_sidecar_exited:${code ?? exitSignal ?? 'unknown'}`,
+          code === 75 || sawUacCancelled
+            ? 'computer_use_uac_cancelled'
+            : `computer_use_sidecar_exited:${code ?? exitSignal ?? 'unknown'}`,
         )
       })
 
@@ -308,6 +319,7 @@ export class ComputerUseSidecarClient {
     params: Record<string, unknown>,
     signal?: AbortSignal,
     onWritten?: () => void,
+    onInputWait?: (waiting: boolean) => void,
   ): Promise<unknown> {
     signal?.throwIfAborted()
     const id = this.#nextRequestId++
@@ -332,13 +344,14 @@ export class ComputerUseSidecarClient {
         cleanupAbort = () => signal.removeEventListener('abort', onAbort)
       }
 
-      this.#pending.set(id, { method, resolve, reject, cleanupAbort })
+      this.#pending.set(id, { method, resolve, reject, cleanupAbort, onInputWait })
       try {
+        const meta = onInputWait ? { ...REQUEST_META, progressToken: id } : REQUEST_META
         this.#writeJsonLine({
           jsonrpc: '2.0',
           id,
           method,
-          params: this.#modern ? { ...params, _meta: REQUEST_META } : params,
+          params: this.#modern ? { ...params, _meta: meta } : params,
         })
         onWritten?.()
       } catch (error) {
@@ -376,6 +389,13 @@ export class ComputerUseSidecarClient {
       message = deserializeMessage(rawLine)
     } catch {
       if (this.#modern) this.#failFrame('mcp_stdio_invalid_message')
+      return
+    }
+    if ('method' in message && message.method === 'notifications/progress' && isRecord(message.params)) {
+      const { progressToken, message: state } = message.params
+      if (typeof progressToken === 'number' && (state === 'input_busy' || state === 'input_ready')) {
+        this.#pending.get(progressToken)?.onInputWait?.(state === 'input_busy')
+      }
       return
     }
     if (!isJSONRPCResponse(message) || typeof message.id !== 'number') return

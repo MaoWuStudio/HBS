@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createProviderStreamAttempt } from '../protocol/provider-stream-attempt'
 import { resolveProviderRuntimeConfigIdentity } from '../../ai/provider-manager-config-identity'
-import { isAstra63 } from '@shared/providers/openaiAstra'
+import { supportsExplicitOpenAIPrefixCachingModel } from '@shared/providers/modelIdentity'
 import { isOfficialArkEndpoint, usesArkReasoningContent } from '@shared/providers/capabilities/volcengine'
 import {
   bindAstraMedia,
   bindAstraToolReads,
-  readCacheDiagnostics,
   type AstraTurn,
 } from './astra-turn'
 import { clientVideoItem } from './astra-media'
@@ -44,10 +43,11 @@ import { createProviderContinuation } from '../protocol/provider-continuation'
 import { isModernOpenAIGptModel, isOfficialOpenAIAPIRoute } from './model-policy'
 import { isInterruptedResponsesSocket, isUnknownResponsesSocketDelivery, unsentResponsesSocketFailure } from './responses-websocket'
 import { isExplicitSizeFallbackHttpRejection } from './http-size-fallback'
+import { recordResponseReceipt } from './response-diagnostics'
 import { normalizeOpenAIFinalOutputValue } from '../protocol/openai-final-output-schema'
 import { buildProviderRequestManifest, type ProviderRequestImageTokenEstimator } from '../protocol/provider-request-manifest'
 import { estimateProviderImageTokens } from '../../ai/provider-image-token-estimate'
-import { hasProviderRequestManifestObserver, providerTransportProgress, publishProviderRequestManifest } from '../protocol/provider-request-manifest-observer'
+import { observeServiceTier, hasProviderRequestManifestObserver, providerTransportProgress, publishProviderRequestManifest } from '../protocol/provider-request-manifest-observer'
 import type { ResponsesWebSocketSample } from '@shared/providers/messageMetadata'
 import { classifyProviderHostedSearchUnsupported } from '../protocol/provider-hosted-search-error'
 import {
@@ -66,6 +66,7 @@ import {
   hasHostedActivity,
   hasServerToolUsage,
   nativeResponseUsage,
+  readCacheDiagnostics,
   responsesUsageEvent,
   projectHostedActivity,
   metadataForTurn,
@@ -94,7 +95,7 @@ export function createResponsesHarnessModel(
   options: Readonly<CreateResponsesHarnessModelOptions>,
 ): HarnessModel {
   // Only the most recent completed response from this exact provider instance can be compared.
-  let comparison: { sessionId: string; model: string; endpoint?: string; principal?: string; id: string } | undefined
+  let comparison: { sessionId: string; model: string; endpoint?: string; principal?: string; id: string; compression?: 'enabled' | 'disabled' } | undefined
   return Object.freeze({
     get capabilities() {
       return harnessModelCapabilities(options.getConfig())
@@ -134,9 +135,10 @@ export function createResponsesHarnessModel(
       let videoIds = new Set<string>()
       let audioSeconds = 0
       let cacheDiagnostics: JsonObject | undefined
-      const diagnosticsEnabled = isOfficialOpenAIAPIRoute(config) && !config.protocolAdapterId
-        && isAstra63(request.modelId ?? config.model)
-      const principal = diagnosticsEnabled ? resolveProviderRuntimeConfigIdentity(config).principalIdentity : undefined
+      let compression: 'enabled' | 'disabled' | undefined
+      const officialApi = isOfficialOpenAIAPIRoute(config) && !config.protocolAdapterId && !config.oauthCredentials
+      let diagnosticsEnabled = false
+      let principal: string | undefined
       try {
         // The image budget may keep an earlier candidate after evaluating another one.
         const candidates = new WeakMap<ResponsesHarnessWireRequest['input'], ReturnType<typeof prepareResponsesHarnessModelRequest>>()
@@ -169,11 +171,17 @@ export function createResponsesHarnessModel(
           audioSeconds = media.seconds
           videoIds = media.videoIds
         }
+        // https://developers.openai.com/api/docs/guides/prompt-caching/diagnostics
+        diagnosticsEnabled = officialApi && supportsExplicitOpenAIPrefixCachingModel(wireRequest.model)
+        if (diagnosticsEnabled) principal = resolveProviderRuntimeConfigIdentity(config).principalIdentity
         if (diagnosticsEnabled && comparison && comparison.sessionId === request.sessionId && comparison.model === wireRequest.model
           && comparison.endpoint === config.baseUrl && comparison.principal === principal) {
-          wireRequest = { ...wireRequest, prompt_cache_options: {
-            ...wireRequest.prompt_cache_options, comparison_response_id: comparison.id,
-          } }
+          // Match the effective tool-image encoding on the next create, even
+          // after a switch between HTTP and WebSocket. Never infer support.
+          compression = comparison.compression
+          wireRequest = { ...wireRequest,
+            ...(compression && !wireRequest.image ? { image: { context_compression: compression } } : {}),
+            prompt_cache_options: { ...wireRequest.prompt_cache_options, comparison_response_id: comparison.id } }
         }
       } catch (error) {
         if (request.signal.aborted) throw abortError()
@@ -186,7 +194,13 @@ export function createResponsesHarnessModel(
         return
       }
       let websocketSample: ResponsesWebSocketSample | undefined
+      let socketParentId: string | undefined
+      const clearSocketObservation = () => {
+        websocketSample = undefined
+        socketParentId = undefined
+      }
       const publishManifest = (wirePayload: Readonly<OpenAIResponsesRequestBody>) => {
+        observeServiceTier(request.cacheHint, 'wire', wirePayload)
         if (!hasProviderRequestManifestObserver(request.cacheHint)) return
         const imageTokenEstimator: ProviderRequestImageTokenEstimator = image =>
           estimateProviderImageTokens({ provider: config.provider, model: wirePayload.model ?? config.model ?? '', image })
@@ -231,16 +245,20 @@ export function createResponsesHarnessModel(
               maxRetries: 0 as const,
               sessionId: request.sessionId,
               turnId: request.turnId,
+              requestId: request.requestId,
               turnContext,
               // Both cache policy and xAI's tool-image lowering retain the identity of
               // external user items. Use the final input, including any new developer item.
               get historyInput() {
                 return prefixItems ? wireRequest.input.filter(item => !prefixItems.has(item)) : wireRequest.input
               },
-              onWebSocketSubmission: (submitted: boolean) => { if (!submitted) websocketSample = undefined },
+              onWebSocketSubmission: (submitted: boolean) => { if (!submitted) clearSocketObservation() },
               onTransportProgress: providerTransportProgress(request.cacheHint),
-              onWebSocketSample: (sample: ResponsesWebSocketSample) => { websocketSample = sample },
-              onHttpSizeFallbackSubmission: () => { httpSizeFallbackSubmitted = true; websocketSample = undefined },
+              onWebSocketSample: (sample: ResponsesWebSocketSample, previousResponseId?: string) => {
+                websocketSample = sample
+                socketParentId = previousResponseId
+              },
+              onHttpSizeFallbackSubmission: () => { httpSizeFallbackSubmitted = true; clearSocketObservation() },
               onHttpSizeFallbackResponse: (status: number) => { httpSizeFallbackStatus = status },
               ...(request.steering ? { steering: request.steering } : {}),
             }
@@ -266,8 +284,22 @@ export function createResponsesHarnessModel(
             const observed = {
               async *[Symbol.asyncIterator]() {
                 for await (const event of source) {
-                  if (event.type === 'response.completed' && diagnosticsEnabled) {
-                    cacheDiagnostics = readCacheDiagnostics(event.response.prompt_cache_diagnostics)
+                  observeServiceTier(request.cacheHint, 'receipt', event)
+                  if ((officialApi || config.provider === 'openai-codex')
+                    && (event.type === 'response.completed' || event.type === 'response.incomplete' || event.type === 'response.failed')) {
+                    if (diagnosticsEnabled) cacheDiagnostics = readCacheDiagnostics(event.response.prompt_cache_diagnostics)
+                    const resolved = event.response.image?.context_compression
+                    if (officialApi && (resolved === 'enabled' || resolved === 'disabled')) compression = resolved
+                    const receipt = nativeResponseUsage(event, {
+                      previousResponseId: socketParentId,
+                      // An automatic successor does not submit the newly prepared request.
+                      request: websocketSample?.mode === 'automatic' ? undefined : candidate,
+                    })
+                    if (officialApi) nativeUsageObservation = receipt
+                    if (receipt) {
+                      recordResponseReceipt(request, websocketSample, event.type.slice('response.'.length), receipt,
+                        cacheDiagnostics, config.provider === 'openai-codex')
+                    }
                   }
                   hostedActivityObserved ||= hasHostedActivity(event, config.provider, responseId)
                   if (event.type === 'response.failed' || (event.type === 'error' && ['tencent_hunyuan', 'meta_muse', 'qwen', 'xai'].includes(config.provider))) {
@@ -571,7 +603,7 @@ export function createResponsesHarnessModel(
         // have passed validation and reached the Harness.
         if (!outputCutOff) {
           if (diagnosticsEnabled && turn.terminalStatus === 'completed' && turn.responseId) {
-            comparison = { sessionId: request.sessionId, model, endpoint: config.baseUrl, principal, id: turn.responseId }
+            comparison = { sessionId: request.sessionId, model, endpoint: config.baseUrl, principal, id: turn.responseId, compression }
           }
           yield {
             type: 'provider_continuation',

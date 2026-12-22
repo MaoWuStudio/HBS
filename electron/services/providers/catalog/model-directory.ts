@@ -6,7 +6,7 @@ import { compareModelPreference, projectCatalogSelection, primaryCatalog, refere
 import { decideModel, isChatCatalogModel, type DirectoryCapability, type DirectoryItem } from '@shared/providers/modelDirectory'
 import { resolveReasoningCapability } from '@shared/runtime/reasoningRuntime'
 import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
-import { resolveProviderModelCatalogEnabledIds } from '@shared/providers/providerModelCatalog'
+import { isRetiringModel, resolveProviderModelCatalogEnabledIds } from '@shared/providers/providerModelCatalog'
 import type { ModelTier } from '@shared/providers/auxiliaryRouting'
 import { storedAuxiliarySettings } from '../../config/stored-capability-routes'
 import type { ApiProviderConfig, AppConfig } from '../../config/config-store'
@@ -145,7 +145,8 @@ export function readModelDirectory(config: Pick<AppConfig, 'providers'>, onlyPro
         identity: fingerprint([provider, model, scopes, entry?.modelVersion, settings.modelProtocols?.[model], overrides,
           origins.filter(e => e.version && e.evidence !== 'observation').map(e => e.version).sort()]),
         capabilities: [...caps], thinkingTiers, ...decideModel(settings, model, issue),
-        ...((entry?.availability === 'stale' || isKnownCloudModel || entry && referenceOnly(entry) && !approvedReference(settings, model)) && { automatic: false }),
+        ...((entry?.availability === 'stale' || isKnownCloudModel || entry && (catalog?.dynamicSelection && isRetiringModel(entry)
+          || referenceOnly(entry) && !approvedReference(settings, model))) && { automatic: false }),
         ...(entry?.maxOutputTokens !== undefined && { maxOutputTokens: entry.maxOutputTokens }),
         ...(entry?.contextWindow !== undefined && { contextWindow: entry.contextWindow }),
       })

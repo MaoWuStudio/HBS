@@ -26,6 +26,7 @@ const matches = (a: Target, b: Target) => a.channelId === b.channelId && a.model
 
 /** Only offer defaults that this adapter can actually encode. One-shot fields stay on the tool. */
 export function generationParameterFields(kind: ParameterKind, { channelId, model }: Target): string[] {
+  if (channelId === 'meta_muse') return kind === 'image' ? ['size', 'outputFormat'] : ['aspectRatio', 'durationSec', 'resolution']
   const local = channelId.startsWith('local-')
   if (kind === 'image') {
     if (channelId === 'google') return ['aspectRatio', 'imageSize', 'outputFormat', ...(supportsGeminiImageBackground(model) ? ['background'] : [])]
@@ -68,15 +69,18 @@ export function generationParameterIssue(kind: ParameterKind, target: Target, va
     if (key === 'aspectRatio' && typeof value === 'string') {
       if (kind === 'image' && (!GEMINI_IMAGE_ASPECT_RATIO_VALUES.some(v => v === value)
         || ['1:4','4:1','1:8','8:1'].includes(value) && !supportsGeminiExtremeAspectRatios(model))) return key
+      if (channelId === 'meta_muse' && !['16:9','9:16','4:3','3:4','1:1','21:9'].includes(value)) return key
       if (omni && !['16:9','9:16'].includes(value)) return key
       if (ark && !['16:9','4:3','1:1','3:4','9:16','21:9','adaptive'].includes(value)) return key
     }
     if (key === 'durationSec' && typeof value === 'number') {
+      if (channelId === 'meta_muse' && (!Number.isInteger(value) || value < 4 || value > 30)) return key
       if (!ark && value === -1) return key
       if (omni && (!Number.isInteger(value) || value < 3 || value > 15)) return key
       if (ark && (!Number.isSafeInteger(value) || seedance && value !== -1 && (value < 4 || value > (seedance[1] === '5' ? 30 : 15)))) return key
     }
     if (key === 'resolution' && typeof value === 'string') {
+      if (channelId === 'meta_muse' && value.toLowerCase() !== '720p') return key
       if (omni && !['360p','720p','1080p','4k'].includes(value.toLowerCase())) return key
       if (ark && !(seedance && seedance[2] ? ['480p','720p'] : ['480p','720p','1080p','4k']).includes(value.toLowerCase())) return key
     }
@@ -254,7 +258,7 @@ export function readGenerationRecord(raw: unknown): GenerationRecord | undefined
     }
   }
   const inputs = Array.isArray(raw.inputs) ? raw.inputs.filter((v: unknown): v is string => typeof v === 'string'
-    && /^(?:firstFrame|lastFrame|sourceImage|mask|markup|reference\d*|front|back|left|right|top|bottom|left_front|right_front)$/u.test(v)) : []
+    && /^(?:firstFrame|lastFrame|sourceImage|mask|markup|reference\d*|referenceVideo\d+|referenceAudio\d+|previousVideo|front|back|left|right|top|bottom|left_front|right_front)$/u.test(v)) : []
   const safe = (s: unknown) => id(s) && !/[:/]{2}|[?&#\\]/u.test(s) && !/^(?:sk-|bearer\s)/iu.test(s)
   if (!safe(raw.channelId)) return
   return { kind: raw.kind as GenerationRecord['kind'], channelId: raw.channelId, modelSource: raw.modelSource, parameters, sources,

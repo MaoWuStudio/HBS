@@ -1303,8 +1303,10 @@ export function useWorkbenchBridge() {
           if (message?.isComplete !== false) break;
           boundary.progress = progress;
           const providerRecovery = projectRequestRecovery(progress, message.meta?.providerRecovery);
-          if (providerRecovery || message.meta?.providerRecovery) {
-            mergeMessageMetadataIntoAssistant(sessionId, id, { providerRecovery }, true);
+          if (providerRecovery || message.meta?.providerRecovery || progress.thinkingTitle || message.meta?.providerThinkingTitle) {
+            mergeMessageMetadataIntoAssistant(sessionId, id, {
+              providerRecovery, providerThinkingTitle: progress.thinkingTitle ?? null,
+            }, true);
           }
           break;
         }
@@ -1320,6 +1322,9 @@ export function useWorkbenchBridge() {
           if (signal.type === 'attempt_started') forceFlushPendingStreamPatches(sessionId, messageId);
           const message = findMessageById(getSessionMessages(store(), sessionId), messageId);
           if (!message || message.isComplete || message.role !== 'assistant') break;
+          if (message.meta?.providerThinkingTitle) {
+            mergeMessageMetadataIntoAssistant(sessionId, messageId, { providerThinkingTitle: null }, true);
+          }
           if (signal.type === 'attempt_started') {
             let segments = message.segments ?? [];
             let toolCalls = message.toolCalls ?? [];

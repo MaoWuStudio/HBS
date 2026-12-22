@@ -27,16 +27,18 @@ use crate::protocol::{
     InspectVisualRequest, ObserveRequest, TurnEndedRequest, WindowManageOp, WindowManageRequest,
 };
 use crate::win32::overlay::OverlayBorder;
+use crate::win32::raw_input;
 use crate::win32::uia_events::UiEventWatcher;
 use crate::win32::{handle_window_manage, init_worker_thread_com, parse_hwnd_id};
 
 const OVERLAY_TICK_INTERVAL_MS: u64 = 33;
 
 pub enum WorkerCommand {
+    WatchSample(crate::protocol::WatchSample),
     WindowManage(WindowManageRequest),
     Observe(ObserveRequest),
     InspectVisual(InspectVisualRequest),
-    Act(ActRequest),
+    Act(ActRequest, tokio::sync::watch::Sender<bool>),
     ConfigureOverlay(ConfigureOverlayRequest),
     TurnEnded(TurnEndedRequest),
 }
@@ -65,18 +67,24 @@ impl SidecarWorkerHandle {
                     let _ = ready_tx.send(Err(e));
                     return;
                 }
+                let _input = match raw_input::Listener::start() {
+                    Ok(input)=>input,
+                    Err(e)=>{let _=ready_tx.send(Err(e));return;}
+                };
                 let mut d3d_slot: Option<SharedD3dDevice> = None;
                 let mut wgc_slot: Option<PersistentWgcCapture> = None;
                 let mut ocr_cache = OcrWindowCache::new();
                 let mut ui_events = UiEventWatcher::spawn();
                 let mut ring = SnapshotRingBuffer::new();
+                let mut watch = crate::observer::watch::WatchSource::default();
+                let mut recorder = crate::observer::recording::Recorder::default();
                 let clipboard = ClipboardHelper::new();
                 let mut overlay = OverlayBorder::new();
                 let mut turn_state = ActiveTurnState::new();
                 let _ = ready_tx.send(Ok(()));
 
                 loop {
-                    let poll_timeout = if overlay.is_active() {
+                    let poll_timeout = if overlay.needs_tick() {
                         Some(Duration::from_millis(OVERLAY_TICK_INTERVAL_MS))
                     } else if wgc_slot.is_some() {
                         Some(PERSISTENT_WGC_IDLE_TIMEOUT)
@@ -89,7 +97,7 @@ impl SidecarWorkerHandle {
                             Err(RecvTimeoutError::Timeout) => {
                                 drain_thread_messages();
                                 evict_idle_wgc_session(&mut wgc_slot, PERSISTENT_WGC_IDLE_TIMEOUT);
-                                if overlay.is_active() {
+                                if overlay.needs_tick() {
                                     overlay.tick();
                                 }
                                 continue;
@@ -104,9 +112,40 @@ impl SidecarWorkerHandle {
                     };
 
                     let (cmd, ct, reply_tx) = next_item;
+                    if overlay.needs_tick() {
+                        overlay.tick();
+                    }
                     drain_thread_messages();
                     evict_idle_wgc_session(&mut wgc_slot, PERSISTENT_WGC_IDLE_TIMEOUT);
+                    let observed_epoch = match &cmd {
+                        WorkerCommand::TurnEnded(_) => { raw_input::end_turn(); None }
+                        WorkerCommand::Observe(req) => req.control_epoch,
+                        WorkerCommand::WindowManage(req) => req.control_epoch,
+                        _ => None,
+                    };
+                    if let Some(epoch) = observed_epoch { raw_input::track_turn(epoch); }
                     let result = match cmd {
+                        WorkerCommand::WatchSample(req) => {
+                            watch.sample(req, &mut d3d_slot, &mut wgc_slot, &ct)
+                        }
+                        WorkerCommand::WindowManage(req)
+                            if matches!(
+                                req.op,
+                                WindowManageOp::ListMonitors
+                                    | WindowManageOp::Share
+                                    | WindowManageOp::Unshare
+                            ) =>
+                        {
+                            if req.op != WindowManageOp::Unshare && d3d_slot.is_none() {
+                                d3d_slot = SharedD3dDevice::create().ok();
+                            }
+                            if req.op != WindowManageOp::ListMonitors {
+                                overlay.hide();
+                                wgc_slot = None;
+                                ring.drop_desktop();
+                            }
+                            crate::win32::monitor::manage(req)
+                        }
                         WorkerCommand::WindowManage(req) => {
                             if let Some(cfg) = req._overlay.clone() {
                                 overlay.apply_config(cfg);
@@ -137,6 +176,7 @@ impl SidecarWorkerHandle {
                                                         hwnd,
                                                         allow_host,
                                                         AutoObserveMode::Skeleton,
+                                                        None,
                                                         None,
                                                         None,
                                                         &mut ring,
@@ -174,12 +214,20 @@ impl SidecarWorkerHandle {
                                 &ct,
                             )
                         }
+                        WorkerCommand::InspectVisual(req)
+                            if req.action != crate::protocol::InspectAction::Crop =>
+                        {
+                            recorder.execute(req, &ring, &ct)
+                        }
                         WorkerCommand::InspectVisual(req) => {
                             execute_inspect_visual(req, &mut d3d_slot, &mut wgc_slot, &mut ring)
                         }
-                        WorkerCommand::Act(req) => {
-                            let resp = execute_act(
-                                req,
+                        WorkerCommand::Act(req, progress) => {
+                            let epoch = req.control_epoch;
+                            crate::timing::reset();
+                            let _action = raw_input::begin(epoch, progress);
+                            let mut resp = execute_act(
+                                &req,
                                 &mut ring,
                                 &clipboard,
                                 &mut overlay,
@@ -187,20 +235,58 @@ impl SidecarWorkerHandle {
                                 ui_events.as_mut(),
                                 &ct,
                             );
-                            let is_err = resp.status != "ok";
-                            let text =
-                                serde_json::to_string(&resp).unwrap_or_else(|_| "{}".to_string());
-                            if is_err {
-                                CallToolResult::error(vec![ContentBlock::text(text)])
+                            raw_input::finish_delivery();
+                            let post = if resp.status == "ok" && raw_input::delivered()
+                                && crate::observer::post_frame::eligible(&req, &ring)
+                            {
+                                resp.observation_required = true;
+                                crate::observer::post_frame::capture(&req, &mut ring, &mut d3d_slot, &mut wgc_slot, &ct)
                             } else {
-                                CallToolResult::success(vec![ContentBlock::text(text)])
+                                None
+                            };
+                            if raw_input::escape() {
+                                resp.status = "error";
+                                resp.error_code = Some("USER_INTERRUPTED");
+                                resp.message = Some("Double Escape stopped desktop control.".into());
+                                resp.observation_required = true;
+                                resp.retry = crate::protocol::RetrySafety::Unsafe;
+                            } else if raw_input::injection_failed() {
+                                resp.status = "error";
+                                resp.error_code = Some("ERR_INTERNAL");
+                                resp.message = Some("Windows rejected physical input. Observe the target before continuing.".into());
+                                resp.delivery = if raw_input::delivered() || resp.completed_steps > 1 {
+                                    crate::protocol::DeliveryState::DeliveredUnverified
+                                } else { crate::protocol::DeliveryState::NotDelivered };
+                                resp.observation_required = true;
+                                resp.retry = crate::protocol::RetrySafety::Unsafe;
+                            } else if raw_input::collision() {
+                                resp.status = "error";
+                                resp.error_code = Some("ERR_INPUT_COLLISION");
+                                resp.message = Some("Physical input during delivery. Observe before continuing; do not repeat delivered steps.".into());
+                                resp.observation_required = true;
+                                resp.retry = crate::protocol::RetrySafety::Unsafe;
                             }
+                            if resp.error_code == Some("USER_INTERRUPTED") {
+                                raw_input::acknowledge_escape();
+                                crate::actuator::advance_epoch(epoch.saturating_add(1));
+                            }
+                            let post = post.filter(|_| resp.status == "ok" && !ct.is_cancelled()
+                                && crate::actuator::current_epoch(epoch));
+                            if post.is_some() {
+                                turn_state.observation_required = false;
+                            }
+                            crate::observer::post_frame::result(resp, post, &mut ring)
                         }
                         WorkerCommand::ConfigureOverlay(req) => {
                             if let Some(cfg) = req.overlay {
                                 overlay.apply_config(cfg);
                             }
                             if let Some(waiting) = req.user_wait {
+                                if waiting {
+                                    turn_state.relinquish_foreground();
+                                } else {
+                                    raw_input::end_user_wait();
+                                }
                                 overlay.set_user_wait(waiting);
                             }
                             let resp = ConfigureOverlayResponse {
@@ -213,6 +299,11 @@ impl SidecarWorkerHandle {
                             CallToolResult::success(vec![ContentBlock::text(text)])
                         }
                         WorkerCommand::TurnEnded(req) => {
+                            watch = crate::observer::watch::WatchSource::default();
+                            recorder.cancel();
+                            crate::win32::monitor::release();
+                            ring.drop_desktop();
+                            overlay.clear_annotations();
                             wgc_slot = None;
                             if let Some(ref mut w) = ui_events {
                                 w.clear_target();
@@ -225,7 +316,20 @@ impl SidecarWorkerHandle {
                         }
                     };
                     drain_thread_messages();
-                    let _ = reply_tx.send(result);
+                    if let Some(epoch) = observed_epoch && raw_input::escape() {
+                        raw_input::acknowledge_escape();
+                        crate::actuator::advance_epoch(epoch.saturating_add(1));
+                        overlay.hide();
+                        turn_state.relinquish_foreground();
+                        let error = serde_json::json!({
+                            "status":"error", "error_code":"USER_INTERRUPTED",
+                            "message":"Double Escape stopped desktop control.",
+                            "retry":"unsafe", "observation_required":true
+                        });
+                        let _ = reply_tx.send(CallToolResult::error(vec![ContentBlock::text(error.to_string())]));
+                    } else {
+                        let _ = reply_tx.send(result);
+                    }
                 }
 
                 // Reverse cleanup on worker shutdown
@@ -262,6 +366,18 @@ impl SidecarWorkerHandle {
         cmd: WorkerCommand,
         ct: CancellationToken,
     ) -> Result<CallToolResult, rmcp::ErrorData> {
+        match &cmd {
+            WorkerCommand::ConfigureOverlay(req) => {
+                if let Some(epoch) = req.yield_before_epoch {
+                    raw_input::yield_before(epoch);
+                }
+                if let Some(epoch) = req.control_epoch {
+                    crate::actuator::advance_epoch(epoch);
+                }
+            }
+            WorkerCommand::Act(req, _) => crate::actuator::advance_epoch(req.control_epoch),
+            _ => (),
+        }
         let (reply_tx, reply_rx) = oneshot::channel();
         let sender = self
             .tx
@@ -279,7 +395,7 @@ impl SidecarWorkerHandle {
     }
 }
 
-fn drain_thread_messages() {
+pub(crate) fn drain_thread_messages() {
     unsafe {
         let mut msg = MSG::default();
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {

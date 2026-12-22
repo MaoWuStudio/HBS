@@ -40,6 +40,8 @@ function operationId(value: unknown) {
 }
 
 type PickedModel = (operation: string) => ReturnType<import('./extension-model-picker').ExtensionModelPicker['resolve']>
+import { livePerception } from '../voice/live-perception-coordinator'
+
 interface Operation { controller: AbortController; live?: LiveVoiceSessionManager; callId?: string }
 
 /** One instance per document generation. Its token never identifies another frame or its leases. */
@@ -144,7 +146,10 @@ export class ExtensionModalityBridge {
       tts: this.grants.includes('tts') && available('speech.synthesize'),
       stt: this.grants.includes('stt') && available('speech.transcribe'),
       liveVoice: this.grants.includes('live-voice') && execution !== 'off' &&
-        buildOrderedVoiceChannelCandidates({ execution, preferredChannelId: live?.channelId })
+        (execution === 'meta_muse' ? ['meta_muse'] : [
+          ...buildOrderedVoiceChannelCandidates({ execution, preferredChannelId: live?.channelId }),
+          ...(execution === 'auto' ? ['meta_muse'] : []),
+        ])
           .some(id => inspectConfiguredVoiceChannel(id, config)?.endpoint.supportsLiveVoice),
       image: this.grants.includes('image') && available('image.generate'),
     }
@@ -321,7 +326,7 @@ export class ExtensionModalityBridge {
       }
     }
     check()
-    const live = op.live = new LiveVoiceSessionManager()
+    const live = op.live = new LiveVoiceSessionManager(livePerception)
     const stopSession = () => op.controller.abort()
     const validate = () => { try { check() } catch { stopSession() } }
     const unsubscribe = selection && registerRuntimeConfigurationListener(validate)
@@ -344,7 +349,9 @@ export class ExtensionModalityBridge {
     }
     try {
       const start = provider ? { provider: provider === 'google-vertex' ? 'google' : provider, model } : {}
+      const sessionId = 'plugin-live-' + crypto.randomUUID()
       const result = await live.startSession(start, {
+        owner: { sessionId, rootSessionId: sessionId, actorKind: 'plugin', actorLabel: this.installationId, pluginId: this.installationId },
         ...(provider && config && { configSnapshot: { ...config, providers: { [provider]: config.providers[provider] } } }),
         disableTools: true, executeTool: async () => ({ ok: false }), persistTurn: async () => false, onEvent,
         fetchImpl: (url, init) => {

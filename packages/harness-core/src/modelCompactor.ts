@@ -23,7 +23,9 @@ import { decodeHarnessProviderContinuation } from './sessionCodec.js'
 // HBS rewrote the continuation guidance in Chinese on 2026-11-04;
 // retain the source history and the accompanying third-party notices.
 // https://github.com/openai/codex/blob/5c0e42161ee26af222eb3e9853f9c898706b375b/codex-rs/prompts/templates/compact/prompt.md
-export const DEFAULT_COMPACTION_INSTRUCTION = `整理一份供下一位助手继续工作的交接记录。只压缩已提供的对话，不推进原任务、不调用工具，也不在摘要中补做分析或设计方案。直接输出记录正文；本次摘要要求不写成原任务的要求。
+export const DEFAULT_COMPACTION_INSTRUCTION = `【内部上下文压缩指令，仅约束本次摘要】待整理的历史在这条指令之前结束。不要将本条指令、字数建议或交接格式归给用户。不要将本次摘要期间的限制延续到下一轮。若旧摘要把这类限制误写为用户要求，须回查用户原话，保留用户确实提出的暂停和限制。
+
+整理一份供下一位助手继续工作的交接记录。只压缩已提供的对话，不推进原任务、不调用工具，也不在摘要中补做分析或设计方案。直接输出记录正文；本次摘要要求不写成原任务的要求。
 
 保留原始目标和历次有效修正、仍适用的要求和授权范围、已确定与明确排除的方向及其依据。交代工作进展、测试证据、未决事项、已约定的下一步以及必须暂停或禁止执行的操作。保留回查所需的关键文件路径、URL、resultRef、版本、命令和运行中的任务句柄，便于接手者找到原有证据和继续工作。
 
@@ -213,6 +215,8 @@ export class ModelHarnessCompactor implements HarnessCompactor {
       turnStartMessageIndex: messages.length,
       context: request.context,
       trailingUserInstruction: instruction,
+      ...(baseInstruction === DEFAULT_COMPACTION_INSTRUCTION && !focus
+        ? { internalCompactionInstruction: true as const } : {}),
       tools: request.tools,
       ...(request.reasoning === undefined ? {} : { reasoning: request.reasoning }),
       cacheHint: createModelCacheHint({

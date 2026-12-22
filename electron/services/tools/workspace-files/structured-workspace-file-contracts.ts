@@ -4,6 +4,7 @@ import { createNativeBuiltinRuntimeToolName } from '@shared/commands/nativeRunti
 export type StructuredWorkspaceToolName =
   | 'file_read'
   | 'media_read'
+  | 'extract_keyframes'
   | 'view_image'
   | 'deliver_artifact'
   | 'list_files'

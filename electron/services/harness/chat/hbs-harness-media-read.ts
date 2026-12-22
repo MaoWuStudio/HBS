@@ -7,7 +7,7 @@ import type { ChatStoredFile } from '@shared/chat/chatStoredFile'
 import {
   classifyGoogleMultimodalFileMimeType, createHbsStoredFileContentUrl, parseGoogleMultimodalSliceInput,
 } from '@shared/providers/googleMultimodalFiles'
-import { createMediaReadParameters, type MediaReadRoute } from '@shared/tools/mediaRead'
+import { canonicalYoutubeUrl, createMediaReadParameters, type MediaReadRoute } from '@shared/tools/mediaRead'
 import { detectPreviewMimeTypeFromSignature, inferPreviewMimeTypeFromPath } from '@shared/workspace/mediaPreview'
 import { openChatStoredFile } from '../../persistence/chat-stored-file'
 import { probeMediaReadSource } from '../../workspace/media/media-read-source'
@@ -62,6 +62,38 @@ function selectTracks(args: JsonObject, category: 'audio' | 'video', probe?: Awa
   return parseGoogleMultimodalSliceInput({
     video: { ...window, fps: args.fps, processing: args.processing, contentLayers: layers },
   }, category)
+}
+
+/** Resolve before filesystem dispatch, including for routes without workspace authority. */
+export function projectRemoteMediaRead(args: JsonObject, route: MediaReadRoute, youtubeDisabled?: boolean): HbsHarnessToolHostOutcome | undefined {
+  if (typeof args.path !== 'string' || !/^https?:/iu.test(args.path.trim())) return
+  const url = canonicalYoutubeUrl(args.path)
+  if (!url || route !== 'google' || youtubeDisabled) {
+    const message = (route === 'google' && !youtubeDisabled
+      ? 'Only public YouTube HTTPS videos are supported as external URLs.'
+      : 'This provider cannot read external video URLs directly.')
+      + ' Open the page in an embedded browser tab with browser, use record_clip or record_start / record_stop, then pass the returned attachmentUri (hongbaoshu://attachment/<id>) to media_read as path.'
+    return { status: 'failed', retryable: false, reasonCode: 'media_read_external_url_unsupported',
+      content: [{ type: 'text', text: message }], programData: { message, tool: 'browser', action: 'record_clip' } }
+  }
+  try {
+    const schema = createMediaReadParameters(route)
+    assertObjectJsonSchema(schema)
+    const validation = validateToolArguments(schema, args)
+    if (!validation.valid) throw new TypeError(JSON.stringify(validation.issues))
+    const slice = selectTracks(args, 'video')
+    const detail = args.detail
+    const part: HarnessFilePart = {
+      type: 'file', name: 'youtube.mp4', source: { type: 'url', url, mediaType: 'video/mp4' },
+      ...(slice ? { slice } : {}),
+      ...(detail === 'auto' || detail === 'high' || detail === 'low' || detail === 'original' ? { detail } : {}),
+    }
+    const text = JSON.stringify({ path: url, category: 'video', mediaType: 'video/mp4', slice, detail, transfer: 'youtube_url' })
+    return { status: 'completed', content: [{ type: 'text', text }, part], programData: JSON.parse(text) as JsonObject, displayJson: text }
+  } catch (error) {
+    return { status: 'failed', retryable: false, reasonCode: 'media_read_failed',
+      content: [{ type: 'text', text: error instanceof Error ? error.message : 'Invalid media selection.' }] }
+  }
 }
 
 /** Both authorities hand off immutable originals. A selection describes analysis,

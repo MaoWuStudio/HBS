@@ -23,6 +23,7 @@ import {
 import './PrototypeApiModelSelection.css'
 
 interface CatalogModel extends SettingsModelView, Pick<ProviderCatalogModel,
+  'declaredOperations' | 'productLine' | 'catalogHints' |
   'retainedBy' | 'incompleteScope' | 'catalogSource' | 'origins' | 'capabilities' | 'aliases' | 'availability' | 'lifecycle' | 'shutdownDate' | 'reasoningCapability'> {
   contextWindow?: number
   advertisedContextWindow?: number
@@ -259,7 +260,10 @@ export function PrototypeApiModelSelection({
             ? 'Anthropic Messages'
             : t('prototype.channel.protocolGoogleGenerateContent')
     const status = [referenceOnly(model) && label('reference'), model.incompleteScope && label('partialScope'),
-      model.retainedBy?.length && label('routes'), catalogProduct(model.vendor ?? '', { id: model.id }).preview && label('previewModel'),
+      model.known && model.origins?.some(origin => origin.evidence === 'inferred') && label('inferred'),
+      model.known && model.capabilities?.length === 0 && label(
+        Object.values(model.declaredOperations ?? {}).includes(true) ? 'unsupportedOperation' : 'notRecognized'),
+      model.retainedBy?.length && label('routes'), catalogProduct(model.vendor ?? '', model).preview && label('previewModel'),
       policy.selection?.excluded?.includes(model.id) && label('excludedModel'),
       policy.selection?.pinned?.includes(model.id) && label('pinnedModel'),
       policy.favorites?.includes(model.id) && label('favorites'), hidden.has(model.id) && label('hidden'),

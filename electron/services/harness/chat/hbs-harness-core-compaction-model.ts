@@ -2,11 +2,14 @@
 import { isRemoteModelEndpoint, SessionRegexRuntime } from '../regex/session-regex-runtime'
 import { randomUUID } from 'node:crypto'
 import { summaryLanguageGuidance } from '@shared/prompts/modelTuning'
-import { createModelCacheHint, type HarnessModel, type HarnessModelMessage } from '@hongbaoshu/harness-core'
+import { createModelCacheHint, type HarnessContentPart, type HarnessModel, type HarnessModelMessage, type HarnessModelRequest } from '@hongbaoshu/harness-core'
 import { isSameExecutionRoute, resolveExecutionRoute, type DirectModelExecutionRoute } from '@shared/providers/executionRoute'
 import type { RuntimeContextCompactionPolicy } from '@shared/runtime/runtimeContextPolicy'
 import { resolveApiProviderConfig } from '../../chat/providers/api-provider-config'
 import { ProviderManager } from '../../ai/provider-manager'
+import { projectHistoricalToolImages } from '../../ai/provider-manager-image-preparation'
+import { resolveProviderPromptImageSupport } from '../../ai/provider-vision-capability'
+import type { ProviderConfig } from '../../ai/types'
 import { loadConfig, type AppConfig } from '../../config/config-store'
 import { createReasoningRuntimeConfig, type ReasoningTier } from '@shared/runtime/reasoningRuntime'
 import { resolveMainModelReasoningCapability } from '../../providers/capabilities/main-context-capability-registry'
@@ -63,12 +66,14 @@ export function withHbsCompactionReasoning(
     async *stream(request: Parameters<HarnessModel['stream']>[0]) {
       const { reasoning: _sessionReasoning, systemPrompt: _persona, systemPromptCachePrefixLength: _prefix,
         hostedTools: _hosted, finalOutput: _output, ...summaryRequest } = request
-      const messages = request.messages.flatMap((message): HarnessModelMessage[] => {
-        const content = message.content.flatMap(part => (
-          part.type === 'text'
-            ? (part.text.trim().length > 0 ? [part] : [])
-            : [{ type: 'text' as const, text: `[${part.type}: ${part.name ?? part.source.mediaType ?? part.type}]` }]
-        ))
+      // Apply the same file/generated-image restrictions before converting
+      // tool roles to ordinary messages for a different provider.
+      const messages = projectHistoricalToolImages(request).messages.flatMap((message): HarnessModelMessage[] => {
+        const content = message.content.flatMap((part): HarnessContentPart[] => {
+          if (part.type === 'text') return part.text.trim().length > 0 ? [part] : []
+          if (part.type === 'image') return [part]
+          return [{ type: 'text', text: `[${part.type}: ${part.name ?? part.source.mediaType ?? part.type}]` }]
+        })
         if (message.toolCalls?.length) content.push({ type: 'text', text: JSON.stringify(message.toolCalls) })
         if (message.toolResult) content.unshift({ type: 'text', text: JSON.stringify(message.toolResult) })
         if (content.length === 0) return []
@@ -82,6 +87,28 @@ export function withHbsCompactionReasoning(
         ...(reasoning === undefined ? {} : { reasoning }) })
     },
   })
+}
+
+function adaptSummaryImages(request: HarnessModelRequest, config: Readonly<ProviderConfig>): HarnessModelRequest {
+  if (!request.messages.some(message => message.content.some(part => part.type === 'image'))) return request
+  const live = config.liveModelOverrides?.()
+  const support = resolveProviderPromptImageSupport({
+    enabled: true, provider: config.provider, endpoint: config.baseUrl, model: config.model,
+    capabilityOverride: live?.image ?? config.visionCapabilityOverride ?? config.modelCapabilityOverrides?.image,
+    mediaTypesOverride: live?.mediaTypes ?? config.visionMediaTypesOverride,
+  })
+  const messages = request.messages.map(message => ({
+    ...message,
+    content: message.content.map((part): HarnessContentPart => {
+      if (part.type !== 'image') return part
+      const mime = part.source.mediaType
+      if (support.capability === 'supported' && mime && support.mediaTypes?.some(type => type === mime)
+          && [live, config.modelCapabilityOverrides].every(override => override?.image !== 'unsupported'
+            && (!override?.mediaTypes || override.mediaTypes.some(type => type === mime)))) return part
+      return { type: 'text', text: `[图片未提供给摘要模型：${part.name ?? mime ?? 'image'}]` }
+    }),
+  }))
+  return { ...request, messages }
 }
 
 type CompactionProviderManager = Pick<ProviderManager,
@@ -123,6 +150,7 @@ export function createHbsHarnessCoreCompactionModel(
   const selection = { ...input.summaryModel }
   const providerSessionId = `${input.sessionId}:summary:${randomUUID()}`
   let manager: CompactionProviderManager | undefined
+  let summaryConfig: ProviderConfig | undefined
   let lease: ReturnType<CompactionProviderManager['acquireHarnessCoreSessionModelLease']> | undefined
   let regex: SessionRegexRuntime | undefined
   let released = false
@@ -170,6 +198,7 @@ export function createHbsHarnessCoreCompactionModel(
     regex = input.regex?.withContext({ modelId: selection.model, backendType: route.backendType,
       apiProvider: route.providerId, isRemoteProvider: isRemoteModelEndpoint({ provider: route.providerId, baseUrl: providerConfig.baseUrl }) })
     manager ??= dependencies.createProviderManager()
+    summaryConfig = providerConfig
     manager.configureForExecutionRoute(route, { providerConfig, sessionId: providerSessionId, persistedState: null })
     if (manager.getSessionContextHistoryOwnership(providerSessionId) !== 'host_full') {
       return fail('compaction_model_history_unsupported', 'The summary model requires Host-owned history.')
@@ -189,7 +218,7 @@ export function createHbsHarnessCoreCompactionModel(
         if (request.sessionId !== input.sessionId) return fail('compaction_model_session_mismatch', 'The summary request belongs to another session.')
         request.signal.throwIfAborted()
         const model = acquireModel()
-        const target = { ...request, sessionId: providerSessionId, modelId: selection.model }
+        const target = { ...adaptSummaryImages(request, summaryConfig!), sessionId: providerSessionId, modelId: selection.model }
         const stream = regex ? regex.stream(model, target) : model.stream(target)
         if (!authorized) return yield* stream
         sampled = !pooled

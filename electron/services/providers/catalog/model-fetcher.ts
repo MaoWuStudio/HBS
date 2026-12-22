@@ -11,8 +11,10 @@
  */
 
 import { AnthropicInferenceClient } from '../anthropic/anthropic-inference-client'
+import { claude56Limits } from '@shared/providers/capabilities/anthropic'
 import { OpenAIInferenceClient as OpenAI, readOpenAIBufferedInference } from '../protocol/openai-inference-client'
 import { createModelCatalogRequestSignal, type ModelCatalogRequestOptions } from './model-catalog-request'
+import { readDeclaredOperations } from './directory-modalities'
 import { spawn } from 'child_process'
 import { createHash } from 'crypto'
 import { existsSync, readFileSync } from 'fs'
@@ -46,7 +48,7 @@ import type { ProviderCatalogModel as ModelEntry } from '@shared/providers/provi
 export type { ProviderCatalogModel as ModelEntry } from '@shared/providers/providerModelCatalog'
 import { officialOpenAIParameterPolicy } from '@shared/providers/capabilities/openai'
 import { isHunyuanChatModel, isOfficialHunyuanEndpoint } from '@shared/providers/capabilities/hunyuan'
-import { isOfficialMetaEndpoint } from '@shared/providers/capabilities/meta'
+import { isOfficialMetaEndpoint, META_MEDIA } from '@shared/providers/capabilities/meta'
 import { isOfficialMimoEndpoint } from '@shared/providers/capabilities/xiaomi'
 import { isOfficialArkEndpoint } from '@shared/providers/capabilities/volcengine'
 import { grokReasoningPolicy, isOfficialXaiEndpoint } from '@shared/providers/capabilities/xai'
@@ -92,6 +94,7 @@ import {
 import { resolveProviderHostFetch, restrictLoopbackFetch } from '../protocol/host-fetch'
 import { DesktopOllamaApi } from '../local/desktop-ollama-api'
 import { resolveModelContextWindow, type ContextWindowOverride } from '@shared/providers/contextWindowOverrides'
+import { longContextThreshold } from '../capabilities/long-context-pricing'
 import { GOOGLE_VERTEX_PROVIDER_ID } from '@shared/providers/googleVertex'
 import {
   fetchGoogleVertexModels,
@@ -699,7 +702,11 @@ function withContextWindow(entry: Omit<ModelEntry, 'contextWindow' | 'advertised
   const outputModalities = raw && readStringArray(raw.output_modalities ?? raw.outputModalities ?? nested?.output_modalities ?? nested?.output)
   const attributes = (values: unknown) => Array.isArray(values) ? values.flatMap((value: unknown) =>
     typeof value === 'string' && value.trim() ? [value.trim()] : []) : []
-  const supportedGenerationMethods = attributes(raw?.supportedGenerationMethods ?? raw?.supportedActions ?? raw?.supported_actions)
+  const supportedGenerationMethods = attributes(raw?.supportedGenerationMethods ?? raw?.supported_generation_methods ?? raw?.supportedActions ?? raw?.supported_actions)
+  const declaredOperations = raw && readDeclaredOperations(raw, inputModalities, outputModalities)
+  const assumeChat = declaredOperations?.chat ?? !Object.values(declaredOperations ?? {}).includes(true)
+  const productLine = raw?.productLine ?? raw?.product_line ?? raw?.line
+  const baseModelId = raw?.baseModelId ?? raw?.base_model_id
   const aliases = attributes(raw?.aliases)
   const fields = raw?.capabilities && typeof raw.capabilities === 'object' ? raw.capabilities as Record<string, unknown> : undefined
   const asserted = (value: unknown) => value === true || Boolean(value && typeof value === 'object' && 'supported' in value && value.supported === true)
@@ -722,15 +729,16 @@ function withContextWindow(entry: Omit<ModelEntry, 'contextWindow' | 'advertised
     ...(contextWindow && contextWindowSource ? { contextWindowSource } : {}),
     contextWindowStatus,
     ...(reasoningCapability ? { reasoningCapability } : {}),
-    ...(typeof raw?.line === 'string' && raw.line.trim() && { productLine: raw.line.trim() }),
-    ...(typeof raw?.baseModelId === 'string' && raw.baseModelId.trim() && { baseModelId: raw.baseModelId.trim() }),
+    ...(typeof productLine === 'string' && productLine.trim() && { productLine: productLine.trim() }),
+    ...(typeof baseModelId === 'string' && baseModelId.trim() && { baseModelId: baseModelId.trim() }),
+    ...(declaredOperations && { declaredOperations }),
     ...(modelVersion ? { modelVersion } : {}),
     ...(releaseDate ? { releaseDate } : {}),
     ...(compactionCompatibilityId ? { compactionCompatibilityId } : {}),
     ...(inputModalities === undefined ? {} : { inputModalities }),
     ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
     ...((metadata.length || ark?.tools !== undefined || ark?.structured !== undefined) && !entry.capabilities
-      && { capabilities: ['chat' as const, ...metadata] }),
+      && { capabilities: [...(assumeChat ? ['chat' as const] : []), ...metadata] }),
     ...(ark?.webSearch !== undefined && { arkWebSearch: ark.webSearch }),
     ...(aliases.length ? { aliases } : {}),
     ...(outputModalities?.length ? { outputModalities } : {}),
@@ -772,20 +780,24 @@ function attachModelRouteIdentity(models: readonly ModelEntry[], input: {
 
 function applyEndpointModelContextWindowOverrides(
   models: ModelEntry[],
-  overrides?: Record<string, ContextWindowOverride>,
-  routeVersion?: string,
+  provider: string,
+  config: ApiModelConfig,
 ) {
-  if (!overrides) return models
+  const overrides = config.contextWindowOverrides
+  const direct = (!config.productRoute || config.productRoute === provider)
+    && !config.adapterIdentity && !config.capabilityRoute?.protocolAdapterId
   return models.map((model) => {
     // Keep provider defaults and maximum separate from the selected window.
     // Existing numeric overrides are already effective capacities.
-    const version = model.modelVersion ?? routeVersion
+    const version = model.modelVersion ?? config.clientVersion
     const versionedKey = version && version !== model.id ? `${model.id}@${version}` : undefined
-    const override = (versionedKey ? overrides[versionedKey] : undefined) ?? overrides[model.id]
-    if (!override) return model
-    const contextWindowOptions = { ...(model.contextWindowOptions ?? {
+    const override = (versionedKey ? overrides?.[versionedKey] : undefined) ?? overrides?.[model.id]
+    const defaults = model.contextWindowOptions ?? {
       defaultTokens: model.advertisedContextWindow, defaultEffectiveTokens: model.contextWindow,
-    }), selection: override }
+    }
+    const threshold = direct ? longContextThreshold(provider, config.baseUrl, model.id, defaults) : undefined
+    if (!override && !threshold) return model
+    const contextWindowOptions = { ...defaults, ...(threshold && { longContextThresholdTokens: threshold }), selection: override }
     const capacity = resolveModelContextWindow(contextWindowOptions)
     if (!capacity) {
       const { contextWindow: _window, advertisedContextWindow: _advertised, autoCompactTriggerTokens: _trigger, ...rest } = model
@@ -799,7 +811,7 @@ function applyEndpointModelContextWindowOverrides(
       contextWindow: capacity.effectiveTokens,
       ...(capacity.baseTokens ? { advertisedContextWindow: capacity.baseTokens } : {}),
       autoCompactTriggerTokens: capacity.autoCompactTriggerTokens,
-      contextWindowSource: 'user_override' as const,
+      contextWindowSource: override ? 'user_override' as const : model.contextWindowSource,
       contextWindowStatus: 'known' as const,
     }
   })
@@ -882,6 +894,7 @@ function applyCatalogModelMetadata(
     if (!maintained) return model
     // A gateway's vendor prefix can suggest capacity, never its tools or supported input types.
     const hints = maintained.hints
+    if (!inherited && !model.modelVersion && maintained.modelVersion) model = { ...model, modelVersion: maintained.modelVersion }
     if (hints) {
       model = {
         ...model,
@@ -917,9 +930,6 @@ function applyCatalogModelMetadata(
       contextWindowSource: 'maintained_catalog' as const,
       contextWindowStatus: 'known' as const,
       contextWindowCatalogIdentity: snapshot.identity,
-      ...(!inherited && !model.modelVersion && maintained.modelVersion
-        ? { modelVersion: maintained.modelVersion }
-        : {}),
       ...(releaseDate ? { releaseDate } : {}),
       ...(inputModalities === undefined ? {} : { inputModalities }),
     }
@@ -1037,11 +1047,7 @@ export class ModelFetcher {
               if (trusted) maintainedRoutes.add(provider)
               const modelsWithMetadata = applyCatalogModelMetadata(models, provider, cachedMaintainedCatalog, config, trusted)
               results[modelCatalogRouteKey('api', provider)] = attachModelRouteIdentity(
-                applyEndpointModelContextWindowOverrides(
-                  modelsWithMetadata,
-                  config.contextWindowOverrides,
-                  config.clientVersion,
-                ),
+                applyEndpointModelContextWindowOverrides(modelsWithMetadata, provider, config),
                 {
                   provider,
                   backendType: 'native_agent',
@@ -1123,8 +1129,7 @@ export class ModelFetcher {
           attachModelRouteIdentity(
             applyEndpointModelContextWindowOverrides(
               applyCatalogModelMetadata([...discoveredModels], provider, snapshot, config, trustedCatalogRoute(provider, config)),
-              config.contextWindowOverrides,
-              config.clientVersion,
+              provider, config,
             ),
             {
               provider,
@@ -1423,8 +1428,7 @@ export class ModelFetcher {
     return applyProviderStructuredToolsCapabilities(attachModelRouteIdentity(
       applyEndpointModelContextWindowOverrides(
         applyCatalogModelMetadata(saved, provider, this.maintainedCatalog?.peek?.() ?? null, config, trusted),
-        config.contextWindowOverrides,
-        config.clientVersion,
+        provider, config,
       ),
       {
         provider,
@@ -1662,15 +1666,17 @@ export class ModelFetcher {
       const thinking = capabilities?.thinking && typeof capabilities.thinking === 'object'
         ? capabilities.thinking as Record<string, unknown>
         : null
+      const reference = official ? claude56Limits(id) : undefined
       models.push(withContextWindow({
         id,
         displayName: getOpenAICompatibleDisplayName(rawModel) || id,
-        supportsThinking: thinking?.supported === true,
+        supportsThinking: thinking?.supported === true || (thinking?.supported === undefined && Boolean(reference)),
         provider,
+        ...(reference && { maxOutputTokens: reference.outputTokenLimit }),
         ...(official ? readClaudeModelMetadata(rawModel, id, readModelReasoningCapabilityFromRecord(rawModel)) : {}),
         ...(official && typeof rawModel.max_tokens === 'number' && Number.isSafeInteger(rawModel.max_tokens) && rawModel.max_tokens > 0
           ? { maxOutputTokens: rawModel.max_tokens } : {}),
-      }, rawModel))
+      }, rawModel, reference ? { limits: { context: reference.contextWindow } } : {}))
     }
 
     console.log(`[ModelFetcher] Anthropic API: ${models.length} 个模型`)
@@ -1709,7 +1715,14 @@ export class ModelFetcher {
       if (!modelId) continue
       const id = modelId.toLowerCase()
       if (id.includes('embed') || id.includes('moderation')) continue
-      if (officialMeta && !/^muse-(?:wonder|spark|ember)(?:-|$)/u.test(id)) continue
+      if (officialMeta && !/^muse-(?:wonder|spark|ember)(?:-|$)/u.test(id)) {
+        const media = META_MEDIA.find(item => item.id === modelId)
+        if (includeModalities && media) models.push({
+          id: modelId, provider: providerHint, displayName: media.label, supportsThinking: false,
+          capabilities: media.kind === 'image' ? ['image', 'image-edit'] : [media.kind],
+        })
+        continue
+      }
       const hy3d = officialHy && HUNYUAN_3D_MODELS.find(entry => entry.id === id)
       if (hy3d) {
         if (includeModalities) models.push({
@@ -1725,13 +1738,13 @@ export class ModelFetcher {
       const modalities = rawModel.modalities && typeof rawModel.modalities === 'object' && !Array.isArray(rawModel.modalities)
         ? rawModel.modalities as Record<string, unknown> : undefined
       const outputs = readStringArray(rawModel.output_modalities ?? rawModel.outputModalities ?? modalities?.output_modalities ?? modalities?.output)
-      const mediaOnly = outputs ? !outputs.includes('text') :
+      const mediaOnly = /(?:^|\/)gpt-live-/iu.test(id) || (outputs ? !outputs.includes('text') :
         id.includes('tts') || id.includes('whisper') || id.includes('dall-e') || id.includes('image') || id.includes('transcribe')
         || id.includes('realtime') || id.includes('audio') || /(?:^|[/:])sora(?:$|[-_.])/u.test(id)
         || id.includes('seedream') || id.includes('seedance') || isNonChatGeminiCatalogModelId(id)
         || officialMimo && /(?:^|-)asr(?:-|$)/u.test(id)
         || officialArk && typeof rawModel.domain === 'string' && /^(?:3DGeneration|Audio)$/iu.test(rawModel.domain.trim())
-        || typeof rawModel.domain === 'string' && /^(?:imagegeneration|videogeneration|3d|asr|tts)$/iu.test(rawModel.domain.trim())
+        || typeof rawModel.domain === 'string' && /^(?:imagegeneration|videogeneration|3d|asr|tts)$/iu.test(rawModel.domain.trim()))
       if (typeof rawModel.domain === 'string' && rawModel.domain.trim().toLowerCase() === 'embedding') continue
       if (mediaOnly) {
         if (includeModalities) models.push(withContextWindow({
@@ -1855,7 +1868,7 @@ export class ModelFetcher {
       for (const model of data.models) {
         if (!model || typeof model !== 'object' || Array.isArray(model)) continue
         const rawModel = model as Record<string, unknown>
-        const methods = rawModel.supportedGenerationMethods ?? rawModel.supportedActions
+        const methods = rawModel.supportedGenerationMethods ?? rawModel.supported_generation_methods ?? rawModel.supportedActions ?? rawModel.supported_actions
         const id = typeof rawModel.name === 'string' ? rawModel.name.trim().replace(/^models\//, '') : ''
         if (!id) continue
         if (isNonChatGeminiCatalogModelId(id) || (official || methods !== undefined) &&

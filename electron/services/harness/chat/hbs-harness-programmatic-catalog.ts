@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { HarnessTool, HarnessToolDefinition, JsonValue } from '@hongbaoshu/harness-core'
+import { secretaryCatalogNames } from '../../secretary/secretary-tool-disclosure'
 import { createLocalSearch } from '@shared/tools/localDiscovery'
 import { toolDiscoveryTerms } from '@shared/tools/toolDiscoveryTerms'
 import type { DiscoveryRule } from '@shared/extensions/pluginDiscovery'
@@ -14,6 +15,8 @@ export interface HbsToolDisclosureOptions {
   readonly capabilityPolicy?: EffectiveCapabilityPolicy
   readonly directSkillsList?: boolean
   readonly promotedTool?: string
+  readonly promotedTools?: ReadonlySet<string> | readonly string[]
+  readonly liveCallId?: string
   readonly activeModel?: { provider: string; model?: string | undefined }
   readonly discoveryRules?: readonly DiscoveryRule[]
 }
@@ -40,9 +43,22 @@ export function isProgrammaticToolCandidate(
   const name = resolveBuiltinToolLogicalName(tool.name)
   const mode = toolPreference(options.capabilityPolicy, tool.name)
   if (mode === 'lookup') return true
-  if (mode === 'start') return false
+  if (mode === 'start' || mode === 'off') return false
+  if (options.promotedTools) {
+    const promoted = options.promotedTools
+    const contains = (key: string) => 'has' in promoted ? promoted.has(key) : promoted.includes(key)
+    if (contains(name) || contains(tool.name)) return false
+  }
   return !isDefaultDirectTool(name) && options.promotedTool !== tool.name
     && !(name === 'skills_list' && options.directSkillsList)
+}
+
+export function secretaryDeferredTools(names: readonly string[], settingsCatalog: boolean, options: HbsToolDisclosureOptions) {
+  const defaults = new Set(secretaryCatalogNames(names, settingsCatalog))
+  return names.filter(name => {
+    if (options.promotedTools && toolPreference(options.capabilityPolicy, name) === 'lookup') return true
+    return defaults.has(name) && isProgrammaticToolCandidate({ name }, options)
+  })
 }
 
 function describeDeferredTools(tools: readonly Pick<HarnessTool, 'name'>[], mountedMcp: boolean): string {
@@ -64,11 +80,12 @@ export function projectToolAccessDefinitions(deferred: readonly Pick<HarnessTool
   const tools: HarnessToolDefinition[] = [{
     name: 'access_tool_catalog',
     description: ['按 query 搜索可用工具，留空列出名称。用 name 读取一项、用 names 一次读取多项完整说明和 inputSchema。执行单项时传 name 和 arguments_json（JSON 对象字符串）。',
+      '部分工具仅在此目录中。直接工具未列出所需能力时，先查目录再判断是否可用。实时视听模型查 @models 的 live，video 用于视频生成。',
       '普通调用省略选型参数，沿用已有偏好。比较型号或预检时用 query="@models" 只读查询本地候选，arguments_json 可传 {"purpose":"image"} 或 {"steps":[...]}。空参查看用途和筛选方法。查询不授权、不修改默认值。',
       options.mcpServiceAvailable && 'mcp_*（外部 MCP 工具）可按名称查询；挂载服务仍在发现工具时，用 access_mcp_service 浏览。',
       describeDeferredTools(deferred, options.mcpServiceAvailable === true)].filter(Boolean).join('\n'),
     inputSchema: { type: 'object', properties: {
-      query: { type: 'string', description: '工具关键词。主工作面可按需只读查询 @context 上下文余量、@time 时间或 @commands 可建议的命令。' }, name: { type: 'string' },
+      query: { type: 'string', description: '工具关键词。主工作面可按需只读查询 @context 上下文余量、@time 时间、@commands 可建议的命令。能用 view_image 时查 @images 找回当前会话历史图片（含压缩前的上传图和工具截图），再用 view_image 查看所需路径。' }, name: { type: 'string' },
       names: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 } },
       arguments_json: { type: 'string' },
     }, additionalProperties: false },

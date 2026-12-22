@@ -550,6 +550,7 @@ describe('browser workbench Main boundary', () => {
         postSnapshot: { selector: '#summary' },
       }))
       for (const input of [
+        { action: 'record_clip', tabId: 'owned-tab' },
         { action: 'unknown' }, { action: 'click', locator: { role: 'button', selector: '#other' } },
         { action: 'click', locator: { role: 'button' }, postSnapshot: { selector: '#summary', role: 'list' } },
         { action: 'click', locator: { text: 'Name', frames: [123] } }, { action: 'wait', timeoutMs: -1 },

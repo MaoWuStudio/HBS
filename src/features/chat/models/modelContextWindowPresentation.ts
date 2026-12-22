@@ -26,5 +26,6 @@ export function modelContextWindowControl(model: ModelOption | undefined): Model
     defaultEffectiveTokens: model.contextWindow,
   }
   const defaultTokens = options.defaultTokens ?? options.defaultEffectiveTokens
-  return options.selection !== undefined || defaultTokens === undefined || defaultTokens >= 256_000 ? options : null
+  return options.selection !== undefined || options.longContextThresholdTokens !== undefined
+    || defaultTokens === undefined || defaultTokens >= 256_000 ? options : null
 }

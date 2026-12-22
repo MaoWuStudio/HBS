@@ -75,6 +75,9 @@ describe('Anthropic fast speed tier routing', () => {
   })
 
   it('exposes fast mode only for supported Claude 5.x models across direct Anthropic and Vertex global', () => {
+    expect(anthropicModelSpeedTiers('claude-opus-5-6', 'anthropic_api')).toEqual([])
+    expect(anthropicModelSpeedTiers('anthropic/claude-opus-5-6@default', 'google_vertex')).toEqual(['standard', 'fast'])
+    expect(anthropicModelSpeedTiers('claude-sonnet-5-6', 'google_vertex')).toEqual([])
     for (const model of ['claude-opus-5-5', 'claude-opus-5-5-20260922', 'claude-fable-5-2', 'claude-mythos-5-2']) {
       expect(anthropicModelSpeedTiers(model, 'anthropic_api')).toEqual(['standard', 'fast'])
       expect(resolveSupportedModelSpeedTiers(`anthropic/${model}@default`, 'google_vertex')).toEqual(['standard', 'fast'])

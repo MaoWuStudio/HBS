@@ -306,7 +306,8 @@ export async function runWorkspaceGit(
       // untrusted here. Do not fake a dirty/clean result by disabling those filters.
       const filters = await execute([
         '-c', `safe.directory=${selectedRoot}`,
-        ...hardenedGitArgs(['config', '--includes', '--null', '--show-scope', '--get-regexp', '^(?:filter\\..*\\.(?:clean|smudge|process)|diff\\.(?:external|.*\\.(?:textconv|command)))$'], platform),
+        // git config parses POSIX extended regular expressions.
+        ...hardenedGitArgs(['config', '--includes', '--null', '--show-scope', '--get-regexp', String.raw`^(filter\..*\.(clean|smudge|process)|diff\.(external|.*\.(textconv|command)))$`], platform),
       ])
       if (filters.exitCode !== 0 && filters.exitCode !== 1) return filters
       const entries = filters.stdout.split('\0')

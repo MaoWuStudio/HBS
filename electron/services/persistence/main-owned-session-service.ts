@@ -27,6 +27,7 @@ import { MAIN_RESERVED_SESSION_METADATA_KEYS } from './database/main-session-ren
 import { stripMainReservedSessionMetadata } from './database/session-metadata-write'
 import { normalizeWebSearchExecutionPreference } from '@shared/tools/toolExecutionPlan'
 import { validateGenerationOverrides, type GenerationDefaults } from '@shared/contracts/generationScopes'
+import { validateSessionVoiceRoutes } from '@shared/contracts/sessionVoiceRoutes'
 import {
   normalizeImageGenerationExecutionPreference,
   normalizeLiveVoiceExecutionPreference,
@@ -215,6 +216,7 @@ export function createMainOwnedSession(
   const requestedMetadata = normalizeRendererSafeSessionMetadata(input.initialMetadata)
   if (requestedMetadata?.generationDefaults !== undefined) throw new TypeError('session_metadata_reserved_field_rejected')
   if (requestedMetadata) validateGenerationOverrides(requestedMetadata)
+  validateSessionVoiceRoutes(requestedMetadata)
   if (requestedMetadata?.webSearchExecution !== undefined && normalizeWebSearchExecutionPreference(requestedMetadata.webSearchExecution) === undefined) {
     throw new TypeError('web_search_execution_invalid')
   }

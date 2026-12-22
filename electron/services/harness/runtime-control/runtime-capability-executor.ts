@@ -142,7 +142,7 @@ export async function executeCapability(
   options: RuntimeCapabilityExecutionOptions = {},
 ): Promise<RuntimeCapabilityExecutionResult> {
   if (request.capability.name === 'browser' || request.capability.name === 'present_browser') return executeHostBrowserTool(request, options)
-  if (request.capability.kind === 'builtin.tool' && isComputerUseToolName(request.capability.name)) return executeHostComputerUseTool(request, options)
+  if (request.capability.kind === 'builtin.tool' && (isComputerUseToolName(request.capability.name) || request.capability.name === 'live_watch')) return executeHostComputerUseTool(request, options)
   if (request.capability.name === 'web_search' || request.capability.name === 'web_fetch') {
     return executeHostWebTool(request, options)
   }

@@ -71,6 +71,7 @@ export async function buildBrowserFixture(directory: string, entryFile: string, 
   }] })
   await build({
     entryPoints: {
+      'programmatic-worker': path.join(project, 'electron/services/tools/programmatic/programmatic-worker.ts'),
       'wal-checkpoint-worker': path.join(project, 'electron/services/persistence/database/wal-checkpoint-worker.ts'),
       'session-compression-worker': path.join(project, 'electron/services/persistence/database/session-compression-worker.ts'),
     },
@@ -78,6 +79,6 @@ export async function buildBrowserFixture(directory: string, entryFile: string, 
     bundle: true,
     platform: 'node',
     format: 'cjs',
-    external: ['better-sqlite3', 'esbuild'],
+    external: ['better-sqlite3', 'esbuild', 'quickjs-emscripten-core', '@jitl/quickjs-wasmfile-release-sync'],
   })
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { parseCommandLayout } from '@shared/commands/commandLayout'
+import { patchMediaCapturePreferences } from '@shared/settings/mediaCapture'
 import { patchUserProfile, readUserProfile, type UserProfilePatch } from '@shared/agents/userProfile'
 import { normalizeInstructionPredictionSettings, patchInstructionPredictionSettings } from '@shared/agents/instructionPrediction'
 import { normalizeAppearanceFontFamily, type AppearanceBootstrap, type WindowBehaviorBootstrap } from '@shared/app/productBootstrap'
@@ -24,7 +25,7 @@ import { loadConfig, toWebSearchSettingsDto, preparePublicWebSearchSettings, upd
 import { applyVoicePreference } from './modality-settings'
 
 export type SettingsValues = Readonly<Record<string, SettingValue>>
-const CONFIG_OWNERS = new Set<BuiltinSettingDefinition['owner']>(['product-bootstrap', 'locale', 'voice', 'user-profile', 'notifications', 'archive', 'config-readonly', 'web-search', 'terminal', 'command-layout', 'instruction-prediction'])
+const CONFIG_OWNERS = new Set<BuiltinSettingDefinition['owner']>(['media-capture', 'product-bootstrap', 'locale', 'voice', 'user-profile', 'notifications', 'archive', 'config-readonly', 'web-search', 'terminal', 'command-layout', 'instruction-prediction'])
 const INTERNAL_KEYS = new Set(['appearance.extensionTheme', 'windowBehavior.minimizeToTray', 'windowBehavior.reopenEntryPoint'])
 
 export function configOwnsSetting(key: string): boolean {
@@ -201,6 +202,8 @@ export function prepareConfigSettingsPatch(current: Readonly<AppConfig>, values:
       const voice = patch.voiceSettings ?? { ...current.voiceSettings }
       applyVoicePreference(voice, key.slice('voice.'.length), value)
       patch.voiceSettings = voice
+    } else if (key.startsWith('mediaCapture.')) {
+      patch.mediaCapture = patchMediaCapturePreferences(patch.mediaCapture ?? current.mediaCapture, { [key.slice('mediaCapture.'.length)]: value })
     } else if (key.startsWith('instructionPrediction.')) {
       instructionPrediction[key.slice('instructionPrediction.'.length)] = value
     } else if (key.startsWith('workbenchNotifications.')) {

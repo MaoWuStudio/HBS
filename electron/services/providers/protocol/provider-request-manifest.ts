@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
+import { geminiImageDetail } from '@shared/runtime/context/providerImagePolicy'
 import type { ProviderToolDeclarationSnapshot } from '@shared/runtime/runtimeContextLedgerContract'
 import { resolveBuiltinToolLogicalName } from '@shared/tools/builtinToolWireNames'
 import { setImmediate as yieldToMain } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
 import { cacheDiagnosticWireOptionName } from '@shared/providers/messageMetadata'
+import { inlineImageDimensions } from '@shared/runtime/context/inlineImageDimensions'
 import { estimateModelJsonSize, estimateModelPdfTokens, estimateModelTextTokens, resolveTextTokenFamily, type TextTokenFamily } from '@shared/runtime/context/providerTextTokenEstimate'
 import { providerWireJsonSize, providerWireJsonChunks, estimateProviderToolDefinitionTokens } from './provider-wire-json'
 import {
@@ -265,10 +267,7 @@ function normalizeImageDetail(value: unknown): RuntimePromptImageDetail {
 
 function normalizeGeminiMediaResolutionDetail(value: unknown): RuntimePromptImageDetail | undefined {
   if (!isRecord(value) || typeof value.level !== 'string') return undefined
-  if (value.level === 'MEDIA_RESOLUTION_LOW') return 'low'
-  if (value.level === 'MEDIA_RESOLUTION_HIGH') return 'high'
-  if (value.level === 'MEDIA_RESOLUTION_ULTRA_HIGH') return 'original'
-  return undefined
+  return geminiImageDetail(value.level)
 }
 
 function estimateProjectedImageTokens(
@@ -315,8 +314,14 @@ function isProviderImageTokenEstimateConfidence(
 function projectImageTokenEstimate(
   estimator: ProviderRequestImageTokenEstimator | undefined,
   image: Readonly<ProviderRequestImageTokenEstimateInput>,
+  inlineData?: string,
 ): Pick<ProviderWireTokenProjection, 'imageTokens' | 'imageTokenEvidence'> {
-  const estimate = estimateProjectedImageTokens(estimator, image)
+  // Serialized or cloned blocks no longer carry the WeakMap entry. Recover
+  // only the shape, keeping bytes out of the estimator and the manifest.
+  const size = estimator && inlineData && !(image.width && image.height)
+    ? inlineImageDimensions(inlineData)
+    : undefined
+  const estimate = estimateProjectedImageTokens(estimator, size ? { ...image, ...size } : image)
   return {
     imageTokens: estimate.tokens,
     imageTokenEvidence: [{
@@ -324,6 +329,14 @@ function projectImageTokenEstimate(
       confidence: estimate.confidence,
     }],
   }
+}
+
+// Keep the dimensions of the selected (possibly resized) candidate off the
+// serialized request. Keys are wire occurrences, never retained image bytes.
+const dimensions = new WeakMap<object, { width: number; height: number }>()
+export function withWireImageDimensions<T extends object>(block: T, image: { width?: number; height?: number }): T {
+  if (image.width && image.height) dimensions.set(block, { width: image.width, height: image.height })
+  return block
 }
 
 function projectWireImage(
@@ -337,21 +350,21 @@ function projectWireImage(
     const separator = value.indexOf(',')
     return {
       value: `${value.slice(0, separator + 1)}[image-bytes]`,
-      ...projectImageTokenEstimate(imageTokenEstimator, { detail: 'auto' }),
+      ...projectImageTokenEstimate(imageTokenEstimator, { detail: 'auto' }, value.slice(separator + 1)),
     }
   }
   if (!isRecord(value)) return
 
   if (value.type === 'input_image' && typeof value.image_url === 'string') {
     const url = value.image_url
-    const projectedUrl = IMAGE_DATA_URL_PATTERN.test(url)
-      ? `${url.slice(0, url.indexOf(',') + 1)}[image-bytes]`
-      : url
+    const start = IMAGE_DATA_URL_PATTERN.exec(url)?.[0].length
+    const projectedUrl = start ? `${url.slice(0, start)}[image-bytes]` : url
     return {
       value: { ...value, image_url: projectedUrl },
       ...projectImageTokenEstimate(imageTokenEstimator, {
+        ...dimensions.get(value),
         detail: normalizeImageDetail(value.detail),
-      }),
+      }, start ? url.slice(start) : undefined),
     }
   }
 
@@ -361,9 +374,8 @@ function projectWireImage(
     && typeof value.image_url.url === 'string'
   ) {
     const url = value.image_url.url
-    const projectedUrl = IMAGE_DATA_URL_PATTERN.test(url)
-      ? `${url.slice(0, url.indexOf(',') + 1)}[image-bytes]`
-      : url
+    const start = IMAGE_DATA_URL_PATTERN.exec(url)?.[0].length
+    const projectedUrl = start ? `${url.slice(0, start)}[image-bytes]` : url
     return {
       value: {
         ...value,
@@ -373,8 +385,9 @@ function projectWireImage(
         },
       },
       ...projectImageTokenEstimate(imageTokenEstimator, {
+        ...dimensions.get(value),
         detail: normalizeImageDetail(value.image_url.detail),
-      }),
+      }, start ? url.slice(start) : undefined),
     }
   }
 
@@ -390,13 +403,16 @@ function projectWireImage(
         source: { ...value.source, data: '[image-bytes]' },
       },
       ...projectImageTokenEstimate(imageTokenEstimator, {
+        ...dimensions.get(value),
         detail: normalizeImageDetail(value.detail),
-      }),
+      }, value.source.data),
     }
   }
   if (value.type === 'image' && typeof value.mime_type === 'string' && (typeof value.uri === 'string' || typeof value.data === 'string')) {
     return { value: typeof value.data === 'string' ? { ...value, data: '[image-bytes]' } : value,
-      ...projectImageTokenEstimate(imageTokenEstimator, { detail: normalizeImageDetail(value.resolution === 'ultra_high' ? 'original' : value.resolution) }) }
+      ...projectImageTokenEstimate(imageTokenEstimator, { ...dimensions.get(value),
+        detail: geminiImageDetail(value.resolution) ?? 'auto' },
+      typeof value.data === 'string' ? value.data : undefined) }
   }
   if (
     value.type === 'image'
@@ -406,8 +422,9 @@ function projectWireImage(
     return {
       value: { ...value, data: '[image-bytes]' },
       ...projectImageTokenEstimate(imageTokenEstimator, {
+        ...dimensions.get(value),
         detail: normalizeImageDetail(value.detail),
-      }),
+      }, value.data),
     }
   }
   if (
@@ -431,8 +448,9 @@ function projectWireImage(
       },
       ...(isImage
         ? projectImageTokenEstimate(imageTokenEstimator, {
+            ...dimensions.get(value),
             detail: normalizeGeminiMediaResolutionDetail(value.mediaResolution) ?? normalizeImageDetail(value.detail),
-          })
+          }, value.inlineData.data)
         : { imageTokens: 0, imageTokenEvidence: [] }),
     }
   }
@@ -706,8 +724,16 @@ function wireOutputLimit(request: Record<string, unknown>) {
     ? { maxTokensSent: value } : {}
 }
 
-function wireCacheHashes(request: Record<string, unknown>) {
-  const options = Object.entries(request).filter(([key, value]) => value !== undefined && !contentAndCacheKeyFields.has(key))
+function wireCacheHashes(request: Record<string, unknown>, protocol: ProviderRequestProtocol) {
+  const options: [string, unknown][] = []
+  for (const [key, value] of Object.entries(request)) {
+    if (value === undefined || contentAndCacheKeyFields.has(key)) continue
+    // The changing comparison ID is observational. Keep mode, TTL and any other wire changes visible.
+    if (protocol === 'openai-responses' && key === 'prompt_cache_options' && isRecord(value) && 'comparison_response_id' in value) {
+      const { comparison_response_id: _comparison, ...cache } = value
+      if (Object.keys(cache).length) options.push([key, cache])
+    } else options.push([key, value])
+  }
   const hashes: Record<string, string> = {}
   const other: Array<[string, unknown]> = []
   for (const [key, value] of options) {
@@ -782,7 +808,7 @@ function buildManifest(input: ManifestInput, messages: MessageSummary): Provider
     declaredHostedToolCount: countDeclaredHostedTools(input.protocol, input.tools),
     systemHash: hashProviderWireValue(systemComponents),
     toolsHash: hashProviderWireValue(input.tools),
-    ...(wireRequest ? wireCacheHashes(wireRequest) : {}),
+    ...(wireRequest ? wireCacheHashes(wireRequest, input.protocol) : {}),
     ...(wireRequest ? wireOutputLimit(wireRequest) : {}),
     promptTokenEstimate: {
       kind: 'estimate',

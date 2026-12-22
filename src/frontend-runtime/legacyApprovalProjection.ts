@@ -337,27 +337,52 @@ export function createLegacyApprovalProjection(input: Readonly<{
     })
   }
   if (event.requestKind === 'builtin_tool') {
+    const isUacElevation = event.arguments.uacElevationPrompt === true
     const canRememberForSession = event.allowSessionRemember === true
       && (
         event.sessionRememberKind === 'domain'
         || event.sessionRememberKind === 'directory'
         || event.sessionRememberKind === 'window'
       )
-    const choices: ApprovalChoiceBinding[] = [
-      ...(canRememberForSession
-        ? [choice(createOpaqueId, translator, {
-            labelKey: event.sessionRememberKind === 'domain'
-              ? 'permissions.operation.allowDomainForSession'
-              : event.sessionRememberKind === 'window'
-                ? 'permissions.operation.allowWindowForSession'
-                : 'permissions.operation.allowFolderForSession',
-            decision: 'grant_for_session',
-            tone: 'neutral',
-          })]
-        : []),
-      choice(createOpaqueId, translator, { labelKey: 'permissions.approval.reject', decision: 'reject', tone: 'danger' }),
-      choice(createOpaqueId, translator, { labelKey: 'permissions.approval.allowOnce', decision: 'allow_once', tone: 'primary' }),
-    ]
+    const choices: ApprovalChoiceBinding[] = isUacElevation
+      ? [
+          ...(canRememberForSession
+            ? [
+                choice(createOpaqueId, translator, {
+                  labelKey: 'permissions.operation.allowUacElevationForSession',
+                  decision: 'grant_for_session',
+                  tone: 'primary',
+                }),
+                choice(createOpaqueId, translator, {
+                  labelKey: 'permissions.operation.allowUacElevationOnce',
+                  decision: 'allow_once',
+                  tone: 'neutral',
+                }),
+              ]
+            : [
+                choice(createOpaqueId, translator, {
+                  labelKey: 'permissions.operation.allowUacElevationOnce',
+                  decision: 'allow_once',
+                  tone: 'primary',
+                }),
+              ]),
+          choice(createOpaqueId, translator, { labelKey: 'permissions.approval.reject', decision: 'reject', tone: 'danger' }),
+        ]
+      : [
+          ...(canRememberForSession
+            ? [choice(createOpaqueId, translator, {
+                labelKey: event.sessionRememberKind === 'domain'
+                  ? 'permissions.operation.allowDomainForSession'
+                  : event.sessionRememberKind === 'window'
+                    ? 'permissions.operation.allowWindowForSession'
+                    : 'permissions.operation.allowFolderForSession',
+                decision: 'grant_for_session',
+                tone: 'neutral',
+              })]
+            : []),
+          choice(createOpaqueId, translator, { labelKey: 'permissions.approval.reject', decision: 'reject', tone: 'danger' }),
+          choice(createOpaqueId, translator, { labelKey: 'permissions.approval.allowOnce', decision: 'allow_once', tone: 'primary' }),
+        ]
     const details: ApprovalDetailSpec[] = [
       ...(canRememberForSession && event.sessionRememberTarget
         ? [detail(
@@ -375,7 +400,8 @@ export function createLegacyApprovalProjection(input: Readonly<{
     ]
     return Object.freeze({
       hostRequestId: event.requestId, sessionId: event.sessionId, publicApprovalId, event, appearanceHint: 'other',
-      titleKey: 'permissions.operation.title', descriptionKey: 'permissions.operation.description',
+      titleKey: isUacElevation ? 'permissions.operation.uacElevationTitle' : 'permissions.operation.title',
+      descriptionKey: isUacElevation ? 'permissions.operation.uacElevationDescription' : 'permissions.operation.description',
       subject: Object.freeze({ labelKey: 'permissions.operation.tool', text: event.toolName, format: 'code' }),
       details: Object.freeze(details),
       warningKeys: Object.freeze([]),

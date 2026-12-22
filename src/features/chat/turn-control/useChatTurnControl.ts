@@ -109,6 +109,16 @@ export function useChatTurnControl(sessionId: string | null, enabled = true) {
     setPending(true)
     try {
       const result = await window.workbench.chatTurnControl(command)
+      if (!result.ok && result.imageAttachmentIndex !== undefined) {
+        // The composer owns image feedback. A rejected upload never reached
+        // the queue, so a queue refresh or a generic retry banner is misleading.
+        if (matchesActiveScope()) {
+          adoptedErrorRef.current = null
+          hasExplicitRequestErrorRef.current = false
+          setError(null)
+        }
+        return result
+      }
       if (matchesActiveScope()) {
         if (result.ok) {
           adoptedErrorRef.current = null

@@ -2,7 +2,8 @@
 import { useSecretarySettings } from './useSecretarySettings'
 import { ConversationModelSettings } from './ConversationModelSettings'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { createElement, useState } from 'react'
+import { createElement, useEffect, useState } from 'react'
+import type { ComputerUseStatusSnapshot } from '@shared/computer-use/computerUseState'
 import type { ModelOption } from '@/store'
 import { type PrototypeFormBlockInput, type PrototypeFormRowInput } from '@/features/configuration/prototypeFormModel'
 import { useInstalledExtensions } from '@/features/extensions/ExtensionRegistry'
@@ -227,9 +228,28 @@ export function useSecretarySettingsSection(form: SettingsSectionForm, { extensi
 }
 
 export function useExtensionSettings(form: SettingsSectionForm, { extension }: { extension?: InstalledExtension }): SettingsSectionModel {
-  const { busy, run, toggle, dropdown } = form
+  const { uiText, busy, run, toggle, dropdown } = form
   const { refresh: refreshExtensions } = useInstalledExtensions()
   const [extensionDrafts, setExtensionDrafts] = useState<Record<string, string>>({})
+  const [cuSnapshot, setCuSnapshot] = useState<ComputerUseStatusSnapshot | null>(null)
+  const isComputerUseExtension = extension?.packageId === 'hbs.computer-use' || extension?.id === 'hbs.computer-use'
+  useEffect(() => {
+    if (!isComputerUseExtension || typeof window.workbench?.computerUseGetState !== 'function') {
+      setCuSnapshot(null)
+      return
+    }
+    let alive = true
+    void window.workbench.computerUseGetState()
+      .then((snapshot) => { if (alive) setCuSnapshot(snapshot) })
+      .catch(() => {})
+    const unsubscribe = window.workbench.onComputerUseStateChanged?.((snapshot) => {
+      if (alive) setCuSnapshot(snapshot)
+    })
+    return () => {
+      alive = false
+      unsubscribe?.()
+    }
+  }, [isComputerUseExtension])
   if (!extension) return { blocks: [] }
   const save = (settingId: string, value: ExtensionSettingValue) => run(async () => {
     const result = await window.workbench.extensionsUpdateSetting({ extensionId: extension.id, settingId, value })
@@ -251,6 +271,50 @@ export function useExtensionSettings(form: SettingsSectionForm, { extension }: {
         }
       }),
   }]
+  const isWindowsClient = typeof navigator !== 'undefined' && /Win/iu.test(navigator.platform || navigator.userAgent)
+  const showElevationBlock = isComputerUseExtension && (
+    cuSnapshot ? (cuSnapshot.elevationSupported ?? (cuSnapshot.supported && isWindowsClient)) : isWindowsClient
+  )
+  if (showElevationBlock) {
+    const isElevated = Boolean(cuSnapshot?.elevated)
+    const needsRefresh = !isElevated && Boolean(cuSnapshot?.elevationInstalled)
+    const statusLabel = isElevated
+      ? uiText('已授权（长期有效）')
+      : needsRefresh
+        ? uiText('待更新提权组件')
+        : uiText('标准用户权限')
+    const grantAction = {
+      label: needsRefresh ? uiText('更新管理员操控权限') : uiText('授予管理员操控权限'),
+      click: () => {
+        void run(async () => {
+          const res = await window.workbench.computerUseControl({ action: 'request-elevation' })
+          setCuSnapshot(res.snapshot)
+        })
+      },
+    }
+    const revokeAction = {
+      label: uiText('撤销管理员权限'),
+      click: () => {
+        void run(async () => {
+          const res = await window.workbench.computerUseControl({ action: 'revoke-elevation' })
+          setCuSnapshot(res.snapshot)
+        })
+      },
+    }
+    blocks.push({
+      title: uiText('管理员窗口操控权限'),
+      isCard: true,
+      rows: [{
+        label: `${uiText('操控管理员权限窗口（Windows UAC）')} · ${statusLabel}`,
+        desc: uiText('默认以标准用户权限运行；授权后将拉起一次 Windows UAC 提示配置受保护的长期提权通道，重启工作台或电脑后仍持续有效，可随时在此一键撤销并彻底清理。'),
+        acts: isElevated
+          ? [revokeAction]
+          : needsRefresh
+            ? [grantAction, revokeAction]
+            : [grantAction],
+      }],
+    })
+  }
   return {
     title: extension.name,
     blocks,

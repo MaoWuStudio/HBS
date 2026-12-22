@@ -23,7 +23,9 @@ interface CacheFieldProps {
 function rateHint(t: Translator, provider: string, model: string | undefined, protocol: string | undefined, choice: SessionCacheChoice, hostedKimi: boolean) {
   const read = (rate: string) => t('prototype.channel.cacheReadRate', { rate })
   let text: string
-  if (provider === 'openai') {
+  if (provider === 'meta_muse') {
+    text = t('prototype.channel.metaRetentionHint')
+  } else if (provider === 'openai') {
     if (choice === 'default' || choice === 'in_memory' || choice === '24h') text = t('prototype.channel.cacheRetentionHint')
     else if (choice === 'off') text = t('prototype.channel.cacheOff')
     else {
@@ -41,7 +43,7 @@ function rateHint(t: Translator, provider: string, model: string | undefined, pr
   } else if (provider === 'google') {
     text = t('prototype.channel.geminiCacheWritesHint')
   } else {
-    const rate = model?.match(/^claude-(opus|sonnet)-5-5(?:-|$)/u) ? read('0.05×')
+    const rate = model?.match(/^claude-(opus|sonnet)-5-[56](?:-|$)/u) ? read('0.05×')
       : model?.match(/^claude-(?:haiku|sonnet|opus)-4(?:-|$)/u) ? read('0.1×') : ''
     text = choice === 'off' ? t('prototype.channel.cacheNoMarkers')
       : [t('prototype.channel.anthropicPromptCacheTtlHint'), rate].filter(Boolean).join(' ')

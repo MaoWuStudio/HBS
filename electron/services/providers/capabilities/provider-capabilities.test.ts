@@ -575,6 +575,25 @@ describe('Main dispatch context-window capability', () => {
   })
 
   it.each([
+    ['openai', 'gpt-6.1-terra', 'https://api.openai.com/v1', 272_000, 1_050_000],
+    ['openai', 'gpt-5.4-pro', 'https://api.openai.com/v1', 272_000, 1_050_000],
+    ['google', 'gemini-3.1-pro-preview', 'https://generativelanguage.googleapis.com/v1beta', 200_000, 1_048_576],
+    ['google-vertex', 'google/gemini-3.1-pro-preview', 'https://aiplatform.googleapis.com/v1/projects/test/locations/global/endpoints/openapi', 200_000, 1_048_576],
+  ] as const)('uses the standard tier for %s %s before discovery and honors explicit choices', (provider, model, endpoint, base, max) => {
+    const input = {
+      executionRoute: resolveExecutionRoute({ backendType: 'native_agent', apiProvider: provider, model })!,
+      modelId: model, canonicalBaseUrl: endpoint,
+    }
+    const resolve = resolveMainDispatchContextWindowCapability
+    expect(resolve(input)).toMatchObject({ baseTokens: base, tokens: base * .95, autoCompactTriggerTokens: base * .9 })
+    expect(resolve({ ...input, endpointScopedOverrides: { [model]: { mode: 'maximum' } } }))
+      .toMatchObject({ source: 'user_override', baseTokens: max, tokens: Math.floor(max * .95) })
+    expect(resolve({ ...input, endpointScopedOverrides: { [model]: { mode: 'custom', tokens: 500_000 } } }))
+      .toMatchObject({ source: 'user_override', baseTokens: 500_000, tokens: Math.floor(500_000 * (Math.floor(max * .95) / max)) })
+    expect(resolve({ ...input, endpointScopedOverrides: { [model]: 650_000 } }).tokens).toBe(650_000)
+  })
+
+  it.each([
     ['https://dashscope.aliyuncs.com/compatible-mode/v1', 800_000],
     ['https://dashscope-intl.aliyuncs.com/compatible-mode/v1', 800_000],
     ['https://relay.example/compatible-mode/v1', 991_808],

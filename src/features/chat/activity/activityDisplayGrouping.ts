@@ -5,7 +5,9 @@ import { GENERATE_IMAGE_TOOL_NAME } from '@shared/contracts/modalityRouting'
 import { providerToolCallIdentityKey } from '@shared/providers/providerToolCallReference'
 import { readToolCallApprovalReview, readToolCallProjectMemory } from '@shared/runtime/readback/toolCallDisplay'
 import { resolveBuiltinToolLogicalName } from '@shared/tools/builtinToolWireNames'
-import { parseToolResultRecord, isRunningToolCall, unwrapCatalogInvocationCall } from '@/features/chat/message-list/toolCallPresentation'
+import { isComputerUseToolName } from '@shared/computer-use/computerUseTools'
+import { isBrowserTool } from '@/features/browser/browserToolPresentation'
+import { browserRecordingReceipt, extractRecordingAttachmentId, isRecordingActionCall, parseToolResultRecord, isRunningToolCall, unwrapCatalogInvocationCall } from '@/features/chat/message-list/toolCallPresentation'
 import { mcpActivityIdentity } from './mcpActivityIdentity'
 import type { ActivityTimelineItem } from './chatRenderParts'
 import { isToolResultRecord, readCompletedToolData } from './toolResultReadback'
@@ -71,6 +73,8 @@ export function coalesceCommandPollTimelineItems(
 ): ActivityTimelineItem[] {
   const callsById = new Map<string, ToolCall>()
   const childrenByParentId = new Map<string, ToolCall[]>()
+  const recordedAttachmentIds = new Set<string>()
+  let hasRecordingSettlement = false
   for (const item of items) {
     const itemCalls = item.type === 'tool-call'
       ? [item.toolCall]
@@ -83,6 +87,19 @@ export function coalesceCommandPollTimelineItems(
         const children = childrenByParentId.get(call.parentCallId)
         if (children) children.push(call)
         else childrenByParentId.set(call.parentCallId, [call])
+      }
+      const receipt = browserRecordingReceipt(call)
+      if (receipt) {
+        recordedAttachmentIds.add(receipt.attachmentId)
+        hasRecordingSettlement = true
+      } else if (call.status === 'completed') {
+        const inner = unwrapCatalogInvocationCall(call) ?? call
+        const logical = resolveBuiltinToolLogicalName(inner.name)
+        const action = inner.arguments?.action ?? readCompletedToolData(inner)?.data?.action
+        if ((logical === 'browser' || logical === 'inspect_visual')
+          && (action === 'record_checkpoint' || action === 'record_stop' || action === 'record_clip')) {
+          hasRecordingSettlement = true
+        }
       }
     }
   }
@@ -118,6 +135,21 @@ export function coalesceCommandPollTimelineItems(
     if (call === rawCall && isAccessToolCatalogCall(call) && isRunningToolCall(call) && !readToolCallApprovalReview(call.displayJson)) {
       const unwrapped = unwrapCatalogInvocationCall(call)
       if (unwrapped) call = unwrapped
+    }
+    if (call.status === 'completed' && !readToolCallApprovalReview(call.displayJson)) {
+      const inner = unwrapCatalogInvocationCall(call) ?? call
+      const logical = resolveBuiltinToolLogicalName(inner.name)
+      const action = inner.arguments?.action ?? readCompletedToolData(inner)?.data?.action
+      if (hasRecordingSettlement && (logical === 'browser' || logical === 'inspect_visual') && action === 'record_start') {
+        return null
+      }
+      if (recordedAttachmentIds.size > 0 && (logical === 'media_read' || logical === 'extract_keyframes' || logical === 'file_read' || inner.name.toLowerCase() === 'read')) {
+        const rawPath = inner.arguments?.path ?? inner.arguments?.file_path ?? inner.arguments?.filePath ?? inner.arguments?.uri ?? inner.arguments?.attachmentUri
+        const recId = typeof rawPath === 'string' ? extractRecordingAttachmentId(rawPath) : undefined
+        if (recId && recordedAttachmentIds.has(recId)) {
+          return null
+        }
+      }
     }
     const pollSessionId = readPureCommandPollSessionId(call)
     if (pollSessionId !== null) {
@@ -214,16 +246,19 @@ export type GroupedActivityRenderStep =
         | 'image-batch'
         | 'generate-image-batch'
         | 'delivery-batch'
+        | 'browser-batch'
+        | 'computer-use-batch'
       readonly calls: readonly ToolCall[]
     }
 
 function classifyBatchableKind(
   call: ToolCall,
-): 'read-batch' | 'list-batch' | 'image-batch' | 'mcp-batch' | 'generate-image-batch' | 'delivery-batch' | null {
+): 'read-batch' | 'list-batch' | 'image-batch' | 'mcp-batch' | 'generate-image-batch' | 'delivery-batch' | 'browser-batch' | 'computer-use-batch' | null {
   const review = readToolCallApprovalReview(call.displayJson)
   if (readToolCallProjectMemory(call.displayJson) || review && (review.state !== 'allowed' || review.circuit)) return null
   if (call.status === 'completed' && mcpActivityIdentity(call)) return 'mcp-batch'
   if (review) return null
+  if (browserRecordingReceipt(call) || isRecordingActionCall(call)) return null
   const logical = resolveBuiltinToolLogicalName(call.name)
   const lower = call.name.toLowerCase()
   if ((logical === 'view_image' || lower === 'view_image') && call.status !== 'failed') {
@@ -241,8 +276,13 @@ function classifyBatchableKind(
     }
     return null
   }
-  if (call.parentCallId) return null
   if (call.status !== 'completed') return null
+  if (isComputerUseToolName(logical)) {
+    return 'computer-use-batch'
+  }
+  if (isBrowserTool(call.name, call.displayJson) && call.name !== 'present_browser') {
+    return 'browser-batch'
+  }
   if (logical === 'file_read' || lower === 'read' || lower === 'read_file' || lower === 'file_read') {
     return 'read-batch'
   }
@@ -258,6 +298,8 @@ function crossStepRailMergeKey(call: ToolCall): string | undefined {
   const batchKind = classifyBatchableKind(call)
   if (batchKind === 'delivery-batch') return `delivery:${call.parentCallId ?? ''}`
   if (batchKind === 'generate-image-batch') return `generate-image:${call.parentCallId ?? ''}`
+  if (batchKind === 'browser-batch') return `browser:${call.parentCallId ?? ''}`
+  if (batchKind === 'computer-use-batch') return `cu:${call.parentCallId ?? ''}`
   return undefined
 }
 
@@ -315,6 +357,8 @@ function groupCallsWithinStep(
       || batchKind === 'delivery-batch'
         ? 1
         : batchKind === 'mcp-batch'
+          || batchKind === 'browser-batch'
+          || batchKind === 'computer-use-batch'
           ? 2
           : 3
     if (run.length >= minBatchSize) {

@@ -24,6 +24,7 @@ export function isProviderIconDataUrl(value: unknown): value is string {
 export interface ProviderPromptCacheSettings {
   openaiPromptCacheTtl?: OpenAIPromptCacheTtl
   openaiChatPromptCacheTtl?: OpenAIChatPromptCacheTtl
+  metaPromptCacheRetention?: OpenAIPromptCacheRetention
   openaiPromptCacheRetention?: OpenAIPromptCacheRetention
   anthropicPromptCacheTtl?: AnthropicPromptCacheTtl
   kimiPromptCacheTtl?: KimiPromptCacheTtl
@@ -78,6 +79,7 @@ export interface RendererProviderApiKeyEntry {
 
 /** Renderer-safe provider settings. No field in this DTO may contain a secret. */
 export interface RendererApiProviderConfig extends ProviderPromptCacheSettings {
+  anthropicThinkingTitles?: boolean
   localRuntime?: LocalRuntimeSettings
   openaiChatPromptCacheTtlUnavailable?: true
   protocolAdapterId?: string | null
@@ -150,6 +152,7 @@ export type ProviderApiKeyMutation =
  * credentials untouched. Credential edits use preserve, replace and deletedApiKeyIds.
  */
 export interface ProviderConfigUpdate extends ProviderPromptCacheSettings {
+  anthropicThinkingTitles?: boolean
   /** First-run wizard only. Bind untouched built-in roles to the confirmed chat model. */
   initializeChatDefaults?: true
   localRuntime?: LocalRuntimeSettings

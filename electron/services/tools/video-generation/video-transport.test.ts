@@ -51,6 +51,33 @@ beforeEach(() => {
 })
 afterEach(() => { vi.restoreAllMocks() })
 
+describe('Muse Video 2', () => {
+  it('sends JSON references, polls a pinned task and resumes without a second submission', async () => {
+    const { input, fetchImpl, resume } = fixture('meta_muse', 'muse-video-2.0')
+    input.files = { firstFrame: file }
+    input.params = { ...input.params, durationSec: 12, aspectRatio: '4:3' }
+    const completed = () => Response.json({ id: 'video-1', seconds: '12', status: 'completed' })
+    fetchImpl.mockResolvedValueOnce(Response.json({ id: 'video-1' })).mockResolvedValueOnce(completed()).mockResolvedValueOnce(delivered())
+    expect((await requestVideo(input)).durationSec).toBe(12)
+    const base = 'https://api.meta.ai/v1/videos'
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([base, base + '/video-1', base + '/video-1/content'])
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]![1]?.body))).toMatchObject({
+      model: 'muse-video-2.0', duration: 12, resolution: '720p', ratio: '4:3',
+      reference_images: [{ image_url: expect.stringMatching(/^data:image\/png;base64,/u) }],
+    })
+    fetchImpl.mockResolvedValueOnce(completed()).mockResolvedValueOnce(delivered())
+    await resume()
+    expect(fetchImpl.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
+  })
+
+  it.each([3, 30.5, 31])('rejects invalid duration %s before submission', async duration => {
+    const { input, fetchImpl } = fixture('meta_muse', 'muse-video-2.0')
+    input.params = { ...input.params, durationSec: duration }
+    await expect(requestVideo(input)).rejects.toThrow('720p')
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+})
+
 describe('TokenHub 3D tasks', () => {
   const base = 'https://tokenhub.tencentmaas.com/v1/api/3d/'
   const url = 'https://media.example.com/studio/camera.glb?signed=sample'

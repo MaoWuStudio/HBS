@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { verifyBrowserRecording } from './browser-recording.fixture'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -30,7 +31,7 @@ import { HBS_TOOL_APPROVAL_REQUESTED_CHANNEL, type HbsToolApprovalRequestedEvent
 const collectBody = async (request: http.IncomingMessage) => { const chunks = []; for await (const chunk of request) chunks.push(Buffer.from(chunk)); return JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown> }
 
 /** Local HTTP fixtures exercise the production SDKs, model adapters and Host tool binding. */
-export async function runBrowserProviderAcceptance(browser: BrowserWorkbenchService, directory: string, pageUrl: string): Promise<void> {
+export async function runBrowserProviderAcceptance(browser: BrowserWorkbenchService, directory: string, pageUrl: string, recordingStage?: (label: string) => void): Promise<void> {
   installBrowserWorkbenchHost(browser)
   installRuntimeLocaleGuardHostPorts()
   installDirectApiHostToolRuntimePort(createDirectApiHostToolRuntimeHost())
@@ -84,6 +85,20 @@ export async function runBrowserProviderAcceptance(browser: BrowserWorkbenchServ
     const tools = await binding.resolveTools({ sessionId, turnId, session: snapshot, signal })
     assert.equal(tools.length, 2)
     const tool = tools.find(tool => tool.name === 'browser')!
+    if (recordingStage) {
+      try {
+        await verifyBrowserRecording(browser, pageUrl, recordingStage, tool, snapshot)
+        assert.equal(shownCaptureWindows, 0)
+        assert.deepEqual(fs.readdirSync(workspace).sort(), ['.git', 'upload.txt'])
+      } finally {
+        authority.releaseContext(context)
+        release()
+        browser.closeTab(foreignTab.id)
+        humanApproval.cancelAll()
+        app.removeListener('browser-window-created', observeWindow)
+      }
+      return
+    }
     const presentationTool = tools.find(tool => tool.name === 'present_browser')!
     assert.equal(tool.name, 'browser')
     assert.deepEqual(tool.inputSchema.required, ['action'])

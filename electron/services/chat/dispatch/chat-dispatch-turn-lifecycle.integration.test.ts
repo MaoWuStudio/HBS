@@ -110,7 +110,18 @@ describe('chat dispatch turn lifecycle, routing, and terminal settlement', () =>
       expect(await dispatchChatToSession({ ...projected.params, emitResponses: false })).toMatchObject({ ok: true })
       expect(projectRendererChatSendParams({ ...send, speedTier: 'invalid-tier' }).ok).toBe(false)
     }
-    expect(wireTiers).toEqual(['fast', 'default', 'ultrafast'])
+    expect(getSessionMetadata(sessionId)?.lastChatSpeedSelection).toEqual({ route: 'responses', model, tier: 'ultrafast' })
+    for (const kind of ['delegate', 'watch', 'scheduled', 'resume']) {
+      const messageId = ['delegate', 'watch'].includes(kind) ? 'voice-user-' + kind : kind
+      const projected = projectRendererChatSendParams({ sessionId, content: kind, requestId: 'request-' + kind,
+        backendType: 'native_agent', ...(kind === 'resume' ? {} : { apiProvider: 'openai', model }),
+        userTurn: { version: 1, messageId, displayContent: kind } })
+      if (!projected.ok) throw new Error('Expected recovery admission')
+      vi.mocked(resolveApiProviderConfig).mockReturnValueOnce(config)
+      expect(await dispatchChatToSession({ ...projected.params, emitResponses: false,
+        ...(kind === 'scheduled' ? { scheduledDelivery: true } : {}) })).toMatchObject({ ok: true })
+    }
+    expect(wireTiers).toEqual(['fast', 'default', ...Array(5).fill('ultrafast')])
   })
 
   it.each([false, true])('restores the processing tier on retry and honors a new choice for the same model (changed=%s)', async changed => {

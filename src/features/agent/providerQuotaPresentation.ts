@@ -48,10 +48,11 @@ export function presentProviderQuota(channel: ProviderQuotaChannel, locale: stri
   }
   const reading = channel.reading, primary = reading?.windows[0], balanceSummary = reading?.balances.map(balance).join(' · ')
   const bill = reading?.costs
+  const listPrices = bill?.amounts.flatMap(item => item.listAmount === undefined ? [] : [money(item.listAmount, item.currency)])
   const costs = bill ? [{
     name: text('{{month}} 累计消费 · {{scope}}', { month: new Intl.DateTimeFormat(locale, { year: 'numeric', month: '2-digit', timeZone: 'UTC' }).format(bill.startTime), scope: text(bill.scope === 'api_key' ? '指定 API key' : bill.scope === 'project' ? '指定项目' : '整个组织') }),
     value: bill.amounts.map(item => money(item.amount, item.currency)).join(' · ') || text('暂无费用记录'),
-    note: [bill.projectId, bill.apiKeyId, text('截至 {{time}}（UTC）', { time: new Intl.DateTimeFormat(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }).format(bill.endTime) })].filter(Boolean).join(' · '),
+    note: [listPrices?.length ? text('折扣前 {{price}}', { price: listPrices.join(' · ') }) : undefined, bill.projectId, bill.apiKeyId, text('截至 {{time}}（UTC）', { time: new Intl.DateTimeFormat(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }).format(bill.endTime) })].filter(Boolean).join(' · '),
   }] : []
   const summary = reading?.spendControlReached ? text('已达支出上限') : primary ? `${windowName(primary)} · ${remaining(primary)}` : balanceSummary ? balanceSummary : costs.length ? `${costs[0].name} · ${costs[0].value}` : reading?.unlimitedCredits ? text('额外用量不限额') : channel.status === 'loading' ? text('正在读取额度…') : channel.reason === 'credentials_changed' ? text('待查询') : channel.status === 'refresh_required' ? text('需刷新凭据') : channel.status === 'connection_required' ? text('待连接账单') : channel.status === 'sign_in_required' ? text(channel.id.includes(':key:') ? '密钥认证失败' : '需要登录') : channel.status === 'authorization_required' ? text('需要额外授权') : channel.status === 'not_integrated' ? text('尚未接入') : text('暂不可用')
   const windows = (reading?.windows ?? []).map(window => ({ name: windowName(window), value: remaining(window), usedPercent: window.usedPercent,

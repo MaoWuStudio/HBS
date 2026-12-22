@@ -46,7 +46,7 @@ import { parseNotebookFile, readNotebookCells, readNotebookImage } from '../../w
 import { editNotebookFile } from '../../workspace/files/notebook-file-editor'
 import { applyTextPatch, TextPatchMatchError } from './text-patch'
 import { isChatAttachmentReadAddress } from '@shared/contracts/chatAttachmentRead'
-import { readSessionAttachmentBytes } from '../../persistence/database/session-file-attachments'
+import { readSessionAttachmentBytes, readSessionViewImageBytes } from '../../persistence/database/session-file-attachments'
 import { getMainSessionRuntimeAuthorityGeneration } from '../../persistence/session-runtime-authority-lifecycle'
 import { discardUnpublishedChatStoredFile, retainChatStoredFile } from '../../persistence/chat-stored-file'
 import {
@@ -202,6 +202,7 @@ const STRUCTURED_WORKSPACE_TOOL_NAMES = new Set<StructuredWorkspaceToolName>([
   'deliver_artifact',
   'file_read',
   'media_read',
+  'extract_keyframes',
   'view_image',
   'list_files',
   'glob_files',
@@ -733,17 +734,18 @@ async function executeMediaRead(
   context: Readonly<ToolExecutionContext>,
   authority: MainOwnedWorkspaceFilesystemAuthority,
   signal?: AbortSignal,
+  toolName: 'media_read' | 'extract_keyframes' = 'media_read',
 ): Promise<MainOwnedWorkspaceCapabilityExecutionResult> {
-  const target = authority.resolvePathWithinToolExecutionContext(context, requirePath(request.args ?? {}, 'media_read'), 'read')
+  const target = authority.resolvePathWithinToolExecutionContext(context, requirePath(request.args ?? {}, toolName), 'read')
   let unpublished: Awaited<ReturnType<typeof retainChatStoredFile>> | undefined
   try {
     return await withCheckedHostReadableFileAsync({
       context, target,
       read: async ({ descriptor, stats, resolvedPath }) => {
-        if (!stats.isFile() || stats.size <= 0) throw new Error('media_read_source_empty')
+        if (!stats.isFile() || stats.size <= 0) throw new Error(`${toolName}_source_empty`)
         unpublished = await retainChatStoredFile(descriptor, stats.size, signal)
         return {
-          ok: true, toolName: 'media_read' as const,
+          ok: true, toolName,
           data: {
             path: resolvedPath.displayPath, name: path.basename(resolvedPath.displayPath),
             sourceVersion: unpublished.sha256, byteLength: unpublished.byteLength,
@@ -1321,14 +1323,14 @@ async function executeViewImage(
     if (!sessionId) throw new Error('view_image_session_attachment_unavailable')
     try {
       const generation = getMainSessionRuntimeAuthorityGeneration(sessionId)
-      const attachment = await readSessionAttachmentBytes(sessionId, requestedPath)
+      const bytes = await readSessionViewImageBytes(sessionId, requestedPath)
       assertNotAborted(options.signal)
       if (getMainSessionRuntimeAuthorityGeneration(sessionId) !== generation) {
         throw new Error('Attachment session authority has been revoked.')
       }
-      await options.authorizeImageRead?.(requestedPath, Buffer.from(attachment.bytes),
-        async () => Buffer.from((await readSessionAttachmentBytes(sessionId, requestedPath)).bytes))
-      const metadata = await processViewImageBytes(Buffer.from(attachment.bytes), requestedPath)
+      await options.authorizeImageRead?.(requestedPath, Buffer.from(bytes),
+        async () => Buffer.from(await readSessionViewImageBytes(sessionId, requestedPath)))
+      const metadata = await processViewImageBytes(Buffer.from(bytes), requestedPath)
       assertNotAborted(options.signal)
       if (getMainSessionRuntimeAuthorityGeneration(sessionId) !== generation) {
         throw new Error('Attachment session authority has been revoked.')
@@ -2707,7 +2709,9 @@ async function executeAuthorizedWorkspaceCapability(
       }
     }
     case 'media_read':
-      return executeMediaRead(request, context, authority, options.signal)
+      return executeMediaRead(request, context, authority, options.signal, 'media_read')
+    case 'extract_keyframes':
+      return executeMediaRead(request, context, authority, options.signal, 'extract_keyframes')
     case 'file_read':
       return request.args?.format === 'notebook' || request.args?.notebook_image != null
         ? await executeNotebookRead(request, context, options)
@@ -2815,6 +2819,7 @@ export async function executeMainOwnedWorkspaceCapability(
     } else if (
       tool === 'file_read'
       || tool === 'media_read'
+      || tool === 'extract_keyframes'
       || tool === 'view_image'
       || tool === 'list_files'
       || tool === 'glob_files'
@@ -2827,7 +2832,7 @@ export async function executeMainOwnedWorkspaceCapability(
         if (tool === 'search_files' && !compatibleStringArg(rawArgs, 'pattern', [])) {
           throw new Error('search_files requires args.pattern')
         }
-        const requestedPath = tool === 'file_read' || tool === 'media_read' || tool === 'view_image'
+        const requestedPath = tool === 'file_read' || tool === 'media_read' || tool === 'extract_keyframes' || tool === 'view_image'
           ? requirePath(rawArgs, tool)
           : (optionalRawStringArg(rawArgs, ['path']) || '.')
         const isAttachmentRead = tool === 'view_image' && isChatAttachmentReadAddress(requestedPath)

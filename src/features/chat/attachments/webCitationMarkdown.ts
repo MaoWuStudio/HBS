@@ -12,6 +12,26 @@ export function projectWebCitationsToText(value: unknown, fullContent: string, t
   return selected.length ? { schemaVersion: 1, contentLength: text.length, contentFingerprint: webCitationContentFingerprint(text), citations: selected } : undefined
 }
 
+/** Keep raw replay text intact. Only remove complete native search markers,
+ * never arbitrary private-use characters, and anchor links in the new text. */
+export function visibleCitationText(text: string, citations?: ProviderWebCitations) {
+  if (!text.includes('\uE200cite')) return { text, citations }
+  const spans: { start: number; end: number }[] = []
+  const visible = text.replace(/\uE200cite(?:\uE202turn\d+(?:search|view|news)\d+)+\uE201/gu, (marker: string, start: number) => {
+    spans.push({ start, end: start + marker.length })
+    return ''
+  })
+  if (!spans.length) return { text, citations }
+  const admitted = readWebCitationsForContent(citations, text)
+  return { text: visible, citations: admitted && {
+    ...admitted, contentLength: visible.length, contentFingerprint: webCitationContentFingerprint(visible),
+    citations: admitted.citations.map(citation => ({
+      ...citation,
+      offset: citation.offset - spans.reduce((sum, span) => sum + Math.max(0, Math.min(span.end, citation.offset) - span.start), 0),
+    })),
+  } }
+}
+
 interface CitationNode {
   type: string
   tagName?: string
