@@ -30,7 +30,7 @@ export function browserActivityDocument(state: Partial<BrowserWorkbenchState> | 
     || revision === undefined || !Number.isSafeInteger(revision)) return null
   const { sessionId, turnId, callId, taskId, executionId } = control.owner
   const key = JSON.stringify([browserPageKey(target), sessionId, turnId, callId, taskId, executionId, control.revision, revision])
-  const documentKey = JSON.stringify([browserPageKey(target), sessionId, turnId, callId, taskId, executionId, revision])
+  const documentKey = JSON.stringify([browserPageKey(target), sessionId, turnId, taskId, executionId, revision])
   return { key, revision, documentKey, phase: control.phase }
 }
 

@@ -10,6 +10,9 @@
     />
     <link rel="icon" type="image/png" href="/brand/hongbaoshu-app-icon.png" />
     <title>鸿宝书</title>
+    <script>
+      if (window.location.hash === '#live-island') document.documentElement.dataset.surface = 'live-island'
+    </script>
     <style>
       html, body, #root {
         margin: 0;
@@ -21,6 +24,12 @@
       }
       @media (prefers-color-scheme: dark) {
         html, body, #root { background-color: var(--app-bg, #17181b); }
+      }
+      html[data-surface="live-island"],
+      html[data-surface="live-island"] body,
+      html[data-surface="live-island"] #root {
+        background: transparent !important;
+        background-color: transparent !important;
       }
     </style>
   </head>

@@ -1,4 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
+import { liveCallDisclosure } from '../../harness/chat/live-call-tool'
+import { livePerception } from '../../voice/live-perception-coordinator'
+import { sessionModelScope } from '../../providers/catalog/agent-model-routes'
 import { resolveHostEffectiveRegexPacks } from '../../config/regex-rules-settings'
 import { SessionRegexRuntime, isRemoteModelEndpoint, regexSceneIds } from '../../harness/regex/session-regex-runtime'
 import { createChatStreamProjection } from './chat-stream-projection'
@@ -65,6 +68,7 @@ import { selectDirectMcp, hasRequestedMcp } from '../../harness/chat/composer-mc
 import { admittedMcpDisplayByWireName, sessionAllowsMcpTool, resolveDiscoveredHbsMcpToolSelection } from '../../harness/chat/hbs-harness-mcp-tools'
 import { projectHbsHarnessReasoningOptions } from '../../harness/chat/hbs-harness-reasoning'
 import { openAIChatFunctionToolIssue } from '@shared/providers/capabilities/openai'
+import { isOfficialGoogleGenerateContentBaseUrl } from '@shared/providers/providerDefaults'
 import { disabledMediaReadRoutes, resolveMediaReadRoute } from '@shared/tools/mediaRead'
 import { isAstra63 } from '@shared/providers/openaiAstra'
 import { isOfficialOpenAIAPIRoute } from '../../providers/openai-responses/model-policy'
@@ -82,13 +86,13 @@ import { sceneAllowsBuiltin } from '@shared/workspace/workspaceCollections'
 import { extensionAgentTurnState, extensionAgentTurnContext } from '../../extensions/extension-agent-runtime'
 import { hasSecretaryProfile } from '@shared/secretary/secretarySession'
 import { createHbsScheduleTools } from '../../harness/chat/hbs-harness-schedule-tools'
-import { isProgrammaticToolCandidate, toolPolicyAllows } from '../../harness/chat/hbs-harness-programmatic-catalog'
+import { isProgrammaticToolCandidate, secretaryDeferredTools, toolPolicyAllows } from '../../harness/chat/hbs-harness-programmatic-catalog'
 import { discoverTurnTools, type TurnDiscovery } from '../../harness/chat/tool-discovery'
 import { getActiveMarketplaceCatalogEntries } from '../../extensions/marketplace-catalog-service'
 import { listDiscoverableCapabilities } from '../../extensions/public-capabilities'
 import { discoverySurface, readDiscoveryPreferences } from '@shared/extensions/pluginDiscovery'
 import { readSessionExtensionAssistantApp } from '@shared/extensions/extensionAssistantApp'
-import { secretaryCatalogEnabled, secretaryCatalogNames, secretaryModelToolName } from '../../secretary/secretary-tool-disclosure'
+import { secretaryCatalogEnabled, secretaryModelToolName } from '../../secretary/secretary-tool-disclosure'
 import { SKILL_TOOL_NAMES } from '@shared/assets/skillToolContract'
 import { createHarnessCoreAwareProviderStreamFactory } from '../../harness/chat/provider-manager-harness-core-dispatch'
 import { createRuntimeContinuationDecision, type RuntimeContinuationDecision } from '../../harness/chat/runtime-continuation-decision'
@@ -508,7 +512,8 @@ async function dispatchAdmittedChatToSession(
   const speedTier = apiProviderConfig
     ? (orchestratorTurnConfig && orchestratorTurnConfig.modelSlotSource !== 'session_fallback'
         ? resolveOrchestratorChatSpeedTier(orchestratorTurnConfig.speedTier, params, apiProviderConfig)
-        : bindMainChatSpeedTier(params, apiProviderConfig, sessionMetadata))
+        : bindMainChatSpeedTier(params, apiProviderConfig, sessionMetadata,
+            params.agentTaskWork ? getSessionMetadata(resolveAgentTaskWork(params.agentTaskWork, params.sessionId).parentSessionId) : undefined))
     : undefined
   const canonicalTurnRoute = bindAdmittedChatTurnCanonicalRoute(
     admittedTurnProjection, executionRoute, apiProviderConfig?.model,
@@ -823,7 +828,13 @@ async function dispatchAdmittedChatToSession(
     && runtimeAssembly?.toolPreferences?.media_read !== false
     && supportedCapabilities.some(entry => entry.kind === 'builtin.tool' && entry.name === 'media_read')
     && (effectiveAllowedToolsSource !== 'explicit-caller' || effectiveAllowedTools.includes('media_read')))
-  capabilityEntries = supportedCapabilities.filter(entry => entry.name !== 'media_read' || (mediaReadSelected && !!hostBoundWorkspacePath))
+  const extractKeyframesSelected = Boolean((providerImageMediaTypes?.length ?? 0) > 0 && toolsSourceEnabled
+    && runtimeAssembly?.toolPreferences?.extract_keyframes !== false
+    && supportedCapabilities.some(entry => entry.kind === 'builtin.tool' && entry.name === 'extract_keyframes')
+    && (effectiveAllowedToolsSource !== 'explicit-caller' || effectiveAllowedTools.includes('extract_keyframes')))
+  capabilityEntries = supportedCapabilities.filter(entry =>
+    (entry.name !== 'media_read' || (mediaReadSelected && !!hostBoundWorkspacePath))
+    && (entry.name !== 'extract_keyframes' || (extractKeyframesSelected && !!hostBoundWorkspacePath)))
   const toolSurfaceScenarioActivation = resolveToolSurfaceScenarioActivation({
     entryContext: normalizeToolSurfaceEntryContext(params.toolSurfaceContext),
   })
@@ -1308,15 +1319,23 @@ async function dispatchAdmittedChatToSession(
     || capabilityEntries.some(entry => entry.name === 'file_read')
   const workspaceMediaReadAvailable = effectiveAllowedTools.includes('media_read')
     && capabilityEntries.some(entry => entry.name === 'media_read')
+  const workspaceExtractKeyframesAvailable = effectiveAllowedTools.includes('extract_keyframes')
+    && capabilityEntries.some(entry => entry.name === 'extract_keyframes')
   const sessionAttachmentsAvailable = !extensionAgent && executionRoute.kind === 'direct_model' && hasRawHarnessCoreToolModel
     && (pendingUserTurn?.attachments?.some((attachment) => attachment.type === 'file' || attachment.type === 'image') === true
       || hasHbsSessionFileAttachments(params.sessionId) || currentChatTurnControlService() !== undefined)
-  if (sessionAttachmentsAvailable) {
-    if (!workspaceMediaReadAvailable && mediaReadSelected && selectedSessionTool('media_read')) {
-      effectiveAllowedTools = [...effectiveAllowedTools, 'media_read']
+  const sessionMediaAvailable = !extensionAgent && hasRawHarnessCoreToolModel && mediaReadSelected && selectedSessionTool('media_read')
+  const sessionKeyframesAvailable = !extensionAgent && hasRawHarnessCoreToolModel && extractKeyframesSelected && selectedSessionTool('extract_keyframes')
+  if (sessionAttachmentsAvailable || sessionMediaAvailable || sessionKeyframesAvailable) {
+    if (!workspaceMediaReadAvailable && sessionMediaAvailable) {
+      effectiveAllowedTools = [...effectiveAllowedTools.filter(name => name !== 'media_read'), 'media_read']
       capabilityEntries = [...capabilityEntries, createBuiltinCapability('media_read')]
     }
-    if (!workspaceFileReadAvailable && policyAllows('file_read')) {
+    if (!workspaceExtractKeyframesAvailable && sessionKeyframesAvailable) {
+      effectiveAllowedTools = [...effectiveAllowedTools.filter(name => name !== 'extract_keyframes'), 'extract_keyframes']
+      capabilityEntries = [...capabilityEntries, createBuiltinCapability('extract_keyframes')]
+    }
+    if (sessionAttachmentsAvailable && !workspaceFileReadAvailable && policyAllows('file_read')) {
       effectiveAllowedTools = [...effectiveAllowedTools.filter((name) => name !== 'file_read'), 'file_read']
       capabilityEntries = [...capabilityEntries.filter((entry) => entry.name !== 'file_read'), createBuiltinCapability('file_read')]
     }
@@ -1340,7 +1359,8 @@ async function dispatchAdmittedChatToSession(
   const mediaAdmission = {
     providerSessionPdfSupport: providerName === 'openai-responses' && !!apiProviderConfig
       && resolveCompatibleModelPolicy(apiProviderConfig, params.model ?? apiProviderConfig.model ?? '').responsesPdf === true,
-    workspaceMediaReadAvailable, providerMediaReadRoute,
+    workspaceMediaReadAvailable, workspaceExtractKeyframesAvailable, providerMediaReadRoute,
+    youtubeDisabled: apiProviderConfig?.provider?.toLowerCase() !== 'google' || !isOfficialGoogleGenerateContentBaseUrl(apiProviderConfig.baseUrl),
     providerMediaReadDisabled: !providerMediaReadRoute || !providerAllowedTools.includes('media_read'),
   }
   const workflows = currentStageWorkflowService()
@@ -1356,7 +1376,7 @@ async function dispatchAdmittedChatToSession(
   // grant workspace filesystem authority. Each child binds its own session
   // reader; inherit only the parent's admitted runtime tool selection.
   const delegatedRuntimeToolNames = [...new Set([...providerAllowedTools.filter(name =>
-    (name !== 'file_read' || workspaceFileReadAvailable) && (name !== 'media_read' || workspaceMediaReadAvailable)),
+    (name !== 'file_read' || workspaceFileReadAvailable) && (name !== 'media_read' || workspaceMediaReadAvailable) && (name !== 'extract_keyframes' || workspaceExtractKeyframesAvailable)),
     ...(toolExecutionPlan.search.route === 'hosted' && toolExecutionPlanInput.searchPermitted ? ['web_search'] : []),
     ...(pendingMcp?.servers.length ? ['access_mcp_service'] : []),
     ...skillToolNames, ...additionalSessionToolNames, ...coordinationNames.map(resolveBuiltinToolLogicalName), ...runCodeEnabled ? ['run_code'] : []])]
@@ -1378,15 +1398,26 @@ async function dispatchAdmittedChatToSession(
   const childTask = params.agentTaskWork ? agentTasks?.documentForChild(params.sessionId) : undefined
   const childRole = childTask?.settings.subagent
   const preferences = readDiscoveryPreferences(appConfig.pluginDiscovery)
+  const liveAllowed = toolsSourceEnabled && !extensionAgent && !params.agentTaskWork && !cliBackend && !orchestratorReadOnlyPlanning
+    && effectiveAllowedToolsSource !== 'explicit-caller'
+  const live = liveAllowed ? liveCallDisclosure(params.sessionId) : {}
+  const allowCallInvite = Boolean(liveAllowed && !live.liveCallId && !isolated && !params.scheduledDelivery
+    && canPersistCurrentUserModelContent && selectedTool('request_voice_call')
+    && sessionModelScope(appConfig, sessionMetadata ?? {}).preference('live').mode !== 'off')
   const baseDisclosure = {
+    ...live,
+    allowCallInvite,
+    ...(allowCallInvite && { promotedTools: new Set(['request_voice_call']) }),
+    liveCallId: policyAllows('end_voice_call') && (secretary || sceneToolAllowed('end_voice_call')) ? live.liveCallId : undefined,
     capabilityPolicy: runtimeAssembly?.capabilityPolicy,
     discoveryRules: preferences.rules,
     secretarySettingsCatalog: secretaryCatalogEnabled(runtimeAssembly, toolsSourceEnabled && hasCoreToolCatalog),
     directSkillsList: toolPrefixDisclosure.directSkillsList,
   }
   const surfaceNames = [...new Set([
+    ...(allowCallInvite ? ['request_voice_call'] : []),
     ...(secretary && toolsSourceEnabled ? runtimeAssembly?.permittedTools.filter(name => selectedSessionTool(name) && (name.startsWith('secretary_') || name === 'send_sticker' || name === 'send_voice_message')) ?? [] : []),
-    ...hostDirectToolNames, ...coordinationNames, ...skillToolNames, ...goalToolNames,
+    ...(baseDisclosure.liveCallId ? ['end_voice_call'] : []), ...hostDirectToolNames, ...coordinationNames, ...skillToolNames, ...goalToolNames,
     ...(orchestratorTurnConfig ? [orchestratorTurnConfig.activeToolName] : []),
     ...(secretary ? [...additionalSessionToolNames].filter(name => name === 'schedule') : createHbsScheduleTools().filter(tool => additionalSessionToolNames.has(tool.name)).map(tool => tool.name)),
     ...capabilityEntries.filter(entry => entry.kind === 'mcp.tool' && compiledRuntimeToolSurface.executableToolNames.includes(entry.name)).map(entry => entry.name),
@@ -1394,7 +1425,7 @@ async function dispatchAdmittedChatToSession(
     ...managementTools.names,
   ].map(resolveBuiltinToolWireAlias))]
   const deferred = secretary
-    ? secretaryCatalogNames(managementTools.names.map(resolveBuiltinToolWireAlias), baseDisclosure.secretarySettingsCatalog)
+    ? secretaryDeferredTools(surfaceNames, baseDisclosure.secretarySettingsCatalog, baseDisclosure)
     : hasCoreToolCatalog && !isolated && sceneToolAllowed('access_tool_catalog') ? surfaceNames.filter(name => isProgrammaticToolCandidate({ name }, baseDisclosure)) : []
   const humanText = pendingUserTurn?.displayContent ?? params.rawUserContent
   const discovery: TurnDiscovery = humanText && deferred.length && !params.agentTaskWork && !orchestratorReadOnlyPlanning
@@ -1714,6 +1745,9 @@ async function dispatchAdmittedChatToSession(
           userMessagesEnabled: Boolean(win && params.emitResponses !== false),
           mcpServices: pendingMcp?.servers ?? [],
           promotedTool: discovery.promotedTool,
+          promotedTools: baseDisclosure.promotedTools,
+          liveCallId: baseDisclosure.liveCallId,
+          allowCallInvite,
           asyncToolSurfaceVersion,
           ...(orchestratorTurnConfig ? { orchestratorPhase: orchestratorTurnConfig.phase } : {}),
         })
@@ -2060,6 +2094,7 @@ async function dispatchAdmittedChatToSession(
           emitResponses: params.emitResponses !== false,
         })
         const attempt = contextCompactionTelemetry.start('auto_budget')
+        const finishLiveCompaction = livePerception.startCompaction(params.sessionId)
         const clearCompactingPhase = () => {
           emitMessageMetadataChunk(win, {
             sessionId: params.sessionId,
@@ -2078,10 +2113,12 @@ async function dispatchAdmittedChatToSession(
         return {
           captureSummaryUsage: (usage) => attempt.captureSummaryUsage(usage),
           complete: (input) => {
+            finishLiveCompaction?.(true)
             clearCompactingPhase()
             attempt.complete(input)
           },
           fail: (input) => {
+            finishLiveCompaction?.(false)
             clearCompactingPhase()
             attempt.fail(input)
           },

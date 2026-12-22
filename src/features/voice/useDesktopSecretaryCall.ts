@@ -6,9 +6,30 @@ import type { SecretaryDesktopCall } from '@shared/secretary/secretaryDesktopCal
 import { openSecretary } from '@/features/extensions/extensionWorkbenchViews'
 import { hangupGlobalLiveVoiceCall,toggleLiveVoiceMicMute,toggleLiveVoiceSpeakerMute,type LiveVoiceRuntimeSnapshot } from './liveVoiceController'
 
-export function useDesktopSecretaryCall(snapshot:LiveVoiceRuntimeSnapshot,background:boolean,navigate:NavigateFunction) {
+export function resolveLiveCallErrorSettingsRoute(reasonCode?: string): string {
+  if (
+    reasonCode === 'live_transcription_unavailable'
+    || reasonCode === 'live_voice_unsupported_model'
+  ) {
+    return '/agent?section=models'
+  }
+  if (reasonCode === 'live_voice_disabled' || reasonCode === 'speech_to_text_disabled') {
+    return '/agent?section=route&tab=voice'
+  }
+  return '/settings?section=voice'
+}
+
+export function useDesktopSecretaryCall(
+  snapshot:LiveVoiceRuntimeSnapshot,
+  background:boolean,
+  navigate:NavigateFunction,
+  options?: { paused?: boolean; onRequestVideo?: () => void },
+) {
   const t=usePrototypeText()
   const caller=snapshot.secretary
+  const paused = options?.paused === true
+  const onRequestVideoRef = useRef(options?.onRequestVideo)
+  onRequestVideoRef.current = options?.onRequestVideo
   const [id]=useState(()=>snapshot.secretaryAttemptId ?? caller?.invitationId ?? crypto.randomUUID())
   const [failed,setFailed]=useState(false)
   const available=typeof window.workbench?.secretaryIntent==='function' && typeof window.workbench?.onSecretaryEvent==='function'
@@ -17,8 +38,14 @@ export function useDesktopSecretaryCall(snapshot:LiveVoiceRuntimeSnapshot,backgr
   const latest=useRef(snapshot), pending=useRef<SecretaryDesktopCall | undefined>(undefined), previous=useRef<SecretaryDesktopCall | undefined>(undefined)
   latest.current=snapshot
   useEffect(()=>{
-    if(!available || !caller || failed)return
+    if(!available || !caller || failed || paused)return
     const config=snapshot.errorReasonCode==='live_voice_no_channel_configured' || snapshot.errorReasonCode==='live_voice_disabled'
+    const errorRoute=resolveLiveCallErrorSettingsRoute(snapshot.errorReasonCode)
+    const settingsLabel=errorRoute==='/agent?section=models'
+      ? t('管理模型与渠道')
+      : errorRoute==='/agent?section=route&tab=voice'
+        ? t('前往语音能力路由 ›').replace(/\s*›$/u,'')
+        : t('前往语音设置')
     const seconds=snapshot.elapsedSeconds
     const css=getComputedStyle(document.documentElement)
     pending.current={
@@ -31,11 +58,11 @@ export function useDesktopSecretaryCall(snapshot:LiveVoiceRuntimeSnapshot,backgr
       muted:snapshot.muted,speakerMuted:snapshot.speakerMuted,
       caption:snapshot.entries.map(e=>(e.role==='user'?t('我'):caller.name)+' · '+e.text).join('\n'),
       error:snapshot.status==='error'?(config?t('请先配置并启用实时语音渠道。'):snapshot.errorMessage || t('语音连接失败。'))+(caller.voicemail?'\n'+caller.voicemail.text:''):'',
-      settings:snapshot.status==='error',voicemail:!!caller.voicemail && snapshot.status==='error',
+      settings:snapshot.status==='error',settingsLabel,voicemail:!!caller.voicemail && snapshot.status==='error',
     }
-  },[snapshot,background,caller,available,failed,t])
+  },[snapshot,background,caller,available,failed,paused,t])
   useEffect(()=>{
-    if(!available || failed)return
+    if(!available || failed || paused)return
     let alive=true, busy=false
     previous.current=undefined
     const send=async()=>{
@@ -58,8 +85,9 @@ export function useDesktopSecretaryCall(snapshot:LiveVoiceRuntimeSnapshot,backgr
       switch(event.action){
         case 'mic':toggleLiveVoiceMicMute();break
         case 'speaker':toggleLiveVoiceSpeakerMute();break
+        case 'video':onRequestVideoRef.current?.();break
         case 'hangup':void hangupGlobalLiveVoiceCall();break
-        case 'settings':void hangupGlobalLiveVoiceCall();navigation.current('/settings?section=voice');break
+        case 'settings':void hangupGlobalLiveVoiceCall();navigation.current(resolveLiveCallErrorSettingsRoute(latest.current.errorReasonCode));break
         case 'reply': {
           const {sessionId,secretary}=latest.current
           if(sessionId && secretary?.voicemail)void openSecretary(navigation.current,sessionId,'关于「'+secretary.voicemail.reason+'」，')
@@ -68,6 +96,6 @@ export function useDesktopSecretaryCall(snapshot:LiveVoiceRuntimeSnapshot,backgr
       }
     })
     return ()=>{alive=false;clearInterval(timer);off();void window.workbench.secretaryIntent({action:'desktop-call',id,patch:null}).catch(()=>{})}
-  },[available,failed,id])
-  return available && !failed
+  },[available,failed,paused,id])
+  return available && !failed && !paused
 }

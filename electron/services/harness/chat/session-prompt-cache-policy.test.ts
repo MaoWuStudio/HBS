@@ -157,6 +157,21 @@ describe('native session prompt caching', () => {
     expect(JSON.parse(fs.readFileSync(settingsPath, 'utf8')).providers.openai.openaiChatPromptCacheTtl).toEqual(future)
   })
 
+  it.each(['responses', 'chat_completions'] as const)('isolates Meta retention on %s', openaiProtocol => {
+    const target = { ...create(), provider: 'meta_muse', model: 'muse-spark-1.3' }
+    const meta = { apiKey: 'synthetic', openaiProtocol, metaPromptCacheRetention: 'in_memory' as const }
+    updateConfig({ providers: { meta_muse: meta } })
+    expect(peek(target)).toMatchObject({ choices: ['default', 'in_memory', '24h'], channelDefault: 'in_memory' })
+    expect(wireFor(target)).toHaveProperty('prompt_cache_retention', 'in_memory')
+    set(target, '24h')
+    expect(wireFor(target)).toHaveProperty('prompt_cache_retention', '24h')
+    set(target, 'default')
+    expect(wireFor(target)).not.toHaveProperty('prompt_cache_retention')
+    updateConfig({ providers: { meta_muse: { ...meta, baseUrl: 'https://relay.example/v1' } } })
+    expect(peek(target)).toBeNull()
+    expect(wireFor(target)).not.toHaveProperty('prompt_cache_retention')
+  })
+
   it('isolates earlier-model retention by protocol and omits it on unsupported models', () => {
     const current = create(), older = { ...current, model: 'gpt-4.1' }
     const select = (openaiProtocol: 'chat_completions' | 'responses') => updateConfig({

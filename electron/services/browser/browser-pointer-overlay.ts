@@ -239,7 +239,7 @@ const RENDER_POINTER = `(payload) => {
 export class BrowserPointerOverlay {
   private lease: BrowserDebuggerLease | null = null
   private contextId: number | undefined
-  private pending: { pointer: BrowserPointerState; paint: boolean; grantAgentInputMs: number } | null = null
+  private pending: { pointer: BrowserPointerState; grantAgentInputMs: number } | null = null
   private flushing: Promise<void> | undefined
   private closed = false
   private overlayConfig: ResolvedControlOverlayConfig = DEFAULT_OVERLAY_CONFIG
@@ -256,17 +256,17 @@ export class BrowserPointerOverlay {
     this.userWaiting = initialUserWaiting
   }
 
-  show(pointer: BrowserPointerState, paint = false, grantAgentInputMs = 0): Promise<void> {
+  show(pointer: BrowserPointerState, grantAgentInputMs = 0): Promise<void> {
     if (this.closed) return Promise.resolve()
     const mergedGrant = Math.max(this.pending?.grantAgentInputMs ?? 0, grantAgentInputMs)
-    this.pending = { pointer, paint, grantAgentInputMs: mergedGrant }
+    this.pending = { pointer, grantAgentInputMs: mergedGrant }
     if (mergedGrant > 0) {
       this.agentWindowExpiresAt = Math.max(this.agentWindowExpiresAt, Date.now() + mergedGrant - 200)
     }
     this.flushing ??= this.flush().finally(() => {
       this.flushing = undefined
       if (this.pending && !this.closed) {
-        void this.show(this.pending.pointer, this.pending.paint, this.pending.grantAgentInputMs)
+        void this.show(this.pending.pointer, this.pending.grantAgentInputMs)
       }
     })
     return this.flushing
@@ -334,7 +334,7 @@ export class BrowserPointerOverlay {
         return
       }
       while (this.pending && !this.closed) {
-        const { pointer: value, paint, grantAgentInputMs } = this.pending
+        const { pointer: value, grantAgentInputMs } = this.pending
         this.pending = null
         if (!this.current(value.documentRevision)) continue
         if (this.contextId === undefined) {
@@ -353,15 +353,12 @@ export class BrowserPointerOverlay {
           userWaiting: this.userWaiting,
           grantAgentWindowMs: grantAgentInputMs,
         }
-        // Give a visible native page one painted frame before dispatching input
-        // that may replace its document. Hidden work never waits on animation.
-        const expression = '(' + RENDER_POINTER + ')(' + JSON.stringify(payload) + ');'
-          + (paint ? 'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))' : 'undefined')
+        // Wait for the shield and input grant to be installed in this document.
+        // Painting the animation is compositor work, not a prerequisite for input.
         await this.lease.send('Runtime.evaluate', {
-          expression,
+          expression: '(' + RENDER_POINTER + ')(' + JSON.stringify(payload) + ')',
           contextId: this.contextId,
           silent: true,
-          awaitPromise: paint,
         })
       }
     } catch {

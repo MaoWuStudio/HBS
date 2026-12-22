@@ -7,7 +7,7 @@ import { effectiveOpenAIChatCacheTtl, isOpenAIPromptCacheTtl } from '@shared/pro
 
 // Use the same fields to isolate untrusted storage, validate updates and retain unknown values.
 export const promptCacheFields = [
-  'openaiPromptCacheTtl', 'openaiChatPromptCacheTtl', 'openaiPromptCacheRetention',
+  'openaiPromptCacheTtl', 'openaiChatPromptCacheTtl', 'openaiPromptCacheRetention', 'metaPromptCacheRetention',
   'anthropicPromptCacheTtl', 'kimiPromptCacheTtl', 'kimiChatPromptCacheTtl',
   'kimiMessagesPromptCacheTtl', 'qwenPromptCacheTtl', 'qwenKimiPromptCacheTtl', 'geminiCacheWritesEnabled',
 ] as const satisfies readonly (keyof ProviderPromptCacheSettings)[]
@@ -32,6 +32,11 @@ export function projectPromptCacheSettings(
 ): ProviderPromptCacheSettings {
   if (authType === 'oauth') return {}
   const { openaiPromptCacheTtl, anthropicPromptCacheTtl, kimiPromptCacheTtl } = input
+  if (provider === 'meta_muse') {
+    const { metaPromptCacheRetention } = input
+    return metaPromptCacheRetention === 'default' || metaPromptCacheRetention === 'in_memory' || metaPromptCacheRetention === '24h'
+      ? { metaPromptCacheRetention } : {}
+  }
   if (provider === 'openai') {
     const { openaiChatPromptCacheTtl, openaiPromptCacheRetention } = input
     return {
@@ -65,6 +70,8 @@ export function promptCacheIdentity(settings: Readonly<ProviderPromptCacheSettin
     ...(openaiPromptCacheTtl && openaiPromptCacheTtl !== '30m' ? { openaiPromptCacheTtl } : {}),
     ...(settings.openaiChatPromptCacheTtl && settings.openaiChatPromptCacheTtl !== effectiveOpenAIChatCacheTtl({ openaiPromptCacheTtl })
       ? { openaiChatPromptCacheTtl: settings.openaiChatPromptCacheTtl } : {}),
+    ...(settings.metaPromptCacheRetention && settings.metaPromptCacheRetention !== 'default'
+      ? { metaPromptCacheRetention: settings.metaPromptCacheRetention } : {}),
     ...(settings.openaiPromptCacheRetention && settings.openaiPromptCacheRetention !== 'default'
       ? { openaiPromptCacheRetention: settings.openaiPromptCacheRetention } : {}),
     ...(anthropicPromptCacheTtl && anthropicPromptCacheTtl !== '5m' ? { anthropicPromptCacheTtl } : {}),

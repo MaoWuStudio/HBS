@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { DEEPSEEK_DEFAULT_BASE_URL } from '../providerDefaults'
-import { matchesOfficialAutoResponsesAllowlist } from '../openaiProtocol'
+import { isOfficialDeepSeekOpenAIEndpoint } from '../openaiProtocol'
 import type { ProviderHostedToolSupportEvidence } from '../providerHostedTools'
 import type { CompatibleModelPolicy, PolicyInput } from './types'
 
@@ -8,7 +8,7 @@ import type { CompatibleModelPolicy, PolicyInput } from './types'
 export const DEEPSEEK_FLASH_MODEL_IDS = Object.freeze(['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'])
 
 export function deepseekPolicy({ raw, provider, direct, baseUrl }: PolicyInput): CompatibleModelPolicy {
-  return direct && DEEPSEEK_FLASH_MODEL_IDS.includes(raw) && matchesOfficialAutoResponsesAllowlist(provider, baseUrl)
+  return direct && provider === 'deepseek' && DEEPSEEK_FLASH_MODEL_IDS.includes(raw) && isOfficialDeepSeekOpenAIEndpoint(baseUrl)
     ? { vision: true } : {}
 }
 

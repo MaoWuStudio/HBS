@@ -83,6 +83,32 @@ describe('Provider activities, durable outcomes, and sampling retries', () => {
     expect(snapshot.turns[0]?.samplingCheckpoint?.messageIds).toEqual([snapshot.messages[0]?.id])
   })
 
+  it.each(['unknown', 'applied'] as const)('settles interrupted hosted sampling with %s native steering', async status => {
+    const storage = createInMemoryHarnessStorage()
+    const model: HarnessModel = {
+      async *stream() {
+        const inputs = [{ id: 'additional', message: [text('Update')] }]
+        if (status === 'applied') yield { type: 'text_delta', delta: 'Partial' }
+        yield { type: 'steering', status: 'accepted', inputs }
+        yield { type: 'steering', status, inputs }
+        yield { type: 'error', code: 'openai_websocket_delivery_unknown', message: 'Disconnected', retryable: false }
+      },
+    }
+    const events = await collectEvents(createHarnessCore({ model, storage }).runTurn({
+      ...input, ...(status === 'applied' ? {} : { assistantMessageId: 'terminal' }),
+      hostedTools: [{ capability: 'web.search', profileId: 'test:web_search' }],
+    }))
+    expect(events.at(-1)).toMatchObject({ type: 'turn_completed', outcome: { reason: 'provider_activity_interrupted' } })
+    const snapshot = decodeHarnessSessionSnapshot((await createHarnessCore({ model, storage }).getSession(input.sessionId))!)
+    expect(snapshot.turns[0]).toMatchObject({ status: 'completed', steeringMessageIds: ['additional'] })
+    expect(snapshot.messages.at(-2)?.id).toBe('additional')
+    expect(snapshot.messages.at(-1)).toMatchObject({
+      role: 'assistant', modelVisibility: 'history_only', outcome: { status: 'incomplete' },
+    })
+    if (status === 'applied') expect(snapshot.messages.at(-3)?.content).toEqual([text('Partial')])
+    else expect(snapshot.messages.at(-1)?.id).toBe('terminal')
+  })
+
   it('continues from an indeterminate Host effect without rewinding the hosted sampling checkpoint', async () => {
     const execute = vi.fn(() => ({ status: 'indeterminate' as const, content: [] }))
     const requests: HarnessModelRequest[] = []

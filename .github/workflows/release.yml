@@ -83,6 +83,9 @@ jobs:
 
       - run: npm ci --no-audit
 
+      - name: Exercise Windows upgrade and failure isolation
+        run: npm run smoke:windows-update
+
       - name: Derive the public update key
         if: inputs.public_build
         shell: pwsh

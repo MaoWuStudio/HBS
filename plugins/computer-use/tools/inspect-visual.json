@@ -1,11 +1,17 @@
 {
   "name": "inspect_visual",
-  "description": "Capture and crop a local region around a target_ref or [x1, y1, x2, y2] box in snapshot_id (works directly on UIA-only snapshots without force_vision). Use this when UIA cannot locate a control or read its visual label/checked state.",
+  "description": "Crop (default) or record a window or camera for media_read. For a camera pass camera=\"list\" to enumerate, then camera=deviceId with record_clip or record_start. Never request microphone input. Use record_checkpoint after record_start to seal an intermediate segment while keeping capture active, and record_stop to finish. Capture and crop a local region around a target_ref or [x1, y1, x2, y2] box in snapshot_id (works directly on UIA-only snapshots without force_vision). Use this when UIA cannot locate a control or read its visual label/checked state.",
   "parameters": {
     "type": "object",
     "additionalProperties": false,
-    "required": ["snapshot_id"],
     "properties": {
+      "action": { "type": "string", "enum": ["crop","record_start","record_checkpoint","record_stop","record_clip"] },
+      "window_id": { "type": "string", "description": "Owned window from window_manage. For cropping provide snapshot_id." },
+      "camera": { "type": "string", "minLength": 1, "description": "list, or an exact authorized video deviceId. Video only." },
+      "durationMs": { "type": "integer", "minimum": 1000, "maximum": 60000, "description": "record_clip only. Defaults to 5000." },
+      "maxDurationMs": { "type": "integer", "minimum": 1000, "maximum": 120000, "description": "record_start or record_checkpoint only. Auto-saves after 30000 by default." },
+      "quality": { "type": "string", "enum": ["low","medium","high"] },
+      "audio": { "type": "string", "enum": ["none","process","system_exclude_hbs"] },
       "snapshot_id": { "type": "string" },
       "target_ref": { "type": "string", "description": "Element or container ref (e.g. \"@snap_1:5\" for a list, group, or unnamed item) to crop locally." },
       "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "[x1, y1, x2, y2] box in snapshot_id coordinate_space when target_ref is omitted." },

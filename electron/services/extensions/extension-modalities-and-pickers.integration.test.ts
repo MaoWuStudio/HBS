@@ -404,6 +404,14 @@ describe('extension model picker integration', () => {
       const audio = Buffer.from('RIFF1234WAVE1234')
       mocks.tts.mockResolvedValue({ ok: true, audioBase64: audio.toString('base64'), mimeType: 'audio/wav', cached: true })
       expect(await send({ ...speech, request: { text: 'hello', modelBinding: ttsBinding } })).toMatchObject({ byteLength: audio.length })
+      const meta = { apiKey: 'fixture', modelAllowlist: ['muse-realtime-voice-1.0'], modelAllowlistMode: 'explicit' as const }
+      mocks.configOverride = { ...voiceCfg, providers: { meta_muse: meta } }
+      const muse = await choose('call')
+      expect(muse.items).toHaveLength(1)
+      const binding = await send(commit(muse))
+      await send({ ...live, operationId: 'muse-call', modelBinding: binding })
+      expect(mocks.live).toHaveBeenLastCalledWith({ provider: 'meta_muse', model: 'muse-realtime-voice-1.0' },
+        expect.objectContaining({ configSnapshot: expect.objectContaining({ providers: { meta_muse: meta } }), disableTools: true }))
       mocks.configOverride = { ...voiceCfg, voiceSettings: { live: { execution: 'off' } } }
       expect((await choose('call')).items).toHaveLength(0)
     } finally { mocks.configOverride = undefined; manager.closeAppDocument(voiceOwner.id, 'voice', doc.url) }

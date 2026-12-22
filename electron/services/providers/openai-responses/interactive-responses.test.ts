@@ -7,7 +7,8 @@ import { connectLoopbackResponsesSocket } from './test-support/loopback-response
 import { createResponsesHarnessModel } from './harness-model'
 import { createOpenAICodexHarnessModel } from '../openai-codex/openai-codex-harness-model'
 import { createHbsHarnessInteractionTools } from '../../harness/chat/hbs-harness-interaction-tools'
-import { withPrunedHistoricalComputerUseObservations } from '../../computer-use/computer-use-context-pruner'
+import * as journal from '../../harness/runtime-events/diagnostic-journal'
+import { diagnosticKey, projectDiagnostic } from '../../harness/runtime-events/diagnostic-events'
 
 const servers: WebSocketServer[] = [], transports: ResponsesWebSocketTransport[] = []
 afterEach(async () => {
@@ -42,7 +43,7 @@ async function setup(handler: (socket: WebSocket, event: Record<string, unknown>
     getTransport: () => ({ stream: async (request, options) => transport.stream(request, options) }),
     registerAbortController: () => () => {}, releaseTurn: (sessionId, turnId) => transport.release(sessionId, turnId),
   })
-  return { model, frames }
+  return { model, frames, transport }
 }
 function steering(input: HarnessSteeringInput = { id: 'correction', message: [text('Focus on engineers.')] }) {
   let sent = false
@@ -60,6 +61,70 @@ async function run(model: Parameters<typeof createHarnessCore>[0]['model'], tool
 }
 
 describe('Responses async tools and native steering', () => {
+  it.each(['before_ack', 'after_ack', 'automatic'] as const)('traces each input across concurrent steering frames and %s', async outcome => {
+    const log = vi.spyOn(journal, 'recordDiagnostic').mockImplementation(() => {})
+    onTestFinished(() => { log.mockRestore() })
+    const frames: number[] = []
+    let creates = 0
+    const transport = new ResponsesWebSocketTransport('https://example.invalid/v1', {}, (_, _headers, observer) => {
+      queueMicrotask(() => observer.opened())
+      const emit = (type: string, fields: object) => observer.message(JSON.stringify({ type, ...fields }))
+      const disconnect = () => observer.failed(new Error('PRIVATE socket error'), 1006)
+      return { readyState: 1, close() {}, send(raw) {
+        const frame = JSON.parse(String(raw))
+        if (frame.type === 'response.create') {
+          creates++
+          emit('response.created', { response: { id: 'PRIVATE-parent' } })
+          return
+        }
+        frames.push(Buffer.byteLength(String(raw)))
+        if (outcome === 'before_ack' && frames.length === 2) return queueMicrotask(disconnect)
+        emit('response.steer.accepted', { steer: { id: 'PRIVATE-' + frames.length, previous_response_id: 'PRIVATE-parent' } })
+        if (frames.length < 2) return
+        if (outcome === 'after_ack') { setImmediate(disconnect); return }
+        emit('response.incomplete', { response: response('PRIVATE-parent', [], 'incomplete', 'steered') })
+        emit('response.created', { response: { id: 'PRIVATE-child' } })
+        emit('response.completed', { response: response('PRIVATE-child', []) })
+      } }
+    })
+    transports.push(transport)
+    const batches = [
+      [{ id: 'PRIVATE-one', message: [text('PRIVATE guide')], context }, { id: 'PRIVATE-two', message: [text('PRIVATE next')] }],
+      [{ id: 'PRIVATE-three', message: [text('PRIVATE last')] }],
+    ]
+    const sample = async (requestId: string) => {
+      const input = [{ role: 'user' as const, content: 'PRIVATE' }]
+      for await (const _event of transport.stream({ model: 'gpt-6-luna', input, store: false, stream: true }, {
+        sessionId: 's', turnId: 't', requestId, signal: new AbortController().signal, historyInput: input,
+        steering: { subscribe: () => () => {}, receive: async () => batches.shift() ?? [] },
+      })) { /* Drain the real transport. */ }
+    }
+    if (outcome === 'automatic') {
+      await sample('first')
+      await sample('successor')
+    } else await expect(sample('first')).rejects.toMatchObject({ delivery: 'unknown' })
+    expect(creates).toBe(1)
+    expect(frames).toHaveLength(2)
+    const disconnects = log.mock.calls.map(([row]) => row).filter(row => row.kind === 'response_disconnect')
+    if (outcome === 'automatic') expect(disconnects).toEqual([])
+    else expect(disconnects).toEqual([expect.objectContaining({ closeCode: 1006, response: diagnosticKey('s', 'PRIVATE-parent') })])
+    const rows = log.mock.calls.map(([row]) => projectDiagnostic({ ...row, time: 1 })!).filter(row => row.kind === 'steering')
+    expect(rows.filter(row => row.steerBytes !== undefined).map(row => row.steerBytes)).toEqual(frames)
+    expect(rows.filter(row => row.steerState === 'sent').map(row => row.steerImages)).toEqual([1, 0, 0])
+    expect(new Set(rows.map(row => row.steerFrame)).size).toBe(2)
+    for (const id of ['one', 'two', 'three']) {
+      const trace = rows.filter(row => row.steerInput === diagnosticKey('s', 'PRIVATE-' + id))
+      const accepted = outcome !== 'before_ack' || id !== 'three'
+      expect(trace.map(row => row.steerState)).toEqual(['sent', ...(accepted ? ['accepted'] : []),
+        outcome === 'automatic' ? 'applied' : 'unknown'])
+      expect(new Set(trace.map(row => row.steerFrame)).size).toBe(1)
+      expect(trace.at(-1)).toMatchObject({ parentResponse: diagnosticKey('s', 'PRIVATE-parent'),
+        ...(outcome === 'automatic' ? { response: diagnosticKey('s', 'PRIVATE-child') } : { closeCode: 1006 }) })
+      if (accepted) expect(trace.at(-1)?.steerId).toBe(diagnosticKey('s', id === 'three' ? 'PRIVATE-2' : 'PRIVATE-1'))
+    }
+    expect(JSON.stringify(log.mock.calls)).not.toMatch(/PRIVATE|iVBOR/u)
+  })
+
   it.each(['resume both', 'cancel secondary', 'cancel primary'] as const)('preserves independent pending steering and automatic successors across samples (%s)', async action => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
     onTestFinished(() => { vi.useRealTimers() })
@@ -404,6 +469,8 @@ describe('Responses async tools and native steering', () => {
   })
 
   it.each([false, true])('follows the automatic steering successor without creating it twice (subscription=%s)', async subscription => {
+    const log = vi.spyOn(journal, 'recordDiagnostic').mockImplementation(() => {})
+    onTestFinished(() => { log.mockRestore() })
     let creates = 0
     const { model, frames } = await setup((socket, event) => {
       if (event.type === 'response.create' && ++creates === 1) send(socket, 'response.created', { id: 'r1' })
@@ -426,9 +493,90 @@ describe('Responses async tools and native steering', () => {
     expect(frames[1]).toMatchObject({ previous_response_id: 'r1', input: [{ role: 'user', content: [{ type: 'input_text', text: 'Focus on engineers.' }] }] })
     expect(frames[2]).toMatchObject({ previous_response_id: 'r2', input: [{ type: 'function_call_output', call_id: 'c2' }] })
     expect(JSON.stringify(frames[2]!.input)).not.toContain('Stable project reference.')
+    if (subscription) {
+      const successor = log.mock.calls.map(([e]) => e).find(e => e.kind === 'response_receipt' && e.responseMode === 'automatic')
+      expect(successor).toMatchObject({ protocol: 'openai-codex-responses', parentResponse: diagnosticKey('interactive', 'r1'),
+        response: diagnosticKey('interactive', 'r2') })
+      expect(successor?.cacheRead).toBeUndefined()
+    }
     const session = await core.getSession('interactive')
     expect(session?.messages.map(value => value.role)).toEqual(['user', 'assistant', 'user', 'assistant', 'tool', 'assistant'])
     expect(JSON.stringify(session?.messages.find(value => value.providerContinuation)?.providerContinuation)).toContain('commentary')
+  })
+
+  it('preserves separate Terra receipts for the interrupted response and its automatic successor', async () => {
+    const log = vi.spyOn(journal, 'recordDiagnostic').mockImplementation(() => {})
+    onTestFinished(() => { log.mockRestore() })
+    let creates = 0
+    const { transport, frames } = await setup((socket, event) => {
+      if (event.type === 'response.create' && ++creates === 1) send(socket, 'response.created', { id: 'resp_a' })
+      else if (event.type === 'response.steer') {
+        socket.send(JSON.stringify({ type: 'response.steer.accepted', steer: { id: 's1', previous_response_id: 'resp_a' } }))
+        send(socket, 'response.incomplete', {
+          ...response('resp_a', [{ type: 'reasoning', id: 'rs1', summary: [] }], 'incomplete', 'steered'),
+          service_tier: 'default',
+          prompt_cache_diagnostics: { type: 'unavailable', detail: 'PRIVATE' },
+          usage: { input_tokens: 111040, output_tokens: 14, total_tokens: 111054,
+            input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0, private_detail: 'PRIVATE',
+              cache_write_tokens_details: { ttl_30m_tokens: 0, ttl_12h_tokens: 0, extra: 'PRIVATE' } },
+            output_tokens_details: { reasoning_tokens: 14 }, private_detail: 'PRIVATE' },
+        })
+        send(socket, 'response.created', { id: 'resp_b' })
+        send(socket, 'response.completed', {
+          ...response('resp_b', [{ id: 'fc2', type: 'function_call', call_id: 'c2', name: 'lookup', arguments: '{}', status: 'completed' }]),
+          service_tier: 'priority', usage: { input_tokens: 111188, output_tokens: 281,
+            input_tokens_details: { cached_tokens: 111037, cache_write_tokens: 148 } },
+        })
+      } else if (event.type === 'response.create') {
+        send(socket, 'response.created', { id: 'resp_c' })
+        send(socket, 'response.completed', { ...response('resp_c', [message('m3', 'Updated.')]),
+          usage: { input_tokens: 114935, output_tokens: 158, input_tokens_details: { cached_tokens: null } } })
+      }
+    })
+    const model = createResponsesHarnessModel({
+      getConfig: () => ({ provider: 'openai', model: 'gpt-6.1-terra', apiKey: 'fixture' }),
+      getTransport: () => ({ stream: async (body, options) => transport.stream(body, options) }),
+      registerAbortController: () => () => {},
+    })
+    const { core, events } = await run(model, [{ name: 'lookup', inputSchema: { type: 'object', properties: {} },
+      execute: () => ({ status: 'completed', content: [text('Result')] }) }], true)
+    expect(events.at(-1)?.type).toBe('turn_completed')
+    expect(events.filter(event => event.type === 'usage')).toHaveLength(3)
+    expect(frames.map(frame => frame.type)).toEqual(['response.create', 'response.steer', 'response.create'])
+    expect(frames[2]).toMatchObject({ previous_response_id: 'resp_b', prompt_cache_options: { comparison_response_id: 'resp_b' } })
+    const session = await core.getSession('interactive')
+    const receipts = session!.messages.flatMap(item => item.modelMetadata ?? []).filter(meta => meta.providerNativeUsage)
+    expect(receipts).toHaveLength(3)
+    expect(receipts[0]).toMatchObject({
+      providerTerminalStatus: 'incomplete', openaiCacheDiagnostics: { status: 'unavailable' },
+      providerNativeUsage: { responseId: 'resp_a', hostRequestId: expect.any(String), service_tier: 'default',
+        incomplete_details: { reason: 'steered' }, input_tokens: 111040, output_tokens: 14, total_tokens: 111054,
+        input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0, cache_write_tokens_details: { ttl_30m_tokens: 0, ttl_12h_tokens: 0 } },
+        output_tokens_details: { reasoning_tokens: 14 } },
+    })
+    expect(receipts[1].providerNativeUsage).toMatchObject({ responseId: 'resp_b', previousResponseId: 'resp_a', service_tier: 'priority',
+      input_tokens_details: { cached_tokens: 111037, cache_write_tokens: 148 } })
+    expect(receipts[1].providerNativeUsage).not.toHaveProperty('comparisonResponseId')
+    expect(receipts[2].providerNativeUsage).toMatchObject({ responseId: 'resp_c', previousResponseId: 'resp_b', comparisonResponseId: 'resp_b' })
+    expect(receipts[2].providerNativeUsage).not.toHaveProperty('input_tokens_details')
+    expect(receipts[2].providerNativeUsage).not.toHaveProperty('service_tier')
+    expect(JSON.stringify(receipts)).not.toContain('PRIVATE')
+    expect(JSON.stringify(frames)).not.toContain('providerNativeUsage')
+    const rows = log.mock.calls.map(([row]) => projectDiagnostic({ ...row, time: 1 })!)
+    const usage = rows.filter(row => row.kind === 'response_receipt')
+    expect(usage).toHaveLength(3)
+    expect(usage[0]).toMatchObject({ receiptInput: 111040, cacheRead: 0, cacheWrite: 0, cacheWrite30m: 0, cacheWrite12h: 0,
+      responseMode: 'full', responseStatus: 'incomplete', incompleteReason: 'steered', cacheStatus: 'unavailable' })
+    expect(usage[1]).toMatchObject({ receiptInput: 111188, cacheRead: 111037, cacheWrite: 148,
+      responseMode: 'automatic', parentResponse: usage[0].response, observedServiceTier: 'priority' })
+    expect(usage[1].comparisonResponse).toBeUndefined()
+    expect(usage[2]).toMatchObject({ comparisonResponse: usage[1].response, parentResponse: usage[1].response })
+    expect(usage[2].cacheRead).toBeUndefined()
+    expect(usage[2].cacheWrite).toBeUndefined()
+    expect(rows.find(row => row.steerState === 'applied')).toMatchObject({
+      parentResponse: usage[0].response, response: usage[1].response, connection: usage[1].connection,
+    })
+    expect(JSON.stringify(rows)).not.toMatch(/PRIVATE|resp_a|resp_b|resp_c|Focus on/u)
   })
 
   it('delivers a definitively rejected live steer once after the outstanding tool batch', async () => {
@@ -454,6 +602,8 @@ describe('Responses async tools and native steering', () => {
   })
 
   it.each(['completed', 'incomplete'])('uses the next create when the accepted steer cannot start its successor (%s)', async terminal => {
+    const log = vi.spyOn(journal, 'recordDiagnostic').mockImplementation(() => {})
+    onTestFinished(() => { log.mockRestore() })
     let creates = 0
     const { model, frames } = await setup((socket, event) => {
       if (event.type === 'response.create') {
@@ -469,6 +619,7 @@ describe('Responses async tools and native steering', () => {
     const { events } = await run(model, [], true)
     expect(events.at(-1)?.type).toBe('turn_completed')
     expect(events.filter(e => e.type === 'steering').map(e => e.status)).toEqual(['accepted', 'failed'])
+    expect(log.mock.calls.filter(([e]) => e.kind === 'steering').map(([e]) => e.steerState)).toEqual(['sent', 'accepted', 'failed'])
     expect(events.filter(e => e.type === 'input_accepted')).toHaveLength(1)
     expect(frames.map(f => f.type)).toEqual(['response.create', 'response.steer', 'response.create'])
     expect(frames[2]).toMatchObject({ input: [expect.objectContaining({ role: 'user', content: [{ type: 'input_text', text: 'Focus on engineers.' }] })] })
@@ -478,6 +629,8 @@ describe('Responses async tools and native steering', () => {
     { parts: [text('Focus on engineers.')] },
     { parts: [text('Focus on '), text('engineers.')] },
   ])('returns required tool output without repeating accepted steering for $parts', async ({ parts }) => {
+    const log = vi.spyOn(journal, 'recordDiagnostic').mockImplementation(() => {})
+    onTestFinished(() => { log.mockRestore() })
     let creates = 0
     const { model, frames } = await setup((socket, event) => {
       if (event.type === 'response.create' && ++creates === 1) send(socket, 'response.created', { id: 'r1' })
@@ -495,6 +648,7 @@ describe('Responses async tools and native steering', () => {
     expect(frames[1]!.input).toEqual([{ role: 'user', content: [{ type: 'input_text', text: 'Focus on engineers.' }] }])
     expect(frames[2]).toMatchObject({ type: 'response.create', previous_response_id: 'r1', input: [{ type: 'function_call_output', call_id: 'c1' }] })
     expect(JSON.stringify(frames[2]!.input)).not.toContain('Focus on engineers')
+    expect(log.mock.calls.filter(([e]) => e.kind === 'steering').map(([e]) => e.steerState)).toEqual(['sent', 'accepted', 'pending', 'applied'])
     expect(events.filter(event => event.type === 'steering').map(event => event.status)).toEqual(['accepted', 'applied'])
   })
 
@@ -625,7 +779,7 @@ describe('Responses async tools and native steering', () => {
     expect(events.filter(event => event.type === 'tool_result').map(event => event.call.id)).toEqual(['work', 'original-question', 'wait'])
   })
 
-  it('reconciles mid-turn WebSocket steering across 3+ Computer Use observe calls without resetting continuation', async () => {
+  it('defers desktop compaction at the budget threshold until WebSocket steering is applied', async () => {
     let creates = 0
     let steerTrigger!: () => void
     const { model: baseModel, frames } = await setup((socket, event) => {
@@ -633,7 +787,7 @@ describe('Responses async tools and native steering', () => {
         const step = ++creates
         const id = `r${step}`
         send(socket, 'response.created', { id })
-        if (step <= 2) {
+        if (step <= 2 || step === 4) {
           send(socket, 'response.completed', response(id, [
             { id: `fc${step}`, type: 'function_call', call_id: `cu-${step}`, name: 'observe', arguments: '{}', status: 'completed' },
           ]))
@@ -655,7 +809,6 @@ describe('Responses async tools and native steering', () => {
       }
     }, true)
 
-    const model = withPrunedHistoricalComputerUseObservations(baseModel)
     let observeCount = 0
     const observeTool: HarnessTool = {
       name: 'observe',
@@ -692,10 +845,21 @@ describe('Responses async tools and native steering', () => {
     let listener: (() => void) | undefined
     let steered = false
     steerTrigger = () => listener?.()
-    const core = createHarnessCore({ model, tools: [observeTool] })
+    const core = createHarnessCore({
+      model: baseModel, tools: [observeTool],
+      compactor: { async compact() {
+        expect(creates).toBe(4)
+        return { summary: [text('Previous observations')] }
+      } },
+      planningInputTokenEstimator: {
+        estimateInputTokens: ({ messages }) => messages.filter(m => m.content.some(p => p.type === 'image')).length * 1000,
+        estimateTextTokens: value => value.length,
+      },
+    })
     const events: HarnessEvent[] = []
     for await (const event of core.runTurn({
       sessionId: 'cu-steer',
+      autoCompactTriggerTokens: 2500,
       message: [text('Answer the exam and save')],
       context,
       subscribeSteering: (_sessionId, cb) => {
@@ -710,10 +874,16 @@ describe('Responses async tools and native steering', () => {
     expect(events.at(-1)?.type).toBe('turn_completed')
     expect(events.filter(event => event.type === 'steering').map(event => event.status)).toEqual(['accepted', 'applied'])
     const createFrames = frames.filter(frame => frame.type === 'response.create')
-    expect(createFrames).toHaveLength(4)
+    expect(createFrames).toHaveLength(5)
     expect(createFrames[1]).toMatchObject({ previous_response_id: 'r1', input: [{ type: 'function_call_output', call_id: 'cu-1' }] })
     expect(createFrames[2]).toMatchObject({ previous_response_id: 'r2', input: [{ type: 'function_call_output', call_id: 'cu-2' }] })
     expect(createFrames[3]).toMatchObject({ previous_response_id: 'r3', input: [{ type: 'function_call_output', call_id: 'cu-3' }] })
+    expect(createFrames[4]?.previous_response_id).toBeNull()
+    const replay = createFrames[4]!.input as Array<{ type?: string; call_id?: string; output?: { type: string }[] }>
+    expect(replay.filter(item => item.type === 'function_call_output' && item.output?.some(p => p.type === 'input_image'))
+      .map(item => item.call_id)).toEqual(['cu-4'])
+    expect(JSON.stringify(replay).match(/"input_image"/gu)).toHaveLength(2) // Includes the original project reference.
+    expect(JSON.stringify(createFrames[4]?.input)).toContain('Previous observations')
   })
 
   it('reuses the subscription WebSocket across turns with sticky session-id headers, developer instructions, and per-turn x-codex-turn-state', async () => {

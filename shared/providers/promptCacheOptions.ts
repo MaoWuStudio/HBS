@@ -6,6 +6,7 @@ import { isAllowedChannelProtocolPreference, officialDualProtocolEndpoints, reso
 import { effectiveOpenAIChatCacheTtl, supportsOpenAICacheRetentionChoice } from './openaiPromptCacheTtl'
 import { bailianPromptCacheField, supportsQwenPromptCache } from './capabilities/qwen'
 import { supportsGeminiWriteControl } from './capabilities/google'
+import { isOfficialMetaEndpoint, META_MEDIA } from './capabilities/meta'
 import { KIMI_K3_MODELS } from './capabilities/moonshotai'
 import { supportsExplicitOpenAIPrefixCachingModel } from './modelIdentity'
 import type { ProviderModelPolicy } from './modelDirectory'
@@ -24,9 +25,9 @@ export function sessionCacheRoute(provider: string, model: string, channel: Cach
 
 /** A channel can be configured before its first catalog read. Only this editor can omit the model. */
 function channelCacheRoute(provider: string, model: string | undefined, channel: CacheChannel) {
-  if (!['openai', 'moonshotai', 'anthropic', GOOGLE_VERTEX_PROVIDER_ID, 'google', 'qwen'].includes(provider)) return
+  if (!['openai', 'meta_muse', 'moonshotai', 'anthropic', GOOGLE_VERTEX_PROVIDER_ID, 'google', 'qwen'].includes(provider)) return
   if (channel.authType !== undefined && channel.authType !== 'api_key') return
-  if (['openai', 'moonshotai', 'qwen'].includes(provider) && channel.openaiProtocol !== undefined
+  if (['openai', 'meta_muse', 'moonshotai', 'qwen'].includes(provider) && channel.openaiProtocol !== undefined
     && !isAllowedChannelProtocolPreference(provider, channel.openaiProtocol)) return
   const route = previewDirectModelRoute(provider, model, channel)
   if (!route) return
@@ -54,6 +55,11 @@ function channelCacheRoute(provider: string, model: string | undefined, channel:
     // A paid Qwen4 override must never be reused for a hosted Kimi model.
     return { ...scope, key: key + '/' + field, field, choices: ['default', '5m', '1h'],
       channelDefault: channel[field] ?? 'default' } as const
+  }
+  if (provider === 'meta_muse' && isOfficialMetaEndpoint(baseUrl) && !META_MEDIA.some(item => item.id === model)
+    && (protocol === 'openai-chat-completions' || protocol === 'openai-responses')) {
+    return { ...scope, key: key + '/retention', field: 'metaPromptCacheRetention',
+      choices: ['default', 'in_memory', '24h'], channelDefault: channel.metaPromptCacheRetention ?? 'default' } as const
   }
   if (provider === 'openai' && model && resolveOfficialOpenAIEndpoint(baseUrl)
     && supportsOpenAICacheRetentionChoice(model)
@@ -110,7 +116,7 @@ export function channelCacheControls(provider: string, models: readonly (string 
   }
   // Keep controls in a stable order as catalog results and selections change.
   const order: CacheRoute['field'][] = [
-    'openaiPromptCacheTtl', 'openaiChatPromptCacheTtl', 'openaiPromptCacheRetention', 'anthropicPromptCacheTtl',
+    'openaiPromptCacheTtl', 'openaiChatPromptCacheTtl', 'openaiPromptCacheRetention', 'metaPromptCacheRetention', 'anthropicPromptCacheTtl',
     'kimiPromptCacheTtl', 'kimiChatPromptCacheTtl', 'kimiMessagesPromptCacheTtl', 'qwenPromptCacheTtl',
     'qwenKimiPromptCacheTtl', 'geminiCacheWritesEnabled',
   ]

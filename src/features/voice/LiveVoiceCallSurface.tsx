@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { createPortal } from 'react-dom'
+import { LiveVideoSelector } from './LiveVideoSelector'
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
 import { SecretaryCallWindow } from './SecretaryCallWindow'
 import {
@@ -18,14 +20,19 @@ import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { useWorkbenchStore } from '@/store'
 import {
   hangupGlobalLiveVoiceCall,
+  useHostLiveDynamicIsland,
   interruptGlobalLiveVoiceCall,
   refreshLiveVoiceAudioDevices,
+  resolveLiveVoiceAdminPrompt,
+  resolveLiveVoiceConflictPrompt,
   selectLiveVoiceInputDevice,
   selectLiveVoiceOutputDevice,
   setLiveVoiceCollapsed,
   toggleLiveVoiceMicMute,
   toggleLiveVoiceSpeakerMute,
   useLiveVoiceSnapshot,
+  type LiveVoiceAdminPromptState,
+  type LiveVoiceConflictPromptState,
   type LiveVoiceRuntimeSnapshot,
 } from './liveVoiceController'
 import './LiveVoiceCallSurface.css'
@@ -350,20 +357,20 @@ function LiveVoiceDockedCard({
         </div>
 
         <div className="hbs-live-dock-actions">
-          {snapshot.status === 'speaking' && !snapshot.closingByAssistant && (
-            <button
-              type="button"
-              className="hbs-live-icon-btn hbs-live-interrupt-btn"
-              onClick={interruptGlobalLiveVoiceCall}
-            >
-              <span>{uiText('打断')}</span>
-            </button>
-          )}
+          <LiveVideoSelector snapshot={snapshot} autoOpenNonce={snapshot.videoPickerRequestNonce} />
+          <button type="button" className="hbs-live-icon-btn hbs-live-interrupt-btn"
+            aria-label={uiText('打断播报')} data-hbs-tooltip={uiText('打断播报')}
+            disabled={snapshot.status !== 'speaking' || snapshot.closingByAssistant}
+            onClick={interruptGlobalLiveVoiceCall}>
+            <svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <rect x="4" y="4" width="12" height="12" rx="2" />
+            </svg>
+          </button>
 
           <button
             type="button"
             className="hbs-live-icon-btn"
-            aria-label={uiText('麦克风静音')}
+            aria-label={uiText('麦克风静音')} data-hbs-tooltip={uiText('麦克风静音')}
             aria-pressed={snapshot.muted}
             disabled={snapshot.status === 'connecting' || snapshot.status === 'error' || snapshot.closingByAssistant}
             onClick={toggleLiveVoiceMicMute}
@@ -374,7 +381,7 @@ function LiveVoiceDockedCard({
           <button
             type="button"
             className="hbs-live-icon-btn"
-            aria-label={uiText('扬声器静音')}
+            aria-label={uiText('扬声器静音')} data-hbs-tooltip={uiText('扬声器静音')}
             aria-pressed={snapshot.speakerMuted}
             disabled={snapshot.status === 'connecting' || snapshot.status === 'error'}
             onClick={toggleLiveVoiceSpeakerMute}
@@ -386,7 +393,7 @@ function LiveVoiceDockedCard({
             ref={deviceBtnRef}
             type="button"
             className="hbs-live-icon-btn"
-            aria-label={uiText('音频设备')}
+            aria-label={uiText('音频设备')} data-hbs-tooltip={uiText('音频设备')}
             aria-expanded={deviceOpen}
             disabled={snapshot.status === 'connecting'}
             onClick={() => setDeviceOpen((prev) => !prev)}
@@ -410,7 +417,7 @@ function LiveVoiceDockedCard({
           <button
             type="button"
             className="hbs-live-icon-btn"
-            aria-label={uiText('收起为悬浮条')}
+            aria-label={uiText('收起为悬浮条')} data-hbs-tooltip={uiText('收起为悬浮条')}
             onClick={() => setLiveVoiceCollapsed(true)}
           >
             <svg
@@ -431,7 +438,7 @@ function LiveVoiceDockedCard({
           <button
             type="button"
             className="hbs-live-end-btn"
-            aria-label={uiText('结束通话')}
+            aria-label={uiText('结束通话')} data-hbs-tooltip={uiText('结束通话')}
             onClick={() => {
               void hangupGlobalLiveVoiceCall()
             }}
@@ -544,40 +551,224 @@ export function LiveVoiceComposerAttachment({
 }) {
   const snapshot = useLiveVoiceSnapshot()
   const normalizedTarget = sessionId ?? null
+  const hostVisible = useHostLiveDynamicIsland()
   const isDockedHere = Boolean(
-    visible
+    visible && !hostVisible && !snapshot.secretary
     && snapshot.active
     && !snapshot.collapsed
     && snapshot.sessionId === normalizedTarget,
   )
 
-  if (!isDockedHere) {
-    return <>{children}</>
-  }
-
-  const { floor, energy } = resolveVoiceFloor(snapshot)
-  const shellStyle = {
-    '--hbs-voice-scale': (1 + energy * 0.12).toFixed(3),
-    '--hbs-voice-boost': (0.48 + energy * 0.52).toFixed(3),
-  } as CSSProperties
+  const { floor, energy } = isDockedHere
+    ? resolveVoiceFloor(snapshot)
+    : { floor: 'idle' as const, energy: 0 }
+  const shellStyle = isDockedHere
+    ? ({
+        '--hbs-voice-scale': (1 + energy * 0.12).toFixed(3),
+        '--hbs-voice-boost': (0.48 + energy * 0.52).toFixed(3),
+      } as CSSProperties)
+    : undefined
 
   return (
     <div
       className="hbs-voice-composer-shell"
-      data-voice-active="true"
-      data-voice-floor={floor}
+      data-voice-active={isDockedHere ? 'true' : undefined}
+      data-voice-floor={isDockedHere ? floor : undefined}
       style={shellStyle}
     >
-      <LiveVoiceDockedCard snapshot={snapshot} floor={floor} energy={energy} />
+      {isDockedHere ? (
+        <LiveVoiceDockedCard snapshot={snapshot} floor={floor} energy={energy} />
+      ) : null}
       <div className="hbs-voice-composer-slot">
-        <div className="hbs-voice-ambient-glow" aria-hidden="true">
-          <span className="hbs-voice-ambient-halo hbs-voice-ambient-halo--user" />
-          <span className="hbs-voice-ambient-halo hbs-voice-ambient-halo--assistant" />
-          <span className="hbs-voice-ambient-halo hbs-voice-ambient-halo--thinking" />
-        </div>
+        {isDockedHere ? (
+          <div className="hbs-voice-ambient-glow" aria-hidden="true">
+            <span className="hbs-voice-ambient-halo hbs-voice-ambient-halo--user" />
+            <span className="hbs-voice-ambient-halo hbs-voice-ambient-halo--assistant" />
+            <span className="hbs-voice-ambient-halo hbs-voice-ambient-halo--thinking" />
+          </div>
+        ) : null}
         <div className="hbs-voice-composer-content">{children}</div>
       </div>
     </div>
+  )
+}
+
+function LiveVoiceAdminElevationDialog({
+  prompt,
+}: {
+  readonly prompt: LiveVoiceAdminPromptState
+}) {
+  const uiText = usePrototypeText()
+  const cardRef = useRef<HTMLDivElement | null>(null)
+  useNativeSurfaceOverlay(true, () => [cardRef.current])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !prompt.busy) {
+        event.stopPropagation()
+        void resolveLiveVoiceAdminPrompt('cancel')
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [prompt.busy])
+
+  if (typeof document === 'undefined') return null
+  const titleText = uiText(prompt.needsUpdate ? '更新管理员级桌面操控权限' : '启用管理员级桌面操控权限')
+  const descText = uiText(
+    prompt.needsUpdate
+      ? '桌面控制组件已更新，授权一次 Windows 管理员权限即可恢复默认以管理员身份操控高权限窗口。'
+      : '实时语音默认使用管理员级桌面操控权限，以便直接聚焦并操控反重力、任务管理器等高权限窗口。一次 Windows 授权长期有效，重启后无需重复确认。',
+  )
+  return createPortal(
+    <div
+      className="hbs-live-admin-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !prompt.busy) {
+          void resolveLiveVoiceAdminPrompt('cancel')
+        }
+      }}
+    >
+      <div
+        ref={cardRef}
+        className="hbs-live-admin-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={titleText}
+      >
+        <div className="hbs-live-admin-modal__title">
+          {titleText}
+        </div>
+        <div className="hbs-live-admin-modal__desc">
+          {descText}
+        </div>
+        {prompt.errorMessage && (
+          <div className="hbs-live-admin-modal__error" role="alert">
+            {prompt.errorMessage}
+          </div>
+        )}
+        <div className="hbs-live-admin-modal__actions">
+          <button
+            type="button"
+            className="hbs-live-video-consent__btn"
+            data-primary="true"
+            disabled={prompt.busy}
+            autoFocus
+            onClick={() => {
+              void resolveLiveVoiceAdminPrompt('elevate')
+            }}
+          >
+            {prompt.busy ? uiText('正在请求授权…') : uiText('授权管理员权限并通话')}
+          </button>
+          <button
+            type="button"
+            className="hbs-live-video-consent__btn"
+            disabled={prompt.busy}
+            onClick={() => {
+              void resolveLiveVoiceAdminPrompt('standard')
+            }}
+          >
+            {uiText('仅以普通权限通话')}
+          </button>
+          <button
+            type="button"
+            className="hbs-live-video-consent__btn"
+            data-subtle="true"
+            disabled={prompt.busy}
+            onClick={() => {
+              void resolveLiveVoiceAdminPrompt('cancel')
+            }}
+          >
+            {uiText('取消')}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  )
+}
+
+function LiveVoiceCallConflictDialog({
+  prompt,
+  onJumpToSession,
+}: {
+  readonly prompt: LiveVoiceConflictPromptState
+  readonly onJumpToSession: (sessionId: string | null) => void
+}) {
+  const uiText = usePrototypeText()
+  const cardRef = useRef<HTMLDivElement | null>(null)
+  useNativeSurfaceOverlay(true, () => [cardRef.current])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        void resolveLiveVoiceConflictPrompt('cancel')
+      }
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  if (typeof document === 'undefined') return null
+  const titleText = `${uiText('当前正在与')}「${prompt.activeOwnerLabel}」${uiText('通话中')}`
+  const descText = uiText('同一时间仅支持一路实时语音通话。你可以切回当前通话，或挂断当前通话并在此会话开启。')
+  return createPortal(
+    <div
+      className="hbs-live-admin-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) {
+          void resolveLiveVoiceConflictPrompt('cancel')
+        }
+      }}
+    >
+      <div
+        ref={cardRef}
+        className="hbs-live-admin-modal hbs-live-conflict-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-label={titleText}
+      >
+        <div className="hbs-live-admin-modal__title">{titleText}</div>
+        <div className="hbs-live-admin-modal__desc">{descText}</div>
+        <div className="hbs-live-admin-modal__actions">
+          <button
+            type="button"
+            className="hbs-live-video-consent__btn"
+            data-primary="true"
+            data-conflict-action="switch"
+            autoFocus
+            onClick={() => {
+              void resolveLiveVoiceConflictPrompt('switch', onJumpToSession)
+            }}
+          >
+            {`${uiText('切回')}「${prompt.activeOwnerLabel}」${uiText('通话')}`}
+          </button>
+          <button
+            type="button"
+            className="hbs-live-video-consent__btn"
+            data-conflict-action="replace"
+            onClick={() => {
+              void resolveLiveVoiceConflictPrompt('replace', onJumpToSession)
+            }}
+          >
+            {uiText('挂断并在此开启')}
+          </button>
+          <button
+            type="button"
+            className="hbs-live-video-consent__btn"
+            data-subtle="true"
+            data-conflict-action="cancel"
+            onClick={() => {
+              void resolveLiveVoiceConflictPrompt('cancel')
+            }}
+          >
+            {uiText('取消')}
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -615,11 +806,14 @@ export function LiveVoiceFloatingIsland({
       : null,
   )
 
-  const boundSessionVisible = visibleSessionIds.some(
+  const boundSessionVisible = snapshot.secretary ? !!secretaryPage : visibleSessionIds.some(
     (visibleId) => visibleId !== undefined && (visibleId ?? null) === snapshot.sessionId,
   )
   const secretaryVisible = Boolean(snapshot.active && snapshot.secretary)
-  const shouldShowIsland = !secretaryVisible && snapshot.active && (snapshot.collapsed || !boundSessionVisible)
+  const hostIsland = useHostLiveDynamicIsland()
+  const secretaryMini = secretaryVisible && !secretaryPage && typeof window.workbench?.getLiveIslandState === 'function'
+  const shouldShowIsland = !hostIsland && snapshot.active
+    && (secretaryVisible ? secretaryMini : snapshot.collapsed || !boundSessionVisible)
 
   useNativeSurfaceOverlay(shouldShowIsland, () => [islandRef.current])
 
@@ -669,9 +863,28 @@ export function LiveVoiceFloatingIsland({
     }
   }, [shouldShowIsland])
 
-  if (secretaryVisible) return <SecretaryCallWindow key={snapshot.secretaryAttemptId ?? snapshot.sessionId} snapshot={snapshot} background={!secretaryPage} />
+  const adminModal = snapshot.pendingAdminPrompt ? (
+    <LiveVoiceAdminElevationDialog prompt={snapshot.pendingAdminPrompt} />
+  ) : null
+  const conflictModal = snapshot.pendingConflictPrompt ? (
+    <LiveVoiceCallConflictDialog
+      prompt={snapshot.pendingConflictPrompt}
+      onJumpToSession={onJumpToSession}
+    />
+  ) : null
+
+  const secretaryWindow = secretaryVisible
+    ? <SecretaryCallWindow key={snapshot.secretaryAttemptId ?? snapshot.sessionId} snapshot={snapshot}
+        background={!secretaryPage} miniBar={secretaryMini} />
+    : null
   if (!shouldShowIsland) {
-    return null
+    return (
+      <>
+        {adminModal}
+        {conflictModal}
+        {secretaryWindow}
+      </>
+    )
   }
 
   const commitIslandPosition = (left: number, top: number) => {
@@ -778,8 +991,12 @@ export function LiveVoiceFloatingIsland({
     : undefined
 
   return (
-    <aside
-      ref={islandRef}
+    <>
+      {adminModal}
+      {conflictModal}
+      {secretaryWindow}
+      <aside
+        ref={islandRef}
       className="hbs-live-island"
       aria-label={uiText('实时语音通话状态栏')}
       data-floor={floor}
@@ -866,10 +1083,11 @@ export function LiveVoiceFloatingIsland({
         )}
       </button>
 
+      <LiveVideoSelector snapshot={snapshot} compact />
       <button
         type="button"
         className="hbs-live-icon-btn hbs-live-island__btn"
-        aria-label={uiText('麦克风静音')}
+        aria-label={uiText('麦克风静音')} data-hbs-tooltip={uiText('麦克风静音')}
         aria-pressed={snapshot.muted}
         disabled={snapshot.status === 'connecting' || snapshot.status === 'error' || snapshot.closingByAssistant}
         onClick={toggleLiveVoiceMicMute}
@@ -880,7 +1098,7 @@ export function LiveVoiceFloatingIsland({
       <button
         type="button"
         className="hbs-live-island__end"
-        aria-label={uiText('结束通话')}
+        aria-label={uiText('结束通话')} data-hbs-tooltip={uiText('结束通话')}
         onClick={() => {
           void hangupGlobalLiveVoiceCall()
         }}
@@ -900,5 +1118,6 @@ export function LiveVoiceFloatingIsland({
         </svg>
       </button>
     </aside>
+    </>
   )
 }

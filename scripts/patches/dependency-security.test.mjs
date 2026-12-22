@@ -14,7 +14,7 @@ const require = createRequire(import.meta.url)
 // Load the normal builder entry first so its target/packager cycle is initialized.
 require('app-builder-lib')
 const asar = require('@electron/asar')
-const { FileMatcher } = require('app-builder-lib/out/fileMatcher.js')
+const { FileMatcher, getNodeModuleFileMatcher } = require('app-builder-lib/out/fileMatcher.js')
 const { AsarPackager } = require('app-builder-lib/out/asar/asarUtil.js')
 const { readAsarHeader, readAsarJson } = require('app-builder-lib/out/asar/asar.js')
 const { checkFileInArchive } = require('app-builder-lib/out/asar/asarFileChecker.js')
@@ -42,6 +42,64 @@ async function cleanupArtifactDir(root, directory, { fsApi = fs, maxRetries = 3,
   }
   await fsApi.promises.rm(directory, { recursive: true, force: true, maxRetries, retryDelay })
 }
+
+describe('Electron Windows resource compatibility', () => {
+  it('round-trips the development icon and packaged metadata through the same resedit implementation', async () => {
+    const { root, directory } = createArtifactDir('resedit', 'resources-')
+    try {
+      const builderRequire = createRequire(require.resolve('app-builder-lib'))
+      expect(builderRequire.resolve('resedit')).toBe(require.resolve('resedit'))
+      const { NtExecutable, NtExecutableResource, Resource } = await import('resedit')
+      const { ensureElectronDevIcon } = require('../build/ensure-electron-dev-icon.cjs')
+      const { editWindowsResources } = require('app-builder-lib/out/util/resEdit.js')
+      const file = path.join(directory, 'fixture.exe')
+      const iconPath = path.join(repositoryRoot, 'public/icon.ico')
+      fs.writeFileSync(file, Buffer.from(NtExecutable.createEmpty().generate()))
+      const read = () => NtExecutableResource.from(NtExecutable.from(fs.readFileSync(file))).entries
+      const strings = () => Resource.VersionInfo.fromEntries(read())[0].getStringValues({ lang: 1033, codepage: 1200 })
+      const options = { platform: 'win32', exePath: file, productName: '开发版', iconPath, notifyShell: false, silent: true }
+      expect(ensureElectronDevIcon(options).status).toBe('updated')
+      expect(ensureElectronDevIcon(options).status).toBe('up-to-date')
+      expect(strings()).toMatchObject({ ProductName: '开发版' })
+      expect(Resource.IconGroupEntry.fromEntries(read()).length).toBeGreaterThan(0)
+      await editWindowsResources({
+        file, iconPath, fileVersion: '1.2.3', productVersion: '1.2.3', versionStrings: { ProductName: '鸿宝书' },
+      })
+      expect(strings()).toMatchObject({ ProductName: '鸿宝书', FileVersion: '1.2.3' })
+      expect(Resource.IconGroupEntry.fromEntries(read()).length).toBeGreaterThan(0)
+    } finally { await cleanupArtifactDir(root, directory) }
+  })
+})
+
+describe('Electron packaging plist compatibility', () => {
+  it('uses one parser for the builder, macOS signing and universal entry points', async () => {
+    const paths = ['app-builder-lib', '@electron/osx-sign', '@electron/universal']
+      .map(name => createRequire(require.resolve(name)).resolve('plist'))
+    expect(new Set(paths).size).toBe(1)
+    const plist = require(paths[0])
+    expect((await import(pathToFileURL(paths[0]).href)).parse).toBeTypeOf('function')
+    expect((await import('@electron/universal')).makeUniversalApp).toBeTypeOf('function')
+    expect(require('@electron/osx-sign').signAsync).toBeTypeOf('function')
+    const { savePlistFile, parsePlistFile } = require('app-builder-lib/out/util/plist.js')
+    const { root, directory } = createArtifactDir('plist', 'builder-')
+    try {
+      const filename = path.join(directory, 'Info.plist')
+      const info = { CFBundleName: '鸿宝书 & HBS', CFBundleVersion: '1.0.3', NSHighResolutionCapable: true,
+        CFBundleDocumentTypes: [{ CFBundleTypeExtensions: ['md', 'txt'] }], testInteger: 9007199254740993n,
+        ElectronAsarIntegrity: { 'Resources/app.asar': { algorithm: 'SHA256', hash: sha256('content') } } }
+      await savePlistFile(filename, info)
+      expect(await parsePlistFile(filename)).toEqual(info)
+      expect(plist.parse(plist.buildBinary(info))).toEqual(info)
+      const entitlements = path.join(repositoryRoot, 'node_modules/@electron/osx-sign/entitlements')
+      const names = fs.readdirSync(entitlements).filter(name => name.endsWith('.plist'))
+      expect(names.length).toBeGreaterThan(0)
+      for (const name of names) {
+        const content = plist.parse(fs.readFileSync(path.join(entitlements, name), 'utf8'))
+        expect(plist.parse(plist.build(content))).toEqual(content)
+      }
+    } finally { await cleanupArtifactDir(root, directory) }
+  })
+})
 
 function writeFixture(root, relative, content) {
   const target = path.join(root, relative)
@@ -236,6 +294,31 @@ describe('dependency matching consumers', () => {
     const filter = matcher.createFilter()
     return (relative, isDirectory = false) => filter(path.join(root, relative), { isDirectory: () => isDirectory })
   }
+
+  it('ships production JSX, Office codecs, licenses and Bash WASM without their unused distributions', () => {
+    const matcher = getNodeModuleFileMatcher(repositoryRoot, repositoryRoot,
+      value => value.replaceAll('${platform}', 'win32').replaceAll('${arch}', 'x64'), packageBuild.win,
+      { config: packageBuild, debugLogger: { isEnabled: false } })
+    const filter = matcher.createFilter()
+    const selected = file => filter(path.join(repositoryRoot, 'node_modules', file), { isDirectory: () => false })
+    for (const file of [
+      'react/index.js', 'react/jsx-runtime.js', 'react/jsx-dev-runtime.js', 'react/cjs/react.production.js',
+      'react-dom/client.js', 'react-dom/cjs/react-dom-client.production.js', 'scheduler/cjs/scheduler.production.js',
+      'xlsx/xlsx.js', 'xlsx/dist/cpexcel.js', 'xlsx/dist/LICENSE', 'mammoth/lib/index.js',
+      'jszip/lib/index.js', 'pako/index.js', '@mixmark-io/domino/lib/index.js',
+      'web-tree-sitter/web-tree-sitter.cjs', 'web-tree-sitter/web-tree-sitter.wasm', 'tree-sitter-bash/tree-sitter-bash.wasm',
+    ]) {
+      expect(fs.existsSync(path.join(repositoryRoot, 'node_modules', file)), file).toBe(true)
+      expect(selected(file), file).toBe(true)
+    }
+    for (const file of [
+      'ws/index.js', 'react/cjs/react.development.js', 'react-dom/cjs/react-dom-client.development.js',
+      'scheduler/cjs/scheduler.development.js', 'xlsx/xlsx.mjs', 'xlsx/dist/xlsx.full.min.js', 'xlsx/dist/xlsx.zahl.mjs',
+      'xlsx/dist/cpexcel.full.mjs', 'mammoth/mammoth.browser.js', 'mammoth/mammoth.browser.min.js',
+      'pako/dist/pako.js', 'jszip/dist/jszip.min.js', 'web-tree-sitter/debug/web-tree-sitter.wasm',
+      '@mixmark-io/domino/.yarn/plugins/@yarnpkg/plugin-version.cjs',
+    ]) expect(selected(file), file).toBe(false)
+  })
 
   it('keeps application bundles, native unpacking and installed plugin resources selected', () => {
     const application = filterFor(packageBuild.files)

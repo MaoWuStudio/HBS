@@ -130,6 +130,16 @@ describe('secretary core contacts, profiles, tool admission, history, and media'
     expect(store.profile().dreamPrompt).toBe('记住协作约定')
     await invoke({ action: 'reset_dream_prompt' })
     expect(await secretaryRequest('settings', {})).toMatchObject({ dreamPrompt: expect.stringContaining('prune') })
+    await invoke({ action: 'update', conductPrompt: '仅在出现紧急故障时主动通知。' })
+    expect(store.profile().conductPrompt).toBe('仅在出现紧急故障时主动通知。')
+    expect(await secretaryRequest('settings', {})).toMatchObject({
+      conductPrompt: '仅在出现紧急故障时主动通知。',
+      defaultConductPrompt: expect.stringContaining('无实质变化保持静默'),
+    })
+    await expect(invoke({ action: 'update', conductPrompt: '超长行为准则测试。'.repeat(1200) })).rejects.toThrow('2.5K token')
+    await invoke({ action: 'reset_conduct_prompt' })
+    expect(store.profile().conductPrompt).toBe('')
+    expect(await secretaryRequest('settings', {})).toMatchObject({ conductPrompt: expect.stringContaining('无实质变化保持静默') })
   })
 
   it('hides and restores contributed roles without deleting their installation', async () => {

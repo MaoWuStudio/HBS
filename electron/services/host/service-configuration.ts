@@ -11,7 +11,7 @@ import { invalidateMcpDiscoveryInspectionCache } from '../tools/mcp/mcp-discover
 import { invalidateAllSessionRuntimeAssetInventories } from '../harness/agents/agent-runtime-assembly'
 
 export function installHostServiceConfiguration(getWindow: () => BrowserWindow | null, location: HostPinnedAppLocation | null) {
-  const pending = new Map<string, { window: BrowserWindow; contents: Electron.WebContents; resolve: (value?: string) => void; detach: () => void }>()
+  const pending = new Map<string, { window: BrowserWindow; contents: Electron.WebContents; prompt: Omit<ServiceCredentialPrompt, 'requestId'>; resolve: (value?: string) => void; detach: () => void }>()
   let readyWindow: BrowserWindow | null = null
   let detachReady = () => {}
   const trustedWindow = () => {
@@ -48,7 +48,7 @@ export function installHostServiceConfiguration(getWindow: () => BrowserWindow |
           contents.removeListener('destroyed', cancel)
           contents.removeListener('did-start-navigation', navigation)
         }
-        pending.set(requestId, { window, contents, resolve, detach })
+        pending.set(requestId, { window, contents, prompt, resolve, detach })
         signal?.addEventListener('abort', cancel, { once: true })
         contents.once('destroyed', cancel)
         contents.on('did-start-navigation', navigation)
@@ -94,9 +94,36 @@ export function installHostServiceConfiguration(getWindow: () => BrowserWindow |
       }
     } else { for (const id of pending.keys()) finish(id); detachReady = () => {} }
   }
-  function reply(input: { requestId?: unknown; value?: unknown; cancelled?: unknown }) {
-    if (typeof input.requestId !== 'string' || pending.get(input.requestId)?.window !== getWindow()) return false
+  function reply(input: { requestId?: unknown; value?: unknown; cancelled?: unknown; confirmed?: unknown; openGuide?: unknown }): boolean | Promise<boolean> {
+    if (typeof input.requestId !== 'string') return false
+    const entry = pending.get(input.requestId)
+    if (!entry || entry.window !== getWindow()) return false
+    if (input.openGuide === 'builtin' || input.openGuide === 'external') {
+      const rawUrl = entry.prompt.guideUrl?.trim()
+      if (!rawUrl) return false
+      let parsed: URL
+      try { parsed = new URL(rawUrl) } catch { return false }
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false
+      const target = input.openGuide
+      return (async () => {
+        if (target === 'builtin' && entry.prompt.secretarySessionId) {
+          try {
+            const { openSecretaryBrowserGuide } = await import('../secretary/secretary-runtime')
+            await openSecretaryBrowserGuide(entry.prompt.secretarySessionId, parsed.href)
+            return true
+          } catch {
+            await shell.openExternal(parsed.href)
+            return true
+          }
+        }
+        await shell.openExternal(parsed.href)
+        return true
+      })()
+    }
     if (input.cancelled === true) return finish(input.requestId)
+    if (entry.prompt.mode === 'browser_login') {
+      return input.confirmed === true ? finish(input.requestId, '__BROWSER_CONFIRMED__') : false
+    }
     return typeof input.value === 'string' && input.value.length > 0 ? finish(input.requestId, input.value) : false
   }
   return { service, trustedWindow, reply, setReady }

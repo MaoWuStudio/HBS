@@ -329,7 +329,7 @@ describe('provider hosted tool candidates', () => {
       endpoint,
       capability: 'web.search',
     })
-    for (const model of ['claude-opus-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-mythos-5-2', 'claude-sonnet-4-6']) {
+    for (const model of ['claude-opus-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-fable-5-2', 'claude-mythos-5-2', 'claude-sonnet-4-6']) {
       expect(candidate(model)).toMatchObject({
         profile: { profileId: 'anthropic-messages:web_search_20250305', replacesLogicalTools: ['web_search'] },
         evidence: { support: 'supported' },

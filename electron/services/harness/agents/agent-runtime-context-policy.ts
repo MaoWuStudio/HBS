@@ -8,6 +8,7 @@ import { normalizeAgentProfiles, resolveDefaultAgentProfile } from '@shared/agen
 import { resolveGenerativeUiPolicy } from '@shared/chat/chatUiArtifactDelivery'
 import { scopedGenerationConfig } from '../../persistence/session-generation'
 import { resolveSpeechToTextExecutionPreference } from '@shared/contracts/voiceRouting'
+import { voiceRouteExecution } from '@shared/contracts/sessionVoiceRoutes'
 import {
   normalizeRuntimeContextPolicy,
   RUNTIME_CONTEXT_POLICY_SESSION_OVERRIDE_KEY,
@@ -41,7 +42,7 @@ export function resolveSessionToolSurfacePolicy(
     generateModel3d: generation.model3dGenerationSettings?.execution !== 'off',
     generateVideo: generation.videoGenerationSettings?.execution !== 'off',
     generateImage: generation.imageGenerationSettings?.execution !== 'off',
-    transcribeMedia: resolveSpeechToTextExecutionPreference(metadata.speechToTextExecution ?? profile?.speechToTextExecution,
+    transcribeMedia: resolveSpeechToTextExecutionPreference(voiceRouteExecution(metadata, 'stt') ?? metadata.speechToTextExecution ?? profile?.speechToTextExecution,
       resolveSpeechToTextExecutionPreference(config.voiceSettings?.speechToText?.execution, 'auto')) !== 'off',
   }
 }

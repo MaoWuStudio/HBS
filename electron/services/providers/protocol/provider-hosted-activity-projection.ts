@@ -15,7 +15,7 @@ export function projectLegacyResponsesActivityMetadata(
   content: string,
 ): ProviderMessageMetadata | undefined {
   if (!record(continuation) || continuation.schemaVersion !== 1 || continuation.protocol !== 'openai-responses'
-    || (continuation.provider !== 'openai' && continuation.provider !== 'xai')
+    || (continuation.provider !== 'openai' && continuation.provider !== 'xai' && continuation.provider !== 'deepseek')
     || !record(continuation.data) || !Array.isArray(continuation.data.outputItems)) return undefined
   const items = continuation.data.outputItems
   const activities = new ResponsesHostedActivities()
@@ -32,7 +32,8 @@ export function projectLegacyResponsesActivityMetadata(
     details: { outputIndex: activity.outputIndex, evidence: 'legacy_observed_activity_without_declaration',
       ...(activity.error ? { error: activity.error } : {}) },
   }))) as ProviderActivity[]
-  const citations = projectResponsesWebCitations(items, content, continuation.provider === 'xai' ? 'unicode_code_points' : 'utf16')
+  const citations = projectResponsesWebCitations(items, content,
+    continuation.provider === 'xai' || continuation.provider === 'deepseek' ? 'unicode_code_points' : 'utf16')
   const sources = projectResponsesVisitedSources(items)
   return {
     ...(projected.length ? { providerActivities: projected } : {}),

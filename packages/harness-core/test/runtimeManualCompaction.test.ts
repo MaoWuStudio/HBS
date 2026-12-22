@@ -207,13 +207,16 @@ describe('Harness Core explicit session compaction', () => {
           samples += 1
           if (samples === 3) {
             yield { type: 'tool_call', call: { id: 'context-call', name: 'context', arguments: {}, argumentsJson: '{}' } }
+            yield { type: 'usage', final: true, usage: { inputTokens: 30_000 } }
           } else {
             if (samples === 4) {
               const result = request.messages.find((message) => message.toolResult?.callId === 'context-call')!
               expect(result.toolResult?.status).toBe('completed')
               const value = JSON.parse(result.content.filter((part) => part.type === 'text').map((part) => part.text).join(''))
               expect(value.before).toMatchObject({ estimate: true, compaction_available: true })
+              expect(value.before.estimated_input_tokens).toBeGreaterThan(30_000)
               expect(value.compact).toMatchObject({ status: 'compacted', history_preserved: true })
+              expect(value.after.estimated_input_tokens).toBeLessThan(30_000)
             }
             yield { type: 'text_delta', delta: 'Reply' }
           }

@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { HarnessImagePart } from '@hongbaoshu/harness-core'
-import { isRuntimePromptImageMediaType } from '@shared/runtime/context/runtimePromptImage'
-import { createProviderImageSidecar } from './provider-image-sidecar'
+import { isCanonicalRuntimeImageBase64, isRuntimePromptImageMediaType } from '@shared/runtime/context/runtimePromptImage'
+import {
+  createProviderImageSidecar,
+  inspectProviderImageData,
+  verifyProviderImageTrailer,
+} from './provider-image-sidecar'
+import { rememberVerifiedImageDigest, verifiedImageDigest } from './verified-image-digest'
 import { readImageSharpMetadata, transformImageWithSharp } from './sharp-runtime'
 
 /** Static browsing-copy constraints and any stricter image or request limits for this endpoint. */
@@ -26,6 +31,40 @@ export interface PreparedProviderImage {
 
 /** An advisory compatibility target must not turn an otherwise valid original into a local refusal. */
 export class ProviderImagePreparationUnavailable extends Error {}
+
+/** Strip bytes beyond the structural image end on the send copy only. This
+ * preserves all encoded pixels, EXIF and the original attachment identity. */
+export async function normalizeProviderImageTrailer(
+  part: HarnessImagePart, signal: AbortSignal,
+): Promise<HarnessImagePart> {
+  signal.throwIfAborted()
+  const { source } = part
+  if (source.type !== 'base64' || (source.mediaType !== 'image/jpeg' && source.mediaType !== 'image/png')) return part
+  const digest = verifiedImageDigest(part)
+  if (!digest && !isCanonicalRuntimeImageBase64(source.data)) throw new TypeError('Image input is not canonical base64.')
+  const facts = inspectProviderImageData(source.data, digest)
+  if (facts.mediaType !== source.mediaType
+      || (part.width !== undefined && facts.width !== part.width)
+      || (part.height !== undefined && facts.height !== part.height)) {
+    throw new TypeError('Image identity does not match its original bytes.')
+  }
+  if (!digest) rememberVerifiedImageDigest(part, facts.digest)
+  if (facts.payloadLength === undefined) return part
+  await verifyProviderImageTrailer(source.data, facts, signal)
+  signal.throwIfAborted()
+  const bytes = Buffer.from(source.data, 'base64')
+  try {
+    const copy = Object.freeze({
+      ...part, width: facts.width, height: facts.height,
+      source: Object.freeze({ ...source, data: bytes.toString('base64', 0, facts.payloadLength) }),
+    })
+    const sent = inspectProviderImageData(copy.source.data)
+    rememberVerifiedImageDigest(copy, sent.digest)
+    return copy
+  } finally {
+    bytes.fill(0)
+  }
+}
 
 function bytesFit(bytes: number, limits: Readonly<ProviderImageLimits>): boolean {
   return (limits.maxBytes === undefined || bytes <= limits.maxBytes)

@@ -110,6 +110,16 @@ export async function verifyBrowserSemantics(service: BrowserWorkbenchService, t
   assert.equal(toggle.feedback?.pageTextChanged, true)
   const removed = await act({ action: 'click', locator: { role: 'button', name: 'Remove this control' } })
   assert.equal(removed.feedback?.after?.target?.connected, false)
+  await contents.executeJavaScript(`document.body.insertAdjacentHTML('beforeend',
+    '<button id="later">Apply</button><p id="state">Previous price</p>');
+    document.querySelector('#later').onclick=()=>{
+      const state=document.querySelector('#state'); state.textContent='Calculating';
+      setTimeout(()=>{state.textContent='Updated price'},160)
+    };void 0`)
+  const changed = await act({action:'click',locator:{selector:'#later'},postSnapshot:{selector:'#state'}})
+  assert.ok(changed.postSnapshot && 'content' in changed.postSnapshot)
+  assert.equal(changed.postSnapshot.content.text.trim(), 'Updated price')
+  assert.equal(changed.feedback?.pageTextChanged, undefined)
   const dialog = await act({ action: 'click', locator: { role: 'button', name: 'Show dialog' } })
   assert.equal(dialog.outcome, 'pending')
   assert.equal(dialog.feedback?.status, 'unavailable')

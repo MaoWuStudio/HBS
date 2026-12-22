@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isOfficialMetaEndpoint, META_LIVE, META_MEDIA, META_VIDEO } from '../providers/capabilities/meta'
+import { META_DEFAULT_BASE_URL } from '../providers/providerDefaults'
 import { isLoopbackProviderEndpoint } from '../providers/providerSourceKind'
 import { tryReadGoogleVertexEndpoint } from '../providers/capabilities/google-vertex'
 import {
@@ -32,17 +34,25 @@ export {
   DEFAULT_GOOGLE_STT_MODEL,
   DEFAULT_GOOGLE_TTS_MODEL,
   DEFAULT_GOOGLE_TTS_VOICE,
+  DEFAULT_LIVE_INTERACTION_REASONING_MODE,
+  DEFAULT_VOICE_AUTO_START_VIDEO,
+  DEFAULT_LIVE_VIDEO_RECORDING_ENABLED,
+  DEFAULT_LIVE_VIDEO_SHARE_POLICY,
   DEFAULT_LIVE_VOICE_RECORDING_MODE,
   DEFAULT_LIVE_VOICE_RECORDING_SCOPE,
   DEFAULT_LIVE_VOICE_TRANSCRIPT_MODE,
   DEFAULT_OPENAI_LIVE_MODEL,
+  DEFAULT_OPENAI_VIDEO_LIVE_MODEL,
   DEFAULT_OPENAI_STT_MODEL,
   DEFAULT_OPENAI_TTS_MODEL,
   DEFAULT_OPENAI_TTS_VOICE,
   DEFAULT_TEXT_TO_SPEECH_CACHE_MODE,
+  DEFAULT_VOICE_CAMERA_DEVICE_ID,
   DEFAULT_VOICE_MICROPHONE_DEVICE_ID,
   DEFAULT_VOICE_RECOGNITION_LANGUAGE,
   GOOGLE_TTS_VOICES,
+  LIVE_INTERACTION_REASONING_MODES,
+  LIVE_VIDEO_SHARE_POLICIES,
   LIVE_VOICE_CALL_TURN_METADATA_KEY,
   LIVE_VOICE_EXECUTION_PREFERENCES,
   LIVE_VOICE_PROVIDER_IDS,
@@ -65,6 +75,8 @@ export {
   formatVoiceVocabularyHint,
   isLiveVoiceProviderId,
   isVoiceProviderId,
+  normalizeLiveInteractionReasoningMode,
+  normalizeLiveVideoSharePolicy,
   normalizeLiveVoiceExecutionPreference,
   normalizeLiveVoiceRecordingMode,
   normalizeLiveVoiceRecordingScope,
@@ -77,6 +89,8 @@ export {
   normalizeVoiceRecognitionLanguage,
   normalizeVoiceVocabularyList,
   readLiveVoiceCallTurnMetadata,
+  resolveLiveInteractionReasoningMode,
+  resolveLiveVideoSharePolicy,
   resolveLiveVoiceExecutionPreference,
   resolveLiveVoiceRecordingMode,
   resolveLiveVoiceRecordingScope,
@@ -100,6 +114,8 @@ export {
   type DictationRecordingSaveRequestDto,
   type DictationRecordingSaveResultDto,
   type DictationRecordingStatus,
+  type LiveInteractionReasoningMode,
+  type LiveVideoSharePolicy,
   type LiveVoiceAudioChunkDto,
   type LiveVoiceCallTurnMetadata,
   type LiveVoiceControlDto,
@@ -107,6 +123,8 @@ export {
   type LiveVoiceEventDto,
   type LiveVoiceExecutionPreference,
   type LiveVoiceProviderId,
+  type LiveVideoSegmentSaveRequest,
+  type LiveVideoSegmentPreview,
   type LiveVoiceRecordingDeleteRequestDto,
   type LiveVoiceRecordingLoadRequestDto,
   type LiveVoiceRecordingLoadResultDto,
@@ -129,6 +147,10 @@ export {
   type VoiceChannelId,
   type VoiceChannelStatusDto,
   type VoiceEndpointProtocol,
+  type VoiceMediaAccessState,
+  type VoiceMediaPermissionKind,
+  type VoiceMediaPermissionsRequestDto,
+  type VoiceMediaPermissionsStatusDto,
   type VoiceProviderId,
   type VoiceRecognitionLanguage,
   type VoiceSettingsSnapshotDto,
@@ -144,15 +166,16 @@ export const GENERATE_IMAGE_TOOL_NAME = 'generate_image' as const
 export const GENERATE_IMAGE_MODEL_DESCRIPTION = 'Generate or edit images with the configured model. Omit outputPath for conversational images. Use skills_read for hbs-image-generation when planning complex, multi-image or iterative edits, transparent assets, animated GIF or vector SVG. Pass chat uploads via hongbaoshu://attachment/<id> in sourceImages. Inspect unseen workspace references with view_image first.'
 
 export const MODALITY_SETTINGS_CHANNELS = Object.freeze({
+  preview: 'config:modality-settings:preview-automatic',
   get: 'config:modality-settings:get',
   set: 'config:modality-settings:set',
   discover: 'config:modality-settings:discover',
 } as const)
 
-export const MODALITY_PROVIDER_IDS = ['openai', 'google'] as const
+export const MODALITY_PROVIDER_IDS = ['openai', 'google', 'meta_muse'] as const
 export type ModalityProviderId = (typeof MODALITY_PROVIDER_IDS)[number]
 
-export const IMAGE_GENERATION_EXECUTION_PREFERENCES = ['auto', 'openai', 'google', 'off'] as const
+export const IMAGE_GENERATION_EXECUTION_PREFERENCES = ['auto', 'openai', 'google', 'meta_muse', 'off'] as const
 export type ImageGenerationExecutionPreference = (typeof IMAGE_GENERATION_EXECUTION_PREFERENCES)[number] | CustomModalityChannelId | `local-${string}`
 
 function isGenerationChannelId(value: unknown): value is CustomModalityChannelId | `local-${string}` {
@@ -203,7 +226,7 @@ export interface CuratedGoogleImageModel {
 
 export const OPENAI_IMAGE_MODELS: readonly CuratedOpenAIImageModel[] = Object.freeze([
   {
-    id: 'gpt-image-2.6-flare',
+    id: DEFAULT_OPENAI_IMAGE_MODEL,
     label: 'GPT Image 2.6 Flare',
     note: '提速约 50% 的日常快速生图与编辑（自动默认）',
     omitsInputFidelity: true,
@@ -211,7 +234,7 @@ export const OPENAI_IMAGE_MODELS: readonly CuratedOpenAIImageModel[] = Object.fr
     supportsExtendedOutputFormats: true,
   },
   {
-    id: 'gpt-image-2.6-sunburst',
+    id: OPENAI_HIGH_FIDELITY_IMAGE_MODEL,
     label: 'GPT Image 2.6 Sunburst',
     note: '高细节生成、复杂画内排版与精准多轮编辑旗舰',
     omitsInputFidelity: true,
@@ -270,7 +293,7 @@ export const OPENAI_IMAGE_MODELS: readonly CuratedOpenAIImageModel[] = Object.fr
 
 export const GOOGLE_IMAGE_MODELS: readonly CuratedGoogleImageModel[] = Object.freeze([
   {
-    id: 'gemini-nano-banana-3',
+    id: DEFAULT_GOOGLE_IMAGE_MODEL,
     label: 'Gemini Nano Banana 3',
     note: '新一代旗舰原生生图与多图编辑（最高 8K、透明底、思考深度）',
     supportsHalfK: false,
@@ -345,6 +368,7 @@ export function googleVideoProtocol(channelId: string, model: string): 'omni' | 
 }
 
 export function supportsVideoModelForChannel(channelId: string, model: string) {
+  if (channelId === 'meta_muse') return model === META_VIDEO
   return (channelId !== 'google' && channelId !== 'google-vertex') || !!googleVideoProtocol(channelId, model)
 }
 
@@ -398,6 +422,7 @@ export const GEMINI_IMAGE_THINKING_LEVEL_VALUES = ['minimal', 'low', 'medium', '
 export type GeminiImageThinkingLevel = (typeof GEMINI_IMAGE_THINKING_LEVEL_VALUES)[number]
 
 export type ModalityEndpointProtocol =
+  | 'meta_official'
   | 'google_native'
   | 'openai_official'
   | 'openai_compatible_relay'
@@ -427,6 +452,7 @@ export interface ModalityChannelStatusDto {
 }
 
 export interface ImageGenerationSettingsDto {
+  readonly metaModel?: string
   readonly parameters?: import('./generationParameters').GenerationParameters
   readonly execution: ImageGenerationExecutionPreference
   readonly storedExecution?: unknown
@@ -448,6 +474,7 @@ export interface DiscoveredModalityModelDto {
 }
 
 export interface DiscoveredModalityChannelCatalogDto {
+  readonly metaResponsesModels?: readonly { id: string; label: string }[]
   readonly local?: boolean
   readonly governed?: boolean
   /** Built-in defaults eligible for automatic routing, independent of menu visibility. */
@@ -456,7 +483,7 @@ export interface DiscoveredModalityChannelCatalogDto {
   readonly disabled?: boolean
   readonly channelId: string
   readonly displayName: string
-  readonly providerFamily: 'google' | 'openai' | 'deepseek' | 'volcengine' | 'tencent_hunyuan'
+  readonly providerFamily: 'meta_muse' | 'google' | 'openai' | 'deepseek' | 'volcengine' | 'tencent_hunyuan'
   readonly isRelay: boolean
   readonly configured: boolean
   readonly hasEnabledApiKey: boolean
@@ -545,6 +572,10 @@ export interface Model3dGenerationSettingsDto {
   readonly model?: string
 }
 
+/** Candidates for ordinary requests, before a tool supplies input-specific constraints. */
+export type AutomaticModalityModels = Partial<Record<'stt' | 'live' | 'tts' | 'image' | 'video',
+  { channelId: string; model: string } | null>>
+
 export interface ModalitySettingsSnapshotDto {
   readonly model3dRoute?: { readonly channelId?: string; readonly model?: string; readonly reason?: string }
   readonly model3dGeneration?: Model3dGenerationSettingsDto
@@ -552,13 +583,14 @@ export interface ModalitySettingsSnapshotDto {
   readonly videoGeneration?: VideoGenerationSettingsDto
   readonly imageGeneration: ImageGenerationSettingsDto
   readonly voice?: VoiceSettingsSnapshotDto | undefined
-  readonly channels: Readonly<Record<ModalityProviderId, ModalityChannelStatusDto>>
+  readonly channels: Readonly<Record<Exclude<ModalityProviderId, 'meta_muse'>, ModalityChannelStatusDto> & { meta_muse?: ModalityChannelStatusDto }>
 }
 
 export interface ModalitySettingsUpdatePayload {
   readonly model3dGeneration?: { readonly execution?: Model3dExecutionPreference; readonly channelId?: string | null; readonly model?: string }
   readonly videoGeneration?: { readonly parameters?: import('./generationParameters').GenerationParameters; readonly execution?: VideoGenerationExecutionPreference; readonly channelId?: string | null; readonly model?: string }
   readonly imageGeneration?: {
+    readonly metaModel?: string
     readonly parameters?: import('./generationParameters').GenerationParameters
     readonly execution?: ImageGenerationExecutionPreference | undefined
     readonly channelId?: string | null | undefined
@@ -620,9 +652,18 @@ export function supportsVertexTranscribe1(baseUrl: string | undefined): boolean 
   return location === 'us' || location === 'eu'
 }
 
+export function supportsLiveVideoInput(provider: string, modelId: string): boolean {
+  const id = stripModalityCatalogVendorPrefix(modelId).toLowerCase()
+  if (isDedicatedRealtimeModel(id) || /transcribe-live|live-translate/u.test(id)) return false
+  if (provider === 'openai') return /^gpt-live-[a-z0-9][a-z0-9._-]*$/u.test(id)
+  return (provider === 'google' || provider === 'google-vertex') && /^gemini-(?:live-[a-z0-9.-]+|[a-z0-9.-]+-live(?:-[a-z0-9.-]+)?)$/u.test(id)
+}
+
 // Developer Live 1 supports BidiGenerateContent. Duplex requires Live Interactions.
 export function supportsLiveModelForChannel(channelId: string, modelId: string): boolean {
   const id = stripModalityCatalogVendorPrefix(modelId).toLowerCase()
+  if (channelId === 'meta_muse' || id === META_LIVE) return channelId === 'meta_muse' && modelId === META_LIVE
+  if (id.startsWith('gpt-live-')) return supportsLiveVideoInput(channelId, id)
   if (id === 'gemini-live-duplex-1' || isDedicatedRealtimeModel(id)) return false
   return id !== 'gemini-live-1' || channelId === 'google'
 }
@@ -748,6 +789,7 @@ export interface ModalityModelClassificationInput {
   readonly supportedGenerationMethods?: readonly string[] | undefined
   readonly inputModalities?: readonly string[] | undefined
   readonly outputModalities?: readonly string[] | undefined
+  readonly declared?: Partial<Record<ModalityCapabilityKind, boolean>>
 }
 
 export function stripModalityCatalogVendorPrefix(rawId: string): string {
@@ -786,6 +828,10 @@ export function classifyModalityModelCapabilities(
   input: ModalityModelClassificationInput,
 ): readonly ModalityCapabilityKind[] {
   const bare = stripModalityCatalogVendorPrefix(input.id).toLowerCase()
+  if (input.providerHint === 'meta_muse' && !input.isRelay) {
+    const media = META_MEDIA.find(item => item.id === input.id)
+    return media ? [media.kind] : []
+  }
   if (!bare || isDedicatedRealtimeModel(bare)) return []
   if (
     /\b(?:embed|embedding|moderation|rerank)\b/iu.test(bare)
@@ -801,7 +847,7 @@ export function classifyModalityModelCapabilities(
   if (!blockOfficialRetired || (!isRetiredOpenAIImageModel(bare) && !isRetiredGoogleImageModel(bare))) {
     const hasImageOutput = input.outputModalities?.some((item) => item.toLowerCase() === 'image') === true
     if (
-      hasImageOutput
+      input.declared?.image || hasImageOutput
       || /^(?:gpt-image-[a-z0-9.-]+|chatgpt-image-[a-z0-9.-]+|dall-e-\d+|gemini-nano-banana[a-z0-9.-]*|gemini-[a-z0-9.-]*-image(?:-preview|-generation)?|imagen-[a-z0-9.-]+)$/iu.test(bare)
     ) {
       capabilities.add('image')
@@ -812,7 +858,7 @@ export function classifyModalityModelCapabilities(
   const hasVideoOutput = input.outputModalities?.some((item) => item.toLowerCase() === 'video') === true
   const leaf = bare.includes('/') ? bare.slice(bare.lastIndexOf('/') + 1) : bare
   if (
-    hasVideoOutput
+    input.declared?.video || hasVideoOutput
     || /^(?:gemini-omni(?:$|[-_.])|veo(?:$|[-_.])|sora(?:$|[-_.\d])|wanx?(?:$|[-_.\d])|kling(?:$|[-_.\d]|v\d)|(?:doubao-)?seedance(?:$|[-_.\d])|(?:minimax-)?hailuo(?:$|[-_.\d])|cogvideo[a-z0-9._-]*|hunyuan[-_]?video(?:$|[-_.\d])|ltx[-_]?video(?:$|[-_.\d]))/iu.test(leaf)
   ) {
     capabilities.add('video')
@@ -823,24 +869,24 @@ export function classifyModalityModelCapabilities(
   const hasBidiMethod = input.supportedGenerationMethods?.includes('bidiGenerateContent') === true
   if (
     !isNonConversationalLive
-    && supportsLiveModelForChannel(input.providerHint ?? 'google', bare)
+    && supportsLiveModelForChannel(input.providerHint ?? (bare.startsWith('gpt-live-') ? 'openai' : 'google'), bare)
     && (!blockOfficialRetired || !isRetiredGoogleLiveModel(bare))
     && (
-      hasBidiMethod
-      || /^(?:gemini-(?:live-[a-z0-9.-]+|[a-z0-9.-]*-live(?:-[a-z0-9.-]+)?)|gpt-(?:4o-)?realtime-[a-z0-9.-]+)$/iu.test(bare)
+      input.declared?.live || hasBidiMethod
+      || /^(?:gemini-(?:live-[a-z0-9.-]+|[a-z0-9.-]*-live(?:-[a-z0-9.-]+)?)|gpt-(?:live|(?:4o-)?realtime)-[a-z0-9.-]+)$/iu.test(bare)
     )
   ) {
     capabilities.add('live')
   }
 
   // Text-to-Speech (TTS)
-  if (/^(?:gemini-[a-z0-9.-]*-tts(?:-[a-z0-9.-]+)?|deepseek-[a-z0-9.-]*tts[a-z0-9.-]*|gpt-realtime-[a-z0-9.-]+|gpt-[a-z0-9.-]*-tts(?:-[a-z0-9.-]+)?|tts-\d+[a-z0-9.-]*)$/iu.test(bare)) {
+  if (input.declared?.tts || /^(?:gemini-[a-z0-9.-]*-tts(?:-[a-z0-9.-]+)?|deepseek-[a-z0-9.-]*tts[a-z0-9.-]*|gpt-realtime-[a-z0-9.-]+|gpt-[a-z0-9.-]*-tts(?:-[a-z0-9.-]+)?|tts-\d+[a-z0-9.-]*)$/iu.test(bare)) {
     capabilities.add('tts')
   }
 
   // Speech-to-Text (STT)
   const isDedicatedStt = /^(?:gpt-(?:[a-z0-9.-]+-)?transcribe[a-z0-9.-]*|gemini-[a-z0-9.-]*transcribe[a-z0-9.-]*|deepseek-[a-z0-9.-]*asr[a-z0-9.-]*|whisper-[a-z0-9.-]+)$/iu.test(bare)
-  if (isDedicatedStt) {
+  if (input.declared?.stt || isDedicatedStt) {
     capabilities.add('stt')
   } else if (
     !capabilities.has('image')
@@ -853,7 +899,7 @@ export function classifyModalityModelCapabilities(
     capabilities.add('stt')
   }
 
-  return [...capabilities]
+  return [...capabilities].filter(kind => input.declared?.[kind] !== false)
 }
 
 export function classifyModalityEndpoint(
@@ -917,6 +963,14 @@ export function classifyModalityEndpoint(
     }
   }
 
+  if (providerId === 'meta_muse' && isOfficialMetaEndpoint(configured)) {
+    return {
+      protocol: 'meta_official', openAiBaseUrl: META_DEFAULT_BASE_URL,
+      imagesGenerationsUrl: META_DEFAULT_BASE_URL + '/images/generations',
+      imagesEditsUrl: META_DEFAULT_BASE_URL + '/images/edits',
+      supportsImageGeneration: true, supportsImageEdit: true,
+    }
+  }
   const effective = providerId === 'openai'
     ? (configured || OPENAI_COMPATIBLE_DEFAULT_BASE_URL)
     : configured

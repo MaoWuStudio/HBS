@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
+import { liveSources } from './live-video-sources'
+import { watchMedia } from '../../services/voice/live-watch'
+import { handleVoiceMediaPermissions } from './live-media-permissions'
 import { cancelSecretaryAttempt, failSecretaryCall, withSecretaryCall } from '../../services/secretary/secretary-calls'
-import { ipcMain, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
+import { ipcMain, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type MessagePortMain } from 'electron'
 import { VOICE_IPC_CHANNELS, type LiveVoiceControlDto, type LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
 import { getDefaultDictationRecordingStore } from '../../services/voice/dictation-recording-store'
 import { getDefaultLiveVoiceRecordingStore } from '../../services/voice/live-voice-recording-store'
 import { liveVoiceSessionManager } from '../../services/voice/live-voice-session-service'
 import { synthesizeSpeech, transcribeSpeech } from '../../services/voice/runtime-voice-service'
 import { assertHostPinnedMainFrame, type HostPinnedAppLocation } from './host-pinned-app-trust'
-import { hostLiveVoiceSessionAgentBridge } from './voice-session-agent-bridge'
+import { hostLiveVoiceSessionAgentBridge, liveOwner } from '../../services/voice/live-session-context-bridge'
+import { livePerception, liveRecord } from '../../services/voice/live-perception-coordinator'
+import { LIVE_ISLAND_IPC } from '@shared/live/liveIslandState'
 
 export function registerVoiceHandlers(
   windowGetter: () => BrowserWindow | null,
@@ -37,7 +42,64 @@ export function registerVoiceHandlers(
     })
   }
 
+  // Keep the control plane on trusted IPC. Only PCM and ordered cuts go directly to
+  // the audio thread, so a renderer long task cannot starve an established stream.
+  const playback = new Map<string, { port: MessagePortMain; sequence: number; ready: boolean }>()
+  const legacyReply = new Set<string>()
+  on(VOICE_IPC_CHANNELS.livePlayback, (event, callId: unknown) => {
+    // Electron omits ports entirely on the send() used for explicit detach.
+    const port = event.ports?.[0]
+    if (!port) {
+      if (typeof callId === 'string') {
+        playback.get(callId)?.port.close()
+        playback.delete(callId)
+      }
+      return
+    }
+    if (typeof callId !== 'string' || playback.has(callId)) { port.close(); return }
+    try { liveVoiceSessionManager.videoOwner(callId) } catch { port.close(); return }
+    const pipe = { port, sequence: 0, ready: false }
+    playback.set(callId, pipe)
+    port.once('message', ({ data }: { data: unknown }) => {
+      if (data === 'ready') pipe.ready = true
+      else port.close()
+    })
+    port.once('close', () => { if (playback.get(callId) === pipe) playback.delete(callId) })
+    port.start()
+  })
+
   const forwardLiveEvent = (payload: LiveVoiceEventDto) => {
+    const pipe = playback.get(payload.callId)
+    const terminal = payload.type === 'status' && payload.endedAt !== undefined
+    // An early greeting may already have sources scheduled on the old clock.
+    // Never split a single reply across the two players during the handshake.
+    if (pipe?.ready && !legacyReply.has(payload.callId)) {
+      try {
+        if (payload.type === 'audio_out') {
+          const bytes = Buffer.from(payload.pcmBase64, 'base64')
+          if (bytes.length < 2) return
+          // Copy only this slice, never transfer a pooled Node buffer to the renderer.
+          const pcm = new Int16Array(bytes.length >>> 1)
+          new Uint8Array(pcm.buffer).set(bytes.subarray(0, pcm.byteLength))
+          pipe.port.postMessage({ type: 'pcm', pcm, rate: payload.sampleRate, playbackId: payload.playbackId, sequence: ++pipe.sequence })
+          return
+        }
+        if (payload.type === 'interrupted') pipe.port.postMessage({ type: 'cut', sequence: ++pipe.sequence })
+        if (payload.type === 'interrupted' || payload.type === 'turn_sealed' || payload.type === 'turn_persisted'
+          || payload.type === 'remote_hangup_requested' || terminal) {
+          payload = { ...payload, afterAudio: pipe.sequence }
+        }
+      } catch {
+        pipe.ready = false
+        pipe.port.close()
+      }
+    }
+    if (payload.type === 'audio_out') legacyReply.add(payload.callId)
+    if (payload.type === 'interrupted' || terminal) legacyReply.delete(payload.callId)
+    if (terminal) {
+      pipe?.port.close()
+      playback.delete(payload.callId)
+    }
     const win = windowGetter()
     if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return
     win.webContents.send(VOICE_IPC_CHANNELS.liveEvent, payload)
@@ -74,12 +136,24 @@ export function registerVoiceHandlers(
   })
   handle(VOICE_IPC_CHANNELS.synthesize, (_event, payload: unknown) => synthesizeSpeech(payload))
 
-  handle(VOICE_IPC_CHANNELS.liveStart, (_event, payload: unknown) =>
-    withSecretaryCall(payload,()=>liveVoiceSessionManager.hasActiveCall(),observe=>liveVoiceSessionManager.startSession(payload, {
-      onEvent: event=>{observe(event);forwardLiveEvent(event)},
+  handle(VOICE_IPC_CHANNELS.liveMedia, (_event, payload: unknown) => liveVoiceSessionManager.handleMedia(payload))
+  handle(VOICE_IPC_CHANNELS.liveSources, (event, payload: unknown) => liveSources(event.sender, payload))
+  handle(VOICE_IPC_CHANNELS.mediaPermissions, (event, payload: unknown) => handleVoiceMediaPermissions(event.sender, payload))
+  handle(LIVE_ISLAND_IPC.watchMedia, async (_event, raw: unknown) => {
+    return watchMedia(raw)
+  })
+  on(LIVE_ISLAND_IPC.frame, (_event, raw: unknown) => { livePerception.tap(raw) })
+  on(LIVE_ISLAND_IPC.levels, (_event, raw: unknown) => { livePerception.levels(raw) })
+  handle(VOICE_IPC_CHANNELS.liveStart, (_event, payload: unknown) => {
+    const session = liveRecord(payload) && typeof payload.sessionId === 'string' ? payload.sessionId.trim() : ''
+    return liveVoiceSessionManager.startSession(payload, {
+      owner: liveOwner(session),
+      admitCall: start => withSecretaryCall(payload, () => liveVoiceSessionManager.hasActiveCall(), start,
+        id => liveVoiceSessionManager.stopSession(id)),
+      onEvent: forwardLiveEvent,
       sessionAgentBridge: hostLiveVoiceSessionAgentBridge,
-    }),id=>liveVoiceSessionManager.stopSession(id)),
-  )
+    })
+  })
 
   handle(VOICE_IPC_CHANNELS.liveInterrupt, (_event, payload: unknown) => {
     const callId = payload && typeof payload === 'object' && typeof (payload as Partial<LiveVoiceControlDto>).callId === 'string'
@@ -95,6 +169,10 @@ export function registerVoiceHandlers(
     if (payload && typeof payload==='object' && 'secretaryError' in payload && typeof payload.secretaryError==='string') failSecretaryCall(callId,payload.secretaryError)
     return cancelSecretaryAttempt(callId) || liveVoiceSessionManager.stopSession(callId)
   })
+
+  handle(VOICE_IPC_CHANNELS.liveRecordingVideo, (_event, payload: unknown) =>
+    getDefaultLiveVoiceRecordingStore().saveConfiguredVideo(payload),
+  )
 
   handle(VOICE_IPC_CHANNELS.liveRecordingSave, (_event, payload: unknown) =>
     getDefaultLiveVoiceRecordingStore().save(payload),

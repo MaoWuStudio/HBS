@@ -15,6 +15,7 @@ import type { PrototypeComposerDraft } from './prototypeComposerDraft'
 import type { PrototypeComposerImageEditor } from './prototypeComposerImageEditor'
 import { PrototypeComposerSelectionToolbar } from './PrototypeComposerSelectionToolbar'
 import { PrototypeComposerTurnControl } from './PrototypeComposerTurnControl'
+import { collectInStreamProjectedQueueItems } from './pendingUserTurnProjection'
 
 const turnControlMocks = vi.hoisted(() => ({
   expand: vi.fn(),
@@ -361,6 +362,18 @@ describe('PrototypeComposerTurnControl pending messages and goals accessory', ()
     immediate.snapshot = { ...immediate.snapshot!, queue: [{ ...item(0), delivery: 'immediate' }] }
     await render(immediate)
     expect(container.textContent).toBe('')
+    const voiceDelegated = model()
+    voiceDelegated.snapshot = {
+      ...voiceDelegated.snapshot!,
+      queue: [
+        { ...item(0), id: 'voice-delegate-1', delivery: 'immediate', voiceDelegated: true, send: { ...item(0).send, requestId: 'voice-delegate-1', userTurn: { ...item(0).send.userTurn, messageId: 'voice-user-1' } } },
+        { ...item(1), id: 'voice-delegate-2', mode: 'queue', send: { ...item(1).send, requestId: 'voice-delegate-2', userTurn: { ...item(1).send.userTurn, messageId: 'voice-user-2' } } },
+      ],
+    }
+    expect(collectInStreamProjectedQueueItems(voiceDelegated.snapshot)).toEqual([])
+    await render(voiceDelegated)
+    expect(container.textContent).toBe('')
+    expect(container.querySelector('[data-screen-label="会话待发送队列"]')).toBeNull()
     immediate.acceptedMessageId = 'guide'
     await render(immediate)
     expect(container.querySelector('[role="status"]')?.textContent).toContain('引导已接收')

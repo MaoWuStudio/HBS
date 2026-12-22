@@ -5,7 +5,7 @@ import type { SessionRuntimeAssemblyResult } from '../harness/agents/agent-runti
 
 const catalogTools = ['manage_skills', 'manage_plugins', 'configure_service', 'manage_local_models', 'update_settings', 'configure_provider'] as const
 export const secretaryGovernanceTools = ['secretary_profile', ...catalogTools] as const
-const deferred = new Set<string>(catalogTools)
+const deferred = new Set<string>([...catalogTools, 'live_watch'])
 
 // These names have the same owner only in an admitted secretary session.
 export const secretaryToolGrant = (name: string) => name === 'schedule' ? 'secretary_routines' : name

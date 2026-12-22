@@ -354,6 +354,8 @@ describe('native Provider web citation producer and durable projection', () => {
     ]
     const citations = projectResponsesWebCitations(output, '中文😀。下一段。', 'unicode_code_points')
     expect(citations.citations.map((entry) => entry.offset)).toEqual([5, 9])
+    expect(projectResponsesVisitedSources([{ type: 'web_search_call', page: { url: 'https://page.example', title: 'Page' } }]))
+      .toMatchObject([{ url: 'https://page.example/', title: 'Page' }])
     const sources = projectResponsesVisitedSources(output, ['https://other.example', 'https://read.example'])
     expect(sources.map((source) => source.url)).toEqual(['https://other.example/', 'https://read.example/', 'https://cite.example/', 'https://bad-offset.example/'])
     expect(sources.every((source) => source.favicon === undefined)).toBe(true)

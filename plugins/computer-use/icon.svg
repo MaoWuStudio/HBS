@@ -1,13 +1,33 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 128 128">
+  <title>Groundcrawl</title>
   <defs>
-    <linearGradient id="accent" x1="25" y1="22" x2="39" y2="36" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#C8703F" />
-      <stop offset="1" stop-color="#A6482A" />
+    <radialGradient id="shell" cx=".3" cy=".14" r=".91">
+      <stop stop-color="#ffe85e"/><stop offset=".31" stop-color="#ffb100"/>
+      <stop offset=".72" stop-color="#ff6800"/><stop offset=".95" stop-color="#ee3506"/><stop offset="1" stop-color="#ff850f"/>
+    </radialGradient>
+    <radialGradient id="rim" cx=".5" cy=".5" r=".5">
+      <stop offset=".88" stop-color="#fff1a6" stop-opacity="0"/>
+      <stop offset=".975" stop-color="#fff1a6" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#ffcb59" stop-opacity=".84"/>
+    </radialGradient>
+    <linearGradient id="gleam" x2=".36" y2="1">
+      <stop stop-color="#fff"/><stop offset=".88" stop-color="#fff" stop-opacity="0"/>
     </linearGradient>
+    <linearGradient id="foot" x1=".14" y1=".18" x2=".4" y2="1">
+      <stop stop-color="#ffab27"/><stop offset=".24" stop-color="#f26404"/>
+      <stop offset=".76" stop-color="#af250a"/><stop offset="1" stop-color="#f46c0c"/>
+    </linearGradient>
+    <radialGradient id="tip" cx=".33" cy=".18" r=".83">
+      <stop stop-color="#fff3b0"/><stop offset=".45" stop-color="#ffa411"/><stop offset="1" stop-color="#e54a03"/>
+    </radialGradient>
   </defs>
-  <rect width="64" height="64" fill="#FFFFFF" />
-  <rect x="11" y="13" width="42" height="31.5" rx="7" fill="#FFFFFF" stroke="#3A3530" stroke-width="2.2" />
-  <path d="M25 50h14M32 44.5V50" stroke="#3A3530" stroke-width="2.3" stroke-linecap="round" />
-  <path d="M17.5 22v-3a1.5 1.5 0 0 1 1.5-1.5h3M42 17.5h3a1.5 1.5 0 0 1 1.5 1.5v3M46.5 35.5v3a1.5 1.5 0 0 1-1.5 1.5h-3M22 40h-3a1.5 1.5 0 0 1-1.5-1.5v-3" stroke="#3A3530" stroke-width="2.2" stroke-linecap="round" />
-  <path d="M32 22.2l2.1 4.5 4.5 2.1-4.5 2.1-2.1 4.5-2.1-4.5-4.5-2.1 4.5-2.1 2.1-4.5z" fill="url(#accent)" />
+  <path d="M16 70Q16 57 9.5 47M23 69Q27 60 26 53" stroke="#f57a06" stroke-width="7" fill="none"/>
+  <circle cx="9.5" cy="46" r="6.3" fill="url(#tip)"/>
+  <circle cx="26" cy="51" r="5.65" fill="url(#tip)"/>
+  <path d="M6 76C6 68 12 62 19 62C30 62 33 72 39 80L98 87C105 101 123 99 123 107C123 110 121 112 116 112H36C22 112 21 104 19 95C16 83 6 85 6 76Z" fill="url(#foot)"/>
+  <path d="M9 76C9 69 15 64 22 65C24 65 25 67 24 68Q15 70 11 77Q9 79 9 76" fill="url(#gleam)"/>
+  <circle cx="75" cy="59" r="43.5" fill="url(#shell)" stroke="#f57909"/>
+  <circle cx="75" cy="59" r="43.5" fill="url(#rim)"/>
+  <path d="M36.5 52C40 31 59 16 81.5 19C88 20 88 23 82 24Q53 29 40 53Q35 61 36.5 52" fill="url(#gleam)"/>
+  <path d="M57 42C56.7 37.6 61 35.7 64.45 38L94.4 57.7C98 60 97.1 65.2 92.35 65.45L83.94 65.89Q82.6 66 83.2 67.25L87 74.15C91 81.8 80.2 87.2 76.25 80.1L72 72.56Q71.3 71.4 70.15 72.34L63.6 78.45C60.97 80.8 58.46 78.8 58.33 75.9Z" fill="#32130e"/>
 </svg>

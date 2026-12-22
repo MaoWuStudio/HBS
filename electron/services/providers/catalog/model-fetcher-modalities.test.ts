@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   classifyModalityModelCapabilities,
+  supportsLiveVideoInput,
   inferModalityModelFamily,
   isNonChatGeminiCatalogModelId,
   stripModalityCatalogVendorPrefix,
@@ -10,7 +11,18 @@ import { googleVertexBaseUrl } from '@shared/providers/googleVertex'
 import type { AppConfig } from '../../config/config-store'
 import { discoverModalityCatalog } from './modality-model-discovery'
 import { ModelFetcher } from './model-fetcher'
+import { describeSource } from './directory-projection'
 import { ProviderModelCatalogService, installProviderModelCatalogService } from './provider-model-catalog'
+
+it('discovers current and future GPT Live video models without assigning video to audio-only Realtime', () => {
+  for (const id of ['gpt-live-1.2','openai/gpt-live-4.3-mini','gpt-live-next']) {
+    expect(classifyModalityModelCapabilities({ id, providerHint: 'openai' })).toEqual(['live'])
+    expect(supportsLiveVideoInput('openai', id)).toBe(true)
+    expect(supportsLiveVideoInput('google', id)).toBe(false)
+  }
+  for (const id of ['gpt-realtime-2.1','gpt-realtime-2.1-mini','gpt-live-transcribe']) expect(supportsLiveVideoInput('openai', id)).toBe(false)
+  for (const id of ['gemini-4-live','gemini-live-1']) expect(supportsLiveVideoInput('google', id)).toBe(true)
+})
 
 function createOfflineModelFetcher() {
   return new ModelFetcher({ maintainedCatalog: null })
@@ -43,6 +55,68 @@ describe('modality model classification and discovery', () => {
       fetchModels: (provider, config) => fetcher.fetchProviderCatalog(provider, config),
     }))
   }
+
+  it('keeps media-only Responses models out of chat while retaining actual mixed text output', async () => {
+    const endpoints = ['/v1/responses', '/v1/images/generations']
+    const data = [
+      { id: 'picture-only', supported_endpoints: endpoints, output_modalities: ['image'] },
+      { id: 'picture-claimed-chat', capabilities: { chat: true }, output_modalities: ['image'] },
+      { id: 'gpt-image-2.6-flare', supported_endpoints: endpoints },
+      { id: 'mixed', supported_endpoints: endpoints, output_modalities: ['image', 'text'] },
+      { id: 'text-only', supported_endpoints: ['/v1/responses'], output_modalities: ['text'] },
+    ]
+    vi.stubGlobal('fetch', async () => catalogResponse({ data }))
+    const config = { apiKey: 'fixture', includeModalities: true }
+    const saved = await createOfflineModelFetcher().fetchProviderCatalog('openai', config)
+    const rows = describeSource('openai', { config }, saved, 1, false)
+    const caps = (id: string) => rows.find(row => row.id === id)?.capabilities
+    for (const id of ['picture-only', 'picture-claimed-chat', 'gpt-image-2.6-flare']) {
+      expect(caps(id)).toContain('image')
+      expect(caps(id)).not.toContain('chat')
+    }
+    expect(caps('mixed')).toEqual(expect.arrayContaining(['chat', 'image']))
+    expect(caps('text-only')).toContain('chat')
+  })
+
+  it('projects operation evidence for unfamiliar IDs, preserving mixed use and protocol boundaries', async () => {
+    const data = [
+      { id: 'gpt-sonata', product_line: 'gpt-realtime', model_version: '3.2', capabilities: { live: { supported: true } } },
+      { id: 'gpt-mixed', capabilities: ['chat', 'live', 'tts'], output_modalities: ['text', 'audio'] },
+      { id: 'sound', input_modalities: ['audio'], output_modalities: ['audio'] },
+      { id: 'call', input_modalities: ['audio'], output_modalities: ['audio'], supported_endpoints: ['/v1/realtime'] },
+      { id: 'stream', input_modalities: ['audio'], output_modalities: ['text'], supported_endpoints: ['/v1/realtime', '/v1/audio/transcriptions'] },
+      { id: 'duplex', supported_generation_methods: ['bidiGenerateContent'] },
+      { id: 'reader', supported_endpoints: ['/v1/audio/transcriptions'], output_modalities: ['text'] },
+      { id: 'painter', supportedEndpoints: ['/v1/images/generations', '/v1/images/edits'] },
+      { id: 'gpt-realtime-2.1', capabilities: { live: false, tts: false } },
+      { id: 'gpt-realtime-translate', capabilities: { live: true } },
+      { id: 'gpt-ada', capabilities: { live: 'true' } },
+    ]
+    vi.stubGlobal('fetch', async () => catalogResponse({ data }))
+    const config = { apiKey: 'fixture', includeModalities: true }
+    const saved = await createOfflineModelFetcher().fetchProviderCatalog('openai', config)
+    const rows = describeSource('openai', { config }, saved, 1, false)
+    const row = (id: string) => rows.find(model => model.id === id)!
+    expect(row('gpt-sonata')).toMatchObject({ productLine: 'gpt-realtime', modelVersion: '3.2', capabilities: ['live'] })
+    expect(row('gpt-sonata').origins?.[0]?.evidence).toBe('metadata')
+    expect(row('gpt-mixed').capabilities).toEqual(expect.arrayContaining(['chat', 'tts', 'live']))
+    expect(row('sound').capabilities).toEqual([])
+    expect(row('call').capabilities).toEqual(['live'])
+    expect(row('stream').capabilities).toEqual(['stt'])
+    expect(row('duplex').capabilities).toEqual(['live'])
+    expect(row('reader').capabilities).toEqual(['stt'])
+    expect(row('painter').capabilities).toEqual(['image', 'image-edit'])
+    expect(row('gpt-realtime-2.1').capabilities).toEqual([])
+    expect(row('gpt-realtime-translate').capabilities).toEqual([])
+    expect(row('gpt-ada').capabilities).toContain('chat')
+    expect(row('gpt-ada').capabilities).not.toContain('live')
+    expect(row('gpt-ada').origins?.[0]?.evidence).toBe('inferred')
+    const unknown = { id: 'anonymous', displayName: 'anonymous', provider: 'openai', supportsThinking: false }
+    expect(describeSource('openai', { config }, [{ ...unknown, catalogHints: { type: 'text_to_speech' } }], 1, false)[0]?.capabilities)
+      .toEqual(['tts'])
+    expect(describeSource('openai', { config: { ...config, oauthConfigured: true } }, saved, 1, false)
+      .find(model => model.id === 'gpt-sonata')?.capabilities).not.toContain('live')
+  })
 
   it('classifies official and vendor-prefixed models across image, stt, tts, live, and video', () => {
     expect(stripModalityCatalogVendorPrefix('models/google/gemini-3.8-flash-tts')).toBe('gemini-3.8-flash-tts')

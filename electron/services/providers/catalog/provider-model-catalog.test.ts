@@ -12,7 +12,7 @@ vi.mock('electron', async () => (
 import type { ContextWindowOverride } from '@shared/providers/contextWindowOverrides'
 import { resolveExecutionRoute } from '@shared/providers/executionRoute'
 import { googleVertexBaseUrl } from '@shared/providers/googleVertex'
-import { PROVIDER_MODEL_CATALOG_REFRESH_INTERVAL_MS } from '@shared/providers/providerModelCatalog'
+import { PROVIDER_MODEL_CATALOG_REFRESH_INTERVAL_MS, type ProviderCatalogModel } from '@shared/providers/providerModelCatalog'
 import { normalizeAndHydrateProviderConfigs } from '../../config/provider-api-key-config'
 import {
   clearMainContextCapabilitySnapshotForTest,
@@ -27,6 +27,7 @@ import { withOverflowLimit } from '../protocol/provider-overflow-evidence'
 import { collectModelEvents, createTestHarnessModelRequest } from '../test-support'
 import { CodexCatalogVersionResolver } from './codex-catalog-version'
 import { ModelFetcher } from './model-fetcher'
+import { providerAdmission } from './model-admission'
 import {
   ProviderModelCatalogService,
   installProviderModelCatalogService,
@@ -57,6 +58,72 @@ describe('saved provider catalog owner', () => {
     const promise = new Promise<T>((done) => { resolve = done })
     return { promise, resolve }
   }
+
+  it('keeps only the preset line after removal, across refreshes and restarts, scoped to the original credential', async ({ onTestFinished }) => {
+    const disk = storage()
+    const settings = { apiKey: 'a', modelPolicy: { selection: { preset: 'current' as const } } }
+    const preset = 'gpt-realtime-2.1'
+    const prior = { ...model(preset), productLine: 'conversational', modelVersion: '2.1' }
+    const successor = { ...model('sonata'), productLine: 'conversational', modelVersion: '3', declaredOperations: { live: true } }
+    let models: ProviderCatalogModel[] = [prior, successor, model('gpt-transcribe')]
+    const create = () => new ProviderModelCatalogService({ storage: disk.storage, fetchModels: async () => models })
+    const catalog = create()
+    const release = installProviderModelCatalogService(catalog)
+    onTestFinished(release)
+    const sources = buildProviderModelSources('openai', settings)
+    const refresh = () => catalog.read('openai', sources, { force: true })
+    const selected = () => providerAdmission('openai', settings).resolve('live', preset)
+    await refresh()
+    expect(selected()).toBe('sonata')
+    models = models.slice(1)
+    await refresh()
+    expect(selected()).toBe('sonata')
+    const snapshot = await refresh()
+    expect(snapshot.models.find(item => item.id === preset)).toMatchObject({ availability: 'removed', capabilities: [] })
+    expect(snapshot.enabledModelIds).not.toContain(preset)
+    expect(providerAdmission('openai', settings).decide(preset, 'live').available).toBe(false)
+
+    const reopened = create()
+    onTestFinished(installProviderModelCatalogService(reopened))
+    expect(selected()).toBe('sonata')
+    const other = { ...settings, apiKey: 'b' }
+    await reopened.read('openai', buildProviderModelSources('openai', other), { force: true })
+    expect(providerAdmission('openai', other).resolve('live', preset)).not.toBe('sonata')
+    models = [{ ...prior, productLine: 'different' }, ...models]
+    await reopened.read('openai', sources, { force: true })
+    expect(selected()).toBe(preset)
+  })
+
+  it('persists operation evidence and removes disputed capabilities across credentials', async () => {
+    const disk = storage()
+    const sources = ['a', 'b'].map(id => ({ config: { apiKey: id, includeModalities: true } }))
+    const create = () => new ProviderModelCatalogService({
+      storage: disk.storage,
+      fetchModels: async (_, config) => [{ ...model('sonata'), productLine: 'gpt-realtime', modelVersion: '3.0',
+        declaredOperations: { live: true, tts: config.apiKey === 'a' } }],
+    })
+    await create().read('openai', sources, { force: true })
+    const reopened = create()
+    const cached = (pool: typeof sources) => reopened.snapshot('openai', pool).models.find(item => item.id === 'sonata')
+    expect(cached(sources.slice(0, 1))?.capabilities).toEqual(expect.arrayContaining(['live', 'tts']))
+    expect(cached(sources)).toMatchObject({ productLine: 'gpt-realtime', modelVersion: '3.0', capabilities: ['live'] })
+    expect(cached(sources)?.declaredOperations).toBeUndefined()
+  })
+
+  it('excludes retiring Kimi IDs from official automatic selection but keeps saved choices', async () => {
+    const old = ['kimi-k2.6', 'kimi-k2.7-code', 'kimi-k2.7-code-highspeed']
+    const owner = new ProviderModelCatalogService({
+      storage: storage().storage,
+      fetchModels: async () => [...old, 'kimi-k3'].map(id => ({ ...model(id), provider: 'moonshotai' })),
+    })
+    const saved: ProviderModelCatalogSource = { config: { apiKey: 'fixture' }, defaultModel: old[0],
+      modelPolicy: { selection: { preset: 'current', pinned: [old[1]!] } } }
+    const snapshot = await owner.read('moonshotai', [saved], { force: true })
+    expect(snapshot.enabledModelIds).toEqual([old[0], old[1], 'kimi-k3'])
+    for (const id of old) expect(snapshot.models.find(row => row.id === id)).toMatchObject({ lifecycle: 'deprecated', availability: 'current' })
+    const relay = await owner.read('moonshotai', [source()], { draft: true })
+    expect(relay.models.some(row => row.lifecycle === 'deprecated')).toBe(false)
+  })
 
   it('marks cached and pinned Meta Contributor IDs as removed only on the official endpoint', async () => {
     const ids = ['muse-spark-1.2-contributor', 'muse-spark-1.3-contributor']
@@ -538,6 +605,38 @@ describe('saved provider catalog owner', () => {
       clearContextWindowOverflowObservationsForTest()
       uninstall()
     }
+  })
+
+  it('restores the standard API tier from a cached maximum without persisting a synthetic override', async () => {
+    const disk = storage()
+    const fetcher = new ModelFetcher({ maintainedCatalog: null })
+    const id = 'gpt-6.1-terra'
+    const endpoint = 'https://api.openai.com/v1'
+    const fetchModels = vi.fn(async () => [{
+      ...model(id), advertisedContextWindow: 1_050_000, contextWindow: 997_500, autoCompactTriggerTokens: 945_000,
+      contextWindowStatus: 'known' as const, contextWindowSource: 'provider_metadata' as const,
+      contextWindowOptions: { defaultTokens: 1_050_000, defaultEffectiveTokens: 997_500, maximumTokens: 1_050_000,
+        defaultAutoCompactTriggerTokens: 945_000, defaultSource: 'provider_metadata' as const },
+    }])
+    const build = () => new ProviderModelCatalogService({
+      storage: disk.storage, fetchModels,
+      projectModels: (provider, input, models) => fetcher.projectProviderCatalog(provider, input, models),
+    })
+    const pool = source('key', endpoint)
+    const endpointScopedOverrides = { [id]: { mode: 'maximum' as const } }
+    const selected = await build().read('openai', [{ config: { ...pool.config, contextWindowOverrides: endpointScopedOverrides } }], { force: true })
+    expect(selected.models[0].contextWindow).toBe(997_500)
+    replaceMainContextCapabilitySnapshot({ 'api:openai': selected.models })
+    const input = { executionRoute: resolveExecutionRoute({ backendType: 'native_agent', apiProvider: 'openai', model: id })!,
+      canonicalBaseUrl: endpoint, modelId: id }
+    expect(resolveMainDispatchContextWindowCapability({ ...input, endpointScopedOverrides }).tokens).toBe(997_500)
+    expect(resolveMainDispatchContextWindowCapability(input)).toMatchObject({
+      source: 'provider_metadata', baseTokens: 272_000, tokens: 258_400, autoCompactTriggerTokens: 244_800,
+    })
+    const restored = build().snapshot('openai', [pool])
+    expect(restored.models[0].contextWindowOptions?.selection).toBeUndefined()
+    expect(restored.models[0]).toMatchObject({ contextWindow: 258_400, contextWindowOptions: { maximumTokens: 1_050_000 } })
+    expect(fetchModels).toHaveBeenCalledTimes(1)
   })
 
   it('keeps subscription window metadata through storage, selection, dispatch and restoration without extra discovery', async () => {

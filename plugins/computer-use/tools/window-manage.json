@@ -1,12 +1,14 @@
 {
   "name": "window_manage",
-  "description": "List desktop windows, focus/restore/wake_uwp a window_id, or launch an application.",
+  "description": "List desktop windows, focus/restore/wake_uwp a window_id, or launch an application. Reuse initial_observation.snapshot_id and refs directly for act.batch when present. List with query to locate a specific app.",
   "parameters": {
     "type": "object",
     "additionalProperties": false,
     "required": ["op"],
     "properties": {
-      "op": { "type": "string", "enum": ["list", "focus", "restore", "wake_uwp", "launch"], "description": "Start with \"list\" to obtain window_id handles." },
+      "op": { "type": "string", "enum": ["list", "list_monitors", "share", "unshare", "focus", "restore", "wake_uwp", "launch"], "description": "Start with \"list\" to obtain window_id handles." },
+      "source": { "type": "string", "enum": ["monitor"], "description": "Only for share. Use a whole display only for cross-window or desktop UI." },
+      "monitor_id": { "type": "string", "description": "Display from list_monitors, default monitor:primary. Use the returned window_id until unshare or turn end." },
       "window_id": { "type": "string", "description": "Window handle from list (required for focus/restore/wake_uwp)." },
       "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "For list only. A positive delay yields input to the user, then returns just the specified window_id and title_changed (null if unknown). Omit query, cursor and limit. Verify progress separately." },
       "cursor": { "type": "string" },

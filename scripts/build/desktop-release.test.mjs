@@ -352,36 +352,45 @@ describe('Windows distribution configuration', () => {
   )
 })
 
-describe('Windows release handoff', () => {
-  it.runIf(process.platform === 'win32')('checks all four downloaded names and hashes before publication', () => {
+describe('Desktop release handoff', () => {
+  it.runIf(process.platform === 'win32')('checks Windows and Linux downloads against their own manifests before publication', () => {
     const workflow = parse(fs.readFileSync(path.join(root, '.github/workflows/release.yml'), 'utf8'))
-    const steps = workflow.jobs['publish-windows'].steps
+    const steps = workflow.jobs['publish-desktop'].steps
     const verify = steps.find(step => step.name === 'Verify downloaded release files')
     const parent = path.join(root, '.tmp/test-artifacts')
     fs.mkdirSync(parent, { recursive: true })
-    const cwd = fs.mkdtempSync(path.join(parent, 'windows-assets-'))
+    const cwd = fs.mkdtempSync(path.join(parent, 'desktop-assets-'))
     try {
-      const dir = path.join(cwd, 'artifacts')
-      fs.mkdirSync(dir)
       const installer = 'HongBaoShu-Setup-1.0.0.exe'
-      const names = [installer, installer + '.blockmap', installer + '.sha256', 'latest.yml']
-      const expected = Object.fromEntries(names.map(name => [name, sha256(name)]))
-      for (const name of names) fs.writeFileSync(path.join(dir, name), name)
+      const prepare = (platform, names) => {
+        const dir = path.join(cwd, 'artifacts', platform)
+        fs.mkdirSync(dir, { recursive: true })
+        for (const name of names) fs.writeFileSync(path.join(dir, name), name)
+        return { dir, names, manifest: JSON.stringify(Object.fromEntries(names.map(name => [name, sha256(name)]))) }
+      }
+      const windows = prepare('windows', [installer, installer + '.blockmap', installer + '.sha256', 'latest.yml'])
+      const linux = prepare('linux', ['HongBaoShu-1.0.0-linux-x86_64.AppImage', 'HongBaoShu-1.0.0-linux-amd64.deb', 'SHA256SUMS'])
+      expect(verify.env).toEqual({
+        WINDOWS_ASSETS: '${{ needs.release-windows.outputs.assets }}',
+        LINUX_ASSETS: '${{ needs.release-linux.outputs.assets }}',
+      })
       const check = () => execFileSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command',
         "$ErrorActionPreference = 'Stop'\n" + verify.run], {
         cwd, windowsHide: true, stdio: 'pipe',
-        env: { ...process.env, EXPECTED_ASSETS: JSON.stringify(expected) },
+        env: { ...process.env, WINDOWS_ASSETS: windows.manifest, LINUX_ASSETS: linux.manifest },
       })
       expect(check).not.toThrow()
-      const checksum = path.join(dir, installer + '.sha256')
-      const extra = path.join(dir, 'beta.yml')
-      fs.renameSync(checksum, extra)
-      expect(check).toThrow(/Unexpected release file/)
-      fs.renameSync(extra, checksum)
-      fs.writeFileSync(path.join(dir, 'latest.yml'), 'changed')
-      expect(check).toThrow(/checksum mismatch/)
-      fs.unlinkSync(checksum)
-      expect(check).toThrow(/exactly four/)
+      for (const { dir, names } of [windows, linux]) {
+        const file = path.join(dir, names[0])
+        const extra = path.join(dir, 'unexpected.bin')
+        fs.renameSync(file, extra)
+        expect(check).toThrow(/Unexpected release file/)
+        fs.unlinkSync(extra)
+        expect(check).toThrow(new RegExp('exactly ' + names.length))
+        fs.writeFileSync(file, 'changed')
+        expect(check).toThrow(/checksum mismatch/)
+        fs.writeFileSync(file, names[0])
+      }
     } finally {
       if (path.dirname(cwd) === parent) fs.rmSync(cwd, { recursive: true, force: true })
     }

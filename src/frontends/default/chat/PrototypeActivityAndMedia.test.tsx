@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { PrototypeUiProvider } from '../shell/PrototypeUi'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, useLocation } from 'react-router-dom'
@@ -389,6 +390,33 @@ describe('PrototypeActivity timeline, diagnostics, and turn errors', () => {
     await draw('completed')
     expect(card()?.getAttribute('data-hbs-browser-card')).toBe('settled')
     expect(card()?.textContent).toContain('Example'); expect(card()?.querySelector('img')).toBeNull()
+
+    // Multi-tab convergence into one card with tab pills + flicker-free same-document call handoff
+    const tab2 = { ...tab, id: 'tab-2', title: 'Bilibili Video', documentRevision: 2 }
+    const ownerPtc1 = { sessionId: 'chat', turnId: 'turn-ptc', callId: 'ptc-1' }
+    const ownerPtc2 = { sessionId: 'chat', turnId: 'turn-ptc', callId: 'ptc-2' }
+    getFrame.mockResolvedValueOnce({ target: { engine: 'embedded', tabId: 'tab-2' }, documentRevision: 2, dataUrl: 'data:image/png;base64,CCCC' })
+    const scriptCall: ToolCall = { id: 'prog-live', name: 'run_tool_script', arguments: { title: '切换并核对视频', code: 'return 1' }, status: 'running' }
+    const tab1Ref: ToolCall = { id: 'ptc-0', parentCallId: 'prog-live', name: 'browser', arguments: { action: 'snapshot' }, status: 'completed', displayJson: JSON.stringify({ browser: { action: 'snapshot', pages: [target] } }) }
+    const tab2Call1: ToolCall = { id: 'ptc-1', parentCallId: 'prog-live', name: 'browser', arguments: { action: 'click' }, status: 'running', displayJson: JSON.stringify({ browser: { action: 'click', pages: [{ engine: 'embedded', tabId: 'tab-2' }] } }) }
+    await act(async () => root.render(<I18nProvider><PrototypeActivityRun key="multi-tab" sessionId="chat" streaming items={[{ type: 'tool-group', key: 'multi', toolCalls: [scriptCall, tab1Ref, tab2Call1] }]} /></I18nProvider>))
+    await act(async () => { await vi.dynamicImportSettled() })
+    await act(async () => acceptBrowserPageState({ ...empty, revision: 7, tabs: [tab, { ...tab2, control: { owner: ownerPtc1, phase: 'running', revision: 1 } }] }))
+    expect(container.querySelectorAll('[data-hbs-browser-card]')).toHaveLength(1)
+    expect(container.querySelectorAll('[role="tab"]')).toHaveLength(2)
+    expect(card()?.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,CCCC')
+    // Next PTC sub-call on the same documentRevision keeps previous frame visible while next getFrame is pending
+    let resolveNext!: (image: unknown) => void
+    getFrame.mockReturnValueOnce(new Promise(resolve => { resolveNext = resolve }))
+    await act(async () => acceptBrowserPageState({ ...empty, revision: 8, tabs: [tab, { ...tab2, control: { owner: ownerPtc2, phase: 'running', revision: 2 } }] }))
+    expect(container.querySelectorAll('[data-hbs-browser-card]')).toHaveLength(1)
+    expect(card()?.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,CCCC')
+    await act(async () => resolveNext({ target: { engine: 'embedded', tabId: 'tab-2' }, documentRevision: 2, dataUrl: 'data:image/png;base64,DDDD' }))
+    expect(card()?.querySelector('img')?.getAttribute('src')).toBe('data:image/png;base64,DDDD')
+    // Clicking the first tab pill switches the displayed tab inside the single card
+    await act(async () => container.querySelectorAll<HTMLButtonElement>('[role="tab"]')[0]!.click())
+    expect(container.querySelectorAll('[data-hbs-browser-card]')).toHaveLength(1)
+    expect(card()?.textContent).toContain('Example')
   })
 
   it('renders structured tool readback, folds >=3 consecutive file reads, controls file_move undo visibility, and bounds expanded scrollers', async () => {
@@ -639,6 +667,74 @@ describe('PrototypeArtifactActivity & PrototypeViewImageActivity', () => {
     await waitForCondition(() => container.querySelectorAll('.hbs-view-image-tile__img').length === 3)
   })
 
+  it.each(['direct', 'checkpoint', 'access_tool_catalog', 'run_code', 'run_tool_script', 'window', 'camera'])('folds %s recording receipts inside the activity stream with concise media copy until expanded and previewed', async mode => {
+    const desktop = mode === 'window' || mode === 'camera'
+    const attachmentId = 'recording-' + 'a'.repeat(32) + (mode === 'window' ? '-mp4' : '')
+    const sha256 = 'sha256:' + 'b'.repeat(64)
+    const url = 'hbs-media://preview/12345678-1234-4123-8123-123456789abc'
+    const read = vi.fn().mockResolvedValue({ kind: 'video', url, revision: sha256 })
+    vi.stubGlobal('workbench', { getLocalePreference: async () => 'zh-CN', readChatStoredAttachmentPreview: read })
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const args = { action: mode === 'direct' ? 'record_clip' : mode === 'checkpoint' ? 'record_checkpoint' : 'record_stop', tabId: 'tab' }
+    const data = { ...args, source: mode, status: 'completed', attachmentId, attachmentUri: 'hongbaoshu://attachment/' + attachmentId, name: attachmentId + '.webm',
+      sha256, durationMs: 5400, width: 1280, height: 720, hasAudio: true, audioCapture: 'captured' }
+    const call: ToolCall = { id: 'clip', name: desktop ? 'inspect_visual' : 'browser', status: 'completed', arguments: args, result: JSON.stringify({ ok: true, status: 'completed', data }) }
+    const calls: ToolCall[] = mode === 'direct' || mode === 'checkpoint' || desktop ? [call] : mode === 'access_tool_catalog'
+      ? [{ ...call, name: mode, arguments: { name: 'browser', arguments_json: JSON.stringify(args) } }]
+      : [{ id: 'prog', name: mode, status: 'completed', arguments: { code: 'return 1' } }, { ...call, parentCallId: 'prog' }]
+    await act(async () => root.render(<I18nProvider><PrototypeUiProvider><PrototypeActivityRun sessionId="sess-media"
+      items={[{ type: 'tool-group', key: 'recording', toolCalls: calls }]} /></PrototypeUiProvider></I18nProvider>))
+    expect(container.querySelector('[data-hbs-recording]')).toBeNull()
+    expect(container.querySelector('button.hbs-activity-1')?.textContent).toContain('已阅览 1 段视频')
+    await act(async () => container.querySelector<HTMLButtonElement>('button.hbs-activity-1')!.click())
+    const toggle = () => container.querySelector<HTMLButtonElement>('[data-hbs-recording] button')!
+    expect(toggle().textContent).toContain('已阅览视频 · 5.4s')
+    expect(toggle().textContent).not.toContain('1280×720')
+    expect(toggle().textContent).not.toContain('含标签页内录')
+    expect(toggle().getAttribute('aria-expanded')).toBe('false')
+    expect(container.querySelector('.hbs-delivery')).toBeNull()
+    expect(read).not.toHaveBeenCalled()
+    await act(async () => toggle().click())
+    await waitForCondition(() => container.querySelector<HTMLVideoElement>('.hbs-delivery video')?.src === url)
+    expect(read).toHaveBeenCalledWith({ sessionId: 'sess-media', messageId: attachmentId, attachmentIndex: 0 })
+    expect(toggle().textContent).toContain('收起')
+    await act(async () => toggle().click())
+    expect(container.querySelector('video')).toBeNull()
+  })
+
+  it('elides paired record_start and recording media_read, folds consecutive browser sub-steps, and surfaces run_code intent title', async () => {
+    vi.stubGlobal('workbench', { getLocalePreference: async () => 'zh-CN' })
+    const attachmentId = 'recording-' + 'c'.repeat(32)
+    const sha256 = 'sha256:' + 'd'.repeat(64)
+    const calls: ToolCall[] = [
+      { id: 'prog-1', name: 'run_tool_script', status: 'completed', arguments: { title: '切换并核对播放状态', code: 'return 1' } },
+      { id: 'b1', parentCallId: 'prog-1', name: 'browser', status: 'completed', arguments: { action: 'snapshot' } },
+      { id: 'b2', parentCallId: 'prog-1', name: 'browser', status: 'completed', arguments: { action: 'click' } },
+      { id: 'b3', parentCallId: 'prog-1', name: 'browser', status: 'completed', arguments: { action: 'wait' } },
+      { id: 'r-start', parentCallId: 'prog-1', name: 'browser', status: 'completed', arguments: { action: 'record_start' } },
+      {
+        id: 'r-stop', parentCallId: 'prog-1', name: 'browser', status: 'completed', arguments: { action: 'record_stop' },
+        result: JSON.stringify({
+          ok: true, status: 'completed',
+          data: { action: 'record_stop', source: 'tab', status: 'completed', attachmentId, attachmentUri: `hongbaoshu://attachment/${attachmentId}`, name: `${attachmentId}.webm`, sha256, durationMs: 3200, width: 1000, height: 560, hasAudio: false },
+        }),
+      },
+      { id: 'r-read', parentCallId: 'prog-1', name: 'file_read', status: 'completed', arguments: { path: `hongbaoshu://attachment/${attachmentId}` } },
+    ]
+    await act(async () => root.render(<I18nProvider><PrototypeUiProvider><PrototypeActivityRun sessionId="sess-media"
+      items={[{ type: 'tool-group', key: 'combo', toolCalls: calls }]} /></PrototypeUiProvider></I18nProvider>))
+    const header = container.querySelector<HTMLButtonElement>('button.hbs-activity-1')!
+    expect(header.textContent).toContain('已查看 1 段画面')
+    expect(header.textContent).toContain('已完成 3 项浏览器操作')
+    expect(header.textContent).not.toContain('工具调用')
+    expect(header.textContent).not.toContain('个文件')
+    await act(async () => header.click())
+    expect(container.textContent).toContain('切换并核对播放状态')
+    expect(container.textContent).toContain('已完成 3 项浏览器操作')
+    expect(container.textContent).toContain('已查看画面 · 3.2s')
+    expect(container.textContent).not.toContain(attachmentId)
+  })
+
   it('renders single/multi view_image strips, resolves Default Workspace images, opens Lightbox, and splits consecutive sampling steps', async () => {
     const readWorkspaceFile = vi.fn().mockImplementation(async (wsPath: string, relPath: string) => {
       if (relPath.startsWith('generated-images/') && !wsPath.includes('Default Workspace')) throw new Error('ENOENT')
@@ -764,5 +860,64 @@ describe('PrototypeArtifactActivity & PrototypeViewImageActivity', () => {
     await act(async () => root.render(<I18nProvider><PrototypeActivityRun key="vid-mixed" items={[{ type: 'thinking', key: 'th-vid', content: '**Framing shot**\nWide pan.', inline: false }, { type: 'tool-call', key: 'tc-vid', toolCall: videoCall }]} /></I18nProvider>))
     expect(container.querySelectorAll('button.hbs-activity-1 svg')).toHaveLength(2)
     expect(container.querySelector('button.hbs-activity-1')?.textContent).toContain('已思考 · Framing shot · 已生成视频')
+  })
+
+  it('filters diagnostic export buttons to host defects while suppressing non-fault, PTC, and recovered tool failures', async () => {
+    const save = vi.fn().mockResolvedValue('cancelled')
+    vi.stubGlobal('workbench', { getLocalePreference: async () => 'zh-CN', exportDiagnostics: save })
+    const drawRun = (key: string, toolCalls: ToolCall[]) => act(async () => root.render(
+      <I18nProvider><PrototypeActivityRun key={key} sessionId="session" items={[{ type: 'tool-group', key, toolCalls }]} /></I18nProvider>,
+    ))
+    const exportBtn = () => container.querySelector<HTMLButtonElement>('.hbs-diagnostic-export')
+
+    // Non-fault settlements: not_started & approval_denied
+    await drawRun('non-fault', [
+      { id: 'c-ns', name: 'browser', arguments: {}, status: 'failed', displayJson: JSON.stringify({ settlement: 'not_started' }) },
+      { id: 'c-ad', name: 'run_command', arguments: {}, status: 'failed', displayJson: JSON.stringify({ settlement: 'approval_denied' }) },
+    ])
+    expect(exportBtn()).toBeNull()
+
+    // PTC run_code throw & child tool failure
+    await drawRun('ptc-err', [
+      { id: 'ptc-parent', name: 'run_tool_script', arguments: { code: 'throw 1' }, status: 'failed', result: 'ReferenceError: x is not defined' },
+      { id: 'ptc-child', parentCallId: 'ptc-parent', name: 'browser', arguments: { action: 'click' }, status: 'failed', result: 'element missing' },
+    ])
+    expect(exportBtn()).toBeNull()
+
+    // Structured operational JSON errors & later-step self-recovery
+    await drawRun('recoverable', [
+      { id: 'c-target', name: 'browser', arguments: { action: 'click' }, status: 'failed', result: JSON.stringify({ code: 'browser_action_target_unavailable' }) },
+      { id: 'c-args', name: 'skills_read', arguments: {}, status: 'failed', result: JSON.stringify({ reasonCode: 'invalid_tool_arguments' }) },
+      { id: 'c-raw-recovered', name: 'file_read', arguments: { path: 'a.txt' }, status: 'failed', result: 'raw transient failure' },
+      { id: 'c-ok', name: 'file_read', arguments: { path: 'b.txt' }, status: 'completed', result: JSON.stringify({ ok: true }) },
+    ])
+    expect(exportBtn()).toBeNull()
+
+    // Indeterminate settlement still surfaces export
+    await drawRun('indeterminate', [
+      { id: 'c-indet', name: 'browser', arguments: {}, status: 'failed', displayJson: JSON.stringify({ settlement: 'indeterminate' }) },
+      { id: 'c-later', name: 'browser', arguments: {}, status: 'completed', result: JSON.stringify({ ok: true }) },
+    ])
+    expect(exportBtn()).not.toBeNull()
+
+    // Explicit host fault code still surfaces export even inside JSON
+    await drawRun('host-code', [
+      { id: 'c-host', name: 'browser', arguments: {}, status: 'failed', result: JSON.stringify({ code: 'tool_execution_outcome_unknown' }) },
+    ])
+    expect(exportBtn()).not.toBeNull()
+
+    // Command isolation setup failure still surfaces export
+    await drawRun('cmd-iso', [
+      {
+        id: 'c-iso',
+        name: 'run_command',
+        arguments: { command: 'echo 1' },
+        status: 'failed',
+        displayJson: JSON.stringify({
+          commandIsolationFailure: { setupIssueCodes: ['sandbox_token_denied'] },
+        }),
+      },
+    ])
+    expect(exportBtn()).not.toBeNull()
   })
 })

@@ -570,7 +570,8 @@ export class HbsMcpStrictAutoReviewHost {
       presentHumanDecision(requestId, () => {
         try {
           window.webContents.send(HBS_TOOL_APPROVAL_REQUESTED_CHANNEL, event)
-          publishWorkbenchAttention({ window, kind: 'approval', sessionId: event.sessionId, id: event.requestId })
+          const detail = `调用 ${event.serverName || event.serverId} · ${event.mcpToolName}`
+          publishWorkbenchAttention({ window, kind: 'approval', sessionId: event.sessionId, id: event.requestId, detail })
         } catch {
           this.settleUserApproval(requestId, approvalUnavailable(
             'hbs_mcp_tool_approval_projection_failed',

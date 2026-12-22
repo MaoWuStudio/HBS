@@ -95,11 +95,15 @@ describe('OpenAI Codex Responses request projection', () => {
     expect(item).toMatchObject({ call_id: 'large-call', name: call.name, arguments: call.argumentsJson })
   })
 
-  it('uses the selected GPT image policy for the final Responses payload estimate', async () => {
+  it.each([
+    // One 32px patch vs the low-detail cap of 256 patches when dimensions are unknown.
+    { source: { type: 'base64', mediaType: 'image/png', data: ONE_PIXEL_PNG_BASE64 }, tokens: 2 },
+    { source: { type: 'url', mediaType: 'image/png', url: 'https://example.invalid/unknown.png' }, tokens: 308 },
+  ] as const)('uses the selected GPT image policy for the final $source.type payload estimate', async ({ source, tokens }) => {
     const model = 'gpt-6.2-sol'
     const fixture = subscriptionModel({ ...CONFIG, model }, structuredReply)
     const request = modelRequest({ modelId: model, messages: [{ role: 'user', content: [{
-      type: 'image', detail: 'low', source: { type: 'base64', mediaType: 'image/png', data: ONE_PIXEL_PNG_BASE64 },
+      type: 'image', detail: 'low', source,
     }] }] })
     const observe = vi.fn()
     const unregister = observeProviderRequestManifests(request.cacheHint, observe)
@@ -112,7 +116,7 @@ describe('OpenAI Codex Responses request projection', () => {
         provenance: 'utf8_bytes_per_token_v1_provider_documented_image_rule',
         coverage: 'full_provider_visible_request',
         promptTokens: approximateFullProviderRequestTokens(body, () => ({
-          tokens: 308, source: 'provider_documented_rule', confidence: 'upper_bound',
+          tokens, source: 'provider_documented_rule', confidence: 'upper_bound',
         })).promptTokens,
         imageTokenEvidence: [{ source: 'provider_documented_rule', confidence: 'upper_bound' }],
       })

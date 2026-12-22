@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { EventEmitter } from 'node:events'
+import { createRequire } from 'node:module'
 import { spawn } from 'node:child_process'
 import fs, { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -12,6 +13,19 @@ import { createStdioMcpClient } from '../../electron/services/tools/mcp/mcp-stdi
 
 const edge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
 const realBrowserAvailable = process.platform === 'win32' && existsSync(edge)
+
+it('ships the browser server with its own pinned Playwright Core and no legacy CLI', () => {
+  const plugin = path.resolve('build/plugins/browser-control')
+  const runtime = path.join(plugin, 'runtime')
+  const local = createRequire(path.join(runtime, 'mcp.cjs'))
+  const modules = path.join(runtime, 'node_modules')
+  const core = path.join(modules, 'playwright-core')
+  const manifest = JSON.parse(fs.readFileSync(path.join(plugin, 'mcp.json'), 'utf8'))
+  expect(manifest.mcpServers.headless.args[0]).toBe('${PLUGIN_ROOT}/runtime/mcp.cjs')
+  expect(local.resolve('playwright-core/package.json')).toBe(path.join(core, 'package.json'))
+  expect(local('playwright-core/package.json').version).toBe(local(path.resolve('plugins/browser-control/package.json')).dependencies['playwright-core'])
+  for (const name of ['playwright', '@playwright/mcp']) expect(existsSync(path.join(modules, name))).toBe(false)
+})
 
 const harness = vi.hoisted(() => ({ values: {}, server: undefined, createBrowser: vi.fn() }))
 vi.mock('node:util', async importOriginal => ({ ...await importOriginal(), parseArgs: () => ({ values: harness.values }) }))

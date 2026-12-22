@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { videoInputKind } from './video-inputs'
 import type { DirectoryItem } from '@shared/providers/modelDirectory'
 import { supportsVideoModelForChannel as routable } from '@shared/contracts/modalityRouting'
 import { channelFeatures } from '../../providers/catalog/directory-projection'
@@ -59,7 +60,11 @@ export function resolveVideoRoute(
   const selected = args.channelId ?? args.provider ?? fixed
   const requested = typeof args.model === 'string' ? args.model.trim() : undefined
   if (saved?.execution === 'off') return { channelId: undefined, model: undefined, reason: 'disabled' }
+  const museInputs = files.some(name => videoInputKind(name) !== 'image')
   if (selected !== undefined) {
+    if (museInputs && selected !== 'meta_muse') {
+      return { channelId: typeof selected === 'string' ? selected : undefined, model: requested, reason: 'unsupported_input' }
+    }
     const channelId = typeof selected === 'string' ? selected : undefined
     const model = requested ?? (fixed === channelId ? saved?.model : undefined)
     if (channelId?.startsWith('plugin:')) {
@@ -90,9 +95,11 @@ export function resolveVideoRoute(
   // Automatic mode binds the model and provider together. Never carry a stale ID
   // into another provider or infer availability from a successful credential check.
   for (const channelId of orderedChannels(config)) {
+    if (museInputs && channelId !== 'meta_muse') continue
     const row = visibleVideos(config, channelId).find(item => item.automatic && (!requested || item.model === requested))
     if (row) return { channelId, model: row.model, reason: undefined }
   }
+  if (museInputs) return { channelId: undefined, model: requested, reason: 'unsupported_input' }
   for (const { channelId, provider } of modalityProviderCandidates('video')) {
     const candidates = provider.models?.filter(row => !row.modalities || row.modalities.includes('video'))
     if (requested && !candidates?.some(row => row.id === requested)) continue

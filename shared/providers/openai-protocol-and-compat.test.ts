@@ -19,6 +19,7 @@ import {
   allowedExplicitModelProtocols,
   allowedProtocolAdapterBaseProtocols,
   inferNativeModelWireProtocol,
+  isOfficialDeepSeekOpenAIEndpoint,
   isKnownEncryptedReasoningGatewayEndpoint,
   normalizeModelProtocolOverrides,
   officialDualProtocolEndpoints,
@@ -112,11 +113,12 @@ describe('OpenAI protocol selection and gateway routing', () => {
     ['openai', 'https://api.openai.com/v1', true],
     ['openai', 'https://eu.api.openai.com/v1/', true],
     ['openai', 'https://relay.example.com/v1', false],
-    ['deepseek', undefined, true],
-    ['deepseek', 'https://api.deepseek.com', true],
-    ['deepseek', 'https://api.deepseek.com/', true],
-    ['deepseek', 'https://api.deepseek.com/v1', true],
-    ['deepseek', 'https://api.deepseek.com/v1/', true],
+    ['deepseek', undefined, false],
+    ['deepseek', 'https://api.deepseek.com', false],
+    ['deepseek', 'https://api.deepseek.com/', false],
+    ['deepseek', 'https://api.deepseek.com/v1', false],
+    ['deepseek', 'https://api.deepseek.com/v1/', false],
+    ['deepseek', 'https://openrouter.ai/api/v1', false],
     ['deepseek', 'https://api.deepseek.com/beta', false],
     ['deepseek', 'https://relay.example.com/v1', false],
     ['qwen', undefined, true],
@@ -148,6 +150,20 @@ describe('OpenAI protocol selection and gateway routing', () => {
   ] as const)('auto routes %s (%s) -> responses=%s', (provider, baseUrl, expected) => {
     expect(resolvesToOpenAIResponses(provider, baseUrl)).toBe(expected)
     expect(resolvesToOpenAIResponses(provider, baseUrl, 'auto')).toBe(expected)
+  })
+
+  it('keeps DeepSeek endpoint features independent of Chat defaults and manual Responses selection', () => {
+    const provider = 'deepseek', model = 'deepseek-flash'
+    for (const baseUrl of [undefined, 'https://api.deepseek.com', 'https://api.deepseek.com/v1/']) {
+      const route = { provider, model, baseUrl }
+      expect(isOfficialDeepSeekOpenAIEndpoint(baseUrl)).toBe(true)
+      expect(resolveEffectiveChannelProtocolPreference(route)).toBe('chat_completions')
+      expect(resolveEffectiveChannelProtocolPreference({ ...route, openaiProtocol: 'responses' })).toBe('responses')
+      expect(resolveEffectiveChannelProtocolPreference({ ...route, modelProtocols: { [model]: 'responses' } })).toBe('responses')
+    }
+    for (const baseUrl of ['https://relay.example/v1', 'http://api.deepseek.com', 'https://api.deepseek.com:8443/v1', 'https://api.deepseek.com/beta']) {
+      expect(isOfficialDeepSeekOpenAIEndpoint(baseUrl)).toBe(false)
+    }
   })
 
   it('rejects unsafe auto URLs, resolves gateways, and preserves manual overrides', () => {

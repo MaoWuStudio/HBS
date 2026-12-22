@@ -53,6 +53,23 @@ export interface ServiceCredentialPrompt {
   requestId: string
   title: string
   destination: string
+  instructions?: string
+  secretLabel?: string
+  placeholder?: string
+  submitLabel?: string
+  hint?: string
+  mode?: 'secret' | 'browser_login'
+  guideUrl?: string
+  guideLabel?: string
+  externalGuideLabel?: string
+  secretarySessionId?: string
+}
+export interface ServiceCredentialReplyInput {
+  requestId: string
+  value?: string
+  cancelled?: boolean
+  confirmed?: boolean
+  openGuide?: 'builtin' | 'external'
 }
 export type ServiceConfigurationRequest =
   | { action: 'list' }

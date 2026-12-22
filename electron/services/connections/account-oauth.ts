@@ -11,6 +11,7 @@ import {
   updateOwnerOnlySecretStoreDocument,
 } from '../persistence/owner-only-secret-store'
 import {
+  PRIMARY_EMAIL_ACCOUNT_ID,
   updateStoredEmailAccount,
   updateStoredGithubAccount,
 } from '../secretary/secretary-work-accounts'
@@ -25,12 +26,54 @@ interface ConnectionOwner {
   signal?: AbortSignal
   assertCurrent(): void
 }
-function accountKey(provider: Provider, owner?: ConnectionOwner) {
+function mailSlotKey(accountId?: string) {
+  const clean = typeof accountId === 'string' ? accountId.trim() : ''
+  return !clean || clean === PRIMARY_EMAIL_ACCOUNT_ID ? 'mail' : 'mail:' + clean
+}
+function accountKey(provider: Provider, owner?: ConnectionOwner, accountId?: string) {
   return owner
     ? JSON.stringify(['installation', owner.installationId, provider])
     : provider === 'github'
       ? 'githubAccount'
-      : 'mail'
+      : mailSlotKey(accountId)
+}
+export function allSecretaryMailOAuthEntries(): Array<{ slotKey: string; accountId: string; data: Record<string, unknown> }> {
+  const group = readOwnerOnlySecretStoreDocument()[bucket]
+  if (!record(group)) return []
+  const entries: Array<{ slotKey: string; accountId: string; data: Record<string, unknown> }> = []
+  for (const [key, value] of Object.entries(group)) {
+    if ((key === 'mail' || key.startsWith('mail:')) && record(value) && typeof value.email === 'string') {
+      entries.push({
+        slotKey: key,
+        accountId: key === 'mail' ? PRIMARY_EMAIL_ACCOUNT_ID : key.slice('mail:'.length),
+        data: value,
+      })
+    }
+  }
+  return entries
+}
+function findSecretaryMailSlot(email: string, accountId?: string): { slotKey: string; data: Record<string, unknown> } | undefined {
+  const lowered = email.trim().toLowerCase()
+  if (accountId) {
+    const slotKey = mailSlotKey(accountId)
+    const direct = stored(slotKey)
+    if (typeof direct.email === 'string' && (!lowered || direct.email.toLowerCase() === lowered)) {
+      return { slotKey, data: direct }
+    }
+    if (accountId === PRIMARY_EMAIL_ACCOUNT_ID) {
+      const legacy = stored('mail')
+      if (typeof legacy.email === 'string' && (!lowered || legacy.email.toLowerCase() === lowered)) {
+        return { slotKey: 'mail', data: legacy }
+      }
+    }
+  }
+  if (!lowered) return undefined
+  for (const entry of allSecretaryMailOAuthEntries()) {
+    if (String(entry.data.email).toLowerCase() === lowered) {
+      return { slotKey: entry.slotKey, data: entry.data }
+    }
+  }
+  return undefined
 }
 export function connectionEntry(provider: Provider, owner?: ConnectionOwner) {
   const data = stored(accountKey(provider, owner))
@@ -43,28 +86,45 @@ export function redactWorkValue<T>(value: T, extra: readonly unknown[] = []): T 
     const entry = oauthGroup ? oauthGroup[key] : undefined
     return record(entry) ? entry : {}
   }
-  const mail = oauthEntry('mail')
+  const mailSecrets: unknown[] = []
+  if (oauthGroup) {
+    for (const [key, entry] of Object.entries(oauthGroup)) {
+      if ((key === 'mail' || key.startsWith('mail:')) && record(entry)) {
+        mailSecrets.push(entry.access, entry.refresh)
+      }
+    }
+  }
   const work = record(doc.secretaryWorkAccounts) ? doc.secretaryWorkAccounts : undefined
+  const workPasswords: unknown[] = []
+  if (record(work?.emailPasswords)) {
+    for (const pwd of Object.values(work.emailPasswords)) {
+      if (typeof pwd === 'string' && pwd) workPasswords.push(pwd)
+    }
+  }
   return redactConnectionValue(value, [
-    mail.access,
-    mail.refresh,
+    ...mailSecrets,
     typeof work?.githubToken === 'string' && work.githubToken ? work.githubToken : undefined,
     typeof work?.emailPassword === 'string' && work.emailPassword ? work.emailPassword : undefined,
+    ...workPasswords,
     ...(['google', 'microsoft', 'github'] as const).map((p) => oauthEntry(p).clientSecret),
     ...extra,
   ])
 }
 export function redactAccountError(error: unknown, extra: readonly unknown[] = []) {
-  const entry = stored('mail')
+  const mailSecrets: unknown[] = []
+  for (const entry of allSecretaryMailOAuthEntries()) {
+    mailSecrets.push(entry.data.access, entry.data.refresh)
+  }
   return redactConnectionText(error instanceof Error ? error.message : String(error), [
-    entry.access,
-    entry.refresh,
+    ...mailSecrets,
     ...extra,
   ])
 }
-export function emailConnection(email: string) {
-  const data = stored('mail')
-  if (data.email !== email || (data.provider !== 'google' && data.provider !== 'microsoft')) return undefined
+export function emailConnection(email: string, accountId?: string) {
+  const found = findSecretaryMailSlot(email, accountId)
+  if (!found) return undefined
+  const { data } = found
+  if (data.provider !== 'google' && data.provider !== 'microsoft') return undefined
   const provider = data.provider
   const grantedScopes =
     data.grantedScopes === undefined
@@ -74,7 +134,7 @@ export function emailConnection(email: string) {
       : scopeList(data.grantedScopes)
   return {
     id: String(data.connectionId),
-    ...(data.cli === true && { cliEmail: email }),
+    ...(data.cli === true && { cliEmail: String(data.email) }),
     provider,
     grantedScopes,
     capabilities: grantedCapabilities(provider, grantedScopes),
@@ -195,8 +255,10 @@ export function emailOAuthToken(
   preset: string,
   rejected?: string,
   readOnlySample = false,
+  accountId?: string,
 ): Promise<string> {
-  return connectionToken('mail', email, preset, rejected, readOnlySample)
+  const found = findSecretaryMailSlot(email, accountId)
+  return connectionToken(found?.slotKey ?? mailSlotKey(accountId), email, preset, rejected, readOnlySample)
 }
 export function installationWorkspace(
   provider: 'google' | 'microsoft',
@@ -368,7 +430,8 @@ async function loopback(
   let redirect = '',
     claimed = false
   if (!c.id) throw new Error('请先配置 OAuth Client ID。')
-  const key = accountKey(provider, owner)
+  const targetAccountId = !owner && typeof input.accountId === 'string' && input.accountId.trim() ? input.accountId.trim() : undefined
+  const key = accountKey(provider, owner, targetAccountId)
   const prior = stored(key)
   const upgrade = input.action === 'upgrade_scopes'
   if (upgrade && (prior.provider !== provider || !prior.connectionId || !Array.isArray(input.capabilities)))
@@ -451,7 +514,7 @@ async function loopback(
         )
           throw new Error('已绑定的账号发生变化。')
         const grantedScopes = scopeList(data.scope === undefined ? oauthScopes : data.scope)
-        save(key, {
+        const tokenEntry = {
           email,
           provider,
           generation: id,
@@ -461,14 +524,19 @@ async function loopback(
           grantedScopes,
           refresh: required(data.refresh_token ?? (upgrade ? prior.refresh : undefined)),
           expiresAt: Date.now() + Number(data.expires_in) * 1000,
-        })
-        if (!owner)
-          updateStoredEmailAccount(db, {
+        }
+        if (!owner) {
+          const savedAccount = updateStoredEmailAccount(db, {
+            ...(targetAccountId ? { accountId: targetAccountId } : {}),
             emailAddress: email,
             username: email,
             authType: 'oauth2',
             preset: provider === 'google' ? 'gmail' : 'outlook',
           })
+          save(mailSlotKey(savedAccount.id), tokenEntry)
+        } else {
+          save(key, tokenEntry)
+        }
       }
       changed()
       res.writeHead(200, { 'content-type': 'text/plain;charset=utf-8' }).end('账号已连接，可以关闭此页。')
@@ -533,11 +601,25 @@ export function removeInstallationConnections(installationId: string) {
     return { ...doc, [bucket]: entries }
   })
 }
-export function disconnectAccount(provider: Provider, owner?: ConnectionOwner) {
-  const key = accountKey(provider, owner)
+export function disconnectAccount(provider: Provider, owner?: ConnectionOwner, accountId?: string) {
+  const key = accountKey(provider, owner, accountId)
   pending.get(key)?.cancel()
   owner?.assertCurrent()
   save(key, {})
+}
+export function disconnectSecretaryEmailOAuth(accountId: string, email?: string) {
+  const slotKey = mailSlotKey(accountId)
+  pending.get(slotKey)?.cancel()
+  save(slotKey, {})
+  if (email) {
+    const lowered = email.trim().toLowerCase()
+    for (const entry of allSecretaryMailOAuthEntries()) {
+      if (entry.slotKey !== slotKey && String(entry.data.email).toLowerCase() === lowered) {
+        pending.get(entry.slotKey)?.cancel()
+        save(entry.slotKey, {})
+      }
+    }
+  }
 }
 async function probeGoogleCli() {
   try {
@@ -575,15 +657,26 @@ export async function accountOAuthRequest(
       const { googleCliAccount } = await import('./google-cli')
       const { email, scopes } = await googleCliAccount()
       owner?.assertCurrent()
-      save(accountKey('google', owner), {
+      const targetAccountId = !owner && typeof input.accountId === 'string' && input.accountId.trim() ? input.accountId.trim() : undefined
+      const cliEntry = {
         provider: 'google',
         email,
         cli: true,
         connectionId: randomUUID(),
         grantedScopes: scopes,
-      })
-      if (!owner)
-        updateStoredEmailAccount(db, { emailAddress: email, username: email, authType: 'oauth2', preset: 'gmail' })
+      }
+      if (!owner) {
+        const savedAccount = updateStoredEmailAccount(db, {
+          ...(targetAccountId ? { accountId: targetAccountId } : {}),
+          emailAddress: email,
+          username: email,
+          authType: 'oauth2',
+          preset: 'gmail',
+        })
+        save(mailSlotKey(savedAccount.id), cliEntry)
+      } else {
+        save(accountKey('google', owner), cliEntry)
+      }
       changed()
       return { ok: true, login: email }
     }
@@ -591,13 +684,15 @@ export async function accountOAuthRequest(
   }
   if (action === 'cancel_oauth') {
     const provider = input.provider === 'github' ? 'github' : providerFor(input.provider)
-    pending.get(accountKey(provider, owner))?.cancel()
+    const targetAccountId = !owner && typeof input.accountId === 'string' && input.accountId.trim() ? input.accountId.trim() : undefined
+    pending.get(accountKey(provider, owner, targetAccountId))?.cancel()
     return { ok: true }
   }
   if (action === 'probe_github_cli') return probeCli()
   if (action === 'cancel_email_oauth') {
     if (input.provider !== undefined) providerFor(input.provider)
-    pending.get(accountKey(input.provider === 'microsoft' ? 'microsoft' : 'google', owner))?.cancel()
+    const targetAccountId = !owner && typeof input.accountId === 'string' && input.accountId.trim() ? input.accountId.trim() : undefined
+    pending.get(accountKey(input.provider === 'microsoft' ? 'microsoft' : 'google', owner, targetAccountId))?.cancel()
     return { ok: true }
   }
   assertOwnerSecretStoreEncrypted()

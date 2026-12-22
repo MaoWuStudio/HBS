@@ -690,6 +690,38 @@ describe('desktop inference through the real SDKs', () => {
     await next.catch(() => undefined)
   })
 
+  it.each(['delayed', 'cancel', 'deadline', 'read failure'] as const)('preserves the OpenAI HTTP error contract on %s bodies', async scenario => {
+    const caller = new AbortController()
+    const reading = deferred<void>()
+    const payload = deferred<string>()
+    const failure = new Response(null, { status: 429, headers: { 'retry-after': '12', 'x-request-id': 'error-receipt' } })
+    vi.spyOn(failure, 'text').mockImplementation(() => {
+      reading.resolve()
+      return scenario === 'read failure' ? Promise.reject(new Error('unreadable body')) : payload.promise
+    })
+    const transport = vi.fn(async () => failure)
+    const client = new OpenAIInferenceClient({ apiKey: 'fixture', maxRetries: 0, fetch: transport })
+    const options = { signal: caller.signal, ...(scenario === 'deadline' ? { timeout: 150 } : {}) }
+    const pending = client.chat.completions.create({ model: localModel, messages: [{ role: 'user', content: 'Hi' }] }, options)
+    const result = pending.asResponse().catch((error: unknown) => error)
+    await Promise.race([reading.promise, result])
+    expect(failure.text).toHaveBeenCalledOnce()
+    if (scenario === 'cancel') caller.abort()
+    if (scenario === 'delayed') payload.resolve(JSON.stringify({ error: { message: 'slow', code: 'rate_limit_exceeded' } }))
+    const error = await result
+    if (scenario === 'cancel') expect(error).toBeInstanceOf(OpenAIInferenceClient.APIUserAbortError)
+    else if (scenario === 'deadline') expect(error).toBeInstanceOf(OpenAIInferenceClient.APIConnectionTimeoutError)
+    else {
+      expect(error).toBeInstanceOf(OpenAIInferenceClient.RateLimitError)
+      if (!(error instanceof OpenAIInferenceClient.RateLimitError)) throw new Error('Missing HTTP status')
+      expect(error.headers?.get('retry-after')).toBe('12')
+      expect(error.status).toBe(429)
+      if (scenario === 'delayed') expect(error.code).toBe('rate_limit_exceeded')
+    }
+    payload.resolve('')
+    expect(transport).toHaveBeenCalledOnce()
+  })
+
   it('retains SDK status errors, request metadata and buffered decoding without a deadline', async () => {
     const transport = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(Response.json(chatCompletion, { headers: { 'x-request-id': 'offline-request' } }))

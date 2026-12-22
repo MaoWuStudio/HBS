@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import path from 'node:path'
 import type { BrowserWindow } from 'electron'
+import Database from 'better-sqlite3'
+import { CHAT_TURN_CONTROL_CHANNEL } from '@shared/chat/chatTurnControl'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HBS_TOOL_APPROVAL_RESPOND_CHANNEL } from '@shared/permissions/toolApprovals'
 import { SELECTION_AI_COMPLETE_CHANNEL } from '@shared/selection-ai/selectionAiCompletion'
@@ -80,13 +82,16 @@ import { pendingClarificationRequests, resetPendingClarificationRequestsForTests
 import { installChatTurnControlService } from '../../services/harness/chat/chat-turn-control-service'
 import { publishWorkbenchAttention } from '../../services/notifications/workbench-notification-events'
 import { closeDatabase, getDb, initDatabase } from '../../services/persistence/database/app-database'
-import { ChatTurnControlStore } from '../../services/persistence/database/chat-turn-control-store'
+import { ChatTurnControlStore, ensureChatTurnControlSchema } from '../../services/persistence/database/chat-turn-control-store'
+import { encodeFixture } from '../../services/providers/assets/test-support/image-fixtures.mts'
+import { invalidViewImageFixtures } from '../../services/providers/assets/test-support/view-image-fixtures'
 import { createMainOwnedSession } from '../../services/persistence/main-owned-session-service'
 import { tryAcquireMainSessionOperation } from '../../services/session-operations/main-session-operation-admission'
 import { defaultPersistLiveVoiceTurn, type LiveVoiceSessionUpdate } from '../../services/voice/live-voice-session-service'
 import {
   compactMessageTextForVoice,
   createHostLiveVoiceSessionAgentBridge,
+  extractVoiceBroadcastSummary,
   formatVoiceStartupSessionContext,
 } from '../runtime/voice-session-agent-bridge'
 
@@ -403,6 +408,66 @@ describe('chat proxy Host-pinned renderer trust', () => {
     }))
   })
 
+  it('accepts image trailers in either order and reports the exact failing attachment without queueing a partial send', async () => {
+    const database = new Database(':memory:')
+    database.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY); INSERT INTO sessions VALUES ('images')")
+    ensureChatTurnControlSchema(database)
+    const store = new ChatTurnControlStore(() => database)
+    const control = installChatTurnControlService({
+      store, isBusy: () => true, assertSession: () => {}, normalizeSend: normalizeQueuedChatSendRequest,
+      normalizeDraft: () => { throw new Error('unexpected draft edit') }, hasMessage: () => false,
+      changed: vi.fn(), inputAccepted: vi.fn(), onError: vi.fn(),
+      dispatch: () => { throw new Error('unexpected dispatch') },
+      prepareSteering: async () => { throw new Error('unexpected steering') },
+    })
+    try {
+      const source = { create: { width: 20, height: 16, channels: 3 as const, background: { r: 1, g: 2, b: 3 } } }
+      const png = await encodeFixture(source)
+      const jpeg = await encodeFixture(source, { format: 'jpeg' })
+      const image = (name: string, mimeType: string, bytes: Buffer) => ({ type: 'image', name, mimeType, content: bytes.toString('base64') })
+      const drawing = image('drawing.png', 'image/png', png)
+      const logo = image('logo.jpg', 'image/jpeg', Buffer.concat([jpeg, Buffer.alloc(1604, 17)]))
+      const withTrailer = image('with-tail.png', 'image/png', Buffer.concat([png, Buffer.from('trailer')]))
+      let attempt = 0
+      const request = (attachments: unknown[]) => ({
+        sessionId: 'images', requestId: `send-${++attempt}`, content: 'compare', backendType: 'native_agent',
+        userTurn: { version: 1, messageId: `u-${attempt}`, displayContent: 'compare', attachments },
+      })
+      const enqueue = (send: ReturnType<typeof request>) => handler(CHAT_TURN_CONTROL_CHANNEL)(trusted.event,
+        { type: 'enqueue', mode: 'queue', sessionId: 'images', send })
+      for (const pair of [[drawing, logo], [logo, drawing], [withTrailer, image('plain.jpg', 'image/jpeg', jpeg)]]) {
+        await expect(enqueue(request(pair))).resolves.toMatchObject({ ok: true })
+        expect(control.read('images').queue.at(-1)?.send.userTurn.attachments).toEqual(pair)
+      }
+      const file = { type: 'file', name: 'info.txt', content: 'YQ==' }
+      for (const [bad, reason] of [
+        [image('cut.jpg', 'image/jpeg', jpeg.subarray(0, -2)), '截断'],
+        [image('cut.png', 'image/png', png.subarray(0, -12)), '截断'],
+        [image('mismatch.jpg', 'image/jpeg', png), '格式与文件内容不符'],
+      ] as const) {
+        for (const [index, batch] of [[2, [drawing, file, bad]], [0, [bad, file, drawing]]] as const) {
+          const send = request([...batch])
+          const expected = expect.stringContaining(`「${bad.name}」`)
+          const rejected = await enqueue(send)
+          expect(rejected).toMatchObject({ ok: false, imageAttachmentIndex: index, error: expected })
+          expect(rejected).toMatchObject({ error: expect.stringContaining(reason) })
+          await expect(handler('chat:send')(trusted.event, send)).resolves.toMatchObject({ ok: false, errorCode: 'chat_user_turn_image_invalid', errorMessage: expected })
+          expect(() => normalizeQueuedChatSendRequest(send)).toThrow(bad.name)
+        }
+      }
+      const invalidPixels = Buffer.concat([Buffer.from(invalidViewImageFixtures[0].base64, 'base64'), Buffer.from('tail')])
+      const damaged = request([logo, image('damaged.png', 'image/png', invalidPixels)])
+      await expect(enqueue(damaged)).resolves.toMatchObject({
+        ok: false, imageAttachmentIndex: 1, error: expect.stringMatching(/damaged\.png.*无法解码/u),
+      })
+      await expect(handler('chat:send')(trusted.event, damaged)).resolves.toMatchObject({
+        ok: false, errorCode: 'chat_user_turn_image_invalid', errorMessage: expect.stringMatching(/damaged\.png.*无法解码/u),
+      })
+      expect(control.read('images').queue).toHaveLength(3)
+      expect(harness.beginChatSend).not.toHaveBeenCalled()
+    } finally { control.shutdown(); database.close() }
+  })
+
   it('normalizes new user turns, builds Main quote framing, and awaits interactive admission', async () => {
     await expect(handler('chat:send')(trusted.event, {
       sessionId: 'session-1',
@@ -549,6 +614,47 @@ describe('voice-session-agent-bridge', () => {
     expect(startup).toContain('[SESSION_CONTEXT')
     expect(startup).toContain('User: 帮我看一下重试模块')
     expect(startup).toContain('Assistant: 重试模块位于 `retry.ts`，目前最大退避是 5 秒。')
+
+    expect(extractVoiceBroadcastSummary('已切到群聊窗口。')).toBe('已切到群聊窗口。')
+    const decoupled = extractVoiceBroadcastSummary(
+      '第 1 条已发出，第 2 条提及候选失效已停下。\n\n第 2~10 条未发送，输入框临时草稿已清空，排查原因为 `@神山飞羽真` 浮层未命中候选。',
+    )
+    expect(decoupled).toContain('第 1 条已发出，第 2 条提及候选失效已停下。')
+    expect(decoupled).toContain('[详细说明已留存聊天窗，无需口播]')
+    expect(decoupled).not.toContain('临时草稿已清空')
+  })
+
+  it('closes a silent peer when the workbench never confirms session.started', async () => {
+    mkdirSync(ARTIFACT_ROOT, { recursive: true })
+    const dir = mkdtempSync(path.join(ARTIFACT_ROOT, 'voice-watch-'))
+    harness.isolatedStorageDir = dir
+    const { executeLiveWatch, installWatchTransport, watchMedia } = await import('../../services/voice/live-watch')
+    const { livePerception } = await import('../../services/voice/live-perception-coordinator')
+    const { LiveVoiceSessionManager } = await import('../../services/voice/live-voice-session-service')
+    const open = vi.spyOn(LiveVoiceSessionManager.prototype, 'startSession')
+      .mockResolvedValue({ ok: true, callId: 'pending-rtc', provider: 'openai' })
+    const deliver = vi.fn()
+    const detach = installWatchTransport(deliver)
+    try {
+      initDatabase()
+      const { id } = createMainOwnedSession({ title: '观察测试', provisional: false })
+      vi.useFakeTimers()
+      const task = executeLiveWatch(id, { action: 'start', tab_id: 'tab', condition: '完成' }, undefined, async () => {})
+      await vi.advanceTimersByTimeAsync(0)
+      expect(deliver).toHaveBeenCalledWith({ type: 'open', id: 'pending-rtc' })
+      await expect(watchMedia({ type: 'failed', callId: 'stale' })).rejects.toThrow('watch_media_invalid')
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(await task).toMatchObject({ ok: false, error: '实时观察通道建连超时' })
+      expect(deliver).toHaveBeenLastCalledWith({ type: 'close', id: 'pending-rtc' })
+      expect(livePerception.snapshot().watch).toBeNull()
+    } finally {
+      vi.useRealTimers()
+      livePerception.stopWatch()
+      detach()
+      open.mockRestore()
+      await closeDatabase()
+      if (path.dirname(dir) === ARTIFACT_ROOT) await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('delegates idle tasks as started, steers active tasks, cancels session turns, and forwards completion/approval/question updates', async () => {
@@ -566,7 +672,7 @@ describe('voice-session-agent-bridge', () => {
       let sessionBusy = false
       const admittedMessageIds = new Set<string>()
       const dispatchedSends: unknown[] = []
-      installChatTurnControlService({
+      const turnControl = installChatTurnControlService({
         store: new ChatTurnControlStore(getDb),
         isBusy: () => sessionBusy,
         assertSession: () => {},
@@ -589,15 +695,27 @@ describe('voice-session-agent-bridge', () => {
 
       const bridge = createHostLiveVoiceSessionAgentBridge()
 
+      const { livePerception } = await import('../../services/voice/live-perception-coordinator')
+      const { checkpointVoiceTranscript } = await import('../../services/voice/live-voice-history')
+      const { callId } = await livePerception.start({ sessionId, rootSessionId: sessionId, actorKind: 'chat', actorLabel: 'chat' },
+        false, async id => ({ ok: true, callId: id }), async () => true)
+      if (!callId) throw new Error('call lease unavailable')
+      livePerception.authorizeSource(callId, { sourceKind: 'window', windowId: 'hwnd:0x77', title: 'Editor' })
+      const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='
+      expect(livePerception.tap({ callId, frame: { sourceKind: 'window', capturedAt: Date.now(), width: 1, height: 1,
+        data, mimeType: 'image/png', windowId: 'hwnd:0xdead' } })).toBe(true)
+      const spoken = { callId, turnIndex: 1, userText: '只看测试窗口', assistantText: '看到了' }
+      checkpointVoiceTranscript(sessionId, { type: 'turn_sealed', ...spoken })
+      checkpointVoiceTranscript(sessionId, { type: 'turn_sealed', ...spoken })
       const first = await bridge.delegateTask({
-        sessionId,
+        sessionId, callId,
         request: '请为语音模块补充集成测试',
         routeHint: {
           apiProvider: 'anthropic',
           model: 'claude-sonnet-4-6',
           modelLabel: 'Claude Sonnet 4.6',
           providerLabel: 'Anthropic API',
-          thinkingTier: 'high',
+          thinkingTier: 'high', speedTier: 'fast',
         },
       })
       expect(first.ok).toBe(true)
@@ -607,19 +725,184 @@ describe('voice-session-agent-bridge', () => {
         sessionId,
         apiProvider: 'anthropic',
         model: 'claude-sonnet-4-6',
-        thinkingTier: 'high',
+        thinkingTier: 'high', speedTier: 'fast',
         content: '请为语音模块补充集成测试',
-        userTurn: { displayContent: '请为语音模块补充集成测试' },
+        userTurn: { displayContent: '请为语音模块补充集成测试', attachments: [{ type: 'image', content: data }] },
       })
 
-      const { voiceDelegationForInput } = await import('../../services/voice/voice-delegated-turn')
+      const { registerVoiceDelegation, voiceDelegationContext, voiceDelegationForInput } = await import('../../services/voice/voice-delegated-turn')
       const send = dispatchedSends[0] as { userTurn: { messageId: string } }
-      expect(voiceDelegationForInput(sessionId, send.userTurn.messageId)).toMatchObject({
+      const delegatedMeta = voiceDelegationForInput(sessionId, send.userTurn.messageId)
+      expect(delegatedMeta).toMatchObject({
         schemaVersion: 1, internal: true, spokenRequest: '请为语音模块补充集成测试',
       })
+      const mainChatVoiceCtx = voiceDelegationContext(delegatedMeta, sessionId, send.userTurn.messageId)
+      expect(mainChatVoiceCtx).toContain('hwnd:0x77')
+      expect(mainChatVoiceCtx).toContain('live.png')
+      expect(mainChatVoiceCtx).toContain('根据用户委托判断执行边界')
+      expect(mainChatVoiceCtx).toContain('只看测试窗口')
+      const boundary: import('@hongbaoshu/harness-core').HarnessSteeringBoundary = {
+        sessionId, turnId: 'active', signal: new AbortController().signal,
+        session: { id: sessionId, schemaVersion: 1, revision: 1, createdAt: 1, updatedAt: 1, contextCheckpoints: [],
+          turns: [{ id: 'active', status: 'running', startedAt: 1, inputMessageId: 'original', outputMessageIds: [] }], messages: [{
+          id: 'original', createdAt: 1, role: 'user', metadata: { hbsVoiceDelegatedTurnV1: { ...delegatedMeta! } },
+          content: [{ type: 'text', text: mainChatVoiceCtx! }],
+        }] },
+      }
+      const subsequent = voiceDelegationContext(delegatedMeta, sessionId, 'new', boundary)
+      expect(subsequent).not.toContain('只看测试窗口')
+      expect(subsequent).toContain('hwnd:0x77')
+      const active = boundary.session.turns[0]!
+      const after = (status: 'completed' | 'failed' | 'cancelled') => voiceDelegationContext(delegatedMeta, sessionId, 'next', {
+        ...boundary, session: { ...boundary.session, turns: [
+          { ...active, id: 'earlier', status, inputMessageId: 'first', steeringMessageIds: ['original'] },
+          { ...active, inputMessageId: 'later' },
+        ] },
+      })
+      expect(after('completed')).not.toContain('只看测试窗口')
+      expect(after('failed')).toContain('只看测试窗口')
+      expect(after('cancelled')).toContain('只看测试窗口')
+      expect(voiceDelegationContext(delegatedMeta, sessionId, 'new', { ...boundary, turnId: 'other' })).toContain('只看测试窗口')
+      expect(voiceDelegationContext(undefined)).toBeUndefined()
+      expect(voiceDelegationContext(undefined, 'other')).toBeUndefined()
+      const origin = { schemaVersion: 1, internal: true } as const
+      expect(voiceDelegationContext(origin)).toContain('简短回应并继续调用下一步工具')
+      for (const continuous of [true, false]) {
+        expect(voiceDelegationContext({ ...origin, continuous })).toBe(voiceDelegationContext(origin))
+      }
+      expect(voiceDelegationContext({ ...origin, deliverToChat: true })).toContain('空行后给出完整交付正文')
+      registerVoiceDelegation(sessionId, 'voice-user-ongoing', '请接着往下走', callId)
+      const ongoing = voiceDelegationForInput(sessionId, 'voice-user-ongoing')
+      expect(ongoing).not.toHaveProperty('continuous')
+      const guidance = voiceDelegationContext(ongoing, sessionId)
+      expect(guidance).toContain('同一轮连续调用工具推进')
+      expect(guidance).toContain('USER_INTERRUPTED')
+      expect(guidance).not.toContain('用一句话给出结论')
+      await bridge.delegateTask({ callId, sessionId, request: '点击确定按钮', routeHint: { thinkingTier: 'mid' } })
+      await vi.waitFor(() => expect(dispatchedSends[1]).toMatchObject({ thinkingTier: 'mid' }))
+      const { saveModalitySettings } = await import('../../services/config/config-store')
+      expect(saveModalitySettings({ voice: { live: { videoSharePolicy: 'always_allow' } } }).voice?.live?.voiceAutoStartVideo).toBe(false)
+      expect(saveModalitySettings({ voice: { live: { voiceAutoStartVideo: true } } }).voice?.live?.voiceAutoStartVideo).toBe(true)
+      expect(() => saveModalitySettings({ voice: { live: { voiceAutoStartVideo: 'true' } } })).toThrow()
+      saveModalitySettings({ voice: { live: { voiceAutoStartVideo: false, videoSharePolicy: 'ask_per_call' } } })
+      const { localCallIntent } = await import('../../services/voice/live-call-intent')
+      expect(localCallIntent('把游戏声音给关掉')).toBe('mute')
+      expect(localCallIntent('把画面伴音给打开')).toBe('unmute')
+      const setInteractionMode = (mode: 'inherit' | 'adaptive_high' | 'low') => {
+        saveModalitySettings({ voice: { live: { interactionReasoningMode: mode } } })
+      }
+      setInteractionMode('adaptive_high')
+      await bridge.delegateTask({ callId, sessionId, request: '点击菜单按钮', routeHint: { thinkingTier: 'mid' } })
+      await vi.waitFor(() => expect(dispatchedSends[2]).toMatchObject({ thinkingTier: 'mid' }))
+      await bridge.delegateTask({
+        callId, sessionId, request: '请分析当前状态',
+        routeHint: { apiProvider: 'openai', model: 'gpt-5', thinkingTier: 'high' },
+      })
+      await vi.waitFor(() => expect(dispatchedSends[3]).toMatchObject({ thinkingTier: 'low' }))
+      await bridge.delegateTask({
+        callId, sessionId, request: '点击确认按钮',
+        routeHint: { apiProvider: 'anthropic', model: 'claude-sonnet-4-6', thinkingTier: 'high' },
+      })
+      await vi.waitFor(() => expect(dispatchedSends[4]).toMatchObject({ thinkingTier: 'mid' }))
+      setInteractionMode('low')
+      await bridge.delegateTask({ callId, sessionId, request: '点击取消按钮', routeHint: { thinkingTier: 'mid' } })
+      await vi.waitFor(() => expect(dispatchedSends[5]).toMatchObject({ thinkingTier: 'low' }))
+      await bridge.delegateTask({ callId, sessionId, request: '把结果给我', deliverToChat: true, routeHint: { thinkingTier: 'high' } })
+      await vi.waitFor(() => expect(dispatchedSends[6]).toMatchObject({ thinkingTier: 'high' }))
+      setInteractionMode('inherit')
+      expect(mainChatVoiceCtx).not.toContain('hwnd:0xdead')
+      expect(mainChatVoiceCtx?.match(/只看测试窗口/gu)).toHaveLength(1)
+      expect(voiceDelegationContext(undefined, sessionId)).toContain('看到了')
+      checkpointVoiceTranscript(sessionId, { type: 'turn_persisted', sessionId, ...spoken })
+      expect(voiceDelegationContext(undefined, sessionId)).not.toContain('看到了')
+      const { executeLiveWatch } = await import('../../services/voice/live-watch')
+      const { revokeMainSessionRuntimeAuthority } = await import('../../services/persistence/session-runtime-authority-lifecycle')
+      livePerception.tap({ callId, frame: null })
+      const monitorId = 'monitor:primary'
+      const owner = livePerception.snapshot().call!.owner
+      livePerception.authorizeSource(callId, { sourceKind: 'screen', monitorId })
+      livePerception.tap({ callId, frame: { sourceKind: 'screen', width: 1, height: 1, capturedAt: Date.now(), mimeType: 'image/png', data } })
+      const windowId = 'hwnd:0x77'
+      const target = { sourceKind: 'window' as const, windowId }
+      const visible = { windowId, title: 'Editor', visibleMonitorId: monitorId, exeName: null, className: null, elevated: false }
+      expect(livePerception.covers(owner, target, visible)).toBe(true)
+      expect(livePerception.covers(owner, target, { ...visible, isHostWorkbench: true })).toBe(false)
+      expect(livePerception.covers(owner, target, { ...visible, visibleMonitorId: 'monitor:1920,0' })).toBe(false)
+      expect(livePerception.covers({ ...owner, rootSessionId: 'elsewhere' }, target, visible)).toBe(false)
+      const { getComputerUseService } = await import('../../services/computer-use/computer-use-service')
+      const cache = vi.spyOn(getComputerUseService(), 'getCachedWindow').mockReturnValue(visible)
+      try {
+        const start = () => executeLiveWatch(sessionId, { action: 'start', window_id: windowId, condition: '标题出现' }, undefined, async () => {})
+        const interrupted = start()
+        await vi.waitFor(() => expect(livePerception.snapshot().watch).toMatchObject({ reusedCallId: callId, targetTitle: 'Editor' }))
+        sessionBusy = true
+        const queued = await bridge.delegateTask({ callId, sessionId, delivery: 'queue', request: '稍后汇总结果' })
+        expect(queued.delivery).toBe('queued')
+        const deferred = turnControl.read(sessionId).queue.find(row => row.id === queued.requestId)
+        expect(deferred?.send.userTurn.attachments).toMatchObject([{ type: 'image', content: data }])
+        const delayedId = deferred!.send.userTurn.messageId
+        const delayed = voiceDelegationContext(voiceDelegationForInput(sessionId, delayedId), sessionId, delayedId)
+        expect(delayed).toContain('操作前核对当前目标')
+        expect(delayed).not.toContain('首步直接用 act')
+        expect(livePerception.snapshot().watch).toBeTruthy()
+        sessionBusy = false
+        await bridge.delegateTask({ callId, sessionId, request: '按空格跳过片头' })
+        expect(await interrupted).toMatchObject({ ok: true, data: { status: 'stopped', summary: expect.stringContaining('新') } })
+        const failing = start()
+        await vi.waitFor(() => expect(livePerception.snapshot().watch).toBeTruthy())
+        livePerception.stopWatch('failed', '观察连接失败')
+        const failed = await failing
+        expect(failed).toMatchObject({ ok: false, error: '观察连接失败' })
+        expect(failed).not.toHaveProperty('frame')
+      } finally { cache.mockRestore() }
+      const tab = { sourceKind: 'tab' as const, tabId: 'tab-1', title: 'Build' }
+      livePerception.authorizeSource(callId, tab)
+      livePerception.tap({ callId, frame: { ...tab, data, mimeType: 'image/png', width: 1, height: 1, capturedAt: Date.now() } })
+      expect(voiceDelegationContext(delegatedMeta, sessionId, send.userTurn.messageId)).not.toContain('live.png')
+      const watchInput = { action: 'start', tab_id: 'tab-1', condition: '测试结束', wait: false }
+      const watch = await executeLiveWatch(sessionId, watchInput, undefined, async () => {})
+      expect(watch.ok).toBe(true)
+      expect(livePerception.snapshot().watch?.reusedCallId).toBe(callId)
+      expect(livePerception.hit(String(watch.data.watch_id), '旧观察事件', 'other')).toBe(false)
+      const beforeWatchSends = dispatchedSends.length
+      expect(livePerception.hit(String(watch.data.watch_id), '测试结束', callId)).toBe(true)
+      await vi.waitFor(() => expect(dispatchedSends).toHaveLength(beforeWatchSends + 1))
+      expect(dispatchedSends.at(-1)).toMatchObject({ content: expect.stringContaining('测试结束'), userTurn: { attachments: [{ content: data }] } })
+      const other = { sessionId: 'other', rootSessionId: 'other', actorKind: 'plugin' as const, actorLabel: 'plugin' }
+      const lease = livePerception.beginWatch(other, tab, '完成')
+      if (!lease.ok) throw new Error('missing independent watch')
+      expect(lease.projection.reusedCallId).toBeUndefined()
+      expect(livePerception.beginWatch({ ...other, sessionId: 'third' }, tab, '新事件')).toMatchObject({
+        ok: false, reasonCode: 'live_watch_lease_busy', activeOwner: other,
+      })
+      revokeMainSessionRuntimeAuthority('other', 'session_deleted')
+      expect(lease.signal.aborted).toBe(true)
+      expect(livePerception.snapshot()).toMatchObject({ watch: null, call: { callId } })
+      const waiting = executeLiveWatch(sessionId, { ...watchInput, wait: true }, undefined, async () => {})
+      await vi.waitFor(() => expect(livePerception.snapshot().watch).toBeTruthy())
+      expect(livePerception.hit(livePerception.snapshot().watch!.watchId, '编译通过', callId)).toBe(true)
+      expect(await waiting).toMatchObject({ frame: { data }, data: { status: 'triggered', summary: '编译通过' } })
+      await bridge.cancelTask({ sessionId, callId })
+      expect(harness.handleChatStop).toHaveBeenCalledWith(sessionId, { originLiveCallId: callId })
+      revokeMainSessionRuntimeAuthority(sessionId, 'chat_generation_stopped', { originLiveCallId: callId })
+      expect(livePerception.snapshot().call?.callId).toBe(callId)
+      revokeMainSessionRuntimeAuthority(sessionId, 'chat_generation_stopped')
+      expect(livePerception.snapshot().call).toBeNull()
+      expect(livePerception.latest(sessionId)).toBeUndefined()
+      expect(mainChatVoiceCtx).toContain('根据用户委托判断执行边界')
+      expect(mainChatVoiceCtx).not.toContain('仅展示交付附件与工程交接卡')
 
       sessionBusy = true
-      const second = await bridge.delegateTask({ sessionId, request: '顺便把超时边界也测一下' })
+      const second = await bridge.delegateTask({ sessionId, callId, request: '顺便把超时边界也测一下' })
+      expect(await bridge.delegateTask({ sessionId, callId, request: '  顺便把超时边界也测一下 ' }))
+        .toMatchObject({ ok: true, delivery: 'already_in_progress' })
+      turnControl.act({ type: 'pause', sessionId, expectedRevision: turnControl.read(sessionId).revision })
+      const queued = await bridge.delegateTask({ sessionId, callId, request: '之后再生成文档', delivery: 'queue' })
+      expect(queued.delivery).toBe('queued')
+      const item = turnControl.read(sessionId).queue.find(row => row.id === queued.requestId)
+      expect(item).toMatchObject({ mode: 'queue', status: 'queued' })
+      expect(item?.force).not.toBe(true)
+      expect(mainChatVoiceCtx).toContain('完成操作后调用 end_voice_call')
       expect(second.ok).toBe(true)
       expect(second.delivery).toBe('steered')
 
@@ -630,6 +913,12 @@ describe('voice-session-agent-bridge', () => {
       expect(leaseAttempt.ok).toBe(true)
       expect(receivedUpdates.some((u) => u.status === 'working' && !u.triggerVoiceResponse)).toBe(true)
       if (leaseAttempt.ok) leaseAttempt.lease.release()
+      const prior = tryAcquireMainSessionOperation({ sessionId, owner: 'chat_dispatch', inputMessageId: 'voice-user-ongoing' })
+      expect(receivedUpdates.at(-1)).toMatchObject({ status: 'working', callId })
+      expect(bridge.getInitialTaskStatus!(sessionId, 'different-call')).toBe('idle')
+      expect(bridge.getInitialTaskStatus!(sessionId, callId)).toBe('working')
+      if (prior.ok) prior.lease.release()
+      expect(receivedUpdates.at(-1)).toMatchObject({ kind: 'cancelled', callId })
 
       const fakeWin = {
         isDestroyed: () => false,
@@ -672,10 +961,28 @@ describe('voice-session-agent-bridge', () => {
       publishWorkbenchAttention({ window: fakeWin, kind: 'completed', sessionId, id: 'turn-done-1' })
       const completedUpdate = receivedUpdates.find((u) => u.kind === 'completed')
       expect(completedUpdate?.status).toBe('completed')
-      expect(completedUpdate?.summary).toContain('已完成双层智能体桥接并验证全部单测通过。')
+      expect(completedUpdate?.summary).toBe('当前会话中的任务已经执行完成。')
 
       expect(bridge.readStartupContext!(sessionId)).toContain('已完成双层智能体桥接并验证全部单测通过。')
       const db = getDb()
+      const report = '已读取维基。\n\n' + '页面内容。'.repeat(60) + 'Alpha 系列原型'
+      db.prepare("INSERT INTO messages(id,session_id,role,content,timestamp,history_sequence,metadata) VALUES(?,?,'assistant',?,5,(SELECT MAX(history_sequence)+1 FROM messages WHERE session_id=?),?)")
+        .run('wiki-result', sessionId, report, sessionId, JSON.stringify({
+          harnessCoreMessageV1: { metadata: { hbsVoiceDelegatedTurnV1: { schemaVersion: 1, internal: true, callId: 'live-wiki' } } },
+        }))
+      publishWorkbenchAttention({ window: fakeWin, kind: 'completed', sessionId, id: 'wiki', assistantMessageId: 'wiki-result' })
+      expect(receivedUpdates.at(-1)).toMatchObject({ summary: expect.stringContaining('已读取维基'),
+        reference: { callId: 'live-wiki', text: report } })
+      expect(receivedUpdates.at(-1)?.summary).not.toContain('Alpha')
+      publishWorkbenchAttention({ window: fakeWin, kind: 'completed', sessionId, id: 'missing', assistantMessageId: 'missing' })
+      expect(receivedUpdates.at(-1)?.reference).toBeUndefined()
+      expect(receivedUpdates.at(-1)?.summary).not.toContain('维基')
+      db.prepare("UPDATE messages SET content=? WHERE session_id=? AND id='wiki-result'").run('已完成', sessionId)
+      for (const kind of ['completed', 'failed', 'incomplete'] as const) {
+        publishWorkbenchAttention({ window: fakeWin, kind, sessionId, id: 'short-' + kind, assistantMessageId: 'wiki-result' })
+        expect(receivedUpdates.at(-1)).toMatchObject({ kind, summary: '已完成', callId: 'live-wiki' })
+        expect(receivedUpdates.at(-1)?.reference).toBeUndefined()
+      }
       const put = db.prepare("INSERT INTO messages(id,session_id,role,content,timestamp,history_sequence,metadata) VALUES(?,?,'user',?,?,?,?)")
       const sequence = Number(db.prepare('SELECT MAX(history_sequence) FROM messages WHERE session_id=?').pluck().get(sessionId))
       put.run('delegated', sessionId, '内部指令', 10, sequence + 1, JSON.stringify({

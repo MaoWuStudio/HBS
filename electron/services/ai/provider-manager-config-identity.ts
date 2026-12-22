@@ -109,6 +109,7 @@ export function resolveProviderRuntimeConfigIdentity(
         })(),
         ...(config.protocolAdapterId ? { protocolAdapterId: config.protocolAdapterId } : {}),
         ...promptCacheIdentity(projectPromptCacheSettings(provider, config)),
+        ...(provider === 'anthropic' && config.anthropicThinkingTitles ? { anthropicThinkingTitles: true } : {}),
         ...(config.requestMode === undefined ? {} : { requestMode: config.requestMode }),
         ...(config.store === undefined ? {} : { store: config.store }),
         maxTokens: config.maxTokens ?? null,

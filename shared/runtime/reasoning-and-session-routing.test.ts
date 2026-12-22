@@ -376,6 +376,8 @@ describe('reasoning runtime capability and tier resolution', () => {
   describe('Anthropic off intent and effort tiers', () => {
     it.each([
       ['claude-opus-5-5', 'unsupported'],
+      ['claude-opus-5-6', 'unsupported'],
+      ['claude-sonnet-5-6', 'unsupported'],
       ['claude-mythos-preview', 'unsupported'],
       ['claude-sonnet-5-5', 'between_tools'],
       ['claude-sonnet-4-6', 'disabled'],

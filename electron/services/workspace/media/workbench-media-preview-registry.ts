@@ -39,7 +39,26 @@ export type OpenedWorkbenchMediaPreview = Readonly<{
   displayName?: string
 }>
 
-const previews = new Map<string, PreviewEntry>()
+type MemoryPreview = { readonly read: () => Buffer | undefined; readonly expiresAt: number; readonly mimeType: string }
+const previews = new Map<string, PreviewEntry | MemoryPreview>()
+
+export function issueMemoryMediaPreviewUrl(mimeType: string, read: MemoryPreview['read']) {
+  const now = Date.now()
+  prune(now)
+  const token = randomUUID()
+  previews.set(token, { read, mimeType, expiresAt: now + PREVIEW_TOKEN_TTL_MS })
+  return createWorkbenchMediaUrl(token)
+}
+
+export function resolveMemoryMediaPreview(url: string) {
+  const token = parseWorkbenchMediaUrl(url)
+  if (!token) return
+  const entry = previews.get(token)
+  if (!entry || !('read' in entry)) return
+  const bytes = entry.expiresAt > Date.now() ? entry.read() : undefined
+  if (bytes) return { bytes, byteLength: bytes.byteLength, mimeType: entry.mimeType, displayName: undefined }
+  previews.delete(token)
+}
 
 function normalizePathForComparison(value: string) {
   const normalized = path.resolve(value)
@@ -144,6 +163,7 @@ export async function openIssuedWorkbenchMediaPreview(
     previews.delete(token)
     return null
   }
+  if ('read' in entry) return null
   // The optional filename is presentation only; the opaque token still owns access.
   if (entry.displayName && new URL(requestUrl).pathname !== new URL(createWorkbenchMediaUrl(token, entry.displayName)).pathname) return null
 

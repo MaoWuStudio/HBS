@@ -535,6 +535,7 @@ describe('useAppUpdates & ActivityBarTemplate update projection', () => {
           currentVersion: '0.1.0',
           status: 'downloading',
           availableVersion: '2.4.0',
+          transfer: 'differential',
           progress: {
             percent: 62,
             transferredBytes: 62,
@@ -575,6 +576,7 @@ describe('useAppUpdates & ActivityBarTemplate update projection', () => {
     })
     expect(updateBtn?.getAttribute('aria-expanded')).toBe('true')
     expect(container.textContent).toContain('正在下载 2.4.0')
+    expect(container.textContent).toContain('增量下载 · 62 B / 100 B')
     expect(container.textContent).not.toContain('后台下载，不影响当前会话')
     const progressBar = container.querySelector('[role="progressbar"]')
     expect(progressBar?.getAttribute('aria-valuenow')).toBe('62')
@@ -589,6 +591,18 @@ describe('useAppUpdates & ActivityBarTemplate update projection', () => {
     })
     expect(container.querySelector('[role="progressbar"]')).toBeNull()
     expect(updateBtn?.getAttribute('aria-label')).toBe('正在下载 2.4.0')
+
+    await act(async () => {
+      pushState?.({
+        currentVersion: '0.1.0', availableVersion: '2.4.0', status: 'downloading', preparing: true, transfer: 'fallback',
+        progress: { percent: 100, transferredBytes: 100, totalBytes: 100, bytesPerSecond: 0 },
+      })
+    })
+    expect(container.textContent).toContain('正在准备更新…')
+    expect(container.textContent).toContain('增量不可用，已转为完整下载 · 100 B')
+    expect(useWorkbenchStore.getState().toasts.at(-1)?.message).toBe('增量不可用，已转为完整下载')
+    expect(container.textContent).not.toContain('重启并更新')
+    expect(container.querySelector('[role="progressbar"]')).toBeNull()
 
     await act(async () => {
       pushState?.({

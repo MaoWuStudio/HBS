@@ -139,6 +139,7 @@ const AGENT_TOOL_CAPABILITY_MAP: Record<AgentToolName, string[]> = {
     'task_output',
   ],
   场景工具: [
+    'live_watch',
     'runtime.list_domains',
     'runtime.get_status',
   ],

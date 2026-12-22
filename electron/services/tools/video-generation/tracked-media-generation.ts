@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import type { ResolvedToolExecutionPath, ToolExecutionContext } from '@shared/tools/toolExecutionContext'
-import { inferPreviewMimeTypeFromPath } from '@shared/workspace/mediaPreview'
+import { videoInputKind, videoInputMime } from './video-inputs'
 import type { ChatArtifactDeliveryResult } from '@shared/chat/chatArtifactDelivery'
 import { loadConfig, type AppConfig } from '../../config/config-store'
 import { validateKnownMediaBytes } from '../../extensions/extension-plugin-service-bridge'
@@ -37,13 +37,13 @@ interface Generation {
     config: AppConfig, fetchImpl: typeof fetch, beforeSubmit: (() => void) | undefined, hooks: GenerationHooks): Promise<ChatArtifactDeliveryResult>
 }
 
-/** Use a separate read lease for managed images, never the output directory's write authority. */
-async function snapshotReferenceImage(
-  filename: string, context: ToolExecutionContext, authority: WorkspaceFilesystemAuthorityPort,
+/** Use a separate read lease for managed media, never the output directory's write authority. */
+async function snapshotReference(
+  role: string, filename: string, context: ToolExecutionContext, authority: WorkspaceFilesystemAuthorityPort,
   sessionId: string, config: AppConfig, signal: AbortSignal,
 ) {
-  const mime = inferPreviewMimeTypeFromPath(filename)
-  if (!['image/jpeg','image/png','image/webp'].includes(mime)) throw new Error('请选择 PNG、JPEG 或 WebP 参考图。')
+  const mime = videoInputMime(role, filename)
+  const kind = videoInputKind(role)
   const capture = (readContext: ToolExecutionContext, source: ResolvedToolExecutionPath) => ({
     context: readContext, source, identity: authority.captureHostReadableFileIdentity({ context: readContext, target: source }),
   })
@@ -58,11 +58,13 @@ async function snapshotReferenceImage(
       const eligible = path.isAbsolute(filename)
         ? error instanceof Error && error.message === 'workspace_path_outside_registered_root'
         : (error as NodeJS.ErrnoException | null)?.code === 'ENOENT'
-      if (!eligible) throw error
-      lease = tryIssueManagedGeneratedImageReadLease({ requestedPath: filename, sessionId, config })
+      if (!eligible || kind === 'audio') throw error
+      lease = tryIssueManagedGeneratedImageReadLease({
+        requestedPath: filename, sessionId, config, mediaDirectory: kind === 'video' ? 'generated-videos' : 'generated-images',
+      })
       if (!lease) throw error
       pinned = capture(lease.context, lease.target)
-      if (pinned.identity.linkCount !== '1') throw new Error('自管参考图存在其他硬链接。')
+      if (pinned.identity.linkCount !== '1') throw new Error('自管参考素材存在其他硬链接。')
     }
     const { context: readContext, source, identity } = pinned
     validateKnownMediaBytes(authority.readHostReadableFile({
@@ -114,7 +116,7 @@ export async function generateTrackedMedia(
     for (const [key, filename] of Object.entries(spec.inputs)) {
       if (filename === undefined) continue
       if (typeof filename !== 'string') throw new Error('无效的参考图。')
-      const snapshot = await snapshotReferenceImage(filename, context, authority, sessionId, config, signal)
+      const snapshot = await snapshotReference(key, filename, context, authority, sessionId, config, signal)
       snapshots.push(snapshot)
       files[key] = snapshot.absolutePath
     }
@@ -125,7 +127,7 @@ export async function generateTrackedMedia(
     const transfer = Object.keys(files).length ? options.imageTransfer?.() : undefined
     const describe = async (fresh: boolean) => Promise.all(Object.entries(files).map(async ([key, pinned]) => {
       const name = String(spec.inputs[key])
-      const capture = fresh ? await snapshotReferenceImage(name, context, authority, sessionId, config, signal) : undefined
+      const capture = fresh ? await snapshotReference(key, name, context, authority, sessionId, config, signal) : undefined
       try { return { name, digest: await digestFile(capture?.absolutePath ?? pinned, signal) } }
       finally { capture?.dispose() }
     }))

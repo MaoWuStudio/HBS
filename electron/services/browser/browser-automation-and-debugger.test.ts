@@ -105,6 +105,24 @@ describe('BrowserTabAutomation approval, targeting and diagnostics', () => {
     expect(browser.click).not.toHaveBeenCalled()
   })
 
+  it('pins the unique visible click candidate once and still rejects replacement during approval', async () => {
+    const element = { evaluate: browser.evaluate, dispose: browser.dispose, click: browser.click }
+    const locator = {
+      count: vi.fn(), elementHandle: vi.fn(), elementHandles: vi.fn(async () => [element]),
+      evaluate: vi.fn(async () => browser.sameElement),
+    }
+    browser.customPage = { locator: () => locator }
+    const result = await automation().run(action, () => {}, undefined, undefined, async () => {
+      browser.sameElement = false
+    })
+    expect(locator.elementHandles).toHaveBeenCalledOnce()
+    expect(locator.elementHandle).not.toHaveBeenCalled()
+    expect(locator.count).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ outcome: 'not-started', reasonCode: 'browser_action_target_changed' })
+    expect(browser.click).not.toHaveBeenCalled()
+    expect(element.dispose).toHaveBeenCalledOnce()
+  })
+
   it.each(['label', 'semantics', 'identity', 'dialog'] as const)('rejects a changed %s after approval without acting', async kind => {
     const review = gate()
     if (kind === 'dialog') browser.identity = {}
@@ -675,11 +693,12 @@ describe('per-tab debugger ownership, TabTransport and pointer overlay', () => {
     const initialConfig = resolveControlOverlayConfig({ enabled: true, lockInput: true, shieldStyle: 'warm-veil', overlayPreset: 'hbs-aurora' })
     const overlay = new BrowserPointerOverlay(fakeDebugger as unknown as ConstructorParameters<typeof BrowserPointerOverlay>[0], () => true, initialConfig, false)
 
-    await overlay.show({ x: 120, y: 180, action: 'click', sequence: 1, documentRevision: 1 }, false, 1_500)
+    await overlay.show({ x: 120, y: 180, action: 'click', sequence: 1, documentRevision: 1 }, 1_500)
     expect(evaluatedExpressions.length).toBe(1)
     expect(evaluatedExpressions[0]).not.toMatch(/innerHTML|insertAdjacentHTML/)
     expect(evaluatedExpressions[0]).toContain('"shieldStyle":"warm-veil"')
     expect(evaluatedExpressions[0]).toContain('"grantAgentWindowMs":1500')
+    expect(evaluatedExpressions[0]).not.toContain('requestAnimationFrame(() => requestAnimationFrame(')
 
     await overlay.notifyBlockedInput()
     expect(evaluatedExpressions.at(-1)).toContain('"kind":"hint"')

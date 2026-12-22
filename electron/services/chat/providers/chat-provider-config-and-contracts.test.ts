@@ -626,6 +626,29 @@ describe('Main reasoning runtime config and speed tier binding', () => {
     })
   })
 
+  it.each([
+    { provider: 'openai', model: 'gpt-6.2-sol', route: 'responses' },
+    { provider: 'openai', model: 'gpt-6.2-sol', route: 'chat_completions', openaiProtocol: 'chat_completions' as const },
+    { provider: 'openai-codex', model: 'gpt-6.2-sol', route: 'subscription' },
+    { provider: 'anthropic', model: 'claude-opus-5-5', route: 'anthropic_api' },
+    { provider: 'google', model: 'gemini-4-hydrogen', route: 'google_ai_studio' },
+    { provider: 'google-vertex', model: 'google/gemini-4-hydrogen', route: 'google_vertex', baseUrl: googleVertexBaseUrl('hbs-project', 'global') },
+  ])('binds voice, watch, scheduled, child and resumed delivery to the actual $route speed', config => {
+    const { model, route } = config
+    const previous = { lastChatSpeedSelection: { route, model, tier: 'fast' } }
+    const voice = { model, userMessageId: 'voice-user-1' }
+    expect(bindMainChatSpeedTier(dispatchParams({ ...voice, speedTier: 'fast' }), config, null)).toBe('fast')
+    expect(runtimeMocks.patchMainSessionMetadataFields).toHaveBeenCalledWith('session-1', { set: previous })
+    for (const source of [voice, { scheduledDelivery: true as const }, { inheritSessionSpeed: true }]) {
+      expect(bindMainChatSpeedTier(dispatchParams({ model, ...source }), config, previous)).toBe('fast')
+    }
+    expect(bindMainChatSpeedTier(dispatchParams({ model, agentTaskWork: {} as NonNullable<DispatchChatParams['agentTaskWork']> }), config, null, previous)).toBe('fast')
+    expect(bindMainChatSpeedTier(dispatchParams(voice), config, { lastChatSpeedSelection: { route: 'other', model, tier: 'fast' } })).toBeUndefined()
+    expect(bindMainChatSpeedTier(dispatchParams({ model }), config, { ...previous, secretaryBackground: false })).toBe('fast')
+    expect(bindMainChatSpeedTier(dispatchParams({ model, speedTier: 'fast' }), config, { ...previous, secretaryBackground: true })).toBe('standard')
+    expect(bindMainChatSpeedTier(dispatchParams({ ...voice, speedTier: 'standard' }), config, previous)).toBe('standard')
+  })
+
   it('persists and restores Google AI Studio speed tiers across host-initiated continuations', () => {
     const config = { provider: 'google', model: 'gemini-4-hydrogen' }
     expect(bindMainChatSpeedTier(dispatchParams({ model: 'gemini-4-hydrogen', speedTier: 'flex' }), config, null)).toBe('flex')
@@ -790,6 +813,14 @@ describe('Main Provider wire contracts (Anthropic reasoning and Codex WebSocket 
   afterEach(() => {
     vi.useRealTimers()
     runtimeMocks.fetch.mockReset()
+  })
+
+  it.each(['claude-opus-5-6', 'claude-sonnet-5-6'])('distinguishes a missing preference from explicit off on %s', modelId => {
+    const route = { kind: 'direct_model' as const, backendType: 'native_agent' as const, providerId: 'anthropic', modelId, authOwner: 'host' as const }
+    const params = { content: 'Hi', sessionId: 'claude-default' }
+    expect(bindMainOwnedReasoningRuntime(params, route).reasoningConfig).toMatchObject({ tier: 'mid', enabled: true })
+    expect(bindMainOwnedReasoningRuntime({ ...params, thinkingTier: 'off' }, route).reasoningConfig).toMatchObject({ tier: 'off' })
+    expect(bindMainOwnedReasoningRuntime(params, route, modelId, 'https://example.com').reasoningConfig).toMatchObject({ tier: 'off' })
   })
 
   it.each([

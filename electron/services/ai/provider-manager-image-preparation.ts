@@ -7,14 +7,64 @@ import { imagePreparationIdentity } from '../providers/assets/verified-image-dig
 import { createHash } from 'node:crypto'
 import { BoundedLruMap } from '@shared/runtime/boundedLruMap'
 import { isComputerUseToolName } from '@shared/computer-use/computerUseTools'
-import { openAIHighDetailPatchBudget } from '@shared/runtime/context/providerImageTokenEstimate'
-import { collectDesktopImageScriptResults } from '../computer-use/computer-use-context-pruner'
+import { openAIHighDetailPatchBudget } from '@shared/runtime/context/providerImagePolicy'
 import { usesOfficialGoogleGenerateContent } from '../providers/google-generate-content/endpoint'
 import type { ProviderConfig } from './types'
 import type { HarnessCoreModelDispatchLease } from './provider-manager-harness-core-model'
-import { prepareProviderImage, ProviderImagePreparationUnavailable, type PreparedProviderImage, type ProviderImageLimits } from '../providers/assets/provider-image-preparation'
+import { normalizeProviderImageTrailer, prepareProviderImage, ProviderImagePreparationUnavailable, type PreparedProviderImage, type ProviderImageLimits } from '../providers/assets/provider-image-preparation'
 import { inheritProviderRequestFailure, readProviderRequestFailure } from '../providers/protocol/provider-request-failure'
 import { bindProviderImageRequestPreparation, providerWireImageBytes } from '../providers/assets/provider-image-request-budget'
+
+const SCRIPT_CU_VISUAL_RE = /(?:\[["'](?:observe|inspect_visual|act|window_manage)["']\]|\.(?:observe|inspect_visual|act|window_manage)\s*\()/u
+const SCRIPT_NON_CU_IMAGE_RE = /(?:\[["'](?:read|file_read|view_image|browser|browser_take_screenshot)["']\]|\.(?:read|file_read|view_image|browser|browser_take_screenshot)\s*\()/u
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+/** Prefer tool-managed images. For older transcripts, infer only desktop-only scripts. */
+export function collectDesktopImageScriptResults(
+  messages: readonly HarnessModelMessage[],
+): ReadonlySet<HarnessModelMessage> {
+  const matched = new Set<HarnessModelMessage>()
+  const pending = new Set<string>()
+  for (const msg of messages) {
+    if (msg.role === 'tool' && msg.toolResult?.toolName === 'run_tool_script') {
+      const inferred = pending.delete(msg.toolResult.callId)
+      if (msg.content.some(part => part.type === 'image' && (readToolSizedImageHint(part) ?? inferred))) matched.add(msg)
+    }
+    if (msg.role !== 'assistant' || !Array.isArray(msg.toolCalls)) continue
+    for (const call of msg.toolCalls) {
+      if (call.name !== 'run_tool_script' || !isRecord(call.arguments)) continue
+      const code = typeof call.arguments.code === 'string' ? call.arguments.code : ''
+      if (code && SCRIPT_CU_VISUAL_RE.test(code) && !SCRIPT_NON_CU_IMAGE_RE.test(code)) {
+        pending.add(call.id)
+      }
+    }
+  }
+  return matched
+}
+
+// A send copy must stop at the image boundary even when the endpoint has no
+// resize policy, the image is tool-managed, or the caller requested original.
+async function normalizeImageTrailers(request: HarnessModelRequest): Promise<HarnessModelRequest> {
+  async function normalize<T extends { content: readonly HarnessContentPart[] }>(items: readonly T[]) {
+    let changed: T[] | undefined
+    for (const [i, item] of items.entries()) {
+      let content: HarnessContentPart[] | undefined
+      for (const [j, part] of item.content.entries()) {
+        if (part.type !== 'image' || part.source.type !== 'base64') continue
+        const copy = await normalizeProviderImageTrailer(part, request.signal)
+        if (copy !== part) (content ??= item.content.slice())[j] = copy
+      }
+      if (content) (changed ??= items.slice())[i] = { ...item, content }
+    }
+    return changed ?? items
+  }
+  const messages = await normalize(request.messages)
+  const context = await normalize(request.context)
+  return messages === request.messages && context === request.context ? request : { ...request, messages, context }
+}
 
 function endpointRequestLimit(config: Readonly<ProviderConfig>): number | undefined {
   if (config.imageRequestMaxBytes === null) return undefined
@@ -205,7 +255,7 @@ class PreparedImageCache extends BoundedLruMap<string, CachedImage> {
 /** Do not transfer previous turns' generated/file pixels to a new sampling
  * recipient on replay or compaction. Preserve the original transcript and
  * the tool pair, and leave live desktop observations and user uploads alone. */
-function projectHistoricalToolImages(request: HarnessModelRequest): HarnessModelRequest {
+export function projectHistoricalToolImages(request: HarnessModelRequest): HarnessModelRequest {
   const boundary = request.turnStartMessageIndex
   if (!boundary) return request
   const calls = new Map<string, string>()
@@ -277,10 +327,17 @@ function prepareHarnessModelLeaseImages(
     ...(model.capabilities === undefined ? {} : { capabilities: model.capabilities }),
     ...(model.releaseTurn === undefined ? {} : { releaseTurn: (sessionId: string, turnId: string) => model.releaseTurn!(sessionId, turnId) }),
     async *stream(original) {
-      const request = projectHistoricalToolImages(original)
+      let request = projectHistoricalToolImages(original)
       if (released || request.sessionId !== boundary.sessionId
           || (request.modelId !== undefined && request.modelId !== boundary.modelIdentity)) {
         yield* model.stream(request)
+        return
+      }
+      try {
+        request = await normalizeImageTrailers(request)
+      } catch (error) {
+        request.signal.throwIfAborted()
+        yield { type: 'error', code: 'provider_image_preparation_failed', message: error instanceof Error ? error.message : 'Image preparation failed. Originals are retained.', retryable: false }
         return
       }
       const configuredLimit = config.modelCapabilityOverrides?.imageRequestMaxBytes

@@ -31,7 +31,11 @@ import { ConfigurationTemplate } from '../templates/ConfigurationTemplate'
 import { settingsSection, usePrototypeSettingsNavigation } from './prototypeSettingsNavigation'
 import { RegexSettingsSection } from './RegexSettingsSection'
 import { StorageSettingsSection } from './StorageSettingsSection'
+import type { InstalledExtension } from '@shared/extensions/extensionContracts'
+import { createIdleComputerUseStatusSnapshot } from '@shared/computer-use/computerUseState'
 import { useArchiveSettings } from './usePrototypeSettingsData'
+import { useExtensionSettings } from './useExtensionSettings'
+import type { SettingsSectionForm } from './settingsSectionForm'
 import { usePrototypeWorktrees } from './usePrototypeWorktrees'
 import { VoiceSettingsSection } from './VoiceSettingsSection'
 
@@ -367,7 +371,7 @@ describe('StorageSettingsSection and VoiceSettingsSection', () => {
         microphoneDeviceId: 'default',
         speechToText: { execution: 'auto', preferenceRecognized: true, streaming: false, effectiveStreaming: false, recognitionLanguage: 'auto', dictationBufferEnabled: true, vocabulary: ['鸿宝书'], googleModel: 'gemini-3.5-transcribe', openaiModel: 'gpt-transcribe' },
         textToSpeech: { execution: 'auto', preferenceRecognized: true, cacheMode: 'persistent', googleModel: 'gemini-3.1-flash-tts', openaiModel: 'gpt-realtime-2.1-mini', deepseekVoice: 'stella', googleVoice: 'Kore', openaiVoice: 'marin' },
-        live: { execution: 'auto', preferenceRecognized: true, transcriptMode: 'card', recordingScope: 'both', recordingMode: 'persistent', googleModel: 'gemini-3.8-live', openaiModel: 'gpt-realtime-2.1', googleVoice: 'Kore', openaiVoice: 'marin' },
+        live: { execution: 'openai', preferenceRecognized: true, transcriptMode: 'card', recordingScope: 'both', recordingMode: 'persistent', googleModel: 'gemini-3.8-live', openaiModel: 'gpt-realtime-2.1', videoModel: 'gpt-live-1.2', googleVoice: 'Kore', openaiVoice: 'marin' },
         channels: { 'google-vertex': { channelId: 'google-vertex', configured: true, hasEnabledApiKey: true, protocol: 'google_vertex_native', supportsSpeechToText: true, supportsStreamingStt: true, supportsTextToSpeech: true, supportsLiveVoice: true } } as unknown as NonNullable<ModalitySettingsSnapshotDto['voice']>['channels'],
       },
       channels: {} as ModalitySettingsSnapshotDto['channels'],
@@ -383,11 +387,13 @@ describe('StorageSettingsSection and VoiceSettingsSection', () => {
         setModalitySettings: vi.fn(async (patch: ModalitySettingsUpdatePayload) => {
           const prevVoice = modalityState.voice!
           const sttPatch = patch.voice?.speechToText
+          const livePatch = patch.voice?.live
           modalityState = {
             ...modalityState,
             voice: {
               ...prevVoice,
               microphoneDeviceId: patch.voice?.microphoneDeviceId === null ? 'default' : patch.voice?.microphoneDeviceId ?? prevVoice.microphoneDeviceId,
+              cameraDeviceId: patch.voice?.cameraDeviceId === null ? 'default' : patch.voice?.cameraDeviceId ?? prevVoice.cameraDeviceId,
               speechToText: {
                 ...prevVoice.speechToText,
                 ...(sttPatch?.dictationPolicy && { dictationPolicy: sttPatch.dictationPolicy }),
@@ -395,10 +401,23 @@ describe('StorageSettingsSection and VoiceSettingsSection', () => {
                 ...(sttPatch?.dictationBufferEnabled !== undefined ? { dictationBufferEnabled: sttPatch.dictationBufferEnabled } : {}),
                 ...(sttPatch?.vocabulary !== undefined ? { vocabulary: sttPatch.vocabulary } : {}),
               },
+              live: prevVoice.live ? {
+                ...prevVoice.live,
+                ...(livePatch?.videoModel !== undefined ? { videoModel: livePatch.videoModel ?? undefined } : {}),
+                ...(livePatch?.recordVideo !== undefined ? { recordVideo: livePatch.recordVideo } : {}),
+                ...(livePatch?.videoSharePolicy !== undefined ? { videoSharePolicy: livePatch.videoSharePolicy } : {}),
+                ...(livePatch?.interactionReasoningMode !== undefined ? { interactionReasoningMode: livePatch.interactionReasoningMode } : {}),
+              } : prevVoice.live,
             },
           }
           return modalityState
         }),
+        voiceMediaPermissions: vi.fn(async () => ({
+          platform: 'win32',
+          microphone: 'granted',
+          camera: 'granted',
+          screen: 'granted',
+        })),
         listDictationRecordings: vi.fn(async () => ({ ok: true, items: recordingsState, totalBytes: 166_400 })),
         retranscribeDictationRecording: vi.fn(async ({ id }: { id: string }) => {
           recordingsState = recordingsState.map((r) => (r.id === id ? { ...r, status: 'transcribed', transcript: '重转写成功的段落文本', error: undefined } : r))
@@ -430,6 +449,24 @@ describe('StorageSettingsSection and VoiceSettingsSection', () => {
     await act(async () => { selects[1]!.value = 'zh-CN'; selects[1]!.dispatchEvent(new Event('change', { bubbles: true })) })
     expect(modalityState.voice?.microphoneDeviceId).toBe('usb-mic-1')
     expect(modalityState.voice?.speechToText.recognitionLanguage).toBe('zh-CN')
+    expect(container.textContent).toContain('设备与画面权限')
+    expect(container.textContent).toContain('画面共享确认')
+    expect(container.textContent).toContain('GPT Live 1.2')
+    await act(async () => { selects[3]!.value = 'always_allow'; selects[3]!.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(container.textContent).toContain('实时交互推理策略')
+    expect(selects[4]!.value).toBe('inherit')
+    const reasoningInfoBtn = container.querySelector<HTMLButtonElement>('button[aria-label="实时交互推理策略说明"]')!
+    expect(reasoningInfoBtn.getAttribute('data-hbs-tooltip')).toContain('Prompt Cache')
+    expect(reasoningInfoBtn.getAttribute('title')).toBeNull()
+    await act(async () => { selects[4]!.value = 'adaptive_high'; selects[4]!.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(modalityState.voice?.live?.interactionReasoningMode).toBe('adaptive_high')
+    const record = container.querySelector<HTMLButtonElement>('button[aria-label="本地录制通话共享画面"]')!
+    expect(record.getAttribute('aria-checked')).toBe('false')
+    await act(async () => record.click())
+    expect(modalityState.voice?.live?.recordVideo).toBe(true)
+    expect(modalityState.voice?.live?.videoSharePolicy).toBe('always_allow')
+    await act(async () => findButton('前往语音能力路由 ›', container)!.click())
+    expect(container.querySelector('[data-testid="route-probe"]')?.textContent).toBe('/agent?section=route&tab=voice')
 
     await act(async () => findButton('高级', container)!.click())
     const holdBtn = findButton('听写快捷键', container)!
@@ -770,6 +807,79 @@ describe('useArchiveSettings and usePrototypeWorktrees', () => {
       snapshot = { ...snapshot, isGitRepo: true, metadataIssues: ['worktree_state_unreadable'], worktrees: [{ id: 'tree', name: 'Task worktree', path: 'F:/trees/task', branch: 'feature/task', basePath: base.path, baseWorkspaceId: 'base', main: false, managed: true, dirtyCount: null, createdAt: 2 }] }
       await act(async () => useWorkbenchStore.setState({ currentWorkspace: { ...base, path: 'F:/repo/nested' } }))
       expect(container.textContent).toContain('变更状态不可用')
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+    }
+  })
+
+  it('renders Windows UAC elevation controls under Desktop Control when matched by packageId rather than opaque extension.id', async () => {
+    const extension: InstalledExtension = {
+      id: 'ext-install-opaque-cu-1',
+      packageId: 'hbs.computer-use',
+      name: '桌面控制',
+      version: '0.1.0',
+      enabled: true,
+      installedAt: '2026-12-20T00:00:00.000Z',
+      source: 'local',
+      bundledCapabilities: { skills: false, mcp: false },
+      settings: { showTargetBorder: true },
+      contributes: {
+        actions: [],
+        apps: [],
+        settings: [{ id: 'showTargetBorder', label: '显示操控边框提示', description: '', type: 'boolean', default: true }],
+        themes: [],
+        tools: [],
+      },
+    }
+    const baseSnapshot = createIdleComputerUseStatusSnapshot({ supported: true, pluginReady: true, elevated: false, elevationSupported: true })
+    const elevatedSnapshot = createIdleComputerUseStatusSnapshot({ supported: true, pluginReady: true, elevated: true, elevationSupported: true })
+    const computerUseGetState = vi.fn(async () => baseSnapshot)
+    const computerUseControl = vi.fn(async ({ action }: { action: string }) => ({
+      snapshot: action === 'request-elevation' ? elevatedSnapshot : baseSnapshot,
+      requiresContinuationTurn: false,
+    }))
+
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.stubGlobal('workbench', {
+      getLocalePreference: async () => 'zh-CN',
+      computerUseGetState,
+      computerUseControl,
+      onComputerUseStateChanged: vi.fn(() => () => {}),
+    })
+
+    function ComputerUseExtensionHarness() {
+      const form = {
+        uiText: (text: string) => text,
+        busy: false,
+        run: async (task: () => Promise<void>) => { await task() },
+        toggle: (label: string, on: boolean, click: () => void, desc = '') => ({ label, desc, isToggle: true, toggleOn: on, click }),
+        dropdown: (label: string, value: string) => ({ label, value, isSelect: true }),
+      } as unknown as SettingsSectionForm
+      const model = useExtensionSettings(form, { extension })
+      return <ConfigurationTemplate values={{ v: { isFormView: true, isSettings: true, setShowBody: true, setBlocks: normBlocks(model.blocks) } }} />
+    }
+
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    try {
+      await act(async () => root.render(<I18nProvider><MemoryRouter><ComputerUseExtensionHarness /></MemoryRouter></I18nProvider>))
+      expect(computerUseGetState).toHaveBeenCalledOnce()
+      expect(container.textContent).toContain('管理员窗口操控权限')
+      expect(container.textContent).toContain('标准用户权限')
+
+      const grantBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '授予管理员操控权限')
+      expect(grantBtn).toBeDefined()
+      await act(async () => grantBtn!.click())
+      expect(computerUseControl).toHaveBeenCalledWith({ action: 'request-elevation' })
+      expect(container.textContent).toContain('已授权（长期有效）')
+
+      const revokeBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '撤销管理员权限')
+      expect(revokeBtn).toBeDefined()
+      await act(async () => revokeBtn!.click())
+      expect(computerUseControl).toHaveBeenCalledWith({ action: 'revoke-elevation' })
+      expect(container.textContent).toContain('标准用户权限')
     } finally {
       await act(async () => root.unmount())
       container.remove()

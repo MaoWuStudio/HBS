@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useSyncExternalStore } from 'react'
 import {
+  DEFAULT_VOICE_AUTO_START_VIDEO,
+  DEFAULT_LIVE_VIDEO_RECORDING_ENABLED,
+  DEFAULT_LIVE_VIDEO_SHARE_POLICY,
+  DEFAULT_VOICE_CAMERA_DEVICE_ID,
   DEFAULT_VOICE_MICROPHONE_DEVICE_ID,
   DEFAULT_VOICE_RECOGNITION_LANGUAGE,
   normalizeVoiceMicrophoneDeviceId,
   normalizeVoiceVocabularyList,
+  resolveLiveVideoSharePolicy,
   resolveVoiceRecognitionLanguage,
+  type LiveVideoSharePolicy,
   type VoiceRecognitionLanguage,
   type VoiceSettingsSnapshotDto,
 } from '@shared/contracts/modalityRouting'
@@ -15,6 +21,10 @@ export interface VoicePersonalPreferencesSnapshot {
   readonly speechExecution?: string
   readonly liveExecution?: string
   readonly microphoneDeviceId: string
+  readonly cameraDeviceId: string
+  readonly voiceAutoStartVideo: boolean
+  readonly recordVideo: boolean
+  readonly videoSharePolicy: LiveVideoSharePolicy
   readonly recognitionLanguage: VoiceRecognitionLanguage
   readonly dictationBufferEnabled: boolean
   readonly vocabulary: readonly string[]
@@ -22,6 +32,10 @@ export interface VoicePersonalPreferencesSnapshot {
 
 const DEFAULT_SNAPSHOT: VoicePersonalPreferencesSnapshot = Object.freeze({
   microphoneDeviceId: DEFAULT_VOICE_MICROPHONE_DEVICE_ID,
+  cameraDeviceId: DEFAULT_VOICE_CAMERA_DEVICE_ID,
+  voiceAutoStartVideo: DEFAULT_VOICE_AUTO_START_VIDEO,
+  recordVideo: DEFAULT_LIVE_VIDEO_RECORDING_ENABLED,
+  videoSharePolicy: DEFAULT_LIVE_VIDEO_SHARE_POLICY,
   recognitionLanguage: DEFAULT_VOICE_RECOGNITION_LANGUAGE,
   dictationBufferEnabled: true,
   vocabulary: Object.freeze([]),
@@ -49,6 +63,10 @@ function snapshotsEqual(
 ): boolean {
   if (
     a.microphoneDeviceId !== b.microphoneDeviceId
+    || a.cameraDeviceId !== b.cameraDeviceId
+    || a.voiceAutoStartVideo !== b.voiceAutoStartVideo
+    || a.recordVideo !== b.recordVideo
+    || a.videoSharePolicy !== b.videoSharePolicy
     || a.speechExecution !== b.speechExecution || a.liveExecution !== b.liveExecution
     || a.automaticAvailability?.stt !== b.automaticAvailability?.stt
     || a.automaticAvailability?.tts !== b.automaticAvailability?.tts
@@ -78,6 +96,18 @@ export function publishVoicePersonalPreferences(
     microphoneDeviceId: voice.microphoneDeviceId !== undefined
       ? normalizeVoiceMicrophoneDeviceId(voice.microphoneDeviceId, DEFAULT_VOICE_MICROPHONE_DEVICE_ID)
       : currentSnapshot.microphoneDeviceId,
+    cameraDeviceId: voice.cameraDeviceId !== undefined
+      ? normalizeVoiceMicrophoneDeviceId(voice.cameraDeviceId, DEFAULT_VOICE_CAMERA_DEVICE_ID)
+      : currentSnapshot.cameraDeviceId,
+    voiceAutoStartVideo: 'live' in voice ? voice.live?.voiceAutoStartVideo === true
+      : typeof partial?.voiceAutoStartVideo === 'boolean' ? partial.voiceAutoStartVideo : currentSnapshot.voiceAutoStartVideo,
+    recordVideo: 'live' in voice ? voice.live?.recordVideo === true
+      : typeof partial?.recordVideo === 'boolean' ? partial.recordVideo : currentSnapshot.recordVideo,
+    videoSharePolicy: isSnapshotDto && (voice as VoiceSettingsSnapshotDto).live?.videoSharePolicy !== undefined
+      ? resolveLiveVideoSharePolicy((voice as VoiceSettingsSnapshotDto).live?.videoSharePolicy, DEFAULT_LIVE_VIDEO_SHARE_POLICY)
+      : partial?.videoSharePolicy !== undefined
+        ? resolveLiveVideoSharePolicy(partial.videoSharePolicy, DEFAULT_LIVE_VIDEO_SHARE_POLICY)
+        : currentSnapshot.videoSharePolicy,
     recognitionLanguage: stt?.recognitionLanguage !== undefined
       ? resolveVoiceRecognitionLanguage(stt.recognitionLanguage, DEFAULT_VOICE_RECOGNITION_LANGUAGE)
       : partial?.recognitionLanguage !== undefined

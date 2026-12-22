@@ -79,6 +79,17 @@ describe('session model discovery through the native catalog', () => {
   })
   afterEach(() => { db?.close(); cleanup?.(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
+  it('accepts a video-native Live model when the explicit scope omits standalone speech transcription', async () => {
+    const models = ['gpt-live-1.2', 'gpt-live-transcribe']
+    config.providers.openai = { apiKey: key, modelAllowlistMode: 'explicit', modelAllowlist: models }
+    config.voiceSettings = { live: { execution: 'openai', videoModel: models[0]! } }
+    read.mockResolvedValueOnce(models.map(id => ({ provider: 'openai', id, displayName: id, supportsThinking: false, modelVersion: version })))
+    await refresh('openai')
+    const result = query({ purpose: 'live' }, new Set(['configure_provider']))
+    expect(result).toMatchObject({ default: { model: 'gpt-live-1.2' }, ready: true })
+    expect(JSON.stringify(result)).not.toContain('missing_model')
+  })
+
   it('keeps ordinary serialized declarations independent of the directory, and matches the live turn grant', async () => {
     let requests = 0
     const prefix: string[] = []

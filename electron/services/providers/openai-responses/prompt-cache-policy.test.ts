@@ -428,7 +428,10 @@ describe('public OpenAI prompt cache policy', () => {
         expect(request.tools).toEqual(requests[0]!.tools)
         const settings = settingsFor(index === 2 ? 'beta' : 'alpha')
         if (modelId === 'gpt-5.6') {
-          expect(request.prompt_cache_options).toEqual({ ttl: '12h' })
+          const sameSession = index > 0 && index !== 2 && index !== 3
+          expect(request.prompt_cache_options).toEqual({
+            ttl: '12h', ...(sameSession && { comparison_response_id: 'response-' + (index - 1) }),
+          })
           expect(inputOf(request)[0]).toEqual({ role: 'developer', content: [
             { type: 'input_text', text: SYSTEM, prompt_cache_breakpoint: { mode: 'explicit' } },
             { type: 'input_text', text: settings.systemPrompt.slice(SYSTEM.length) },
@@ -530,7 +533,8 @@ describe('public OpenAI prompt cache policy', () => {
       const frame = JSON.parse(bytes.toString()) as Record<string, unknown>
       const index = frames.push(frame) - 1
       socket.send(JSON.stringify({ type: 'response.created', sequence_number: 0, response: { id: `response-${index}` } }))
-      socket.send(JSON.stringify(completion(index, config.model)))
+      const done = completion(index, config.model)
+      socket.send(JSON.stringify({ ...done, response: { ...done.response, image: { context_compression: 'enabled' } } }))
     }))
     try {
       const core = createHarnessCore({ model: provider.harnessModel, tools: [tool] })
@@ -540,6 +544,8 @@ describe('public OpenAI prompt cache policy', () => {
       await run(core, 'ws-alpha', 'Read record A.', settings)
       expect(frames).toHaveLength(2)
       expect(frames[0]!.prompt_cache_options).toEqual({ ttl: '12h' })
+      expect(frames[0]!.image).toBeUndefined()
+      expect(frames[1]!.image).toEqual({ context_compression: 'enabled' })
       expect(frames[1]!.prompt_cache_options).toEqual({ ttl: '12h', comparison_response_id: 'response-0' })
       expect((frames[0]!.input as unknown[])[0]).toEqual({ role: 'developer', content: [
         { type: 'input_text', text: SYSTEM, prompt_cache_breakpoint: { mode: 'explicit' } },

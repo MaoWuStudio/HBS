@@ -16,7 +16,12 @@ import { BUILTIN_SETTINGS, type SettingOption } from '@shared/settings/settingsR
 import type { SettingsSectionForm, SettingsSectionModel } from './settingsSectionForm'
 import { useConversationPreferenceBlocks } from './usePrototypeSettingsModel'
 
+import { settingsRead, useSettingsRead } from './settingsReads'
+import { mediaCapturePreferences, type MediaCapturePreferences } from '@shared/settings/mediaCapture'
 import { createConfigurationReadCache } from '@/features/configuration/configurationReadCache'
+
+const captureSettings = settingsRead(host => host.getMediaCaptureSettings?.(), (host, invalidate) =>
+  host.onSettingsChanged?.(event => { if (event.keys.some(key => key.startsWith('mediaCapture.'))) invalidate() }))
 
 const sendModes = createConfigurationReadCache<ChatRunningSendMode>((host, invalidate) => {
   host.onSettingsChanged?.(event => {
@@ -31,6 +36,11 @@ export function useConversationSettings(form: SettingsSectionForm): SettingsSect
   const preferences = useConversationPreferenceBlocks(form)
   const { t } = useI18n()
   const [runningSendMode, setRunningSendMode] = useState(() => sendModes.peek('default'))
+  const capture = useSettingsRead(captureSettings, setError)
+  const prefs = mediaCapturePreferences(capture.value)
+  const changeCapture = (patch: Partial<MediaCapturePreferences>) => {
+    void run(() => capture.save(host => host.setMediaCaptureSettings(patch)))
+  }
   const prediction = useInstructionPredictionState(true)
   const sendModeRevision = useRef(0)
   useEffect(() => {
@@ -89,6 +99,16 @@ export function useConversationSettings(form: SettingsSectionForm): SettingsSect
         ),
         locked: busy || runningSendMode === null,
       }],
+    },
+    {
+      title: uiText('媒体录制'), isCard: true,
+      rows: [
+        settingDropdown('mediaCapture.defaultAudioScope', prefs.defaultAudioScope, value => {
+          if (value === 'target' || value === 'none' || value === 'system_exclude_hbs') changeCapture({ defaultAudioScope: value })
+        }),
+        settingToggle('mediaCapture.muteBrowserOutputWhileRecording', prefs.muteBrowserOutputWhileRecording,
+          () => changeCapture({ muteBrowserOutputWhileRecording: !prefs.muteBrowserOutputWhileRecording })),
+      ].map(row => ({ ...row, locked: busy || !capture.value })),
     },
     {content:createElement(CommandLayoutSettings,{showPrediction:predSettings.showComposerButton})},
     ...preferences,

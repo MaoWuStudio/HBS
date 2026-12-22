@@ -85,7 +85,7 @@ export function taskId(value: unknown): string {
 }
 
 // Never surface response bodies, credentials or signed links in transport errors.
-export async function sendVideoRequest(send: typeof fetch, url: string, init: RequestInit) {
+export async function sendVideoRequest(send: typeof fetch, url: string, init: RequestInit, onHttpError?: (status: number) => void) {
   init.signal?.throwIfAborted()
   let response: Response
   try {
@@ -96,6 +96,7 @@ export async function sendVideoRequest(send: typeof fetch, url: string, init: Re
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => {})
+    onHttpError?.(response.status)
     throw new Error('视频渠道返回 HTTP ' + response.status)
   }
   return response

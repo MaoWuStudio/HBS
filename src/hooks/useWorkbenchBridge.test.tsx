@@ -715,6 +715,24 @@ describe('useWorkbenchBridge stream smoothing, metadata isolation & graceful tai
     vi.unstubAllGlobals()
   })
 
+  it('replaces transient thinking titles and drops stale progress without appending message content', async () => {
+    await act(async () => {
+      emit('stream_start')
+      emit('attempt_started', { modelTurn: 1, attempt: 1, requestId: 'r1' })
+      const update = (thinkingTitle?: string, wire = 2) => emit('attempt_progress', {
+        progress: { requestId: 'r1', status: 'responding', wire, turnSequence: 1, attempt: 1, thinkingTitle },
+      })
+      update('First')
+      expect(liveMessage().meta?.providerThinkingTitle).toBe('First')
+      update('Second')
+      update('Late', 1)
+      expect(liveMessage().meta?.providerThinkingTitle).toBe('Second')
+      expect(liveMessage().thinking ?? '').toBe('')
+      update()
+      expect(liveMessage().meta?.providerThinkingTitle).toBeNull()
+    })
+  })
+
   it('ignores stale wires, attempts, resets and terminal callbacks on the same reply', async () => {
     const progress = (attempt: number, status: string, wire = 1, requestId = 'r' + attempt) => emit('attempt_progress', {
       progress: { requestId, status, wire, turnSequence: 1, attempt },

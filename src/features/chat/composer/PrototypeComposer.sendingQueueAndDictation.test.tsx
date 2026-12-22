@@ -13,6 +13,7 @@ import { emptyComposerDraftBody, type ComposerDraftRequest, type ComposerDraftRe
 import { createTranslator } from '@shared/i18n/core'
 import { translateSourceText } from '@shared/i18n/sourceText'
 import { useWorkbenchStore } from '@/store'
+import { WorkbenchUiContext } from '@/components/ui/workbenchUi'
 import { __resetVoicePersonalPreferencesForTests, hydrateVoicePersonalPreferencesFromHost } from '@/features/voice/voicePersonalPreferences'
 import type { PrototypeComposerOptions } from './prototypeComposerModel'
 import { insertComposerReference } from './composerInsertion'
@@ -158,6 +159,28 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
       expect(h.container.querySelector('[aria-label="prototype.chat.queueSubmit"]')).toBeNull()
       expect(h.mocks.send).not.toHaveBeenCalled()
       expect(h.mocks.sendRich).not.toHaveBeenCalled()
+    })
+
+    it('names a rejected preview, keeps all draft items and avoids a generic queue retry warning', async () => {
+      const snapshot: ChatTurnControlSnapshot = { version: 1, sessionId: h.sessionId, revision: 0, queue: [], pausedReason: null, active: false, defaultMode: 'queue' }
+      const error = '图片「logo.jpg」数据被截断，请重新获取完整文件。'
+      const control = vi.fn(async (request: ChatTurnControlRequest) => request.type === 'enqueue'
+        ? { ok: false as const, imageAttachmentIndex: 1, error } : { ok: true as const, snapshot })
+      Object.assign(window.workbench, { chatTurnControl: control, onChatTurnControlChanged: () => () => {} })
+      await h.render()
+      await h.edit('Keep this draft')
+      for (const name of ['drawing.jpg', 'logo.jpg']) {
+        await act(async () => insertComposerReference({ kind: 'attachment', attachment: { type: 'image', name, mimeType: 'image/jpeg', content: name === 'logo.jpg' ? 'YWJj' : 'ZGVm' } }))
+      }
+      await h.key('Enter')
+      expect(h.input().value).toBe('Keep this draft')
+      expect(h.container.querySelector('[role="alert"]')?.textContent).toContain(error)
+      expect(h.container.querySelector('.hbs-queue-error')).toBeNull()
+      await h.key('Enter')
+      const calls = control.mock.calls.map(([command]) => command).filter(command => command.type === 'enqueue')
+      expect(calls).toHaveLength(2)
+      expect(calls[1]!.send.userTurn.attachments?.map(item => item.name)).toEqual(['drawing.jpg', 'logo.jpg'])
+      expect(calls[1]!.send.requestId).not.toBe(calls[0]!.send.requestId)
     })
 
     it('reuses the same intent when retrying an uncertain enqueue response', async () => {
@@ -577,6 +600,27 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
   })
 
   describe('voice dictation streaming, batch fallback, review, and cancellation', () => {
+    it('confirms only the current chat invitation and leaves devices untouched on decline', async () => {
+      __resetVoicePersonalPreferencesForTests()
+      const mic = h.setupDictation()
+      let invite: ((action: import('@shared/live/liveIslandState').LiveIslandControlAction) => void) | undefined
+      Object.assign(window.workbench, { onLiveIslandCommand: (cb: typeof invite) => { invite = cb; return () => { invite = undefined } } })
+      mic.getModalitySettings.mockResolvedValue({ voice: { live: { execution: 'auto' }, automaticAvailability: { live: true } } })
+      try {
+        const confirm = vi.fn(async () => false)
+        await h.renderRaw(<WorkbenchUiContext.Provider value={{ confirm, notify: vi.fn(), tip: vi.fn() }}>
+          <SubmissionProbe onCommand={h.mocks.command} onOpenPermissions={noop} onOpenLedger={noop} onOpenSource={noop} />
+        </WorkbenchUiContext.Provider>)
+        expect(invite).toBeDefined()
+        await act(async () => invite?.({ type: 'invite-call', sessionId: 'another' }))
+        expect(confirm).not.toHaveBeenCalled()
+        await act(async () => invite?.({ type: 'invite-call', sessionId: h.sessionId, request: { action: 'share_screen' } }))
+        expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ body: expect.stringContaining('屏幕') }))
+        expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
+        expect(mic.getUserMedia).not.toHaveBeenCalled()
+      } finally { __resetVoicePersonalPreferencesForTests() }
+    })
+
     it('only offers configured automatic voice routes and follows later channel changes', async () => {
       __resetVoicePersonalPreferencesForTests()
       const mic = h.setupDictation()
@@ -592,6 +636,14 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
         mic.getModalitySettings.mockResolvedValue(settings(false, true))
         await act(async () => hydrateVoicePersonalPreferencesFromHost(true))
         expect(h.container.querySelector('[aria-label="语音输入"]')).toBeNull()
+        expect(h.container.querySelector('[aria-label="实时语音通话"]')).toBeTruthy()
+        await act(async () => {
+          useWorkbenchStore.setState({ selectedModel: 'api_openai::gpt-realtime-2.1' })
+        })
+        expect(h.container.querySelector('[aria-label="实时语音通话"]')).toBeNull()
+        await act(async () => {
+          useWorkbenchStore.setState({ selectedModel: 'native::model-a' })
+        })
         expect(h.container.querySelector('[aria-label="实时语音通话"]')).toBeTruthy()
         expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
       } finally { __resetVoicePersonalPreferencesForTests() }

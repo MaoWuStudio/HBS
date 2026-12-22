@@ -5,3 +5,4 @@
 .hbs-desktop-activity header button { border: 0; color: inherit; background: transparent; cursor: pointer; display: flex; padding: 6px; }
 .hbs-desktop-activity img { display: block; max-height: 320px; width: 100%; object-fit: contain; background: var(--surface-2); }
 .hbs-desktop-activity .hbs-activity-island { min-width: 0; overflow: auto; }
+.hbs-desktop-activity .hbs-activity-island .hbs-cu-capsule { position: relative; inset: auto; max-inline-size: 100%; }

@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
+import { diagnosticKey } from '../harness/runtime-events/diagnostic-events'
+import { recordDiagnostic } from '../harness/runtime-events/diagnostic-journal'
+import { livePerception } from '../voice/live-perception-coordinator'
+import { DesktopRecording, invalidRecording } from './desktop-recording'
+import { registerMainSessionRuntimeAuthorityRevoker } from '../persistence/session-runtime-authority-lifecycle'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   type ComputerUseControlResult,
@@ -35,6 +40,11 @@ import {
 } from './computer-use-program-data'
 import { desktopBackendUnavailableReason, type ComputerUseSidecarPathOptions } from './desktop-backend'
 import {
+  probeWindowsPersistentElevationStatus,
+  provisionWindowsPersistentElevation,
+  uninstallWindowsPersistentElevation,
+} from './windows-desktop'
+import {
   ComputerUseSidecarClient,
   type SidecarImageContentBlock,
   type SidecarTextContentBlock,
@@ -42,13 +52,11 @@ import {
 } from './sidecar-client'
 import {
   ComputerUseCoordinateAnchorStore,
-  type ComputerUseVisionBudget,
   createCropCoordinateAnchor,
   createSnapshotCoordinateAnchor,
   requiresPngImageSidecar,
   resolveComputerUseVisionBudget,
   rewriteObservationBodyCoordinatesForModel,
-  type SidecarTargetSizing,
   toSidecarNormalizedPoint,
   toSidecarNormalizedRegion,
 } from './vision-budget-adapter'
@@ -106,6 +114,7 @@ export class ComputerUseServiceError extends Error {
 
 export interface ExecuteComputerUseToolInput {
   readonly approvedHostWindowId?: string
+  readonly useTransientElevation?: boolean
   readonly toolName: ComputerUseToolName
   readonly args: Readonly<Record<string, unknown>>
   readonly identity: DesktopControllerIdentity
@@ -140,15 +149,15 @@ function normalizeElementRef(ref: string): string {
 function normalizeDesktopArguments(record: Readonly<Record<string, unknown>>): Record<string, unknown> {
   const normalized: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(record)) {
-    if (key === 'allow_protected_host_window' || key === '_overlay' || key === '_target_sizing') continue
+    if (key === 'approved_host_window_id' || key === 'control_epoch' || key === '_recording' || key === 'allow_protected_host_window' || key === '_overlay' || key === '_target_sizing') continue
     if (value === null || value === undefined) {
       continue
     }
-    if (key === 'batch' && Array.isArray(value)) {
+    if ((key === 'batch' || key === 'annotations') && Array.isArray(value)) {
       normalized[key] = value.map(item => (isRecord(item) ? normalizeDesktopArguments(item) : item))
       continue
     }
-    normalized[key] = typeof value === 'string' && (key === 'target_ref' || key === 'to_ref' || key === 'root_ref')
+    normalized[key] = typeof value === 'string' && (key === 'target_ref' || key === 'to_ref' || key === 'root_ref' || key === 'post_observe_ref')
       ? normalizeElementRef(value)
       : value
   }
@@ -445,42 +454,6 @@ function readRegionQuad(value: unknown): readonly [number, number, number, numbe
   ] as const
 }
 
-function resolveEffectiveObserveSizing(
-  budget: Readonly<ComputerUseVisionBudget>,
-  requestedResolution: unknown,
-): Readonly<SidecarTargetSizing> {
-  const baseSizing = budget.targetSizing
-  const preserveAutoDetail = baseSizing.detail_hint === 'auto'
-  const capAtBaseEdge = budget.preferredCoordinateMode === 'sent_image_px'
-
-  if (requestedResolution === 'low') {
-    return Object.freeze({
-      max_long_edge: Math.min(baseSizing.max_long_edge, 560),
-      ...(baseSizing.grid_multiple ? { grid_multiple: baseSizing.grid_multiple } : {}),
-      detail_hint: preserveAutoDetail ? ('auto' as const) : ('low' as const),
-    })
-  }
-  if (requestedResolution === 'ultra_high') {
-    return Object.freeze({
-      max_long_edge: capAtBaseEdge
-        ? baseSizing.max_long_edge
-        : Math.max(baseSizing.max_long_edge, 2_560),
-      ...(baseSizing.grid_multiple ? { grid_multiple: baseSizing.grid_multiple } : {}),
-      detail_hint: preserveAutoDetail ? ('auto' as const) : ('original' as const),
-    })
-  }
-  if (requestedResolution === 'medium') {
-    return Object.freeze({
-      max_long_edge: Math.min(baseSizing.max_long_edge, 1_024),
-      ...(baseSizing.grid_multiple ? { grid_multiple: baseSizing.grid_multiple } : {}),
-      detail_hint: preserveAutoDetail
-        ? ('auto' as const)
-        : (baseSizing.detail_hint === 'original' ? ('high' as const) : baseSizing.detail_hint),
-    })
-  }
-  return baseSizing
-}
-
 export function toSidecarOverlayWire(
   config: ResolvedControlOverlayConfig,
 ): Record<string, unknown> {
@@ -501,12 +474,103 @@ export function toSidecarOverlayWire(
 }
 
 export class ComputerUseService {
+  readonly #recording = new DesktopRecording(() => this.#emitStateChanged())
+  readonly #unsubscribeRecording = registerMainSessionRuntimeAuthorityRevoker(({ sessionId }) => {
+    void this.revokeCamera(sessionId)
+    void this.revokeElevation(sessionId)
+    void this.stop(sessionId)
+  })
+
+  async revokeCamera(sessionId: string): Promise<ComputerUseControlResult> {
+    this.#recording.camera.revoke(sessionId)
+    await this.#recording.cancelCamera(sessionId)
+    return { snapshot: this.getState(), requiresContinuationTurn: false }
+  }
+
   readonly #client: ComputerUseSidecarClient
+  readonly #pathOptions: ComputerUseSidecarPathOptions | undefined
+  readonly #injectedElevatedClient: ComputerUseSidecarClient | undefined
+  readonly #hasInjectedClients: boolean
+  #elevatedClient: ComputerUseSidecarClient | null = null
+  #persistentElevationGranted = false
+  #persistentElevationInstalled = false
+  #persistentProbePromise: Promise<void> | null = null
+  #lastPersistentProbeAt = 0
+  readonly #elevatedSessions = new Set<string>()
+  #transientElevationDepth = 0
   readonly #anchorStore = new ComputerUseCoordinateAnchorStore()
   readonly #windowsById = new BoundedLruMap<string, ComputerUseTargetWindowObservation>(MAX_CACHED_WINDOWS)
   readonly #elementsBySnapshotKey = new BoundedLruMap<string, readonly ComputerUseStructuredElement[]>(MAX_CACHED_ELEMENT_SNAPSHOTS)
   readonly #latestSnapshotByRootSession = new BoundedLruMap<string, string>(MAX_TRACKED_ROOT_SESSIONS)
   readonly #executionQueues = new Map<string, Promise<void>>()
+  #controlEpoch = 1
+  #releasing = false
+  #reserved: DesktopControllerIdentity | undefined
+  readonly #waiting = new Set<{ identity: DesktopControllerIdentity; settle: (error?: unknown) => void }>()
+  readonly #plans = new Map<string, {
+    target: string
+    generation: number
+    stopped?: boolean
+    steeringGeneration?: number
+  }>()
+  // A handoff can outlive the tool plan and its whole turn. Null means that
+  // no window in this session has been observed since the user resumed.
+  readonly #resumedTargets = new Map<string, string | null>()
+  #linkedMonitor: string | undefined
+  #monitorRoot: string | undefined
+  #cursorOnly = livePerception.visualActive
+  #warmKey = ''
+  #warmLease: { client: ComputerUseSidecarClient; id: string; root: string; result: ReturnType<ComputerUseSidecarClient['callTool']> } | undefined
+  #monitorClient: ComputerUseSidecarClient | undefined
+
+  #warmDesktop() {
+    if (process.platform !== 'win32') return
+    const call = livePerception.snapshot().call
+    const source = call && livePerception.latest(call.owner.sessionId, call.callId)
+    const id = source?.monitorId ?? source?.windowId
+    const key = call && id ? JSON.stringify([call.callId, id]) : ''
+    if (key === this.#warmKey) return
+    this.#warmKey = key
+    const previous = this.#warmLease
+    this.#warmLease = undefined
+    if (previous) void previous.client.callTool('window_manage', { op: 'unshare' }).catch(() => {})
+    if (!call || !id) return
+    if (!isComputerUsePluginReady()) { this.#warmKey = ''; return }
+    const root = call.owner.rootSessionId
+    void this.ensurePersistentElevationSynced().then(async () => {
+      if (key !== this.#warmKey || this.#holder || this.#releasing) return
+      const client = this.isElevationGranted(root) ? this.#getOrCreateElevatedClient(this.#persistentElevationGranted) : this.#client
+      const options = { showTargetBorder: getComputerUsePluginSettings().showTargetBorder }
+      if (!source?.monitorId) {
+        await client.callTool('window_manage', { op: 'list_monitors' }, options)
+        return
+      }
+      const result = client.callTool('window_manage', { op: 'share', source: 'monitor', monitor_id: id, control_epoch: this.#controlEpoch }, options)
+      this.#warmLease = { client, root, id, result }
+      try {
+        if ((await result).isError) throw new Error('monitor_share_unavailable')
+      } catch (error) {
+        if (this.#warmLease?.result === result) this.#warmLease = undefined
+        throw error
+      }
+    }).catch(error => console.debug('[Live] 桌面预热未完成', error))
+  }
+
+  readonly #detachVisual = livePerception.subscribe(() => {
+    this.#warmDesktop()
+    if (this.#linkedMonitor && this.#monitorRoot && !livePerception.hasMonitor(this.#monitorRoot, this.#linkedMonitor)) {
+      const session = this.#monitorRoot
+      this.#linkedMonitor = undefined
+      void this.stop(session)
+    }
+    if (this.#cursorOnly === livePerception.visualActive) return
+    this.#cursorOnly = livePerception.visualActive
+    this.#lastSyncedOverlayKey = null
+    if (!this.#holder) return
+    const payload = { overlay: this.#overlay(this.#targetWindowId) }
+    void this.#client.configureOverlay?.(payload)
+    void this.#elevatedClient?.configureOverlay?.(payload)
+  })
   #stopRevision = 0
   readonly #listeners = new Set<(snapshot: ComputerUseStatusSnapshot) => void>()
   readonly #pauseWaiters = new Set<PauseWaiter>()
@@ -517,11 +581,13 @@ export class ComputerUseService {
   #status: ComputerUseLeaseStatus = 'idle'
   #preview: { id: string; data: string; windowId: string | null; rendered?: Promise<string | null> } | null = null
   #holder: DesktopControllerIdentity | null = null
+  #foregroundClient: ComputerUseSidecarClient | null = null
   #turnFinishedWhilePaused = false
   #targetWindowId: string | null = null
   #targetWindowTitle: string | null = null
   #activeToolName: ComputerUseToolName | null = null
   #activeStepTitle: string | null = null
+  #waitingForInput = false
   #stepCount = 0
   #lastError: string | null = null
   #lastSyncedOverlayKey: string | null = null
@@ -531,12 +597,17 @@ export class ComputerUseService {
 
   constructor(options?: {
     readonly sidecarClient?: ComputerUseSidecarClient
+    readonly elevatedSidecarClient?: ComputerUseSidecarClient
     readonly pathOptions?: ComputerUseSidecarPathOptions
   }) {
+    this.#pathOptions = options?.pathOptions
+    this.#injectedElevatedClient = options?.elevatedSidecarClient
+    this.#hasInjectedClients = Boolean(options?.sidecarClient || options?.elevatedSidecarClient)
     this.#client = options?.sidecarClient ?? new ComputerUseSidecarClient({
       ...options?.pathOptions,
       onDisconnected: () => {
         options?.pathOptions?.onDisconnected?.()
+        void this.#recording.cancel()
         this.#forgetSharedDesktop()
         this.#anchorStore.clearAll()
         this.#elementsBySnapshotKey.clear()
@@ -550,10 +621,239 @@ export class ComputerUseService {
     this.#unsubscribeOverlaySettings = onComputerUseOverlaySettingsChanged((config) => {
       this.#lastSyncedOverlayKey = null
       if (this.#status !== 'idle') {
-        void this.#client.configureOverlay?.({
-          overlay: toSidecarOverlayWire(config),
-        })
+        const payload = { overlay: this.#overlay(this.#targetWindowId, config) }
+        void this.#client.configureOverlay?.(payload)
+        if (this.#elevatedClient?.isAlive()) {
+          void this.#elevatedClient.configureOverlay?.(payload)
+        }
       }
+    })
+  }
+
+  isElevationSupported(): boolean {
+    return process.platform === 'win32' && isComputerUsePlatformSupported()
+  }
+
+  async ensurePersistentElevationSynced(force = false): Promise<void> {
+    if (this.#hasInjectedClients || !this.isElevationSupported()) return
+    if (this.#persistentProbePromise) {
+      await this.#persistentProbePromise
+      return
+    }
+    const now = Date.now()
+    if (!force && this.#lastPersistentProbeAt > 0 && now - this.#lastPersistentProbeAt < 3_000) {
+      return
+    }
+    const probe = (async () => {
+      const status = await probeWindowsPersistentElevationStatus(this.#pathOptions)
+      this.#lastPersistentProbeAt = Date.now()
+      const installed = status.installed || status.running
+      const active = status.running && status.elevated && status.hashMatches
+      if (this.#persistentElevationInstalled !== installed || this.#persistentElevationGranted !== active) {
+        this.#persistentElevationInstalled = installed
+        this.#persistentElevationGranted = active
+        this.#emitStateChanged()
+      }
+    })().catch(() => {}).finally(() => {
+      if (this.#persistentProbePromise === probe) {
+        this.#persistentProbePromise = null
+      }
+    })
+    this.#persistentProbePromise = probe
+    await probe
+  }
+
+  #getOrCreateElevatedClient(persistent: boolean): ComputerUseSidecarClient {
+    if (!this.#elevatedClient) {
+      this.#elevatedClient = this.#injectedElevatedClient ?? new ComputerUseSidecarClient({
+        ...this.#pathOptions,
+        elevated: true,
+        persistentElevation: persistent,
+        onDisconnected: () => {
+          this.#elevatedSessions.clear()
+          if (!this.#injectedElevatedClient) {
+            this.#elevatedClient = null
+          }
+          this.#lastSyncedOverlayKey = null
+          this.#emitStateChanged()
+        },
+      })
+    }
+    return this.#elevatedClient
+  }
+
+  isElevationGranted(rootSessionId?: string | null): boolean {
+    if (!this.isElevationSupported()) return false
+    if (this.#persistentElevationGranted) return true
+    if (this.#elevatedSessions.has('__workbench__')) return true
+    const key = rootSessionId?.trim()
+    return Boolean(key && this.#elevatedSessions.has(key))
+  }
+
+  async requestElevation(input?: {
+    readonly rootSessionId?: string | null
+    readonly scope?: 'persistent' | 'session' | 'workbench' | 'once'
+    readonly signal?: AbortSignal
+  }): Promise<ComputerUseControlResult> {
+    if (!this.isElevationSupported()) {
+      throw new ComputerUseServiceError(
+        'computer_use_platform_unsupported',
+        desktopBackendUnavailableReason(),
+        false,
+        false,
+      )
+    }
+    if (!isComputerUsePluginReady()) {
+      throw new ComputerUseServiceError(
+        'computer_use_plugin_not_ready',
+        'Desktop control plugin is not installed or enabled.',
+        false,
+        false,
+      )
+    }
+
+    const scope = input?.scope ?? 'persistent'
+    const wantsPersistent = scope === 'persistent'
+
+    if (wantsPersistent && !this.#hasInjectedClients && !input?.rootSessionId?.trim()) {
+      try {
+        await provisionWindowsPersistentElevation(this.#pathOptions, input?.signal)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (message.includes('computer_use_uac_cancelled')) {
+          throw new ComputerUseServiceError(
+            'ERR_UIPI_ELEVATION_CANCELLED',
+            '已取消 Windows UAC 管理员权限授权。',
+            false,
+            false,
+          )
+        }
+        throw new ComputerUseServiceError(
+          'ERR_UIPI_ELEVATION_FAILED',
+          `无法配置长期管理员权限桌面控制助手：${message}`,
+          false,
+          false,
+        )
+      }
+      this.#persistentElevationGranted = true
+      this.#persistentElevationInstalled = true
+      this.#lastPersistentProbeAt = Date.now()
+      this.#emitStateChanged()
+      return Object.freeze({
+        snapshot: this.getState(),
+        requiresContinuationTurn: false,
+      })
+    }
+
+    const elevatedClient = this.#getOrCreateElevatedClient(wantsPersistent)
+    if (!elevatedClient.isAlive()) {
+      try {
+        await elevatedClient.callTool(
+          'window_manage',
+          { op: 'list', limit: 1 },
+          {
+            showTargetBorder: getComputerUsePluginSettings().showTargetBorder,
+            signal: input?.signal,
+          },
+        )
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (!this.#injectedElevatedClient) {
+          this.#elevatedClient = null
+        }
+        await elevatedClient.shutdown().catch(() => {})
+        if (message.includes('computer_use_uac_cancelled')) {
+          throw new ComputerUseServiceError(
+            'ERR_UIPI_ELEVATION_CANCELLED',
+            '已取消 Windows UAC 管理员权限授权。',
+            false,
+            false,
+          )
+        }
+        throw new ComputerUseServiceError(
+          'ERR_UIPI_ELEVATION_FAILED',
+          `无法启动管理员权限桌面控制助手：${message}`,
+          false,
+          false,
+        )
+      }
+    }
+
+    if (wantsPersistent) {
+      this.#persistentElevationGranted = true
+      this.#persistentElevationInstalled = true
+      this.#lastPersistentProbeAt = Date.now()
+    } else if (scope === 'workbench') {
+      this.#elevatedSessions.add('__workbench__')
+    } else if (scope === 'session') {
+      const key = input?.rootSessionId?.trim()
+      if (key) this.#elevatedSessions.add(key)
+    }
+    this.#emitStateChanged()
+    return Object.freeze({
+      snapshot: this.getState(),
+      requiresContinuationTurn: false,
+    })
+  }
+
+  async revokeElevation(sessionId?: string | null): Promise<ComputerUseControlResult> {
+    const key = sessionId?.trim()
+    if (key) {
+      this.#elevatedSessions.delete(key)
+      if (
+        !this.#persistentElevationGranted
+        && this.#elevatedSessions.size === 0
+        && this.#transientElevationDepth === 0
+        && this.#elevatedClient
+      ) {
+        const client = this.#elevatedClient
+        if (!this.#injectedElevatedClient) {
+          this.#elevatedClient = null
+        }
+        await client.shutdown().catch(() => {})
+      }
+      this.#emitStateChanged()
+      return Object.freeze({
+        snapshot: this.getState(),
+        requiresContinuationTurn: false,
+      })
+    }
+
+    this.#persistentElevationGranted = false
+    this.#persistentElevationInstalled = false
+    this.#elevatedSessions.clear()
+    if (this.#transientElevationDepth === 0 && this.#elevatedClient) {
+      const client = this.#elevatedClient
+      if (!this.#injectedElevatedClient) {
+        this.#elevatedClient = null
+      }
+      await client.shutdown().catch(() => {})
+    }
+    if (!this.#hasInjectedClients && process.platform === 'win32') {
+      try {
+        await uninstallWindowsPersistentElevation(this.#pathOptions)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (message.includes('computer_use_uac_cancelled')) {
+          throw new ComputerUseServiceError(
+            'ERR_UIPI_ELEVATION_CANCELLED',
+            '已取消撤销管理员权限。',
+            false,
+            false,
+          )
+        }
+        throw new ComputerUseServiceError(
+          'ERR_UIPI_ELEVATION_FAILED',
+          `撤销长期管理员权限失败：${message}`,
+          false,
+          false,
+        )
+      }
+    }
+    this.#emitStateChanged()
+    return Object.freeze({
+      snapshot: this.getState(),
+      requiresContinuationTurn: false,
     })
   }
 
@@ -564,7 +864,11 @@ export class ComputerUseService {
     this.#userWaitCounts.set(key, (this.#userWaitCounts.get(key) ?? 0) + 1)
     const nowWaiting = this.#isHolderUserWaiting()
     if (!wasWaiting && nowWaiting && this.#status !== 'idle') {
+      this.#foregroundClient = null
       void this.#client.configureOverlay?.({ user_wait: true })
+      if (this.#elevatedClient?.isAlive()) {
+        void this.#elevatedClient.configureOverlay?.({ user_wait: true })
+      }
     }
   }
 
@@ -580,8 +884,12 @@ export class ComputerUseService {
       this.#userWaitCounts.set(key, current - 1)
     }
     const nowWaiting = this.#isHolderUserWaiting()
-    if (wasWaiting && !nowWaiting && this.#status === 'running') {
-      void this.#client.configureOverlay?.({ user_wait: false })
+    const idleWaitCleared = this.#status === 'idle' && !this.#holder && this.#userWaitCounts.size === 0
+    if ((wasWaiting && !nowWaiting && this.#status === 'running') || idleWaitCleared) {
+      if (this.#client.isAlive()) void this.#client.configureOverlay?.({ user_wait: false })
+      if (this.#elevatedClient?.isAlive()) {
+        void this.#elevatedClient.configureOverlay?.({ user_wait: false })
+      }
     }
   }
 
@@ -598,7 +906,12 @@ export class ComputerUseService {
     const wasWaiting = this.#isHolderUserWaiting()
     this.#windowHandoff = active
     const waiting = this.#isHolderUserWaiting()
-    if (wasWaiting !== waiting) void this.#client.configureOverlay?.({ user_wait: waiting })
+    if (wasWaiting !== waiting) {
+      void this.#client.configureOverlay?.({ user_wait: waiting })
+      if (this.#elevatedClient?.isAlive()) {
+        void this.#elevatedClient.configureOverlay?.({ user_wait: waiting })
+      }
+    }
   }
 
   get stopRevision(): number {
@@ -622,31 +935,53 @@ export class ComputerUseService {
   }
 
   getState(): ComputerUseStatusSnapshot {
+    const cameras = this.#recording.camera.status
     const supported = isComputerUsePlatformSupported()
     const pluginReady = supported && isComputerUsePluginReady()
+    const elevationSupported = this.isElevationSupported()
+    const elevationPersistent = Boolean(elevationSupported && this.#persistentElevationGranted)
+    const elevationInstalled = Boolean(
+      elevationSupported && (this.#persistentElevationInstalled || this.#persistentElevationGranted),
+    )
+    const elevated = Boolean(
+      elevationSupported
+      && (this.#persistentElevationGranted || this.#elevatedClient?.isAlive() || this.#elevatedSessions.size > 0),
+    )
     if (this.#status === 'idle' || !this.#holder) {
-      return createIdleComputerUseStatusSnapshot({
+      return { cameras, ...createIdleComputerUseStatusSnapshot({
         supported,
         pluginReady,
+        elevated,
+        elevationPersistent,
+        elevationInstalled,
+        elevationSupported,
         revision: this.#revision,
         updatedAt: Date.now(),
-      })
+      }) }
     }
     return Object.freeze({
+      cameras,
       revision: this.#revision,
       supported,
       pluginReady,
+      elevated,
+      elevationPersistent,
+      elevationInstalled,
+      elevationSupported,
       status: this.#status,
       sessionId: this.#holder.sessionId,
       rootSessionId: this.#holder.rootSessionId,
       turnId: this.#holder.turnId,
       callId: this.#holder.callId,
       ...(this.#preview && this.#preview.windowId === this.#targetWindowId ? { previewId: this.#preview.id } : {}),
+      targetScope: this.#desktop(this.#targetWindowId) ? 'desktop' as const : 'window' as const,
+      queuedControllers: [...this.#waiting].map(({ identity: { rootSessionId, label } }) => ({ rootSessionId, label })),
       controllerLabel: this.#holder.label,
       targetWindowId: this.#targetWindowId,
       targetWindowTitle: this.#targetWindowTitle,
       activeToolName: this.#activeToolName,
-      activeStepTitle: this.#activeStepTitle,
+      activeStepTitle: this.#waitingForInput && this.#status === 'running' ? '等待你用完键鼠' : this.#activeStepTitle,
+      ...(this.#waitingForInput && this.#status === 'running' && { waitingForInput: true }),
       stepCount: this.#stepCount,
       updatedAt: Date.now(),
       lastError: this.#lastError,
@@ -661,6 +996,8 @@ export class ComputerUseService {
   }
 
   inspectWindowForApproval(sessionId: string, args: Readonly<Record<string, unknown>>, apiProvider?:string, model?:string) {
+    if (args.camera !== undefined || args.action === 'record_stop' || args.action === 'record_checkpoint') return undefined
+    if (args.action !== undefined && args.action !== 'crop' && args.window_id) return canonicalizeWindowId(args.window_id)
     const budget = resolveComputerUseVisionBudget({provider:apiProvider, model})
     return this.#anchorStore.getSnapshot(sessionId, typeof args.snapshot_id === 'string' ? args.snapshot_id.trim() : undefined, {
       preferVisual: budget.preferredCoordinateMode === 'sent_image_px', windowId: canonicalizeWindowId(args.window_id) || undefined,
@@ -677,7 +1014,32 @@ export class ComputerUseService {
     return this.#windowsById.get(canonical) ?? null
   }
 
+  async resolveWatchWindow(windowId: string, signal?: AbortSignal) {
+    if (process.platform !== 'win32' || !isComputerUsePluginReady('window_manage')) return null
+    const id = canonicalizeWindowId(windowId)
+    if (!id.startsWith('hwnd:')) return null
+    const result = await this.#client.callTool('window_manage', { op: 'list', query: id },
+      { signal, showTargetBorder: getComputerUsePluginSettings().showTargetBorder })
+    const block = result.content.find(item => item.type === 'text')
+    if (result.isError || !block) return null
+    const data: unknown = JSON.parse(block.text)
+    if (!isRecord(data) || !Array.isArray(data.windows)) return null
+    const match = data.windows.find((item: unknown) => isRecord(item) && canonicalizeWindowId(item.window_id) === id)
+    return this.#recordWindowSummary(match)
+  }
+
+  #stopDisplayWatch(root: string) {
+    const watch = livePerception.snapshot().watch
+    if (watch?.targetScope === 'desktop' && !watch.reusedCallId && watch.owner.rootSessionId === root) {
+      livePerception.stopWatch()
+    }
+  }
+
   #forgetSharedDesktop(): void {
+    this.#linkedMonitor = undefined
+    this.#monitorRoot = undefined
+    this.#monitorClient = undefined
+    this.#warmLease = undefined
     if (this.#targetWindowId && this.#windowsById.get(this.#targetWindowId)?.sharedDesktop) {
       this.#preview = null
       this.#targetWindowId = null
@@ -733,7 +1095,94 @@ export class ComputerUseService {
     })
   }
 
+  #desktop(id?: string | null) {
+    return !!id && (id.startsWith('monitor:') || this.#windowsById.get(id)?.sharedDesktop === true)
+  }
+
+  #overlay(id?: string | null, config = getComputerUseOverlayConfig()) {
+    const wire = toSidecarOverlayWire(config)
+    return this.#cursorOnly || this.#desktop(id) ? { ...wire, lock_input: false, cursor_only: true } : wire
+  }
+
+  ownsMonitor(root: string, id: string) {
+    return id.startsWith('monitor:') && (livePerception.hasMonitor(root, id)
+      || (this.#monitorRoot === root && this.#windowsById.get(id)?.sharedDesktop === true))
+  }
+
+  controlEpochFor(root: string) {
+    return this.#holder?.rootSessionId === root ? this.#controlEpoch : undefined
+  }
+
+  // Fence the remaining native steps but keep the request open for the
+  // partial delivery receipt. An explicit stop still aborts immediately.
+  yieldToSteering(sessionId: string) {
+    if (process.platform !== 'win32' || !this.#holder
+      || (this.#holder.sessionId !== sessionId && this.#holder.rootSessionId !== sessionId)
+      || this.#status !== 'running' || this.#activeToolName !== 'act') return
+    const plan = this.#plans.get(this.#holder.rootSessionId)
+    if (plan) {
+      plan.generation++
+      plan.steeringGeneration = plan.generation
+    }
+    const yield_before_epoch = ++this.#controlEpoch
+    void this.#client.configureOverlay?.({ yield_before_epoch })
+    void this.#elevatedClient?.configureOverlay?.({ yield_before_epoch })
+  }
+
+  interrupt(session: string) {
+    const holder = this.#holder
+    if (!holder || (holder.rootSessionId !== session && holder.sessionId !== session)) return
+    const plan = this.#plans.get(holder.rootSessionId)
+    if (plan) plan.generation++
+    const control_epoch = ++this.#controlEpoch
+    this.#inFlightAbortController?.abort(new Error('USER_INTERRUPTED'))
+    void this.#client.configureOverlay?.({ control_epoch })
+    void this.#elevatedClient?.configureOverlay?.({ control_epoch })
+  }
+
+  #busy() {
+    const label = this.#holder?.label ?? this.#reserved?.label ?? '其他会话'
+    return new ComputerUseServiceError('desktop_lease_busy',
+      '桌面由「' + label + '」占用。请优先使用内置浏览器或文件命令，或稍后重试。', true, false)
+  }
+
+  #handoff() {
+    if (this.#holder || this.#reserved || this.#releasing) return
+    const head = this.#waiting.values().next().value
+    if (head) {
+      this.#reserved = head.identity
+      head.settle()
+    }
+  }
+
+  #waitForLease(identity: DesktopControllerIdentity, signal?: AbortSignal) {
+    if (this.#status === 'paused') throw this.#busy()
+    return new Promise<void>((resolve, reject) => {
+      const abort = () => waiter.settle(signal?.reason ?? new Error('aborted'))
+      const waiter = { identity, settle: (error?: unknown) => {
+        if (!this.#waiting.delete(waiter)) return
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', abort)
+        if (error !== undefined) reject(error)
+        else resolve()
+        this.#emitStateChanged()
+        this.#handoff()
+      } }
+      const timer = setTimeout(() => waiter.settle(this.#busy()), 15_000)
+      this.#waiting.add(waiter)
+      signal?.addEventListener('abort', abort, { once: true })
+      this.#emitStateChanged()
+      if (signal?.aborted) abort()
+    })
+  }
+
   async executeTool(input: ExecuteComputerUseToolInput): Promise<ExecuteComputerUseToolOutput> {
+    if (input.toolName === 'inspect_visual') {
+      if (invalidRecording(input.args)) throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'Invalid inspect_visual recording options.', true, false)
+      if (input.args.action && input.args.action !== 'crop' && !input.args.camera && process.platform !== 'win32') {
+        return { ok: false, errorCode: 'desktop_recording_unavailable', data: { status: 'error', error_code: 'desktop_recording_unavailable' } }
+      }
+    }
     if (!isComputerUsePlatformSupported()) {
       throw new ComputerUseServiceError(
         'computer_use_platform_unsupported',
@@ -744,26 +1193,22 @@ export class ComputerUseService {
     }
     input.signal?.throwIfAborted()
 
-    if (
-      this.#status !== 'idle'
-      && this.#holder
-      && this.#holder.rootSessionId !== input.identity.rootSessionId
-    ) {
-      throw new ComputerUseServiceError(
-        'desktop_lease_busy',
-        `Desktop control is currently held by another session (${this.#holder.label}). Wait for it to finish or stop it from the title bar first.`,
-        true,
-        false,
-      )
-    }
-
     const normalizedInput: ExecuteComputerUseToolInput = {
       ...input,
       args: normalizeDesktopArguments(input.args),
     }
 
     const queueKey = normalizedInput.identity.rootSessionId
-    const stopRevision = this.#stopRevision
+    const target = canonicalizeWindowId(input.args.window_id) || (input.args.op === 'share'
+      ? canonicalizeWindowId(input.args.monitor_id) || 'monitor:primary' : '')
+    const plan = this.#plans.get(queueKey) ?? { target: '', generation: 0 }
+    this.#plans.set(queueKey, plan)
+    if (target && plan.target && target !== plan.target) {
+      if (this.#holder?.rootSessionId === queueKey) this.interrupt(queueKey)
+      else plan.generation++
+    }
+    if (target) plan.target = target
+    const generation = plan.generation
     const existingTail = this.#executionQueues.get(queueKey)
     let releaseQueue!: () => void
     const currentTail = new Promise<void>((resolve) => {
@@ -773,17 +1218,37 @@ export class ComputerUseService {
     this.#executionQueues.set(queueKey, chainedTail)
 
     try {
-      if (existingTail) {
-        await existingTail
-        if (stopRevision !== this.#stopRevision) {
-          throw new ComputerUseServiceError('computer_use_stopped_by_user', 'Desktop control was stopped by the user.', false, false)
-        }
+      if (existingTail) await existingTail
+      input.signal?.throwIfAborted()
+      if (plan.stopped) throw new ComputerUseServiceError('computer_use_stopped_by_user', '桌面控制已停止。', false, false)
+      if (this.#releasing || this.#reserved || (this.#holder && this.#holder.rootSessionId !== queueKey)) {
+        await this.#waitForLease(input.identity, input.signal)
       }
-      return await this.#executeToolSerialized(normalizedInput)
+      if (plan.stopped) throw new ComputerUseServiceError('computer_use_stopped_by_user', '桌面控制已停止。', false, false)
+      if (generation !== plan.generation) {
+        if (plan.generation === plan.steeringGeneration) {
+          throw new ComputerUseServiceError('ERR_ACTION_SUPERSEDED', '指令已更新，未执行旧步骤。请按新要求重新核对目标。', false, false)
+        }
+        throw new ComputerUseServiceError('USER_INTERRUPTED', '桌面控制目标已变化，请重新观察。', false, false)
+      }
+      if (this.#reserved === input.identity) this.#reserved = undefined
+      const result = await this.#executeToolSerialized(normalizedInput)
+      if (result.ok && this.#resumedTargets.has(queueKey) && generation === plan.generation) {
+        const initial = result.data.initial_observation
+        if (input.toolName === 'observe') {
+          this.#resumedTargets.set(queueKey, canonicalizeWindowId(result.data.window_id) || target || null)
+        } else if (input.toolName === 'window_manage' && isRecord(initial)) {
+          this.#resumedTargets.set(queueKey, canonicalizeWindowId(initial.window_id) || null)
+        } else if (input.toolName === 'act') this.#resumedTargets.delete(queueKey)
+      }
+      return result
     } finally {
+      if (this.#reserved === input.identity) this.#reserved = undefined
       releaseQueue()
+      this.#handoff()
       if (this.#executionQueues.get(queueKey) === chainedTail) {
         this.#executionQueues.delete(queueKey)
+        if (this.#holder?.rootSessionId !== queueKey && plan === this.#plans.get(queueKey)) this.#plans.delete(queueKey)
       }
     }
   }
@@ -791,29 +1256,20 @@ export class ComputerUseService {
   async #executeToolSerialized(input: ExecuteComputerUseToolInput): Promise<ExecuteComputerUseToolOutput> {
     input.signal?.throwIfAborted()
 
-    if (
-      this.#status !== 'idle'
-      && this.#holder
-      && this.#holder.rootSessionId !== input.identity.rootSessionId
-    ) {
-      throw new ComputerUseServiceError(
-        'desktop_lease_busy',
-        `Desktop control is currently held by another session (${this.#holder.label}). Wait for it to finish or stop it from the title bar first.`,
-        true,
-        false,
-      )
-    }
-
     if (this.#status === 'paused') {
       await this.#waitWhilePaused(input.waitForUser, input.signal)
     }
     input.signal?.throwIfAborted()
+    const resumed = this.#resumedTargets.get(input.identity.rootSessionId)
+    if (input.toolName === 'act' && resumed !== undefined && (!resumed || resumed !== canonicalizeWindowId(input.args.window_id))) {
+      throw new ComputerUseServiceError('ERR_STALE_REF', '接管期间桌面可能已变化，请先重新观察要操作的目标。', false, false)
+    }
 
     const budget = resolveComputerUseVisionBudget({
       provider: input.apiProvider,
       model: input.model,
     })
-    const overlayState = input.toolName === 'inspect_visual' ? undefined : this.#resolvePendingOverlayWire()
+    const overlayState = input.toolName === 'inspect_visual' ? undefined : this.#resolvePendingOverlayWire(input.args.op === 'share' ? 'monitor:primary' : canonicalizeWindowId(input.args.window_id) || this.#targetWindowId)
     const preparedArgs = this.#prepareSidecarArguments(
       input.toolName,
       input.args,
@@ -821,6 +1277,7 @@ export class ComputerUseService {
       budget,
       overlayState?.wire,
     )
+    if (process.platform === 'win32' && input.toolName !== 'inspect_visual') preparedArgs.control_epoch = this.#controlEpoch
     const readWaitMs = prepareDesktopReadWait(input.toolName, preparedArgs)
     const postRegion = input.toolName === 'act' && preparedArgs.post_visual_region !== undefined
       ? readRegionQuad(preparedArgs.post_visual_region)
@@ -839,6 +1296,9 @@ export class ComputerUseService {
       this.#preview = null
       this.#targetWindowId = null
       this.#targetWindowTitle = null
+    }
+    if (this.#holder?.turnId !== input.identity.turnId || this.#holder?.sessionId !== input.identity.sessionId) {
+      this.#foregroundClient = null
     }
     this.#holder = input.identity
     this.#status = 'running'
@@ -859,6 +1319,13 @@ export class ComputerUseService {
       this.#targetWindowId = requestedWindowId
       this.#targetWindowTitle = this.#windowsById.get(requestedWindowId)?.title ?? null
     }
+    const stepTitle = input.toolName === 'act' || input.toolName === 'window_manage'
+      ? this.#activeStepTitle || (typeof preparedArgs.title === 'string' ? preparedArgs.title.trim() : '') : ''
+    const reportProgress = livePerception.bindExecutionProgress(input.identity.sessionId)
+    const targetTitle = this.#targetWindowTitle
+    if (stepTitle) reportProgress?.({
+      kind: 'step', toolName: input.toolName, targetTitle, stepTitle,
+    })
     this.#emitStateChanged()
 
     const callAbort = new AbortController()
@@ -871,6 +1338,18 @@ export class ComputerUseService {
 
     let releaseProtectedInput: (() => void) | undefined
     let sidecarRequestDispatched = false
+    if (!this.#hasInjectedClients && this.#persistentProbePromise === null && this.isElevationSupported()) {
+      await this.ensurePersistentElevationSynced()
+    }
+    const useElevatedClient = Boolean(
+      this.isElevationGranted(input.identity.rootSessionId) || input.useTransientElevation === true,
+    )
+    let activeClient = useElevatedClient
+      ? this.#getOrCreateElevatedClient(this.#persistentElevationGranted)
+      : this.#client
+    if (input.useTransientElevation) {
+      this.#transientElevationDepth += 1
+    }
     try {
       this.#setWindowHandoff(Boolean(handoffId))
       if (readWaitMs > 0) {
@@ -883,8 +1362,11 @@ export class ComputerUseService {
       const settings = getComputerUsePluginSettings()
       delete preparedArgs.allow_protected_host_window
       const rpcWindow = input.toolName === 'inspect_visual'
-        ? this.snapshotWindowId(input.identity.rootSessionId, preparedArgs.snapshot_id) : preparedArgs.window_id
-      if (input.approvedHostWindowId && rpcWindow === input.approvedHostWindowId) {
+        ? this.snapshotWindowId(input.identity.rootSessionId, preparedArgs.snapshot_id) ?? preparedArgs.window_id : preparedArgs.window_id
+      const approvedLanding = input.toolName === 'act' && requestedWindowId.startsWith('monitor:')
+        && input.approvedHostWindowId?.startsWith('hwnd:')
+      if (input.approvedHostWindowId && (approvedLanding
+        || !input.approvedHostWindowId.startsWith('monitor:') && rpcWindow === input.approvedHostWindowId)) {
         if (input.toolName === 'act' || input.toolName === 'window_manage') {
           const { currentHumanToolApprovalHost } = await import('../tools/permissions/human-tool-approval-host')
           const { currentSettingsApprovalHost } = await import('../config/settings-approval-host')
@@ -894,31 +1376,132 @@ export class ComputerUseService {
           }
           releaseProtectedInput = beginProtectedInput()
         }
-        preparedArgs.allow_protected_host_window = true
+        if (approvedLanding) preparedArgs.approved_host_window_id = input.approvedHostWindowId
+        else preparedArgs.allow_protected_host_window = true
       }
-      if (!(this.#client instanceof ComputerUseSidecarClient)) {
+      if (!(activeClient instanceof ComputerUseSidecarClient)) {
         sidecarRequestDispatched = true
       }
       const dispatch = async (name: ComputerUseToolName, args: Record<string, unknown>) => {
-        const send = () => this.#client.callTool(name, args, {
+        const send = () => activeClient.callTool(name, args, {
           showTargetBorder: settings.showTargetBorder,
           signal: callAbort.signal,
           onRequestDispatched: () => { sidecarRequestDispatched = true },
+          onInputWait: name === 'act' && process.platform === 'win32' ? waiting => {
+            if (callAbort.signal.aborted || this.#holder !== input.identity || args.control_epoch !== this.#controlEpoch) return
+            this.#waitingForInput = waiting
+            this.#emitStateChanged()
+          } : undefined,
         })
         const selectingSource = name === 'window_manage' && args.op === 'share'
-        const raw = await (selectingSource && input.waitForUser ? input.waitForUser(send) : send())
+        const warm = this.#warmLease
+        const reuse = selectingSource && args.monitor_id === warm?.id && warm?.client === activeClient
+          && warm.root === input.identity.rootSessionId && livePerception.hasMonitor(warm.root, warm.id)
+        const warmed = reuse ? await warm.result.catch(() => undefined) : undefined
+        if (reuse && !livePerception.hasMonitor(warm.root, warm.id)) {
+          throw new ComputerUseServiceError('ERR_SHARE_ENDED', '共享显示器已切换。', true, false)
+        }
+        callAbort.signal.throwIfAborted()
+        const sentAt = performance.now()
+        const raw = warmed && !warmed.isError && warm === this.#warmLease
+          ? warmed : await (selectingSource && input.waitForUser ? input.waitForUser(send) : send())
+        callAbort.signal.throwIfAborted()
+        if (this.#holder !== input.identity) throw new ComputerUseServiceError('USER_INTERRUPTED', '控制权已移交。', false, false)
         if (overlayState?.wire !== undefined && args._overlay) this.#lastSyncedOverlayKey = overlayState.key
         const result = requiresPngImageSidecar({ provider: input.apiProvider, model: input.model })
           ? await transcodeSidecarWebpImagesToPng(raw, callAbort.signal)
           : raw
         const output = this.#processSidecarResult(name, result, input.identity.rootSessionId, budget, args, handoffId)
+        if (name === 'act') {
+          const data = output.data
+          const timing = isRecord(data._timings) ? data._timings : {}
+          delete data._timings
+          const nativeMs = [
+            timing.declared_wait_ms,
+            timing.pointer_anim_ms,
+            timing.input_dwell_ms,
+            timing.post_settle_ms,
+            timing.capture_readback_ms,
+            timing.resize_encode_ms,
+          ].reduce<number>((sum, value) => sum + (typeof value === 'number' && Number.isFinite(value) ? value : 0), 0)
+          const { sessionId, turnId, callId } = input.identity
+          recordDiagnostic({ kind: 'desktop_timing', session: diagnosticKey(sessionId),
+            turn: diagnosticKey(sessionId, turnId), call: diagnosticKey(callId),
+            declared_wait_ms: timing.declared_wait_ms, pointer_anim_ms: timing.pointer_anim_ms,
+            input_dwell_ms: timing.input_dwell_ms, post_settle_ms: timing.post_settle_ms,
+            capture_readback_ms: timing.capture_readback_ms, resize_encode_ms: timing.resize_encode_ms,
+            host_ipc_and_persist_ms: Math.max(0, Math.round(performance.now() - sentAt - nativeMs)) })
+        }
+        // A provider can activate its target during UIA Invoke without SendInput.
+        // Keep the native ownership signal out of model and script results.
+        if (selectingSource && output.ok) {
+          this.#monitorClient = activeClient
+          if (warmed) this.#lastSyncedOverlayKey = null
+        }
+        const feedback = name === 'act' && isRecord(output.data.feedback) ? output.data.feedback : undefined
+        const foregroundPending = feedback?._foreground_pending === true
+        if (feedback) delete feedback._foreground_pending
+        if (name === 'act' && this.#holder === input.identity && !callAbort.signal.aborted) {
+          const { channel_used, steps } = output.data
+          const physical = (channel: unknown) => channel === 'send_input' || channel === 'clipboard'
+          if (!output.ok || args.keep_foreground !== undefined) {
+            this.#foregroundClient = null
+          } else if (foregroundPending || physical(channel_used) || (Array.isArray(steps) && steps.some(step => isRecord(step) && physical(step.channel_used)))) {
+            this.#foregroundClient = activeClient
+          }
+        }
         if (output.ok && output.imageSidecar && this.#holder === input.identity && !callAbort.signal.aborted) {
           const image = result.content.find((block): block is SidecarImageContentBlock => block.type === 'image')
           if (image) this.#preview = { id: globalThis.crypto.randomUUID(), data: image.data, windowId: this.#targetWindowId }
         }
         return output
       }
-      const processed = await dispatch(input.toolName, preparedArgs)
+      if (requestedWindowId.startsWith('monitor:') && input.toolName !== 'window_manage') {
+        const root = input.identity.rootSessionId
+        if (!this.ownsMonitor(root, requestedWindowId)) {
+          throw new ComputerUseServiceError('ERR_SHARE_ENDED', '请先用 window_manage share 授权该显示器。', true, false)
+        }
+        if (this.#monitorClient !== activeClient || this.#monitorRoot !== root || !this.#windowsById.get(requestedWindowId)?.sharedDesktop) {
+          const share = await dispatch('window_manage', { op: 'share', source: 'monitor', monitor_id: requestedWindowId, control_epoch: this.#controlEpoch })
+          if (!share.ok) return share
+        }
+      }
+      callAbort.signal.throwIfAborted()
+      const recording = input.toolName === 'inspect_visual' && (preparedArgs.camera !== undefined
+        || typeof preparedArgs.action === 'string' && preparedArgs.action.startsWith('record_'))
+      let processed = recording ? await this.#recording.execute(input, preparedArgs, callAbort.signal, dispatch)
+        : await dispatch(input.toolName, preparedArgs)
+      if (input.toolName === 'act' && activeClient === this.#client && processed.errorCode === 'ERR_UIPI_ELEVATION_REQUIRED'
+        && processed.data.delivery === 'not_delivered' && (processed.data.completed_steps ?? 0) === 0 && processed.data.retry !== 'unsafe') {
+        await this.ensurePersistentElevationSynced(true)
+        callAbort.signal.throwIfAborted()
+        const root = input.identity.rootSessionId
+        if (this.isElevationGranted(root) && this.#holder === input.identity && preparedArgs.control_epoch === this.#controlEpoch) {
+          activeClient = this.#getOrCreateElevatedClient(this.#persistentElevationGranted)
+          if (requestedWindowId.startsWith('monitor:')) {
+            if (!this.ownsMonitor(root, requestedWindowId)) return processed
+            const share = await dispatch('window_manage', { op: 'share', source: 'monitor', monitor_id: requestedWindowId, control_epoch: this.#controlEpoch })
+            if (!share.ok) return share
+          }
+          callAbort.signal.throwIfAborted()
+          if (preparedArgs.control_epoch === this.#controlEpoch) processed = await dispatch('act', { ...preparedArgs, _overlay: this.#overlay(requestedWindowId) })
+        }
+      }
+      if (input.toolName === 'act' && preparedArgs.control_epoch !== undefined
+        && preparedArgs.control_epoch !== this.#controlEpoch && !processed.ok
+        && processed.errorCode === 'ERR_CANCELLED') {
+        const message = '新的指令已到达。请核对已完成步骤和当前画面，按最新要求继续，勿重放可能已送达的操作。'
+        return { ...processed, errorCode: 'ERR_ACTION_SUPERSEDED', errorMessage: message,
+          data: { ...processed.data, error_code: 'ERR_ACTION_SUPERSEDED', message, retry: 'unsafe', observation_required: true } }
+      }
+      if (processed.errorCode === 'USER_INTERRUPTED') this.interrupt(input.identity.rootSessionId)
+      if (!processed.ok || !stepTitle) {
+        const detail = processed.errorMessage ?? processed.data.message
+        reportProgress?.({
+          kind: 'step', toolName: input.toolName, targetTitle, stepTitle,
+          result: typeof detail === 'string' && detail.trim() ? detail : processed.ok ? '成功' : processed.errorCode ?? '失败',
+        })
+      }
       this.#lastError = processed.ok ? null : (processed.errorCode ?? processed.errorMessage ?? null)
       if (!processed.ok || !postRegion || callAbort.signal.aborted) return processed
 
@@ -930,11 +1513,15 @@ export class ComputerUseService {
       }
       try {
         const cropArgs = this.#prepareSidecarArguments('inspect_visual', {
-          snapshot_id: post.snapshot_id, window_id: post.window_id, region: postRegion,
+          snapshot_id: post.snapshot_id, window_id: post.window_id,
         }, input.identity.rootSessionId, budget)
+        // post_visual_region is always normalized, even for a pixel-based model.
+        cropArgs.region = postRegion
         if (preparedArgs.allow_protected_host_window) cropArgs.allow_protected_host_window = true
         const crop = await dispatch('inspect_visual', cropArgs)
         processed.data.post_visual = crop.data
+        if (!crop.imageSidecar) return processed
+        processed.imageSidecar?.dispose()
         return { ...processed, imageSidecar: crop.imageSidecar }
       } catch (error) {
         processed.data.post_visual = { status: 'error', message: error instanceof Error ? error.message : String(error) }
@@ -955,11 +1542,12 @@ export class ComputerUseService {
         const rawErrorMessage = error instanceof Error ? error.message : String(error)
         const rpc = currentStatus === 'running' && error instanceof McpOperationError ? error.diagnostic : undefined
         const rejected = rpc?.completion === 'rejected'
+        const interrupted = callAbort.signal.reason instanceof Error && callAbort.signal.reason.message === 'USER_INTERRUPTED'
         const reasonCode = currentStatus === 'paused'
           ? 'computer_use_paused_by_user'
           : currentStatus === 'idle'
             ? 'computer_use_stopped_by_user'
-            : error instanceof ComputerUseServiceError
+            : interrupted ? 'USER_INTERRUPTED' : error instanceof ComputerUseServiceError
               ? error.reasonCode
               : rpc ? 'computer_use_sidecar_protocol_error' : 'computer_use_sidecar_disconnected'
         const message = currentStatus === 'paused'
@@ -1003,14 +1591,30 @@ export class ComputerUseService {
       throw error
     } finally {
       // Cancellation can retire the JS request before the serial native worker stops.
-      if (releaseProtectedInput && sidecarRequestDispatched && callAbort.signal.aborted) await this.#client.configureOverlay({})
+      if (releaseProtectedInput && sidecarRequestDispatched && callAbort.signal.aborted) await activeClient.configureOverlay({})
       releaseProtectedInput?.()
+      if (input.useTransientElevation) {
+        this.#transientElevationDepth = Math.max(0, this.#transientElevationDepth - 1)
+        if (
+          !this.#persistentElevationGranted
+          && this.#elevatedSessions.size === 0
+          && this.#transientElevationDepth === 0
+          && this.#elevatedClient
+        ) {
+          const client = this.#elevatedClient
+          if (!this.#injectedElevatedClient) {
+            this.#elevatedClient = null
+          }
+          await client.shutdown().catch(() => {})
+        }
+      }
       if (input.signal) {
         input.signal.removeEventListener('abort', onCallerAbort)
       }
       if (this.#inFlightAbortController === callAbort) {
         this.#inFlightAbortController = null
       }
+      this.#waitingForInput = false
       this.#activeToolName = null
       this.#activeStepTitle = null
       this.#emitStateChanged()
@@ -1034,7 +1638,12 @@ export class ComputerUseService {
         requiresContinuationTurn: false,
       })
     }
+    this.interrupt(this.#holder.rootSessionId)
+    for (const item of [...this.#waiting]) item.settle(this.#busy())
+    this.#stopDisplayWatch(this.#holder.rootSessionId)
     this.#status = 'paused'
+    this.#waitingForInput = false
+    this.#foregroundClient = null
     this.#forgetSharedDesktop()
     this.#activeToolName = null
     this.#activeStepTitle = null
@@ -1043,9 +1652,16 @@ export class ComputerUseService {
     inFlight?.abort(new Error('computer_use_paused_by_user'))
     this.#emitStateChanged()
     await this.#client.configureOverlay?.({ user_wait: true })
-    if (!inFlight) {
-      await this.#client.notifyTurnEnded('pause', false)
+    if (this.#elevatedClient?.isAlive()) {
+      await this.#elevatedClient.configureOverlay?.({ user_wait: true })
     }
+    {
+      await this.#client.notifyTurnEnded('pause', false)
+      if (this.#elevatedClient?.isAlive()) {
+        await this.#elevatedClient.notifyTurnEnded('pause', false)
+      }
+    }
+    await this.#recording.cancel()
     return Object.freeze({
       snapshot: this.getState(),
       requiresContinuationTurn: false,
@@ -1072,6 +1688,7 @@ export class ComputerUseService {
 
     const hasParkedCall = this.#pauseWaiters.size > 0
     const requiresContinuationTurn = this.#turnFinishedWhilePaused && !hasParkedCall
+    this.#resumedTargets.set(this.#holder.rootSessionId, null)
 
     if (requiresContinuationTurn) {
       this.#windowHandoff = false
@@ -1081,6 +1698,9 @@ export class ComputerUseService {
       this.#stepCount = 0
       this.#lastError = null
       void this.#client.configureOverlay?.({ user_wait: false })
+      if (this.#elevatedClient?.isAlive()) {
+        void this.#elevatedClient.configureOverlay?.({ user_wait: false })
+      }
       this.#emitStateChanged()
       return Object.freeze({
         snapshot: this.getState(),
@@ -1091,6 +1711,9 @@ export class ComputerUseService {
     this.#status = 'running'
     this.#turnFinishedWhilePaused = false
     void this.#client.configureOverlay?.({ user_wait: this.#isHolderUserWaiting() })
+    if (this.#elevatedClient?.isAlive()) {
+      void this.#elevatedClient.configureOverlay?.({ user_wait: this.#isHolderUserWaiting() })
+    }
     const waiters = [...this.#pauseWaiters]
     this.#pauseWaiters.clear()
     for (const waiter of waiters) {
@@ -1104,6 +1727,19 @@ export class ComputerUseService {
   }
 
   async stop(sessionId?: string | null): Promise<ComputerUseControlResult> {
+    if (sessionId) this.#resumedTargets.delete(sessionId)
+    else this.#resumedTargets.clear()
+    if (this.#reserved && (!sessionId || [this.#reserved.sessionId, this.#reserved.rootSessionId].includes(sessionId))) {
+      const plan = this.#plans.get(this.#reserved.rootSessionId)
+      if (plan) plan.stopped = true
+    }
+    for (const item of [...this.#waiting]) {
+      if (sessionId && ![item.identity.sessionId, item.identity.rootSessionId].includes(sessionId)) continue
+      const plan = this.#plans.get(item.identity.rootSessionId)
+      if (plan) plan.stopped = true
+      item.settle(new ComputerUseServiceError('computer_use_stopped_by_user', '桌面等待已取消。', false, false))
+    }
+
     if (this.#status === 'idle' || !this.#holder) {
       return Object.freeze({
         snapshot: this.getState(),
@@ -1123,6 +1759,13 @@ export class ComputerUseService {
 
     const stoppedSessionId = this.#holder.sessionId
     const stoppedSessionRoot = this.#holder.rootSessionId
+    this.#resumedTargets.delete(stoppedSessionRoot)
+    this.#foregroundClient = null
+    const plan = this.#plans.get(stoppedSessionRoot)
+    if (plan) plan.stopped = true
+    this.#stopDisplayWatch(stoppedSessionRoot)
+    this.interrupt(stoppedSessionRoot)
+    this.#releasing = true
     this.#stopRevision += 1
     this.#forgetSharedDesktop()
     this.#userWaitCounts.delete(stoppedSessionId)
@@ -1159,7 +1802,21 @@ export class ComputerUseService {
     this.#latestSnapshotByRootSession.delete(stoppedSessionRoot)
     this.#elementsBySnapshotKey.deleteMatching((_value, key) => key.startsWith(`${stoppedSessionRoot}:`))
     this.#emitStateChanged()
-    await this.#client.notifyTurnEnded('stop', false)
+    try {
+      await this.#client.notifyTurnEnded('stop', false)
+      if (this.#elevatedClient?.isAlive()) {
+        await this.#elevatedClient.notifyTurnEnded('stop', false)
+      }
+      await this.#recording.cancel()
+      this.#recording.camera.revoke(stoppedSessionId)
+      if (this.#elevatedSessions.has(stoppedSessionRoot)) {
+        await this.revokeElevation(stoppedSessionRoot)
+      }
+    } finally {
+      this.#releasing = false
+      if (this.#plans.get(stoppedSessionRoot) === plan) this.#plans.delete(stoppedSessionRoot)
+      this.#handoff()
+    }
 
     return Object.freeze({
       snapshot: this.getState(),
@@ -1167,7 +1824,7 @@ export class ComputerUseService {
     })
   }
 
-  async finishTurn(sessionId: string, turnId?: string): Promise<void> {
+  async finishTurn(sessionId: string, turnId?: string, completed = true): Promise<void> {
     if (!this.#holder) return
     if (turnId !== undefined) {
       // Specific turn completion must only release the lease held by that exact (sessionId, turnId),
@@ -1179,8 +1836,21 @@ export class ComputerUseService {
       return
     }
 
+    const endingPlan = this.#plans.get(this.#holder.rootSessionId)
+    if (endingPlan) endingPlan.generation++
+    this.#plans.delete(this.#holder.rootSessionId)
     const endingHolder = this.#holder
-    await this.#client.notifyTurnEnded('turn_ended', false)
+    // Dispatch both cleanups before yielding. Only the sidecar that last used
+    // physical input may restore, and never across child turns or a user handoff.
+    const owner = completed && turnId !== undefined && this.#status === 'running' && !this.#isHolderUserWaiting()
+      ? this.#foregroundClient : null
+    this.#foregroundClient = null
+    const elevated = this.#elevatedClient
+    await Promise.all([
+      this.#client.notifyTurnEnded('turn_ended', owner === this.#client),
+      elevated?.isAlive() && elevated.notifyTurnEnded('turn_ended', owner === elevated),
+    ])
+    await this.#recording.cancel(endingHolder.sessionId)
     if (this.#holder !== endingHolder) return
     this.#forgetSharedDesktop()
 
@@ -1203,9 +1873,11 @@ export class ComputerUseService {
     this.#stepCount = 0
     this.#lastError = null
     this.#emitStateChanged()
+    this.#handoff()
   }
 
   async handlePluginInvalidated(): Promise<void> {
+    this.#recording.camera.revoke()
     this.#lastSyncedOverlayKey = null
     if (this.#status !== 'idle') {
       await this.stop()
@@ -1213,11 +1885,21 @@ export class ComputerUseService {
     this.#anchorStore.clearAll()
     this.#elementsBySnapshotKey.clear()
     this.#latestSnapshotByRootSession.clear()
+    this.#elevatedSessions.clear()
+    if (this.#elevatedClient) {
+      const client = this.#elevatedClient
+      if (!this.#injectedElevatedClient) this.#elevatedClient = null
+      await client.shutdown().catch(() => {})
+    }
     await this.#client.shutdown()
     this.#emitStateChanged()
   }
 
   async shutdown(): Promise<void> {
+    this.#warmKey = ''
+    this.#detachVisual()
+    this.#unsubscribeRecording()
+    this.#recording.camera.revoke()
     this.#unsubscribePluginInvalidation?.()
     this.#unsubscribePluginInvalidation = null
     this.#unsubscribeOverlaySettings?.()
@@ -1230,6 +1912,12 @@ export class ComputerUseService {
     this.#anchorStore.clearAll()
     this.#elementsBySnapshotKey.clear()
     this.#latestSnapshotByRootSession.clear()
+    this.#elevatedSessions.clear()
+    if (this.#elevatedClient) {
+      const client = this.#elevatedClient
+      if (!this.#injectedElevatedClient) this.#elevatedClient = null
+      await client.shutdown().catch(() => {})
+    }
     await this.#client.shutdown()
   }
 
@@ -1350,11 +2038,11 @@ export class ComputerUseService {
     }
   }
 
-  #resolvePendingOverlayWire(): {
+  #resolvePendingOverlayWire(id: string | null): {
     readonly wire?: Record<string, unknown>
     readonly key: string
   } {
-    const wire = toSidecarOverlayWire(getComputerUseOverlayConfig())
+    const wire = this.#overlay(id)
     const key = JSON.stringify(wire)
     const clientAlive = typeof this.#client.isAlive === 'function'
       ? this.#client.isAlive()
@@ -1375,16 +2063,24 @@ export class ComputerUseService {
     const normalizedWindowArg = canonicalizeWindowId(args.window_id)
 
     if (toolName === 'observe') {
-      const sizing = resolveEffectiveObserveSizing(budget, args.resolution)
+      // Older tool calls may carry a preset. Only the host controls capture sizing.
+      const { screenshot_resolution: _screenshotResolution, resolution: _resolution, ...wire } = args
       return {
-        ...args,
+        ...wire,
         ...(normalizedWindowArg ? { window_id: normalizedWindowArg } : {}),
-        _target_sizing: sizing,
+        _target_sizing: budget.targetSizing,
         ...(overlayWire ? { _overlay: overlayWire } : {}),
       }
     }
 
     if (toolName === 'inspect_visual') {
+      if (args.camera !== undefined) return { ...args }
+      if (args.action === 'record_stop' || args.action === 'record_checkpoint') {
+        return { ...args, ...(normalizedWindowArg ? { window_id: normalizedWindowArg } : {}) }
+      }
+      if (args.action && args.action !== 'crop' && normalizedWindowArg && !args.snapshot_id && !args.target_ref && !args.region) {
+        return { ...args, window_id: normalizedWindowArg }
+      }
       const snapshotId = typeof args.snapshot_id === 'string' && args.snapshot_id.trim()
         ? args.snapshot_id.trim()
         : undefined
@@ -1430,14 +2126,26 @@ export class ComputerUseService {
         ...(!snapshotId && snapshotAnchor ? { snapshot_id: snapshotAnchor.snapshotId } : {}),
         ...(normalizedRegion ? { region: [...normalizedRegion] } : {}),
         _target_sizing: {
+          ...budget.targetSizing,
           max_long_edge: inspectMaxLongEdge,
-          ...(budget.targetSizing.grid_multiple ? { grid_multiple: budget.targetSizing.grid_multiple } : {}),
           detail_hint: detailHint,
         },
       }
     }
 
     if (toolName === 'act') {
+      for (const step of [args, ...Array.isArray(args.batch) ? args.batch : []]) {
+        if (!isRecord(step)) continue
+        const { hold_ms: hold, relative_delta: delta } = step
+        if (hold !== undefined && (typeof hold !== 'number' || !Number.isInteger(hold) || hold < 0 || hold > 5000)) {
+          throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'hold_ms 应为 0 到 5000 的整数。', true, false)
+        }
+        if ((step.action === 'move_relative' || delta !== undefined)
+          && (step.action !== 'move_relative' || !Array.isArray(delta) || delta.length !== 2
+            || delta.some(n => !Number.isInteger(n) || Math.abs(n) > 32767) || delta.every(n => n === 0))) {
+          throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'relative_delta 应为两个不同时为零的有符号整数。', true, false)
+        }
+      }
       const snapshotId = typeof args.snapshot_id === 'string' && args.snapshot_id.trim()
         ? args.snapshot_id.trim()
         : undefined
@@ -1447,6 +2155,13 @@ export class ComputerUseService {
         : undefined
       const preferVisual = budget.preferredCoordinateMode === 'sent_image_px'
       let resolvedAnchorSnapshotId: string | undefined
+      // Points in a crop, drag or batch often share the same coordinate space.
+      // Reuse it only within this synchronous preparation, never across calls.
+      const readAnchor = (cropId?: string) => cropId
+        ? this.#anchorStore.getCrop(rootSessionId, cropId)
+        : this.#anchorStore.getSnapshot(rootSessionId, snapshotId, { preferVisual, windowId })
+      let lastAnchor: ReturnType<typeof readAnchor>
+      let lastCropId: string | undefined
       const convertPoint = (
         rawPoint: unknown,
         label: string,
@@ -1454,12 +2169,14 @@ export class ComputerUseService {
       ): number[] => {
         const pair = readCoordinatePair(rawPoint, label)
         const effectiveCropId = stepCropId ?? topCropId
-        const anchor = effectiveCropId
-          ? this.#anchorStore.getCrop(rootSessionId, effectiveCropId)
-          : this.#anchorStore.getSnapshot(rootSessionId, snapshotId, {
-              preferVisual,
-              windowId,
-            })
+        if (!effectiveCropId && !snapshotId && windowId && livePerception.hasMonitor(rootSessionId, windowId)) {
+          return [pair[0], pair[1]]
+        }
+        if (!lastAnchor || lastCropId !== effectiveCropId) {
+          lastAnchor = readAnchor(effectiveCropId)
+          lastCropId = effectiveCropId
+        }
+        const anchor = lastAnchor
         if (!anchor) {
           if (effectiveCropId) {
             throw new ComputerUseServiceError(
@@ -1479,6 +2196,7 @@ export class ComputerUseService {
           }
           return [pair[0], pair[1]]
         }
+        if (windowId && anchor.windowId !== windowId) throw new ComputerUseServiceError('ERR_STALE_REF', '坐标锚点与目标不一致。', true, false)
         resolvedAnchorSnapshotId ??= anchor.snapshotId
         try {
           const converted = toSidecarNormalizedPoint(pair, anchor)
@@ -1494,6 +2212,7 @@ export class ComputerUseService {
 
       const nextArgs: Record<string, unknown> = {
         ...args,
+        _target_sizing: budget.targetSizing,
         ...(windowId ? { window_id: windowId } : {}),
         ...(overlayWire ? { _overlay: overlayWire } : {}),
       }
@@ -1502,6 +2221,19 @@ export class ComputerUseService {
       }
       if (args.to_point !== undefined) {
         nextArgs.to_point = convertPoint(args.to_point, 'to_point', topCropId)
+      }
+      const convertRegion = (raw: unknown, crop?: string) => {
+        const [x1, y1, x2, y2] = readRegionQuad(raw)
+        return [...convertPoint([x1, y1], 'region', crop), ...convertPoint([x2, y2], 'region', crop)]
+      }
+      if (args.region !== undefined) nextArgs.region = convertRegion(args.region)
+      if (Array.isArray(args.annotations)) {
+        nextArgs.annotations = args.annotations.map(item => {
+          if (!isRecord(item)) throw new ComputerUseServiceError('ERR_INVALID_ARGS', '标注格式无效。', true, false)
+          const crop = typeof item.crop_id === 'string' ? item.crop_id : topCropId
+          return { ...item, ...(item.point ? { point: convertPoint(item.point, 'point', crop) } : {}),
+            ...(item.region ? { region: convertRegion(item.region, crop) } : {}) }
+        })
       }
       if (Array.isArray(args.batch)) {
         nextArgs.batch = args.batch.map((rawStep, index) => {
@@ -1554,13 +2286,20 @@ export class ComputerUseService {
     }
 
     if (snapshotId && windowId) {
+      const size = obsCopy.sent_image_size_px
+      const visual = obsCopy.has_image === true && Array.isArray(size)
+        && typeof size[0] === 'number' && typeof size[1] === 'number'
       const anchor = createSnapshotCoordinateAnchor({
         snapshotId,
         windowId,
-        hasImage: false,
-        preferredCoordinateMode: budget.preferredCoordinateMode,
+        hasImage: visual,
+        ...(visual ? { sentImageSizePx: [size[0], size[1]] as const } : {}),
+        preferredCoordinateMode: livePerception.hasMonitor(rootSessionId, windowId) ? 'normalized_1000' : budget.preferredCoordinateMode,
       })
       this.#anchorStore.recordSnapshot(rootSessionId, anchor)
+      if (visual && anchor.effectiveCoordinateMode === 'sent_image_px') {
+        obsCopy.coordinate_space = `sent_image_px (${size[0]}x${size[1]})`
+      }
     }
 
     if (typeof obsCopy.elements_text === 'string' && obsCopy.elements_text.length > 0) {
@@ -1609,6 +2348,8 @@ export class ComputerUseService {
       className: typeof rawWindow.class_name === 'string' && rawWindow.class_name.trim()
         ? rawWindow.class_name.trim()
         : null,
+      ...(!rawWindow.minimized && !rawWindow.cloaked && typeof rawWindow.visible_monitor_id === 'string'
+        ? { visibleMonitorId: rawWindow.visible_monitor_id } : {}),
       ...(typeof rawWindow.pid === 'number' ? { pid: rawWindow.pid } : {}),
       isHostWorkbench: rawWindow.is_host_workbench === true || rawWindow.pid === process.pid,
       ...(rawWindow.shared_desktop === true ? { sharedDesktop: true } : {}),
@@ -1651,14 +2392,24 @@ export class ComputerUseService {
     const errorCode = !ok && typeof headerObj.error_code === 'string'
       ? headerObj.error_code
       : undefined
-    const errorMessage = !ok && typeof headerObj.message === 'string'
-      ? headerObj.message
-      : undefined
+    const errorMessage = errorCode === 'ERR_UIPI_ELEVATION_REQUIRED'
+      ? '目标以管理员身份运行。请先在桌面控制中授权管理员权限，再观察目标后操作。'
+      : errorCode === 'ERR_INPUT_COLLISION'
+      ? '检测到用户在落点操作时使用键鼠，本次已让出。请重新 observe 确认结果，避免重复已完成的操作。'
+      : errorCode === 'ERR_STALE_REF'
+        ? '目标或快照已变化，请重新 observe 获取最新画面和控件引用后继续。'
+        : !ok && typeof headerObj.message === 'string' ? headerObj.message : undefined
+    if (errorCode === 'ERR_UIPI_ELEVATION_REQUIRED') headerObj.message = errorMessage
+    if (errorCode === 'ERR_INPUT_COLLISION' || errorCode === 'ERR_STALE_REF') {
+      headerObj.observation_required = true
+      headerObj.message = errorMessage
+    }
 
     if ((toolName === 'window_manage' && (preparedArgs.op === 'share' || (ok && preparedArgs.op === 'unshare')))
       || errorCode === 'ERR_SHARE_ENDED') this.#forgetSharedDesktop()
 
     if (toolName === 'window_manage') {
+      if (ok && preparedArgs.op === 'unshare') this.#stopDisplayWatch(rootSessionId)
       if (ok && preparedArgs.op === 'close') {
         const closedId = canonicalizeWindowId(preparedArgs.window ?? preparedArgs.window_id)
         if (closedId) this.#windowsById.delete(closedId)
@@ -1694,6 +2445,10 @@ export class ComputerUseService {
       }
       const targetObs = this.#recordWindowSummary(headerObj.target_window)
       if (targetObs) {
+        if (targetObs.sharedDesktop && preparedArgs.op === 'share') {
+          this.#monitorRoot = rootSessionId
+          if (livePerception.hasMonitor(rootSessionId, targetObs.windowId)) this.#linkedMonitor = targetObs.windowId
+        }
         this.#targetWindowId = targetObs.windowId
         this.#targetWindowTitle = targetObs.title
       }
@@ -1769,11 +2524,9 @@ export class ComputerUseService {
       }
 
       if (elementsText) {
-        const postRewriteBounded = boundObserveElementsText(
-          elementsText,
-          MAX_OBSERVE_ELEMENTS_TEXT_BYTES,
-          rawElementsBytes,
-        )
+        // A first pass may already have appended a footer outside the untrusted
+        // block. Re-budget only if coordinate rewriting actually grew past the cap.
+        const postRewriteBounded = boundObserveElementsText(elementsText, MAX_OBSERVE_ELEMENTS_TEXT_BYTES)
         const effectiveBounded = postRewriteBounded.truncated ? postRewriteBounded : boundedElements
         if (effectiveBounded?.truncated) {
           elementsText = postRewriteBounded.truncated ? postRewriteBounded.text : elementsText
@@ -1893,11 +2646,15 @@ export class ComputerUseService {
     }
 
     if (toolName === 'act') {
+      let imageSidecar: ProviderImageSidecar | undefined
       if (isRecord(headerObj.feedback) && typeof headerObj.feedback.window_title === 'string') {
         const cleanTitle = unwrapUntrustedUiTextForHostDisplay(headerObj.feedback.window_title)
         if (cleanTitle) {
           this.#targetWindowTitle = cleanTitle
         }
+      }
+      if (ok && imageBlock) {
+        imageSidecar = createProviderImageSidecar(Buffer.from(imageBlock.data, 'base64'), budget.targetSizing.detail_hint)
       }
       if (headerObj.post_observation !== undefined) {
         const normalizedPost = this.#normalizeInlineObservation(
@@ -1912,6 +2669,7 @@ export class ComputerUseService {
       return {
         ok,
         data: headerObj,
+        ...(imageSidecar ? { imageSidecar } : {}),
         ...(errorCode ? { errorCode } : {}),
         ...(errorMessage ? { errorMessage } : {}),
       }
@@ -1960,9 +2718,9 @@ export function notifyComputerUseUserWait(sessionId: string, waiting: boolean): 
   }
 }
 
-export function finishComputerUseTurn(sessionId: string, turnId?: string): void {
+export function finishComputerUseTurn(sessionId: string, turnId?: string, completed = true): void {
   if (!sharedComputerUseService) return
-  void sharedComputerUseService.finishTurn(sessionId, turnId).catch(() => {})
+  void sharedComputerUseService.finishTurn(sessionId, turnId, completed).catch(() => {})
 }
 
 export async function resetComputerUseServiceForTesting(): Promise<void> {

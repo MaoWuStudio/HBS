@@ -169,6 +169,7 @@ export interface PrototypeComposerDraftOptions {
   acceptHistoryRewind?: boolean
   planMode?: boolean
   ensureSessionBeforeSend?: (input: { content: string; now: number; onSessionReady?: (sessionId: string) => void }) => Promise<string | null> | string | null
+  ensureProvisionalSession?: () => Promise<string | null> | string | null
   prepareSessionBeforeSend?: (input: { content: string; now: number; onSessionReady?: (sessionId: string) => void }) => Promise<string | null> | string | null
   getConversationContextBeforeSend?: (input: ConversationContextBeforeSendInput) => ConversationContextMetadata | null | undefined
   onMessageSubmitted?: (input: { sessionId: string; content: string }) => void
@@ -274,6 +275,7 @@ export function usePrototypeComposerDraft(options: PrototypeComposerDraftOptions
   }, [optimisticClear, rawExpandedQuotes])
   const setExpandedQuotes = useCallback((next: Record<string, boolean> | ((current: Record<string, boolean>) => Record<string, boolean>)) => durable.setDraft(current => ({ ...current, expandedQuotes: typeof next === 'function' ? next(current.expandedQuotes) : next })), [durable.setDraft])
   const rawAttachments = durable.state.draft.attachments
+  const [invalidImage, setInvalidImage] = useState<{ id: string; message: string } | null>(null)
   const visibleAttachments = useMemo(
     () => (optimisticClear ? rawAttachments.filter(attachment => !optimisticClear.attachments.includes(attachment)) : rawAttachments),
     [optimisticClear, rawAttachments],
@@ -1074,6 +1076,14 @@ export function usePrototypeComposerDraft(options: PrototypeComposerDraftOptions
         const admission = settledAdmission.result
         if (!admission.ok) {
           clearPendingUserTurn(draftScope, pendingMessageId)
+          if (admission.imageAttachmentIndex !== undefined) {
+            const attachment = rawAttachments[admission.imageAttachmentIndex]
+            durable.clearSubmission()
+            if (attachment && attachments.getCurrent().includes(attachment)) {
+              setInvalidImage({ id: attachment.id, message: admission.error })
+              return false
+            }
+          }
           if (admission.error === 'chat_turn_control_request_cancelled' || admission.error === 'chat_turn_control_history_changed' || admission.error === 'chat_turn_control_edit_changed') durable.clearSubmission()
           if (admission.error !== 'chat_turn_control_request_cancelled') {
             addToast({
@@ -1267,12 +1277,13 @@ export function usePrototypeComposerDraft(options: PrototypeComposerDraftOptions
 
   return {
     prepareContextSession, preset, reviewDisabledReason, requestMcp,
+    invalidImage: invalidImage && visibleAttachments.some(attachment => attachment.id === invalidImage.id) ? invalidImage : null,
     persistenceError: durable.state.error, retryPersistence: durable.retry, closing: durable.closing, hydrating: !durable.state.loaded && !durable.state.error,
     recoveryError: durable.state.recoveryError, retainedRecovery: durable.state.retainedRecovery,
     sessionId, currentSession, readMessages, userPrompts, accountingMessages, visible, draftScope, value, leading, editingReplacement, bodyValue, editValue, setValue, quotes, setQuotes, expandedQuotes, setExpandedQuotes, big, setBig, preview, setPreview, focused, setFocused, sending, submitting: sending || Boolean(awaitingTurn), generating, canSend, connectionStatus,
     textareaRef, fileInputRef, attachments: attachments.attachments, removeAttachment: attachments.remove, replaceAttachments: attachments.replace, reorderAttachments, reorderQuotes, reorderAttachmentsByClusters, appendFiles, appendDirectories, attachWorkspaceEntry, acceptInsertion, acceptReferenceItems, acceptDroppedDataTransfer, appendPastedTextAttachment, expandPastedTextAttachment, pasteComposerClipboardBundle, removeQuote, removeAnnotationAttachment,
     orchestrator, astraEnabled, astra, updateAstra, astraMediaId: astra?.media && astraChoice?.mediaId,
-    send, stop, turnControl, editQueuedMessage, returnQueuedMessage, queueEditId: durable.state.queueEditId, goalDraft: goalDraft && !messageEdit, models, currentModel, publicModel, sendUnavailableReason, selectModel, reasoning, thinkingTier, effectiveThinkingTier, setThinkingTier, contextBudget, rewind, history, addToast,
+    send, stop, turnControl, editQueuedMessage, returnQueuedMessage, queueEditId: durable.state.queueEditId, goalDraft: goalDraft && !messageEdit, models, currentModel, publicModel, modelUnavailable: Boolean(modelError), sendUnavailableReason, selectModel, reasoning, thinkingTier, effectiveThinkingTier, setThinkingTier, contextBudget, rewind, history, addToast,
     editingMessageId: messageEdit?.messageId ?? null, editingStale, cancelMessageEdit, detachMessageEdit, commandCatalog, commandTyped,
     commandRevision: durable.state.textRevision, readRevision: () => durable.current().textRevision,
     commandExtensions: safeMode ? [] : extensions,

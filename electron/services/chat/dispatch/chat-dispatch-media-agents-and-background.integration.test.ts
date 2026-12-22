@@ -220,7 +220,7 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
     const sessionId = chiefSession()
     const {resolveMainSessionExecutionDirectory}=await import('../../tools/permissions/session-execution-directory')
     fs.writeFileSync(path.join(resolveMainSessionExecutionDirectory(sessionId).canonicalPath,'summary.md'),'# Summary')
-    const settings = ['configure_provider', 'manage_ollama', 'manage_settings', 'configure_service', 'manage_skills', 'manage_plugins']
+    const deferredTools = ['live_watch', 'configure_provider', 'manage_ollama', 'manage_settings', 'configure_service', 'manage_skills', 'manage_plugins']
     const requests: HarnessModelRequest[] = []
     harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream(request): AsyncGenerator<HarnessModelEvent> {
       requests.push(request)
@@ -249,6 +249,9 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
       userTurnAdmission: admission, rendererUserTurnClaim: 'new', emitResponses: false })
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, completed: true })
     expect(JSON.stringify(requests[0].messages)).toContain('<live_call_context>')
+    expect(JSON.stringify(requests[0].messages)).toContain('仅作委托时的观察记录')
+    expect(requests[0].systemPrompt).not.toContain('<live_call_context>')
+    expect(requests[0].systemPrompt).not.toContain('仅作委托时的观察记录')
     expect(JSON.stringify(requests[0].messages)).toContain('<self_state>')
     expect(requests[0].systemPrompt).not.toContain('<self_state>')
     const evidence = getDb().prepare('SELECT request,activity,details FROM secretary_context_requests WHERE session=? AND purpose=? ORDER BY rowid')
@@ -269,7 +272,7 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
       if (content?.type !== 'text') throw new Error('Missing catalog receipt: ' + id)
       return JSON.parse(content.text)
     }
-    expect(response('discover')).toEqual([...settings].sort())
+    expect(response('discover')).toEqual([...deferredTools].sort())
     expect(response('definition')).toMatchObject({ name: 'manage_settings', inputSchema: { type: 'object' } })
     const { resolveSessionRuntimeAssemblyForDispatch } = await import('../../harness/agents/agent-runtime-assembly')
     const { projectHbsHarnessCoreRequestToolDefinitions } = await import('../../harness/chat/hbs-harness-core-request-tool-definitions')
@@ -284,7 +287,7 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
     })
     const wire = projectHarnessModelRequestToOpenAICompatible(requests[0], config)
     expect(wire.tools.map(tool => tool.function.name)).toEqual(names)
-    expect(definitions.map(tool => tool.name)).toEqual(settings)
+    expect(definitions.map(tool => tool.name)).toEqual(deferredTools)
     expect(projected.filter(tool => tool.name === 'access_tool_catalog' || tool.name === 'schedule'))
       .toEqual(requests[0].tools.filter(tool => tool.name === 'access_tool_catalog' || tool.name === 'schedule'))
     expect(projected.map(tool => tool.name).sort()).toEqual([...names].sort())
@@ -295,12 +298,12 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
     ])
     expect(names).toEqual(expect.arrayContaining(['access_tool_catalog','secretary_profile','exec_command','secretary_handoff_coding','secretary_memory','secretary_call_user','secretary_specialists','schedule','create_goal','get_goal','update_goal','ask_user_question','deliver_artifact','publish_ui']))
     expect(requests[0].tools.filter(tool => tool.name === 'schedule')).toMatchObject([{ inputSchema: { properties: { watchMode: { type: 'boolean' } } } }])
-    for (const name of [...settings,'secretary_routines','apply_patch','edit','run_tool_script','read_tool_result']) expect(names).not.toContain(name)
+    for (const name of [...deferredTools,'secretary_routines','apply_patch','edit','run_tool_script','read_tool_result']) expect(names).not.toContain(name)
     expect(requests[0].systemPrompt).not.toContain('secretary_routines')
     expect(JSON.stringify(requests[1]?.messages)).toContain('prune')
     expect(secretaryStore().memory('蓝色')).toHaveLength(1)
     expect(await secretaryRequest('readMessages', {sessionId})).toMatchObject({messages:expect.arrayContaining([
-      expect.objectContaining({handoffs:[expect.objectContaining({title:'构建配置'})]}),
+      expect.objectContaining({text:'', handoffs:[expect.objectContaining({title:'构建配置'})]}),
       expect.objectContaining({sticker:{id:'happy',name:'开心'}}),
       expect.objectContaining({attachments:expect.arrayContaining([expect.objectContaining({name:'summary.md'})])}),
     ])})
@@ -779,8 +782,8 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
     const wav = Buffer.concat([Buffer.from('52494646247d000057415645666d74201000000001000100803e0000007d00000200100064617461007d0000', 'hex'), Buffer.alloc(32_000)])
     const audio = { type: 'file' as const, name: 'sound.wav', mimeType: 'audio/wav', content: wav.toString('base64') }
     const astra = 'gpt-6.3-astra', gemini = 'gemini-3-pro-preview'
-    const send = async (id: string, options: { workspace?: boolean; allowedTools?: string[]; manual?: boolean } = {}) => {
-      const admission = admittedUserTurn({ messageId: id + '-user', displayContent: 'Review sound.wav.', ...(!options.workspace ? { attachments: [audio] } : {}) })
+    const send = async (id: string, options: { workspace?: boolean; allowedTools?: string[]; manual?: boolean; empty?: boolean } = {}) => {
+      const admission = admittedUserTurn({ messageId: id + '-user', displayContent: 'Review sound.wav.', ...(!options.workspace && !options.empty ? { attachments: [audio] } : {}) })
       return dispatchChatToSession({ sessionId: id, content: admission.displayContent, rawUserContent: admission.displayContent,
         userMessageId: admission.messageId, rendererUserTurnClaim: 'new', userTurnAdmission: admission,
         backendType: 'native_agent', apiProvider: harness.providerName === 'google-generate-content' ? 'google' : 'openai',
@@ -833,6 +836,45 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
       expect(readHbsStoredMediaRoute(file.source.url)).toBe(provider)
       if (!workspace && !secretaryId) expect(harness.workspaceAuthorityPathResolutionCount).toBe(0)
     }
+    it.each(['google', 'secretary', 'openai'])('routes YouTube in an empty %s session without filesystem authority', async mode => {
+      let id = 'url-only-' + mode
+      harness.providerName = mode === 'openai' ? 'openai-responses' : 'google-generate-content'
+      harness.requestedModel = mode === 'openai' ? astra : gemini
+      if (mode === 'secretary') {
+        await installSecretaryFixture()
+        const { secretaryRequest } = await import('../../secretary/secretary-runtime')
+        id = (await secretaryRequest('newTopic', { name: 'URL review' }) as { sessionId: string }).sessionId
+        await secretaryRequest('saveTopicConfig', { sessionId: id, allowedTools: ['media_read'], model: 'api_google::' + gemini })
+      } else createCoreProfileSession(id, id)
+      const requests: HarnessModelRequest[] = []
+      harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream(request) {
+        requests.push(request)
+        if (requests.length === 1 && request.tools.some(t => t.name === 'media_read')) {
+          const args = { path: 'https://youtu.be/abcdeFG_123?si=abc', start_sec: 1, end_sec: 4,
+            ...(mode !== 'openai' ? { fps: 2, processing: 'static', content_layers: ['frames', 'audio'], detail: 'high' } : {}) }
+          yield { type: 'tool_call', call: { id: 'watch', name: 'media_read', arguments: args, argumentsJson: JSON.stringify(args) } }
+          yield { type: 'done', finishReason: 'tool_calls' }
+          return
+        }
+        yield { type: 'text_delta', delta: 'OK' }
+        yield { type: 'done', finishReason: 'stop' }
+      } }
+      const outcome = await send(id, { empty: true, ...(mode === 'openai' ? { allowedTools: ['media_read'] } : {}) })
+      expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, completed: true })
+      expect(requests[0]!.tools.filter(t => t.name === 'media_read')).toHaveLength(1)
+      const reply = requests[1]!.messages.find(m => m.toolResult?.callId === 'watch')
+      if (mode === 'openai') {
+        expect(reply?.toolResult?.status).toBe('failed')
+        expect(JSON.stringify(reply?.content)).toMatch(/browser.*record_clip.*hongbaoshu:\/\/attachment/u)
+      } else {
+        expect(reply?.content.find(part => part.type === 'file')).toMatchObject({
+          source: { type: 'url', url: 'https://www.youtube.com/watch?v=abcdeFG_123', mediaType: 'video/mp4' },
+          detail: 'high', slice: { video: { startOffsetSeconds: 1, endOffsetSeconds: 4, fps: 2, contentLayers: ['frames', 'audio'] } },
+        })
+      }
+      expect(harness.workspaceAuthorityPathResolutionCount).toBe(0)
+    })
+
     it('binds a media-only secretary to the direct attachment reader without file or device tools', async () => {
       await installSecretaryFixture()
       const { secretaryRequest } = await import('../../secretary/secretary-runtime')

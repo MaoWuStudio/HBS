@@ -3,6 +3,7 @@ import { TOOL_USER_PRESENTATION, type ToolPresentationKey } from '../../tools/to
 
 type Presentation = readonly [string, string, string]
 const english: Record<keyof typeof TOOL_USER_PRESENTATION, Presentation> = {
+  live_watch: ['Live watch', 'Watch a shared target silently and return a snapshot when a condition is met.', 'When live video is available'],
   access_tool_catalog: ['Tool catalog', 'Search admitted tools, read one or more definitions by name, or call one tool.', 'With session tools enabled'],
   access_mcp_service: ['Access external service', 'List the tools on a selected MCP service or call one of them.', 'When provided by the host'],
   followup_agent_task: ['Continue subtask', 'Queue another execution on the selected subtask.', 'Task activity available'],

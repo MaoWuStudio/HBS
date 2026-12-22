@@ -134,6 +134,7 @@ fn is_default_window_scale(scale: &f64) -> bool {
 #[serde(rename_all = "snake_case")]
 pub enum SidecarErrorCode {
     UserInterrupted,
+    ErrInputCollision,
     ErrStaleRef,
     ErrOccluded,
     ErrFocusDenied,
@@ -151,6 +152,7 @@ pub enum SidecarErrorCode {
 impl SidecarErrorCode {
     pub fn as_wire_code(self) -> &'static str {
         match self {
+            Self::ErrInputCollision => "ERR_INPUT_COLLISION",
             Self::UserInterrupted => "USER_INTERRUPTED",
             Self::ErrStaleRef => "ERR_STALE_REF",
             Self::ErrOccluded => "ERR_OCCLUDED",
@@ -193,6 +195,8 @@ pub enum DeliveryChannel {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OverlayConfigWire {
+    #[serde(default)]
+    pub cursor_only: bool,
     pub enabled: bool,
     pub lock_input: bool,
     pub shield_style: String,
@@ -210,6 +214,7 @@ pub struct OverlayConfigWire {
 impl Default for OverlayConfigWire {
     fn default() -> Self {
         Self {
+            cursor_only: false,
             enabled: true,
             lock_input: true,
             shield_style: "warm-veil".to_string(),
@@ -237,6 +242,9 @@ pub enum AutoObserveMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InlineSemanticObservation {
+    /// When present, only this control and its visible subtree were refreshed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_ref: Option<String>,
     #[serde(default)]
     pub is_host_workbench: bool,
     pub snapshot_id: String,
@@ -269,6 +277,9 @@ pub struct InlineSemanticObservation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowManageOp {
+    ListMonitors,
+    Share,
+    Unshare,
     List,
     Focus,
     Restore,
@@ -277,7 +288,21 @@ pub enum WindowManageOp {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WatchSample {
+    pub window_id: Option<String>,
+    pub monitor_id: Option<String>,
+    #[serde(default)]
+    pub audio_only: bool,
+    #[serde(default)]
+    pub audio: RecordingAudio,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WindowManageRequest {
+    #[serde(default)]
+    #[schemars(skip)]
+    pub control_epoch: Option<u64>,
+    pub monitor_id: Option<String>,
+    pub source: Option<String>,
     #[serde(default)]
     #[schemars(skip)]
     pub allow_protected_host_window: bool,
@@ -347,6 +372,8 @@ pub struct WindowSummary {
     pub scale_factor: f64,
     /// Physical visible bounds `[left, top, width, height]` in virtual-desktop pixels.
     pub bounds_px: [i32; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible_monitor_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -424,12 +451,18 @@ pub struct TargetSizingSpec {
     pub max_long_edge: u32,
     #[serde(default)]
     pub grid_multiple: Option<u32>,
+    /// Optional limit on padded grid cells. The host supplies both grid and budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_patches: Option<u32>,
     #[serde(default)]
     pub detail_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ObserveRequest {
+    #[serde(default)]
+    #[schemars(skip)]
+    pub control_epoch: Option<u64>,
     #[serde(default)]
     #[schemars(skip)]
     pub allow_protected_host_window: bool,
@@ -453,6 +486,8 @@ pub struct ObserveRequest {
     /// Force attaching a WebP screenshot even when accessibility semantics are healthy.
     #[serde(default)]
     pub force_vision: Option<bool>,
+    #[serde(default)]
+    pub skip_ocr: bool,
     /// Requested vision resolution tier when an image is attached.
     #[serde(default)]
     pub resolution: Option<VisionTier>,
@@ -526,6 +561,39 @@ pub struct PopupSurfaceSummary {
 
 // ---------------------------------------------------------------------------
 // 3. inspect_visual
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum InspectAction {
+    #[default]
+    Crop,
+    RecordStart,
+    RecordCheckpoint,
+    RecordStop,
+    RecordClip,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingQuality {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingAudio {
+    #[default]
+    None,
+    Process,
+    SystemExcludeHbs,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecordingHost {
+    pub directory: std::path::PathBuf,
+    pub root_pid: u32,
+    pub child_pids: Vec<u32>,
+}
+
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -533,7 +601,23 @@ pub struct InspectVisualRequest {
     #[serde(default)]
     #[schemars(skip)]
     pub allow_protected_host_window: bool,
+    #[serde(default)]
+    pub action: InspectAction,
+    #[serde(default)]
+    pub window_id: Option<String>,
+    #[serde(default, rename = "durationMs")]
+    pub duration_ms: Option<u32>,
+    #[serde(default, rename = "maxDurationMs")]
+    pub max_duration_ms: Option<u32>,
+    #[serde(default)]
+    pub quality: RecordingQuality,
+    #[serde(default)]
+    pub audio: RecordingAudio,
+    #[serde(default, rename = "_recording")]
+    #[schemars(skip)]
+    pub recording: Option<RecordingHost>,
     /// Snapshot identifier from a recent observe call.
+    #[serde(default)]
     pub snapshot_id: String,
     /// Element ref (e.g. "@snap_1:5") to zoom into with automatic context padding.
     #[serde(default)]
@@ -570,6 +654,10 @@ pub struct InspectVisualHeader {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ActKind {
+    MouseDown,
+    MouseUp,
+    Annotate,
+    ClearAnnotations,
     Click,
     DoubleClick,
     RightClick,
@@ -581,6 +669,7 @@ pub enum ActKind {
     Hover,
     Drag,
     Hotkey,
+    MoveRelative,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -601,6 +690,10 @@ pub struct ActTargetSelector {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActStep {
+    /// Physical click or primary key dwell, 0..=5000 ms (default 40).
+    pub hold_ms: Option<u64>,
+    /// Signed relative pointer motion, independent of image coordinates.
+    pub relative_delta: Option<[i32; 2]>,
     /// Action kind to execute.
     pub action: ActKind,
     /// Target element reference `@<snapshot_id>:<seq>` (or shorthand `@<seq>`).
@@ -642,7 +735,39 @@ pub struct ActStep {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Annotation {
+    pub point: Option<[f64; 2]>,
+    pub region: Option<[f64; 4]>,
+    pub target_ref: Option<String>,
+    pub crop_id: Option<String>,
+    pub label: Option<String>,
+    pub style: Option<AnnotationStyle>,
+}
+#[derive(Debug, Copy, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AnnotationStyle {
+    Arrow,
+    Box,
+    Circle,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActRequest {
+    /// Physical click or primary key dwell, 0..=5000 ms (default 40).
+    pub hold_ms: Option<u64>,
+    /// Signed relative pointer motion, independent of image coordinates.
+    pub relative_delta: Option<[i32; 2]>,
+    #[serde(default)]
+    #[schemars(skip)]
+    pub control_epoch: u64,
+    #[serde(default)]
+    #[schemars(skip)]
+    pub approved_host_window_id: Option<String>,
+    pub annotations: Option<Vec<Annotation>>,
+    pub style: Option<AnnotationStyle>,
+    pub label: Option<String>,
+    pub region: Option<[f64; 4]>,
+    pub ttl_ms: Option<u64>,
     #[serde(default)]
     #[schemars(skip)]
     pub allow_protected_host_window: bool,
@@ -693,12 +818,18 @@ pub struct ActRequest {
     /// Controlled single-window batch steps sharing `window_id` and `snapshot_id`.
     #[serde(default)]
     pub batch: Option<Vec<ActStep>>,
-    /// Keep target window in foreground after L3 click instead of restoring prior foreground window.
+    /// Omit for turn-scoped focus, true to leave the window active, false to restore after this act.
     #[serde(default)]
     pub keep_foreground: Option<bool>,
     /// Inline semantic observation right after settling ("diff" by default, "skeleton", or "none").
     #[serde(default)]
     pub auto_observe: Option<AutoObserveMode>,
+    /// Return a fresh control or container subtree when this is the known feedback surface.
+    #[serde(default)]
+    pub post_observe_ref: Option<String>,
+    #[serde(default)]
+    #[schemars(skip)]
+    pub _target_sizing: Option<TargetSizingSpec>,
     /// Host-injected control overlay & shield configuration.
     #[serde(default)]
     pub _overlay: Option<OverlayConfigWire>,
@@ -724,6 +855,14 @@ pub struct StepExecutionDetail {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionPostFeedback {
+    /// Internal routing signal. Only the sidecar holding the original window
+    /// can confirm that it is still safe to restore at turn end.
+    #[serde(
+        default,
+        rename = "_foreground_pending",
+        skip_serializing_if = "is_false"
+    )]
+    pub foreground_pending: bool,
     pub window_alive: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window_title: Option<String>,
@@ -759,6 +898,9 @@ pub struct ActResponse {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ConfigureOverlayRequest {
+    pub control_epoch: Option<u64>,
+    /// A steering update supersedes remaining steps without breaking a key chord.
+    pub yield_before_epoch: Option<u64>,
     /// Updated control overlay theme and shield configuration.
     #[serde(default)]
     pub overlay: Option<OverlayConfigWire>,
@@ -810,6 +952,20 @@ mod tests {
             wrap_untrusted_ui_content(entity_raw),
             "<untrusted_ui_content>A &amp; B &amp;lt;tag&amp;gt;</untrusted_ui_content>"
         );
+    }
+
+    #[test]
+    fn monitor_and_visual_actions_decode_separately() {
+        let share: WindowManageRequest = serde_json::from_str(
+            r#"{"op":"share","source":"monitor","monitor_id":"monitor:primary"}"#,
+        )
+        .unwrap();
+        assert_eq!(share.op, WindowManageOp::Share);
+        let act:ActRequest=serde_json::from_str(r#"{"window_id":"monitor:primary","action":"annotate","control_epoch":9,"annotations":[{"style":"arrow","point":[910,35],"label":"下一步"},{"style":"circle","region":[1,2,20,40]}]}"#).unwrap();
+        assert_eq!(act.control_epoch, 9);
+        assert_eq!(act.action, Some(ActKind::Annotate));
+        assert_eq!(act.annotations.unwrap().len(), 2);
+        assert!(!act.allow_protected_host_window);
     }
 
     #[test]

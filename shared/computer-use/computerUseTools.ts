@@ -20,7 +20,7 @@ export function isComputerUseToolName(value: unknown): value is ComputerUseToolN
 export const COMPUTER_USE_TOOL_DESCRIPTIONS: Readonly<Record<ComputerUseToolName, string>> = Object.freeze({
   window_manage: 'List desktop windows with pagination, request focus, restore or launch an app. Use the active platform schema for additional operations.',
   observe: 'Inspect accessible controls and states using @snapshot_id:seq refs, or view an authorized screen share. Inspect subtrees with root_ref.',
-  inspect_visual: 'Crop a high-resolution view of an observed region or a supported control ref.',
+  inspect_visual: 'Crop an observed region or control, record a Windows window or region, or request a session-authorized camera clip for media_read.',
   act: 'Perform a single action or batch on the observed target. Prefer accessibility actions and verify the result before continuing.',
 })
 

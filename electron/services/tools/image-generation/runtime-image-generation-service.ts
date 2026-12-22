@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { META_IMAGE } from '@shared/providers/capabilities/meta'
 import { automaticProviderModel, decideProviderModel } from '../../providers/catalog/model-admission'
 import { generationValue, registeredGenerationTarget } from '../../providers/local/generation-models'
 import { ensureGenerationService } from '../../providers/local/generation-service'
@@ -318,7 +319,7 @@ function resolveTargetChannel(input: {
   needsImageEdit: boolean
   config: AppConfig
 }): { channel: ResolvedModalityChannel; requireKnownFormat?: boolean } | { reasonCode: string; message: string } {
-  const boundId = input.channelId ?? (input.preference.startsWith('api_') || input.preference.startsWith('local-')
+  const boundId = input.channelId ?? (input.preference === 'meta_muse' || input.preference.startsWith('api_') || input.preference.startsWith('local-')
     ? input.preference
     : input.preference === 'auto'
       ? undefined
@@ -332,6 +333,10 @@ function resolveTargetChannel(input: {
   const googleChannel = inspectConfiguredModalityChannel('google', input.config)
   const openaiChannel = inspectConfiguredModalityChannel('openai', input.config)
 
+  if (inferredProvider === 'meta_muse') {
+    const channel = inspectConfiguredModalityChannel('meta_muse', input.config, endpoint => endpoint.protocol === 'meta_official')
+    return channel ? { channel } : { reasonCode: 'image_generation_provider_unconfigured', message: 'Meta Muse 图像渠道不可用。' }
+  }
   if (inferredProvider) {
     const target = inferredProvider === 'google' ? googleChannel : openaiChannel
     if (!target) {
@@ -373,6 +378,11 @@ function resolveTargetChannel(input: {
       }
     }
   }
+  const meta = inspectConfiguredModalityChannel('meta_muse', input.config, endpoint => endpoint.protocol === 'meta_official')
+  const purpose = input.needsImageEdit ? 'image-edit' : 'image'
+  const autoMeta = meta && !input.explicitModel && decideProviderModel('meta_muse', meta.providerConfig, META_IMAGE, purpose).automatic
+    && imageFormatSupport(meta.endpoint.protocol, META_IMAGE, input.outputFormat) === 'supported' ? meta : undefined
+  if (input.activeChatProvider === 'meta_muse' && autoMeta) return { channel: autoMeta }
   const activeIsGoogle = input.activeChatProvider === 'google'
   const activeIsOpenAI = input.activeChatProvider === 'openai'
 
@@ -380,12 +390,12 @@ function resolveTargetChannel(input: {
   if (input.preference === 'auto' && !input.channelId && !input.explicitProvider && !input.explicitModel
     && (input.outputFormat === 'gif' || input.outputFormat === 'svg')) {
     for (const id of activeIsOpenAI ? ['openai', 'google'] : ['google', 'openai']) {
-      const model = automaticProviderModel(id, input.config.providers[id], 'image',
+      const model = automaticProviderModel(id, input.config.providers[id], purpose,
         id === 'google' ? DEFAULT_GOOGLE_IMAGE_MODEL : DEFAULT_OPENAI_IMAGE_MODEL)
       const channel = inspectConfiguredModalityChannel(id, input.config, endpoint =>
         (!input.needsImageEdit || endpoint.supportsImageEdit)
         && imageFormatSupport(endpoint.protocol, model, input.outputFormat) === 'supported')
-      if (channel && decideProviderModel(channel.channelId, channel.providerConfig, model).automatic) {
+      if (channel && decideProviderModel(channel.channelId, channel.providerConfig, model, purpose).automatic) {
         return { channel, requireKnownFormat: true }
       }
     }
@@ -396,6 +406,7 @@ function resolveTargetChannel(input: {
     if (activeIsOpenAI && openaiChannel?.endpoint.supportsImageEdit) return { channel: openaiChannel }
     if (googleChannel?.endpoint.supportsImageEdit) return { channel: googleChannel }
     if (openaiChannel?.endpoint.supportsImageEdit) return { channel: openaiChannel }
+    if (autoMeta) return { channel: autoMeta }
     const available = local()
     if (available) return { channel: available }
     if (googleChannel || openaiChannel) {
@@ -412,12 +423,13 @@ function resolveTargetChannel(input: {
   if (openaiChannel?.endpoint.protocol === 'openai_official') return { channel: openaiChannel }
   if (googleChannel?.endpoint.supportsImageGeneration) return { channel: googleChannel }
   if (openaiChannel?.endpoint.supportsImageGeneration) return { channel: openaiChannel }
+  if (autoMeta) return { channel: autoMeta }
   const available = local()
   if (available) return { channel: available }
 
   return {
     reasonCode: 'image_generation_provider_unconfigured',
-    message: 'No enabled OpenAI or Google Gemini API key channel is available for image generation. Configure an OpenAI or Gemini API key in Models & Channels first.',
+    message: '未找到可用的图像生成渠道，请在「模型与渠道」中配置图像模型。',
   }
 }
 
@@ -676,11 +688,15 @@ async function callOpenAIImagesEndpoint(input: {
   input.onProgress?.({ kind: 'image_generation', phase: 'generating' })
 
   let response: Response
-  if (!isEdit) {
+  const meta = input.channel.endpoint.protocol === 'meta_official'
+  if (!isEdit || meta) {
     const body: Record<string, unknown> = {
       model: input.model,
       prompt: input.prompt,
       n: 1,
+      ...(isEdit && { images: input.sourceImages.map(file => ({
+        image_url: 'data:' + file.mimeType + ';base64,' + Buffer.from(file.bytes).toString('base64'),
+      })) }),
       ...(input.size ? { size: input.size } : {}),
       ...(input.seed !== undefined ? { seed: input.seed } : {}),
       ...(input.quality ? { quality: input.quality } : {}),
@@ -985,10 +1001,14 @@ export function resolveImageRoute(config: AppConfig, needsImageEdit = false, act
   const local = registeredGenerationTarget(result.channel.providerConfig, 'image',
     preference === 'auto' ? undefined : config.imageGenerationSettings?.openaiModel, needsImageEdit)
   if (local) return { provider: result.channel.channelId, model: local.model, reason: local.reason }
-  const preset = google ? DEFAULT_GOOGLE_IMAGE_MODEL : DEFAULT_OPENAI_IMAGE_MODEL
-  const model = preference === 'auto' ? automaticProviderModel(result.channel.channelId, result.channel.providerConfig, 'image', preset)
-    : normalizeModalityModelId(google ? config.imageGenerationSettings?.googleModel : config.imageGenerationSettings?.openaiModel, preset)
-  const decision = decideProviderModel(result.channel.channelId, result.channel.providerConfig, model)
+  const meta = result.channel.channelId === 'meta_muse'
+  const preset = meta ? META_IMAGE : google ? DEFAULT_GOOGLE_IMAGE_MODEL : DEFAULT_OPENAI_IMAGE_MODEL
+  const settings = config.imageGenerationSettings
+  const purpose = needsImageEdit ? 'image-edit' : 'image'
+  const model = preference === 'auto' ? automaticProviderModel(result.channel.channelId, result.channel.providerConfig, purpose, preset)
+    : normalizeModalityModelId(meta ? settings?.metaModel : google ? settings?.googleModel : settings?.openaiModel, preset)
+  if (result.channel.endpoint.protocol === 'meta_official' && model !== META_IMAGE) return { reason: 'missing_model' }
+  const decision = decideProviderModel(result.channel.channelId, result.channel.providerConfig, model, purpose)
   if (!decision.available || (preference === 'auto' && !decision.automatic)) return { reason: decision.reason ?? 'manual_only' }
   return { provider: result.channel.channelId, model, reason: needsImageEdit && !result.channel.endpoint.supportsImageEdit ? 'unsupported_input' : undefined }
 }
@@ -1062,7 +1082,7 @@ export async function runRuntimeImageGeneration(
   let explicitProvider: ModalityProviderId | undefined
   if (args.provider != null) {
     if (!isModalityProviderId(args.provider)) {
-      return fail('failed', 'image_generation_provider_invalid', "provider must be 'openai' or 'google'.")
+      return fail('failed', 'image_generation_provider_invalid', "provider must be 'openai', 'google' or 'meta_muse'.")
     }
     explicitProvider = args.provider
   }
@@ -1182,6 +1202,7 @@ export async function runRuntimeImageGeneration(
   }
 
   const needsImageEdit = ('referenceMedia' in input && input.referenceMedia.length > 0) || rawSourceImages.length > 0 || Boolean(maskPath) || Boolean(markupPath)
+  const purpose = needsImageEdit ? 'image-edit' : 'image'
   if (args.channelId != null && (typeof args.channelId !== 'string' || !args.channelId.trim() || explicitProvider)) {
     return fail('failed', 'image_generation_provider_invalid', '请选择一个图像渠道。')
   }
@@ -1234,9 +1255,12 @@ export async function runRuntimeImageGeneration(
     explicitModel ?? (useAutoModelDefaults ? undefined : config.imageGenerationSettings?.openaiModel), needsImageEdit)
   if (local?.reason) return fail('blocked', local.reason, local.reason === 'unsupported_input' ? '此模型不支持图片编辑。' : '请检查本地生图模型。')
   if (args.seed != null && (!local || !Number.isSafeInteger(args.seed))) return fail('failed', 'image_seed_invalid', '请为本地生图模型指定整数种子。')
-  const resolvedModel = local?.model ?? explicitModel ?? (
-    useAutoModelDefaults
-      ? automaticProviderModel(channel?.channelId ?? '', channel?.providerConfig, 'image',
+  const metaImage = channel?.endpoint.protocol === 'meta_official'
+  const metaChannel = channel?.channelId === 'meta_muse'
+  const resolvedModel = local?.model ?? explicitModel ?? (metaChannel
+    ? normalizeModalityModelId(useAutoModelDefaults ? undefined : config.imageGenerationSettings?.metaModel, META_IMAGE)
+    : useAutoModelDefaults
+      ? automaticProviderModel(channel?.channelId ?? '', channel?.providerConfig, purpose,
         channel?.providerId === 'google' ? DEFAULT_GOOGLE_IMAGE_MODEL : DEFAULT_OPENAI_IMAGE_MODEL)
       : channel?.providerId === 'google'
         ? normalizeModalityModelId(config.imageGenerationSettings?.googleModel, DEFAULT_GOOGLE_IMAGE_MODEL)
@@ -1265,15 +1289,19 @@ export async function runRuntimeImageGeneration(
   catch (error) { return fail('blocked', 'image_size_locked', String(error)) }
 
   if (channel) {
-    const policy = decideProviderModel(channel.channelId, channel.providerConfig, resolvedModel)
-    const fixed = !useAutoModelDefaults && (channel.providerId === 'google'
-      ? config.imageGenerationSettings?.googleModel : config.imageGenerationSettings?.openaiModel)
+    const policy = decideProviderModel(channel.channelId, channel.providerConfig, resolvedModel, purpose)
+    if (policy.reason === 'unsupported_capability') {
+      return fail('blocked', policy.reason, needsImageEdit ? '此模型不支持图片编辑，请选择支持参考图的模型。' : '此模型不支持图片生成。')
+    }
+    const fixed = !useAutoModelDefaults && (metaChannel ? config.imageGenerationSettings?.metaModel
+      : channel.providerId === 'google' ? config.imageGenerationSettings?.googleModel : config.imageGenerationSettings?.openaiModel)
     if (!policy.available || (!policy.automatic && fixed !== resolvedModel)) {
       return fail('failed', policy.reason ?? 'manual_only', '当前图像模型不允许此调用，请检查渠道与模型设置。')
     }
   }
   const requireKnownFormat = targetSelection?.requireKnownFormat
   const acceptsOutput = (endpoint: ClassifiedModalityEndpoint) => {
+    if (metaImage !== (endpoint.protocol === 'meta_official')) return false
     if (operation) return !!endpoint.interactionsUrl && supportsNativeImageOperations(endpoint.protocol, resolvedModel)
     const support = imageFormatSupport(endpoint.protocol, resolvedModel, outputFormat)
     return requireKnownFormat ? support === 'supported' : support !== 'unsupported'
@@ -1290,6 +1318,9 @@ export async function runRuntimeImageGeneration(
       return fail('failed', channel.endpoint.protocol === 'google_native' ? 'gemini_output_format_unsupported' : 'image_output_format_unsupported',
         `The selected image model or endpoint does not support ${outputFormat} output.`)
     }
+  }
+  if (metaImage && (resolvedModel !== META_IMAGE || maskPath || markupPath || inputFidelity || quality || background || imageSize || aspectRatio)) {
+    return fail('failed', 'meta_image_parameters', 'Muse Image 2 支持 size、outputFormat 和参考图。请用提示描述编辑要求。')
   }
   const useGeminiNative = channel?.endpoint.protocol === 'google_native' && acceptsOutput(channel.endpoint)
 
@@ -1347,6 +1378,9 @@ export async function runRuntimeImageGeneration(
     if (issue) return fail('failed', 'invalid_upscale_input', issue)
   }
   const totalReferenceImageCount = sourceImages.length + (markupFile ? 1 : 0)
+  if (metaImage && totalReferenceImageCount > 10) {
+    return fail('failed', 'meta_image_references', 'Muse Image 2 最多接受 10 张参考图。')
+  }
   if (totalReferenceImageCount > MAX_SOURCE_IMAGE_COUNT) {
     return fail(
       'failed',
@@ -1402,7 +1436,7 @@ export async function runRuntimeImageGeneration(
   async function prepareTransfer(channelId: string, model: string, endpoint?: string, credentialId?: string) {
     if (!tracking || !('executionContext' in input)) return
     const approved = await tracking.transfer.authorize({ channelId, model, endpoint, credentialId,
-      purpose: needsImageEdit ? 'image-edit' : 'image', operation: operation ?? (needsImageEdit ? 'image-edit' : 'image') },
+      purpose, operation: operation ?? purpose },
     sources, async () => {
       const current = []
       for (const name of names) current.push(describe(await readLocalImageFile(name, input.executionContext, input.filesystemAuthority, readOptions)))

@@ -1056,6 +1056,9 @@ export function registerWorkspaceHandlers(
           // Electron invoke preserves the message, not custom Error fields.
           throw new Error('workspace_file_not_found', { cause: error })
         }
+        if (error instanceof Error && 'guardCode' in error && error.guardCode === 'host_authorized_unsupported_object_kind') {
+          throw new Error('目标不是文件', { cause: error })
+        }
         throw error
       }
     },

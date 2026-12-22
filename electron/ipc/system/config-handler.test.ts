@@ -121,6 +121,11 @@ vi.mock('../../services/config/config-store', () => ({
   updateProductBootstrap: mocks.updateProductBootstrap,
 }))
 
+vi.mock('../../services/extensions/extension-modality-provider', async original => ({
+  ...await original<typeof import('../../services/extensions/extension-modality-provider')>(),
+  modalityProviderCandidates: vi.fn(() => []),
+}))
+
 vi.mock('../../services/providers/auth/openai-codex-oauth', () => ({
   OPENAI_CODEX_PROVIDER_ID: 'openai-codex',
 }))
@@ -214,8 +219,10 @@ describe('config OAuth renderer projection', () => {
 })
 
 describe('config IPC Host-pinned boundary', () => {
+  const island = windowGetter()
   beforeAll(() => {
     registerConfigHandlers(windowGetter, hostPinnedAppLocation, {
+      liveIslandWindow: () => island,
       onProductBootstrapChanged: mocks.onProductBootstrapChanged,
       workspaceAuthority: {
         loadWorkspaces: () => [{
@@ -247,6 +254,18 @@ describe('config IPC Host-pinned boundary', () => {
     expect(mocks.sendToRenderer).toHaveBeenCalledExactlyOnceWith(AGENT_MANAGEMENT_CHANGED_CHANNEL, { target: 'profile' })
   })
 
+  it('pins the two locale reads to the registered island only, keeping writes main-only', () => {
+    const event = { sender: island.webContents }
+    for (const channel of ['config:system-languages:get', 'config:locale-preference:get', 'config:locale-preference:set']) {
+      mocks.assertHostPinnedMainFrame.mockImplementationOnce((_event: unknown, get: () => unknown) => {
+        expect(get()).toEqual(channel.endsWith(':get') ? island : windowGetter())
+        expect(get === windowGetter).toBe(channel.endsWith(':set'))
+        throw new Error('pin-checked')
+      })
+      expect(() => handler(channel)(event)).toThrow('pin-checked')
+    }
+  })
+
   it('connects tuning and draft inputs through the typed preload and trusted Main handlers', async () => {
     const previous = mocks.loadConfig()
     const invoke = vi.fn(async (channel: string, ...args: unknown[]) => handler(channel)({}, ...args))
@@ -269,6 +288,25 @@ describe('config IPC Host-pinned boundary', () => {
       expect(mocks.previewDraft).toHaveBeenCalledWith({ model: 'gpt-5' })
       expect(mocks.assertHostPinnedMainFrame).toHaveBeenCalledTimes(6)
     } finally { mocks.loadConfig.mockReturnValue(previous); mocks.updateConfig.mockReset() }
+  })
+
+  it('previews automatic model IDs for the active chat provider without changing saved routes', async () => {
+    const config = { activeMode: 'api', providers: { openai: { apiKey: 'private-key' }, google: { apiKey: 'google-secret' } },
+      voiceSettings: { live: { execution: 'off' } }, imageGenerationSettings: { execution: 'google', googleModel: 'saved-id' } }
+    const before = JSON.stringify(config)
+    mocks.loadConfig.mockReturnValueOnce(config).mockReturnValueOnce(config).mockReturnValueOnce({ activeMode: 'api', providers: {} })
+    const invoke = vi.fn(async (channel: string, ...args: unknown[]) => handler(channel)({}, ...args))
+    const api = createProvidersPreloadApi({ ipcRenderer: { invoke }, clearCachedInvokes: vi.fn() } as unknown as PreloadBridgeContext)
+    const openai = await api.previewAutomaticModalityModels(null, 'openai')
+    const google = await api.previewAutomaticModalityModels(null, 'google')
+    expect(openai.stt).toEqual({ channelId: 'openai', model: expect.stringMatching(/^gpt-/) })
+    expect(google.stt).toEqual({ channelId: 'google', model: expect.stringMatching(/^gemini-/) })
+    expect(openai.image).toEqual({ channelId: 'openai', model: expect.stringMatching(/^gpt-image-/) })
+    expect(google.image).toEqual({ channelId: 'google', model: expect.stringMatching(/^gemini-/) })
+    expect(JSON.stringify([openai, google])).not.toMatch(/private-key|google-secret|saved-id/)
+    expect(await api.previewAutomaticModalityModels(null, 'openai')).toEqual({})
+    expect(JSON.stringify(config)).toBe(before)
+    expect(mocks.updateConfig).not.toHaveBeenCalled()
   })
 
   it('binds desktop local preferences to one loopback channel through the preload and preserves credentials', async () => {

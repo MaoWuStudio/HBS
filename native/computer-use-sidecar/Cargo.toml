@@ -14,7 +14,7 @@ publish = false
 base64 = "0.23"
 image = { version = "0.25.10", default-features = false, features = ["png", "webp"] }
 libwebp-sys2 = { version = "0.1.11", features = ["static", "1_1"] }
-rmcp = { version = "3.10.0", features = [
+rmcp = { version = "3.17.0", default-features = false, features = [
   "base64",
   "macros",
   "schemars",
@@ -22,15 +22,16 @@ rmcp = { version = "3.10.0", features = [
   "transport-io",
 ] }
 schemars = "1.0"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 tokio = { version = "1", features = ["io-std", "macros", "rt-multi-thread", "sync", "time"] }
 tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [target.'cfg(windows)'.dependencies]
-uiautomation = { version = "0.25.1", default-features = false, features = ["control", "pattern", "input"] }
+uiautomation = { version = "0.25.3", default-features = false, features = ["control", "pattern", "input"] }
+windows-core = "0.62"
 windows = { version = "0.62", features = [
   "Foundation",
   "Globalization",
@@ -43,6 +44,11 @@ windows = { version = "0.62", features = [
   "Security_Cryptography",
   "Storage_Streams",
   "Win32_Foundation",
+  "Win32_Media_Audio",
+  "Win32_Media_MediaFoundation",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+  "Win32_System_Diagnostics_ToolHelp",
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D11",
   "Win32_Graphics_Dwm",
@@ -50,12 +56,18 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
   "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Cryptography",
+  "Win32_Storage_FileSystem",
   "Win32_Storage_Packaging_Appx",
   "Win32_Storage_Xps",
   "Win32_System_Com",
   "Win32_System_DataExchange",
+  "Win32_System_IO",
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
+  "Win32_System_Performance",
+  "Win32_System_Pipes",
   "Win32_System_Registry",
   "Win32_System_StationsAndDesktops",
   "Win32_System_SystemServices",
@@ -64,6 +76,7 @@ windows = { version = "0.62", features = [
   "Win32_System_WinRT_Graphics_Capture",
   "Win32_UI_Accessibility",
   "Win32_UI_HiDpi",
+  "Win32_UI_Input_Ime",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",

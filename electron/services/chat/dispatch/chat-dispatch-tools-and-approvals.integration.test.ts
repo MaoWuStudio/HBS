@@ -35,6 +35,38 @@ import { beginChatDispatchToSession, dispatchChatToSession, handleChatStop, init
 describe('chat dispatch workspace tool loop, discovery, and approval flows', () => {
   installChatDispatchHarnessLifecycle('chat-dispatch-tools-')
 
+  it('routes a text chat call invitation to the foreground without issuing a video grant', async () => {
+    const sessionId = 'invite-live'
+    harness.providerName = 'openai-responses'
+    harness.requestedModel = 'gpt-6.1-terra'
+    createCoreProfileSession(sessionId, 'Call invitation')
+    const send = vi.fn()
+    const win = { isDestroyed: () => false, isFocused: () => true, webContents: { isDestroyed: () => false, send } } as unknown as BrowserWindow
+    initializeChatRuntime(() => win)
+    const requests: HarnessModelRequest[] = []
+    harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream(request) {
+      requests.push(request)
+      if (requests.length === 1 && request.tools.some(tool => tool.name === 'request_voice_call')) {
+        const args = { video: 'share_window', query: 'Steam' }
+        yield { type: 'tool_call', call: { id: 'invite', name: 'request_voice_call', arguments: args, argumentsJson: JSON.stringify(args) } }
+        yield { type: 'done', finishReason: 'tool_calls' }
+      } else {
+        yield { type: 'text_delta', delta: '待接听' }
+        yield { type: 'done', finishReason: 'stop' }
+      }
+    } }
+    const user = admittedUserTurn({ messageId: 'invite-user', displayContent: '邀请我通话并共享 Steam。' })
+    try {
+      await dispatchChatToSession({ sessionId, userMessageId: user.messageId, rendererUserTurnClaim: 'new',
+        content: user.displayContent, rawUserContent: user.displayContent, userTurnAdmission: user,
+        requestId: 'invite-request', backendType: 'native_agent', apiProvider: 'openai', model: harness.requestedModel })
+      expect(requests[0]?.tools.map(tool => tool.name)).toContain('request_voice_call')
+      expect(send.mock.calls.filter(([, event]) => event?.type === 'invite-call').map(([, event]) => event))
+        .toEqual([{ type: 'invite-call', sessionId, request: { action: 'share_window', query: 'Steam' } }])
+      expect(requests).toHaveLength(2)
+    } finally { initializeChatRuntime(() => null) }
+  })
+
   it('delivers an Astra update during a pending question and finishes the same turn after the answer', async () => {
     const sessionId = 'astra-interaction'
     harness.providerName = 'openai-responses'

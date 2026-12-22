@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isOfficialMimoRoute } from '@shared/providers/capabilities/xiaomi'
+import { isOfficialMetaEndpoint, META_MEDIA } from '@shared/providers/capabilities/meta'
 import { isOfficialHunyuanEndpoint } from '@shared/providers/capabilities/hunyuan'
 import { resolveBailianPromptCacheTtl } from '@shared/providers/capabilities/qwen'
 import { createHash } from 'node:crypto'
@@ -45,6 +46,11 @@ export function resolveOpenAIChatCacheTtl(config: Readonly<ProviderConfig>, mode
 
 /** Omission preserves the organization's retention policy on earlier models. */
 export function openAICacheRetentionParameters(config: Readonly<ProviderConfig>, model: string) {
+  if (config.provider === 'meta_muse' && usesAPIKey(config) && isOfficialMetaEndpoint(config.baseUrl)
+    && !META_MEDIA.some(item => item.id === model)) {
+    const retention = config.metaPromptCacheRetention
+    return retention === 'in_memory' || retention === '24h' ? { prompt_cache_retention: retention } : undefined
+  }
   const retention = config.openaiPromptCacheRetention
   if ((retention === 'in_memory' || retention === '24h') && usesAPIKey(config)
     && isOfficialOpenAIAPIRoute(config) && supportsOpenAICacheRetentionChoice(model)) {
@@ -184,6 +190,10 @@ export function applyOpenAIResponsesPromptCachePolicy(
       const { prompt_cache_key: _key, ...parameters } = request
       return parameters
     }
+  }
+  if (config.provider === 'meta_muse') {
+    const retention = openAICacheRetentionParameters(config, request.model ?? '')
+    return retention ? { ...request, ...retention } : request
   }
   if (config.provider === 'moonshotai' && !config.oauthCredentials
     && resolveCompatibleModelPolicy(config, request.model ?? '').kimiImplicitCache) {

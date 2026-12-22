@@ -11,6 +11,8 @@ export interface ComputerUseSidecarPathOptions {
   readonly moduleDir?: string
   readonly envOverridePath?: string
   readonly arch?: NodeJS.Architecture
+  readonly elevated?: boolean
+  readonly persistentElevation?: boolean
   readonly onDisconnected?: () => void
 }
 
@@ -32,7 +34,16 @@ interface DesktopBackend {
 const windows: DesktopBackend = {
   protocol: 'mcp',
   cancellation: 'notify',
-  prepareTools: async () => definition => definition,
+  prepareTools: async () => definition => {
+    if (definition.name !== 'act') return definition
+    const properties = definition.parameters.properties
+    if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return definition
+    // The native default picks a local update or a diff. Keep the original
+    // plugin contract intact for scripts and already persisted tool calls.
+    const visible = { ...properties } as Record<string, unknown>
+    delete visible.auto_observe
+    return { ...definition, parameters: { ...definition.parameters, properties: visible } }
+  },
   launch: windowsDesktopLaunch,
 }
 

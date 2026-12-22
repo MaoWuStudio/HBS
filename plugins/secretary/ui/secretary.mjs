@@ -15,10 +15,11 @@ import {
 } from '../../shared/file-format-primitives.mjs';
 import { contactDate, groupCalls, messageNode, segments, toolLabel } from './messages.mjs';
 import { openMemory } from './memory.mjs';
-import { openContext, bindForms, confirmAction, dialog, editMemory, editProposalModal, editSpecialist, openChaptersModal, openDocumentModal, openHubSettings, openRoleSettings, renderRunReceipt, routineDetails, routineForm, verificationBadgeLabel } from './forms.mjs';
+import { openContext, bindForms, clearEmailAccountDraft, confirmAction, dialog, editMemory, editProposalModal, editSpecialist, openChaptersModal, openDocumentModal, openEmailAccountDraft, openHubSettings, openRoleSettings, renderRunReceipt, routineDetails, routineForm, verificationBadgeLabel } from './forms.mjs';
 import { createFollowUp } from './follow-up.mjs';
 import { openRecentActivity } from './recent-activity.mjs';
 import { customize } from './identity.mjs';
+import { createInspector } from './inspector.mjs';
 import { browserEvent, browserPanel, browserVisibility, closeBrowser, openSecretaryBrowserUrl, selectActivityPage } from './browser.mjs';
 import { browserActivities } from './browser-activity.mjs';
 const $ = s => document.querySelector(s),
@@ -139,7 +140,7 @@ menu.onkeydown = event => {
   }
 };
 document.addEventListener('pointerdown', event => {
-  if(side==='profile' && !document.querySelector('dialog[open]') && !event.target.closest('#side,[data-profile-trigger]')) setSide('none',true);
+  if(side==='profile' && innerWidth <= 880 && !document.querySelector('dialog[open]') && !event.target.closest('#side,[data-profile-trigger]')) setSide('none',true);
   if (!menu.contains(event.target) && !menu.anchor?.contains(event.target)) hideMenu();
   if (!document.querySelector('dialog[open]') && flow.querySelector('[data-onboarding-guide]') && !event.target.closest('[data-onboarding-guide]')) {
     dismissOnboardingGuide();
@@ -147,8 +148,11 @@ document.addEventListener('pointerdown', event => {
 });
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
-    if(side==='profile' && !document.querySelector('dialog[open]'))setSide('none');
-    hideMenu();
+    if (!menu.hidden) {
+      hideMenu();
+      return;
+    }
+    if (side === 'profile' && innerWidth <= 880 && !document.querySelector('dialog[open]')) setSide('none');
   }
 });
 async function authorExtension() {
@@ -413,7 +417,7 @@ function deviceSettings() {
   d.finish();
 }
 function activityDetail(item) {
-  const receiptNode = renderRunReceipt(item.receipt, item.verificationStatus);
+  const receiptNode = renderRunReceipt(item.receipt, item.verificationStatus, { omitTitle: item.title, omitBody: item.text });
   const task = item.routineId && snapshot.routines.find(x => x.id === item.routineId);
   const taskLink = task && button(t('查看这次任务','View this run'),()=>routineDetails(task,item.runId),'inline-link-btn');
   openDocumentModal({
@@ -438,6 +442,97 @@ async function jumpToBrowserUrl(url) {
   setSide('browser');
   const browserSessionId = thread?.historyOf || thread?.sessionId;
   if (browserGranted && browserSessionId) await openSecretaryBrowserUrl(browserSessionId, url);
+}
+let activeMailCodeAssist = null;
+function showMailCodeAssistBar(state) {
+  activeMailCodeAssist = state || null;
+  let bar = $('#mail-code-assist');
+  if (!activeMailCodeAssist) {
+    if (bar) {
+      bar.hidden = true;
+      bar.replaceChildren();
+    }
+    return;
+  }
+  if (!bar) {
+    bar = el('section', null, 'mail-code-assist-bar');
+    bar.id = 'mail-code-assist';
+    bar.dataset.mailCodeAssist = '';
+    $('#composer')?.before(bar);
+  }
+  bar.hidden = false;
+  const info = activeMailCodeAssist;
+  const head = el('div', null, 'mail-code-assist-head');
+  const titleWrap = el('div', null, 'mail-code-assist-title');
+  titleWrap.append(
+    icon('mail', 14),
+    el('strong', t('待激活托管邮箱：', 'Finish mailbox setup: ') + (info.draft.emailAddress || info.domain)),
+  );
+  const closeBtn = tool('close', t('关闭', 'Close'), () => showMailCodeAssistBar(null));
+  head.append(titleWrap, closeBtn);
+
+  const hint = el('p', info.instructions || t('在右侧网页开启 IMAP/SMTP 并复制 16 位授权码，直接粘贴到下方即可启用。', 'Enable IMAP/SMTP in the browser on the right, copy the 16-character app password, and paste it below.'), 'mail-code-assist-hint');
+  const statusEl = el('small', '', 'mail-code-assist-status');
+  statusEl.hidden = true;
+
+  const formRow = el('form', null, 'mail-code-assist-form');
+  const codeInput = el('input');
+  codeInput.type = 'password';
+  codeInput.autocomplete = 'off';
+  codeInput.spellcheck = false;
+  codeInput.placeholder = t('粘贴 16 位授权码或应用专用密码', 'Paste 16-character app password');
+  const activateBtn = button(t('验证并启用', 'Verify & activate'), () => {}, 'primary');
+  activateBtn.type = 'submit';
+  const backBtn = button(t('返回完整设置', 'Back to full form'), () => {
+    const targetId = info.accountId;
+    const isNew = info.isNew;
+    showMailCodeAssistBar(null);
+    openEmailAccountDraft(targetId, isNew);
+  });
+  backBtn.type = 'button';
+
+  formRow.onsubmit = async event => {
+    event.preventDefault();
+    const secret = codeInput.value.trim();
+    if (!secret) return;
+    activateBtn.disabled = true;
+    statusEl.hidden = false;
+    statusEl.textContent = t('正在校验邮箱连接…', 'Verifying mailbox connection…');
+    try {
+      await hub('workAccount', {
+        action: 'test_email',
+        accountId: info.accountId,
+        decisionMode: info.draft.decisionMode,
+        emailAddress: info.draft.emailAddress,
+        username: info.draft.username,
+        password: secret,
+        imapHost: info.draft.imapHost,
+        imapPort: info.draft.imapPort,
+        imapTls: info.draft.imapTls,
+        smtpHost: info.draft.smtpHost,
+        smtpPort: info.draft.smtpPort,
+        smtpTls: info.draft.smtpTls,
+      });
+      await hub('workAccount', {
+        action: 'save_email',
+        accountId: info.accountId,
+        ...info.draft,
+        password: secret,
+        enabled: true,
+      });
+      clearEmailAccountDraft(info.accountId);
+      showMailCodeAssistBar(null);
+      await refresh();
+      showNotice(t('邮箱已验证并启用实时巡检', 'Mailbox verified and enabled'));
+    } catch (error) {
+      statusEl.textContent = error?.message || t('连接校验失败，请确认授权码与 IMAP 服务状态。', 'Verification failed; check your app password and IMAP settings.');
+    } finally {
+      activateBtn.disabled = false;
+    }
+  };
+
+  formRow.append(codeInput, activateBtn, backBtn);
+  bar.replaceChildren(head, hint, formRow, statusEl);
 }
 function openExternalLink(url) {
   if (thread?.sessionId && !thread.archived) {
@@ -548,6 +643,10 @@ function formatMediaClock(sec) {
     : `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 const follow = createFollowUp({ snapshot: () => snapshot, refresh, currentThread: () => thread, threads: () => threads, select });
+const inspector = createInspector({
+  avatar, button, el, hub, icon, locale, navigate, presentMenu,
+  request, showError, showNotice, t, tool,
+});
 function openActivity() {
   openRecentActivity({ snapshot: () => snapshot, refresh, select, activityDetail, follow });
 }
@@ -573,71 +672,27 @@ function drawSide() {
     browserPanel(pane, thread, snapshot.browserSessionIds ?? threads.map(x => x.sessionId));
     return;
   }
-  const lastActiveText = relative(thread.kind === 'chief' ? snapshot.lastActive : thread.updatedAt);
-  const channel = snapshot.contributions.find(group => group.cards?.length),
-    first = channel?.cards[0];
-  const ok = Boolean(snapshot.browser && snapshot.desktop);
-  const count = snapshot.activities.filter(item => item.unread).length + snapshot.routines.filter(r => r.status === 'active').length;
-  const wa = snapshot.workAccounts;
-  const activeAccounts = Number(Boolean(wa?.github?.enabled)) + Number(Boolean(wa?.email?.enabled));
-  const accountBadge = wa?.pendingProposalCount ? t('待决 ', 'Pending ') + wa.pendingProposalCount : activeAccounts ? String(activeAccounts) : '';
-  const pendingSignIn = snapshot.routines.find(r => r.status === 'active' && r.signInRequired);
-  const profileSig = JSON.stringify([
-    locale(), thread.sessionId, thread.name, thread.avatar, thread.statusLabel ?? '', thread.signature ?? '',
-    lastActiveText, snapshot.device, ok, Boolean(snapshot.tray), Boolean(snapshot.autostart),
-    channel?.installationId ?? '', first?.id ?? '', first?.pillLabel ?? '', first?.title ?? '',
-    count, accountBadge, snapshot.memory?.length ?? 0, snapshot.specialists?.length ?? 0,
-    pendingSignIn?.id ?? '', pendingSignIn?.signInRequired?.url ?? ''
-  ]);
-  if (pane.dataset.key === profileSig && pane.firstElementChild?.classList.contains('profile')) return;
-  const card = el('div', null, 'profile'),
-    identity = button('', () => customize(thread, refresh), 'identity'),
-    text = el('span');
-  text.append(el('h1', thread.name), el('small', t('上次活跃 · ', 'Last active · ') + lastActiveText));
-  card.append(tool('close',t('关闭资料卡','Close profile'),()=>setSide('none'),'profile-close'));
-  identity.append(avatar(thread.avatar, 60), text);
-  const pills = el('div', null, 'pills');
-  const call = button('', () => navigate('call'), 'call');
-  call.append(icon('phone', 16), t('呼叫', 'Call'));
-  const config = button('', () => first ? navigate('contribution', {
-    installationId: channel.installationId,
-    cardId: first.id
-  }) : openRoleSettings(thread));
-  config.append(icon('sliders', 16), first?.pillLabel ?? first?.title ?? t('角色设定', 'Role settings'));
-  pills.append(call, config);
-  const dev = el('section'),
-    device = button('', deviceSettings, 'device-row'),
-    details = el('span');
-  details.append(el('strong', snapshot.device), el('small', (ok ? t('此电脑 · 已允许访问', 'Access enabled') : t('部分权限未开启', 'Partial access')) + (snapshot.tray ? t(' · 托盘常驻', ' · In tray') : '') + (snapshot.autostart ? t(' · 开机自启', ' · Launch at login') : '')));
-  device.append(icon('desktop'), details, el('i', null, ok ? 'dot' : 'dot partial'));
-  dev.append(el('h2', t('设备', 'Device')), device, el('small', t('云端托管环境 · 即将推出', 'Cloud hosting · Coming soon'), 'cloud'));
-  const activity=button('',openActivity,'browse profile-link');
-  activity.append(icon('clock'),el('span',t('近期活动','Recent activity')),el('small',String(count),'count'),icon('chevron',16));
-  const accountsLink=button('',()=>openHubSettings('accounts'),'browse profile-link work-accounts-link');
-  accountsLink.append(icon('mail'),el('span',t('工作账号','Work accounts')));
-  if (accountBadge) accountsLink.append(el('small',accountBadge,'count'));
-  accountsLink.append(icon('chevron',16));
-  const memoryLink = button('', () => openHubSettings('memory'), 'browse profile-link');
-  memoryLink.append(icon('book'), el('span', t('个人记忆', 'Personal memory')), el('small', String(snapshot.memory?.length ?? 0), 'count'), icon('chevron', 16));
-  const teamLink = button('', () => openHubSettings('team'), 'browse profile-link');
-  teamLink.append(icon('people'), el('span', t('分身与扩展', 'Specialists & extensions')), el('small', String(snapshot.specialists?.length ?? 0), 'count'), icon('chevron', 16));
-  if (first) {
-    const heading = el('div', null, 'section-title');
-    heading.append(identity, tool('sliders', t('角色设定', 'Role settings'), () => openRoleSettings(thread)));
-    card.append(heading);
-  } else card.append(identity);
-  if(thread.statusLabel || thread.signature) card.append(el('small',[thread.statusLabel,thread.signature].filter(Boolean).join(' · '),'profile-status'));
-  card.append(pills);
-  const context = button('', () => openContext(thread), 'browse profile-link');
-  context.append(icon('history'), el('span', t('上下文与运行详情','Context and runs')), icon('chevron',16));
-  card.append(dev, context, accountsLink, activity, memoryLink, teamLink);
-  if (pendingSignIn) {
-    const verifyRow = button('', () => routineDetails(pendingSignIn), 'browse profile-link signin-alert');
-    verifyRow.append(icon('lock', 16), el('span', t('巡检需登录核验', 'Sign-in required')), icon('chevron', 16));
-    card.append(verifyRow);
-  }
-  pane.dataset.key = profileSig;
-  pane.replaceChildren(card);
+  delete pane.dataset.key;
+  inspector.render(pane, {
+    snapshot,
+    thread,
+    relative,
+    deviceSettings,
+    openActivity,
+    openHubSettings,
+    openRoleSettings,
+    openContext,
+    routineDetails,
+    routineForm,
+    activityDetail,
+    follow,
+    customize,
+    refresh,
+    select,
+    openBrowserUrl: url => jumpToBrowserUrl(url),
+    openExternalLink,
+    onClose: () => setSide('none'),
+  });
 }
 const revealing = new Map();
 const arrivals = new Set();
@@ -859,13 +914,20 @@ function drawFlow(stick = false) {
             await reloadProposal();
           },
           onEditProposal: (proposal, selectedIds) => editProposalModal(proposal, reloadProposal, selectedIds),
-          onUpgradeEmailScope: async () => {
-            const preset = snapshot?.workAccounts?.email?.preset;
+          onUpgradeEmailScope: async (proposal) => {
+            const wa = snapshot?.workAccounts;
+            const targetId = proposal?.email?.accountId;
+            const targetEmail = proposal?.email?.accountEmail;
+            const matched = (Array.isArray(wa?.emails) ? wa.emails : []).find(
+              item => (targetId && item.id === targetId) || (targetEmail && item.emailAddress === targetEmail),
+            ) ?? wa?.email;
+            const preset = matched?.preset;
             await hub('workAccount', {
               action: 'upgrade_scopes',
               provider: preset === 'outlook' ? 'microsoft' : 'google',
               capabilities: ['mail.send'],
               openIn: 'external',
+              ...(matched?.id ? { accountId: matched.id } : {}),
             });
             showNotice(t('已在系统默认浏览器打开发信权限增量授权页', 'Opened browser for incremental send authorization'));
           },
@@ -1451,7 +1513,7 @@ async function refresh() {
     snapshot = data;
     threads = list;
     suggestions.retainThreads(threads);
-    bindForms(data, refresh, select, authorExtension, jumpToBrowserUrl, target => customize(target, refresh), () => setSide('browser'), follow, threads, openActivity);
+    bindForms(data, refresh, select, authorExtension, jumpToBrowserUrl, target => customize(target, refresh), () => setSide('browser'), follow, threads, openActivity, openExternalLink, showMailCodeAssistBar);
     const newContext = requested && JSON.stringify(requested) !== applied;
     const chiefFallback = threads.find(x => x.kind === 'chief') ?? threads[0];
     const next = (newContext && threads.find(x => x.sessionId === requested.thread))
@@ -1674,6 +1736,10 @@ window.addEventListener('secretary-host', ({
   const event = data.value;
   if (event?.type === 'ui-artifact-draft') {
     handleUiArtifactDraftEvent(event);
+    return;
+  }
+  if (event?.type === 'open-browser-pane') {
+    setSide('browser');
     return;
   }
   if (event?.type === 'stream') {

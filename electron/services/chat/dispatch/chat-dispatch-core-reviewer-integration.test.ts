@@ -43,6 +43,8 @@ const harness = vi.hoisted(() => ({
   failedBindingReleases: 0,
   completeBuiltinCapabilitySurface: false,
   webSearchEnabled: false,
+  searchService: 'brave' as 'brave' | 'tavily' | 'exa' | 'serper' | 'deepseek',
+  searchKeyAvailable: true,
   webSearchExecution: undefined as 'auto' | 'host' | 'provider' | 'off' | undefined,
   approvalReviewCaptureFailuresRemaining: 0,
   approvalReviewCaptureInvocationCount: 0,
@@ -146,10 +148,12 @@ vi.mock('../../config/config-store', async (importOriginal) => ({
   })),
   loadRuntimeWebSearchProviderSettingsFromConfig: vi.fn(() => ({
     schemaVersion: '2026-06-15.runtime-web-search-provider-settings.v1',
-    activeProviderId: harness.webSearchEnabled ? 'brave' : 'disabled',
-    providerConfigs: harness.webSearchEnabled ? [{ providerId: 'brave', status: 'enabled', maxResults: 5, apiKeyRef: 'secret:web-search:brave:integration-key' }] : [],
+    activeProviderId: harness.webSearchEnabled ? harness.searchService : 'disabled',
+    providerConfigs: harness.webSearchEnabled ? [{ providerId: harness.searchService, status: 'enabled', maxResults: 5,
+      apiKeyRef: 'secret:web-search:' + harness.searchService + ':integration-key' }] : [],
   })),
-  lookupRuntimeWebSearchSecretFromConfig: vi.fn(() => ({ status: 'resolved', providerId: 'brave', apiKey: 'test-web-only-key' })),
+  lookupRuntimeWebSearchSecretFromConfig: vi.fn(({ providerId }) => harness.searchKeyAvailable && providerId === harness.searchService
+    ? { status: 'resolved', providerId, apiKey: 'test-web-only-key' } : { status: 'blocked' }),
 }))
 
 vi.mock('../../tools/mcp/mcp-remote-json-rpc-client', async (importOriginal) => {
@@ -1107,6 +1111,8 @@ describe('Core reviewer deferred tool admission', () => {
     harness.mcpEndpoints = {}
     harness.visionCapabilityOverride = undefined
     harness.webSearchEnabled = false
+    harness.searchService = 'brave'
+    harness.searchKeyAvailable = true
     harness.webSearchExecution = undefined
     harness.workspaceToolBindingFailuresRemaining = 0
     harness.failedBindingContext = undefined
@@ -1168,26 +1174,40 @@ describe('Core reviewer deferred tool admission', () => {
     expect(harness.approvalReviewCaptureInvocationCount).toBeGreaterThanOrEqual(2)
     expect(JSON.stringify(getMessages(sessionId))).not.toContain('test-web-only-key')
   })
-  it('selects DeepSeek provider-hosted web search by default under auto preference without duplicating Host web_search', async () => {
-    const sessionId = 'session-core-reviewer-deepseek-hosted-web'
+  it.each([
+    ['auto', 'brave', true, true, 'host'],
+    ['auto', 'tavily', true, true, 'host'],
+    ['auto', 'exa', true, true, 'host'],
+    ['auto', 'serper', true, true, 'host'],
+    ['auto', 'deepseek', true, true, 'host'],
+    ['auto', 'tavily', true, false, 'none'],
+    ['auto', 'brave', false, true, 'none'],
+    ['off', 'exa', true, true, 'none'],
+    ['provider', 'brave', true, true, 'hosted'],
+  ] as const)('routes DeepSeek search with %s, %s enabled=%s key=%s to %s', async (preference, service, enabled, hasKey, expected) => {
+    const label = ['deepseek-web', preference, service, enabled, hasKey].join('-')
+    const sessionId = 'session-core-reviewer-' + label
     harness.completeBuiltinCapabilitySurface = true
-    harness.webSearchEnabled = true
-    createReviewerToolSession({ sessionId, label: 'deepseek-hosted-web', allowedTools: ['web_search', 'web_fetch', 'todo_write'] })
+    harness.webSearchEnabled = enabled
+    harness.searchService = service
+    harness.searchKeyAvailable = hasKey
+    harness.webSearchExecution = preference
+    createReviewerToolSession({ sessionId, label, allowedTools: ['web_search', 'web_fetch', 'todo_write'] })
     const requests: HarnessModelRequest[] = []
     harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream(request) {
       requests.push(request)
-      expect(request.tools.map((tool) => tool.name)).not.toContain('web_search')
+      expect(request.tools.some(tool => tool.name === 'web_search')).toBe(expected === 'host')
       expect(request.tools.map((tool) => tool.name)).toContain('web_fetch')
-      expect(request.hostedTools).toEqual([
+      expect(request.hostedTools ?? []).toEqual(expected !== 'hosted' ? [] : [
         expect.objectContaining({
           profileId: 'deepseek-chat-completions:deepseek_web_search',
           capability: 'web.search',
         }),
       ])
-      yield { type: 'text_delta', delta: 'Hosted search declared.' }
+      yield { type: 'text_delta', delta: 'Search route checked.' }
       yield { type: 'done', finishReason: 'stop' }
     } }
-    const outcome = await dispatchReviewerTurn({ sessionId, messageId: 'deepseek-hosted-web-user', displayContent: 'Search with DeepSeek hosted search.' })
+    const outcome = await dispatchReviewerTurn({ sessionId, messageId: sessionId + '-user', displayContent: 'Search the web.' })
     expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, completed: true })
     expect(requests).toHaveLength(1)
   })

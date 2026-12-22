@@ -100,7 +100,9 @@ describe('ProviderManager execution route and protocol selection', () => {
       expect(manager.getSessionProviderName('official-without-default')).toBe('openai-responses')
 
       for (const [provider, baseUrl, openaiProtocol, expectedName] of [
-        ['deepseek', 'https://api.deepseek.com', undefined, 'openai-responses'],
+        ['deepseek', 'https://api.deepseek.com', undefined, 'openai-compatible-deepseek'],
+        ['deepseek', 'https://api.deepseek.com/v1', 'auto', 'openai-compatible-deepseek'],
+        ['deepseek', 'https://api.deepseek.com', 'responses', 'openai-responses'],
         ['deepseek', 'https://api.deepseek.com', 'chat_completions', 'openai-compatible-deepseek'],
         ['qwen', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'auto', 'openai-responses'],
         ['moonshotai', 'https://api.moonshot.cn/v1', 'auto', 'openai-responses'],

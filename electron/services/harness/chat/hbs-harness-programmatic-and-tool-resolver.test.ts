@@ -35,6 +35,7 @@ import {
   createHbsProgrammaticCatalog,
   isProgrammaticToolCandidate,
   projectToolAccessDefinitions,
+  secretaryDeferredTools,
   toolPolicyAllows,
 } from './hbs-harness-programmatic-catalog'
 import { createHbsHarnessProgrammaticTools } from './hbs-harness-programmatic-tools'
@@ -48,6 +49,61 @@ import {
 } from './hbs-harness-tool-resolver'
 
 describe('HBS programmatic tool admission and data projection', () => {
+  it('sends only a scoped invitation without starting capture or admitting a different session', async () => {
+    const { inviteCallTool } = await import('./live-call-tool')
+    const send = vi.fn(() => true)
+    const invite = inviteCallTool('chat', send)
+    const context = { sessionId: 'chat', turnId: 't', modelTurn: 1, callId: 'invite',
+      arguments: { video: 'share_window', query: 'Steam' }, signal: new AbortController().signal }
+    expect(await invite.execute({ ...context, sessionId: 'other' })).toMatchObject({ status: 'failed' })
+    expect(await invite.execute({ ...context, arguments: { video: 'auto' } })).toMatchObject({ status: 'failed' })
+    expect(send).not.toHaveBeenCalled()
+    expect(await invite.execute(context)).toMatchObject({ status: 'completed' })
+    expect(send).toHaveBeenCalledWith({ type: 'invite-call', sessionId: 'chat', request: { action: 'share_window', query: 'Steam' } })
+  })
+
+  it('promotes admitted live controls without overriding explicit lookup and off choices', async () => {
+    const { liveCallDisclosure, liveCallTools } = await import('./live-call-tool')
+    const { livePerception } = await import('../../voice/live-perception-coordinator')
+    const { liveVoiceSessionManager } = await import('../../voice/live-voice-session-service')
+    const sessionId = 'speaking'
+    const end = vi.spyOn(liveVoiceSessionManager, 'requestCallHangup').mockResolvedValue(true)
+    const { callId } = await livePerception.start({ actorKind: 'secretary', actorLabel: '助手', sessionId, rootSessionId: sessionId },
+      false, async id => ({ ok: true, callId: id }), async () => true)
+    try {
+      const options = liveCallDisclosure(sessionId)
+      const capabilityPolicy = resolveCapabilityPolicy([
+        { id: 'observe', kind: 'tool', surface: 'chat', timing: 'lookup' },
+        { id: 'act', kind: 'tool', surface: 'chat', enabled: false },
+      ], [], 'chat')
+      for (const name of ['act', 'observe', 'inspect_visual', 'window_manage', 'end_voice_call', 'live_watch']) {
+        expect(isProgrammaticToolCandidate({ name }, options)).toBe(false)
+      }
+      expect(isProgrammaticToolCandidate({ name: 'observe' }, { ...options, capabilityPolicy })).toBe(true)
+      expect(toolPolicyAllows(capabilityPolicy, 'act')).toBe(false)
+      expect(secretaryDeferredTools(['act', 'observe', 'live_watch'], true, { ...options, capabilityPolicy })).toEqual(['observe'])
+      expect(liveCallTools('other', callId)).toEqual([])
+      const tool = liveCallTools(sessionId, callId)[0]!
+      const context = { sessionId, turnId: 't', modelTurn: 1, callId: 'hangup', arguments: {}, signal: new AbortController().signal }
+      expect(await tool.execute(context)).toMatchObject({ status: 'completed' })
+      expect(end).toHaveBeenCalledWith(sessionId, callId)
+      livePerception.event({ type: 'remote_hangup_requested', callId: callId! })
+      expect(await tool.execute(context)).toMatchObject({ content: [{ text: expect.stringContaining('ending') }] })
+      livePerception.end(callId!, true, true)
+      expect(await tool.execute(context)).toMatchObject({ content: [{ text: expect.stringContaining('already_ended') }] })
+      expect(liveCallDisclosure(sessionId)).toEqual({})
+      await expect(tool.execute({ ...context, sessionId: 'other' })).rejects.toThrow('live_call_expired')
+      const next = await livePerception.start({ actorKind: 'secretary', actorLabel: '助手', sessionId, rootSessionId: sessionId },
+        false, async id => ({ ok: true, callId: id }), async () => true)
+      try {
+        await expect(tool.execute(context)).rejects.toThrow('live_call_expired')
+        expect(end).toHaveBeenCalledTimes(1)
+      } finally { livePerception.end(next.callId!) }
+      await expect(tool.execute(context)).rejects.toThrow('live_call_expired')
+      expect(liveCallTools(sessionId, callId)).toEqual([])
+    } finally { livePerception.end(callId!); end.mockRestore() }
+  })
+
   const browserLookup = { capabilityPolicy: resolveCapabilityPolicy([
     { id: 'browser', kind: 'tool', surface: 'chat', timing: 'lookup' },
   ], [], 'chat') }
@@ -127,6 +183,28 @@ describe('HBS programmatic tool admission and data projection', () => {
       { name: 'inspect_visual', error: 'Tool unavailable in this catalog.' },
     ])
     expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('offers desktop batching only after a successful list with the required active tools', async () => {
+    const names = ['window_manage', 'observe', 'act']
+    const leaves = names.map(name => ({ name, inputSchema: { type: 'object' as const },
+      modelVisibility: 'programmatic' as const, execute: vi.fn() }))
+    const catalog = createHbsHarnessProgrammaticTools(leaves).find(t => t.name === 'access_tool_catalog')!
+    const invokeTool = vi.fn(async (): Promise<HarnessToolResult> => ({
+      status: 'completed', content: [{ type: 'text', text: '{"windows":[{}]}' }],
+      metadata: { hbsProgramData: { windows: [{}] } },
+    }))
+    const list = (callId: string, availableToolNames: string[]) => catalog.execute({
+      sessionId: 'desktop', turnId: 't', modelTurn: 1, callId, signal: new AbortController().signal,
+      arguments: { name: 'window_manage', arguments_json: '{"op":"list"}' }, availableToolNames, invokeTool,
+    })
+    expect((await list('limited', names.slice(0, 2))).content).toHaveLength(1)
+    const ready = await list('ready', [...names, 'run_tool_script'])
+    expect(ready.content[1]).toMatchObject({ text: expect.stringContaining('tools.hbs.act') })
+    expect(ready.content[1]).toMatchObject({ text: expect.stringContaining('target_ref') })
+    invokeTool.mockResolvedValueOnce({ status: 'completed', content: [], metadata: { hbsProgramData: { windows: [] } } })
+    expect((await list('empty', names)).content).toHaveLength(0)
+    expect(invokeTool).toHaveBeenCalledTimes(3)
   })
 
   it.each([false, true])('limits native lookup and execution to active deferred leaves (scripts=%s)', async runCodeEnabled => {
@@ -848,7 +926,7 @@ describe('HBS tool progress guidance, file editing, interaction tools, and catal
   it('keeps requested repeats, local negative tests and corrected execution distinct through a complete turn', async () => {
     const guidance = buildDirectApiToolLoopGuidance({ messages: [], turnIntent: 'generic_chat', allowedTools: ['mcp_add'] }, { exposedRuntimeToolNames: [] })
     expect(guidance).toContain('actual tool arguments/results')
-    expect(guidance).toContain('Distinguish local schema rejection')
+    expect(guidance).not.toContain('Invalid-input tests')
     expect(guidance).not.toContain('Tool loop budget:')
     const executed: JsonObject[] = []
     let step = 0

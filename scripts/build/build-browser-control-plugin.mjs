@@ -32,9 +32,11 @@ const schema = await build({ absWorkingDir: project, entryPoints: ['plugins/brow
 const tool = await import(`data:text/javascript;base64,${Buffer.from(schema.outputFiles[0].contents).toString('base64')}`)
 await fs.writeFile(path.join(destination, 'tools/browser.json'), JSON.stringify({ name: tool.BROWSER_TOOL_NAME, description: tool.BROWSER_TOOL_DESCRIPTION, parameters: tool.createBrowserToolParameters() }))
 await fs.writeFile(path.join(destination, 'tools/present-browser.json'), JSON.stringify({ name: tool.PRESENT_BROWSER_TOOL_NAME, description: tool.PRESENT_BROWSER_TOOL_DESCRIPTION, parameters: tool.createBrowserPresentationParameters() }))
-for (const name of ['@playwright/mcp', 'playwright', 'playwright-core']) {
-  await fs.cp(path.join(project, 'node_modules', name), path.join(destination, 'runtime/node_modules', name), { recursive: true, dereference: true })
-}
+// The stdio entry bundles the HBS server. Its only external browser runtime
+// must resolve inside the installed plugin, even outside the source checkout.
+await fs.cp(path.join(project, 'node_modules/playwright-core'), path.join(destination, 'runtime/node_modules/playwright-core'), {
+  recursive: true, dereference: true,
+})
 await fs.cp(path.join(project, 'plugins/browser-control/ui'), path.join(destination, 'ui'), { recursive: true })
 await build({ absWorkingDir: project, entryPoints: ['plugins/browser-control/ui/activity.js'], outfile: path.join(destination, 'ui/activity.js'), bundle: true, platform: 'browser', format: 'iife' })
 await fs.cp(path.join(project, 'plugins/browser-control/skills'), path.join(destination, 'skills'), { recursive: true })

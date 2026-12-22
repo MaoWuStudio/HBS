@@ -442,6 +442,7 @@ export function useConversationRunPhase(options: {
   else if (action) label = action
   else if (waitingIds?.length) label = t('messageList.action.waitTools.running')
   else if (live?.meta?.providerSafetyBuffering === true) label = t('prototype.chat.safetyBuffering')
+  else if (running && typeof live?.meta?.providerThinkingTitle === 'string' && live.meta.providerThinkingTitle) label = live.meta.providerThinkingTitle
   else if (waiting) label = t(`prototype.agentTask.wait.${waiting}`)
   else if (execution?.status === 'queued') label = t('prototype.agentTask.queuedLive')
   else {

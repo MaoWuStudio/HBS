@@ -127,6 +127,9 @@ export async function executeHostBrowserTool(request: RuntimeCapabilityExecution
     const target = args.target && typeof args.target === 'object' && 'engine' in args.target ? readBrowserPageTarget(args.target) : undefined
     if (args.profileId !== undefined && (typeof args.profileId !== 'string' || !args.profileId.trim() || action !== 'open' || target || args.tabId !== undefined)) throw new Error('browser_page_target_invalid')
     if (target && args.tabId !== undefined && target.tabId !== args.tabId) throw new Error('browser_page_target_invalid')
+    if (action.startsWith('record_') && args.target !== undefined && target?.engine !== 'embedded') {
+      throw new Error('browser_recording_requires_embedded_tab')
+    }
     const companionTarget = target?.engine === 'companion' ? target : undefined
     if (action === 'tabs') {
       await approveEmbeddedBrowserAction(request, browserActionEvidence('embedded', action, args, null), approvalOptions)
@@ -156,7 +159,7 @@ export async function executeHostBrowserTool(request: RuntimeCapabilityExecution
       assertCurrent()
       if (service.tab(companionTarget) !== tab) throw new Error('browser_action_target_changed')
       if (action === 'close' || action === 'stop') await service.control(companionTarget, action === 'close' ? 'close' : 'finish')
-      else await service.navigate(companionTarget, action, args.url)
+      else await service.navigate(companionTarget, action, args.url, assertCurrent)
       return settle('completed', { target: companionTarget })
     }
     if (companionTarget && ['downloads','download_control','download'].includes(action)) throw new Error('browser_download_out_of_scope')
@@ -270,6 +273,10 @@ export async function executeHostBrowserTool(request: RuntimeCapabilityExecution
       ? await browserCompanion().perform(companionTarget, input, assertTab, authorize, identity, options.signal)
       : await browser.performAction(input, options.signal, assertTab, authorize)
     if (approvalFailure && result.outcome === 'not-started') return settle(approvalFailure.approvalStatus === 'denied' ? 'blocked' : 'failed', { ...result, ...approvalFailure }, approvalFailure.message)
+    if (result.ok && !companionTarget && result.recording) {
+      assertTab()
+      return settle('completed', { action, tabId, ...result.recording })
+    }
     if (result.screenshotDataUrl) {
       const { screenshotDataUrl, ...metadata } = result
       if (!options.onProviderMediaReady) return settle('failed', { ...metadata, imageAvailable: false }, 'browser_provider_image_sink_unavailable')

@@ -291,9 +291,9 @@ export function ensureLocaleMessagesLoaded(locale: RuntimeLocale): Promise<void>
   const existing = pendingLoads.get(target)
   if (existing) return existing
 
-  const task = importLocaleCatalog(target)
-    .then((bundle) => {
-      registerLocaleMessages(target, bundle.messages, bundle.sourceOverrides)
+  const task = Promise.all([importLocaleCatalog(target), import('./catalogs/mediaCaptureMessages')])
+    .then(([bundle, { MEDIA_CAPTURE_MESSAGES }]) => {
+      registerLocaleMessages(target, { ...bundle.messages, ...(target === 'zh-CN' || target === 'en-US' ? {} : MEDIA_CAPTURE_MESSAGES[target]) }, bundle.sourceOverrides)
     })
     .finally(() => {
       pendingLoads.delete(target)

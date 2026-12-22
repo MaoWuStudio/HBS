@@ -38,7 +38,7 @@ import type {
   DispatchChatParams,
   SelectionAiCompleteParams,
 } from '../../../services/chat/dispatch/chat-runtime'
-import { projectRendererChatSendParams } from '../../../services/chat/dispatch/chat-user-turn-admission'
+import { projectRendererChatSendParams, verifyRendererChatTurnImages } from '../../../services/chat/dispatch/chat-user-turn-admission'
 export { projectRendererChatSendParams } from '../../../services/chat/dispatch/chat-user-turn-admission'
 import { buildSelectionAiSystemPrompt } from '../../../services/chat/selection-ai/selection-ai-persisted-prompt'
 import {
@@ -296,6 +296,11 @@ export function registerChatProxyHandlers(
       return invalidChatDispatchFailure()
     }
     const rendererParams = projection.params
+    if (rendererParams.userTurnAdmission?.attachments.length) {
+      const invalidImage = await verifyRendererChatTurnImages(rendererParams.userTurnAdmission.attachments)
+      if (invalidImage) return { ok: false as const, errorCode: 'chat_user_turn_image_invalid',
+        errorMessage: invalidImage.error, assistantResponseText: '' }
+    }
     if (!hasValidChatSessionId(rendererParams)) {
       if (rendererParams && typeof rendererParams === 'object' && isInteractiveChatDispatch(rendererParams)) {
         emitInteractiveChatError(

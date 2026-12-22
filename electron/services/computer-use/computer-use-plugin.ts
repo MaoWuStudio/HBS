@@ -29,11 +29,31 @@ const DEFAULT_PLUGIN_SETTINGS: Readonly<ComputerUsePluginSettings> = Object.free
   overlayConfig: DEFAULT_OVERLAY_CONFIG,
 })
 
+let cachedAppearanceSnapshot: {
+  readonly at: number
+  readonly appearance: ReturnType<typeof loadConfig>['appearance'] | null
+  readonly systemPrefersDark: boolean
+} | null = null
+
 function readHostAppearanceSafely() {
-  try {
+  const now = Date.now()
+  const systemPrefersDark = Boolean(nativeTheme?.shouldUseDarkColors)
+  if (
+    cachedAppearanceSnapshot
+    && cachedAppearanceSnapshot.systemPrefersDark === systemPrefersDark
+    && now - cachedAppearanceSnapshot.at < 2_500
+  ) {
     return {
-      appearance: loadConfig().appearance ?? null,
-      systemPrefersDark: Boolean(nativeTheme?.shouldUseDarkColors),
+      appearance: cachedAppearanceSnapshot.appearance,
+      systemPrefersDark,
+    }
+  }
+  try {
+    const appearance = loadConfig().appearance ?? null
+    cachedAppearanceSnapshot = { at: now, appearance, systemPrefersDark }
+    return {
+      appearance,
+      systemPrefersDark,
     }
   } catch {
     return { appearance: null, systemPrefersDark: false }
@@ -309,6 +329,7 @@ export async function ensureComputerUsePlugin(toolName?: ComputerUseToolName): P
 }
 
 export function resetComputerUsePluginForTesting(): void {
+  cachedAppearanceSnapshot = null
   unsubscribe?.()
   unsubscribeSettings?.()
   unsubscribeInstallations?.()

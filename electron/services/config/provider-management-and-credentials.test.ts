@@ -390,6 +390,17 @@ describe('provider management through shared Host owners', () => {
     expect(loadConfig().providers['local-test'].defaultModel).toBe('future')
     expect(select).toHaveBeenCalledTimes(1)
 
+    const approveCallsBeforeReject = approve.mock.calls.length
+    for (const nonChatModel of ['gpt-realtime-2.1', 'gpt-realtime-2.1-mini', 'gpt-live-1.2', 'gemini-4-live', 'gemini-transcribe-1', 'deepseek-tts', 'gpt-image-1']) {
+      expect(await service.execute({ action: 'select_model', provider: 'local-test', model: nonChatModel, scope: 'session' }, context()))
+        .toMatchObject({ status: 'failed', configurationSaved: false, message: expect.stringContaining('provider_model_not_chat_capable') })
+      expect(await service.execute({ action: 'select_model', provider: 'local-test', model: nonChatModel, scope: 'provider_default' }, context()))
+        .toMatchObject({ status: 'failed', configurationSaved: false, message: expect.stringContaining('provider_model_not_chat_capable') })
+    }
+    expect(approve.mock.calls).toHaveLength(approveCallsBeforeReject)
+    expect(loadConfig().providers['local-test'].defaultModel).toBe('future')
+    expect(select).toHaveBeenCalledTimes(1)
+
     // OAuth login cancellation, completion, redaction, and single-account logout.
     login.mockImplementationOnce((_provider, options) => new Promise((_resolve, reject) => {
       options.signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true })

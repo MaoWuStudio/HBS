@@ -9,6 +9,7 @@ import { MessagePresentationScope, useMessagePresentationState } from '@/feature
 import { resetSessionNavigationOutlineCacheForTests, seedSessionNavigationOutlineForTests } from '@/features/chat/history/sessionNavigationOutlineStore'
 import { updateChatNavigationRailPreferences } from '@/features/content/navigationRailPreferences'
 import { initialState, useWorkbenchStore } from '@/store'
+import { buildReplyTimeline } from '@/features/chat/activity/chatReplyTimeline'
 import { projectPrototypeMessages } from './prototypeMessageProjection'
 import { usePrototypeMessageNavigation } from './PrototypeMessageNavigation'
 import { usePrototypeMessageViewport, type PrototypeMessageScrollControls } from './usePrototypeMessageViewport'
@@ -120,6 +121,34 @@ describe('projectPrototypeMessages', () => {
     const split = projectPrototypeMessages(multi, (r) => r.id === 'a2', joined)
     expect(split.blocks.map((r) => r.messageIds)).toEqual([['u'], ['a1', 'a2'], ['a3']])
     expect(split.blockByMessageId.get('a3')).toBe(2)
+  })
+
+  it('keeps a single activity timeline across hidden voice requests and leaves the underlying text intact', () => {
+    const meta = { hbsVoiceDelegatedTurnV1: { schemaVersion: 1, internal: true, callId: 'live' } }
+    const tool = (id: string): ChatMessage => ({ ...message(id, 'assistant', '口播结论'), meta,
+      toolCalls: [{ name: 'observe', id, arguments: {}, status: 'completed' }] })
+    const rows = [
+      { ...message('voice-user-1', 'user'), meta }, tool('one'),
+      { ...message('voice-user-2', 'user'), meta }, tool('two'),
+      { ...message('empty', 'assistant', '仅口播'), meta },
+      { ...message('delivery', 'assistant', '完整交付'), meta: {
+        hbsVoiceDelegatedTurnV1: { ...meta.hbsVoiceDelegatedTurnV1, deliverToChat: true } } },
+      voiceMessage('live-user-1', 'user', 'live', 0), voiceMessage('live-assistant-1', 'assistant', 'live', 0),
+    ]
+    const result = projectPrototypeMessages(rows, ordinary, undefined, { voiceTranscriptMode: 'card' })
+    expect(result.blocks.map(row => row.block.kind)).toEqual(['reply', 'voice-call'])
+    const reply = result.blocks[0]!.block
+    if (reply.kind !== 'reply') throw new Error('missing reply')
+    expect(reply.members.map(item => [item.id, item.content])).toEqual([['one', ''], ['two', ''], ['delivery', '完整交付']])
+    expect(buildReplyTimeline(reply.members).map(item => item.part.type)).toEqual(['activity-timeline', 'text'])
+    expect(rows[1]!.content).toBe('口播结论')
+    const previous = [voiceMessage('u-prev', 'user', 'previous', 0), voiceMessage('a-prev', 'assistant', 'previous', 0)]
+    const error = { ...message('err', 'assistant'), meta: { ...meta, turnError: { code: 'failed', message: '操作未完成' } } }
+    const later = projectPrototypeMessages([...previous, rows[0]!, error, ...rows.slice(1, 4)], ordinary, undefined, { voiceTranscriptMode: 'card' })
+    expect(later.blocks.map(row => row.block.kind)).toEqual(['voice-call', 'reply'])
+    const last = later.blocks.at(-1)!.block
+    if (last.kind !== 'reply') throw new Error('missing activities')
+    expect(buildReplyTimeline(last.members).map(item => item.part.type)).toEqual(['turn-error', 'activity-timeline'])
   })
 
   it('coalesces Live Voice turns into one card at call end, hides active calls mid-flight, and expands in bubbles mode', () => {

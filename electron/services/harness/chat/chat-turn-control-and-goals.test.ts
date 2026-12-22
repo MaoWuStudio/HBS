@@ -5,9 +5,12 @@ import { HarnessAbortError, type HarnessSessionSnapshot, type HarnessSteeringBou
 import type { AgentExecutionStatus, AgentTask } from '@shared/agents/agentTasks'
 import type { ChatGoalModelControl, ChatGoalModelCreate } from '@shared/chat/chatGoalTools'
 import type { ChatQueuedMessage } from '@shared/chat/chatTurnControl'
+import * as journal from '../runtime-events/diagnostic-journal'
+import { diagnosticKey } from '../runtime-events/diagnostic-events'
 
 const authority = vi.hoisted(() => ({ generation: 0 }))
-vi.mock('../../persistence/session-runtime-authority-lifecycle', () => ({
+vi.mock(import('../../persistence/session-runtime-authority-lifecycle'), async original => ({
+  ...await original(),
   getMainSessionRuntimeAuthorityGeneration: () => authority.generation,
 }))
 
@@ -279,6 +282,26 @@ describe('Host pending-message owner', () => {
     f.service.settled('s', true)
     await vi.waitFor(() => expect(f.sent).toEqual(['later']))
     f.finishers.shift()!(true)
+  })
+
+  it('records voice queue admission, recovery and durable acceptance without recording the message', async () => {
+    const f = fixture()
+    const log = vi.spyOn(journal, 'recordDiagnostic').mockImplementation(() => {})
+    try {
+      f.service.enqueue({ type: 'enqueue', mode: 'steer', sessionId: 's', send: f.send('PRIVATE') }, { voiceDelegated: true })
+      await f.service.receiveSteering(f.boundary)
+      f.service.observeSteering({ sessionId: 's', turnId: 'turn', sequence: 1, timestamp: 1, type: 'steering',
+        inputIds: ['user-PRIVATE'], status: 'unknown' })
+      expect(f.sent).toEqual([])
+      f.act('send_now', 'PRIVATE')
+      await f.service.receiveSteering(f.boundary)
+      f.committed.add('user-PRIVATE')
+      f.service.accepted('s', 'user-PRIVATE', 'turn')
+      const rows = log.mock.calls.map(([row]) => row).filter(row => row.kind === 'steering')
+      expect(rows.map(row => row.steerState)).toEqual(['queued', 'preparing', 'prepared', 'requeued', 'queued', 'preparing', 'prepared', 'retained'])
+      expect(rows.every(row => row.steerInput === diagnosticKey('s', 'user-PRIVATE') && row.voiceDelegated)).toBe(true)
+      expect(JSON.stringify(rows)).not.toContain('PRIVATE')
+    } finally { log.mockRestore() }
   })
 
   it('wakes native steering during sampling and retains uncertain input without replay', async () => {

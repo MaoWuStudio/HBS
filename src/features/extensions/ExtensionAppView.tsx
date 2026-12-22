@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { sessionSpeedHint } from '@/features/chat/models/sessionSpeedHint'
 import { createRuntimePort } from '@/features/runtime-preview/runtimeRegistry'
 import { useExtensionUi } from './useExtensionUi'
 import { ExtensionCommandDialog } from './ExtensionCommandDialog'
@@ -71,6 +72,7 @@ import {
   clearAssistantHubHostState,
   narrowAssistantPendingDecisions,
   setAssistantHubActiveContactSession,
+  setAssistantHubComposerViewportBounds,
   setAssistantHubPendingDecisions,
   useAssistantHubHostState,
 } from './assistantHubSessionState'
@@ -193,6 +195,24 @@ export function ExtensionAppFrame({ document, context, popover = false, navigate
     if (!document.bundledSecretary) return
     setAssistantHubActiveContactSession(imSession)
   }, [document.bundledSecretary, imSession])
+  useEffect(() => {
+    if (!document.bundledSecretary) return
+    const sync = () => {
+      const rect = frame.current?.getBoundingClientRect()
+      if (!rect || rect.width <= 0 || decisionBounds.width <= 0) {
+        setAssistantHubComposerViewportBounds(null)
+        return
+      }
+      setAssistantHubComposerViewportBounds({
+        left: Math.round(rect.left + decisionBounds.left),
+        width: Math.round(decisionBounds.width),
+        bottom: Math.max(12, Math.round(window.innerHeight - rect.bottom + decisionBounds.bottom)),
+      })
+    }
+    sync()
+    window.addEventListener('resize', sync)
+    return () => window.removeEventListener('resize', sync)
+  }, [document.bundledSecretary, decisionBounds])
   useEffect(() => () => {
     cancelDictation()
     dismissHostPreview()
@@ -749,7 +769,17 @@ export function ExtensionAppFrame({ document, context, popover = false, navigate
         } else if (input.type === 'assistant-hub:request' && document.capabilities?.assistantHubV1) {
           const reading = document.bundledSecretary && input.request && typeof input.request === 'object' && 'method' in input.request && input.request.method === 'readMessages'
           const seq = reading ? ++readSequence.current : 0
-          const response = await host.extensionsWorkbenchRequest({ ...target, capability: 'assistantHubV1', request: input.request })
+          let request = input.request
+          if (request && typeof request === 'object' && 'method' in request && request.method === 'sendMessage'
+            && 'input' in request && request.input && typeof request.input === 'object') {
+            const args = request.input
+            const hint = document.bundledSecretary && 'sessionId' in args && typeof args.sessionId === 'string'
+              ? sessionSpeedHint(args.sessionId) : undefined
+            const clean: Record<string, unknown> = { ...args }
+            delete clean.speedSelection
+            request = { ...request, input: hint ? { ...clean, speedSelection: hint } : clean }
+          }
+          const response = await host.extensionsWorkbenchRequest({ ...target, capability: 'assistantHubV1', request })
           if (document.bundledSecretary && active && epoch===generation.current && response.ok && navigate && input.request &&
             typeof input.request==='object' && 'method' in input.request && (input.request.method==='followUp' || input.request.method==='discovery') &&
             response.value && typeof response.value==='object' && 'opened' in response.value && frame.current?.getClientRects().length) {
@@ -805,8 +835,14 @@ export function ExtensionAppFrame({ document, context, popover = false, navigate
               !('voice' in contact) || typeof contact.voice!=='string')throw new Error('无效的通话联系人。')
             const ringback=readSecretaryTone('ringback' in contact && contact.ringback)
             const {sessionId,voice}=contact
+            const sessionAgentRoute = document.bundledSecretary ? sessionSpeedHint(sessionId) : undefined
             const { startGlobalLiveVoiceCall } = await import('@/features/voice/liveVoiceController')
-            await startGlobalLiveVoiceCall({ sessionId, voice, secretary:{name:contact.name,avatar:contact.avatar,...(ringback?{ringback}:{})} })
+            await startGlobalLiveVoiceCall({
+              sessionId,
+              voice,
+              ...(sessionAgentRoute ? { sessionAgentRoute } : {}),
+              secretary: { name: contact.name, avatar: contact.avatar, ...(ringback ? { ringback } : {}) },
+            })
           } else if (input.target === 'auxiliary-routing' && document.bundledSecretary) {
             if (frame.current?.getClientRects().length) navigate('/agent?section=route&tab=auxiliary')
           } else if (['card','manage','browser','author-extension'].includes(String(input.target))) {

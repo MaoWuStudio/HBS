@@ -92,7 +92,7 @@ const ChatComposer = memo(function ChatComposer({ options, header, externalDragA
   ),header)}<PrototypeComposerSurface model={model} slots={{ FileIcon: (props) => <PrototypeFileIcon {...props} /> }} /></>
 })
 
-type ChatComposerDependencies = Pick<PrototypeComposerOptions, 'sessionId' | 'ensureSessionBeforeSend' | 'prepareSessionBeforeSend'> & {
+type ChatComposerDependencies = Pick<PrototypeComposerOptions, 'sessionId' | 'ensureSessionBeforeSend' | 'ensureProvisionalSession' | 'prepareSessionBeforeSend'> & {
   chatRoutePath: string
   navigate: (path: string) => void
   onQuickOpen: PrototypeChatProps['onQuickOpen']
@@ -136,6 +136,7 @@ function createChatComposerBindings(input: ChatComposerDependencies) {
     onOpenLedger: () => useWorkbenchStore.getState().openWorkbenchSurface('ledger'),
     onOpenSource: (source) => { if (isChatWebReferenceSource(source)) { void openPreferredBrowserLink({ url: source.url }).catch((failure) => input.notify(String(failure), 'error')) } else if (source.document) { void openDocumentReferenceSource(source) } else input.openFile(source) },
     ensureSessionBeforeSend: input.ensureSessionBeforeSend,
+    ensureProvisionalSession: input.ensureProvisionalSession,
     prepareSessionBeforeSend: input.prepareSessionBeforeSend,
     renderPreview: renderComposerPreview,
   }
@@ -187,12 +188,13 @@ export const PrototypeChat = memo(function PrototypeChat({ visible, assistant = 
     ...Array.from(workspaceMenuRef.current?.children ?? []), ...Array.from(hostMenuRef.current?.children ?? []),
   ])
   const ensureSessionBeforeSend = !sessionId ? provisional.ensureSessionBeforeSend : undefined
+  const ensureProvisionalSession = !sessionId ? provisional.ensureProvisionalSession : undefined
   const prepareSessionBeforeSend = provisional.isPendingDraftSession(sessionId) ? provisional.ensureSessionBeforeSend : undefined
   const { options, openWorkspace } = useMemo(() => createChatComposerBindings({
     sessionId, chatRoutePath, navigate: navigateComposer, onQuickOpen, openFile: files.openFile, openInit: guide.openInit,
     notify: ui.notify, t, composerAnchor, setWorkspaceMenu, setWorkspaceQuery,
-    ensureSessionBeforeSend, prepareSessionBeforeSend,
-  }), [sessionId, chatRoutePath, navigateComposer, onQuickOpen, files.openFile, guide.openInit, ui.notify, t, ensureSessionBeforeSend, prepareSessionBeforeSend])
+    ensureSessionBeforeSend, ensureProvisionalSession, prepareSessionBeforeSend,
+  }), [sessionId, chatRoutePath, navigateComposer, onQuickOpen, files.openFile, guide.openInit, ui.notify, t, ensureSessionBeforeSend, ensureProvisionalSession, prepareSessionBeforeSend])
   const [composerPresentation, setComposerPresentation] = useState<ComposerPresentation | null>(null)
   const receiveComposerPresentation = useCallback((next: ComposerPresentation) => {
     setComposerPresentation(previous => previous?.sessionId === next.sessionId

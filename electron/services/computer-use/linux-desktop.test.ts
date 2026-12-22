@@ -36,7 +36,11 @@ it.each(['x11', 'wayland'] as const)('projects valid single and batched %s actio
     batch: { items: { properties: { point: { type: 'array' }, keys: { type: 'array' } } } },
   })
   expect(fields).not.toHaveProperty('keep_foreground')
+  expect(fields).not.toHaveProperty('post_observe_ref')
   expect(original).toEqual(load('act'))
+  const observe = linuxDesktopTool(load('observe'), session, devices)!.parameters.properties
+  expect(observe).not.toHaveProperty('screenshot_resolution')
+  expect(observe).not.toHaveProperty('resolution')
   for (const id of ['window-manage', 'observe', 'inspect-visual', 'act']) {
     expect(() => assertObjectJsonSchema(linuxDesktopTool(load(id), session, devices)!.parameters)).not.toThrow()
   }
@@ -57,6 +61,7 @@ it('does not offer share in X11 or assume XTEST exists', () => {
 it('distinguishes accessibility-only, capture-only and control-capable Wayland sessions', () => {
   const capture = { ...noDevices, sources: ['monitor'] }
   expect(linuxDesktopTool(load('inspect-visual'), 'wayland', noDevices)).toBeNull()
+  expect(linuxDesktopTool(load('observe'), 'wayland', noDevices)!.parameters.properties).not.toHaveProperty('screenshot_resolution')
   expect(linuxDesktopTool(load('window-manage'), 'wayland', noDevices)?.parameters.properties).not.toHaveProperty('source')
   expect(linuxDesktopTool(load('window-manage'), 'wayland', capture)?.parameters.properties).toMatchObject({
     source: { enum: ['monitor'] }, access: { enum: ['view'] },

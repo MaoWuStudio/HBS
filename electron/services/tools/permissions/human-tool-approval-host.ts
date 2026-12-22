@@ -40,7 +40,10 @@ export class HumanToolApprovalHost {
       presentHumanDecision(input.event.requestId, () => {
         try {
           window.webContents.send(HBS_TOOL_APPROVAL_REQUESTED_CHANNEL, input.event)
-          publishWorkbenchAttention({ window, kind: 'approval', sessionId: input.event.sessionId, id: input.event.requestId })
+          const detail = input.event.requestKind === 'image_transfer'
+            ? `跨渠道传输图片（${input.event.purpose}）`
+            : `执行操作 ${input.event.toolName}`
+          publishWorkbenchAttention({ window, kind: 'approval', sessionId: input.event.sessionId, id: input.event.requestId, detail })
         } catch { this.settle(input.event.requestId, { approved: false, status: 'unavailable', message: 'app_action_projection_failed' }) }
       }, input.event.sessionId)
     })

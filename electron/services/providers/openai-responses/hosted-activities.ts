@@ -49,6 +49,7 @@ export class ResponsesHostedActivities {
       : []
     const query = text(action?.query) ?? (queries.length ? queries.join(' · ') : previous?.query)
     const visited = action ? [
+      ...(record(value.page) ? [value.page] : []),
       ...((action.type === 'open_page' || action.type === 'find_in_page') && typeof action.url === 'string' ? [{ url: action.url }] : []),
       ...(Array.isArray(action.sources) ? action.sources : []),
     ] : undefined

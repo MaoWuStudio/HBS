@@ -30,7 +30,7 @@ export interface ProviderQuotaReading {
     scope: 'organization' | 'project' | 'api_key'
     projectId?: string
     apiKeyId?: string
-    amounts: Array<{ currency: string; amount: string }>
+    amounts: Array<{ currency: string; amount: string; listAmount?: string }>
   }
   plan?: string
   unlimitedCredits?: boolean

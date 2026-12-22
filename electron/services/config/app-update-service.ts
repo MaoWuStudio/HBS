@@ -11,6 +11,7 @@ import {
   type AppUpdateSnapshotDto,
 } from '@shared/app/appUpdates'
 import { readWindowsUpdateKey, verifyWindowsUpdate } from './windows-update-manifest.mts'
+import type { PreparedWindowsUpdate } from './windows-version-update'
 
 export interface AppUpdaterDriver {
   isUpdateSupported: AppUpdater['isUpdateSupported']
@@ -56,6 +57,7 @@ export interface AppUpdateServiceOptions {
   readonly now?: () => number
   readonly random?: () => number
   readonly loadUpdater?: () => Promise<AppUpdaterDriver>
+  readonly prepareWindowsUpdate?: (event: UpdateDownloadedEvent) => Promise<PreparedWindowsUpdate>
   readonly readUpdateConfig?: () => unknown
   readonly requestApplicationQuit: () => void
   readonly startupCheckDelayMs?: number
@@ -192,6 +194,9 @@ export class AppUpdateService {
   private activeDownloadPromise: Promise<AppUpdateSnapshotDto> | null = null
   private installCheck: Promise<boolean> | null = null
   private downloadedIdentity?: string
+  private readonly prepareWindowsUpdate?: AppUpdateServiceOptions['prepareWindowsUpdate']
+  private prepared?: PreparedWindowsUpdate
+  private installerSize?: number
   private verifiedDownload?: AppUpdateSnapshotDto
   private pendingRestartInstall = false
   private installationAttempted = false
@@ -209,6 +214,7 @@ export class AppUpdateService {
     this.currentVersion = options.currentVersion
     this.isPackaged = options.isPackaged
     this.platform = options.platform ?? process.platform
+    if (this.platform === 'win32' && this.isPackaged) this.prepareWindowsUpdate = options.prepareWindowsUpdate
     this.feedOverride = parseFeedOverride(options.env ?? process.env)
     this.now = options.now ?? (() => Date.now())
     this.random = options.random ?? (() => Math.random())
@@ -513,11 +519,26 @@ export class AppUpdateService {
       if (!result) throw new Error('更新源未返回检查结果。')
       const info = result.updateInfo
       if (result.isUpdateAvailable && installerIdentity(info) === this.downloadedIdentity) {
+        if (this.prepareWindowsUpdate) {
+          try {
+            if (!this.prepared) throw new Error('新版本尚未准备完成。')
+            await this.prepared.verify()
+          } catch (error) {
+            if (!this.disposed && this.snapshot === pending) {
+              this.prepared = undefined
+              this.publish({ ...pending, status: 'error', errorMessage: summarizeUpdaterError(error) })
+            }
+            throw error
+          }
+          if (this.disposed || this.snapshot !== pending) return false
+        }
         this.verifiedDownload = pending
         return true
       }
       this.consecutiveFailures = 0
       const base = { currentVersion: this.currentVersion, checkedAt: this.now() }
+      this.prepared = undefined
+      this.installerSize = info.files?.[0]?.size
       if (result.isUpdateAvailable && intent === 'update') {
         this.publish({ ...base, status: 'available', availableVersion: info.version, releaseDate: info.releaseDate })
         await this.downloadUpdate()
@@ -584,6 +605,10 @@ export class AppUpdateService {
 
     this.installationAttempted = true
     try {
+      if (this.prepareWindowsUpdate) {
+        console.info('[AppUpdate] Activating prepared version:', this.snapshot.availableVersion)
+        return this.prepared?.activate(forceRunAfter) ?? false
+      }
       if (typeof this.updaterInstance.install === 'function') {
         return this.updaterInstance.install(true, forceRunAfter)
       }
@@ -686,10 +711,17 @@ export class AppUpdateService {
         updater.logger = {
           info: (message) => console.info('[AppUpdate]', message),
           warn: (message) => console.warn('[AppUpdate]', message),
-          error: (message) => console.error('[AppUpdate]', message),
+          error: (message) => {
+            console.error('[AppUpdate]', message)
+            // electron-updater exposes the fallback reason only through its logger.
+            if (typeof message === 'string' && message.startsWith('Cannot download differentially, fallback to full download')
+              && (this.snapshot.status === 'available' || this.snapshot.status === 'downloading')) {
+              this.publish({ ...this.snapshot, transfer: 'fallback', progress: undefined })
+            }
+          },
         }
         updater.autoDownload = true
-        // Main owns the `quit` hook so NSIS never launches before draft flush and DB shutdown finish.
+        // Staging can run while editing. Only Main may activate on final quit.
         updater.autoInstallOnAppQuit = false
         updater.autoRunAppAfterInstall = true
         updater.allowPrerelease = this.allowPrerelease
@@ -749,6 +781,8 @@ export class AppUpdateService {
 
     updater.on('update-available', (info) => {
       if (this.snapshot.status === 'downloaded' || this.snapshot.status === 'installing') return
+      this.installerSize = info.files?.[0]?.size
+      this.prepared = undefined
       this.consecutiveFailures = 0
       this.publish({
         currentVersion: this.currentVersion,
@@ -771,13 +805,15 @@ export class AppUpdateService {
     })
 
     updater.on('download-progress', (progress) => {
-      if (this.snapshot.status === 'downloaded' || this.snapshot.status === 'installing') return
+      if (this.snapshot.status === 'downloaded' || this.snapshot.status === 'installing' || this.snapshot.preparing) return
       this.consecutiveFailures = 0
       this.clearScheduledTimer()
       this.publish({
         ...this.snapshot,
         currentVersion: this.currentVersion,
         status: 'downloading',
+        transfer: this.snapshot.transfer === 'fallback' ? 'fallback'
+          : this.installerSize && progress.total > 0 ? (progress.total < this.installerSize ? 'differential' : 'full') : undefined,
         progress: Object.freeze({
           percent: clampUpdatePercent(progress.percent),
           transferredBytes: Math.max(0, Math.round(progress.transferred || 0)),
@@ -789,12 +825,19 @@ export class AppUpdateService {
     })
 
     updater.on('update-downloaded', (event) => {
-      this.downloadedIdentity = installerIdentity(event)
+      if (this.disposed || this.snapshot.status === 'installing') return
+      // A versioned install runs the downloaded binary for extraction before
+      // the quit-time feed recheck. Authenticate the event used by that handoff.
+      if (this.prepareWindowsUpdate && this.updateKey) {
+        try { verifyWindowsUpdate(event, this.updateKey) }
+        catch (error) { this.recordError(error); return }
+      }
       this.consecutiveFailures = 0
       this.clearScheduledTimer()
-      this.publish({
+      const ready: AppUpdateSnapshotDto = {
         currentVersion: this.currentVersion,
         status: 'downloaded',
+        transfer: this.snapshot.transfer ?? (this.snapshot.progress ? undefined : 'cached'),
         availableVersion: event.version || this.snapshot.availableVersion,
         ...(typeof event.releaseDate === 'string'
           ? { releaseDate: event.releaseDate }
@@ -808,6 +851,24 @@ export class AppUpdateService {
           bytesPerSecond: 0,
         }),
         checkedAt: this.snapshot.checkedAt ?? this.now(),
+      }
+      console.info('[AppUpdate] Download complete:', event.version, ready.transfer, ready.progress?.transferredBytes)
+      this.downloadedIdentity = installerIdentity(event)
+      if (!this.prepareWindowsUpdate) {
+        this.publish(ready)
+        return
+      }
+      this.prepared = undefined
+      this.publish({ ...ready, status: 'downloading', preparing: true })
+      const pending = this.snapshot
+      void this.prepareWindowsUpdate(event).then(prepared => {
+        if (this.disposed || this.snapshot !== pending) return
+        this.prepared = prepared
+        this.publish(ready)
+      }).catch(error => {
+        if (this.disposed || this.snapshot !== pending) return
+        console.error('[AppUpdate] Preparation failed:', error)
+        this.recordError(error)
       })
     })
 
@@ -847,6 +908,8 @@ export class AppUpdateService {
       ...(next.availableVersion !== undefined ? { availableVersion: next.availableVersion } : {}),
       ...(next.releaseDate !== undefined ? { releaseDate: next.releaseDate } : {}),
       ...(next.progress !== undefined ? { progress: next.progress } : {}),
+      ...(next.transfer !== undefined ? { transfer: next.transfer } : {}),
+      ...(next.preparing ? { preparing: true } : {}),
       ...(next.checkedAt !== undefined ? { checkedAt: next.checkedAt } : {}),
       ...(next.errorMessage !== undefined ? { errorMessage: next.errorMessage } : {}),
       ...(next.unsupportedReason !== undefined ? { unsupportedReason: next.unsupportedReason } : {}),

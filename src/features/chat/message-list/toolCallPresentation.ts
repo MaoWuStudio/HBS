@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { mcpActivityIdentity } from '../activity/mcpActivityIdentity'
 import { prettifyServerName } from '@/features/runtime/runtimeCapabilityShortLine'
+import { createChatAttachmentReadAddress } from '@shared/contracts/chatAttachmentRead'
 import { parseToolResultRecord, readCompletedToolData } from '../activity/toolResultReadback'
 import { getCanonicalToolRegistryEntryByWireName } from '@shared/tools/canonicalToolRegistry'
 import { resolveBuiltinToolLogicalName } from '@shared/tools/builtinToolWireNames'
@@ -27,10 +28,11 @@ import { readToolCallDisplayData, readToolCallDisplayProgress } from '@shared/ru
 
 export type Translator = (key: TranslationKey, params?: TranslationParams) => string
 export type QuietActivityState = 'done' | 'running' | 'error'
-export type ToolActivityKind = 'edit' | 'command' | 'read' | 'image' | 'video' | 'model3d' | 'search' | 'plan' | 'todo' | 'delivery' | 'runtime' | 'skill' | 'mcp' | 'goal' | 'schedule' | 'settings' | 'delete' | 'voice' | 'clarify' | 'compaction' | 'agent'
+export type ToolActivityKind = 'edit' | 'command' | 'read' | 'image' | 'video' | 'media' | 'model3d' | 'search' | 'plan' | 'todo' | 'delivery' | 'runtime' | 'skill' | 'mcp' | 'goal' | 'schedule' | 'settings' | 'delete' | 'voice' | 'clarify' | 'compaction' | 'agent'
 
 export type ToolActivityDescriptor = {
   kind: ToolActivityKind
+  mediaKind?: 'video' | 'clip' | 'audio'
   mcp?: NonNullable<ReturnType<typeof mcpActivityIdentity>>
   parentLabel?: string
   target?: string
@@ -53,6 +55,43 @@ export function readString(value: unknown): string | undefined {
 }
 
 export { parseToolResultRecord }
+
+const RECORDING_ATTACHMENT_ID_PATTERN = /(?:^|[/\\]|hongbaoshu:\/\/attachment\/)(recording-[a-f0-9]{32}(?:-mp4)?)(?:\.[a-z0-9]+)?$/iu
+const AUDIO_FILE_EXTENSION_PATTERN = /\.(?:mp3|wav|m4a|ogg|aac|flac|opus|wma)$/iu
+
+export function extractRecordingAttachmentId(rawPath: string | undefined): string | undefined {
+  if (!rawPath) return undefined
+  return RECORDING_ATTACHMENT_ID_PATTERN.exec(rawPath.trim())?.[1]
+}
+
+export function isRecordingActionCall(call: ToolCallType): boolean {
+  const inner = unwrapCatalogInvocationCall(call) ?? call
+  const tool = resolveBuiltinToolLogicalName(inner.name)
+  if (tool !== 'browser' && tool !== 'inspect_visual') return false
+  const action = inner.arguments?.action ?? readCompletedToolData(inner)?.data?.action
+  return action === 'record_start' || action === 'record_checkpoint' || action === 'record_stop' || action === 'record_clip'
+}
+
+export function browserRecordingReceipt(call: ToolCallType) {
+  if (call.status !== 'completed') return
+  const inner = unwrapCatalogInvocationCall(call) ?? call
+  const tool = resolveBuiltinToolLogicalName(inner.name)
+  if (tool !== 'browser' && tool !== 'inspect_visual') return
+  const data = readCompletedToolData(inner)?.data
+  if (!data || data.status !== 'completed') return
+  const action = inner.arguments?.action ?? data.action
+  if (action !== 'record_stop' && action !== 'record_clip' && action !== 'record_checkpoint') return
+  const { attachmentId, attachmentUri, name, sha256, durationMs, width, height, hasAudio, audioCapture } = data
+  if (typeof attachmentId !== 'string' || !/^recording-[a-f0-9]{32}(?:-mp4)?$/u.test(attachmentId)
+    || attachmentUri !== createChatAttachmentReadAddress(attachmentId)
+    || typeof name !== 'string' || typeof sha256 !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(sha256)
+    || typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0
+    || typeof width !== 'number' || !Number.isSafeInteger(width) || width <= 0
+    || typeof height !== 'number' || !Number.isSafeInteger(height) || height <= 0
+    || typeof hasAudio !== 'boolean') return
+  return { attachmentId, attachmentUri, name, sha256, durationMs, width, height, hasAudio, audioCapture,
+    source: tool === 'browser' ? 'tab' : data.source === 'camera' ? 'camera' : 'window' }
+}
 
 export function isRunningToolCall(toolCall: ToolCallType): boolean {
   return toolCall.status === 'running' || toolCall.status === 'pending'
@@ -333,6 +372,58 @@ const NAMED_ACTIONS = {
   transfer_task_service: ['agent', 'transfer'], control_task_worktree: ['agent', 'worktree'],
 } as const satisfies Record<string, readonly [ToolActivityKind, ActionName]>
 
+function describeMediaInspect(
+  mediaKind: 'video' | 'clip' | 'audio',
+  rawPath: string | undefined,
+  t: Translator,
+): ToolActivityDescriptor {
+  const recordingId = extractRecordingAttachmentId(rawPath)
+  const displayTarget = rawPath && !recordingId ? getPathBasename(rawPath) : undefined
+  const short = displayTarget ? compactActivityTarget(displayTarget, 56) : undefined
+  const runningKey = mediaKind === 'audio'
+    ? 'messageList.toolActivity.runningMediaAudio'
+    : mediaKind === 'clip'
+      ? 'messageList.toolActivity.runningMediaClip'
+      : 'messageList.toolActivity.runningMediaVideo'
+  const completedKey = mediaKind === 'audio'
+    ? 'messageList.toolActivity.completedMediaAudio'
+    : mediaKind === 'clip'
+      ? 'messageList.toolActivity.completedMediaClip'
+      : 'messageList.toolActivity.completedMediaVideo'
+  const parentKey = mediaKind === 'audio'
+    ? 'messageList.toolActivity.completedMediaAudioOne'
+    : mediaKind === 'clip'
+      ? 'messageList.toolActivity.completedMediaClipOne'
+      : 'messageList.toolActivity.completedMediaVideoOne'
+  const withTarget = (label: string) => short ? `${label} · ${short}` : label
+  return {
+    kind: 'media',
+    mediaKind,
+    ...(short ? { target: displayTarget, compactTarget: short, concreteTarget: true } : {}),
+    runningLabel: withTarget(t(runningKey)),
+    completedLabel: withTarget(t(completedKey)),
+    parentLabel: t(parentKey),
+    failedLabel: withTarget(t('messageList.toolActivity.failedMedia')),
+  }
+}
+
+function formatReadableSkillTarget(call: ToolCallType, id: string | undefined, resource: string | undefined, t: Translator): string | undefined {
+  const completedName = readString(readCompletedToolData(call)?.data?.name)
+  let base: string | undefined
+  if (id?.startsWith('extension:hbs.computer-use:')) {
+    base = t('messageList.skillNames.computerUse')
+  } else if (id?.startsWith('extension:hbs.browser-control:')) {
+    base = t('messageList.skillNames.browserControl')
+  } else if (completedName) {
+    base = completedName
+  } else if (id?.startsWith('extension:')) {
+    base = id.split(':').filter(Boolean).pop() ?? id
+  } else {
+    base = id
+  }
+  return base && resource ? `${base} · ${getPathBasename(resource)}` : base
+}
+
 function describeNamedTool(call: ToolCallType, t: Translator): ToolActivityDescriptor | undefined {
   const name = resolveBuiltinToolLogicalName(call.name)
   const args = call.arguments ?? {}
@@ -340,7 +431,7 @@ function describeNamedTool(call: ToolCallType, t: Translator): ToolActivityDescr
   switch (name) {
     case 'skills_read': {
       const id = arg('id'), resource = arg('resource')
-      return actionDescriptor('skill', 'readSkill', t, id && resource ? `${id} · ${getPathBasename(resource)}` : id)
+      return actionDescriptor('skill', 'readSkill', t, formatReadableSkillTarget(call, id, resource, t))
     }
     case 'skills_list': return actionDescriptor('skill', arg('query') ? 'findSkill' : 'listSkills', t, arg('query'))
     case 'manage_skills': {
@@ -358,7 +449,38 @@ function describeNamedTool(call: ToolCallType, t: Translator): ToolActivityDescr
       const action = arg('action') ?? name.slice('schedule_'.length)
       return actionDescriptor('schedule', Object.hasOwn(SCHEDULE_ACTIONS, action) ? SCHEDULE_ACTIONS[action]! : 'manageSchedule', t, arg('title', 'id'))
     }
-    case 'probe_media': case 'extract_ocr_text': case 'extract_keyframes': case 'convert_document_structure':
+    case 'run_code': {
+      const intentTitle = arg('title')
+      if (intentTitle) {
+        const short = compactActivityTarget(intentTitle, 64)
+        return {
+          kind: 'runtime',
+          target: short,
+          compactTarget: short,
+          concreteTarget: true,
+          runningLabel: t('messageList.action.toolScriptIntent.running', { target: short }),
+          completedLabel: t('messageList.action.toolScriptIntent.done', { target: short }),
+          failedLabel: t('messageList.action.toolScriptIntent.failed', { target: short }),
+        }
+      }
+      return actionDescriptor('runtime', 'toolScript', t)
+    }
+    case 'media_read':
+    case 'extract_keyframes': {
+      const path = arg('path', 'file_path', 'filePath', 'uri', 'attachmentUri')
+      const requestedTrack = arg('track', 'modality', 'format')?.toLowerCase()
+      const requestedTracks = Array.isArray(args.tracks)
+        ? args.tracks.filter((item): item is string => typeof item === 'string').map(item => item.toLowerCase())
+        : undefined
+      const isAudioOnly = name === 'media_read' && (
+        requestedTrack === 'audio'
+        || (requestedTracks && requestedTracks.length > 0 && requestedTracks.every(track => track === 'audio'))
+        || (path !== undefined && AUDIO_FILE_EXTENSION_PATTERN.test(path))
+      )
+      const mediaKind = isAudioOnly ? 'audio' : name === 'extract_keyframes' ? 'clip' : 'video'
+      return describeMediaInspect(mediaKind, path, t)
+    }
+    case 'probe_media': case 'extract_ocr_text': case 'convert_document_structure':
     case 'batch_process_resources': case 'create_compatible_copy': case 'ensure_media_compatible': {
       const action = localizeActivityTool(name, t).label, path = arg('path', 'file_path')
       const target = path && getPathBasename(path)
@@ -436,6 +558,10 @@ export function describeToolActivity(toolCall: ToolCallType, t: Translator): Too
     }
   }
   const resourceAction = /^(?:file_)?read$/u.test(name) ? 'read' : /^(?:glob|glob_files)$/u.test(name) ? 'list' : /^(?:grep|search_files)$/u.test(name) ? 'search' : undefined
+  if (resourceAction === 'read' && typeof args.path === 'string' && extractRecordingAttachmentId(args.path)) {
+    const requestedTrack = readToolArgString(args, ['track', 'modality', 'format'])?.toLowerCase()
+    return describeMediaInspect(requestedTrack === 'audio' ? 'audio' : 'video', args.path, t)
+  }
   const resourceLabel = resourceAction ? appResourceLabel(args.path, resourceAction, true, t, parseToolResultRecord(toolCall), args.pattern) : null
   if (resourceLabel && resourceAction) return { kind: resourceAction === 'read' ? 'read' : 'search', runningLabel: appResourceLabel(args.path, resourceAction, false, t)!, completedLabel: resourceLabel, failedLabel: t('resources.failed') }
   if (resolveBuiltinToolLogicalName(name) === UPDATE_SETTINGS_TOOL_NAME) {
@@ -739,6 +865,10 @@ export function describeToolActivity(toolCall: ToolCallType, t: Translator): Too
   }
 
   if (isReadTool) {
+    if (filePath && extractRecordingAttachmentId(filePath)) {
+      const requestedTrack = readToolArgString(args, ['track', 'modality', 'format'])?.toLowerCase()
+      return describeMediaInspect(requestedTrack === 'audio' ? 'audio' : 'video', filePath, t)
+    }
     const target = filePath ? compactActivityTarget(filePath) : describeToolCallTitle(name, 'done', t)
     const compactTarget = filePath ? getPathBasename(filePath) : target
     return {

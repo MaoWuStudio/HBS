@@ -29,6 +29,9 @@
 }
 
 .hbs-modelmenu-1:hover { background: var(--hover) !important; }
+.hbs-modelmenu-1[aria-expanded="true"] { background: color-mix(in srgb, var(--accent) 9%, transparent) !important; }
+.hbs-modelmenu-1[aria-expanded="true"] > span { color: var(--accent) !important; }
+.hbs-modelmenu-1[aria-expanded="true"] > svg { stroke: var(--accent); transform: rotate(90deg); }
 .hbs-modelmenu-2:hover { background: var(--hover) !important; }
 .hbs-modelmenu-3:hover { background: var(--hover) !important; }
 .hbs-modelmenu-4:hover { background: var(--hover) !important; }

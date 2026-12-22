@@ -76,6 +76,23 @@ import { browserSites, resolveEmailProvider } from './secretary-sites'
 import { roleConfig, SecretaryStore } from './secretary-store'
 import { allowedTaskTools, assertTaskRead, taskAuthority } from './task-authority'
 
+describe('secretary conversation evidence', () => {
+  it('keeps user images but never exposes tool screenshots or an empty spoken receipt', async () => {
+    const { projectSecretaryBody } = await import('./secretary-message-body')
+    const attachments = [{ type: 'image' as const, name: 'image-2.webp', mimeType: 'image/webp', content: 'YWJj' }]
+    const row = { id: 'msg', timestamp: 1, role: 'assistant' as const, isComplete: true, attachments, content: '已看到' }
+    for (const name of ['observe', 'inspect_visual', 'view_image']) {
+      const message = { ...row, toolCalls: [{ id: name, arguments: {}, name, status: 'completed' as const }] }
+      expect(projectSecretaryBody(message, true, false, false)).toBeNull()
+      expect(projectSecretaryBody(message, false, false, false)).toEqual({ text: '已看到', attachments: [] })
+      expect(projectSecretaryBody({ ...message, content: '' }, false, false, false)).toBeNull()
+    }
+    expect(projectSecretaryBody({ ...row, role: 'user' }, false, false, false)?.attachments).toMatchObject([{ name: 'image-2.webp' }])
+    expect(projectSecretaryBody(row, true, true, false)).toEqual({ text: '已看到', attachments: [] })
+    expect(projectSecretaryBody(row, true, false, true)).not.toBeNull()
+  })
+})
+
 describe('persistent follow-up service', () => {
   const dbs: Database.Database[] = []
   const start = Date.parse('2030-01-10T06:00:00Z')
@@ -412,7 +429,7 @@ describe('work observation, task authority, extension proposals, and proactive r
       expect(() => assertTaskRead(authority, 'secretary_github', action, id!, [domain!], repo)).toThrow('授权')
     }
 
-    const reads = ['web_fetch', 'web_search', 'file_read', 'glob_files', 'search_files', 'view_image', 'media_read', 'inspect_runtime', 'secretary_history', 'get_goal', 'observe', 'inspect_visual']
+    const reads = ['web_fetch', 'web_search', 'file_read', 'glob_files', 'search_files', 'view_image', 'media_read', 'extract_keyframes', 'inspect_runtime', 'secretary_history', 'get_goal', 'observe', 'inspect_visual']
     const admitted = [...reads, 'browser', 'window_manage', 'task_output', 'act', 'run_command', 'secretary_memory', 'file_write']
     expect(allowedTaskTools(admitted, { readOnly: true })).toEqual(reads)
     expect(allowedTaskTools(admitted, { readOnly: true, allowedTools: ['web_fetch', 'file_write'] })).toEqual(['web_fetch'])

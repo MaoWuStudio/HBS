@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { revokeMainSessionRuntimeAuthority } from '../persistence/session-runtime-authority-lifecycle'
 import { getDb, getSessionById, isSessionTrashedMetadata, patchMainSessionMetadataFields, trashSession } from '../persistence/database/app-database'
 import { restoreSessionFromTrashWithTranscriptOwnerInDatabase } from '../persistence/database/session-trash-restore'
 import { deleteSessionsCompletely } from './session-deletion'
@@ -25,7 +26,10 @@ export function changeSessionLifecycle(id: string, action: 'archive' | 'unarchiv
     return
   }
   if (state === 'trashed') throw new Error('请先从回收站恢复会话。')
-  if (action === 'archive' && state === 'active') patchMainSessionMetadataFields(id, { set: { archivedAt: Date.now(), archiveReason: 'manual' } })
+  if (action === 'archive' && state === 'active') {
+    patchMainSessionMetadataFields(id, { set: { archivedAt: Date.now(), archiveReason: 'manual' } })
+    revokeMainSessionRuntimeAuthority(id, 'session_archived')
+  }
   if (action === 'unarchive' && state === 'archived') patchMainSessionMetadataFields(id, { remove: ['archivedAt', 'archiveReason'] })
 }
 export async function deleteScopedSessions(ids:readonly string[]) {

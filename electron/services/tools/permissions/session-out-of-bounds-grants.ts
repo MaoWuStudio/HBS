@@ -14,6 +14,7 @@ import type { HbsTurnPermissionState } from './turn-permission-state'
 interface ApprovedDesktopWindowGrant {
   readonly exeName: string | null
   readonly className: string | null
+  readonly elevated: boolean
 }
 
 interface SessionOutOfBoundsGrantRecord {
@@ -208,14 +209,19 @@ export function rememberSessionDesktopWindow(input: Readonly<{
   exeName?: string | null
   className?: string | null
   elevated?: boolean
+  allowElevated?: boolean
 }>): boolean {
-  if (input.elevated === true) return false
+  if (input.elevated === true && !input.allowElevated) return false
   const sessionId = resolveGrantSessionId(input.sessionId)
   const windowId = canonicalizeDesktopWindowId(input.windowId)
   const exeName = normalizeWindowIdentityField(input.exeName)
   const className = normalizeWindowIdentityField(input.className)
-  if (!sessionId || !windowId || (!exeName && !className)) return false
-  ensureSessionRecord(sessionId).desktopWindows.set(windowId, Object.freeze({ exeName, className }))
+  if (!sessionId || !windowId || (!exeName && !className && !windowId.startsWith('monitor:'))) return false
+  ensureSessionRecord(sessionId).desktopWindows.set(windowId, Object.freeze({
+    exeName,
+    className,
+    elevated: input.elevated === true,
+  }))
   return true
 }
 
@@ -225,16 +231,18 @@ export function isSessionDesktopWindowApproved(input: Readonly<{
   exeName?: string | null
   className?: string | null
   elevated?: boolean
+  allowElevated?: boolean
 }>): boolean {
-  if (input.elevated === true) return false
+  if (input.elevated === true && !input.allowElevated) return false
   const sessionId = resolveGrantSessionId(input.sessionId)
   const windowId = canonicalizeDesktopWindowId(input.windowId)
   if (!sessionId || !windowId) return false
   const grant = sessionGrants.get(sessionId)?.desktopWindows.get(windowId)
   if (!grant) return false
+  if ((input.elevated === true) && !grant.elevated) return false
   const exeName = normalizeWindowIdentityField(input.exeName)
   const className = normalizeWindowIdentityField(input.className)
-  if (!exeName && !className) return false
+  if (!exeName && !className && !windowId.startsWith('monitor:')) return false
   return grant.exeName === exeName && grant.className === className
 }
 
