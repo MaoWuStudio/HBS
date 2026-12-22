@@ -670,6 +670,24 @@ describe('current configuration context preview', () => {
     expect(buildAgentPresetSystemPrompt(configuration.assembly.systemPromptAppend)).toBe(originalDispatch)
   })
 
+  it('includes ABOUT_YOU_SETTINGS_POLICY only when primary chat admits update_settings', async () => {
+    const { assembleRuntimeSystemPromptParts } = await import('./agent-runtime-prompt')
+    const base = previewFixture().assembly
+    expect(assembleRuntimeSystemPromptParts(base, {})['narration-guidance']).toContain('「关于你」只在用户明确要求时修改')
+    expect(assembleRuntimeSystemPromptParts({ ...base, secretarySession: true }, {})['narration-guidance']).not.toContain('「关于你」')
+    expect(assembleRuntimeSystemPromptParts({ ...base, extensionAgent: true }, {})['narration-guidance']).not.toContain('「关于你」')
+    expect(assembleRuntimeSystemPromptParts(base, {}, undefined, undefined, { childTask: true })['narration-guidance']).not.toContain('「关于你」')
+    expect(assembleRuntimeSystemPromptParts({ ...base, toolPreferences: { update_settings: false } }, {})['narration-guidance']).not.toContain('「关于你」')
+    const toolsOff = {
+      ...base,
+      runtimeContextPolicy: {
+        ...base.runtimeContextPolicy,
+        sources: base.runtimeContextPolicy.sources.map((source) => (source.id === 'tools' ? { ...source, enabled: false } : source)),
+      },
+    }
+    expect(assembleRuntimeSystemPromptParts(toolsOff, {})['narration-guidance']).not.toContain('「关于你」')
+  })
+
   it('does not create a persona header for a catalog without persona content', async () => {
     const configuration = previewFixture()
     configuration.assembly.promptParts = { persona: '', skills: { content: 'Available skills: catalog only', skillCount: 2 }, browserStatus: '' }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { ProviderHostedToolCandidate, ProviderHostedToolSupport } from '../providers/providerHostedTools'
+import { resolveProviderHostedToolCandidate, type ProviderHostedToolCandidate, type ProviderHostedToolSupport } from '../providers/providerHostedTools'
 import type { RuntimeCapabilityEntry } from '../runtime/runtimeCapability'
 import { createBuiltinCapability, projectEnvironmentMcpRuntimeCapabilities } from '../runtime/runtimeCapabilityRegistry'
 import { TODO_WRITE_TOOL_NAME } from '../runtime/runtimeTodoContracts'
@@ -107,6 +107,14 @@ describe('mounted MCP declarations', () => {
 })
 
 describe('runtime tool surface progress utility', () => {
+  it('exposes live_watch only inside the admitted tool surface', () => {
+    const watch = createBuiltinCapability('live_watch')
+    expect(compileRuntimeToolSurface({ capabilityEntries: [watch] }).executableToolNames).toContain('live_watch')
+    expect(compileRuntimeToolSurface({ capabilityEntries: [watch], requestedAllowedToolsSource: 'explicit-caller',
+      requestedAllowedTools: ['browser'] }).executableToolNames).not.toContain('live_watch')
+    expect(compileRuntimeToolSurface({ capabilityEntries: [{ ...watch, enabled: false }] }).executableToolNames).not.toContain('live_watch')
+  })
+
   it('keeps installed browser control and its presentation companion in the ordinary profile surface', () => {
     const entries = ['browser', 'present_browser'].map(name => createBuiltinCapability(name))
     const surface = compileRuntimeToolSurface({ requestedAllowedToolsSource: 'profile-default', requestedAllowedTools: ['browser', 'present_browser'], capabilityEntries: entries })
@@ -532,6 +540,25 @@ describe('tool execution plan', () => {
       evidence: { support, source: 'fixture' },
     }
   }
+
+  it.each([
+    ['openai-compatible-chat-completions', 'deepseek-flash', 'deepseek_web_search'],
+    ['openai-responses', 'deepseek-flash', 'deepseek_web_search'],
+    ['openai-responses', 'deepseek-v4-pro', 'web_search'],
+  ] as const)('requires explicit provider search for DeepSeek %s %s', (protocol, model, wireName) => {
+    const identity = { provider: 'deepseek', endpoint: 'https://api.deepseek.com', model }
+    const hostedCandidate = resolveProviderHostedToolCandidate({ ...identity, protocol, capability: 'web.search' })
+    const input = { identity, hostedCandidate, autoHostedSelection: HOSTED_SEARCH_AUTO_SELECTION }
+    for (const hostSearchExecutable of [true, false]) {
+      const auto = plan({ ...input, hostSearchExecutable })
+      expect(auto.search).toMatchObject({ route: hostSearchExecutable ? 'host' : 'none', reason: 'hosted_auto_deferred' })
+      expect(auto.hostedSelections).toEqual([])
+      expect(isToolExcludedByExecutionPlan(auto, 'web_search')).toBe(!hostSearchExecutable)
+      expect(plan({ ...input, hostSearchExecutable, preference: 'provider' }).hostedSelections).toMatchObject([{ wireName }])
+    }
+    expect(plan({ ...input, preference: 'provider', hostedSearchAuthorized: false }).search.route).toBe('none')
+    expect(plan({ ...input, preference: 'off', hostSearchExecutable: true }).search.route).toBe('none')
+  })
 
   function plan(overrides: Partial<ToolExecutionPlanInput>) {
     return compileToolExecutionPlan({

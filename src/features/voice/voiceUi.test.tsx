@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { LiveVideoSession } from './liveVideoSession'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -11,6 +12,8 @@ import {
   GaplessPcmPlayer,
 } from './liveAudioBridge'
 import {
+  getLiveVoiceRuntimeSnapshot,
+  interruptGlobalLiveVoiceCall,
   resetGlobalLiveVoiceForTesting,
   startGlobalLiveVoiceCall,
   useLiveVoiceSnapshot,
@@ -144,6 +147,11 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
       await act(async()=>holder.querySelector<HTMLButtonElement>('[aria-label="展开通话"]')!.click())
       await act(async()=>[...holder.querySelectorAll('button')].find(button=>button.textContent==='前往语音设置')!.click())
       expect(holder.querySelector('output')?.textContent).toBe('/settings?section=voice')
+
+      vi.stubGlobal('workbench',{startLiveVoiceCall:vi.fn(async()=>({ok:false,reasonCode:'live_transcription_unavailable',error:'OpenAI 通话需要自动使用 gpt-transcribe 转写'}))})
+      await act(async()=>startGlobalLiveVoiceCall({sessionId:'chief',secretary:{name:'阿青',avatar:'data:image/svg+xml;base64,PHN2Zy8+'}}))
+      await act(async()=>[...holder.querySelectorAll('button')].find(button=>button.textContent==='管理模型与渠道')!.click())
+      expect(holder.querySelector('output')?.textContent).toBe('/agent?section=models')
     } finally {await act(async()=>root.unmount())}
   })
   it('plays the two-frequency dial tone and cancels all scheduled sound on answer',async()=>{
@@ -332,6 +340,811 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
     player.dispose()
   })
 
+  it('plays the remote track once, monitors it while muted and releases native playback on detach', async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const speaker = {}
+    const gateConnect = vi.fn()
+    let now = 0.1
+    let sample = 0.1
+    vi.stubGlobal('AudioContext', class {
+      destination = speaker
+      get currentTime() { return now }
+      createGain = () => ({ gain: { value: 1 }, connect: gateConnect, disconnect: vi.fn() })
+      createMediaStreamSource = () => ({ connect: vi.fn(), disconnect: vi.fn() })
+      createAnalyser = () => ({ getFloatTimeDomainData: (data: Float32Array) => data.fill(sample), disconnect: vi.fn() })
+      close = async () => {}
+    })
+    const player = new GaplessPcmPlayer()
+    try {
+      const stream = {} as MediaStream
+      player.attachRemoteStream(stream)
+      expect(play).toHaveBeenCalledOnce()
+      const native = play.mock.instances[0] as unknown as HTMLAudioElement
+      expect(native.srcObject).toBe(stream)
+      expect(native.muted).toBe(false)
+      expect(gateConnect).toHaveBeenCalledTimes(1) // Only the PCM master gain connects to the speaker.
+      expect(player.getOutputLevel()).toBeCloseTo(0.42)
+      expect(player.isPlaying()).toBe(true)
+      player.setMuted(true)
+      expect(native.muted).toBe(true)
+      expect(player.getOutputLevel()).toBe(0)
+      player.setMuted(false)
+      player.flush()
+      expect(native.muted).toBe(true)
+      sample = 0
+      now = 0.5
+      expect(player.getOutputLevel()).toBe(0)
+      expect(native.muted).toBe(false)
+      player.attachRemoteStream(null)
+      expect(pause).toHaveBeenCalledOnce()
+      expect(native.srcObject).toBeNull()
+      play.mockRejectedValueOnce(new Error('autoplay blocked'))
+      player.attachRemoteStream(stream)
+      await Promise.resolve()
+      expect(gateConnect).toHaveBeenCalledTimes(2)
+    } finally { player.dispose() }
+  })
+
+  it('drains Live across a late farewell and session.closed, without reopening interrupted speech on user text', async () => {
+    vi.useFakeTimers()
+    let sample = 0.15
+    const clock = Date.now()
+    const track = { enabled: true, stop: vi.fn(), label: 'Microphone Array' }
+    const getUserMedia = vi.fn(async () => ({ getAudioTracks: () => [track], getTracks: () => [track] }))
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+      getUserMedia, enumerateDevices: vi.fn(async () => []),
+    } })
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+    const node = () => ({ connect: vi.fn(), disconnect: vi.fn(), gain: { value: 1 } })
+    vi.stubGlobal('AudioContext', class {
+      state = 'running'
+      destination = {}
+      get currentTime() { return (Date.now() - clock) / 1000 }
+      createGain = node
+      createScriptProcessor = node
+      createMediaStreamSource = node
+      createAnalyser = () => ({ ...node(), getFloatTimeDomainData: (data: Float32Array) => data.fill(sample) })
+      close = async () => {}
+    })
+    const events = { readyState: 'open', send: vi.fn(), onmessage: (_: { data: string }) => {}, close: vi.fn() }
+    const deliver = (message: unknown) => events.onmessage({ data: JSON.stringify(message) })
+    const setParameters = vi.fn(async () => {})
+    const sender = { replaceTrack: vi.fn(async () => {}), setParameters, getParameters: () => ({ encodings: [{ priority: 'low' }] }) }
+    vi.stubGlobal('MediaStream', class { getTracks = () => [] })
+    vi.stubGlobal('RTCPeerConnection', class {
+      ontrack = (_: unknown) => {}
+      addTransceiver = () => ({ sender })
+      createDataChannel = () => events
+      createOffer = async () => ({ sdp: 'offer' })
+      setLocalDescription = async () => {}
+      setRemoteDescription = async () => {
+        this.ontrack({ track: { kind: 'audio' } })
+        deliver({ type: 'session.started' })
+      }
+      close = vi.fn()
+    })
+    const callId = 'live-rtc-drain'
+    let emit: (e: LiveVoiceEventDto) => void = () => {}
+    const stopLiveVoiceCall = vi.fn(async () => true)
+    const media = vi.fn(async () => ({ sdp: 'answer' }))
+    vi.stubGlobal('workbench', {
+      liveVoiceMedia: media, stopLiveVoiceCall, liveVideoSources: vi.fn(async () => []),
+      startLiveVoiceCall: vi.fn(async () => ({ ok: true, callId, provider: 'openai', model: 'gpt-live-1.2', recordingMode: 'transcript_only' })),
+      onLiveVoiceEvent: (cb: typeof emit) => { emit = cb; return () => {} },
+      interruptLiveVoiceCall: vi.fn(async () => {
+        emit({ type: 'rtc_command', callId, command: { type: 'session.instructions.append', event_id: 'interrupt' } })
+      }),
+    })
+    try {
+      await startGlobalLiveVoiceCall({ sessionId: 'rtc-drain' })
+      expect(getLiveVoiceRuntimeSnapshot().active).toBe(true)
+      expect(getUserMedia).toHaveBeenCalledWith({ audio: expect.objectContaining({
+        echoCancellation: true, advanced: [{ echoCancellation: 'all' }], noiseSuppression: true, autoGainControl: true,
+      }) })
+      expect(setParameters).toHaveBeenCalledWith({ encodings: [{ priority: 'high' }] })
+      await vi.advanceTimersByTimeAsync(80)
+      const audio = play.mock.instances[0] as unknown as HTMLAudioElement
+      interruptGlobalLiveVoiceCall()
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      deliver({ type: 'error', error: { client_event_id: 'interrupt' } })
+      expect(warn).toHaveBeenCalled()
+      expect(events.close).not.toHaveBeenCalled()
+      for (const text of ['等', '等一', '等一下']) emit({ type: 'transcript', role: 'user', final: false, text, callId })
+      expect(getLiveVoiceRuntimeSnapshot().entries).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(80)
+      expect(getLiveVoiceRuntimeSnapshot().entries.map(entry => entry.text)).toEqual(['等一下'])
+      expect(audio.muted).toBe(true)
+      sample = 0
+      await vi.advanceTimersByTimeAsync(320)
+      expect(audio.muted).toBe(false)
+      emit({ type: 'remote_hangup_requested', callId })
+      expect(track.enabled).toBe(false)
+      expect(track.stop).not.toHaveBeenCalled()
+      sample = 0.1
+      await vi.advanceTimersByTimeAsync(480)
+      expect(events.send).not.toHaveBeenCalledWith('{"type":"session.close"}')
+      sample = 0
+      await vi.advanceTimersByTimeAsync(500)
+      expect(events.send).toHaveBeenCalledWith('{"type":"session.close"}')
+      expect(stopLiveVoiceCall).not.toHaveBeenCalled()
+      const close = { type: 'session.closed', session: { usage: { input_tokens: 31 } } }
+      media.mockRejectedValueOnce(new Error('receipt unavailable'))
+      deliver(close)
+      expect(media).toHaveBeenCalledWith({ type: 'rtc', callId, event: close })
+      sample = 0.08
+      await vi.advanceTimersByTimeAsync(320)
+      expect(events.close).not.toHaveBeenCalled()
+      sample = 0
+      await vi.advanceTimersByTimeAsync(600)
+      expect(events.close).toHaveBeenCalledOnce()
+      expect(track.stop).toHaveBeenCalledOnce()
+      expect(stopLiveVoiceCall).toHaveBeenCalledOnce()
+    } finally {
+      await resetGlobalLiveVoiceForTesting()
+      vi.useRealTimers()
+    }
+  })
+
+  it('only hints at more WebRTC buffering after jitter concealment and releases stats on hangup', async () => {
+    vi.useFakeTimers()
+    const receiver = { jitterBufferTarget: null as number | null, getStats: vi.fn() }
+    const report = (n: number, concealed: number, lost: number) => [{
+      type: 'inbound-rtp', kind: 'audio', ssrc: 1, jitterBufferEmittedCount: n * 1000,
+      jitterBufferDelay: n * 40, jitter: 0.02, packetsLost: lost, concealedSamples: concealed,
+    }]
+    receiver.getStats.mockResolvedValueOnce(report(1, 0, 0)).mockResolvedValueOnce(report(2, 10, 1))
+      .mockResolvedValueOnce(report(3, 20, 1)).mockResolvedValueOnce(report(4, 20, 1))
+    const events = { onmessage: (_: { data: string }) => {}, close: vi.fn() }
+    vi.stubGlobal('MediaStream', class { getTracks = () => [] })
+    vi.stubGlobal('RTCPeerConnection', class {
+      ontrack = (_: unknown) => {}
+      addTransceiver = () => ({ sender: { replaceTrack: vi.fn(async () => {}) } })
+      createDataChannel = () => events
+      createOffer = async () => ({ sdp: 'offer' })
+      setLocalDescription = async () => {}
+      setRemoteDescription = async () => {
+        this.ontrack({ track: { kind: 'audio' }, receiver })
+        events.onmessage({ data: '{"type":"session.started"}' })
+      }
+      close = vi.fn()
+    })
+    vi.stubGlobal('workbench', { liveVideoSources: vi.fn(async () => []), liveVoiceMedia: vi.fn(async () => ({ sdp: 'answer' })) })
+    const call = new LiveVideoSession({ callId: 'a', provider: 'openai', model: 'gpt-live-1.2',
+      changed: vi.fn(), badge: vi.fn(), playback: vi.fn(), failed: vi.fn() })
+    try {
+      await call.microphone()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(receiver.jitterBufferTarget).toBeNull()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(receiver.jitterBufferTarget).toBe(60)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(receiver.jitterBufferTarget).toBe(50)
+      call.close()
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(receiver.getStats).toHaveBeenCalledTimes(4)
+    } finally { call.close(); vi.useRealTimers() }
+  })
+
+  it('negotiates a send-only video transceiver, replaces camera tracks and releases late media on hangup', async () => {
+    const video = { replaceTrack: vi.fn().mockResolvedValue(undefined) }
+    const audio = { replaceTrack: vi.fn().mockResolvedValue(undefined) }
+    const events = { readyState: 'open', onmessage: undefined as ((data: { data: string }) => void) | undefined, close: vi.fn() }
+    const close = vi.fn()
+    const transceiver = vi.fn((kind: string) => ({ sender: kind === 'video' ? video : audio }))
+    vi.stubGlobal('RTCPeerConnection', class {
+      addTransceiver = transceiver
+      createDataChannel = () => events
+      createOffer = async () => ({ sdp: 'offer' })
+      setLocalDescription = async () => {}
+      setRemoteDescription = async () => { events.onmessage?.({ data: '{"type":"session.started"}' }) }
+      close = close
+    })
+    const media = vi.fn(async (req: { type: string }) => req.type === 'offer' ? { sdp: 'answer' } : { model: 'gpt-live-1.2' })
+    vi.stubGlobal('workbench', { liveVideoSources: vi.fn(async () => []), liveVoiceMedia: media })
+    const track = { stop: vi.fn() }
+    const screen = { stop: vi.fn() }
+    const getUserMedia = vi.fn(async () => ({ getVideoTracks: () => [track], getTracks: () => [track] }))
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia,
+      getDisplayMedia: vi.fn(async () => ({ getVideoTracks: () => [screen], getTracks: () => [screen] })) } })
+    const call = new LiveVideoSession({ callId: 'a', provider: 'openai', model: 'gpt-realtime-2.1-mini',
+      changed: vi.fn(), badge: vi.fn(), playback: vi.fn(), failed: vi.fn() })
+    const mic = (label: string, noiseSuppression?: boolean) => ({
+      getAudioTracks: () => [{
+        label,
+        ...(typeof noiseSuppression === 'boolean' ? { getSettings: () => ({ noiseSuppression }) } : {}),
+      }],
+    }) as unknown as MediaStream
+    await call.microphone(mic('麦克风阵列 (UU远程虚拟音频设备)'))
+    await call.microphone(mic('麦克风 (HyperX QuadCast)'))
+    await call.microphone(mic('Microphone Array (Internal)', true))
+    expect(media).not.toHaveBeenCalled()
+    await call.microphone(mic('Microphone Array (Internal)'))
+    await call.microphone(mic('Headset Microphone'))
+    expect(media.mock.calls.slice(0, 2).map(([request]) => request)).toEqual([
+      { type: 'microphone', callId: 'a', noiseReduction: 'far_field' },
+      { type: 'microphone', callId: 'a', noiseReduction: null },
+    ])
+    expect(getUserMedia).not.toHaveBeenCalled()
+    await call.select({ kind: 'camera', id: 'device', name: 'USB' })
+    expect(getUserMedia).toHaveBeenCalledWith({ audio: false, video: { deviceId: { exact: 'device' } } })
+    expect(transceiver).toHaveBeenCalledWith('video', { direction: 'sendonly' })
+    expect(video.replaceTrack).toHaveBeenCalledWith(track)
+    await call.select({ kind: 'window', id: 'window:1', name: 'App' })
+    expect(track.stop).toHaveBeenCalledOnce()
+    await call.select(null)
+    expect(video.replaceTrack).toHaveBeenLastCalledWith(null)
+    expect(screen.stop).toHaveBeenCalledOnce()
+    expect(close).toHaveBeenCalledOnce()
+    expect(media).toHaveBeenCalledWith({ type: 'audio-only', callId: 'a' })
+    call.close()
+  })
+
+  it.each(['answer', 'video', 'microphone', 'unplug', 'cancel', 'ack'])('rolls back a failed %s handoff and allows a clean retry', async fault => {
+    const trace: string[] = []
+    const mic = { label: 'Headset Microphone', enabled: true, readyState: 'live', stop: vi.fn() }
+    const camera = { kind: 'camera' as const, id: 'device', name: 'USB' }
+    const oldMedia = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
+    const getUserMedia = vi.fn(async () => {
+      const track = { stop: vi.fn() }
+      return { getVideoTracks: () => [track], getTracks: () => [track] }
+    })
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia } })
+    let retry = false
+    let releaseMic!: () => void
+    const pendingMic = new Promise<void>(resolve => { releaseMic = resolve })
+    vi.stubGlobal('RTCPeerConnection', class {
+      events = { onmessage: (_: { data: string }) => {}, close: vi.fn() }
+      createDataChannel = () => this.events
+      addTransceiver = (kind: string) => ({ sender: {
+        replaceTrack: async (track: unknown) => {
+          if (!track) return
+          const name = kind === 'audio' ? 'microphone' : 'video'
+          trace.push(name)
+          if (!retry && fault === name) throw new Error('binding failed')
+          if (!retry && fault === 'unplug' && kind === 'audio') mic.readyState = 'ended'
+          if (!retry && fault === 'cancel' && kind === 'audio') await pendingMic
+        },
+      } })
+      createOffer = async () => ({ sdp: 'offer' })
+      setLocalDescription = async () => {}
+      setRemoteDescription = async () => {
+        if (!retry && fault === 'answer') throw new Error('answer failed')
+        this.events.onmessage({ data: '{"type":"session.started"}' })
+        this.events.onmessage({ data: '{"type":"session.input_transcript.delta","delta":"early"}' })
+      }
+      close = vi.fn()
+    })
+    const media = async (request: { type: string; event?: { type: string } }) => {
+      trace.push(request.event?.type ?? request.type)
+      if (!retry && fault === 'ack' && request.event?.type === 'session.started') throw new Error('lost acknowledgement')
+      return request.type === 'offer' ? { sdp: 'answer' } : { model: 'gpt-live-1.2' }
+    }
+    vi.stubGlobal('workbench', { liveVideoSources: vi.fn(async () => []), liveVoiceMedia: media })
+    const failed = vi.fn()
+    const call = new LiveVideoSession({ callId: 'handoff', provider: 'openai', model: 'gpt-realtime-2.1-mini',
+      changed: vi.fn(), badge: vi.fn(), playback: vi.fn(), failed })
+    try {
+      await call.microphone({ getAudioTracks: () => [mic] } as unknown as MediaStream)
+      const first = call.select(camera)
+      if (fault === 'cancel') {
+        await vi.waitFor(() => expect(trace).toContain('microphone'))
+        expect(call.sendsAudioViaRtc).toBe(true)
+        expect(call.usesRtc).toBe(false)
+        await call.select(null)
+        await first
+      } else await expect(first).rejects.toThrow()
+      expect(trace.filter(entry => entry === 'audio-only')).toHaveLength(1)
+      expect(trace.includes('session.started')).toBe(fault === 'ack')
+      expect(trace).not.toContain('session.input_transcript.delta')
+      expect(call.usesRtc).toBe(false)
+      expect(call.sendsAudioViaRtc).toBe(false)
+      expect(mic.stop).not.toHaveBeenCalled()
+      expect(failed).not.toHaveBeenCalled()
+      retry = true
+      if (fault === 'unplug') {
+        await call.microphone({ getAudioTracks: () => [{ ...mic, readyState: 'live' }] } as unknown as MediaStream)
+      }
+      trace.length = 0
+      await call.select(camera)
+      releaseMic()
+      await Promise.resolve()
+      expect(trace).toEqual(['offer', 'video', 'microphone', 'session.started', 'session.input_transcript.delta'])
+      expect(call.usesRtc).toBe(true)
+    } finally {
+      releaseMic()
+      call.close()
+      if (oldMedia) Object.defineProperty(navigator, 'mediaDevices', oldMedia)
+      else Reflect.deleteProperty(navigator, 'mediaDevices')
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('samples separate low-rate tracks and switches between issued video segments on the transcript card', async () => {
+    const { recordSharedVideo } = await import('./liveVideoRecording')
+    const sourceTrack = { stop: vi.fn() }
+    const sampled = { stop: vi.fn() }
+    const captureStream = vi.fn(() => ({ getTracks: () => [sampled] }))
+    const old = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'captureStream')
+    Object.defineProperty(HTMLCanvasElement.prototype, 'captureStream', { configurable: true, value: captureStream })
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockReturnValue(1920)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockReturnValue(1080)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const options: MediaRecorderOptions[] = []
+    vi.stubGlobal('MediaRecorder', class {
+      static isTypeSupported = (type: string) => !type.includes('vp9')
+      state = 'recording'
+      constructor(_stream: MediaStream, config: MediaRecorderOptions) { options.push(config) }
+      start() {}
+      ondataavailable?: (event: { data: Blob }) => void
+      onstop?: () => void
+      stop() {
+        this.state = 'inactive'
+        this.ondataavailable?.({ data: new Blob(['123']) })
+        this.onstop?.()
+      }
+    })
+    const saveLiveVideoSegment = vi.fn().mockResolvedValue({ ok: true })
+    const videoSegments = [1, 2].map(index => ({ index, sourceKind: index === 1 ? 'screen' : 'camera',
+      title: 'Camera', durationMs: 72000, url: 'hbs-media://preview/' + index }))
+    vi.stubGlobal('workbench', { saveLiveVideoSegment, loadLiveVoiceRecording: async () => ({ ok: true, found: true, hasAudio: false, videoSegments }) })
+    const holder = document.createElement('div')
+    const root = createRoot(holder)
+    const ids = { sessionId: 'clip', callId: 'video' }
+    try {
+      for (const [index, kind] of [[1, 'screen'], [2, 'camera']] as const) {
+        const finish = recordSharedVideo({ ...ids, mode: 'memory', startedAt: Date.now() }, { kind, id: kind, name: kind },
+          { getTracks: () => [sourceTrack] } as unknown as MediaStream, index)
+        await Promise.resolve()
+        finish()
+      }
+      await vi.waitFor(() => expect(saveLiveVideoSegment).toHaveBeenCalledTimes(2))
+      expect(options).toEqual([450000, 600000].map(videoBitsPerSecond => ({ mimeType: 'video/webm;codecs=vp8', videoBitsPerSecond })))
+      expect(captureStream.mock.calls).toEqual([[2], [12]])
+      expect(sourceTrack.stop).not.toHaveBeenCalled()
+      expect(sampled.stop).toHaveBeenCalledTimes(2)
+      await act(async () => root.render(createElement(PrototypeUiProvider, null, createElement(LiveVoiceTranscriptCard, {
+        ...ids, callStartedAt: 1, channelBadge: '', messages: [], turns: [],
+      }))))
+      expect(holder.querySelector('video')).toBeNull()
+      await act(async () => holder.querySelector<HTMLButtonElement>('.hbs-voice-video-btn')!.click())
+      expect(holder.querySelector('video')?.getAttribute('src')).toBe(videoSegments[0]!.url)
+      await act(async () => holder.querySelectorAll<HTMLButtonElement>('.hbs-voice-video-segments button')[1]!.click())
+      expect(holder.querySelector('video')?.getAttribute('src')).toBe(videoSegments[1]!.url)
+    } finally {
+      await act(async () => root.unmount())
+      if (old) Object.defineProperty(HTMLCanvasElement.prototype, 'captureStream', old)
+      else Reflect.deleteProperty(HTMLCanvasElement.prototype, 'captureStream')
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('waits for delayed desktop video dimensions, caps 4K canvas to 1280px, and stops sampled tracks only after async recorder onstop', async () => {
+    const { recordSharedVideo } = await import('./liveVideoRecording')
+    let width = 0
+    let height = 0
+    let createdVideo: HTMLVideoElement | undefined
+    const origCreateElement = document.createElement.bind(document)
+    vi.spyOn(document, 'createElement').mockImplementation(((tagName: string, options?: ElementCreationOptions) => {
+      const el = origCreateElement(tagName, options)
+      if (tagName === 'video') createdVideo = el as HTMLVideoElement
+      return el
+    }) as typeof document.createElement)
+    const sampled = { stop: vi.fn() }
+    const capturedSizes: [number, number][] = []
+    const captureStream = vi.fn(function (this: HTMLCanvasElement) {
+      capturedSizes.push([this.width, this.height])
+      return { getTracks: () => [sampled] }
+    })
+    const old = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'captureStream')
+    Object.defineProperty(HTMLCanvasElement.prototype, 'captureStream', { configurable: true, value: captureStream })
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockImplementation(() => width)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockImplementation(() => height)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    let stoppedBeforeFlush: boolean | undefined
+    vi.stubGlobal('MediaRecorder', class {
+      static isTypeSupported = () => true
+      state = 'recording'
+      start() {}
+      ondataavailable?: (event: { data: Blob }) => void
+      onstop?: () => void
+      stop() {
+        this.state = 'inactive'
+        queueMicrotask(() => {
+          stoppedBeforeFlush = sampled.stop.mock.calls.length > 0
+          this.ondataavailable?.({ data: new Blob(['4k-frame']) })
+          this.onstop?.()
+        })
+      }
+    })
+    const saveLiveVideoSegment = vi.fn().mockResolvedValue({ ok: true })
+    vi.stubGlobal('workbench', { saveLiveVideoSegment, loadLiveVoiceRecording: async () => ({ ok: true, found: true, hasAudio: false, videoSegments: [] }) })
+    try {
+      const finish = recordSharedVideo(
+        { sessionId: 'clip-4k', callId: 'video-4k', mode: 'memory', startedAt: Date.now() },
+        { kind: 'screen', id: 'screen:0:0', name: '主屏幕' },
+        { getTracks: () => [] } as unknown as MediaStream,
+        1,
+      )
+      await Promise.resolve()
+      expect(capturedSizes).toEqual([])
+      width = 3840
+      height = 2160
+      createdVideo?.onloadedmetadata?.(new Event('loadedmetadata'))
+      expect(capturedSizes).toEqual([[1280, 720]])
+      finish()
+      expect(sampled.stop).not.toHaveBeenCalled()
+      await vi.waitFor(() => expect(saveLiveVideoSegment).toHaveBeenCalledTimes(1))
+      expect(stoppedBeforeFlush).toBe(false)
+      expect(sampled.stop).toHaveBeenCalledTimes(1)
+      expect(saveLiveVideoSegment.mock.calls[0]?.[0]?.bytes?.byteLength).toBeGreaterThan(0)
+    } finally {
+      if (old) Object.defineProperty(HTMLCanvasElement.prototype, 'captureStream', old)
+      else Reflect.deleteProperty(HTMLCanvasElement.prototype, 'captureStream')
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('mixes only the selected tab track into the PCM path and falls back to video after audio rejection', async () => {
+    const gain = { gain: { value: 1 }, connect: vi.fn() }
+    const connect = vi.fn()
+    const close = vi.fn(async () => {})
+    const stream = { getAudioTracks: () => [{}] }
+    vi.stubGlobal('AudioContext', class {
+      createGain = () => gain
+      createMediaStreamDestination = () => ({ stream })
+      createMediaStreamSource = () => ({ connect })
+      close = close
+    })
+    vi.stubGlobal('MediaStream', class {})
+    const audio = { enabled: true, stop: vi.fn() }
+    const track = { stop: vi.fn() }
+    const video = { getTracks: () => [track], getAudioTracks: () => [], getVideoTracks: () => [track] }
+    const getDisplayMedia = vi.fn().mockResolvedValueOnce({ ...video, getTracks: () => [track, audio], getAudioTracks: () => [audio] })
+      .mockRejectedValueOnce(new Error('tab audio unavailable')).mockResolvedValue(video)
+    const old = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getDisplayMedia } })
+    vi.stubGlobal('workbench', { liveVideoSources: vi.fn(async () => []), liveVoiceMedia: vi.fn().mockResolvedValue({}) })
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as CanvasRenderingContext2D)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const mixShare = vi.fn(), changed = vi.fn()
+    const call = new LiveVideoSession({ callId: 'g', provider: 'google', model: 'gemini-4-live', changed, mixShare,
+      playback: vi.fn(), failed: vi.fn(), badge: vi.fn() })
+    const browser = { kind: 'browser' as const, id: 'b', name: '视频' }
+    try {
+      await call.select(browser)
+      expect(getDisplayMedia).toHaveBeenCalledWith({ video: true, audio: true })
+      expect(connect).toHaveBeenCalledWith(gain)
+      expect(gain.gain.value).toBe(0.65)
+      expect(mixShare).toHaveBeenCalledWith(stream)
+      await call.setShareAudio(false)
+      expect(audio.enabled).toBe(false)
+      expect(gain.gain.value).toBe(0)
+      expect(close).toHaveBeenCalledOnce()
+      await call.setShareAudio(true)
+      expect(audio.enabled).toBe(true)
+      await call.select(browser)
+      expect(getDisplayMedia).toHaveBeenLastCalledWith({ video: true, audio: false })
+      expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ videoSource: browser, shareAudioEnabled: false }))
+      expect(audio.stop).toHaveBeenCalledOnce()
+    } finally {
+      call.close()
+      if (old) Object.defineProperty(navigator, 'mediaDevices', old)
+      else Reflect.deleteProperty(navigator, 'mediaDevices')
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it.each(['screen', 'window'] as const)('warms %s audio across session.started and recovers a stalled mix without dropping video', async kind => {
+    const mixedTrack = { id: 'mixed-track', stop: vi.fn() }
+    const micTrack = { id: 'mic-track', enabled: true, label: 'Headset Microphone', stop: vi.fn() }
+    const gain = { gain: { value: 1 }, connect: vi.fn() }
+    const keepAlive = { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() }
+    const destination = {}
+    const sourceConnect = vi.fn()
+    const sourceDisconnect = vi.fn()
+    const closeCtx = vi.fn(async () => {})
+    const outputStream = { getAudioTracks: () => [mixedTrack] }
+    const createdSources: unknown[] = []
+    const constructed = vi.fn()
+    let context!: { state: string; currentTime: number; onstatechange: (() => void) | null }
+    const resume = vi.fn(async () => { context.state = 'running' })
+    const createBuffer = vi.fn(() => ({ duration: 0.02, getChannelData: () => new Float32Array(320) }))
+    vi.stubGlobal('AudioContext', class {
+      constructor(...args: unknown[]) { constructed(...args); context = this }
+      onstatechange = null
+      state = 'suspended'
+      resume = resume
+      currentTime = 0
+      destination = destination
+      gains = [gain, keepAlive]
+      createGain = () => this.gains.shift()
+      createMediaStreamDestination = () => ({ stream: outputStream })
+      createMediaStreamSource = (s: unknown) => {
+        createdSources.push(s)
+        return { mediaStream: s, connect: sourceConnect, disconnect: sourceDisconnect }
+      }
+      createBuffer = createBuffer
+      createBufferSource = () => ({ buffer: null, onended: null, connect: vi.fn(), start: vi.fn(), stop: vi.fn() })
+      close = closeCtx
+    })
+    vi.stubGlobal('MediaStream', class {
+      constructor(public tracks: unknown[] = []) {}
+      getTracks = () => this.tracks
+      getAudioTracks = () => this.tracks
+    })
+    const videoSender = { replaceTrack: vi.fn(async () => {}) }
+    let packetsSent = 170
+    let totalAudioEnergy = 0.125
+    const getStats = vi.fn(async () => [
+      { type: 'outbound-rtp', kind: 'audio', packetsSent, remoteId: 'private' },
+      { type: 'remote-inbound-rtp', kind: 'audio', packetsLost: 3 },
+      { type: 'media-source', kind: 'audio', totalAudioEnergy, trackIdentifier: 'private' },
+    ])
+    const audioSender = { track: null as unknown, getStats,
+      replaceTrack: vi.fn(async (track: unknown) => { audioSender.track = track }) }
+    const events = { readyState: 'open', onmessage: undefined as ((data: { data: string }) => void) | undefined, close: vi.fn() }
+    let emitStarted!: () => void
+    vi.stubGlobal('RTCPeerConnection', class {
+      addTransceiver = (kind: string) => ({ sender: kind === 'video' ? videoSender : audioSender })
+      createDataChannel = () => events
+      createOffer = async () => ({ sdp: 'offer' })
+      setLocalDescription = async () => {}
+      setRemoteDescription = async () => {
+        emitStarted = () => { events.onmessage?.({ data: '{"type":"session.started"}' }) }
+      }
+      close = vi.fn()
+    })
+    const screenTrack = { stop: vi.fn() }
+    const oldMedia = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getDisplayMedia: vi.fn(async () => ({
+          getTracks: () => [screenTrack],
+          getVideoTracks: () => [screenTrack],
+          getAudioTracks: () => [],
+        })),
+      },
+    })
+    const media = vi.fn(async (req: { type: string }) => req.type === 'offer' ? { sdp: 'answer' } : { model: 'gpt-live-1.2' })
+    const controlLiveIsland = vi.fn()
+    vi.stubGlobal('workbench', { liveVideoSources: vi.fn(async () => []), liveVoiceMedia: media, controlLiveIsland })
+    const mixShare = vi.fn()
+    const call = new LiveVideoSession({
+      callId: 'rtc-mix', provider: 'openai', model: 'gpt-realtime-2.1',
+      mixShare, changed: vi.fn(), badge: vi.fn(), playback: vi.fn(), failed: vi.fn(),
+    })
+    try {
+      await call.microphone({ getAudioTracks: () => [micTrack] } as unknown as MediaStream)
+      const fallback = vi.fn(async () => ({ getTracks: () => [screenTrack], getVideoTracks: () => [screenTrack] }))
+      if (kind === 'window') {
+        vi.mocked(navigator.mediaDevices.getDisplayMedia).mockRejectedValueOnce(Object.assign(new Error('gesture'), { name: 'InvalidStateError' }))
+        Object.assign(navigator.mediaDevices, { getUserMedia: fallback })
+      }
+      const pendingSelect = call.select({ kind, id: kind + ':0:0', name: '测试画面' }, kind === 'window' ? 'one-use' : undefined)
+      expect(constructed.mock.calls).toEqual([[]])
+      expect(resume).toHaveBeenCalledOnce()
+      await vi.waitFor(() => expect(emitStarted).toBeTypeOf('function'))
+      if (kind === 'window') {
+        expect(window.workbench.liveVideoSources).toHaveBeenCalledWith(expect.objectContaining({ desktopFallback: true, voiceToken: 'one-use' }))
+        expect(fallback).toHaveBeenCalledWith({ audio: false, video: { mandatory: {
+          chromeMediaSource: 'desktop', chromeMediaSourceId: 'window:0:0',
+        } } })
+      }
+      // Cover both orderings of the first audible sample and session.started.
+      const silence = btoa(String.fromCharCode(...new Uint8Array(640)))
+      const pcm = btoa(String.fromCharCode(1, ...new Uint8Array(639)))
+      await call.watchAudio(silence)
+      expect(createBuffer).not.toHaveBeenCalled()
+      vi.useFakeTimers()
+      expect(gain.connect).toHaveBeenCalledWith(keepAlive)
+      expect(keepAlive.gain.value).toBe(0)
+      expect(keepAlive.connect).toHaveBeenCalledWith(destination)
+      expect(gain.connect).not.toHaveBeenCalledWith(destination)
+      if (kind === 'screen') {
+        emitStarted()
+        await pendingSelect
+        expect(audioSender.track).toBe(micTrack)
+      }
+      await call.watchAudio(pcm, 24000)
+      expect(createBuffer).toHaveBeenCalledWith(1, 320, 24000)
+      await call.watchAudio(null)
+      expect(closeCtx).not.toHaveBeenCalled()
+      await call.watchAudio(pcm)
+      expect(createBuffer).toHaveBeenLastCalledWith(1, 320, 16000)
+      expect(mixShare).toHaveBeenCalledWith(outputStream)
+      if (kind === 'window') {
+        emitStarted()
+        await pendingSelect
+      }
+      expect(mixShare).toHaveBeenLastCalledWith()
+      expect(audioSender.replaceTrack).toHaveBeenCalledWith(mixedTrack)
+      expect(createdSources.some(s => (s as { tracks?: unknown[] })?.tracks?.[0] === micTrack)).toBe(true)
+      expect(media).toHaveBeenCalledWith({
+        callId: 'rtc-mix', type: 'rtc-audio-stats', source: kind === 'screen' ? 'mic' : 'mix',
+        micEnabled: true, micPeak: 0, mixRunning: true, packetsSent: 170, packetsLost: 3, totalAudioEnergy: 0.125,
+      })
+      const sample = async (micLevel = 0, seconds = 5) => {
+        context.currentTime += seconds
+        call.noteMicLevel(micLevel)
+        await vi.advanceTimersByTimeAsync(5_000)
+      }
+      // A static clock with increasing energy and ordinary silence with a moving clock are healthy.
+      for (let i = 0; i < 3; i++) {
+        totalAudioEnergy += 0.25
+        packetsSent++
+        await sample(0.5, 0)
+      }
+      await sample()
+      await sample()
+      expect(audioSender.track).toBe(mixedTrack)
+      micTrack.enabled = false
+      await sample(0.5, 0)
+      await sample(0.5, 0)
+      expect(audioSender.track).toBe(mixedTrack)
+      expect(controlLiveIsland).not.toHaveBeenCalled()
+      context.state = 'suspended'
+      context.onstatechange?.()
+      expect(audioSender.track).toBe(micTrack)
+      expect(micTrack.enabled).toBe(false)
+      const secondMic = { ...micTrack, id: 'new' }
+      await call.microphone({ getAudioTracks: () => [secondMic] } as unknown as MediaStream)
+      expect(audioSender.track).toBe(secondMic)
+      context.state = 'running'
+      context.onstatechange?.()
+      expect(audioSender.track).toBe(mixedTrack)
+      expect(createdSources.at(-1)).toMatchObject({ tracks: [secondMic] })
+      await call.setShareAudio(false)
+      expect(keepAlive.disconnect).toHaveBeenCalledOnce()
+      expect(audioSender.track).toBe(secondMic)
+      expect(context.onstatechange).toBeNull()
+      expect(secondMic.stop).not.toHaveBeenCalled()
+      expect(mixShare.mock.calls.filter(([stream]) => stream === outputStream)).toHaveLength(1)
+      secondMic.enabled = true
+      await sample(0.8, 0)
+      await sample(0.8, 0)
+      expect(controlLiveIsland).not.toHaveBeenCalled()
+      const reopen = async () => {
+        const oldContext = context
+        await call.setShareAudio(true)
+        await call.watchAudio(pcm)
+        expect(context).not.toBe(oldContext)
+        expect(audioSender.track).toBe(mixedTrack)
+        await sample(0.5, 0)
+      }
+      await reopen()
+      if (kind === 'screen') {
+        await sample(0, 0)
+      } else {
+        // One stalled interval does not trip recovery, and normal growth clears the strike.
+        await sample(0.5)
+        packetsSent++
+        totalAudioEnergy++
+        await sample(0.5)
+        packetsSent++
+        await sample(0.12)
+        expect(audioSender.track).toBe(mixedTrack)
+        expect(controlLiveIsland).not.toHaveBeenCalled()
+        // Silence and unavailable statistics break a consecutive run of bad samples.
+        packetsSent++
+        await sample(0)
+        expect(audioSender.track).toBe(mixedTrack)
+        expect(controlLiveIsland).not.toHaveBeenCalled()
+        packetsSent++
+        await sample(0.12)
+        expect(audioSender.track).toBe(mixedTrack)
+        getStats.mockRejectedValueOnce(new Error('stats unavailable'))
+        await sample(0.5)
+        await sample(0.5)
+        await sample(0.5)
+        expect(audioSender.track).toBe(mixedTrack)
+        media.mockImplementationOnce(() => { throw new Error('diagnostics unavailable') })
+        await sample(0.5)
+      }
+      expect(audioSender.track).toBe(secondMic)
+      expect(controlLiveIsland).toHaveBeenCalledExactlyOnceWith({ type: 'set-share-audio', callId: 'rtc-mix', enabled: false })
+      expect(media).toHaveBeenLastCalledWith(expect.objectContaining({
+        type: 'rtc-audio-stats', source: 'mix', recoveredReason: kind === 'screen' ? 'clock_frozen' : 'zero_uplink_energy',
+      }))
+      expect(keepAlive.disconnect).toHaveBeenCalledTimes(2)
+      await reopen()
+      media.mockImplementationOnce(() => new Promise(() => {}))
+      totalAudioEnergy++
+      await sample(0.4)
+      expect(audioSender.track).toBe(mixedTrack)
+      totalAudioEnergy++
+      await sample(0.4)
+      expect(audioSender.track).toBe(secondMic)
+      expect(media).toHaveBeenLastCalledWith(expect.objectContaining({ recoveredReason: 'zero_uplink_energy' }))
+      await call.setShareAudio(true)
+      let finish!: () => void
+      audioSender.replaceTrack.mockImplementationOnce(track => new Promise<void>(resolve => {
+        finish = () => { audioSender.track = track; resolve() }
+      }))
+      const attaching = call.watchAudio(pcm)
+      await vi.advanceTimersByTimeAsync(0)
+      const disabling = call.setShareAudio(false)
+      const thirdMic = { ...secondMic, id: 'newest' }
+      const switching = call.microphone({ getAudioTracks: () => [thirdMic] } as unknown as MediaStream)
+      expect(audioSender.track).toBe(secondMic)
+      finish()
+      await Promise.all([attaching, disabling, switching])
+      expect(audioSender.track).toBe(thirdMic)
+      resume.mockRejectedValueOnce(new Error('resume failed'))
+      await expect(call.setShareAudio(true)).rejects.toThrow('resume failed')
+      expect(context.onstatechange).toBeNull()
+      expect(audioSender.track).toBe(thirdMic)
+      expect(call.sendsAudioViaRtc).toBe(true)
+      expect(videoSender.replaceTrack).toHaveBeenCalledExactlyOnceWith(screenTrack)
+      expect(screenTrack.stop).not.toHaveBeenCalled()
+      expect(events.close).not.toHaveBeenCalled()
+      expect(secondMic.stop).not.toHaveBeenCalled()
+    } finally {
+      call.close()
+      vi.useRealTimers()
+      if (oldMedia) Object.defineProperty(navigator, 'mediaDevices', oldMedia)
+      else Reflect.deleteProperty(navigator, 'mediaDevices')
+      vi.unstubAllGlobals()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('gates identical screen frames, constrains JPEG size and releases an in-flight camera on close', async () => {
+    vi.useFakeTimers()
+    const track = { stop: vi.fn() }
+    const pendingTrack = { stop: vi.fn() }
+    let pixel = 0
+    const pushLiveVideoFrameTap = vi.fn()
+    const media = vi.fn().mockResolvedValue({ model: 'gemini-4-live' })
+    vi.stubGlobal('workbench', { pushLiveVideoFrameTap, liveVideoSources: vi.fn(async () => []), liveVoiceMedia: media })
+    let resolveFeed!: (stream: MediaStream) => void
+    const feed = new Promise<MediaStream>(resolve => { resolveFeed = resolve })
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+      getDisplayMedia: vi.fn(async () => ({ getVideoTracks: () => [track], getTracks: () => [track] })),
+      getUserMedia: vi.fn(() => feed),
+    } })
+    const draw = vi.fn()
+    const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: draw, getImageData: () => ({ data: new Uint8ClampedArray([pixel,0,0,0]) }),
+    } as unknown as CanvasRenderingContext2D)
+    const jpeg = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,/9j/AA==')
+    const width = vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockReturnValue(1920)
+    const height = vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockReturnValue(1080)
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const call = new LiveVideoSession({ callId: 'g', provider: 'google', model: 'gemini-4-live', changed: vi.fn(), playback: vi.fn(), failed: vi.fn(), badge: vi.fn() })
+    try {
+      await call.select({ kind: 'browser', id: 'a', name: 'Board' })
+      await vi.advanceTimersByTimeAsync(1600)
+      expect(media).toHaveBeenCalledOnce()
+      expect(pushLiveVideoFrameTap).toHaveBeenCalledOnce()
+      expect(pushLiveVideoFrameTap).toHaveBeenCalledWith({ callId: 'g', tabAudioAvailable: false, frame: expect.objectContaining({
+        width: 1920, height: 1080, sourceKind: 'tab', data: '/9j/AA==',
+      }) })
+      expect(draw).toHaveBeenCalledWith(expect.anything(), 0, 0, 1024, 576)
+      pixel++
+      await vi.advanceTimersByTimeAsync(500)
+      expect(media).toHaveBeenCalledTimes(2)
+      const pending = call.select({ kind: 'camera', id: 'lab', name: 'Lab' })
+      await Promise.resolve()
+      call.close()
+      resolveFeed({ getTracks: () => [pendingTrack] } as unknown as MediaStream)
+      await pending
+      expect(track.stop).toHaveBeenCalledOnce()
+      expect(pushLiveVideoFrameTap).toHaveBeenLastCalledWith({ callId: 'g', frame: null })
+      expect(pendingTrack.stop).toHaveBeenCalledOnce()
+    } finally {
+      call.close()
+      for (const spy of [context,jpeg,width,height,play]) spy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('renders non-blocking docked card with dual-color breathing glow, transitions to cross-session Dynamic Island, and drains assistant hangup cleanly', async () => {
     let eventListener: ((event: LiveVoiceEventDto) => void) | null = null
     const startLiveVoiceCall = vi.fn().mockResolvedValue({
@@ -345,7 +1158,10 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
       outputSampleRate: 24_000,
     })
     const interruptLiveVoiceCall = vi.fn().mockResolvedValue({ ok: true })
-    const stopLiveVoiceCall = vi.fn().mockResolvedValue({ ok: true })
+    const stopLiveVoiceCall = vi.fn(async () => {
+      eventListener?.({ type: 'status', callId: 'live-ui-1', status: 'ended', endedAt: Date.now() })
+      return { ok: true }
+    })
     const sendLiveVoiceAudio = vi.fn()
     const endLiveVoiceAudioTurn = vi.fn()
     const loadMessagePage = vi.fn().mockResolvedValue({
@@ -357,6 +1173,8 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
 
     ;(window as unknown as { workbench: Record<string, unknown> }).workbench = {
       ...((window as unknown as { workbench?: Record<string, unknown> }).workbench ?? {}),
+      liveVideoSources: vi.fn().mockResolvedValue([{ kind: 'browser', id: 'tab', name: 'Board' }, { kind: 'window', id: 'window:1', name: 'Robot' }]),
+      liveVoiceMedia: vi.fn().mockResolvedValue({}),
       startLiveVoiceCall,
       interruptLiveVoiceCall,
       stopLiveVoiceCall,
@@ -380,6 +1198,7 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
           getAudioTracks: () => [mockTrack],
         }),
         enumerateDevices: vi.fn().mockResolvedValue([
+          { deviceId: 'lab', kind: 'videoinput', label: 'USB Camera' },
           { deviceId: 'mic-usb', kind: 'audioinput', label: 'Studio USB Mic' },
           { deviceId: 'spk-headphones', kind: 'audiooutput', label: 'Studio Headphones' },
         ]),
@@ -486,6 +1305,35 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
     expect(container.querySelector('.hbs-live-island')).toBeNull()
     expect(container.querySelector('[data-session-activity]')?.getAttribute('data-session-activity')).toBe('voice')
 
+    const camera = { stop: vi.fn() }
+    const canvas = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as CanvasRenderingContext2D)
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    try {
+      const toggle = container.querySelector<HTMLButtonElement>('.hbs-live-video button')!
+      expect(container.querySelector('.hbs-live-video-state')).toBeNull()
+      await act(async () => toggle.click())
+      const menu = container.querySelector('.hbs-live-video-options')!
+      expect(menu.textContent).toContain('USB Camera')
+      expect(menu.textContent).toContain('Board')
+      expect(menu.textContent).toContain('Robot')
+      vi.mocked(navigator.mediaDevices.getUserMedia).mockResolvedValueOnce({
+        getTracks: () => [camera], getVideoTracks: () => [camera],
+      } as unknown as MediaStream)
+      await act(async () => menu.querySelectorAll('button')[1]!.click())
+      expect(container.querySelector('.hbs-live-video-pip video')).toBeTruthy()
+      const status = container.querySelector<HTMLButtonElement>('[aria-label="画面预览"]')!
+      expect(status.getAttribute('aria-pressed')).toBe('true')
+      expect(status.dataset.hbsTooltip).toBe('隐藏画面预览')
+      expect(toggle.hasAttribute('aria-expanded')).toBe(false)
+      await act(async () => status.click())
+      expect(container.querySelector('.hbs-live-video-pip')).toBeNull()
+      const chevron = container.querySelector<HTMLButtonElement>('.hbs-live-video button[aria-label="选择画面源"]')!
+      await act(async () => chevron.click())
+      await act(async () => container.querySelector<HTMLButtonElement>('.hbs-live-video-options button')!.click())
+      expect(camera.stop).toHaveBeenCalledOnce()
+      expect(container.querySelector('.hbs-live-video-state')).toBeNull()
+    } finally { canvas.mockRestore(); play.mockRestore() }
+
     // Stream user & assistant transcripts; floor shifts from 'user' (cyan-blue) to 'assistant' (warm gold)
     await act(async () => {
       eventListener?.({
@@ -524,9 +1372,11 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
     const muteBtn = container.querySelector<HTMLButtonElement>('button[aria-label="麦克风静音"]')!
     const speakerBtn = container.querySelector<HTMLButtonElement>('button[aria-label="扬声器静音"]')!
     const deviceBtn = container.querySelector<HTMLButtonElement>('button[aria-label="音频设备"]')!
-    const interruptBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find(
-      (b) => b.textContent?.trim() === '打断',
-    )!
+    const interruptBtn = container.querySelector<HTMLButtonElement>('button[aria-label="打断播报"]')!
+    expect(interruptBtn.textContent).toBe('')
+    expect(interruptBtn.disabled).toBe(false)
+    expect(interruptBtn.dataset.hbsTooltip).toBe('打断播报')
+    expect(container.querySelector('.hbs-live-dock-actions button[title]')).toBeNull()
 
     await act(async () => {
       muteBtn.click()
@@ -1061,179 +1911,4 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
     container.remove()
   })
 
-  it.each(['hangup', 'failed continuation'])('records Web Audio output + mic mix, truncates barge-in spans, and saves recording on %s', async (termination) => {
-    let eventListener: ((event: LiveVoiceEventDto) => void) | null = null
-    const saveLiveVoiceRecording = vi.fn().mockResolvedValue({ ok: true, byteLength: 16 })
-    const startLiveVoiceCall = vi.fn().mockResolvedValue({
-      ok: true,
-      callId: 'live-rec-call-1',
-      provider: 'openai',
-      channelId: 'openai',
-      model: 'gpt-realtime-2.1',
-      voice: 'marin',
-      inputSampleRate: 24_000,
-      outputSampleRate: 24_000,
-      recordingScope: 'both',
-      recordingMode: 'persistent',
-    })
-    const stopLiveVoiceCall = vi.fn().mockResolvedValue(true)
-
-    let mockCtxNow = 0
-    const connectedMicToDest = vi.fn()
-    const connectedSourceToDest = vi.fn()
-    const fakeDestNode = { stream: { id: 'mixed-stream' }, disconnect: vi.fn() }
-
-    vi.stubGlobal(
-      'MediaRecorder',
-      class MockMediaRecorder {
-        static isTypeSupported = () => true
-        mimeType = 'audio/webm;codecs=opus'
-        state: 'inactive' | 'recording' = 'inactive'
-        ondataavailable: ((ev: { data: Blob }) => void) | null = null
-        onstop: (() => void) | null = null
-        onerror: (() => void) | null = null
-        start = vi.fn(() => {
-          this.state = 'recording'
-        })
-        stop = vi.fn(() => {
-          this.state = 'inactive'
-          this.ondataavailable?.({ data: new Blob(['recorded-opus-bytes'], { type: this.mimeType }) })
-          this.onstop?.()
-        })
-      },
-    )
-
-    vi.stubGlobal(
-      'AudioContext',
-      class MockRecAudioContext {
-        state = 'running'
-        sampleRate = 48_000
-        get currentTime() {
-          return mockCtxNow
-        }
-        destination = {}
-        resume = vi.fn().mockResolvedValue(undefined)
-        close = vi.fn().mockResolvedValue(undefined)
-        createGain = vi.fn(() => ({
-          gain: { value: 1 },
-          connect: vi.fn(),
-          disconnect: vi.fn(),
-        }))
-        createMediaStreamDestination = vi.fn(() => fakeDestNode)
-        createMediaStreamSource = vi.fn(() => ({
-          connect: (target: unknown) => {
-            if (target === fakeDestNode) connectedMicToDest()
-          },
-          disconnect: vi.fn(),
-        }))
-        createScriptProcessor = vi.fn(() => ({
-          onaudioprocess: null as unknown,
-          connect: vi.fn(),
-          disconnect: vi.fn(),
-        }))
-        createBuffer(_ch: number, length: number, rate: number) {
-          return {
-            duration: length / rate,
-            getChannelData: () => new Float32Array(length),
-          }
-        }
-        createBufferSource() {
-          return {
-            buffer: null as unknown,
-            onended: null as (() => void) | null,
-            connect: (target: unknown) => {
-              if (target === fakeDestNode) connectedSourceToDest()
-            },
-            disconnect: vi.fn(),
-            start: vi.fn(),
-            stop: vi.fn(),
-          }
-        }
-      },
-    )
-
-    Object.defineProperty(navigator, 'mediaDevices', {
-      configurable: true,
-      value: {
-        getUserMedia: vi.fn().mockResolvedValue({
-          getTracks: () => [{ enabled: true, stop: vi.fn() }],
-          getAudioTracks: () => [{ enabled: true, stop: vi.fn() }],
-        }),
-        enumerateDevices: vi.fn().mockResolvedValue([]),
-      },
-    })
-
-    ;(window as unknown as { workbench: Record<string, unknown> }).workbench = {
-      startLiveVoiceCall,
-      stopLiveVoiceCall,
-      saveLiveVoiceRecording,
-      onLiveVoiceEvent: (cb: (ev: LiveVoiceEventDto) => void) => {
-        eventListener = cb
-        return () => {
-          eventListener = null
-        }
-      },
-    }
-
-    await act(async () => {
-      await startGlobalLiveVoiceCall({ sessionId: 'sess-rec-1' })
-    })
-    expect(connectedMicToDest).toHaveBeenCalledTimes(1)
-
-    const oneSecSamples = new Float32Array(24_000).fill(0.25)
-    const pcm1s = encodeFloat32ToBase64Pcm16(oneSecSamples)
-
-    // Schedule 2s of AI audio starting around t=0.5s, then barge-in at t=1.2s -> span truncates to 1200ms!
-    mockCtxNow = 0.5
-    await act(async () => {
-      eventListener?.({ type: 'audio_out', callId: 'live-rec-call-1', pcmBase64: pcm1s, sampleRate: 24_000 })
-      eventListener?.({ type: 'audio_out', callId: 'live-rec-call-1', pcmBase64: pcm1s, sampleRate: 24_000 })
-    })
-    expect(connectedSourceToDest).toHaveBeenCalledTimes(2)
-
-    mockCtxNow = 1.2
-    await act(async () => {
-      eventListener?.({ type: 'interrupted', callId: 'live-rec-call-1' })
-      eventListener?.({
-        type: 'turn_persisted',
-        callId: 'live-rec-call-1',
-        sessionId: 'sess-rec-1',
-        turnIndex: 0,
-        userText: '先停一下',
-        assistantText: '好的，我先说到这——',
-      })
-    })
-
-    mockCtxNow = 1.8
-    await act(async () => {
-      if (termination === 'hangup') await resetGlobalLiveVoiceForTesting()
-      else {
-        eventListener?.({ type: 'status', status: 'error', callId: 'live-rec-call-1', endedAt: Date.now(), detail: '续接失败' })
-        await vi.waitFor(() => expect(saveLiveVoiceRecording).toHaveBeenCalled())
-        expect(stopLiveVoiceCall).not.toHaveBeenCalled()
-      }
-    })
-
-    expect(saveLiveVoiceRecording).toHaveBeenCalledTimes(1)
-    const savedPayload = saveLiveVoiceRecording.mock.calls[0]?.[0] as {
-      sessionId: string
-      callId: string
-      recordingScope: string
-      mode: string
-      spans: Array<{ role: string; turnIndex: number; startMs: number; endMs: number; peaks?: number[] }>
-    }
-    expect(savedPayload.sessionId).toBe('sess-rec-1')
-    expect(savedPayload.callId).toBe('live-rec-call-1')
-    expect(savedPayload.recordingScope).toBe('both')
-    expect(savedPayload.mode).toBe('persistent')
-    expect(savedPayload.spans).toEqual([
-      expect.objectContaining({
-        role: 'assistant',
-        turnIndex: 0,
-        startMs: 510,
-        endMs: 1200,
-      }),
-    ])
-    expect(savedPayload.spans[0]?.peaks?.length).toBeGreaterThan(0)
-  })
 })

@@ -31,6 +31,7 @@ import {
   persistedMessage,
   persistedSession,
   requireSession,
+  scriptedModel,
   text,
   textModel,
 } from './support/harnessTestHelpers.js'
@@ -455,6 +456,164 @@ describe('Harness Core automatic compaction planning, rolling, and fallbacks', (
     expect(eventTypes(disabledEvents)).not.toContain('context_compacted')
     expect(disabledEvents.at(-1)).toMatchObject({ type: 'turn_completed' })
     expect(disabledFake.requests).toHaveLength(1)
+  })
+
+  it('updates the measured input on each sample and budgets only appended visible messages over 60 screenshots', async () => {
+    const measurements: unknown[] = []
+    const estimatedLengths: number[] = []
+    const planning: HarnessInputTokenEstimator = {
+      estimateInputTokens({ messages }) {
+        estimatedLengths.push(messages.length)
+        return 100 + messages.reduce((sum, message) =>
+          sum + 10 + (message.content.some(part => part.type === 'image') ? 50 : 0), 0)
+      },
+      estimateTextTokens: value => value.length,
+    }
+    const steps = Array.from({ length: 60 }, (_, index) => 200 + index * 30)
+    const fixture = scriptedModel([
+      ...steps.map((inputTokens, index): HarnessModelEvent[] => [
+        { type: 'usage', final: false, usage: { inputTokens: 10_000 } },
+        { type: 'tool_call', call: { id: `observe-${index}`, name: 'observe', arguments: {}, argumentsJson: '{}' } },
+        { type: 'usage', final: true, usage: index % 2 === 0
+          ? { inputTokens, outputTokens: 81, totalTokens: inputTokens + 81, cachedInputTokens: 80, reasoningOutputTokens: 71 }
+          : { inputTokensScope: 'billing', requestInputTokens: inputTokens, inputTokens: 30_000 } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ]),
+      [{ type: 'text_delta', delta: 'finished' }, { type: 'done' }],
+    ])
+    const core = createApproxHarnessCore({
+      model: fixture.model,
+      runtimeServices: runtimeServices(),
+      planningInputTokenEstimator: planning,
+      compactor: { compact: async () => ({ summary: [text('unnecessary')] }) },
+      tools: [{
+        name: 'observe', inputSchema: { type: 'object', properties: {} },
+        execute({ contextWindow }) {
+          measurements.push(contextWindow!.read().estimated_input_tokens)
+          return { status: 'completed', content: [
+            { type: 'image', source: { type: 'base64', mediaType: 'image/png', data: 'AQ==' } },
+          ] }
+        },
+      }],
+    })
+    const events = await collectEvents(core.runTurn({
+      sessionId: 'many-observations', message: [text('observe')], systemPrompt: 'Plan.',
+      modelId: 'visual', inputCapacityTokens: 3_000,
+      autoCompactTriggerTokens: steps.at(-1)! + 71, initialInputTokenEstimate: 201,
+      lifecycle: { projectContext: () => [{ content: [text('stable')] }] },
+    }))
+    expect(events.at(-1)?.type).toBe('turn_completed')
+    expect(measurements).toEqual(steps.map(tokens => tokens + 10))
+    expect(eventTypes(events)).not.toContain('context_compacted')
+    expect(estimatedLengths).toContain(2)
+    expect(Math.max(...estimatedLengths)).toBe(2)
+    expect(fixture.requests.at(-1)?.messages).toHaveLength(121)
+  })
+
+  it('triggers exactly at the measured input plus the new tool pair even when local estimates are low', async () => {
+    const sessionId = 'measured-threshold'
+    const storage = await seedStorage(sessionId, [
+      persistedMessage('m1', 'user', 'previous'), persistedMessage('m2', 'assistant', 'prior'),
+    ])
+    const fixture = scriptedModel([
+      [
+        { type: 'tool_call', call: { id: 'step', name: 'observe', arguments: {}, argumentsJson: '{}' } },
+        { type: 'usage', final: true, usage: { inputTokens: 180 } },
+        { type: 'done', finishReason: 'tool_calls' },
+      ],
+      [{ type: 'text_delta', delta: 'finished' }, { type: 'done' }],
+    ])
+    const core = createApproxHarnessCore({
+      model: fixture.model, storage, config: compactConfig(), runtimeServices: runtimeServices(),
+      planningInputTokenEstimator: { estimateInputTokens: ({ messages }) => 5 + messages.length * 10, estimateTextTokens: s => s.length },
+      compactor: { compact: async () => ({ summary: [text('short')] }) },
+      tools: [{ name: 'observe', inputSchema: { type: 'object', properties: {} },
+        execute: () => ({ status: 'completed', content: [text('image')] }) }],
+    })
+    const events = await collectEvents(core.runTurn({
+      sessionId, message: [text('continue')], inputCapacityTokens: 300, autoCompactTriggerTokens: 200,
+    }))
+    expect(events.at(-1)?.type).toBe('turn_completed')
+    expect(events.filter(event => event.type === 'context_compacted')).toMatchObject([
+      { checkpoint: { estimatedTokensBefore: 55 } },
+    ])
+  })
+
+  it.each(['missing', 'provisional', 'billing', 'zero', 'activity', 'steering', 'retry'] as const)(
+    'falls back to a local projection after %s rather than carrying an earlier measurement',
+    async (reason) => {
+      const observed: unknown[] = []
+      const tool = (id: string): HarnessModelEvent => ({
+        type: 'tool_call', call: { id, name: 'inspect', arguments: {}, argumentsJson: '{}' },
+      })
+      const usage: HarnessModelEvent = { type: 'usage', final: true, usage: { inputTokens: 500 } }
+      const sample: HarnessModelEvent[] = []
+      if (reason === 'provisional') sample.push({ ...usage, final: false })
+      if (reason === 'billing') sample.push({ ...usage, usage: { inputTokensScope: 'billing', inputTokens: 600 } })
+      if (reason === 'zero') sample.push({ ...usage, usage: { inputTokens: 0 } })
+      if (reason === 'activity') sample.push(usage, { type: 'provider_activity', activity: {
+        id: 'remote', provider: 'test', tool: 'search', protocol: 'test', status: 'completed', declared: true,
+      } })
+      if (reason === 'steering') sample.push({ type: 'steering', status: 'accepted',
+        inputs: [{ id: 'live', message: [text('continue')] }] }, usage)
+      const scripts: HarnessModelEvent[][] = [[usage, tool('one'), { type: 'done' }]]
+      if (reason === 'retry') scripts.push([usage, { type: 'error', message: 'retry', retryable: true }])
+      scripts.push([...sample, tool('two'), { type: 'done' }], [{ type: 'text_delta', delta: 'done' }, { type: 'done' }])
+      const { model } = scriptedModel(scripts)
+      const core = createApproxHarnessCore({
+        model, runtimeServices: runtimeServices(), config: { retry: { maxAttempts: 2 } },
+        planningInputTokenEstimator: { estimateInputTokens: ({ messages }) => 5 + 10 * messages.length, estimateTextTokens: s => s.length },
+        tools: [{
+          name: 'inspect', inputSchema: { type: 'object', properties: {} },
+          execute({ contextWindow }) {
+            observed.push(contextWindow!.read().estimated_input_tokens)
+            return { status: 'completed', content: [text('ok')] }
+          },
+        }],
+      })
+      const events = await collectEvents(core.runTurn({
+        sessionId: `invalidate-${reason}`, message: [text('go')], automaticTokenCompaction: false,
+      }))
+      expect(events.at(-1)?.type).toBe('turn_completed')
+      expect(observed).toEqual([510, 45])
+    },
+  )
+
+  it.each(['tool', 'context', 'user'] as const)('discards pressure from a changed %s before the next automatic check', async change => {
+    let changed = false
+    const { model } = scriptedModel([
+      [
+        { type: 'usage', final: true, usage: { inputTokens: 500 } },
+        { type: 'tool_call', call: { id: 'inspect', name: 'inspect', arguments: {}, argumentsJson: '{}' } },
+        { type: 'done' },
+      ],
+      [{ type: 'text_delta', delta: 'answer' }, { type: 'done' }],
+    ])
+    const sessionId = `pressure-${change}`
+    const storage = await seedStorage(sessionId, [
+      persistedMessage('m1', 'user', 'previous'), persistedMessage('m2', 'assistant', 'prior'),
+    ])
+    let compactions = 0
+    const core = createApproxHarnessCore({
+      model, storage, runtimeServices: runtimeServices(), config: compactConfig(),
+      planningInputTokenEstimator: messageCountEstimator(10),
+      compactor: { async compact() { compactions++; return { summary: [text('unexpected')] } } },
+      tools: [{
+        name: 'inspect', inputSchema: { type: 'object', properties: {} },
+        isAvailable: () => !(changed && change === 'tool'),
+        execute() {
+          changed = true
+          return { status: 'completed', content: [text('ok')] }
+        },
+      }],
+    })
+    const events = await collectEvents(core.runTurn({
+      sessionId, message: [text('go')], inputCapacityTokens: 300, autoCompactTriggerTokens: 200,
+      lifecycle: { projectContext: () => [{ content: [text(changed && change === 'context' ? 'second' : 'first')] }] },
+      receiveSteering: () => changed && change === 'user' ? [{ id: 'steer', message: [text('update')] }] : [],
+    }))
+    expect(events.at(-1)?.type).toBe('turn_completed')
+    expect(compactions).toBe(0)
   })
 
   it('retains a token-bounded recent suffix without splitting a tool call and its result', async () => {

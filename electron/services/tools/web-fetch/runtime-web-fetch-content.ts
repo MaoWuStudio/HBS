@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { defaultTreeAdapter, html, parse, serialize, serializeOuter, type DefaultTreeAdapterTypes } from 'parse5'
 import TurndownService from 'turndown'
-import { strikethrough, tables, taskListItems } from 'turndown-plugin-gfm'
 import { readSimpleSvgSymbol } from './runtime-web-fetch-svg'
 
 type HtmlNode = DefaultTreeAdapterTypes.Node
@@ -446,6 +445,44 @@ function plainArticleMarkdown(container: HtmlElement, converter: TurndownService
   return blocks.join('\n\n')
 }
 
+function columnMarker(cell: Element): string {
+  switch (cell.getAttribute('align')?.toLowerCase()) {
+    case 'left': return ':--'
+    case 'center': return ':-:'
+    case 'right': return '--:'
+    default: return '---'
+  }
+}
+
+function webMarkdownConverter(): TurndownService {
+  // Leave code fences to Turndown so embedded backticks cannot close them early.
+  const converter = new TurndownService({ headingStyle: 'atx', bulletListMarker: '-', codeBlockStyle: 'fenced' })
+  converter.addRule('webDeletion', {
+    filter: node => node.nodeName === 'DEL' || node.nodeName === 'S' || node.nodeName === 'STRIKE',
+    replacement: content => '~' + content + '~',
+  })
+  converter.addRule('webTask', {
+    filter: node => node.nodeName === 'INPUT' && node.parentNode?.nodeName === 'LI'
+      && node.getAttribute('type')?.toLowerCase() === 'checkbox',
+    replacement: (_, node) => node.hasAttribute('checked') ? '[x] ' : '[ ] ',
+  })
+  // prepareTable supplies a thead even for data-only tables. Keep the sections
+  // adjacent so Turndown's default block spacing cannot split a single table.
+  converter.addRule('webTable', { filter: 'table', replacement: content => '\n\n' + content.trim() + '\n\n' })
+  converter.addRule('webTableSection', { filter: ['thead', 'tbody', 'tfoot'], replacement: content => content })
+  converter.addRule('webTableRow', {
+    filter: 'tr',
+    replacement: (content, node) => {
+      const row = content.trim() + '\n'
+      if (node.parentNode?.nodeName !== 'THEAD') return row
+      return row + '| ' + Array.from(node.children, columnMarker).join(' | ') + ' |\n'
+    },
+  })
+  converter.addRule('webTableCell', { filter: ['th', 'td'], replacement: (content, node) =>
+    (node.previousElementSibling ? ' ' : '| ') + content.trim().replace(/\|/g, '\\|').replace(/[ \t]*\n+/g, '<br>') + ' |' })
+  return converter
+}
+
 function renderHtml(roots: readonly HtmlNode[], ids: ReadonlyMap<string, HtmlElement>, url: string, scripted: boolean) {
   // Normalize source semantics before Markdown conversion. Both paths operate on inert HTML.
   const container = defaultTreeAdapter.createElement('div', html.NS.HTML, [])
@@ -571,13 +608,7 @@ function renderHtml(roots: readonly HtmlNode[], ids: ReadonlyMap<string, HtmlEle
     } catch { /* Keep the label of malformed or unsupported links. */ }
     node.attrs = node.attrs.filter(item => item !== href)
   }
-  const converter = new TurndownService({ headingStyle: 'atx', bulletListMarker: '-', codeBlockStyle: 'fenced' })
-  // Keep Turndown's fence sizing: the plugin's optional highlight-wrapper rule
-  // uses a fixed fence that can close early when code itself contains backticks.
-  converter.use([tables, strikethrough, taskListItems])
-  // The GFM plugin does not escape cell pipes or contain multiline cell output.
-  converter.addRule('webTableCell', { filter: ['th', 'td'], replacement: (content, node) =>
-    (node.previousSibling ? ' ' : '| ') + content.trim().replace(/\|/g, '\\|').replace(/[ \t]*\n+/g, '<br>') + ' |' })
+  const converter = webMarkdownConverter()
   const text = plainArticleMarkdown(container, converter) ?? converter.turndown(serializeOuter(container))
   if (scripted && /^(?:loading|please wait|加载中|正在加载|请稍候)[.。…\s]*$/iu.test(plainText(container).trim())) recoverySignals.add('loading_shell')
   return { text, unlabeledGraphics, layoutDependent,

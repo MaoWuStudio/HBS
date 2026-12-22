@@ -5,16 +5,31 @@
 ; installation, use the product filename under the Windows user programs folder.
 !define /redef APP_FILENAME "${PRODUCT_FILENAME}"
 
-; Interactive setup runs before electron-builder acquires its installer mutex.
-; The shell launches this same package with /S, keeping electron-builder as the
-; only writer of application files, uninstall metadata and shortcuts.
+; NSIS still owns registration and shortcuts. Only the permanent launcher is
+; installed at the root. The archive is embedded once, in hbsExtract.
+!define APP_BUILD_DIR "${PROJECT_DIR}\build\installer\launcher"
 !undef allowToChangeInstallationDirectory
 !include "getProcessInfo.nsh"
 Var pid
 Var hbsTicket
+Var hbsSlot
+Var hbsRoot
+Var hbsStage
 
 !macro hbsEnv NAME VALUE
   System::Call 'kernel32::SetEnvironmentVariableW(w "HBS_SETUP_${NAME}", w "${VALUE}")'
+!macroend
+
+!macro hbsWorker ARGS
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\HbsUpdate.exe" ${ARGS}' $0
+  ${If} ${Errors}
+    SetErrorLevel 2
+    Quit
+  ${ElseIf} $0 != 0
+    SetErrorLevel $0
+    Quit
+  ${EndIf}
 !macroend
 
 !macro preInit
@@ -59,6 +74,12 @@ Var hbsTicket
 !macro customInit
   StrCpy $hasPerMachineInstallation "0"
   !insertmacro setInstallModePerUser
+  ReadEnvStr $hbsStage HBS_SETUP_STAGE
+  ${If} $hbsStage != ""
+    ; The intentionally invalid target stops older packages from performing
+    ; a foreground install when a new client asks only for extraction.
+    !insertmacro hbsEnv TICKET ""
+  ${EndIf}
   ReadEnvStr $hbsTicket HBS_SETUP_TICKET
   ${If} $hbsTicket != ""
     ClearErrors
@@ -80,11 +101,29 @@ Var hbsTicket
     SetErrorLevel $0
     Quit
   ${EndIf}
+  ${If} ${isUpdated}
+    ; A stale registration must never turn a background update into a
+    ; fresh installation or invoke an old recursive uninstaller.
+    ${If} $perUserInstallationFolder != $INSTDIR
+    ${OrIfNot} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    ${OrIfNot} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
+      SetErrorLevel 123
+      Quit
+    ${EndIf}
+  ${EndIf}
+  ${If} $hbsStage != ""
+    Call hbsExtract
+    ; No shutdown check, registration, cache promotion or pointer switch here.
+    SetErrorLevel 0
+    Quit
+  ${EndIf}
 !macroend
 
 !macro customCheckAppRunning
-  ${If} $hbsTicket == ""
-    ; Preserve the updater's normal shutdown and retry protocol.
+  ${If} ${isUpdated}
+    ; Legacy clients invoke the installer from their final quit hook. An open
+    ; executable will prevent replacement without terminating another process.
+  ${ElseIf} $hbsTicket == ""
     !insertmacro IS_POWERSHELL_AVAILABLE
     !insertmacro _CHECK_APP_RUNNING
   ${Else}
@@ -94,6 +133,30 @@ Var hbsTicket
       SetErrorLevel 32
       Quit
     ${EndIf}
+  ${EndIf}
+  Call hbsExtract
+  !insertmacro hbsWorker "install $hbsSlot"
+  StrCpy $0 0
+  ${If} $perUserInstallationFolder == $INSTDIR
+  ${AndIf} ${FileExists} "$INSTDIR\${UNINSTALL_FILENAME}"
+    StrCpy $0 1
+  ${EndIf}
+  ${If} $0 == 1
+  ${OrIf} ${isUpdated}
+    ; Includes 1.0.x clients calling the installer with --updated. Keep the
+    ; shell registration and return before uninstallOldVersion.
+    !insertmacro hbsSignal finishing
+    ${IfNot} ${isUpdated}
+    ${AndIfNot} ${isNoDesktopShortcut}
+      CreateShortCut "$newDesktopLink" "$appExe" "" "$appExe" 0 "" "" "${APP_DESCRIPTION}"
+      WinShell::SetLnkAUMI "$newDesktopLink" "${APP_ID}"
+    ${EndIf}
+    !insertmacro hbsSignal complete
+    ${If} ${isForceRun}
+      ${StdUtils.ExecShellAsUser} $0 "$appExe" "open" "--updated"
+    ${EndIf}
+    SetErrorLevel 0
+    Quit
   ${EndIf}
 !macroend
 
@@ -112,6 +175,38 @@ Var hbsTicket
 !macroend
 
 !macro customHeader
+  Function hbsExtract
+    File "/oname=$PLUGINSDIR\HbsUpdate.exe" "${APP_BUILD_DIR}\${APP_EXECUTABLE_FILENAME}"
+    File "/oname=$PLUGINSDIR\payload.sha256" "${PROJECT_DIR}\build\installer\payload.sha256"
+    !insertmacro hbsEnv GUID "${APP_GUID}"
+    !insertmacro hbsWorker "prepare"
+    ReadINIStr $hbsSlot "$PLUGINSDIR\stage.ini" "update" "id"
+    ${If} $hbsSlot == ""
+      SetErrorLevel 123
+      Quit
+    ${EndIf}
+    StrCpy $hbsRoot $INSTDIR
+    StrCpy $INSTDIR "$hbsRoot\versions\$hbsSlot"
+    ClearErrors
+    SetOutPath "$INSTDIR"
+    ${If} ${Errors}
+      SetErrorLevel 5
+      Quit
+    ${EndIf}
+    SetCompress off
+    File "/oname=$PLUGINSDIR\app-64.7z" "${APP_64}"
+    !ifdef COMPRESS
+      SetCompress "${COMPRESS}"
+    !endif
+    Nsis7z::Extract "$PLUGINSDIR\app-64.7z"
+    !ifmacrodef customFiles_x64
+      !insertmacro customFiles_x64
+    !endif
+    StrCpy $INSTDIR $hbsRoot
+    SetOutPath "$INSTDIR"
+    !insertmacro hbsWorker "seal $hbsSlot"
+  FunctionEnd
+
   ; The stock directory page is gone. Restore the build flag for
   ; setIsTryToKeepShortcuts so a manual reinstall honors the checkbox.
   !define allowToChangeInstallationDirectory

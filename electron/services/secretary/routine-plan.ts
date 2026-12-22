@@ -9,7 +9,7 @@ import type { SecretaryStore } from './secretary-store'
 
 export const githubEvents: HbsGithubActivity[] = ['pulls','issues','comments','reviews','inline']
 const observationTools = {
-  web:['web_fetch','web_search','browser'], files:['file_read','glob_files','search_files','view_image','media_read'],
+  web:['web_fetch','web_search','browser'], files:['file_read','glob_files','search_files','view_image','media_read','extract_keyframes'],
   screen:['observe','inspect_visual'], history:['secretary_history'], github:['secretary_github'],
   email:['secretary_email'], calendar:['secretary_calendar'], drive:['secretary_drive'],
 } satisfies Record<NonNullable<HbsRoutinePlan['observation']>,string[]>

@@ -11,6 +11,8 @@ import type { AppConfig } from '../../config/config-store'
 import type { ProviderImageSidecar } from '../../providers/assets/provider-image-sidecar'
 import { encodeFixture, fixtureMetadata } from '../../providers/assets/test-support/image-fixtures.mts'
 import * as credentialPool from '../../providers/auth/provider-credential-pool-service'
+import { ProviderModelCatalogService, installProviderModelCatalogService } from '../../providers/catalog/provider-model-catalog'
+import { buildProviderModelSources } from '../../providers/catalog/provider-model-catalog-sources'
 import { readSessionRateLimits } from '../../providers/usage/provider-rate-observations'
 import { releaseMainWorkspaceToolExecutionContext } from '../../sandbox/execution-context/tool-execution-context'
 import {
@@ -20,6 +22,7 @@ import {
 import type { WorkspaceFilesystemAuthorityPort } from '../../workspace/files/workspace-filesystem-authority-port'
 import {
   isOpenAIAutoImageRoutingActive,
+  resolveImageRoute,
   runRuntimeImageGeneration,
 } from './runtime-image-generation-service'
 
@@ -127,6 +130,33 @@ describe('runRuntimeImageGeneration', () => {
     expect(configSnapshot.imageGenerationSettings?.execution).toBe('auto')
   })
 
+  it('uses different releases of the same line for generation and editing, including the wire request', async ({ onTestFinished }) => {
+    const older = 'gpt-image-2.6-flare', newer = 'new-painter'
+    const configSnapshot = baseConfig({ openai: { apiKey: 'fixture', modelPolicy: { selection: { preset: 'current' } } } })
+    const catalog = new ProviderModelCatalogService({
+      fetchModels: async () => [older, newer].map((id, index) => ({
+        id, provider: 'openai', displayName: id, supportsThinking: false,
+        productLine: 'illustration', modelVersion: String(index + 1),
+        declaredOperations: { image: true, 'image-edit': id === older },
+      })),
+    })
+    onTestFinished(installProviderModelCatalogService(catalog))
+    await catalog.read('openai', buildProviderModelSources('openai', configSnapshot.providers.openai!), { force: true })
+    expect(resolveImageRoute(configSnapshot)).toMatchObject({ provider: 'openai', model: newer, reason: undefined })
+    expect(resolveImageRoute(configSnapshot, true)).toMatchObject({ provider: 'openai', model: older, reason: undefined })
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ data: [{ b64_json: pngBytes.toString('base64') }] }))
+    const args = { prompt: 'blue', sourceImages: ['reference.png'], outputPath: 'out/edit.png' }
+    const unsupported = await runImage({ ...args, model: newer, provider: 'openai' }, { configSnapshot, fetchImpl })
+    expect(unsupported).toMatchObject({ status: 'blocked', reasonCode: 'unsupported_capability' })
+    expect(fetchImpl).not.toHaveBeenCalled()
+    const result = await runImage(args, { configSnapshot, fetchImpl })
+    expect(result.status).toBe('completed')
+    expect(fetchImpl).toHaveBeenCalledOnce()
+    const [url, init] = fetchImpl.mock.calls[0]!
+    expect(String(url)).toContain('/images/edits')
+    expect((init?.body as FormData).get('model')).toBe(older)
+  })
+
   it('edits a reference on a keyless loopback compatible channel', async () => {
     const fetchImpl = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
       expect(String(url)).toBe('http://localhost:8200/v1/images/edits')
@@ -156,6 +186,21 @@ describe('runRuntimeImageGeneration', () => {
     )
     expect(fetchImpl).not.toHaveBeenCalled()
     expect(result).toMatchObject({ status: 'failed', retryAt, data: { retryAt } })
+  })
+
+  it('routes Muse Image 2 directly to Images for generation and reference edits', async () => {
+    const configSnapshot = baseConfig({ meta_muse: { apiKey: 'test' } })
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async () =>
+      Response.json({ data: [{ b64_json: pngBytes.toString('base64') }] }))
+    for (const edit of [false, true]) {
+      const result = await runImage({ prompt: '清晨', ...(edit ? { channelId: 'meta_muse' } : { provider: 'meta_muse' }), outputFormat: 'png',
+        ...(edit && { sourceImages: ['reference.png'] }), outputPath: 'out/meta-' + String(edit) + '.png' }, { configSnapshot, fetchImpl })
+      expect(result).toMatchObject({ status: 'completed' })
+      const [url, init] = fetchImpl.mock.calls.at(-1)!
+      expect(url).toBe('https://api.meta.ai/v1/images/' + (edit ? 'edits' : 'generations'))
+      expect(JSON.parse(String(init?.body))).toEqual({ model: 'muse-image-2.0', prompt: '清晨', n: 1, output_format: 'png',
+        ...(edit && { images: [{ image_url: 'data:image/png;base64,' + pngBytes.toString('base64') }] }) })
+    }
   })
 
   it('calls OpenAI /v1/images/generations as JSON, supports xhigh quality and svg/png delivery, and only emits raster sidecar on raster formats', async () => {

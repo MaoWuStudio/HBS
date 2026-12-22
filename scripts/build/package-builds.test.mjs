@@ -320,6 +320,55 @@ describe('startup tool catalog bundle', () => {
   })
 })
 
+describe('Electron development startup', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+    electronOptions.length = 0
+  })
+
+  function devEntries(platform) {
+    vi.stubEnv('HBS_RENDERER_ONLY_BUILD', '0')
+    vi.stubGlobal('process', Object.create(process, {
+      platform: { value: platform },
+      electronApp: { value: undefined, writable: true },
+    }))
+    viteConfig({ command: 'serve', mode: 'development' })
+    return electronOptions.at(-1)
+  }
+
+  it('keeps the Windows sandbox regardless of which entry finishes the initial build last', async () => {
+    const entries = devEntries('win32')
+    for (const entry of entries) {
+      const startup = vi.fn()
+      const reload = vi.fn()
+      await entry.onstart({ startup, reload })
+      expect(startup).toHaveBeenCalledExactlyOnceWith(['.'])
+      expect(reload).not.toHaveBeenCalled()
+    }
+  })
+
+  it('restarts Main, reloads preload and leaves worker-only rebuilds alone on Windows', async () => {
+    const entries = devEntries('win32')
+    process.electronApp = {}
+    const startup = vi.fn()
+    const reload = vi.fn()
+    await entries.find(({ entry }) => entry.main).onstart({ startup, reload })
+    await entries.find(({ entry }) => entry.preload).onstart({ startup, reload })
+    await entries.find(({ entry }) => entry['session-state-worker']).onstart({ startup, reload })
+    expect(startup).toHaveBeenCalledExactlyOnceWith(['.'])
+    expect(reload).toHaveBeenCalledOnce()
+  })
+
+  it.each(['linux', 'darwin'])('preserves plugin startup defaults on %s', async (platform) => {
+    const entries = devEntries(platform)
+    expect(entries.find(({ entry }) => entry.main).onstart).toBeUndefined()
+    const reload = vi.fn()
+    await entries.find(({ entry }) => entry.preload).onstart({ reload })
+    expect(reload).toHaveBeenCalledOnce()
+  })
+})
+
 describe('Vite configuration loading', () => {
   const probe = `
     const { loadConfigFromFile } = await import('vite')

@@ -8,6 +8,7 @@ import { subscribeSecretaryIM } from '../../services/secretary/secretary-im'
 import { randomUUID } from 'node:crypto'
 import { app, dialog, Notification, type BrowserWindow } from 'electron'
 import { EXTENSION_CHANNELS, type SecretaryHostEvent } from '@shared/extensions/extensionContracts'
+import { WORKBENCH_NOTIFICATION_OPEN_CHANNEL } from '@shared/contracts/workbenchNotifications'
 import { SecretaryDesktopCallWindow } from '../../main/secretary-desktop-call'
 import { readDesktopCall } from '@shared/secretary/secretaryDesktopCall'
 import { loadConfig, loadLocalePreference } from '../../services/config/config-store'
@@ -18,14 +19,15 @@ import { SecretaryLineOccupiedError, recordSecretaryInvitation, secretaryLineBus
 import { IncomingCallService } from '../../services/secretary/incoming-call-service'
 import { liveVoiceSessionManager } from '../../services/voice/live-voice-session-service'
 import { subscribeWorkbenchAttention, onWorkbenchDecisionSettled } from '../../services/notifications/workbench-notification-events'
-import { shareWithSecretary, secretaryConversationModels, secretaryExtensionRequest, secretaryDecision, bindSecretaryCalls, chiefSession, missedSecretaryCall, secretaryRequest, secretaryStore, subscribeSecretary, settleSecretaryInvitation } from '../../services/secretary/secretary-runtime'
+import { shareWithSecretary, secretaryConversationModels, secretaryExtensionRequest, secretaryDecision, bindSecretaryCalls, chiefSession, missedSecretaryCall, secretaryRequest, secretaryStore, subscribeSecretary, subscribeSecretaryBrowserPane, settleSecretaryInvitation } from '../../services/secretary/secretary-runtime'
 import { record, required } from '../../services/secretary/secretary-store'
 
 export function installSecretaryHandler(window: () => BrowserWindow | null, trayChanged?: () => void) {
+  const activeNotifications = new Set<Notification>()
   const send = (event: SecretaryHostEvent) => window()?.webContents.send(EXTENSION_CHANNELS.secretaryEvent, event)
   const desktop = new SecretaryDesktopCallWindow((id,action)=>{
     const win=window()
-    if(action==='settings'||action==='reply'){win?.show();win?.focus()}
+    if(action==='settings'||action==='reply'||action==='video'){win?.show();win?.focus()}
     send({type:'desktop-action',id,action})
   })
   let mirror: {id:string;state:ReturnType<typeof readDesktopCall>} | undefined
@@ -73,7 +75,24 @@ export function installSecretaryHandler(window: () => BrowserWindow | null, tray
     message(invitation) {
       recordSecretaryInvitation(invitation.sessionId,invitation.id,invitation.state === 'declined'?'declined':'missed',[invitation.reason,invitation.openingMessage].join('\n'),invitation.startedAt)
       void missedSecretaryCall(invitation.reason, invitation.openingMessage, invitation.id).catch(error => console.error('[Secretary] Voicemail:', error))
-      if (prefs().system && Notification.isSupported()) new Notification({ title: invitation.name + ' · 未接来电', body: invitation.reason, silent: true }).show()
+      if (prefs().system && Notification.isSupported()) {
+        const reason = invitation.reason.trim()
+        const extra = invitation.openingMessage.trim()
+        const body = extra && extra !== reason ? `${reason} — ${extra}` : reason
+        const notice = new Notification({ title: `${invitation.name} · 未接来电`, body, silent: true })
+        activeNotifications.add(notice)
+        notice.on('click', () => {
+          const host = window()
+          if (!host || host.isDestroyed()) return
+          if (host.isMinimized()) host.restore()
+          host.show()
+          host.focus()
+          host.webContents.send(WORKBENCH_NOTIFICATION_OPEN_CHANNEL, { sessionId: invitation.sessionId })
+        })
+        notice.once('close', () => activeNotifications.delete(notice))
+        notice.once('failed', () => activeNotifications.delete(notice))
+        notice.show()
+      }
     },
   })
   bindSecretaryCalls((reason, openingMessage, urgent) => {
@@ -147,7 +166,10 @@ export function installSecretaryHandler(window: () => BrowserWindow | null, tray
       const releases = [subscribeSecretary(invalidate), subscribeSecretaryIM(event => {
         if (scope.signal.aborted) return
         listener(event)
-      }), getExtensionManager().onInstallationsChanged(invalidate)]
+      }), ...(scope.bundledSecretary ? [subscribeSecretaryBrowserPane(event => {
+        if (scope.signal.aborted) return
+        listener({ type: 'open-browser-pane', ...event })
+      })] : []), getExtensionManager().onInstallationsChanged(invalidate)]
       if (scope.access === 'read-write') releases.push(subscribeExtensionDecisions(pluginProposalDatabase(),scope.installationId,event => {
         if (scope.signal.aborted) return false
         scope.assertCurrent()

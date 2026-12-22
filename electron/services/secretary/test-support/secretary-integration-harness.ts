@@ -20,6 +20,7 @@ vi.mock('electron', async (importOriginal) => ({
   dialog: undefined,
   ipcMain: undefined,
   Notification: undefined,
+  nativeTheme: (await import('../../../test-support/electron-mock')).createElectronMock().electronMock.nativeTheme,
   safeStorage: undefined,
   session: undefined,
   shell: undefined,
@@ -297,6 +298,11 @@ export function createFakeEmailServer(initialMailbox: { uid: number; flags: stri
           } else if (/^UID SEARCH UID (\d+):\*/iu.test(cmd)) {
             const minUid = Number(cmd.match(/UID SEARCH UID (\d+):\*/iu)![1])
             const hits = mailbox.filter((m) => m.uid >= minUid).map((m) => m.uid)
+            send(`* SEARCH${hits.length ? ' ' + hits.join(' ') : ''}\r\n${tag} OK SEARCH completed\r\n`)
+          } else if (/^UID SEARCH CHARSET\b/iu.test(cmd)) {
+            send(`${tag} NO [BADCHARSET] Charset search requires fallback\r\n`)
+          } else if (/^UID SEARCH ALL\b/iu.test(cmd)) {
+            const hits = mailbox.map((m) => m.uid)
             send(`* SEARCH${hits.length ? ' ' + hits.join(' ') : ''}\r\n${tag} OK SEARCH completed\r\n`)
           } else if (/^UID SEARCH UNSEEN/iu.test(cmd)) {
             const hits = mailbox.filter((m) => !m.flags.includes('\\Seen')).map((m) => m.uid)

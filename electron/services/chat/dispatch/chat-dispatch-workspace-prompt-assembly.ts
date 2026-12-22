@@ -314,7 +314,7 @@ export async function assembleChatDispatchWorkspacePromptContext(
     ...sameDirectoryFork?.forkSource?.systemParts,
     'agent-preset': effectiveRuntimePrompt.persona,
     'model-tuning': modelTuning.content,
-  }, buildNarrationGuidance, modelTuning)
+  }, buildNarrationGuidance, modelTuning, { childTask: Boolean(params.agentTaskWork || childRole) })
 
   const previousChatDispatchSystemPromptMirror = getCapabilityBroker().getChatDispatchSystemPromptMirror(params.sessionId)
   const chatDispatchSystemPromptEnvelope = buildChatDispatchSystemPromptEnvelope(systemPromptParts, {
@@ -338,7 +338,10 @@ export async function assembleChatDispatchWorkspacePromptContext(
     chatDispatchSystemPromptEnvelope.userTurnTail,
     currentUserModelContent,
   )
-  const voiceContext = voiceDelegationContext(voiceDelegationForInput(params.sessionId, params.userMessageId))
+  const voiceContext = voiceDelegationContext(
+    voiceDelegationForInput(params.sessionId, params.userMessageId),
+    params.sessionId, params.userMessageId,
+  )
   const attentionKey = params.requestId ?? params.userMessageId
   const recentEvents = secretary && attentionKey ? secretaryTurnAttention(params.sessionId, attentionKey) : undefined
   const currentUserModelContentWithTurnTail = [

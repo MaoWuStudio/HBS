@@ -10,6 +10,7 @@ import type {
 import type { ComputerUseToolName } from '@shared/computer-use/computerUseTools'
 import type { RuntimeCapabilityExecutionRequest } from '@shared/runtime/runtimeCapabilityExecution'
 import { hasPendingDesktopApproval } from '../tools/permissions/protected-input-interlock'
+import { currentHumanToolApprovalHost } from '../tools/permissions/human-tool-approval-host'
 import { currentSettingsApprovalHost } from '../config/settings-approval-host'
 import {
   isSessionDesktopWindowApproved,
@@ -48,16 +49,27 @@ function isSensitiveTargetWindow(targetWindow: ComputerUseTargetWindowObservatio
   return false
 }
 
+export function isPortalDesktopTarget(window: ComputerUseTargetWindowObservation | null): boolean {
+  return window?.sharedDesktop === true && !window.windowId.startsWith('monitor:')
+}
+
+export function isHostWorkbenchTarget(window: ComputerUseTargetWindowObservation | null): boolean {
+  return window?.isHostWorkbench === true || window?.pid === process.pid
+}
+
 export function isProtectedDesktopTarget(window: ComputerUseTargetWindowObservation | null): boolean {
-  return window?.isHostWorkbench === true || window?.pid === process.pid || window?.sharedDesktop === true
+  return isHostWorkbenchTarget(window) || isPortalDesktopTarget(window)
 }
 
 export function canRememberComputerUseTargetWindow(
   targetWindow: ComputerUseTargetWindowObservation | null,
+  options?: { readonly elevationGranted?: boolean },
 ): targetWindow is ComputerUseTargetWindowObservation {
-  if (!targetWindow || isProtectedDesktopTarget(targetWindow) || targetWindow.elevated) return false
+  if (!targetWindow || isPortalDesktopTarget(targetWindow)) return false
+  if (targetWindow.elevated && !options?.elevationGranted) return false
   if (isSensitiveTargetWindow(targetWindow)) return false
-  return Boolean(targetWindow.exeName?.trim() || targetWindow.className?.trim())
+  if (targetWindow.windowId.startsWith('monitor:')) return targetWindow.sharedDesktop === true
+  return Boolean(targetWindow.isHostWorkbench || targetWindow.pid === process.pid || targetWindow.exeName?.trim() || targetWindow.className?.trim())
 }
 
 function isSystemHotkeyChord(keysRaw: unknown): boolean {
@@ -105,17 +117,26 @@ export function computerUseActionEvidence(
   args: Readonly<Record<string, unknown>>,
   targetWindow: ComputerUseTargetWindowObservation | null,
   targetElement: ComputerUseTargetElementObservation | null = null,
+  options?: { readonly elevationGranted?: boolean },
 ): ComputerUseActionEvidence {
   let action = toolName as string
   let kind: ComputerUseActionKind = 'interaction'
   let riskReason: string | null = null
+  const ungrantedElevatedTarget = Boolean(targetWindow?.elevated && !options?.elevationGranted)
 
   if (toolName === 'observe' || toolName === 'inspect_visual') {
     kind = 'observation'
+    if (toolName === 'inspect_visual' && typeof args.action === 'string' && args.action.startsWith('record_')) {
+      action = 'inspect_visual:' + args.action
+      if ((args.action === 'record_start' || args.action === 'record_clip') && args.audio === 'system_exclude_hbs') {
+        kind = 'high_risk'
+        riskReason = 'record_system_audio'
+      }
+    }
   } else if (toolName === 'window_manage') {
     const op = typeof args.op === 'string' ? args.op.trim() : 'unknown'
     action = `window_manage:${op}`
-    if (op === 'list') {
+    if (op === 'list' || op === 'list_monitors') {
       kind = 'observation'
     } else if (op === 'share') {
       kind = 'high_risk'
@@ -128,7 +149,7 @@ export function computerUseActionEvidence(
         kind = 'interaction'
         riskReason = 'launch_desktop_application'
       }
-    } else if (targetWindow?.elevated) {
+    } else if (ungrantedElevatedTarget) {
       kind = 'high_risk'
       riskReason = 'elevated_target_window'
     } else if (op === 'close') {
@@ -153,7 +174,9 @@ export function computerUseActionEvidence(
       : `act:${typeof args.action === 'string' ? args.action : 'unknown'}`
 
     const allPassive = steps.every(isPassiveActStep)
-    if (targetWindow?.elevated) {
+    if (!batchSteps && (args.action === 'annotate' || args.action === 'clear_annotations')) {
+      kind = 'observation'
+    } else if (ungrantedElevatedTarget) {
       kind = 'high_risk'
       riskReason = 'elevated_target_window'
     } else if (steps.some(step => (step.action === 'hotkey' && isSystemHotkeyChord(step.keys))
@@ -210,45 +233,67 @@ export class ComputerUseActionApprovalError extends Error {
   }
 }
 
+function hasAnyPendingHumanApproval(): boolean {
+  return hasPendingDesktopApproval()
+    || Boolean(currentHumanToolApprovalHost()?.hasPendingUserApproval?.())
+    || Boolean(currentSettingsApprovalHost()?.hasPendingUserApproval?.())
+}
+
 export async function approveComputerUseAction(
   request: RuntimeCapabilityExecutionRequest,
   evidence: ComputerUseActionEvidence,
   options: {
     readonly permissionState: Readonly<HbsTurnPermissionState>
     readonly providerToolCallIdentity: string
+    readonly elevationGranted?: boolean
     readonly signal?: AbortSignal
     readonly waitForUser?: <T>(wait: () => Promise<T>) => Promise<T>
   },
 ): Promise<void> {
-  // A portal stream is independent of the AT-SPI window list and may
-  // include the workbench itself. Never reuse an ordinary window grant.
-  const protectedTarget = evidence.action === 'window_manage:share'
-    || (isProtectedDesktopTarget(evidence.targetWindow)
-      && evidence.action !== 'window_manage:list' && evidence.action !== 'window_manage:unshare')
-  if (protectedTarget && (evidence.toolName === 'act' || evidence.toolName === 'window_manage') && hasPendingDesktopApproval()) {
-    throw new ComputerUseActionApprovalError('denied','等待人工审批期间禁止操作宿主窗口。')
+  if (evidence.action === 'act:annotate' || evidence.action === 'act:clear_annotations') return
+  // A Wayland portal stream is independent of the AT-SPI window list and may
+  // expose the entire monitor; keep system portal share decisions explicit.
+  const portalTarget = evidence.action === 'window_manage:share'
+    || (isPortalDesktopTarget(evidence.targetWindow)
+      && evidence.action !== 'window_manage:list'
+      && evidence.action !== 'window_manage:unshare')
+  const hostWorkbenchTarget = !portalTarget
+    && isHostWorkbenchTarget(evidence.targetWindow)
+    && evidence.action !== 'window_manage:list'
+    && evidence.action !== 'window_manage:unshare'
+
+  if (
+    (portalTarget || hostWorkbenchTarget)
+    && (evidence.toolName === 'act' || evidence.toolName === 'window_manage')
+    && hasAnyPendingHumanApproval()
+  ) {
+    throw new ComputerUseActionApprovalError('denied', '等待人工审批期间禁止操作宿主窗口。')
   }
-  if (!protectedTarget && isHbsFullAccessTurn(options.permissionState)) return
+
+  if (!portalTarget && isHbsFullAccessTurn(options.permissionState)) return
+
   const explicitReadApproval = (evidence.kind === 'observation'
     || (evidence.toolName === 'act' && request.args?.post_visual_region != null))
     && options.permissionState.approvalSettings?.autoApproveReads === false
-  if (!protectedTarget && !computerUseActionNeedsReview(evidence) && !explicitReadApproval) return
+  if (!portalTarget && !computerUseActionNeedsReview(evidence) && !explicitReadApproval) return
 
-  if (!protectedTarget && options.permissionState.approvalPolicy === 'never') {
+  if (!portalTarget && options.permissionState.approvalPolicy === 'never') {
     throw new ComputerUseActionApprovalError(
       'denied',
       'The active approval policy does not allow this desktop action.',
     )
   }
 
-  if (!protectedTarget && options.permissionState.sandboxMode === 'danger-full-access' && evidence.kind !== 'high_risk'
-    && (evidence.kind !== 'interaction' || evidence.riskReason === 'launch_desktop_application' || canRememberComputerUseTargetWindow(evidence.targetWindow))
+  const rememberOptions = { elevationGranted: options.elevationGranted }
+  if (!portalTarget && !hostWorkbenchTarget && options.permissionState.sandboxMode === 'danger-full-access' && evidence.kind !== 'high_risk'
+    && (evidence.kind !== 'interaction' || evidence.riskReason === 'launch_desktop_application' || canRememberComputerUseTargetWindow(evidence.targetWindow, rememberOptions))
     && autonomousSecretarySession(options.permissionState.sessionId)) return
 
-  const rememberableWindow = !explicitReadApproval
+  const rememberableWindow = !portalTarget
+    && !explicitReadApproval
     && evidence.kind === 'interaction'
     && evidence.riskReason !== 'launch_desktop_application'
-    && canRememberComputerUseTargetWindow(evidence.targetWindow)
+    && canRememberComputerUseTargetWindow(evidence.targetWindow, rememberOptions)
     ? evidence.targetWindow
     : null
   if (
@@ -259,6 +304,7 @@ export async function approveComputerUseAction(
       exeName: rememberableWindow.exeName,
       className: rememberableWindow.className,
       elevated: rememberableWindow.elevated,
+      allowElevated: options.elevationGranted,
     })
   ) {
     return
@@ -283,8 +329,10 @@ export async function approveComputerUseAction(
     ...options,
     tool: evidence.toolName,
     capabilityId: request.capability.id,
-    requireDecision: protectedTarget,
-    forceUser: protectedTarget ? options.permissionState.reviewer === 'user' : evidence.kind === 'high_risk',
+    requireDecision: portalTarget || hostWorkbenchTarget,
+    forceUser: portalTarget
+      ? options.permissionState.reviewer === 'user'
+      : (hostWorkbenchTarget || evidence.kind === 'high_risk'),
     ...(rememberableWindow && windowLabel ? {
       sessionRemember: {
         kind: 'desktop_window' as const,
@@ -292,6 +340,8 @@ export async function approveComputerUseAction(
         windowLabel,
         exeName: rememberableWindow.exeName,
         className: rememberableWindow.className,
+        elevated: rememberableWindow.elevated,
+        allowElevated: options.elevationGranted,
       },
     } : {}),
     arguments: {
@@ -307,13 +357,74 @@ export async function approveComputerUseAction(
       result.reviewerFailure,
     )
   }
-  if (rememberableWindow && options.permissionState.reviewer === 'reviewer') {
+  if (rememberableWindow && !hostWorkbenchTarget && options.permissionState.reviewer === 'reviewer') {
     rememberSessionDesktopWindow({
       sessionId: options.permissionState.sessionId,
       windowId: rememberableWindow.windowId,
       exeName: rememberableWindow.exeName,
       className: rememberableWindow.className,
       elevated: rememberableWindow.elevated,
+      allowElevated: options.elevationGranted,
     })
   }
+}
+
+export async function approveComputerUseUacElevation(
+  request: RuntimeCapabilityExecutionRequest,
+  evidence: ComputerUseActionEvidence,
+  options: {
+    readonly permissionState: Readonly<HbsTurnPermissionState>
+    readonly providerToolCallIdentity: string
+    readonly signal?: AbortSignal
+    readonly waitForUser?: <T>(wait: () => Promise<T>) => Promise<T>
+  },
+): Promise<'persistent' | 'once'> {
+  if (isHbsFullAccessTurn(options.permissionState)) {
+    return 'persistent'
+  }
+  const host = currentSettingsApprovalHost()
+  if (!host) {
+    throw new ComputerUseActionApprovalError(
+      'unavailable',
+      'Desktop approval owner is unavailable.',
+    )
+  }
+
+  let rememberedForSession = false
+  const target = evidence.targetWindow
+  const windowLabel = target
+    ? ([
+        target.title.trim(),
+        target.exeName?.trim() ? `(${target.exeName.trim()})` : '',
+      ].filter(Boolean).join(' ') || target.windowId)
+    : 'Windows Administrator Window'
+
+  const result = await host.requestBuiltinTool({
+    ...options,
+    tool: evidence.toolName,
+    capabilityId: request.capability.id,
+    requireDecision: true,
+    forceUser: true,
+    sessionRemember: {
+      kind: 'desktop_uac_elevation',
+      windowLabel,
+      onRememberSession: () => {
+        rememberedForSession = true
+      },
+    },
+    arguments: {
+      ...(request.args ?? {}),
+      desktopObservation: evidence,
+      uacElevationPrompt: true,
+    },
+    model: request.model,
+  })
+  if (!result.approved) {
+    throw new ComputerUseActionApprovalError(
+      result.status,
+      result.message,
+      result.reviewerFailure,
+    )
+  }
+  return rememberedForSession ? 'persistent' : 'once'
 }

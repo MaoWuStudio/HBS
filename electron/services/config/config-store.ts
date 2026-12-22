@@ -96,6 +96,7 @@ import {
   normalizeRuntimeContextPolicy,
   type RuntimeContextPolicy,
 } from '@shared/runtime/runtimeContextPolicy'
+import { mediaCapturePreferences, type MediaCapturePreferences } from '@shared/settings/mediaCapture'
 import { BUILTIN_SETTINGS, RETENTION_DAYS, windowClosePreferences } from '@shared/settings/settingsRegistry'
 import {
   normalizeWebSearchExecutionPreference,
@@ -325,6 +326,7 @@ export interface AppConfig extends PersistedModalitySettings {
   trashSettings?: TrashSettingsUpdatePayload
 
   /** Session archive preferences */
+  mediaCapture?: MediaCapturePreferences
   archiveSettings?: ArchiveSettingsUpdatePayload
 
   /** Local user data and default workspace roots */
@@ -501,6 +503,7 @@ const APP_CONFIG_KEYS = [
   'planProjectPath',
   'planProjectPathHistory',
   'trashSettings',
+  'mediaCapture',
   'archiveSettings',
   'auxiliaryRouting',
   'instructionPrediction',
@@ -1734,6 +1737,7 @@ function loadConfigWithStateUncached(configPath: string): ConfigStoreLoadResult 
       normalizePlanProjectPath(parsed.planProjectPath),
     ),
     trashSettings: normalizeTrashSettings(parsed.trashSettings),
+    mediaCapture: mediaCapturePreferences(parsed.mediaCapture),
     archiveSettings: normalizeArchiveSettings(parsed.archiveSettings),
     commandLayout: parsed.commandLayout,
     instructionPrediction: normalizeInstructionPredictionSettings(parsed.instructionPrediction),

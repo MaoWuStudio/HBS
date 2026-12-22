@@ -3,14 +3,10 @@ import { DeferredProjectionLease } from './deferredTranscript.js'
 import { createModelCacheHint, serializeCanonicalJson } from './cache.js'
 import { HARNESS_NESTED_TOOL_METADATA_KEY, readHarnessNestedToolSource } from './nestedTools.js'
 import {
-  COLD_CACHE_TOOL_IMAGE_IDLE_MS,
   createModelMessageTimeline,
   estimateModelContextTokens,
-  MIN_BUDGET_RETAINED_TOOL_RESULT_IMAGE_MESSAGES,
-  planToolResultImageEviction,
   projectModelMessages,
   retainReusedInputText,
-  RETAINED_RECENT_TOOL_RESULT_IMAGE_MESSAGES,
   resolveProjectedTurnStartMessageIndex,
 } from './context.js'
 import {
@@ -81,6 +77,7 @@ import {
 import { PendingTools, type PendingToolEvent } from './pendingTools.js'
 import { createHarnessToolLoop, type CreateHarnessToolLoopOptions } from './toolLoop.js'
 import { snapshotHarnessInputTokenEstimator } from './tokenEstimator.js'
+import { estimateCalibratedInput, type MeasuredInput } from './turnInputCalibration.js'
 import type {
   HarnessAssistantPart,
   HarnessCompactor,
@@ -666,7 +663,6 @@ export class HarnessCoreRuntime implements HarnessCore {
     session: HarnessSessionSnapshot
     turn: HarnessTurnSnapshot
     inputMessage: HarnessMessage
-    toolImagesEvicted: boolean
     assistantMessageId?: string
   }>> {
     if (this.config.transcript.maxAssistantMetadataCharacters !== null
@@ -770,12 +766,9 @@ export class HarnessCoreRuntime implements HarnessCore {
         estimatedTokensBefore: 0, estimatedTokensAfter: 0, metadata: { historyBoundary: identity.turnId },
       }])
     }
-    const coldEvictedMetadata = !input.historyBoundary && appendsUserMessage && existing !== null && now - existing.updatedAt >= COLD_CACHE_TOOL_IMAGE_IDLE_MS
-      ? planToolResultImageEviction(existing, now)
-      : undefined
     const nextMetadata = input.reuseInputMessage && input.reusedInputText
       ? retainReusedInputText(existing?.metadata, inputMessage.id, input.reusedInputText)
-      : coldEvictedMetadata ?? existing?.metadata
+      : existing?.metadata
     const proposed = {
       schemaVersion: HARNESS_SESSION_SNAPSHOT_SCHEMA_VERSION,
       id: input.sessionId,
@@ -804,7 +797,6 @@ export class HarnessCoreRuntime implements HarnessCore {
       session: snapshot,
       turn,
       inputMessage,
-      toolImagesEvicted: coldEvictedMetadata !== undefined,
       ...(identity.assistantMessageId === undefined
         ? {} : { assistantMessageId: identity.assistantMessageId }),
     })
@@ -899,75 +891,30 @@ export class HarnessCoreRuntime implements HarnessCore {
     mode: HarnessContextCompactionMode = 'automatic',
     automaticTriggerEstimate?: number,
     projectionLease?: DeferredProjectionLease,
+    measuredInput?: MeasuredInput,
   ): Promise<CompactionOutcome> {
-    let currentSession = session
-    let currentAutomaticEstimate = automaticTriggerEstimate
-    let estimatedBefore: number | undefined
-    const turnContext = context
-    const project = () => projectModelMessages(currentSession, this.config)
-    const workingMessages = () => projectionLease?.project(currentSession, project) ?? project()
-    const projected = input.lifecycle?.projectContext ? workingMessages() : undefined
-    if (projected) context = projectTurnContext(input, turnContext, projected, currentSession)
-    if (mode === 'automatic' && input.automaticTokenCompaction !== false) {
-      estimatedBefore = estimateModelContextTokens(
-        projected ?? workingMessages(), context, currentSession.systemPrompt, definitions,
-        this.config, this.planningInputTokenEstimator, input.finalOutput,
-      )
-      const answerCapacity = resolveHarnessAnswerInputCapacityTokens(input, this.config)
-      const compactAt = input.autoCompactTriggerTokens
-        ?? Math.max(1, Math.floor(answerCapacity * this.config.context.compactAtRatio))
-      const triggerTokens = currentAutomaticEstimate ?? estimatedBefore
-      if (triggerTokens >= compactAt) {
-        const now = this.services.now()
-        let bestMetadata: JsonObject | undefined
-        let bestEstimatedBefore = estimatedBefore
-        for (
-          let retainCount = RETAINED_RECENT_TOOL_RESULT_IMAGE_MESSAGES;
-          retainCount >= MIN_BUDGET_RETAINED_TOOL_RESULT_IMAGE_MESSAGES;
-          retainCount -= 1
-        ) {
-          const evictedMetadata = planToolResultImageEviction(currentSession, now, retainCount)
-          if (evictedMetadata === undefined) continue
-          const candidateSession: HarnessSessionSnapshot = {
-            ...currentSession,
-            metadata: evictedMetadata,
-          }
-          const candidateProjected = projectModelMessages(candidateSession, this.config)
-          const candidateContext = projectTurnContext(input, turnContext, candidateProjected, candidateSession)
-          const candidateEstimated = estimateModelContextTokens(
-            candidateProjected,
-            candidateContext,
-            currentSession.systemPrompt,
-            definitions,
-            this.config,
-            this.planningInputTokenEstimator,
-            input.finalOutput,
-          )
-          bestMetadata = evictedMetadata
-          bestEstimatedBefore = candidateEstimated
-          context = candidateContext
-          if (candidateEstimated < compactAt) break
-        }
-        if (bestMetadata !== undefined) {
-          currentSession = await this.saveRevision(currentSession, { metadata: bestMetadata })
-          currentAutomaticEstimate = undefined
-          estimatedBefore = bestEstimatedBefore
-          if (estimatedBefore < compactAt) {
-            return Object.freeze({ session: currentSession })
-          }
-        }
-      }
-    }
-    const mayContinueWithoutCompaction = mode === 'automatic'
+    const automatic = mode === 'automatic'
+    if (automatic && input.automaticTokenCompaction === false) return { session }
+    const project = () => projectModelMessages(session, this.config)
+    const projected = projectionLease?.project(session, project) ?? project()
+    context = projectTurnContext(input, context, projected, session)
+    automaticTriggerEstimate ??= estimateCalibratedInput(
+      measuredInput, session, projected, context, definitions, this.config, this.planningInputTokenEstimator,
+    )
+    // Only the pressure check uses the calibrated size. A compaction must
+    // compare its before and after projections with the same local estimator.
+    const estimatedBefore = automatic && automaticTriggerEstimate === undefined
+      ? estimateModelContextTokens(projected, context, session.systemPrompt, definitions,
+          this.config, this.planningInputTokenEstimator, input.finalOutput)
+      : undefined
     let planned
     try {
       planned = await planHarnessContextCompaction({
-        session: currentSession,
+        session,
         settings: input,
         mode,
         ...(estimatedBefore === undefined ? {} : { estimatedBefore }),
-        ...(currentAutomaticEstimate === undefined
-          ? {} : { automaticTriggerEstimate: currentAutomaticEstimate }),
+        ...(automaticTriggerEstimate === undefined ? {} : { automaticTriggerEstimate }),
         context,
         definitions,
         compactor: this.compactor,
@@ -979,13 +926,13 @@ export class HarnessCoreRuntime implements HarnessCore {
         now: this.services.now,
       })
     } catch (error) {
-      if (!mayContinueWithoutCompaction || isCancellation(error, signal)) throw error
-      return Object.freeze({ session: currentSession })
+      if (!automatic || isCancellation(error, signal)) throw error
+      return Object.freeze({ session })
     }
     const checkpoint = planned.checkpoint
-    if (!checkpoint) return Object.freeze({ session: currentSession })
-    const next = await this.saveRevision(currentSession, {
-      contextCheckpoints: Object.freeze([...currentSession.contextCheckpoints, checkpoint]),
+    if (!checkpoint) return Object.freeze({ session })
+    const next = await this.saveRevision(session, {
+      contextCheckpoints: Object.freeze([...session.contextCheckpoints, checkpoint]),
     })
     return Object.freeze({ session: next, checkpoint })
   }
@@ -1258,7 +1205,7 @@ export class HarnessCoreRuntime implements HarnessCore {
         throw error
       }
     }
-    const persistInterruptedOutputIfNeeded = async (outcome?: Readonly<HarnessIncompleteOutcome>): Promise<void> => {
+    const persistInterruptedOutputIfNeeded = async (outcome?: Readonly<HarnessIncompleteOutcome>, beforeSteering = false): Promise<void> => {
       if (retainedFilterPrefix) {
         const prefix = retainedFilterPrefix
         const pending = session!.turns.at(-1)?.pendingAssistant
@@ -1310,10 +1257,10 @@ export class HarnessCoreRuntime implements HarnessCore {
         && !terminalAssistantMessageIdUsed
       if (
         !hasUncommittedOutput
-        && !requiresNoToolAssistantOutcome
-        && !requiresBoundTerminalAssistant
+        && (beforeSteering || (!outcome && !requiresNoToolAssistantOutcome && !requiresBoundTerminalAssistant))
       ) return
-      const terminalOutcome = uncommittedToolCalls.length === 0
+      const terminalOutcome = !beforeSteering && uncommittedToolCalls.length === 0
+      const visibility = outcome || beforeSteering ? { modelVisibility: 'history_only' as const } : {}
       let assistantMetadata: JsonObject | undefined
       if (terminalOutcome) {
         try {
@@ -1334,7 +1281,8 @@ export class HarnessCoreRuntime implements HarnessCore {
             assistantParts: parts,
             providerActivities: activities,
             ...(uncommittedFinalOutput === undefined ? {} : { finalOutput: uncommittedFinalOutput }),
-            ...(outcome === undefined ? {} : { outcome, modelVisibility: 'history_only' as const }),
+            ...visibility,
+            ...(outcome === undefined ? {} : { outcome }),
             ...(uncommittedProviderContinuation === undefined ? {} : {
               providerContinuation: uncommittedProviderContinuation,
             }),
@@ -1364,7 +1312,7 @@ export class HarnessCoreRuntime implements HarnessCore {
           || (terminalAssistantMessageId !== undefined && !terminalAssistantMessageIdUsed),
         )
         if (needsFallbackAssistant) {
-          const fallbackReservedId = terminalOutcome
+          const fallbackReservedId = terminalOutcome || beforeSteering
             ? reservedId
             : reserveAssistantMessageId(true)
           session = await persist(() => this.appendInterruptedModelOutput(
@@ -1376,11 +1324,12 @@ export class HarnessCoreRuntime implements HarnessCore {
               reasoning: uncommittedReasoning,
               assistantParts: fallbackParts,
               ...(uncommittedFinalOutput === undefined ? {} : { finalOutput: uncommittedFinalOutput }),
-              ...(outcome === undefined ? {} : { outcome, modelVisibility: 'history_only' as const }),
+              ...visibility,
+              ...(outcome === undefined ? {} : { outcome }),
               calls: Object.freeze([]),
               modelMetadata: Object.freeze([]),
             },
-            input.assistantMetadata,
+            beforeSteering ? undefined : input.assistantMetadata,
             allocateGeneratedMessageId,
           ))
           fallbackReservedId.commit()
@@ -1394,7 +1343,7 @@ export class HarnessCoreRuntime implements HarnessCore {
       uncommittedFinalOutput = undefined
       uncommittedModelMetadata = Object.freeze([])
       uncommittedToolCalls = Object.freeze([])
-      if (!terminalOutcome
+      if (!beforeSteering && !terminalOutcome
           && terminalAssistantMessageId !== undefined
           && !terminalAssistantMessageIdUsed) {
         // The incomplete tool batch and its unexecuted results are now durable.
@@ -1500,6 +1449,7 @@ export class HarnessCoreRuntime implements HarnessCore {
       requiresNoToolAssistantOutcome = definitions.length === 0
       let nestedObserver: CreateHarnessToolLoopOptions['nestedObserver']
       const requestedCompactions: HarnessContextCheckpoint[] = []
+      let measuredInput: MeasuredInput | undefined
       const toolLoop = createHarnessToolLoop({
         contextWindow: {
           read: () => {
@@ -1507,8 +1457,11 @@ export class HarnessCoreRuntime implements HarnessCore {
             if (admissionReleased || terminal) throw new Error('context_turn_closed')
             const capacity = resolveHarnessAnswerInputCapacityTokens(input, this.config)
             const messages = projectModelMessages(session!, this.config)
-            const estimated = estimateModelContextTokens(messages, projectTurnContext(input, context, messages, session!), session!.systemPrompt,
-              definitions, this.config, this.planningInputTokenEstimator, input.finalOutput)
+            const projectedContext = projectTurnContext(input, context, messages, session!)
+            const estimated = estimateCalibratedInput(
+              measuredInput, session!, messages, projectedContext, definitions, this.config, this.planningInputTokenEstimator,
+            ) ?? estimateModelContextTokens(messages, projectedContext, session!.systemPrompt, definitions,
+              this.config, this.planningInputTokenEstimator, input.finalOutput)
             return { input_capacity_tokens: capacity, estimated_input_tokens: estimated, estimated_remaining_tokens: Math.max(0, capacity - estimated),
               auto_compact_trigger_tokens: this.compactor && input.automaticTokenCompaction !== false
                 ? input.autoCompactTriggerTokens ?? Math.max(1, Math.floor(capacity * this.config.context.compactAtRatio)) : null,
@@ -1562,10 +1515,11 @@ export class HarnessCoreRuntime implements HarnessCore {
         started: (call, parentCallId, modelTurn) => pendingTools.push({ type: 'tool_call', call, parentCallId, modelTurn }),
         settled: (settlement, parentCallId, modelTurn) => pendingTools.push({ type: 'tool_result', ...settlement, parentCallId, modelTurn }),
       }
-      let initialInputTokenEstimate = input.historyBoundary?.mode === 'restart' || startupContext.length || started.toolImagesEvicted
+      let initialInputTokenEstimate = input.historyBoundary?.mode === 'restart' || startupContext.length
         ? undefined
         : input.initialInputTokenEstimate
       const continuationActivities = new Map<string, HarnessProviderActivity>()
+      const pendingSteering = new Set<string>()
       let steeringBoundaryOpen = true
       let stopHookActive = false
       let pendingRecoveryInstruction = input.continueFromTurnId && input.allowInterruptedContinuation
@@ -1592,16 +1546,13 @@ export class HarnessCoreRuntime implements HarnessCore {
             && serializeCanonicalJson(definitions as unknown as JsonValue) !== initialToolDefinitions) initialInputTokenEstimate = undefined
         const automaticTriggerEstimate = initialInputTokenEstimate
         initialInputTokenEstimate = undefined
-        const compaction = await persist(() => this.compactIfNeeded(
-          session!,
-          input,
-          context,
-          definitions,
-          signal,
-          'automatic',
-          automaticTriggerEstimate,
-          projectedHistory,
-        ))
+        // A live provider must acknowledge the same prefix on the next sample.
+        // Defer automatic changes until its continuation and steering settle.
+        const compaction: CompactionOutcome = !steeringBoundaryOpen || pendingSteering.size > 0
+          ? { session: session! }
+          : await persist(() => this.compactIfNeeded(
+            session!, input, context, definitions, signal, 'automatic', automaticTriggerEstimate, projectedHistory, measuredInput,
+          ))
         session = compaction.session
         if (compaction.checkpoint) {
           yield Object.freeze({
@@ -1612,8 +1563,10 @@ export class HarnessCoreRuntime implements HarnessCore {
         }
 
         const recoveryInstruction = pendingRecoveryInstruction
+        let requestSession = session
         const prepareModelRequest = (): ModelRequestWithoutSignal => {
-          const samplingSession = retainedFilterPrefix ? { ...session!, messages: [...session!.messages, retainedFilterPrefix] } : session!
+          requestSession = session!
+          const samplingSession = retainedFilterPrefix ? { ...requestSession, messages: [...requestSession.messages, retainedFilterPrefix] } : requestSession
           const messages = projectedHistory.project(samplingSession, () => projectModelMessages(samplingSession, this.config))
           const currentTurn = session!.turns.find((candidate) => candidate.id === turn!.id) ?? turn!
           const messageTimeline = createModelMessageTimeline(samplingSession)
@@ -1677,6 +1630,11 @@ export class HarnessCoreRuntime implements HarnessCore {
           const priorContinuationActivities = new Map(continuationActivities)
           const activityIdentities = new Map<string, Pick<HarnessProviderActivity, 'id' | 'requestId'>>()
           const steeringInputs = new Map<string, HarnessSteeringInput>()
+          // An attempt can claim only the exact prompt that was sampled. Live
+          // steering, hidden sampling and recovery prompts can change that prefix.
+          let canMeasureInput = steeringBoundaryOpen && pendingSteering.size === 0
+            && !retainedFilterPrefix && !recoveryInstruction
+          let requestInputTokens: number | undefined
           let nextAction: ModelTurnResult['nextAction']
           let discardUnfinishedToolDrafts = false
           let incompleteOutcome: Readonly<HarnessIncompleteOutcome> | undefined
@@ -1819,7 +1777,10 @@ export class HarnessCoreRuntime implements HarnessCore {
                 )
               }
               if (event.type === 'steering') {
+                canMeasureInput = false
                 for (const entry of event.inputs) {
+                  if (event.status === 'accepted') pendingSteering.add(entry.id)
+                  else pendingSteering.delete(entry.id)
                   if (event.status === 'accepted') { steeringInputs.set(entry.id, entry); uncommittedSteering.set(entry.id, entry); pendingTools.steer() }
                   if (event.status === 'failed') {
                     steeringInputs.delete(entry.id)
@@ -1966,6 +1927,9 @@ export class HarnessCoreRuntime implements HarnessCore {
                 })
               } else if (event.type === 'usage') {
                 const usage = normalizeUsage(event.usage)
+                requestInputTokens = event.final === true
+                  ? usage.requestInputTokens ?? (usage.inputTokensScope === 'billing' ? undefined : usage.inputTokens)
+                  : undefined
                 // Billing evidence survives invalid structured output and cancellation.
                 // It does not commit or authorize any assistant/tool output.
                 yield Object.freeze({
@@ -2177,8 +2141,14 @@ export class HarnessCoreRuntime implements HarnessCore {
               ...(finalOutput === undefined ? {} : { finalOutput }),
               ...(finishReason === undefined ? {} : { finishReason }),
             })
+            measuredInput = canMeasureInput && requestInputTokens && !incompleteOutcome && !hadUnfinishedToolDraft
+              && nextAction !== 'provider_continuation' && providerActivities.size === 0
+              ? { session: requestSession, messageCount: request.messages.length, context: request.context,
+                  tools: request.tools, inputTokens: requestInputTokens }
+              : undefined
             break
           } catch (error) {
+            measuredInput = undefined
             if (storageWriteFailed || error instanceof HarnessStorageWriteError) throw error
             failedSampling = { error, attemptProjectionEmitted: attemptProjectionEmitted || attemptSideEffectObserved }
             const providerContextOverflow = error instanceof HarnessModelResponseError
@@ -2524,11 +2494,16 @@ export class HarnessCoreRuntime implements HarnessCore {
           ? Object.freeze({ status: 'incomplete', reason: 'provider_activity_interrupted',
               message: `${errorCode(error) ? `[${errorCode(error)}] ` : ''}${errorMessage(error)}`, retryable: true })
           : undefined
-        await persistInterruptedOutputIfNeeded(interruptedOutcome)
+        // Keep partial output before the native input, but reserve the bound
+        // terminal id and the incomplete receipt for after the last input.
+        const splitReceipt = interruptedOutcome !== undefined && uncommittedSteering.size > 0
+        if (splitReceipt) await persistInterruptedOutputIfNeeded(undefined, true)
+        else await persistInterruptedOutputIfNeeded(interruptedOutcome)
         for (const inputMessage of await retainNativeInputs()) {
           yield Object.freeze({ ...base(), type: 'input_accepted' as const, inputMessage, session })
         }
         if (interruptedOutcome !== undefined) {
+          if (splitReceipt) await persistInterruptedOutputIfNeeded(interruptedOutcome)
           session = await persist(() => this.terminalizeTurn(session!, turn!.id, 'completed', undefined, interruptedOutcome, projectTerminalSession))
           terminal = true
           releaseAdmission()

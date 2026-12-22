@@ -40,12 +40,13 @@ export interface ResponsesHarnessModelTransport {
       maxRetries: 0
       sessionId: string
       turnId: string
+      requestId?: string
       historyInput: readonly unknown[]
       turnContext?: ReadonlyMap<OpenAIResponsesInputItem, HarnessExternalContext>
       steering?: HarnessModelRequest['steering']
       onWebSocketSubmission?: (submitted: boolean) => void
       onTransportProgress?: ProviderTransportProgress
-      onWebSocketSample?: (sample: ResponsesWebSocketSample) => void
+      onWebSocketSample?: (sample: ResponsesWebSocketSample, previousResponseId?: string) => void
       onMetadataEvent?: (event: Readonly<Record<string, unknown>>) => void
       onHttpSizeFallbackSubmission?: () => void
       onHttpSizeFallbackResponse?: (status: number) => void

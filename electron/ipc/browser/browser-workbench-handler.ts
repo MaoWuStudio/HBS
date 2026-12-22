@@ -457,7 +457,12 @@ export function registerBrowserWorkbenchHandlers(windowGetter: () => BrowserWind
     return browser.captureSnapshot({ tabId: optionalString(input.tabId), includeScreenshot: optionalBoolean(input.includeScreenshot), storeScreenshot: optionalBoolean(input.storeScreenshot), returnScreenshotDataUrl: optionalBoolean(input.returnScreenshotDataUrl) })
   })
   register('browser-workbench:observe', (payload) => { const input = record(payload); return browser.observePage({ tabId: optionalString(input.tabId), maxElements: optionalNumber(input.maxElements), includeHidden: optionalBoolean(input.includeHidden) }) })
-  register('browser-workbench:perform-action', (payload) => browser.performAction(parseBrowserActionRequest(payload)))
+  register('browser-workbench:perform-action', (payload: unknown) => {
+    const request = parseBrowserActionRequest(payload)
+    // A renderer UI action has no conversation grant for publishing session recordings.
+    if (request.action.startsWith('record_')) throw new Error('browser_recording_requires_session_tool')
+    return browser.performAction(request)
+  })
   register('browser-workbench:stop-automation', (payload) => browser.stopAutomation(requiredString(record(payload).tabId)))
   register('browser-workbench:list-downloads', (payload) => browser.listDownloads(optionalString(record(payload).tabId)))
   register('browser-workbench:control-download', (payload) => {

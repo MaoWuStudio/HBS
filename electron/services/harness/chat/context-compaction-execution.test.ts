@@ -933,6 +933,42 @@ async function drainAsyncIterable(source: AsyncIterable<unknown>) {
 }
 
 describe('configured Harness Core summary model', () => {
+  it.each(['supported', 'unsupported'] as const)('only shares permitted historical pixels with a %s summary route', async capability => {
+    const { dependencies, requests } = createSummaryModelFixture()
+    const summaryModel = { backendType: 'native_agent', apiProvider: 'openai', model: 'summary-model' }
+    const binding = createHbsHarnessCoreCompactionModel({ sessionId: summaryModelRequest.sessionId, summaryModel }, {
+      ...dependencies,
+      resolveApiProviderConfig: () => createTestProviderConfig({
+        provider: 'openai', model: summaryModel.model, visionCapabilityOverride: capability, apiKey: 'test', maxTokens: undefined,
+      }),
+    })
+    const model = withHbsCompactionReasoning(binding.model, { enabled: true, summaryModel }, {
+      backendType: 'native_agent', apiProvider: 'openai', model: 'answer-model', thinkingTier: 'high',
+    })
+    const picture = (name: string) => ({
+      type: 'image' as const, name, detail: 'original' as const,
+      source: { type: 'base64' as const, mediaType: 'image/png', data: 'AQ==' },
+    })
+    const request: HarnessModelRequest = {
+      ...summaryModelRequest,
+      turnStartMessageIndex: 3,
+      messages: [
+        { role: 'user', content: [picture('reference')] },
+        { role: 'tool', toolResult: { callId: 'a', toolName: 'observe', status: 'completed', isError: false },
+          content: [{ type: 'text', text: 'desktop info' }, picture('desktop')] },
+        { role: 'tool', toolResult: { callId: 'b', toolName: 'view_image', status: 'completed', isError: false },
+          content: [picture('restricted-file')] },
+      ],
+    }
+    try { await drainAsyncIterable(model.stream(request)) } finally { binding.release() }
+    const parts = requests[0]!.messages.flatMap(message => message.content)
+    expect(parts.filter(part => part.type === 'image')).toEqual(capability === 'supported'
+      ? [picture('reference'), picture('desktop')] : [])
+    expect(parts).toContainEqual({ type: 'text', text: 'desktop info' })
+    expect(parts).toContainEqual(expect.objectContaining({ text: expect.stringContaining('Historical image withheld') }))
+    expect(request.messages.flatMap(m => m.content).filter(part => part.type === 'image')).toHaveLength(3)
+  })
+
   it('meters only samples admitted by the auxiliary credential pool and clears the marker per request', async ({ onTestFinished }) => {
     const usageDb = new Database(':memory:')
     onTestFinished(() => { usageDb.close() })

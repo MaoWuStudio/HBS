@@ -50,6 +50,7 @@ export function anthropicModelSpeedTiers(
     .toLowerCase()
     .replace(/@(?:\d{8}|default)$/u, '')
     .replace(/-\d{8}$/u, '')
+  if (canonical === 'claude-opus-5-6' && route === 'google_vertex') return ['standard', 'fast']
   return ANTHROPIC_FAST_MODE_MODELS.has(canonical) ? ['standard', 'fast'] : []
 }
 

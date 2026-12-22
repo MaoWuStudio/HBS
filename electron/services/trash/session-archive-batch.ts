@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { revokeMainSessionRuntimeAuthority } from '../persistence/session-runtime-authority-lifecycle'
 import type { SessionArchiveBatchRequest, SessionArchiveBatchResult } from '@shared/chat/workbenchProtocol'
 import { compactRendererSessionIndexEntry, projectSessionIndexNavigationFields } from '@shared/chat/sessionIndexProjection'
 import { AGENT_TASK_METADATA_KEY } from '@shared/agents/agentTasks'
@@ -67,6 +68,7 @@ function changeArchiveFields(operation: SessionArchiveBatchRequest['operation'],
       },
     })
   }).immediate()
+  if (operation !== 'restore') revokeMainSessionRuntimeAuthority(sessionId, 'session_archived')
   if (operation === 'auto') console.info('[Archive] 会话达到自动归档的闲置天数', { sessionId, days, lastActivityAt, archivedAt: now })
 }
 

@@ -675,6 +675,257 @@ describe('secretary workflows, routines, handoffs, and work accounts', () => {
       expect(emailServer.sentEmails).toHaveLength(3)
       expect(emailServer.sentEmails[2]).toMatchObject({ rcptTo: 'RCPT TO:<final@example.org>', rawData: expect.stringContaining('Subject: Approved') })
       expect(emailServer.sentEmails[2]?.rawData).toContain(Buffer.from('edited').toString('base64'))
+
+      // Named validation errors distinguish missing parameters without sending any request
+      await expect(secretaryWorkTool('secretary_email', chief, 'hbs-core-turn:val-err', 've1', {
+        action: 'send_email', to: 'recipient@example.org', subject: '缺少正文',
+      })).rejects.toThrow(/参数 draftBody 不能为空.*发信尚未执行/u)
+      expect(emailServer.sentEmails).toHaveLength(3)
+
+      // Foreground send_email dispatches directly by default (omitted summary, empty cc, body alias, display-name & multi-recipient)
+      const direct = await secretaryWorkTool('secretary_email', chief, 'hbs-core-turn:direct-1', 'd1', {
+        action: 'send_email',
+        to: '测试小号 <recipient@example.org>, second@example.org',
+        cc: '',
+        subject: '前台直发测试',
+        body: '无需 summary 且空 cc 不报错',
+      }) as { mode: string; to: string; proposal: { status: string } }
+      expect(direct).toMatchObject({ mode: 'executed', to: 'recipient@example.org, second@example.org', proposal: { status: 'executed' } })
+      expect(emailServer.sentEmails).toHaveLength(4)
+
+      // Optional allowDirectSend=false gates foreground send_email into a pending card; confirm_proposal requires a subsequent foreground turn
+      await secretaryWorkTool('secretary_work_accounts', chief, 'hbs-core-turn:direct-off', 'doff', {
+        action: 'set_policy', channel: 'email', allowDirectSend: false,
+      })
+      const gated = await secretaryWorkTool('secretary_email', chief, 'hbs-core-turn:gated-1', 'g1', {
+        action: 'send_email', to: 'recipient@example.org', subject: '需确认草稿', draftBody: '初稿正文',
+      }) as { mode: string; proposal: { id: string; status: string } }
+      expect(gated).toMatchObject({ mode: 'proposed', proposal: { status: 'pending' } })
+      expect(emailServer.sentEmails).toHaveLength(4)
+      await expect(secretaryWorkTool('secretary_email', chief, 'hbs-core-turn:gated-1', 'g1b', {
+        action: 'confirm_proposal', proposalId: gated.proposal.id,
+      })).rejects.toThrow('下一轮')
+      await expect(secretaryWorkTool('secretary_email', inboxEmailSession, 'hbs-core-turn:bg-confirm', 'g1c', {
+        action: 'confirm_proposal', proposalId: gated.proposal.id,
+      })).rejects.toThrow('后台')
+      const confirmedInChat = await secretaryWorkTool('secretary_email', chief, 'hbs-core-turn:gated-2', 'g2', {
+        action: 'confirm_proposal', proposalId: gated.proposal.id, subject: '口头确认后发出',
+      }) as { mode: string; proposal: { id: string; status: string } }
+      expect(confirmedInChat).toMatchObject({ mode: 'executed', proposal: { id: gated.proposal.id, status: 'executed' } })
+      expect(emailServer.sentEmails).toHaveLength(5)
+      expect(emailServer.sentEmails[4]?.rawData).toContain(Buffer.from('口头确认后发出').toString('base64'))
+
+      // Non-ASCII Chinese search fallback & bodyTruncated flag for >8000-char messages
+      emailServer.mailbox.push({ uid: 6, flags: [], raw: buildUtf8Rfc822Email('Partner <biz@partner.example>', '商务合作邀约', 'A'.repeat(8_200), '<m6@partner.example>') })
+      const searchedZh = await secretaryWorkTool('secretary_email', chief, 'hbs-core-turn:zh-search', 'zs1', {
+        action: 'search_messages', query: '商务合作',
+      }) as { messages: Array<{ uid: number; subject: string }> }
+      expect(searchedZh.messages).toEqual([expect.objectContaining({ uid: 6, subject: '商务合作邀约' })])
+      const readLong = await secretaryWorkTool('secretary_email', chief, 'hbs-core-turn:long-read', 'lr1', {
+        action: 'read_message', uid: 6,
+      }) as { bodyText: string; bodyTruncated?: boolean }
+      expect(readLong.bodyText).toHaveLength(8_000)
+      expect(readLong.bodyTruncated).toBe(true)
+    })
+  })
+
+  it('supports multi-mailbox aggregation, read_only hard enforcement, fault isolation, legacy v1 migration, and account deletion', async () => {
+    const { secretaryWorkTestHooks, syncEmailInbox } = await import('./secretary-work-service')
+    const { secretaryWorkTool } = await import('./secretary-runtime')
+    const { updateOwnerOnlySecretStoreDocument } = await import('../persistence/owner-only-secret-store')
+    await withWorkAccountTestHooks(async () => {
+      const enqueue = vi.fn()
+      bindSecretaryQueue(enqueue)
+      const chief = chiefSession()
+      const primaryServer = createFakeEmailServer([
+        { uid: 1, flags: [], raw: buildUtf8Rfc822Email('Alice <alice@work.example>', '主邮箱周报', '请查收本周进展', '<p1@work.example>') },
+      ])
+      const ossServer = createFakeEmailServer([
+        { uid: 1, flags: [], raw: buildUtf8Rfc822Email('Maintainer <maint@oss.example>', '开源安全公告', '发布补丁版本', '<o1@oss.example>') },
+      ])
+      let breakPrimary = false
+      secretaryWorkTestHooks.setEmailSocketConnector(async (opts) => {
+        if (opts.host === 'imap.primary.example' || opts.host === 'smtp.primary.example') {
+          if (breakPrimary) throw new Error('primary_auth_expired_secret_leak_check')
+          return primaryServer.connector(opts)
+        }
+        return ossServer.connector(opts)
+      })
+
+      // Seed legacy v1 single-account row and legacy emailPassword secret to verify lossless migration
+      getDb().prepare("INSERT OR REPLACE INTO secretary_work_accounts(kind, document) VALUES('email', ?)").run(JSON.stringify({
+        authType: 'password', enabled: true, preset: 'custom', emailAddress: 'work@primary.example', displayName: '工作主邮',
+        username: 'work@primary.example', imapHost: 'imap.primary.example', imapPort: 993, imapTls: true,
+        smtpHost: 'smtp.primary.example', smtpPort: 465, smtpTls: true, pollIntervalSec: 60, decisionMode: 'confirm', instructions: '',
+        lastCheckedAt: null, lastError: null,
+      }))
+      updateOwnerOnlySecretStoreDocument((doc) => ({
+        ...doc,
+        secretaryWorkAccounts: { emailPassword: 'legacy-primary-password' },
+      }))
+
+      // Verify IMAP-only test_email succeeds for read_only mailbox without SMTP host
+      expect(await secretaryRequest('workAccount', {
+        action: 'test_email', accountId: 'mail-oss', decisionMode: 'read_only',
+        emailAddress: 'oss@readonly.example', password: 'oss-app-password',
+        imapHost: 'imap.oss.example', imapPort: 993, imapTls: true, smtpHost: '',
+      })).toMatchObject({ ok: true, imapOk: true, smtpOk: false, exists: 1 })
+
+      const saved = await secretaryRequest('workAccount', {
+        action: 'save_email', accountId: 'mail-oss', label: '开源通知', enabled: true, preset: 'custom',
+        emailAddress: 'oss@readonly.example', password: 'oss-app-password',
+        imapHost: 'imap.oss.example', imapPort: 993, imapTls: true, smtpHost: '',
+        decisionMode: 'read_only', instructions: '仅关注安全公告',
+      }) as HbsAssistantWorkAccountsSnapshot
+      expect(saved.emails).toHaveLength(2)
+      expect(saved.emails.map(item => ({ id: item.id, email: item.emailAddress, mode: item.decisionMode, hasPassword: item.hasPassword }))).toEqual([
+        { id: 'primary', email: 'work@primary.example', mode: 'confirm', hasPassword: true },
+        { id: 'mail-oss', email: 'oss@readonly.example', mode: 'read_only', hasPassword: true },
+      ])
+
+      // Aggregated list_messages across both enabled mailboxes tags each item with accountId / accountLabel
+      const listed = await secretaryWorkTool('secretary_email', chief, 't-multi-1', 'c1', { action: 'list_messages', unseenOnly: true }) as {
+        count: number
+        messages: Array<{ accountId: string; accountLabel?: string; subject: string }>
+      }
+      expect(listed.count).toBe(2)
+      expect(listed.messages).toEqual(expect.arrayContaining([
+        expect.objectContaining({ accountId: 'primary', subject: '主邮箱周报' }),
+        expect.objectContaining({ accountId: 'mail-oss', accountLabel: '开源通知', subject: '开源安全公告' }),
+      ]))
+
+      // Hard physical block on read_only mailbox for compose_draft and decide_email (even with executeNow: true)
+      await expect(secretaryWorkTool('secretary_email', chief, 't-multi-2', 'c2', {
+        action: 'compose_draft', accountId: 'mail-oss', to: 'user@example.org', subject: 'Test', draftBody: 'Hi', summary: '测试',
+      })).rejects.toThrow('仅只读巡检')
+      await expect(secretaryWorkTool('secretary_email', chief, 't-multi-3', 'c3', {
+        action: 'decide_email', accountId: 'mail-oss', uid: 1, decision: 'reply', summary: '测试', draftBody: 'Hi', executeNow: true,
+      })).rejects.toThrow('仅只读巡检')
+      expect(ossServer.sentEmails).toHaveLength(0)
+
+      // Establish baseline cursors for both mailboxes, then break primary and push new mail to oss mailbox
+      await syncEmailInbox({ manual: false })
+      enqueue.mockClear()
+      breakPrimary = true
+      ossServer.mailbox.push({ uid: 2, flags: [], raw: buildUtf8Rfc822Email('CVE Bot <cve@oss.example>', '关键安全更新', '请尽快升级依赖', '<o2@oss.example>') })
+
+      const isolatedSync = await syncEmailInbox({ manual: false })
+      expect(isolatedSync.enqueuedMessages).toEqual([expect.objectContaining({ accountId: 'mail-oss', uid: 2, subject: '关键安全更新' })])
+      expect(enqueue).toHaveBeenCalledTimes(1)
+      expect(enqueue.mock.calls[0]?.[2]).toContain('仅只读巡检（read_only）')
+      expect(enqueue.mock.calls[0]?.[2]).toContain('accountId="mail-oss"')
+
+      const afterFailure = await secretaryRequest('workAccount', { action: 'get' }) as HbsAssistantWorkAccountsSnapshot
+      expect(afterFailure.emails.find(item => item.id === 'primary')?.lastError).toContain('primary_auth_expired')
+      expect(afterFailure.emails.find(item => item.id === 'mail-oss')?.lastError).toBeNull()
+
+      // Delete broken primary account without affecting mail-oss
+      const afterDelete = await secretaryRequest('workAccount', { action: 'delete_email', accountId: 'primary' }) as HbsAssistantWorkAccountsSnapshot
+      expect(afterDelete.emails).toHaveLength(1)
+      expect(afterDelete.emails[0]?.id).toBe('mail-oss')
+      expect(afterDelete.email.id).toBe('mail-oss')
+    })
+  })
+
+  it('supports conversational setup_email via Host confidential card, custom setup_site, and adaptive task_state connections', async () => {
+    const { secretaryWorkTestHooks } = await import('./secretary-work-service')
+    const { secretaryWorkTool, secretaryActivityState } = await import('./secretary-runtime')
+    const { installServiceConfigurationService, ServiceConfigurationService } = await import('../config/service-configuration')
+    const { readEmailWorkPassword } = await import('./secretary-work-accounts')
+    await withWorkAccountTestHooks(async () => {
+      const chief = chiefSession()
+      const qqServer = createFakeEmailServer([
+        { uid: 1, flags: [], raw: buildUtf8Rfc822Email('Notice <notice@qq.example>', '验证测试信', '正文内容', '<q1@qq.example>') },
+      ])
+      secretaryWorkTestHooks.setEmailSocketConnector(async opts => qqServer.connector(opts))
+
+      const prompted: Array<Record<string, unknown>> = []
+      const replies: Array<string | undefined> = ['secret-qq-16char-code', undefined]
+      const fakeService = new ServiceConfigurationService({
+        inventory: async () => ({ assets: [], errors: [], roots: { profileRoot: storage.root, workspaceRoot: null } }),
+        writeAsset: async () => ({}),
+        deleteAsset: async () => ({}),
+        credential: async (prompt) => {
+          prompted.push(prompt as unknown as Record<string, unknown>)
+          return replies.shift()
+        },
+        openAuthorization: async () => {},
+        changed: () => {},
+      })
+      const releaseService = installServiceConfigurationService(fakeService)
+      try {
+        let waitForUserCalls = 0
+        const waitForUser = async <T,>(work: () => Promise<T>): Promise<T> => {
+          waitForUserCalls += 1
+          return work()
+        }
+        const activated = await secretaryWorkTool('secretary_work_accounts', chief, 't-setup-1', 'c-setup-1', {
+          action: 'setup_email',
+          emailAddress: 'demo@qq.com',
+          label: '个人 QQ',
+          decisionMode: 'read_only',
+          instructions: '仅汇总重要通知',
+        }, undefined, waitForUser) as Record<string, unknown>
+
+        expect(waitForUserCalls).toBe(1)
+        expect(prompted[0]).toMatchObject({
+          title: '激活托管邮箱 · 个人 QQ',
+          mode: 'secret',
+          guideUrl: 'https://wx.mail.qq.com/account#/security',
+          secretarySessionId: chief,
+        })
+        expect(String(prompted[0]?.instructions ?? '')).toContain('POP3/IMAP/SMTP')
+        expect(activated).toMatchObject({
+          status: 'activated',
+          accountId: 'primary',
+          emailAddress: 'demo@qq.com',
+          label: '个人 QQ',
+          decisionMode: 'read_only',
+          verified: true,
+          imapOnly: true,
+        })
+        expect(JSON.stringify(activated)).not.toContain('secret-qq-16char-code')
+        expect(readEmailWorkPassword('primary')).toBe('secret-qq-16char-code')
+
+        // Second mailbox cancelled at credential card keeps pre-configured pending slot
+        const pending = await secretaryWorkTool('secretary_work_accounts', chief, 't-setup-2', 'c-setup-2', {
+          action: 'setup_email',
+          emailAddress: 'work@gmail.com',
+          label: '工作 Gmail',
+          decisionMode: 'confirm',
+        }, undefined, waitForUser) as Record<string, unknown>
+        expect(pending).toMatchObject({
+          status: 'pending_credential',
+          emailAddress: 'work@gmail.com',
+          label: '工作 Gmail',
+          decisionMode: 'confirm',
+        })
+        expect(String(prompted[1]?.instructions ?? '')).toContain('应用专用密码')
+
+        // Adaptive <task_state>.connections reflects configured mailboxes and respects grants without leaking secrets
+        const stateWithEmail = secretaryActivityState(chief, ['secretary_work_accounts', 'secretary_email'])
+        expect(stateWithEmail.tasks.connections).toEqual(expect.arrayContaining([
+          expect.objectContaining({ source: 'secretary_email', accountId: 'primary', address: 'demo@qq.com', connected: true, enabled: true, decisionMode: 'read_only' }),
+          expect.objectContaining({ source: 'secretary_email', address: 'work@gmail.com', connected: false, enabled: false, decisionMode: 'confirm' }),
+        ]))
+        expect(JSON.stringify(stateWithEmail)).not.toContain('secret-qq-16char-code')
+        expect(secretaryActivityState(chief, []).tasks.connections).toEqual([])
+
+        // Custom non-preset site registration via setup_site
+        const siteSetup = await secretaryWorkTool('secretary_work_accounts', chief, 't-setup-3', 'c-setup-3', {
+          action: 'setup_site',
+          url: 'https://creator.custom-platform.example/dashboard',
+          siteName: '自建创作者后台',
+          openLogin: false,
+        }) as { status: string; created: boolean; site: { name: string; domain: string; custom?: boolean } }
+        expect(siteSetup).toMatchObject({
+          status: 'pending_sign_in',
+          created: true,
+          site: { name: '自建创作者后台', domain: 'custom-platform.example', custom: true },
+        })
+      } finally {
+        releaseService()
+      }
     })
   })
 })

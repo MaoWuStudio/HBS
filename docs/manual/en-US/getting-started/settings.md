@@ -43,6 +43,8 @@ To investigate slow model replies, look for `provider_timing` in the bundle’s 
 
 ## Version and updates
 
+Windows installations download changed blocks when possible. Open the update icon or **About and updates** to see the transfer size and whether HBS switched to a full download. You can keep working while HBS extracts and checks the new version in a separate folder. Choose **Restart and update** once it is ready. The first upgrade from an older installation prepares the new version after you quit. Leave space for both versions and the temporary extraction files.
+
 Open **About and updates** for the application version, build date and commit identifier when available, and toggle **Get the latest updates as soon as they are available** to opt into preview/beta builds. Internal test packages have no automatic update feed; use the new installer provided by the maintainers. For installations with update support, follow the prompts on this page to check, download and restart; on Windows public channels, HBS verifies the Ed25519 signature on update manifests with its packaged public key and re-checks the exact installer identity and SHA-512 digest against the release feed before installing or quitting so replaced or withdrawn releases are never installed silently.
 
 When tasks are running, the app offers to update or quit after they finish. To proceed immediately, choose that option with the arrow, review how many tasks will be interrupted, then press the main button. Use the clock in the activity bar to change or cancel the schedule. New tasks join the wait. Tasks awaiting approval still need your attention.

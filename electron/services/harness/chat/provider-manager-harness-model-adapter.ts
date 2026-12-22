@@ -50,8 +50,6 @@ import { estimateModelPdfTokens, estimateModelTextTokens, estimateModelSystemTok
 import { estimateProviderJsonTokens, estimateProviderToolDefinitionTokens } from '../../providers/protocol/provider-wire-json'
 import { isModernOpenAIGptModel } from '../../providers/openai-responses/model-policy'
 import { resolveProviderVisionCapability } from '../../ai/provider-vision-capability'
-import { pruneHistoricalComputerUseObservations } from '../../computer-use/computer-use-context-pruner'
-import { foldRepeatedBrowserObservations } from '../../browser/browser-observation-projection'
 import {
   preflightHbsChatMessageImageProjection,
   preflightHbsHarnessContentImageProjection,
@@ -196,14 +194,13 @@ export function createHbsHarnessCorePlanningInputTokenEstimator(input: Readonly<
   let previousSystem: { prompt: string | undefined; tokens: number } | undefined
   return Object.freeze<HarnessInputTokenEstimator>({
     estimateInputTokens(estimation) {
-      const effectiveMessages = foldRepeatedBrowserObservations(pruneHistoricalComputerUseObservations(estimation.messages))
       if (!previousSystem || previousSystem.prompt !== estimation.systemPrompt) {
         previousSystem = { prompt: estimation.systemPrompt, tokens: estimateModelSystemTokens(estimation.systemPrompt, family) }
       }
       let estimate = previousSystem.tokens
         + estimateProviderToolDefinitionTokens(estimation.tools, family)
         + (estimation.finalOutput && family !== 'gemini' ? estimateProviderJsonTokens(estimation.finalOutput.jsonSchema, family) : 0)
-      for (const message of effectiveMessages) {
+      for (const message of estimation.messages) {
         for (const call of message.toolCalls ?? []) {
           let entry = callTokens.get(call)
           if (!entry || entry.name !== call.name || entry.json !== call.argumentsJson) {
@@ -215,7 +212,7 @@ export function createHbsHarnessCorePlanningInputTokenEstimator(input: Readonly<
         if (message.toolResult) estimate += countText(message.toolResult.callId)
       }
       const contents = [
-        ...effectiveMessages.map((message) => message.content),
+        ...estimation.messages.map((message) => message.content),
         ...estimation.context.map((entry) => entry.content),
       ]
       for (const content of contents) {
@@ -234,24 +231,12 @@ export function createHbsHarnessCorePlanningInputTokenEstimator(input: Readonly<
             estimate = addPlanningTokenEstimate(estimate, fileTokens)
           }
           if (part.type !== 'image') continue
-          const derivedMediaResolution = part.detail === 'low'
-            ? 'low' as const
-            : part.detail === 'high'
-              ? 'high' as const
-              : part.detail === 'original'
-                ? 'ultra_high' as const
-                : undefined
           estimate = addPlanningTokenEstimate(
             estimate,
             estimateProviderImageTokens({
               provider: input.provider,
               model: input.model,
-              ...(derivedMediaResolution === undefined ? {} : { mediaResolution: derivedMediaResolution }),
-              image: {
-                ...(part.detail === undefined ? {} : { detail: part.detail }),
-                ...(part.width === undefined ? {} : { width: part.width }),
-                ...(part.height === undefined ? {} : { height: part.height }),
-              },
+              image: part,
             }).tokens,
           )
         }
@@ -366,6 +351,7 @@ export function createHarnessCoreToolCallReferenceScope(input: Readonly<{
 }
 
 export interface StreamBoundHarnessCoreTurnOptions extends HarnessCoreTurnLifecycleObserver {
+  readonly readSpeedReceipt?: () => import('../runtime-events/diagnostic-events').SpeedDiagnostics
   readonly onModelStarted?: (event: Extract<HarnessEvent, { type: 'model_started' }>) => void
   readonly mcpDisplayByWireName?: ReadonlyMap<string, string>
   readonly binding: Readonly<HarnessCoreRuntimeBinding>
@@ -662,7 +648,7 @@ export async function* streamBoundHarnessCoreTurn(
 ): AsyncGenerator<ChatChunk> {
   let errorEnvelope: ProviderErrorEnvelope = {}
   let observedTurnId = options.binding.turnInput.turnId
-  const observeDiagnostics = observeChatDiagnostics({ ...options.toolCallReferenceScope, model: options.rawProviderUsageBinding?.model })
+  const observeDiagnostics = observeChatDiagnostics({ ...options.toolCallReferenceScope, readSpeedReceipt: options.readSpeedReceipt, model: options.rawProviderUsageBinding?.model })
   let activeModelTurn: number | undefined
   let requestSequence = 0
   let requestMetadata: Pick<ProviderRequestUsageMetadata, 'providerRequestId' | 'requestKind' | 'afterCompaction' | 'startedAt'> = {}

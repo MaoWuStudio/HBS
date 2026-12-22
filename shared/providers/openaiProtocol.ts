@@ -295,6 +295,12 @@ export function resolveOfficialQwenHostname(baseUrl?: string): string | undefine
     ? endpoint.hostname : undefined
 }
 
+/** Vision and streamed events depend on the official endpoint, independently of the selected protocol. */
+export function isOfficialDeepSeekOpenAIEndpoint(baseUrl?: string): boolean {
+  const endpoint = parseStrictHttpsEndpoint(baseUrl, DEEPSEEK_DEFAULT_BASE_URL)
+  return endpoint?.hostname === 'api.deepseek.com' && (endpoint.pathname === '' || endpoint.pathname === '/v1')
+}
+
 /** Only switch paths on a recognized first-party origin. A relay owns its complete supplied path. */
 export function officialDualProtocolEndpoints(provider: string, baseUrl?: string) {
   const deepseek = provider === 'deepseek'
@@ -334,13 +340,6 @@ export function matchesOfficialAutoResponsesAllowlist(provider: string, baseUrl?
       return isOfficialMetaEndpoint(baseUrl)
     case 'openai':
       return resolveOfficialOpenAIEndpoint(baseUrl) !== undefined
-    case 'deepseek': {
-      // https://api-docs.deepseek.com/api/create-response/
-      const endpoint = parseStrictHttpsEndpoint(baseUrl, DEEPSEEK_DEFAULT_BASE_URL)
-      return endpoint !== undefined
-        && endpoint.hostname === 'api.deepseek.com'
-        && (endpoint.pathname === '' || endpoint.pathname === '/v1')
-    }
     case 'qwen':
       return resolveOfficialQwenHostname(baseUrl) !== undefined
     case 'moonshotai': {
@@ -392,7 +391,8 @@ export function resolveAutoChannelProtocolMode(
   baseUrl?: string,
 ): 'responses' | 'by_model' | 'chat_completions' {
   const normalized = provider.trim().toLowerCase()
-  if (!supportsOpenAIProtocolSelection(normalized)) return 'chat_completions'
+  // Keep Responses opt-in for the DeepSeek channel, including custom gateway URLs.
+  if (normalized === 'deepseek' || !supportsOpenAIProtocolSelection(normalized)) return 'chat_completions'
   if (supportsByModelProtocolSelection(normalized) && isKnownOpenCodeZenEndpoint(baseUrl)) {
     return 'by_model'
   }

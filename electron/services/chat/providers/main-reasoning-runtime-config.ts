@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { ExternalAgentRuntimeConfig } from '@shared/providers/externalAgentRuntimeConfig'
 import type { ExecutionRoute } from '@shared/providers/executionRoute'
+import { CLAUDE_56_MODELS } from '@shared/providers/capabilities/anthropic'
+import { isOfficialAnthropicMessagesBaseUrl } from '@shared/providers/providerDefaults'
 import {
   createReasoningRuntimeConfig,
   type ModelReasoningCapability,
@@ -86,12 +88,16 @@ export function bindMainOwnedReasoningRuntime(
   const model = executionRoute.kind === 'direct_model'
     ? executionRoute.modelId ?? resolvedDirectModelId ?? undefined
     : executionRoute.modelId
-  const routeRequest = {
+  // Preserve explicit off (including restored turns). Only a missing preference
+  // on the direct 5.6 API defaults to its published medium effort.
+  const defaultClaudeEffort = executionRoute.kind === 'direct_model' && executionRoute.providerId === 'anthropic'
+    && isOfficialAnthropicMessagesBaseUrl(resolvedDirectEndpoint) && CLAUDE_56_MODELS.some(id => id === model)
+  const routeRequest: MainReasoningRuntimeRouteRequest = {
     backendType: executionRoute.backendType,
     ...(executionRoute.kind === 'direct_model' ? { apiProvider: executionRoute.providerId } : {}),
     ...(model ? { model } : {}),
     endpoint: resolvedDirectEndpoint,
-    thinkingTier: params.thinkingTier ?? 'off',
+    thinkingTier: params.thinkingTier ?? (defaultClaudeEffort ? 'mid' : 'off'),
   }
   const runtimeConfig = projectMainReasoningRuntimeConfig(routeRequest, {
     modelReasoningCapability: resolveMainModelReasoningCapability(routeRequest),

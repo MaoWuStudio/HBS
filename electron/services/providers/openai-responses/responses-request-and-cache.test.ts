@@ -22,9 +22,11 @@ import type { ProviderConfig } from '../../ai/types'
 import { OpenAICompatibleProvider } from '../../ai/openai-compatible-core'
 import { createOpenAICompatibleHarnessModelRequest } from '../openai-compatible/harness-request'
 import { createProviderContinuation } from '../protocol/provider-continuation'
+import { buildProviderRequestManifest, type ProviderRequestImageTokenEstimateInput } from '../protocol/provider-request-manifest'
+import { estimateProviderImageTokens } from '../../ai/provider-image-token-estimate'
 import {
   createTestHarnessModelRequest, createTestProviderConfig, createTestToolCall, createTestToolResultMessage,
-  textPart, userTextMessage,
+  textPart, userTextMessage, ONE_PIXEL_PNG_BASE64,
 } from '../test-support'
 import { APPLY_PATCH_TOOL_NAME, buildOpenAIFreeformApplyPatchTool } from './apply-patch-tool'
 import { createResponsesHarnessModelRequest } from './harness-model'
@@ -39,6 +41,50 @@ import type {
 } from './types'
 
 describe('buildOpenAIResponsesRequest', () => {
+  it('keeps DeepSeek search with ordinary functions except when forcing a named function', () => {
+    const options = {
+      model: 'deepseek-flash', promptCacheKey: 'key', history: [],
+      tools: [{ name: 'access_tool_catalog', inputSchema: { type: 'object' } }],
+      hostedTools: [{ type: 'deepseek_web_search' as const }],
+    }
+    expect(buildOpenAIResponsesRequest({ ...options, toolChoice: 'auto' }).tools).toMatchObject([
+      { type: 'function', name: 'access_tool_catalog' }, { type: 'deepseek_web_search' },
+    ])
+    const toolChoice = { type: 'function' as const, name: 'access_tool_catalog' }
+    const forced = buildOpenAIResponsesRequest({ ...options, toolChoice })
+    expect(forced.tool_choice).toEqual(toolChoice)
+    expect(forced.tools).toMatchObject([toolChoice])
+  })
+
+  it.each([
+    ['openai', 2048, 1152, 2765],
+    ['openai', 1600, 896, 1680],
+    ['openai-codex', 1600, 896, 1680],
+  ] as const)('uses %s original tool image dimensions (%i × %i) in the manifest without adding wire fields', (provider, width, height, tokens) => {
+    const bytes = Buffer.from(ONE_PIXEL_PNG_BASE64, 'base64')
+    bytes.writeUInt32BE(width, 16)
+    bytes.writeUInt32BE(height, 20)
+    const request = createTestHarnessModelRequest({
+      modelId: 'gpt-6.1-terra',
+      messages: [userTextMessage('Screen'), {
+        role: 'assistant', content: [], toolCalls: [{ id: 'c', name: 'observe', arguments: {}, argumentsJson: '{}' }],
+      }, {
+        role: 'tool', toolResult: { callId: 'c', toolName: 'observe', status: 'completed', isError: false },
+        content: [{ type: 'image', detail: 'original', width, height,
+          source: { type: 'base64', mediaType: 'image/png', data: bytes.toString('base64') } }],
+      }],
+    })
+    const wire = createResponsesHarnessModelRequest(createTestProviderConfig({ provider, model: 'gpt-6.1-terra' }), request)
+    const imageTokenEstimator = vi.fn((image: ProviderRequestImageTokenEstimateInput) =>
+      estimateProviderImageTokens({ provider, model: 'gpt-6.1-terra', image }))
+    const manifest = buildProviderRequestManifest({ protocol: provider === 'openai' ? 'openai-responses' : 'openai-codex-responses', operation: 'responses.create',
+      messages: Array.isArray(wire.input) ? wire.input : [], wireRequest: wire, imageTokenEstimator })
+    expect(imageTokenEstimator).toHaveBeenCalledWith({ width, height, detail: 'original' })
+    expect(imageTokenEstimator.mock.results[0]?.value.tokens).toBe(tokens)
+    expect(manifest.promptTokenEstimate.messageTokens).toBeGreaterThanOrEqual(tokens)
+    expect(JSON.stringify(wire.input)).not.toMatch(/"width"|"height"/)
+  })
+
   it('keeps a function named like an inherited object property when custom overrides are present', () => {
     const request = buildOpenAIResponsesRequest({
       model: 'fixture', promptCacheKey: 'key', history: [], customTools: {},

@@ -19,7 +19,7 @@ import { mediaPurpose, modelAccessPlan } from '../../providers/catalog/agent-mod
 import { storedAuxiliarySettings } from '../../config/stored-capability-routes'
 import { loadConfig } from '../../config/config-store'
 import { getSessionById } from '../../persistence/database/app-database'
-import { inheritSessionSpeechToTextExecution } from '../../persistence/session-modality-preferences'
+import { inheritSessionSpeechToTextExecution, scopedVoiceConfig } from '../../persistence/session-modality-preferences'
 import { resolveSessionAgentProfile } from '@shared/agents/agentAssetAssembly'
 import { generationSettingsSnapshot } from '../../config/modality-settings'
 import { scopedGenerationConfig } from '../../persistence/session-generation'
@@ -215,7 +215,7 @@ export async function executeHostModalityTool(
       : undefined
   const globalConfig = loadConfig()
   const profile = resolveSessionAgentProfile(sessionMetadata, globalConfig.agentProfiles ?? [])
-  const configSnapshot = name === TRANSCRIBE_MEDIA_TOOL_NAME ? globalConfig : scopedGenerationConfig(globalConfig, sessionMetadata, profile)
+  const configSnapshot = name === TRANSCRIBE_MEDIA_TOOL_NAME ? scopedVoiceConfig(globalConfig, sessionMetadata) : scopedGenerationConfig(globalConfig, sessionMetadata, profile)
   const generationContext = { settings: generationSettingsSnapshot(globalConfig), profile, metadata: sessionMetadata }
   const filesystemAuthority = getWorkspaceFilesystemAuthorityPort()
   let args: Record<string, unknown> | undefined

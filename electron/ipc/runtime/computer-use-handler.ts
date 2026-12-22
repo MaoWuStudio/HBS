@@ -25,7 +25,14 @@ function parseRecord(value: unknown): Record<string, unknown> {
 }
 
 function parseControlAction(value: unknown): ComputerUseControlAction {
-  if (value === 'pause' || value === 'resume' || value === 'stop') {
+  if (
+    value === 'pause'
+    || value === 'resume'
+    || value === 'stop'
+    || value === 'revoke-camera'
+    || value === 'request-elevation'
+    || value === 'revoke-elevation'
+  ) {
     return value
   }
   throw new Error('computer_use_control_action_invalid')
@@ -45,7 +52,9 @@ export function registerComputerUseHandlers(
   hostPinnedAppLocation: HostPinnedAppLocation,
 ): void {
   const service = getComputerUseService()
-  void ensureComputerUsePlugin().catch(() => {})
+  void ensureComputerUsePlugin()
+    .then(() => service.ensurePersistentElevationSynced(true))
+    .catch(() => {})
 
   const unsubscribe = service.subscribeState((snapshot: ComputerUseStatusSnapshot) => {
     const win = windowGetter()
@@ -64,6 +73,7 @@ export function registerComputerUseHandlers(
   ipcMain.handle(COMPUTER_USE_GET_STATE_CHANNEL, async (event): Promise<ComputerUseStatusSnapshot> => {
     assertHostPinnedMainFrame(event, windowGetter, hostPinnedAppLocation)
     await ensureComputerUsePlugin().catch(() => false)
+    await service.ensurePersistentElevationSynced(true).catch(() => {})
     return service.getState()
   })
 
@@ -75,6 +85,16 @@ export function registerComputerUseHandlers(
       const record = parseRecord(payload)
       const action = parseControlAction(record.action)
       const sessionId = parseOptionalSessionId(record.sessionId)
+      if (action === 'revoke-camera' && sessionId) return service.revokeCamera(sessionId)
+      if (action === 'revoke-camera') throw new Error('camera_session_required')
+      if (action === 'request-elevation') {
+        await ensureComputerUsePlugin().catch(() => false)
+        return await service.requestElevation({
+          rootSessionId: sessionId,
+          scope: sessionId ? 'session' : 'persistent',
+        })
+      }
+      if (action === 'revoke-elevation') return await service.revokeElevation(sessionId)
       if (action === 'pause') return await service.pause(sessionId)
       if (action === 'resume') return await service.resume(sessionId)
       return await service.stop(sessionId)

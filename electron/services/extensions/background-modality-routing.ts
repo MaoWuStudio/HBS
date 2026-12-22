@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { resolveModel3dRoute } from '../tools/model3d-generation/model3d-routing'
-import { normalizeModel3dExecution } from '@shared/contracts/modalityRouting'
+import { normalizeModel3dExecution, supportsLiveModelForChannel } from '@shared/contracts/modalityRouting'
 import {
   DEFAULT_DEEPSEEK_STT_MODEL, DEFAULT_DEEPSEEK_TTS_MODEL, DEFAULT_GOOGLE_STT_MODEL, DEFAULT_GOOGLE_TTS_MODEL,
   DEFAULT_OPENAI_STT_MODEL, DEFAULT_OPENAI_TTS_MODEL, resolveSpeechToTextExecutionPreference,
@@ -59,7 +59,8 @@ export function voiceDestination(config: AppConfig, kind: 'tts' | 'stt', target?
 export function modalityDestination(config: AppConfig, capability: string, target?: AuxiliaryTarget, types: string[] = []): Destination {
   if (capability === 'speech.live') {
     if (config.voiceSettings?.live?.execution === 'off') return { reason: 'disabled' }
-    if (!target || !['google', 'google-vertex', 'openai'].includes(target.provider)
+    if (!target || !['google', 'google-vertex', 'openai', 'meta_muse'].includes(target.provider)
+      || !supportsLiveModelForChannel(target.provider, target.modelId)
       || !inspectConfiguredVoiceChannel(target.provider, config)?.endpoint.supportsLiveVoice) return { reason: 'missing_channel' }
     return { provider: target.provider, model: target.modelId }
   }
@@ -114,7 +115,10 @@ export function boundModalityConfig(config: AppConfig, capability: string, provi
   const providers = config.providers[provider] ? { [provider]: config.providers[provider] } : {}
   const execution = provider === 'google-vertex' ? 'google' : provider
   const selected = { execution, channelId: provider, openaiModel: model, googleModel: model }
-  if (capability.startsWith('image.')) return { ...config, providers, imageGenerationSettings: { ...config.imageGenerationSettings, ...selected } }
+  if (capability.startsWith('image.')) return { ...config, providers, imageGenerationSettings: {
+    ...config.imageGenerationSettings, execution, channelId: provider,
+    ...(provider === 'meta_muse' ? { metaModel: model } : provider === 'google' ? { googleModel: model } : { openaiModel: model }),
+  } }
   if (capability === 'model3d.generate') {
     const mode = normalizeModel3dExecution(provider)
     if (!mode || mode === 'off' || mode === 'auto') throw new Error('missing_channel')

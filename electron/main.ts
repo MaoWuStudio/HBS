@@ -20,6 +20,7 @@ import path from 'path'
 import {
   APP_ICON_ASSET,
   applyWindowsWindowBrandDetails,
+  ensureWindowsToastAppIdentity,
   resolveAppUserModelId,
   resolveExistingBrandAssetPath,
   resolveWindowBrandAssetCandidates,
@@ -34,6 +35,7 @@ import { registerAppResourcesHandlers } from './ipc/system/app-resources-handler
 import { registerAppUpdateHandlers } from './ipc/system/app-update-handler'
 import { registerAssetHandlers } from './ipc/system/asset-handler'
 import { AppUpdateService } from './services/config/app-update-service'
+import { windowsVersionInstallation } from './services/config/windows-version-update'
 import { createApplicationPlatform } from './main/application-platform'
 import { homedir } from 'node:os'
 import { CompanionService, bindBrowserCompanion } from './services/browser/companion/companion-service'
@@ -101,6 +103,7 @@ import { registerTrashHandlers } from './ipc/system/trash-handler'
 import { registerUserProfileHandlers } from './ipc/system/user-profile-handler'
 import { registerInstructionPredictionHandlers } from './ipc/agents/instruction-prediction-handler'
 import { registerAuxiliaryRoutingHandlers } from './ipc/agents/auxiliary-routing-handler'
+import { registerLiveIsland } from './main/live-dynamic-island'
 import { registerVoiceHandlers, shutdownVoiceHandlers } from './ipc/runtime/voice-handler'
 import {
   createMainOwnedWorkspaceFilesystemAuthorityPort,
@@ -240,6 +243,7 @@ app.on('child-process-gone', (_event, details) => {
 })
 
 const appUserModelId = resolveAppUserModelId(app.isPackaged)
+app.setName('鸿宝书')
 
 const mainOwnedWorkspaceAuthorityDependencies = Object.freeze({
   loadWorkspaces: () => new WorkspaceRegistryService({
@@ -356,6 +360,7 @@ const hardwareAccelerationAtStartup = applicationPlatform.configureGraphics(app,
 const windowPlatform = createWindowPlatform(hostEnvironment, process.env, app.commandLine)
 let mainDisplayScale = 1
 
+let liveIsland: ReturnType<typeof registerLiveIsland> | undefined
 let mainWindow: BrowserWindow | null = null
 let isExplicitQuit = false
 let mainStartupReady = false
@@ -383,6 +388,9 @@ let shutdownInstructionPredictionHandlers: (() => void) | undefined
 let shutdownAuxiliaryRoutingHandlers: (() => void) | undefined
 let shutdownProviderQuotaHandlers: (() => void) | undefined
 let appUpdateService: AppUpdateService | undefined
+const versionInstallation = process.platform === 'win32' && app.isPackaged
+  ? windowsVersionInstallation(process.execPath) : undefined
+const shellExecutable = versionInstallation?.launcher ?? process.execPath
 let disposeAppUpdatePowerListeners: (() => void) | undefined
 let disposePluginAutoUpdateListeners: (() => void) | undefined
 
@@ -472,10 +480,10 @@ function applyWindowBrandIdentity(window: BrowserWindow, options?: { setIcon?: b
     appId: appUserModelId,
     appPath: app.getAppPath(),
     fallbackAppPath: path.resolve(__dirname, '..'),
-    execPath: process.execPath,
+    execPath: shellExecutable,
     isPackaged: app.isPackaged,
     displayName: getMainTranslator()('common.appName'),
-    relaunchCommand: formatWindowsCommandLine(process.execPath, app.isPackaged ? [] : [app.getAppPath()]),
+    relaunchCommand: formatWindowsCommandLine(shellExecutable, app.isPackaged ? [] : [app.getAppPath()]),
   })
 }
 
@@ -602,6 +610,7 @@ function loadMainApplication(win: BrowserWindow) {
       console.error('[Main] Main application document failed to load:', error)
     },
   }).then((result) => {
+    if (result.status === 'loaded' && mainStartupReady) versionInstallation?.confirm()
     if (result.status === 'fallback_failed') {
       console.error('[Main] Main application failure document could not be loaded')
     }
@@ -641,6 +650,7 @@ function createWindow(options: { loadApplication?: boolean } = {}) {
   })
   applyWindowBrandIdentity(createdWindow)
   mainWindow = createdWindow
+  liveIsland?.rebind()
   let displayId = display.id
   const fitToScreen = () => {
     if (createdWindow.isDestroyed() || createdWindow.isMinimized()) return
@@ -977,6 +987,7 @@ app.whenReady().then(async () => {
   const initialWindowScale = windowPlatform.refreshDisplays()
   const hostBuildInfo = resolveHostAppBuildInfo({ version: app.getVersion() })
   console.log(formatHostStartupDiagnosticBanner(hostBuildInfo, { isPackaged: app.isPackaged }))
+  app.setName(getMainTranslator()('common.appName'))
   app.setAppUserModelId(appUserModelId)
   // Fail-closed permission handlers on the default session: sandboxed extension
   // and MCP App iframes must never inherit implicit camera/microphone/geolocation access.
@@ -1220,6 +1231,7 @@ app.whenReady().then(async () => {
       HOST_PINNED_MAIN_APP_LOCATION,
       {
         workspaceAuthority: mainOwnedWorkspaceAuthorityDependencies,
+        liveIslandWindow: () => liveIsland?.window() ?? null,
         onProductBootstrapChanged: syncProductBootstrap,
         hardwareAccelerationAtStartup,
         onLocalePreferenceChanged: () => trayController.refreshMenu(),
@@ -1336,11 +1348,15 @@ app.whenReady().then(async () => {
   try { registerNotificationHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION) } catch (err) { console.error('[Main] Notification handlers failed:', err) }
   try { registerSettingsHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION, syncProductBootstrap) } catch (err) { console.error('[Main] Settings handlers failed:', err) }
   try { registerServiceConfigurationHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION) } catch (err) { console.error('[Main] Service configuration handlers failed:', err) }
+  try { liveIsland = registerLiveIsland(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION, showMainWindow) } catch (err) { console.error('[Main] Live island failed:', err) }
   try { registerVoiceHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION) } catch (err) { console.error('[Main] Voice handlers failed:', err) }
   try { registerSkillManagementService(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION) } catch (err) { console.error('[Main] Skill management service failed:', err) }
   try {
     appUpdateService = new AppUpdateService({
       currentVersion: app.getVersion(),
+      prepareWindowsUpdate: versionInstallation
+        ? event => versionInstallation.prepare(event, app.commandLine.hasSwitch('user-data-dir') ? appStorageBaseDir : undefined)
+        : undefined,
       isPackaged: app.isPackaged,
       initialAllowPrerelease: loadAppUpdatePreferences().allowPrerelease,
       onAllowPrereleaseChanged: (allowPrerelease) => {
@@ -1354,12 +1370,28 @@ app.whenReady().then(async () => {
   registerAppResourcesHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION, productLinks, externalFiles)
   registerFileBatchHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION)
   if (process.defaultApp && process.argv[1]) app.setAsDefaultProtocolClient('hongbaoshu', process.execPath, [path.resolve(process.argv[1])])
+  else if (versionInstallation) app.setAsDefaultProtocolClient('hongbaoshu', shellExecutable)
   else app.setAsDefaultProtocolClient('hongbaoshu')
+  const localizedAppDisplayName = getMainTranslator()('common.appName')
+  void deferMainStartupTask(() => ensureWindowsToastAppIdentity({
+    isPackaged: app.isPackaged,
+    appUserModelId,
+    appDisplayName: localizedAppDisplayName,
+    iconSourcePath: resolveExistingBrandAssetPath({
+      appPath: app.getAppPath(),
+      fallbackAppPath: path.resolve(__dirname, '..'),
+      isPackaged: app.isPackaged,
+      assetRelativePath: APP_ICON_ASSET,
+    }),
+    appStorageBaseDir,
+  })).catch((error) => {
+    console.warn('[Main] Windows Toast AppUserModelId registration skipped:', error)
+  })
   void deferMainStartupTask(() => ensureWindowsMarkdownOpenWithAssociation({
     isPackaged: app.isPackaged,
-    execPath: process.execPath,
+    execPath: shellExecutable,
     appUserModelId,
-    appDisplayName: getMainTranslator()('common.appName'),
+    appDisplayName: localizedAppDisplayName,
   })).catch((error) => {
     console.warn('[Main] Windows Markdown OpenWith registration skipped:', error)
   })
@@ -1392,6 +1424,11 @@ app.whenReady().then(async () => {
   }
   stopStartupWatchdog()
   mainProcessLogger.markStartupReady()
+  if (versionInstallation && app.commandLine.hasSwitch('hbs-update-failed')) {
+    console.warn('[AppUpdate] Version switch failed. The previous version was reopened.')
+    const t = getMainTranslator()
+    dialog.showErrorBox(t('common.appName'), t('settings.update.switchFailed'))
+  }
   void deferMainStartupTask(async () => {
     const { startVideoRecovery } = await import('./services/tools/video-generation/video-recovery')
     if (!isExplicitQuit) stopVideoRecovery = startVideoRecovery(sessionId => {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { cancelBrowserRecording, recordBrowserPage } from './browser-page-recorder'
 import { currentBrowserCompanion } from './companion/companion-service'
 import { listBrowserControlActivities, onBrowserControlActivitiesChanged, setBrowserControlActivity } from './browser-control-activity'
 import type { BrowserExtensionContextMenuItem } from '@shared/browser/browserExtensions'
@@ -260,6 +261,7 @@ interface BrowserTab {
   debugger: BrowserDebugger | null
   automation: BrowserAutomation | null
   automationClosing: Promise<void>
+  idleInputWindow?: BrowserWindow
   automationSurface?: { present: (visible: boolean) => void; ready: (requestFrame: boolean) => Promise<void>; release: () => void }
   pointerOverlay?: BrowserPointerOverlay
   pointerSequence?: number
@@ -973,12 +975,31 @@ export class BrowserWorkbenchService {
     return tab.debugger ??= new BrowserDebugger(tab.view.webContents)
   }
 
+  liveVideoTab(sessionId: string | undefined, tabId?: string) {
+    if (!sessionId || !this.isEnabled()) return
+    const owned = [...this.tabs.values()].filter(tab => tab.state.sessionId === sessionId && !tab.privateAutofill
+      && !tab.state.privatePage && tab.view && !tab.view.webContents.isDestroyed()
+      && !['human','paused','pausing'].includes(tab.state.control?.phase ?? ''))
+    const tab = tabId ? owned.find(t => t.state.id === tabId) : owned.find(t => t.state.id === this.activeTabId) ?? owned.sort((a,b) => b.state.updatedAt - a.state.updatedAt)[0]
+    if (!tab?.view) return
+    return { id: tab.state.id, name: tab.state.title ?? '', frame: tab.view.webContents.mainFrame }
+  }
+
   async stopAutomation(tabId: string): Promise<void> {
     const tab = this.resolveTab(tabId)!
+    this.discardInputWindow(tab)
+    if (tab.view) cancelBrowserRecording(tab.view.webContents)
     const automation = tab.automation
     tab.automation = null
     tab.automationClosing = Promise.all([tab.automationClosing, automation?.close()]).then(() => {})
     await tab.automationClosing
+    this.discardInputWindow(tab)
+  }
+
+  private discardInputWindow(tab: BrowserTab) {
+    const idle = tab.idleInputWindow
+    tab.idleInputWindow = undefined
+    if (idle && !idle.isDestroyed()) idle.destroy()
   }
 
   private downloadStore(): BrowserDownloads {
@@ -1325,6 +1346,8 @@ export class BrowserWorkbenchService {
     const previous = tab.state.control
     if (previous && ['pausing', 'paused', 'human'].includes(previous.phase)) throw new Error('browser_control_paused')
     if (previous?.observationRequired && !allowBeforeObservation) throw new Error('browser_observation_required')
+    if (previous?.owner.sessionId !== owner.sessionId || previous.owner.turnId !== owner.turnId
+      || previous.owner.executionId !== owner.executionId) this.discardInputWindow(tab)
     this.update(tab, { control: { phase: 'running', owner, revision: (previous?.revision ?? 0) + 1, observationRequired: previous?.observationRequired } })
     this.restoreControlPointer(tab)
   }
@@ -1374,7 +1397,6 @@ export class BrowserWorkbenchService {
   private showControlPointer(
     tab: BrowserTab,
     value: { x: number; y: number; action: 'move' | 'click' | 'double_click' },
-    paint = false,
     grantAgentInputMs = 0,
   ): Promise<void> | undefined {
     const view = tab.view
@@ -1383,15 +1405,13 @@ export class BrowserWorkbenchService {
     const pointer = { ...value, sequence: tab.pointerSequence = (tab.pointerSequence ?? 0) + 1, documentRevision: tab.navigationEpoch }
     // Cursor presentation does not grant input authority or rerender activity history.
     tab.state = { ...tab.state, pointer }; this.revision += 1
-    const overlayConfig = getBrowserControlOverlayConfig()
-    const userWaiting = this.isSessionUserWaiting(control.owner.sessionId)
     tab.pointerOverlay ??= new BrowserPointerOverlay(
       this.debuggerFor(tab),
       revision => this.isOwned(tab, view) && tab.navigationEpoch === revision && Boolean(tab.state.control && ['running', 'waiting'].includes(tab.state.control.phase)),
-      overlayConfig,
-      userWaiting,
+      getBrowserControlOverlayConfig(),
+      this.isSessionUserWaiting(control.owner.sessionId),
     )
-    return tab.pointerOverlay.show(pointer, paint, grantAgentInputMs)
+    return tab.pointerOverlay.show(pointer, grantAgentInputMs)
   }
 
   private restoreControlPointer(tab: BrowserTab): void {
@@ -1428,7 +1448,10 @@ export class BrowserWorkbenchService {
     this.userWaitCountBySession.delete(sessionId)
     for (const tab of this.tabs.values()) {
       const control = tab.state.control
-      if (control?.owner.sessionId === sessionId && control.owner.turnId === turnId && ['running', 'waiting'].includes(control.phase)) this.update(tab, { control: { ...control, phase: 'ended', revision: control.revision + 1 }, pointer: undefined })
+      if (control?.owner.sessionId === sessionId && control.owner.turnId === turnId && ['running', 'waiting'].includes(control.phase)) {
+        this.discardInputWindow(tab)
+        this.update(tab, { control: { ...control, phase: 'ended', revision: control.revision + 1 }, pointer: undefined })
+      }
     }
     for (const activity of listBrowserControlActivities()) {
       const control = activity.control
@@ -1491,11 +1514,7 @@ export class BrowserWorkbenchService {
     const contents = view.webContents
     const assertOwner = () => { this.assertEnabled(); if (tab.privateAutofill) throw new Error('browser_private_login_waiting_user'); if (!this.isOwned(tab, view) || contents.isDestroyed()) throw new Error('browser_tab_closed') }
     const showPointer = (value: { x: number; y: number; action: 'move' | 'click' | 'double_click' }) => {
-      // A view can be visible inside the hidden input surface. Only wait to
-      // paint a frame when the pointer is actually presented to the user.
-      const paint = this.ownerWindow?.isVisible() === true
-        && this.viewportVisible && this.activeTabId === tab.state.id && view.getVisible()
-      return this.showControlPointer(tab, value, paint, 1_500)
+      return this.showControlPointer(tab, value, 1_500)
     }
     tab.automation ??= createBrowserAutomation({
       tabId: tab.state.id,
@@ -1531,6 +1550,23 @@ export class BrowserWorkbenchService {
       // page in the capture host until input and its observation have settled.
       isInputSurfaceVisible: () => view.getVisible(),
       prepareInput: (signal, pointer) => this.prepareBackgroundSurface(tab, view, signal, assertOwner, pointer),
+      record: async (input, signal, turn, measureRegion) => {
+        const sessionId = tab.state.sessionId
+        if (!sessionId || tab.state.privatePage) throw new Error('browser_recording_tab_unavailable')
+        return recordBrowserPage(contents, sessionId, input, signal, turn, async () => {
+          const release = await this.prepareBackgroundSurface(tab, view, signal, assertOwner)
+          try {
+            const region = await measureRegion?.()
+            signal.throwIfAborted()
+            assertOwner()
+            const { width, height } = view.getBounds()
+            const scale = contents.getZoomFactor() * this.emulationScale(tab)
+            const viewport = { width: width / scale, height: height / scale }
+            const rect = region ? visibleScreenshotRegion(region, viewport.width, viewport.height) : { x: 0, y: 0, ...viewport }
+            return { viewport, rect, release }
+          } catch (error) { release(); throw error }
+        })
+      },
       capture: async (signal, measureRegion) => {
         const restore = await this.prepareBackgroundSurface(tab, view, signal, assertOwner)
         const overlay = tab.pointerOverlay
@@ -1584,7 +1620,16 @@ export class BrowserWorkbenchService {
     signal.throwIfAborted()
     assertCurrent()
     const contents = view.webContents
+    // A long-lived capture already presents this tab. Inputs must not reparent it.
+    if (tab.automationSurface) {
+      await tab.automationSurface.ready(pointer)
+      signal.throwIfAborted()
+      assertCurrent()
+      return () => {}
+    }
     const initialBounds = view.getBounds(), owner = this.ownerWindow
+    const control = tab.state.control
+    const epoch = tab.navigationEpoch
     let surfaceWindow: BrowserWindow | undefined
     let hosted = false
     let released = false
@@ -1607,6 +1652,10 @@ export class BrowserWorkbenchService {
         } else {
           // The lease follows presentation for the whole input operation. Keep
           // the same rendered page when a user reveals, hides or reselects it.
+          if (!surfaceWindow && tab.idleInputWindow) {
+            if (!tab.idleInputWindow.isDestroyed()) surfaceWindow = tab.idleInputWindow
+            tab.idleInputWindow = undefined
+          }
           surfaceWindow ??= new BrowserWindow({
             show: false, focusable: false, skipTaskbar: true, useContentSize: true, width: bounds.width, height: bounds.height,
             webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
@@ -1653,6 +1702,14 @@ export class BrowserWorkbenchService {
             if (hosted) owner.contentView.addChildView(view)
             view.setBounds(currentBounds())
             this.applyVisibility()
+          }
+          // Only the empty, non-focusable shell is reusable. Always restore
+          // the actual view and its visibility before returning from an action.
+          if (surfaceWindow && !surfaceWindow.isDestroyed() && !surfaceWindow.contentView.children.length
+            && control?.phase === 'running' && tab.state.control === control && tab.navigationEpoch === epoch
+            && this.isOwned(tab, view) && !contents.isDestroyed() && !tab.idleInputWindow) {
+            tab.idleInputWindow = surfaceWindow
+            surfaceWindow = undefined
           }
         } finally { if (surfaceWindow && !surfaceWindow.isDestroyed()) surfaceWindow.destroy() }
       },
@@ -2798,6 +2855,7 @@ export class BrowserWorkbenchService {
     view.webContents.on('did-start-navigation', (_event, _url, inPlace, isMainFrame) => {
       if (isMainFrame === false || !this.isOwned(tab, view)) return
       tab.navigationEpoch += 1
+      this.discardInputWindow(tab)
       if (!inPlace) { this.clearPageLayoutTimer(tab); tab.pageLayout = undefined; this.applyPageZoom(tab) }
       if (!inPlace) tab.iconRequest = (tab.iconRequest ?? 0) + 1
       // Retain the physical cursor's viewport position across documents, while
@@ -2971,6 +3029,7 @@ export class BrowserWorkbenchService {
     void tab.automation?.close()
     tab.automation = null
     tab.automationSurface?.release()
+    this.discardInputWindow(tab)
     void tab.pointerOverlay?.close()
     tab.pointerOverlay = undefined
     tab.mobileEmulationLease = null

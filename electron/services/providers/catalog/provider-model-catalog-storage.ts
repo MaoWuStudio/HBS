@@ -29,7 +29,7 @@ function isModel(value: unknown): value is ModelEntry {
     'id', 'displayName', 'supportsThinking', 'declaredThinking', 'provider', 'contextWindow', 'advertisedContextWindow',
     'autoCompactTriggerTokens', 'contextWindowSource', 'contextWindowStatus', 'productLine', 'baseModelId', 'modelVersion',
     'releaseDate', 'shutdownDate', 'lifecycle', 'arkWebSearch', 'anthropicTools', 'compactionCompatibilityId', 'reasoningCapability', 'inputModalities', 'contextWindowOptions',
-    'outputModalities', 'supportedGenerationMethods', 'aliases', 'capabilities',
+    'outputModalities', 'supportedGenerationMethods', 'aliases', 'capabilities', 'declaredOperations',
     'catalogSource', 'catalogSourceUrl', 'catalogReviewedAt', 'maxOutputTokens', 'ollamaCloud',
   ])) return false
   if (typeof value.id !== 'string' || !value.id || typeof value.displayName !== 'string'
@@ -45,6 +45,9 @@ function isModel(value: unknown): value is ModelEntry {
   }
   if (value.capabilities !== undefined && (!strings(value.capabilities) ||
     !value.capabilities.every(id => directoryCapabilities.some(capability => id === capability)))) return false
+  if (value.declaredOperations !== undefined && (!record(value.declaredOperations)
+    || !Object.entries(value.declaredOperations).every(([key, flag]) =>
+      directoryCapabilities.some(kind => kind === key) && typeof flag === 'boolean'))) return false
   if (value.lifecycle !== undefined && !['active', 'deprecated', 'retired'].some(stage => stage === value.lifecycle)) return false
   if (value.arkWebSearch !== undefined && typeof value.arkWebSearch !== 'boolean') return false
   if (value.ollamaCloud !== undefined && typeof value.ollamaCloud !== 'boolean') return false
@@ -96,7 +99,7 @@ function dependencies(value: unknown): value is NonNullable<ProviderModelCatalog
 }
 
 function parseCache(value: unknown): ProviderModelCatalogCacheRecord {
-  if (!record(value) || value.version !== 1 || !knownKeys(value, ['version', 'models', 'updatedAt', 'initialModelIds', 'removedIds', 'clientVersion', 'dependencies'])
+  if (!record(value) || value.version !== 1 || !knownKeys(value, ['version', 'models', 'updatedAt', 'initialModelIds', 'removedIds', 'removedPresetLines', 'clientVersion', 'dependencies'])
     || typeof value.updatedAt !== 'number' || !Number.isFinite(value.updatedAt) || value.updatedAt < 0
     || (value.clientVersion !== undefined && (typeof value.clientVersion !== 'string' || !value.clientVersion.trim()))
     || (value.dependencies !== undefined && !dependencies(value.dependencies))
@@ -107,13 +110,19 @@ function parseCache(value: unknown): ProviderModelCatalogCacheRecord {
   }
   const entries: unknown[] = value.models
   const models = entries.filter(isModel)
+  const removed = new Set(value.removedIds)
+  const lines = record(value.removedPresetLines) ? Object.entries(value.removedPresetLines) : []
+  const validLines = lines.filter((entry): entry is [string, string] =>
+    typeof entry[1] === 'string' && !!entry[1].trim() && removed.has(entry[0]))
   const validModelIds = new Set(models.map(model => model.id))
   const invalidModelIds = new Set(entries.flatMap(entry => record(entry) && typeof entry.id === 'string'
     && !validModelIds.has(entry.id) ? [entry.id] : []))
   const savedIds: unknown[] | undefined = Array.isArray(value.initialModelIds) ? value.initialModelIds : undefined
   const initialModelIds = savedIds?.filter((id): id is string => typeof id === 'string' && id.length > 0 && !invalidModelIds.has(id))
   const unreadableEntries = entries.length - models.length + (savedIds?.filter(id => typeof id !== 'string' || !id).length ?? 0)
+    + lines.length - validLines.length + Number(value.removedPresetLines !== undefined && !record(value.removedPresetLines))
   return { models, updatedAt: value.updatedAt,
+    ...(validLines.length && { removedPresetLines: Object.fromEntries(validLines) }),
     ...(dependencies(value.dependencies) && { dependencies: value.dependencies }),
     ...(strings(value.removedIds) && { removedIds: value.removedIds }),
     ...(typeof value.clientVersion === 'string' ? { clientVersion: value.clientVersion } : {}),

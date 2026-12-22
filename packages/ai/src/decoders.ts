@@ -51,6 +51,7 @@ class AnthropicDecoder implements Decoder {
     if (!isRecord(value) || value.error || value.type === 'error' || this.stopped) throw new Error('Invalid Messages response.')
     const events: ChatCompletionDelta[] = []
     if (!streaming) {
+      if (value.stop_reason === 'schema_enforcement_failed') throw new Error('schema_enforcement_failed')
       this.budget.assertFinalMessage(value)
       if (!Array.isArray(value.content)) throw new Error('Missing Messages content.')
       for (const [index, block] of value.content.entries()) {
@@ -113,6 +114,7 @@ class AnthropicDecoder implements Decoder {
     })
     if (this.reason === 'max_tokens' || this.reason === 'model_context_window_exceeded') return settle('length')
     if (this.reason === 'refusal') return settle('content_filter')
+    if (this.reason === 'schema_enforcement_failed') throw new Error('schema_enforcement_failed')
     const content = Array.from(this.blocks.values(), ({ block, args, closed }) => {
       if (!closed) throw new Error('Unclosed Messages block.')
       if (!args) return block

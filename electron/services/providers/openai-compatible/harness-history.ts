@@ -15,6 +15,7 @@ import {
   type HarnessToolCall,
 } from '@hongbaoshu/harness-core'
 import type { ProviderToolDefinition } from '@shared/providers/providerToolProtocol'
+import { compatibleImageDetail, supportsHunyuanImageDetails, supportsLowToolImageDetail } from '@shared/runtime/context/providerImagePolicy'
 import { parseRuntimePromptImage, runtimePromptImageDataUrl } from '@shared/runtime/context/runtimePromptImage'
 import type { ProviderConfig } from '../../ai/types'
 import {
@@ -218,11 +219,7 @@ function projectProviderSafeContent(
     }
     if (part.type === 'image') {
       const imageUrl = admitHarnessImage(part, `${path}[${index}]`)
-      const wireDetail = part.detail === undefined || part.detail === 'auto'
-        ? undefined
-        : part.detail === 'original' && !nativeImageDetails
-          ? 'high' as const
-          : part.detail
+      const wireDetail = !part.detail || part.detail === 'auto' ? undefined : compatibleImageDetail(part.detail, nativeImageDetails)
       const image = Object.freeze({ url: imageUrl, ...(wireDetail ? { detail: wireDetail } : {}) })
       imageUrls.push(image)
       wireContent.push(Object.freeze({ type: 'image_url' as const, image_url: image }))
@@ -265,6 +262,7 @@ function projectToolResult(
   path: string,
   call: Readonly<{ id: string; name: string }>,
   nativeImageDetails: boolean,
+  preserveLow: boolean,
 ): Readonly<{
   toolMessage: Readonly<Record<string, unknown>>
   imageContent: OpenAICompatibleToolImageTranscriptMessage['content']
@@ -279,7 +277,8 @@ function projectToolResult(
     }),
     imageContent: projectOpenAICompatibleToolResultImageContent(
       call.id,
-      nativeImageDetails ? content.imageUrls : content.imageUrls.map(image => image.url),
+      nativeImageDetails ? content.imageUrls : content.imageUrls.map(image =>
+        preserveLow && image.detail === 'low' ? image : image.url),
     ),
   })
 }
@@ -373,7 +372,8 @@ export function projectHarnessModelRequestToOpenAICompatible(
     systemPrompt,
   )
   const model = resolveOpenAICompatibleModel(config, request.modelId)
-  const nativeImageDetails = usesNativeGPT6Chat(config, model)
+  const nativeImageDetails = usesNativeGPT6Chat(config, model) || supportsHunyuanImageDetails(config, model)
+  const preserveLow = !config.protocolAdapterId && supportsLowToolImageDetail(config.provider, model, config.baseUrl)
   // Chat supports 12h only on content blocks. Explicit mode with no breakpoints disables caching.
   const chatCacheTtl = resolveOpenAIChatCacheTtl(config, model)
   const explicitBreakpoint = chatCacheTtl === '12h_prefix'
@@ -511,6 +511,7 @@ export function projectHarnessModelRequestToOpenAICompatible(
         resultPath,
         call,
         nativeImageDetails,
+        preserveLow,
       ))
     }
     if (pending.size > 0) {

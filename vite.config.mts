@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
-import electron from 'vite-plugin-electron'
+import electron, { type ElectronOptions } from 'vite-plugin-electron'
 import path from 'path'
 import { fileURLToPath } from 'node:url'
 import { rendererManualChunk } from './src/shared/rendererChunkPolicy.mts'
@@ -64,6 +64,12 @@ export default defineConfig(({ command, mode }) => {
     ? path.resolve(repositoryRoot, 'src/frontends/minimal/MinimalFrontendRoot.tsx')
     : path.resolve(repositoryRoot, 'src/frontends/default/DefaultFrontendRoot.tsx')
   const rendererOnlyBuild = process.env.HBS_RENDERER_ONLY_BUILD === '1'
+  // Whichever entry finishes last can launch Electron. The plugin's default
+  // --no-sandbox can trigger the NVIDIA overlay on Windows, even via reload().
+  const startWindowsElectron: ElectronOptions['onstart'] = command === 'serve' && process.platform === 'win32'
+    ? async ({ startup }) => { await startup(['.']) }
+    : undefined
+  const electronRunning = () => 'electronApp' in process && Boolean(process.electronApp)
   const buildMetadata = resolveBuildMetadata(repositoryRoot)
   const buildMetadataDefine = {
     __HBS_BUILD_DATE__: JSON.stringify(buildMetadata.buildDate),
@@ -99,6 +105,7 @@ export default defineConfig(({ command, mode }) => {
             'workspace-traversal-worker': 'electron/services/tools/workspace-files/workspace-traversal-worker.ts',
             'bergamot-translation-worker': 'electron/services/browser/local-nmt/bergamot-translation-worker.ts',
           },
+          onstart: startWindowsElectron,
           vite: {
             define: buildMetadataDefine,
             plugins: [browserPluginBuildBoundaryPlugin(true)],
@@ -121,7 +128,9 @@ export default defineConfig(({ command, mode }) => {
             'renderer-history-worker': 'electron/services/persistence/renderer-history-worker.ts',
             'session-image-preview-worker': 'electron/services/persistence/session-image-preview-worker.ts',
           },
-          onstart() { /* The Main build starts Electron. */ },
+          onstart(args) {
+            if (!electronRunning()) return startWindowsElectron?.(args)
+          },
           vite: {
             resolve: { alias: workspacePackageAliases },
             build: { outDir: 'dist-electron', rollupOptions: { external: mainExternals } },
@@ -130,6 +139,7 @@ export default defineConfig(({ command, mode }) => {
         {
           entry: { preload: 'electron/preload.ts', 'browser-extension-preload': 'electron/services/browser/browser-extension-preload.ts' },
           onstart(args) {
+            if (startWindowsElectron && !electronRunning()) return startWindowsElectron(args)
             args.reload()
           },
           vite: {
@@ -141,6 +151,7 @@ export default defineConfig(({ command, mode }) => {
         },
         {
           entry: 'electron/preload-permission-confirmation.ts',
+          onstart: startWindowsElectron,
           vite: {
             resolve: { alias: workspacePackageAliases },
             build: {

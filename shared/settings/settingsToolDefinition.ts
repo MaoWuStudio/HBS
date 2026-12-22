@@ -26,7 +26,7 @@ export function settingsToolDescription(): string {
     return `${key}: ${entry.label}; ${entry.agentAccess}; ${entry.type}${entry.type === 'choice' ? `=${entry.options.map((option) => option.value).join('|')}` : ''}${entry.nullable ? '|null' : ''}${entry.min === undefined ? '' : ` min=${entry.min}`}${entry.max === undefined ? '' : ` max=${entry.max}`}${entry.type === 'entries' || entry.type === 'theme' || entry.type === 'color' ? `; ${entry.description}` : ''}`
   })
   return [
-    'Read or update HongBaoShu application settings via read and/or changes.',
+    'Read or update HongBaoShu application settings via read and/or changes (use this tool for HongBaoShu UI/theme color changes rather than editing workspace source).',
     'Read appearance.extensionTheme to list installed theme choices. Appearance color settings (appearance.colors.*) accept #RRGGBB, a per-theme map ({common?, light?, dark?, paper?, eink?} with #RRGGBB or null), or null to reset; use appearance.colors.composerSendFill when only the send button fill should change. File-editor entries take a full [{key,value}] array (read first to preserve untouched entries; keys include ext:.md, mime:text/plain, detected:text, or absolute paths; open kinds: text, markdown, html, json, yaml, xml, csv, svg, image, pdf, audio, video, binary, unknown, custom, office).',
     'null means no explicit override. Search settings accept public provider patches (providerId, status, maxResults, region); use configure_service for credentials, connection tests, and remote MCP setup.',
     'userProfile.* fields require explicit user request and human confirmation. Settings marked never return manual settings links instead of writing.',

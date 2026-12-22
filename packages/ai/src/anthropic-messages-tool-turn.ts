@@ -411,6 +411,7 @@ function finishReasonForAnthropicMessages(
     case 'pause_turn':
       return 'end_turn_false'
     case 'refusal':
+    case 'schema_enforcement_failed':
       return 'error'
     default:
       return 'unknown'
@@ -429,7 +430,7 @@ export function normalizeAnthropicMessagesToolTurn(
   let protocolIncomplete = false
   let replayMetadataChars = 0
 
-  if (!isAnthropicMessagesRecord(message) || !Array.isArray(message.content)) {
+  if (!isAnthropicMessagesRecord(message) || message.stop_reason === 'schema_enforcement_failed' || !Array.isArray(message.content)) {
     return {
       content: '',
       reasoningContent: '',

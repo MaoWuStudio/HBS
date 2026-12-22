@@ -3,9 +3,10 @@ import { SearchField } from '@/components/ui/SearchField'
 import { useMemo, useState, type FormEvent } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { isRetiringModel } from '@shared/providers/providerModelCatalog'
+import { supportsLiveVideoInput } from '@shared/contracts/modalityRouting'
 import { isChatCatalogModel, type DirectoryCapability } from '@shared/providers/modelDirectory'
 import { automaticModalityModels, automaticModalityTarget } from '@shared/providers/modelDefaults'
-import { catalogProduct, editCatalogSelection, primaryCatalog, projectCatalogSelection, referenceOnly } from '@shared/providers/catalogSelection'
+import { catalogProduct, primaryCatalog, projectCatalogSelection, referenceOnly } from '@shared/providers/catalogSelection'
 import type { ProviderModelPolicy } from '@shared/providers/modelDirectory'
 import { firstRunModelSelection, firstRunPolicy } from '@/features/agent/firstRunModelSelection'
 import { useWorkbenchStore } from '@/store'
@@ -34,6 +35,8 @@ interface WelcomeModelRow {
   shutdownDate?: string | null
   removed?: boolean
   reference?: boolean
+  inferred?: boolean
+  unsupported?: boolean
   incompleteScope?: boolean
   releaseDate?: string
   modelVersion?: string
@@ -73,11 +76,11 @@ export function FirstRunModels({ channel, choice, onChange, onBack, onSaved }: {
   const initiallySelected = useMemo(() => new Set(initial.enabled), [initial])
   const policy = firstRunPolicy(channel.id, config, catalog)
   const selection = choice?.selection ?? policy?.selection
-  const projection = useMemo(() => projectCatalogSelection(channel.id, models, { ...config.modelPolicy, selection },
-    catalog?.direct ?? (!config.baseUrlUnavailable && primaryCatalog(channel.id, config.baseUrl, config.protocolAdapterId)), config.defaultModel),
-  [channel.id, config, selection, models, catalog?.direct])
-  const enabled = choice?.selection ? projection.enabled : (choice ?? initial).enabled
   const defaultId = choice?.defaultId ?? initial.defaultId
+  const projection = useMemo(() => projectCatalogSelection(channel.id, models, { ...config.modelPolicy, selection },
+    catalog?.direct ?? (!config.baseUrlUnavailable && primaryCatalog(channel.id, config.baseUrl, config.protocolAdapterId)), defaultId),
+  [channel.id, config, selection, models, catalog?.direct, defaultId])
+  const enabled = choice?.selection ? projection.enabled : (choice ?? initial).enabled
 
   const rows = useMemo<WelcomeModelRow[]>(() => {
     const map = new Map<string, WelcomeModelRow>()
@@ -90,6 +93,8 @@ export function FirstRunModels({ channel, choice, onChange, onBack, onSaved }: {
         vendor: model.provider || channel.id,
         capabilities: model.capabilities,
         reference: referenceOnly(model),
+        inferred: model.origins?.some(origin => origin.evidence === 'inferred'),
+        unsupported: model.capabilities?.length === 0 && Object.values(model.declaredOperations ?? {}).includes(true),
         incompleteScope: model.incompleteScope,
         lifecycle: model.lifecycle,
         shutdownDate: model.shutdownDate,
@@ -158,7 +163,7 @@ export function FirstRunModels({ channel, choice, onChange, onBack, onSaved }: {
     return !row?.removed && !row?.incompleteScope && !config.modelPolicy?.disabled && !config.modelPolicy?.hidden?.includes(id)
       && isChatCatalogModel(row ?? { id })
   }
-  const specialtiesOnly = !defaultId && !config.modelAllowlistUnavailable && !config.modelPolicy?.disabled
+  const specialtiesOnly = !defaultId && !enabled.some(canDefault) && !config.modelAllowlistUnavailable && !config.modelPolicy?.disabled
     && enabled.some(id => {
       const row = rowById.get(id)
       return row && !row.removed && !row.incompleteScope && !isChatCatalogModel(row)
@@ -168,17 +173,15 @@ export function FirstRunModels({ channel, choice, onChange, onBack, onSaved }: {
 
   const updateSelection = (nextEnabled: string[], preferredDefault = defaultId) => {
     const deduped = [...new Set(nextEnabled)]
-    const nextDefault = deduped.includes(preferredDefault) && canDefault(preferredDefault)
-      ? preferredDefault : deduped.find(canDefault) ?? ''
+    const nextDefault = deduped.includes(preferredDefault) && canDefault(preferredDefault) ? preferredDefault : ''
     onChange({ enabled: deduped, defaultId: nextDefault, selection: selection &&
-      editCatalogSelection(selection, projection.generated, projection.enabled, deduped) })
+      projection.edit(projection.enabled, deduped) })
   }
 
   const addModel = () => {
     if (!term || rowById.has(term)) return
     setAdded((current) => [...current, term])
-    updateSelection([...enabled, term], defaultId || term)
-    setQuery('')
+    updateSelection([...enabled, term])
   }
 
   const toggle = (id: string) => {
@@ -208,7 +211,7 @@ export function FirstRunModels({ channel, choice, onChange, onBack, onSaved }: {
         provider: channel.id, ...(!specialtiesOnly && { model: defaultId, initializeChatDefaults: true }),
         ...(saveSelection && (selection ? {
           modelAllowlist: [], modelAllowlistMode: 'implicit',
-          modelPolicy: { ...policy, selection: editCatalogSelection(selection, projection.generated, projection.enabled, enabled) },
+          modelPolicy: { ...policy, selection: projection.edit(projection.enabled, enabled) },
         } : { modelAllowlist: enabled, modelAllowlistMode: 'explicit' })),
       })
       // The wizard precedes the bridge catalog. Bind the user's explicit
@@ -232,6 +235,7 @@ export function FirstRunModels({ channel, choice, onChange, onBack, onSaved }: {
         <span className="first-run-models__identity">
           <span className="first-run-models__name" title={row.displayName}>{row.displayName}</span>
           {row.reference && <span className="first-run-models__id" data-hbs-tooltip={t('providerCatalog.referenceNotVerified')}>{t('prototype.directory.reference')}</span>}
+          {row.inferred && !row.removed && <span className="first-run-models__id">{t('prototype.directory.inferred')}</span>}
           {row.incompleteScope && <span className="first-run-models__id">{t('prototype.directory.partialScope')}</span>}
           {catalogProduct(channel.id, row).preview && <span className="first-run-models__id">{t('prototype.directory.previewModel')}</span>}
           {row.removed && !row.shutdownDate && <span className="first-run-models__id">{t('prototype.directory.removed')}</span>}
@@ -241,7 +245,8 @@ export function FirstRunModels({ channel, choice, onChange, onBack, onSaved }: {
         </span>
       </label>
       {!row.removed && !isChatCatalogModel(row) ? <span className="first-run-models__purpose">
-        {purposes?.map(kind => t(`prototype.directory.${kind}`)).join(' · ') || t('prototype.directory.notRecognized')}
+        {purposes?.map(kind => t(`prototype.directory.${kind}`)).join(' · ')
+          || t(row.unsupported ? 'prototype.directory.unsupportedOperation' : 'prototype.directory.notRecognized')}
       </span> : <label className={isDefault ? 'first-run-models__default first-run-models__default--active' : 'first-run-models__default'}>
         <input
           type="radio"
@@ -256,6 +261,12 @@ export function FirstRunModels({ channel, choice, onChange, onBack, onSaved }: {
     </div>
   }
 
+  const automaticTarget = (kind: 'stt' | 'tts' | 'live' | 'image') => {
+    const preset = automaticModalityModels.get(channel.id)?.find(([purpose]) => purpose === kind)
+    return preset && automaticModalityTarget(channel.id, kind, preset[1], models, selected,
+      { ...config.modelPolicy, selection }, policy ? 'implicit' : 'explicit')
+  }
+
   return <form className="first-run-form first-run-models" onSubmit={submit}>
     <div className="first-run-models__bar">
       <span className="first-run-models__summary">
@@ -264,11 +275,10 @@ export function FirstRunModels({ channel, choice, onChange, onBack, onSaved }: {
           <span>{t('prototype.directory.selectionHint')}</span>
           <strong>{channel.name} · {t('prototype.directory.autoLabel')}</strong>
           {(['stt', 'tts', 'live', 'image'] as const).map(kind => {
-            const preset = automaticModalityModels.get(channel.id)?.find(([purpose]) => purpose === kind)
-            const target = preset && automaticModalityTarget(channel.id, kind, preset[1], models, selected, policy)
+            const target = automaticTarget(kind)
             const row = target ? rowById.get(target) : undefined
-            const available = kind !== 'live' || channel.id !== 'openai' || automaticModalityModels.get('openai')?.some(([purpose, id]) =>
-              purpose === 'stt' && automaticModalityTarget(channel.id, purpose, id, models, selected, policy))
+            const available = kind !== 'live' || channel.id !== 'openai' || target && supportsLiveVideoInput(channel.id, target)
+              || automaticTarget('stt')
             return <span key={kind}>{t(`prototype.directory.${kind}`)} · {available && row ? row.displayName : t('apiConfig.notConfigured')}</span>
           })}
         </span>} />
@@ -278,7 +288,7 @@ export function FirstRunModels({ channel, choice, onChange, onBack, onSaved }: {
           <span className="first-run-models__current-default" title={defaultRow.id}>
             {t('welcome.currentDefault', { model: defaultRow.displayName })}
           </span>
-        ) : !loading && !specialtiesOnly && rows.length > 0 && <span role="status">{t('prototype.channel.chooseModel')}</span>}
+        ) : !loading && !specialtiesOnly && rows.length > 0 && <span role="status">{t('welcome.chooseDefault')}</span>}
         <button type="button" className="first-run-link first-run-models__refresh" disabled={busy || refreshing} onClick={() => { void retry() }}>
           {uiText(refreshing ? '正在刷新…' : '刷新模型')}
         </button>

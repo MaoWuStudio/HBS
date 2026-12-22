@@ -306,6 +306,24 @@ describe('web fetch retained content and HTML extraction', () => {
     expect(override.browserRecovery?.reason).toBe('layout_dependent')
   })
 
+  it('keeps table sections together and treats unknown alignments as ordinary columns', async () => {
+    const html = '<main><p>Plans</p><table><thead><tr><td align="LEFT">Plan</td><th align="center">Status</th>'
+      + '<th align="right">Cost</th><th align="constructor">Notes</th></tr></thead>'
+      + '<tbody><tr><td>A</td><td><s>Old</s></td><td>2</td><td></td></tr></tbody>'
+      + '<tfoot><tr><td>Total</td><td></td><td>2</td><td><strike>Ended</strike></td></tr></tfoot></table><p>End</p></main>'
+    const result = await createFetchHarness(html, { contentType: 'text/html' }).observe({ maxChars: 12_000 })
+    expect(result.excerpt).toBe('Plans\n\n| Plan | Status | Cost | Notes |\n| :-- | :-: | --: | --- |\n'
+      + '| A | ~Old~ | 2 |  |\n| Total |  | 2 | ~Ended~ |\n\nEnd')
+  })
+
+  it('keeps nested list checkboxes distinct from standalone checked states', async () => {
+    const html = '<main><ul><li><input type="CHECKBOX" disabled checked>Done'
+      + '<ul><li><input type="checkbox">Next</li></ul></li>'
+      + '<li><label><input type="checkbox" checked>Label</label></li></ul></main>'
+    const result = await createFetchHarness(html, { contentType: 'text/html' }).observe({ maxChars: 12_000 })
+    expect(result.excerpt).toBe('-   [x] Done\n    -   [ ] Next\n-   \\[checked\\]Label')
+  })
+
   it('converts lists, emphasis, quotes, code fences, tables, checkboxes, and ARIA states to Markdown', async () => {
     const rich = '<main><ol start="3"><li>Third</li><li>Fourth<ul><li>Nested</li></ul></li></ol>'
       + '<p>Use <strong>bold</strong>, <em>emphasis</em> and <code>code</code>.</p>'

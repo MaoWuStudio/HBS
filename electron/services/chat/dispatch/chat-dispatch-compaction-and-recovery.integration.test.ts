@@ -567,6 +567,90 @@ describe('chat dispatch compaction, checkpoints, continuation, and recovery', ()
     expect(stored.messages.filter(message => message.toolResult?.callId === 'one-read')).toHaveLength(1)
   })
 
+  it('sends only new or corrected speech across durable tasks and manual compaction', async () => {
+    const { livePerception } = await import('../../voice/live-perception-coordinator')
+    const { checkpointVoiceTranscript } = await import('../../voice/live-voice-history')
+    const { registerVoiceDelegation, voiceDelegationContext, voiceDelegationForInput } = await import('../../voice/voice-delegated-turn')
+    const sessionId = 'voice-compact-delta'
+    harness.providerName = 'xai-responses'
+    createSession({ id: sessionId, title: 'Voice delta', createdAt: 1, updatedAt: 1,
+      metadata: { webSearchExecution: 'provider' }, hbsHarnessCoreSessionProfileSeed: HBS_HARNESS_CORE_SESSION_PROFILE,
+      harnessSessionTranscriptOwnerSeed: 'unassigned_v1' })
+    const { callId } = await livePerception.start({ sessionId, rootSessionId: sessionId, actorKind: 'chat', actorLabel: 'chat' },
+      false, async id => ({ ok: true, callId: id }), async () => true)
+    const speech = (turnIndex: number, userText: string) => checkpointVoiceTranscript(sessionId, {
+      type: 'turn_sealed', callId: callId!, turnIndex, userText, assistantText: '',
+    })
+    const send = async (id: string) => {
+      const user = admittedUserTurn({ messageId: id, displayContent: '核对界面' })
+      registerVoiceDelegation(sessionId, id, user.displayContent, callId)
+      const preview = () => voiceDelegationContext(voiceDelegationForInput(sessionId, id), sessionId, id)
+      const pending = preview()
+      expect(preview()).toEqual(pending)
+      expect(await dispatchChatToSession({ sessionId, userMessageId: id, content: user.displayContent,
+        rawUserContent: user.displayContent, userTurnAdmission: user, rendererUserTurnClaim: 'new', backendType: 'native_agent',
+        apiProvider: 'xai', model: 'grok-4.6', allowedTools: ['web_search'], emitResponses: false })).toMatchObject({ ok: true })
+      return pending
+    }
+    harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream() {
+      yield { type: 'text_delta', delta: '已核对当前界面。'.repeat(100) }
+      yield { type: 'done', finishReason: 'stop' }
+    } }
+    try {
+      speech(1, '初始窗口')
+      expect(await send('voice-user-a')).toContain('初始窗口')
+      speech(3, '第三个标签')
+      const next = await send('voice-user-b')
+      expect(next).toContain('第三个标签')
+      expect(next).not.toContain('初始窗口')
+      const compact = await executeManualCompaction(() => null, { compactContext: compactHbsHarnessCoreSession },
+        { sessionId, mode: 'commit' })
+      expect(compact, compact.reason).toMatchObject({ status: 'compacted' })
+      speech(2, '迟到的指令')
+      speech(1, '更正后的窗口')
+      const corrected = await send('voice-user-c')
+      expect(corrected).toContain('迟到的指令')
+      expect(corrected).toContain('更正后的窗口')
+      expect(corrected).toContain('"correction":true')
+      expect(corrected).not.toContain('第三个标签')
+      expect(voiceDelegationContext(undefined, sessionId)).toBeUndefined()
+    } finally { livePerception.end(callId!) }
+  })
+
+  it('commits an interrupted hosted turn with retained native image steering to SQLite without disconnecting Live', async () => {
+    const { livePerception } = await import('../../voice/live-perception-coordinator')
+    const sessionId = 'interrupted-live-steering'
+    harness.providerName = 'xai-responses'
+    createSession({ id: sessionId, title: 'Interrupted steering', createdAt: 1, updatedAt: 1,
+      metadata: { webSearchExecution: 'provider' }, hbsHarnessCoreSessionProfileSeed: HBS_HARNESS_CORE_SESSION_PROFILE,
+      harnessSessionTranscriptOwnerSeed: 'unassigned_v1' })
+    const { callId } = await livePerception.start({ sessionId, rootSessionId: sessionId, actorKind: 'chat', actorLabel: 'chat' },
+      false, async id => ({ ok: true, callId: id }), async () => true)
+    const inputs = [{ id: 'voice-user-2', message: [{ type: 'text' as const, text: 'Additional input' },
+      { type: 'image' as const, source: { type: 'base64' as const, mediaType: 'image/png', data: ONE_PIXEL_PNG_BASE64 } }] }]
+    let requests = 0
+    harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream() {
+      requests++
+      yield { type: 'text_delta', delta: 'Partial output' }
+      yield { type: 'steering', status: 'accepted', inputs }
+      yield { type: 'steering', status: 'unknown', inputs }
+      yield { type: 'error', code: 'openai_websocket_delivery_unknown', message: 'Disconnected', retryable: false }
+    } }
+    const user = admittedUserTurn({ messageId: 'voice-user-1', displayContent: 'Begin' })
+    try {
+      const result = await dispatchChatToSession({ sessionId, userMessageId: user.messageId, content: user.displayContent,
+        rawUserContent: user.displayContent, userTurnAdmission: user, rendererUserTurnClaim: 'new', backendType: 'native_agent',
+        apiProvider: 'xai', model: 'grok-4.6', allowedTools: ['web_search'], emitResponses: false })
+      expect(result).toMatchObject({ ok: false, completed: true, outcome: { reason: 'provider_activity_interrupted' } })
+      expect(requests).toBe(1)
+      const restored = await createHbsHarnessStorage({ resolveDatabase: getDb }).load(sessionId)
+      expect(restored?.turns.at(-1)).toMatchObject({ status: 'completed', steeringMessageIds: ['voice-user-2'] })
+      expect(restored?.messages.at(-2)?.content[1]?.type).toBe('image')
+      expect(restored?.messages.at(-1)?.outcome?.reason).toBe('provider_activity_interrupted')
+      expect(livePerception.snapshot().call?.callId).toBe(callId)
+    } finally { livePerception.end(callId!) }
+  })
+
   it('uses the newly selected session preferred model on manual retry while preserving failed turns in durable storage', async () => {
     harness.providerName = 'xai-responses'
     const sessionId = 'manual-retry-switched-model-integration'
@@ -770,7 +854,7 @@ describe('chat dispatch compaction, checkpoints, continuation, and recovery', ()
     })
 
     for (let index = 0; index < 8 && summaryRequests === 0; index += 1) {
-      const content = `turn-${index + 1}: ${'context '.repeat(1_500)}`
+      const content = `turn-${index + 1}: ${'context '.repeat(2_500)}`
       const admission = admittedUserTurn({
         messageId: `core-automatic-compaction-user-${index + 1}`,
         displayContent: content,

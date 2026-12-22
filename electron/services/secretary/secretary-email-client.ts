@@ -45,6 +45,7 @@ export interface ParsedEmailMessage {
   subject: string
   date: string
   bodyText: string
+  bodyTruncated?: boolean
 }
 
 const defaultSocketConnector: EmailSocketConnector = ({ host, port, tls: useTls }) => new Promise((resolve, reject) => {
@@ -124,6 +125,51 @@ export function extractEmailAddress(headerValue: string): string {
   if (bracket?.[1]) return bracket[1].toLowerCase()
   const bare = decoded.match(/([^\s<>",;]+@[^\s<>",;]+)/u)
   return bare?.[1]?.toLowerCase() ?? ''
+}
+
+function splitEmailAddressTokens(raw: string): string[] {
+  const tokens: string[] = []
+  let current = ''
+  let inQuotes = false
+  let inAngles = false
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!
+    if (ch === '"' && raw[i - 1] !== '\\') inQuotes = !inQuotes
+    else if (!inQuotes && ch === '<') inAngles = true
+    else if (!inQuotes && ch === '>') inAngles = false
+    if (!inQuotes && !inAngles && (ch === ',' || ch === ';')) {
+      if (current.trim()) tokens.push(current.trim())
+      current = ''
+    } else {
+      current += ch
+    }
+  }
+  if (current.trim()) tokens.push(current.trim())
+  return tokens
+}
+
+export function parseEmailRecipients(raw: string, options?: { allowEmpty?: boolean }): string[] {
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    if (options?.allowEmpty) return []
+    throw new Error('无效的收件人地址（不能为空）。')
+  }
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const token of splitEmailAddressTokens(trimmed)) {
+    const extracted = extractEmailAddress(token)
+    if (!extracted || /[\r\n\0<>]/u.test(extracted) || !/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/u.test(extracted)) {
+      throw new Error(`无效的收件人地址：${token}`)
+    }
+    if (!seen.has(extracted)) {
+      seen.add(extracted)
+      out.push(extracted)
+    }
+  }
+  if (!out.length && !options?.allowEmpty) {
+    throw new Error('无效的收件人地址（不能为空）。')
+  }
+  return out
 }
 
 const HTML_TEXT_ENTITIES: Readonly<Record<string, string>> = {
@@ -271,10 +317,12 @@ function extractMimeText(headers: Map<string, string>, bodyBytes: Buffer, depth 
   return {}
 }
 
-export function parseRawRfc822Message(uid: number, flags: string[], raw: Buffer): ParsedEmailMessage {
+export function parseRawRfc822Message(uid: number, flags: string[], raw: Buffer, rawTruncated = false): ParsedEmailMessage {
   const { headers, bodyBytes } = parseHeadersAndBody(raw)
   const extracted = extractMimeText(headers, bodyBytes)
-  const body = (extracted.plain || (extracted.html ? stripHtmlToText(extracted.html) : '')).slice(0, MAX_EMAIL_BODY_CHARS)
+  const fullText = extracted.plain || (extracted.html ? stripHtmlToText(extracted.html) : '')
+  const bodyTruncated = rawTruncated || fullText.length > MAX_EMAIL_BODY_CHARS
+  const body = fullText.slice(0, MAX_EMAIL_BODY_CHARS)
   const from = decodeMimeHeader(headers.get('from') ?? '')
   const replyTo = decodeMimeHeader(headers.get('reply-to') ?? '') || from
   return {
@@ -289,6 +337,7 @@ export function parseRawRfc822Message(uid: number, flags: string[], raw: Buffer)
     subject: decodeMimeHeader(headers.get('subject') ?? '') || '(无主题)',
     date: (headers.get('date') ?? '').trim(),
     bodyText: body,
+    ...(bodyTruncated ? { bodyTruncated: true } : {}),
   }
 }
 
@@ -429,6 +478,7 @@ class ImapConnection {
 async function openAuthenticatedImap(config: EmailEndpointConfig, rejected?:string): Promise<{
   conn: ImapConnection
   capabilities: Set<string>
+  utf8Accepted: boolean
   uidValidity: number
   uidNext: number
   exists: number
@@ -473,6 +523,9 @@ async function openAuthenticatedImap(config: EmailEndpointConfig, rejected?:stri
     if (capabilities.has('ID')) {
       await conn.command('ID ("name" "HongBaoShu" "version" "0.1")').catch(() => {})
     }
+    const utf8Accepted = capabilities.has('UTF8=ACCEPT') && capabilities.has('ENABLE')
+      ? await conn.command('ENABLE UTF8=ACCEPT').then(() => true, () => false)
+      : false
     const sel = await conn.command('SELECT INBOX')
     let uidValidity = 1
     let uidNext = 1
@@ -485,7 +538,7 @@ async function openAuthenticatedImap(config: EmailEndpointConfig, rejected?:stri
       const un = r.line.match(/UIDNEXT\s+(\d+)/iu)
       if (un) uidNext = Number(un[1])
     }
-    return { conn, capabilities, uidValidity, uidNext, exists }
+    return { conn, capabilities, utf8Accepted, uidValidity, uidNext, exists }
   } catch (error) {
     conn.close()
     throw error
@@ -507,13 +560,17 @@ async function fetchUids(conn: ImapConnection, uids: readonly number[], headersO
     const raw = rec.literals[0]
     if (uid > 0 && raw !== undefined) {
       const end=headersOnly ? raw.indexOf('\r\n\r\n') : -1
-      messages.push(parseRawRfc822Message(uid, flags, end>=0?raw.subarray(0,end+4):raw))
+      const rawTruncated = !headersOnly && raw.length >= 262_144
+      messages.push(parseRawRfc822Message(uid, flags, end>=0?raw.subarray(0,end+4):raw, rawTruncated))
     }
   }
   return messages.sort((a, b) => a.uid - b.uid)
 }
 
-export async function verifyEmailAccount(config: EmailEndpointConfig): Promise<{
+export async function verifyEmailAccount(
+  config: EmailEndpointConfig,
+  options?: { imapOnly?: boolean },
+): Promise<{
   imapOk: boolean
   smtpOk: boolean
   uidValidity: number
@@ -525,6 +582,15 @@ export async function verifyEmailAccount(config: EmailEndpointConfig): Promise<{
     await imap.conn.command('LOGOUT').catch(() => {})
   } finally {
     imap.conn.close()
+  }
+  if (options?.imapOnly) {
+    return {
+      imapOk: true,
+      smtpOk: false,
+      uidValidity: imap.uidValidity,
+      uidNext: imap.uidNext,
+      exists: imap.exists,
+    }
   }
   await verifySmtpConnection(config)
   return {
@@ -582,17 +648,70 @@ export async function listRecentInboxMessages(
   config: EmailEndpointConfig,
   options?: { limit?: number; unseenOnly?: boolean; query?:string; from?:string; since?:Date; before?:Date },
 ): Promise<ParsedEmailMessage[]> {
-  const { conn } = await openAuthenticatedImap(config)
+  const { conn, utf8Accepted } = await openAuthenticatedImap(config)
   try {
     const limit = Math.min(Math.max(1, options?.limit ?? 10), 25)
     const imapDate = (date:Date) => date.getUTCDate()+'-'+['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][date.getUTCMonth()]+'-'+date.getUTCFullYear()
-    const criteria = [options?.unseenOnly ? 'UNSEEN' : 'ALL', options?.query && 'TEXT '+quoteImapString(options.query),options?.from && 'FROM '+quoteImapString(options.from),
-      options?.since && 'SINCE '+imapDate(options.since),options?.before && 'BEFORE '+imapDate(options.before)].filter(Boolean).join(' ')
-    const searchRes = await conn.command(`UID SEARCH ${criteria}`)
-    const uids = parseSearchUids(searchRes.records).slice(-limit)
-    const fetched = await fetchUids(conn, uids)
-    await conn.command('LOGOUT').catch(() => {})
-    return fetched.reverse()
+    const baseCriteria = [
+      options?.unseenOnly ? 'UNSEEN' : 'ALL',
+      options?.since && 'SINCE '+imapDate(options.since),
+      options?.before && 'BEFORE '+imapDate(options.before),
+    ].filter(Boolean) as string[]
+    const isAscii = (value?: string) => !value || /^[\x20-\x7E]*$/u.test(value)
+    const nonAsciiSearch = !isAscii(options?.query) || !isAscii(options?.from)
+
+    if (!nonAsciiSearch || utf8Accepted) {
+      const criteria = [
+        options?.unseenOnly ? 'UNSEEN' : 'ALL',
+        options?.query && 'TEXT '+quoteImapString(options.query),
+        options?.from && 'FROM '+quoteImapString(options.from),
+        options?.since && 'SINCE '+imapDate(options.since),
+        options?.before && 'BEFORE '+imapDate(options.before),
+      ].filter(Boolean).join(' ')
+      const searchRes = await conn.command(`UID SEARCH ${criteria}`)
+      const uids = parseSearchUids(searchRes.records).slice(-limit)
+      const fetched = await fetchUids(conn, uids)
+      await conn.command('LOGOUT').catch(() => {})
+      return fetched.reverse()
+    }
+
+    // Build RFC 3501 CHARSET UTF-8 synchronizing literal command segments; fall back to decoded MIME match if server rejects CHARSET UTF-8.
+    const segments: string[] = []
+    let current = `UID SEARCH CHARSET UTF-8 ${baseCriteria.join(' ')}`
+    for (const [keyword, rawVal] of [['TEXT', options?.query], ['FROM', options?.from]] as const) {
+      if (!rawVal) continue
+      if (/[\r\n\0]/u.test(rawVal)) throw new Error('IMAP 参数包含非法控制字符。')
+      if (isAscii(rawVal)) {
+        current += ` ${keyword} ${quoteImapString(rawVal)}`
+      } else {
+        const byteLen = Buffer.byteLength(rawVal, 'utf8')
+        segments.push(`${current} ${keyword} {${byteLen}}`)
+        current = rawVal
+      }
+    }
+    segments.push(current)
+    try {
+      let idx = 1
+      const searchRes = await conn.command(segments[0]!, () => segments[idx++] ?? '')
+      const uids = parseSearchUids(searchRes.records).slice(-limit)
+      const fetched = await fetchUids(conn, uids)
+      await conn.command('LOGOUT').catch(() => {})
+      return fetched.reverse()
+    } catch {
+      const fallbackRes = await conn.command(`UID SEARCH ${baseCriteria.join(' ')}`)
+      const candidateUids = parseSearchUids(fallbackRes.records).slice(-Math.max(limit * 3, 25))
+      const needBodies = Boolean(options?.query)
+      const fetched = await fetchUids(conn, candidateUids, !needBodies)
+      const qLower = options?.query?.toLowerCase()
+      const fLower = options?.from?.toLowerCase()
+      const matched = fetched.filter(msg => {
+        if (fLower && !msg.from.toLowerCase().includes(fLower)) return false
+        if (qLower && !`${msg.subject}\n${msg.from}\n${msg.bodyText}`.toLowerCase().includes(qLower)) return false
+        return true
+      }).slice(-limit)
+      await conn.command('LOGOUT').catch(() => {})
+      return matched.reverse()
+    }
   } finally {
     conn.close()
   }
@@ -920,10 +1039,19 @@ export async function sendSmtpEmail(
     references?: string
   },
 ): Promise<{ messageId: string; to: string }> {
-  if (config.rest) return { ...await sendRestMail(config.rest, input), messageId: '' }
+  const toList = parseEmailRecipients(input.to)
+  const ccList = input.cc ? parseEmailRecipients(input.cc, { allowEmpty: true }) : []
+  if (config.rest) {
+    return {
+      ...await sendRestMail(config.rest, {
+        ...input,
+        to: toList.join(', '),
+        ...(ccList.length ? { cc: ccList.join(', ') } : { cc: undefined }),
+      }),
+      messageId: '',
+    }
+  }
   const fromAddr = sanitizeAddress(config.emailAddress)
-  const toAddr = sanitizeAddress(input.to)
-  const cc = input.cc ? sanitizeAddress(input.cc) : undefined
   const domain = fromAddr.split('@')[1] || 'hbs.local'
   const messageId = `<${randomUUID()}@${domain}>`
   const fromHeader = config.displayName?.trim()
@@ -932,8 +1060,8 @@ export async function sendSmtpEmail(
   const base64Body = Buffer.from(input.body, 'utf8').toString('base64').replace(/(.{76})/gu, '$1\r\n').trim()
   const headers = [
     `From: ${fromHeader}`,
-    `To: <${toAddr}>`,
-    ...(cc ? [`Cc: <${cc}>`] : []),
+    `To: ${toList.map(addr => `<${addr}>`).join(', ')}`,
+    ...(ccList.length ? [`Cc: ${ccList.map(addr => `<${addr}>`).join(', ')}`] : []),
     `Subject: ${encodeHeaderUtf8(input.subject || '(无主题)')}`,
     `Date: ${new Date().toUTCString()}`,
     `Message-ID: ${messageId}`,
@@ -948,12 +1076,16 @@ export async function sendSmtpEmail(
   const smtp = await openAuthenticatedSmtp(config)
   try {
     await smtp.command(`MAIL FROM:<${fromAddr}>`, [250])
-    await smtp.command(`RCPT TO:<${toAddr}>`, [250, 251])
-    if (cc) await smtp.command(`RCPT TO:<${cc}>`, [250,251])
+    const delivered = new Set<string>()
+    for (const addr of [...toList, ...ccList]) {
+      if (delivered.has(addr)) continue
+      delivered.add(addr)
+      await smtp.command(`RCPT TO:<${addr}>`, [250, 251])
+    }
     await smtp.command('DATA', [354])
     await smtp.command(rawMessage, [250])
     await smtp.command('QUIT', [221]).catch(() => {})
-    return { messageId, to: toAddr }
+    return { messageId, to: toList.join(', ') }
   } finally {
     smtp.close()
   }

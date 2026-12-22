@@ -123,6 +123,10 @@ Windows 完整验证将原生组件编译与静态检查、工作区包验证、
 
 [打包配置](scripts/build/windows-release.mjs)按 `HBS_RELEASE_MODE` 选择产物目录 `release/<模式>/`。有更新源的包都需要可匿名读取的 GitHub Releases 仓库。保持分发地址、应用 ID 和更新密钥稳定，后续版本递增根版本号。
 
+Windows 安装目录的 `鸿宝书.exe` 是固定启动器。`current.json` 指向 `versions/<安装标识>/` 中的程序，并记录上一版。旧版首次升级时由新安装包接管入口，保留旧版文件。之后由 [Main](electron/services/config/windows-version-update.ts) 在后台启动安装包解压，安装包校验随包文件清单。通过发布源复查并结束会话写入后，[更新器](installer/windows/VersionLauncher.cs) 等待旧进程退出，再原子替换指针。启动确认后才清理更早版本的受管文件。启动与下载日志见资料目录的 `logs/main.log`，安装与切换日志见 `%LOCALAPPDATA%\hongbaoshu-workbench-updater\install.log`。
+
+运行 `npm run smoke:windows-update` 用独立目录和小型 Windows 测试程序验证旧版迁移、损坏拦截、版本切换、启动参数、安装包缓存与资料保护。发布工作流也会执行此检查。
+
 | 模式 | 本地设置 | Actions 手动构建选项 | 更新校验 |
 | --- | --- | --- | --- |
 | `internal` | 不设模式和仓库 | 默认 | 无更新源，已有内部包需手动安装一次公开版 |
@@ -143,6 +147,8 @@ Windows 完整验证将原生组件编译与静态检查、工作区包验证、
    ```
 
 3. 校验命令检查原生组件、Office、差分文件、更新源及安装包摘要，再签署并回验最终清单。只发布校验成功的同一批四个文件，即 `release/public/` 下的安装程序、`.exe.blockmap`、`.exe.sha256` 和 `latest.yml`。使用与版本匹配的 `v<版本>` 标签，正式版设为最新发布。Beta 和 Nightly 版本分别上传 `beta.yml`、`nightly.yml`，并标记为预发布。签名后改动安装包需重新生成差分文件、摘要和清单。
+
+保留仍有用户使用的旧标签和原始 `.exe.blockmap`，包括可更新到正式版的预发布标签。客户端会优先复用缓存的安装包和差分表，缺少旧表时按原标签下载。删除旧表或替换同版本的安装包可能导致完整下载。
 
 **使用 GitHub Actions 发布**
 

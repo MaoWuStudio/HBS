@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { LIVE_ISLAND_IPC } from '@shared/live/liveIslandState'
 /** Stage 7c: Admitted Host session tool-binding composition, delegated task context, and hosted search authorization. */
 
 import type { BrowserWindow } from 'electron'
@@ -112,6 +113,9 @@ export interface ComposeAdmittedChatSessionToolsInput {
   readonly asyncToolSurfaceVersion: ReturnType<typeof snapshotHbsToolPrefixDisclosure>['asyncToolSurfaceVersion']
   readonly disclosure: Readonly<{
     capabilityPolicy?: NonNullable<RuntimeAssembly>['capabilityPolicy']
+    promotedTools?: ReadonlySet<string> | readonly string[]
+    liveCallId?: string
+    allowCallInvite?: boolean
     secretarySettingsCatalog?: boolean
     directSkillsList: boolean
   }>
@@ -450,10 +454,15 @@ export function composeAdmittedChatSessionTools(input: ComposeAdmittedChatSessio
           userMessageModel: win && params.emitResponses !== false && selectedSessionTool('send_user_message')
             ? executionRoute.modelId ?? params.model : undefined,
           ...disclosure,
+          ...(disclosure.allowCallInvite && win && { sendCallInvite: invite => {
+            if (invite.sessionId !== params.sessionId || win.isDestroyed() || !win.isFocused() || win.webContents.isDestroyed()) return false
+            win.webContents.send(LIVE_ISLAND_IPC.command, invite)
+            return true
+          } }),
           ...((restrictBuiltins || disclosure.capabilityPolicy) && { sceneToolAllowed }),
           ...(extensionAgent ? {
             extensionTools: [
-              ...(toolsSourceEnabled && runtimeAssembly?.permittedTools.includes('web_search') ? ['web_search'] : []),
+              ...['web_search', 'live_watch'].filter(name => toolsSourceEnabled && selectedSessionTool(name)),
               ...capabilityEntries
                 .filter(entry => toolsSourceEnabled && entry.kind === 'mcp.tool' && runtimeAssembly?.selectedMcpServerIds?.includes(entry.sourceRef.id))
                 .map(entry => entry.name),
@@ -491,6 +500,8 @@ export function composeAdmittedChatSessionTools(input: ComposeAdmittedChatSessio
     : undefined
   const steerableTools = combinedToolBinding ? createSteerableHbsHarnessToolBinding(combinedToolBinding) : undefined
   const sessionToolNames = [
+    ...(disclosure.allowCallInvite ? ['request_voice_call'] : []),
+    ...(disclosure.liveCallId ? ['end_voice_call'] : []),
     ...goalToolNames,
     ...(orchestratorTurnConfig ? [orchestratorTurnConfig.activeToolName] : []),
     ...skillToolNames,

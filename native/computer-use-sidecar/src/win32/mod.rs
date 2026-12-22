@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
+pub mod monitor;
 pub mod overlay;
+pub mod raw_input;
 pub mod uia_events;
 
 use std::collections::{HashMap, HashSet};
@@ -16,8 +18,9 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
 use windows::Win32::Security::{
-    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
-    TOKEN_QUERY, TokenIntegrityLevel,
+    DuplicateTokenEx, GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation,
+    SecurityImpersonation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY,
+    TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel, TokenPrimary,
 };
 use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::{
@@ -32,8 +35,9 @@ use windows::Win32::System::StationsAndDesktops::{
     OpenInputDesktop, UOI_NAME,
 };
 use windows::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CreateProcessW, OpenProcess, OpenProcessToken, PROCESS_INFORMATION,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    CREATE_NEW_PROCESS_GROUP, CreateProcessW, CreateProcessWithTokenW, LOGON_WITH_PROFILE,
+    OpenProcess, OpenProcessToken, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
     STARTUPINFOW, WaitForSingleObject,
 };
 use windows::Win32::UI::HiDpi::{
@@ -44,9 +48,9 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumChildWindows, EnumWindows, FLASHW_TRAY, FLASHWINFO, FlashWindowEx,
-    GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetSystemMetrics,
-    GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
+    GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetShellWindow,
+    GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG,
     SW_RESTORE, SW_SHOWNOACTIVATE, SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_NULL,
     WS_CHILD, WS_DISABLED, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
@@ -284,7 +288,7 @@ pub fn is_secure_desktop_active() -> bool {
         .is_ok();
         let _ = CloseDesktop(desk);
         if !ok {
-            return false;
+            return true;
         }
         let nul = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
         let name = String::from_utf16_lossy(&buf[..nul]);
@@ -400,6 +404,7 @@ pub struct ProcessIdentity {
     pub exe_path: Option<String>,
     pub aumid: Option<String>,
     pub elevated_over_self: bool,
+    pub is_elevated: bool,
 }
 
 fn current_process_integrity_rid() -> u32 {
@@ -462,6 +467,7 @@ pub fn query_process_identity(pid: u32) -> ProcessIdentity {
                 exe_path: None,
                 aumid: None,
                 elevated_over_self: true,
+                is_elevated: true,
             };
         };
 
@@ -519,9 +525,12 @@ pub fn query_process_identity(pid: u32) -> ProcessIdentity {
             exe_path,
             aumid,
             elevated_over_self: integrity_rid > self_rid,
+            is_elevated: integrity_rid >= 0x3000 || integrity_rid > self_rid,
         }
     }
 }
+
+pub mod loopback;
 
 pub fn get_window_pid(hwnd: isize) -> u32 {
     unsafe {
@@ -531,7 +540,16 @@ pub fn get_window_pid(hwnd: isize) -> u32 {
     }
 }
 
+static HOST_PID_OVERRIDE: OnceLock<Option<u32>> = OnceLock::new();
+
+pub fn set_protected_host_pid_override(pid: Option<u32>) {
+    let _ = HOST_PID_OVERRIDE.set(pid.filter(|&p| p != 0));
+}
+
 pub fn protected_host_pid() -> Option<u32> {
+    if let Some(&override_pid) = HOST_PID_OVERRIDE.get() {
+        return override_pid;
+    }
     static HOST_PID: OnceLock<Option<u32>> = OnceLock::new();
     *HOST_PID.get_or_init(|| {
         std::env::var("HBS_CU_PROTECTED_HOST_PID")
@@ -787,7 +805,7 @@ fn build_window_summary_with_cache(
             identity.exe_path
         },
         aumid: identity.aumid,
-        elevated: identity.elevated_over_self,
+        elevated: identity.is_elevated,
         minimized,
         cloaked,
         foreground: hwnd == fg_hwnd,
@@ -795,6 +813,14 @@ fn build_window_summary_with_cache(
         dpi,
         scale_factor,
         bounds_px: bounds.to_xywh(),
+        visible_monitor_id: if !minimized
+            && !cloaked
+            && unsafe { IsWindowVisible(hwnd_from_isize(hwnd)).as_bool() }
+        {
+            monitor::at_center(bounds)
+        } else {
+            None
+        },
     })
 }
 
@@ -1094,6 +1120,20 @@ pub fn check_l3_point_occlusion(
     }
 }
 
+// Foreground activation is asynchronous across input queues. A WM_NULL
+// round trip lets the destination process the activation before we check it.
+// Never retry the focus request as part of confirmation.
+pub fn confirm_foreground(hwnd: isize, accepted: bool) -> bool {
+    if unsafe { hwnd_to_isize(GetForegroundWindow()) } == hwnd {
+        return true;
+    }
+    if !accepted {
+        return false;
+    }
+    is_window_pumping(hwnd, 60);
+    unsafe { hwnd_to_isize(GetForegroundWindow()) == hwnd }
+}
+
 pub fn focus_and_restore_window(
     hwnd: isize,
     restore_only: bool,
@@ -1125,15 +1165,61 @@ pub fn focus_and_restore_window(
             let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
         }
         if !restore_only {
-            let mut acquired = false;
-            for _ in 0..2 {
-                let _ = BringWindowToTop(h);
-                let _ = SetForegroundWindow(h);
-                std::thread::sleep(std::time::Duration::from_millis(25));
-                let cur_fg = hwnd_to_isize(GetForegroundWindow());
-                if cur_fg == hwnd || window_belongs_to_target(cur_fg, hwnd) {
-                    acquired = true;
-                    break;
+            let initial_fg = hwnd_to_isize(GetForegroundWindow());
+            let mut acquired = initial_fg == hwnd || window_belongs_to_target(initial_fg, hwnd);
+            if !acquired {
+                for _ in 0..2 {
+                    let _ = BringWindowToTop(h);
+                    if confirm_foreground(hwnd, SetForegroundWindow(h).as_bool()) {
+                        acquired = true;
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    let cur_fg = hwnd_to_isize(GetForegroundWindow());
+                    if cur_fg == hwnd || window_belongs_to_target(cur_fg, hwnd) {
+                        acquired = true;
+                        break;
+                    }
+                }
+            }
+            if !acquired {
+                let fg_hwnd = GetForegroundWindow();
+                let fg_raw = hwnd_to_isize(fg_hwnd);
+                if fg_raw != 0
+                    && !IsHungAppWindow(fg_hwnd).as_bool()
+                    && SendMessageTimeoutW(
+                        fg_hwnd,
+                        WM_NULL,
+                        WPARAM(0),
+                        LPARAM(0),
+                        SMTO_ABORTIFHUNG,
+                        60,
+                        None,
+                    )
+                    .0 != 0
+                {
+                    let fg_tid = GetWindowThreadProcessId(fg_hwnd, None);
+                    let self_tid = windows::Win32::System::Threading::GetCurrentThreadId();
+                    if fg_tid != 0 && fg_tid != self_tid {
+                        let attached = windows::Win32::System::Threading::AttachThreadInput(
+                            self_tid, fg_tid, true,
+                        )
+                        .as_bool();
+                        let _ = BringWindowToTop(h);
+                        let accepted = SetForegroundWindow(h).as_bool();
+                        if attached {
+                            let _ = windows::Win32::System::Threading::AttachThreadInput(
+                                self_tid, fg_tid, false,
+                            );
+                        }
+                        if !confirm_foreground(hwnd, accepted) {
+                            std::thread::sleep(std::time::Duration::from_millis(25));
+                        }
+                        let cur_fg = hwnd_to_isize(GetForegroundWindow());
+                        if cur_fg == hwnd || window_belongs_to_target(cur_fg, hwnd) {
+                            acquired = true;
+                        }
+                    }
                 }
             }
             if !acquired {
@@ -1329,6 +1415,89 @@ fn wait_for_launched_window(
     }
 }
 
+fn spawn_launch_preferring_shell_token(
+    wide_cmd: &mut [u16],
+    si: &STARTUPINFOW,
+    pi: &mut PROCESS_INFORMATION,
+) -> windows::core::Result<()> {
+    if current_process_integrity_rid() >= 0x3000 {
+        let mut shell_pid = 0u32;
+        let shell_hwnd = unsafe { GetShellWindow() };
+        if !shell_hwnd.0.is_null() {
+            unsafe {
+                GetWindowThreadProcessId(shell_hwnd, Some(&mut shell_pid));
+            }
+        }
+        if shell_pid > 0
+            && let Ok(shell_proc) =
+                unsafe { OpenProcess(PROCESS_QUERY_INFORMATION, false, shell_pid) }
+        {
+            let mut shell_token = HANDLE::default();
+            let token_ok =
+                unsafe { OpenProcessToken(shell_proc, TOKEN_DUPLICATE, &mut shell_token) };
+            unsafe {
+                let _ = CloseHandle(shell_proc);
+            }
+            if token_ok.is_ok() {
+                let mut primary_token = HANDLE::default();
+                let dup_ok = unsafe {
+                    DuplicateTokenEx(
+                        shell_token,
+                        TOKEN_QUERY
+                            | TOKEN_ASSIGN_PRIMARY
+                            | TOKEN_DUPLICATE
+                            | TOKEN_ADJUST_DEFAULT
+                            | TOKEN_ADJUST_SESSIONID,
+                        None,
+                        SecurityImpersonation,
+                        TokenPrimary,
+                        &mut primary_token,
+                    )
+                };
+                unsafe {
+                    let _ = CloseHandle(shell_token);
+                }
+                if dup_ok.is_ok() {
+                    let res = unsafe {
+                        CreateProcessWithTokenW(
+                            primary_token,
+                            LOGON_WITH_PROFILE,
+                            PCWSTR::null(),
+                            Some(PWSTR(wide_cmd.as_mut_ptr())),
+                            CREATE_NEW_PROCESS_GROUP,
+                            None,
+                            PCWSTR::null(),
+                            si,
+                            pi,
+                        )
+                    };
+                    unsafe {
+                        let _ = CloseHandle(primary_token);
+                    }
+                    if res.is_ok() {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    unsafe {
+        CreateProcessW(
+            PCWSTR::null(),
+            Some(PWSTR(wide_cmd.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_NEW_PROCESS_GROUP,
+            None,
+            PCWSTR::null(),
+            si,
+            pi,
+        )
+    }
+}
+
 fn quote_win32_arg(arg: &str) -> String {
     if !arg.is_empty() && !arg.chars().any(|c| c == ' ' || c == '\t' || c == '"') {
         return arg.to_string();
@@ -1387,6 +1556,9 @@ pub fn handle_window_manage(req: WindowManageRequest) -> WindowManageResponse {
         };
     }
     match req.op {
+        WindowManageOp::ListMonitors | WindowManageOp::Share | WindowManageOp::Unshare => {
+            unreachable!("handled by monitor owner")
+        }
         WindowManageOp::List => {
             let mut all = enumerate_top_level_windows();
             if let Some(ref q) = req.query {
@@ -1457,6 +1629,8 @@ pub fn handle_window_manage(req: WindowManageRequest) -> WindowManageResponse {
                         format!(
                             "Windows denied focus. Ask the user to bring window {id_str} to the foreground."
                         )
+                    } else if code == SidecarErrorCode::ErrUipiElevationRequired {
+                        "Target window runs at higher integrity (Administrator); Windows UIPI blocks focus and input injection.".to_string()
                     } else {
                         format!("Failed to {:?} window {id_str}", req.op)
                     }),
@@ -1618,20 +1792,7 @@ pub fn handle_window_manage(req: WindowManageRequest) -> WindowManageResponse {
                 ..Default::default()
             };
             let mut pi = PROCESS_INFORMATION::default();
-            let launched = unsafe {
-                CreateProcessW(
-                    PCWSTR::null(),
-                    Some(PWSTR(wide_cmd.as_mut_ptr())),
-                    None,
-                    None,
-                    false,
-                    CREATE_NEW_PROCESS_GROUP,
-                    None,
-                    PCWSTR::null(),
-                    &si,
-                    &mut pi,
-                )
-            };
+            let launched = spawn_launch_preferring_shell_token(&mut wide_cmd, &si, &mut pi);
             match launched {
                 Ok(()) => {
                     let pid = pi.dwProcessId;
@@ -1741,6 +1902,7 @@ mod tests {
             hung: false,
             dpi: 96,
             scale_factor: 1.0,
+            visible_monitor_id: None,
             bounds_px: [0, 0, 800, 600],
         };
         assert!(window_summary_matches_query(&summary, "龙族"));
@@ -1801,6 +1963,7 @@ mod tests {
             hung: false,
             dpi: 96,
             scale_factor: 1.0,
+            visible_monitor_id: None,
             bounds_px: [0, 0, 1280, 800],
         };
         let picked = pick_matching_exe_window(

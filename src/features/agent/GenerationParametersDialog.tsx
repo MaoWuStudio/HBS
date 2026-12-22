@@ -44,7 +44,7 @@ function optionsFor(key: string, { kind, target }: Props, t: PrototypeText): [st
     }
     case 'imageSize': return items(supportedGeminiImageSizes(target.model))
     case 'generateAudio': return [['true', t('开启')], ['false', t('关闭')]]
-    case 'resolution': return target.channelId === 'openai'
+    case 'resolution': return target.channelId === 'meta_muse' ? items(['720p']) : target.channelId === 'openai'
       ? items(['1280x720', '720x1280'])
       : items(google === 'veo' ? ['720p', '1080p', '4k'] : ['360p', '480p', '720p', '1080p', '4k'])
     default: return []

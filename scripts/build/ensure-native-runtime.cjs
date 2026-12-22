@@ -496,9 +496,14 @@ async function beforePack(context) {
   }
   if (context?.electronPlatformName !== 'win32') return
   const setupShell = path.join(repoRoot, 'build', 'installer', 'HbsSetup.exe')
-  require('./build-windows-installer.cjs').compileInstaller(setupShell)
-  if (context.packager.forceCodeSigning && !(await context.packager.signIf(setupShell))) {
-    throw new Error('Failed to sign the Windows installer shell.')
+  const launcher = path.join(repoRoot, 'build', 'installer', 'launcher', '鸿宝书.exe')
+  const { compileInstaller, compileLauncher } = require('./build-windows-installer.cjs')
+  compileInstaller(setupShell)
+  compileLauncher(launcher)
+  for (const binary of [setupShell, launcher]) {
+    if (context.packager.forceCodeSigning && !(await context.packager.signIf(binary))) {
+      throw new Error('Failed to sign Windows setup component: ' + path.basename(binary))
+    }
   }
   const plan = createElectronBuilderPlan(context)
   prepareBergamotSidecar(plan.arch)

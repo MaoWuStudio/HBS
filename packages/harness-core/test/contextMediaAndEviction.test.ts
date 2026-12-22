@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 import { describe, expect, it, vi } from 'vitest'
-import { COLD_CACHE_TOOL_IMAGE_IDLE_MS } from '../src/context.js'
 import {
   planHarnessContextCompaction,
   type HarnessContextCompactionMode,
@@ -130,6 +129,206 @@ describe('Harness Core leaves media byte budgets to Provider dispatch', () => {
     expect(imageNames(projectModelMessages(saved!, core.config))).toEqual(imageNames(fake.requests[6]!.messages))
   })
 
+  it('budgets user images newest first, carries references once and summarizes complete visual tool groups', async () => {
+    const reference = (index: number) => image(`ref-${index}.png`, TINY_PNG_BASE64)
+    const observe = (index: number) => [
+      persistedMessage(`act-${index}`, 'assistant', '', { toolCalls: [
+        { id: `obs-${index}`, name: 'observe', arguments: {}, argumentsJson: '{}' },
+      ] }),
+      persistedMessage(`shot-${index}`, 'tool', '', {
+        toolResult: { callId: `obs-${index}`, toolName: 'observe', status: 'completed', isError: false },
+        content: [text('desktop'), image(`shot-${index}.png`, TINY_PNG_BASE64)],
+      }),
+    ]
+    const messages = [
+      persistedMessage('references', 'user', '', { content: [text('Design'), ...Array.from({ length: 7 }, (_, i) => reference(i))] }),
+      persistedMessage('private', 'user', '', { modelVisibility: 'history_only', content: [text('hidden'), reference(99)] }),
+      ...Array.from({ length: 20 }, (_, i) => observe(i)).flat(),
+      persistedMessage('background', 'user', 'White background. No gradient.'),
+      ...Array.from({ length: 20 }, (_, i) => observe(i + 20)).flat(),
+      persistedMessage('logo', 'user', 'Keep the original logo.'),
+      ...Array.from({ length: 20 }, (_, i) => observe(i + 40)).flat(),
+      persistedMessage('new', 'user', 'continue'),
+    ]
+    const config = resolveHarnessConfig()
+    const offers: HarnessCompactionRequest[] = []
+    const compact = async (session: ReturnType<typeof persistedSession>, id: string) => {
+      const plan = await planHarnessContextCompaction({
+        session, config, context: [], definitions: [], signal: new AbortController().signal,
+        settings: { inputCapacityTokens: 1_000_000, autoCompactTriggerTokens: 50_000 },
+        inputTokenEstimator: {
+          estimateInputTokens: ({ messages }) => messages.length + imageNames(messages).length * 10_000,
+          estimateTextTokens: value => value.length,
+        },
+        compactor: { async compact(request) { offers.push(request); return { summary: [text('Design status')] } } },
+        createId: () => id, now: () => 10_000,
+      })
+      return plan.checkpoint!
+    }
+    const session = persistedSession('image-budget', messages)
+    const originals = ['Design', 'White background. No gradient.', 'Keep the original logo.']
+    const originalText = (history: readonly HarnessModelMessage[]) => history.flatMap(m =>
+      m.content.flatMap(p => p.type === 'text' && [...originals, 'hidden', 'continue'].includes(p.text) ? [p.text] : []))
+    const first = await compact(session, 'cp-1')
+    expect(first.sourceMessageCount).toBe(messages.length - 1)
+    expect(imageNames(offers[0]!.messages)).toHaveLength(67)
+    expect(offers[0]!.messages.filter(m => m.role === 'tool')).toHaveLength(60)
+    expect(JSON.stringify(first)).not.toContain(TINY_PNG_BASE64)
+    expect(JSON.stringify(first)).not.toContain('Keep the original logo.')
+    expect(first.metadata?.retainedUserTextV1).toEqual(['references', 'background', 'logo'])
+    const kept = [1, 2, 3, 4, 5, 6].map(i => reference(i).name!)
+    const projected = projectModelMessages({ ...session, contextCheckpoints: [first] }, config)
+    expect(imageNames(projected)).toEqual(kept)
+    expect(originalText(projected)).toEqual([...originals, 'continue'])
+    expect(projected.map(m => m.role)).toEqual(['user', 'user'])
+    expect(projected[0]!.content).toContainEqual(expect.objectContaining({ text: expect.stringContaining('历史用户原文') }))
+    expect(projected[1]!.content).toEqual([text('continue')])
+    expect(projected[0]!.content).toContainEqual(expect.objectContaining({ text: expect.stringContaining('原消息第 2 张图') }))
+
+    const next = persistedSession(session.id, [
+      ...messages, persistedMessage('extra', 'user', '', { content: [reference(7)] }), ...observe(60),
+      persistedMessage('last', 'user', 'continue'),
+    ], [first])
+    const second = await compact(next, 'cp-2')
+    expect(imageNames(offers[1]!.messages)).toEqual([...kept, 'ref-7.png', 'shot-60.png'])
+    expect(originalText(offers[1]!.messages)).toEqual([...originals, 'continue'])
+    const twice = projectModelMessages({ ...next, contextCheckpoints: [first, second] }, config)
+    expect(imageNames(twice)).toEqual([...kept.slice(1), 'ref-7.png'])
+    expect(originalText(twice)).toEqual([...originals, 'continue', 'continue'])
+    expect(originalText(twice.slice(0, 1))).toEqual([...originals, 'continue'])
+    const reset = { ...second, id: 'reset', summary: [], metadata: {} }
+    const fresh = projectModelMessages({ ...next, contextCheckpoints: [first, second, reset] }, config)
+    expect(imageNames(fresh)).toEqual([])
+    expect(originalText(fresh)).toEqual(['continue'])
+  })
+
+  it.each([
+    { budget: 21, expected: [] },
+    { budget: 23, expected: ['update'] },
+    { budget: 25, expected: ['goal', 'update'] },
+    { budget: 29, expected: ['goal', 'long', 'update'] },
+  ])('reserves images and whole admitted user messages in a shared $budget-token budget', async ({ budget, expected }) => {
+    const observation = (id: string) => [
+      persistedMessage('call-' + id, 'assistant', '', {
+        content: [],
+        toolCalls: [{ id, name: 'observe', arguments: {}, argumentsJson: '{}' }],
+      }),
+      persistedMessage('result-' + id, 'tool', '', {
+        toolResult: { callId: id, toolName: 'observe', status: 'completed', isError: false },
+        content: [image(id, TINY_PNG_BASE64)],
+      }),
+    ]
+    const session = {
+      ...persistedSession('priorities', [
+        persistedMessage('goal', 'user', '', { content: [text('superseded draft'), image('reference', TINY_PNG_BASE64)] }),
+        ...observation('first'),
+        persistedMessage('long', 'user', '', { content: [text('part one'), text('part two')] }),
+        persistedMessage('update', 'user', 'keep the logo'),
+        ...observation('middle'), ...observation('latest'),
+      ]),
+      metadata: { reusedInputTextV1: { goal: { 0: 'admitted goal' } } },
+    }
+    const config = resolveHarnessConfig({ context: { retainRecentTokens: budget } })
+    const { checkpoint } = await planHarnessContextCompaction({
+      session, config, context: [], definitions: [], signal: new AbortController().signal,
+      settings: { inputCapacityTokens: 1000, autoCompactTriggerTokens: 1 },
+      inputTokenEstimator: {
+        // Latest tool pair costs 10, the labeled reference costs 11. Each
+        // historical text part and its source label cost another two tokens.
+        estimateInputTokens: ({ messages }) => messages.flatMap(m => m.content)
+          .reduce((total, part) => total + (part.type === 'image' ? 10 : 1), 0),
+        estimateTextTokens: () => 1,
+      },
+      compactor: { async compact() { return { summary: [text('summary')] } } },
+      createId: () => 'cp', now: () => 100,
+    })
+    expect(checkpoint!.metadata?.retainedUserTextV1 ?? []).toEqual(expected)
+    const projected = projectModelMessages({ ...session, contextCheckpoints: [checkpoint!] }, config)
+    expect(projected.map(m => m.role)).toEqual(['user', 'assistant', 'tool'])
+    expect(projected[1]!.toolCalls?.[0]?.id).toBe('latest')
+    expect(projected[2]!.toolResult?.callId).toBe('latest')
+    expect(imageNames(projected)).toEqual(['reference', 'latest'])
+    const content = projected[0]!.content
+    expect(content).not.toContainEqual(text('superseded draft'))
+    expect(content.filter(part => part.type === 'text' && !part.text.trim().startsWith('['))).toEqual([
+      text('summary'),
+      ...(expected.includes('goal') ? [text('admitted goal')] : []),
+      ...(expected.includes('long') ? [text('part one'), text('part two')] : []),
+      ...(expected.includes('update') ? [text('keep the logo')] : []),
+    ])
+  })
+
+  it('references only the portion actually summarized after an overflow and keeps the remaining request live once', async () => {
+    const before = persistedMessage('design', 'user', 'Build a landing page.')
+    const correction = persistedMessage('tone', 'user', 'Use white instead of blue.')
+    const observe = (id: string) => [
+      persistedMessage('call-' + id, 'assistant', '', {
+        toolCalls: [{ id, name: 'observe', arguments: {}, argumentsJson: '{}' }],
+      }),
+      persistedMessage('result-' + id, 'tool', '', {
+        toolResult: { callId: id, toolName: 'observe', isError: false, status: 'completed' },
+        content: [image(id, TINY_PNG_BASE64)],
+      }),
+    ]
+    const session = persistedSession('partial', [
+      before, ...observe('first'), correction, ...observe('second'), persistedMessage('now', 'user', 'Next'),
+    ])
+    const config = resolveHarnessConfig()
+    const { checkpoint } = await planHarnessContextCompaction({
+      session, config, context: [], definitions: [], signal: new AbortController().signal,
+      settings: { inputCapacityTokens: 100_000, autoCompactTriggerTokens: 1 },
+      inputTokenEstimator: APPROXIMATE_TEST_INPUT_TOKEN_ESTIMATOR,
+      compactor: { async compact() {
+        return { summary: [text('progress')], coveredSourceMessageCount: 3, reducedAfterProviderOverflow: true }
+      } },
+      createId: () => 'partial-cp', now: () => 100,
+    })
+    expect(checkpoint!.metadata?.retainedUserTextV1).toEqual(['design'])
+    const replay = projectModelMessages({ ...session, contextCheckpoints: [checkpoint!] }, config)
+    expect(replay[0]!.content).toContainEqual(before.content[0])
+    expect(replay[0]!.content).not.toContainEqual(correction.content[0])
+    expect(replay[1]!.content).toEqual(correction.content)
+    expect(imageNames(replay)).toEqual(['second'])
+    const edited = projectModelMessages({
+      ...session, messages: [persistedMessage('changed', 'user', 'New task'), ...session.messages.slice(1)],
+      contextCheckpoints: [checkpoint!],
+    }, config)
+    expect(edited[0]!.content).toEqual([text('New task')])
+    expect(edited.flatMap(m => m.content)).not.toContainEqual(before.content[0])
+  })
+
+  it('offers a carried picture only once on manual overflow and ignores reserved metadata from the summarizer', async () => {
+    const session = persistedSession('rolling', [
+      persistedMessage('original', 'user', '', { content: [image('design.png', TINY_PNG_BASE64)] }),
+      persistedMessage('answer', 'assistant', 'status'),
+      persistedMessage('latest', 'user', 'next'),
+    ], [{
+      id: 'prior', createdAt: 10, sourceMessageCount: 1, sourceMessageIds: ['original'],
+      metadata: { retainedUserImagesV1: [['original', 0]] },
+      summary: [text('status')], estimatedTokensBefore: 5_000, estimatedTokensAfter: 2_000,
+    }])
+    const offers: string[][] = []
+    const config = resolveHarnessConfig()
+    const plan = await planHarnessContextCompaction({
+      session, config, context: [], definitions: [], mode: 'manual', settings: {},
+      signal: new AbortController().signal, createId: () => 'new', now: () => 100,
+      inputTokenEstimator: APPROXIMATE_TEST_INPUT_TOKEN_ESTIMATOR,
+      compactor: { async compact(request) {
+        offers.push(imageNames(request.messages))
+        return {
+          summary: [text('status')],
+          metadata: { retainedUserImagesV1: [['original', 0]], retainedUserTextV1: ['latest'] },
+          ...(offers.length === 1 ? { coveredSourceMessageCount: 0, reducedAfterProviderOverflow: true as const } : {}),
+        }
+      } },
+    })
+    expect(offers).toEqual([['design.png'], [], []])
+    expect(plan.checkpoint!.sourceMessageCount).toBe(3)
+    expect(plan.checkpoint!.metadata).not.toHaveProperty('retainedUserImagesV1')
+    expect(plan.checkpoint!.metadata).not.toHaveProperty('retainedUserTextV1')
+    expect(imageNames(projectModelMessages({ ...session, contextCheckpoints: [plan.checkpoint!] }, config))).toEqual([])
+  })
+
   it.each(['manual', 'provider_overflow'] satisfies HarnessContextCompactionMode[])(
     'preserves token/group semantics at the %s compaction entry without splitting by bytes',
     async mode => {
@@ -202,7 +401,7 @@ describe('deferred transcript image lifetimes', () => {
     return { session: decodeHarnessDeferredSessionSnapshot({ ...session, updatedAt: 9 }), reads, image }
   }
 
-  it('continues into summary compaction when the two retained images still exceed the trigger', async () => {
+  it('summarizes the prior visual history at the configured trigger', async () => {
     const { session } = imageHistory()
     const storage = createInMemoryHarnessStorage()
     await storage.save(session, null)
@@ -296,8 +495,12 @@ describe('deferred transcript image lifetimes', () => {
     }
   })
 
-  it.each(['complete', 'incomplete', 'failed', 'cancelled'] as const)('keeps unconsumed image bodies cold at %s publication', async outcome => {
-    const { session, reads, image } = imageHistory()
+  it.each(['complete', 'incomplete', 'failed', 'cancelled'] as const)('keeps previously compacted image bodies cold at %s publication', async outcome => {
+    const { session: original, reads, image } = imageHistory()
+    const metadata = { toolResultImageEvictionV1: {
+      sourceMessageCount: 7, updatedAt: original.updatedAt, imageBindings: [[2, 'r0'], [4, 'r1'], [6, 'r2']],
+    } }
+    const session = decodeHarnessDeferredSessionSnapshot({ ...original, metadata })
     const abort = new AbortController()
     const model: HarnessModel = {
       async *stream() {
@@ -330,7 +533,7 @@ describe('deferred transcript image lifetimes', () => {
     expect(reads.filter(id => id === 'r0')).toHaveLength(1)
   })
 
-  it.each(['manual', 'provider_overflow'] as const)('projects only retained tool images for %s compaction', async mode => {
+  it.each(['manual', 'provider_overflow'] as const)('offers all covered tool images for %s compaction', async mode => {
     const { session, reads, image } = imageHistory()
     const compact = vi.fn(async (_request: HarnessCompactionRequest) => ({ summary: [text('summary')] }))
     if (mode === 'manual') {
@@ -363,15 +566,63 @@ describe('deferred transcript image lifetimes', () => {
       expect(plan.checkpoint).toBeDefined()
     }
     expect(compact).toHaveBeenCalled()
-    expect(reads.filter(id => ['r0', 'r1', 'r2'].includes(id))).toEqual([])
+    expect(reads).toContain('r0')
     const source = compact.mock.calls[0]![0].messages
-    expect(source.find(message => message.toolResult?.callId === 'c0')?.content.some(part => part.type === 'image')).toBe(false)
+    expect(source.filter(message => message.toolResult && message.content.some(part => part.type === 'image'))).toHaveLength(9)
     expect(session.messages.find(message => message.id === 'r0')!.content).toContainEqual(image)
   })
 })
 
-describe('toolResultImageEviction', () => {
-  it('preserves warm-cache prefix stability within 5 minutes and evicts older tool screenshots on cold turn entry', async () => {
+describe('visual history compaction', () => {
+  it('uses one summary at the trigger and allows later manual compaction', async () => {
+    const frames: (readonly HarnessModelMessage[])[] = []
+    const compact = vi.fn(async (_request: HarnessCompactionRequest) => ({ summary: [text('Earlier work')] }))
+    const runtime = createHarnessCore({
+      planningInputTokenEstimator: {
+        // Two captures reach 244,799. The third crosses the threshold.
+        estimateInputTokens: ({ messages }) => 17_000 + messages.reduce((total, m) =>
+          total + m.content.reduce((sum, p) => sum + (p.type === 'image' ? 2_500
+            : p.type === 'text' && p.text === 'old history' ? 222_799 : 0), 0), 0),
+        estimateTextTokens: value => value.length,
+      },
+      compactor: { compact },
+      tools: [{
+        name: 'observe', inputSchema: { type: 'object', properties: {} },
+        execute: () => ({ status: 'completed', content: [
+          { type: 'image', source: { type: 'base64', mediaType: 'image/png', data: TINY_PNG_BASE64 } },
+        ] }),
+      }],
+      model: { async *stream(request) {
+        if (request.turnId === 'sequence') {
+          frames.push(request.messages)
+          if (frames.length <= 3) {
+            yield { type: 'tool_call', call: { id: 'obs-' + frames.length, name: 'observe', arguments: {}, argumentsJson: '{}' } }
+            yield { type: 'done', finishReason: 'tool_calls' }
+            return
+          }
+        }
+        yield { type: 'text_delta', delta: 'done' }
+        yield { type: 'done', finishReason: 'stop' }
+      } },
+    })
+    const settings = { sessionId: 'keep-reduced-context', inputCapacityTokens: 258_400, autoCompactTriggerTokens: 244_800 }
+    await collectEvents(runtime.runTurn({ ...settings, message: [text('old history')] }))
+    const events = await collectEvents(runtime.runTurn({ ...settings, turnId: 'sequence', message: [text('continue')] }))
+    expect(events.at(-1)?.type).toBe('turn_completed')
+    expect(compact).toHaveBeenCalledOnce()
+    expect(events.filter(e => e.type === 'context_compacted')).toHaveLength(1)
+    expect(frames).toHaveLength(4)
+    expect(compact.mock.calls[0]![0].messages.filter(m => m.role === 'tool').map(m => m.content[0]?.type)).toEqual(['image', 'image'])
+    expect(frames[3]!.filter(m => m.role === 'tool').map(m => m.toolResult?.callId)).toEqual(['obs-3'])
+    const manual = await runtime.compactSession({ ...settings, signal: new AbortController().signal })
+    expect(manual).toMatchObject({
+      status: 'compacted',
+      checkpoint: { estimatedTokensBefore: 19_500, estimatedTokensAfter: 17_000 },
+    })
+    expect(compact).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves the entire tool and user image prefix across idle turns until compaction is needed', async () => {
     let clock = 1_000_000
     let observeCount = 0
     const sampledRequests: HarnessModelRequest[] = []
@@ -437,7 +688,8 @@ describe('toolResultImageEviction', () => {
       .flatMap((msg) => msg.content.filter((part) => part.type === 'image'))
     expect(warmToolImages).toHaveLength(8)
 
-    clock += COLD_CACHE_TOOL_IMAGE_IDLE_MS + 5_000
+    const previousPrefix = sampledRequests.at(-1)!.messages
+    clock += 5 * 60_000
     turnStepsRemaining = 0
     const turn2Events = []
     for await (const event of runtime.runTurn({ sessionId: 'sess-cu', message: [text('What happened next?')], signal: new AbortController().signal })) {
@@ -446,27 +698,16 @@ describe('toolResultImageEviction', () => {
     }
     expect(turn2Events.map((event) => event.type)).toContain('turn_completed')
 
-    const coldTurnRequest = sampledRequests.at(-1)!
-    const toolMessages = coldTurnRequest.messages.filter((msg) => msg.role === 'tool')
-    expect(toolMessages).toHaveLength(8)
-    expect(toolMessages[0]!.content).toEqual([
-      text('snapshot=s1 structured_uia_ok'),
-      text('[Earlier tool image omitted from active model context; structured tool text retained.]'),
-    ])
-    expect(toolMessages[1]!.content).toEqual([
-      text('snapshot=s2 structured_uia_ok'),
-      text('[Earlier tool image omitted from active model context; structured tool text retained.]'),
-    ])
-    for (let idx = 2; idx < 8; idx += 1) {
-      expect(toolMessages[idx]!.content.some((part) => part.type === 'image')).toBe(true)
-    }
-    expect(coldTurnRequest.messages.find((msg) => msg.role === 'user')!.content.some((part) => part.type === 'image')).toBe(true)
+    const resumed = sampledRequests.at(-1)!.messages
+    expect(resumed.slice(0, previousPrefix.length)).toEqual(previousPrefix)
+    expect(resumed.find(msg => msg.role === 'user')!.content.some(part => part.type === 'image')).toBe(true)
 
     const savedSnapshot = (await runtime.getSession('sess-cu'))!
     expect(savedSnapshot.messages.filter((msg) => msg.role === 'tool').flatMap((msg) => msg.content.filter((part) => part.type === 'image'))).toHaveLength(8)
-    expect(() => projectModelMessages({ ...savedSnapshot, messages: savedSnapshot.messages.slice(0, 2) }, DEFAULT_HARNESS_CONFIG)).not.toThrow()
+    expect(savedSnapshot.metadata?.toolResultImageEvictionV1).toBeUndefined()
 
     const start = sampledRequests.length
+    clock += 24 * 60 * 60_000
     callsPerStep = 5
     turnStepsRemaining = 3
     for await (const _event of runtime.runTurn({ sessionId: 'sess-cu', message: [text('Continue')], inputCapacityTokens: 1_000_000 })) {
@@ -474,8 +715,9 @@ describe('toolResultImageEviction', () => {
     }
     const samples = sampledRequests.slice(start)
     expect(samples).toHaveLength(4)
+    expect(samples[0]!.messages.slice(0, resumed.length)).toEqual(resumed)
     for (const [index, request] of samples.entries()) {
-      expect(request.messages.filter(msg => msg.role === 'tool' && msg.content.some(part => part.type === 'image'))).toHaveLength(6 + callsPerStep * index)
+      expect(request.messages.filter(msg => msg.role === 'tool' && msg.content.some(part => part.type === 'image'))).toHaveLength(8 + callsPerStep * index)
       if (index > 0) {
         const previous = samples[index - 1]!.messages
         expect(request.messages.slice(0, previous.length)).toEqual(previous)
@@ -483,12 +725,10 @@ describe('toolResultImageEviction', () => {
     }
     const after = (await runtime.getSession('sess-cu'))!
     expect(after.messages.filter(msg => msg.role === 'tool' && msg.content.some(part => part.type === 'image'))).toHaveLength(23)
-    expect(after.metadata?.toolResultImageEvictionV1).toEqual(savedSnapshot.metadata?.toolResultImageEvictionV1)
-    expect(after.metadata?.toolResultImageEvictionV1).toMatchObject({ imageBindings: expect.any(Array) })
-    expect(after.metadata?.toolResultImageEvictionV1).not.toHaveProperty('sourceMessageIds')
+    expect(after.metadata?.toolResultImageEvictionV1).toBeUndefined()
   })
 
-  it('evicts stale tool screenshots before invoking LLM compaction when image eviction drops below compactAt', async () => {
+  it.each([11_600, 9_500])('summarizes complete actions once at %i without generating eviction receipts', async trigger => {
     let clock = 2_000_000
     let compactorCalled = 0
     let step = 0
@@ -517,7 +757,7 @@ describe('toolResultImageEviction', () => {
           yield { type: 'done', finishReason: 'tool_calls' }
           return
         }
-        yield { type: 'text_delta', delta: 'Completed without LLM compaction.' }
+        yield { type: 'text_delta', delta: 'Completed.' }
         yield { type: 'done', finishReason: 'stop' }
       },
     }
@@ -535,21 +775,24 @@ describe('toolResultImageEviction', () => {
       sessionId: 'sess-budget',
       message: [text('Run desktop steps')],
       inputCapacityTokens: 12_000,
-      autoCompactTriggerTokens: 9_500,
+      autoCompactTriggerTokens: trigger,
       signal: new AbortController().signal,
     }))
 
     expect(step).toBe(4)
     expect(events.map(event => event.type)).toContain('turn_completed')
-    expect(compactorCalled).toBe(0)
+    expect(compactorCalled).toBe(1)
+    expect(events.some(event => event.type === 'context_compacted')).toBe(true)
     const budgetSession = (await runtime.getSession('sess-budget'))!
+    expect(budgetSession.metadata?.toolResultImageEvictionV1).toBeUndefined()
+    expect(() => projectModelMessages({ ...budgetSession, messages: budgetSession.messages.slice(0, 2) }, DEFAULT_HARNESS_CONFIG)).not.toThrow()
     const projected = projectModelMessages(budgetSession, DEFAULT_HARNESS_CONFIG)
     expect(projected.filter(message => message.role === 'tool' && message.content.some(part => part.type === 'image'))
-      .map(message => message.content[0])).toEqual([text('obs-3'), text('obs-4')])
+      .map(message => message.content[0])).toEqual(trigger === 9_500 ? [text('obs-3'), text('obs-4')] : [text('obs-4')])
     expect(budgetSession.messages.filter(message => message.role === 'tool' && message.content.some(part => part.type === 'image'))).toHaveLength(4)
   })
 
-  it('aligns toolResultImageEvictionV1 across compactSession so previously evicted screenshots never inflate estimatedAfter (P1-16)', async () => {
+  it('keeps manual compaction estimates consistent with the previous automatic checkpoint', async () => {
     let clock = 5_000_000
     let callNum = 0
     const screenshotTool: HarnessTool = {
@@ -598,17 +841,16 @@ describe('toolResultImageEviction', () => {
     stepCallsRemaining = 7
     await collectEvents(runtime.runTurn({ sessionId: 'sess-p1-16', message: [text('Turn 1')], signal: new AbortController().signal }))
 
-    clock += COLD_CACHE_TOOL_IMAGE_IDLE_MS + 10_000
     stepCallsRemaining = 2
     await collectEvents(runtime.runTurn({
       sessionId: 'sess-p1-16',
       message: [text('Turn 2')],
       inputCapacityTokens: 200_000,
-      autoCompactTriggerTokens: 180_000,
+      autoCompactTriggerTokens: 85_000,
       signal: new AbortController().signal,
     }))
 
-    expect((await runtime.getSession('sess-p1-16'))?.metadata?.toolResultImageEvictionV1).toBeDefined()
+    expect((await runtime.getSession('sess-p1-16'))?.metadata?.toolResultImageEvictionV1).toBeUndefined()
     const outcome = await runtime.compactSession({ sessionId: 'sess-p1-16', signal: new AbortController().signal })
     expect(outcome.status).toBe('compacted')
     if (outcome.status === 'compacted') {

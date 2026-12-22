@@ -745,7 +745,7 @@ it.each(['collab', 'autonomous', 'bare'] as const)('projects the %s envelope and
   expect(draft.effectivePromptSegments.map(part => part.id)).toContain(moduleId)
   const ids = draft.effectivePromptSegments.map(p => p.id)
   expect(ids.includes('narration-guidance')).toBe(mode === 'collab')
-  expect(ids.includes('agent-preset-header')).toBe(mode === 'collab')
+  expect(ids).not.toContain('agent-preset-header')
   expect(ids.includes('context-scope')).toBe(mode !== 'bare')
   if (mode === 'bare') expect(ids.sort()).toEqual([moduleId, 'skills-catalog'].sort())
   const { assembly } = await (await import('../harness/agents/agent-runtime-assembly')).resolveAgentConfigurationRuntimeAssembly(undefined, null, { ...route, ...selection })

@@ -1,16 +1,127 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { BrowserWindow } from 'electron'
-import { DEFAULT_WORKBENCH_NOTIFICATION_PREFERENCES, type WorkbenchNotificationPreferences, type WorkbenchNotificationPreferencesPatch, type WorkbenchNotificationPresentation } from '@shared/contracts/workbenchNotifications'
+import {
+  DEFAULT_WORKBENCH_NOTIFICATION_PREFERENCES,
+  type WorkbenchNotificationKind,
+  type WorkbenchNotificationPreferences,
+  type WorkbenchNotificationPreferencesPatch,
+  type WorkbenchNotificationPresentation,
+} from '@shared/contracts/workbenchNotifications'
 import type { WorkbenchAttentionEvent } from './workbench-notification-events'
 
+export interface WorkbenchNotificationEventContext {
+  readonly contactName?: string | undefined
+  readonly topicHint?: string | undefined
+  readonly detail?: string | undefined
+}
+
 interface NotificationPorts {
+  readonly isWindowFocused?: (window: BrowserWindow) => boolean
+  readonly isSessionInLiveVoiceCall?: (sessionId: string) => boolean
   readStored: () => unknown
   writeStored: (value: Record<string, unknown>) => void
   desktopSupported: () => boolean
   sessionTitle: (id: string) => string | null
+  describeEvent?: (event: WorkbenchAttentionEvent) => WorkbenchNotificationEventContext | null | undefined
   desktop: (window: BrowserWindow, notification: WorkbenchNotificationPresentation, silent: boolean) => void
   sound: () => void
   now?: () => Date
+}
+
+const GENERIC_SESSION_TITLES = new Set(['', '新对话', 'New Chat', 'Untitled'])
+
+export function compactNotificationPreview(raw: string | undefined, maxChars = 110): string {
+  if (!raw) return ''
+  const voiceBrief = /<voice_brief>([\s\S]*?)<\/voice_brief>/iu.exec(raw)
+  const source = voiceBrief?.[1]?.trim() ? voiceBrief[1] : raw
+  const separator = /^\|?[\s:-]+\|[\s|:-]*$/u
+  let inTable = false
+  const cleaned = source
+    .replace(/<live_call_context>[\s\S]*?<\/live_call_context>/giu, '')
+    .replace(/<voice_brief>|<\/voice_brief>/giu, '')
+    .replace(/```[\s\S]*?```/gu, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]+\)/gu, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/gu, '$1')
+    .replace(/\*\*([^*]+)\*\*/gu, '$1')
+    .replace(/__([^_]+)__/gu, '$1')
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/u, '').trim())
+    .map((line, index, lines) => {
+      if (separator.test(line)) {
+        inTable = true
+        return ''
+      }
+      if (!line.includes('|')) inTable = false
+      const row = inTable || line.startsWith('|') && line.endsWith('|') || separator.test(lines[index + 1] ?? '')
+      return row ? line.replace(/`[^`]*`|\\\||\|+/gu, token => token.startsWith('|') ? ' ' : token) : line
+    })
+    .join(' ')
+    .replace(/`([^`\n]+)`/gu, '$1')
+    .replace(/\s+/gu, ' ')
+    .trim()
+  if (!cleaned) return ''
+  if (cleaned.length <= maxChars) return cleaned
+  return `${cleaned.slice(0, Math.max(12, maxChars - 1)).trimEnd()}…`
+}
+
+export function formatWorkbenchNotificationCopy(input: {
+  readonly kind: WorkbenchNotificationKind
+  readonly baseTitle: string
+  readonly contactName?: string | undefined
+  readonly topicHint?: string | undefined
+  readonly detail?: string | undefined
+}): { title: string; body: string } {
+  const trimmedTitle = input.baseTitle.trim()
+  const contact = input.contactName?.trim()
+  const topic = compactNotificationPreview(input.topicHint, 26)
+  let title: string
+  if (contact) {
+    if (trimmedTitle && trimmedTitle !== contact && !GENERIC_SESSION_TITLES.has(trimmedTitle)) {
+      title = `${contact} · ${trimmedTitle}`
+    } else if (topic && topic !== contact) {
+      title = `${contact} · ${topic}`
+    } else {
+      title = contact
+    }
+  } else if (!GENERIC_SESSION_TITLES.has(trimmedTitle)) {
+    title = trimmedTitle
+  } else if (topic) {
+    title = compactNotificationPreview(input.topicHint, 32)
+  } else {
+    title = trimmedTitle || '新对话'
+  }
+
+  const cleanDetail = compactNotificationPreview(input.detail, 110)
+  const fallbackBodies: Record<WorkbenchNotificationKind, string> = {
+    completed: '这一轮已完成。',
+    incomplete: '搜索未完成，已有内容已保留，可在会话中重试。',
+    approval: 'AI 正在等待你的批准。',
+    question: 'AI 有问题需要你回答。',
+    failed: '这一轮因错误停下，请查看会话。',
+    subagent_completed: '派出的子智能体任务已完成。',
+  }
+  let body: string
+  switch (input.kind) {
+    case 'completed':
+      body = cleanDetail || fallbackBodies.completed
+      break
+    case 'incomplete':
+      body = cleanDetail ? `部分完成（已有内容已保留）：${cleanDetail}` : fallbackBodies.incomplete
+      break
+    case 'approval':
+      body = cleanDetail ? `等待批准：${cleanDetail}` : fallbackBodies.approval
+      break
+    case 'question':
+      body = cleanDetail ? `待你确认：${cleanDetail}` : fallbackBodies.question
+      break
+    case 'subagent_completed':
+      body = cleanDetail ? `子智能体已完成：${cleanDetail}` : fallbackBodies.subagent_completed
+      break
+    case 'failed':
+      body = fallbackBodies.failed
+      break
+  }
+  return { title, body }
 }
 function record(value: unknown): value is Record<string, unknown> { return Boolean(value) && typeof value === 'object' && !Array.isArray(value) }
 const flags = ['approval', 'question', 'failed', 'subagentCompleted', 'system', 'sound'] as const
@@ -81,18 +192,33 @@ export class WorkbenchNotificationService {
     if (terminal?.id === event.id && (terminal.kind === event.kind || terminal.kind === 'failed' || terminal.kind === 'incomplete') || this.seen.get(seenScope)?.has(key)) return
     if (event.kind === 'completed' || event.kind === 'failed' || event.kind === 'incomplete') { this.seen.delete(event.sessionId); this.terminal.set(event.sessionId, { id: event.id, kind: event.kind }) }
     else { const events = this.seen.get(seenScope) ?? new Set<string>(); events.add(key); this.seen.set(seenScope, events) }
+    if ((event.kind === 'completed' || event.kind === 'subagent_completed') && this.ports.isSessionInLiveVoiceCall?.(event.sessionId)) return
     const settings = this.read().preferences
+    const focused = () => this.ports.isWindowFocused?.(event.window) ?? event.window.isFocused()
     if (event.kind === 'completed') {
-      if (settings.completed === 'never' || settings.completed === 'unfocused' && event.window.isFocused()) return
-    } else if (event.kind === 'subagent_completed') { if (!settings.subagentCompleted) return }
-    else if (event.kind === 'incomplete') { if (!settings.failed) return }
+      if (settings.completed === 'never' || settings.completed === 'unfocused' && focused()) return
+    } else if (event.kind === 'subagent_completed') {
+      if (!settings.subagentCompleted || settings.completed !== 'always' && focused()) return
+    } else if (event.kind === 'incomplete') { if (!settings.failed) return }
     else if (!settings[event.kind]) return
     const now = this.ports.now?.() ?? new Date()
     if (inQuietHours(settings.quietHours, now)) return
-    const title = this.ports.sessionTitle(event.sessionId)
-    if (title === null) return
-    const bodies = { completed: '这一轮已完成。', incomplete: '搜索未完成，已有内容已保留，可在会话中重试。', approval: 'AI 正在等待你的批准。', question: 'AI 有问题需要你回答。', failed: '这一轮因错误停下，请查看会话。', subagent_completed: '派出的子智能体任务已完成。' }
-    const notification = { id: event.id, sessionId: event.sessionId, kind: event.kind, title, body: bodies[event.kind] }
+    const baseTitle = this.ports.sessionTitle(event.sessionId)
+    if (baseTitle === null) return
+    let context: WorkbenchNotificationEventContext | null | undefined
+    try {
+      context = this.ports.describeEvent?.(event)
+    } catch {
+      context = undefined
+    }
+    const { title, body } = formatWorkbenchNotificationCopy({
+      kind: event.kind,
+      baseTitle,
+      contactName: context?.contactName,
+      topicHint: context?.topicHint,
+      detail: context?.detail ?? event.detail,
+    })
+    const notification = { id: event.id, sessionId: event.sessionId, kind: event.kind, title, body }
     try {
       if (settings.system && this.ports.desktopSupported()) this.ports.desktop(event.window, notification, !settings.sound)
       else if (settings.sound) this.ports.sound()

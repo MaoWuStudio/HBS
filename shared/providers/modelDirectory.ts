@@ -113,6 +113,7 @@ export function isChatCatalogModel(model: Pick<ProviderCatalogModel, 'id' | 'cap
   const id = model.id.split('/').at(-1) ?? model.id
   return !/(?:^|[-_.])(?:embeddings?|rerank(?:er)?|moderation)(?:$|[-_.])/iu.test(id)
     && !/^(?:whisper|tts|deepseek-(?:asr|tts)|gpt-(?:image|realtime|transcribe)|chatgpt-image|dall-e|imagen|veo|sora|gemini-nano-banana)(?:$|[-_.])/iu.test(id)
+    && !/^muse-(?:(?:image|video)-2\.0|realtime-voice-1\.0)$/iu.test(id)
     && !/^(?:gpt|gemini)-.*(?:tts|transcribe|realtime|live)(?:$|[-_.])/iu.test(id)
 }
 

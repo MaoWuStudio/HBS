@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { BrowserWindow } from 'electron'
+import { BrowserWindow, WebContentsView } from 'electron'
 import { strFromU8, unzipSync } from 'fflate'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { normalizeAgentProfiles, type AgentProfile } from '@shared/agents/agentProfiles'
@@ -1049,8 +1049,16 @@ describe('system IPC boundaries: updates, storage, diagnostics, notifications, a
     env.mockAppDb = true
 
     const frame = { url: `${devOrigin}/#/chat` }
-    const contents = { mainFrame: frame, getURL: () => frame.url, isDestroyed: () => false, send: vi.fn() }
-    const win = { webContents: contents, isDestroyed: () => false, isFocused: () => false, isMinimized: () => true, restore: vi.fn(), show: vi.fn(), focus: vi.fn() }
+    const contents = { mainFrame: frame, getURL: () => frame.url, isDestroyed: () => false, send: vi.fn(),
+      isFocused: vi.fn(() => false), isDevToolsFocused: vi.fn(() => false) }
+    const view = new WebContentsView()
+    const embeddedFocus = vi.fn(() => true)
+    Object.assign(view.webContents, { isFocused: embeddedFocus, isDevToolsFocused: () => false })
+    Object.assign(view, { children: [] })
+    const retiringView = new WebContentsView()
+    vi.mocked(retiringView.getVisible).mockImplementation(() => { throw new Error('detached') })
+    const win = { webContents: contents, contentView: { children: [retiringView, view] }, isVisible: () => true, isFocusable: () => true,
+      isDestroyed: () => false, isFocused: () => false, isMinimized: vi.fn(() => false), restore: vi.fn(), show: vi.fn(), focus: vi.fn() }
     const trustedEvent = { sender: contents, senderFrame: frame }
     let currentEvent: unknown = trustedEvent
     const api = env.exposed as WorkbenchApi
@@ -1073,7 +1081,25 @@ describe('system IPC boundaries: updates, storage, diagnostics, notifications, a
     expect(env.updateNotificationsConfig).not.toHaveBeenCalled()
 
     currentEvent = trustedEvent
-    expect((await api.getNotificationSettings()).preferences.completed).toBe('unfocused')
+    expect((await api.getNotificationSettings()).preferences).toMatchObject({ completed: 'unfocused', subagentCompleted: false })
+    const complete = (id: string) => publishWorkbenchAttention({
+      window: win as unknown as BrowserWindow, kind: 'completed', sessionId: 'session-a', id,
+    })
+    complete('embedded')
+    expect(embeddedFocus).toHaveBeenCalled()
+    embeddedFocus.mockReturnValue(false)
+    contents.isDevToolsFocused.mockReturnValueOnce(true)
+    complete('devtools')
+    contents.isFocused.mockReturnValueOnce(true)
+    complete('web-contents')
+    const child = { ...win, isFocused: () => true }
+    vi.mocked(BrowserWindow.getAllWindows).mockReturnValueOnce([child as unknown as BrowserWindow])
+    complete('child')
+    expect(env.notifications).toHaveLength(0)
+    vi.mocked(BrowserWindow.getAllWindows).mockReturnValueOnce([
+      { ...child, isFocusable: () => false }, { ...child, isVisible: () => false }, { ...child, isDestroyed: () => true },
+    ] as unknown as BrowserWindow[])
+    win.isMinimized.mockReturnValue(true)
     expect((await api.updateNotificationSettings({ sound: true })).preferences.sound).toBe(true)
     const opened = vi.fn()
     const stop = api.onNotificationOpenSession(opened)

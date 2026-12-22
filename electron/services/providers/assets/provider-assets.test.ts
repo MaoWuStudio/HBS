@@ -7,11 +7,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { HarnessImagePart } from '@hongbaoshu/harness-core'
 import { RUNTIME_PROMPT_IMAGE_MAX_COUNT } from '@shared/runtime/context/runtimePromptImage'
 import { ONE_PIXEL_PNG_BASE64 } from '../test-support'
-import { prepareProviderImage } from './provider-image-preparation'
-import { createProviderImageSidecar } from './provider-image-sidecar'
+import { normalizeProviderImageTrailer, prepareProviderImage } from './provider-image-preparation'
+import { createDecodedProviderImageSidecar, createProviderImageSidecar } from './provider-image-sidecar'
+import { verifiedImageDigest } from './verified-image-digest'
 import {
   projectProviderPromptImagesFromAttachments,
   ProviderPromptImageProjectionError,
+  verifyProviderPromptImageAttachment,
 } from './provider-prompt-image'
 import {
   createIsolatedSharpClient,
@@ -90,6 +92,13 @@ describe('provider prompt image projection', () => {
     )
   })
 
+  it('identifies the failing image among mixed attachments and rejects MIME mismatches before enqueue', async () => {
+    const wrong = imageAttachment({ mimeType: 'image/jpeg' })
+    expect(() => projectProviderPromptImagesFromAttachments([imageAttachment(), { type: 'file' }, wrong]))
+      .toThrow(expect.objectContaining({ code: 'provider_prompt_image_mime_mismatch', imageIndex: 1 }))
+    await expect(verifyProviderPromptImageAttachment(wrong)).rejects.toMatchObject({ code: 'provider_prompt_image_mime_mismatch' })
+  })
+
   it('enforces the per-message image-count upper bound', () => {
     const maximum = Array.from(
       { length: RUNTIME_PROMPT_IMAGE_MAX_COUNT },
@@ -115,6 +124,70 @@ describe('Provider image send preparation', () => {
     source: { type: 'base64', mediaType, data: bytes.toString('base64') },
   })
   const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
+
+  it.each(validViewImageFixtures.filter(f => f.name === 'png' || f.mediaType === 'image/jpeg'))(
+    'keeps $name source bytes and original detail, strips only the trailer from the model copy',
+    async fixture => {
+      const encoded = Buffer.from(fixture.base64, 'base64')
+      // A second end marker in the trailer must not override the real boundary.
+      const trailer = Buffer.alloc(1604, 0x41)
+      encoded.subarray(fixture.name === 'png' ? -12 : -2).copy(trailer, 1576)
+      const original = Buffer.concat([encoded, trailer])
+      const attachment = { type: 'image', content: original.toString('base64'), mimeType: fixture.mediaType }
+      await verifyProviderPromptImageAttachment(attachment)
+      expect(projectProviderPromptImagesFromAttachments([attachment])[0]).toMatchObject({
+        width: fixture.width, height: fixture.height, mediaType: fixture.mediaType,
+        data: attachment.content, sha256: 'sha256:' + digest(original),
+      })
+      const source = Object.freeze({ ...image(original, fixture.mediaType), detail: 'original' as const })
+      const signal = new AbortController().signal
+      const copy = await normalizeProviderImageTrailer(source, signal)
+      expect(source.source).toMatchObject({ data: attachment.content })
+      expect(copy).toMatchObject({ source: { data: fixture.base64 }, detail: 'original', width: fixture.width, height: fixture.height })
+      expect(verifiedImageDigest(copy)).toBe(digest(encoded))
+      expect(await normalizeProviderImageTrailer(copy, signal)).toBe(copy)
+      const untouched = image(encoded, fixture.mediaType)
+      expect(await normalizeProviderImageTrailer(untouched, signal)).toBe(untouched)
+      const disposable = Buffer.from(original)
+      const sidecar = await createDecodedProviderImageSidecar(disposable)
+      expect(sidecar.takeBase64()).toBe(attachment.content)
+      expect(disposable.every(b => b === 0)).toBe(true)
+    },
+  )
+
+  it('ignores JPEG end markers embedded inside metadata, and rejects a scan with no real EOI', async () => {
+    const encoded = Buffer.from(validViewImageFixtures[1].base64, 'base64')
+    const comment = Buffer.from([0xff, 0xfe, 0, 6, 0xff, 0xd8, 0xff, 0xd9])
+    const jpeg = Buffer.concat([encoded.subarray(0, 2), comment, encoded.subarray(2)])
+    const copy = await normalizeProviderImageTrailer(image(Buffer.concat([jpeg, Buffer.from('tail')]), 'image/jpeg'), new AbortController().signal)
+    expect(copy.source).toMatchObject({ data: jpeg.toString('base64') })
+    expect(() => createProviderImageSidecar(jpeg.subarray(0, -2))).toThrow('provider_image_truncated')
+    expect(() => createProviderImageSidecar(Buffer.from(validViewImageFixtures[0].base64, 'base64').subarray(0, -12)))
+      .toThrow('provider_image_truncated')
+  })
+
+  it('rejects a structurally complete but undecodable PNG with a trailer before enqueue and on replay', async () => {
+    const bytes = Buffer.concat([Buffer.from(invalidViewImageFixtures[0].base64, 'base64'), Buffer.from('tail')])
+    const attachment = { content: bytes.toString('base64'), mimeType: 'image/png' }
+    await expect(verifyProviderPromptImageAttachment(attachment)).rejects.toMatchObject({ code: 'provider_image_decode_failed' })
+    await expect(normalizeProviderImageTrailer(image(bytes), new AbortController().signal))
+      .rejects.toMatchObject({ code: 'provider_image_decode_failed' })
+  })
+
+  it('does not treat trailing bytes as a missing PNG end checksum', async () => {
+    const bytes = Buffer.concat([Buffer.from(validViewImageFixtures[0].base64, 'base64').subarray(0, -4), Buffer.from('trailer')])
+    await expect(verifyProviderPromptImageAttachment({ content: bytes.toString('base64'), mimeType: 'image/png' }))
+      .rejects.toMatchObject({ code: 'provider_image_format_unsupported' })
+  })
+
+  it('rejects a cut JPEG scan even if a new EOI precedes appended bytes', async () => {
+    const encoded = await encodeFixture({
+      pixels: randomBytes(320 * 240 * 3), raw: { width: 320, height: 240, channels: 3 },
+    }, { format: 'jpeg' })
+    const incomplete = Buffer.concat([encoded.subarray(0, Math.floor(encoded.length / 2)), Buffer.from([0xff, 0xd9, 0])])
+    await expect(verifyProviderPromptImageAttachment({ content: incomplete.toString('base64'), mimeType: 'image/jpeg' }))
+      .rejects.toMatchObject({ code: 'provider_image_decode_failed' })
+  })
 
   it('accepts >40MP headers in sidecar inspection before downscaling while preserving explicit original detail', async () => {
     const header = paddedPng(100)

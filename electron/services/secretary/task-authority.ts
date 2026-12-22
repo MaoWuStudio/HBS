@@ -29,7 +29,7 @@ const observationActions: Readonly<Record<string, readonly string[]>> = {
 }
 // These tools only read, but cannot enforce a routine's connector, repository or domain scope.
 const readOnlyTools = new Set([
-  'web_fetch', 'web_search', 'file_read', 'glob_files', 'search_files', 'view_image', 'media_read', 'inspect_runtime',
+  'web_fetch', 'web_search', 'file_read', 'glob_files', 'search_files', 'view_image', 'media_read', 'extract_keyframes', 'inspect_runtime',
   'secretary_history', 'get_goal', 'observe', 'inspect_visual',
 ])
 export function allowedTaskTools(admitted: readonly string[], authority: HbsTaskAuthority) {

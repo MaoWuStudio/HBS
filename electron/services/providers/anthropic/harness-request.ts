@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { resolveMainClaudeCapabilities } from '../capabilities/main-context-capability-registry'
-import { resolveAnthropicThinkingOffMode } from '@shared/providers/capabilities/anthropic'
+import { CLAUDE_56_MODELS, resolveAnthropicThinkingOffMode } from '@shared/providers/capabilities/anthropic'
 import { KIMI_K3_MODELS } from '@shared/providers/capabilities/moonshotai'
 import { officialDualProtocolEndpoints } from '@shared/providers/openaiProtocol'
 import { getClaudeEffortForTier, resolveEffectiveReasoningTier, resolveReasoningCapability } from '@shared/runtime/reasoningRuntime'
@@ -45,6 +45,7 @@ export const THINKING_BINDING_BETA = 'thinking-binding-controls-2026-08-01'
 // Confirmed Claude API aliases; other models/endpoints keep top-level effort.
 // https://platform.claude.com/docs/en/build-with-claude/effort#per-message-effort-beta
 const MODELS_WITH_EFFORT_UPDATES = new Set([
+  ...CLAUDE_56_MODELS,
   'claude-fable-5-1',
   'claude-fable-5-2',
   'claude-mythos-5-1',
@@ -58,6 +59,7 @@ const MODELS_WITH_EFFORT_UPDATES = new Set([
 // Prefix checks and per-message effort have different model lists (e.g. Opus 5).
 // https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
 const MODELS_WITH_THINKING_BLOCK_BINDING = new Set([
+  ...CLAUDE_56_MODELS,
   'claude-fable-5-1',
   'claude-fable-5-2',
   'claude-mythos-5-1',
@@ -93,6 +95,7 @@ const ANTHROPIC_MODELS_REQUIRING_DEFAULT_TEMPERATURE = new Set([
   'claude-mythos-5-1',
   'claude-mythos-5-2',
   'claude-mythos-preview',
+  ...CLAUDE_56_MODELS,
   'claude-opus-4-7',
   'claude-opus-4-8',
   'claude-opus-5',
@@ -353,6 +356,10 @@ export function createAnthropicHarnessModelRequest(
   const maxSystemCacheBlocks = kimiMessages ? 0 : 4 - (tools.length > 0 ? 1 : 0) - (hasSharedSessionPrefix ? 1 : 0) - 1
   const system = projectSystemPrompt(request, maxSystemCacheBlocks, cacheControl, hasSharedSessionPrefix)
   const reasoning = request.reasoning
+  if ((direct || officialVertexAnthropic) && reasoning?.enabled && reasoning.budgetTokens !== undefined
+    && CLAUDE_56_MODELS.some(id => id === canonicalAnthropicModelAlias(model))) {
+    throw new AnthropicReasoningConfigurationError(`${model} supports adaptive thinking only. Select an effort instead of a token budget.`)
+  }
   const offMode = metadata?.anthropicOffMode ?? resolveAnthropicThinkingOffMode({
     model,
     endpoint: config.baseUrl?.trim() || (

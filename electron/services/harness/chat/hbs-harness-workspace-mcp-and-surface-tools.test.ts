@@ -602,6 +602,59 @@ describe('HBS Harness Core workspace MCP, catalog, and binding surface tools', (
       } finally { installed.mockRestore() }
     })
 
+    it('preserves the actual watch failure even if a stale frame was returned', async () => {
+      const service = await import('../../voice/live-watch')
+      const execute = vi.spyOn(service, 'executeLiveWatch').mockResolvedValue({
+        ok: false, data: { status: 'failed', summary: '观察连接失败' }, error: '观察连接失败',
+        frame: { sourceKind: 'screen', data: '/9j/', mimeType: 'image/jpeg', width: 1, height: 1, capturedAt: 1 },
+      })
+      try {
+        const watch = await harness.resolveTool(harness.createBinding(['live_watch']).binding, 'live_watch')
+        const outcome = await watch.execute(harness.toolExecutionContext({ action: 'start', condition: '完成', tab_id: 't' }))
+        expect(outcome.status).toBe('failed')
+        expect(JSON.stringify(outcome.content)).toContain('观察连接失败')
+        expect(JSON.stringify(outcome)).not.toContain('unexpected_media_sidecar')
+      } finally { execute.mockRestore() }
+    })
+
+    it('discovers live_watch in the session catalog and executes its status through the Host grant', async () => {
+      const leaf = harness.createBinding(['live_watch']).binding
+      const watch = await harness.resolveTool(leaf, 'live_watch')
+      expect(watch.inputSchema.properties).toHaveProperty('condition')
+      const status = await watch.execute(harness.toolExecutionContext({ action: 'status' }))
+      expect(status.status).toBe('completed')
+      expect(JSON.stringify(status.content)).toContain('idle')
+      const binding = createHbsHarnessProgrammaticToolBinding(leaf)
+      const catalog = await harness.resolveTool(binding, 'access_tool_catalog')
+      expect(catalog.description).toContain('live_watch')
+    })
+
+    it('hides screenshot sizing even with an older plugin while accepting historical observe arguments', async () => {
+      const installed = vi.spyOn(computerUsePlugin, 'getComputerUseToolDefinition').mockReturnValue({
+        name: 'observe', description: 'Observe a window', parameters: {
+          type: 'object', additionalProperties: false,
+          properties: { window_id: { type: 'string' }, resolution: { type: 'string' }, screenshot_resolution: { type: 'string' } },
+        },
+      })
+      try {
+        const leaf = harness.createBinding(['observe']).binding
+        const tool = await harness.resolveTool(leaf, 'observe')
+        expect(tool.inputSchema.properties).toEqual({ window_id: { type: 'string' } })
+        const catalog = await harness.resolveTool(createHbsHarnessProgrammaticToolBinding(leaf), 'access_tool_catalog')
+        const definition = await catalog.execute(harness.toolExecutionContext({ name: 'observe' }))
+        expect(definition.status).toBe('completed')
+        expect(JSON.stringify(definition.content)).toContain('window_id')
+        expect(JSON.stringify(definition.content)).not.toContain('resolution')
+        expect(await tool.validate!({ window_id: 'window' })).toMatchObject({ valid: true })
+        for (const key of ['screenshot_resolution', 'resolution']) {
+          expect(await tool.validate!({ [key]: 'medium' })).toMatchObject({ valid: true })
+          expect(await tool.validate!({ [key]: 'original' })).toMatchObject({ valid: false })
+          expect(await tool.validate!({ [key]: 'high', window_id: 42 })).toMatchObject({ valid: false })
+        }
+        expect(await tool.validate!({ resolution: 'medium', screenshot_resolution: 'high' })).toMatchObject({ valid: false })
+      } finally { installed.mockRestore() }
+    })
+
     it.each([false, true])('exposes the admitted browser directly and desktop tools on demand unless overridden (override=%s)', async override => {
       const browser = vi.spyOn(browserControlPlugin, 'getBrowserControlToolDefinition').mockReturnValue({
         name: 'browser', description: 'Control a page', parameters: { type: 'object', properties: { browserField: { type: 'string' } } },

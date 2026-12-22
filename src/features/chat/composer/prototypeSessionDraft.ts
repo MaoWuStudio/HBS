@@ -125,8 +125,9 @@ export function usePrototypeSessionDraft(assistant: HostChatAssistantTarget | nu
   }, [assistant])
   const ensure = useCallback((content?: string, onSessionReady?: (sessionId: string) => void) => ensureMainConversationDraft(uiText, content, onSessionReady, assistant), [assistant, uiText])
   const ensureSessionBeforeSend = useCallback(({ content, onSessionReady }: { content: string; now: number; onSessionReady?: (sessionId: string) => void }) => ensure(content, onSessionReady), [ensure])
+  const ensureProvisionalSession = useCallback(() => ensure(undefined, undefined), [ensure])
   const isPendingDraftSession = (sessionId: string | null) => {
     return Boolean(selectSessionDraft(useWorkbenchStore.getState(), sessionId))
   }
-  return { ensureSessionBeforeSend, isPendingDraftSession }
+  return { ensureSessionBeforeSend, ensureProvisionalSession, isPendingDraftSession }
 }

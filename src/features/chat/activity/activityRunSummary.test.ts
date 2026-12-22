@@ -584,4 +584,59 @@ describe('diff preview bounds, todo current row, tool result readback, and turn 
     expect(countTurnOutputTokens([assistant({ meta: { providerUsage: usage({ inputTokens: 5000 }) } })])).toEqual({ tokens: 0, estimated: false })
     expect(countTurnOutputTokens([assistant({ meta: { providerStats: { outputTokens: 15, totalTokens: 5015 } } })])).toEqual({ tokens: 15, estimated: false })
   })
+
+  it('formats readable extension skill names, aggregates media inspection, and deduplicates completed run_code wrappers', () => {
+    const t = createTranslator('zh-CN')
+    const skillCall: ToolCall = {
+      id: 'sk-1', name: 'skills_read', status: 'completed',
+      arguments: { id: 'extension:hbs.computer-use:computer-use' },
+    }
+    expect(describeActivityStep(skillCall, t).completed).toBe('已读取技能 桌面控制')
+    expect(describeActivityStep({
+      id: 'sk-2', name: 'skills_read', status: 'completed',
+      arguments: { id: 'extension:hbs.browser-control:browser-control' },
+    }, t).completed).toBe('已读取技能 浏览器控制')
+
+    const recordingId1 = 'recording-' + 'a'.repeat(32)
+    const recordingId2 = 'recording-' + 'b'.repeat(32)
+    const mediaRun = describeActivityRun([{
+      type: 'tool-group',
+      key: 'media',
+      toolCalls: [
+        { id: 'm1', name: 'media_read', status: 'completed', arguments: { path: `hongbaoshu://attachment/${recordingId1}` } },
+        { id: 'm2', name: 'file_read', status: 'completed', arguments: { path: `hongbaoshu://attachment/${recordingId2}` } },
+      ],
+    }], t)
+    expect(mediaRun.title).toBe('已阅览 2 段视频')
+    expect(mediaRun.kind).toBe('media')
+
+    const keyframeRun = describeActivityRun([{
+      type: 'tool-group',
+      key: 'kf',
+      toolCalls: [
+        { id: 'k1', name: 'extract_keyframes', status: 'completed', arguments: { path: `hongbaoshu://attachment/${recordingId1}` } },
+        { id: 'k2', name: 'extract_keyframes', status: 'completed', arguments: { path: `hongbaoshu://attachment/${recordingId2}` } },
+      ],
+    }], t)
+    expect(keyframeRun.title).toBe('已查看 2 段画面')
+
+    const streamingScript = describeActivityRun([{
+      type: 'tool-call',
+      key: 'sc-live',
+      toolCall: { id: 'sc-live', name: 'run_tool_script', status: 'pending', arguments: {}, argumentsJson: '{"title":"切换第二个视频","code":"await ' },
+    }], t)
+    expect(streamingScript.title).toBe('正在执行 · 切换第二个视频')
+
+    const completedScript = describeActivityRun([{
+      type: 'tool-group',
+      key: 'sc-done',
+      toolCalls: [
+        { id: 'sc-1', name: 'run_tool_script', status: 'completed', arguments: { title: '切换第二个视频', code: 'return 1' } },
+        { id: 'b-1', parentCallId: 'sc-1', name: 'browser', status: 'completed', arguments: { action: 'snapshot' } },
+        { id: 'b-2', parentCallId: 'sc-1', name: 'browser', status: 'completed', arguments: { action: 'click' } },
+        { id: 'b-3', parentCallId: 'sc-1', name: 'browser', status: 'completed', arguments: { action: 'snapshot' } },
+      ],
+    }], t)
+    expect(completedScript.title).toBe('已完成 3 项浏览器操作')
+  })
 })

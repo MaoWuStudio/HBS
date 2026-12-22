@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { livePerception } from '../../voice/live-perception-coordinator'
 import type { SessionRegexRuntime } from '../regex/session-regex-runtime'
 import type { ContextCompactionCommandResult } from '@shared/chat/contextCompactionCommand'
 import { createHash } from 'node:crypto'
@@ -13,8 +14,19 @@ import type { ChatUserTurnDraft } from '@shared/chat/chatUserTurnDraft'
 import { ChatTurnControlStore, type ChatTurnControlDocument } from '../../persistence/database/chat-turn-control-store'
 import { currentChatGoalController } from './chat-goal-controller'
 import { currentAgentTaskService } from '../agents/agent-task-service'
+import { diagnosticKey } from '../runtime-events/diagnostic-events'
+import { recordDiagnostic } from '../runtime-events/diagnostic-journal'
 
 type QueuedSend = ChatQueuedMessage['send']
+function recordQueueState(sessionId: string, item: ChatQueuedMessage,
+  state: 'queued' | 'preparing' | 'prepared' | 'cancelled' | 'requeued' | 'retained', turnId?: string) {
+  if (item.mode !== 'steer') return
+  recordDiagnostic({ kind: 'steering', session: diagnosticKey(sessionId),
+    turn: turnId ? diagnosticKey(sessionId, turnId) : undefined,
+    steerInput: diagnosticKey(sessionId, item.send.userTurn.messageId), steerState: state,
+    voiceDelegated: !!item.voiceDelegated })
+}
+
 type EnqueueRequest = Extract<ChatTurnControlRequest, { type: 'enqueue' }>
 export interface ChatTurnControlPorts {
   readonly store: ChatTurnControlStore
@@ -127,6 +139,9 @@ export class ChatTurnControlService {
       const queue = document.queue.map(item => item.status === 'receiving' && event.inputIds.includes(item.send.userTurn.messageId)
         ? releaseQueueClaim(item) : item)
       this.save({ ...document, pausedReason: 'send_failed', queue })
+      document.queue.forEach((item, index) => {
+        if (queue[index] !== item) recordQueueState(event.sessionId, item, 'requeued', event.turnId)
+      })
     } else this.publish(document)
   }
 
@@ -195,8 +210,9 @@ export class ChatTurnControlService {
     return snapshot
   }
 
-  private save(document: ChatTurnControlDocument): ChatTurnControlSnapshot {
+  private save(document: ChatTurnControlDocument, queued?: ChatQueuedMessage): ChatTurnControlSnapshot {
     const snapshot = this.publish(this.ports.store.write({ ...document, queueRevision: document.revision + 1 }, document.revision))
+    if (queued) recordQueueState(document.sessionId, queued, 'queued')
     if (pendingSteering(document).length > 0) {
       for (const listener of this.steeringListeners.get(document.sessionId) ?? []) listener()
     }
@@ -221,9 +237,9 @@ export class ChatTurnControlService {
     }
   }
 
-  enqueue(request: EnqueueRequest, options?: { scheduledDelivery: true }): ChatTurnControlSnapshot
+  enqueue(request: EnqueueRequest, options?: { scheduledDelivery?: true; voiceDelegated?: true }): ChatTurnControlSnapshot
   enqueue(request: EnqueueRequest, options: { compactIfIdle: string }): ChatTurnControlSnapshot | null
-  enqueue(request: EnqueueRequest, options?: { compactIfIdle: string } | { scheduledDelivery: true }): ChatTurnControlSnapshot | null {
+  enqueue(request: EnqueueRequest, options?: { compactIfIdle: string } | { scheduledDelivery?: true; voiceDelegated?: true }): ChatTurnControlSnapshot | null {
     if (this.closed) throw new Error('chat_turn_control_closed')
     const send = this.ports.normalizeSend(request.send)
     const document = this.load(request.sessionId)
@@ -264,14 +280,18 @@ export class ChatTurnControlService {
     // A replacement is a new turn, never steering folded into the turn it replaces.
     const item: ChatQueuedMessage = { id: send.requestId, mode: immediate || replaces || requiresSeparateChatTurn(send) ? 'queue' : request.mode, status: 'queued', createdAt: Date.now(), send,
       ...(immediate ? { delivery: 'immediate' as const } : {}),
-      ...(options && 'scheduledDelivery' in options ? { scheduledDelivery: true as const } : {}),
+      ...(options && 'scheduledDelivery' in options && options.scheduledDelivery ? { scheduledDelivery: true as const } : {}),
+      ...(options && 'voiceDelegated' in options && options.voiceDelegated ? { voiceDelegated: true as const } : {}),
       ...(!compactBehindQueue && document.pausedReason && !this.ports.isBusy(request.sessionId) ? { force: true } : {}),
       ...(replaces ? { replaces } : {}),
     }
     const result = this.save({ ...document,
       queue: edited ? document.queue.map(entry => entry === edited ? item : entry) : [...document.queue, item],
       receipts: edited ? [...document.receipts, this.receipt(edited, 'cancelled')] : document.receipts,
-    })
+    }, item)
+    if (!item.voiceDelegated && !item.scheduledDelivery) {
+      livePerception.message(request.sessionId, '[聊天窗新消息] ' + send.userTurn.displayContent, send.userTurn.attachments)
+    }
     this.wake(request.sessionId)
     return result
   }
@@ -302,6 +322,7 @@ export class ChatTurnControlService {
         queue: document.queue.filter(entry => entry !== item), receipts: [...document.receipts, this.receipt(item, 'cancelled')],
       })
       // Cancelling a replacement that never started means the edit did not happen.
+      recordQueueState(request.sessionId, item, 'cancelled')
       if (item.replaces) this.restore(request.sessionId, item.replaces)
       return result
     }
@@ -326,7 +347,9 @@ export class ChatTurnControlService {
     const next: ChatQueuedMessage = request.type === 'begin_edit'
       ? item.status === 'editing' ? item : { ...item, status: 'editing', ...(request.savedDraft ? { savedDraft: this.ports.normalizeDraft(request.savedDraft) } : {}) }
       : { ...item, mode: request.type === 'queue' || separate || item.replaces ? 'queue' : 'steer', ...(request.type === 'send_now' ? { force: true } : {}) }
-    const result = this.save({ ...document, queue: document.queue.map(entry => entry === item ? next : entry) })
+    const result = this.save({ ...document, queue: document.queue.map(entry => entry === item ? next : entry) },
+      next.status === 'queued' && next.mode === 'steer' ? next : undefined)
+    if (next.mode !== 'steer' || next.status === 'editing') recordQueueState(request.sessionId, item, 'cancelled')
     if (request.type !== 'begin_edit') this.wake(request.sessionId)
     return result
   }
@@ -358,11 +381,13 @@ export class ChatTurnControlService {
       // Claim synchronously before preparing content so cancel/edit cannot race its acceptance.
       this.clearSteeringForInput(boundary.sessionId)
       this.save({ ...document, queue: document.queue.map(item => items.includes(item) ? { ...item, status: 'receiving' } : item) })
+      for (const item of items) recordQueueState(boundary.sessionId, item, 'preparing', boundary.turnId)
       const inputs: HarnessSteeringInput[] = [...messages]
       for (const item of items) {
         if (boundary.signal.aborted) throw new Error('chat_turn_control_stopped')
         this.ports.assertSession(boundary.sessionId)
         inputs.push(await prepareAgentHookSteering(await this.ports.prepareSteering(this.ports.normalizeSend(item.send), boundary), boundary, regex))
+        recordQueueState(boundary.sessionId, item, 'prepared', boundary.turnId)
       }
       return inputs
     } catch (error) {
@@ -375,7 +400,7 @@ export class ChatTurnControlService {
     }
   }
 
-  accepted(sessionId: string, messageId: string): void {
+  accepted(sessionId: string, messageId: string, turnId?: string): void {
     const document = this.ports.store.read(sessionId)
     const item = document.queue.find(entry => entry.send.userTurn.messageId === messageId)
     if (!item) return
@@ -384,11 +409,12 @@ export class ChatTurnControlService {
     this.save({ ...document, queue: document.queue.filter(entry => entry !== item),
       receipts: [...document.receipts, this.receipt(item, 'accepted')],
     })
+    recordQueueState(sessionId, item, 'retained', turnId)
   }
 
   steeringAccepted(event: Extract<HarnessEvent, { type: 'input_accepted' }>): void {
     currentAgentTaskService()?.acceptMessage(event.sessionId, event.inputMessage.id)
-    this.accepted(event.sessionId, event.inputMessage.id)
+    this.accepted(event.sessionId, event.inputMessage.id, event.turnId)
     this.ports.inputAccepted(event)
   }
 
@@ -402,9 +428,11 @@ export class ChatTurnControlService {
       if (this.ports.hasMessage(sessionId, item.send.userTurn.messageId)) this.accepted(sessionId, item.send.userTurn.messageId)
     }
     document = this.ports.store.read(sessionId)
-    if (document.queue.some(item => item.status === 'receiving')) this.save({ ...document,
-      queue: document.queue.map(item => item.status === 'receiving' ? releaseQueueClaim(item) : item),
-    })
+    const released = document.queue.filter(item => item.status === 'receiving')
+    if (released.length) {
+      this.save({ ...document, queue: document.queue.map(item => item.status === 'receiving' ? releaseQueueClaim(item) : item) })
+      for (const item of released) recordQueueState(sessionId, item, 'requeued')
+    }
   }
 
   settled(sessionId: string, succeeded: boolean): void {

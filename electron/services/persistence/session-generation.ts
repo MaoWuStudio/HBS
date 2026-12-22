@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from 'node:crypto'
 import { inheritSessionSpeechToTextExecution } from './session-modality-preferences'
+import { sessionVoiceRoute } from '@shared/contracts/sessionVoiceRoutes'
 import { captureGenerationParameters } from '@shared/contracts/generationParameters'
 import type { AgentProfile } from '@shared/agents/agentProfiles'
 import { generationKinds, generationScope, generationUpdate, type GenerationDefaults } from '@shared/contracts/generationScopes'
@@ -22,6 +23,8 @@ export function turnModelPreference(tool: string, config: Settings, metadata: Me
     return { text: '本轮模型偏好 · ' + origin + ' · ' + mode, revision }
   }
   if (tool === 'transcribe_media') {
+    const route = sessionVoiceRoute(metadata, 'stt')
+    if (route) return hint('会话', route)
     const origin = metadata?.speechToTextExecution !== undefined ? '会话' : profile?.speechToTextExecution !== undefined ? '角色' : '全局'
     return hint(origin, inheritSessionSpeechToTextExecution(metadata, config.agentProfiles ?? [], config.voiceSettings?.speechToText?.execution))
   }
@@ -65,10 +68,10 @@ export function scopedGenerationConfig(
     }
     const patch = generationUpdate(kind, choice)
     if (patch.imageGeneration) {
-      const { channelId, execution, googleModel, openaiModel } = patch.imageGeneration
+      const { channelId, execution, googleModel, openaiModel, metaModel } = patch.imageGeneration
       scoped.imageGenerationSettings = {
         ...config.imageGenerationSettings, execution,
-        ...(openaiModel && { openaiModel }), ...(googleModel && { googleModel }),
+        ...(metaModel && { metaModel }), ...(openaiModel && { openaiModel }), ...(googleModel && { googleModel }),
       }
       if (channelId) scoped.imageGenerationSettings.channelId = channelId
       else delete scoped.imageGenerationSettings.channelId

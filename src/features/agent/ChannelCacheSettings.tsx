@@ -30,7 +30,7 @@ export function ChannelCacheSettings({ state }: { state: ChannelState }) {
         </div>
       }
       let name = label
-      if (field === 'openaiPromptCacheRetention') name = t('prototype.channel.cacheRetention')
+      if (field === 'openaiPromptCacheRetention' || field === 'metaPromptCacheRetention') name = t('prototype.channel.cacheRetention')
       else if (field === 'qwenPromptCacheTtl') name = t('prototype.channel.qwenCache')
       else if (field === 'qwenKimiPromptCacheTtl') name = t('prototype.channel.bailianKimi')
       else if (provider === 'google-vertex') name = t('prototype.channel.cacheClaudeVertex')

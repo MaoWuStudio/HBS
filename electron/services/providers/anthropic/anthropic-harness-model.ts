@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { resolveMainClaudeCapabilities } from '../capabilities/main-context-capability-registry'
+import { CLAUDE_56_MODELS } from '@shared/providers/capabilities/anthropic'
+import { usesAnthropicApiVersion20261021 } from './anthropic-client-options'
 import { createProviderStreamAttempt } from '../protocol/provider-stream-attempt'
 import { harnessContentDelta, harnessToolDelta, parseHarnessStructuredFinalOutput, remainingStreamedDelta } from '../protocol/harness-model-primitives'
 import { prepareProviderImageWireRequest } from '../assets/provider-image-request-budget'
@@ -15,7 +17,7 @@ import {
 } from '@hongbaoshu/harness-core'
 import { estimateProviderImageTokens } from '../../ai/provider-image-token-estimate'
 import { buildProviderRequestManifest, type ProviderRequestImageTokenEstimator } from '../protocol/provider-request-manifest'
-import { hasProviderRequestManifestObserver, observeProviderFetch, providerTransportProgress, publishProviderRequestManifest } from '../protocol/provider-request-manifest-observer'
+import { observeServiceTier, hasProviderRequestManifestObserver, observeProviderFetch, providerTransportProgress, publishProviderRequestManifest, reportThinkingTitle } from '../protocol/provider-request-manifest-observer'
 import { resolveProviderStreamIdleTimeoutMs } from '../../../../shared/providers/provider-stream-idle-timeout'
 import { hasDeepSeekServerToolUsage } from '@shared/providers/capabilities/deepseek'
 import { resolveAnthropicMessagesMaxOutputTokens } from './anthropic-messages-tool-result-budget'
@@ -93,7 +95,8 @@ export function createAnthropicHarnessModel(
       let adapter: import('../adapters/provider-adapter-transport').ProviderAdapterTransport | undefined
       let adapterFetchFailure: Error | undefined
       const budget = new AnthropicMessagesStreamBudget()
-      const reasoningEnabled = request.reasoning?.enabled !== false
+      let reasoningEnabled = request.reasoning?.enabled !== false
+      let titleObserved = false
       let streamedText = ''
       let streamedReasoning = ''
       const streamingCalls = new Map<number, { id: string; name: string; argumentsJson?: string }>()
@@ -106,7 +109,7 @@ export function createAnthropicHarnessModel(
         if (pinnedConfig.provider === 'deepseek' && hasDeepSeekServerToolUsage(reported)) serverToolObserved = true
         observedUsage = { ...observedUsage, ...Object.fromEntries(Object.entries(reported).filter(([, value]) => value != null)) }
       }
-      const hasActivity = () => Boolean(streamedText || streamedReasoning || streamingCalls.size || hosted?.snapshots.length || serverToolObserved)
+      const hasActivity = () => Boolean(streamedText || streamedReasoning || titleObserved || streamingCalls.size || hosted?.snapshots.length || serverToolObserved)
       try {
         if (request.signal.aborted) throw abortError()
         if (pinnedConfig.protocolAdapterId) {
@@ -199,6 +202,18 @@ export function createAnthropicHarnessModel(
         const hostName = (name: string) => nativeWait && name === 'wait' ? 'wait_for_tools' : name
         let message: AnthropicMessage
         const betas: string[] = []
+        const titles = pinnedConfig.anthropicThinkingTitles === true && reasoningEnabled
+          && !adapter && !pinnedConfig.oauthCredentials && usesAnthropicApiVersion20261021(pinnedConfig)
+          && pinnedConfig.requestMode !== 'non_streaming' && CLAUDE_56_MODELS.some(id => id === model)
+          && (!wireRequest.thinking || wireRequest.thinking.type === 'adaptive')
+        if (titles) {
+          betas.push('thinking-display-titles-2026-12-01')
+          // Only the beta types expose "titles". Keep the standard Messages
+          // transport, signature binding, and every other request field intact.
+          const thinking = { type: 'adaptive', ...wireRequest.thinking, display: 'titles' } as const
+          wireRequest = { ...wireRequest, thinking } as Anthropic.Messages.MessageStreamParams
+          reasoningEnabled = false
+        }
         if (wireRequest.messages.some(item => item.role === 'system' && 'output_config' in item)) betas.push(EFFORT_UPDATE_BETA)
         if (wireRequest.thinking && 'block_binding' in wireRequest.thinking) betas.push(THINKING_BINDING_BETA)
         const transportOptions = {
@@ -222,15 +237,19 @@ export function createAnthropicHarnessModel(
           const { output_config, ...parameters } = wireRequest
           const nonStreamingBody = { ...parameters, ...(output_config ? { output_config } : {}), stream: false as const }
           const preparedBody = adapter ? await adapter.prepare(nonStreamingBody as unknown as Record<string, unknown>) : nonStreamingBody as unknown as Record<string, unknown>
+          observeServiceTier(request.cacheHint, 'wire', preparedBody)
           publishManifest(preparedBody)
           message = await transport.create(nonStreamingBody, transportOptions)
+          observeServiceTier(request.cacheHint, 'receipt', message)
         } else {
           const streamingBody = { ...wireRequest, stream: true as const }
           const preparedBody = adapter ? await adapter.prepare(streamingBody as unknown as Record<string, unknown>) : streamingBody as unknown as Record<string, unknown>
+          observeServiceTier(request.cacheHint, 'wire', preparedBody)
           publishManifest(preparedBody)
           const stream = transport.stream(wireRequest, transportOptions)
           for await (const rawEvent of attempt.watch(stream)) {
             adapter?.assertCurrent()
+            observeServiceTier(request.cacheHint, 'receipt', rawEvent)
             const delta = budget.observe(rawEvent)
             for (const event of hosted.observe(rawEvent)) yield event
             if (isRecord(rawEvent)) {
@@ -258,6 +277,12 @@ export function createAnthropicHarnessModel(
             if (delta.type === 'text') {
               streamedText += delta.content
               yield harnessContentDelta('text_delta', delta.content)
+            } else if (titles) {
+              const title = delta.content.trim()
+              if (title) {
+                titleObserved = true
+                reportThinkingTitle(request.cacheHint, title)
+              }
             } else if (reasoningEnabled) {
               streamedReasoning += delta.content
               yield harnessContentDelta('reasoning_delta', delta.content)
@@ -272,6 +297,13 @@ export function createAnthropicHarnessModel(
         if (usage) {
           terminalUsageReported = true
           yield usage
+        }
+        // A successful HTTP response can still reject the schema. Preserve
+        // final usage but never parse unfinished JSON or dispatch its tools.
+        if (message.stop_reason === 'schema_enforcement_failed') {
+          yield { type: 'error', code: 'anthropic_schema_enforcement_failed', retryable: false,
+            message: 'Anthropic could not satisfy the requested schema (schema_enforcement_failed).' }
+          return
         }
         const invalidArguments = new Map<string, string>()
         // SDK parsing may turn an exponent into Infinity. Keep the original

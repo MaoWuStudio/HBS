@@ -27,6 +27,7 @@ const WM_APP_REBIND: u32 = WM_USER + 41;
 
 #[derive(Debug, Clone, Copy)]
 pub struct UiEventSnapshot {
+    pub structure_seq: u64,
     pub seq: u64,
     pub popup_seq: u64,
     pub last_event_at: Option<Instant>,
@@ -42,6 +43,7 @@ impl UiEventShared {
     fn new() -> Self {
         Self {
             state: Mutex::new(UiEventSnapshot {
+                structure_seq: 0,
                 seq: 0,
                 popup_seq: 0,
                 last_event_at: None,
@@ -51,9 +53,12 @@ impl UiEventShared {
         }
     }
 
-    fn record_event(&self, is_popup_or_dialog: bool) {
+    fn record_event(&self, is_popup_or_dialog: bool, structure: bool) {
         if let Ok(mut guard) = self.state.lock() {
             guard.seq = guard.seq.wrapping_add(1);
+            if is_popup_or_dialog || structure {
+                guard.structure_seq = guard.structure_seq.wrapping_add(1);
+            }
             if is_popup_or_dialog {
                 guard.popup_seq = guard.popup_seq.wrapping_add(1);
             }
@@ -64,6 +69,7 @@ impl UiEventShared {
 
     fn snapshot(&self) -> UiEventSnapshot {
         self.state.lock().map(|g| *g).unwrap_or(UiEventSnapshot {
+            structure_seq: 0,
             seq: 0,
             popup_seq: 0,
             last_event_at: None,
@@ -233,7 +239,20 @@ unsafe extern "system" fn win_event_proc(
     };
     THREAD_EVENT_SINK.with(|slot| {
         if let Some(ref shared) = *slot.borrow() {
-            shared.record_event(is_popup);
+            shared.record_event(
+                is_popup,
+                matches!(
+                    event,
+                    EVENT_OBJECT_CREATE
+                        | EVENT_OBJECT_DESTROY
+                        | EVENT_OBJECT_SHOW
+                        | EVENT_OBJECT_HIDE
+                        | EVENT_OBJECT_REORDER
+                        | EVENT_SYSTEM_MENUEND
+                        | EVENT_SYSTEM_MENUPOPUPEND
+                        | EVENT_SYSTEM_DIALOGEND
+                ),
+            );
         }
     });
 }
@@ -484,11 +503,23 @@ mod tests {
     }
 
     #[test]
+    fn structural_changes_and_popup_openings_invalidate_local_feedback() {
+        let shared = UiEventShared::new();
+        let before = shared.snapshot();
+        shared.record_event(false, false);
+        assert_eq!(shared.snapshot().structure_seq, before.structure_seq);
+        shared.record_event(false, true);
+        assert_eq!(shared.snapshot().structure_seq, before.structure_seq + 1);
+        shared.record_event(true, false);
+        assert_eq!(shared.snapshot().structure_seq, before.structure_seq + 2);
+    }
+
+    #[test]
     fn quiescence_returns_rapidly_after_synchronous_mutation_settles() {
         let shared = Arc::new(UiEventShared::new());
         let baseline = shared.snapshot();
         // Simulate synchronous UIA Invoke() firing NAMECHANGE before wait_for_quiescence starts
-        shared.record_event(false);
+        shared.record_event(false, false);
 
         let ct = CancellationToken::new();
         let t0 = Instant::now();
@@ -513,7 +544,7 @@ mod tests {
         let shared_bg = Arc::clone(&shared);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(8));
-            shared_bg.record_event(true);
+            shared_bg.record_event(true, true);
         });
 
         let ct = CancellationToken::new();

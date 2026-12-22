@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { mediaCapturePreferences, patchMediaCapturePreferences } from '@shared/settings/mediaCapture'
 import { LOCAL_RUNTIME_CHANNEL } from '@shared/contracts/localRuntime'
 import { controlLocalRuntime } from '../../services/providers/local/runtime-control'
 import { REGEX_RULES_CHANNELS } from '@shared/regex'
@@ -47,6 +48,7 @@ import { modalityProviderCandidates } from '../../services/extensions/extension-
 import { resolveVideoRoute, videoChannelCandidates } from '../../services/tools/video-generation/runtime-video-generation-service'
 import { resolveModel3dRoute } from '../../services/tools/model3d-generation/model3d-routing'
 import { discoverModalityCatalog } from '../../services/providers/catalog/modality-model-discovery'
+import { previewAutomaticModalityModels } from '../../services/providers/catalog/agent-model-routes'
 import { AgentManagementService, installAgentManagementService } from '../../services/config/agent-management'
 import { AGENT_MANAGEMENT_CHANGED_CHANNEL, type AgentManagementChanged } from '@shared/contracts/agentManagement'
 import { resolveHostAppBuildInfo } from '../../main/app-build-info'
@@ -133,6 +135,7 @@ async function verifyProviderCustomIcon(value: unknown) {
 export interface ConfigHandlerDependencies {
   readonly hardwareAccelerationAtStartup?: ProductBootstrapState['hardwareAccelerationAtStartup']
   readonly workspaceAuthority?: MainOwnedWorkspaceAuthorityDependencies
+  readonly liveIslandWindow?: () => BrowserWindow | null
   readonly onProductBootstrapChanged?: (snapshot: ReturnType<typeof loadProductBootstrap>) => void
   readonly onLocalePreferenceChanged?: (preference: LocalePreference) => void
 }
@@ -147,7 +150,9 @@ export function registerConfigHandlers(
     listener: (event: IpcMainInvokeEvent, ...args: Args) => Result,
   ) => {
     ipcMain.handle(channel, (event, ...args: Args) => {
-      assertHostPinnedMainFrame(event, windowGetter, hostPinnedAppLocation)
+      const localeRead = channel === 'config:locale-preference:get' || channel === 'config:system-languages:get'
+      const island = localeRead ? dependencies.liveIslandWindow?.() : null
+      assertHostPinnedMainFrame(event, island && event.sender === island.webContents ? () => island : windowGetter, hostPinnedAppLocation)
       return listener(event, ...args)
     })
   }
@@ -324,6 +329,14 @@ export function registerConfigHandlers(
     return savePlanProjectPath(workspace.path)
   })
 
+  handle('config:media-capture:get', () => mediaCapturePreferences(loadConfig(['mediaCapture']).mediaCapture))
+  handle('config:media-capture:set', (event, updates: unknown) => {
+    const mediaCapture = patchMediaCapturePreferences(loadConfig(['mediaCapture']).mediaCapture, updates)
+    updateConfig({ mediaCapture })
+    const values = Object.fromEntries(Object.entries(mediaCapture).map(([key, value]) => ['mediaCapture.' + key, value]))
+    event.sender.send('settings:changed', { keys: Object.keys(values), values })
+    return mediaCapture
+  })
   handle('config:archive-settings:get', () => loadArchiveSettings())
 
   handle('config:archive-settings:set', (_event, updates: ArchiveSettingsUpdatePayload) => {
@@ -349,6 +362,12 @@ export function registerConfigHandlers(
     return { videoRoute: resolveVideoRoute(config), model3dRoute: resolveModel3dRoute(config) }
   }
   handle(MODALITY_SETTINGS_CHANNELS.get, () => ({ ...loadModalitySettings(), ...generatedRoutes() }))
+  handle(MODALITY_SETTINGS_CHANNELS.preview, (_event, sessionId: unknown, provider: unknown) => {
+    if (sessionId !== null && (typeof sessionId !== 'string' || !sessionId.trim())) throw new TypeError('invalid_session_id')
+    if (provider !== undefined && typeof provider !== 'string') throw new TypeError('invalid_provider')
+    const metadata = sessionId ? getSessionMetadata(sessionId) : null
+    return previewAutomaticModalityModels(loadConfig(), metadata ?? {}, provider)
+  })
   handle(MODALITY_SETTINGS_CHANNELS.discover, async (_event, input: unknown) => {
     const force = Boolean(input && typeof input === 'object' && (input as { force?: unknown }).force === true)
     const catalog = await discoverModalityCatalog({ force })

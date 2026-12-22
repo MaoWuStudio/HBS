@@ -55,7 +55,9 @@ export class SecretaryDesktopCallWindow {
         this.paint(this.state)
       }).catch(error=>{if(this.window===popup)console.warn('[Secretary] Call window:',error)})
     } else {
-      if(prior.background!==state.background){this.mini=state.background;this.resize()}
+      const priorHasError=Boolean(prior.error||prior.settings||prior.voicemail)
+      const nextHasError=Boolean(state.error||state.settings||state.voicemail)
+      if(prior.background!==state.background||priorHasError!==nextHasError||prior.voicemail!==state.voicemail){this.mini=state.background;this.resize()}
       const patch=Object.fromEntries(Object.entries(state).filter(([key,value])=>prior[key as keyof SecretaryDesktopCall]!==value))
       this.paint(patch)
     }
@@ -67,6 +69,13 @@ export class SecretaryDesktopCallWindow {
       if(this.window===win && !win.isDestroyed())console.warn('[Secretary] Call display:',error)
     })
   }
+  private stageHeight() {
+    if(this.mini)return 52
+    const hasError=Boolean(this.state?.error||this.state?.settings||this.state?.voicemail)
+    if(!hasError)return this.captions?408:310
+    const base=this.state?.voicemail?424:388
+    return this.captions?base+96:base
+  }
   private resize() {
     const win=this.window
     if(!win)return
@@ -74,7 +83,7 @@ export class SecretaryDesktopCallWindow {
     this.visibleFraction=1
     const from=this.edge?.bounds ?? win.getBounds(), area=screen.getDisplayMatching(from).workArea
     this.edge=undefined
-    const width=Math.min(area.width,this.mini?52:320), height=Math.min(area.height,this.mini?52:this.captions?408:310)
+    const width=Math.min(area.width,this.mini?52:320), height=Math.min(area.height,this.stageHeight())
     if(this.ready) void win.webContents.executeJavaScriptInIsolatedWorld(world,[{code:"document.querySelector('main').style.removeProperty('transform');document.querySelector('main').style.removeProperty('clip-path')"}]).catch(()=>{})
     win.setBounds({x:clamp(from.x,area.x,area.x+area.width-width),y:clamp(from.y,area.y,area.y+area.height-height),width,height})
   }
@@ -130,6 +139,6 @@ export class SecretaryDesktopCallWindow {
     if(this.mini && (action==='peek'||action==='hide-edge')){this.slideEdge(action==='peek');return}
     if(action==='mini'||action==='expand'){this.mini=action==='mini';this.resize();this.paint();return}
     if(action==='captions'){this.captions=!this.captions;this.resize();this.paint();return}
-    if(action==='mic'||action==='speaker'||action==='hangup'||action==='settings'&&this.state.settings||action==='reply'&&this.state.voicemail)this.control(this.id,action)
+    if(action==='mic'||action==='speaker'||action==='video'||action==='hangup'||action==='settings'&&this.state.settings||action==='reply'&&this.state.voicemail)this.control(this.id,action)
   }
 }

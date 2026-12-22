@@ -407,6 +407,8 @@ export interface HarnessModelRequest {
   readonly context: readonly HarnessExternalContext[]
   /** Request-local user instruction projected after external context. */
   readonly trailingUserInstruction?: string
+  /** Only the built-in compactor's own instruction, without custom text or user focus. */
+  readonly internalCompactionInstruction?: true
   readonly tools: readonly HarnessToolDefinition[]
   /** Provider-executed tools for this sampling only; absent means none were selected. */
   readonly hostedTools?: readonly HarnessHostedToolDescriptor[]
@@ -746,7 +748,7 @@ export interface HarnessSteeringBoundary {
 }
 
 export interface HarnessTurnInput {
-  /** Host owns the activity lifetime (including idle tool images). A restart
+  /** Host owns the activity lifetime. A restart
    * atomically masks the preceding transcript when appending a fresh input. */
   readonly historyBoundary?: Readonly<{ mode: 'append' | 'restart'; expectedRevision: number | null }>
   /** Declaration-only prefix inherited by a fork. The current Host resolver still owns every invocation. */

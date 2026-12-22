@@ -117,7 +117,8 @@ function WindowLimit({ options, busy, save }: {
       <strong><TokenCount tokens={limit} /></strong>
     </div>
     <div role="group" aria-label={text('窗口上限')} className="hbs-model-context-choices">
-      {choice(text('默认'), options.defaultTokens ?? options.defaultEffectiveTokens, null, selection === undefined, text('跟随模型默认值'))}
+      {choice(text('默认'), options.longContextThresholdTokens ?? options.defaultTokens ?? options.defaultEffectiveTokens,
+        null, selection === undefined, options.longContextThresholdTokens ? text('按标准计价范围设置') : text('跟随模型默认值'))}
       {maximumTokens !== undefined && choice(text('最大'), maximumTokens, { mode: 'maximum' },
         typeof selection === 'object' && selection.mode === 'maximum', text('跟随模型最大值'))}
       {presets.map(tokens => choice(contextWindowCount(tokens), tokens, { mode: 'custom', tokens }, activePreset && selected === tokens))}
@@ -213,6 +214,9 @@ function ContextPage({ model, options, sessionId, generating, maxHeight, onBack,
       {options && <section className="hbs-model-context" aria-label={text('上下文设置')} aria-busy={Boolean(busy)}>
         <WindowLimit options={options} busy={Boolean(busy)} save={save} />
         <WindowBudget model={model} sessionId={sessionId} revision={revision} />
+        {options.longContextThresholdTokens && <p>{text('单次输入超过 {{limit}} 后，整次请求按长上下文费率计费。', {
+          limit: contextWindowCount(options.longContextThresholdTokens),
+        })}</p>}
         {generating && <p>{text('已保存的设置从下一轮生效，当前回答继续使用原预算。')}</p>}
         {error && <p role="alert">{text(error)}</p>}
       </section>}

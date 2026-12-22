@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import {
   assertObjectJsonSchema,
   DEFAULT_HARNESS_CONFIG,
-  HARNESS_TOOL_SIZED_IMAGE_INDICES,
-  projectCompactionSourceMessages,
-  type HarnessModel,
-  type HarnessModelEvent,
+  createHarnessCore,
+  createInMemoryHarnessStorage,
   type HarnessModelMessage,
   type HarnessModelRequest,
 } from '@hongbaoshu/harness-core'
@@ -24,6 +23,9 @@ vi.mock('../host/platform-composition', async (original) => ({
 }))
 
 import * as browserControlPlugin from '../browser/browser-control-plugin'
+import * as diagnosticJournal from '../harness/runtime-events/diagnostic-journal'
+import * as appStoragePaths from '../persistence/app-storage-paths'
+import * as sessionFileAttachments from '../persistence/database/session-file-attachments'
 import * as configStore from '../config/config-store'
 import {
   currentSettingsApprovalHost,
@@ -36,7 +38,6 @@ import {
   resolveNativeAgentTaskSettings,
 } from '../harness/agents/agent-task-session'
 import { createHbsHarnessCorePlanningInputTokenEstimator } from '../harness/chat/provider-manager-harness-model-adapter'
-import { createTestHarnessModelRequest } from '../providers/test-support'
 import { encodeFixture } from '../providers/assets/test-support/image-fixtures.mts'
 import { runtimeCapabilityProgramDataForModel } from '../providers/direct-api/runtime-tool-loop/runtime-capability-model-result-projection'
 import { McpOperationError } from '../tools/mcp/mcp-diagnostics'
@@ -48,10 +49,6 @@ import {
   ComputerUseActionApprovalError,
   computerUseActionEvidence,
 } from './computer-use-action-approval'
-import {
-  pruneHistoricalComputerUseObservations,
-  withPrunedHistoricalComputerUseObservations,
-} from './computer-use-context-pruner'
 import * as computerUsePlugin from './computer-use-plugin'
 import { parseCompactObserveElements, projectComputerUseProgramData } from './computer-use-program-data'
 import {
@@ -62,7 +59,7 @@ import {
   MAX_OBSERVE_ELEMENTS_TEXT_BYTES,
   toSidecarOverlayWire,
 } from './computer-use-service'
-import type { ComputerUseSidecarClient, SidecarToolCallResult } from './sidecar-client'
+import { ComputerUseSidecarClient, type SidecarToolCallResult } from './sidecar-client'
 import {
   ComputerUseCoordinateAnchorStore,
   createCropCoordinateAnchor,
@@ -94,6 +91,7 @@ function makeSidecarClient(
 ): ComputerUseSidecarClient {
   return {
     callTool,
+    isAlive: () => true,
     configureOverlay,
     notifyTurnEnded: vi.fn(async () => {}),
     shutdown: vi.fn(async () => {}),
@@ -143,16 +141,39 @@ describe('computer-use-action-approval', () => {
     for (const reviewer of ['user', 'reviewer'] as const) {
       requestBuiltinTool.mockClear()
       const wbTarget = { windowId: 'hwnd:0x1', title: '鸿宝书', pid: process.pid, className: 'Workbench', exeName: 'hbs.exe', elevated: false }
-      expect(canRememberComputerUseTargetWindow(wbTarget)).toBe(false)
+      expect(canRememberComputerUseTargetWindow(wbTarget)).toBe(true)
       const obsEvidence = computerUseActionEvidence('observe', {}, wbTarget)
       const perm = { sessionId: 'chief', approvalPolicy: 'never', sandboxMode: 'danger-full-access', reviewer } as HbsTurnPermissionState
       for (const id of ['one', 'two']) {
         await approveComputerUseAction({ capability: { id: 'observe' }, args: {} } as RuntimeCapabilityExecutionRequest, obsEvidence, { permissionState: perm, providerToolCallIdentity: id })
       }
-      expect(requestBuiltinTool).toHaveBeenCalledTimes(2)
-      expect(requestBuiltinTool.mock.calls[0]?.[0]).toMatchObject({ requireDecision: true, forceUser: reviewer === 'user' })
-      expect(requestBuiltinTool.mock.calls[0]?.[0]).not.toHaveProperty('sessionRemember')
+      expect(requestBuiltinTool).not.toHaveBeenCalled()
     }
+  })
+
+  it('reuses owned Windows display approvals without granting the portal or system hotkeys', async () => {
+    const requestBuiltinTool = vi.fn().mockResolvedValue({ approved: true })
+    installSettingsApprovalHost({ requestBuiltinTool } as unknown as SettingsApprovalHost)
+    const windowId = 'monitor:primary'
+    const display = { windowId, title: windowId, sharedDesktop: true, className: null, exeName: null, elevated: false }
+    const full = { sessionId: 'monitor', approvalPolicy: 'never', sandboxMode: 'danger-full-access', reviewer: 'user' } as HbsTurnPermissionState
+    const ask = { ...full, sandboxMode: 'workspace-write', reviewer: 'reviewer', approvalPolicy: 'on-request' } as HbsTurnPermissionState
+    const approve = (permissionState: HbsTurnPermissionState, target: typeof display | null, args = { action: 'click', keys: [] as string[] }) =>
+      approveComputerUseAction({ capability: { id: 'act' }, args } as unknown as RuntimeCapabilityExecutionRequest,
+        computerUseActionEvidence('act', args, target), { permissionState, providerToolCallIdentity: 'display' })
+    await approve(full, null)
+    await approve(full, display)
+    await approve(full, display)
+    expect(requestBuiltinTool).not.toHaveBeenCalled()
+    expect(canRememberComputerUseTargetWindow(display)).toBe(true)
+    await approve(ask, display)
+    await approve(ask, display)
+    expect(requestBuiltinTool).toHaveBeenCalledOnce()
+    expect(requestBuiltinTool.mock.calls[0]?.[0].sessionRemember).toMatchObject({ kind: 'desktop_window', windowId })
+    await approve(ask, display, { action: 'hotkey', keys: ['alt', 'tab'] })
+    expect(requestBuiltinTool).toHaveBeenCalledTimes(2)
+    expect(requestBuiltinTool.mock.calls[1]?.[0]).toMatchObject({ forceUser: true })
+    expect(requestBuiltinTool.mock.calls[1]?.[0]).not.toHaveProperty('sessionRemember')
   })
 
   it('classifies observation, window management, interaction, and high-risk desktop actions accurately', () => {
@@ -170,6 +191,9 @@ describe('computer-use-action-approval', () => {
     expect(computerUseActionEvidence('act', { window_id: 'hwnd:0x100', action: 'click', point: [500, 500] }, regularWindow)).toMatchObject({ kind: 'interaction', riskReason: null })
     expect(computerUseActionEvidence('act', { window_id: 'hwnd:0x200', action: 'type', text: 'dir' }, terminalWindow)).toMatchObject({ kind: 'high_risk', riskReason: 'sensitive_target_window' })
     expect(computerUseActionEvidence('act', { window_id: 'hwnd:0x100', action: 'click', point: [100, 100] }, elevatedWindow)).toMatchObject({ kind: 'high_risk', riskReason: 'elevated_target_window' })
+    expect(computerUseActionEvidence('act', { window_id: 'hwnd:0x100', action: 'click', point: [100, 100] }, elevatedWindow, null, { elevationGranted: true })).toMatchObject({ kind: 'interaction', riskReason: null })
+    expect(canRememberComputerUseTargetWindow(elevatedWindow, { elevationGranted: false })).toBe(false)
+    expect(canRememberComputerUseTargetWindow(elevatedWindow, { elevationGranted: true })).toBe(true)
     for (const keys of [['alt', 'f4'], ['ctrl', 'esc'], ['alt', 'tab'], ['alt', 'space']]) {
       expect(computerUseActionEvidence('act', { window_id: 'hwnd:0x100', action: 'hotkey', keys }, regularWindow))
         .toMatchObject({ kind: 'high_risk', riskReason: 'system_hotkey' })
@@ -183,16 +207,23 @@ describe('computer-use-action-approval', () => {
     const requestBuiltinTool = vi.fn().mockResolvedValue({ approved: false, status: 'denied', message: 'Declined' })
     installSettingsApprovalHost({ requestBuiltinTool } as unknown as SettingsApprovalHost)
 
-    // Full-access skips external elevated click but forces user confirmation for HBS workbench
+    // Full-access admits external elevated click AND HBS workbench actions (unless a human approval card is pending), while non-full-access requires explicit user confirmation for HBS workbench clicks
     const fullPerm = { sessionId: 'chief', approvalPolicy: 'never', reviewer: 'user', sandboxMode: 'danger-full-access' } as HbsTurnPermissionState
     const clickArgs = { action: 'click', window_id: 'hwnd:0x11' }
     const clickReq = { capability: createBuiltinCapability('act'), args: clickArgs }
     const target = { windowId: clickArgs.window_id, title: 'Editor', exeName: 'editor.exe', elevated: true, className: 'Editor' }
     await approveComputerUseAction(clickReq, computerUseActionEvidence('act', clickArgs, { ...target, isHostWorkbench: false }), { permissionState: fullPerm, providerToolCallIdentity: 'c1' })
+    await approveComputerUseAction(clickReq, computerUseActionEvidence('act', clickArgs, { ...target, isHostWorkbench: true }), { permissionState: fullPerm, providerToolCallIdentity: 'c2' })
     expect(requestBuiltinTool).not.toHaveBeenCalled()
-    await expect(approveComputerUseAction(clickReq, computerUseActionEvidence('act', clickArgs, { ...target, isHostWorkbench: true }), { permissionState: fullPerm, providerToolCallIdentity: 'c2' }))
+
+    const onReqPerm = { sessionId: 'chief-onreq', approvalPolicy: 'on-request', reviewer: 'reviewer', sandboxMode: 'workspace-write' } as HbsTurnPermissionState
+    await expect(approveComputerUseAction(clickReq, computerUseActionEvidence('act', clickArgs, { ...target, elevated: false, isHostWorkbench: true }), { permissionState: onReqPerm, providerToolCallIdentity: 'c2-onreq' }))
       .rejects.toBeInstanceOf(ComputerUseActionApprovalError)
-    expect(requestBuiltinTool).toHaveBeenCalledWith(expect.objectContaining({ requireDecision: true, forceUser: true }))
+    expect(requestBuiltinTool).toHaveBeenCalledWith(expect.objectContaining({
+      requireDecision: true,
+      forceUser: true,
+      sessionRemember: expect.objectContaining({ kind: 'desktop_window', windowId: clickArgs.window_id }),
+    }))
 
     // Autonomous secretary admits ordinary launch, routes sensitive launch to user
     const runtime = await import('../secretary/secretary-runtime')
@@ -249,6 +280,330 @@ describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live
 
   afterEach(async () => {
     while (services.length > 0) await services.pop()?.shutdown()
+  })
+
+  it('hands control to the oldest active waiter, removes aborted requests and immediately refuses a paused lease', async () => {
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(vi.fn(async () => jsonSidecarResult({ status: 'ok' }))) })
+    services.push(service)
+    const call = (id: string, signal?: AbortSignal) => service.executeTool({ toolName: 'window_manage', identity: makeIdentity(id),
+      args: { op: 'list' }, ...(signal ? { signal } : {}) })
+    await call('a')
+    const controller = new AbortController()
+    const skipped = expect(call('skip', controller.signal)).rejects.toThrow()
+    const b = call('b'), c = call('c')
+    controller.abort()
+    await skipped
+    expect(service.getState().queuedControllers?.map(item => item.rootSessionId)).toEqual(['b', 'c'])
+    await service.finishTurn('a')
+    expect((await b).ok).toBe(true)
+    expect(service.getState().controllerLabel).toBe('Session b')
+    await service.finishTurn('b')
+    expect((await c).ok).toBe(true)
+    await service.pause('c')
+    await expect(call('d')).rejects.toMatchObject({ reasonCode: 'desktop_lease_busy', message: expect.stringContaining('Session c') })
+  })
+
+  it('warms the selected live monitor once and retries only a rejected undelivered action after elevation', async () => {
+    const { livePerception } = await import('../voice/live-perception-coordinator')
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    const ready = vi.spyOn(computerUsePlugin, 'isComputerUsePluginReady').mockReturnValue(true)
+    const id = 'monitor:primary'
+    const identity = makeIdentity('live-ops')
+    const progress = vi.spyOn(livePerception, 'reportExecutionProgress')
+    const target = { window_id: id, title: id, shared_desktop: true }
+    let granted = false
+    let delivered = false
+    const share = jsonSidecarResult({ status: 'ok', window_id: id, target_window: target })
+    const normal = vi.fn(async (name: string, _args: Record<string, unknown>) => name === 'window_manage' ? share
+      : jsonSidecarResult({ status: 'error', error_code: 'ERR_UIPI_ELEVATION_REQUIRED',
+        delivery: delivered ? 'delivered_unverified' : 'not_delivered' }, [], true))
+    const elevated = vi.fn(async (name: string, _args: Record<string, unknown>) => name === 'window_manage' ? share : jsonSidecarResult({ status: 'ok' }))
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(normal), elevatedSidecarClient: makeSidecarClient(elevated) })
+    services.push(service)
+    vi.spyOn(service, 'isElevationGranted').mockImplementation(() => granted)
+    const { callId } = await livePerception.start({ sessionId: identity.sessionId, rootSessionId: identity.rootSessionId,
+      actorLabel: '实时控制', actorKind: 'chat' }, false, async id => ({ ok: true, callId: id }), async () => true)
+    try {
+      livePerception.authorizeSource(callId!, { sourceKind: 'screen', monitorId: id })
+      livePerception.tap({ callId, frame: { sourceKind: 'screen', width: 1, height: 1, capturedAt: 1, data: '/9j/', mimeType: 'image/jpeg' } })
+      await vi.waitFor(() => expect(normal.mock.calls[0]?.[1]).toMatchObject({ op: 'share', monitor_id: id }))
+      const act = (step: Record<string, unknown>) => service.executeTool({ identity, toolName: 'act', args: { window_id: id, ...step } })
+      expect(await act({ action: 'click', point: [321, 600], hold_ms: 700 })).toMatchObject({
+        errorCode: 'ERR_UIPI_ELEVATION_REQUIRED', errorMessage: expect.stringContaining('管理员') })
+      expect(normal.mock.calls[1]?.[1]).toMatchObject({ point: [321, 600], hold_ms: 700 })
+      expect(elevated).not.toHaveBeenCalled()
+      delivered = true
+      const step = { action: 'move_relative', relative_delta: [-58, 18] }
+      await act(step)
+      expect(elevated).not.toHaveBeenCalled()
+      delivered = false
+      vi.spyOn(service, 'ensurePersistentElevationSynced').mockImplementation(async force => { if (force) granted = true })
+      progress.mockClear()
+      expect((await act({ ...step, title: '调整视角' })).ok).toBe(true)
+      expect(progress).toHaveBeenCalledExactlyOnceWith(identity.sessionId,
+        expect.objectContaining({ kind: 'step', toolName: 'act', stepTitle: '调整视角' }))
+      expect(progress.mock.invocationCallOrder[0]).toBeLessThan(elevated.mock.invocationCallOrder[0]!)
+      expect(elevated.mock.calls.map(row => row[0])).toEqual(['window_manage', 'act'])
+      expect(elevated.mock.calls[1]?.[1]).toMatchObject(step)
+      await expect(act({ ...step, relative_delta: [0, 0] })).rejects.toMatchObject({ reasonCode: 'ERR_INVALID_ARGS' })
+      await expect(act({ batch: [{ action: 'hotkey', keys: ['w'], hold_ms: 5001 }] })).rejects.toMatchObject({ reasonCode: 'ERR_INVALID_ARGS' })
+    } finally {
+      await service.finishTurn(identity.rootSessionId)
+      livePerception.end(callId!)
+      progress.mockRestore()
+      platform.mockRestore()
+      ready.mockRestore()
+    }
+  })
+
+  it('keeps the local shield and drops stale clicks on a switch, shares only the selected display and preserves passive annotations', async () => {
+    const calls: Record<string, unknown>[] = []
+    const id = 'monitor:primary'
+    const target = { window_id: id, title: id, shared_desktop: true }
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(vi.fn(async (_name: string, args: Record<string, unknown>) => {
+      calls.push(args)
+      if (args.op === 'share') return jsonSidecarResult({ status: 'ok', target_window: target })
+      if (args.action === 'click') return jsonSidecarResult({ status: 'error', error_code: 'ERR_HOST_WINDOW_PROTECTED' }, [], true)
+      return jsonSidecarResult({ status: 'ok' })
+    })) })
+    services.push(service)
+    const identity = makeIdentity('a')
+    const act = (args: Record<string, unknown>) => service.executeTool({ toolName: 'act', identity, args, apiProvider: 'xai', model: 'grok-4.7' })
+    const local = { window_id: 'hwnd:0x111', action: 'annotate', annotations: [{ style: 'circle', region: [20, 30, 90, 100] }] }
+    await act(local)
+    expect(calls[0]).toMatchObject({ _overlay: { lock_input: true }, annotations: local.annotations })
+    const current = act(local)
+    const stale = expect(act({ ...local, action: 'click' })).rejects.toMatchObject({ reasonCode: 'USER_INTERRUPTED' })
+    const sharing = service.executeTool({ toolName: 'window_manage', identity, args: { op: 'share', source: 'monitor' } })
+    await current
+    await stale
+    await sharing
+    expect(service.getState().targetScope).toBe('desktop')
+    expect(calls.at(-1)).toMatchObject({ _overlay: { cursor_only: true, lock_input: false } })
+    expect(service.ownsMonitor('b', id)).toBe(false)
+    const result = await act({ window_id: id, action: 'click', point: [50, 50], control_epoch: 4567, allow_protected_host_window: true, approved_host_window_id: 'hwnd:0x111' })
+    expect(result.errorCode).toBe('ERR_HOST_WINDOW_PROTECTED')
+    expect(calls.at(-1)).not.toHaveProperty('allow_protected_host_window')
+    expect(calls.at(-1)).not.toHaveProperty('approved_host_window_id')
+    expect(Number(calls.at(-1)?.control_epoch)).toBeGreaterThan(Number(calls[0]?.control_epoch))
+    expect(Number(calls.at(-1)?.control_epoch)).not.toBe(4567)
+    await service.finishTurn('a')
+    expect(service.ownsMonitor('a', id)).toBe(false)
+    for (const action of ['annotate', 'clear_annotations']) {
+      expect(computerUseActionEvidence('act', { action }, null).kind).toBe('observation')
+    }
+  })
+
+  it.runIf(process.platform === 'win32')('yields remaining desktop steps to a correction without throwing away partial delivery', async () => {
+    const identity = makeIdentity('steering', 'active-child')
+    const configure = vi.fn(async () => {})
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(async (...[, args, options]: Parameters<ComputerUseSidecarClient['callTool']>) => {
+      options?.onInputWait?.(true)
+      expect(service.getState().activeStepTitle).toBe('等待你用完键鼠')
+      service.yieldToSteering('other')
+      expect(service.controlEpochFor('steering')).toBe(args.control_epoch)
+      options?.onInputWait?.(false)
+      expect(service.getState().activeStepTitle).toBe('翻页')
+      service.yieldToSteering('steering')
+      expect(options?.signal?.aborted).toBe(false)
+      expect(configure).toHaveBeenCalledWith({ yield_before_epoch: Number(args.control_epoch) + 1 })
+      return jsonSidecarResult({ status: 'error', error_code: 'ERR_CANCELLED', completed_steps: 1,
+        total_steps: 2, delivery: 'delivered_unverified' }, [], true)
+    }, configure) })
+    services.push(service)
+    const result = await service.executeTool({ toolName: 'act', identity, args: { window_id: 'hwnd:0x11',
+      title: '翻页', batch: Array.from({ length: 2 }, () => ({ action: 'hotkey', keys: ['PageDown'] })) } })
+    expect(result).toMatchObject({ errorCode: 'ERR_ACTION_SUPERSEDED',
+      data: { completed_steps: 1, delivery: 'delivered_unverified', retry: 'unsafe', observation_required: true } })
+  })
+
+  it('never delivers a parked action after handoff before re-observing', async () => {
+    const identity = makeIdentity('paused-page')
+    const call = vi.fn(async () => jsonSidecarResult({ status: 'ok', window_id: 'hwnd:0x11' }))
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(call) })
+    services.push(service)
+    const observe = () => service.executeTool({ identity, toolName: 'observe', args: { window_id: 'hwnd:0x11' } })
+    const act = () => service.executeTool({ identity, toolName: 'act', args: { window_id: 'hwnd:0x11', action: 'hotkey', keys: ['F5'] } })
+    await observe()
+    await service.pause(identity.sessionId)
+    const parked = expect(act()).rejects.toMatchObject({ reasonCode: 'ERR_STALE_REF', targetStarted: false })
+    await service.resume(identity.sessionId)
+    await parked
+    await expect(act()).rejects.toMatchObject({ reasonCode: 'ERR_STALE_REF' })
+    expect(call).toHaveBeenCalledOnce()
+    await observe()
+    expect((await act()).ok).toBe(true)
+  })
+
+  it('requires an observation of the actual target even if the paused turn has already ended', async () => {
+    const identity = makeIdentity('handoff-across-turns')
+    const call = vi.fn(async (_name: string, args: Record<string, unknown>) =>
+      jsonSidecarResult({ status: 'ok', window_id: args.window_id }))
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(call) })
+    services.push(service)
+    const windowId = 'hwnd:0x321'
+    await service.executeTool({ identity, toolName: 'observe', args: { window_id: windowId } })
+    await service.pause(identity.sessionId)
+    await service.finishTurn(identity.sessionId, identity.turnId)
+    expect((await service.resume(identity.sessionId)).requiresContinuationTurn).toBe(true)
+    const next = { ...identity, turnId: 'continuation' }
+    const act = () => service.executeTool({ identity: next, toolName: 'act',
+      args: { action: 'hotkey', keys: ['F5'], window_id: windowId } })
+    await expect(act()).rejects.toMatchObject({ reasonCode: 'ERR_STALE_REF', targetStarted: false })
+    await service.executeTool({ identity: next, toolName: 'observe', args: { window_id: 'hwnd:0x999' } })
+    await expect(act()).rejects.toMatchObject({ reasonCode: 'ERR_STALE_REF', targetStarted: false })
+    expect(call).toHaveBeenCalledTimes(2)
+    await service.executeTool({ identity: next, toolName: 'observe', args: { window_id: windowId } })
+    expect((await act()).ok).toBe(true)
+  })
+
+  it.runIf(process.platform === 'win32')('hides only automatic act feedback choices from new declarations', async () => {
+    const { currentDesktopBackend } = await import('./desktop-backend')
+    const project = await currentDesktopBackend()!.prepareTools()
+    const properties = { auto_observe: { type: 'string' }, post_visual_region: { type: 'array' } }
+    const tool = { name: 'act', parameters: { properties }, description: 'Act' } as const
+    expect(project(tool)?.parameters.properties).toEqual({ post_visual_region: properties.post_visual_region })
+    expect(project({ ...tool, name: 'window_manage' })?.parameters.properties).toEqual(properties)
+    expect(properties.auto_observe).toBeDefined()
+  })
+
+  it('keeps the epoch on recoverable physical collisions and stale targets, invalidates it on hard takeover', async () => {
+    const issued: unknown[] = []
+    const errors = ['ERR_INPUT_COLLISION', 'ERR_STALE_REF', 'USER_INTERRUPTED']
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(vi.fn(async (_name: string, args: Record<string, unknown>) => {
+      issued.push(args.control_epoch)
+      return jsonSidecarResult({ status: 'error', error_code: errors.shift() }, [], true)
+    })) })
+    services.push(service)
+    const identity = makeIdentity('input')
+    const act = () => service.executeTool({ toolName: 'act', identity, args: { action: 'hotkey', keys: ['F5'], window_id: 'hwnd:0x11' } })
+    for (const errorCode of ['ERR_INPUT_COLLISION', 'ERR_STALE_REF']) {
+      expect(await act()).toMatchObject({ errorCode, errorMessage: expect.stringContaining('observe'), data: { observation_required: true } })
+    }
+    await act()
+    expect(new Set(issued).size).toBe(1)
+    expect(service.controlEpochFor(identity.rootSessionId)).not.toBe(issued[0])
+  })
+
+  it('suppresses the local perimeter during a watch and restores it on stop', async () => {
+    const { livePerception } = await import('../voice/live-perception-coordinator')
+    const callTool = vi.fn().mockResolvedValue(jsonSidecarResult({ status: 'ok' }))
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    services.push(service)
+    const input = { toolName: 'observe' as const, args: { window_id: 'hwnd:0x123' }, identity: makeIdentity('s') }
+    livePerception.beginWatch({ sessionId: 's', rootSessionId: 's', actorLabel: 's', actorKind: 'plugin' },
+      { sourceKind: 'window', windowId: 'hwnd:0x123' }, 'done')
+    try {
+      await service.executeTool(input)
+      expect(callTool.mock.calls.at(-1)?.[1]._overlay).toMatchObject({ cursor_only: true, lock_input: false })
+    } finally { livePerception.stopWatch() }
+    await service.executeTool(input)
+    expect(callTool.mock.calls.at(-1)?.[1]._overlay).toMatchObject({ lock_input: true })
+  })
+
+  it('keeps legacy crop default and rejects invalid recording scopes and timing before native dispatch', async () => {
+    const callTool = vi.fn(async () => jsonSidecarResult({ status: 'ok' }))
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    services.push(service)
+    const identity = makeIdentity('record')
+    const inspect = (args: Record<string, unknown>) => service.executeTool({ toolName: 'inspect_visual', identity, args })
+    expect(computerUseActionEvidence('inspect_visual', { action: 'record_clip', audio: 'system_exclude_hbs' }, null)).toMatchObject({
+      kind: 'high_risk', riskReason: 'record_system_audio',
+    })
+    await inspect({ snapshot_id: 's1', target_ref: '@s1:1', _recording: { directory: 'untrusted' } })
+    expect(callTool).toHaveBeenCalledWith('inspect_visual', expect.not.objectContaining({ _recording: expect.anything() }), expect.anything())
+    for (const args of [{ action: 'record_clip', durationMs: 999 }, { action: 'record_clip', durationMs: 60001 },
+      { action: 'record_start', maxDurationMs: 120001 }, { action: 'record_start', audio: 'mic' },
+      { action: 'record_start', camera: 'usb', audio: 'process' }, { action: 'record_stop', durationMs: 1000 },
+      { action: 'record_checkpoint', durationMs: 1000 }, { action: 'record_checkpoint', maxDurationMs: 999 },
+      { action: 'record_checkpoint', region: [0, 0, 500, 500] }, { action: 'record_checkpoint', camera: 'usb' }]) {
+      await expect(inspect(args)).rejects.toMatchObject({ reasonCode: 'ERR_INVALID_ARGS' })
+    }
+    expect(callTool).toHaveBeenCalledTimes(1)
+  })
+
+  it('seals intermediate segments via record_checkpoint while keeping desktop capture active until record_stop', async () => {
+    let recordDir = ''
+    const storageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hbs-cu-rec-'))
+    const storageSpy = vi.spyOn(appStoragePaths, 'resolveAppStorageBaseDir').mockReturnValue(storageRoot)
+    const configSpy = vi.spyOn(configStore, 'loadConfig').mockReturnValue({} as ReturnType<typeof configStore.loadConfig>)
+    const mp4Header = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32])
+    const retainSpy = vi.spyOn(sessionFileAttachments, 'retainSessionRecording').mockImplementation(async (_sessionId, source) => {
+      const idx = retainSpy.mock.calls.length
+      const attachmentId = `recording-${String(idx).padStart(32, 'a')}-mp4`
+      return {
+        attachmentId,
+        attachmentUri: `hongbaoshu://attachment/${attachmentId}`,
+        name: `${attachmentId}.mp4`,
+        mimeType: 'video/mp4',
+        byteLength: typeof source === 'object' && 'byteLength' in source ? source.byteLength : 0,
+        sha256: `sha256:${String(idx).padStart(64, 'b')}`,
+      }
+    })
+    const callTool = vi.fn(async (_name: string, args: Record<string, unknown>) => {
+      if (args.action === 'record_start') {
+        recordDir = (args._recording as { directory: string }).directory
+        return jsonSidecarResult({ status: 'recording', maxDurationMs: 30000, window_id: 'hwnd:0x42' })
+      }
+      if (args.action === 'record_checkpoint') {
+        fs.writeFileSync(path.join(recordDir, 'clip-1.mp4'), mp4Header)
+        return jsonSidecarResult({
+          status: 'completed', file: 'clip-1.mp4', segmentIndex: 1, recordingActive: true,
+          window_id: 'hwnd:0x42', durationMs: 1200, width: 1280, height: 720, fps: 10,
+          hasAudio: false, audioCapture: 'disabled', autoFinalized: false,
+        })
+      }
+      if (args.action === 'record_stop') {
+        fs.writeFileSync(path.join(recordDir, 'clip-2.mp4'), Buffer.concat([mp4Header, Buffer.from('seg2')]))
+        return jsonSidecarResult({
+          status: 'completed', file: 'clip-2.mp4', segmentIndex: 2, recordingActive: false,
+          window_id: 'hwnd:0x42', durationMs: 1500, width: 1280, height: 720, fps: 10,
+          hasAudio: false, audioCapture: 'disabled', autoFinalized: false,
+        })
+      }
+      return jsonSidecarResult({ status: 'ok' })
+    })
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    services.push(service)
+    const identity = makeIdentity('record-checkpoint')
+    const inspect = (args: Record<string, unknown>) => service.executeTool({ toolName: 'inspect_visual', identity, args })
+    try {
+      const started = await inspect({ action: 'record_start', window_id: 'hwnd:0x42', audio: 'none' })
+      expect(started.ok).toBe(true)
+      expect(started.data).toMatchObject({ status: 'recording', maxDurationMs: 30000 })
+
+      const seg1 = await inspect({ action: 'record_checkpoint', window_id: 'hwnd:0x42', maxDurationMs: 45000 })
+      expect(seg1.ok).toBe(true)
+      expect(seg1.data).toMatchObject({
+        status: 'completed',
+        source: 'window',
+        recordingActive: true,
+        segmentIndex: 1,
+        autoFinalized: false,
+        durationMs: 1200,
+      })
+      expect(fs.existsSync(path.join(recordDir, 'clip-1.mp4'))).toBe(false)
+      expect(fs.existsSync(recordDir)).toBe(true)
+
+      const seg2 = await inspect({ action: 'record_stop', window_id: 'hwnd:0x42' })
+      expect(seg2.ok).toBe(true)
+      expect(seg2.data).toMatchObject({
+        status: 'completed',
+        source: 'window',
+        recordingActive: false,
+        segmentIndex: 2,
+        autoFinalized: false,
+        durationMs: 1500,
+      })
+      expect(seg2.data.attachmentUri).not.toBe(seg1.data.attachmentUri)
+      expect(fs.existsSync(recordDir)).toBe(false)
+      expect(retainSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      retainSpy.mockRestore()
+      storageSpy.mockRestore()
+      configSpy.mockRestore()
+      fs.rmSync(storageRoot, { recursive: true, force: true })
+    }
   })
 
   it('delays a passive read once, preserving native action waits and rejecting invalid delays before dispatch', async () => {
@@ -447,6 +802,38 @@ describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live
     expect(service.getState()).toMatchObject({ activeToolName: null, stepCount })
   })
 
+  it('returns budgeted post-action media and uses its fresh visual coordinates without another observe', async () => {
+    const window_id = 'hwnd:0x500'
+    const recordDiagnosticSpy = vi.spyOn(diagnosticJournal, 'recordDiagnostic')
+    const callTool = vi.fn().mockResolvedValueOnce(jsonSidecarResult({
+      status: 'ok', has_post_image: true, observation_required: false, completed_steps: 1,
+      _timings: { declared_wait_ms: 200, post_settle_ms: 140, pointer_anim_ms: 12, input_dwell_ms: 64, capture_readback_ms: 8, resize_encode_ms: 14 },
+      post_observation: { window_id, snapshot_id: 'snap_7', has_image: true, sent_image_size_px: [800, 400] },
+    }, [{ type: 'image', mimeType: 'image/png', data: TINY_PNG_BASE64 }])).mockResolvedValue(jsonSidecarResult({ status: 'ok' }))
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    services.push(service)
+    const input = { identity: makeIdentity('canvas'), apiProvider: 'anthropic', toolName: 'act' as const }
+    try {
+      const result = await service.executeTool({ ...input, args: { window_id, action: 'hotkey', keys: ['space'] } })
+      expect(callTool.mock.calls[0]?.[1]._target_sizing).toMatchObject({ max_long_edge: expect.any(Number) })
+      expect(result.imageSidecar?.takeBase64()).toBe(TINY_PNG_BASE64)
+      expect(result.data).not.toHaveProperty('_timings')
+      expect(recordDiagnosticSpy).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'desktop_timing',
+        declared_wait_ms: 200,
+        post_settle_ms: 140,
+        host_ipc_and_persist_ms: 0,
+      }))
+      expect(result.data).toMatchObject({ has_post_image: true, observation_required: false,
+        post_observation: { coordinate_space: 'sent_image_px (800x400)' } })
+      expect(service.getState().previewId).toBeTruthy()
+      await service.executeTool({ ...input, args: { window_id, action: 'click', point: [200, 200] } })
+      expect(callTool.mock.calls[1]?.[1]).toMatchObject({ point: [250, 500], snapshot_id: 'snap_7' })
+    } finally {
+      recordDiagnosticSpy.mockRestore()
+    }
+  })
+
   it('crops the fresh action snapshot in the same queue slot and reuses the returned crop for the next point', async () => {
     const window_id = 'hwnd:0x500'
     const region = [200, 100, 800, 900]
@@ -504,6 +891,69 @@ describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live
     expect(callTool.mock.calls[0][1].target_ref).toBe('@snap_1:5')
   })
 
+  it('tracks provider-driven UIA focus changes privately and respects the user handoff', async () => {
+    let pending = true
+    const client = makeSidecarClient(vi.fn(async () => jsonSidecarResult({
+      status: 'ok', channel_used: 'uia',
+      feedback: { window_alive: true, ...(pending ? { _foreground_pending: true } : {}) },
+    })))
+    const service = new ComputerUseService({ sidecarClient: client })
+    services.push(service)
+    const identity = makeIdentity('uia-focus')
+    const click = () => service.executeTool({
+      identity, toolName: 'act', args: { window_id: 'hwnd:0x777', action: 'click', target_ref: '@snap_1:1' },
+    })
+    expect((await click()).data.feedback).toEqual({ window_alive: true })
+    await service.finishTurn(identity.sessionId, identity.turnId)
+    expect(client.notifyTurnEnded).toHaveBeenLastCalledWith('turn_ended', true)
+    pending = false
+    await click()
+    await service.finishTurn(identity.sessionId, identity.turnId)
+    expect(client.notifyTurnEnded).toHaveBeenLastCalledWith('turn_ended', false)
+    pending = true
+    await click()
+    service.beginUserWait(identity.sessionId)
+    service.endUserWait(identity.sessionId)
+    await service.finishTurn(identity.sessionId, identity.turnId)
+    expect(client.notifyTurnEnded).toHaveBeenLastCalledWith('turn_ended', false)
+  })
+
+  it('restores physical input only for the completing owner, including a batch ending on UIA', async () => {
+    const call = vi.fn(async () => jsonSidecarResult({
+      status: 'ok', channel_used: 'uia', steps: [{ channel_used: 'send_input' }, { channel_used: 'uia' }],
+      post_observation: { scope_ref: '@snap_1:3', snapshot_id: 'snap_2', window_id: 'hwnd:0x777',
+        elements_text: '@snap_2:1 [button] [200,300,400,360] "Toggle" {checked}', element_count: 1 },
+    }))
+    const client = makeSidecarClient(call)
+    const service = new ComputerUseService({ sidecarClient: client })
+    services.push(service)
+    const identity = makeIdentity('session-main', 'child')
+    const run = (overrides = {}) => service.executeTool({ toolName: 'act', identity, args: {
+      window_id: 'hwnd:0x777', post_observe_ref: 'snap_1:3',
+      batch: [{ action: 'click', target_ref: '@snap_1:2' }, { action: 'check', target_ref: '@snap_1:3' }], ...overrides,
+    } })
+    const result = await run()
+    expect(result.data.post_observation).toMatchObject({ scope_ref: '@snap_1:3', snapshot_id: 'snap_2' })
+    expect(call).toHaveBeenCalledWith('act', expect.objectContaining({ post_observe_ref: '@snap_1:3' }), expect.anything())
+    await service.finishTurn('session-main', identity.turnId)
+    expect(client.notifyTurnEnded).not.toHaveBeenCalled()
+    await service.finishTurn(identity.sessionId, identity.turnId)
+    expect(client.notifyTurnEnded).toHaveBeenLastCalledWith('turn_ended', true)
+    for (const keep_foreground of [false, true]) {
+      await run({ keep_foreground })
+      await service.finishTurn(identity.sessionId, identity.turnId)
+      expect(client.notifyTurnEnded).toHaveBeenLastCalledWith('turn_ended', false)
+    }
+    await run()
+    await service.finishTurn(identity.sessionId, identity.turnId, false)
+    expect(client.notifyTurnEnded).toHaveBeenLastCalledWith('turn_ended', false)
+    await run()
+    service.beginUserWait(identity.sessionId)
+    service.endUserWait(identity.sessionId)
+    await service.finishTurn(identity.sessionId, identity.turnId)
+    expect(client.notifyTurnEnded).toHaveBeenLastCalledWith('turn_ended', false)
+  })
+
   it('enforces single-desktop lease contention, pause/resume/stop, inline anchors, ERR_STALE_REF recovery, and ref-counted user waits', async () => {
     const overlayUpdates: Array<Record<string, unknown>> = []
     const toolCalls: Array<{ name: string; args: Record<string, unknown> }> = []
@@ -536,14 +986,25 @@ describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live
     const sessionA = makeIdentity('session-a')
     const sessionB = makeIdentity('session-b')
 
+    // Pre-first-tool approval wait while idle flushes user_wait=false to an alive sidecar.
+    service.beginUserWait('session-a')
+    service.endUserWait('session-a')
+    expect(overlayUpdates).toEqual([{ user_wait: false }])
+    overlayUpdates.length = 0
+
     const launched = await service.executeTool({ toolName: 'window_manage', args: { op: 'launch', app: 'calc.exe' }, identity: sessionA, apiProvider: 'xai', model: 'grok-4.7' })
     expect(launched.ok).toBe(true)
     expect(toolCalls[0]?.args._overlay).toMatchObject({ enabled: true, lock_input: true, shield_style: 'warm-veil' })
     expect(launched.data.initial_observation).toMatchObject({ snapshot_id: 'snap_init_1', mode: 'skeleton' })
 
-    // Lease contention rejects sessionB while sessionA holds desktop
-    await expect(service.executeTool({ toolName: 'window_manage', args: { op: 'list' }, identity: sessionB }))
-      .rejects.toMatchObject({ reasonCode: 'desktop_lease_busy', retryable: true } satisfies Partial<ComputerUseServiceError>)
+    vi.useFakeTimers()
+    try {
+      const waiting = service.executeTool({ toolName: 'window_manage', args: { op: 'list' }, identity: sessionB })
+      const rejected = expect(waiting).rejects.toMatchObject({ reasonCode: 'desktop_lease_busy', retryable: true } satisfies Partial<ComputerUseServiceError>)
+      expect(service.getState().queuedControllers?.[0]?.rootSessionId).toBe('session-b')
+      await vi.advanceTimersByTimeAsync(15_000)
+      await rejected
+    } finally { vi.useRealTimers() }
 
     // Ref-counted nested user waits thaw once on 0->1 and re-shield once on 1->0
     service.beginUserWait('session-a')
@@ -633,9 +1094,52 @@ describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live
     expect(outerBounded.text).toContain('@snap_compact:1950 [list_item] [10,20,300,40] {focused}')
     expect(outerBounded.text.split('<untrusted_ui_content>').length - 1).toBe(1)
     expect(outerBounded.text.split('</untrusted_ui_content>').length - 1).toBe(1)
+    const outer = new ComputerUseService({ sidecarClient: makeSidecarClient(vi.fn(async () => jsonSidecarResult(
+      { status: 'ok', snapshot_id: 'snap_compact', window_id: 'hwnd:0x999', has_image: false },
+      [{ type: 'text', text: '<untrusted_ui_content>\n' + compactLines.join('\n') + '\n</untrusted_ui_content>' }],
+    ))) })
+    services.push(outer)
+    const viewed = await outer.executeTool({ toolName: 'observe', identity: makeIdentity('dense'), args: { window_id: 'hwnd:0x999' } })
+    expect(String(viewed.data.elements_text).split('</untrusted_ui_content>')).toHaveLength(2)
   })
 
-  it('preserves openai-codex auto detail, caps anthropic sizing at 1568, canonicalizes window IDs, transcodes grok WebP, and tracks mid-flight pause/child leases', async () => {
+  it.each([
+    ['openai', 'gpt-6.1-terra', 1600, 896],
+    ['openai-codex', 'gpt-6.2-sol', 1600, 896],
+    ['google', 'gemini-helium', 1920, 1080],
+    ['google-vertex', 'google/gemini-4-hydrogen', 1920, 1080],
+  ] as const)('keeps host-sized screenshots, normalized points and original detail for %s', async (apiProvider, model, width, height) => {
+    const window_id = 'hwnd:0x500'
+    const sizing = { max_long_edge: width, detail_hint: 'original', ...(width === 1600 ? { grid_multiple: 32 } : {}) }
+    const image = { type: 'image' as const, mimeType: 'image/png', data: TINY_PNG_BASE64 }
+    const callTool = vi.fn(async (name: string, _args: Record<string, unknown>) => jsonSidecarResult(
+      name === 'observe'
+        ? { status: 'ok', window_id, snapshot_id: 'snap_6', has_image: true, sent_image_size_px: [width, height], coordinate_space: 'normalized_1000' }
+        : { status: 'ok', delivery: 'delivered_verified', has_post_image: true }, [image]))
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    services.push(service)
+    const input = { identity: makeIdentity('scaled-desktop'), apiProvider, model }
+    for (const legacy of [{}, { resolution: 'low' }, { screenshot_resolution: 'ultra_high' }]) {
+      const out = await service.executeTool({ ...input, toolName: 'observe',
+        args: { window_id, force_vision: true, ...legacy } })
+      const wire = callTool.mock.calls.at(-1)?.[1]
+      expect(wire?._target_sizing).toEqual(sizing)
+      expect(wire).not.toHaveProperty('resolution')
+      expect(wire).not.toHaveProperty('screenshot_resolution')
+      expect(out.imageSidecar?.preferredDetail).toBe('original')
+      out.imageSidecar?.dispose()
+    }
+    const action = await service.executeTool({ ...input, toolName: 'act', args: {
+      window_id, action: 'click', snapshot_id: 'snap_6', point: [750, 250],
+    } })
+    expect(callTool.mock.calls.at(-1)?.[1]).toMatchObject({
+      point: [750, 250], _target_sizing: sizing,
+    })
+    expect(action.imageSidecar?.preferredDetail).toBe('original')
+    action.imageSidecar?.dispose()
+  })
+
+  it('preserves legacy openai-codex auto detail, caps anthropic sizing at 1568, canonicalizes window IDs, transcodes grok WebP, and tracks mid-flight pause/child leases', async () => {
     expect(canonicalizeWindowId('HWND:0x001A2B')).toBe('hwnd:0x1a2b')
     expect(canonicalizeWindowId('0x1A2B')).toBe('hwnd:0x1a2b')
     expect(canonicalizeWindowId('6699')).toBe('hwnd:0x1a2b')
@@ -664,6 +1168,9 @@ describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live
 
     for (const resolution of ['low', 'medium', 'ultra_high'] as const) {
       const out = await service.executeTool({ toolName: 'observe', args: { window_id: '0x1A2B', resolution, force_vision: true }, identity: childIdentity, apiProvider: 'openai-codex', model: 'openai-codex/gpt-5.3-codex' })
+      expect(recordedCalls.at(-1)?.args._target_sizing).toMatchObject({ max_long_edge: 1600 })
+      expect(recordedCalls.at(-1)?.args).not.toHaveProperty('resolution')
+      expect(recordedCalls.at(-1)?.args).not.toHaveProperty('screenshot_resolution')
       expect(out.imageSidecar?.preferredDetail).toBe('auto')
       out.imageSidecar?.dispose()
     }
@@ -794,14 +1301,23 @@ describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live
     const service = new ComputerUseService()
     services.push(service)
 
+    const monitors = await service.executeTool({ toolName: 'window_manage', args: { op: 'list_monitors' }, identity: makeIdentity('live-win32-session') })
+    expect(monitors.data.monitors).toContainEqual(expect.objectContaining({ monitor_id: 'monitor:primary' }))
+    const shared = await service.executeTool({ toolName: 'window_manage', args: { op: 'share', source: 'monitor' }, identity: makeIdentity('live-win32-session') })
+    expect(shared.data).toMatchObject({ window_id: 'monitor:primary', shared_desktop: true })
+    await service.executeTool({ toolName: 'window_manage', args: { op: 'unshare', window_id: 'monitor:primary' }, identity: makeIdentity('live-win32-session') })
+    expect(service.ownsMonitor('live-win32-session', 'monitor:primary')).toBe(false)
     const result = await service.executeTool({ toolName: 'window_manage', args: { op: 'list' }, identity: makeIdentity('live-win32-session'), apiProvider: 'google', model: 'models/gemini-4-carbon' })
     expect(result.ok && Array.isArray(result.data.windows)).toBe(true)
-    const windows = result.data.windows as Array<{ window_id?: string; minimized?: boolean; isHostWorkbench?: boolean }>
+    const windows = result.data.windows as Array<{ window_id?: string; minimized?: boolean; isHostWorkbench?: boolean; bounds_px?: [number, number, number, number] }>
     const hostWin = windows.find((item) => item.isHostWorkbench)
     if (hostWin) {
       expect((await service.executeTool({ toolName: 'observe', identity: makeIdentity('live-win32-session'), args: { window_id: hostWin.window_id } })).errorCode).toBe('ERR_HOST_WINDOW_PROTECTED')
     }
-    const candidate = windows.find((item) => typeof item.window_id === 'string' && !item.isHostWorkbench && item.minimized !== true)
+    // Use a small visible surface so the smoke test need not walk a huge foreground document.
+    const area = (item: typeof windows[number]) => item.bounds_px ? item.bounds_px[2] * item.bounds_px[3] : Infinity
+    const candidate = windows.filter(item => typeof item.window_id === 'string' && !item.isHostWorkbench && item.minimized !== true)
+      .sort((a, b) => area(a) - area(b))[0]
     if (candidate?.window_id) {
       const handoff = await service.executeTool({ toolName: 'window_manage', args: { op: 'list', window_id: candidate.window_id, wait_ms: 1 }, identity: makeIdentity('live-win32-session') })
       expect(handoff.data).toMatchObject({ windows: [{ window_id: candidate.window_id }], total_count: 1 })
@@ -826,7 +1342,7 @@ describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live
   })
 })
 
-describe('pruneHistoricalComputerUseObservations', () => {
+describe('desktop observation compaction', () => {
   const buildLongElements = (snapshotId: string, count = 12) => `<untrusted_ui_content>\n${Array.from(
     { length: count },
     (_, idx) => `@${snapshotId}:${idx + 1} [button] [10,${(idx + 1) * 20},240,${(idx + 1) * 20 + 18}] "按钮项 ${idx + 1} - 用于验证多轮上下文折叠表现" {focused}`,
@@ -841,182 +1357,70 @@ describe('pruneHistoricalComputerUseObservations', () => {
     ],
   })
 
-  async function streamOnce(model: HarnessModel, sessionId: string, turnId: string, messages: readonly HarnessModelMessage[]) {
-    const events = []
-    for await (const ev of model.stream(createTestHarnessModelRequest({
-      sessionId,
-      turnId,
-      messages,
-      cacheHint: { key: sessionId, stablePrefixMessageCount: 0 },
-    }))) {
-      events.push(ev)
-    }
-    return events
-  }
-
-  it('short-circuits small/plain transcripts, folds older semantic & visual captures while keeping latest 2 each, and ignores short action summaries', () => {
-    const shortList: readonly HarnessModelMessage[] = [
-      { role: 'user', content: [{ type: 'text', text: '打开计算器并点击 7' }] },
-      makeDesktopMsg({ callId: 'c1', toolName: 'observe', data: { snapshot_id: 'snap_1', element_count: 12, elements_text: buildLongElements('snap_1') }, withImage: true }),
-      makeDesktopMsg({ callId: 'c2', toolName: 'act', data: { status: 'ok', delivery: 'delivered_verified', post_observation: { snapshot_id: 'snap_2', element_count: 12, elements_text: buildLongElements('snap_2') } } }),
-    ]
-    expect(pruneHistoricalComputerUseObservations(shortList)).toBe(shortList)
-
-    const plainChat: readonly HarnessModelMessage[] = [
-      { role: 'user', content: [{ type: 'text', text: 'Explain prompt caching' }] },
-      { role: 'tool', toolResult: { callId: 'r1', toolName: 'file_read', status: 'completed', isError: false }, content: [{ type: 'text', text: 'x'.repeat(25_000) }] },
-    ]
-    expect(pruneHistoricalComputerUseObservations(plainChat)).toBe(plainChat)
-
-    const [s1, s2, s3, s4] = [1, 2, 3, 4].map((n) => buildLongElements(`snap_${n}`))
-    const original: readonly HarnessModelMessage[] = [
-      { role: 'user', content: [{ type: 'text', text: '多步操作测试' }] },
-      makeDesktopMsg({ callId: 'c1', toolName: 'window_manage', data: { status: 'ok', target_window: { window_id: 'hwnd:0x100' }, initial_observation: { snapshot_id: 'snap_1', mode_used: 'skeleton', element_count: 12, elements_text: s1 } } }),
-      makeDesktopMsg({ callId: 'c2', toolName: 'observe', data: { snapshot_id: 'snap_2', window_id: 'hwnd:0x100', mode_used: 'skeleton', element_count: 12, elements_text: s2 }, withImage: true }),
-      makeDesktopMsg({ callId: 'c3', toolName: 'inspect_visual', data: { status: 'ok', crop_id: 'crop_1', snapshot_id: 'snap_2', window_id: 'hwnd:0x100' }, withImage: true }),
-      makeDesktopMsg({ callId: 'c4', toolName: 'act', data: { status: 'ok', delivery: 'delivered_verified', retry: 'unsafe', post_observation: { snapshot_id: 'snap_3', mode_used: 'diff', element_count: 12, elements_text: s3 } } }),
-      makeDesktopMsg({ callId: 'c5', toolName: 'observe', data: { snapshot_id: 'snap_4', window_id: 'hwnd:0x100', mode_used: 'full', element_count: 12, elements_text: s4 }, withImage: true }),
-    ]
-    const pruned = pruneHistoricalComputerUseObservations(original)
-    expect(pruned).not.toBe(original)
-    expect(JSON.parse((original[1]!.content[0] as { text: string }).text).data.initial_observation.elements_text).toBe(s1)
-    expect(JSON.parse((pruned[1]!.content[0] as { text: string }).text).data.initial_observation).toMatchObject({ snapshot_id: 'snap_1', historical_observation_folded: true })
-    expect(pruned[2]!.content.some((p) => p.type === 'image')).toBe(false)
-    expect(JSON.parse((pruned[2]!.content[0] as { text: string }).text).data).toMatchObject({ historical_observation_folded: true, historical_image_folded: true })
-    expect(pruned[3]!.content.some((p) => p.type === 'image')).toBe(true)
-    expect(JSON.parse((pruned[4]!.content[0] as { text: string }).text).data.post_observation.elements_text).toBe(s3)
-    expect(pruned[5]!.content.some((p) => p.type === 'image')).toBe(true)
-    expect(JSON.parse((pruned[5]!.content[0] as { text: string }).text).data.elements_text).toBe(s4)
-
-    // Planning token estimator reflects folded savings
-    const estimator = createHbsHarnessCorePlanningInputTokenEstimator({ provider: 'anthropic', model: 'claude-sonnet-4-5' })
-    const accounting = { approximateCharactersPerToken: 4, messageOverheadTokens: 4, imageTokenEstimate: 1024 }
-    expect(estimator.estimateInputTokens({ messages: original, context: [], tools: [], accounting }))
-      .toBe(estimator.estimateInputTokens({ messages: pruned, context: [], tools: [], accounting }))
-
-    // Short < 180-char action summaries do not push out full semantic trees
-    const shortSummary = '<untrusted_ui_content>@snap_short:1 [button] "OK"</untrusted_ui_content>'
-    const mixed = pruneHistoricalComputerUseObservations([
-      makeDesktopMsg({ callId: 'f1', toolName: 'observe', data: { snapshot_id: 'snap_full_1', elements_text: s1 } }),
-      makeDesktopMsg({ callId: 'f2', toolName: 'observe', data: { snapshot_id: 'snap_full_2', elements_text: s2 } }),
-      makeDesktopMsg({ callId: 'a3', toolName: 'act', data: { status: 'ok', post_observation: { snapshot_id: 'snap_short_3', elements_text: shortSummary } } }),
-      makeDesktopMsg({ callId: 'a4', toolName: 'act', data: { status: 'ok', post_observation: { snapshot_id: 'snap_short_4', elements_text: shortSummary } } }),
-    ])
-    expect(JSON.parse((mixed[0]!.content[0] as { text: string }).text).data.elements_text).toBe(s1)
-    expect(JSON.parse((mixed[1]!.content[0] as { text: string }).text).data.elements_text).toBe(s2)
-  })
-
-  it('folds run_tool_script desktop screenshots selectively without touching workspace read images', () => {
-    const picture = { type: 'image' as const, source: { type: 'base64' as const, mediaType: 'image/png', data: 'iVBORw0KGgo=' } }
-    const messages: readonly HarnessModelMessage[] = [
-      { role: 'assistant', content: [], toolCalls: [{ id: 'read-script-1', name: 'run_tool_script', arguments: { code: 'return await tools.hbs.view_image({ path: "diagram.png" })' }, argumentsJson: '{}' }] },
-      { role: 'tool', toolResult: { callId: 'read-script-1', toolName: 'run_tool_script', status: 'completed', isError: false }, content: [{ type: 'text', text: '{"value":"diagram"}' }, picture] },
-      ...[1, 2, 3].flatMap((n): HarnessModelMessage[] => [
-        { role: 'assistant', content: [], toolCalls: [{ id: `cu-script-${n}`, name: 'run_tool_script', arguments: { code: `return await tools.hbs.inspect_visual({ snapshot_id: "snap_${n}" })` }, argumentsJson: '{}' }] },
-        { role: 'tool', toolResult: { callId: `cu-script-${n}`, toolName: 'run_tool_script', status: 'completed', isError: false }, content: [{ type: 'text', text: `{"value":"crop_${n}"}` }, picture] },
-      ]),
-    ]
-    const pruned = pruneHistoricalComputerUseObservations(messages)
-    expect(pruned[1]!.content.some((p) => p.type === 'image')).toBe(true)
-    expect(pruned[3]!.content.some((p) => p.type === 'image')).toBe(false)
-    expect(pruned[5]!.content.some((p) => p.type === 'image')).toBe(true)
-    expect(pruned[7]!.content.some((p) => p.type === 'image')).toBe(true)
-
-    const mixed = projectCompactionSourceMessages([1, 2, 3].map((index) => ({
-      id: String(index), createdAt: index, role: 'tool',
-      toolResult: { callId: String(index), toolName: 'run_tool_script', status: 'completed', isError: false },
-      content: [picture, picture], metadata: { [HARNESS_TOOL_SIZED_IMAGE_INDICES]: [0] },
-    })), DEFAULT_HARNESS_CONFIG)
-    const prunedMixed = pruneHistoricalComputerUseObservations(mixed)
-    expect(prunedMixed[0]?.content).toEqual([picture])
-    expect(prunedMixed.slice(1)).toEqual(mixed.slice(1))
-  })
-
-  it('preserves prefix across steps/turns below watermark, defers during steering, and shares watermark across wrappers/compaction/forks', async () => {
-    const captured: Array<Readonly<HarnessModelRequest>> = []
-    const released: Array<[string, string]> = []
-    let nextEvents: Array<{ type: string; [key: string]: unknown }> = []
-    const baseModel: HarnessModel = {
-      releaseTurn(s, t) { released.push([s, t]) },
-      async *stream(req) {
-        captured.push(req)
-        for (const ev of nextEvents) yield ev as never
-        yield { type: 'text_delta', delta: 'ok' }
+  it.each([true, false])('keeps the warm desktop prefix until budget pressure and summarizes the intact observations (screenshots: %s)', async withImage => {
+    const sessionId = 'desktop-pressure'
+    const storage = createInMemoryHarnessStorage()
+    const requests: HarnessModelRequest[] = []
+    const summary = vi.fn(async (_request: { messages: readonly HarnessModelMessage[] }) => ({ summary: [{ type: 'text' as const, text: 'summary' }] }))
+    const estimator = createHbsHarnessCorePlanningInputTokenEstimator({ provider: 'openai', model: 'gpt-6.1-terra' })
+    const runtime = () => createHarnessCore({
+      storage, planningInputTokenEstimator: estimator,
+      config: { context: { retainRecentTokens: 1000 } },
+      compactor: { compact: summary },
+      tools: [{
+        name: 'observe', description: 'Inspect', inputSchema: { type: 'object', properties: {} },
+        async execute() {
+          const id = String(requests.length)
+          const content = makeDesktopMsg({ callId: id, toolName: 'observe', withImage,
+            data: { snapshot_id: id, elements_text: buildLongElements(id) } }).content
+          return { status: 'completed', content }
+        },
+      }],
+      model: {
+        async *stream(request) {
+          requests.push(request)
+          if (requests.length <= 12) {
+            yield { type: 'tool_call', call: { id: 'obs-' + requests.length, name: 'observe', arguments: {}, argumentsJson: '{}' } }
+            yield { type: 'done', finishReason: 'tool_calls' }
+          } else {
+            yield { type: 'text_delta', delta: 'done' }
+            yield { type: 'done', finishReason: 'stop' }
+          }
+        },
       },
-    }
-    const obs = (prefix: string, n: number) => makeDesktopMsg({
-      callId: `${prefix}-${n}`, toolName: 'observe',
-      data: { snapshot_id: `${prefix}_${n}`, elements_text: buildLongElements(`${prefix}_${n}`, 12) }, withImage: true,
     })
-
-    // Cross-turn watermark batching (cold start with 3 -> fold snap_1, keep 2..6 append-only -> fold at 7)
-    const turn1 = withPrunedHistoricalComputerUseObservations(baseModel, baseModel)
-    const step1 = [obs('s', 1), obs('s', 2), obs('s', 3)]
-    await streamOnce(turn1, 's1', 'turn-1', step1.map((m) => structuredClone(m)))
-    const step2 = [...step1, obs('s', 4)]
-    await streamOnce(turn1, 's1', 'turn-1', step2.map((m) => structuredClone(m)))
-    expect(captured[1]!.messages.slice(0, 3)).toEqual(captured[0]!.messages)
-    turn1.releaseTurn?.('s1', 'turn-1')
-    expect(released).toEqual([['s1', 'turn-1']])
-
-    const turn2 = withPrunedHistoricalComputerUseObservations(baseModel, baseModel)
-    const t2Base = [...step2, { role: 'user' as const, content: [{ type: 'text' as const, text: '继续' }] }]
-    await streamOnce(turn2, 's1', 'turn-2', t2Base.map((m) => structuredClone(m)))
-    expect(captured[2]!.messages.slice(0, 4)).toEqual(captured[1]!.messages)
-    const t2With6 = [...t2Base, obs('s', 5), obs('s', 6)]
-    await streamOnce(turn2, 's1', 'turn-2', t2With6.map((m) => structuredClone(m)))
-    expect(captured[3]!.messages.slice(0, 5)).toEqual(captured[2]!.messages)
-    await streamOnce(turn2, 's1', 'turn-2', [...t2With6, obs('s', 7)].map((m) => structuredClone(m)))
-    for (const idx of [0, 1, 2, 3, 5]) expect(captured[4]!.messages[idx]!.content.some((p) => p.type === 'image')).toBe(false)
-    expect(captured[4]!.messages[6]!.content.some((p) => p.type === 'image')).toBe(true)
-    expect(captured[4]!.messages[7]!.content.some((p) => p.type === 'image')).toBe(true)
-
-    // Deferring fold while steering is pending reconciliation
-    const steerWrapped = withPrunedHistoricalComputerUseObservations(baseModel)
-    const steerHist: HarnessModelMessage[] = [{ role: 'user', content: [{ type: 'text', text: 'Start' }] }]
-    await streamOnce(steerWrapped, 's-steer', 't-0', [...steerHist])
-    for (let n = 1; n <= 5; n += 1) {
-      steerHist.push(obs('f', n))
-      nextEvents = n === 5
-        ? [{ type: 'steering', status: 'accepted', inputs: [{ id: 'st-1', message: [{ type: 'text', text: 'Wait' }] }] }, { type: 'done', finishReason: 'tool_calls', nextAction: 'provider_continuation' }]
-        : [{ type: 'done', finishReason: 'tool_calls' }]
-      await streamOnce(steerWrapped, 's-steer', 't-0', [...steerHist])
+    async function run(trigger: number) {
+      const core = runtime()
+      let last
+      for await (const event of core.runTurn({ sessionId, message: [{ type: 'text', text: 'continue' }],
+        inputCapacityTokens: 250_000, autoCompactTriggerTokens: trigger })) last = event
+      expect(last?.type).toBe('turn_completed')
+      return (await core.getSession(sessionId))!
     }
-    steerHist.push(obs('f', 6))
-    nextEvents = [{ type: 'steering', status: 'applied', inputs: [{ id: 'st-1', message: [{ type: 'text', text: 'Wait' }] }] }, { type: 'done', finishReason: 'tool_calls' }]
-    await streamOnce(steerWrapped, 's-steer', 't-0', [...steerHist])
-    expect(captured.at(-1)!.messages.filter((m) => m.content.some((p) => p.type === 'image'))).toHaveLength(6)
-    steerHist.push(obs('f', 7))
-    nextEvents = [{ type: 'done', finishReason: 'stop' }]
-    await streamOnce(steerWrapped, 's-steer', 't-0', [...steerHist])
-    expect(captured.at(-1)!.messages.filter((m) => m.content.some((p) => p.type === 'image'))).toHaveLength(2)
-
-    // Shared stateOwner + readOnly compaction + forked child fallbackSessionId
-    const sharedOwner = {}
-    const answerSink: Array<Readonly<HarnessModelRequest>> = []
-    const summarySink: Array<Readonly<HarnessModelRequest>> = []
-    const makeSink = (sink: Array<Readonly<HarnessModelRequest>>): HarnessModel => Object.freeze({
-      async *stream(req: HarnessModelRequest): AsyncGenerator<HarnessModelEvent> { sink.push(req); yield { type: 'text_delta', delta: 'ok' }; yield { type: 'done', finishReason: 'stop' } },
+    const initial = await run(200_000)
+    expect(requests).toHaveLength(13)
+    for (let n = 1; n < requests.length; n++) {
+      const previous = requests[n - 1]!.messages
+      expect(requests[n]!.messages.slice(0, previous.length)).toEqual(previous)
+    }
+    const original = requests.at(-1)!.messages
+    expect(original.filter(m => m.role === 'tool')).toHaveLength(12)
+    expect(initial.metadata?.compactedToolPartsV1).toBeUndefined()
+    const estimate = (messages: readonly HarnessModelMessage[]) => estimator.estimateInputTokens({
+      messages, context: [], tools: [], accounting: DEFAULT_HARNESS_CONFIG.context,
     })
-    const parentHist: HarnessModelMessage[] = [{ role: 'user', content: [{ type: 'text', text: 'Run' }] }]
-    const m1 = withPrunedHistoricalComputerUseObservations(makeSink(answerSink), sharedOwner, { ownerIdentity: 'route-a' })
-    for (let step = 0; step <= 4; step += 1) {
-      if (step > 0) parentHist.push(obs('sh', step))
-      await streamOnce(m1, 'parent-cu', 'turn-1', [...parentHist])
-    }
-    expect(answerSink.at(-1)!.messages.filter((m) => m.content.some((p) => p.type === 'image'))).toHaveLength(4)
-
-    const summary = withPrunedHistoricalComputerUseObservations(makeSink(summarySink), sharedOwner, { ownerIdentity: 'route-a', readOnly: true })
-    await streamOnce(summary, 'parent-cu', 'compaction-1', parentHist.slice(0, 4))
-    expect(summarySink[0]!.messages.filter((m) => m.content.some((p) => p.type === 'image'))).toHaveLength(3)
-
-    const m2 = withPrunedHistoricalComputerUseObservations(makeSink(answerSink), sharedOwner, { ownerIdentity: 'route-a' })
-    await streamOnce(m2, 'parent-cu', 'turn-2', [...parentHist, { role: 'user', content: [{ type: 'text', text: 'Continue' }] }])
-    expect(answerSink.at(-1)!.messages.slice(0, parentHist.length)).toEqual(answerSink.at(-2)!.messages)
-
-    const fork = withPrunedHistoricalComputerUseObservations(makeSink(answerSink), sharedOwner, { ownerIdentity: 'route-a', fallbackSessionId: 'parent-cu' })
-    await streamOnce(fork, 'child-cu-fork', 'child-turn-1', [...parentHist, { role: 'user', content: [{ type: 'text', text: 'Subagent' }] }])
-    expect(answerSink.at(-1)!.messages.slice(0, parentHist.length)).toEqual(answerSink.at(-2)!.messages.slice(0, parentHist.length))
+    const trigger = Math.floor(estimate(original) * 0.6)
+    const reduced = await run(trigger)
+    expect(summary).toHaveBeenCalledOnce()
+    expect(reduced.messages.slice(0, initial.messages.length)).toEqual(initial.messages)
+    expect(reduced.metadata?.compactedToolPartsV1).toBeUndefined()
+    const after = requests.at(-1)!.messages
+    expect(estimate(after)).toBeLessThan(trigger)
+    const summarized = summary.mock.calls[0]![0].messages.filter(m => m.role === 'tool')
+    expect(summarized.length).toBeGreaterThan(0)
+    expect([...summarized, ...after.filter(m => m.role === 'tool')]).toEqual(original.filter(m => m.role === 'tool'))
+    await run(200_000)
+    expect(requests.at(-1)!.messages.slice(0, after.length)).toEqual(after)
   })
 })
 
@@ -1091,18 +1495,31 @@ describe('computer-use program data and delegation', () => {
 
 describe('vision-budget-adapter', () => {
   it.each([
-    ['anthropic', 'claude-opus-4-6-20260501', { max_long_edge: 1_568, grid_multiple: 28, detail_hint: 'auto' }, 'sent_image_px'],
+    ['anthropic', 'claude-opus-4-6-20260501', { max_long_edge: 1_568, grid_multiple: 28, max_patches: 1568, detail_hint: 'auto' }, 'sent_image_px'],
+    ['anthropic', 'claude-sonnet-4-20250514', { max_long_edge: 1568, grid_multiple: 28, max_patches: 1568, detail_hint: 'auto' }, 'sent_image_px'],
+    ['anthropic', 'claude-opus-4-7', { max_long_edge: 1568, grid_multiple: 28, detail_hint: 'auto' }, 'sent_image_px'],
+    ['google-vertex', 'publishers/anthropic/models/claude-sonnet-5-6@default', { max_long_edge: 1568, grid_multiple: 28, detail_hint: 'auto' }, 'sent_image_px'],
     ['google', 'models/gemini-4-carbon', { max_long_edge: 1_920, detail_hint: 'original' }, 'normalized_1000'],
     ['google-vertex', 'google/gemini-4-hydrogen', { max_long_edge: 1_920, detail_hint: 'original' }, 'normalized_1000'],
-    ['google-vertex', 'anthropic/claude-sonnet-4-6@default', { max_long_edge: 1_568, grid_multiple: 28, detail_hint: 'auto' }, 'sent_image_px'],
-    ['google-vertex', 'publishers/anthropic/models/claude-opus-4-6@20260205', { max_long_edge: 1_568, grid_multiple: 28, detail_hint: 'auto' }, 'sent_image_px'],
-    ['openai', 'gpt-6.2-sol', { max_long_edge: 2_048, grid_multiple: 32, detail_hint: 'original' }, 'normalized_1000'],
-    ['openai', 'gpt-6-mini', { max_long_edge: 2_048, grid_multiple: 32, detail_hint: 'original' }, 'normalized_1000'],
-    ['openai-codex', 'openai-codex/gpt-6.2-sol', { max_long_edge: 1_600, grid_multiple: 32, detail_hint: 'auto' }, 'normalized_1000'],
+    ['google-vertex', 'anthropic/claude-sonnet-4-6@default', { max_long_edge: 1_568, grid_multiple: 28, max_patches: 1568, detail_hint: 'auto' }, 'sent_image_px'],
+    ['google-vertex', 'publishers/anthropic/models/claude-opus-4-6@20260205', { max_long_edge: 1_568, grid_multiple: 28, max_patches: 1568, detail_hint: 'auto' }, 'sent_image_px'],
+    ['openai', 'gpt-5.5', { max_long_edge: 1_600, grid_multiple: 32, detail_hint: 'high' }, 'normalized_1000'],
+    ['openai-codex', 'openai-codex/gpt-5.3-codex', { max_long_edge: 1_600, grid_multiple: 32, detail_hint: 'auto' }, 'normalized_1000'],
+    ['custom-compatible', 'gpt-6.2-sol', { max_long_edge: 2_048, grid_multiple: 32, detail_hint: 'original' }, 'normalized_1000'],
     ['zhipuai', 'glm-4.6v', { max_long_edge: 1_344, grid_multiple: 28, detail_hint: 'high' }, 'normalized_1000'],
     ['custom-compatible', 'qwen-vl-max', { max_long_edge: 1_280, detail_hint: 'high' }, 'normalized_1000'],
   ] as const)('resolves vision budget for %s / %s', (provider, model, targetSizing, preferredCoordinateMode) => {
     expect(resolveComputerUseVisionBudget({ provider, model })).toEqual({ targetSizing, preferredCoordinateMode })
+  })
+
+  it.each([
+    ['openai', 'gpt-6.2-sol'], ['openai', 'gpt-6-mini'], ['openai-codex', 'openai-codex/gpt-6.2-sol'],
+    ['openai', 'api_openai::gpt-6.1-terra'],
+  ])('uses client resizing and original detail for %s / %s', (provider, model) => {
+    expect(resolveComputerUseVisionBudget({ provider, model })).toEqual({
+      targetSizing: { max_long_edge: 1600, grid_multiple: 32, detail_hint: 'original' },
+      preferredCoordinateMode: 'normalized_1000',
+    })
   })
 
   it('projects pixel/crop coordinates, rewrites element bboxes without touching untrusted UI text, and resolves preferVisual anchors', () => {
@@ -1138,5 +1555,79 @@ describe('vision-budget-adapter', () => {
     expect(store.getSnapshot('session-1')?.snapshotId).toBe('s5_inline')
     expect(store.getSnapshot('session-1', undefined, { preferVisual: true, windowId: 'hwnd:0x300' })?.snapshotId).toBe('s4')
     expect(store.getSnapshot('session-1', 's5_inline', { preferVisual: true, windowId: 'hwnd:0x300' })?.snapshotId).toBe('s5_inline')
+  })
+
+  it('tracks persistent Windows elevation across session revocations and routes tool calls to the elevated sidecar until explicitly revoked', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    vi.spyOn(computerUsePlugin, 'isComputerUsePlatformSupported').mockReturnValue(true)
+    vi.spyOn(computerUsePlugin, 'isComputerUsePluginReady').mockReturnValue(true)
+
+    const standardClient = new ComputerUseSidecarClient()
+    const elevatedClient = new ComputerUseSidecarClient()
+    const standardCall = vi.spyOn(standardClient, 'callTool').mockResolvedValue({
+      content: [{ type: 'text', text: '{"status":"ok","windows":[]}' }],
+      isError: false,
+    })
+    const elevatedCall = vi.spyOn(elevatedClient, 'callTool').mockResolvedValue({
+      content: [{ type: 'text', text: '{"status":"ok","windows":[]}' }],
+      isError: false,
+    })
+
+    const service = new ComputerUseService({
+      sidecarClient: standardClient,
+      elevatedSidecarClient: elevatedClient,
+    })
+    const identity: DesktopControllerIdentity = {
+      sessionId: 'sess-persistent',
+      rootSessionId: 'sess-persistent',
+      turnId: 'turn-1',
+      callId: 'call-1',
+      actor: 'main-agent',
+      label: '主对话',
+    }
+
+    try {
+      expect(service.getState().elevated).toBe(false)
+      expect(service.getState().elevationPersistent).toBe(false)
+
+      const granted = await service.requestElevation({ scope: 'persistent' })
+      expect(granted.snapshot.elevated).toBe(true)
+      expect(granted.snapshot.elevationPersistent).toBe(true)
+      expect(service.isElevationGranted('other-session')).toBe(true)
+
+      await service.revokeElevation('sess-persistent')
+      expect(service.isElevationGranted('sess-persistent')).toBe(true)
+      expect(service.getState().elevationPersistent).toBe(true)
+
+      elevatedCall.mockClear()
+      standardCall.mockClear()
+      const res = await service.executeTool({
+        toolName: 'window_manage',
+        args: { op: 'list' },
+        identity,
+      })
+      expect(res.ok).toBe(true)
+      expect(elevatedCall).toHaveBeenCalledTimes(1)
+      expect(standardCall).not.toHaveBeenCalled()
+
+      const revoked = await service.revokeElevation()
+      expect(revoked.snapshot.elevated).toBe(false)
+      expect(revoked.snapshot.elevationPersistent).toBe(false)
+      expect(service.isElevationGranted('sess-persistent')).toBe(false)
+
+      elevatedCall.mockClear()
+      standardCall.mockClear()
+      const afterRevoke = await service.executeTool({
+        toolName: 'window_manage',
+        args: { op: 'list' },
+        identity,
+      })
+      expect(afterRevoke.ok).toBe(true)
+      expect(standardCall).toHaveBeenCalledTimes(1)
+      expect(elevatedCall).not.toHaveBeenCalled()
+    } finally {
+      await service.shutdown()
+      vi.restoreAllMocks()
+    }
   })
 })

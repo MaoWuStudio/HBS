@@ -1,6 +1,6 @@
 {
   "name": "act",
-  "description": "Execute one UI action or a deterministic batch[] against an observed desktop window (prefers background UIA via target_ref/target and verifies state changes via auto_observe=\"diff\").",
+  "description": "Use snapshot_id and target_ref for existing controls. Combine predictable steps in batch[] for one feedback snapshot. Use live target for new controls. Check delivery and post_observation before continuing.",
   "parameters": {
     "type": "object",
     "additionalProperties": false,
@@ -9,7 +9,22 @@
       "window_id": { "type": "string", "description": "Window handle from window_manage." },
       "snapshot_id": { "type": "string", "description": "Snapshot ID anchoring target_ref/point." },
       "crop_id": { "type": "string", "description": "Use the crop_id from inspect_visual or post_visual for points measured in that crop." },
-      "action": { "type": "string", "enum": ["click", "double_click", "right_click", "set_value", "type_text", "check", "uncheck", "scroll", "hover", "drag", "hotkey"], "description": "Single-step action (omit when using batch)." },
+      "action": { "type": "string", "enum": ["click", "double_click", "right_click", "set_value", "type_text", "check", "uncheck", "scroll", "hover", "drag", "move_relative", "hotkey", "annotate", "clear_annotations"], "description": "Single-step action (omit when using batch)." },
+      "style": { "type": "string", "enum": ["arrow", "box", "circle"] },
+      "label": { "type": "string" },
+      "ttl_ms": { "type": "integer", "minimum": 1, "description": "Annotation lifetime, default 8000." },
+      "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+      "annotations": {
+        "type": "array", "description": "With annotate, draw click-through guidance without input. Each entry uses target_ref, point or region.",
+        "items": { "type": "object", "additionalProperties": false, "properties": {
+          "style": { "type": "string", "enum": ["arrow", "box", "circle"] },
+          "label": { "type": "string" },
+          "target_ref": { "type": "string" },
+          "crop_id": { "type": "string" },
+          "point": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+          "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 }
+        } }
+      },
       "target_ref": { "type": "string", "description": "Element ref \"@<snapshot_id>:<seq>\" or \"@<seq>\" (preferred over point)." },
       "target": {
         "type": "object",
@@ -22,7 +37,9 @@
           "index": { "type": "integer", "minimum": 0 }
         }
       },
-      "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000 },
+      "hold_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Windows physical click or hotkey dwell in ms (default 40)." },
+      "relative_delta": { "type": "array", "items": { "type": "integer", "minimum": -32767, "maximum": 32767 }, "minItems": 2, "maxItems": 2, "description": "Windows move_relative signed delta [dx,dy], not both zero." },
+      "wait_ms": { "type": "integer", "description": "Delay before input. Omit for single clicks, keys and the first batch step. Only delay later steps for a menu or transition. Post-action capture waits separately.", "minimum": 0, "maximum": 5000 },
       "point": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "[x, y] coordinate." },
       "to_point": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "Drag destination [x, y]." },
       "to_ref": { "type": "string", "description": "Drag destination ref." },
@@ -31,9 +48,10 @@
       "modifiers": { "type": "array", "items": { "type": "string" } },
       "scroll_delta": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2, "description": "Wheel ticks [dx, dy] (negative dy = down)." },
       "submit": { "type": "boolean", "description": "Press Enter after text input." },
-      "keep_foreground": { "type": "boolean" },
-      "auto_observe": { "type": "string", "enum": ["diff", "skeleton", "none"], "description": "Post-action semantic UIA observation (default \"diff\"); keep enabled to verify checked/selected/text changes without screenshots." },
-      "post_visual_region": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 1000 }, "minItems": 4, "maxItems": 4, "description": "For visual feedback after a successful action or batch, request one fresh crop [left, top, right, bottom] in normalized_1000 of the whole window. Keep auto_observe enabled. Returns post_visual with crop_id and an image. Omit for semantic controls." },
+      "keep_foreground": { "type": "boolean", "description": "Omit for continuous foreground control until the turn ends. True leaves the target active. False requests restoration after this act when safe." },
+      "auto_observe": { "type": "string", "enum": ["diff", "skeleton", "none"], "description": "Default diff with local feedback for verified single check, uncheck or set_value by ref. Request diff explicitly for window-wide changes or skeleton for a fresh list." },
+      "post_observe_ref": { "type": "string", "description": "Windows UIA control or container ref whose state matters after the action. A returned scope_ref limits the snapshot to that subtree. Omit for navigation or unknown changes." },
+      "post_visual_region": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 1000 }, "minItems": 4, "maxItems": 4, "description": "For visual feedback after a successful action or batch, request one fresh crop [left, top, right, bottom] in normalized_1000 of the whole window. Returns post_visual with crop_id and an image. Omit for semantic controls." },
       "batch": {
         "type": "array",
         "description": "Ordered steps within the same window/snapshot; stops on error or popup change.",
@@ -42,7 +60,7 @@
           "additionalProperties": false,
           "required": ["action"],
           "properties": {
-            "action": { "type": "string", "enum": ["click", "double_click", "right_click", "set_value", "type_text", "check", "uncheck", "scroll", "hover", "drag", "hotkey"] },
+            "action": { "type": "string", "enum": ["click", "double_click", "right_click", "set_value", "type_text", "check", "uncheck", "scroll", "hover", "drag", "move_relative", "hotkey", "mouse_down", "mouse_up"], "description": "For a shared monitor, pair mouse_down and mouse_up inside this batch to avoid leaving a button pressed." },
             "target_ref": { "type": "string" },
             "target": {
               "type": "object",
@@ -54,7 +72,9 @@
                 "index": { "type": "integer", "minimum": 0 }
               }
             },
-            "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000 },
+            "hold_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Windows physical click or hotkey dwell in ms (default 40)." },
+            "relative_delta": { "type": "array", "items": { "type": "integer", "minimum": -32767, "maximum": 32767 }, "minItems": 2, "maxItems": 2, "description": "Windows move_relative signed delta [dx,dy], not both zero." },
+            "wait_ms": { "type": "integer", "description": "Delay before input. Omit for single clicks, keys and the first batch step. Only delay later steps for a menu or transition. Post-action capture waits separately.", "minimum": 0, "maximum": 5000 },
             "point": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
             "to_point": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
             "to_ref": { "type": "string" },

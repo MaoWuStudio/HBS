@@ -545,7 +545,7 @@ function extractModalitySubVersionTuple(id: string): readonly [number, number] {
   if (wan) return parseVersionTuple(wan[1], wan[2])
   const gptImage = /^gpt-image-(\d+)(?:\.(\d+))?(?:[-_]|$)/u.exec(lower)
   if (gptImage) return parseVersionTuple(gptImage[1], gptImage[2])
-  const gptRealtime = /^gpt-realtime-(\d+)(?:\.(\d+))?(?:[-_]|$)/u.exec(lower)
+  const gptRealtime = /^gpt-(?:realtime|live)-(\d+)(?:\.(\d+))?(?:[-_]|$)/u.exec(lower)
   if (gptRealtime) return parseVersionTuple(gptRealtime[1], gptRealtime[2])
   const gptTranscribe = /^gpt-transcribe(?:-(\d+)(?:\.(\d+))?)?(?:[-_]|$)/u.exec(lower)
   if (gptTranscribe) {
@@ -701,17 +701,18 @@ function classifyModalityModelFamily(model: ModelCatalogGroupable): FamilyDescri
   }
 
   // OpenAI dedicated voice (Realtime / Transcribe / Whisper / TTS)
-  const gptRealtime = /^gpt-realtime-(\d+)(?:\.(\d+))?(?:[-_]|$)/u.exec(lower)
+  const gptRealtime = /^gpt-(?:realtime|live)-(\d+)(?:\.(\d+))?(?:[-_]|$)/u.exec(lower)
   if (gptRealtime) {
     const version = gptRealtime[2] ? `${gptRealtime[1]}.${gptRealtime[2]}` : gptRealtime[1]!
     return {
-      key: `family:gpt-realtime-${version}`,
+      key: `family:gpt-${lower.startsWith('gpt-live-') ? 'live' : 'realtime'}-${version}`,
       kind: 'family',
-      familyName: `GPT Realtime ${version}`,
+      familyName: `GPT ${lower.startsWith('gpt-live-') ? 'Live' : 'Realtime'} ${version}`,
       tierOrder: 0,
       versionTuple: parseVersionTuple(gptRealtime[1], gptRealtime[2]),
     }
   }
+  if (/^gpt-live-/u.test(lower)) return { key: 'family:gpt-live', kind: 'family', familyName: 'GPT Live', tierOrder: 0, versionTuple: [0, 0] }
   if (/^gpt-4o(?:[-_]mini)?-realtime(?:[-_]|$)/u.test(lower)) {
     return {
       key: 'family:gpt-4o-realtime',

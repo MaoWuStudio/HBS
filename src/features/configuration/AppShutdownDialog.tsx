@@ -58,7 +58,7 @@ function ShutdownDecision({ snapshot, updates }: { snapshot: AppShutdownSnapshot
   const chooseText = update ? text('选择更新时间') : text('选择退出时间')
   const title = phase === 'saving' ? text('正在保存草稿')
     : phase === 'preparing' ? (update ? text('正在准备重启') : text('正在准备退出'))
-      : checking ? (downloading ? text('正在下载更新') : text('正在连接发布源检查新版本…'))
+      : checking ? (updates.state?.preparing ? text('正在准备更新…') : downloading ? text('正在下载更新') : text('正在连接发布源检查新版本…'))
         : failed ? (update ? text('更新已暂停') : text('退出已暂停'))
           : update ? text('更新并重启鸿宝书？') : text('退出鸿宝书？')
 
@@ -69,7 +69,7 @@ function ShutdownDecision({ snapshot, updates }: { snapshot: AppShutdownSnapshot
       <div className="hbs-shutdown-message" id={id + '-message'}>
         {phase === 'confirm' && <span data-caution={split && now || undefined}>{taskSummary(snapshot, now, text)}</span>}
         {phase === 'confirm' && updateReady && version && <div>{text('{{version}} 已就绪', { version })}</div>}
-        {checking && downloading && version && <span>{text('正在下载 {{version}} · {{percent}}%', {
+        {checking && downloading && !updates.state?.preparing && version && <span>{text('正在下载 {{version}} · {{percent}}%', {
           version, percent: String(updates.state?.progress?.percent ?? 0),
         })}</span>}
         {failed && <span className="hbs-shutdown-error">{snapshot.error || (draftFailed ? text('草稿未能保存') : text('操作未完成'))}</span>}

@@ -12,7 +12,7 @@ import { beginUsageOperation, type UsageContext } from '../persistence/agent-usa
 import { researchConfig } from './research-config'
 import { loadConfig } from '../config/config-store'
 import { emailConnection } from '../connections/account-oauth'
-import { readStoredGithubAccount, readGithubWorkToken, readStoredEmailAccount, readEmailWorkPassword } from './secretary-work-accounts'
+import { readStoredGithubAccount, readGithubWorkToken, readStoredEmailAccounts, readEmailWorkPassword } from './secretary-work-accounts'
 import { auxiliaryPlan } from '../providers/auxiliary-models'
 import { AuxiliaryError, runAuxiliaryInference } from '../chat/selection-ai/auxiliary-inference'
 import { observeAuxiliaryRun, recheckAuxiliaryRuns } from '../config/auxiliary-routing-settings'
@@ -90,10 +90,14 @@ function sourceIdentity(store: SecretaryStore, source: string) {
     const account = readStoredGithubAccount(store.db)
     hash.update(JSON.stringify([account.enabled, account.apiBaseUrl, account.repos, readGithubWorkToken(account.apiBaseUrl)]))
   } else {
-    const account = readStoredEmailAccount(store.db)
-    const binding = account.authType === 'oauth2' ? emailConnection(account.emailAddress) : undefined
-    hash.update(JSON.stringify([account.enabled, account.emailAddress, account.imapHost, account.authType, binding?.id,
-      binding?.capabilities, account.authType === 'oauth2' ? undefined : readEmailWorkPassword()]))
+    const accounts = readStoredEmailAccounts(store.db)
+    hash.update(JSON.stringify(accounts.map((account) => {
+      const binding = account.authType === 'oauth2' ? emailConnection(account.emailAddress, account.id) : undefined
+      return [
+        account.id, account.enabled, account.emailAddress, account.imapHost, account.authType, account.decisionMode,
+        binding?.id, binding?.capabilities, account.authType === 'oauth2' ? undefined : readEmailWorkPassword(account.id),
+      ]
+    })))
   }
   return hash.digest('hex')
 }

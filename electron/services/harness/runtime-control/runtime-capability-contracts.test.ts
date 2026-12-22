@@ -1005,19 +1005,29 @@ describe('tool action surface contract', () => {
     expect(buildToolActionSurfaceSummary({ compiledSurface, secretary: true, nativeToolNames: ['schedule'] }).text).not.toContain('catalog')
   })
 
-  it('keeps plugin-specific instructions with the deferred definition and includes them for a direct tool', () => {
+  it('keeps plugin, settings and publish_ui instructions on their own tool definitions instead of duplicating them into the surface summary', async () => {
     const compiledSurface = { allowedTools: ['file_read'], visibleToolNames: ['file_read'], executableToolNames: ['file_read'], toolsSourceEnabled: true }
     const programmatic = buildToolActionSurfaceSummary({
       compiledSurface, nativeToolNames: ['read'], programmaticToolNames: ['manage_plugins'],
     })
     expect(programmatic.text).not.toContain('search_marketplace')
-    const direct = buildToolActionSurfaceSummary({ compiledSurface, nativeToolNames: ['manage_plugins'] })
-    expect(direct.text).toContain('search_marketplace')
-    expect(direct.text).toContain('<plugin-card catalog-id="<id>"></plugin-card>')
+    const direct = buildToolActionSurfaceSummary({
+      compiledSurface, nativeToolNames: ['manage_plugins', 'update_settings', 'publish_ui'],
+    })
+    for (const duplicated of ['search_marketplace', '<plugin-card', 'generate_language_pack', 'hbs-generative-ui', 'appearance.colors']) {
+      expect(direct.text).not.toContain(duplicated)
+    }
 
-    const absent = buildToolActionSurfaceSummary({ compiledSurface, nativeToolNames: ['read', 'update_settings'] })
-    expect(absent.text).not.toContain('search_marketplace')
-    expect(absent.text).not.toContain('<plugin-card')
+    const [{ MANAGE_PLUGINS_DESCRIPTION }, { PUBLISH_UI_MODEL_DESCRIPTION }, { settingsToolDescription }] = await Promise.all([
+      import('@shared/contracts/pluginManagement'),
+      import('@shared/chat/chatUiArtifactDelivery'),
+      import('@shared/settings/settingsToolDefinition'),
+    ])
+    expect(MANAGE_PLUGINS_DESCRIPTION).toContain('search_marketplace')
+    expect(MANAGE_PLUGINS_DESCRIPTION).toContain('<plugin-card catalog-id="<id>"></plugin-card>')
+    expect(MANAGE_PLUGINS_DESCRIPTION).toContain('needsAuthServerId')
+    expect(PUBLISH_UI_MODEL_DESCRIPTION).toContain('hbs-generative-ui')
+    expect(settingsToolDescription()).toContain('appearance.colors.*')
   })
 
   it('renders the same capability set identically regardless of discovery order', () => {

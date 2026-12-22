@@ -54,11 +54,26 @@ export function resolveMediaReadRoute(input: Readonly<{
     && supportsGoogleMediaRead(input.model ?? '', input.provider?.trim().toLowerCase() === GOOGLE_VERTEX_PROVIDER_ID)) return 'google'
 }
 
-export function createMediaReadParameters(route?: MediaReadRoute) {
+/** Discard sharing, playlist and timestamp parameters. Only slice arguments control sampling. */
+export function canonicalYoutubeUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !/^https:\/\/(?:www\.youtube\.com|m\.youtube\.com|youtube\.com|youtu\.be)\//iu.test(value)
+    || /[\\#\s]/u.test(value)) return
+  let url: URL
+  try { url = new URL(value) } catch { return }
+  if (url.username || url.password || url.port || url.pathname !== value.slice(url.origin.length).split('?')[0]) return
+  const ids = url.searchParams.getAll('v')
+  const id = url.hostname === 'youtu.be' ? /^\/([^/]+)\/?$/u.exec(url.pathname)?.[1]
+    : url.pathname === '/watch' ? (ids.length === 1 ? ids[0] : undefined)
+      : /^\/shorts\/([^/]+)\/?$/u.exec(url.pathname)?.[1]
+  if (id && /^[A-Za-z0-9_-]{11}$/u.test(id)) return 'https://www.youtube.com/watch?v=' + id
+}
+
+export function createMediaReadParameters(route?: MediaReadRoute, youtube = route === 'google') {
   return {
     type: 'object',
     properties: {
-      path: { type: 'string', minLength: 1, description: 'Workspace path or current-session hongbaoshu://attachment/<id>.' },
+      path: { type: 'string', minLength: 1, description: 'Workspace path or current-session hongbaoshu://attachment/<id>.'
+        + (youtube ? ' Official Gemini also accepts public YouTube HTTPS video URLs (watch, shorts, youtu.be) without downloading.' : '') },
       start_sec: { type: 'number', minimum: 0, description: 'Inclusive start in source seconds. Defaults to the beginning.' },
       end_sec: { type: 'number', minimum: 0, description: 'Exclusive end in source seconds. Defaults to the end.' },
       tracks: { type: 'array', minItems: 1, items: { type: 'string', enum: ['video', 'audio'] }, description: 'Omit for all available tracks.' },

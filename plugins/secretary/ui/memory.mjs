@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { button, el, hub, newId, t, showError, showNotice } from './view.mjs';
+import { button, el, hub, icon, newId, t, showError, showNotice } from './view.mjs';
 
 const request = input => hub('memory', input);
 const title = () => t('记忆与共享', 'Memory and sharing');
@@ -30,12 +30,13 @@ export async function openMemory(dialog, refresh, initial = 'chief') {
       await reload();
     };
     const policy = state.policy;
+    const summaryCard = el('section', null, 'hub-summary-card');
     if (policy) {
       const labels = {
         mixed: t('私有和已共享', 'Private and shared'), private: t('仅私有', 'Private only'),
         shared: t('仅共享', 'Shared only'), off: t('关闭长期记忆', 'Long-term memory off'),
       };
-      action(t('使用范围与资料', 'Memory and profile') + ' · ' + labels[policy.mode], () => {
+      const policyBtn = button('', () => {
         const form = dialog(selected.name);
         const mode = form.field(t('记忆范围', 'Memory access'), policy.mode, 'text', Object.entries(labels));
         const budget = form.field(t('记忆预算（tokens）', 'Memory budget (tokens)'), String(policy.budget), 'number');
@@ -54,12 +55,18 @@ export async function openMemory(dialog, refresh, initial = 'chief') {
           await form.back();
           await reload();
         }, 'primary'));
-      });
-      line(Object.values(state.fields).join(' · ') || t('未使用个人资料', 'No personal profile in use'));
+      }, 'settings-row');
+      policyBtn.append(
+        el('strong', t('使用范围与资料', 'Memory and profile') + ' · ' + labels[policy.mode]),
+        el('small', Object.values(state.fields).join(' · ') || t('未使用个人资料', 'No personal profile in use')),
+        icon('chevron', 14),
+      );
+      summaryCard.append(policyBtn);
     }
     const { tokens, budget, selected: included, excluded } = state.selection;
-    line(t('下次装配', 'Next assembly') + ' · ' + included.length + t(' 条', ' entries') + ' · ' + tokens + ' / ' + budget + ' tokens');
-    if (excluded.length) line(t('超出预算的条目本次不装配。', 'Entries over budget are omitted from this assembly.'));
+    summaryCard.append(el('small', t('下次装配', 'Next assembly') + ' · ' + included.length + t(' 条', ' entries') + ' · ' + tokens + ' / ' + budget + ' tokens', 'memory-note'));
+    if (excluded.length) summaryCard.append(el('small', t('超出预算的条目本次不装配。', 'Entries over budget are omitted from this assembly.'), 'memory-note'));
+    editor.append(summaryCard);
     const local = state.collections.find(c => !c.personal);
     const edit = (collection, item) => {
       const form = dialog(item ? collection.title : t('添加记忆', 'Add memory'));
@@ -169,16 +176,26 @@ export async function openMemory(dialog, refresh, initial = 'chief') {
           return access ? [{user,access}] : [];
         });
         if (users.length || entry.usage?.length) {
-          const detail = el('details',null,'ledger-fold');
-          detail.append(el('summary',t('授权与使用记录','Access and usage')+' · '+users.length));
-          for (const {user,access} of users) {
-            const type = !access.entry ? t('整个集合','Collection') : access.fixed ? 'V'+access.fixed : t('跟随更新','Live');
-            detail.append(button([user.name,type,t('撤销此条','Revoke entry')].join(' · '),()=>share(false,entry,undefined,user),'settings-row'));
+          const detail = el('details', null, 'ledger-fold');
+          const sum = el('summary');
+          sum.append(
+            el('span', t('授权与使用记录', 'Access and usage'), 'ledger-fold-title'),
+            el('span', String(users.length), 'ledger-fold-meta'),
+          );
+          const arrow = el('span', null, 'ledger-fold-arrow');
+          arrow.append(icon('chevron', 12));
+          sum.append(arrow);
+          detail.append(sum);
+          const detailBody = el('div', null, 'ledger-fold-list');
+          for (const { user, access } of users) {
+            const type = !access.entry ? t('整个集合', 'Collection') : access.fixed ? 'V' + access.fixed : t('跟随更新', 'Live');
+            detailBody.append(button([user.name, type, t('撤销此条', 'Revoke entry')].join(' · '), () => share(false, entry, undefined, user), 'settings-row is-action'));
           }
           for (const use of entry.usage ?? []) {
             const user = state.roles.find(r => r.id === use.role);
-            detail.append(el('small',[user?.name,'V'+use.version,use.activities+t(' 次活动曾使用',' activities')].join(' · '),'memory-note'));
+            detailBody.append(el('small', [user?.name, 'V' + use.version, use.activities + t(' 次活动曾使用', ' activities')].join(' · '), 'memory-note'));
           }
+          detail.append(detailBody);
           row.append(detail);
         }
         editor.append(row);

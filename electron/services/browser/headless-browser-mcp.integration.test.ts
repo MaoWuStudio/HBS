@@ -326,6 +326,20 @@ const edge = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
 describe.skipIf(process.platform !== 'win32' || !existsSync(edge))('headless browser through the Host MCP process owner', () => {
   const server = createServer((request, response) => {
     response.setHeader('Content-Type', 'text/html; charset=utf-8')
+    if (request.url === '/delayed-response') {
+      setTimeout(() => response.end('response'), 300)
+      return
+    }
+    if (request.url === '/deferred-state') {
+      response.end(`<button id="later">Apply</button><p id="state">Previous</p>
+        <script>let clicks = 0; document.querySelector('#later').onclick = async () => {
+          const state = document.querySelector('#state'); const id = ++clicks
+          if (id > 1) state.textContent = 'Calculating'
+          if (id === 3) await (await fetch('/delayed-response')).text()
+          setTimeout(() => state.textContent = 'Ready ' + id, 160)
+        }</script>`)
+      return
+    }
     if (request.url === '/credentials') { response.end('<title>Credential fixture</title><input id="credential" aria-label="API key" readonly value="SYNTHETIC_HEADLESS_KEY">'); return }
     if (request.url === '/local-files') { response.end('<input id="upload" type="file"><div id="drop" ondragover="event.preventDefault()" ondrop="event.preventDefault();window.dropped=event.dataTransfer.files[0].text()">Drop here</div>'); return }
     if (request.url === '/tools-audit') { response.end('<title>Tool audit</title><span hidden>Visible marker</span><p>Visible marker</p><button id="delayed" disabled onclick="window.clicked=true">Delayed</button><div style="height:2000px"></div><button id="offscreen" disabled>Offscreen</button>'); return }
@@ -385,6 +399,19 @@ describe.skipIf(process.platform !== 'win32' || !existsSync(edge))('headless bro
   const text = (result: Awaited<ReturnType<typeof call>>) => result.content?.flatMap(value => {
     const block = value as { type?: string; text?: string }; return block.type === 'text' ? [block.text] : []
   }).join('\n') ?? ''
+
+  it('waits for deferred DOM changes and a debounced second render before returning a click', async () => {
+    await getHeadlessBrowserSetup()
+    const session = 'delayed-dom', serverId = defaultHeadlessBrowserMcpServerId()!
+    await call(session, 'browser_navigate', {url: url + 'deferred-state'}, true, serverId)
+    for (const index of [1, 2, 3]) {
+      const clicked = text(await call(session, 'browser_click', {target:'#later'}, true, serverId))
+      const filename = /\[Snapshot\]\((.+?\.yml)\)/u.exec(clicked)?.[1]
+      const snapshot = filename ? readFileSync(filename, 'utf8') : clicked
+      expect(snapshot).toContain('Ready ' + index)
+    }
+    await closeSessionMcpConnections(session)
+  }, 30_000)
 
   it('opens offline file pages and nested resources under revocable read-only workspace authority', async () => {
     await getHeadlessBrowserSetup()

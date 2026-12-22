@@ -11,8 +11,9 @@ import { mountDocumentModal } from './doc-modal.mjs';
 import { newId, button, el, hub, icon, navigate, request, t, locale, tool, showError, showNotice, connectionsAccess, attachUi, supportsUiService } from './view.mjs';
 
 const editor = document.querySelector('#editor');
-let contacts, recent, snapshot, refresh, openThread, authorExtension, openBrowserUrl, openIdentity, openBrowserPane, followUp;
-export function bindForms(data, reload, select, author, browseUrl, identity, showBrowser, followUpActions, threads, openActivity) {
+const emailFormDrafts = new Map();
+let contacts, recent, snapshot, refresh, openThread, authorExtension, openBrowserUrl, openIdentity, openBrowserPane, followUp, openExternalUrl, showMailCodeAssist;
+export function bindForms(data, reload, select, author, browseUrl, identity, showBrowser, followUpActions, threads, openActivity, externalUrl, mailAssist) {
   contacts = threads;
   recent = openActivity;
   snapshot = data;
@@ -23,7 +24,17 @@ export function bindForms(data, reload, select, author, browseUrl, identity, sho
   openIdentity = identity;
   openBrowserPane = showBrowser;
   followUp = followUpActions;
+  openExternalUrl = externalUrl;
+  showMailCodeAssist = mailAssist;
   if (editor.open && editor.querySelector('[data-dream]')) paintDream();
+}
+
+export function openEmailAccountDraft(accountId, isNew = false) {
+  editEmailAccount({ id: accountId, isNew, focusPassword: true });
+}
+
+export function clearEmailAccountDraft(accountId) {
+  if (accountId) emailFormDrafts.delete(accountId);
 }
 
 const stack = [];
@@ -145,7 +156,7 @@ function dialog(title, mode = false) {
   const saveStatus = el('span', '', 'save-status-pill');
   saveStatus.dataset.saveStatus = '';
   heading.append(saveStatus);
-  if (!stack.length) heading.append(tool('close', t('关闭', 'Close'), closeEditor));
+  heading.append(tool('close', t('关闭', 'Close'), closeEditor));
   editor.replaceChildren(heading);
   if (!editor.open) editor.showModal();
 
@@ -777,6 +788,40 @@ export function openRoleSettings(targetThread, tab = 'persona', options = {}) {
       const approval = d.field(t('操作审批策略', 'Approval policy'), p.approvalMode ?? 'autonomous', 'text', approvalChoices(false));
       approval.onchange = () => { void saveChief({ approvalMode: approval.value }); };
 
+      const defaultConductPrompt = snapshot.defaultConductPrompt ?? '';
+      const isCustomConduct = Boolean(p.conductPrompt?.trim());
+      const effectiveConductPrompt = p.conductPrompt?.trim() || snapshot.conductPrompt || defaultConductPrompt;
+      const conductRow = button('', () => {
+        openDocumentModal({
+          title: t('内置行为与汇报准则', 'Conduct & reporting rules'),
+          badge: isCustomConduct ? t('已自定义', 'Custom') : t('内置默认准则', 'Built-in default'),
+          subtitle: t('可自由阅读、调整秘书的沟通与巡检汇报边界；恢复默认即回到内置准则。', 'Inspect and customize conduct and patrol reporting rules, or restore defaults.'),
+          value: effectiveConductPrompt,
+          defaultValue: defaultConductPrompt,
+          editable: true,
+          onSave: async nextText => {
+            const stored = nextText.trim() === defaultConductPrompt.trim() ? '' : nextText;
+            await hub('updateProfile', { conductPrompt: stored });
+            snapshot.profile.conductPrompt = stored;
+            snapshot.conductPrompt = stored.trim() || defaultConductPrompt;
+            void refresh();
+          },
+          onResetDefault: async () => {
+            await hub('updateProfile', { conductPrompt: '' });
+            snapshot.profile.conductPrompt = '';
+            snapshot.conductPrompt = defaultConductPrompt;
+            void refresh();
+          },
+        });
+      }, 'settings-row');
+      conductRow.dataset.conductPromptRow = '';
+      conductRow.append(
+        el('strong', t('内置行为与汇报准则', 'Conduct & reporting rules')),
+        el('small', (isCustomConduct ? t('已自定义', 'Custom') : t('内置默认准则', 'Default')) + (effectiveConductPrompt ? ' · ' + effectiveConductPrompt.split('\n')[0].slice(0, 48) : '')),
+        icon('chevron', 16),
+      );
+      editor.append(conductRow);
+
       mountActivityFields(d, p, saveChief);
       return;
     }
@@ -1157,7 +1202,25 @@ export function verificationBadgeLabel(verificationStatus, fallbackOutcome, deli
   return outcomeLabel(fallbackOutcome ?? 'unchanged');
 }
 
-export function renderRunReceipt(receipt, verificationStatus) {
+function normalizeReceiptCompare(text) {
+  if (typeof text !== 'string') return '';
+  return text
+    .replace(/```[\s\S]*?```/gu, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/gu, '$1')
+    .replace(/[*_~`#>]+/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+function cleanReceiptInline(text) {
+  if (typeof text !== 'string') return '';
+  return text
+    .replace(/\*\*([^*]+)\*\*/gu, '$1')
+    .replace(/__([^_]+)__/gu, '$1')
+    .trim();
+}
+
+export function renderRunReceipt(receipt, verificationStatus, options = {}) {
   if (!receipt || typeof receipt !== 'object') return null;
   const grid = el('dl', null, 'run-receipt-grid');
   grid.dataset.runReceipt = '';
@@ -1187,13 +1250,21 @@ export function renderRunReceipt(receipt, verificationStatus) {
     failed: t('来电服务失败', 'Call service failed'),
     unknown: t('来电结果未知', 'Call result unknown'),
   };
+  const omitTitleNorm = options.omitTitle ? normalizeReceiptCompare(options.omitTitle) : '';
+  const omitBodyNorm = options.omitBody ? normalizeReceiptCompare(options.omitBody) : '';
+  const scopeVal = receipt.checkedScope && (!omitTitleNorm || normalizeReceiptCompare(receipt.checkedScope) !== omitTitleNorm)
+    ? receipt.checkedScope
+    : '';
+  const evidenceVal = receipt.evidenceSummary && (!omitBodyNorm || normalizeReceiptCompare(receipt.evidenceSummary) !== omitBodyNorm)
+    ? cleanReceiptInline(receipt.evidenceSummary)
+    : '';
   for (const [label, value] of [
     [t('触发原因', 'Trigger'), receipt.triggerReason],
     [t('文字汇报', 'Message'), messageState[text?.state]],
     [t('来电', 'Call'), callState[call?.state]],
     [t('未接留言', 'Voicemail'), messageState[call?.voicemail]],
-    [t('核查范围', 'Checked scope'), receipt.checkedScope],
-    [t('结论与证据', 'Evidence'), receipt.evidenceSummary],
+    [t('核查范围', 'Checked scope'), scopeVal],
+    [t('结论与证据', 'Evidence'), evidenceVal],
     [t('对外执行', 'External effect'), effectText],
   ]) {
     if (!value) continue;
@@ -1330,7 +1401,7 @@ function routineDetails(task, runId) {
         }
         row.append(detail);
       }
-      const receiptNode = renderRunReceipt(item.receipt, item.verificationStatus);
+      const receiptNode = renderRunReceipt(item.receipt, item.verificationStatus, { omitTitle: task.title, omitBody: item.summary });
       if (receiptNode) row.append(receiptNode);
       runsSection.append(row);
     }
@@ -1369,7 +1440,8 @@ function workAccountsState() {
       github: { configured: false, source: 'none' },
     },
     github: { enabled: false, hasToken: false, tokenHint: null, apiBaseUrl: 'https://api.github.com', accountLogin: null, repos: [], pollIntervalSec: 120, decisionMode: 'confirm', instructions: '', lastCheckedAt: null, lastError: null },
-    email: { authType: 'password', enabled: false, hasPassword: false, preset: 'gmail', emailAddress: '', displayName: '', username: '', imapHost: 'imap.gmail.com', imapPort: 993, imapTls: true, smtpHost: 'smtp.gmail.com', smtpPort: 465, smtpTls: true, pollIntervalSec: 60, decisionMode: 'confirm', instructions: '', idleConnected: false, lastCheckedAt: null, lastError: null },
+    email: { id: 'primary', label: '', authType: 'password', enabled: false, hasPassword: false, preset: 'gmail', emailAddress: '', displayName: '', username: '', imapHost: 'imap.gmail.com', imapPort: 993, imapTls: true, smtpHost: 'smtp.gmail.com', smtpPort: 465, smtpTls: true, pollIntervalSec: 60, decisionMode: 'confirm', allowDirectSend: true, instructions: '', idleConnected: false, lastCheckedAt: null, lastError: null },
+    emails: [],
     pendingProposalCount: 0,
   };
 }
@@ -1612,29 +1684,287 @@ function capabilityShortLabel(cap) {
   })[cap] ?? cap;
 }
 
-function editEmailAccount() {
+function emailDecisionLabel(mode) {
+  if (mode === 'read_only') return t('仅只读巡检', 'Read-only');
+  if (mode === 'autonomous') return t('秘书自主决定', 'Autonomous');
+  return t('需我确认', 'Confirm');
+}
+
+function editEmailAccount(target) {
   const wa = workAccountsState();
-  const mail = wa.email;
+  const storedList = Array.isArray(wa.emails) && wa.emails.length
+    ? wa.emails
+    : (wa.email && (wa.email.emailAddress || wa.email.hasPassword || wa.email.authType === 'oauth2') ? [wa.email] : []);
+  const isNew = Boolean(target?.isNew);
+  const existing = !isNew
+    ? (target?.id ? storedList.find(item => item.id === target.id) : (storedList[0] ?? wa.email))
+    : undefined;
+  const mail = existing ?? {
+    id: target?.id || 'primary',
+    label: '',
+    authType: 'password',
+    enabled: false,
+    hasPassword: false,
+    preset: 'gmail',
+    emailAddress: '',
+    displayName: '',
+    username: '',
+    imapHost: 'imap.gmail.com',
+    imapPort: 993,
+    imapTls: true,
+    smtpHost: 'smtp.gmail.com',
+    smtpPort: 465,
+    smtpTls: true,
+    pollIntervalSec: 60,
+    decisionMode: 'confirm',
+    allowDirectSend: true,
+    instructions: '',
+    idleConnected: false,
+    lastCheckedAt: null,
+    lastError: null,
+  };
+  const accountId = mail.id || 'primary';
+  const savedDraft = emailFormDrafts.get(accountId);
+  const initialMail = savedDraft ? { ...mail, ...savedDraft } : mail;
+  const isConfiguredExisting = !isNew && Boolean(existing && (existing.emailAddress || existing.hasPassword || existing.authType === 'oauth2'));
+  const targetAccountParam = target?.id ? { accountId } : {};
   let oauthClients = wa.oauthClients ?? { google: { configured: false, source: 'none' }, microsoft: { configured: false, source: 'none' }, github: { configured: false, source: 'none' } };
-  const d = dialog(t('专属工作邮箱', 'Dedicated work mailbox'));
-  const statusLine = el('p', '', 'notice');
+  const d = dialog(isNew ? t('添加工作邮箱', 'Add work mailbox') : t('专属工作邮箱', 'Dedicated work mailbox'));
+  const statusLine = el('p', savedDraft ? t('已恢复刚才未保存的邮箱草稿。', 'Restored your unsaved mailbox draft.') : '', 'notice');
+
+  const label = d.field(t('邮箱标签（选填）', 'Mailbox label (optional)'), initialMail.label ?? '');
+  label.placeholder = t('例如：工作主邮、开源通知、个人 QQ', 'e.g. Work, Open Source, Personal');
+  const emailAddress = d.field(t('邮箱地址', 'Email address'), initialMail.emailAddress ?? '', 'email');
+  emailAddress.placeholder = t('输入要托管的邮箱，如 name@qq.com、name@163.com、name@gmail.com', 'Enter mailbox address, e.g. name@qq.com or name@gmail.com');
+  emailAddress.dataset.emailAddress = '';
+  const emailInputId = 'mail-addr-' + newId();
+  emailAddress.id = emailInputId;
+  const emailFieldWrap = el('div', null, 'email-address-field');
+  const emailLabelRow = el('div', null, 'field-label-row');
+  const emailLabelEl = el('label', t('邮箱地址', 'Email address'), 'email-address-label');
+  emailLabelEl.htmlFor = emailInputId;
+  const tipId = 'mail-tip-' + newId();
+  const tipTrigger = el('button', null, 'email-tip-trigger');
+  tipTrigger.type = 'button';
+  tipTrigger.dataset.emailTipTrigger = '';
+  tipTrigger.setAttribute('aria-controls', tipId);
+  tipTrigger.setAttribute('aria-expanded', 'false');
+  emailLabelRow.append(emailLabelEl, tipTrigger);
+
+  const providerTip = el('div', null, 'provider-tip provider-tip-popover');
+  providerTip.id = tipId;
+  providerTip.setAttribute('role', 'region');
+  providerTip.dataset.emailProviderTip = '';
+  providerTip.hidden = true;
+  const originalEmailLabel = emailAddress.parentElement;
+  emailFieldWrap.append(emailLabelRow, emailAddress, providerTip);
+  originalEmailLabel.replaceWith(emailFieldWrap);
+
+  const defaultProviderHintText = t('填好邮箱地址后将自动匹配服务器，并给出官方 16 位授权码获取入口（QQ、163、Gmail 均免配 OAuth）。', 'Enter your email address to auto-match server settings and open the official app-password page (no OAuth needed).');
+  let tipPinned = false;
+  let tipCloseTimer;
+  const setPopoverOpen = (open, { pin = false } = {}) => {
+    clearTimeout(tipCloseTimer);
+    if (open) {
+      tipPinned = Boolean(pin);
+      providerTip.hidden = false;
+      tipTrigger.setAttribute('aria-expanded', 'true');
+    } else {
+      tipPinned = false;
+      providerTip.hidden = true;
+      tipTrigger.setAttribute('aria-expanded', 'false');
+    }
+  };
+  const scheduleHoverClose = () => {
+    clearTimeout(tipCloseTimer);
+    if (tipPinned) return;
+    tipCloseTimer = setTimeout(() => {
+      if (!tipPinned && !tipTrigger.matches(':hover') && !providerTip.matches(':hover') && !emailFieldWrap.contains(document.activeElement)) {
+        setPopoverOpen(false);
+      }
+    }, 160);
+  };
+  const renderTipTriggerIdle = () => {
+    tipTrigger.className = 'email-tip-trigger';
+    tipTrigger.setAttribute('aria-label', t('邮箱自动配参与授权码说明', 'Server auto-match & app password help'));
+    tipTrigger.title = t('邮箱自动配参与授权码说明', 'Server auto-match & app password help');
+    tipTrigger.replaceChildren(icon('info', 14));
+    providerTip.replaceChildren(el('span', defaultProviderHintText));
+  };
+  renderTipTriggerIdle();
+
+  tipTrigger.addEventListener('pointerenter', () => {
+    clearTimeout(tipCloseTimer);
+    if (providerTip.hidden) setPopoverOpen(true, { pin: false });
+  });
+  tipTrigger.addEventListener('pointerleave', scheduleHoverClose);
+  tipTrigger.addEventListener('focus', () => {
+    clearTimeout(tipCloseTimer);
+    if (providerTip.hidden) setPopoverOpen(true, { pin: false });
+  });
+  tipTrigger.addEventListener('blur', scheduleHoverClose);
+  tipTrigger.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!providerTip.hidden && tipPinned) setPopoverOpen(false);
+    else setPopoverOpen(true, { pin: true });
+  });
+  providerTip.addEventListener('pointerenter', () => clearTimeout(tipCloseTimer));
+  providerTip.addEventListener('pointerleave', scheduleHoverClose);
+
+  const onOutsidePointer = event => {
+    if (!providerTip.hidden && !emailFieldWrap.contains(event.target)) {
+      setPopoverOpen(false);
+    }
+  };
+  const onTipEscape = event => {
+    if (event.key === 'Escape' && !providerTip.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      setPopoverOpen(false);
+      tipTrigger.focus({ preventScroll: true });
+    }
+  };
+  document.addEventListener('pointerdown', onOutsidePointer);
+  editor.addEventListener('keydown', onTipEscape, true);
+  d.registerCleanup(() => {
+    clearTimeout(tipCloseTimer);
+    document.removeEventListener('pointerdown', onOutsidePointer);
+    editor.removeEventListener('keydown', onTipEscape, true);
+  });
+
+  const password = d.field(t('授权码 / 应用专用密码', 'App password'), '', 'password');
+  password.addEventListener('focus', () => setPopoverOpen(false));
+  password.placeholder = initialMail.authType === 'oauth2'
+    ? t('当前使用 OAuth 2.0 授权，无需填写密码', 'Connected via OAuth 2.0; password optional')
+    : initialMail.hasPassword
+      ? t('已加密保存授权码，留空保持不变', 'App password saved; leave blank to keep')
+      : t('输入授权码或应用专用密码（Gmail/Outlook 可免配 OAuth）', 'Enter app password (works for Gmail/Outlook without OAuth)');
+  const decisionMode = d.field(t('处理决策方式', 'Decision policy'), initialMail.decisionMode ?? 'confirm', 'text', [
+    ['read_only', t('仅只读巡检与摘要（严禁代发或改动邮件）', 'Read-only digest (never send or modify mail)')],
+    ['confirm', t('提炼摘要与草稿，等我点确认再发信', 'Draft & propose; wait for my confirmation')],
+    ['autonomous', t('交由秘书自主决定回复或归档', 'Let assistant decide to reply or archive')],
+  ]);
+  const allowDirectSend = d.field(
+    t('允许按前台指令直接发送新邮件（关闭则先生成草稿卡待确认）', 'Allow sending new emails directly from chat instructions (uncheck to draft first)'),
+    initialMail.allowDirectSend !== false,
+    'checkbox',
+  );
+  allowDirectSend.dataset.emailDirectSend = '';
+  const enabled = d.field(t('启用新邮件动态监听（IMAP IDLE 实时唤醒）', 'Enable dynamic mail watch (IMAP IDLE)'), initialMail.enabled, 'checkbox');
+  const displayName = d.field(t('发件显示名称（选填）', 'Sender display name'), initialMail.displayName ?? '');
+  const instructions = d.field(t('收信分拣与回复准则（选填）', 'Triage & reply instructions'), initialMail.instructions ?? '', 'textarea');
+  const autonomousHint = el(
+    'small',
+    t('未填写自定义准则时，后台监听仅对确需礼貌确认的真实联系人来信稳妥处理，对通知与营销推送自动归档或静默。', 'Without custom instructions, background watch stays silent or archives notifications/promotions and only handles genuine contact messages conservatively.'),
+    'notice',
+  );
+  instructions.parentElement.append(autonomousHint);
+  attachRichExpandButton(instructions, t('邮箱分拣与回复准则', 'Email triage instructions'), async nextVal => {
+    instructions.value = nextVal;
+    syncAutonomousHint();
+    persistDraft();
+  });
+
+  const advanced = el('details', null, 'account-details email-server-details');
+  if (initialMail.preset === 'custom') advanced.open = true;
+  advanced.append(el('summary', t('自定义服务器与端口（高级）', 'Custom server & ports (Advanced)')));
+  editor.append(advanced);
+
+  const preset = d.field(t('服务商预设', 'Provider preset'), initialMail.preset ?? 'gmail', 'text', [
+    ['gmail', 'Gmail'],
+    ['outlook', 'Outlook / Office 365'],
+    ['qq', t('QQ 邮箱', 'QQ Mail')],
+    ['163', t('网易 163 邮箱', '163 Mail')],
+    ['feishu', t('飞书邮箱', 'Feishu Mail')],
+    ['exmail_qq', t('腾讯企业邮', 'Tencent Exmail')],
+    ['custom', t('自定义 IMAP / SMTP', 'Custom IMAP / SMTP')],
+  ]);
+  const username = d.field(t('登录用户名（默认同邮箱地址）', 'Login username (optional)'), initialMail.username ?? '');
+  const imapHost = d.field(t('IMAP 主机', 'IMAP host'), initialMail.imapHost ?? 'imap.gmail.com');
+  const imapPort = d.field(t('IMAP 端口', 'IMAP port'), initialMail.imapPort ?? 993, 'number');
+  const imapTls = d.field(t('IMAP 启用隐式 TLS', 'IMAP implicit TLS'), initialMail.imapTls !== false, 'checkbox');
+  const smtpHost = d.field(t('SMTP 主机', 'SMTP host'), initialMail.smtpHost ?? 'smtp.gmail.com');
+  const smtpPort = d.field(t('SMTP 端口', 'SMTP port'), initialMail.smtpPort ?? 465, 'number');
+  const smtpTls = d.field(t('SMTP 启用隐式 TLS（587 STARTTLS 请取消勾选）', 'SMTP implicit TLS (uncheck for 587 STARTTLS)'), initialMail.smtpTls !== false, 'checkbox');
+  const pollIntervalSec = d.field(t('兜底同步间隔（秒）', 'Fallback poll interval (seconds)'), initialMail.pollIntervalSec ?? 60, 'number');
+  for (const ctrl of [preset, username, imapHost, imapPort, imapTls, smtpHost, smtpPort, smtpTls, pollIntervalSec]) {
+    advanced.append(ctrl.parentElement);
+  }
+  const snapshotDraft = () => ({
+    label: label.value,
+    emailAddress: emailAddress.value,
+    decisionMode: decisionMode.value,
+    allowDirectSend: allowDirectSend.checked,
+    enabled: enabled.checked,
+    displayName: displayName.value,
+    instructions: instructions.value,
+    preset: preset.value,
+    username: username.value,
+    imapHost: imapHost.value,
+    imapPort: Number(imapPort.value),
+    imapTls: imapTls.checked,
+    smtpHost: smtpHost.value,
+    smtpPort: Number(smtpPort.value),
+    smtpTls: smtpTls.checked,
+    pollIntervalSec: Number(pollIntervalSec.value),
+  });
+  const syncAutonomousHint = () => {
+    autonomousHint.hidden = !(decisionMode.value === 'autonomous' && enabled.checked && !instructions.value.trim());
+  };
+  syncAutonomousHint();
+  const persistDraft = () => {
+    syncAutonomousHint();
+    emailFormDrafts.set(accountId, snapshotDraft());
+  };
+  for (const ctrl of [label, emailAddress, displayName, instructions, username, imapHost, imapPort, smtpHost, smtpPort, pollIntervalSec]) {
+    ctrl.addEventListener('input', persistDraft);
+  }
+  for (const ctrl of [decisionMode, allowDirectSend, enabled, preset, imapTls, smtpTls]) {
+    ctrl.addEventListener('change', persistDraft);
+  }
+  preset.onchange = () => {
+    const p = emailPresets[preset.value];
+    if (p) {
+      imapHost.value = p.imapHost;
+      imapPort.value = p.imapPort;
+      imapTls.checked = p.imapTls;
+      smtpHost.value = p.smtpHost;
+      smtpPort.value = p.smtpPort;
+      smtpTls.checked = p.smtpTls;
+    } else {
+      advanced.open = true;
+    }
+    persistDraft();
+  };
+
+  const oauthSection = el('details', null, 'account-details email-oauth-section');
+  oauthSection.dataset.emailOauthSection = '';
+  oauthSection.open = Boolean(
+    initialMail.authType === 'oauth2'
+    || oauthClients.google?.configured
+    || oauthClients.microsoft?.configured
+  );
+  oauthSection.append(el('summary', t('高级选填：联动 Google / Microsoft 日历与云盘（OAuth / CLI）', 'Optional: Link Google / Microsoft calendar & drive (OAuth / CLI)')));
+  editor.append(oauthSection);
 
   const onboarding = el('div', null, 'onboarding-card');
   onboarding.dataset.emailOnboarding = '';
   const grantedList = Array.isArray(mail.capabilities) ? mail.capabilities : [];
   const headLabel = mail.authType === 'oauth2' && mail.emailAddress
     ? t('已通过 OAuth 2.0 连接：', 'Connected via OAuth 2.0: ') + mail.emailAddress
-    : t('一键授权 Gmail / Outlook，或输入国内邮箱自动配参', 'One-click OAuth for Gmail/Outlook, or auto-detect domestic mail');
+    : t('Gmail / Outlook 网页授权与日历云盘联动（选填）', 'Gmail / Outlook OAuth & calendar/drive link (optional)');
   const subParts = [];
   if (grantedList.length) subParts.push(t('已授权：', 'Granted: ') + grantedList.map(capabilityShortLabel).join(' · '));
   if (mail.idleConnected) subParts.push(t('IMAP IDLE 实时推送已连接', 'IMAP IDLE connected'));
   if (mail.lastError) subParts.push(mail.lastError);
-  if (!subParts.length) subParts.push(t('勾选只读能力后通过系统默认浏览器一次完成授权，发信权限可按需再追加；国内邮箱免手填端口。', 'Pick read-only scopes and sign in once via your default browser; write permissions upgrade on demand.'));
+  if (!subParts.length) subParts.push(t('仅收发邮件直接用上方 16 位授权码即可，无需配置 OAuth；仅在需要联动 Google/Microsoft 日历或云盘时使用下方授权。', 'Use an app password above for IMAP mail; only use OAuth or local CLI below if you also need calendar or drive access.'));
 
   const capGroup = el('div', null, 'oauth-cap-row');
   capGroup.dataset.oauthCapabilities = '';
   const selectedCaps = new Set(grantedList.length ? grantedList : ['mail.read', 'calendar.read', 'drive.read']);
-  for (const [capId, label] of [
+  const capInputs = new Map();
+  for (const [capId, capLabel] of [
     ['mail.read', t('读邮件', 'Read mail')],
     ['calendar.read', t('查日历日程', 'Calendar')],
     ['drive.read', t('看云盘文档', 'Drive docs')],
@@ -1650,13 +1980,30 @@ function editEmailAccount() {
       if (cb.checked) selectedCaps.add(capId);
       else selectedCaps.delete(capId);
     };
-    chip.append(cb, el('span', label));
+    capInputs.set(capId, cb);
+    chip.append(cb, el('span', capLabel));
     capGroup.append(chip);
   }
 
+  const syncDecisionModeFields = () => {
+    const readOnlyMode = decisionMode.value === 'read_only';
+    displayName.parentElement.hidden = readOnlyMode;
+    allowDirectSend.parentElement.hidden = readOnlyMode;
+    syncAutonomousHint();
+    if (readOnlyMode) {
+      const sendCb = capInputs.get('mail.send');
+      if (sendCb) {
+        sendCb.checked = false;
+        selectedCaps.delete('mail.send');
+      }
+    }
+  };
+  decisionMode.addEventListener('change', syncDecisionModeFields);
+  syncDecisionModeFields();
+
   const actions = el('div', null, 'onboarding-actions');
   const cancelOAuthBtn = button(t('取消等待授权', 'Cancel sign-in'), async () => {
-    await hub('workAccount', { action: 'cancel_email_oauth' });
+    await hub('workAccount', { action: 'cancel_email_oauth', ...targetAccountParam });
     cancelOAuthBtn.hidden = true;
     statusLine.textContent = t('已取消等待浏览器授权。', 'OAuth sign-in cancelled.');
   });
@@ -1676,13 +2023,13 @@ function editEmailAccount() {
 
   const startProviderOAuth = async provider => {
     if (!oauthClients[provider]?.configured) {
+      oauthSection.open = true;
       oauthConfigDetails.open = true;
       oauthProviderSel.value = provider;
       oauthProviderSel.dispatchEvent(new Event('change'));
-      oauthClientId.focus();
       statusLine.textContent = t(
-        '请先在下方填入并保存 ' + (provider === 'google' ? 'Google' : 'Microsoft') + ' OAuth Client ID，再点击一键授权（或直接输入邮箱使用应用密码）。',
-        'Save a ' + (provider === 'google' ? 'Google' : 'Microsoft') + ' OAuth Client ID below first, or use an app password.'
+        '未配置自定义 OAuth Client ID：可直接在上方填写邮箱地址与应用专用密码直连，或接入本机 Google CLI；仅需联动日历或云盘时在底部填入自有 Client ID。',
+        'No custom OAuth Client ID configured: use an app password above or local Google CLI directly, or enter your own Client ID below for calendar/drive scopes.'
       );
       return;
     }
@@ -1691,22 +2038,23 @@ function editEmailAccount() {
       provider,
       capabilities: chosenCapabilitiesFor(provider),
       openIn: 'external',
+      ...targetAccountParam,
     });
     cancelOAuthBtn.hidden = false;
     statusLine.textContent = t('已在系统默认浏览器打开授权页，请完成确认后返回此页。', 'Opened your default browser for sign-in; return here once approved.');
   };
 
-  const googleBtn = button('', () => startProviderOAuth('google'), 'primary');
+  const googleBtn = button('', () => startProviderOAuth('google'), oauthClients.google?.configured ? 'primary' : '');
   googleBtn.dataset.oauthGoogle = '';
   googleBtn.append(icon('mail', 14), el('span', t('使用 Google 账号连接 Gmail', 'Connect Gmail with Google')));
-  const msBtn = button('', () => startProviderOAuth('microsoft'));
+  const msBtn = button('', () => startProviderOAuth('microsoft'), oauthClients.microsoft?.configured ? 'primary' : '');
   msBtn.dataset.oauthMicrosoft = '';
   msBtn.append(icon('mail', 14), el('span', t('使用 Microsoft 账号连接 Outlook', 'Connect Outlook with Microsoft')));
   actions.append(googleBtn, msBtn);
-  if (mail.authType === 'oauth2' && mail.emailAddress && !grantedList.includes('mail.send')) {
+  if (mail.authType === 'oauth2' && mail.emailAddress && mail.decisionMode !== 'read_only' && !grantedList.includes('mail.send')) {
     const upgradeProvider = mail.preset === 'outlook' ? 'microsoft' : 'google';
     const upgradeBtn = button('', async () => {
-      await hub('workAccount', { action: 'upgrade_scopes', provider: upgradeProvider, capabilities: ['mail.send'], openIn: 'external' });
+      await hub('workAccount', { action: 'upgrade_scopes', provider: upgradeProvider, capabilities: ['mail.send'], openIn: 'external', ...targetAccountParam });
       cancelOAuthBtn.hidden = false;
       statusLine.textContent = t('已在系统默认浏览器打开发信权限增量授权页。', 'Opened browser for incremental send-mail authorization.');
     });
@@ -1716,17 +2064,18 @@ function editEmailAccount() {
   }
   actions.append(cancelOAuthBtn);
   onboarding.append(el('strong', headLabel), el('small', subParts.join(' · ')), capGroup, actions);
-  editor.append(onboarding);
+  oauthSection.append(onboarding, oauthConfigDetails);
 
   void hub('workAccount', { action: 'probe_cli', provider: 'google' }).then(probe => {
     if (!actions.isConnected || !probe?.loggedIn) return;
-    const label = probe.login
-      ? t('一键接入本机 Google CLI (' + probe.login + ')', 'Connect local Google CLI (' + probe.login + ')')
+    oauthSection.open = true;
+    const cliLabel = probe.login
+      ? t('一键接入本机 Google CLI：', 'Connect local Google CLI: ') + probe.login
       : t('一键接入本机 Google CLI 账号', 'Connect local Google CLI');
     const cliBtn = button('', async () => {
       cliBtn.disabled = true;
       try {
-        const res = await hub('workAccount', { action: 'connect_cli', provider: 'google', confirmed: true });
+        const res = await hub('workAccount', { action: 'connect_cli', provider: 'google', confirmed: true, ...targetAccountParam });
         statusLine.textContent = t('已接入本机 Google CLI 账号：', 'Connected local Google CLI: ') + (res?.login || probe.login || 'Google');
         await refresh();
       } finally {
@@ -1734,11 +2083,10 @@ function editEmailAccount() {
       }
     }, 'primary');
     cliBtn.dataset.connectGoogleCli = '';
-    cliBtn.append(icon('check', 14), el('span', label));
+    cliBtn.append(icon('check', 14), el('span', cliLabel));
     actions.prepend(cliBtn);
   }).catch(() => {});
 
-  editor.append(oauthConfigDetails);
   const oauthProviderSel = d.field(t('OAuth 服务商', 'OAuth provider'), 'google', 'text', [
     ['google', 'Google (Gmail)'],
     ['microsoft', 'Microsoft (Outlook)'],
@@ -1755,7 +2103,7 @@ function editEmailAccount() {
     const st = oauthClients[p];
     oauthTenant.parentElement.hidden = p !== 'microsoft';
     oauthStatusHint.textContent = st?.configured
-      ? t('当前状态：已配置（来源 ' + (st.source === 'builtin' ? '内置预置' : '自定义') + (st.clientIdHint ? ' · ' + st.clientIdHint : '') + '）', 'Configured (' + st.source + ')')
+      ? t('当前状态：已配置', 'Configured') + ' (' + (st.source === 'builtin' ? t('内置预置', 'Built-in') : t('自定义', 'Custom')) + (st.clientIdHint ? ' · ' + st.clientIdHint : '') + ')'
       : t('当前状态：未配置 Client ID', 'Not configured');
   };
   oauthProviderSel.onchange = syncOAuthConfigHint;
@@ -1779,76 +2127,14 @@ function editEmailAccount() {
     oauthConfigDetails.append(node);
   }
 
-  const enabled = d.field(t('启用新邮件动态监听（IMAP IDLE 实时唤醒）', 'Enable dynamic mail watch (IMAP IDLE)'), mail.enabled, 'checkbox');
-  const emailAddress = d.field(t('秘书邮箱地址', 'Assistant email address'), mail.emailAddress ?? '', 'email');
-  emailAddress.dataset.emailAddress = '';
-  const providerTip = el('div', null, 'provider-tip');
-  providerTip.dataset.emailProviderTip = '';
-  providerTip.hidden = true;
-  editor.append(providerTip);
-
-  const password = d.field(t('授权码 / 应用专用密码', 'App password'), '', 'password');
-  password.placeholder = mail.authType === 'oauth2'
-    ? t('当前使用 OAuth 2.0 授权，无需填写密码', 'Connected via OAuth 2.0; password optional')
-    : mail.hasPassword
-      ? t('已加密保存授权码，留空保持不变', 'App password saved; leave blank to keep')
-      : t('输入邮箱授权码', 'Enter app password');
-  const displayName = d.field(t('发件显示名称（选填）', 'Sender display name'), mail.displayName ?? '');
-  const decisionMode = d.field(t('处理决策方式', 'Decision policy'), mail.decisionMode ?? 'confirm', 'text', [
-    ['confirm', t('提炼摘要与草稿，等我点确认再发信', 'Draft & propose; wait for my confirmation')],
-    ['autonomous', t('交由秘书自主决定回复或归档', 'Let assistant decide to reply or archive')],
-  ]);
-  const instructions = d.field(t('收信分拣与回复准则（选填）', 'Triage & reply instructions'), mail.instructions ?? '', 'textarea');
-  attachRichExpandButton(instructions, t('邮箱分拣与回复准则', 'Email triage instructions'), async nextVal => {
-    instructions.value = nextVal;
-  });
-
-  const advanced = el('details', null, 'account-details email-server-details');
-  if (mail.preset === 'custom') advanced.open = true;
-  advanced.append(el('summary', t('自定义服务器与端口（高级）', 'Custom server & ports (Advanced)')));
-  editor.append(advanced);
-
-  const preset = d.field(t('服务商预设', 'Provider preset'), mail.preset ?? 'gmail', 'text', [
-    ['gmail', 'Gmail'],
-    ['outlook', 'Outlook / Office 365'],
-    ['qq', t('QQ 邮箱', 'QQ Mail')],
-    ['163', t('网易 163 邮箱', '163 Mail')],
-    ['feishu', t('飞书邮箱', 'Feishu Mail')],
-    ['exmail_qq', t('腾讯企业邮', 'Tencent Exmail')],
-    ['custom', t('自定义 IMAP / SMTP', 'Custom IMAP / SMTP')],
-  ]);
-  const username = d.field(t('登录用户名（默认同邮箱地址）', 'Login username (optional)'), mail.username ?? '');
-  const imapHost = d.field(t('IMAP 主机', 'IMAP host'), mail.imapHost ?? 'imap.gmail.com');
-  const imapPort = d.field(t('IMAP 端口', 'IMAP port'), mail.imapPort ?? 993, 'number');
-  const imapTls = d.field(t('IMAP 启用隐式 TLS', 'IMAP implicit TLS'), mail.imapTls !== false, 'checkbox');
-  const smtpHost = d.field(t('SMTP 主机', 'SMTP host'), mail.smtpHost ?? 'smtp.gmail.com');
-  const smtpPort = d.field(t('SMTP 端口', 'SMTP port'), mail.smtpPort ?? 465, 'number');
-  const smtpTls = d.field(t('SMTP 启用隐式 TLS（587 STARTTLS 请取消勾选）', 'SMTP implicit TLS (uncheck for 587 STARTTLS)'), mail.smtpTls !== false, 'checkbox');
-  const pollIntervalSec = d.field(t('兜底同步间隔（秒）', 'Fallback poll interval (seconds)'), mail.pollIntervalSec ?? 60, 'number');
-  for (const ctrl of [preset, username, imapHost, imapPort, imapTls, smtpHost, smtpPort, smtpTls, pollIntervalSec]) {
-    advanced.append(ctrl.parentElement);
-  }
-  preset.onchange = () => {
-    const p = emailPresets[preset.value];
-    if (p) {
-      imapHost.value = p.imapHost;
-      imapPort.value = p.imapPort;
-      imapTls.checked = p.imapTls;
-      smtpHost.value = p.smtpHost;
-      smtpPort.value = p.smtpPort;
-      smtpTls.checked = p.smtpTls;
-    } else {
-      advanced.open = true;
-    }
-  };
-
   let resolveTimer;
   let resolveSeq = 0;
   d.registerCleanup(() => clearTimeout(resolveTimer));
-  async function detectEmailProvider() {
+  async function detectEmailProvider({ autoOpen = false } = {}) {
     const addr = emailAddress.value.trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(addr)) {
-      providerTip.hidden = true;
+      renderTipTriggerIdle();
+      setPopoverOpen(false);
       return;
     }
     const seq = ++resolveSeq;
@@ -1856,9 +2142,14 @@ function editEmailAccount() {
       const resolved = await hub('workAccount', { action: 'resolve_email_provider', emailAddress: addr });
       if (seq !== resolveSeq || !providerTip.isConnected) return;
       if (!resolved) {
-        providerTip.hidden = false;
+        tipTrigger.className = 'email-tip-trigger is-custom';
+        const customLabel = t('自定义域名 · 请核对下方端口', 'Custom domain · Check ports below');
+        tipTrigger.setAttribute('aria-label', customLabel);
+        tipTrigger.title = customLabel;
+        tipTrigger.replaceChildren(icon('info', 12), el('span', customLabel));
         providerTip.replaceChildren(el('span', t('未自动识别该企业/自建域名，请在下方展开「自定义服务器与端口」填写参数。', 'Custom domain detected; expand server settings below.')));
         advanced.open = true;
+        if (autoOpen) setPopoverOpen(true, { pin: true });
         return;
       }
       imapHost.value = resolved.imapHost;
@@ -1870,52 +2161,97 @@ function editEmailAccount() {
       preset.value = inferPresetFromDomain(resolved.domain);
       preset.dispatchEvent(new Event('change'));
       advanced.open = false;
-      providerTip.hidden = false;
+
+      tipTrigger.className = 'email-tip-trigger is-matched';
+      const matchedLabel = t('已匹配 ', 'Matched ') + resolved.domain + ' · ' + t('获取授权码', 'Get code');
+      tipTrigger.setAttribute('aria-label', matchedLabel);
+      tipTrigger.title = matchedLabel;
+      tipTrigger.replaceChildren(icon('check', 12), el('span', matchedLabel));
+
       const head = el('div', null, 'provider-tip-head');
-      head.append(el('strong', t('已自动匹配 ' + resolved.domain + ' 邮件服务参数', 'Auto-configured for ' + resolved.domain)));
-      if (resolved.settingsUrl && openBrowserUrl) {
-        const goBtn = button('', () => openBrowserUrl(resolved.settingsUrl), 'inline-link-btn');
-        goBtn.dataset.openMailSettings = '';
-        goBtn.append(icon('external', 12), el('span', t('去官方页面获取授权码', 'Get app password')));
-        head.append(goBtn);
+      head.append(el('strong', t('已自动匹配邮件服务参数：', 'Auto-configured mail server: ') + resolved.domain));
+      if (resolved.settingsUrl) {
+        const tipActions = el('div', null, 'provider-tip-actions');
+        if (openBrowserUrl) {
+          const goBtn = button('', () => {
+            setPopoverOpen(false);
+            persistDraft();
+            showMailCodeAssist?.({
+              accountId,
+              isNew,
+              draft: snapshotDraft(),
+              domain: resolved.domain,
+              instructions: resolved.instructions || '',
+              settingsUrl: resolved.settingsUrl,
+            });
+            openBrowserUrl(resolved.settingsUrl);
+          }, 'inline-link-btn');
+          goBtn.dataset.openMailSettings = '';
+          goBtn.append(icon('external', 12), el('span', t('去官方页面获取授权码', 'Get app password')));
+          tipActions.append(goBtn);
+        }
+        if (openExternalUrl) {
+          const extBtn = button('', () => {
+            setPopoverOpen(false);
+            persistDraft();
+            openExternalUrl(resolved.settingsUrl);
+          }, 'inline-link-btn');
+          extBtn.dataset.openMailSettingsExternal = '';
+          extBtn.append(el('span', t('默认浏览器打开', 'Open externally')));
+          tipActions.append(extBtn);
+        }
+        if (tipActions.childElementCount) head.append(tipActions);
       }
       providerTip.replaceChildren(head);
       if (resolved.instructions) providerTip.append(el('span', resolved.instructions));
+      if (autoOpen && !password.value.trim() && !mail.hasPassword && mail.authType !== 'oauth2') {
+        setPopoverOpen(true, { pin: true });
+      }
     } catch {
       /* ignore transient resolve errors */
     }
   }
   emailAddress.addEventListener('input', () => {
     clearTimeout(resolveTimer);
-    resolveTimer = setTimeout(() => { void detectEmailProvider(); }, 300);
+    resolveTimer = setTimeout(() => { void detectEmailProvider({ autoOpen: true }); }, 350);
   });
-  emailAddress.addEventListener('blur', () => { void detectEmailProvider(); });
-  if (mail.emailAddress) void detectEmailProvider();
+  emailAddress.addEventListener('blur', () => { void detectEmailProvider({ autoOpen: true }); });
+  if (initialMail.emailAddress) void detectEmailProvider({ autoOpen: false });
+  if (target?.focusPassword) queueMicrotask(() => password.focus());
 
   editor.append(statusLine);
   d.finish(
-    d.save(() => hub('workAccount', {
-      action: 'save_email',
-      enabled: enabled.checked,
-      preset: preset.value,
-      emailAddress: emailAddress.value,
-      displayName: displayName.value,
-      username: username.value,
-      ...(password.value.trim() ? { password: password.value.trim() } : {}),
-      decisionMode: decisionMode.value,
-      instructions: instructions.value,
-      imapHost: imapHost.value,
-      imapPort: Number(imapPort.value),
-      imapTls: imapTls.checked,
-      smtpHost: smtpHost.value,
-      smtpPort: Number(smtpPort.value),
-      smtpTls: smtpTls.checked,
-      pollIntervalSec: Number(pollIntervalSec.value),
-    })),
+    d.save(async () => {
+      await hub('workAccount', {
+        action: 'save_email',
+        accountId,
+        label: label.value,
+        enabled: enabled.checked,
+        preset: preset.value,
+        emailAddress: emailAddress.value,
+        displayName: displayName.value,
+        username: username.value,
+        ...(password.value.trim() ? { password: password.value.trim() } : {}),
+        decisionMode: decisionMode.value,
+        allowDirectSend: allowDirectSend.checked,
+        instructions: instructions.value,
+        imapHost: imapHost.value,
+        imapPort: Number(imapPort.value),
+        imapTls: imapTls.checked,
+        smtpHost: smtpHost.value,
+        smtpPort: Number(smtpPort.value),
+        smtpTls: smtpTls.checked,
+        pollIntervalSec: Number(pollIntervalSec.value),
+      });
+      emailFormDrafts.delete(accountId);
+      showMailCodeAssist?.(null);
+    }, () => openHubSettings('accounts')),
     button(t('测试收发连接', 'Test IMAP & SMTP'), async () => {
-      statusLine.textContent = t('正在测试 IMAP 与 SMTP 连接…', 'Testing IMAP & SMTP…');
+      statusLine.textContent = t('正在测试邮箱连接…', 'Testing mailbox connection…');
       const res = await hub('workAccount', {
         action: 'test_email',
+        accountId,
+        decisionMode: decisionMode.value,
         emailAddress: emailAddress.value,
         username: username.value,
         ...(password.value.trim() ? { password: password.value.trim() } : {}),
@@ -1926,11 +2262,22 @@ function editEmailAccount() {
         smtpPort: Number(smtpPort.value),
         smtpTls: smtpTls.checked,
       });
-      statusLine.textContent = t('IMAP 与 SMTP 均连接正常（收件箱共 ' + res.exists + ' 封）', 'IMAP & SMTP verified (' + res.exists + ' messages)');
+      const countText = typeof res.exists === 'number' ? ' (' + res.exists + ')' : '';
+      statusLine.textContent = res.smtpOk === false
+        ? t('IMAP 只读连接正常', 'IMAP read-only connection verified') + countText
+        : t('IMAP 与 SMTP 均连接正常', 'IMAP & SMTP verified') + countText;
     }, 'footer-action'),
-    ...(mail.hasPassword ? [button(t('清除已存授权码', 'Clear saved password'), () => confirmAction(
+    ...(isConfiguredExisting ? [button(t('移除此邮箱', 'Remove mailbox'), () => confirmAction(
+      t('移除此工作邮箱及其已加密保存的凭据？', 'Remove this work mailbox and its encrypted credentials?'),
+      async () => {
+        await hub('workAccount', { action: 'delete_email', accountId });
+        emailFormDrafts.delete(accountId);
+        showMailCodeAssist?.(null);
+      },
+      () => openHubSettings('accounts'),
+    ), 'danger-btn')] : mail.hasPassword ? [button(t('清除已存授权码', 'Clear saved password'), () => confirmAction(
       t('清除已加密保存的邮箱授权码？', 'Clear the saved email app password?'),
-      () => hub('workAccount', { action: 'save_email', enabled: false, clearPassword: true })
+      () => hub('workAccount', { action: 'save_email', accountId, enabled: false, clearPassword: true }),
     ), 'danger-btn')] : [])
   );
 }
@@ -2112,7 +2459,7 @@ export function openChaptersModal(contact) {
 }
 
 function mountBrowserSitesSection(container, d, initialSitesPromise) {
-  container.append(el('h3', t('常用站点登录态（内置浏览器）', 'Browser site sessions (Built-in browser)'), 'hub-section-heading'));
+  container.append(el('h3', t('内置浏览器网页登录态（扫码即用 · 支持社交平台与网页邮箱）', 'Built-in browser sessions (QR sign-in for social & webmail)'), 'hub-section-heading'));
 
   const listWrap = el('div', null, 'browser-site-list');
   listWrap.dataset.browserSites = '';
@@ -2670,7 +3017,14 @@ export function openHubSettings(tab = 'accounts') {
   editor.append(tabs);
   const row = (title, detail, action) => {
     const b = button('', action, 'settings-row');
-    b.append(el('strong', title), el('small', detail), icon('chevron', 16));
+    b.append(el('strong', title), el('small', detail), icon('chevron', 14));
+    editor.append(b);
+    return b;
+  };
+  const actionRow = (title, detail, action, iconName = 'plus') => {
+    const b = button('', action, 'settings-row is-action');
+    b.append(icon(iconName, 15), el('strong', title));
+    if (detail) b.append(el('small', detail));
     editor.append(b);
     return b;
   };
@@ -2737,17 +3091,47 @@ export function openHubSettings(tab = 'accounts') {
     d.heading.addEventListener('resume', refreshContacts);
     void refreshContacts();
   } else if (validTab === 'accounts') {
-    editor.append(el('h3', t('官方应用连接（免开网页增量同步）', 'Official app connections'), 'hub-section-heading'));
+    editor.append(el('h3', t('后台协议直连（免开网页实时巡检与多邮箱分流）', 'Direct protocol links (background sync & triage)'), 'hub-section-heading'));
     const wa = workAccountsState(), gh = wa.github, mail = wa.email;
+    const configuredEmails = (Array.isArray(wa.emails) && wa.emails.length ? wa.emails : [mail])
+      .filter(item => item && (item.emailAddress || item.hasPassword || item.authType === 'oauth2'));
     const ghDetail = gh.enabled
       ? [t('已启用', 'Enabled'), gh.accountLogin && '@' + gh.accountLogin, t((gh.repos?.length ?? 0) + ' 个仓库', (gh.repos?.length ?? 0) + ' repos'), gh.decisionMode === 'autonomous' ? t('秘书自主决定', 'Autonomous') : t('需我确认', 'Confirm')].filter(Boolean).join(' · ')
       : gh.hasToken ? t('已存令牌 · 暂停监听', 'Token saved · Paused') : t('未绑定', 'Not configured');
-    const mailCaps = Array.isArray(mail.capabilities) && mail.capabilities.length ? mail.capabilities.map(capabilityShortLabel).join(' / ') : '';
-    const mailDetail = mail.enabled
-      ? [t('已启用', 'Enabled'), mail.emailAddress, mailCaps || (mail.authType === 'oauth2' ? 'OAuth 2.0' : ''), mail.idleConnected ? 'IDLE' : '', mail.decisionMode === 'autonomous' ? t('秘书自主决定', 'Autonomous') : t('需我确认', 'Confirm')].filter(Boolean).join(' · ')
-      : (mail.hasPassword || mail.authType === 'oauth2') ? [t('已连接 · 暂停监听', 'Connected · Paused'), mailCaps].filter(Boolean).join(' · ') : t('未绑定', 'Not configured');
     const ghRow = row(t('专属 GitHub 账号', 'Dedicated GitHub account'), ghDetail, editGithubAccount);
-    const mailRow = row(t('专属工作邮箱', 'Dedicated work mailbox'), mailDetail, editEmailAccount);
+    let primaryMailRow = null;
+    if (!configuredEmails.length) {
+      primaryMailRow = row(t('专属工作邮箱', 'Dedicated work mailbox'), t('未绑定 · 可托管 QQ、163、Gmail 或企业邮箱', 'Not configured · Connect QQ, 163, Gmail, or custom IMAP'), () => editEmailAccount());
+      actionRow(
+        t('添加工作邮箱', 'Add work mailbox'),
+        t('支持同时挂载多个邮箱，独立设置只读巡检、需确认或自主权限', 'Connect multiple mailboxes with isolated read-only, confirm, or autonomous tiers'),
+        () => editEmailAccount({ id: 'primary', isNew: false }),
+        'plus',
+      );
+    } else {
+      for (const acc of configuredEmails) {
+        const caps = Array.isArray(acc.capabilities) && acc.capabilities.length ? acc.capabilities.map(capabilityShortLabel).join(' / ') : '';
+        const hasCred = Boolean(acc.hasPassword || acc.authType === 'oauth2');
+        const title = acc.label
+          ? t('专属工作邮箱', 'Dedicated work mailbox') + ' · ' + acc.label
+          : configuredEmails.length > 1 && acc.emailAddress
+            ? t('专属工作邮箱', 'Dedicated work mailbox') + ' · ' + acc.emailAddress
+            : t('专属工作邮箱', 'Dedicated work mailbox');
+        const detail = !hasCred
+          ? [t('待填授权码激活', 'Needs app password'), acc.emailAddress, emailDecisionLabel(acc.decisionMode), acc.lastError ? t('异常：', 'Error: ') + acc.lastError : ''].filter(Boolean).join(' · ')
+          : acc.enabled
+            ? [t('已启用', 'Enabled'), acc.emailAddress, emailDecisionLabel(acc.decisionMode), caps || (acc.authType === 'oauth2' ? 'OAuth 2.0' : ''), acc.idleConnected ? 'IDLE' : '', acc.lastError ? t('异常：', 'Error: ') + acc.lastError : ''].filter(Boolean).join(' · ')
+            : [t('已连接 · 暂停监听', 'Connected · Paused'), acc.emailAddress, emailDecisionLabel(acc.decisionMode), caps, acc.lastError ? t('异常：', 'Error: ') + acc.lastError : ''].filter(Boolean).join(' · ');
+        const r = row(title, detail, () => editEmailAccount(acc));
+        if (!primaryMailRow) primaryMailRow = r;
+      }
+      actionRow(
+        t('添加工作邮箱', 'Add work mailbox'),
+        t('挂载多个工作、机构或个人邮箱，独立设置权限与巡检规则', 'Connect multiple work or personal mailboxes with isolated permissions'),
+        () => editEmailAccount({ id: 'mail-' + newId(), isNew: true }),
+        'plus',
+      );
+    }
     const mcpConnectionsSlot = el('div', null, 'mcp-connections-slot');
     editor.append(mcpConnectionsSlot);
 
@@ -2769,24 +3153,24 @@ export function openHubSettings(tab = 'accounts') {
     }
     const sitesPromise = hub('browserSites', { action: 'list' });
     void sitesPromise.then(res => {
-      if (!mailRow.isConnected) return;
+      if (!primaryMailRow?.isConnected) return;
       const sites = res?.items ?? [];
       if (!gh.hasToken && sites.some(s => s.id === 'github' && s.hasSessionCookies)) {
         const sub = ghRow.querySelector('small');
         if (sub) sub.textContent = t('未绑定应用连接 · 内置浏览器已登录网页态', 'No API link · Signed in via browser');
       }
-      if (!mail.hasPassword && mail.authType !== 'oauth2' && sites.some(s => (s.id === 'google' || s.id === 'microsoft') && s.hasSessionCookies)) {
-        const sub = mailRow.querySelector('small');
-        if (sub) sub.textContent = t('未绑定应用连接 · 内置浏览器已登录网页态', 'No API link · Signed in via browser');
+      if (!configuredEmails.length && sites.some(s => (s.id === 'google' || s.id === 'microsoft' || s.id === 'qq' || s.id === 'netease') && s.hasSessionCookies)) {
+        const sub = primaryMailRow.querySelector('small');
+        if (sub) sub.textContent = t('未绑协议直连 · 内置浏览器已登录网页态（可直接查信）', 'No IMAP link · Signed in via browser (ready to read)');
       }
     }).catch(() => {});
 
-    if (gh.hasToken || mail.hasPassword || mail.authType === 'oauth2') {
-      row(t('立即同步 PR 与新邮件', 'Sync PRs & new mail now'), wa.pendingProposalCount ? t(wa.pendingProposalCount + ' 项待你确认', wa.pendingProposalCount + ' pending') : '', async () => {
+    if (gh.hasToken || configuredEmails.length > 0) {
+      actionRow(t('立即同步 PR 与新邮件', 'Sync PRs & new mail now'), wa.pendingProposalCount ? t(wa.pendingProposalCount + ' 项待你确认', wa.pendingProposalCount + ' pending') : '', async () => {
         await hub('workAccount', { action: 'sync', channel: 'all' });
         await refresh();
         openHubSettings('accounts');
-      });
+      }, 'refresh');
     }
     mountBrowserSitesSection(editor, d, sitesPromise);
     mountIntentSuggestionsSection(editor);
@@ -2795,13 +3179,13 @@ export function openHubSettings(tab = 'accounts') {
     row(t('Dream 整理模型', 'Memory consolidation model'), t('辅助模型与备用顺序', 'Auxiliary models & fallback order'), () => navigate('auxiliary-routing'));
     editor.append(el('h3', t('主秘书私有记忆', 'Chief’s private memory'), 'hub-section-heading'));
     for (const m of snapshot.memory) row(m.text, memoryTopicLabel(m.topic), () => editMemory(m));
-    row(t('添加个人记忆', 'Add personal memory'), '', () => editMemory());
+    actionRow(t('添加个人记忆', 'Add personal memory'), '', () => editMemory(), 'plus');
     row(t('Dream 整理与提炼准则', 'Memory consolidation & prompt'), snapshot.profile?.dreamPrompt?.trim() ? t('已自定义提炼准则', 'Custom prompt') : t('内置默认准则', 'Default prompt'), dreamDetails);
     row(t('归档篇章与回收站', 'Archived chapters & trash'), t('统一查看、恢复或彻底删除历史会话', 'Browse, restore, or purge history'), () => openHubSettings('archive'));
   } else if (validTab === 'team') {
     for (const member of snapshot.specialists) row(member.name, member.description, () => editSpecialist(member));
-    row(t('新建专职分身', 'New specialist'), '', () => editSpecialist());
-    row(t('创建秘书子插件', 'Author an extension'), t('按需求生成可安装的秘书子插件', 'Create an installable assistant extension'), authorExtension);
+    actionRow(t('新建专职分身', 'New specialist'), '', () => editSpecialist(), 'plus');
+    actionRow(t('创建秘书子插件', 'Author an extension'), t('按需求生成可安装的秘书子插件', 'Create an installable assistant extension'), authorExtension, 'spark');
     for (const owner of snapshot.contributions ?? []) {
       editor.append(el('h3', owner.packageId, 'hub-section-heading'));
       for (const card of owner.cards ?? []) row(card.title, owner.packageId, () => navigate('contribution', {
@@ -2823,14 +3207,14 @@ export function openHubSettings(tab = 'accounts') {
     editor.append(el('h3', t('显式定时例程', 'Scheduled routines'), 'hub-section-heading'));
     const activeCount = snapshot.routines.filter(r => r.status === 'active').length;
     if (activeCount) {
-      row(t('复查全部巡检', 'Run all active routines'), t('立即触发 ' + activeCount + ' 条已启用例程', 'Run ' + activeCount + ' active routines now'), async () => {
+      actionRow(t('复查全部巡检', 'Run all active routines'), t('立即触发 ' + activeCount + ' 条已启用例程', 'Run ' + activeCount + ' active routines now'), async () => {
         await hub('routine', { action: 'run_all' });
         await refresh();
         openHubSettings('routine');
-      });
+      }, 'refresh');
     }
     for (const task of snapshot.routines) row(task.title, routineSubtitle(task), () => routineDetails(task));
-    row(t('新建例程', 'Add routine'), '', () => routineForm());
+    actionRow(t('新建例程', 'Add routine'), '', () => routineForm(), 'plus');
     const pluginTemplates = (snapshot.contributions ?? []).flatMap(owner => (owner.routineTemplates ?? []).map(tpl => ({ owner, tpl })));
     if (pluginTemplates.length) {
       editor.append(el('h3', t('扩展提供的例程模板', 'Extension templates'), 'hub-section-heading'));

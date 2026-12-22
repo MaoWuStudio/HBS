@@ -16,6 +16,11 @@ function decimal(value: unknown): { units: bigint; scale: number } {
   const units = BigInt(mantissa.replace('.', ''))
   return scale < 0 ? { units: units * 10n ** BigInt(-scale), scale: 0 } : { units, scale }
 }
+function addAmount(current: ReturnType<typeof decimal>, next: ReturnType<typeof decimal>) {
+  const scale = Math.max(current.scale, next.scale)
+  return { units: current.units * 10n ** BigInt(scale - current.scale) + next.units * 10n ** BigInt(scale - next.scale), scale }
+}
+
 function formatDecimal({ units, scale }: { units: bigint; scale: number }): string {
   if (!scale) return String(units)
   const digits = String(units < 0n ? -units : units).padStart(scale + 1, '0')
@@ -30,6 +35,7 @@ export async function readOpenAICosts(transport: typeof fetch, settings: { admin
   const start = Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1) / 1000
   const end = Math.floor(now / 1000)
   const amounts = new Map<string, { units: bigint; scale: number }>()
+  const listAmounts = new Map<string, ReturnType<typeof decimal> | null>()
   const pages = new Set<string>()
   const buckets = new Set<number>()
   let page: string | undefined
@@ -61,9 +67,16 @@ export async function readOpenAICosts(transport: typeof fetch, settings: { admin
         const result = record(item), amount = record(result.amount)
         if (result.object !== 'organization.costs.result' || typeof amount.currency !== 'string' || !/^[a-z]{3}$/iu.test(amount.currency)) throw new ProviderQuotaError('invalid_response')
         const currency = amount.currency.toUpperCase(), next = decimal(amount.value)
-        const current = amounts.get(currency) ?? { units: 0n, scale: 0 }
-        const scale = Math.max(current.scale, next.scale)
-        amounts.set(currency, { units: current.units * 10n ** BigInt(scale - current.scale) + next.units * 10n ** BigInt(scale - next.scale), scale })
+        // The API already bills each token_type separately. Sum each actual amount once.
+        amounts.set(currency, addAmount(amounts.get(currency) ?? decimal(0), next))
+        // Never present a partial list price as a month total (older buckets omit it).
+        const previous = listAmounts.get(currency)
+        if (previous === null) continue
+        const list = result.list_amount
+        const price = list && typeof list === 'object' && !Array.isArray(list) ? list as Record<string, unknown> : undefined
+        listAmounts.set(currency, typeof price?.currency === 'string' && price.currency.toUpperCase() === currency
+          && typeof price.value === 'number' && Number.isFinite(price.value)
+          ? addAmount(previous ?? decimal(0), decimal(price.value)) : null)
       }
     }
     if (!response.has_more) break
@@ -74,6 +87,9 @@ export async function readOpenAICosts(transport: typeof fetch, settings: { admin
     startTime: start * 1000, endTime: end * 1000,
     scope: settings.apiKeyId ? 'api_key' : settings.projectId ? 'project' : 'organization',
     ...(settings.projectId ? { projectId: settings.projectId } : {}), ...(settings.apiKeyId ? { apiKeyId: settings.apiKeyId } : {}),
-    amounts: [...amounts].sort(([a], [b]) => a.localeCompare(b)).map(([currency, amount]) => ({ currency, amount: formatDecimal(amount) })),
+    amounts: [...amounts].sort(([a], [b]) => a.localeCompare(b)).map(([currency, amount]) => {
+      const list = listAmounts.get(currency)
+      return { currency, amount: formatDecimal(amount), ...(list && { listAmount: formatDecimal(list) }) }
+    }),
   } }
 }

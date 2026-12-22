@@ -425,6 +425,28 @@ describe('legacy approval projection', () => {
       't:permissions.approval.reject',
       't:permissions.approval.allowOnce',
     ])
+
+    const uacEvent = decodeLegacyApprovalRequestedEvent({
+      ...common('sess-1', 'req-cu-uac'),
+      toolName: 'act',
+      requestKind: 'builtin_tool',
+      arguments: { window_id: 'hwnd:0x400', action: 'click', uacElevationPrompt: true },
+      allowSessionRemember: true,
+      sessionRememberKind: 'window',
+      sessionRememberTarget: 'Antigravity (Antigravity.exe)',
+    })!
+    const uacView = presentLegacyApprovalProjection(
+      createLegacyApprovalProjection({ event: uacEvent, translator: translator('t'), createOpaqueId: ids() }),
+      translator('t'),
+      'awaiting',
+    )
+    expect(uacView.title).toBe('t:permissions.operation.uacElevationTitle')
+    expect(uacView.description).toBe('t:permissions.operation.uacElevationDescription')
+    expect(uacView.choices.map((c) => ({ label: c.label, tone: c.tone }))).toEqual([
+      { label: 't:permissions.operation.allowUacElevationForSession', tone: 'primary' },
+      { label: 't:permissions.operation.allowUacElevationOnce', tone: 'neutral' },
+      { label: 't:permissions.approval.reject', tone: 'danger' },
+    ])
   })
 
   it('projects exact settings changes with one-shot choices and translates their presentation', () => {

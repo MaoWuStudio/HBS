@@ -27,7 +27,9 @@ const DIRECT_API_HOST_IMPLEMENTED_RUNTIME_CAPABILITY_NAMES = new Set<string>([
   'search_files',
   'file_read',
   'view_image',
+  'live_watch',
   'media_read',
+  'extract_keyframes',
   'web_search',
   'web_fetch',
   'file_write',
@@ -46,6 +48,7 @@ const DIRECT_API_HOST_WORKSPACE_BOUND_RUNTIME_CAPABILITY_NAMES = new Set<string>
   'file_read',
   'view_image',
   'media_read',
+  'extract_keyframes',
   'file_write',
   'file_edit',
   'file_move',
@@ -64,6 +67,7 @@ export function isDirectApiHostWorkspaceBoundRuntimeCapabilityName(name: string)
 export function isDirectApiHostContextBoundRuntimeCapabilityName(name: string): boolean {
   const trimmed = name.trim()
   return isDirectApiHostWorkspaceBoundRuntimeCapabilityName(trimmed)
+    || trimmed === 'live_watch'
     || trimmed === 'web_search'
     || trimmed === 'web_fetch'
     || trimmed === 'browser'

@@ -19,6 +19,7 @@ export interface AgentTaskScopeClaims {
   readonly assertCurrent: () => void
 }
 export interface AgentTaskWorkClaims {
+  readonly parentSessionId: string
   readonly extensionAgent?: SubagentProfile['extensionAgent']
   readonly mcpServerIds?: readonly string[]
   readonly taskId: string
@@ -49,7 +50,7 @@ export function resolveAgentTaskScope(token: AgentTaskScope): Readonly<AgentTask
 export function issueAgentTaskWork(task: AgentTaskDocument, executionId: string, assertCurrent: () => void): AgentTaskWork {
   assertCurrent()
   const token: AgentTaskWork = Object.freeze({ [workBrand]: true as const })
-  works.set(token, Object.freeze({ taskId: task.id, executionId, childSessionId: task.childSessionId,
+  works.set(token, Object.freeze({ taskId: task.id, executionId, parentSessionId: task.parentSessionId, childSessionId: task.childSessionId,
     ...(task.settings.subagent?.extensionAgent ? { extensionAgent: Object.freeze({ ...task.settings.subagent.extensionAgent }) } : {}),
     ...(task.settings.mcpServerIds ? { mcpServerIds: Object.freeze([...task.settings.mcpServerIds]) } : {}),
     rootSessionId: task.rootSessionId, goalId: task.executions.find(execution => execution.id === executionId)?.goalId,

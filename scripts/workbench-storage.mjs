@@ -30,7 +30,8 @@ if (!source || !(
           : command === 'backup' ? await api.backupWorkbench(source, destination)
           : command === 'restore-snapshot' ? await api.restoreWorkbenchSnapshot(source, destination)
           : await api.restoreWorkbench(source, destination, session)
-        console.log(JSON.stringify(report, null, 2))
+        const unavailableRecordings = report.issues.filter(issue => issue.issue === 'session_recording_invalid').length
+        console.log(JSON.stringify(unavailableRecordings ? { ...report, unavailableRecordings } : report, null, 2))
         if (report.issues.length || report.violations || report.unavailableAttachments) process.exitCode = 2
       })().catch(error => { console.error(error.message); process.exitCode = 1 })
     ` },

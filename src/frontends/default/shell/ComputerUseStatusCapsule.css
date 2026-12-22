@@ -1,4 +1,18 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+.hbs-cu-capsule-dock {
+  position: absolute;
+  inset-inline-end: 140px;
+  inset-block-start: 4px;
+  max-inline-size: calc(100% - 328px);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  pointer-events: none;
+  -webkit-app-region: no-drag;
+}
+
 .hbs-cu-capsule {
   position: absolute;
   inset-inline-end: 140px;
@@ -19,6 +33,13 @@
   line-height: 1.25;
   user-select: none;
   -webkit-app-region: no-drag;
+}
+
+.hbs-cu-capsule-dock > .hbs-cu-capsule {
+  position: relative;
+  inset: auto;
+  max-inline-size: min(320px, 100%);
+  pointer-events: auto;
 }
 
 .hbs-cu-capsule[data-status='paused'] {
@@ -45,10 +66,19 @@
   }
 }
 
-.hbs-cu-capsule[data-status='running'] .hbs-cu-capsule__indicator {
+.hbs-cu-capsule[data-status='running'] .hbs-cu-capsule__indicator,
+.hbs-cu-capsule[data-status='camera-active'] .hbs-cu-capsule__indicator {
   @media (prefers-reduced-motion: no-preference) {
     animation: hbs-cu-pulse 1.8s ease-in-out infinite;
   }
+}
+
+.hbs-cu-capsule[data-status='camera-active'] .hbs-cu-capsule__indicator {
+  background: #16b364;
+}
+
+.hbs-cu-capsule[data-status='camera-granted'] .hbs-cu-capsule__indicator {
+  background: var(--text-tertiary);
 }
 
 .hbs-cu-capsule[data-status='paused'] .hbs-cu-capsule__indicator {

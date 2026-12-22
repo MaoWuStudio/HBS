@@ -76,6 +76,8 @@ export interface ChatQueuedMessage {
   readonly delivery?: 'immediate'
   /** Set by Main when the scheduler delivers to this queue. No authority is derived from it. */
   readonly scheduledDelivery?: true
+  /** Set by Main when a live voice call delegates a hidden turn into the active chat queue. */
+  readonly voiceDelegated?: true
   readonly createdAt: number
   readonly send: QueuedChatSend
   readonly force?: boolean
@@ -86,6 +88,14 @@ export interface ChatQueuedMessage {
    * before this item is dispatched, and restores it if the item is never admitted.
    */
   readonly replaces?: string
+}
+
+/** Voice-delegated turns stay hidden in the main chat transcript and composer queue bar. */
+export function isVoiceDelegatedQueuedMessage(
+  item: Pick<ChatQueuedMessage, 'id' | 'send' | 'voiceDelegated'>,
+): boolean {
+  return item.voiceDelegated === true
+    || (item.id.startsWith('voice-delegate-') && item.send.userTurn.messageId.startsWith('voice-user-'))
 }
 
 export interface ChatTurnControlSnapshot {
@@ -122,7 +132,7 @@ export type ChatTurnControlRequest =
 
 export type ChatTurnControlResult =
   | { readonly ok: true; readonly snapshot?: ChatTurnControlSnapshot; readonly defaultMode?: ChatRunningSendMode }
-  | { readonly ok: false; readonly error: string }
+  | { readonly ok: false; readonly error: string; readonly imageAttachmentIndex?: number }
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

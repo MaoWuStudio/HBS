@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const require = createRequire(import.meta.url)
 const ts = require('typescript')
@@ -37,6 +37,37 @@ function runPatchScript(directory, scriptName) {
     windowsHide: true,
   })
 }
+
+describe('Electron downloaded update metadata', () => {
+  it('only reuses a matching file and still checks the persisted download on restart', async () => {
+    const { root, directory } = createPatchFixtureDir('update-info-equal')
+    const { DownloadedUpdateHelper } = require('electron-updater/out/DownloadedUpdateHelper.js')
+    const consumer = createRequire(require.resolve('electron-updater'))
+    expect(consumer('lodash.isequal')).toBe(require('../compat/update-info-equal'))
+    const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+    try {
+      const helper = new DownloadedUpdateHelper(directory)
+      const name = 'fixture.exe'
+      const file = path.join(helper.cacheDirForPendingUpdate, name)
+      const payload = Buffer.from('offline update fixture')
+      const hash = createHash('sha512').update(payload).digest('base64')
+      const info = { sha512: hash, size: payload.length, url: name }
+      const version = { version: '1.0.2', files: [info] }
+      fs.mkdirSync(helper.cacheDirForPendingUpdate)
+      fs.writeFileSync(file, payload)
+      await helper.setDownloadedFile(file, null, version, { info }, name, true)
+      const check = (v, metadata) => helper.validateDownloadedPath(file, v, { info: metadata }, log)
+      expect(await check(JSON.parse(JSON.stringify(version)), { ...info })).toBe(file)
+      expect(await check({ ...version, version: '1.0.3' }, info)).toBeNull()
+      expect(await check(version, { ...info, sha512: 'other' })).toBeNull()
+      const reload = () => new DownloadedUpdateHelper(directory).validateDownloadedPath(file, version, { info }, log)
+      expect(await reload()).toBe(file)
+      fs.writeFileSync(file, 'changed')
+      expect(await reload()).toBeNull()
+      expect(await check(version, info)).toBeNull()
+    } finally { await cleanupPatchFixtureDir(root, directory) }
+  })
+})
 
 describe('Electron lazy promise compatibility', () => {
   it('resolves the local implementation for the updater, builder and publication tools', () => {
@@ -281,6 +312,8 @@ export { inspect };
 })
 
 describe('universal compatibility installation patch', () => {
+  const originalEntryHash = '56e53746d2214e712115e39d31a5187488c20743eaa7e3b8a69141ad311bfb16'
+  const patchedEntryHash = '6026e2d246f0a37b868b04ab5690ce335909b5f0f34d22ba1b70029729642f6e'
   const originalHash = '8f26d82c2b9931c5319de1cb49d8922c89e9023b8e3fc746e47d33f146fd6ec0'
   const patchedHash = 'b980cae0fbbfc3fac9f349985a1f0eb33b370131e88f45eeb52841102f58e8a1'
   const directoryGuard = "        const directory1 = files1.get(relFile) === null;\n"
@@ -323,28 +356,48 @@ describe('universal compatibility installation patch', () => {
     const helper = path.join(owner, 'dist/file-utils.js')
     fs.writeFileSync(helper, source)
     const entry = path.join(owner, 'dist/index.js')
-    fs.copyFileSync(path.join(repositoryRoot, 'node_modules/@electron/universal/dist/index.js'), entry)
+    const original = fs.readFileSync(path.join(repositoryRoot, 'node_modules/@electron/universal/dist/index.js'), 'utf8')
+      .replace("import * as plist from 'plist';", "import plist from 'plist';")
+      .replace("import { isDeepStrictEqual, promisify } from 'node:util';", "import { promisify } from 'node:util';")
+      .replace('!isDeepStrictEqual(x64Plist, arm64Plist)', 'JSON.stringify(x64Plist) !== JSON.stringify(arm64Plist)')
+    expect(sha256(original)).toBe(originalEntryHash)
+    fs.writeFileSync(entry, original)
     return { helper, entry }
   }
 
   const runPatch = () => runPatchScript(directory, 'patch-universal-compat.cjs')
 
-  it('patches the published helper while preserving the rest of universal 3', () => {
+  it('patches both files, including installs with only the earlier helper patch', () => {
     const { helper, entry } = prepare()
     const entryBefore = fs.readFileSync(entry)
     expect(runPatch().status).toBe(0)
     expect(sha256(fs.readFileSync(helper))).toBe(patchedHash)
-    expect(fs.readFileSync(entry)).toEqual(entryBefore)
+    expect(sha256(fs.readFileSync(entry))).toBe(patchedEntryHash)
+    fs.writeFileSync(entry, entryBefore)
+    expect(runPatch().status).toBe(0)
+    expect(sha256(fs.readFileSync(entry))).toBe(patchedEntryHash)
+  })
+
+  it('rejects an unknown entry before writing either file', () => {
+    const { helper, entry } = prepare()
+    fs.appendFileSync(entry, '\n// local change\n')
+    const result = runPatch()
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain('Unexpected index.js content')
+    expect(sha256(fs.readFileSync(helper))).toBe(originalHash)
+    expect(fs.readFileSync(entry, 'utf8')).toContain('local change')
   })
 
   it('accepts repeated installation without rewriting the patched helper', () => {
-    const { helper } = prepare()
+    const { helper, entry } = prepare()
     expect(runPatch().status).toBe(0)
     const modified = fs.statSync(helper).mtimeMs
+    const entryModified = fs.statSync(entry).mtimeMs
     expect(runPatch().status).toBe(0)
     expect(runPatch().status).toBe(0)
     expect(sha256(fs.readFileSync(helper))).toBe(patchedHash)
     expect(fs.statSync(helper).mtimeMs).toBe(modified)
+    expect(fs.statSync(entry).mtimeMs).toBe(entryModified)
   })
 
   it('preserves unknown helper content and explains why installation failed', () => {

@@ -50,7 +50,8 @@ export type BuiltinToolSessionRememberOption = Readonly<
   | { kind: 'domain'; domain: string }
   | { kind: 'browser_origin'; origin: string }
   | { kind: 'directory'; directoryPath: string; access: 'read' | 'write' }
-  | { kind: 'desktop_window'; windowId: string; windowLabel: string; exeName: string | null; className: string | null }
+  | { kind: 'desktop_window'; windowId: string; windowLabel: string; exeName: string | null; className: string | null; elevated?: boolean; allowElevated?: boolean }
+  | { kind: 'desktop_uac_elevation'; windowLabel: string; onRememberSession: () => void }
 >
 
 export interface BuiltinToolApprovalInput extends Omit<SettingsApprovalInput, 'changes' | 'forceUser'> {
@@ -121,7 +122,11 @@ export class SettingsApprovalHost {
               windowId: sessionRemember.windowId,
               exeName: sessionRemember.exeName,
               className: sessionRemember.className,
+              elevated: sessionRemember.elevated,
+              allowElevated: sessionRemember.allowElevated,
             })
+          } else if (sessionRemember.kind === 'desktop_uac_elevation') {
+            sessionRemember.onRememberSession()
           } else {
             rememberSessionExternalDirectory({
               sessionId: state.sessionId,
@@ -139,14 +144,14 @@ export class SettingsApprovalHost {
           allowSessionRemember: true,
           sessionRememberKind: sessionRemember.kind === 'domain' || sessionRemember.kind === 'browser_origin'
             ? 'domain'
-            : sessionRemember.kind === 'desktop_window'
+            : sessionRemember.kind === 'desktop_window' || sessionRemember.kind === 'desktop_uac_elevation'
               ? 'window'
               : 'directory',
           sessionRememberTarget: sessionRemember.kind === 'domain'
             ? sessionRemember.domain
             : sessionRemember.kind === 'browser_origin'
               ? sessionRemember.origin
-              : sessionRemember.kind === 'desktop_window'
+              : sessionRemember.kind === 'desktop_window' || sessionRemember.kind === 'desktop_uac_elevation'
                 ? sessionRemember.windowLabel
                 : sessionRemember.directoryPath,
         } : {}),
@@ -217,7 +222,7 @@ export class SettingsApprovalHost {
       presentHumanDecision(event.requestId, () => {
         try {
           window.webContents.send(HBS_TOOL_APPROVAL_REQUESTED_CHANNEL, event)
-          publishWorkbenchAttention({ window, kind: 'approval', sessionId: event.sessionId, id: event.requestId })
+          publishWorkbenchAttention({ window, kind: 'approval', sessionId: event.sessionId, id: event.requestId, detail: '修改工作台设置' })
         } catch { this.settle(event.requestId, { approved: false, status: 'unavailable', message: 'settings_approval_projection_failed' }) }
       }, event.sessionId)
     })

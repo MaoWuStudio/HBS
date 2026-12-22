@@ -2,7 +2,7 @@
 import { createHash, createHmac } from 'node:crypto'
 
 import OpenAI from 'openai'
-import { matchesOfficialAutoResponsesAllowlist } from '@shared/providers/openaiProtocol'
+import { isOfficialDeepSeekOpenAIEndpoint } from '@shared/providers/openaiProtocol'
 import type { ProviderAdapterTransport } from '../adapters/provider-adapter-transport'
 import { readOpenAIBufferedInference } from '../protocol/openai-inference-client'
 
@@ -317,7 +317,7 @@ export async function createOpenAICompatibleHarnessCompletion(
       const deepSeekEvents = body.stream === true && client instanceof OpenAI
         && !options.adapter && !config.protocolAdapterId && !config.oauthCredentials
         && config.provider.trim().toLowerCase() === 'deepseek'
-        && matchesOfficialAutoResponsesAllowlist('deepseek', config.baseUrl ?? client.baseURL)
+        && isOfficialDeepSeekOpenAIEndpoint(config.baseUrl ?? client.baseURL)
       const requestOptions = {
         signal: options.signal,
         maxRetries: 0,

@@ -11,6 +11,7 @@ import type { RuntimePromptImageMediaType } from '@shared/runtime/context/runtim
 import { createChatAttachmentReadAddress, isChatAttachmentReadAddress, parseChatAttachmentReadAddress } from '@shared/contracts/chatAttachmentRead'
 import { getCanonicalToolRegistryEntry } from '@shared/tools/canonicalToolRegistry'
 import { createMediaReadParameters, type MediaReadRoute } from '@shared/tools/mediaRead'
+import { createExtractKeyframesParameters, EXTRACT_KEYFRAMES_TOOL_NAME } from '@shared/tools/extractKeyframes'
 import { DEDICATED_RUNTIME_TOOL_SCHEMA_SOURCE, resolveDedicatedRuntimeToolSchemaDefinitionExact } from '@shared/tools/dedicatedRuntimeToolSchema'
 import { matchesLegacyPortableImageId, type HbsStoredUserFileAttachment } from '../../persistence/database/hbs-user-file-attachments'
 import { discardUnpublishedChatStoredFile, readChatAttachmentBytes, readChatStoredFileTextWindow, retainChatStoredBytes } from '../../persistence/chat-stored-file'
@@ -28,7 +29,8 @@ import { parseNotebookFile, readNotebookCells, readNotebookImage } from '../../w
 import { createDecodedProviderImageSidecar, projectRuntimeImagePart, takeProviderImageSidecarRuntimePromptImage } from '../../providers/assets/provider-image-sidecar'
 import { readAttachmentDocumentProjection } from './attachment-document-cache'
 import { createHbsHarnessToolResolver, type HbsHarnessToolHostOutcome } from './hbs-harness-tool-resolver'
-import { legacyMediaSliceValidation, projectHbsHarnessMediaRead } from './hbs-harness-media-read'
+import { legacyMediaSliceValidation, projectHbsHarnessMediaRead, projectRemoteMediaRead } from './hbs-harness-media-read'
+import { projectHbsHarnessExtractKeyframes } from './hbs-harness-extract-keyframes'
 
 const codec = createWorkspaceFileCodec({ resolveWorkspacePath: () => { throw new Error('Attachment reads do not resolve workspace paths.') } })
 
@@ -281,10 +283,13 @@ export function createHbsHarnessSessionReadToolResolver(input: Readonly<{
   runtimeAuthorityGeneration: number
   workspaceReader?: Readonly<HarnessTool>
   workspaceMediaReader?: Readonly<HarnessTool>
+  workspaceKeyframesReader?: Readonly<HarnessTool>
   sessionFileReadEnabled?: boolean
   sessionMediaReadEnabled?: boolean
+  sessionExtractKeyframesEnabled?: boolean
   providerMediaReadRoute?: MediaReadRoute
   providerMediaReadDisabled?: boolean
+  youtubeDisabled?: boolean
   providerImageMediaTypes?: readonly RuntimePromptImageMediaType[]
   providerMultimodalFileSupport?: boolean | 'pdf'
   dispatchSignal?: AbortSignal
@@ -295,8 +300,12 @@ export function createHbsHarnessSessionReadToolResolver(input: Readonly<{
   const providerMultimodalFileSupport = input.providerMultimodalFileSupport
   const mediaRoute = input.sessionMediaReadEnabled && !input.providerMediaReadDisabled ? input.providerMediaReadRoute : undefined
   const mediaEntry = getCanonicalToolRegistryEntry('media_read')!
-  const mediaSchema = createMediaReadParameters(mediaRoute)
+  const mediaSchema = createMediaReadParameters(mediaRoute, mediaRoute === 'google' && !input.youtubeDisabled)
   assertObjectJsonSchema(mediaSchema)
+  const keyframesEnabled = Boolean(input.sessionExtractKeyframesEnabled && providerImageMediaTypes?.length)
+  const keyframesEntry = getCanonicalToolRegistryEntry(EXTRACT_KEYFRAMES_TOOL_NAME)!
+  const keyframesSchema = createExtractKeyframesParameters()
+  assertObjectJsonSchema(keyframesSchema)
   return async (context) => {
     const resolver = createHbsHarnessToolResolver({
       sessionId: input.sessionId, turnId: input.turnId,
@@ -309,18 +318,23 @@ export function createHbsHarnessSessionReadToolResolver(input: Readonly<{
         capabilityId: mediaEntry.capabilityId,
         definition: { name: mediaEntry.wireName, description: mediaEntry.description, inputSchema: mediaSchema },
         concurrency: 'parallel_safe' as const,
+      }] : []), ...(keyframesEnabled ? [{
+        capabilityId: keyframesEntry.capabilityId,
+        definition: { name: keyframesEntry.wireName, description: keyframesEntry.description, inputSchema: keyframesSchema },
+        concurrency: 'parallel_safe' as const,
       }] : [])],
       executionPort: { execute: async (request): Promise<HbsHarnessToolHostOutcome> => {
-        if (!isChatAttachmentReadAddress(request.arguments.path)) {
-          // The admitted workspace reader owns every filesystem and application-resource call.
-          throw new Error('Session reader received a non-attachment address.')
-        }
         const assertCurrent = () => {
           if (request.signal.aborted || input.dispatchSignal?.aborted) throw new Error('Attachment read cancelled.')
           if (getMainSessionRuntimeAuthorityGeneration(input.sessionId) !== input.runtimeAuthorityGeneration) throw new Error('Attachment session authority has been revoked.')
         }
         try {
           assertCurrent()
+          if (request.toolName === mediaEntry.wireName && mediaRoute) {
+            const remote = projectRemoteMediaRead(request.arguments, mediaRoute, input.youtubeDisabled)
+            if (remote) return remote
+          }
+          if (!isChatAttachmentReadAddress(request.arguments.path)) throw new Error('Invalid session attachment address.')
           const entries = readCurrentAttachments(input.sessionId)
           const id = parseChatAttachmentReadAddress(request.arguments.path).attachmentId
           let entry = id === undefined ? undefined : entries.find(candidate => candidate.attachmentId === id)
@@ -350,6 +364,26 @@ export function createHbsHarnessSessionReadToolResolver(input: Readonly<{
             } catch (error) {
               if (!file.storedFile) await discardUnpublishedChatStoredFile(storedFile)
               throw error
+            }
+          }
+          if (request.toolName === keyframesEntry.wireName) {
+            if (entry?.kind !== 'file' || !keyframesEnabled) throw new Error('Select an available video attachment in this session.')
+            const file = entry.file
+            const storedFile = file.storedFile ?? await retainChatStoredBytes(Buffer.from(file.content, 'base64'), signal)
+            try {
+              const result = await projectHbsHarnessExtractKeyframes({
+                args: request.arguments, path: createChatAttachmentReadAddress(file.attachmentId),
+                name: file.name, storedFile, providerImageMediaTypes, signal,
+              })
+              assertCurrent()
+              if (!readCurrentAttachments(input.sessionId).some(candidate =>
+                candidate.kind === 'file' && candidate.attachmentId === file.attachmentId
+                && candidate.file.content === file.content && candidate.file.storedFile?.id === file.storedFile?.id)) {
+                throw new Error('Attachment history changed while reading. Read the current attachment list again.')
+              }
+              return result
+            } finally {
+              if (!file.storedFile) await discardUnpublishedChatStoredFile(storedFile)
             }
           }
           if (Object.keys(request.arguments).some((key) => !['path', 'format', 'cursor', 'start', 'length', 'entry', 'notebook_image', 'detail', 'slice'].includes(key))) {
@@ -408,9 +442,13 @@ export function createHbsHarnessSessionReadToolResolver(input: Readonly<{
       } },
     })
     return (await resolver(context)).map(tool => Object.freeze({ ...tool, execute: async (request: Parameters<HarnessTool['execute']>[0]) => {
-      if (isChatAttachmentReadAddress(request.arguments.path)) return tool.execute(request)
+      if ((tool.name === mediaEntry.wireName && typeof request.arguments.path === 'string' && /^https?:/iu.test(request.arguments.path.trim()))
+        || isChatAttachmentReadAddress(request.arguments.path)) return tool.execute(request)
       if (tool.name === mediaEntry.wireName) return input.workspaceMediaReader?.execute(request) ?? {
         status: 'failed' as const, content: [{ type: 'text' as const, text: 'No filesystem media authority is bound to this turn. Use a current-session attachment address.' }],
+      }
+      if (tool.name === keyframesEntry.wireName) return input.workspaceKeyframesReader?.execute(request) ?? {
+        status: 'failed' as const, content: [{ type: 'text' as const, text: 'No filesystem video authority is bound to this turn. Use a current-session attachment address.' }],
       }
       const workspacePdfOrNotebookOrMedia = Boolean(input.workspaceReader)
         && (request.arguments.format === 'notebook'

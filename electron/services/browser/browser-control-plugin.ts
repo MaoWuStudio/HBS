@@ -31,7 +31,7 @@ const DEFAULT_BROWSER_PLUGIN_SETTINGS: Readonly<BrowserControlPluginSettings> = 
 function readHostAppearanceSafely() {
   try {
     return {
-      appearance: loadConfig().appearance ?? null,
+      appearance: loadConfig(['appearance']).appearance ?? null,
       systemPrefersDark: Boolean(nativeTheme?.shouldUseDarkColors),
     }
   } catch {

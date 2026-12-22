@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 
 pub mod capture;
+mod mp4;
 pub mod ocr;
+pub mod post_frame;
+pub mod recording;
 pub mod uia;
+pub mod watch;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
@@ -210,6 +214,10 @@ impl CachedElementAnchor {
 
 #[derive(Clone)]
 pub struct CachedSnapshot {
+    pub perception_tier: PerceptionTier,
+    pub input_baseline: crate::win32::raw_input::Baseline,
+    // A scoped snapshot is a valid anchor, never a whole-window diff baseline.
+    scoped: bool,
     pub snapshot_id: String,
     pub window_id: String,
     pub root_hwnd: isize,
@@ -240,6 +248,11 @@ impl SnapshotRingBuffer {
             snapshots: VecDeque::with_capacity(MAX_SNAPSHOT_RING),
             crops: VecDeque::with_capacity(MAX_CROP_ANCHORS),
         }
+    }
+
+    pub fn drop_desktop(&mut self) {
+        self.snapshots.retain(|s| s.root_hwnd != 0);
+        self.crops.retain(|s| s.root_hwnd != 0);
     }
 
     pub fn allocate_snapshot_id(&mut self) -> String {
@@ -369,6 +382,64 @@ pub fn execute_observe(
             SidecarErrorCode::ErrSecureDesktopBlocked,
             "Windows secure desktop (UAC or lock screen) is active.",
         );
+    }
+    if req.window_id.starts_with("monitor:") {
+        overlay.hide();
+        let Some(display) = crate::win32::monitor::active(&req.window_id) else {
+            *wgc_slot = None;
+            return crate::win32::monitor::expired();
+        };
+        let rect = display.rect;
+        if d3d_slot.as_ref().is_none_or(|device| !device.is_healthy()) {
+            *wgc_slot = None;
+            *d3d_slot = SharedD3dDevice::create().ok();
+        }
+        let Some(d3d) = d3d_slot else {
+            return error_tool_result(SidecarErrorCode::ErrInternal, "D3D unavailable");
+        };
+        let frame = match capture::capture_monitor(d3d, wgc_slot, display.handle) {
+            Ok(frame) => frame,
+            Err(e) => return error_tool_result(SidecarErrorCode::ErrInternal, e),
+        };
+        let size = req._target_sizing.as_ref();
+        let (data, w, h) = match capture::encode_bgra_to_webp_base64(
+            &frame,
+            frame.width.max(frame.height),
+            size,
+            90.0,
+        ) {
+            Ok(image) => image,
+            Err(e) => return error_tool_result(SidecarErrorCode::ErrInternal, e),
+        };
+        let id = ring.allocate_snapshot_id();
+        let meta = build_image_meta(
+            size.and_then(|s| s.detail_hint.as_deref())
+                .unwrap_or("high"),
+            w,
+            h,
+            &id,
+            frame.width,
+            frame.height,
+        );
+        let header = json!({"status":"ok","snapshot_id":id,"window_id":req.window_id,"window_title":req.window_id,
+            "shared_desktop":true,"coordinate_space":"normalized_1000","has_image":true,
+            "canvas_rect_px":rect.to_xywh(),"canvas_size_px":[frame.width,frame.height],"sent_image_size_px":[w,h],"element_count":0});
+        ring.insert_snapshot(CachedSnapshot {
+            input_baseline: crate::win32::raw_input::Baseline::capture(0, Some(rect)),
+            perception_tier: PerceptionTier::EmptyBlackbox,
+            scoped: false,
+            snapshot_id: id,
+            window_id: req.window_id,
+            root_hwnd: 0,
+            canvas_rect: rect,
+            master_bgra: Some(frame),
+            elements: HashMap::new(),
+        });
+        *observation_required = false;
+        return CallToolResult::success(vec![
+            ContentBlock::text(header.to_string()),
+            ContentBlock::Image(ImageContent::new(data, "image/webp").with_meta(meta)),
+        ]);
     }
     let Some(root_hwnd) = parse_hwnd_id(&req.window_id) else {
         return error_tool_result(
@@ -604,8 +675,69 @@ pub fn execute_observe(
         element_map.insert(ref_id, anchor);
     }
 
+    // Encode WebP image block when required
+    let should_attach_image = master_bgra.is_some()
+        && (force_vision
+            || surface == ObserveSurface::Popup
+            || matches!(
+                perception_tier,
+                PerceptionTier::EmptyBlackbox | PerceptionTier::OcrAugmented
+            ));
+    let mut image_block: Option<ContentBlock> = None;
+    let mut sent_image_size_px: Option<[u32; 2]> = None;
+
+    if should_attach_image {
+        if let Some(ref bgra) = master_bgra {
+            let default_tier = match perception_tier {
+                PerceptionTier::OcrAugmented => req.resolution.unwrap_or(VisionTier::Medium),
+                PerceptionTier::EmptyBlackbox => req.resolution.unwrap_or(VisionTier::High),
+                PerceptionTier::PartialUnnamed | PerceptionTier::Healthy => {
+                    req.resolution.unwrap_or(VisionTier::Medium)
+                }
+            };
+            let detail_hint = req
+                ._target_sizing
+                .as_ref()
+                .and_then(|s| s.detail_hint.as_deref())
+                .unwrap_or_else(|| default_tier.default_detail_hint());
+
+            let frame_to_encode: Cow<'_, BgraFrame> = if !som_badges.is_empty() {
+                Cow::Owned(render_som_badged_copy(
+                    bgra,
+                    &som_badges,
+                    (canvas_rect.left, canvas_rect.top),
+                ))
+            } else {
+                Cow::Borrowed(bgra)
+            };
+
+            match encode_bgra_to_webp_base64(
+                frame_to_encode.as_ref(),
+                default_tier.default_max_long_edge(),
+                req._target_sizing.as_ref(),
+                76.0,
+            ) {
+                Ok((b64, out_w, out_h)) => {
+                    sent_image_size_px = Some([out_w, out_h]);
+                    let meta = build_image_meta(
+                        detail_hint,
+                        out_w,
+                        out_h,
+                        &snapshot_id,
+                        bgra.width,
+                        bgra.height,
+                    );
+                    image_block = Some(ContentBlock::Image(
+                        ImageContent::new(b64, "image/webp").with_meta(meta),
+                    ));
+                }
+                Err(e) => warnings.push(format!("WebP encoding warning: {e}")),
+            }
+        }
+    }
+
     // Run on-demand native Windows.Media.Ocr (with dirty-rect incremental cache) when UIA semantics are sparse/blackbox
-    if perception_tier == PerceptionTier::EmptyBlackbox {
+    if !req.skip_ocr && image_block.is_none() && perception_tier == PerceptionTier::EmptyBlackbox {
         if let Some(ref bgra) = master_bgra {
             if !ct.is_cancelled() {
                 match run_windows_ocr_cached(
@@ -668,68 +800,6 @@ pub fn execute_observe(
         }
     }
 
-    // Encode WebP image block when required
-    let should_attach_image = master_bgra.is_some()
-        && (force_vision
-            || surface == ObserveSurface::Popup
-            || matches!(
-                perception_tier,
-                PerceptionTier::EmptyBlackbox | PerceptionTier::OcrAugmented
-            ));
-    let mut image_block: Option<ContentBlock> = None;
-    let mut sent_image_size_px: Option<[u32; 2]> = None;
-
-    if should_attach_image {
-        if let Some(ref bgra) = master_bgra {
-            let default_tier = match perception_tier {
-                PerceptionTier::OcrAugmented => req.resolution.unwrap_or(VisionTier::Medium),
-                PerceptionTier::EmptyBlackbox => req.resolution.unwrap_or(VisionTier::High),
-                PerceptionTier::PartialUnnamed | PerceptionTier::Healthy => {
-                    req.resolution.unwrap_or(VisionTier::Medium)
-                }
-            };
-            let max_edge = req
-                ._target_sizing
-                .as_ref()
-                .map(|s| s.max_long_edge)
-                .unwrap_or_else(|| default_tier.default_max_long_edge());
-            let grid = req._target_sizing.as_ref().and_then(|s| s.grid_multiple);
-            let detail_hint = req
-                ._target_sizing
-                .as_ref()
-                .and_then(|s| s.detail_hint.as_deref())
-                .unwrap_or_else(|| default_tier.default_detail_hint());
-
-            let frame_to_encode: Cow<'_, BgraFrame> = if !som_badges.is_empty() {
-                Cow::Owned(render_som_badged_copy(
-                    bgra,
-                    &som_badges,
-                    (canvas_rect.left, canvas_rect.top),
-                ))
-            } else {
-                Cow::Borrowed(bgra)
-            };
-
-            match encode_bgra_to_webp_base64(frame_to_encode.as_ref(), max_edge, grid, 76.0) {
-                Ok((b64, out_w, out_h)) => {
-                    sent_image_size_px = Some([out_w, out_h]);
-                    let meta = build_image_meta(
-                        detail_hint,
-                        out_w,
-                        out_h,
-                        &snapshot_id,
-                        bgra.width,
-                        bgra.height,
-                    );
-                    image_block = Some(ContentBlock::Image(
-                        ImageContent::new(b64, "image/webp").with_meta(meta),
-                    ));
-                }
-                Err(e) => warnings.push(format!("WebP encoding warning: {e}")),
-            }
-        }
-    }
-
     let query_filter = req
         .query
         .as_deref()
@@ -767,7 +837,10 @@ pub fn execute_observe(
     {
         if let Some(since_id) = req.since_snapshot_id.as_deref() {
             if let Some(prev_snap) = ring.get_snapshot(since_id) {
-                if prev_snap.root_hwnd == root_hwnd {
+                if prev_snap.root_hwnd == root_hwnd
+                    && !prev_snap.scoped
+                    && drilldown_element.is_none()
+                {
                     (
                         ObserveMode::Diff,
                         format_diff_body(prev_snap, display_refs.as_ref(), &element_map),
@@ -834,7 +907,7 @@ pub fn execute_observe(
         } else {
             Some(obs_class)
         },
-        elevated: obs_identity.elevated_over_self,
+        elevated: obs_identity.is_elevated,
         perception_tier,
         mode_used,
         surface_used: surface,
@@ -850,6 +923,12 @@ pub fn execute_observe(
     };
 
     ring.insert_snapshot(CachedSnapshot {
+        input_baseline: crate::win32::raw_input::Baseline::capture(
+            root_hwnd,
+            get_extended_frame_bounds(root_hwnd),
+        ),
+        perception_tier,
+        scoped: drilldown_element.is_some(),
         snapshot_id,
         window_id: window_id_norm,
         root_hwnd,
@@ -871,7 +950,7 @@ pub fn execute_observe(
     CallToolResult::success(blocks)
 }
 
-/// Fast (`<15ms`), zero-pixel semantic UIA snapshot attached inline to `act` (`post_observation`)
+/// Zero-pixel semantic UIA snapshot attached inline to `act` (`post_observation`)
 /// or `window_manage` (`initial_observation`), saving a full LLM round-trip while registering
 /// fresh `@snap_N:seq` anchors in `SnapshotRingBuffer`.
 pub fn capture_inline_semantic_observation(
@@ -879,6 +958,7 @@ pub fn capture_inline_semantic_observation(
     allow_protected_host_window: bool,
     mode: AutoObserveMode,
     baseline_snapshot_id: Option<&str>,
+    feedback_ref: Option<&str>,
     pre_discovered_popups: Option<Vec<OwnedPopupWindow>>,
     ring: &mut SnapshotRingBuffer,
     observation_required: &mut bool,
@@ -900,15 +980,31 @@ pub fn capture_inline_semantic_observation(
         return None;
     }
 
-    let walk_outcome = walk_window_and_popups(
-        root_hwnd,
-        &popups,
-        ObserveMode::Skeleton,
-        None,
-        Some(canvas_rect),
-        ct,
-    )
-    .ok()?;
+    let scoped = feedback_ref
+        .filter(|_| !*observation_required && popups.is_empty())
+        .and_then(|id| ring.resolve_element_ref(id, baseline_snapshot_id, root_hwnd))
+        .filter(|(snap, anchor)| !anchor.from_popup && snap.canvas_rect == canvas_rect)
+        .and_then(|(_, anchor)| {
+            Some((
+                anchor.ref_id.clone(),
+                uia::read_feedback_subtree(anchor, canvas_rect, ct)?,
+            ))
+        });
+    let (scope_ref, walk_outcome) = match scoped {
+        Some((id, outcome)) => (Some(id), outcome),
+        None => (
+            None,
+            walk_window_and_popups(
+                root_hwnd,
+                &popups,
+                ObserveMode::Skeleton,
+                None,
+                Some(canvas_rect),
+                ct,
+            )
+            .ok()?,
+        ),
+    };
 
     let mut warnings = Vec::new();
     if walk_outcome.folded_items_total > 0 {
@@ -947,13 +1043,14 @@ pub fn capture_inline_semantic_observation(
     let interactive_total = named_interactive + unnamed_interactive;
     let uia_is_healthy = (named_interactive >= 3 || (total_named >= 4 && interactive_total >= 1))
         && (unnamed_interactive < 2 || unnamed_interactive * 100 < interactive_total.max(1) * 40);
-    let perception_tier = if uia_is_healthy {
-        PerceptionTier::Healthy
-    } else if interactive_total >= 2 && unnamed_interactive >= 2 {
-        PerceptionTier::PartialUnnamed
-    } else {
-        PerceptionTier::EmptyBlackbox
-    };
+    let perception_tier =
+        if uia_is_healthy || (scope_ref.is_some() && total_named > 0 && unnamed_interactive == 0) {
+            PerceptionTier::Healthy
+        } else if interactive_total >= 2 && unnamed_interactive >= 2 {
+            PerceptionTier::PartialUnnamed
+        } else {
+            PerceptionTier::EmptyBlackbox
+        };
 
     let snapshot_id = ring.allocate_snapshot_id();
     let mut seq_counter = 1u32;
@@ -1001,28 +1098,30 @@ pub fn capture_inline_semantic_observation(
         element_map.insert(ref_id, anchor);
     }
 
-    let (mode_used, elements_text) = if mode == AutoObserveMode::Diff && !*observation_required {
-        let prev_opt = baseline_snapshot_id
-            .and_then(|sid| ring.get_snapshot(sid))
-            .filter(|s| s.root_hwnd == root_hwnd)
-            .or_else(|| ring.latest_for_hwnd(root_hwnd));
-        if let Some(prev_snap) = prev_opt {
-            (
-                ObserveMode::Diff,
-                format_diff_body(prev_snap, &ordered_refs, &element_map),
-            )
+    let (mode_used, elements_text) =
+        if mode == AutoObserveMode::Diff && !*observation_required && scope_ref.is_none() {
+            let prev_opt = baseline_snapshot_id
+                .and_then(|sid| ring.get_snapshot(sid))
+                .filter(|s| s.root_hwnd == root_hwnd)
+                .or_else(|| ring.latest_for_hwnd(root_hwnd))
+                .filter(|s| !s.scoped);
+            if let Some(prev_snap) = prev_opt {
+                (
+                    ObserveMode::Diff,
+                    format_diff_body(prev_snap, &ordered_refs, &element_map),
+                )
+            } else {
+                (
+                    ObserveMode::Skeleton,
+                    format_full_elements_body(&ordered_refs, &element_map, false),
+                )
+            }
         } else {
             (
                 ObserveMode::Skeleton,
                 format_full_elements_body(&ordered_refs, &element_map, false),
             )
-        }
-    } else {
-        (
-            ObserveMode::Skeleton,
-            format_full_elements_body(&ordered_refs, &element_map, false),
-        )
-    };
+        };
 
     *observation_required = false;
     let window_id_norm = format_hwnd_id(root_hwnd);
@@ -1033,6 +1132,7 @@ pub fn capture_inline_semantic_observation(
     let popup_summaries = popups.iter().map(|p| p.to_summary()).collect();
 
     let obs = InlineSemanticObservation {
+        scope_ref,
         snapshot_id: snapshot_id.clone(),
         window_id: window_id_norm.clone(),
         is_host_workbench: is_protected_host_window(root_hwnd),
@@ -1043,7 +1143,7 @@ pub fn capture_inline_semantic_observation(
         } else {
             Some(inl_class)
         },
-        elevated: inl_identity.elevated_over_self,
+        elevated: inl_identity.is_elevated,
         perception_tier,
         mode_used,
         coordinate_space: "normalized_1000",
@@ -1056,6 +1156,12 @@ pub fn capture_inline_semantic_observation(
     };
 
     ring.insert_snapshot(CachedSnapshot {
+        input_baseline: crate::win32::raw_input::Baseline::capture(
+            root_hwnd,
+            get_extended_frame_bounds(root_hwnd),
+        ),
+        perception_tier,
+        scoped: obs.scope_ref.is_some(),
         snapshot_id,
         window_id: window_id_norm,
         root_hwnd,
@@ -1099,7 +1205,11 @@ pub fn execute_inspect_visual(
             }
         };
 
-    if !window_exists(root_hwnd) {
+    if root_hwnd == 0 {
+        if need_lazy_capture || crate::win32::monitor::active(&window_id).is_none() {
+            return crate::win32::monitor::expired();
+        }
+    } else if !window_exists(root_hwnd) {
         return error_tool_result(
             SidecarErrorCode::ErrWindowNotFound,
             format!("Window {window_id} no longer exists."),
@@ -1226,22 +1336,17 @@ pub fn execute_inspect_visual(
         Err(e) => return error_tool_result(SidecarErrorCode::ErrInternal, e),
     };
 
-    let max_edge = req
-        ._target_sizing
-        .as_ref()
-        .map(|s| s.max_long_edge)
-        .unwrap_or(1600);
-    let grid = req._target_sizing.as_ref().and_then(|s| s.grid_multiple);
     let detail_hint = req
         ._target_sizing
         .as_ref()
         .and_then(|s| s.detail_hint.as_deref())
         .unwrap_or("high");
 
-    let (b64, out_w, out_h) = match encode_bgra_to_webp_base64(&sub_frame, max_edge, grid, 84.0) {
-        Ok(res) => res,
-        Err(e) => return error_tool_result(SidecarErrorCode::ErrInternal, e),
-    };
+    let (b64, out_w, out_h) =
+        match encode_bgra_to_webp_base64(&sub_frame, 1600, req._target_sizing.as_ref(), 84.0) {
+            Ok(res) => res,
+            Err(e) => return error_tool_result(SidecarErrorCode::ErrInternal, e),
+        };
 
     let crop_id = ring.allocate_crop_id();
     ring.insert_crop(CachedCropAnchor {
@@ -1467,6 +1572,9 @@ mod tests {
                 None
             };
             ring.insert_snapshot(CachedSnapshot {
+                input_baseline: Default::default(),
+                perception_tier: PerceptionTier::EmptyBlackbox,
+                scoped: false,
                 snapshot_id: sid,
                 window_id: "hwnd:0x99".to_string(),
                 root_hwnd: 0x99,

@@ -1,6 +1,27 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { AgentProfile } from '@shared/agents/agentProfiles'
 import { resolveSessionAgentProfile } from '@shared/agents/agentAssetAssembly'
+import { sessionVoiceRoute, voiceRouteExecution } from '@shared/contracts/sessionVoiceRoutes'
+import type { AppConfig } from '../config/config-store'
+import type { PersistedVoiceSettings } from '../config/modality-settings'
+
+/** Resolve on the request copy. Never write a chat's destination to account-wide preferences. */
+export function scopedVoiceConfig<T extends Pick<AppConfig, 'voiceSettings'>>(config: T, metadata: Readonly<Record<string, unknown>> | null | undefined): T {
+  let voice: PersistedVoiceSettings | undefined
+  for (const [slot, key] of [['stt', 'speechToText'], ['live', 'live'], ['tts', 'textToSpeech']] as const) {
+    const route = sessionVoiceRoute(metadata, slot)
+    if (!route) continue
+    voice ??= { ...config.voiceSettings }
+    const settings: NonNullable<PersistedVoiceSettings[typeof key]> = { ...voice[key], execution: voiceRouteExecution(metadata, slot) }
+    if (typeof route === 'object') {
+      settings.channelId = route.channelId
+      if (settings.execution === 'google') settings.googleModel = route.model
+      else settings.openaiModel = route.model
+    } else delete settings.channelId
+    voice[key] = settings
+  }
+  return voice ? { ...config, voiceSettings: voice } : config
+}
 
 /** Raw future values remain intact; resolution into a supported enum is a separate operation. */
 export function inheritSessionImageGenerationExecution(
@@ -20,6 +41,8 @@ export function inheritSessionSpeechToTextExecution(
   profiles: AgentProfile[],
   globalDefault: unknown,
 ): unknown {
+  const route = voiceRouteExecution(metadata, 'stt')
+  if (route !== undefined) return route
   if (metadata?.speechToTextExecution !== undefined) return metadata.speechToTextExecution
   const profile = resolveSessionAgentProfile(metadata, profiles)
   return profile?.speechToTextExecution !== undefined
@@ -32,6 +55,8 @@ export function inheritSessionTextToSpeechExecution(
   profiles: AgentProfile[],
   globalDefault: unknown,
 ): unknown {
+  const route = voiceRouteExecution(metadata, 'tts')
+  if (route !== undefined) return route
   if (metadata?.textToSpeechExecution !== undefined) return metadata.textToSpeechExecution
   const profile = resolveSessionAgentProfile(metadata, profiles)
   return profile?.textToSpeechExecution !== undefined
@@ -44,6 +69,8 @@ export function inheritSessionLiveVoiceExecution(
   profiles: AgentProfile[],
   globalDefault: unknown,
 ): unknown {
+  const route = voiceRouteExecution(metadata, 'live')
+  if (route !== undefined) return route
   if (metadata?.liveVoiceExecution !== undefined) return metadata.liveVoiceExecution
   const profile = resolveSessionAgentProfile(metadata, profiles)
   return profile?.liveVoiceExecution !== undefined

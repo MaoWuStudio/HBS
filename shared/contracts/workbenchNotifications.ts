@@ -17,6 +17,6 @@ export const WORKBENCH_NOTIFICATION_SETTINGS_CHANNEL = 'workbench-notifications:
 export const WORKBENCH_NOTIFICATION_UPDATE_CHANNEL = 'workbench-notifications:update' as const
 export const WORKBENCH_NOTIFICATION_OPEN_CHANNEL = 'workbench-notifications:open-session' as const
 export const DEFAULT_WORKBENCH_NOTIFICATION_PREFERENCES: WorkbenchNotificationPreferences = {
-  completed: 'unfocused', approval: true, question: true, failed: true, subagentCompleted: true,
+  completed: 'unfocused', approval: true, question: true, failed: true, subagentCompleted: false,
   system: true, sound: false, quietHours: { enabled: false, start: '22:00', end: '08:00' },
 }

@@ -19,11 +19,13 @@ import type { createProviderStreamAttempt } from '../protocol/provider-stream-at
 import { isProviderContextWindowExceeded } from '@shared/providers/provider-context-window-error'
 import { estimateProviderImageTokens } from '../../ai/provider-image-token-estimate'
 import { cacheCounterEvidence, emitNativeRuntimeObservation } from '../diagnostics/native-runtime-observer'
+import { recordGeminiCacheReceipt } from '../google-generate-content/cache-receipt'
 import { partitionHarnessExternalContext } from '../protocol/external-context-placement'
 import { createProviderContinuation } from '../protocol/provider-continuation'
 import { isRetryableTransportConnectionError } from '../protocol/provider-request-failure'
 import { buildProviderRequestManifest } from '../protocol/provider-request-manifest'
-import { hasProviderRequestManifestObserver, providerTransportProgress, publishProviderRequestManifest } from '../protocol/provider-request-manifest-observer'
+import { providerWireJsonSize } from '../protocol/provider-wire-json'
+import { observeServiceTier, hasProviderRequestManifestObserver, providerTransportProgress, publishProviderRequestManifest } from '../protocol/provider-request-manifest-observer'
 import { supportsGoogleNativeFileSlicing, usesOfficialGoogleGenerateContent } from '../google-generate-content/endpoint'
 import { googleInteractionsContinuationScope } from '../google-generate-content/continuation'
 import { interactionFrameUsage, type GeminiGenerateContentRequest, type GoogleGenerateContentTransport } from '../google-generate-content/wire-client'
@@ -93,6 +95,7 @@ function sumUsage(hops: HarnessModelUsage[], rejected = false): HarnessModelUsag
 
 interface Sampling {
   request: HarnessModelRequest
+  filePreparationMs: number
   wire: GeminiGenerateContentRequest
   projectWire: (candidate: HarnessModelRequest, turnContextIndex?: number) => GeminiGenerateContentRequest
   vertexSharedRequestType?: 'priority' | 'flex'
@@ -192,7 +195,7 @@ export class GoogleInteractions {
     }
   }
 
-  async *sample({ request, wire, projectWire, vertexSharedRequestType, attempt, isStaleFile, media }: Sampling):
+  async *sample({ request, wire, projectWire, filePreparationMs, vertexSharedRequestType, attempt, isStaleFile, media }: Sampling):
   AsyncGenerator<HarnessModelEvent, 'handled' | 'fallback' | 'stale_file'> {
     const { signal } = attempt
     const { config, transport, recording } = media
@@ -225,6 +228,7 @@ export class GoogleInteractions {
       || request.finalOutput || !supportsGoogleNativeFileSlicing(endpoint.model)
       || /-(?:image|audio|robotics)(?:-|$)/iu.test(endpoint.model)) return fallback('request_mode')
     const scope = googleInteractionsContinuationScope(config, endpoint.canonicalEndpoint, endpoint.model)
+    const preparationStarted = performance.now()
     const current = projectInteraction(request, wire, scope, previous?.messageCount)
     if (!current) return fallback('history_requires_generate')
     const { settings, serviceTier } = current
@@ -300,9 +304,21 @@ export class GoogleInteractions {
     const { input, images } = projection
     const sending = images.slice(firstImage)
     const files = new Map(delta ? previous?.files : undefined)
+    // Fresh function results and Live frames are ephemeral. Keep the same bytes on
+    // the incremental hop. A full replay still uses the ordinary Files policy.
+    // https://ai.google.dev/gemini-api/docs/image-understanding (whole body)
+    const inline = new Set<number>()
+    if (!endpoint.isVertex && delta && sending.length && providerWireJsonSize(body, 'utf8') < 20_000_000) {
+      const toolBlocks = new Set(delta.flatMap(step => step.type === 'function_result' && Array.isArray(step.result) ? step.result : []))
+      sending.forEach(({ block, source }, index) => {
+        if (toolBlocks.has(block) || source.name === 'live.jpg' || source.name === 'live.png') inline.add(index)
+      })
+    }
+    const resolutionStarted = performance.now()
     const uploaded = endpoint.isVertex
       ? []
-      : await resolveGoogleImages(sending.map(image => image.source), media, GOOGLE_INLINE_FILE_UPLOAD_THRESHOLD_BYTES)
+      : await resolveGoogleImages(sending.map(image => image.source), media, GOOGLE_INLINE_FILE_UPLOAD_THRESHOLD_BYTES, undefined, inline)
+    const resolvedAt = performance.now()
     for (const [offset, { block, source }] of sending.entries()) {
       const file = uploaded[offset]
       if (file) {
@@ -339,6 +355,15 @@ export class GoogleInteractions {
     let interactionId: string | undefined
     let inputHash: string | undefined
     let lastUsage: Record<string, unknown> | undefined
+    const startedAt = Date.now()
+    let receiptRecorded = false
+    const recordReceipt = (usage: HarnessModelUsage, final: boolean, failed = false) => {
+      receiptRecorded = true
+      recordGeminiCacheReceipt(request, config, endpoint.model, {
+        protocol: 'google-interactions', startedAt, mode: delta ? 'delta' : 'full',
+        writesDisabled: wire.cacheControl?.mode === 'OFF', usage, final, failed,
+      })
+    }
     try {
       for (;;) {
         lastUsage = undefined
@@ -364,13 +389,26 @@ export class GoogleInteractions {
           publishProviderRequestManifest(request.cacheHint, manifest)
         }
         let terminal: Record<string, unknown> | undefined
+        observeServiceTier(request.cacheHint, 'wire', payload, vertexSharedRequestType)
+        const progress = providerTransportProgress(request.cacheHint)
+        let sentAt = 0
         const stream = transport.streamInteractions(payload, {
-          onTransportProgress: providerTransportProgress(request.cacheHint),
+          onTransportProgress: progress && ((phase, timing) => {
+            if (phase === 'sent') sentAt = performance.now()
+            if (!continuation && timing && sentAt) {
+              const fileImages = uploaded.filter(Boolean).length
+              timing.media = { filePreparationMs, imagePrepareMs: Math.round(resolutionStarted - preparationStarted),
+                imageResolveMs: Math.round(resolvedAt - resolutionStarted), imageToSendMs: Math.round(sentAt - resolvedAt),
+                inlineImages: sending.length - fileImages, fileImages }
+            }
+            progress(phase, timing)
+          }),
           signal,
           recording,
           ...(vertexSharedRequestType ? { vertexSharedRequestType } : {}),
         })
         for await (const frame of attempt.watch(stream)) {
+          observeServiceTier(request.cacheHint, 'receipt', frame)
           const type = frame.event_type
           if (interactionId && frame.interaction_id !== undefined && frame.interaction_id !== interactionId) {
             throw new Error('Mismatched Google Interactions stream ID.')
@@ -446,6 +484,7 @@ export class GoogleInteractions {
         }
         const total = sumUsage(usages, rejected)
         if (usage || usages.some(u => Object.keys(u).length)) {
+          recordReceipt(total, status === 'completed' && settledFinal, status === 'failed')
           yield { type: 'usage', final: settledFinal, usage: total }
         }
         if (status === 'incomplete' || status === 'requires_continuation') {
@@ -542,6 +581,15 @@ export class GoogleInteractions {
       }
       yield* output.hosted.finish(cancelled ? 'cancelled' : 'incomplete')
       throw output.remoteActivity || continuation ? googleErrorAfterOutput(error) : error
+    } finally {
+      if (!receiptRecorded) {
+        // A checkpoint is already in usages. Include the last open hop once,
+        // with its own read denominator, without promoting it to a final bill.
+        try {
+          const hops = usages.length === tokens.size ? [...usages, interactionUsage(lastUsage)?.usage ?? {}] : usages
+          if (hops.some(hop => Object.keys(hop).length)) recordReceipt(sumUsage(hops), false)
+        } catch { /* Diagnostics only. */ }
+      }
     }
   }
 }

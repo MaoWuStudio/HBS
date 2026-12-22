@@ -6,6 +6,11 @@ import { reasoning, THREE_TIERS, TOGGLE_TIERS, type CompatibleModelPolicy, type 
 // https://platform.kimi.com/docs/api/messages
 export const KIMI_K3_MODELS: readonly string[] = ['kimi-k3', 'kimi-k3.1-pro', 'kimi-k3.1-pro-highspeed']
 
+// https://platform.kimi.com/docs/models — no exact shutdown date has been announced.
+export function isRetiringKimiModel(id: string) {
+  return id === 'kimi-k2.6' || id === 'kimi-k2.7-code' || id === 'kimi-k2.7-code-highspeed'
+}
+
 export function kimiPolicy({ id, provider, exact, baseUrl }: PolicyInput): CompatibleModelPolicy {
   const official = exact && provider === 'moonshotai' && matchesOfficialAutoResponsesAllowlist(provider, baseUrl)
   if (KIMI_K3_MODELS.includes(id)) {

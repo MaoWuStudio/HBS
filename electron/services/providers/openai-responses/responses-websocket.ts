@@ -10,8 +10,12 @@ import { isResponsesBufferingFrame, type OpenAIResponsesInputItem, type OpenAIRe
 import { resolveOpenAIResponsesEndpoint } from './request'
 import { appendResponsesInputText, responsesOutputAsInput, type ResponsesUserInputPart } from './input-history'
 import { markResponsesLocalControlEvent } from './local-control-event'
+import { SteeringDiagnostics } from './response-diagnostics'
 
 interface StreamOptions {
+  readonly sessionId: string
+  readonly turnId: string
+  readonly requestId?: string
   readonly signal: AbortSignal
   /** Same prepared input with external context removed; it need not be a prefix. */
   readonly historyInput: readonly unknown[]
@@ -19,7 +23,7 @@ interface StreamOptions {
   readonly steering?: HarnessModelRequest['steering']
   readonly onWebSocketSubmission?: (submitted: boolean) => void
   readonly onTransportProgress?: ProviderTransportProgress
-  readonly onWebSocketSample?: (sample: ResponsesWebSocketSample) => void
+  readonly onWebSocketSample?: (sample: ResponsesWebSocketSample, previousResponseId?: string) => void
   readonly hostOwnsReconnect?: boolean
   readonly getClientMetadata?: () => Readonly<Record<string, string>> | undefined
   readonly onMetadataEvent?: (event: Readonly<Record<string, unknown>>) => void
@@ -183,6 +187,7 @@ class ResponsesWebSocketSession {
   private prefix: readonly unknown[] = []
   private context: readonly ContextPlacement[] = []
   private requestConfig: Record<string, unknown> | undefined
+  private effectiveCompression?: 'enabled' | 'disabled'
   private automaticContinuation = false
   private readonly accepted = new Map<string, readonly HarnessSteeringInput[]>()
   private sent: readonly HarnessSteeringInput[] | undefined
@@ -191,6 +196,7 @@ class ResponsesWebSocketSession {
   private readonly applied: HarnessSteeringInput[] = []
   private sampling = false
   private readonly connectionId = randomUUID()
+  private readonly diagnostics = new SteeringDiagnostics(this.connectionId)
   private takingInput = false
   private terminal = false
   private metadataObserver: ((event: Readonly<Record<string, unknown>>) => void) | undefined
@@ -262,6 +268,7 @@ class ResponsesWebSocketSession {
   }
   get reconnectable(): boolean { return Boolean(this.failure) && !this.accepted.size && !this.sent }
   close(): void {
+    if (!this.sampling) this.diagnostics.close(this.closeCode)
     const error = new Error('Responses WebSocket closed.')
     this.rejectOpening(error)
     this.fail(error)
@@ -278,14 +285,16 @@ class ResponsesWebSocketSession {
     return this.queue.shift()!
   }
 
-  private send(value: unknown): void {
+  private send(value: unknown): string {
     if (this.failure) throw this.failure
     if (this.socket.readyState !== 1) {
       const error = connectionError('Responses WebSocket is not open.')
       this.fail(error)
       throw error
     }
-    this.socket.send(JSON.stringify(value))
+    const frame = JSON.stringify(value)
+    this.socket.send(frame)
+    return frame
   }
 
   private continuationHistory(history: readonly unknown[], turnContext: StreamOptions['turnContext']) {
@@ -332,6 +341,7 @@ class ResponsesWebSocketSession {
         const inputs = rawInputs.filter(entry => !this.steeredInputIds.has(entry.id))
         if (!inputs.length) return
         if (this.terminal || options.signal.aborted) {
+          this.diagnostics.observe(options, inputs, 'failed')
           this.queue.push(markResponsesLocalControlEvent({
             type: 'hbs.steering', inputs, status: 'failed', message: 'The response finished before this input could be sent.',
           }))
@@ -340,7 +350,10 @@ class ResponsesWebSocketSession {
         }
         for (const entry of inputs) this.steeredInputIds.add(entry.id)
         this.sent = inputs
-        this.send({ type: 'response.steer', previous_response_id: this.currentId, input: inputs.map(userInput) })
+        const frame = this.send({ type: 'response.steer', previous_response_id: this.currentId, input: inputs.map(userInput) })
+        const steerBytes = Buffer.byteLength(frame)
+        if (timing) timing.socket = { steerBytes, steerState: 'sent' }
+        this.diagnostics.sent(options, inputs, this.currentId!, steerBytes)
       })().catch(error => this.fail(error instanceof Error ? error : new Error(String(error))))
         .finally(() => { this.takingInput = false; this.wake?.() })
     }
@@ -395,8 +408,10 @@ class ResponsesWebSocketSession {
           else delete requestConfig.prompt_cache_options
         }
         const comparable = this.continuationHistory(history, options.turnContext)
+        const previousConfig = this.requestConfig && !this.requestConfig.image && this.effectiveCompression && requestConfig.image
+          ? { ...this.requestConfig, image: { context_compression: this.effectiveCompression } } : this.requestConfig
         const reason = !this.currentId ? 'no_previous_response'
-          : this.requestConfig === undefined || !isDeepStrictEqual(this.requestConfig, requestConfig) ? 'options_changed'
+          : previousConfig === undefined || !isDeepStrictEqual(previousConfig, requestConfig) ? 'options_changed'
           : comparable.length < this.prefix.length || !this.prefix.every((item, index) => sameInput(item, comparable[index])) ? 'history_changed'
           : !isDeepStrictEqual(this.context, context) ? 'context_changed' : 'matched'
         const matches = reason === 'matched'
@@ -443,7 +458,11 @@ class ResponsesWebSocketSession {
         if (typeof event.type === 'string' && event.type.startsWith('response.') && !event.type.startsWith('response.steer')) {
           timing?.receive()
           if (sample) {
-            options.onWebSocketSample?.({ ...sample, ...(sentAt === undefined ? {} : { firstResponseEventMs: Math.round(performance.now() - sentAt) }) })
+            // Capture the parent before response.created replaces currentId. Keep it out of the public sample.
+            options.onWebSocketSample?.(
+              { ...sample, ...(sentAt === undefined ? {} : { firstResponseEventMs: Math.round(performance.now() - sentAt) }) },
+              sample.mode === 'full' ? undefined : this.currentId,
+            )
             sample = undefined
           }
         }
@@ -456,6 +475,8 @@ class ResponsesWebSocketSession {
           const steer = record(event.steer)
           if (typeof steer?.id !== 'string' || !this.sent) throw new Error('Responses steering acceptance has no matching submission.')
           this.accepted.set(steer.id, this.sent)
+          this.diagnostics.observe(options, this.sent, 'accepted', steer.id)
+          if (timing?.socket) timing.socket.steerState = 'accepted'
           this.acknowledgedUsers.push(...this.sent.map(entry => userInput({ ...entry, context: [] })))
           yield markResponsesLocalControlEvent({ type: 'hbs.steering', status: 'accepted', inputs: this.sent })
           this.sent = undefined
@@ -463,9 +484,11 @@ class ResponsesWebSocketSession {
           continue
         }
         if (event.type === 'response.steer.failed') {
+          if (timing?.socket) timing.socket.steerState = 'failed'
           const steer = record(event.steer)
           const id = typeof steer?.id === 'string' ? steer.id : undefined
           const inputs = (id ? this.accepted.get(id) : undefined) ?? this.sent ?? []
+          this.diagnostics.observe(options, inputs, 'failed', id)
           if (id) {
             this.accepted.delete(id)
             pendingSteerIds.delete(id)
@@ -491,10 +514,14 @@ class ResponsesWebSocketSession {
           const steer = record(event.steer)
           const id = typeof steer?.id === 'string' ? steer.id : undefined
           if (id && this.accepted.has(id)) {
+            this.diagnostics.observe(options, this.accepted.get(id)!, 'pending', id)
             pendingSteerIds.add(id)
             steerContinuationPending = true
           } else if (!id && this.accepted.size > 0) {
-            for (const acceptedId of this.accepted.keys()) pendingSteerIds.add(acceptedId)
+            for (const [acceptedId, inputs] of this.accepted) {
+              this.diagnostics.observe(options, inputs, 'pending', acceptedId)
+              pendingSteerIds.add(acceptedId)
+            }
             steerContinuationPending = true
           } else if (this.terminal && !this.accepted.size && !this.sent) {
             steerContinuationPending = true
@@ -516,7 +543,11 @@ class ResponsesWebSocketSession {
           created = true
           if (createSent) options.onTransportProgress?.('connected', timing)
           if (this.accepted.size > 0) steeringAppliedInAttempt = true
-          for (const inputs of this.accepted.values()) this.applied.push(...inputs)
+          if (this.accepted.size && timing?.socket) timing.socket.steerState = 'applied'
+          for (const [id, inputs] of this.accepted) {
+            this.diagnostics.observe(options, inputs, 'applied', id, response.id)
+            this.applied.push(...inputs)
+          }
           this.accepted.clear()
           pendingSteerIds.clear()
           steerContinuationPending = false
@@ -560,6 +591,8 @@ class ResponsesWebSocketSession {
             this.currentId = terminalResponseId
             this.context = nextContext
             this.requestConfig = nextRequestConfig
+            const compression = record(response?.image)?.context_compression
+            this.effectiveCompression = compression === 'enabled' || compression === 'disabled' ? compression : undefined
             this.prefix = [...history, ...output.flatMap(item => record(item) ? responsesOutputAsInput(item as OpenAIResponsesInputItem) ?? [] : [])]
           } else if (hasTerminalContinuationPayload || steeringAppliedInAttempt || this.accepted.size > 0 || Boolean(this.sent)) {
             this.currentId = undefined
@@ -586,7 +619,10 @@ class ResponsesWebSocketSession {
         }
       }
     } catch (error) {
+      if (this.disconnected) this.diagnostics.disconnect(options, attemptResponseId, this.closeCode)
+      if (timing && this.closeCode !== undefined) timing.socket = { ...timing.socket, closeCode: this.closeCode }
       const inputs = [...this.accepted.values()].flat().concat(this.sent ?? [])
+      this.diagnostics.observe(options, inputs, 'unknown', undefined, undefined, this.closeCode)
       if (inputs.length) yield markResponsesLocalControlEvent({
         type: 'hbs.steering', status: 'unknown', inputs, message: 'Connection ended before steering delivery could be confirmed. The input has been retained; it was not resent.',
       })
@@ -673,7 +709,7 @@ export class ResponsesWebSocketTransport {
     entry.idleTimer = timer
   }
 
-  async *stream(request: OpenAIResponsesRequestBody, options: StreamOptions & { sessionId: string; turnId: string }): AsyncGenerator<OpenAIResponsesStreamEvent> {
+  async *stream(request: OpenAIResponsesRequestBody, options: StreamOptions): AsyncGenerator<OpenAIResponsesStreamEvent> {
     const turnKey = JSON.stringify([options.sessionId, options.turnId])
     const sessionKey = JSON.stringify([options.sessionId])
     const headers = typeof this.headers === 'function' ? this.headers(options.sessionId, options.turnId) : this.headers

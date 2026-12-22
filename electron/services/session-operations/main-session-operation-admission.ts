@@ -23,6 +23,7 @@ export type MainSessionOperationAdmission =
 
 interface ActiveMainSessionOperation {
   owner: MainSessionOperationOwner
+  readonly inputMessageId?: string
   token: symbol
 }
 
@@ -56,10 +57,16 @@ export function getActiveMainSessionOperationOwner(
   return activeOperations.get(sessionId)?.owner ?? null
 }
 
+/** The admitted input also identifies the caller while an answer is still pending. */
+export function getActiveMainSessionInputId(sessionId: string) {
+  return activeOperations.get(sessionId.trim())?.inputMessageId
+}
+
 /** Serializes Main-owned operations that can replace one session's context. */
 export function tryAcquireMainSessionOperation(input: {
   sessionId: string
   owner: MainSessionOperationOwner
+  inputMessageId?: string | undefined
 }): MainSessionOperationAdmission {
   const sessionId = input.sessionId.trim()
   if (!sessionId) return { ok: false, activeOwner: null }
@@ -68,7 +75,8 @@ export function tryAcquireMainSessionOperation(input: {
   if (activeOwner) return { ok: false, activeOwner }
 
   const token = Symbol(input.owner)
-  activeOperations.set(sessionId, { owner: input.owner, token })
+  activeOperations.set(sessionId, { owner: input.owner, token,
+    ...(input.inputMessageId && { inputMessageId: input.inputMessageId }) })
   notifyOperationChanged(sessionId)
   let released = false
   let currentOwner = input.owner

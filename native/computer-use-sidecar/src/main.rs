@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
 
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
 #[cfg(not(windows))]
 compile_error!("hbs-cu-sidecar currently targets Windows (win32) only.");
 
 mod actuator;
+mod elevate;
 mod observer;
 mod protocol;
+mod timing;
 mod win32;
 mod worker;
 
 use rmcp::{
-    ErrorData, ServerHandler, ServiceExt,
+    ErrorData, RoleServer, ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{CallToolResult, Implementation, ProtocolVersion, ServerCapabilities, ServerConfig},
+    service::RequestContext,
     tool, tool_handler, tool_router,
 };
 use tokio_util::sync::CancellationToken;
@@ -37,6 +42,20 @@ impl ComputerUseMcpServer {
             worker,
             tool_router: Self::tool_router(),
         }
+    }
+
+    #[tool(
+        name = "watch_sample",
+        description = "Host-only silent observation sample."
+    )]
+    pub async fn watch_sample(
+        &self,
+        Parameters(req): Parameters<protocol::WatchSample>,
+        ct: CancellationToken,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.worker
+            .dispatch(WorkerCommand::WatchSample(req), ct)
+            .await
     }
 
     #[tool(
@@ -87,8 +106,28 @@ impl ComputerUseMcpServer {
         &self,
         Parameters(req): Parameters<ActRequest>,
         ct: CancellationToken,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        self.worker.dispatch(WorkerCommand::Act(req), ct).await
+        let (tx, mut rx) = tokio::sync::watch::channel(false);
+        let action = self.worker.dispatch(WorkerCommand::Act(req, tx), ct);
+        tokio::pin!(action);
+        let Some(token) = context.meta.get_progress_token() else {
+            return action.await;
+        };
+        let mut progress = 0.0;
+        loop {
+            tokio::select! {
+                result = &mut action => return result,
+                changed = rx.changed() => {
+                    if changed.is_err() { return action.await; }
+                    progress += 1.0;
+                    let state = if *rx.borrow_and_update() { "input_busy" } else { "input_ready" };
+                    let notification = rmcp::model::ProgressNotificationParam::new(token.clone(), progress)
+                        .with_message(state);
+                    let _ = context.peer.notify_progress(notification).await;
+                }
+            }
+        }
     }
 
     #[tool(
@@ -130,14 +169,16 @@ impl ServerHandler for ComputerUseMcpServer {
     }
 }
 
-fn install_stderr_panic_and_tracing() {
+fn install_stderr_panic_and_tracing(log_override: Option<&str>) {
     std::panic::set_hook(Box::new(|info| {
         eprintln!("[hbs-cu-sidecar panic] {info}");
     }));
 
-    let filter = EnvFilter::try_from_env("HBS_CU_LOG")
-        .or_else(|_| EnvFilter::try_from_default_env())
-        .unwrap_or_else(|_| EnvFilter::new("warn"));
+    let filter = log_override
+        .and_then(|v| EnvFilter::try_new(v).ok())
+        .or_else(|| EnvFilter::try_from_env("HBS_CU_LOG").ok())
+        .or_else(|| EnvFilter::try_from_default_env().ok())
+        .unwrap_or_else(|| EnvFilter::new("warn"));
 
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -154,24 +195,73 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{json}");
         return Ok(());
     }
+    if args.len() == 1 && args[0] == "--daemon-status" {
+        elevate::run_daemon_status();
+    }
+    if args.len() == 1 && args[0] == "--provision-daemon" {
+        elevate::run_provision_daemon();
+    }
+    if args.len() == 1 && args[0] == "--uninstall-daemon" {
+        elevate::run_uninstall_daemon();
+    }
+    if args.first().map(String::as_str) == Some("--elevate-bridge") {
+        let persistent = args.iter().any(|a| a == "--persistent");
+        elevate::run_elevate_bridge(persistent);
+    }
+    if args.first().map(String::as_str) == Some("--elevated-daemon") {
+        elevate::run_elevated_daemon(&args);
+    }
+    if args.first().map(String::as_str) == Some("--elevated-provision") {
+        elevate::run_elevated_provision_only(&args);
+    }
+    if args.first().map(String::as_str) == Some("--elevated-uninstall") {
+        elevate::run_elevated_uninstall_only(&args);
+    }
+
+    if args.iter().any(|a| a == "--elevated-provision-and-connect") {
+        elevate::provision_persistent_daemon_from_worker(&args)?;
+    }
+
+    let elevated_args = if args.iter().any(|a| a.starts_with("--elevated-pipe=")) {
+        Some(elevate::parse_elevated_pipe_args(&args)?)
+    } else {
+        None
+    };
 
     // Line-1 process DPI awareness & MTA registration before spawning threads or Tokio runtime
     win32::bootstrap_process_dpi_and_mta();
-    install_stderr_panic_and_tracing();
+    install_stderr_panic_and_tracing(elevated_args.as_ref().and_then(|a| a.log_level.as_deref()));
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
 
     rt.block_on(async move {
+        let elevated_pipes = match elevated_args.as_ref() {
+            Some(ep_args) => Some(elevate::connect_elevated_pipes(ep_args)?),
+            None => None,
+        };
         let worker = SidecarWorkerHandle::spawn()
             .map_err(|e| std::io::Error::other(format!("Sidecar worker init failed: {e}")))?;
         let shutdown_worker = worker.clone();
         let server = ComputerUseMcpServer::new(worker);
-        let running = server.serve(rmcp::transport::io::stdio()).await?;
-        let wait_res = running.waiting().await;
-        shutdown_worker.shutdown_and_join();
-        let _ = wait_res?;
+        if let Some((pipe_reader, pipe_writer, host_exit_token)) = elevated_pipes {
+            let running = server.serve((pipe_reader, pipe_writer)).await?;
+            tokio::select! {
+                res = running.waiting() => {
+                    shutdown_worker.shutdown_and_join();
+                    let _ = res?;
+                }
+                _ = host_exit_token.cancelled() => {
+                    shutdown_worker.shutdown_and_join();
+                }
+            }
+        } else {
+            let running = server.serve(rmcp::transport::io::stdio()).await?;
+            let wait_res = running.waiting().await;
+            shutdown_worker.shutdown_and_join();
+            let _ = wait_res?;
+        }
         Ok::<(), Box<dyn std::error::Error>>(())
     })
 }

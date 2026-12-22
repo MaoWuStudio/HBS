@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-import { stripGoogleVertexAnthropicModelPrefix } from '@shared/providers/googleVertex'
+import { desktopImagePolicy, resolveProviderImagePolicy } from '@shared/runtime/context/providerImagePolicy'
 import { BoundedLruMap } from '@shared/runtime/boundedLruMap'
 import type { RuntimePromptImageDetail } from '@shared/runtime/context/runtimePromptImage'
 
 export interface SidecarTargetSizing {
   readonly max_long_edge: number
   readonly grid_multiple?: number
+  readonly max_patches?: number
   readonly detail_hint: RuntimePromptImageDetail
 }
 
@@ -41,35 +42,6 @@ const MAX_CROPS_PER_SESSION = 128
 
 const ELEMENT_LINE_BBOX_RE = /^(?<prefix>(?:\+\s+)?@[A-Za-z0-9_]+:\d+\s+\[[^\]]+\]\s+)\[(?<x0>-?\d+(?:\.\d+)?),(?<y0>-?\d+(?:\.\d+)?),(?<x1>-?\d+(?:\.\d+)?),(?<y1>-?\d+(?:\.\d+)?)\]/gmu
 
-function normalizeProvider(provider: string | null | undefined): string {
-  return typeof provider === 'string' ? provider.trim().toLowerCase() : ''
-}
-
-function normalizeModel(provider: string, rawModel: string | null | undefined): string {
-  if (typeof rawModel !== 'string') return ''
-  const trimmed = rawModel.trim().toLowerCase()
-  if (provider === 'google' && trimmed.startsWith('models/')) {
-    return trimmed.slice('models/'.length)
-  }
-  if (provider === 'google-vertex') {
-    if (trimmed.startsWith('google/')) return trimmed.slice('google/'.length)
-    return stripGoogleVertexAnthropicModelPrefix(trimmed)
-      .replace(/@(?:\d{8}|default)$/u, '')
-      .replace(/-\d{4}-\d{2}-\d{2}$/u, '')
-      .replace(/-\d{8}$/u, '')
-  }
-  if (provider === 'openai-codex' && trimmed.startsWith('openai-codex/')) {
-    return trimmed.slice('openai-codex/'.length)
-  }
-  return trimmed.replace(/-\d{4}-\d{2}-\d{2}$/u, '').replace(/-\d{8}$/u, '')
-}
-
-function startsWithFamily(model: string, family: string): boolean {
-  if (model === family) return true
-  const separator = model.at(family.length)
-  return model.startsWith(family) && (separator === '-' || separator === '.')
-}
-
 /**
  * xAI / Grok vision endpoints only accept `image/png` and `image/jpeg` and reject `image/webp`.
  * When `grok-*` is routed through an OpenAI-compatible custom gateway (`baseUrl !== 'https://api.x.ai'`),
@@ -80,88 +52,23 @@ export function requiresPngImageSidecar(input: Readonly<{
   provider?: string | null
   model?: string | null
 }>): boolean {
-  const provider = normalizeProvider(input.provider)
-  const model = normalizeModel(provider, input.model)
-  return provider === 'xai' || provider === 'grok' || startsWithFamily(model, 'grok')
+  const { provider, model } = resolveProviderImagePolicy(input)
+  return provider === 'xai' || provider === 'grok' || /^grok(?:$|[.-])/u.test(model)
 }
 
 export function resolveComputerUseVisionBudget(input: Readonly<{
   provider?: string | null
   model?: string | null
 }>): Readonly<ComputerUseVisionBudget> {
-  const provider = normalizeProvider(input.provider)
-  const model = normalizeModel(provider, input.model)
-
-  if (provider === 'anthropic' || startsWithFamily(model, 'claude')) {
-    return Object.freeze({
-      targetSizing: Object.freeze({
-        max_long_edge: 1_568,
-        grid_multiple: 28,
-        detail_hint: 'auto' as const,
-      }),
-      preferredCoordinateMode: 'sent_image_px' as const,
-    })
-  }
-
-  if (provider === 'google' || provider === 'google-vertex' || startsWithFamily(model, 'gemini')) {
-    return Object.freeze({
-      targetSizing: Object.freeze({
-        max_long_edge: 1_920,
-        detail_hint: 'original' as const,
-      }),
-      preferredCoordinateMode: 'normalized_1000' as const,
-    })
-  }
-
-  if (provider === 'openai-codex') {
-    return Object.freeze({
-      targetSizing: Object.freeze({
-        max_long_edge: 1_600,
-        grid_multiple: 32,
-        detail_hint: 'auto' as const,
-      }),
-      preferredCoordinateMode: 'normalized_1000' as const,
-    })
-  }
-
-  if (provider === 'openai' || startsWithFamily(model, 'gpt')) {
-    if (/^gpt-(?:[6-9]|\d{2,})(?:[.-]|$)/iu.test(model)) {
-      return Object.freeze({
-        targetSizing: Object.freeze({
-          max_long_edge: 2_048,
-          grid_multiple: 32,
-          detail_hint: 'original' as const,
-        }),
-        preferredCoordinateMode: 'normalized_1000' as const,
-      })
-    }
-    return Object.freeze({
-      targetSizing: Object.freeze({
-        max_long_edge: 1_600,
-        grid_multiple: 32,
-        detail_hint: 'high' as const,
-      }),
-      preferredCoordinateMode: 'normalized_1000' as const,
-    })
-  }
-
-  if (provider === 'zhipuai' || startsWithFamily(model, 'glm')) {
-    return Object.freeze({
-      targetSizing: Object.freeze({
-        max_long_edge: 1_344,
-        grid_multiple: 28,
-        detail_hint: 'high' as const,
-      }),
-      preferredCoordinateMode: 'normalized_1000' as const,
-    })
-  }
-
+  const { maxEdge, grid, maxPatches, detail, pixelCoordinates } = desktopImagePolicy(input)
   return Object.freeze({
     targetSizing: Object.freeze({
-      max_long_edge: 1_280,
-      detail_hint: 'high' as const,
+      max_long_edge: maxEdge,
+      ...(grid ? { grid_multiple: grid } : {}),
+      ...(maxPatches ? { max_patches: maxPatches } : {}),
+      detail_hint: detail,
     }),
-    preferredCoordinateMode: 'normalized_1000' as const,
+    preferredCoordinateMode: pixelCoordinates ? 'sent_image_px' : 'normalized_1000',
   })
 }
 

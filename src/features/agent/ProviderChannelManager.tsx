@@ -412,6 +412,14 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
                 <option value="streaming">{text('流式')}</option>{!requiresStreaming && <option value="non_streaming">{text('非流式')}</option>}
               </ThemedSelect>
             </label>}
+            {provider === 'anthropic' && !oauth && !draft.protocolAdapterId && isOfficialAnthropicMessagesBaseUrl(draft.url)
+              && <div className="hbs-channel__actions">
+                <button className="hbs-channel__switch" type="button" role="switch" aria-label="Claude 5.6 Thinking Titles"
+                  disabled={state.busy || requestMode === 'non_streaming' || requestModeUnavailable}
+                  aria-checked={draft.anthropicThinkingTitles}
+                  onClick={() => patch({ anthropicThinkingTitles: !draft.anthropicThinkingTitles })} />
+                <span>Claude 5.6 · Thinking Titles (Beta)</span>
+              </div>}
             <ChannelCacheSettings state={state} />
             {outputField}
           </>}

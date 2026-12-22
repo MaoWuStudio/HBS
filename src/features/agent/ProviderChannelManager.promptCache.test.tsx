@@ -8,6 +8,21 @@ describe('ProviderChannelManager — prompt cache preferences and eligibility', 
   const cacheSelect = () => h.container.querySelector<HTMLSelectElement>('select[aria-label^="缓存写入"],select[aria-label="Claude 缓存"]')
   const cacheOptions = () => [...(cacheSelect()?.options ?? [])].map(option => option.value)
 
+  it('saves Meta retention independently and hides the field for other endpoints', async () => {
+    h.provider = 'meta_muse'
+    h.config = { ...h.config, baseUrl: 'https://api.meta.ai/v1', modelAllowlist: ['muse-ember-1.1'] }
+    await h.render({ initialTab: 'info' })
+    const retention = () => h.container.querySelector<HTMLSelectElement>('select[aria-label="缓存保留方式"]')
+    expect(retention()?.value).toBe('default')
+    expect(retention()?.getAttribute('aria-description')).toContain('Meta')
+    await h.selectOption(retention()!, '24h')
+    await h.click('保存')
+    expect(h.mocks.save.mock.lastCall?.[0]).toMatchObject({ metaPromptCacheRetention: '24h' })
+    expect(h.mocks.save.mock.lastCall?.[0]).not.toHaveProperty('openaiPromptCacheRetention')
+    await h.input('服务地址', 'https://relay.example/v1')
+    expect(retention()).toBeNull()
+  })
+
   it('keeps rates in a keyboard accessible hint and uses only local snapshots on open', async () => {
     h.provider = 'openai'
     h.config = { ...h.config, baseUrl: 'https://api.openai.com/v1', modelAllowlist: ['gpt-6.1-terra'] }
@@ -270,6 +285,22 @@ describe('ProviderChannelManager — prompt cache preferences and eligibility', 
     expect(h.mocks.save).toHaveBeenLastCalledWith(expect.objectContaining({ provider: h.provider, [key]: '1h' }))
     await h.input('服务地址', 'https://gateway.example/v1')
     expect(ttl()).toBeUndefined()
+  })
+
+  it('opts into Claude titles only on the official channel', async () => {
+    h.provider = 'anthropic'
+    h.config = { ...h.config, modelAllowlist: ['claude-opus-5-6'], baseUrl: 'https://api.anthropic.com' }
+    await h.render({ initialTab: 'info' })
+    const label = 'Claude 5.6 Thinking Titles'
+    expect(h.button(label).getAttribute('aria-checked')).toBe('false')
+    for (const enabled of [true, false]) {
+      await h.click(label)
+      await h.click('保存')
+      expect(h.mocks.save).toHaveBeenLastCalledWith(expect.objectContaining({ provider: h.provider, anthropicThinkingTitles: enabled }))
+      expect(h.button(label).getAttribute('aria-checked')).toBe(String(enabled))
+    }
+    await h.input('服务地址', 'https://gateway.example/v1')
+    expect(h.container.querySelector(`button[aria-label="${label}"]`)).toBeNull()
   })
 
   it('defaults Gemini writes to on and only submits explicit changes on the Developer API route', async () => {

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { classifyLiveAudioCaptureProfile } from './audioDeviceProfile'
+
 const TARGET_SAMPLE_RATE = 16_000
 
 export interface ActiveWavRecording {
@@ -106,6 +108,18 @@ export async function startWavRecording(options: StartWavRecordingOptions = {}):
     }
   } else {
     stream = await navigator.mediaDevices.getUserMedia({ audio: baseAudioConstraints })
+  }
+
+  const grantedTrack = stream.getAudioTracks?.()[0]
+  if (grantedTrack?.label) {
+    const profile = classifyLiveAudioCaptureProfile({ inputLabel: grantedTrack.label, outputLabel: '耳机' })
+    if (!profile.noiseSuppression || !profile.autoGainControl) {
+      void grantedTrack.applyConstraints?.({
+        echoCancellation: false,
+        noiseSuppression: profile.noiseSuppression,
+        autoGainControl: profile.autoGainControl,
+      }).catch(() => {})
+    }
   }
 
   // Permission may arrive after a session switch or a cancelled hold. Release the

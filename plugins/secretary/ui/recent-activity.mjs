@@ -14,24 +14,29 @@ export function openRecentActivity({ snapshot, refresh, select, activityDetail, 
   const filters = el('nav', null, 'activity-filters');
   filters.setAttribute('aria-label', t('活动筛选', 'Filter activity'));
   const list = el('div', null, 'follow-up-list');
-  const clear = button(t('清理已读', 'Clear read'), async () => {
+  const actionBtn = (iconName, label, fn, cls = 'toolbar-btn') => {
+    const node = button('', fn, cls);
+    node.append(icon(iconName, 13), el('span', label));
+    return node;
+  };
+  const clear = actionBtn('check', t('清理已读', 'Clear read'), async () => {
     await hub('clearActivities', { mode: 'read' });
     await refresh();
     if (!d.current()) return;
     records = snapshot().activities.slice();
     draw();
-  }, 'secondary-action');
+  });
   clear.title = t('仅清理已读活动，保留委托和事件', 'Remove read activity only. Follow-ups and events remain.');
-  const runAll = button(t('复查全部巡检', 'Run all watches'), async () => {
+  const runAll = actionBtn('refresh', t('复查全部巡检', 'Run all watches'), async () => {
     await hub('routine', { action: 'run_all' });
     if (d.current()) editor.close();
     await refresh();
-  }, 'secondary-action');
+  });
   actions.append(
-    button(t('新建事项', 'New follow-up'), () => follow.create(), 'primary'),
-    button(t('新建例程', 'New routine'), () => routineForm(), 'secondary-action'),
+    actionBtn('plus', t('新建事项', 'New follow-up'), () => follow.create(), 'toolbar-btn is-accent'),
+    actionBtn('plus', t('新建例程', 'New routine'), () => routineForm()),
     runAll, clear,
-    button(t('后台与任务','Background runs'),()=>openContext(null,{action:'background'}),'secondary-action'),
+    actionBtn('layers', t('后台与任务', 'Background runs'), () => openContext(null, { action: 'background' })),
     tool('bell', t('跟进通知', 'Follow-up notifications'), follow.policy),
     tool('sliders', t('协作与需求识别', 'Collaboration and discovery'), follow.discovery),
   );
@@ -67,9 +72,12 @@ export function openRecentActivity({ snapshot, refresh, select, activityDetail, 
       for (const item of rows) {
         const row = button('', item.action, item.warn ? 'activity warn' : 'activity');
         row.dataset.entry = item.key;
-        const text = el('span');
+        const badge = el('span', null, 'activity-icon');
+        if (item.warn) badge.dataset.tone = 'warn';
+        badge.append(icon(item.icon, 15));
+        const text = el('span', null, 'activity-copy');
         text.append(el('strong', item.title), el('small', item.detail));
-        row.append(icon(item.icon, 16), text, icon('chevron', 15));
+        row.append(badge, text);
         fragment.append(row);
       }
     };

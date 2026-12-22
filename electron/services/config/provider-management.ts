@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isGeminiTranscribe1Model, isHunyuan3dModel } from '@shared/contracts/modalityRouting'
 import { primaryCatalog } from '@shared/providers/catalogSelection'
+import { isChatCatalogModel } from '@shared/providers/modelDirectory'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { parseProviderManagementRequest, type ProviderLoginState, type ProviderManagementResult, type ProviderModelSelection } from '@shared/contracts/providerManagement'
@@ -79,6 +81,20 @@ export class ProviderManagementService {
       if (!['configure', 'register_generation', 'authenticate', 'cancel_auth', 'credential_fields'].includes(input.action) && !before) throw new Error('provider_not_configured')
       if (input.action === 'register_generation') localEndpoint(input.baseUrl)
       if (before?.localRuntime?.engine === 'generation' && (input.action === 'select_model' || input.action === 'verify')) throw new Error('provider_generation_only')
+      if (input.action === 'select_model') {
+        const catalogEntry = before
+          ? currentProviderModelCatalogService()
+              ?.snapshot(provider, buildProviderModelSources(provider, before))
+              .models.find(entry => entry.id === input.model)
+          : undefined
+        if (
+          isGeminiTranscribe1Model(input.model)
+          || isHunyuan3dModel(provider, input.model)
+          || !isChatCatalogModel(catalogEntry ?? { id: input.model })
+        ) {
+          throw new Error('provider_model_not_chat_capable: 该模型仅用于实时语音、转写或媒体生成，不能选为主对话模型；请在语音或多模态设置中配置。')
+        }
+      }
       if ((input.action === 'configure' || input.action === 'credential') && input.baseUrl !== undefined) {
         const url = new URL(input.baseUrl)
         if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) throw new Error('provider_endpoint_invalid')

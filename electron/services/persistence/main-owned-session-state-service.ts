@@ -14,6 +14,7 @@ import {
 import { assertRendererMutableCanonicalMetadata } from './database/session-mutation-policy'
 import { normalizeWebSearchExecutionPreference } from '@shared/tools/toolExecutionPlan'
 import { validateGenerationOverrides } from '@shared/contracts/generationScopes'
+import { validateSessionVoiceRoutes } from '@shared/contracts/sessionVoiceRoutes'
 import {
   normalizeImageGenerationExecutionPreference,
   normalizeLiveVoiceExecutionPreference,
@@ -160,6 +161,7 @@ function readPatchRequest(value: unknown): SessionStateWrite {
   }
   const remove = readDenseRemoveList(patch.remove)
   validateGenerationOverrides(set)
+  validateSessionVoiceRoutes(set)
   if (Object.prototype.hasOwnProperty.call(set, 'webSearchExecution') && normalizeWebSearchExecutionPreference(set.webSearchExecution) === undefined) {
     throw new TypeError('web_search_execution_invalid')
   }

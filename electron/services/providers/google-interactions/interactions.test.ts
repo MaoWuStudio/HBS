@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { readProviderRequestFailure } from '../protocol/provider-request-failure'
+import * as journal from '../../harness/runtime-events/diagnostic-journal'
 import { describe, expect, it, vi } from 'vitest'
 import { createHarnessCore, HarnessAbortError, type HarnessModelMessage } from '@hongbaoshu/harness-core'
 import { googleVertexBaseUrl } from '@shared/providers/googleVertex'
@@ -16,6 +17,43 @@ vi.mock('electron', async () => (
 import { type CapturedBody, args, collect, completed, config, created, delta, generate, history, request, sse, start, stop, textOutput, user } from './test-support/interactions-fixture'
 
 describe('Gemini 4 cache writes', () => {
+  it('does not count a previous checkpoint twice if an Interactions stream ends without a terminal event', async () => {
+    const report = vi.spyOn(journal, 'recordDiagnostic').mockImplementation(() => {})
+    let hop = 0
+    const provider = new GoogleGenerateContentProvider(config, async () => ++hop === 1
+      ? sse([created('first'), ...textOutput('hello'), completed('first', 'requires_continuation', {
+          continuation_token: 'cursor', usage: { total_input_tokens: 100, total_cached_tokens: 76, total_output_tokens: 2 },
+        })])
+      : sse([created('second')]))
+    try {
+      await collect(provider.harnessModel.stream(request()))
+      expect(report.mock.calls.filter(([v]) => v.kind === 'response_receipt')).toEqual([[expect.objectContaining({
+        responseStatus: 'incomplete', cacheRead: 76, cacheInput: 100, cacheWriteEvidence: 'missing',
+      })]])
+    } finally { provider.destroy(); report.mockRestore() }
+  })
+  it('distinguishes full input and server-anchored deltas on cache receipts without logging their contents', async () => {
+    const report = vi.spyOn(journal, 'recordDiagnostic').mockImplementation(() => {})
+    try {
+      let count = 0
+      const provider = new GoogleGenerateContentProvider({ ...config, geminiCacheWritesEnabled: false }, async () => {
+        const id = 'private-id-' + ++count
+        return sse([created(id), ...textOutput(id), completed(id, 'completed', {
+          usage: { total_input_tokens: 5000, total_cached_tokens: count === 1 ? 0 : 4500, total_output_tokens: 1 },
+        })])
+      })
+      const first = request()
+      const events = await collect(provider.harnessModel.stream(first))
+      await collect(provider.harnessModel.stream(request({ turnId: 'next', messages: [...history(first.messages, events), user('private-text')] })))
+      const receipts = report.mock.calls.map(([r]) => r).filter(r => r.kind === 'response_receipt')
+      expect(receipts).toMatchObject([
+        { responseMode: 'full', cacheRead: 0, geminiWriteMode: 'off', cacheWriteEvidence: 'missing' },
+        { responseMode: 'delta', cacheRead: 4500, cacheInput: 5000, geminiWriteMode: 'off', cacheWriteEvidence: 'missing' },
+      ])
+      expect(JSON.stringify(receipts)).not.toContain('private-')
+    } finally { report.mockRestore() }
+  })
+
   it.each([undefined, true, false])('preserves the %s preference across checkpoints and follow-ups', async enabled => {
     const bodies: CapturedBody[] = []
     const provider = new GoogleGenerateContentProvider({ ...config, geminiCacheWritesEnabled: enabled }, async (_url, init) => {
@@ -567,6 +605,28 @@ describe('AI Studio Interactions', () => {
     expect(events.at(-1)).toMatchObject({ type: 'error', message: 'schema rejected [REDACTED]' })
     expect(events.some(e => e.type === 'tool_call')).toBe(false)
     provider.destroy()
+  })
+
+  it('inlines a fresh 300 KB tool image on a delta without changing its resolution or the next cursor', async () => {
+    clearGeminiUploadedFilesCacheForTesting()
+    const data = Buffer.alloc(300_000, 17).toString('base64')
+    const bodies: CapturedBody[] = []
+    const provider = new GoogleGenerateContentProvider(config, async (url, init) => {
+      expect(String(url)).not.toContain('/upload/')
+      bodies.push(await new Response(init?.body).json())
+      const id = String(bodies.length)
+      return sse([created(id), ...args('call-' + id), completed(id, 'requires_action')])
+    })
+    try {
+      const first = request()
+      const messages = history(first.messages, await collect(provider.harnessModel.stream(first)))
+      messages[2] = { ...messages[2]!, content: [{ type: 'image', detail: 'original', source: { type: 'base64', mediaType: 'image/jpeg', data } }] }
+      const next = history(messages, await collect(provider.harnessModel.stream({ ...first, messages })))
+      await collect(provider.harnessModel.stream({ ...first, messages: next }))
+      expect(bodies[1]).toMatchObject({ previous_interaction_id: '1',
+        input: [{ type: 'function_result', result: [{ data, mime_type: 'image/jpeg', resolution: 'ultra_high' }] }] })
+      expect(bodies[2]).toMatchObject({ previous_interaction_id: '2' })
+    } finally { provider.destroy() }
   })
 
   it('uses original Files API bytes and preserves image resolution in first-hop and tool-result steps', async () => {

@@ -182,9 +182,13 @@ describe('ensure-electron-dev-icon', () => {
 
   function createFakeResedit() {
     const replaceIconsForResource = vi.fn()
+    const setStringValues = vi.fn()
+    const outputToResourceEntries = vi.fn()
     const outputResource = vi.fn()
     return {
       replaceIconsForResource,
+      setStringValues,
+      outputToResourceEntries,
       outputResource,
       resedit: {
         NtExecutable: {
@@ -210,6 +214,13 @@ describe('ensure-electron-dev-icon', () => {
           IconGroupEntry: {
             fromEntries: vi.fn(() => [{ id: 1, lang: 1033 }]),
             replaceIconsForResource,
+          },
+          VersionInfo: {
+            fromEntries: vi.fn(() => []),
+            createEmpty: vi.fn(() => ({
+              setStringValues,
+              outputToResourceEntries,
+            })),
           },
         },
       },
@@ -254,6 +265,11 @@ describe('ensure-electron-dev-icon', () => {
       1033,
       [Buffer.from('frame-16'), Buffer.from('frame-256')],
     )
+    expect(fake.setStringValues).toHaveBeenCalledWith(
+      { lang: 1033, codepage: 1200 },
+      { ProductName: '鸿宝书', FileDescription: '鸿宝书' },
+    )
+    expect(fake.outputToResourceEntries).toHaveBeenCalledOnce()
     expect(fake.outputResource).toHaveBeenCalledOnce()
 
     const second = ensureElectronDevIcon({

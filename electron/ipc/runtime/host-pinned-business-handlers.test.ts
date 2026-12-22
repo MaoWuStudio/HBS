@@ -81,11 +81,26 @@ const mocks = vi.hoisted(() => ({
   startupWindowSend: vi.fn(),
   deleteTrashPermanentTool: vi.fn(),
   restoreTrashToolWithCoreRecovery: vi.fn(),
+  liveVideoOwner: vi.fn((_callId?: string) => 'sess-live-video'),
 }))
 
 const electronHarness = await vi.hoisted(async () => {
   const { createElectronMock } = await import('../../test-support/electron-mock')
-  return createElectronMock()
+  return createElectronMock({
+    screen: {
+      getPrimaryDisplay: vi.fn(() => ({
+        id: 202,
+        workArea: { x: 0, y: 0, width: 1920, height: 1080 },
+        bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+        scaleFactor: 1,
+      })),
+    },
+    extra: {
+      desktopCapturer: {
+        getSources: vi.fn(async () => []),
+      },
+    },
+  })
 })
 
 vi.mock('electron', () => electronHarness.electronMock)
@@ -196,6 +211,17 @@ vi.mock('../../services/trash/trash-tool-handler', () => ({
   trashSessionTool: vi.fn(),
 }))
 
+const liveVideoTab = vi.hoisted(() => vi.fn())
+vi.mock('../../services/browser/browser-workbench-service', () => ({
+  getBrowserWorkbenchHost: () => ({ liveVideoTab }),
+}))
+
+vi.mock('../../services/voice/live-voice-session-service', () => ({
+  liveVoiceSessionManager: {
+    videoOwner: (callId: string) => mocks.liveVideoOwner(callId),
+  },
+}))
+
 const windowGetter = () => ({
   isDestroyed: () => false,
   webContents: {
@@ -291,6 +317,161 @@ describe('Host-pinned document permissions and external window boundary', () => 
     expect(isHostPinnedAppUrl('file:///F:/SampleProject/dist/index.html#/settings', location)).toBe(true)
     expect(isHostPinnedAppUrl('file:///f:/SampleProject/dist/index.html?x=1', location)).toBe(false)
     expect(isHostPinnedAppUrl('file:///f:/SampleProject/dist/other.html', location)).toBe(false)
+  })
+
+  it('consumes a voice activation once for the same owner, call and source only while explicitly enabled', async () => {
+    const { armVoiceVideo, pendingVideoGrant } = await import('./live-video-grant')
+    const { liveSources } = await import('./live-video-sources')
+    const { livePerception } = await import('../../services/voice/live-perception-coordinator')
+    const config = await import('../../services/config/config-store')
+    const settings = vi.mocked(config.loadConfig)
+    const saved = settings.getMockImplementation()
+    const owner = { executeJavaScript: vi.fn(async () => false), isDestroyed: () => false,
+      session: { setDisplayMediaRequestHandler: vi.fn() } } as never
+    const callId = 'voice-camera'
+    const source = { kind: 'camera', id: 'default' }
+    const issue = () => armVoiceVideo(owner, callId, { action: 'share_camera' })
+    const read = (voiceToken: unknown, id = callId) => liveSources(owner, { callId: id, source, voiceToken })
+    const snap = livePerception.snapshot()
+    const active = vi.spyOn(livePerception, 'snapshot').mockReturnValue({ ...snap, call: { callId } as NonNullable<typeof snap.call> })
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
+    try {
+      settings.mockReturnValue({ voiceSettings: { live: { videoSharePolicy: 'always_allow' } } } as ReturnType<typeof settings>)
+      await expect(read(issue())).rejects.toThrow('activation')
+      settings.mockReturnValue({ voiceSettings: { live: { voiceAutoStartVideo: true } } } as ReturnType<typeof settings>)
+      const token = issue()
+      await expect(read(token, 'other')).rejects.toThrow('activation')
+      await expect(liveSources({} as never, { callId, source, voiceToken: token })).rejects.toThrow('activation')
+      await expect(read(token)).resolves.toEqual([])
+      expect(pendingVideoGrant.get(owner)?.kind).toBe('camera')
+      await expect(liveSources(owner, { callId: 'previous-call', source: null })).resolves.toEqual([])
+      expect(pendingVideoGrant.get(owner)?.callId).toBe(callId)
+      await expect(liveSources(owner, { callId, source: null })).resolves.toEqual([])
+      await expect(liveSources(owner, { callId, source: null })).resolves.toEqual([])
+      expect(pendingVideoGrant.has(owner)).toBe(false)
+      await expect(read(token)).rejects.toThrow('activation')
+      const desktop = (electronHarness.electronMock as unknown as { desktopCapturer: { getSources: ReturnType<typeof vi.fn> } }).desktopCapturer
+      const primary = { id: 'screen:1:0', name: '主屏', display_id: '202' }
+      const secondary = { id: 'screen:2:0', name: '副屏', display_id: '101' }
+      desktop.getSources.mockResolvedValue([primary, secondary])
+      const begin = (id: string) => liveSources(owner, { callId, source: { kind: 'screen', id },
+        voiceToken: armVoiceVideo(owner, callId, { action: 'share_screen' }) })
+      await expect(begin(secondary.id)).rejects.toThrow('live_source_invalid')
+      await expect(begin(primary.id)).resolves.toEqual([])
+      const fallback = { callId, source: { kind: 'screen', id: primary.id }, desktopFallback: true, voiceToken: pendingVideoGrant.get(owner)?.voiceToken }
+      await expect(liveSources(owner, fallback)).resolves.toEqual([])
+      const { allowLiveCamera } = await import('./live-video-grant')
+      expect(allowLiveCamera(owner, true)).toBe(true)
+      expect(allowLiveCamera(owner, true)).toBe(false)
+      await expect(liveSources(owner, fallback)).rejects.toThrow('activation')
+      const expired = issue()
+      clock.mockReturnValue(11_001)
+      await expect(read(expired)).rejects.toThrow('activation')
+      expect(pendingVideoGrant.has(owner)).toBe(false)
+    } finally {
+      clock.mockRestore()
+      active.mockRestore()
+      if (saved) settings.mockImplementation(saved)
+    }
+  })
+
+  it('permits videoCapture checks only while live camera grant is armed and supports screen sources without req.userGesture', async () => {
+    const { pendingVideoGrant } = await import('./live-video-grant')
+    const { liveSources } = await import('./live-video-sources')
+    mocks.liveVideoOwner.mockReturnValue('sess-live-video')
+
+    const location = { kind: 'packaged-file', url: 'file:///C:/HBS/index.html' } as const
+    const details = { isMainFrame: true, requestingUrl: location.url + '#/chat' }
+    const setDisplayMediaRequestHandler = vi.fn()
+    const mainFrame = { url: details.requestingUrl }
+    const ownerContents = {
+      mainFrame,
+      isDestroyed: () => false,
+      getURL: () => details.requestingUrl,
+      executeJavaScript: vi.fn(async () => true),
+      session: {
+        setPermissionCheckHandler: vi.fn(),
+        setPermissionRequestHandler: vi.fn(),
+        setDisplayMediaRequestHandler,
+      },
+    }
+    try {
+      installHostPagePermissions(ownerContents.session as never, () => ({ webContents: ownerContents }) as never, location)
+      const check = ownerContents.session.setPermissionCheckHandler.mock.calls[0]![0]
+      const request = ownerContents.session.setPermissionRequestHandler.mock.calls[0]![0]
+      expect(check(ownerContents, 'videoCapture', 'file://', details)).toBe(false)
+      expect(check(ownerContents, 'display-capture', 'file://', details)).toBe(false)
+      pendingVideoGrant.set(ownerContents as never, { callId: 'c1', kind: 'camera', id: 'default', check: () => {} })
+      expect(check(ownerContents, 'videoCapture', 'file://', details)).toBe(true)
+      expect(check(ownerContents, 'display-capture', 'file://', details)).toBe(false)
+      pendingVideoGrant.delete(ownerContents as never)
+      expect(check(ownerContents, 'videoCapture', 'file://', details)).toBe(false)
+
+      const mockSources = [
+        { id: 'screen:1:0', name: 'Secondary Display', display_id: '101' },
+        { id: 'screen:2:0', name: 'Primary Display', display_id: '202' },
+        { id: 'window:9:0', name: 'Editor Window', display_id: '' },
+      ]
+      const getSources = (electronHarness.electronMock as unknown as { desktopCapturer: { getSources: ReturnType<typeof vi.fn> } }).desktopCapturer.getSources
+      getSources.mockResolvedValue(mockSources)
+
+      const listed = await liveSources(ownerContents as never, { callId: 'c1' })
+      expect(listed).toEqual([
+        { kind: 'screen', id: 'screen:2:0', name: 'Primary Display', primary: true },
+        { kind: 'screen', id: 'screen:1:0', name: 'Secondary Display', primary: false },
+        { kind: 'window', id: 'window:9:0', name: 'Editor Window' },
+      ])
+
+      await liveSources(ownerContents as never, {
+        callId: 'c1',
+        source: { kind: 'screen', id: 'screen:2:0', name: 'Primary Display', primary: true },
+      })
+      // Armed screen grant permits display-capture in both check and request handlers
+      expect(check(ownerContents, 'display-capture', 'file://', details)).toBe(true)
+      const displayPermissionRespond = vi.fn()
+      request(ownerContents, 'display-capture', displayPermissionRespond, details)
+      expect(displayPermissionRespond).toHaveBeenCalledWith(true)
+
+      const displayHandler = setDisplayMediaRequestHandler.mock.calls.at(-1)?.[0]
+      expect(displayHandler).toBeTypeOf('function')
+      const responded = await new Promise<unknown>((resolve) => {
+        displayHandler(
+          { frame: mainFrame, audioRequested: false, videoRequested: true, userGesture: false },
+          (value: unknown) => resolve(value),
+        )
+      })
+      expect(responded).toEqual({ video: mockSources[1] })
+      const tabFrame = { url: 'about:blank' }
+      liveVideoTab.mockReturnValue({ id: 'tab-1', name: '视频', frame: tabFrame })
+      await liveSources(ownerContents as never, { callId: 'c1', source: { kind: 'browser', id: 'tab-1' } })
+      const capture = setDisplayMediaRequestHandler.mock.calls.at(-1)?.[0]
+      const display = (audioRequested: boolean) => new Promise<unknown>(resolve => {
+        capture({ frame: mainFrame, audioRequested, videoRequested: true }, resolve)
+      })
+      expect(await display(true)).toEqual({ video: tabFrame, audio: tabFrame, enableLocalEcho: true })
+      expect(await display(false)).toEqual({ video: tabFrame })
+      expect(await display(false)).toBeNull()
+      liveVideoTab.mockReset()
+      expect(check(ownerContents, 'display-capture', 'file://', details)).toBe(false)
+
+      const { handleVoiceMediaPermissions } = await import('./live-media-permissions')
+      const status = await handleVoiceMediaPermissions(ownerContents as never, { action: 'status' })
+      expect(status).toMatchObject({ microphone: 'granted', camera: 'granted', screen: 'granted' })
+      await handleVoiceMediaPermissions(ownerContents as never, { action: 'arm-camera-preview' })
+      expect(check(ownerContents, 'videoCapture', 'file://', details)).toBe(true)
+      pendingVideoGrant.delete(ownerContents as never)
+
+      const openExternal = (electronHarness.electronMock as unknown as { shell: { openExternal: ReturnType<typeof vi.fn> } }).shell.openExternal
+      openExternal.mockClear()
+      await handleVoiceMediaPermissions(ownerContents as never, { action: 'open-system-settings', media: 'camera' })
+      if (process.platform === 'win32') {
+        expect(openExternal).toHaveBeenCalledWith('ms-settings:privacy-webcam')
+      } else if (process.platform === 'darwin') {
+        expect(openExternal).toHaveBeenCalledWith('x-apple.systempreferences:com.apple.preference.security?Privacy_Camera')
+      }
+    } finally {
+      pendingVideoGrant.delete(ownerContents as never)
+    }
   })
 })
 

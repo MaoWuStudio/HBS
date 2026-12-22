@@ -217,6 +217,40 @@ describe('OpenAI-compatible raw HarnessModel request projection', () => {
       .toEqual(['original', 'original', 'low'])
   })
 
+  it.each([
+    ['deepseek', 'deepseek-flash', 'https://api.deepseek.com', true],
+    ['qwen', 'qwen4-max', 'https://dashscope.aliyuncs.com/compatible-mode/v1', true],
+    ['volcengine', 'doubao-seed-2-1-pro-260915', 'https://ark.cn-beijing.volces.com/api/v3', true],
+    ['deepseek', 'deepseek-flash', 'https://relay.example/v1', false],
+    ['deepseek', 'deepseek-chat', 'https://api.deepseek.com', false],
+    ['custom', 'qwen4-max', 'https://relay.example/v1', false],
+  ] as const)('projects explicit low for supported %s tool images on %s at %s', (provider, model, baseUrl, supported) => {
+    const call = createTestToolCall('crop', 'inspect', {})
+    const image = toolResultImage()
+    const projected = projectHarnessModelRequestToOpenAICompatible(modelRequest({
+      modelId: model,
+      messages: [
+        { role: 'user', content: [text('Inspect')] },
+        { role: 'assistant', content: [], toolCalls: [call] },
+        { ...createTestToolResultMessage(call, 'Done'), content: [image, { ...image, detail: 'low' }] },
+      ],
+    }), createTestProviderConfig({ provider, model, baseUrl }))
+    const parts = projected.messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
+    expect(parts.filter(part => part.type === 'image_url').map(part => part.image_url.detail))
+      .toEqual([undefined, supported ? 'low' : undefined])
+  })
+
+  it.each([
+    ['https://tokenhub.tencentmaas.com/v1', 'original'],
+    ['https://relay.example/v1', 'high'],
+  ])('keeps explicit original for native Hy4 Chat only on the official endpoint (%s)', (baseUrl, detail) => {
+    const projected = projectHarnessModelRequestToOpenAICompatible(modelRequest({
+      modelId: 'hy4',
+      messages: [{ role: 'user', content: [{ ...toolResultImage(), detail: 'original' }] }],
+    }), createTestProviderConfig({ provider: 'tencent_hunyuan', model: 'hy4', baseUrl }))
+    expect(projected.messages).toMatchObject([{ role: 'user', content: [{ type: 'image_url', image_url: { detail } }] }])
+  })
+
   it('requires a model selection for OpenAI and preserves the gateway fallback', () => {
     const request = modelRequest({ modelId: undefined })
     expect(() => createOpenAICompatibleHarnessModelRequest(

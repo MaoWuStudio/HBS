@@ -52,7 +52,7 @@ export function resolveImageOutput(args: Readonly<Record<string, unknown>>) {
 /** Unknown compatible endpoints can be called explicitly but have no advertised format preference. */
 export function imageFormatSupport(protocol: ModalityEndpointProtocol | 'plugin', model: string, format: ImageOutputFormat | undefined) {
   if (format !== 'gif' && format !== 'svg') return 'supported'
-  if (protocol === 'google_native' || protocol === 'plugin') return 'unsupported'
+  if (protocol === 'google_native' || protocol === 'plugin' || protocol === 'meta_official') return 'unsupported'
   if (protocol !== 'openai_official') return 'unknown'
   const id = stripModalityCatalogVendorPrefix(model).toLowerCase()
   const known = OPENAI_IMAGE_MODELS.find(entry => entry.id === id)

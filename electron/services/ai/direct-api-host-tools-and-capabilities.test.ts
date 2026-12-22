@@ -146,7 +146,16 @@ describe('Direct API host tool guidance and exec_command wire', () => {
     )
     expect(coreTools).toContain('[HBS Tool Progress Guidance]')
     expect(coreTools).toContain('run_tool_script for deterministic pagination')
+    expect(coreTools).not.toContain('Invalid-input tests')
     expect(coreTools).not.toContain('Run Command Guidance')
+
+    const nonScriptTools = buildDirectApiToolLoopGuidance(
+      { messages: [], turnIntent: 'generic_chat', allowedTools: ['web_fetch'] },
+      { exposedRuntimeToolNames: [] },
+    )
+    expect(nonScriptTools).toContain('[HBS Tool Progress Guidance]')
+    expect(nonScriptTools).not.toContain('run_tool_script')
+    expect(nonScriptTools).not.toContain('Invalid-input tests')
 
     const diagnostic = buildDirectApiToolLoopGuidance({ messages: [], turnIntent: 'tool_surface_diagnostic', allowedTools: [] })
     expect(diagnostic).toContain('[HongBaoShu Tool Surface Diagnostic]')
@@ -206,7 +215,6 @@ describe('Direct API host tool guidance and exec_command wire', () => {
       { exposedRuntimeToolNames: ['run_command'] },
     )
     expect(defaultShell).toContain('For exec_command requests, call exec_command directly with an exact cmd')
-    expect(defaultShell).toContain('yield_time_ms')
     expect(defaultShell).toContain('the Host selects PowerShell 7+')
     expect(defaultShell).toContain('Windows PowerShell 5.1-compatible syntax')
     expect(defaultShell).toContain('cmd field is the selected shell script body')

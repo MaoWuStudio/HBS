@@ -14,7 +14,14 @@ export class ClaudeSubagentCompletionObserver {
     } else if (message.subtype === 'task_notification' && ['completed', 'failed', 'stopped'].includes(String(message.status))) {
       const sessionId = this.tasks.get(key)
       this.tasks.delete(key)
-      if (sessionId && message.status === 'completed') publishSubagentCompletion({ sessionId, id: key })
+      if (sessionId && message.status === 'completed') {
+        const summary = typeof message.summary === 'string' && message.summary.trim()
+          ? message.summary.trim()
+          : typeof message.description === 'string' && message.description.trim()
+            ? message.description.trim()
+            : undefined
+        publishSubagentCompletion({ sessionId, id: key, ...(summary ? { detail: summary } : {}) })
+      }
     }
   }
   clear(): void { this.tasks.clear() }

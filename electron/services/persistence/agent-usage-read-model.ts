@@ -94,7 +94,10 @@ export function metrics(row: StoredAgentUsageFact): AgentUsageMetrics {
       result.cachedInputTokens = cached
       result.cacheMeasuredInputTokens = paired
       result.cacheMeasuredRequests = count
-      if (row.cacheMeasuredInputTokens != null) {
+      // Observed modality receipts can report the entire input as their cache denominator.
+      // Preserve the explicit partial-coverage marker on aggregates and legacy rows.
+      const fullReceipt = row.kind === 'modality' && row.evidence === 'observed' && paired === input
+      if (row.cacheMeasuredInputTokens != null && !fullReceipt) {
         result.partialCacheRequests = count
       } else if (input !== null) {
         const ordinary = ordinaryInputTokens({ input, read: cached, write: write ?? undefined })
