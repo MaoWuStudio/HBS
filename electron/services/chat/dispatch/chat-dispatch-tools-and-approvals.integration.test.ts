@@ -153,7 +153,7 @@ describe('chat dispatch workspace tool loop, discovery, and approval flows', () 
     const workspace = registerCoreToolWorkspace(sessionId, 'workspace-policy')
     fs.writeFileSync(path.join(workspace, 'sample.txt'), 'needle')
     updateSessionMeta(sessionId, { metadata: { preferredWorkspacePath: workspace, preferredProjectPath: workspace,
-      preferredWorkspaceCollectionId: 'demo', imageGenerationExecution: 'auto' } })
+      preferredWorkspaceCollectionId: 'demo', imageGenerationExecution: 'openai' } })
     selectWorkspacePermissionProfile(sessionId)
     harness.capabilityRules = [
       { kind: 'tool', id: 'configure_service', surface: 'chat', timing: 'start' },
@@ -255,7 +255,7 @@ describe('chat dispatch workspace tool loop, discovery, and approval flows', () 
       const sessionId = 'discovery-mode-' + mode
       createCoreProfileSession(sessionId, 'Discovery')
       const workspace = registerCoreToolWorkspace(sessionId, 'discovery')
-      updateSessionMeta(sessionId, { metadata: { preferredWorkspacePath: workspace, preferredProjectPath: workspace, imageGenerationExecution: 'auto' } })
+      updateSessionMeta(sessionId, { metadata: { preferredWorkspacePath: workspace, preferredProjectPath: workspace, imageGenerationExecution: 'openai' } })
       selectWorkspacePermissionProfile(sessionId)
       for (const [index, content] of ['请生成图片', '你好'].entries()) {
         const admission = admittedUserTurn({ messageId: sessionId + '-' + index, displayContent: content })
@@ -267,7 +267,12 @@ describe('chat dispatch workspace tool loop, discovery, and approval flows', () 
     }
     expect(wires).toHaveLength(6)
     const messages = wires.map(item => JSON.stringify(item.messages))
-    expect(messages.map(text => text.includes('宿主本地匹配'))).toEqual([true, false, false, false, false, false])
+    expect(messages.map(text => text.includes('宿主本地匹配'))).toEqual([true, false, false, false, true, false])
+    expect(messages[0]).toContain('按需工具 generate_image')
+    // A promoted tool still carries the explicit route hint, without a catalog lookup suggestion.
+    expect(messages[4]).toContain('本轮模型偏好 · 会话 · 指定目标')
+    expect(messages[4]).not.toContain('按需工具 generate_image')
+    expect(messages[5]).not.toContain('本轮模型偏好')
     expect(messages[0].indexOf('宿主本地匹配')).toBeGreaterThan(messages[0].indexOf('请生成图片'))
     for (const index of [1, 2, 3, 5]) expect(wires[index].tools).toEqual(wires[0].tools)
     expect(JSON.stringify(wires[4].tools)).toContain('sourceImages')
