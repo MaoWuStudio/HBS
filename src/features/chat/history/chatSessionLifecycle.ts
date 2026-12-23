@@ -1,33 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { ChatMessage, SessionInfo } from '@shared/chat/workbenchMessageProtocol'
-import { readSessionProvisionalMetadata } from '@shared/chat/provisionalSessionLifecycle'
+import { deriveChatSessionTaskDescription, deriveChatSessionTitle, isDraftSessionTitle, readSessionProvisionalMetadata } from '@shared/chat/provisionalSessionLifecycle'
 import type { NewSessionDraft } from '@/app/workbenchStoreTypes'
 
-const BUILTIN_DRAFT_TITLES = new Set(['', 'New Chat', '新对话'])
-
-/** Derived session metadata; the canonical user turn keeps the full text. */
-export function deriveChatSessionTaskDescription(content: string): string {
-  let summary = ''
-  for (const character of content.trim()) {
-    if (summary.length + character.length > 80) break
-    summary += character
-  }
-  return summary
-}
-
-export function deriveChatSessionTitle(content: string | undefined): string | null {
-  const normalized = (content ?? '').trim()
-  if (!normalized) return null
-  return normalized.slice(0, 40) + (normalized.length > 40 ? '...' : '')
-}
-
-export function isDraftSessionTitle(title: string | undefined, localizedDraftTitle?: string): boolean {
-  const normalized = (title ?? '').trim()
-  if (localizedDraftTitle && normalized === localizedDraftTitle.trim()) {
-    return true
-  }
-  return BUILTIN_DRAFT_TITLES.has(normalized)
-}
+export { deriveChatSessionTaskDescription, deriveChatSessionTitle, isDraftSessionTitle }
 
 export function isEmptyDraftSession(
   session: SessionInfo,

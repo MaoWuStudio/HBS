@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isRealtimeChannel, realtimeModel, realtimePreset } from '@shared/providers/capabilities/realtimeVoice'
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
 import {
   useCallback,
@@ -566,6 +567,13 @@ export function VoiceSettingsSection() {
     const execution = live?.execution ?? 'auto'
     if (execution === 'off') {
       return { off: true, label: uiText('已关闭') }
+    }
+    if (isRealtimeChannel(execution)) {
+      const id = realtimePreset(execution, live)
+      return { off: false, label: realtimeModel(execution, id)?.label ?? id }
+    }
+    if (execution === 'auto' && (voice?.channels.doubao_voice?.supportsLiveVoice || voice?.channels.qwen?.supportsLiveVoice || voice?.channels.xai?.supportsLiveVoice)) {
+      return { off: false, label: uiText('自动跟随会话渠道') }
     }
     const onlyMuse = execution === 'auto' && voice?.channels.meta_muse?.supportsLiveVoice
       && ![voice.channels['google-vertex'], voice.channels.google, voice.channels.openai].some(channel =>

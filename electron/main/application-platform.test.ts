@@ -135,6 +135,13 @@ vi.mock('electron', async () => {
         bounds: { x: 0, y: 0, width: 1920, height: 1080 },
         workArea: { x: 0, y: 40, width: 1920, height: 1040 },
       }),
+      getDisplayMatching: ({ x }: { x: number }) => x < 0 ? {
+        bounds: { x: -1440, y: 0, width: 1440, height: 900 },
+        workArea: { x: -1360, y: 0, width: 1360, height: 900 },
+      } : {
+        bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+        workArea: { x: 0, y: 40, width: 1920, height: 1040 },
+      },
       on: vi.fn(),
       off: vi.fn(),
     },
@@ -757,8 +764,10 @@ describe('ensureWindowsMarkdownOpenWithAssociation', () => {
     const { WORKBENCH_NOTIFICATION_OPEN_CHANNEL } = await import('@shared/contracts/workbenchNotifications')
 
     const mainFrame = { url: 'http://localhost:5173/' }
-    let focused = true, minimized = false
+    let focused = true, minimized = false, left = 0
     const mainWin = Object.assign(new EventEmitter(), {
+      getBounds: () => ({ x: left, y: 60, width: 1200, height: 800 }),
+      getNormalBounds: () => ({ x: left, y: 60, width: 1200, height: 800 }),
       isVisible: () => true,
       isFocused: () => focused,
       isMinimized: () => minimized,
@@ -794,8 +803,8 @@ describe('ensureWindowsMarkdownOpenWithAssociation', () => {
     const islandWin = mocks.islandWindows[0]!
     expect(islandWin.contentProtected).toBe(true)
     expect(islandWin.alwaysOnTop).toEqual([true, 'screen-saver'])
-    // The 316 × 40 pill has 10 px on each side and 6 + 10 px of vertical padding.
-    expect(islandWin.bounds).toEqual({ x: 792, y: 46, width: 336, height: 56 })
+    // The 316 × 40 pill and its outer insets scale together at 125%.
+    expect(islandWin.bounds).toEqual({ x: 750, y: 46, width: 420, height: 70 })
     // Window stays hidden while loading, then reveals cleanly on did-finish-load.
     expect(islandWin.showInactive).not.toHaveBeenCalled()
     islandWin.loading = false
@@ -803,11 +812,21 @@ describe('ensureWindowsMarkdownOpenWithAssociation', () => {
     expect(islandWin.showInactive).toHaveBeenCalledTimes(1)
 
     expect(mainWin.webContents.send).toHaveBeenLastCalledWith(LIVE_ISLAND_IPC.changed, expect.objectContaining({ hostVisible: true }))
+    left = -1350
+    mainWin.emit('move')
+    expect(islandWin.bounds).toEqual({ x: -848, y: 8, width: 336, height: 56 })
+    expect(islandWin.webContents.send).toHaveBeenLastCalledWith(LIVE_ISLAND_IPC.changed,
+      expect.objectContaining({ islandArea: { width: 1360, height: 892 } }))
+    left = 0
+    mainWin.emit('move')
+    expect(islandWin.bounds).toEqual({ x: 750, y: 46, width: 420, height: 70 })
     focused = true
     mainWin.emit('focus')
     expect(islandWin.visible).toBe(false)
     expect(mainWin.webContents.send).toHaveBeenLastCalledWith(LIVE_ISLAND_IPC.changed, expect.objectContaining({ hostVisible: false }))
     const pinned = { sender: islandWin.webContents, senderFrame: islandWin.webContents.mainFrame }
+    await mocks.ipcHandlers.get(LIVE_ISLAND_IPC.bounds)?.(pinned, { width: 2400, height: 2000 })
+    expect(islandWin.bounds).toEqual({ x: 0, y: 46, width: 1920, height: 1034 })
     await mocks.ipcHandlers.get(LIVE_ISLAND_IPC.bounds)?.(pinned, { width: 350, height: 45 })
     expect(islandWin.visible).toBe(false)
     minimized = true
@@ -834,6 +853,9 @@ describe('ensureWindowsMarkdownOpenWithAssociation', () => {
     const controlHandler = mocks.ipcHandlers.get(LIVE_ISLAND_IPC.control)!
     expect(await controlHandler(trustedEvent, { type: 'set-share-audio', callId, enabled: 'true' })).toBe(false)
     expect(await controlHandler(trustedEvent, { type: 'toggle-share-audio', callId: 'wrong' })).toBe(false)
+    expect(livePerception.snapshot().call?.shareAudioEnabled).toBe(false)
+    expect(await controlHandler(trustedEvent, { type: 'toggle-share-audio', callId })).toBe(true)
+    expect(livePerception.snapshot().call?.shareAudioEnabled).toBe(true)
     expect(await controlHandler(trustedEvent, { type: 'set-share-audio', callId, enabled: false })).toBe(true)
     expect(livePerception.snapshot().call?.shareAudioEnabled).toBe(false)
     expect(await controlHandler(trustedEvent, { type: 'stop-video', callId })).toBe(true)

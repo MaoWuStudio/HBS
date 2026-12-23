@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import type { LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
+import { readStoredLiveVoiceTurnMetadata, VOICE_HISTORY_RESULT_CHARS as RESULT_CHARS, type LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
 import { getDb, getSessionMetadata } from '../persistence/database/app-database'
 import { PRODUCT_VISIBLE_MESSAGE_SQL_PREDICATE } from '../persistence/database/product-visible-message-count'
 import { resolveStoredMessageContent, STORED_TEXT_SLOTS_MANIFEST_KEY } from '../persistence/database/session-text-storage'
@@ -8,7 +8,6 @@ import { HIDDEN_DELEGATION_SQL, STORED_CALL_ID_SQL } from './stored-voice-metada
 
 type TranscriptEvent = Extract<LiveVoiceEventDto, { type: 'turn_sealed' | 'turn_persisted' }>
 interface Excerpt { at: number; role: 'user' | 'assistant'; text: string }
-const RESULT_CHARS = 4096
 const EXCERPT_CHARS = 400
 // Even the shortest serialized excerpt needs more than 32 characters.
 const MAX_ROWS_IN_BUDGET = Math.ceil(RESULT_CHARS / 32)
@@ -27,7 +26,7 @@ export function checkpointVoiceTranscript(sessionId: string, event: TranscriptEv
     db.prepare('DELETE FROM voice_pending_transcript WHERE session=? AND call=? AND turn=?').run(sessionId, event.callId, event.turnIndex)
     return
   }
-  if (!event.userText.trim() && !event.autonomous) return
+  if (event.unverifiedInput || (!event.userText.trim() && !event.autonomous)) return
   const insert = db.prepare(`INSERT INTO voice_pending_transcript VALUES(?,?,?,?,?,?)
     ON CONFLICT(session,call,turn,role) DO UPDATE SET text=excluded.text
     WHERE text <> excluded.text`)
@@ -77,6 +76,7 @@ export function recallVoiceHistory(sessionId: string, args: Record<string, unkno
     let matchedMessages = 0
     for (const row of messageRows) {
       if (row.role !== 'user' && row.role !== 'assistant') continue
+      if (readStoredLiveVoiceTurnMetadata(row.metadata)?.unverifiedInput) continue
       const body = resolveStoredMessageContent(db, [sessionId, row.id], row.body, row.metadata)
       if (ignoredPlaceholders.has(body.trim())) continue
       let startIndex = 0

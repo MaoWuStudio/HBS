@@ -158,6 +158,26 @@ describe('ProviderChannelManager — credentials, Vertex service accounts, and O
       expect(close).toHaveBeenCalledOnce()
     })
 
+    it('saves a standalone Doubao Voice key without offering a chat protocol, endpoint override or chat probe', async () => {
+      h.provider = 'doubao_voice'
+      h.config = { displayName: '豆包语音', apiKeys: [], legacyContextWindowOverridesPresent: false }
+      await h.render({ fresh: true, initialTab: 'info' })
+      expect(h.container.textContent).toContain('豆包语音控制台')
+      expect(h.container.textContent).not.toContain('测试连接')
+      expect(h.container.querySelector('input[aria-label="服务地址"]')).toBeNull()
+      await h.click('身份与凭据')
+      await h.click('＋ 添加密钥')
+      expect(h.container.textContent).toContain('获取密钥')
+      await h.input('密钥内容', 'speech-only-fixture')
+      await h.click('添加到草稿')
+      await h.click('保存')
+      expect(h.mocks.save).toHaveBeenCalledWith(expect.objectContaining({
+        provider: 'doubao_voice', baseUrl: 'https://openspeech.bytedance.com/api/v3',
+        apiKeyMutations: [expect.objectContaining({ apiKey: 'speech-only-fixture' })],
+        modelPolicy: expect.objectContaining({ selection: { preset: 'recommended' } }),
+      }))
+    })
+
     it('imports a Vertex service account into the secret write intent and fills its Cloud project endpoint', async () => {
       h.provider = 'google-vertex'
       h.config = { displayName: 'Vertex AI', apiKeys: [], legacyContextWindowOverridesPresent: false }

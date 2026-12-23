@@ -805,7 +805,9 @@ describe('PrototypeAgentPage — auxiliary, capability routing, and orchestrator
       expect(h.container.textContent).toContain('语音识别（STT）')
       expect(h.container.textContent).toContain('语音朗读（TTS）')
       expect(h.container.textContent).toContain('实时语音通话（Live）')
-      expect(h.container.querySelector('button[aria-label="关于语音路由"]')?.getAttribute('data-hbs-tooltip')).toContain('Google Vertex AI')
+      const routingHelp = h.container.querySelector('button[aria-label="关于语音路由"]')?.getAttribute('data-hbs-tooltip')
+      expect(routingHelp).toContain('只使用当前渠道')
+      expect(routingHelp).toContain('Gemini Live 1')
 
       expect(h.container.textContent).toContain('朗读音色 · Gemini / Vertex')
       expect(h.container.textContent).toContain('Kore (Kore)')

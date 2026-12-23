@@ -180,7 +180,7 @@ const DEDICATED_RUNTIME_TOOL_SCHEMA_DEFINITIONS = [
       modelRef: modelReference(),
       path: { type: 'string', minLength: 1, description: 'Workspace-relative audio/video path or current-session hongbaoshu://attachment/<id> (wav, mp3, m4a, aac, ogg, opus, flac, webm, mp4, mov).' },
       channelId: { type: 'string' }, timestamps: { type: 'string', enum: ['none','segment','word'] },
-      provider: { type: 'string', enum: [...VOICE_PROVIDER_IDS], description: 'Optional STT provider ("google", "deepseek", or "openai").' },
+      provider: { type: 'string', enum: VOICE_PROVIDER_IDS.filter(id => id !== 'minimax'), description: 'Optional speech recognition provider.' },
       model: { type: 'string', description: 'Optional STT model ID.' },
       language: { type: 'string', description: 'Optional language hint (e.g. "zh-CN", "en-US").' },
       prompt: { type: 'string', description: 'Optional vocabulary/domain terms hint.' },

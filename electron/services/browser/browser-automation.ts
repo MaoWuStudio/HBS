@@ -828,22 +828,28 @@ export class BrowserTabAutomation {
           : 'browser_automation_failed'
       return { ...base, currentUrl: this.owner.publicUrl(), ok: false, executed: false, outcome: outcomeUnknown ? 'unknown' : 'not-started', reasonCode: targetAmbiguous ? 'browser_action_target_ambiguous' : targetUnavailable ? 'browser_action_target_unavailable' : targetFailed ? 'browser_action_locator_failed' : interruption?.message ?? (signal?.aborted ? 'browser_automation_cancelled' : failureCode), error: detail, ...(locatorDiagnostics ? { locatorDiagnostics } : {}) }
     } finally {
-      if (updates) void disposeUpdates(updates)
-      const handlesToDispose = new Set([feedbackTarget.element, approvedTarget.element, rawLocatedTarget.element])
-      for (const handle of handlesToDispose) {
-        if (handle) await handle.dispose().catch(() => {})
+      try {
+        if (updates) void disposeUpdates(updates)
+        const handlesToDispose = new Set([feedbackTarget.element, approvedTarget.element, rawLocatedTarget.element])
+        for (const handle of handlesToDispose) {
+          if (handle) await handle.dispose().catch(() => {})
+        }
+        clearTimeout(timer)
+        captureCancellation.abort(new Error('browser_automation_settled'))
+        restoreInputSurface?.()
+      } finally {
+        signal?.removeEventListener('abort', aborted)
+        this.interrupt = null
+        this.interactionReady = null
+        this.assertAuthorized = undefined
+        this.inputDispatched = false
+        this.assertInputDocument = undefined
+        try {
+          if (bridge && !bridge.isClosed() && !bridge.interaction().dialog) await bridge.focus(false).catch(() => {})
+        } finally {
+          restoreAwake?.()
+        }
       }
-      clearTimeout(timer)
-      captureCancellation.abort(new Error('browser_automation_settled'))
-      restoreInputSurface?.()
-      signal?.removeEventListener('abort', aborted)
-      this.interrupt = null
-      this.interactionReady = null
-      this.assertAuthorized = undefined
-      this.inputDispatched = false
-      this.assertInputDocument = undefined
-      if (bridge && !bridge.isClosed() && !bridge.interaction().dialog) await bridge.focus(false).catch(() => {})
-      restoreAwake?.()
     }
   }
 

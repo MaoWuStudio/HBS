@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { realtimeEndpoint } from '@shared/providers/capabilities/realtimeVoice'
 import { applyLocalRuntimeUpdate } from '../providers/local/runtime-options'
 import { checkRuntimeChange } from '../providers/local/runtime-control'
 import { parseModelPolicy } from '@shared/providers/modelDirectory'
@@ -432,6 +433,8 @@ export function applyProviderConfiguration(config: ProviderConfigUpdate): Render
 
   const nextProvider: ApiProviderConfig = {
     ...existingProvider,
+    ...((!existingProvider || config.modelAllowlist !== undefined || config.modelAllowlistMode !== undefined
+      || config.modelPolicy?.selection !== undefined) && { catalogRecommendationsApplied: true as const }),
     displayName: config.displayName !== undefined
       ? normalizeDisplayName(config.displayName)
       : existingProvider?.displayName,
@@ -462,6 +465,10 @@ export function applyProviderConfiguration(config: ProviderConfigUpdate): Render
     maxTokens: config.maxTokens === undefined ? existingProvider?.maxTokens : config.maxTokens ?? undefined,
     oauthAccountId: existingProvider?.oauthAccountId,
     oauthExpires: existingProvider?.oauthExpires,
+  }
+  if (providerName === 'doubao_voice' && (nextProvider.authType !== 'api_key' || !realtimeEndpoint(providerName, normalizeProviderRouteEndpoint(nextProvider.baseUrl))
+    || getProviderApiKeyEntries(nextProvider).some(key => !realtimeEndpoint(providerName, normalizeProviderRouteEndpoint(key.baseUrl))))) {
+    throw new Error('provider_endpoint_invalid')
   }
   if (nextProvider.authType !== 'oauth' && (config.baseUrl !== undefined || mutateApiKeys)) {
     validateProviderCredentialRouteChanges(providerName,
@@ -559,8 +566,8 @@ export function applyProviderConfiguration(config: ProviderConfigUpdate): Render
       })
     }
   }
-  if (getProviderApiKeyEntries(nextProvider).some((entry) => entry.enabled !== false)
-    || config.authType === 'oauth') {
+  if (providerName !== 'doubao_voice' && (getProviderApiKeyEntries(nextProvider).some((entry) => entry.enabled !== false)
+    || config.authType === 'oauth')) {
     currentConfig.activeMode = 'api'
   }
   saveConfigOrThrow(currentConfig, { id: providerName, persistApiKeys: mutateApiKeys })

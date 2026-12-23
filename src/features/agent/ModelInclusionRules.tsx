@@ -17,6 +17,7 @@ function entries(rules: Rules) {
 }
 
 interface Props {
+  hasRecommendations: boolean
   onFreeze: () => void
   explicit: boolean
   current: ReadonlySet<string>
@@ -35,13 +36,13 @@ export function ModelInclusionRules(props: Props) {
       onClick={() => setPanel('rules')}>
       {count ? t(props.explicit ? 'prototype.directory.paused' : 'prototype.directory.active', { count }) : t('prototype.directory.rule')}
     </button>
-    <button type="button" aria-haspopup="dialog" data-hbs-tooltip={t('prototype.directory.restoreHint')}
-      onClick={() => setPanel('reset')}>{t('prototype.directory.restore')}</button>
+    <button type="button" aria-haspopup="dialog" data-hbs-tooltip={t(props.hasRecommendations ? 'prototype.directory.restoreRecommendedHint' : 'prototype.directory.restoreHint')}
+      onClick={() => setPanel('reset')}>{t(props.hasRecommendations ? 'prototype.directory.restoreRecommended' : 'prototype.directory.restore')}</button>
     {panel && <RuleDialog {...props} reset={panel === 'reset'} onClose={() => setPanel(undefined)} />}
   </>
 }
 
-function RuleDialog({ onFreeze, explicit, current, rules, project, onApply, reset, onClose }: Props & {
+function RuleDialog({ onFreeze, explicit, current, rules, project, onApply, reset, onClose, hasRecommendations }: Props & {
   reset: boolean; onClose: () => void
 }) {
   const { t } = useI18n()
@@ -66,7 +67,7 @@ function RuleDialog({ onFreeze, explicit, current, rules, project, onApply, rese
     const next = new Set(project(draft, reset || explicit))
     return { added: [...next].filter(id => !current.has(id)), removed: [...current].filter(id => !next.has(id)) }
   }, [project, draft, current, reset, explicit])
-  const title = label(reset ? 'restore' : 'rule')
+  const title = label(!reset ? 'rule' : hasRecommendations ? 'restoreRecommended' : 'restore')
   const lost = reset ? entries(rules).length : 0
   return <dialog ref={dialog} className="hbs-model-rules" aria-label={title} onKeyDown={event => event.stopPropagation()}>
     <header className="hbs-channel__header">
@@ -74,6 +75,7 @@ function RuleDialog({ onFreeze, explicit, current, rules, project, onApply, rese
       <button type="button" className="hbs-channel__icon" aria-label={uiText('关闭')} onClick={onClose}><X size={15} /></button>
     </header>
     <div className="hbs-model-rules__body">
+      {reset && hasRecommendations && <div>{label('restoreRecommendedHint')}</div>}
       {!reset && <>
         <strong>{label('anyRule')}</strong>
         {conditions.map(({ type, match }) => {

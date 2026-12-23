@@ -9,7 +9,7 @@ import { liveRecord } from './live-perception-coordinator'
 export function createLiveUsageRecorder(
   sessionId: string | undefined,
   callId: string,
-  provider: 'openai' | 'google' | 'google-vertex',
+  provider: 'openai' | 'google' | 'google-vertex' | 'qwen' | 'xai' | 'doubao_voice',
 ) {
   try {
     if (!sessionId || !hasInitializedDatabase()) return

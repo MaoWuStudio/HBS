@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isSpeechChannel, MIMO_ASR, MIMO_TTS, speechServices, speechPreset, speechVoice, type SpeechChannel } from '@shared/providers/capabilities/speech'
+import { isRealtimeChannel, type RealtimeChannel } from '@shared/providers/capabilities/realtimeVoice'
 import { providerAdmission } from '../providers/catalog/model-admission'
 import { beginAsrAttempt } from './dictation-usage'
 import { evaluateRegexPipeline } from '@shared/regex'
@@ -11,7 +13,7 @@ import { parseTranscription } from './transcription-contract'
 import { createReadStream, openAsBlob, promises as fs } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { createGoogleGenerateContentTransport } from '../providers/google-generate-content/wire-client'
-import { isCustomModalityChannelId } from '@shared/contracts/voiceRouting'
+import { isCustomModalityChannelId, sessionVoiceChannel } from '@shared/contracts/voiceRouting'
 import { readCallVoice, secretaryVoiceChoice } from '@shared/secretary/secretaryVoice'
 import { hasSecretaryProfile } from '@shared/secretary/secretarySession'
 import { secretaryRoleVoice } from '../secretary/secretary-runtime'
@@ -70,6 +72,7 @@ import {
   inheritSessionSpeechToTextExecution,
   inheritSessionTextToSpeechExecution,
   scopedVoiceConfig,
+  sessionVoiceProvider,
 } from '../persistence/session-modality-preferences'
 import { createGoogleVertexFetch } from '../providers/auth/google-vertex-auth'
 import {
@@ -115,7 +118,7 @@ export type ConnectVoiceWebSocket = (
 
 export interface ResolvedVoiceChannel {
   readonly channelId: string
-  readonly providerId: VoiceProviderId | 'meta_muse'
+  readonly providerId: VoiceProviderId | 'meta_muse' | RealtimeChannel
   readonly providerConfig: ApiProviderConfig
   readonly endpoint: ClassifiedVoiceEndpoint
 }
@@ -309,6 +312,8 @@ export function inferVoiceProviderFromModel(modelId: string | undefined): VoiceP
   ) {
     return 'google'
   }
+  if (normalized === MIMO_ASR || normalized === MIMO_TTS) return 'xiaomi_mimo'
+  if (speechServices.minimax.some(row => row.id === normalized)) return 'minimax'
   if (normalized.startsWith('deepseek-')) {
     return 'deepseek'
   }
@@ -323,7 +328,7 @@ export function inferVoiceProviderFromModel(modelId: string | undefined): VoiceP
 }
 
 export function mapChannelToVoiceProvider(channelId: string): ResolvedVoiceChannel['providerId'] {
-  if (channelId === 'meta_muse') return channelId
+  if (channelId === 'meta_muse' || isRealtimeChannel(channelId) || isSpeechChannel(channelId)) return channelId
   if (channelId === GOOGLE_VERTEX_PROVIDER_ID || channelId === 'google') return 'google'
   if (channelId === 'deepseek') return 'deepseek'
   return 'openai'
@@ -337,6 +342,7 @@ export function inspectConfiguredVoiceChannel(
     ? config.providers[channelId]
     : undefined
   if (!providerConfig || providerConfig.modelPolicy?.disabled || config.providerApiKeyStoreUnavailable && !isLocalModalityEndpoint(providerConfig.baseUrl)) return null
+  if ((isRealtimeChannel(channelId) || isSpeechChannel(channelId)) && (providerConfig.protocolAdapterId || providerConfig.authType === 'oauth')) return null
   const entries = getProviderApiKeyEntries(providerConfig)
     .filter((entry) => entry.enabled !== false && Boolean(entry.apiKey.trim()))
   if (!entries.length && isLocalModalityEndpoint(providerConfig.baseUrl)) {
@@ -348,7 +354,7 @@ export function inspectConfiguredVoiceChannel(
   const fixed = !allowsModalityKeyFailover(providerConfig) && providerConfig.activeApiKeyId
   let fallback: ResolvedVoiceChannel | undefined
   for (const entry of entries) {
-    if (channelId === 'meta_muse' && fixed && fixed !== entry.id) continue
+    if ((channelId === 'meta_muse' || isRealtimeChannel(channelId) || isSpeechChannel(channelId)) && fixed && fixed !== entry.id) continue
     let effectiveBaseUrl: string | undefined
     try {
       effectiveBaseUrl = resolveProviderCredentialRouteBaseUrl({
@@ -407,7 +413,7 @@ export async function resolveCallVoice(
     for (const id of new Set(ordered)) {
       if (typeof id !== 'string' || !VOICE_CHANNEL_IDS.some(channel => channel === id)) continue
       const channel = inspectConfiguredVoiceChannel(id, config)
-      if (!channel?.endpoint.supportsLiveVoice || channel.providerId === 'meta_muse' || !channel.endpoint.supportsTextToSpeech || family && family !== channel.providerId) continue
+      if (!channel?.endpoint.supportsLiveVoice || !isVoiceProviderId(channel.providerId) || !channel.endpoint.supportsTextToSpeech || family && family !== channel.providerId) continue
       commonChannel = id
       if (!family) {
         const fallback = channel.providerId === 'google'
@@ -491,18 +497,6 @@ function safeReadSessionMetadata(
   }
 }
 
-function readActiveSessionApiProvider(metadata: Record<string, unknown> | null): string | undefined {
-  if (!metadata) return undefined
-  const route = metadata.sessionExecutionRouteV1
-  if (isRecord(route) && typeof route.apiProvider === 'string' && route.apiProvider.trim()) {
-    return route.apiProvider.trim().toLowerCase()
-  }
-  if (typeof metadata.apiProvider === 'string' && metadata.apiProvider.trim()) {
-    return metadata.apiProvider.trim().toLowerCase()
-  }
-  return undefined
-}
-
 export function buildOrderedVoiceChannelCandidates(input: {
   explicitProvider?: VoiceProviderId | undefined
   execution: SpeechToTextExecutionPreference | TextToSpeechExecutionPreference
@@ -510,36 +504,18 @@ export function buildOrderedVoiceChannelCandidates(input: {
   activeApiProvider?: string | undefined
 }): string[] {
   const target = input.explicitProvider ?? (input.execution === 'auto' || input.execution === 'off' ? undefined : input.execution)
-  const preferred = !input.explicitProvider && typeof input.preferredChannelId === 'string' && input.preferredChannelId.trim()
-    ? input.preferredChannelId.trim()
-    : undefined
-  const withPreferred = (defaults: readonly string[]): string[] => {
-    if (!preferred) return [...defaults]
-    return [preferred, ...defaults.filter((id) => id !== preferred)]
-  }
+  const preferred = typeof input.preferredChannelId === 'string' ? input.preferredChannelId.trim() : undefined
+  if (preferred && !target && input.execution === 'auto' && (sessionVoiceChannel(preferred) || isCustomModalityChannelId(preferred))) return [preferred]
   if (isCustomModalityChannelId(input.execution) && !input.explicitProvider) return [input.execution]
-  if (preferred && isCustomModalityChannelId(preferred)) return [preferred]
-  if (target === 'google') return withPreferred(['google-vertex', 'google'])
-  if (target === 'deepseek') return withPreferred(['deepseek'])
-  if (target === 'openai') return withPreferred(['openai'])
+  if (preferred && !input.explicitProvider && isCustomModalityChannelId(preferred)) return [preferred]
+  if (target === 'google') return preferred === 'google' || preferred === 'google-vertex' ? [preferred] : ['google-vertex', 'google']
+  if (target === 'deepseek' || target === 'openai' || isSpeechChannel(target)) return [target]
 
-  // Auto mode: always prioritize google-vertex ahead of google when Gemini is chosen,
-  // while honoring the active session provider family first when applicable.
-  const ordered: string[] = []
-  const push = (...ids: string[]) => {
-    for (const id of ids) {
-      if (!ordered.includes(id)) ordered.push(id)
-    }
+  if (input.execution === 'auto' && input.activeApiProvider) {
+    const channel = sessionVoiceChannel(input.activeApiProvider)
+    return channel && channel !== 'meta_muse' && !isRealtimeChannel(channel) ? [channel] : []
   }
-  if (input.activeApiProvider === GOOGLE_VERTEX_PROVIDER_ID || input.activeApiProvider === 'google') {
-    push('google-vertex', 'google')
-  } else if (input.activeApiProvider === 'deepseek') {
-    push('deepseek')
-  } else if (input.activeApiProvider === 'openai' || input.activeApiProvider === 'openai-responses') {
-    push('openai')
-  }
-  push(...VOICE_CHANNEL_IDS)
-  return ordered
+  return VOICE_CHANNEL_IDS.filter(channel => !isRealtimeChannel(channel))
 }
 
 function normalizeAudioMimeType(rawMimeType: string, fileName?: string): string {
@@ -615,6 +591,58 @@ function extractUpstreamErrorMessage(payload: unknown, fallback: string): string
     }
   }
   return fallback
+}
+
+async function speechJson(provider: SpeechChannel, credential: VoiceCredentialAttempt, rawFetch: typeof fetch,
+  signal: AbortSignal | undefined, payload: Record<string, unknown>) {
+  const endpoint = credential.endpoint
+  const url = payload.model === MIMO_ASR ? endpoint.asrUrl : endpoint.ttsUrl
+  if (!url || endpoint.protocol !== provider + '_official') throw new Error('voice_endpoint_unavailable')
+  const response = await rawFetch(url, {
+    method: 'POST', signal, redirect: 'error',
+    headers: { 'Content-Type': 'application/json', ...(provider === 'minimax'
+      ? { Authorization: 'Bearer ' + credential.apiKey } : { 'api-key': credential.apiKey }) },
+    body: JSON.stringify(payload),
+  })
+  if (!response.ok) throw new VoiceUpstreamHttpError(response.status, 'voice_upstream_http_error', provider + ' HTTP ' + response.status)
+  const body = await readJsonSafe(response)
+  if (!isRecord(body) || body.error) throw new Error('voice_invalid_response')
+  return body
+}
+
+function mimoMessage(body: Record<string, unknown>) {
+  const choice: unknown = Array.isArray(body.choices) ? body.choices[0] : undefined
+  if (!isRecord(choice) || !isRecord(choice.message) || choice.finish_reason && choice.finish_reason !== 'stop') throw new Error('voice_invalid_response')
+  return choice.message
+}
+
+async function synthesizeHttpSpeech(provider: SpeechChannel, credential: VoiceCredentialAttempt, rawFetch: typeof fetch,
+  signal: AbortSignal | undefined, model: string, voice: string, text: string, speed: number | undefined, directions: string) {
+  // https://platform.minimax.cn/docs/api-reference/speech-t2a-http
+  if (provider === 'minimax') {
+    const body = await speechJson(provider, credential, rawFetch, signal, {
+      model, text, stream: false, language_boost: 'auto', output_format: 'hex',
+      voice_setting: { voice_id: voice, ...(speed !== undefined && { speed }) },
+      audio_setting: { format: 'mp3', sample_rate: 32000, bitrate: 128000, channel: 1 },
+    })
+    const code = isRecord(body.base_resp) ? body.base_resp.status_code : undefined
+    if (code !== 0) throw new Error('MiniMax 语音合成失败' + (typeof code === 'number' ? ' (' + code + ')' : ''))
+    const audio = isRecord(body.data) && body.data.audio
+    if (typeof audio !== 'string' || !audio || audio.length % 2 || !/^[0-9a-f]+$/iu.test(audio)) throw new Error('voice_invalid_audio')
+    const bytes = Buffer.from(audio, 'hex')
+    if (!isContainerizedAudioBuffer(bytes) || isWavBuffer(bytes)) throw new Error('voice_invalid_audio')
+    return { bytes, mimeType: 'audio/mpeg' }
+  }
+  // MiMo synthesizes the assistant message. Only optional style instructions go in the user message.
+  const body = await speechJson(provider, credential, rawFetch, signal, {
+    model, stream: false, audio: { format: 'wav', voice },
+    messages: [...(directions ? [{ role: 'user', content: directions }] : []), { role: 'assistant', content: text }],
+  })
+  const audio = mimoMessage(body).audio
+  if (!isRecord(audio) || typeof audio.data !== 'string') throw new Error('voice_invalid_audio')
+  const bytes = Buffer.from(audio.data, 'base64')
+  if (!isWavBuffer(bytes)) throw new Error('voice_invalid_audio')
+  return { bytes, mimeType: 'audio/wav' }
 }
 
 async function readJsonSafe(response: Response): Promise<unknown> {
@@ -1631,7 +1659,7 @@ export async function transcribeSpeech(
     explicitProvider: !isCustomModalityChannelId(request.channelId) && (request.provider || !isCustomModalityChannelId(preferredChannel) && !isCustomModalityChannelId(effectiveExecution)) ? explicitProvider : undefined,
     execution: effectiveExecution,
     preferredChannelId: preferredChannel,
-    activeApiProvider: readActiveSessionApiProvider(sessionMeta),
+    activeApiProvider: sessionVoiceProvider(sessionMeta, config, request.sessionAgentRoute?.apiProvider),
   })
   const transport = deps.fetchImpl ?? resolveProviderHostFetch()
   const submit = (provider: string, model: string | undefined) =>
@@ -1739,7 +1767,9 @@ export async function transcribeSpeech(
 
   for (const channel of configuredChannels) {
     const preset = channel.channelId === GOOGLE_VERTEX_PROVIDER_ID || channel.channelId === 'google' ? googleModel
+      : channel.channelId === 'xiaomi_mimo' ? explicitModel ?? MIMO_ASR
       : channel.channelId === 'deepseek' ? DEFAULT_DEEPSEEK_STT_MODEL : openaiModel
+    if (channel.channelId === 'xiaomi_mimo' && preset !== MIMO_ASR) continue
     const admission = providerAdmission(channel.channelId, channel.providerConfig)
     const channelModel = useAutoSttDefaults && !explicitModel ? admission.resolve('stt', preset) : preset
     const decision = admission.decide(channelModel, 'stt')
@@ -1794,6 +1824,26 @@ export async function transcribeSpeech(
             channelId: channel.channelId,
             model: outcome.model,
           }
+        }
+        if (channel.channelId === 'xiaomi_mimo') {
+          const size = deps.mediaFile?.byteLength ?? audioBytes.length
+          if (Math.ceil(size / 3) * 4 > 10 * 1024 * 1024) throw new VoiceUpstreamHttpError(413, 'mimo_asr_size_limit', 'MiMo ASR 的 Base64 音频上限为 10 MB，请分段识别。')
+          if (request.timestamps) throw new Error('missing_transcription_timeline')
+          if (mimeType !== 'audio/wav' && mimeType !== 'audio/mpeg') throw new VoiceUpstreamHttpError(400, 'mimo_asr_format_unsupported', 'MiMo ASR 支持 WAV 和 MP3 音频。')
+          const bytes = deps.mediaFile ? await fs.readFile(deps.mediaFile.absolutePath) : audioBytes
+          const language = effectiveLanguage?.toLowerCase().split(/[-_]/u)[0]
+          const data = bytes.toString('base64')
+          if (data.length > 10 * 1024 * 1024) throw new VoiceUpstreamHttpError(413, 'mimo_asr_size_limit', 'MiMo ASR 的 Base64 音频上限为 10 MB，请分段识别。')
+          beforeTranscribe(channelModel)
+          const payload = await speechJson('xiaomi_mimo', credential, rawFetch, deps.signal, {
+            model: channelModel, stream: false,
+            messages: [{ role: 'user', content: [{ type: 'input_audio', input_audio: { data: 'data:' + mimeType + ';base64,' + data } }] }],
+            asr_options: { language: language === 'zh' || language === 'en' ? language : 'auto' },
+          })
+          const message = mimoMessage(payload)
+          if (typeof message.content !== 'string') throw new Error('invalid_transcription_output')
+          finish?.('completed')
+          return { ok: true, text: message.content.trim(), provider: 'xiaomi_mimo', channelId: 'xiaomi_mimo', model: channelModel }
         }
         if (channel.channelId === 'deepseek') {
           if (deps.mediaFile) {
@@ -1948,6 +1998,7 @@ export async function synthesizeSpeech(
   }
 
   const voiceChoice = await resolveCallVoice(request.voice, config, sessionMeta, 'speech', request.sessionId)
+  const activeApiProvider = sessionVoiceProvider(sessionMeta, config, request.sessionAgentRoute?.apiProvider)
   const preferredChannel = request.channelId ?? (
     effectiveExecution === 'auto' ? undefined : config.voiceSettings?.textToSpeech?.channelId
   )
@@ -1955,7 +2006,7 @@ export async function synthesizeSpeech(
     explicitProvider: !isCustomModalityChannelId(request.channelId) && (request.provider || !isCustomModalityChannelId(preferredChannel) && !isCustomModalityChannelId(effectiveExecution)) ? explicitProvider : undefined,
     execution: effectiveExecution,
     preferredChannelId: preferredChannel,
-    activeApiProvider: readActiveSessionApiProvider(sessionMeta),
+    activeApiProvider,
   })
   const packs = resolveHostEffectiveRegexPacks()
   const projectSpeech = (apiProvider: string, modelId?: string, isRemoteProvider = true) => {
@@ -1994,7 +2045,8 @@ export async function synthesizeSpeech(
     } catch (error) { return { ok: false, channelId: pluginId, error: String(error), reasonCode: 'voice_tts_plugin_error' } }
     finally { await reference?.dispose() }
   }
-  const configuredChannels = configuredCallChannels(config, candidateChannelIds, request.provider || candidateChannelIds.some(isCustomModalityChannelId) ? undefined : voiceChoice.family,
+  const chooseByVoice = effectiveExecution === 'auto' && !activeApiProvider && !explicitProvider && !preferredChannel && !explicitModel
+  const configuredChannels = configuredCallChannels(config, candidateChannelIds, chooseByVoice ? voiceChoice.family : undefined,
     voiceChoice.commonChannel ?? (effectiveExecution === 'auto' ? undefined : config.voiceSettings?.textToSpeech?.channelId), channel => channel.endpoint.supportsTextToSpeech)
 
   if (configuredChannels.length === 0) {
@@ -2040,17 +2092,24 @@ export async function synthesizeSpeech(
 
   for (const channel of configuredChannels) {
     const preset = channel.channelId === GOOGLE_VERTEX_PROVIDER_ID || channel.channelId === 'google' ? googleModel
+      : isSpeechChannel(channel.channelId) ? explicitModel ?? speechPreset(channel.channelId, 'tts', useAutoTtsDefaults ? undefined : config.voiceSettings?.textToSpeech)!
       : channel.channelId === 'deepseek' ? DEFAULT_DEEPSEEK_TTS_MODEL : explicitModel ?? openaiModel
     const admission = providerAdmission(channel.channelId, channel.providerConfig)
     const channelModel = useAutoTtsDefaults && !explicitModel ? admission.resolve('tts', preset) : preset
+    const batch = isSpeechChannel(channel.channelId) ? channel.channelId : undefined
+    if (batch && !speechServices[batch].some(row => row.kind === 'tts' && row.id === channelModel)) continue
     const decision = admission.decide(channelModel, 'tts')
     if (!decision.available || (useAutoTtsDefaults && !explicitModel && !decision.automatic)) continue
     const spoken = projectSpeech(channel.channelId, channelModel, !isLocalModalityEndpoint(channel.endpoint.baseUrl))
     if (!spoken.ok) return spoken
     const spokenText = spoken.text
     const hints = deps.speechHints
+    const speed = request.speed ?? hints?.speed
     const directions = [hints?.language && 'Language: ' + hints.language, hints?.styleHint, hints?.speed && 'Speaking speed: ' + hints.speed + 'x'].filter(Boolean).join('\n')
-    const voiceKey = channel.channelId === GOOGLE_VERTEX_PROVIDER_ID || channel.channelId === 'google'
+    const voiceKey = batch ? {
+      provider: batch, model: channelModel, text: spokenText,
+      voice: voiceChoice.forProvider(batch) ?? speechVoice(batch, config.voiceSettings?.textToSpeech),
+    } : channel.channelId === GOOGLE_VERTEX_PROVIDER_ID || channel.channelId === 'google'
       ? {
           provider: 'google' as const,
           model: stripGoogleModelPrefix(channelModel),
@@ -2071,7 +2130,7 @@ export async function synthesizeSpeech(
             text: spokenText,
           }
 
-    const cacheKey = directions ? { ...voiceKey, directions } : voiceKey
+    const cacheKey = batch && speed !== undefined ? { ...voiceKey, directions: JSON.stringify([directions, speed]) } : directions ? { ...voiceKey, directions } : voiceKey
     if (ttsCache) {
       const cached = await ttsCache.read(cacheMode, cacheKey)
       if (cached) {
@@ -2153,6 +2212,13 @@ export async function synthesizeSpeech(
             model: outcome.model,
             voice: outcome.voice,
           }
+        }
+        if (batch) {
+          const { voice } = voiceKey
+          const outcome = await synthesizeHttpSpeech(batch, credential, rawFetch, deps.signal, channelModel, voice, spokenText, speed, directions)
+          await ttsCache?.write(cacheMode, cacheKey, { ...outcome, provider: batch, model: channelModel, voice })
+          return { ok: true, provider: batch, channelId: batch, model: channelModel, voice,
+            audioBase64: outcome.bytes.toString('base64'), mimeType: outcome.mimeType }
         }
         if (channel.channelId === 'deepseek') {
           const outcome = await synthesizeViaDeepSeekChannel({

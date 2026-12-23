@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isSpeechChannel } from '@shared/providers/capabilities/speech'
+import { isRealtimeChannel } from '@shared/providers/capabilities/realtimeVoice'
 import {
-  isGeminiTranscribe1Model, supportsLiveVideoInput, supportsVertexTranscribe1,
+  isGeminiTranscribe1Model, supportsVertexTranscribe1,
   type DiscoveredModalityCatalogDto, type DiscoveredModalityChannelCatalogDto,
   type DiscoveredModalityModelDto, type ModalityCapabilityKind,
 } from '@shared/contracts/modalityRouting'
@@ -15,7 +17,8 @@ import { providerAdmission } from './model-admission'
 import { executableSources, readModelDirectory } from './model-directory'
 
 const labels = new Map([
-  ['google-vertex', 'Google Vertex AI'], ['google', 'Google Gemini'], ['deepseek', 'DeepSeek'], ['openai', 'OpenAI'], ['meta_muse', 'Meta Muse'],
+  ['minimax', 'MiniMax'], ['xiaomi_mimo', 'Xiaomi MiMo'],
+  ['qwen', 'Qwen'], ['xai', 'xAI'], ['doubao_voice', '豆包语音'], ['google-vertex', 'Google Vertex AI'], ['google', 'Google Gemini'], ['deepseek', 'DeepSeek'], ['openai', 'OpenAI'], ['meta_muse', 'Meta Muse'],
 ])
 const skip = new Set(['anthropic', 'openai-codex', 'claude_code', 'codex', 'grok_build'])
 
@@ -46,8 +49,7 @@ export async function discoverModalityCatalog(options: {
       if (!admission || excludeTranscribe && isGeminiTranscribe1Model(preset)) return []
       const target = admission.resolve(kind, preset)
       if (!admission.decide(target, kind).automatic) return []
-      if (kind === 'live' && channelId === 'openai' && !supportsLiveVideoInput(channelId, target) && presets?.some(([operation, id]) =>
-        operation === 'stt' && !admission.decide(admission.resolve('stt', id), 'stt').automatic)) return []
+      if (kind === 'live' && channelId === 'openai' && !admission.openAiCall(target).ready) return []
       return [[preset, target]]
     }))
     const models: DiscoveredModalityModelDto[] = []
@@ -79,7 +81,7 @@ export async function discoverModalityCatalog(options: {
         supportsSpeechToText: false, supportsStreamingStt: false, supportsTextToSpeech: false, supportsLiveVoice: false,
       }
     }
-    const providerFamily = channelId === 'meta_muse' ? 'meta_muse' : channelId === 'volcengine' ? 'volcengine' : channelId === 'google' || channelId === 'google-vertex' ? 'google'
+    const providerFamily = isSpeechChannel(channelId) || isRealtimeChannel(channelId) ? channelId : channelId === 'meta_muse' ? 'meta_muse' : channelId === 'volcengine' ? 'volcengine' : channelId === 'google' || channelId === 'google-vertex' ? 'google'
       : channelId === 'deepseek' ? 'deepseek' : channelId === 'tencent_hunyuan' ? 'tencent_hunyuan' : 'openai'
     return {
       ...flags, channelId, local, providerFamily, governed: !!settings, disabled, models,

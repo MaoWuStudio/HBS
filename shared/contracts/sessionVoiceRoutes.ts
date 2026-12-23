@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isSpeechChannel, speechServices } from '../providers/capabilities/speech'
+import { isRealtimeChannel, realtimeModel } from '../providers/capabilities/realtimeVoice'
 import { isCustomModalityChannelId, isLiveVoiceProviderId, isVoiceProviderId } from './voiceRouting'
 
 export const voiceRouteKeys = { stt: 'speechToTextRoute', live: 'liveVoiceRoute', tts: 'textToSpeechRoute' } as const
@@ -12,6 +14,8 @@ function parse(slot: VoiceSlot, value: unknown): SessionVoiceRoute {
     && Object.keys(value).every(k => k === 'channelId' || k === 'model')) {
     const { channelId, model } = value
     if (typeof channelId === 'string' && typeof model === 'string' && model && model.trim() === model && !/[\0\r\n]/u.test(model)
+      && (!isSpeechChannel(channelId) || speechServices[channelId].some(item => item.kind === slot && item.id === model))
+      && (!isRealtimeChannel(channelId) || !!realtimeModel(channelId, model))
       && (channelId === 'google-vertex' || (slot === 'live' ? isLiveVoiceProviderId(channelId)
         : isVoiceProviderId(channelId) || isCustomModalityChannelId(channelId)))) return { channelId, model }
   }

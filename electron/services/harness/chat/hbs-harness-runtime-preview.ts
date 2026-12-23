@@ -63,7 +63,7 @@ export async function runPreviewRequest(sessionId: string, name: string, args: R
         if (!data) throw new Error('runtime_frame_invalid')
         return { status: 'completed', content: [
           { type: 'text', text: JSON.stringify({ target, ...facts }) },
-          { type: 'image', source: { type: 'base64', mediaType: image.mediaType, data } },
+          { type: 'image', width: image.width, height: image.height, source: { type: 'base64', mediaType: image.mediaType, data } },
         ] }
       } finally { image.dispose() }
     }

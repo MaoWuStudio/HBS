@@ -103,6 +103,7 @@ let runtime: {
   id: string
   revision: number
   definitions: ReadonlyMap<ComputerUseToolName, ComputerUseToolDefinition>
+  installed: ReadonlyMap<ComputerUseToolName, ComputerUseToolDefinition>
   contributedOverlays: readonly ControlOverlayThemeSpec[]
   settings: Readonly<ComputerUsePluginSettings>
   generation: number
@@ -131,11 +132,23 @@ export function isComputerUsePluginReady(toolName?: string): boolean {
   return isComputerUseToolName(toolName) && getComputerUseToolDefinition(toolName) !== null
 }
 
-export function getComputerUseToolDefinition(toolName: string): ComputerUseToolDefinition | null {
+export function getComputerUseToolDefinition(toolName: string, view: 'model' | 'validation' = 'model'): ComputerUseToolDefinition | null {
   if (!isComputerUsePlatformSupported()) return null
   if (!isComputerUseToolName(toolName)) return null
   if (!runtime || !owner?.isHostRuntimeRevisionCurrent(runtime.revision)) return null
-  return runtime.definitions.get(toolName) ?? null
+  const definition = runtime.definitions.get(toolName)
+  if (!definition || view !== 'validation' || process.platform !== 'win32' || (toolName !== 'act' && toolName !== 'observe')) {
+    return definition ?? null
+  }
+  // Only restore controls hidden by the Windows projection. Never extend Linux
+  // capability probes or send compatibility-only properties to a model.
+  const original = runtime.installed.get(toolName)?.parameters.properties
+  const visible = definition.parameters.properties
+  if (!original || typeof original !== 'object' || !visible || typeof visible !== 'object') return definition
+  const properties: Record<string, unknown> = { ...visible }
+  const keys = toolName === 'act' ? ['auto_observe', 'post_observe_ref', 'ttl_ms'] : ['mode', 'since_snapshot_id', 'force_vision']
+  for (const key of keys) if (Object.hasOwn(original, key)) properties[key] = Reflect.get(original, key)
+  return { ...definition, parameters: { ...definition.parameters, properties } }
 }
 
 export function getComputerUsePluginSettings(): Readonly<ComputerUsePluginSettings> {
@@ -313,6 +326,7 @@ export async function ensureComputerUsePlugin(toolName?: ComputerUseToolName): P
       id: resolved.id,
       revision: resolved.revision,
       definitions,
+      installed,
       contributedOverlays,
       settings: buildComputerUsePluginSettings(resolved.settings, contributedOverlays),
       generation: expected,

@@ -137,6 +137,9 @@ export const OFFICIAL_API_PROVIDER_PRESETS = [
   { id: 'google-vertex', name: 'Google Vertex AI', defaultEndpoint: '' },
 ] as const
 
+// Voice-only service. Keep it out of onboarding choices for the primary chat model.
+export const DOUBAO_VOICE_ENDPOINT = 'https://openspeech.bytedance.com/api/v3'
+
 /** A missing endpoint may use a preset. A damaged explicit endpoint cannot. */
 export const UNREADABLE_PROVIDER_ROUTE_ENDPOINT = Object.freeze({ kind: 'unreadable-provider-endpoint' } as const)
 export type ProviderRouteEndpoint = string | null | typeof UNREADABLE_PROVIDER_ROUTE_ENDPOINT
@@ -165,6 +168,7 @@ export function resolveProviderRouteBaseUrl(
   const configured = normalizeProviderRouteEndpoint(configuredBaseUrl)
   if (configured) return configured
   const id = provider?.trim().toLowerCase()
+  if (id === 'doubao_voice') return DOUBAO_VOICE_ENDPOINT
   if (id === 'openai-codex') return OPENAI_CODEX_DEFAULT_BASE_URL
   return OFFICIAL_API_PROVIDER_PRESETS.find(preset => preset.id === id)?.defaultEndpoint || undefined
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isGeminiTranscribe1Model, isHunyuan3dModel } from '@shared/contracts/modalityRouting'
 import { primaryCatalog } from '@shared/providers/catalogSelection'
+import { initialCatalogPreset } from '@shared/providers/catalogRecommendations'
 import { isChatCatalogModel } from '@shared/providers/modelDirectory'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
@@ -217,8 +218,7 @@ export class ProviderManagementService {
           && before?.modelAllowlistMode !== 'explicit' && !before?.modelAllowlist?.length && !before?.modelAllowlistUnavailable
         applyProviderConfiguration({ provider,
           ...(initialize && { modelPolicy: { ...before?.modelPolicy, selection: {
-            preset: primaryCatalog(provider, credentialBaseUrl ?? importedBaseUrl ?? destinationEndpoint, before?.protocolAdapterId)
-              ? 'current' : 'rules',
+            preset: initialCatalogPreset(provider, primaryCatalog(provider, credentialBaseUrl ?? importedBaseUrl ?? destinationEndpoint, before?.protocolAdapterId)),
           } } }),
           ...(importedBaseUrl ? { baseUrl: importedBaseUrl } : {}), apiKeyMutations: [{ action: 'replace', id: keyId, apiKey: credential,
           name: input.name ?? existing?.name ?? 'API Key', enabled: existing?.enabled !== false,

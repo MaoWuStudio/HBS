@@ -35,14 +35,28 @@ const windows: DesktopBackend = {
   protocol: 'mcp',
   cancellation: 'notify',
   prepareTools: async () => definition => {
-    if (definition.name !== 'act') return definition
+    if (definition.name !== 'act' && definition.name !== 'observe') return definition
     const properties = definition.parameters.properties
     if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return definition
     // The native default picks a local update or a diff. Keep the original
     // plugin contract intact for scripts and already persisted tool calls.
     const visible = { ...properties } as Record<string, unknown>
+    if (definition.name === 'observe') {
+      delete visible.since_snapshot_id
+      if (visible.force_vision) visible.inspect ??= { type: 'boolean', description: 'Read one fresh detailed image of this target.' }
+      delete visible.force_vision
+      visible.mode = { type: 'string', enum: ['skeleton', 'full'], description: 'Omit for automatic feedback. Use skeleton to refresh the list, full for expanded detail.' }
+      return { ...definition, description: 'Observe a window. Repeat for changes, use root_ref to expand a container, or inspect=true to read fine detail once.',
+        parameters: { ...definition.parameters, properties: visible } }
+    }
+    delete visible.ttl_ms
     delete visible.auto_observe
-    return { ...definition, parameters: { ...definition.parameters, properties: visible } }
+    delete visible.post_observe_ref
+    if (visible.window_id) visible.window_id = { type: 'string', description: 'Omit for clear_annotations or a single control reference from the current full observation.' }
+    const required = Array.isArray(definition.parameters.required)
+      ? definition.parameters.required.filter(key => key !== 'window_id') : []
+    return { ...definition, description: 'Act on a window. For a single control from the latest complete list, action + target_ref suffice. Batch predictable steps. Check delivery and returned changes.',
+      parameters: { ...definition.parameters, required, properties: visible } }
   },
   launch: windowsDesktopLaunch,
 }

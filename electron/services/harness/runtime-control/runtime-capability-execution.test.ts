@@ -867,6 +867,72 @@ describe('Host browser and desktop tool interruption recovery', () => {
     completeControl.mockReset()
   })
 
+  it('can clear passive guides after losing the monitor grant without reopening a window or injecting input', async () => {
+    const client = new ComputerUseSidecarClient()
+    const service = new desktop.ComputerUseService({ sidecarClient: client })
+    vi.spyOn(desktop, 'getComputerUseService').mockReturnValue(service)
+    vi.spyOn(desktopPlugin, 'isComputerUsePlatformSupported').mockReturnValue(true)
+    vi.spyOn(desktopPlugin, 'ensureComputerUsePlugin').mockResolvedValue(true)
+    const clear = vi.spyOn(service, 'clearAnnotations').mockResolvedValue(true)
+    const send = vi.spyOn(client, 'callTool').mockRejectedValue(new Error('unexpected input or observation'))
+    try {
+      for (const target of [{}, { window_id: 'monitor:primary' }]) {
+        const { request, options } = createAuthorizedCall({ action: 'clear_annotations', ...target }, `clear-${clear.mock.calls.length}`, 'act')
+        await executeCapability(request, options)
+      }
+      expect(clear).toHaveBeenCalledTimes(2)
+      expect(clear).toHaveBeenCalledWith(SESSION_ID)
+      const invalid = createAuthorizedCall({ action: 'click' }, 'missing', 'act')
+      const result = await executeCapability(invalid.request, invalid.options)
+      expect(result.output).toMatchObject({ data: { reasonCode: 'ERR_INVALID_ARGS' } })
+      expect(send).not.toHaveBeenCalled()
+    } finally {
+      await service.shutdown()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('resolves a short control reference before approval and refuses to retarget it after a fresh observation', async () => {
+    const client = new ComputerUseSidecarClient()
+    const service = new desktop.ComputerUseService({ sidecarClient: client })
+    vi.spyOn(desktop, 'getComputerUseService').mockReturnValue(service)
+    vi.spyOn(settingsApprovalHost, 'currentSettingsApprovalHost').mockReturnValue(undefined)
+    vi.spyOn(desktopPlugin, 'isComputerUsePlatformSupported').mockReturnValue(true)
+    vi.spyOn(desktopPlugin, 'ensureComputerUsePlugin').mockResolvedValue(true)
+    const { desktopControllerIdentity } = await import('../../computer-use/desktop-controller-identity')
+    const window_id = 'hwnd:0x11'
+    let sequence = 0
+    const send = vi.spyOn(client, 'callTool').mockImplementation(async name => {
+      if (name !== 'observe') return { content: [{ type: 'text', text: '{"status":"ok"}' }], isError: false }
+      const snapshot_id = 'snap_' + ++sequence
+      return { content: [
+        { type: 'text', text: JSON.stringify({ status: 'ok', snapshot_id, window_id, window_title: 'sample', mode_used: 'skeleton' }) },
+        { type: 'text', text: '@' + snapshot_id + ':1 [button] [10,20,40,60] <untrusted_ui_content>Save</untrusted_ui_content>' },
+      ], isError: false }
+    })
+    const observe = () => service.executeTool({ toolName: 'observe', args: { window_id, mode: 'skeleton' },
+      identity: desktopControllerIdentity(SESSION_ID, 'turn-1', 'observe') })
+    const approval = vi.spyOn(desktopApproval, 'approveComputerUseAction').mockResolvedValue(undefined)
+    const run = (id: string) => {
+      const { request, options } = createAuthorizedCall({ action: 'click', target_ref: '@1' }, id, 'act')
+      return executeCapability(request, options)
+    }
+    try {
+      await observe()
+      await run('current')
+      expect(approval.mock.calls[0]?.[0].args).toMatchObject({ window_id, snapshot_id: 'snap_1', target_ref: '@1' })
+      expect(send.mock.calls[1]?.[1]).toMatchObject({ window_id, snapshot_id: 'snap_1', target_ref: '@1' })
+      await observe()
+      approval.mockImplementationOnce(async () => { await observe() })
+      const expired = await run('changed')
+      expect(expired.output).toMatchObject({ data: { reasonCode: 'ERR_STALE_REF' } })
+      expect(send.mock.calls.filter(([name]) => name === 'act')).toHaveLength(1)
+    } finally {
+      await service.shutdown()
+      vi.restoreAllMocks()
+    }
+  })
+
   it.each(['stop during approval', 'stop after dispatch', 'abort after dispatch', 'focus denied', 'uipi elevation required'] as const)(
     'preserves desktop delivery and user intent on %s', async (phase) => {
       const client = new ComputerUseSidecarClient()

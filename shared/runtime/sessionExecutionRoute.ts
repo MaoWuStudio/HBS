@@ -142,6 +142,22 @@ export function readSessionExecutionRoute(
   })
 }
 
+/** Automatic media routes follow the channel selected in the composer, including unsent drafts.
+ * Keep external backends distinct from paid API channels. */
+export function sessionModalityChannel(
+  metadata: Readonly<Record<string, unknown>> | null | undefined,
+  active?: string | null,
+  fallback?: string | null,
+): string | undefined {
+  const route = readPreferredSessionExecutionRoute(metadata)
+  const stored = metadata?.[SESSION_EXECUTION_ROUTE_METADATA_KEY]
+  const provider = optionalString(active) ?? route?.apiProvider ?? route?.backendType
+    ?? optionalString(metadata?.preferredApiProvider)
+    ?? optionalString(stored && typeof stored === 'object' && 'apiProvider' in stored && stored.apiProvider)
+    ?? optionalString(metadata?.apiProvider) ?? optionalString(fallback)
+  return provider === 'openai-responses' ? 'openai' : provider
+}
+
 export function readPreferredSessionExecutionRoute(
   metadata: Record<string, unknown> | null | undefined,
 ): SessionExecutionRouteV1 | null {

@@ -670,6 +670,7 @@ export class GaplessPcmPlayer {
 }
 
 export interface LivePcmMicController {
+  readonly contextSampleRate?: number | undefined
   readonly mixShare?: (stream?: MediaStream) => void
   readonly setMuted: (muted: boolean) => void
   readonly getStream?: (() => MediaStream) | undefined
@@ -930,6 +931,7 @@ export async function startLivePcmMicStream(input: {
   }
 
   return {
+    contextSampleRate: audioContext.sampleRate,
     getStream: () => stream,
     mixShare: shared => {
       share?.disconnect()

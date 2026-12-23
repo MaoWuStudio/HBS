@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isRealtimeChannel, realtimeModel } from '@shared/providers/capabilities/realtimeVoice'
 import { sessionSpeedHint } from '@/features/chat/models/sessionSpeedHint'
-import type { LIVE_AUDIO_DEVICE_EVENTS, LiveVoiceSnapshot } from '@shared/contracts/voiceRouting'
+import { hasLiveCallActivity, type LIVE_AUDIO_DEVICE_EVENTS, type LiveVoiceSnapshot } from '@shared/contracts/voiceRouting'
+import { captureStats } from './liveAudioUplink'
 import { LiveVideoSession } from './liveVideoSession'
 import { classifyMicrophoneDeviceKind, isPersonalAudioEndpointLabel } from './audioDeviceProfile'
 import { matchLiveVideoSource, type LiveIslandSnapshot, type LiveIslandWatch } from '@shared/live/liveIslandState'
@@ -21,7 +23,6 @@ import {
 } from '@shared/contracts/modalityRouting'
 import { useWorkbenchStore } from '@/store'
 import { selectSessionDraft } from '@/store/sessionIndexSelectors'
-import { deriveChatSessionTitle } from '@/features/chat/history/chatSessionLifecycle'
 import { mergeAuthoritativeSessionHistoryPageMessages } from '@/hooks/workbenchBridgeSupport'
 import { workbenchStorePersistence } from '@/store/workbenchStorePersistence'
 import {
@@ -46,7 +47,10 @@ import {
 
 export interface LiveVoiceTranscriptEntry {
   readonly id: string
+  /** Presentation only. Keep model changes out of speech, captions and recordings. */
+  readonly switchedToModel?: string
   readonly role: 'user' | 'assistant'
+  readonly unverified?: boolean
   readonly text: string
   readonly final: boolean
 }
@@ -86,7 +90,9 @@ export interface LiveVoiceRuntimeSnapshot extends LiveVoiceSnapshot {
   readonly status: LiveVoiceStatus
   readonly closingByAssistant: boolean
   readonly channelBadge: string
+  readonly pendingModelSwitch?: string | undefined
   readonly provider?: LiveVoiceProviderId | undefined
+  readonly videoAvailable?: boolean | undefined
   readonly errorReasonCode?: string
   readonly errorMessage: string | null
   readonly collapsed: boolean
@@ -135,7 +141,9 @@ const INITIAL_SNAPSHOT: LiveVoiceRuntimeSnapshot = Object.freeze({
   status: 'ended',
   closingByAssistant: false,
   channelBadge: '',
+  pendingModelSwitch: undefined,
   provider: undefined,
+  videoAvailable: undefined,
   errorMessage: null,
   collapsed: false,
   muted: false,
@@ -165,8 +173,6 @@ let activeRecordingMode: LiveVoiceRecordingMode = DEFAULT_LIVE_VOICE_RECORDING_M
 let activeCallCreatedProvisional = false
 let activeCallProvisionalSessionId: string | null = null
 let activeCallHadMeaningfulActivity = false
-let activeCallFirstTitleHint: string | null = null
-let provisionalFinalizePromise: Promise<void> | null = null
 let openUserSpeechSpan: RecordedAudioSpan | null = null
 let lastUserPeakSampleMs = -1_000
 const sealedUserSpeechSpans: RecordedAudioSpan[] = []
@@ -253,8 +259,6 @@ function resetCallRecordingTrackers(): void {
   activeCallCreatedProvisional = false
   activeCallProvisionalSessionId = null
   activeCallHadMeaningfulActivity = false
-  activeCallFirstTitleHint = null
-  provisionalFinalizePromise = null
   openUserSpeechSpan = null
   lastUserPeakSampleMs = -1_000
   sealedUserSpeechSpans.length = 0
@@ -265,33 +269,16 @@ function resetCallRecordingTrackers(): void {
   nextFallbackTurnIndex = 0
 }
 
-function finalizeProvisionalCallSessionIfNeeded(sessionId: string | null, titleHint?: string): void {
-  if (!sessionId || provisionalFinalizePromise) return
-  const state = useWorkbenchStore.getState()
-  const owner = selectSessionDraft(state, sessionId)
+async function syncAdoptedCallDraft(sessionId: string | null) {
+  if (!sessionId || typeof window.workbench?.listSessions !== 'function') return
+  const owner = selectSessionDraft(useWorkbenchStore.getState(), sessionId)
   if (!owner) return
-  const candidateText = titleHint?.trim() || activeCallFirstTitleHint?.trim() || undefined
-  const nextTitle = deriveChatSessionTitle(candidateText) ?? activeUiText('实时语音通话')
-  const promise = state.finalizeDraftSession(sessionId, {
-    provisionalOwnerToken: owner.ownerToken,
-    title: nextTitle,
-    taskDescription: (candidateText ?? nextTitle).slice(0, 80),
-  }).catch(() => {}).finally(() => {
-    if (provisionalFinalizePromise === promise) provisionalFinalizePromise = null
-  })
-  provisionalFinalizePromise = promise
-}
-
-function markCallMeaningfulActivity(sessionId: string | null, titleHint?: string): void {
-  activeCallHadMeaningfulActivity = true
-  const trimmedHint = titleHint?.trim()
-  if (trimmedHint && !activeCallFirstTitleHint) {
-    activeCallFirstTitleHint = trimmedHint
+  const sessions = await window.workbench.listSessions()
+  const session = sessions.find(row => row.id === sessionId)
+  const state = useWorkbenchStore.getState()
+  if (session && selectSessionDraft(state, sessionId)?.ownerToken === owner.ownerToken) {
+    state.mergeSessionIndex([session])
   }
-  finalizeProvisionalCallSessionIfNeeded(
-    sessionId ?? activeRecordingSessionId ?? activeCallProvisionalSessionId ?? currentSnapshot.sessionId,
-    trimmedHint,
-  )
 }
 
 async function abortEmptyProvisionalCallSession(sessionId: string | null): Promise<boolean> {
@@ -474,12 +461,12 @@ function consumeUserSpeechSpan(): RecordedAudioSpan | null {
 }
 
 function formatChannelBadge(channelId?: string, model?: string, voice?: string): string {
-  const label = channelId === 'meta_muse' ? 'Meta Muse' : channelId === 'google-vertex'
+  const label = channelId === 'doubao_voice' ? '豆包语音' : channelId === 'qwen' ? 'Qwen' : channelId === 'xai' ? 'xAI' : channelId === 'meta_muse' ? 'Meta Muse' : channelId === 'google-vertex'
     ? 'Google Vertex AI Live'
     : channelId === 'google'
       ? 'Google Gemini Live'
       : channelId === 'openai'
-        ? 'OpenAI Realtime'
+        ? (model?.startsWith('gpt-live-') ? 'OpenAI Live' : 'OpenAI Realtime')
         : channelId ?? ''
   return [label, model, voice].filter(Boolean).join(' · ')
 }
@@ -661,15 +648,10 @@ async function releaseActiveSessionResources(stopBackend: boolean): Promise<void
   const hadActivity = activeCallHadMeaningfulActivity
   const createdProvisional = activeCallCreatedProvisional
   const provisionalSessionId = activeCallProvisionalSessionId
-  const pendingFinalize = provisionalFinalizePromise
   resetCallRecordingTrackers()
 
   player?.dispose()
   activePlayer = null
-
-  if (pendingFinalize) {
-    await pendingFinalize.catch(() => {})
-  }
 
   const isEmptyProvisionalCall = !hadActivity && spansSnapshot.length === 0 && createdProvisional
   if (isEmptyProvisionalCall) {
@@ -904,18 +886,21 @@ function applyLiveEvent(gen: number, event: LiveVoiceEventDto): void {
   if (pendingTranscript && event.type !== 'audio_out' && (event.type !== 'transcript'
     || event.role !== pendingTranscript.role || event.itemId !== pendingTranscript.itemId)) flushTranscript()
 
-  if (event.type === 'turn_sealed') {
-    if (event.userText.trim() || event.assistantText.trim()) {
-      markCallMeaningfulActivity(activeRecordingSessionId ?? currentSnapshot.sessionId, event.userText)
+  if (!activeCallHadMeaningfulActivity && hasLiveCallActivity(event)) {
+    activeCallHadMeaningfulActivity = true
+    // Main owns draft adoption. A late receipt must never submit the renderer's
+    // stale owner token. The normal history flush also refreshes the session index.
+    if (event.type !== 'turn_persisted') {
+      void syncAdoptedCallDraft(activeRecordingSessionId ?? activeCallProvisionalSessionId ?? currentSnapshot.sessionId)
+        .catch(error => console.warn('[LiveVoice] Failed to refresh the session index:', error))
     }
+  }
+  if (event.type === 'turn_sealed') {
     captureTurnAudioSpans(event.turnIndex, event.userText, event.assistantText, event.recording)
     return
   }
 
   if (event.type === 'turn_persisted') {
-    if (event.userText.trim() || event.assistantText.trim()) {
-      markCallMeaningfulActivity(event.sessionId, event.userText)
-    }
     captureTurnAudioSpans(event.turnIndex, event.userText, event.assistantText)
     if (
       !currentSnapshot.active
@@ -943,6 +928,7 @@ function applyLiveEvent(gen: number, event: LiveVoiceEventDto): void {
     void activeVideo?.watchAudio(event.pcmBase64, event.sampleRate).catch(() => console.warn('[LiveVoice] 无法接入观察音频'))
     return
   }
+  if (event.type === 'guide_patch') { activeVideo?.applyGuides(event.patch); return }
   if (event.type === 'rtc_command') { activeVideo?.command(event.command); return }
   if (event.type === 'remote_hangup_requested') {
     scheduleAssistantHangupDrain(gen)
@@ -1016,9 +1002,6 @@ function applyLiveEvent(gen: number, event: LiveVoiceEventDto): void {
     if (event.toolName === 'remain_silent') {
       return
     }
-    if (event.toolName !== 'end_voice_call') {
-      markCallMeaningfulActivity(activeRecordingSessionId ?? currentSnapshot.sessionId)
-    }
     updateSnapshot({
       activeTool: {
         callKey: event.callKey,
@@ -1037,9 +1020,6 @@ function applyLiveEvent(gen: number, event: LiveVoiceEventDto): void {
           updateSnapshot({ delegatedTaskStatus: 'idle' })
         }
       }, 3500)
-    }
-    if (event.status !== 'idle') {
-      markCallMeaningfulActivity(event.sessionId)
     }
     updateSnapshot({
       delegatedTaskStatus: event.status,
@@ -1080,18 +1060,21 @@ function flushTranscript(): void {
       ...prior,
       text: event.text,
       final: event.final,
+      ...(event.unverified && { unverified: true }),
     }
   } else {
     next.push({
       id: event.itemId ?? `${event.role}-${Date.now()}-${next.length}`,
+      ...(currentSnapshot.pendingModelSwitch && { switchedToModel: currentSnapshot.pendingModelSwitch }),
       role: event.role,
       text: event.text,
       final: event.final,
+      ...(event.unverified && { unverified: true }),
     })
   }
   // Retain up to 40 recent entries in active memory so long calls remain lightweight.
   const bounded = next.length > 40 ? next.slice(next.length - 40) : next
-  updateSnapshot({ entries: bounded })
+  updateSnapshot({ entries: bounded, ...(index < 0 && { pendingModelSwitch: undefined }) })
 }
 
 function reportAudioDevice(event: typeof LIVE_AUDIO_DEVICE_EVENTS[number]) {
@@ -1246,7 +1229,7 @@ async function openMicForActiveCall(gen: number, deviceId: string, muted: boolea
         reportAudioDevice('input_signal')
       }
       activeVideo?.noteMicLevel(rms)
-      const useLocalSpans = currentSnapshot.provider !== 'openai' || activeVideo?.usesRtc
+      const useLocalSpans = currentSnapshot.provider === 'doubao_voice' || currentSnapshot.provider !== 'openai' && !isRealtimeChannel(currentSnapshot.provider) || activeVideo?.usesRtc
       if (!useLocalSpans && activePlayer?.isRecording() && activeRecordingScope === 'both') {
         const bin = Math.floor(activePlayer.getRecordingElapsedMs() / 240)
         timedMicPeaks[bin] = Math.max(timedMicPeaks[bin] ?? 0, Math.min(100, Math.round(rms * 100)))
@@ -1319,6 +1302,13 @@ async function openMicForActiveCall(gen: number, deviceId: string, muted: boolea
   try {
     activePlayer?.attachRecordingMicStream(mic.getStream?.() ?? null)
     await activeVideo?.microphone(mic.getStream?.(), outputDeviceLabel)
+    if (gen === activeGeneration && activeMic === mic && activeCallId && track) {
+      const capture = captureStats(track, mic.contextSampleRate)
+      if (Object.keys(capture).length) {
+        void window.workbench?.liveVoiceMedia?.({ type: 'audio-capture', callId: activeCallId, capture })
+          ?.catch(() => { /* Diagnostics must never interrupt device changes. */ })
+      }
+    }
     if (recovery && activeMic === mic) reportAudioDevice('input_reopened')
   } catch (error) {
     if (activeMic === mic) inputMissing = true
@@ -1439,7 +1429,7 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
       void selectLiveVideoSource(null)
     }
     if (action.type === 'request-video' && action.voiceToken) {
-      if (currentSnapshot.provider === 'meta_muse') return
+      if (currentSnapshot.videoAvailable === false) return
       const requestCallId = action.callId
       const requestPayload = action.request
       const token = action.voiceToken
@@ -1472,7 +1462,7 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
       return
     }
     if (action.type === 'open-video-picker' || action.type === 'request-video') {
-      if (currentSnapshot.provider === 'meta_muse') return
+      if (currentSnapshot.videoAvailable === false) return
       updateSnapshot({
         collapsed: false,
         voiceVideoRequest: action.type === 'request-video' ? action : null,
@@ -1527,8 +1517,6 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
     activeCallCreatedProvisional = createdProvisional
     activeCallProvisionalSessionId = createdProvisional ? boundSessionId : null
     activeCallHadMeaningfulActivity = false
-    activeCallFirstTitleHint = null
-    provisionalFinalizePromise = null
     if (boundSessionId !== currentSnapshot.sessionId) {
       updateSnapshot({ sessionId: boundSessionId })
     }
@@ -1615,7 +1603,10 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
       })
     }
 
+    const videoAvailable = started.provider !== 'meta_muse'
+      && (!isRealtimeChannel(started.provider) || !!realtimeModel(started.provider, started.model ?? '')?.video)
     updateSnapshot({
+      videoAvailable,
       callId: started.callId,
       channelBadge: formatChannelBadge(started.channelId, started.model, started.voice),
       provider: started.provider,
@@ -1630,15 +1621,22 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
 
     if (gen !== activeGeneration) return
     startOutputLevelAndClockTicker(gen)
-    if (started.provider && started.provider !== 'meta_muse' && started.model && typeof window.workbench.liveVoiceMedia === 'function') {
+    if (started.provider && videoAvailable && started.model && typeof window.workbench.liveVoiceMedia === 'function') {
       activeVideo = new LiveVideoSession({
         recording: started.recordVideo && boundSessionId && activeRecordingMode !== 'transcript_only'
           ? { sessionId: boundSessionId, callId: started.callId, startedAt: currentSnapshot.startedAt ?? Date.now(), mode: activeRecordingMode }
           : undefined,
         callId: started.callId, provider: started.provider, model: started.model,
         mixShare: stream => { if (gen === activeGeneration) activeMic?.mixShare?.(stream) },
-        changed: change => { if (gen === activeGeneration) updateSnapshot(change) },
-        badge: model => { if (gen === activeGeneration) updateSnapshot({ channelBadge: formatChannelBadge(started.channelId, model, started.voice) }) },
+        changed: change => { if (gen === activeGeneration) updateSnapshot({ ...change, shareAudioWindowId: undefined }) },
+        badge: model => {
+          if (gen !== activeGeneration || !model.trim()) return
+          const channelBadge = formatChannelBadge(started.channelId, model, started.voice)
+          if (channelBadge === currentSnapshot.channelBadge) return
+          // Finish pending speech on the old route before showing the confirmed switch.
+          flushTranscript()
+          updateSnapshot({ channelBadge, pendingModelSwitch: model })
+        },
         playback: stream => player.attachRemoteStream(stream),
         finished: () => scheduleAssistantHangupDrain(gen),
         failed: () => { if (gen === activeGeneration) void hangupGlobalLiveVoiceCall() },
@@ -1848,6 +1846,8 @@ function subscribe(listener: () => void): () => void {
 
 let hostVisible = false
 let inPageWatch: LiveIslandWatch | null = null
+let desktopLabel = ''
+let desktopSession: string | null = null
 let unsubscribeIsland: (() => void) | undefined
 const hostListeners = new Set<() => void>()
 function subscribeHost(listener: () => void) {
@@ -1859,14 +1859,23 @@ function subscribeHost(listener: () => void) {
       if (disposed) return
       received = true
       const watch = state.hostVisible ? null : state.watch
-      if (hostVisible === state.hostVisible && inPageWatch?.watchId === watch?.watchId) return
+      const desktop = state.desktopControl
+      const label = state.phase === 'paused' ? '已暂停'
+        : state.phase === 'compacting' ? '正在压缩上下文'
+        : state.phase !== 'working' || desktop?.waitingForInput ? ''
+        : desktop?.scrolling ? desktop.activeStepTitle || '正在滚动' : desktop?.waitingForScene ? '等待画面' : ''
+      const session = state.phase === 'compacting' ? state.call?.owner.sessionId ?? null : desktop?.rootSessionId ?? null
+      if (hostVisible === state.hostVisible && inPageWatch?.watchId === watch?.watchId
+        && desktopLabel === label && desktopSession === session) return
+      desktopLabel = label
+      desktopSession = session
       hostVisible = state.hostVisible === true
       inPageWatch = watch
       for (const notify of hostListeners) notify()
     }
     const off = window.workbench?.onLiveIslandStateChanged?.(update)
     void window.workbench?.getLiveIslandState?.().then(state => { if (!received) update(state) }).catch(() => {})
-    unsubscribeIsland = () => { disposed = true; off?.(); hostVisible = false; inPageWatch = null }
+    unsubscribeIsland = () => { disposed = true; off?.(); hostVisible = false; inPageWatch = null; desktopLabel = ''; desktopSession = null }
   }
   return () => {
     hostListeners.delete(listener)
@@ -1882,6 +1891,10 @@ export function useHostLiveDynamicIsland() {
 
 export function useInPageLiveWatch() {
   return useSyncExternalStore(subscribeHost, () => inPageWatch, () => null)
+}
+
+export function useLiveDesktopLabel(sessionId: string | null) {
+  return useSyncExternalStore(subscribeHost, () => sessionId && sessionId === desktopSession ? desktopLabel : '', () => '')
 }
 
 export function getLiveVoiceRuntimeSnapshot(): LiveVoiceRuntimeSnapshot {

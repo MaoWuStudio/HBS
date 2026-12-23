@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import Database from 'better-sqlite3'
+import { estimateProviderImageTokens } from '@shared/runtime/context/providerImageTokenEstimate'
 import { describe, expect, it, vi } from 'vitest'
 
 const storageRoot = vi.hoisted(() => ({ value: '' }))
@@ -360,7 +361,7 @@ describe('HbsHarnessStorage images, branching, and lineage integrity', () => {
     it('restores user wording and images from their sources after automatic compaction, reopening and forking', async () => {
       const id = 'retained-user-reference'
       const { seed, content } = seedToolImageHistory(id)
-      const reference = content(9)[1]!
+      const reference = { ...content(9)[1]!, width: 1600, height: 896, detail: 'original' as const }
       const storage = createStorage()
       await storage.save({
         ...seed, messages: seed.messages.map(message => message.id === 'u2'
@@ -395,7 +396,10 @@ describe('HbsHarnessStorage images, branching, and lineage integrity', () => {
         await closeDatabase()
         const reopened = (await createStorage().loadForTurn(sessionId))!
         const messages = projectModelMessages(reopened, core.config)
-        expect(messages.flatMap(m => m.content.filter(p => p.type === 'image'))).toEqual([reference])
+        const images = messages.flatMap(m => m.content.filter(p => p.type === 'image'))
+        expect(images).toEqual([reference])
+        expect(estimateProviderImageTokens({ provider: 'openai', model: 'gpt-6.3-astra', image: images[0]! }).tokens).toBe(1680)
+        expect(estimateProviderImageTokens({ provider: 'deepseek', model: 'deepseek-flash', image: images[0]! }).tokens).toBe(882)
         expect(messages[0]!.content).toEqual(requests[0]!.messages[0]!.content)
         expect(messages[0]!.content).not.toContainEqual({ type: 'text', text: 'archived' })
         expect(reopened.messages.find(message => message.id === 'r-0')!.content).toEqual(content(0))

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isRealtimeChannel } from '@shared/providers/capabilities/realtimeVoice'
 import { withGeneratedModel3d } from '../tools/model3d-generation/runtime-model3d-generation-service'
 import { withGeneratedVideo } from '../tools/video-generation/runtime-video-generation-service'
 import { routeStamp } from '../providers/auxiliary-models'
@@ -146,9 +147,9 @@ export class ExtensionModalityBridge {
       tts: this.grants.includes('tts') && available('speech.synthesize'),
       stt: this.grants.includes('stt') && available('speech.transcribe'),
       liveVoice: this.grants.includes('live-voice') && execution !== 'off' &&
-        (execution === 'meta_muse' ? ['meta_muse'] : [
+        (execution === 'meta_muse' || isRealtimeChannel(execution) ? [execution] : [
           ...buildOrderedVoiceChannelCandidates({ execution, preferredChannelId: live?.channelId }),
-          ...(execution === 'auto' ? ['meta_muse'] : []),
+          ...(execution === 'auto' ? ['meta_muse', 'qwen', 'xai', 'doubao_voice'] : []),
         ])
           .some(id => inspectConfiguredVoiceChannel(id, config)?.endpoint.supportsLiveVoice),
       image: this.grants.includes('image') && available('image.generate'),

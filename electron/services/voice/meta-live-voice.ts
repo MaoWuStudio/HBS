@@ -38,8 +38,9 @@ export async function connectMetaVoice(input: {
   const { sessionId, emit, voice, credential } = input
   const url = credential.endpoint.realtimeWsUrl
   if (!url || credential.endpoint.protocol !== 'meta_official') throw new Error('需要 Meta Muse 官方语音端点。')
-  const socket = new LiveVoiceTransport({ connect: input.connect, url, headers: {}, setupTimeout: input.setupTimeout })
   const callId = input.id ?? 'live-' + randomUUID()
+  const socket = new LiveVoiceTransport({ connect: input.connect, url, headers: {}, setupTimeout: input.setupTimeout,
+    audioLog: { callId, channel: 'meta_muse' } })
   const callStartedAt = Date.now()
   const rate = 24_000
   const format = { type: 'audio/pcm', rate }
@@ -68,7 +69,10 @@ export async function connectMetaVoice(input: {
   let finishing: Promise<void> | undefined
 
   function send(type: string, fields: Record<string, unknown> = {}) {
-    if (!closed) socket.send(JSON.stringify({ event_id: randomUUID(), type, message: { type, ...fields } }))
+    if (closed) return
+    const pcm = type === 'input_audio_buffer.append' && typeof fields.audio === 'string'
+      ? { sampleRate: rate, bytes: Buffer.byteLength(fields.audio, 'base64') } : undefined
+    socket.send(JSON.stringify({ event_id: randomUUID(), type, message: { type, ...fields } }), false, pcm)
   }
 
   function instruction(text: string) {

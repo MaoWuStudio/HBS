@@ -55,6 +55,8 @@ export interface HbsHarnessToolExecutionRequest {
 }
 
 interface HbsHarnessToolHostOutcomeBase {
+  /** Native acknowledgement of every guide, independent of model arguments. */
+  readonly guidesDelivered?: boolean
   readonly content: readonly HarnessContentPart[]
   readonly toolSizedImageIndex?: number
   readonly reasonCode?: string
@@ -333,6 +335,7 @@ export function projectHbsHostToolOutcomeToHarnessToolResult(
   const content = projectPortableContent(outcome.content)
   const sized = outcome.toolSizedImageIndex
   const metadataFields = {
+    ...(outcome.guidesDelivered === true ? { hbsGuidesDelivered: true } : {}),
     ...(typeof sized === 'number' && content[sized]?.type === 'image' ? { [HARNESS_TOOL_SIZED_IMAGE_INDICES]: [sized] } : {}),
     ...(reasonCode === undefined ? {} : { reasonCode }),
     ...(outcome.executed === undefined ? {} : { executed: outcome.executed }),

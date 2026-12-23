@@ -356,6 +356,50 @@ describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live
     }
   })
 
+  it('composites only committed guides from the active grant and drops stale monitor updates', async () => {
+    const { livePerception } = await import('../voice/live-perception-coordinator')
+    const id = 'monitor:primary'
+    const identity = makeIdentity('live-guides')
+    const target = { window_id: id, title: id, shared_desktop: true }
+    const send = vi.fn(async (name: string, _args: Record<string, unknown>) => jsonSidecarResult(name === 'window_manage'
+      ? { status: 'ok', target_window: target } : { status: 'ok', delivery: 'delivered_verified' }))
+    const client = makeSidecarClient(send)
+    let finish!: (value: { png: string; box: readonly [number, number, number, number] }) => void
+    const read = vi.fn(async () => new Promise<{ png: string; box: readonly [number, number, number, number] }>(resolve => { finish = resolve }))
+    Object.assign(client, { readGuides: read })
+    const service = new ComputerUseService({ sidecarClient: client })
+    services.push(service)
+    const receive = vi.fn()
+    const previous = livePerception.guideDelivery
+    livePerception.guideDelivery = receive
+    const { callId } = await livePerception.start({ sessionId: identity.sessionId, rootSessionId: identity.rootSessionId,
+      actorLabel: '画面', actorKind: 'chat' }, false, async key => ({ ok: true, callId: key }), async () => true)
+    try {
+      livePerception.authorizeSource(callId!, { sourceKind: 'screen', monitorId: id })
+      const frame = { sourceKind: 'screen', width: 1920, height: 1080, capturedAt: 1, data: '/9j/', mimeType: 'image/jpeg' }
+      livePerception.tap({ callId, guideKey: 'first', frame })
+      const act = (extra: Record<string, unknown>) => service.executeTool({ identity, toolName: 'act', args: { action: 'annotate', window_id: id, ...extra } })
+      await act({ annotation_frame: [1920, 1080], point: [1440, 540], label: '🎉', style: 'text' })
+      expect(send.mock.calls.at(-1)?.[1]).toMatchObject({ point: [750, 500] })
+      expect(read).toHaveBeenCalledOnce()
+      expect(service.recentGuideTarget('other')).toBeUndefined()
+      expect(service.recentGuideTarget(identity.sessionId)).toBe(id)
+      finish({ png: 'first-patch', box: [0,0,1,1] })
+      await vi.waitFor(() => expect(receive).toHaveBeenCalledWith({ type: 'guide_patch', callId, patch: { key: 'first', png: 'first-patch', box: [0,0,1,1] } }))
+      await act({ edit: { op: 'scale', scale: 2, target: 'last_text' } })
+      expect(read).toHaveBeenCalledTimes(2)
+      livePerception.authorizeSource(callId!, { sourceKind: 'screen', monitorId: id })
+      livePerception.tap({ callId, guideKey: 'second', frame })
+      expect(livePerception.tap({ callId, guideKey: 'first', frame })).toBe(false)
+      finish({ png: 'stale-patch', box: [0,0,1,1] })
+      await vi.waitFor(() => expect(client.configureOverlay).toHaveBeenCalledWith({ clear_annotations: true }))
+      expect(JSON.stringify(receive.mock.calls)).not.toContain('stale-patch')
+    } finally {
+      livePerception.end(callId!)
+      livePerception.guideDelivery = previous
+    }
+  })
+
   it('keeps the local shield and drops stale clicks on a switch, shares only the selected display and preserves passive annotations', async () => {
     const calls: Record<string, unknown>[] = []
     const id = 'monitor:primary'
@@ -392,6 +436,41 @@ describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live
     for (const action of ['annotate', 'clear_annotations']) {
       expect(computerUseActionEvidence('act', { action }, null).kind).toBe('observation')
     }
+  })
+
+  it('keeps marks until cleared, stopped or handed to a different desktop owner', async () => {
+    const send = vi.fn(async () => jsonSidecarResult({ status: 'ok' }))
+    const client = makeSidecarClient(send)
+    const service = new ComputerUseService({ sidecarClient: client })
+    services.push(service)
+    const draw = async (root: string) => {
+      const identity = makeIdentity(root)
+      await service.executeTool({ identity, toolName: 'act', args: {
+        action: 'annotate', window_id: 'hwnd:0x111', style: 'box', region: [10, 10, 40, 40], ttl_ms: 20_000,
+      } })
+      await service.finishTurn(root, identity.turnId)
+    }
+    await draw('a')
+    await draw('a')
+    expect(send).toHaveBeenLastCalledWith('act', expect.not.objectContaining({ ttl_ms: expect.anything() }), expect.anything())
+    expect(client.notifyTurnEnded).toHaveBeenLastCalledWith('turn_ended', false)
+    await service.stop('other')
+    await service.clearAnnotations('other')
+    expect(client.configureOverlay).not.toHaveBeenCalledWith({ clear_annotations: true })
+    await draw('b')
+    expect(client.configureOverlay).toHaveBeenCalledWith({ clear_annotations: true })
+    vi.mocked(client.configureOverlay).mockClear()
+    await service.stop('b')
+    expect(client.configureOverlay).toHaveBeenCalledWith({ clear_annotations: true })
+    await draw('b')
+    const clear = () => service.executeTool({ identity: makeIdentity('b'), toolName: 'act', args: { action: 'clear_annotations' } })
+    vi.mocked(client.configureOverlay).mockRejectedValueOnce(new Error('unavailable'))
+    await expect(clear()).rejects.toMatchObject({ reasonCode: 'ERR_INTERNAL' })
+    await expect(clear()).resolves.toMatchObject({ ok: true })
+    vi.mocked(client.configureOverlay).mockClear()
+    await clear()
+    expect(client.configureOverlay).not.toHaveBeenCalled()
+    expect(send).toHaveBeenCalledTimes(4)
   })
 
   it.runIf(process.platform === 'win32')('yields remaining desktop steps to a correction without throwing away partial delivery', async () => {
@@ -457,14 +536,21 @@ describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live
     expect((await act()).ok).toBe(true)
   })
 
-  it.runIf(process.platform === 'win32')('hides only automatic act feedback choices from new declarations', async () => {
+  it.runIf(process.platform === 'win32')('hides legacy timing and automatic act feedback choices from new declarations', async () => {
     const { currentDesktopBackend } = await import('./desktop-backend')
     const project = await currentDesktopBackend()!.prepareTools()
-    const properties = { auto_observe: { type: 'string' }, post_visual_region: { type: 'array' } }
+    const properties = { auto_observe: { type: 'string' }, ttl_ms: { type: 'integer' }, post_visual_region: { type: 'array' } }
     const tool = { name: 'act', parameters: { properties }, description: 'Act' } as const
     expect(project(tool)?.parameters.properties).toEqual({ post_visual_region: properties.post_visual_region })
     expect(project({ ...tool, name: 'window_manage' })?.parameters.properties).toEqual(properties)
     expect(properties.auto_observe).toBeDefined()
+    const act = project({ ...tool, parameters: { properties: { window_id: {}, post_observe_ref: {} }, required: ['window_id'] } })
+    expect(act?.parameters.required).toEqual([])
+    expect(Object.keys(act?.parameters.properties ?? {})).toEqual(['window_id'])
+    const read = project({ name: 'observe', description: '', parameters: {
+      properties: { inspect: {}, since_snapshot_id: {}, force_vision: {}, mode: {} },
+    } })
+    expect(read?.parameters.properties).toEqual({ inspect: {}, mode: expect.objectContaining({ enum: ['skeleton', 'full'] }) })
   })
 
   it('keeps the epoch on recoverable physical collisions and stale targets, invalidates it on hard takeover', async () => {
@@ -604,6 +690,258 @@ describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live
       configSpy.mockRestore()
       fs.rmSync(storageRoot, { recursive: true, force: true })
     }
+  })
+
+  it('keeps repeated wheel input in a single lease, can change pace and reverse, and never delivers a later step after stop', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    const identity = makeIdentity('reading')
+    const window_id = 'hwnd:0x123'
+    const ticks: number[] = []
+    const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'window_manage') return jsonSidecarResult({ status: 'ok', windows: [{ window_id, pid: 17, title: 'Page', foreground: true }] })
+      expect(name).toBe('act')
+      expect(args).not.toHaveProperty('scroll_mode')
+      const delta = args.scroll_delta as number[]
+      ticks.push(delta[1]!)
+      return jsonSidecarResult({ status: 'ok', feedback: { vertical_scroll_percent: ticks.length } })
+    })
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    services.push(service)
+    const job = service.executeTool({ toolName: 'act', identity, args: { window_id, action: 'scroll', scroll_mode: 'continuous', scroll_speed: 'slow' } })
+    await vi.waitFor(() => expect(ticks).toEqual([-1]))
+    expect(service.getState()).toMatchObject({ scrolling: true, activeStepTitle: '缓慢滚动' })
+    expect(service.controlScroll('other', 'stop')).toBe(false)
+    service.controlScroll('reading', 'faster')
+    service.controlScroll('reading', 'reverse')
+    await vi.waitFor(() => expect(ticks).toEqual([-1, 3]))
+    expect(service.controlScroll('reading', 'stop')).toBe(true)
+    expect(await job).toMatchObject({ ok: true, data: { completed_steps: 2, reason: 'stopped', reached_edge: false } })
+    expect(service.controlScroll('reading', 'stop')).toBe(false)
+    expect(service.getState().scrolling).toBeFalsy()
+  })
+
+  it('parks a continuous scroll, observes again on resume and stops if another window takes focus', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    const identity = makeIdentity('handover')
+    const window_id = 'hwnd:0x123'
+    const names: string[] = []
+    let actions = 0
+    const callTool = vi.fn(async (name: string) => {
+      names.push(name)
+      if (name === 'window_manage') return jsonSidecarResult({ status: 'ok', windows: [{ window_id, pid: 17, title: 'Page', foreground: actions < 2 }] })
+      if (name === 'observe') return jsonSidecarResult({ status: 'ok', window_id, snapshot_id: 'fresh' })
+      actions++
+      return jsonSidecarResult({ status: 'ok', feedback: { vertical_scroll_percent: actions } })
+    })
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    services.push(service)
+    const job = service.executeTool({ toolName: 'act', identity, args: { window_id, action: 'scroll', scroll_mode: 'to_edge' } })
+    await vi.waitFor(() => expect(actions).toBe(1))
+    await service.pause('handover')
+    expect(service.controlScroll('handover', 'faster')).toBe(false)
+    await service.resume('handover')
+    expect(await job).toMatchObject({ ok: false, data: { completed_steps: 2, reason: 'target_changed', reached_edge: false } })
+    expect(names).toEqual(['window_manage', 'act', 'window_manage', 'observe', 'act', 'window_manage'])
+  })
+
+  it.each(['step-back', 'pause-switch'] as const)('does not keep scrolling after %s', async mode => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    const window_id = 'hwnd:0x35'
+    const ticks: number[] = []
+    const win = { window_id, title: 'Reader', pid: 17, foreground: true }
+    const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'window_manage') return jsonSidecarResult({ status: 'ok', windows: [win] })
+      ticks.push((args.scroll_delta as number[])[1]!)
+      return jsonSidecarResult({ status: 'ok', feedback: { vertical_scroll_percent: 15 } })
+    })
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    services.push(service)
+    const job = service.executeTool({ toolName: 'act', identity: makeIdentity('direction'),
+      args: { window_id, action: 'scroll', scroll_mode: 'continuous', scroll_delta: [0, 1], scroll_speed: 'slow' } })
+    await vi.waitFor(() => expect(ticks).toEqual([1]))
+    if (mode === 'step-back') {
+      expect(service.controlScroll('direction', 'step-back')).toBe(true)
+      expect((await job).data).toMatchObject({ reason: 'step_completed', completed_steps: 2 })
+      expect(ticks).toEqual([1, -1])
+    } else {
+      await service.pause('direction')
+      win.pid++
+      await service.resume('direction')
+      expect((await job).data).toMatchObject({ reason: 'target_changed', completed_steps: 1 })
+      expect(ticks).toEqual([1])
+    }
+  })
+
+  it('rejects mixed repeat instructions and unbound monitors before dispatch', async () => {
+    const callTool = vi.fn()
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    services.push(service)
+    const identity = makeIdentity('bad-scroll')
+    for (const extra of [{ action: 'click' }, { batch: [{ action: 'click' }] }, { modifiers: ['Ctrl'] },
+      { window_id: 'monitor:primary' }, { scroll_delta: [1, 0] }, { scroll_mode: 'loop' }, { target_ref: '@1' }]) {
+      await expect(service.executeTool({ toolName: 'act', identity,
+        args: { window_id: 'hwnd:0x12', action: 'scroll', scroll_mode: 'continuous', ...extra } })).rejects.toMatchObject({ reasonCode: 'ERR_INVALID_ARGS' })
+    }
+    expect(callTool).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('confirms an edge only from verified position, even with static observations (position available: %s)', async measured => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    const window_id = 'hwnd:0x23'
+    let count = 0
+    const callTool = vi.fn(async (name: string) => {
+      if (name === 'window_manage') return jsonSidecarResult({ status: 'ok', windows: [{ window_id, pid: 17, foreground: true }] })
+      if (name === 'observe') return jsonSidecarResult({ status: 'ok', window_id, snapshot_id: 's' + count },
+        [{ type: 'text', text: '@s' + count + ':1 Static document' }])
+      count++
+      return jsonSidecarResult({ status: 'ok', feedback: measured ? { vertical_scroll_percent: 100 } : {} })
+    })
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    services.push(service)
+    const result = await service.executeTool({ toolName: 'act', identity: makeIdentity('edge'),
+      args: { window_id, action: 'scroll', scroll_mode: 'to_edge', scroll_speed: 'fast' } })
+    expect(result.data).toMatchObject({ reached_edge: measured, reason: measured ? 'edge' : 'no_progress', completed_steps: count })
+    expect(result.data).not.toHaveProperty('post_observation')
+    expect(result.imageSidecar).toBeUndefined()
+  })
+
+  it('cancels an outstanding native step on steering and does not let a late response restart input', async () => {
+    const window_id = 'hwnd:0x12'
+    let cancelled = false
+    const callTool = vi.fn(async (name: string, _args: unknown, options: { signal: AbortSignal }) => {
+      if (name === 'window_manage') return jsonSidecarResult({ status: 'ok', windows: [{ window_id, pid: 17, foreground: true }] })
+      if (name === 'observe') return jsonSidecarResult({ status: 'ok', window_id, snapshot_id: 'current' })
+      await new Promise<void>(resolve => options.signal.addEventListener('abort', () => { cancelled = true; resolve() }, { once: true }))
+      return jsonSidecarResult({ status: 'ok' })
+    })
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    services.push(service)
+    const job = service.executeTool({ toolName: 'act', identity: makeIdentity('stop-on-steer'),
+      args: { window_id, action: 'scroll', scroll_mode: 'continuous' } })
+    await vi.waitFor(() => expect(callTool.mock.calls.at(-1)?.[0]).toBe('act'))
+    service.yieldToSteering('stop-on-steer')
+    expect(cancelled).toBe(true)
+    expect((await job).data).toMatchObject({ reason: 'stopped', retry: 'unsafe', sideEffectUnknown: true })
+    expect(callTool.mock.calls.filter(([name]) => name === 'act')).toHaveLength(1)
+  })
+
+  it('binds a shorthand action only to the same delivered window, turn and still-current observation', async () => {
+    const identity = makeIdentity('short-click')
+    const window_id = 'hwnd:0x12'
+    let version = 0
+    const callTool = vi.fn(async (name: string, _args: Record<string, unknown>) => {
+      if (name === 'act') return jsonSidecarResult({ status: 'ok' })
+      const snapshot_id = 'snap_' + ++version
+      return jsonSidecarResult({ status: 'ok', window_id, mode_used: 'skeleton', snapshot_id, has_image: false }, [
+        { type: 'text', text: '@' + snapshot_id + ':1 [button] [15,20,90,64] <untrusted_ui_content>Save</untrusted_ui_content>' },
+      ])
+    })
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    services.push(service)
+    const observe = () => service.executeTool({ toolName: 'observe', args: { window_id, mode: 'skeleton' }, identity })
+    const args = { action: 'click', target_ref: '@1' }
+    await observe()
+    const bound = service.bindObservedControl(identity, args)
+    expect(bound.args).toEqual({ ...args, window_id, snapshot_id: 'snap_1' })
+    expect(() => service.bindObservedControl({ ...identity, turnId: 'different' }, args)).toThrow()
+    expect(() => service.bindObservedControl(identity, { ...args, target_ref: '@2' })).toThrow()
+    await observe()
+    await expect(service.executeTool({ toolName: 'act', identity, ...bound })).rejects.toMatchObject({ reasonCode: 'ERR_STALE_REF' })
+    await expect(service.executeTool({ toolName: 'act', identity, args: { window_id, snapshot_id: 'snap_1', action: 'click',
+      point: [43, 25] } })).rejects.toMatchObject({ reasonCode: 'ERR_STALE_REF' })
+    expect(callTool).toHaveBeenCalledTimes(2)
+    await service.executeTool({ toolName: 'act', identity, args })
+    expect(callTool.mock.calls.at(-1)?.[1]).toMatchObject({ ...args, window_id, snapshot_id: 'snap_2' })
+    await expect(service.executeTool({ toolName: 'act', identity, args })).rejects.toMatchObject({ reasonCode: 'ERR_STALE_REF' })
+  })
+
+  it('inspects once at full detail without changing ordinary sizing and scales ink with its screenshot', async () => {
+    const window_id = 'hwnd:0x12'
+    const identity = makeIdentity('inspect')
+    const callTool = vi.fn(async (name: string, _args: Record<string, unknown>) => name === 'observe'
+      ? jsonSidecarResult({ status: 'ok', window_id, snapshot_id: 'snap_7', has_image: true, sent_image_size_px: [1400, 700] },
+          [{ type: 'image', mimeType: 'image/png', data: TINY_PNG_BASE64 }])
+      : jsonSidecarResult({ status: 'ok' }))
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    services.push(service)
+    const read = async (extra: Record<string, unknown>, apiProvider = 'openai', model = 'gpt-6.1-terra') => {
+      const result = await service.executeTool({ toolName: 'observe', args: { window_id, ...extra }, identity, apiProvider, model })
+      result.imageSidecar?.dispose()
+      return callTool.mock.calls.at(-1)?.[1]
+    }
+    expect(await read({ inspect: true })).toMatchObject({ force_vision: true,
+      _target_sizing: { max_long_edge: 1920, grid_multiple: 1, detail_hint: 'original' } })
+    expect(await read({})).toMatchObject({ _target_sizing: { max_long_edge: 1600, grid_multiple: 32 } })
+    expect(await read({ inspect: true }, 'anthropic', 'claude-opus-4-6')).toMatchObject({ _target_sizing: { max_long_edge: 1568 } })
+    await service.executeTool({ toolName: 'act', identity, apiProvider: 'anthropic', model: 'claude-opus-4-6',
+      args: { window_id, snapshot_id: 'snap_7', action: 'annotate',
+        annotations: [{ style: 'ink', path: [[350, 350], [700, 175]], color: '#ee7700' }] } })
+    expect(callTool.mock.calls.at(-1)?.[1]).toMatchObject({
+      annotations: [{ style: 'ink', path: [[250, 500], [500, 250]], color: '#ee7700' }],
+    })
+    const guide = (extra: Record<string, unknown>) => service.executeTool({ toolName: 'act', identity,
+      args: { window_id, snapshot_id: 'snap_7', action: 'annotate', annotation_frame: [1400, 700], ...extra } })
+    await guide({ point: [1050, 175], label: '你好 😊', font_size: 28, style: 'text', finish_annotation: true })
+    expect(callTool.mock.calls.at(-1)?.[1]).toMatchObject({ point: [750, 250], font_size: 28, annotation_frame: [1400, 700] })
+    expect(callTool.mock.calls.at(-1)?.[1]).not.toHaveProperty('finish_annotation')
+    await guide({ edit: { op: 'erase', path: [[350, 350], [700, 175]], width: 18 } })
+    expect(callTool.mock.calls.at(-1)?.[1]).toMatchObject({ edit: { path: [[250, 500], [500, 250]] } })
+    await expect(guide({ annotation_frame: [1920, 1080], point: [500, 350] })).rejects.toMatchObject({ reasonCode: 'ERR_STALE_REF' })
+    await expect(guide({ point: [1500, 10] })).rejects.toMatchObject({ reasonCode: 'ERR_INVALID_ARGS' })
+    await expect(guide({ action: 'click', point: [60, 20] })).rejects.toMatchObject({ reasonCode: 'ERR_INVALID_ARGS' })
+  })
+
+  it('uses only a visible full baseline for automatic delayed rechecks, respecting explicit modes and other turns', async () => {
+    const window_id = 'hwnd:0x12'
+    const identity = makeIdentity('read-active')
+    const callTool = vi.fn(async (_name: string, args: Record<string, unknown>) => jsonSidecarResult({
+      status: 'ok', window_id, mode_used: args.mode ?? 'skeleton', snapshot_id: 'baseline',
+    }))
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    services.push(service)
+    const read = (extra: Record<string, unknown>, turn = identity) => service.executeTool({ toolName: 'observe',
+      identity: turn, args: { window_id, ...extra } })
+    await read({})
+    await read({ wait_ms: 1 })
+    expect(callTool.mock.calls.at(-1)?.[1]).toMatchObject({ mode: 'diff', since_snapshot_id: 'baseline' })
+    await read({})
+    await read({ wait_ms: 1, mode: 'full' })
+    expect(callTool.mock.calls.at(-1)?.[1]).not.toHaveProperty('since_snapshot_id')
+    await read({})
+    await read({ wait_ms: 1 }, { ...identity, turnId: 'other' })
+    expect(callTool.mock.calls.at(-1)?.[1]).not.toHaveProperty('since_snapshot_id')
+  })
+
+  it('waits for a named window or control within the given budget and keeps query-free waits invalid', async () => {
+    const window_id = 'hwnd:0x17'
+    const identity = makeIdentity('condition')
+    const callTool = vi.fn(async (name: string) => jsonSidecarResult(name === 'window_manage'
+      ? { status: 'ok', windows: [{ window_id }] } : { status: 'ok', window_id, element_count: 0 }))
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    services.push(service)
+    expect((await service.executeTool({ identity, toolName: 'window_manage',
+      args: { op: 'list', query: 'Editor', wait_for: 'appears', wait_ms: 1000 } })).data.wait_result).toBe('matched')
+    expect((await service.executeTool({ identity, toolName: 'observe',
+      args: { window_id, query: 'Loading', wait_for: 'disappears', wait_ms: 1000 } })).data.wait_result).toBe('matched')
+    await expect(service.executeTool({ identity, toolName: 'observe',
+      args: { window_id, wait_for: 'appears', wait_ms: 1000 } })).rejects.toMatchObject({ reasonCode: 'ERR_INVALID_ARGS' })
+    expect(callTool).toHaveBeenCalledTimes(2)
+  })
+
+  it('polls locally and returns only the final stable observation even when snapshot IDs rotate', async () => {
+    let frame = 0
+    const window_id = 'hwnd:0x12'
+    const callTool = vi.fn(async () => {
+      frame++
+      return jsonSidecarResult({ status: 'ok', window_id, snapshot_id: 'snap_' + frame },
+        [{ type: 'text', text: '@snap_' + frame + ':1 ' + (frame === 1 ? 'Loading' : 'Ready') }])
+    })
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    services.push(service)
+    const result = await service.executeTool({ toolName: 'observe', identity: makeIdentity('stable'),
+      args: { window_id, wait_for: 'stable', wait_ms: 2400 } })
+    expect(result.data).toMatchObject({ wait_result: 'matched', snapshot_id: 'snap_3', elements_text: '@snap_3:1 Ready' })
+    expect(callTool).toHaveBeenCalledTimes(3)
   })
 
   it('delays a passive read once, preserving native action waits and rejecting invalid delays before dispatch', async () => {

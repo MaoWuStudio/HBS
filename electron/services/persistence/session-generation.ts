@@ -51,6 +51,14 @@ export function creationGenerationDefaults(config: Settings, metadata: Metadata)
   return defaults
 }
 
+/** Constrain an unbound video request without turning the channel into a saved model choice. */
+export function sessionVideoArguments(config: AppConfig, provider?: string, args: Record<string, unknown> = {}) {
+  const saved = config.videoGenerationSettings
+  if (!provider || saved?.channelId || (saved?.execution && saved.execution !== 'auto')
+    || args.channelId !== undefined || args.provider !== undefined || args.model !== undefined) return args
+  return { ...args, channelId: provider }
+}
+
 /** Derive the same immutable target for tool discovery and dispatch. Only the request copy is changed. */
 export function scopedGenerationConfig(
   config: Readonly<AppConfig>, metadata: Metadata,

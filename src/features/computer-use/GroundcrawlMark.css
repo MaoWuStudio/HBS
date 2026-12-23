@@ -1,0 +1,203 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-island-groundcrawl {
+  display: inline-block;
+  flex: none;
+  width: 26px;
+  height: 26px;
+}
+
+.groundcrawl-mark {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.groundcrawl-feelers { transform-origin: 19px 70px; }
+.groundcrawl-near { transform-origin: 16px 70px; }
+.groundcrawl-far { transform-origin: 23px 69px; }
+.groundcrawl-pointer { transform-origin: 76px 66px; }
+.groundcrawl-glint, .groundcrawl-voice { transform-origin: 75px 59px; }
+
+.hbs-island-groundcrawl[data-phase='observing'] .groundcrawl-feelers {
+  transform: scaleY(1.39);
+}
+
+/* Keep the outer tip clear of the other feeler as they sweep. */
+.hbs-island-groundcrawl[data-phase='observing'] .groundcrawl-far {
+  rotate: 5deg;
+}
+
+.hbs-island-groundcrawl[data-phase='waiting'] .groundcrawl-pointer { opacity: 0.68; }
+
+.hbs-island-groundcrawl[data-phase='paused'] .groundcrawl-feelers {
+  transform: translateY(2px) scaleY(0.34);
+}
+
+.hbs-island-groundcrawl[data-phase='paused'] .groundcrawl-pointer { transform: rotate(-8deg); }
+
+.groundcrawl-voice,
+.groundcrawl-done,
+.groundcrawl-approval,
+.groundcrawl-question,
+.groundcrawl-alert,
+.hbs-island-groundcrawl[data-phase='completed'] .groundcrawl-pointer {
+  display: none;
+}
+
+.hbs-island-groundcrawl[data-voice='true'] .groundcrawl-voice,
+.hbs-island-groundcrawl[data-phase='completed'] .groundcrawl-done,
+.hbs-island-groundcrawl[data-phase='waiting_approval'] .groundcrawl-approval,
+.hbs-island-groundcrawl[data-phase='waiting_question'] .groundcrawl-question,
+.hbs-island-groundcrawl[data-phase='failed'] .groundcrawl-alert {
+  display: block;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .groundcrawl-feelers {
+    transition: transform 340ms cubic-bezier(0.2, 0.9, 0.22, 1.22);
+  }
+
+  .hbs-island-groundcrawl[data-phase='observing'] :is(.groundcrawl-near, .groundcrawl-far) {
+    animation: groundcrawl-probe 1.86s ease-in-out infinite;
+  }
+
+  .hbs-island-groundcrawl[data-phase='observing'] .groundcrawl-far {
+    animation-delay: -240ms;
+  }
+
+  .hbs-island-groundcrawl[data-phase='working'] .groundcrawl-pointer {
+    animation: groundcrawl-swing 1.48s ease-in-out infinite;
+  }
+
+  .hbs-island-groundcrawl[data-voice='true'] .groundcrawl-voice {
+    transform: scale(calc(0.95 + var(--energy) * 0.17));
+    opacity: calc(0.82 + var(--energy) * 0.18);
+    transition: transform 90ms ease-out, opacity 90ms ease-out;
+  }
+
+  .hbs-island-groundcrawl[data-phase='compacting'] .groundcrawl-glint {
+    animation: groundcrawl-turn 2.4s linear infinite;
+  }
+
+  .hbs-island-groundcrawl[data-phase='waiting_approval'] .groundcrawl-ping {
+    transform-origin: 110px 21px;
+    animation: groundcrawl-ping 1.85s ease-out infinite;
+  }
+
+  .hbs-island-groundcrawl[data-phase='completed'] .groundcrawl-done {
+    stroke-dasharray: 68;
+    animation: groundcrawl-draw 460ms ease-out both;
+  }
+
+  .hbs-island-groundcrawl[data-phase='failed'] .groundcrawl-alert {
+    transform-origin: 111px 21px;
+    animation: groundcrawl-appear 300ms ease-out;
+  }
+}
+
+@keyframes groundcrawl-probe {
+  0%, 100% { transform: rotate(-11.28deg); }
+  42% { transform: rotate(12deg); }
+  63% { transform: rotate(7.44deg); }
+}
+
+@keyframes groundcrawl-swing {
+  0%, 91%, 100% { transform: rotate(0); }
+  22% { transform: rotate(-13deg); }
+  54% { transform: rotate(13deg); }
+  79% { transform: rotate(-3deg); }
+}
+
+@keyframes groundcrawl-turn {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes groundcrawl-ping {
+  from { transform: scale(0.8); opacity: 1; }
+  85%, 100% { transform: scale(1.65); opacity: 0; }
+}
+
+@keyframes groundcrawl-draw {
+  from { stroke-dashoffset: 68; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes groundcrawl-appear {
+  from { transform: scale(0.45); }
+  70% { transform: scale(1.16); }
+}
+
+.groundcrawl-orbit, .groundcrawl-sound, .groundcrawl-glow { display: none; }
+.groundcrawl-light { opacity: 0; }
+.groundcrawl-orbit, .groundcrawl-wave { transform-origin: 75px 59px; }
+.groundcrawl-shell { transform-origin: 75px 76px; }
+
+.hbs-island-groundcrawl[data-phase='connecting'] .groundcrawl-orbit { display: block; }
+.hbs-island-groundcrawl[data-phase='connecting'] .groundcrawl-feelers { transform: scaleY(0.95); }
+
+.hbs-island-groundcrawl[data-phase='listening']:not([data-muted]) .groundcrawl-feelers {
+  transform: scaleY(1.24);
+}
+
+.hbs-island-groundcrawl[data-phase='listening']:not([data-muted]) .groundcrawl-glow {
+  display: block;
+  opacity: 0.55;
+}
+
+.hbs-island-groundcrawl[data-phase='speaking']:not([data-muted]) .groundcrawl-sound {
+  display: block;
+  opacity: 0.55;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hbs-island-groundcrawl[data-phase='connecting'] .groundcrawl-orbit {
+    animation: groundcrawl-turn 1.72s linear infinite;
+  }
+
+  .hbs-island-groundcrawl[data-phase='listening']:not([data-muted]) {
+    .groundcrawl-near { animation: groundcrawl-listen 2.03s ease-in-out infinite; }
+    .groundcrawl-far { animation: groundcrawl-listen-far 2.03s ease-in-out -270ms infinite; }
+    .groundcrawl-glow {
+      opacity: calc(0.43 + var(--energy) * 0.57);
+      transition: opacity 100ms ease-out;
+    }
+  }
+
+  .hbs-island-groundcrawl[data-phase='thinking'] .groundcrawl-light {
+    animation: groundcrawl-think 1.8s ease-in-out infinite alternate;
+  }
+
+  .groundcrawl-shell { transition: transform 90ms ease-out; }
+  .groundcrawl-light { transition: opacity 90ms ease-out; }
+  .hbs-island-groundcrawl[data-phase='speaking']:not([data-muted]) {
+    .groundcrawl-shell { transform: scale(calc(1 + var(--energy) * 0.093)); }
+    .groundcrawl-light { opacity: calc(var(--energy) * 0.19); }
+    .groundcrawl-sound {
+      opacity: calc(0.2 + var(--energy) * 0.8);
+      transition: opacity 90ms ease-out;
+    }
+    .groundcrawl-wave { animation: groundcrawl-wave 640ms linear infinite; }
+    .groundcrawl-wave + .groundcrawl-wave { animation-delay: -320ms; }
+  }
+}
+
+@keyframes groundcrawl-listen {
+  0%, 100% { transform: rotate(-13deg) scaleY(0.94); }
+  50% { transform: rotate(8deg) scaleY(1.06); }
+}
+
+@keyframes groundcrawl-listen-far {
+  0%, 100% { transform: rotate(-4deg) scaleY(0.94); }
+  50% { transform: rotate(12deg) scaleY(1.06); }
+}
+
+@keyframes groundcrawl-wave {
+  from { transform: scale(1); opacity: 1; }
+  to { transform: scale(1.32); opacity: 0; }
+}
+
+@keyframes groundcrawl-think {
+  from { opacity: 0.02; }
+  to { opacity: 0.24; }
+}

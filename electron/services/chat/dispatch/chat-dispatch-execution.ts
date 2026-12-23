@@ -1860,7 +1860,7 @@ async function dispatchAdmittedChatToSession(
       ...(orchestratorMonitor && orchestratorTurnConfig ? {
         orchestratorTurnLifecycle: {
           ...createOrchestratorContextLifecycle(orchestratorTurnConfig),
-          beforeModelRequest: (boundary) => orchestratorMonitor.beforeModelRequest(boundary),
+          finalizeModelRequest: (boundary) => orchestratorMonitor.beforeModelRequest(boundary),
         },
       } : {}),
       params,

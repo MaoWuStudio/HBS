@@ -391,7 +391,7 @@ export function usePrototypeComposerModel(options: PrototypeComposerOptions) {
       ...(requestedVideo ? { requestedVideo } : {}),
       sessionId: draft.sessionId ?? null,
       workspacePath,
-      sessionAgentRoute: {
+      sessionAgentRoute: lead ? { apiProvider: lead.provider, model: lead.model, thinkingTier: draft.thinkingTier } : {
         speedTier: readChatModelSpeedTier(draft.currentModel),
         ...(draft.currentModel?.providerId ? { apiProvider: draft.currentModel.providerId } : {}),
         ...(draft.currentModel?.modelId ? { model: draft.currentModel.modelId } : {}),
@@ -404,7 +404,7 @@ export function usePrototypeComposerModel(options: PrototypeComposerOptions) {
       ensureSession: ensureLiveSession,
       uiText,
     })
-  }, [draft.currentModel, draft.sessionId, draft.thinkingTier, ensureLiveSession, uiText, workspacePath])
+  }, [draft.currentModel, draft.sessionId, draft.thinkingTier, ensureLiveSession, lead, uiText, workspacePath])
   const handleLiveCall = useCallback(() => startCall(), [startCall])
   const confirm = useContext(WorkbenchUiContext)?.confirm
   const inviteHandler = useRef(startCall)

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { matchLiveVideoSource } from '@shared/live/liveIslandState'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
 import type { LiveVideoSource } from '@shared/contracts/voiceRouting'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
@@ -52,11 +52,12 @@ function describeLiveVideoError(err: unknown, text: (key: string) => string): st
   return text('画面共享失败，请检查设备权限或通话模型。')
 }
 
-export function LiveVideoSelector({ snapshot, hidePip, autoOpenNonce }: {
+export function LiveVideoSelector({ snapshot, hidePip, autoOpenNonce, renderControls }: {
   snapshot: LiveVoiceRuntimeSnapshot
   compact?: boolean
   hidePip?: boolean
   autoOpenNonce?: number
+  renderControls?: (video: ReactNode, sharedAudio: ReactNode) => ReactNode
 }) {
   const text = usePrototypeText()
   const [choices, setChoices] = useState<LiveVideoSource[]>()
@@ -69,7 +70,7 @@ export function LiveVideoSelector({ snapshot, hidePip, autoOpenNonce }: {
   const videoRequest = snapshot.voiceVideoRequest
   const approvedCallIdRef = useRef<string | null>(null)
   const { videoStream, videoSource } = snapshot
-  const callId = snapshot.provider === 'meta_muse' ? null : snapshot.callId
+  const callId = snapshot.videoAvailable === false || snapshot.provider === 'meta_muse' ? null : snapshot.callId
   const dismissRequest = () => { if (callId) dismissLiveVideoRequest(callId, autoOpenNonce) }
   const showPip = Boolean(videoStream && videoSource?.kind !== 'screen' && preview && !choices && !pendingConsent && !hidePip)
   useEffect(() => {
@@ -139,7 +140,7 @@ export function LiveVideoSelector({ snapshot, hidePip, autoOpenNonce }: {
       element.srcObject = videoStream
     }
   }, [showPip, videoStream])
-  if (!callId || !window.workbench?.liveVideoSources) return null
+  if (!callId || !window.workbench?.liveVideoSources) return renderControls?.(null, null) ?? null
   const executeSelectSource = (source: LiveVideoSource | null) => {
     dismissRequest()
     setChoices(undefined)
@@ -230,7 +231,29 @@ export function LiveVideoSelector({ snapshot, hidePip, autoOpenNonce }: {
   const openSystemSettings = (media: 'camera' | 'screen') => {
     void window.workbench?.voiceMediaPermissions?.({ action: 'open-system-settings', media }).catch(() => {})
   }
-  return <div className="hbs-live-video" ref={root} onKeyDown={event => {
+  const canShareAudio = videoSource && videoSource.kind !== 'camera'
+  const noTabAudio = videoSource?.kind === 'browser' && !videoStream?.getAudioTracks?.().some(track => track.readyState !== 'ended')
+  const audioEnabled = !!canShareAudio && snapshot.shareAudioEnabled
+  const audioHint = !canShareAudio ? text('共享屏幕、窗口或标签页后可开启伴音')
+    : audioEnabled ? text('关闭画面伴音')
+      : noTabAudio ? text('此标签页没有可共享的音轨')
+        : videoSource.kind === 'screen' && !snapshot.shareAudioWindowId
+          ? `${text('开启画面伴音')} · ${text('系统伴音（排除本应用）')}`
+          : text('开启画面伴音')
+  const sharedAudio = (
+    <button type="button" className="hbs-live-icon-btn hbs-live-share-audio-btn"
+      aria-label={text('画面伴音')} aria-pressed={audioEnabled} data-hbs-tooltip={audioHint}
+      disabled={!canShareAudio || busy || snapshot.closingByAssistant || (!audioEnabled && noTabAudio)
+        || snapshot.status === 'error' || snapshot.status === 'ended' || snapshot.status === 'connecting'}
+      onClick={() => void window.workbench.controlLiveIsland({ type: 'toggle-share-audio', callId })}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
+        strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="2" y="3" width="20" height="14" rx="2.5" />
+        <path d="M12 17v4M8 21h8M6 10h2l2-4 3 8 2-4h3" />
+      </svg>
+    </button>
+  )
+  const video = <div className="hbs-live-video" ref={root} onKeyDown={event => {
     if (event.key === 'Escape') {
       dismissRequest()
       setChoices(undefined)
@@ -255,17 +278,7 @@ export function LiveVideoSelector({ snapshot, hidePip, autoOpenNonce }: {
         </svg>
       </button>
     </div>
-    {videoSource && videoSource.kind !== 'camera' && callId && (
-      <button type="button" className="hbs-live-icon-btn" aria-label={text('画面伴音')} aria-pressed={snapshot.shareAudioEnabled}
-        disabled={busy || snapshot.closingByAssistant || (videoSource.kind === 'browser' && !videoStream?.getAudioTracks?.().length)}
-        data-hbs-tooltip={text(snapshot.shareAudioEnabled ? '关闭画面伴音' : '开启画面伴音')}
-        onClick={() => void window.workbench.controlLiveIsland({ type: 'toggle-share-audio', callId })}>
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
-          <path d="M4 9h4l5-4v14l-5-4H4z" />
-          <path d={snapshot.shareAudioEnabled ? 'M16 8q4 4 0 8M19 5q7 7 0 14' : 'm16 9 6 6m0-6-6 6'} />
-        </svg>
-      </button>
-    )}
+    {!renderControls && canShareAudio && sharedAudio}
     {videoSource && videoSource.kind !== 'screen' && !hidePip && <button type="button"
       className="hbs-live-icon-btn hbs-live-preview-btn" aria-pressed={preview}
       aria-label={text('画面预览')} data-hbs-tooltip={text(preview ? '隐藏画面预览' : '显示画面预览')}
@@ -278,7 +291,7 @@ export function LiveVideoSelector({ snapshot, hidePip, autoOpenNonce }: {
       <button type="button" onClick={() => executeSelectSource(null)}>{text('关闭画面')}</button>
       {videoSource?.kind === 'screen' && callId && (
         <ThemedSelect aria-label={text('画面伴音来源')} value={snapshot.shareAudioWindowId ?? ''} onChange={event => {
-          void window.workbench.controlLiveIsland({ type: 'set-share-audio', callId, enabled: true,
+          void window.workbench.controlLiveIsland({ type: 'set-share-audio', callId, enabled: snapshot.shareAudioEnabled,
             windowId: event.currentTarget.value || null })
         }}>
           <option value="">{text('系统伴音（排除本应用）')}</option>
@@ -298,7 +311,7 @@ export function LiveVideoSelector({ snapshot, hidePip, autoOpenNonce }: {
         {pendingConsent.osDenied
           ? text('检测到系统隐私权限可能已关闭，可先打开系统设置开启后再允许共享。')
           : pendingConsent.source.kind === 'camera' ? text('仅在当前通话期间传输画面，随时可点击按钮一键停止。')
-            : text('本次共享默认包含画面伴音，可随时关闭伴音或停止共享。')}
+            : text('默认只共享画面。需要分享声音时，请手动开启「画面伴音」。')}
       </div>
       <div className="hbs-live-video-consent__actions">
         <button type="button" className="hbs-live-video-consent__btn" data-primary="true" disabled={busy} onClick={() => approveConsent(false)}>
@@ -339,4 +352,5 @@ export function LiveVideoSelector({ snapshot, hidePip, autoOpenNonce }: {
       )}
     </div>}
   </div>
+  return renderControls ? renderControls(video, sharedAudio) : video
 }

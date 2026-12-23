@@ -68,7 +68,7 @@ export function useChannelCatalogView() {
 /** The allowlist controls eligibility. Visibility, routing and output preferences never rewrite it. */
 export function PrototypeApiModelSelection({
   models, explicit, enabled, changes, openRouting, modelProtocolRouting, onChange, onInspect, inspectDisabled, onVideoRoute, onModel3dRoute,
-  policy, onPolicyChange, projectDefaultIds, onUseDefaults, newModelIds, output, view,
+  policy, onPolicyChange, projectDefaultIds, onUseDefaults, hasRecommendations, newModelIds, output, view,
 }: {
   view: ReturnType<typeof useChannelCatalogView>
   changes?: ProviderModelCatalogSnapshot['changes']
@@ -77,6 +77,7 @@ export function PrototypeApiModelSelection({
   onPolicyChange: (policy: ProviderModelPolicy) => void
   projectDefaultIds: (rules: ProviderModelPolicy['autoInclude'], reset?: boolean) => string[]
   onUseDefaults: (rules: ProviderModelPolicy['autoInclude'], resetList: boolean) => void
+  hasRecommendations: boolean
   newModelIds?: readonly string[]
   output: ModelOutputSettings
   models: CatalogModel[]
@@ -329,7 +330,8 @@ export function PrototypeApiModelSelection({
   return <div className="prototype-api-models">
     <div className="prototype-api-models__head">
       <span className="prototype-api-models__summary">
-        <strong>{label(explicit ? 'manualList' : policy.selection?.preset === 'current' ? 'currentModels' : 'defaultList')}</strong>
+        <strong>{label(explicit ? 'manualList' : hasRecommendations && policy.selection?.preset === 'recommended'
+          ? 'recommendedList' : policy.selection?.preset === 'current' ? 'currentModels' : 'defaultList')}</strong>
         <span>{uiText('已显示 {{shown}} / {{total}}', { shown: shownCount, total: rows.length })}</span>
         <ChannelInfoTooltip label={uiText('模型显示说明')} content={<span>{label('selectionHint')}
           {changed && changes && <span className="hbs-directory-diff">
@@ -342,7 +344,8 @@ export function PrototypeApiModelSelection({
         {shownCount !== selected.size && <span className="prototype-api-models__counts">{t('prototype.directory.enabledCount', { shown: selected.size, total: rows.length })}</span>}
       </span>
       <div className="prototype-api-models__actions">
-        <ModelInclusionRules onFreeze={() => onChange([...enabled], true)} explicit={explicit} current={selected} rules={policy.autoInclude} project={projectDefaultIds} onApply={onUseDefaults} />
+        <ModelInclusionRules hasRecommendations={hasRecommendations} onFreeze={() => onChange([...enabled], true)} explicit={explicit}
+          current={selected} rules={policy.autoInclude} project={projectDefaultIds} onApply={onUseDefaults} />
         <button type="button" aria-label={label('clear')} disabled={!enabled.length && explicit}
           onClick={() => onChange([], true)}>{t('prototype.directory.clearCount', { count: enabled.length })}</button>
       </div>

@@ -199,7 +199,14 @@ describe('LiveVoiceSessionManager dual-layer delegation, queueing, and tool life
     expect(JSON.parse(sent[0]!)).toMatchObject({ authorization: { access_token: 'meta-test-key' },
       model: 'muse-realtime-voice-1.0', session: { delegation: { type: 'CLIENT' } } })
     const callId = started.callId!
-    manager.sendAudioChunk({ callId, pcmBase64: 'AAAAAA==', sampleRate: 24000 })
+    const audioLog = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      manager.sendAudioChunk({ callId, pcmBase64: 'AAAAAA==', sampleRate: 24000 })
+      expect(audioLog).toHaveBeenCalledWith('[LiveVoice] PCM audio', expect.objectContaining({
+        channel: 'meta_muse', codec: 'pcm16le', sampleRate: 24000, nominalKbps: 384, channels: 1,
+      }))
+      expect(JSON.stringify(audioLog.mock.calls)).not.toContain('AAAAAA==')
+    } finally { audioLog.mockRestore() }
     expect(JSON.parse(sent.at(-1)!)).toMatchObject({ type: 'input_audio_buffer.append', message: { audio: 'AAAAAA==' } })
     event('input_audio_buffer.speech_started')
     for (const delta of ['检查', '测试']) event('conversation.item.input_audio_transcription.delta', { delta })
@@ -478,7 +485,7 @@ describe('LiveVoiceSessionManager dual-layer delegation, queueing, and tool life
       else expect(messages[2]).toMatchObject({ type: 'response.create' })
       const system = JSON.stringify(messages[0])
       expect(system).toContain('你是青禾。')
-      expect(system).not.toContain('You are HongBaoShu')
+      expect(system).not.toContain('HongBaoShu (鸿宝书)')
       const count = messages.length
       expect(JSON.stringify(messages)).not.toContain('<recent_events>')
       ws.sockets[0].serverSendJson(provider === 'google'
@@ -520,6 +527,7 @@ describe('LiveVoiceSessionManager dual-layer delegation, queueing, and tool life
     const sock = wsHarness.sockets[0]!
 
     // Startup context seeded via clientContent with turnComplete: false
+    expect(JSON.stringify(sock.sent[0])).toContain('HongBaoShu (鸿宝书) is the host application')
     expect(sock.sent[1]).toEqual({
       clientContent: {
         turns: [{ role: 'user', parts: [{ text: '[SESSION_CONTEXT]\nUser: 正在设计数据库迁移脚本' }] }],
@@ -934,6 +942,9 @@ describe('LiveVoiceSessionManager dual-layer delegation, queueing, and tool life
     }
     expect(setupFrame.session.audio.input.transcription.language).toBe('zh')
     expect(setupFrame.session.audio.input.transcription.prompt).toContain('GPT Realtime 2.1')
+    expect(setupFrame.session.instructions).toContain('HongBaoShu (鸿宝书) is the host application')
+    expect(setupFrame.session.instructions).toContain('without introducing yourself')
+    expect(setupFrame.session.instructions).not.toContain('You are HongBaoShu')
     expect(setupFrame.session.instructions).toContain('默认使用中文')
     expect(setupFrame.session.instructions).toContain('Reddit')
     expect(setupFrame.session.instructions).toContain('GPT-4.1 mini')
