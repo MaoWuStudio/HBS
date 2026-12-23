@@ -69,6 +69,37 @@ describe('per-tool durable settlement progress', () => {
     (event): event is Extract<HarnessEvent, { type: 'tool_result' }> => event.type === 'tool_result',
   )
 
+  it.each(['success', 'failure', 'mixed', 'veto', 'steer'] as const)('gates deterministic receipts on durable settlement and stop hooks (%s)', async mode => {
+    const fake = modelFor(mode === 'mixed' ? ['draw', 'other'] : ['draw'])
+    const core = createHarnessCore({ model: fake.model, tools: [
+      makeTool('draw', () => mode === 'failure' ? { status: 'failed', content: [text('not drawn')] } : completed('drawn')),
+      makeTool('other', () => completed('other')),
+    ] })
+    const events: HarnessEvent[] = []
+    const receipt = vi.fn(() => 'Executed')
+    let steer = false
+    await collectEvents(core.runTurn({ ...input,
+      lifecycle: {
+        toolReceipt: receipt,
+        beforeStop: ({ lastAssistantText }) => {
+          if (lastAssistantText === 'Executed' && mode === 'steer') steer = true
+          return lastAssistantText === 'Executed' && mode === 'veto' ? [{ id: 'extra', role: 'user' as const, content: [text('check again')] }] : []
+        },
+      },
+      receiveSteering: () => {
+        if (!steer) return []
+        steer = false
+        return [{ id: 'new-request', message: [text('Continue.')] }]
+      },
+    }), events)
+    expect(fake.requests).toHaveLength(mode === 'success' ? 1 : 2)
+    expect(toolResults(events)).toHaveLength(mode === 'mixed' ? 2 : 1)
+    expect(receipt).toHaveBeenCalledTimes(['failure','mixed'].includes(mode) ? 0 : 1)
+    const session = await core.getSession(input.sessionId)
+    expect(session?.messages.at(-1)?.content).toEqual([text(mode === 'success' ? 'Executed' : 'Both results received.')])
+    expect(events.at(-1)?.type).toBe('turn_completed')
+  })
+
   it.each(['serial', 'parallel_safe'] as const)(
     'publishes a completed result while another %s call remains pending and samples only after both settle',
     async (concurrency) => {

@@ -736,6 +736,11 @@ pub struct ActStep {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Annotation {
+    pub font_size: Option<f64>,
+    pub background: Option<bool>,
+    pub color: Option<String>,
+    pub stroke_px: Option<u8>,
+    pub path: Option<Vec<[f64; 2]>>,
     pub point: Option<[f64; 2]>,
     pub region: Option<[f64; 4]>,
     pub target_ref: Option<String>,
@@ -746,13 +751,50 @@ pub struct Annotation {
 #[derive(Debug, Copy, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AnnotationStyle {
+    Highlight,
+    Text,
+    Ink,
     Arrow,
     Box,
     Circle,
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GuideOp {
+    Select,
+    Move,
+    Scale,
+    Copy,
+    Paste,
+    Delete,
+    Erase,
+    Undo,
+    Recolor,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GuideEdit {
+    pub op: GuideOp,
+    pub target: Option<String>,
+    pub path: Option<Vec<[f64; 2]>>,
+    pub delta: Option<[f64; 2]>,
+    pub scale: Option<f64>,
+    pub color: Option<String>,
+    pub width: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActRequest {
+    pub annotation_frame: Option<[u32; 2]>,
+    pub font_size: Option<f64>,
+    pub background: Option<bool>,
+    pub color: Option<String>,
+    pub edit: Option<GuideEdit>,
+    /// Host-managed gestures must never activate a background target or its popup.
+    #[serde(default, rename = "_foreground_only", skip_serializing_if = "is_false")]
+    pub foreground_only: bool,
     /// Physical click or primary key dwell, 0..=5000 ms (default 40).
     pub hold_ms: Option<u64>,
     /// Signed relative pointer motion, independent of image coordinates.
@@ -767,7 +809,6 @@ pub struct ActRequest {
     pub style: Option<AnnotationStyle>,
     pub label: Option<String>,
     pub region: Option<[f64; 4]>,
-    pub ttl_ms: Option<u64>,
     #[serde(default)]
     #[schemars(skip)]
     pub allow_protected_host_window: bool,
@@ -855,6 +896,8 @@ pub struct StepExecutionDetail {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionPostFeedback {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_scroll_percent: Option<f64>,
     /// Internal routing signal. Only the sidecar holding the original window
     /// can confirm that it is still safe to restore at turn end.
     #[serde(
@@ -898,7 +941,12 @@ pub struct ActResponse {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ConfigureOverlayRequest {
+    pub guide_target: Option<String>,
+    pub guide_revision: Option<u64>,
     pub control_epoch: Option<u64>,
+    /// Remove the previous owner's passive guides without touching the current input lease.
+    #[serde(default)]
+    pub clear_annotations: bool,
     /// A steering update supersedes remaining steps without breaking a key chord.
     pub yield_before_epoch: Option<u64>,
     /// Updated control overlay theme and shield configuration.

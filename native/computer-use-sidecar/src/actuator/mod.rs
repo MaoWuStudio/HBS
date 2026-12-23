@@ -452,6 +452,10 @@ pub fn execute_turn_ended(
     overlay: &mut OverlayBorder,
 ) -> TurnEndedResponse {
     let modifiers_released = turn_state.release_all_modifiers();
+    // Yielding input or finishing a reply releases the shield, not the user's guides.
+    if !matches!(req.reason.as_deref(), Some("turn_ended" | "pause")) {
+        overlay.clear_annotations();
+    }
     let overlay_hidden = overlay.hide();
     let foreground_restored =
         req.restore_foreground.unwrap_or(false) && turn_state.restore_foreground();
@@ -562,7 +566,7 @@ pub fn execute_act(
                 true,
             );
         };
-        return desktop::annotate(req, root_hwnd, origin, ring, overlay);
+        return desktop::annotate(req, root_hwnd, origin, ring, overlay, ct);
     }
     if !monitor {
         let (_host_pid, eff_pid) = resolve_window_pids(root_hwnd);
@@ -671,6 +675,18 @@ pub fn execute_act(
         .map(|p| p.hwnd)
         .collect();
 
+    if req.foreground_only
+        && (unsafe { hwnd_to_isize(GetForegroundWindow()) } != root_hwnd
+            || !baseline_popups.is_empty())
+    {
+        return single_error_response(
+            SidecarErrorCode::ErrStaleRef,
+            "The active window changed. Do not resume without a new observation.",
+            DeliveryState::NotDelivered,
+            RetrySafety::Unsafe,
+            true,
+        );
+    }
     let total_steps = steps.len();
     let speed_tier = if total_steps >= 3 {
         PointerSpeedTier::RapidCombo
@@ -932,6 +948,28 @@ pub fn execute_act(
         ct,
     );
 
+    if req.foreground_only
+        && req.action == Some(ActKind::Scroll)
+        && feedback.window_alive
+        && !feedback.title_changed
+        && popups.is_empty()
+        && unsafe { hwnd_to_isize(GetForegroundWindow()) } == root_hwnd
+    {
+        if let Ok((x, y)) = resolve_target_physical_point(
+            root_hwnd,
+            req.snapshot_id.as_deref(),
+            None,
+            None,
+            None,
+            req.point.or(Some([500.0, 500.0])),
+            ring,
+        ) {
+            if check_l3_point_occlusion(root_hwnd, x, y, false).is_ok() {
+                feedback.vertical_scroll_percent =
+                    crate::observer::uia::vertical_scroll_percent(x, y);
+            }
+        }
+    }
     let observe_start = Instant::now();
     let stable_structure = ui_events
         .as_deref()
@@ -2024,6 +2062,7 @@ fn settle_and_collect_feedback(
     if !window_exists(root_hwnd) {
         return (
             ActionPostFeedback {
+                vertical_scroll_percent: None,
                 foreground_pending: false,
                 window_alive: false,
                 window_title: None,
@@ -2043,6 +2082,7 @@ fn settle_and_collect_feedback(
         .collect();
     (
         ActionPostFeedback {
+            vertical_scroll_percent: None,
             foreground_pending: false,
             window_alive: true,
             window_title: Some(wrap_untrusted_ui_content(&cur_title)),

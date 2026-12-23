@@ -1810,6 +1810,18 @@ fn find_scroll_pattern_self_or_ancestor(el: &UIElement) -> Option<UIScrollPatter
     None
 }
 
+/// A motionless picture alone is not evidence of the end of a document.
+pub fn vertical_scroll_percent(x: i32, y: i32) -> Option<f64> {
+    let el = worker_uia_client()
+        .ok()?
+        .element_from_point(uiautomation::types::Point::new(x, y))
+        .ok()?;
+    let percent = find_scroll_pattern_self_or_ancestor(&el)?
+        .get_vertical_scroll_percent()
+        .ok()?;
+    (0.0..=100.0).contains(&percent).then_some(percent)
+}
+
 pub fn try_l1_scroll(el: &UIElement, dx: i32, dy: i32) -> UiaPatternOutcome {
     let Some(sp) = find_scroll_pattern_self_or_ancestor(el) else {
         return UiaPatternOutcome {

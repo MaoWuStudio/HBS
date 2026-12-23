@@ -593,6 +593,47 @@ describe('same-turn steering', () => {
     decodeHarnessSessionSnapshot(await toolCore.getSession('s'))
   })
 
+  it('folds late steering into the prepared tool continuation before committing the sample', async () => {
+    const pending: HarnessSteeringInput[] = []
+    const requests: HarnessModelRequest[] = []
+    const execute = vi.fn(() => completedResult('result'))
+    const prepare = vi.fn(() => {
+      if (requests.length === 1) {
+        for (const id of ['one', 'two']) pending.push({ id, message: [text('again')] })
+      }
+      return []
+    })
+    const core = createHarnessCore({
+      config: { toolLoop: { maxModelTurns: 2 } },
+      tools: [{ name: 'lookup', inputSchema: emptySchema, execute, isAvailable: ({ session }) => !session.messages.some(m => m.id === 'two') }],
+      model: {
+        async *stream(request) {
+          requests.push(request)
+          if (requests.length === 1) yield { type: 'tool_call', call: { id: 'first', name: 'lookup', arguments: {}, argumentsJson: '{}' } }
+          else yield { type: 'text_delta', delta: 'done' }
+          yield { type: 'done' }
+        },
+      },
+    })
+    const events = await collectEvents(core.runTurn({
+      sessionId: 'late', message: [text('initial')], receiveSteering: () => pending.splice(0),
+      lifecycle: {
+        beforeModelRequest: prepare,
+        finalizeModelRequest: ({ session }) => session.messages.at(-1)?.id === 'two'
+          ? [{ label: 'policy', content: [text('replan')] }] : [],
+      },
+    }))
+    expect(requests[1]?.messages.map(m => m.role)).toEqual(['user', 'assistant', 'tool', 'user', 'user'])
+    expect(requests[1]?.tools).toEqual([])
+    expect(requests[1]?.context[0]?.content).toEqual([text('replan')])
+    expect(prepare).toHaveBeenCalledTimes(2)
+    expect(execute).toHaveBeenCalledTimes(1)
+    expect(events.at(-1)?.type).toBe('turn_completed')
+    const receipts = events.filter(e => e.type === 'input_accepted')
+    expect(receipts.map(e => e.inputMessage.id)).toEqual(['one', 'two'])
+    expect(receipts[0]?.session.turns.at(-1)?.samplingCheckpoint?.messageIds.slice(-2)).toEqual(['one', 'two'])
+  })
+
   it('does not acknowledge failed durable steering commits or consume pending steering after abort', async () => {
     const storage = createInMemoryHarnessStorage()
     const observed: HarnessEvent[] = []
