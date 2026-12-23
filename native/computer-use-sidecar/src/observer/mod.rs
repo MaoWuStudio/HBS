@@ -402,8 +402,9 @@ pub fn execute_observe(
             Err(e) => return error_tool_result(SidecarErrorCode::ErrInternal, e),
         };
         let size = req._target_sizing.as_ref();
+        let painted = overlay.composite(0, rect, &frame);
         let (data, w, h) = match capture::encode_bgra_to_webp_base64(
-            &frame,
+            painted.as_ref().unwrap_or(&frame),
             frame.width.max(frame.height),
             size,
             90.0,
@@ -711,8 +712,9 @@ pub fn execute_observe(
                 Cow::Borrowed(bgra)
             };
 
+            let painted = overlay.composite(root_hwnd, canvas_rect, frame_to_encode.as_ref());
             match encode_bgra_to_webp_base64(
-                frame_to_encode.as_ref(),
+                painted.as_ref().unwrap_or(frame_to_encode.as_ref()),
                 default_tier.default_max_long_edge(),
                 req._target_sizing.as_ref(),
                 76.0,
@@ -1175,6 +1177,7 @@ pub fn capture_inline_semantic_observation(
 
 pub fn execute_inspect_visual(
     req: InspectVisualRequest,
+    overlay: &OverlayBorder,
     d3d_slot: &mut Option<SharedD3dDevice>,
     wgc_slot: &mut Option<PersistentWgcCapture>,
     ring: &mut SnapshotRingBuffer,
@@ -1342,11 +1345,18 @@ pub fn execute_inspect_visual(
         .and_then(|s| s.detail_hint.as_deref())
         .unwrap_or("high");
 
-    let (b64, out_w, out_h) =
-        match encode_bgra_to_webp_base64(&sub_frame, 1600, req._target_sizing.as_ref(), 84.0) {
-            Ok(res) => res,
-            Err(e) => return error_tool_result(SidecarErrorCode::ErrInternal, e),
-        };
+    let (b64, out_w, out_h) = match encode_bgra_to_webp_base64(
+        overlay
+            .composite(root_hwnd, crop_abs, &sub_frame)
+            .as_ref()
+            .unwrap_or(&sub_frame),
+        1600,
+        req._target_sizing.as_ref(),
+        84.0,
+    ) {
+        Ok(res) => res,
+        Err(e) => return error_tool_result(SidecarErrorCode::ErrInternal, e),
+    };
 
     let crop_id = ring.allocate_crop_id();
     ring.insert_crop(CachedCropAnchor {

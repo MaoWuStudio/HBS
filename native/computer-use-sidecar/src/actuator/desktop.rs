@@ -72,8 +72,158 @@ pub(super) fn annotate(
     origin: RectPx,
     ring: &SnapshotRingBuffer,
     overlay: &mut OverlayBorder,
+    ct: &CancellationToken,
 ) -> ActResponse {
+    let current = || {
+        !ct.is_cancelled()
+            && current_epoch(req.control_epoch)
+            && !raw_input::escape()
+            && !raw_input::superseded()
+    };
+    let factor = match req.annotation_frame {
+        None => 1.,
+        Some([w, h]) if w > 0 && h > 0 => {
+            let area = if let Some(crop) = &req.crop_id {
+                match ring.get_crop(crop).filter(|c| c.root_hwnd == root) {
+                    Some(c) => c.crop_rect_abs,
+                    None => return error(SidecarErrorCode::ErrStaleRef),
+                }
+            } else if let Some(id) = &req.snapshot_id {
+                match ring
+                    .get_snapshot(id)
+                    .filter(|s| s.root_hwnd == root && s.window_id == req.window_id)
+                {
+                    Some(s) => s.canvas_rect,
+                    None => return error(SidecarErrorCode::ErrStaleRef),
+                }
+            } else {
+                origin
+            };
+            f64::from(area.width()) / f64::from(w)
+        }
+        _ => return error(SidecarErrorCode::ErrInvalidArgs),
+    };
+    if let Some(edit) = &req.edit {
+        if req.annotations.is_some()
+            || req.point.is_some()
+            || req.region.is_some()
+            || req.target_ref.is_some()
+            || req.label.is_some()
+        {
+            return error(SidecarErrorCode::ErrInvalidArgs);
+        }
+        let path = edit
+            .path
+            .iter()
+            .flatten()
+            .map(|&p| point(req, ring, root, origin, None, Some(p)))
+            .collect::<Result<Vec<_>, _>>();
+        let (Ok(path), Ok(tint)) = (path, parse_color(edit.color.as_deref())) else {
+            return error(SidecarErrorCode::ErrInvalidArgs);
+        };
+        if !overlay.edit_guides(root, origin, edit, path, factor, tint, current) {
+            return error(if current() {
+                SidecarErrorCode::ErrInvalidArgs
+            } else {
+                SidecarErrorCode::ErrCancelled
+            });
+        }
+        return success(1, false);
+    }
+    let mut entries = match prepare_annotations(req, root, origin, ring) {
+        Ok(entries) => entries,
+        Err(code) => return error(code),
+    };
+    for mark in &mut entries {
+        if let Some(size) = mark.font {
+            let px = size * factor as f32;
+            if !px.is_finite() || px < 1. || px > origin.height() as f32 {
+                return error(SidecarErrorCode::ErrInvalidArgs);
+            }
+            mark.font = Some(px);
+        }
+        if let Some(w) = mark.stroke_px {
+            let weight = (f64::from(w) * factor).round().max(1.) as u16;
+            mark.stroke_px = Some(weight);
+            if factor != 1. && matches!(mark.style, AnnotationStyle::Arrow) && mark.path.len() >= 5
+            {
+                mark.path.truncate(mark.path.len() - 3);
+                if let Err(code) = append_arrowhead(&mut mark.path, weight) {
+                    return error(code);
+                }
+                for &(x, y) in &mark.path {
+                    mark.target = mark.target.union(RectPx {
+                        left: x,
+                        top: y,
+                        right: x + 1,
+                        bottom: y + 1,
+                    });
+                }
+            }
+        }
+    }
+    let count = entries.len();
+    if !overlay.annotate(root, origin, entries, current) {
+        return error(if current() {
+            SidecarErrorCode::ErrInternal
+        } else {
+            SidecarErrorCode::ErrCancelled
+        });
+    }
+    success(count, false)
+}
+
+// Build the head in physical pixels so non-square screens preserve the shaft direction.
+fn append_arrowhead(path: &mut Vec<(i32, i32)>, stroke: u16) -> Result<(), SidecarErrorCode> {
+    path.dedup();
+    let [.., (x, y), (tx, ty)] = *path.as_slice() else {
+        return Err(SidecarErrorCode::ErrInvalidArgs);
+    };
+    let (dx, dy) = ((x - tx) as f64, (y - ty) as f64);
+    let len = dx.hypot(dy);
+    let scale = (3.0 * f64::from(stroke)).max(12.0).min(len * 0.75) / len;
+    let wing = |k: f64| {
+        (
+            tx + ((dx - k * dy) * scale).round() as i32,
+            ty + ((dy + k * dx) * scale).round() as i32,
+        )
+    };
+    path.extend([wing(-0.5), (tx, ty), wing(0.5)]);
+    Ok(())
+}
+
+fn parse_color(color: Option<&str>) -> Result<Option<([f32; 3], f32)>, SidecarErrorCode> {
+    let Some(value) = color else { return Ok(None) };
+    let Some(s) = value
+        .strip_prefix('#')
+        .filter(|v| matches!(v.len(), 6 | 8) && v.bytes().all(|b| b.is_ascii_hexdigit()))
+    else {
+        return Err(SidecarErrorCode::ErrInvalidArgs);
+    };
+    let rgb = u32::from_str_radix(&s[..6], 16).map_err(|_| SidecarErrorCode::ErrInvalidArgs)?;
+    let alpha = if s.len() == 8 {
+        u8::from_str_radix(&s[6..], 16).map_err(|_| SidecarErrorCode::ErrInvalidArgs)? as f32 / 255.
+    } else {
+        1.
+    };
+    Ok(Some((
+        [(rgb >> 16), (rgb >> 8) & 255, rgb & 255].map(|n| n as f32 / 255.),
+        alpha,
+    )))
+}
+
+fn prepare_annotations(
+    req: &ActRequest,
+    root: isize,
+    origin: RectPx,
+    ring: &SnapshotRingBuffer,
+) -> Result<Vec<crate::win32::overlay::Drawing>, SidecarErrorCode> {
     let single = Annotation {
+        font_size: req.font_size,
+        background: req.background,
+        color: req.color.clone(),
+        stroke_px: None,
+        path: None,
         point: req.point,
         region: req.region,
         target_ref: req.target_ref.clone(),
@@ -86,34 +236,75 @@ pub(super) fn annotate(
         .as_deref()
         .unwrap_or(std::slice::from_ref(&single));
     if marks.is_empty() || req.batch.is_some() {
-        return error(SidecarErrorCode::ErrInvalidArgs);
+        return Err(SidecarErrorCode::ErrInvalidArgs);
     }
     let mut entries = vec![];
     for item in marks {
         let resolve = |p| point(req, ring, root, origin, item.crop_id.as_deref(), Some(p));
-        let rect = if let Some(reference) = &item.target_ref {
+        let style = item.style.or(req.style).unwrap_or(AnnotationStyle::Arrow);
+        let tint = parse_color(item.color.as_deref().or(req.color.as_deref()))?;
+        let color = tint.map(|(c, _)| c);
+        let alpha = tint.map_or(1., |(_, a)| a);
+        if item.stroke_px == Some(0)
+            || matches!(style, AnnotationStyle::Text)
+                && item.label.as_deref().is_none_or(|s| s.trim().is_empty())
+            || matches!(style, AnnotationStyle::Ink) && item.path.is_none()
+        {
+            return Err(SidecarErrorCode::ErrInvalidArgs);
+        }
+        let mut path = Vec::new();
+        let rect = if let Some(points) = &item.path {
+            let arrow = matches!(style, AnnotationStyle::Arrow);
+            if points.len() < 2
+                || !(arrow || matches!(style, AnnotationStyle::Ink | AnnotationStyle::Highlight))
+                || item.region.is_some()
+                || item.target_ref.is_some()
+            {
+                return Err(SidecarErrorCode::ErrInvalidArgs);
+            }
+            // Some clients repeat the tail as point. Validate it, but let the path set the tip.
+            if let Some(p) = item.point {
+                if !arrow {
+                    return Err(SidecarErrorCode::ErrInvalidArgs);
+                }
+                resolve(p)?;
+            }
+            path = points
+                .iter()
+                .copied()
+                .map(resolve)
+                .collect::<Result<_, _>>()?;
+            if arrow {
+                append_arrowhead(&mut path, u16::from(item.stroke_px.unwrap_or(4)))?;
+            }
+            let mut bounds: Option<RectPx> = None;
+            for &(x, y) in &path {
+                let dot = RectPx {
+                    left: x,
+                    top: y,
+                    right: x + 1,
+                    bottom: y + 1,
+                };
+                bounds = Some(bounds.map_or(dot, |r| r.union(dot)));
+            }
+            let Some(bounds) = bounds else {
+                return Err(SidecarErrorCode::ErrInvalidArgs);
+            };
+            bounds
+        } else if let Some(reference) = &item.target_ref {
             let Some((_, anchor)) =
                 ring.resolve_element_ref(reference, req.snapshot_id.as_deref(), root)
             else {
-                return error(SidecarErrorCode::ErrStaleRef);
+                return Err(SidecarErrorCode::ErrStaleRef);
             };
             if anchor.live_uia.is_some() {
-                match refresh_anchor(anchor, false) {
-                    Ok((_, rect)) => rect,
-                    Err(code) => return error(code),
-                }
+                refresh_anchor(anchor, false)?.1
             } else {
                 anchor.bounds_abs
             }
         } else if let Some([x1, y1, x2, y2]) = item.region {
-            let (left, top) = match resolve([x1, y1]) {
-                Ok(v) => v,
-                Err(code) => return error(code),
-            };
-            let (right, bottom) = match resolve([x2, y2]) {
-                Ok(v) => v,
-                Err(code) => return error(code),
-            };
+            let (left, top) = resolve([x1, y1])?;
+            let (right, bottom) = resolve([x2, y2])?;
             RectPx {
                 left,
                 top,
@@ -121,10 +312,7 @@ pub(super) fn annotate(
                 bottom,
             }
         } else if let Some(p) = item.point {
-            let (x, y) = match resolve(p) {
-                Ok(v) => v,
-                Err(code) => return error(code),
-            };
+            let (x, y) = resolve(p)?;
             RectPx {
                 left: x - 10,
                 top: y - 10,
@@ -132,21 +320,30 @@ pub(super) fn annotate(
                 bottom: y + 10,
             }
         } else {
-            return error(SidecarErrorCode::ErrInvalidArgs);
+            return Err(SidecarErrorCode::ErrInvalidArgs);
         };
         if rect.is_empty() {
-            return error(SidecarErrorCode::ErrInvalidArgs);
+            return Err(SidecarErrorCode::ErrInvalidArgs);
         }
-        entries.push((
-            rect,
-            item.style.or(req.style).unwrap_or(AnnotationStyle::Arrow),
-            item.label.clone(),
-        ));
+        entries.push(crate::win32::overlay::Drawing {
+            rendered: None,
+            target: rect,
+            style,
+            label: item.label.clone(),
+            color,
+            path,
+            stroke_px: item.stroke_px.map(u16::from).or((matches!(
+                style,
+                AnnotationStyle::Highlight
+            ) && item.path.is_some())
+            .then_some(20)),
+            font: item.font_size.or(req.font_size).map(|v| v as f32),
+            background: item.background.or(req.background).unwrap_or(true),
+            alpha,
+            erasers: vec![],
+        });
     }
-    if !overlay.annotate(root, origin, entries, req.ttl_ms.unwrap_or(8000)) {
-        return error(SidecarErrorCode::ErrInternal);
-    }
-    success(marks.len(), false)
+    Ok(entries)
 }
 
 fn protected(host: bool, secure: bool, elevated: bool) -> Result<(), SidecarErrorCode> {
@@ -496,6 +693,92 @@ pub(super) fn execute(
     }
     overlay.hide();
     success(steps.len(), true)
+}
+
+#[test]
+fn annotation_arrow_path_keeps_the_box_and_points_to_the_last_vertex() {
+    let req: ActRequest = serde_json::from_value(serde_json::json!({
+        "window_id": "monitor:primary", "control_epoch": 1, "action": "annotate",
+        "annotations": [
+            {"style":"box", "region":[373,59,619,96], "color":"#FF3B30", "stroke_px":5},
+            {"style":"arrow", "point":[670,140], "path":[[670,140],[619,85]],
+                "color":"#FF3B30", "stroke_px":5, "label":"搜索框"}
+        ]
+    }))
+    .unwrap();
+    let origin = RectPx {
+        left: -3840,
+        top: 0,
+        right: 0,
+        bottom: 2160,
+    };
+    let drawings = prepare_annotations(&req, 0, origin, &SnapshotRingBuffer::new()).unwrap();
+    assert_eq!(drawings.len(), 2);
+    let arrow = &drawings[1];
+    let tip = origin.denormalize_point(619.0, 85.0);
+    assert_eq!(tip.0, drawings[0].target.right);
+    assert_eq!(arrow.label.as_deref(), Some("搜索框"));
+    assert_eq!(arrow.stroke_px, Some(5));
+    assert_eq!(arrow.path[0], origin.denormalize_point(670.0, 140.0));
+    assert_eq!(arrow.path[1], tip);
+    assert_eq!(arrow.path[3], tip);
+    for (x, y) in [arrow.path[2], arrow.path[4]] {
+        assert!(x > tip.0 && y >= tip.1);
+        assert!((arrow.target.left..arrow.target.right).contains(&x));
+        assert!((arrow.target.top..arrow.target.bottom).contains(&y));
+    }
+}
+
+#[test]
+fn annotation_arrow_path_follows_the_last_segment_and_preserves_legacy_styles() {
+    let origin = RectPx {
+        left: 0,
+        top: 0,
+        right: 1001,
+        bottom: 1001,
+    };
+    let prepare = |mark: serde_json::Value| {
+        let req = serde_json::from_value(serde_json::json!({
+            "window_id": "monitor:primary", "action": "annotate", "control_epoch": 1,
+            "annotations": [mark]
+        }))
+        .unwrap();
+        prepare_annotations(&req, 0, origin, &SnapshotRingBuffer::new())
+    };
+    let arrow =
+        prepare(serde_json::json!({"style":"arrow", "path":[[10,20],[50,20],[50,80],[50,80]]}))
+            .unwrap();
+    assert_eq!(
+        arrow[0].path,
+        [(10, 20), (50, 20), (50, 80), (44, 68), (50, 80), (56, 68)]
+    );
+    let marker = prepare(
+        serde_json::json!({"style":"highlight","path":[[10,20],[50,20]],"color":"#FF001080"}),
+    )
+    .unwrap();
+    assert_eq!(marker[0].alpha, 128. / 255.);
+    assert_eq!(marker[0].stroke_px, Some(20));
+    assert!(
+        prepare(
+            serde_json::json!({"style":"text","label":"hi","point":[20,20],"color":"#00z00000"})
+        )
+        .is_err()
+    );
+    let single = prepare(serde_json::json!({"style":"arrow","point":[10,20]})).unwrap();
+    assert!(single[0].path.is_empty());
+    let ink = prepare(serde_json::json!({"style":"ink","path":[[10,20],[50,80]]})).unwrap();
+    assert_eq!(ink[0].path, [(10, 20), (50, 80)]);
+    for bad in [
+        serde_json::json!({"style":"arrow","path":[[10,20],[10,20]]}),
+        serde_json::json!({"style":"arrow","path":[[10,20],[1001,20]]}),
+        serde_json::json!({"style":"box","path":[[10,20],[50,80]]}),
+        serde_json::json!({"style":"ink","point":[10,20],"path":[[10,20],[50,80]]}),
+    ] {
+        assert!(matches!(
+            prepare(bad),
+            Err(SidecarErrorCode::ErrInvalidArgs)
+        ));
+    }
 }
 
 #[test]
