@@ -283,6 +283,10 @@ fn glyphs(text: &str) -> PillGlyphMask {
 }
 
 mod annotations;
+pub(crate) use annotations::Drawing;
+mod guide_edit;
+mod guide_feedback;
+mod guide_text;
 
 struct CachedDibSurface {
     mem_dc: HDC,
@@ -1258,6 +1262,8 @@ impl Drop for ScopedPassThroughGuard {
 
 pub struct OverlayBorder {
     marks: Vec<annotations::Mark>,
+    guides: Vec<guide_edit::Layer>,
+    guide_revision: u64,
     hw_available: bool,
     config: OverlayConfigWire,
     user_wait: bool,
@@ -1305,6 +1311,8 @@ impl OverlayBorder {
 
         Self {
             marks: Vec::new(),
+            guides: Vec::new(),
+            guide_revision: 0,
             hw_available,
             config: OverlayConfigWire::default(),
             user_wait: false,
@@ -1328,9 +1336,11 @@ impl OverlayBorder {
 
     pub fn clear_annotations(&mut self) {
         self.marks.clear();
+        self.guides.clear();
+        self.guide_revision += 1;
     }
     pub fn needs_tick(&self) -> bool {
-        self.is_active() || !self.marks.is_empty()
+        self.is_active() || !self.marks.is_empty() || !self.guides.is_empty()
     }
     pub fn is_active(&self) -> bool {
         self.border_visible && self.target_hwnd != 0
@@ -1602,7 +1612,13 @@ impl OverlayBorder {
     /// - Detects physical `Esc` press to unfreeze target window input immediately between tool calls.
     /// - Advances breathing micro-glow, circulating perimeter shimmer, Z-order, and hint capsule fade.
     pub fn tick(&mut self) {
-        self.marks.retain_mut(annotations::Mark::tick);
+        // A double Escape also dismisses passive guides after the input lease has ended.
+        if (!self.marks.is_empty() || !self.guides.is_empty()) && crate::win32::raw_input::escape()
+        {
+            self.clear_annotations();
+        } else {
+            self.tick_guides();
+        }
         if !self.is_active() {
             return;
         }

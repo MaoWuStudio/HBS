@@ -7,6 +7,11 @@ use crate::timing::{Phase, measure};
 use crate::win32::{monitor, raw_input};
 
 pub fn eligible(req: &ActRequest, ring: &SnapshotRingBuffer) -> bool {
+    // The foreground gesture controller verifies progress locally. An ordinary
+    // visual act still returns its screenshot even if semantic feedback is off.
+    if req.foreground_only {
+        return false;
+    }
     if matches!(
         req.action,
         Some(ActKind::Annotate | ActKind::ClearAnnotations)
@@ -31,6 +36,7 @@ pub fn capture(
     d3d: &mut Option<SharedD3dDevice>,
     pool: &mut Option<PersistentWgcCapture>,
     ct: &CancellationToken,
+    overlay: &OverlayBorder,
 ) -> Option<PostFrame> {
     if !current_epoch(req.control_epoch) || is_secure_desktop_active() {
         return None;
@@ -108,6 +114,7 @@ pub fn capture(
         bounds,
         baseline,
         frame,
+        overlay,
     )
 }
 
@@ -193,6 +200,16 @@ fn settle(
 }
 
 #[test]
+fn local_gestures_do_not_capture_intermediate_post_frames() {
+    let req: ActRequest = serde_json::from_value(serde_json::json!({
+        "window_id": "hwnd:0x17", "action": "scroll", "_foreground_only": true
+    }))
+    .unwrap();
+    assert!(req.foreground_only);
+    assert!(!eligible(&req, &SnapshotRingBuffer::new()));
+}
+
+#[test]
 fn targets_are_typed_and_settle_is_independent_of_pre_wait() {
     assert_ne!(CaptureTarget::Monitor(1), CaptureTarget::Window(1));
     assert_ne!(CaptureTarget::Monitor(1), CaptureTarget::Monitor(2));
@@ -216,10 +233,14 @@ fn encode(
     bounds: RectPx,
     baseline: raw_input::Baseline,
     frame: BgraFrame,
+    overlay: &OverlayBorder,
 ) -> Option<PostFrame> {
     let sizing = req._target_sizing.as_ref();
     let (data, w, h) = encode_bgra_to_webp_base64(
-        &frame,
+        overlay
+            .composite(root, bounds, &frame)
+            .as_ref()
+            .unwrap_or(&frame),
         VisionTier::Medium.default_max_long_edge(),
         sizing,
         76.0,
@@ -303,6 +324,7 @@ fn monitor_and_blackbox_return_one_sized_frame_and_a_fresh_anchor() {
             bounds,
             Default::default(),
             frame,
+            &OverlayBorder::new(),
         )
         .unwrap();
         assert_eq!(post.size, [64, 48]);

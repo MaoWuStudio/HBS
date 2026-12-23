@@ -762,6 +762,11 @@ export interface HarnessTurnInput {
       messageTimeline: NonNullable<HarnessModelRequest['messageTimeline']>
     }>) => readonly HarnessExternalContext[]
     beforeModelRequest?: (boundary: Readonly<HarnessSteeringBoundary> & { readonly requestId: string }) => readonly HarnessExternalContext[] | Promise<readonly HarnessExternalContext[]>
+    /** Synchronous policy context derived from the final input, including late steering. */
+    finalizeModelRequest?: (boundary: Readonly<HarnessSteeringBoundary> & { readonly requestId: string }) => readonly HarnessExternalContext[]
+    /** Optional Host receipt after a single synchronous call has durably succeeded.
+     * Return undefined to keep sampling. Stop hooks and pending input take priority. */
+    toolReceipt?: (boundary: Readonly<HarnessSteeringBoundary> & { readonly call: Readonly<HarnessToolCall> }) => string | undefined
     beforeStop?: (boundary: Readonly<HarnessSteeringBoundary> & { readonly lastAssistantText: string; readonly stopHookActive: boolean }) => readonly HarnessExternalContext[] | Promise<readonly HarnessExternalContext[]>
   }>
   readonly subscribeSteering?: (sessionId: string, listener: () => void) => () => void

@@ -7,13 +7,15 @@
     "required": ["window_id"],
     "properties": {
       "window_id": { "type": "string", "description": "Window handle from window_manage." },
+      "wait_for": { "type": "string", "enum": ["stable", "appears", "disappears"], "description": "With positive wait_ms, poll locally for stable content or a query match appearing/disappearing. Returns the final observation only. Check wait_result; stability alone does not prove success." },
       "wait_ms": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Optional delay before one fresh read of a loading window. Defaults to 0. No input is sent." },
-      "mode": { "type": "string", "enum": ["skeleton", "diff", "full"], "description": "Default \"skeleton\"; pass \"full\" (especially with root_ref) to expand all child controls/options; \"diff\" requires since_snapshot_id." },
+      "mode": { "type": "string", "enum": ["skeleton", "diff", "full"], "description": "Default skeleton, or automatic diff for a delayed recheck of the same window. Use full to expand a subtree, skeleton for a fresh list. Explicit diff requires since_snapshot_id." },
       "since_snapshot_id": { "type": "string" },
       "root_ref": { "type": "string", "description": "Container ref (e.g. a [document], [list], or {folded=+N:use_root_ref} ref) to expand its subtree." },
       "query": { "type": "string", "description": "Filter individual controls by name, value, automation_id, or role (e.g. button, link, checkbox, radio, list_item, edit, combobox). Never pass a window/page title here (use root_ref to scope to a container)." },
       "surface": { "type": "string", "enum": ["main", "popup"] },
       "skip_ocr": { "type": "boolean", "description": "Skip text recognition when only visual feedback is needed." },
+      "inspect": { "type": "boolean", "description": "One fresh high-detail image of the authorized target for small text. Use its snapshot_id and reported coordinate_space for points. Ordinary observation resumes automatically." },
       "force_vision": { "type": "boolean", "description": "Last-resort full-window screenshot. Leave false/omitted first; when a specific control/option lacks UIA label or state, call inspect_visual on its target_ref or region instead." },
       "title": { "type": "string", "description": "Short step label shown live in the UI; rely on this instead of chat commentary." }
     }

@@ -1530,13 +1530,16 @@ export class HarnessCoreRuntime implements HarnessCore {
         let pendingEvent: PendingToolEvent | undefined
         while ((pendingEvent = pendingTools.shift())) yield await commitToolEvent(pendingEvent)
         for (const checkpoint of requestedCompactions.splice(0)) yield Object.freeze({ ...base(), type: 'context_compacted' as const, checkpoint })
-        const steering = steeringBoundaryOpen ? await receiveSteering() : []
-        if (steering.length) {
+        const collectSteering = async () => {
+          const steering = await receiveSteering()
+          if (!steering.length) return false
           stopHookActive = false
           session = await persist(() => appendDuringSampling(steering))
           pendingInputReceipts.push(...steering)
+          return true
         }
-        const availableTools = await resolveAvailableTools()
+        if (steeringBoundaryOpen) await collectSteering()
+        let availableTools = await resolveAvailableTools()
         // The provider can see a fork's parent declarations. Its execution lease below is always child-owned.
         definitions = input.forkToolDeclarations ?? toolDefinitions(availableTools)
         requiresNoToolAssistantOutcome = definitions.length === 0
@@ -1562,6 +1565,35 @@ export class HarnessCoreRuntime implements HarnessCore {
           })
         }
 
+        // Only reconsider an empty, ordinary continuation. Never consume a steer
+        // for an opener, a retry, or a successor already owned by the provider.
+        const nextModelTurn = toolLoop.snapshot().modelTurns + 1
+        const requestIdFor = (attempt: number) => `${turn!.id}:request:${nextModelTurn}:${attempt}`
+        const checkLateInput = nextModelTurn > 1 && input.receiveSteering && steeringBoundaryOpen
+          && !pendingSteering.size && !pendingInputReceipts.length && !pendingRecoveryInstruction
+          && !retainedFilterPrefix && (this.config.toolLoop.maxModelTurns === null || nextModelTurn <= this.config.toolLoop.maxModelTurns)
+        const prepareExtensions = async (requestId: string) => {
+          const extra = await input.lifecycle?.beforeModelRequest?.({ sessionId: session!.id, turnId: turn!.id, session: session!, signal, requestId })
+          throwIfAborted(signal)
+          if (extra?.length) context = Object.freeze([...context, ...normalizeContext(extra)])
+        }
+        if (checkLateInput) {
+          await prepareExtensions(requestIdFor(1))
+          if (await collectSteering()) {
+            // Rebuild the tool surface and budget with the new input before
+            // taking the lease. Do not repeat hooks or compact twice.
+            availableTools = await resolveAvailableTools()
+            definitions = input.forkToolDeclarations ?? toolDefinitions(availableTools)
+            requiresNoToolAssistantOutcome = definitions.length === 0
+            if (!compaction.checkpoint) {
+              const updated = await persist(() => this.compactIfNeeded(
+                session!, input, context, definitions, signal, 'automatic', undefined, projectedHistory, measuredInput,
+              ))
+              session = updated.session
+              if (updated.checkpoint) yield Object.freeze({ ...base(), type: 'context_compacted' as const, checkpoint: updated.checkpoint })
+            }
+          }
+        }
         const recoveryInstruction = pendingRecoveryInstruction
         let requestSession = session
         const prepareModelRequest = (): ModelRequestWithoutSignal => {
@@ -1609,7 +1641,6 @@ export class HarnessCoreRuntime implements HarnessCore {
               ? {} : { maxOutputTokens: input.maxOutputTokens }),
           }
         }
-        let request = prepareModelRequest()
         const lease = toolLoop.beginModelTurn(availableTools.map((tool) => tool.name))
 
         let modelResult: ModelTurnResult | undefined
@@ -1618,7 +1649,6 @@ export class HarnessCoreRuntime implements HarnessCore {
         let unreachableStartedAt: number | undefined
         let unreachableRetries = 0
         modelRequestLoop: while (this.config.retry.maxAttempts === null || retryAttempt <= this.config.retry.maxAttempts) {
-          if (modelAttempt > 0) request = prepareModelRequest()
           const presentedSettlementRevision = settlementRevision
           pendingTools.snapshotPendingCalls()
           modelAttempt += 1
@@ -1638,14 +1668,11 @@ export class HarnessCoreRuntime implements HarnessCore {
           let nextAction: ModelTurnResult['nextAction']
           let discardUnfinishedToolDrafts = false
           let incompleteOutcome: Readonly<HarnessIncompleteOutcome> | undefined
-          const requestId = `${turn.id}:request:${lease.modelTurn}:${modelAttempt}`
-          const extensionContext = await input.lifecycle?.beforeModelRequest?.({ sessionId: session.id, turnId: turn.id, session, signal, requestId })
-          throwIfAborted(signal)
-          if (extensionContext?.length) {
-            context = Object.freeze([...context, ...normalizeContext(extensionContext)])
-            request = prepareModelRequest()
-          }
-          request = { ...request, requestId }
+          const requestId = requestIdFor(modelAttempt)
+          if (!checkLateInput || modelAttempt > 1) await prepareExtensions(requestId)
+          const finalContext = input.lifecycle?.finalizeModelRequest?.({ sessionId: session.id, turnId: turn.id, session, signal, requestId })
+          if (finalContext?.length) context = Object.freeze([...context, ...normalizeContext(finalContext)])
+          const request: ModelRequestWithoutSignal = { ...prepareModelRequest(), requestId }
           session = await persist(() => this.saveRevision(session!, {
             turns: replaceTurn(session!.turns, turn!.id, (current) => Object.freeze({
               ...current,
@@ -2205,7 +2232,6 @@ export class HarnessCoreRuntime implements HarnessCore {
                 checkpoint: overflowCompaction.checkpoint,
               })
               retryAttempt = 1
-              request = prepareModelRequest()
               continue modelRequestLoop
             }
             const allowUnclassified = this.config.retry.allowUnclassified
@@ -2470,6 +2496,50 @@ export class HarnessCoreRuntime implements HarnessCore {
           session = await persist(() => appendDuringSampling(messages))
           pendingInputReceipts.push(...messages)
           for (const message of messages) uncommittedSteering.delete(message.id)
+        }
+        // A host may acknowledge a fully settled one-step task without another
+        // provider sample. Never accept a delta, an async/nested result or a
+        // failed/unknown delivery. The ordinary stop hook can still veto it.
+        const only = modelResult.toolCalls[0]
+        if (input.lifecycle?.toolReceipt && lease.modelTurn === 1 && modelAttempt === 1
+          && only && !only.async && modelResult.toolCalls.length === 1 && !input.finalOutput
+          && !needsContinuation && !modelResult.providerActivities.length && !modelResult.providerContinuation
+          && !pendingTools.pendingIds.length && !pendingTools.hasReady && !pendingSteering.size
+          && !acceptedSteering.length && !modelResult.steeringInputs?.length
+          && session.messages.at(-2)?.id === assistant.id) {
+          const settled = session.messages.at(-1)
+          if (settled?.toolResult?.callId === only.id && settled.toolResult.toolName === only.name
+            && settled.toolResult.status === 'completed' && !settled.toolResult.isError
+            && settled.metadata?.handlerStarted === true && !await collectSteering()) {
+            const receipt = input.lifecycle.toolReceipt({ sessionId: session.id, turnId: turn.id, session, signal, call: only })
+            if (receipt?.trim()) {
+              const extra = normalizeContext(await input.lifecycle.beforeStop?.({
+                sessionId: session.id, turnId: turn.id, session, signal, lastAssistantText: receipt, stopHookActive,
+              }) ?? [])
+              throwIfAborted(signal)
+              if (extra.length) {
+                context = Object.freeze([...context, ...extra])
+                stopHookActive = true
+                continue
+              }
+              if (await collectSteering()) continue
+              throwIfAborted(signal)
+              const metadata = resolveTerminalAssistantMetadata()
+              const reserved = reserveAssistantMessageId(true)
+              const part = Object.freeze({ type: 'text' as const, text: receipt })
+              session = await persist(() => this.appendTurnMessages(session!, turn!.id, [
+                Object.freeze({ id: reserved.id, role: 'assistant' as const, createdAt: this.services.now(),
+                  content: Object.freeze([part]), assistantParts: Object.freeze([part]),
+                  ...(metadata === undefined ? {} : { metadata }) }),
+              ]))
+              reserved.commit()
+              session = await persist(() => this.terminalizeTurn(session!, turn!.id, 'completed', undefined, undefined, projectTerminalSession))
+              terminal = true
+              releaseAdmission()
+              yield Object.freeze({ ...base(), type: 'turn_completed' as const, session })
+              return
+            }
+          }
         }
         // An uncertain effect remains an uncertain tool result. Give the model
         // the evidence without replaying the call or ending unrelated work.
