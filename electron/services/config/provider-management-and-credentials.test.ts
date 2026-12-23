@@ -29,7 +29,8 @@ vi.mock('../browser/browser-credential-source', () => ({
 }))
 
 import type { SettingsExecutionContext } from './app-settings-service'
-import { ConfigStorePersistenceError, getProviderApiKeyEntries, loadConfig, loadModalitySettings } from './config-store'
+import { ConfigStorePersistenceError, getProviderApiKeyEntries, loadConfig, loadModalitySettings, saveConfigOrThrow } from './config-store'
+import { supplementCatalog } from '../providers/catalog/catalog-recommendation-upgrade'
 import { readCredentialSource, type CredentialSourceReadContext } from './credential-source-reader'
 import * as providerStore from './provider-configuration-store'
 import { applyProviderConfiguration } from './provider-configuration-store'
@@ -97,6 +98,22 @@ describe('provider management through shared Host owners', () => {
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
 
+  it('stores Doubao Voice credentials independently and rejects channel or credential URL changes', () => {
+    const provider = 'doubao_voice'
+    const mode = loadConfig().activeMode
+    const key = { action: 'replace' as const, id: 'voice', enabled: true, name: 'voice', apiKey: 'speech-only-secret-fixture' }
+    const saved = applyProviderConfiguration({ provider, apiKeyMutations: [key] })
+    expect(JSON.stringify(saved)).not.toContain(key.apiKey)
+    const config = loadConfig()
+    expect(config.activeMode).toBe(mode)
+    expect(getProviderApiKeyEntries(config.providers[provider])[0]?.apiKey).toBe(key.apiKey)
+    expect(getProviderApiKeyEntries(config.providers.volcengine)).toHaveLength(0)
+    const baseUrl = 'https://relay.example/v1'
+    expect(() => applyProviderConfiguration({ provider, baseUrl })).toThrow('provider_endpoint_invalid')
+    expect(() => applyProviderConfiguration({ provider, apiKeyMutations: [{ ...key, baseUrl }] })).toThrow('provider_endpoint_invalid')
+    expect(getProviderApiKeyEntries(loadConfig().providers[provider])[0]?.baseUrl).toBeFalsy()
+  })
+
   it('binds stock roles and voice defaults to the first approved directory without overriding later choices', async () => {
     const { discoverModalityCatalog } = await import('../providers/catalog/modality-model-discovery')
     const { originalPluginTarget, auxiliaryModels } = await import('../providers/auxiliary-models')
@@ -122,6 +139,28 @@ describe('provider management through shared Host owners', () => {
     expect(await voice()).toMatchObject({ automaticDefaults: [] })
     expect(loadModalitySettings().voice?.automaticAvailability).toEqual({ stt: false, tts: false, live: false })
     expect(discover).not.toHaveBeenCalled()
+  })
+
+  it('persists the recommendation upgrade once while keeping keys and subsequent manual edits intact', () => {
+    const provider = 'deepseek'
+    applyProviderConfiguration({ provider, apiKeyMutations: [
+      { action: 'replace', id: 'first', apiKey: 'fixture', name: 'first', enabled: true },
+    ], modelPolicy: { selection: { preset: 'recommended' } } })
+    const config = loadConfig()
+    const prior = config.providers[provider]
+    expect(prior.modelPolicy?.selection).toEqual({ preset: 'recommended' })
+    const snapshot = { provider, direct: true, status: 'ready' as const, updatedAt: 42, checkedAt: 42,
+      models: ['deepseek-flash', 'deepseek-v4-pro'].map(id => ({ id, displayName: id, provider, supportsThinking: false })) }
+    const legacy = { ...prior, modelAllowlistMode: 'explicit' as const, modelAllowlist: ['deepseek-flash'],
+      modelPolicy: undefined, catalogRecommendationsApplied: undefined }
+    config.providers[provider] = supplementCatalog(legacy, snapshot)!
+    saveConfigOrThrow(config, { id: provider, persistApiKeys: false })
+    expect(loadConfig().providers[provider]).toMatchObject({ catalogRecommendationsApplied: true,
+      modelAllowlistMode: 'explicit', modelAllowlist: ['deepseek-flash', 'deepseek-v4-pro'] })
+    applyProviderConfiguration({ provider, modelAllowlist: ['deepseek-flash'] })
+    const reloaded = loadConfig().providers[provider]
+    expect(getProviderApiKeyEntries(reloaded)[0].apiKey).toBe('fixture')
+    expect(supplementCatalog(reloaded, snapshot)).toBeUndefined()
   })
 
   it('round trips a current subscription and independent manual exceptions through the configuration store', () => {
@@ -150,7 +189,8 @@ describe('provider management through shared Host owners', () => {
     expect(voice('gemini-transcribe-1')).toMatchObject({
       automaticAvailability: { stt: true, live: false }, speechToText: { effectiveStreaming: false },
     })
-    expect(voice('gemini-4-live')).toMatchObject({ automaticAvailability: { stt: false, live: true } })
+    expect(voice('gemini-live-1')).toMatchObject({ automaticAvailability: { stt: false, live: true } })
+    expect(voice('gemini-4-live')).toMatchObject({ automaticAvailability: { stt: false, live: false } })
   })
 
   it('registers only generation models on a pinned loopback endpoint without chat probes or process settings', async () => {
@@ -265,7 +305,7 @@ describe('provider management through shared Host owners', () => {
       { ...context(), readCredentialSource },
     )
     expect(imported).toMatchObject({ status: 'completed', configurationSaved: true, credentialId: expect.any(String), provider: {
-      baseUrl: googleVertexBaseUrl('hbs-test'), modelPolicy: { selection: { preset: 'current' } },
+      baseUrl: googleVertexBaseUrl('hbs-test'), modelPolicy: { selection: { preset: 'recommended' } },
     } })
     expect(getProviderApiKeyEntries(loadConfig().providers['google-vertex'])[0].apiKey).toBe(googleServiceAccountFixture.json)
     expect(JSON.stringify([imported, approve.mock.calls, await service.execute({ action: 'list' }, context())])).not.toMatch(/private_key|BEGIN PRIVATE KEY/)

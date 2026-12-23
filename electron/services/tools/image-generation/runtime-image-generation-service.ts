@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { META_IMAGE } from '@shared/providers/capabilities/meta'
+import { sessionModalityChannel } from '@shared/runtime/sessionExecutionRoute'
 import { automaticProviderModel, decideProviderModel } from '../../providers/catalog/model-admission'
 import { generationValue, registeredGenerationTarget } from '../../providers/local/generation-models'
 import { ensureGenerationService } from '../../providers/local/generation-service'
@@ -329,6 +330,33 @@ function resolveTargetChannel(input: {
     const channel = inspectConfiguredModalityChannel(boundId, input.config)
     return channel ? { channel } : { reasonCode: 'image_generation_provider_unconfigured', message: '所选图像渠道不可用。' }
   }
+  const automatic = input.preference === 'auto' && !input.channelId && !input.explicitProvider && !input.explicitModel
+  const active = automatic ? sessionModalityChannel(undefined, input.activeChatProvider) : undefined
+  const purpose = input.needsImageEdit ? 'image-edit' : 'image'
+  // Mixed credential pools can expose different formats. Keep the search on the selected channel.
+  if (automatic && (input.outputFormat === 'gif' || input.outputFormat === 'svg')) {
+    for (const id of active ? [active] : ['google', 'openai']) {
+      if (id !== 'google' && id !== 'openai') continue
+      const model = automaticProviderModel(id, input.config.providers[id], purpose,
+        id === 'google' ? DEFAULT_GOOGLE_IMAGE_MODEL : DEFAULT_OPENAI_IMAGE_MODEL)
+      const channel = inspectConfiguredModalityChannel(id, input.config, endpoint =>
+        (!input.needsImageEdit || endpoint.supportsImageEdit)
+        && imageFormatSupport(endpoint.protocol, model, input.outputFormat) === 'supported')
+      if (channel && decideProviderModel(channel.channelId, channel.providerConfig, model, purpose).automatic) {
+        return { channel, requireKnownFormat: true }
+      }
+    }
+  }
+  if (active) {
+    const channel = inspectConfiguredModalityChannel(active, input.config)
+    if (!channel || (!isModalityProviderId(active) && !registeredGenerationTarget(channel.providerConfig, 'image', undefined, input.needsImageEdit))) {
+      return { reasonCode: 'image_generation_provider_unconfigured', message: '当前会话渠道没有可用的生图模型，可在能力路由中指定其他渠道。' }
+    }
+    if (input.needsImageEdit && !channel.endpoint.supportsImageEdit) {
+      return { reasonCode: 'image_edit_not_supported_by_relay', message: '当前会话渠道不支持图片编辑。' }
+    }
+    return { channel }
+  }
   const inferredProvider = input.explicitProvider ?? inferModalityProviderFromModel(input.explicitModel)
   const googleChannel = inspectConfiguredModalityChannel('google', input.config)
   const openaiChannel = inspectConfiguredModalityChannel('openai', input.config)
@@ -379,31 +407,10 @@ function resolveTargetChannel(input: {
     }
   }
   const meta = inspectConfiguredModalityChannel('meta_muse', input.config, endpoint => endpoint.protocol === 'meta_official')
-  const purpose = input.needsImageEdit ? 'image-edit' : 'image'
   const autoMeta = meta && !input.explicitModel && decideProviderModel('meta_muse', meta.providerConfig, META_IMAGE, purpose).automatic
     && imageFormatSupport(meta.endpoint.protocol, META_IMAGE, input.outputFormat) === 'supported' ? meta : undefined
-  if (input.activeChatProvider === 'meta_muse' && autoMeta) return { channel: autoMeta }
-  const activeIsGoogle = input.activeChatProvider === 'google'
-  const activeIsOpenAI = input.activeChatProvider === 'openai'
-
-  // Never replace a fixed route, upgrade the default model, or probe a provider.
-  if (input.preference === 'auto' && !input.channelId && !input.explicitProvider && !input.explicitModel
-    && (input.outputFormat === 'gif' || input.outputFormat === 'svg')) {
-    for (const id of activeIsOpenAI ? ['openai', 'google'] : ['google', 'openai']) {
-      const model = automaticProviderModel(id, input.config.providers[id], purpose,
-        id === 'google' ? DEFAULT_GOOGLE_IMAGE_MODEL : DEFAULT_OPENAI_IMAGE_MODEL)
-      const channel = inspectConfiguredModalityChannel(id, input.config, endpoint =>
-        (!input.needsImageEdit || endpoint.supportsImageEdit)
-        && imageFormatSupport(endpoint.protocol, model, input.outputFormat) === 'supported')
-      if (channel && decideProviderModel(channel.channelId, channel.providerConfig, model, purpose).automatic) {
-        return { channel, requireKnownFormat: true }
-      }
-    }
-  }
 
   if (input.needsImageEdit) {
-    if (activeIsGoogle && googleChannel?.endpoint.supportsImageEdit) return { channel: googleChannel }
-    if (activeIsOpenAI && openaiChannel?.endpoint.supportsImageEdit) return { channel: openaiChannel }
     if (googleChannel?.endpoint.supportsImageEdit) return { channel: googleChannel }
     if (openaiChannel?.endpoint.supportsImageEdit) return { channel: openaiChannel }
     if (autoMeta) return { channel: autoMeta }
@@ -417,8 +424,6 @@ function resolveTargetChannel(input: {
     }
   }
 
-  if (activeIsGoogle && googleChannel?.endpoint.supportsImageGeneration) return { channel: googleChannel }
-  if (activeIsOpenAI && openaiChannel?.endpoint.supportsImageGeneration) return { channel: openaiChannel }
   if (googleChannel?.endpoint.protocol === 'google_native') return { channel: googleChannel }
   if (openaiChannel?.endpoint.protocol === 'openai_official') return { channel: openaiChannel }
   if (googleChannel?.endpoint.supportsImageGeneration) return { channel: googleChannel }

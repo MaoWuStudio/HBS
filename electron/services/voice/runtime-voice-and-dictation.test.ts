@@ -75,6 +75,7 @@ import {
   resetDefaultLiveVoiceRecordingStoreForTests,
 } from './live-voice-recording-store'
 import {
+  buildOrderedVoiceChannelCandidates,
   isWavBuffer,
   synthesizeSpeech,
   transcribeSpeech,
@@ -135,9 +136,16 @@ describe('runtime-voice-service (STT, TTS, caching, and channel routing)', () =>
     if (runDir) await rm(runDir, { recursive: true, force: true })
   })
 
-  it('locks a qualified voice to its configured family ahead of the global TTS channel, including on upstream errors', async () => {
+  it('honors exact voice channel IDs even if the account has multiple Google channels', () => {
+    for (const preferredChannelId of ['google', 'google-vertex']) {
+      expect(buildOrderedVoiceChannelCandidates({ preferredChannelId, execution: 'google' })).toEqual([preferredChannelId])
+      expect(buildOrderedVoiceChannelCandidates({ preferredChannelId, execution: 'auto', activeApiProvider: 'openai' })).toEqual([preferredChannelId])
+    }
+  })
+
+  it('uses a qualified voice only for unbound TTS and never to override a fixed channel', async () => {
     const config = makeTestConfig({
-      voiceSettings: { textToSpeech: { channelId: 'openai', execution: 'openai' } },
+      voiceSettings: { textToSpeech: { execution: 'auto' } },
       providers: {
         google: { baseUrl: 'https://generativelanguage.googleapis.com/v1beta', apiKey: 'google-test' },
         openai: { baseUrl: 'https://api.openai.com/v1', apiKey: 'openai-test' },
@@ -159,6 +167,17 @@ describe('runtime-voice-service (STT, TTS, caching, and channel routing)', () =>
 
     await synthesizeSpeech({ ...request, provider: 'openai' }, { configSnapshot: config, fetchImpl, connectWebSocket, ttsCache: failedCache })
     expect(connectWebSocket).toHaveBeenCalledOnce()
+
+    const fixed = { ...config, voiceSettings: { textToSpeech: { channelId: 'openai', execution: 'openai' as const } } }
+    const before = fetchImpl.mock.calls.length
+    await synthesizeSpeech(request, { configSnapshot: fixed, connectWebSocket, fetchImpl, ttsCache: failedCache })
+    expect(connectWebSocket).toHaveBeenCalledTimes(2)
+    expect(fetchImpl).toHaveBeenCalledTimes(before)
+    const readSessionMetadata = () => ({ preferredApiProvider: 'google' })
+    await synthesizeSpeech({ ...request, sessionId: 'switch', sessionAgentRoute: { apiProvider: 'openai' } },
+      { configSnapshot: config, readSessionMetadata, connectWebSocket, fetchImpl, ttsCache: failedCache })
+    expect(connectWebSocket).toHaveBeenCalledTimes(3)
+    expect(fetchImpl).toHaveBeenCalledTimes(before)
 
     // With the selected family unconfigured, fall back to a capable channel's own voice.
     fetchImpl.mockImplementation(async () => jsonResponse(interactionsAudioPayload()))
@@ -321,6 +340,57 @@ describe('runtime-voice-service (STT, TTS, caching, and channel routing)', () =>
     expect(isWavBuffer(wav)).toBe(true)
     expect(wav.readUInt32LE(24)).toBe(24_000)
     expect(wav.length).toBe(44 + rawPcm.length)
+  })
+
+  it('routes MiMo WAV and MP3 recognition and preset speech separately from chat and live', async () => {
+    const configSnapshot = makeTestConfig({ providers: { xiaomi_mimo: { apiKey: 'mimo-test' } } })
+    const bodies: Record<string, unknown>[] = []
+    const fetchImpl = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(url)).toBe('https://api.xiaomimimo.com/v1/chat/completions')
+      expect(new Headers(init?.headers).get('api-key')).toBe('mimo-test')
+      expect(init?.redirect).toBe('error')
+      const body = JSON.parse(String(init?.body))
+      bodies.push(body)
+      return jsonResponse({ choices: [{ finish_reason: 'stop', message: body.model === 'mimo-v2.5-asr'
+        ? { content: '  你好  ' } : { audio: { data: SAMPLE_WAV_BASE64 } } }] })
+    })
+    const deps = { configSnapshot, fetchImpl: fetchImpl as typeof fetch, readSessionMetadata: () => ({ preferredApiProvider: 'xiaomi_mimo' }) }
+    for (const mimeType of ['audio/wav', 'audio/mpeg']) {
+      const audioBase64 = mimeType === 'audio/wav' ? SAMPLE_WAV_BASE64 : Buffer.from('ID3fixture').toString('base64')
+      const result = await transcribeSpeech({ sessionId: 'm', audioBase64, mimeType, language: 'zh-CN' }, deps)
+      expect(result).toMatchObject({ ok: true, provider: 'xiaomi_mimo', text: '你好', model: 'mimo-v2.5-asr' })
+      expect(bodies.at(-1)).toMatchObject({ asr_options: { language: 'zh' }, messages: [{ role: 'user',
+        content: [{ type: 'input_audio', input_audio: { data: 'data:' + mimeType + ';base64,' + audioBase64 } }] }] })
+    }
+    expect(await synthesizeSpeech({ sessionId: 'm', text: '你好' }, deps)).toMatchObject({
+      ok: true, provider: 'xiaomi_mimo', model: 'mimo-v2.5-tts', audioBase64: SAMPLE_WAV_BASE64, mimeType: 'audio/wav',
+    })
+    expect(bodies.at(-1)).toMatchObject({ messages: [{ role: 'assistant', content: '你好' }], audio: { format: 'wav', voice: 'mimo_default' } })
+    expect(await transcribeSpeech({ sessionId: 'm', audioBase64: SAMPLE_WAV_BASE64, mimeType: 'audio/webm' }, deps))
+      .toMatchObject({ ok: false, reasonCode: 'mimo_asr_format_unsupported' })
+    expect(await synthesizeSpeech({ provider: 'xiaomi_mimo', model: 'mimo-v2.5-tts-voiceclone', text: 'test' }, deps)).toMatchObject({ ok: false })
+    expect(fetchImpl).toHaveBeenCalledTimes(3)
+  })
+
+  it.each(['minimax.cn', 'minimax.io', 'minimaxi.com'])('uses the selected MiniMax host %s for T2A and rejects provider errors inside HTTP 200', async host => {
+    const configSnapshot = makeTestConfig({ providers: { minimax: { apiKey: 'mm-test', baseUrl: 'https://api.' + host + '/anthropic' } },
+      voiceSettings: { textToSpeech: { execution: 'minimax', minimaxModel: 'speech-2.8-hd', minimaxVoice: 'male-qn-qingse' } } })
+    const mp3 = Buffer.from('ID3fixture')
+    const fetchImpl = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      expect(String(url)).toBe('https://api.' + host + '/v1/t2a_v2')
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer mm-test')
+      expect(JSON.parse(String(init?.body))).toMatchObject({ model: 'speech-2.8-hd', voice_setting: { voice_id: 'male-qn-qingse' }, output_format: 'hex' })
+      return jsonResponse({ base_resp: { status_code: 0 }, data: { audio: mp3.toString('hex'), status: 2 } })
+    })
+    const deps = { configSnapshot, fetchImpl: fetchImpl as typeof fetch }
+    expect(await synthesizeSpeech({ text: '试读' }, deps)).toMatchObject({
+      ok: true, provider: 'minimax', mimeType: 'audio/mpeg', audioBase64: mp3.toString('base64'), model: 'speech-2.8-hd',
+    })
+    fetchImpl.mockResolvedValueOnce(jsonResponse({ base_resp: { status_code: 1004, status_msg: 'mm-test' } }))
+    expect(await synthesizeSpeech({ text: '试读' }, deps)).toMatchObject({ ok: false, error: 'MiniMax 语音合成失败 (1004)' })
+    configSnapshot.providers.minimax!.baseUrl = 'https://api.minimax.io.invalid/v1'
+    expect(await synthesizeSpeech({ text: '试读' }, deps)).toMatchObject({ ok: false })
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
   })
 
   it('supports DeepSeek /v1/tools/asr & /v1/tools/tts, OpenAI gpt-transcribe & GA Realtime TTS, and off routing blocks', async () => {
@@ -716,6 +786,23 @@ describe('runtime-voice-service (STT, TTS, caching, and channel routing)', () =>
       )).toMatchObject({ ok: false, reasonCode: 'voice_stt_video_model_unsupported' })
     }
     expect(seenCalls).toHaveLength(1)
+  })
+
+  it('does not send dictation or text to another provider when the new chat channel has no voice models', async () => {
+    const configSnapshot = makeTestConfig({ providers: {
+      google: { apiKey: 'fixture', modelAllowlistMode: 'explicit', modelAllowlist: ['gemini-helium'] },
+      openai: { apiKey: 'fixture' }, deepseek: { apiKey: 'fixture' },
+    } })
+    const fetchImpl = vi.fn()
+    const deps = { configSnapshot, fetchImpl, readSessionMetadata: () => ({
+      preferredApiProvider: 'google', speechToTextRoute: 'auto', textToSpeechRoute: 'auto',
+    }) }
+    expect(await transcribeSpeech({ sessionId: 'draft', audioBase64: SAMPLE_WAV_BASE64, mimeType: 'audio/wav' }, deps))
+      .toMatchObject({ ok: false })
+    expect(await synthesizeSpeech({ sessionId: 'draft', text: '测试' }, deps)).toMatchObject({ ok: false })
+    expect(await transcribeSpeech({ sessionAgentRoute: { apiProvider: 'google' },
+      audioBase64: SAMPLE_WAV_BASE64, mimeType: 'audio/wav' }, deps)).toMatchObject({ ok: false })
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
   it('ignores stale persisted STT/TTS models in auto mode while honoring pinned models on explicit channel selection', async () => {

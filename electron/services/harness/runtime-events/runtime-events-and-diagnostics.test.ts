@@ -573,6 +573,7 @@ describe('diagnostic journal and archive export', () => {
       const base = { sequence: 1, sessionId, turnId: createHbsHarnessCoreTurnId(id), timestamp: 100 }
       observe({ ...base, type: 'model_started', modelTurn: 1, attempt: 1, requestId: 'PRIVATE-request' })
       for (let i = 0; i < 100; i++) observe({ ...base, type: 'text_delta', delta: 'PRIVATE-body' })
+      for (const timestamp of [110, 115]) observe({ ...base, type: 'tool_call_delta', timestamp, callId: call.id, argumentsDelta: 'PRIVATE-position' })
       journal.record({ kind: 'provider_timing', session: diagnosticKey(sessionId), turn: diagnosticKey(sessionId, base.turnId),
         protocol: 'google-interactions', modelTurn: 1, wire: 2, attempt: 1, transport: 'http', firstChunkMs: 203, streamMs: 0 })
       observe({ ...base, type: 'tool_call', call })
@@ -600,7 +601,7 @@ describe('diagnostic journal and archive export', () => {
     expect(rows.map(row => row.kind)).toEqual(['model_started', 'first_output', 'provider_timing', 'tool_call', 'tool_result', 'model_started'])
     expect(rows[2]).toMatchObject({ protocol: 'google-interactions', transport: 'http', wire: 2, firstChunkMs: 203, streamMs: 0 })
     expect(files['summary.txt']).toContain('首批响应 203 ms · 流式接收 0 ms')
-    expect(rows[3]).toMatchObject({ tool: 'skills_read', call: 'C1', focus: true, selector: 'hbs-computer-use', resource: true })
+    expect(rows[3]).toMatchObject({ first_argument_ms: 10, tool: 'skills_read', call: 'C1', focus: true, selector: 'hbs-computer-use', resource: true })
     expect(rows[4]).toMatchObject({ durationMs: 43, code: 'selector_ambiguous', session: 'S1', turn: 'T1' })
     expect(files['summary.txt']).toContain('多个技能')
     expect(unpack(await buildDiagnosticArchive(target, build, journal, processes))['events.jsonl']).toBe('')

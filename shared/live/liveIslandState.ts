@@ -39,6 +39,7 @@ export type LiveWatchMedia =
   | { readonly type: 'failed'; readonly callId: string }
 
 export interface LiveVideoFrameTap {
+  readonly guideKey?: string
   readonly callId: string
   readonly frame: LiveVideoFrame | null
   readonly tabAudioAvailable?: boolean
@@ -76,12 +77,14 @@ export interface LiveIslandWatch {
 }
 export interface LiveIslandSnapshot {
   readonly hostVisible: boolean
+  /** Available space on the host display in device-independent pixels. */
+  readonly islandArea?: { readonly width: number; readonly height: number }
   readonly phase: 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'watching' | 'working'
     | 'paused' | 'compacting' | 'waiting_approval' | 'waiting_question' | 'error'
   readonly call: LiveIslandCall | null
   readonly watch: LiveIslandWatch | null
   readonly desktopControl: Pick<ComputerUseStatusSnapshot, 'sessionId' | 'rootSessionId' | 'status' | 'targetScope'
-    | 'controllerLabel' | 'targetWindowTitle' | 'activeStepTitle' | 'waitingForInput' | 'queuedControllers'>
+    | 'controllerLabel' | 'targetWindowTitle' | 'activeStepTitle' | 'waitingForInput' | 'queuedControllers' | 'scrolling' | 'waitingForScene'>
     & { readonly observing?: boolean; readonly betweenSteps?: boolean; readonly failed?: boolean } | null
   readonly expanded: boolean
 }
@@ -116,6 +119,15 @@ export interface LiveIslandBounds {
   readonly height: number
   readonly ignoreMouseEvents?: boolean
 }
+
+/** Scale gently around a 1080p workspace. The OS already accounts for display DPI. */
+export function liveIslandScale(width: number, height: number) {
+  const ratio = Math.min(width / 1920, height / 1040)
+  const scale = Math.round(10 * Math.sqrt(ratio)) / 8
+  // The expanded panel is 364px plus a 10px transparent inset on each side.
+  return Math.min(width / 384, 1.5, Math.max(1, scale))
+}
+
 export const LIVE_ISLAND_IPC = {
   get: 'live-island:get', changed: 'live-island:changed', control: 'live-island:control',
   bounds: 'live-island:bounds', preview: 'live-island:preview', levels: 'live-island:levels', command: 'live-island:command',

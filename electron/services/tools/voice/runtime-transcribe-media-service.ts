@@ -137,8 +137,8 @@ export async function runRuntimeTranscribeMedia(
 
   let explicitProvider: VoiceProviderId | undefined
   if (args.provider != null) {
-    if (!isVoiceProviderId(args.provider)) {
-      return fail('failed', 'transcribe_media_provider_invalid', 'provider must be one of "deepseek", "google", or "openai".')
+    if (!isVoiceProviderId(args.provider) || args.provider === 'minimax') {
+      return fail('failed', 'transcribe_media_provider_invalid', 'provider must be one of "deepseek", "google", "xiaomi_mimo", or "openai".')
     }
     explicitProvider = args.provider
   }

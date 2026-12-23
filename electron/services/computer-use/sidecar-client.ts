@@ -127,19 +127,44 @@ export class ComputerUseSidecarClient {
     })
   }
 
+  async readGuides(target: string, revision?: number) {
+    if (this.#starting || !this.isAlive()) return
+    const raw = await this.#sendRequest('tools/call', {
+      name: 'configure_overlay', arguments: { guide_target: target, guide_revision: revision },
+    })
+    if (!isRecord(raw) || raw.isError === true) return
+    const block = parseContentBlocks(raw.content)[0]
+    const data: unknown = block?.type === 'text' ? JSON.parse(block.text) : null
+    if (!isRecord(data)) return
+    if (data.unchanged === true) return { unchanged: true }
+    const version = typeof data.revision === 'number' ? data.revision : undefined
+    if (data.clear === true) return { revision: version, retired: data.retired === true }
+    const { png, rect, size } = data
+    if (typeof png !== 'string' || !png.startsWith('iVBORw0KGgo') || !Array.isArray(size) || !Array.isArray(rect)
+      || size.length !== 2 || rect.length !== 4 || ![...size, ...rect].every(Number.isSafeInteger)) return
+    const [w,h] = size, [x,y,width,height] = rect
+    if (x < 0 || y < 0 || width < 1 || height < 1 || w < x + width || h < y + height) return
+    return { revision: version, png, box: [x / w, y / h, width / w, height / h] as const }
+  }
+
   async configureOverlay(payload: {
     readonly overlay?: Readonly<Record<string, unknown>>
     readonly control_epoch?: number
     readonly yield_before_epoch?: number
+    readonly clear_annotations?: boolean
     readonly user_wait?: boolean
   }): Promise<void> {
     if (this.#starting || !this.isAlive()) return
     try {
-      await this.#sendRequest('tools/call', {
+      const result = await this.#sendRequest('tools/call', {
         name: 'configure_overlay',
         arguments: payload,
       })
-    } catch {
+      if (payload.clear_annotations && (!isRecord(result) || result.isError === true)) {
+        throw new Error('computer_use_clear_annotations_failed')
+      }
+    } catch (error) {
+      if (payload.clear_annotations) throw error
       // Best-effort live overlay update; active tool calls also carry `_overlay`.
     }
   }

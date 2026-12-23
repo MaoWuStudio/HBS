@@ -1,6 +1,84 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { LiveVideoCommand } from '@shared/live/liveIslandState'
 import type { LiveVoiceDelegatedTaskStatus } from '@shared/contracts/voiceRouting'
+import type { ScrollControl } from '../computer-use/desktop-continuation'
+
+export type VoiceDesktopIntent =
+  | { kind: 'control'; action: ScrollControl | 'pause' | 'resume' | 'clear_annotations' }
+  | { kind: 'scroll'; direction: 'up' | 'down'; mode: 'once' | 'continuous' | 'to_edge'; speed: 'slow' | 'normal' | 'fast' }
+  | { kind: 'page'; key: 'PageDown' | 'PageUp' }
+  | { kind: 'browser'; key: 'Left' | 'Right' }
+  | { kind: 'focus'; app: string }
+  | { kind: 'guide'; edit: { op: 'undo' | 'delete' | 'scale' | 'move' | 'recolor'; target?: 'last_text' | 'last'; scale?: number; delta?: [number, number]; color?: string } }
+
+/** Suppress an unsolicited follow-up, never an approval or failure. */
+export function screenOnlyReply(words?: string) {
+  if (!words) return false
+  const text = words.normalize('NFKC')
+  if (/(?:现在|可以|恢复|继续|改用).{0,5}(?:用语音|用语言|说话|出声|朗读)|(?:不要|别)(?:静默|只用文字)/u.test(text)) return false
+  return /(?:不要|不必|别|无需)(?:再)?(?:说话|用?语音|出声|朗读|播报)|静默(?:回复|回答|画)|(?:只|仅)(?:用文字|(?:在|用)(?:屏幕|画面)上?(?:写|答|回复|回答))|\b(?:silently|silent reply|no speech)\b/iu.test(text)
+}
+
+// Match the entire microphone utterance. A model-provided paraphrase, quoted example,
+// conditional request or additional instruction must not become a local input event.
+export function voiceDesktopIntent(spoken: string): VoiceDesktopIntent | undefined {
+  const text = spoken.normalize('NFKC').toLowerCase().replace(/[\s,。.!！、]/gu, '')
+    .replace(/^(?:请|帮我|麻烦你|你先|先|现在|给我|please)+/u, '').replace(/(?:吧|please)$/u, '')
+  if (/^(?:(?:把)?(?:屏幕上?的?)?(?:全部|所有|这些|刚才的)?标注(?:都|全部)?(?:清除掉?|清空|擦掉|去掉)|(?:清除掉?|清空|擦掉|去掉)(?:一下)?(?:屏幕上?的?)?(?:全部|所有|这些|刚才的)?标注|clear(?:all)?(?:screen)?annotations)$/u.test(text)) {
+    return { kind: 'control', action: 'clear_annotations' }
+  }
+  if (/^(?:撤销|撤回)(?:上一次|上一步|刚才的|最后一次)?(?:标注|绘制|标注操作)$/u.test(text)) return { kind: 'guide', edit: { op: 'undo' } }
+  const object = '(刚才的文字|刚才的字|上一个标注|最后一个标注|最后一条标注|最后一行字|刚才那行字|刚才那段文字)'
+  const change = '(放大(?:两倍|2倍|一倍|一点)?|缩小(?:一半|一点)?|删掉|删除|擦掉|(?:向|往)[上下左右]移(?:动)?一点|(?:改成|换成)[红黄蓝绿黑白]色)'
+  const edit = new RegExp('^(?:把)?' + object + change + '$', 'u').exec(text)
+  const reversed = new RegExp('^' + change + object + '(两倍|2倍|一倍|一点|一半)?$', 'u').exec(text)
+  const name = edit?.[1] ?? reversed?.[2]
+  const command = edit?.[2] ?? (reversed && reversed[1]! + (reversed[3] ?? ''))
+  if (name && command && new RegExp('^' + change + '$', 'u').test(command)) {
+    const target = name.endsWith('标注') ? 'last' : 'last_text'
+    if (/^放大|^缩小/u.test(command)) return { kind: 'guide', edit: {
+      op: 'scale', target, scale: command.startsWith('放大') ? command.endsWith('一点') ? 1.25 : 2 : command.endsWith('一点') ? 0.8 : 0.5,
+    } }
+    if (/^(?:删掉|删除|擦掉)$/u.test(command)) return { kind: 'guide', edit: { op: 'delete', target } }
+    const colors: Record<string, string> = { 红: '#ef4444', 黄: '#ffce33', 蓝: '#2563eb', 绿: '#22c55e', 黑: '#000000', 白: '#ffffff' }
+    const color = colors[command.at(-2)!]
+    if (color) return { kind: 'guide', edit: { op: 'recolor', target, color } }
+    const delta: Record<string, [number, number]> = { 左: [-32, 0], 右: [32, 0], 上: [0, -32], 下: [0, 32] }
+    const step = delta[command[1]!]
+    if (step) return { kind: 'guide', edit: { op: 'move', target, delta: step } }
+  }
+  if (/^(?:停|停止|停止滚动|停止滑动|停下|停下来|别滚了|别滑了|别翻了|stop|stopscrolling)(?:一下|了)?$/u.test(text)) return { kind: 'control', action: 'stop' }
+  if (/^(?:等一下|等下|暂停滚动|暂停一下|pause|pausescrolling)$/u.test(text)) return { kind: 'control', action: 'pause' }
+  if (/^(?:继续滚动|恢复滚动|resumescrolling)$/u.test(text)) return { kind: 'control', action: 'resume' }
+  if (/^(?:再|滚动?|滑动?)?(?:快一点|快点|加快速度|faster)$/u.test(text)) return { kind: 'control', action: 'faster' }
+  if (/^(?:再|滚动?|滑动?)?(?:慢一点|慢点|放慢速度|slower)$/u.test(text)) return { kind: 'control', action: 'slower' }
+  if (/^(?:反向滚动|往回滚动?|换个方向|reversescroll)$/u.test(text)) return { kind: 'control', action: 'reverse' }
+  if (/^(?:停下?)?往回(?:滚动?|翻)?(?:一下|一点|一点点)$/u.test(text)) return { kind: 'control', action: 'step-back' }
+  if (/^(?:往|向)?(?:下翻一页|下滚动?一页|翻到下一页|翻下一页|下一页|pagedown|scrolldownonepage)$/u.test(text)) return { kind: 'page', key: 'PageDown' }
+  if (/^(?:往|向)?(?:上翻一页|上滚动?一页|翻到上一页|翻上一页|上一页|pageup|scrolluponepage)$/u.test(text)) return { kind: 'page', key: 'PageUp' }
+  if (/^(?:浏览器)?(?:返回上一页|后退一页|goback)$/u.test(text)) return { kind: 'browser', key: 'Left' }
+  if (/^(?:浏览器)?(?:前进一页|goforward)$/u.test(text)) return { kind: 'browser', key: 'Right' }
+  const focus = /^(?:切换到|切到|切回|switchto)([a-z0-9\u4e00-\u9fff]+?)(?:窗口)?$/u.exec(text)
+  if (focus?.[1]) return { kind: 'focus', app: focus[1] }
+  const edge = /^(?:往上|向上|往下|向下)?(?:滚动?|翻|滑动?|scroll)(?:到|to)(?:页面|网页|最)?(顶端|顶部|顶|底部|底|底端|页尾|页首|top|bottom)$/u.exec(text)
+  if (edge) return { kind: 'scroll', direction: /顶|首|top/u.test(edge[1]!) ? 'up' : 'down', mode: 'to_edge', speed: 'fast' }
+  const trailingPace = /^(?:一直|持续|连续|自动)?(?:向|往)(上|下)(?:滚动?|滑动?|翻)(?:网页|页面)?(慢一点|慢点|快一点|快点)$/u.exec(text)
+  if (trailingPace) return { kind: 'scroll', direction: trailingPace[1] === '上' ? 'up' : 'down',
+    mode: 'continuous', speed: trailingPace[2]?.startsWith('慢') ? 'slow' : 'fast' }
+  const scroll = /^(持续|一直|不停地|连续|自动|继续)?(慢慢地?|缓慢地?|快速地?)?(?:地)?(?:向|往)?(上|下)(?:滚动?|滑动?|翻)(?:网页|页面|屏幕)?(一点|一下|一小段|一点点|直到我说停)?$/u.exec(text)
+    ?? /^(keep|continuously)?(slowly|quickly)?scroll(up|down)(alittle)?$/u.exec(text)
+  if (scroll) {
+    const [, duration, pace, direction, distance] = scroll
+    const sustained = distance ? distance === '直到我说停' : !!pace || !!duration && duration !== '继续'
+    return { kind: 'scroll', direction: direction === '上' || direction === 'up' ? 'up' : 'down',
+      mode: sustained ? 'continuous' : 'once', speed: !pace ? 'normal' : /快|quick/u.test(pace) ? 'fast' : 'slow' }
+  }
+}
+
+export function isScrollStop(spoken: string) {
+  const intent = voiceDesktopIntent(spoken)
+  return intent?.kind === 'control' && intent.action === 'stop'
+}
 
 const acknowledgement = /^(?:嗯|哦|噢|啊|好[的嘞啦吧]?|行|可以|明白了?|知道了|收到|了解了?|谢谢你?|ok(?:ay)?|yes|gotit)+$/iu
 const farewell = /^(?:那|先|就|好的?|嗯|谢谢你?|大家|下次|我们|咱们|回头|先这样|啦|了|吧)*(?:再见|拜拜|回头见|bye(?:bye)?|goodbye)(?:啦|了|吧|咯|哦|啊|谢谢你?)*$/iu

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { SessionRegexRuntime } from '../../harness/regex/session-regex-runtime'
 import { VOICE_DELEGATED_TURN_METADATA_KEY } from '@shared/contracts/voiceRouting'
-import { voiceDelegationForInput } from '../../voice/voice-delegated-turn'
+import { guideReceipt, voiceDelegationForInput } from '../../voice/voice-delegated-turn'
 import type { OrchestratorPhase } from '@shared/agents/orchestratorSettings'
 import type { HarnessEvent, HarnessHostedToolDescriptor, HarnessTurnInput, JsonObject } from '@hongbaoshu/harness-core'
 import { WORKSPACE_CONTEXT_RECEIPT } from '../../harness/chat/workspace-context-segment'
@@ -46,7 +46,7 @@ export function createAdmittedChatHarnessCoreDurableTurn(input: Readonly<{
   contextOwner: ChatDispatchContextOwner
   bareEnvelope?: boolean
   orchestratorPhase?: OrchestratorPhase
-  orchestratorTurnLifecycle?: Pick<NonNullable<HarnessTurnInput['lifecycle']>, 'beforeTurn' | 'beforeModelRequest' | 'projectContext'>
+  orchestratorTurnLifecycle?: Pick<NonNullable<HarnessTurnInput['lifecycle']>, 'beforeTurn' | 'finalizeModelRequest' | 'projectContext'>
   params: Pick<
     DispatchChatParams,
     | 'content'
@@ -148,6 +148,7 @@ export function createAdmittedChatHarnessCoreDurableTurn(input: Readonly<{
   const hookLifecycle = createAgentHookTurnLifecycle({ omitPromptContext: input.bareEnvelope, cwd: input.params.cwd, model: input.canonicalRoute.modelId ?? undefined,
     resolveCwd: sessionId => resolveHostBoundWorkspaceBinding(sessionId, input.params.cwd, getSessionMetadata(sessionId))?.canonicalPath,
     ...(!input.params.interruptedContinuation && !input.params.goalContinuation && !input.params.runtimeTaskContinuation && !input.params.inboxContinuation && !input.params.orchestratorContinuation && !input.params.agentTaskWork ? { prompt: input.params.content } : {}) })
+  const voiceTask = voiceDelegationForInput(input.params.sessionId, userMessageId)
   const turnLifecycle: NonNullable<HarnessTurnInput['lifecycle']> = input.orchestratorTurnLifecycle
     ? {
         projectContext: input.orchestratorTurnLifecycle.projectContext,
@@ -156,14 +157,16 @@ export function createAdmittedChatHarnessCoreDurableTurn(input: Readonly<{
           const stage = await input.orchestratorTurnLifecycle?.beforeTurn?.(boundary) ?? []
           return [...hookEntries, ...stage]
         },
-        async beforeModelRequest(boundary) {
-          const hookEntries = await hookLifecycle.beforeModelRequest?.(boundary) ?? []
-          const orchestratorEntries = await input.orchestratorTurnLifecycle?.beforeModelRequest?.(boundary) ?? []
-          return [...hookEntries, ...orchestratorEntries]
-        },
+        ...(hookLifecycle.beforeModelRequest && { beforeModelRequest: hookLifecycle.beforeModelRequest }),
+        ...(input.orchestratorTurnLifecycle.finalizeModelRequest && { finalizeModelRequest: input.orchestratorTurnLifecycle.finalizeModelRequest }),
         ...(hookLifecycle.beforeStop ? { beforeStop: hookLifecycle.beforeStop } : {}),
       }
-    : hookLifecycle
+    : { ...hookLifecycle, ...(voiceTask?.callId && !voiceTask.deliverToChat && !input.params.goalWork
+        && !input.params.agentTaskWork && !input.params.samplingRetry && !input.params.interruptedContinuation && {
+        toolReceipt: ({ call, session }) => terminalUserMessageId === userMessageId
+          && session.messages.at(-1)?.metadata?.hbsGuidesDelivered === true
+          ? guideReceipt(voiceTask.spokenRequest, call) : undefined,
+      }) }
   return Object.freeze({
     regex: input.regex,
     bindRuntime: input.prepareActivity ? options => bindDurableHbsHarnessCoreRuntime({ ...options, prepareActivity: input.prepareActivity }) : bindDurableHbsHarnessCoreRuntime,
@@ -203,7 +206,7 @@ export function createAdmittedChatHarnessCoreDurableTurn(input: Readonly<{
     ...(input.hostedTools?.length ? { hostedTools: input.hostedTools } : {}),
     ...(input.params.finalOutput === undefined ? {} : { finalOutput: input.params.finalOutput }),
     userMetadata: { ...createHbsHarnessCoreUserMetadata({
-      delegated:voiceDelegationForInput(input.params.sessionId,userMessageId),
+      delegated:voiceTask,
       displayContent: input.params.rawUserContent ?? input.params.content,
       ...(input.params.requestId === undefined ? {} : { requestId: input.params.requestId }),
       userMessageId,

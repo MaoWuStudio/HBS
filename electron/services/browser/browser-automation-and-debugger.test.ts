@@ -230,9 +230,10 @@ describe('BrowserTabAutomation approval, targeting and diagnostics', () => {
   })
 
   it.each(['failure', 'cancellation'] as const)('restores a frame input surface on %s without replaying the input', async mode => {
-    const input = gate(), controller = new AbortController(), restore = vi.fn()
+    const input = gate(), controller = new AbortController(), restore = vi.fn(), releaseWake = vi.fn()
     browser.click.mockImplementation(() => mode === 'failure' ? Promise.reject(new Error('Native input failed')) : input.promise)
-    const result = automation({ prepareInput: async () => restore }).run({ ...action, locator: { frames: ['iframe'], selector: 'button' } }, () => {}, controller.signal)
+    const result = automation({ prepareInput: async () => restore, keepAwake: () => releaseWake })
+      .run({ ...action, locator: { frames: ['iframe'], selector: 'button' } }, () => {}, controller.signal)
     await vi.advanceTimersByTimeAsync(0)
     if (mode === 'cancellation') controller.abort()
     await expect(result).resolves.toMatchObject({ ok: false, outcome: 'unknown' })
@@ -240,6 +241,18 @@ describe('BrowserTabAutomation approval, targeting and diagnostics', () => {
     input.resolve()
     await vi.advanceTimersByTimeAsync(0)
     expect(browser.click).toHaveBeenCalledOnce()
+    expect(releaseWake).toHaveBeenCalledOnce()
+  })
+
+  it('releases the wake lease even when restoring the native frame fails', async () => {
+    const release = vi.fn()
+    const runner = automation({
+      keepAwake: () => release,
+      prepareInput: async () => () => { throw new Error('Native frame closed') },
+    })
+    await expect(runner.run({ ...action, locator: { frames: ['iframe'], selector: 'button' } }, () => {}))
+      .rejects.toThrow('Native frame closed')
+    expect(release).toHaveBeenCalledOnce()
   })
 
   it('keeps the CDP bridge warm across pre-dispatch locator failures while closing on post-start failure', async () => {

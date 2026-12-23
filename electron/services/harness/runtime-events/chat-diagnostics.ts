@@ -10,6 +10,7 @@ export function observeChatDiagnostics(
   record: (input: DiagnosticInput) => void = recordDiagnostic,
 ) {
   const calls = new Map<string, number>()
+  const argumentStart = new Map<string, number>()
   let modelTurn: number | undefined
   let modelStart: number | undefined
   let firstOutput = false
@@ -26,12 +27,16 @@ export function observeChatDiagnostics(
         case 'model_started':
           modelTurn = event.modelTurn
           modelStart = timestamp
+          argumentStart.clear()
           firstOutput = false
           break
         case 'usage':
           usage = { modelTurn, inputTokens: event.usage.inputTokens, outputTokens: event.usage.outputTokens }
           return
         case 'text_delta': case 'reasoning_delta': case 'tool_call_delta':
+          if (type === 'tool_call_delta' && event.argumentsDelta && modelStart !== undefined && !argumentStart.has(event.callId)) {
+            argumentStart.set(event.callId, timestamp - modelStart)
+          }
           if (firstOutput) return
           firstOutput = true
           break
@@ -67,7 +72,9 @@ export function observeChatDiagnostics(
           if (event.type === 'tool_call') {
             calls.set(call, timestamp)
             const args = tool === 'skills_read' ? event.call.arguments : undefined
-            record({ ...base, kind: type, tool, call, scope: args?.scope, selector: args?.id,
+            const guide = tool === 'act' && event.call.arguments?.action === 'annotate' ? event.call.arguments : undefined
+            record({ ...base, kind: type, tool, call, first_argument_ms: argumentStart.get(event.call.id),
+              annotationCount: guide ? Array.isArray(guide.annotations) ? guide.annotations.length : 1 : undefined, scope: args?.scope, selector: args?.id,
               resource: args ? typeof args.resource === 'string' : undefined })
           } else {
             const start = calls.get(call)

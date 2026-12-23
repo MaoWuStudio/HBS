@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createPortal } from 'react-dom'
 import { LiveVideoSelector } from './LiveVideoSelector'
+import { GroundcrawlMark } from '@/features/computer-use/GroundcrawlIcon'
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
 import { SecretaryCallWindow } from './SecretaryCallWindow'
 import {
+  Fragment,
   useCallback,
   useEffect,
   useId,
@@ -15,12 +17,14 @@ import {
   type ReactNode,
 } from 'react'
 import type { LiveVoiceDelegatedTaskStatus } from '@shared/contracts/modalityRouting'
+import { liveIslandScale } from '@shared/live/liveIslandState'
 import { useNativeSurfaceOverlay } from '@/features/workbench/nativeSurfaceVisibility'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { useWorkbenchStore } from '@/store'
 import {
   hangupGlobalLiveVoiceCall,
   useHostLiveDynamicIsland,
+  useLiveDesktopLabel,
   interruptGlobalLiveVoiceCall,
   refreshLiveVoiceAudioDevices,
   resolveLiveVoiceAdminPrompt,
@@ -58,14 +62,20 @@ function clampIslandCoordinates(
   const margin = 8
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800
-  const width = element?.offsetWidth || 168
-  const height = element?.offsetHeight || 36
+  const width = element?.offsetWidth || 210
+  const height = element?.offsetHeight || 45
   const maxLeft = Math.max(margin, vw - width - margin)
   const maxTop = Math.max(margin, vh - height - margin)
   return {
     left: Math.round(Math.max(margin, Math.min(left, maxLeft))),
     top: Math.round(Math.max(margin, Math.min(top, maxTop))),
   }
+}
+
+function floatingIslandScale() {
+  const { availWidth, availHeight } = window.screen
+  const scale = availWidth && availHeight ? liveIslandScale(availWidth, availHeight) : 1.25
+  return Math.min(scale, Math.max(1, (window.innerWidth - 32) / 292))
 }
 
 function resolveVoiceFloor(snapshot: LiveVoiceRuntimeSnapshot): {
@@ -250,7 +260,7 @@ function LiveVoiceDockedCard({
     if (box && stickToBottomRef.current) {
       box.scrollTop = box.scrollHeight
     }
-  }, [snapshot.entries])
+  }, [snapshot.entries, snapshot.pendingModelSwitch])
 
   useEffect(() => {
     if (!deviceOpen) return
@@ -285,14 +295,14 @@ function LiveVoiceDockedCard({
       : snapshot.status === 'error'
         ? uiText('连接异常')
         : snapshot.status === 'speaking'
-          ? uiText('鸿宝书')
+          ? uiText('正在回复…')
           : snapshot.status === 'thinking'
             ? uiText('思考中…')
             : snapshot.muted
               ? uiText('麦克风已静音')
               : snapshot.micLevel > 0.04
                 ? uiText('你')
-                : uiText('鸿宝书')
+                : uiText('正在聆听…')
 
   const barHeights = [
     0.38 + energy * 0.48,
@@ -357,37 +367,44 @@ function LiveVoiceDockedCard({
         </div>
 
         <div className="hbs-live-dock-actions">
-          <LiveVideoSelector snapshot={snapshot} autoOpenNonce={snapshot.videoPickerRequestNonce} />
-          <button type="button" className="hbs-live-icon-btn hbs-live-interrupt-btn"
-            aria-label={uiText('打断播报')} data-hbs-tooltip={uiText('打断播报')}
-            disabled={snapshot.status !== 'speaking' || snapshot.closingByAssistant}
-            onClick={interruptGlobalLiveVoiceCall}>
-            <svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-              <rect x="4" y="4" width="12" height="12" rx="2" />
-            </svg>
-          </button>
+          <LiveVideoSelector
+            snapshot={snapshot}
+            autoOpenNonce={snapshot.videoPickerRequestNonce}
+            renderControls={(video, sharedAudio) => <>
+              {video}
+              <button type="button" className="hbs-live-icon-btn hbs-live-interrupt-btn"
+                aria-label={uiText('打断播报')} data-hbs-tooltip={uiText('打断播报')}
+                disabled={snapshot.status !== 'speaking' || snapshot.closingByAssistant}
+                onClick={interruptGlobalLiveVoiceCall}>
+                <svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                  <rect x="4" y="4" width="12" height="12" rx="2" />
+                </svg>
+              </button>
 
-          <button
-            type="button"
-            className="hbs-live-icon-btn"
-            aria-label={uiText('麦克风静音')} data-hbs-tooltip={uiText('麦克风静音')}
-            aria-pressed={snapshot.muted}
-            disabled={snapshot.status === 'connecting' || snapshot.status === 'error' || snapshot.closingByAssistant}
-            onClick={toggleLiveVoiceMicMute}
-          >
-            <MicSvg muted={snapshot.muted} />
-          </button>
+              <button
+                type="button"
+                className="hbs-live-icon-btn"
+                aria-label={uiText('麦克风静音')} data-hbs-tooltip={uiText('麦克风静音')}
+                aria-pressed={snapshot.muted}
+                disabled={snapshot.status === 'connecting' || snapshot.status === 'error' || snapshot.closingByAssistant}
+                onClick={toggleLiveVoiceMicMute}
+              >
+                <MicSvg muted={snapshot.muted} />
+              </button>
 
-          <button
-            type="button"
-            className="hbs-live-icon-btn"
-            aria-label={uiText('扬声器静音')} data-hbs-tooltip={uiText('扬声器静音')}
-            aria-pressed={snapshot.speakerMuted}
-            disabled={snapshot.status === 'connecting' || snapshot.status === 'error'}
-            onClick={toggleLiveVoiceSpeakerMute}
-          >
-            <SpeakerSvg muted={snapshot.speakerMuted} />
-          </button>
+              <button
+                type="button"
+                className="hbs-live-icon-btn"
+                aria-label={uiText('扬声器静音')} data-hbs-tooltip={uiText('扬声器静音')}
+                aria-pressed={snapshot.speakerMuted}
+                disabled={snapshot.status === 'connecting' || snapshot.status === 'error'}
+                onClick={toggleLiveVoiceSpeakerMute}
+              >
+                <SpeakerSvg muted={snapshot.speakerMuted} />
+              </button>
+              {sharedAudio}
+            </>}
+          />
 
           <button
             ref={deviceBtnRef}
@@ -527,13 +544,28 @@ function LiveVoiceDockedCard({
           ) : null
         ) : (
           snapshot.entries.map((entry) => (
-            <div key={entry.id} className="hbs-live-dock-line" data-role={entry.role}>
-              <span className="hbs-live-dock-role">
-                {entry.role === 'user' ? uiText('我') : uiText('助手')}
-              </span>
-              <span className="hbs-live-dock-line-text">{entry.text}</span>
-            </div>
+            <Fragment key={entry.id}>
+              {entry.switchedToModel && (
+                <div className="hbs-live-dock-model-switch">
+                  {uiText('通话模型已切换到 {{model}}', { model: entry.switchedToModel })}
+                </div>
+              )}
+              <div className="hbs-live-dock-line" data-role={entry.role}>
+                <span className="hbs-live-dock-role">
+                  {entry.unverified ? uiText('待确认') : entry.role === 'user' ? uiText('我') : uiText('助手')}
+                </span>
+                <span className="hbs-live-dock-line-text">
+                  {entry.unverified && <strong>{uiText('转写延迟，未自动执行。请重新说明。')} </strong>}
+                  {entry.text}
+                </span>
+              </div>
+            </Fragment>
           ))
+        )}
+        {snapshot.pendingModelSwitch && (
+          <div className="hbs-live-dock-model-switch" role="status">
+            {uiText('通话模型已切换到 {{model}}', { model: snapshot.pendingModelSwitch })}
+          </div>
         )}
       </div>
     </div>
@@ -797,6 +829,7 @@ export function LiveVoiceFloatingIsland({
   const suppressJumpClickRef = useRef(false)
   const liveAnnounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [coords, setCoords] = useState<IslandCoordinates | null>(() => savedIslandPosition)
+  const [scale, setScale] = useState(floatingIslandScale)
   const [dragging, setDragging] = useState(false)
   const [liveAnnouncement, setLiveAnnouncement] = useState('')
 
@@ -811,6 +844,7 @@ export function LiveVoiceFloatingIsland({
   )
   const secretaryVisible = Boolean(snapshot.active && snapshot.secretary)
   const hostIsland = useHostLiveDynamicIsland()
+  const desktopLabel = useLiveDesktopLabel(snapshot.sessionId)
   const secretaryMini = secretaryVisible && !secretaryPage && typeof window.workbench?.getLiveIslandState === 'function'
   const shouldShowIsland = !hostIsland && snapshot.active
     && (secretaryVisible ? secretaryMini : snapshot.collapsed || !boundSessionVisible)
@@ -838,16 +872,8 @@ export function LiveVoiceFloatingIsland({
 
   useEffect(() => {
     if (!shouldShowIsland) return
-    if (savedIslandPosition) {
-      const clamped = clampIslandCoordinates(
-        savedIslandPosition.left,
-        savedIslandPosition.top,
-        islandRef.current,
-      )
-      savedIslandPosition = clamped
-      setCoords(clamped)
-    }
     const handleResize = () => {
+      setScale(floatingIslandScale())
       if (!savedIslandPosition) return
       const next = clampIslandCoordinates(
         savedIslandPosition.left,
@@ -857,8 +883,12 @@ export function LiveVoiceFloatingIsland({
       savedIslandPosition = next
       setCoords(next)
     }
+    handleResize()
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(handleResize)
+    if (islandRef.current) observer?.observe(islandRef.current)
     window.addEventListener('resize', handleResize)
     return () => {
+      observer?.disconnect()
       window.removeEventListener('resize', handleResize)
     }
   }, [shouldShowIsland])
@@ -970,11 +1000,12 @@ export function LiveVoiceFloatingIsland({
   }
 
   const { floor, energy } = resolveVoiceFloor(snapshot)
-  const orbScale = floor === 'user' || floor === 'assistant' ? 1 + Math.min(0.24, energy * 0.3) : 1
+  const phase = snapshot.status === 'ready' ? 'listening' : snapshot.status
   const displayTitle = sessionTitle?.trim() || uiText('实时语音通话')
   const delegationBadge = resolveDelegationBadge(snapshot.delegatedTaskStatus, uiText)
   const durationText = snapshot.startedAt !== null ? formatCallDuration(snapshot.elapsedSeconds) : '0:00'
-  const visibleJumpTokens = [durationText, delegationBadge?.islandLabel].filter(Boolean).join(' · ')
+  const taskLabel = delegationBadge?.islandLabel || (desktopLabel && uiText(desktopLabel))
+  const visibleJumpTokens = [durationText, taskLabel].filter(Boolean).join(' · ')
   const actionSummary = boundSessionVisible
     ? uiText('展开通话面板')
     : `${uiText('返回通话会话')} · ${displayTitle}`
@@ -997,14 +1028,14 @@ export function LiveVoiceFloatingIsland({
       {secretaryWindow}
       <aside
         ref={islandRef}
-      className="hbs-live-island"
+      className="hbs-live-island hbs-island-glass"
       aria-label={uiText('实时语音通话状态栏')}
       data-floor={floor}
       data-status={snapshot.status}
       data-dragging={dragging ? 'true' : undefined}
       data-custom-pos={coords ? 'true' : undefined}
       data-above-composer={!coords && aboveComposer ? 'true' : undefined}
-      style={islandStyle}
+      style={{ ...islandStyle, '--island-scale': scale } as CSSProperties}
     >
       <span className="hbs-visually-hidden" aria-live="polite">
         {liveAnnouncement}
@@ -1058,13 +1089,9 @@ export function LiveVoiceFloatingIsland({
           }
         }}
       >
-        <span
-          className="hbs-live-island__orb"
-          data-floor={floor}
-          data-status={snapshot.status}
-          style={{ transform: `scale(${orbScale.toFixed(3)})` }}
-          aria-hidden="true"
-        >
+        <span className="hbs-live-island__orb" data-status={snapshot.status} aria-hidden="true">
+          {phase !== 'error' && <GroundcrawlMark phase={phase} energy={energy}
+            muted={phase === 'listening' ? snapshot.muted : phase === 'speaking' && snapshot.speakerMuted} />}
           {delegationBadge && (
             <span
               className="hbs-live-island__orb-dot"
@@ -1073,12 +1100,12 @@ export function LiveVoiceFloatingIsland({
           )}
         </span>
         <span className="hbs-live-timer">{durationText}</span>
-        {delegationBadge?.islandLabel && (
+        {taskLabel && (
           <span
             className="hbs-live-island__task-tag"
-            data-tone={delegationBadge.tone}
+            data-tone={delegationBadge?.tone ?? 'working'}
           >
-            {delegationBadge.islandLabel}
+            {taskLabel}
           </span>
         )}
       </button>

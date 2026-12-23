@@ -29,10 +29,15 @@ export function voiceModelUpdate(slot: VoiceSlot, choice: VoiceChoice): Modality
   if (choice.kind !== 'model') return { voice: { [field]: { execution: choice.kind, channelId: null } } }
   const { channelId, providerFamily, modelId } = choice
   if (slot === 'live') {
+    if (channelId === 'doubao_voice') return { voice: { live: { execution: channelId, channelId, doubaoVoiceModel: modelId } } }
+    if (channelId === 'qwen') return { voice: { live: { execution: channelId, channelId, qwenModel: modelId } } }
+    if (channelId === 'xai') return { voice: { live: { execution: channelId, channelId } } }
     return { voice: { live: channelId === 'meta_muse' ? { execution: 'meta_muse', channelId }
       : providerFamily === 'openai' ? { execution: 'openai', channelId, openaiModel: modelId }
         : { execution: 'google', channelId, googleModel: modelId } } }
   }
+  if (channelId === 'minimax' && slot === 'tts') return { voice: { textToSpeech: { execution: channelId, channelId, minimaxModel: modelId } } }
+  if (channelId === 'xiaomi_mimo') return { voice: { [field]: { execution: channelId, channelId } } }
   const settings: VoiceSettingsUpdatePayload['speechToText'] = isCustomModalityChannelId(channelId)
     ? { execution: channelId, channelId, openaiModel: modelId }
     : providerFamily === 'google' ? { execution: 'google', channelId, googleModel: modelId }

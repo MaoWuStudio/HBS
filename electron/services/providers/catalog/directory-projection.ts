@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isSpeechChannel, speechServices } from '@shared/providers/capabilities/speech'
+import { isRealtimeChannel, realtimeModel, supportsRealtimeEndpoint } from '@shared/providers/capabilities/realtimeVoice'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import {
   classifyModalityEndpoint, classifyModalityModelCapabilities, classifyVoiceChannelEndpoint,
@@ -45,7 +47,7 @@ export function channelFeatures(provider: string, baseUrl?: string) {
     && provider !== 'openai-codex' && !provider.startsWith('plugin:')
   const supportsImageGeneration = !vertex && provider !== 'deepseek' && media.supportsImageGeneration
   return {
-    isRelay: voice.protocol === 'openai_compatible_relay' || (!vertex && provider !== 'deepseek' && media.protocol === 'openai_compatible_relay'),
+    isRelay: isSpeechChannel(provider) ? !voice.supportsTextToSpeech : isRealtimeChannel(provider) ? !voice.supportsLiveVoice : voice.protocol === 'openai_compatible_relay' || (!vertex && provider !== 'deepseek' && media.protocol === 'openai_compatible_relay'),
     supportsImageGeneration, supportsImageEdit: supportsImageGeneration && media.supportsImageEdit,
     supportsSpeechToText: voice.supportsSpeechToText, supportsStreamingStt: voice.supportsStreamingStt,
     supportsTextToSpeech: voice.supportsTextToSpeech, supportsLiveVoice: voice.supportsLiveVoice,
@@ -71,9 +73,10 @@ export function describeSource(provider: string, source: ProviderModelCatalogSou
   const scope = displayScope(sourceKey(provider, source))
   const flags = channelFeatures(provider, config.baseUrl)
   const canSupplyMedia = !config.oauthConfigured && !config.capabilityRoute?.protocolAdapterId &&
-    (flags.isRelay || flags.supportsVideoGeneration || flags.supportsModel3dGeneration || provider.startsWith('api_') || ['google', 'google-vertex', 'openai', 'deepseek'].includes(provider))
+    (flags.isRelay || flags.supportsTextToSpeech || flags.supportsLiveVoice || flags.supportsVideoGeneration || flags.supportsModel3dGeneration || provider.startsWith('api_') || ['google', 'google-vertex', 'openai', 'deepseek'].includes(provider))
   const reference = config.includeModalities && canSupplyMedia && (provider !== 'tencent_hunyuan' || !config.adapterIdentity && flags.supportsModel3dGeneration)
-    ? buildCuratedBaselineForChannel(provider, flags.isRelay) : []
+    ? buildCuratedBaselineForChannel(provider, flags.isRelay).filter(item =>
+      !isRealtimeChannel(provider) || !config.adapterIdentity && supportsRealtimeEndpoint(provider, item.id, config.baseUrl)) : []
   const baseline = new Map(reference.map(item => [item.id, item]))
   const rows = new Map(entries.map(item => [item.id, item]))
   for (const item of reference) if (!rows.has(item.id)) rows.set(item.id, {
@@ -136,6 +139,14 @@ export function describeSource(provider: string, source: ProviderModelCatalogSou
     if (outputs?.length && !outputs.includes('text') && !config.adapterIdentity) types.delete('chat')
     // Transcription output is text, even when the model cannot take a chat turn.
     if ((provider === 'google-vertex' || provider === 'google') && isGeminiTranscribe1Model(id)) types.delete('chat')
+    if (isSpeechChannel(provider) && speechServices[provider].some(item => item.id === id)) {
+      types.delete('chat')
+      if (!direct) { types.delete('tts'); types.delete('stt') }
+    }
+    if (realtimeModel(provider, id)) {
+      types.delete('chat')
+      if (!direct || !isRealtimeChannel(provider) || !supportsRealtimeEndpoint(provider, id, config.baseUrl)) types.delete('live')
+    }
     if (types.has('chat') && inputModalities?.includes('image')) types.add('vision')
     if (model.supportsThinking) types.add('reasoning')
     if (types.has('chat') && !explicit) {

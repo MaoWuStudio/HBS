@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+@import './LiveIslandGlass.css';
 /* Non-blocking Integrated Live Voice Sheet, Composer Seam Breathing Halo & Draggable Compact Dynamic Island */
 
 .hbs-visually-hidden {
@@ -397,6 +398,11 @@
   color: var(--danger);
 }
 
+.hbs-live-icon-btn.hbs-live-share-audio-btn[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
 .hbs-live-icon-btn[aria-expanded="true"] {
   background: var(--selected);
   color: var(--text-primary);
@@ -408,6 +414,7 @@
 }
 
 .hbs-live-interrupt-btn,
+.hbs-live-share-audio-btn,
 .hbs-live-preview-btn {
   box-sizing: border-box;
   inline-size: 26px;
@@ -531,6 +538,14 @@
   scrollbar-width: thin;
 }
 
+.hbs-live-dock-model-switch {
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
 .hbs-live-dock-connecting {
   font-size: 12px;
   color: var(--text-tertiary);
@@ -539,7 +554,7 @@
 
 .hbs-live-dock-line {
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr);
+  grid-template-columns: minmax(28px, max-content) minmax(0, 1fr);
   align-items: baseline;
   gap: 6px;
   font-size: 12.5px;
@@ -579,26 +594,39 @@
   inset-block-end: 20px;
   z-index: 88;
   max-inline-size: calc(100vw - 24px);
-  block-size: 36px;
-  padding: 3px 5px 3px 6px;
+  block-size: calc(36px * var(--island-scale));
+  padding: calc(3px * var(--island-scale)) calc(5px * var(--island-scale));
   border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-elevated);
-  box-shadow: var(--shadow-float);
-  color: var(--text-primary);
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   -webkit-app-region: no-drag;
   transition: border-color 180ms ease;
+}
+
+/* Leave the fixed drag coordinates and the sharing menus in viewport pixels. */
+.hbs-live-island > button,
+.hbs-live-island .hbs-live-video > :is(.hbs-live-video-split, .hbs-live-icon-btn) {
+  zoom: var(--island-scale);
 }
 
 .hbs-live-island[data-above-composer="true"] {
   inset-block-end: 86px;
 }
 
-.hbs-live-island:hover {
-  border-color: var(--border-strong);
+.hbs-live-island :is(.hbs-live-island__grip, .hbs-live-timer, .hbs-live-island__jump, .hbs-live-video-chevron, .hbs-live-icon-btn:not([aria-pressed="true"])) {
+  color: var(--island-ink);
+}
+
+.hbs-live-island__jump {
+  min-inline-size: 0;
+}
+
+.hbs-live-island .hbs-live-island__task-tag {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .hbs-live-island[data-status="error"] {
@@ -686,30 +714,14 @@
 
 .hbs-live-island__orb {
   position: relative;
-  inline-size: 13px;
-  block-size: 13px;
-  border-radius: 999px;
+  display: inline-flex;
   flex: none;
-  background: var(--text-tertiary);
-  transition: background-color 180ms ease, transform 95ms ease-out;
-}
-
-.hbs-live-island__orb[data-floor="user"] {
-  background: radial-gradient(circle at 35% 35%, #7dd3fc, #0284c7);
-}
-
-.hbs-live-island__orb[data-floor="assistant"] {
-  background: radial-gradient(circle at 35% 35%, #fcd34d, var(--accent));
-}
-
-.hbs-live-island__orb[data-floor="thinking"] {
-  background: var(--accent);
-  @media (prefers-reduced-motion: no-preference) {
-    animation: hbs-voice-gentle-breathe 1.8s ease-in-out infinite;
-  }
 }
 
 .hbs-live-island__orb[data-status="error"] {
+  inline-size: 13px;
+  block-size: 13px;
+  border-radius: 50%;
   background: var(--danger);
 }
 
@@ -775,7 +787,7 @@
 
 @media (pointer: coarse) {
   .hbs-live-island {
-    block-size: 46px;
+    block-size: calc(46px * var(--island-scale));
   }
   .hbs-live-island__grip,
   .hbs-live-island__jump,

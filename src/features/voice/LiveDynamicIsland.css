@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+@import './LiveIslandGlass.css';
 html[data-surface="live-island"],
 html[data-surface="live-island"] body,
 html[data-surface="live-island"] #root {
@@ -7,6 +8,7 @@ html[data-surface="live-island"] #root {
 }
 
 .hbs-top-island-stage {
+  color-scheme: light dark;
   box-sizing: border-box;
   width: max-content;
   margin: 0 auto;
@@ -38,151 +40,6 @@ html[data-surface="live-island"] #root {
 .hbs-top-island-drawer {
   position: relative;
   box-sizing: border-box;
-  background: linear-gradient(180deg, rgba(24, 31, 45, 0.76), rgba(15, 20, 31, 0.84));
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  box-shadow:
-    0 5px 14px rgba(4, 8, 15, 0.28),
-    inset 0 1px 0.5px rgba(255, 255, 255, 0.38),
-    inset 0 -1px 0.5px rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(20px) saturate(145%);
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
-}
-
-.hbs-top-island-pill::before,
-.hbs-top-island-drawer::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  background: radial-gradient(ellipse 68% 65% at 24% -22%, rgba(255, 255, 255, 0.26), transparent),
-    linear-gradient(116deg, transparent 28%, rgba(255, 255, 255, 0.055) 44%, transparent 60%);
-}
-
-.hbs-island-groundcrawl {
-  flex: none;
-  width: 26px;
-  height: 26px;
-}
-
-.groundcrawl-mark {
-  display: block;
-  overflow: visible;
-}
-
-.groundcrawl-feelers { transform-origin: 19px 70px; }
-.groundcrawl-near { transform-origin: 16px 70px; }
-.groundcrawl-far { transform-origin: 23px 69px; }
-.groundcrawl-pointer { transform-origin: 76px 66px; }
-.groundcrawl-glint, .groundcrawl-voice { transform-origin: 75px 59px; }
-
-.hbs-island-groundcrawl[data-phase='observing'] .groundcrawl-feelers {
-  transform: scaleY(1.39);
-}
-
-/* Keep the outer tip clear of the other feeler as they sweep. */
-.hbs-island-groundcrawl[data-phase='observing'] .groundcrawl-far {
-  rotate: 5deg;
-}
-
-.hbs-island-groundcrawl[data-phase='waiting'] .groundcrawl-pointer { opacity: 0.68; }
-
-.hbs-island-groundcrawl[data-phase='paused'] .groundcrawl-feelers {
-  transform: translateY(2px) scaleY(0.34);
-}
-
-.hbs-island-groundcrawl[data-phase='paused'] .groundcrawl-pointer { transform: rotate(-8deg); }
-
-.groundcrawl-voice,
-.groundcrawl-done,
-.groundcrawl-approval,
-.groundcrawl-question,
-.groundcrawl-alert,
-.hbs-island-groundcrawl[data-phase='completed'] .groundcrawl-pointer {
-  display: none;
-}
-
-.hbs-island-groundcrawl[data-voice='true'] .groundcrawl-voice,
-.hbs-island-groundcrawl[data-phase='completed'] .groundcrawl-done,
-.hbs-island-groundcrawl[data-phase='waiting_approval'] .groundcrawl-approval,
-.hbs-island-groundcrawl[data-phase='waiting_question'] .groundcrawl-question,
-.hbs-island-groundcrawl[data-phase='failed'] .groundcrawl-alert {
-  display: block;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .groundcrawl-feelers {
-    transition: transform 340ms cubic-bezier(0.2, 0.9, 0.22, 1.22);
-  }
-
-  .hbs-island-groundcrawl[data-phase='observing'] :is(.groundcrawl-near, .groundcrawl-far) {
-    animation: groundcrawl-probe 1.86s ease-in-out infinite;
-  }
-
-  .hbs-island-groundcrawl[data-phase='observing'] .groundcrawl-far {
-    animation-delay: -240ms;
-  }
-
-  .hbs-island-groundcrawl[data-phase='working'] .groundcrawl-pointer {
-    animation: groundcrawl-swing 1.48s ease-in-out infinite;
-  }
-
-  .hbs-island-groundcrawl[data-voice='true'] .groundcrawl-voice {
-    transform: scale(calc(0.95 + var(--energy) * 0.17));
-    opacity: calc(0.82 + var(--energy) * 0.18);
-    transition: transform 90ms ease-out, opacity 90ms ease-out;
-  }
-
-  .hbs-island-groundcrawl[data-phase='compacting'] .groundcrawl-glint {
-    animation: groundcrawl-turn 2.4s linear infinite;
-  }
-
-  .hbs-island-groundcrawl[data-phase='waiting_approval'] .groundcrawl-ping {
-    transform-origin: 110px 21px;
-    animation: groundcrawl-ping 1.85s ease-out infinite;
-  }
-
-  .hbs-island-groundcrawl[data-phase='completed'] .groundcrawl-done {
-    stroke-dasharray: 68;
-    animation: groundcrawl-draw 460ms ease-out both;
-  }
-
-  .hbs-island-groundcrawl[data-phase='failed'] .groundcrawl-alert {
-    transform-origin: 111px 21px;
-    animation: groundcrawl-appear 300ms ease-out;
-  }
-}
-
-@keyframes groundcrawl-probe {
-  0%, 100% { transform: rotate(-11.28deg); }
-  42% { transform: rotate(12deg); }
-  63% { transform: rotate(7.44deg); }
-}
-
-@keyframes groundcrawl-swing {
-  0%, 91%, 100% { transform: rotate(0); }
-  22% { transform: rotate(-13deg); }
-  54% { transform: rotate(13deg); }
-  79% { transform: rotate(-3deg); }
-}
-
-@keyframes groundcrawl-turn {
-  to { transform: rotate(360deg); }
-}
-
-@keyframes groundcrawl-ping {
-  from { transform: scale(0.8); opacity: 1; }
-  85%, 100% { transform: scale(1.65); opacity: 0; }
-}
-
-@keyframes groundcrawl-draw {
-  from { stroke-dashoffset: 68; }
-  to { stroke-dashoffset: 0; }
-}
-
-@keyframes groundcrawl-appear {
-  from { transform: scale(0.45); }
-  70% { transform: scale(1.16); }
 }
 
 .hbs-top-island-orb {
@@ -296,7 +153,7 @@ html[data-surface="live-island"] #root {
 }
 
 .hbs-top-island-focus:hover {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--island-wash);
 }
 
 .hbs-top-island-phase {
@@ -304,14 +161,18 @@ html[data-surface="live-island"] #root {
   font-weight: 600;
   letter-spacing: 0.01em;
   white-space: nowrap;
-  color: #ffffff;
+  color: var(--island-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+  max-width: 100%;
 }
 
 .hbs-top-island-meta {
   min-width: 0;
   font-variant-numeric: tabular-nums;
   font-size: 11.5px;
-  color: rgba(240, 245, 255, 0.92);
+  color: var(--island-meta);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -327,12 +188,12 @@ html[data-surface="live-island"] #root {
   font-weight: 500;
   white-space: nowrap;
   background: rgba(56, 189, 248, 0.18);
-  color: #bae6fd;
+  color: light-dark(#004a72, #bae6fd);
 }
 
 .hbs-top-island-badge[data-tone='queue'] {
   background: rgba(245, 158, 11, 0.2);
-  color: #fde68a;
+  color: light-dark(#783a04, #fde68a);
 }
 
 .hbs-top-island-actions {
@@ -344,8 +205,9 @@ html[data-surface="live-island"] #root {
 
 .hbs-top-island-btn {
   border: 0;
-  background: rgba(255, 255, 255, 0.09);
-  color: #e2e8f0;
+  background: var(--island-wash);
+  color: var(--island-ink);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 23%), inset 0 -1px 0 rgb(26 51 76 / 7%);
   height: 28px;
   min-width: 28px;
   padding: 0 7px;
@@ -368,18 +230,17 @@ html[data-surface="live-island"] #root {
 }
 
 .hbs-top-island-btn:hover {
-  background: rgba(255, 255, 255, 0.18);
-  color: #ffffff;
+  background: var(--island-hover);
 }
 
 .hbs-top-island-btn[aria-pressed='true'] {
   background: rgba(248, 113, 113, 0.24);
-  color: #fecaca;
+  color: var(--island-danger);
 }
 
 .hbs-top-island-btn[data-active='true'] {
   background: rgba(56, 189, 248, 0.24);
-  color: #bae6fd;
+  color: light-dark(#004a72, #bae6fd);
 }
 
 .hbs-top-island-btn--stop {
@@ -394,12 +255,17 @@ html[data-surface="live-island"] #root {
 
 .hbs-top-island-drawer {
   width: 364px;
+  max-height: var(--island-drawer-limit, none);
+  overflow-y: auto;
+  scrollbar-width: thin;
   border-radius: 20px;
   padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 10px;
 }
+
+.hbs-top-island-drawer > * { flex-shrink: 0; }
 
 .hbs-top-island-preview {
   position: relative;
@@ -437,6 +303,7 @@ html[data-surface="live-island"] #root {
 }
 
 .hbs-top-island-preview__bar {
+  color-scheme: dark;
   position: absolute;
   inset: auto 8px 8px 8px;
   display: flex;
@@ -480,7 +347,8 @@ html[data-surface="live-island"] #root {
   gap: 7px;
   font-size: 12.5px;
   line-height: 1.45;
-  color: #fee2e2;
+  color: var(--island-danger);
+  overflow-wrap: anywhere;
   margin: 0;
 }
 
@@ -497,7 +365,7 @@ html[data-surface="live-island"] #root {
   gap: 8px;
   padding: 8px 10px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--island-wash);
 }
 
 .hbs-top-island-row__info {
@@ -510,7 +378,7 @@ html[data-surface="live-island"] #root {
 .hbs-top-island-row__title {
   font-size: 12.5px;
   font-weight: 600;
-  color: #f8fafc;
+  color: var(--island-ink);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -518,7 +386,7 @@ html[data-surface="live-island"] #root {
 
 .hbs-top-island-row__sub {
   font-size: 11.5px;
-  color: rgba(203, 213, 225, 0.78);
+  color: var(--island-meta);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

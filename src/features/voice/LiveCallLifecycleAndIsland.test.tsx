@@ -17,6 +17,7 @@ import {
   getLiveVoiceRuntimeSnapshot,
   hangupGlobalLiveVoiceCall,
   resetGlobalLiveVoiceForTesting,
+  selectLiveVideoSource,
   syncPersistedTurnToStore,
   setLiveVoiceCollapsed,
   startGlobalLiveVoiceCall,
@@ -411,7 +412,7 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
     expect(savedPayload.spans[0]?.peaks?.length).toBeGreaterThan(0)
   })
 
-  it('aborts an empty provisional live call session on hangup without saving blank recording, and finalizes with first spoken title on activity', async () => {
+  it('aborts an empty call, then refreshes a spoken draft without replaying the stale owner token on sealed and persisted events', async () => {
     let eventListener: ((event: LiveVoiceEventDto) => void) | null = null
     const saveLiveVoiceRecording = vi.fn().mockResolvedValue({ ok: true, byteLength: 8 })
     const startLiveVoiceCall = vi.fn().mockResolvedValue({
@@ -429,6 +430,8 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
     const stopLiveVoiceCall = vi.fn().mockResolvedValue(true)
     const abortProvisionalSession = vi.fn().mockResolvedValue(undefined)
     const finalizeDraftSession = vi.fn().mockResolvedValue(undefined)
+    const listSessions = vi.fn(async () => [{ id: 'prov-spoken-2', title: '帮我检查一下登录流程',
+      createdAt: 1, updatedAt: 2, messageCount: 0, metadata: {} }])
 
     Object.defineProperty(navigator, 'mediaDevices', {
       configurable: true,
@@ -515,12 +518,7 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
     expect(saveLiveVoiceRecording).not.toHaveBeenCalled()
 
     abortProvisionalSession.mockClear()
-    finalizeDraftSession.mockImplementation(async (id: string) => {
-      const current = useWorkbenchStore.getState()
-      useWorkbenchStore.setState({
-        sessions: current.sessions.map(session => session.id === id ? { ...session, metadata: {} } : session),
-      })
-    })
+    Object.assign(window.workbench!, { listSessions })
     await act(async () => {
       await startGlobalLiveVoiceCall({
         sessionId: null,
@@ -537,11 +535,13 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
         assistantText: '好的，我来看看。',
       })
     })
-    expect(finalizeDraftSession).toHaveBeenCalledWith('prov-spoken-2', {
-      provisionalOwnerToken: 'tok-prov-spoken-2',
-      title: '帮我检查一下登录流程',
-      taskDescription: '帮我检查一下登录流程',
+    expect(useWorkbenchStore.getState().sessions.find(row => row.id === 'prov-spoken-2')?.title).toBe('帮我检查一下登录流程')
+    expect(listSessions).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      eventListener?.({ type: 'turn_persisted', sessionId: 'prov-spoken-2', callId: 'live-prov-1', turnIndex: 0,
+        userText: '帮我检查一下登录流程', assistantText: '好的，我来看看。' })
     })
+    expect(finalizeDraftSession).not.toHaveBeenCalled()
     await act(async () => {
       await resetGlobalLiveVoiceForTesting()
     })
@@ -755,6 +755,15 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
         expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ shareAudioEnabled: true, shareAudioWindowId: 'hwnd:0x2' })
         await act(async () => { emit({ type: 'share_audio', callId: 'live-flicker-1', enabled: false }) })
         expect(getLiveVoiceRuntimeSnapshot().shareAudioEnabled).toBe(false)
+        await act(async () => {
+          const line = { type: 'transcript', callId: 'live-flicker-1', final: false } as const
+          emit({ ...line, role: 'assistant', itemId: 'rtc-out', text: '已关闭。' })
+          emit({ ...line, role: 'user', itemId: 'rtc-in', text: '拜拜', unverified: true })
+          emit({ ...line, role: 'assistant', itemId: 'rtc-out', text: '已关闭。拜拜。', final: true })
+        })
+        expect(host.querySelectorAll('[data-role="assistant"]')).toHaveLength(1)
+        expect(host.querySelector('[data-role="user"] .hbs-live-dock-role')?.textContent).toBe('待确认')
+        expect(host.querySelector('[data-role="user"]')?.textContent).toContain('转写延迟')
         const task = (status: 'working' | 'completed') => emit({
           type: 'delegation_status', callId: 'live-flicker-1', sessionId: 'sess-flicker-1', status,
         })
@@ -995,12 +1004,26 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
 
       expect(host.textContent).toContain('倾听中')
       expect(host.textContent).toContain('秘书 · 02:04')
+      expect(host.querySelector('.hbs-island-groundcrawl[data-phase="listening"] .groundcrawl-feelers')).not.toBeNull()
       await act(async () => {
         pushState?.({ hostVisible: true, phase: 'compacting', call: null, watch: null, desktopControl: null, expanded: false })
       })
       expect(host.textContent).toContain('正在压缩上下文')
       expect(host.querySelector('.groundcrawl-mark')).toBeNull()
       const css = (await import('./LiveDynamicIsland.css?raw')).default
+      const stage = host.querySelector<HTMLElement>('.hbs-top-island-stage')!
+      expect(stage.style.zoom).toBe('1.25')
+      for (const [width, height, zoom] of [[320, 225, 320 / 384], [1366, 720, 1], [1920, 1034, 1.25], [2560, 1392, 1.5], [3840, 2112, 1.5]]) {
+        await act(async () => {
+          pushState?.({ hostVisible: true, phase: 'compacting', call: null, watch: null,
+            desktopControl: null, expanded: true, islandArea: { width, height } })
+        })
+        expect(Number(stage.style.zoom)).toBeCloseTo(zoom)
+        const drawerLimit = parseFloat(stage.style.getPropertyValue('--island-drawer-limit'))
+        expect((drawerLimit + 64) * zoom).toBeLessThan(height)
+        expect((drawerLimit + 64) * zoom).toBeGreaterThan(height - 3)
+        expect(stage.querySelectorAll('.hbs-island-glass')).toHaveLength(2)
+      }
       expect(css).toMatch(/\.hbs-top-island-pill\s*\{[^}]*width: 316px/u)
       expect(css).toMatch(/\.hbs-top-island-meta\s*\{[^}]*tabular-nums/u)
       await act(async () => {
@@ -1016,6 +1039,9 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
       expect(mark?.querySelectorAll('.groundcrawl-feelers > g')).toHaveLength(2)
       for (const [state, phase, expected, label] of [
         [{ observing: true }, 'working', 'observing', '观察中'],
+        [{ scrolling: true, activeStepTitle: '缓慢滚动' }, 'working', 'working', '缓慢滚动'],
+        [{ scrolling: true, activeStepTitle: '快速滚动' }, 'working', 'working', '快速滚动'],
+        [{ waitingForScene: true }, 'working', 'observing', '等待画面'],
         [{ betweenSteps: true }, 'working', 'thinking', '思考中'],
         [{ observing: true, waitingForInput: true }, 'working', 'waiting', '等待你用完键鼠'],
         [{ status: 'paused' }, 'paused', 'paused', '已暂停'],
@@ -1034,15 +1060,29 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
         expect(host.querySelector('.groundcrawl-mark')).toBe(mark)
         expect(host.querySelector('.hbs-island-groundcrawl[data-voice="true"]')).toBeNull()
       }
-      await act(async () => {
-        pushState?.({ hostVisible: true, phase: 'listening',
-          call: { callId: 'call-1', owner, status: 'listening', muted: false, speakerMuted: false, micLevel: 0.4,
-            outputLevel: 0, elapsedSeconds: 125, shareAudioEnabled: true, videoActive: true, videoSourceKind: 'screen',
-            delegatedTaskStatus: 'idle', secretaryName: '秘书' }, watch: null, desktopControl: null, expanded: false })
-      })
+      const beforeVoice = reportLiveIslandBounds.mock.calls.length
+      for (const [phase, muted, speakerMuted, energy] of [
+        ['connecting', false, false, '0.000'], ['listening', true, false, '0.000'], ['thinking', false, false, '0.000'],
+        ['speaking', false, false, '0.750'], ['speaking', false, true, '0.000'], ['listening', false, false, '0.400'],
+      ] as const) {
+        await act(async () => {
+          pushState?.({ hostVisible: true, phase,
+            call: { callId: 'call-1', owner, status: phase, muted, speakerMuted, micLevel: phase === 'listening' ? 0.4 : 0,
+              outputLevel: phase === 'speaking' ? 0.75 : 0, elapsedSeconds: 125, shareAudioEnabled: true,
+              videoActive: phase === 'listening', videoSourceKind: phase === 'listening' ? 'screen' : null,
+              delegatedTaskStatus: 'idle', secretaryName: '秘书' }, watch: null, desktopControl: null, expanded: false })
+        })
+        const icon = host.querySelector<HTMLElement>('.hbs-island-groundcrawl')!
+        expect(icon.dataset.phase).toBe(phase)
+        expect(icon.hasAttribute('data-muted')).toBe(muted || speakerMuted)
+        expect(icon.style.getPropertyValue('--energy')).toBe(energy)
+        expect(icon.querySelector('.groundcrawl-mark')).toBe(mark)
+        expect(host.querySelector('.hbs-top-island-orb')).toBeNull()
+      }
+      expect(mark?.querySelector('.groundcrawl-orbit')).not.toBeNull()
+      expect(mark?.querySelectorAll('.groundcrawl-wave')).toHaveLength(2)
       expect(reportLiveIslandBounds).toHaveBeenCalled()
-      expect(host.querySelector('.groundcrawl-mark')).toBeNull()
-      expect(host.querySelector('.hbs-top-island-orb')).not.toBeNull()
+      expect(reportLiveIslandBounds).toHaveBeenCalledTimes(beforeVoice)
 
       await act(async () => {
         host.querySelector<HTMLButtonElement>('.hbs-top-island-focus')!.click()
@@ -1206,6 +1246,7 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
         })
       })
       await act(async () => {
+        expect(host.querySelector('.groundcrawl-mark')).toBeNull()
         const btn = host.querySelector<HTMLButtonElement>('.hbs-top-island-alert button')!
         btn.click()
       })
@@ -1507,7 +1548,12 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
         { kind: 'window' as const, id: 'window:2', name: '编辑器 B' },
       ]
     })
-    const liveVoiceMedia = vi.fn(async () => ({}))
+    const liveVoiceMedia = vi.fn(async ({ type }: { type: string }) =>
+      type === 'frame' ? { model: 'gemini-video-live' } : {})
+    let transcript: ((ev: LiveVoiceEventDto) => void) | undefined
+    vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockReturnValue(1056)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockReturnValue(594)
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,/9j/AA==')
     const stopTrack = vi.fn()
     const fakeScreenStream = {
       getTracks: () => [{ enabled: true, stop: stopTrack }],
@@ -1561,7 +1607,10 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
       liveVoiceMedia,
       liveVideoSources,
       controlLiveIsland,
-      onLiveVoiceEvent: () => () => {},
+      onLiveVoiceEvent: (cb: (ev: LiveVoiceEventDto) => void) => {
+        transcript = cb
+        return () => {}
+      },
       onLiveIslandCommand: (cb: (action: LiveIslandControlAction) => void) => {
         onCommand = cb
         return () => { onCommand = null }
@@ -1592,6 +1641,15 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
       })
       expect(controlLiveIsland).not.toHaveBeenCalled()
       expect(getLiveVoiceRuntimeSnapshot().voiceVideoRequest).toBeNull()
+      await vi.waitFor(() => expect(getLiveVoiceRuntimeSnapshot().pendingModelSwitch).toBe('gemini-video-live'))
+      expect(getLiveVoiceRuntimeSnapshot().entries).toHaveLength(0)
+      await act(async () => {
+        transcript?.({ type: 'transcript', callId: 'call-bg-video', role: 'user', itemId: 'first', text: '看这里', final: true })
+      })
+      expect(getLiveVoiceRuntimeSnapshot().pendingModelSwitch).toBeUndefined()
+      expect(getLiveVoiceRuntimeSnapshot().entries).toMatchObject([{ text: '看这里', switchedToModel: 'gemini-video-live' }])
+      await act(async () => selectLiveVideoSource(null))
+      expect(getLiveVoiceRuntimeSnapshot().pendingModelSwitch).toBe('gemini-4-live')
 
       // Ambiguous window match focuses owner session and strips spent voiceToken for picker fallback.
       await act(async () => {

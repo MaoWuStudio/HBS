@@ -22,7 +22,8 @@ import { getSessionById } from '../../persistence/database/app-database'
 import { inheritSessionSpeechToTextExecution, scopedVoiceConfig } from '../../persistence/session-modality-preferences'
 import { resolveSessionAgentProfile } from '@shared/agents/agentAssetAssembly'
 import { generationSettingsSnapshot } from '../../config/modality-settings'
-import { scopedGenerationConfig } from '../../persistence/session-generation'
+import { scopedGenerationConfig, sessionVideoArguments } from '../../persistence/session-generation'
+import { sessionModalityChannel } from '@shared/runtime/sessionExecutionRoute'
 import { isCurrentMainWorkspaceToolExecutionContext } from '../../sandbox/execution-context/tool-execution-context'
 import { generateModel3dArtifact } from '../../tools/model3d-generation/runtime-model3d-generation-service'
 import { validateModel3dArgs } from '@shared/tools/model3dGeneration'
@@ -208,13 +209,9 @@ export async function executeHostModalityTool(
   const sessionMetadata = session?.metadata && typeof session.metadata === 'object' && !Array.isArray(session.metadata)
     ? (session.metadata as Record<string, unknown>)
     : undefined
-  const activeChatProvider = typeof request.apiProvider === 'string' && request.apiProvider.trim()
-    ? request.apiProvider.trim()
-    : typeof sessionMetadata?.apiProvider === 'string' && sessionMetadata.apiProvider.trim()
-      ? sessionMetadata.apiProvider.trim()
-      : undefined
   const globalConfig = loadConfig()
   const profile = resolveSessionAgentProfile(sessionMetadata, globalConfig.agentProfiles ?? [])
+  const activeChatProvider = sessionModalityChannel(sessionMetadata, request.apiProvider, profile?.apiProvider)
   const configSnapshot = name === TRANSCRIBE_MEDIA_TOOL_NAME ? scopedVoiceConfig(globalConfig, sessionMetadata) : scopedGenerationConfig(globalConfig, sessionMetadata, profile)
   const generationContext = { settings: generationSettingsSnapshot(globalConfig), profile, metadata: sessionMetadata }
   const filesystemAuthority = getWorkspaceFilesystemAuthorityPort()
@@ -249,6 +246,7 @@ export async function executeHostModalityTool(
       const generate = name === 'generate_3d' ? generateModel3dArtifact : generateVideoArtifact
       const selected = name === 'generate_3d' ? configSnapshot.model3dGenerationSettings : configSnapshot.videoGenerationSettings
       if (selected?.execution === 'off') return reject(name + '_disabled')
+      if (name === 'generate_video') args = sessionVideoArguments(configSnapshot, activeChatProvider, args)
       const delivery = await generate(
         args, request.sessionId, executionContext, filesystemAuthority, options.signal ?? new AbortController().signal,
         permissionState.sandboxMode === 'read-only',

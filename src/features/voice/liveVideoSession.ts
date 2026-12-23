@@ -1,22 +1,56 @@
 // SPDX-License-Identifier: MPL-2.0
+import { QWEN_IMAGE_BASE64_LIMIT } from '@shared/providers/capabilities/realtimeVoice'
 import { supportsLiveVideoInput } from '@shared/contracts/modalityRouting'
-import type { LiveMicrophoneNoiseReduction, LiveVideoSource } from '@shared/contracts/voiceRouting'
+import { LIVE_RTC_SAMPLE_MS, type LiveGuidePatch, type LiveMicrophoneNoiseReduction, type LiveVideoSource } from '@shared/contracts/voiceRouting'
+import { LiveAudioUplink } from './liveAudioUplink'
+import { LiveScreenSender, ScreenMotion, SCREEN_LONG_EDGE, MAX_SCREEN_FPS } from './liveScreenSender'
 import { recordSharedVideo, type LocalVideoRecording } from './liveVideoRecording'
 import { classifyLiveAudioCaptureProfile } from './audioDeviceProfile'
+
+function encodeFrame(canvas: HTMLCanvasElement, provider: string) {
+  if (provider === 'doubao_voice') {
+    const frame = canvas.toDataURL('image/jpeg', 0.75).split(',')[1]!
+    return frame.length <= 130 * 1024 ? frame : canvas.toDataURL('image/jpeg', 0.65).split(',')[1]!
+  }
+  let data = canvas.toDataURL('image/jpeg', 0.84).split(',')[1]!
+  if (provider !== 'qwen' || data.length <= QWEN_IMAGE_BASE64_LIMIT) return data
+  // Re-encode this frame, never queue it or change the local HD observation.
+  for (const quality of [0.65, 0.45, 0.28]) {
+    data = canvas.toDataURL('image/jpeg', quality).split(',')[1]!
+    if (data.length <= QWEN_IMAGE_BASE64_LIMIT) return data
+  }
+  const small = document.createElement('canvas')
+  const context = small.getContext('2d')
+  if (!context) throw new Error('live_frame_invalid')
+  let ratio = 1
+  while (data.length > QWEN_IMAGE_BASE64_LIMIT) {
+    ratio *= 0.75
+    small.width = Math.max(1, Math.round(canvas.width * ratio))
+    small.height = Math.max(1, Math.round(canvas.height * ratio))
+    context.drawImage(canvas, 0, 0, small.width, small.height)
+    data = small.toDataURL('image/jpeg', 0.65).split(',')[1]!
+    if (small.width === 1 && small.height === 1) break
+  }
+  return data
+}
+
+// Gemini accepts one image/s. DashScope recommends the same cadence.
+const LIVE_JPEG_INTERVAL_MS = 1000
+const DOUBAO_JPEG_INTERVAL_MS = 500
 
 type SourceState = { shareAudioEnabled: boolean; videoSource: LiveVideoSource | null; videoStream: MediaStream | null }
 function release(stream?: MediaStream) {
   stream?.getTracks().forEach(track => track.stop())
 }
 
-async function prioritizeMicrophone(sender: RTCRtpSender) {
+async function prioritizeSpeech(sender: RTCRtpSender) {
   if (!sender.getParameters || !sender.setParameters) return
   try {
     const parameters = sender.getParameters()
     const encoding = parameters.encodings[0]
-    if (!encoding || encoding.priority === 'high') return
-    // Let WebRTC allocate a congested uplink. Leave the video format and bitrate negotiated.
+    if (!encoding) return
     encoding.priority = 'high'
+    if ('networkPriority' in encoding) encoding.networkPriority = encoding.priority
     await sender.setParameters(parameters)
   } catch {
     // Some engines expose read-only encoding priorities.
@@ -71,6 +105,9 @@ export class LiveVideoSession {
   private peer?: RTCPeerConnection
   private events?: RTCDataChannel
   private video?: RTCRtpSender
+  private screenSender?: LiveScreenSender
+  private sharedTrack?: MediaStreamTrack
+  private micSinceInput?: number
   private audio?: RTCRtpSender
   private binding?: { sender: RTCRtpSender; pending: Promise<void> }
   private mix?: {
@@ -92,6 +129,11 @@ export class LiveVideoSession {
   private stopAudioStats?: () => void
   private uplinkTimer?: ReturnType<typeof setInterval>
   private micPeak = 0
+  private lastMicSignal?: number
+  private lastMicSample?: number
+  // BidiGenerateContent video is a sequence of individual images. The
+  // provider's 1 fps budget applies across source changes within one call.
+  private lastJpegAt = -Infinity
   private polling?: () => void
   private version = 0
   private closed = false
@@ -119,7 +161,16 @@ export class LiveVideoSession {
   get usesRtc() { return this.direct || this.ready }
   get sendsAudioViaRtc() { return this.direct || this.rtcAudioActive }
   noteMicLevel(level: number) {
-    if (this.ready && this.mic?.enabled) this.micPeak = Math.max(this.micPeak, level)
+    if (!this.ready || !this.mic?.enabled) return
+    this.micPeak = Math.max(this.micPeak, level)
+    // The same onset as the local recording spans. No audio leaves the
+    // renderer for this measurement. Don't infer silence without samples.
+    const now = performance.now()
+    if (level >= 0.035 && this.audio?.track === this.mic) this.micSinceInput ??= now
+    if (level >= 0.035 || this.lastMicSample === undefined || now - this.lastMicSample >= LIVE_RTC_SAMPLE_MS) {
+      this.lastMicSignal = now
+    }
+    this.lastMicSample = now
   }
 
   private watchUplink(sender: RTCRtpSender) {
@@ -133,9 +184,12 @@ export class LiveVideoSession {
       packetsSent: number | null
       energy: number | null
     } | undefined
+    const uplink = new LiveAudioUplink()
     let stallStrikes = 0
+    let lastQueue: { packets: number; delay: number } | undefined
     const sample = async () => {
       if (reading || this.audio !== sender) return
+      void this.screenSender?.sample(this.options.callId)
       reading = true
       try {
         const track = sender.track
@@ -152,13 +206,27 @@ export class LiveVideoSession {
         let packetsSent: number | null = null
         let packetsLost: number | null = null
         let totalAudioEnergy: number | null = null
+        let roundTripMs: number | undefined
+        let sendQueueMs: number | undefined
         report.forEach(stat => {
           if (stat.kind !== 'audio') return
-          if (stat.type === 'outbound-rtp') packetsSent = stat.packetsSent ?? null
-          if (stat.type === 'remote-inbound-rtp') packetsLost = stat.packetsLost ?? null
+          if (stat.type === 'outbound-rtp') {
+            packetsSent = stat.packetsSent ?? null
+            if (packetsSent !== null && Number.isFinite(stat.totalPacketSendDelay)) {
+              if (lastQueue && packetsSent > lastQueue.packets && stat.totalPacketSendDelay >= lastQueue.delay) {
+                sendQueueMs = Math.round(1000 * (stat.totalPacketSendDelay - lastQueue.delay) / (packetsSent - lastQueue.packets))
+              }
+              lastQueue = { packets: packetsSent, delay: stat.totalPacketSendDelay }
+            }
+          }
+          if (stat.type === 'remote-inbound-rtp') {
+            packetsLost = stat.packetsLost ?? null
+            if (Number.isFinite(stat.roundTripTime)) roundTripMs = Math.round(stat.roundTripTime * 1000)
+          }
           if (stat.type === 'media-source') totalAudioEnergy = stat.totalAudioEnergy ?? null
         })
         const micEnabled = !!mic?.enabled
+        if (!micEnabled || track !== mic) this.micSinceInput = undefined
         const source = !track ? 'none' : track === mic ? 'mic' : 'mix'
         const mixRunning = mix ? mix.context.state === 'running' : null
         let recoveredReason: 'clock_frozen' | 'zero_uplink_energy' | undefined
@@ -181,9 +249,14 @@ export class LiveVideoSession {
         }
         // Recovery and subsequent samples cannot wait for diagnostic IPC.
         try {
+          const encoding = uplink.sample(track, report)
           void window.workbench.liveVoiceMedia({
             type: 'rtc-audio-stats', callId: this.options.callId,
             source, micEnabled, micPeak, mixRunning, packetsSent, packetsLost, totalAudioEnergy,
+            ...(Object.keys(encoding).length && { encoding }),
+            ...(roundTripMs !== undefined && { roundTripMs }),
+            ...(sendQueueMs !== undefined && { sendQueueMs }),
+            ...(this.micSinceInput !== undefined && { micWithoutTranscriptMs: Math.round(performance.now() - this.micSinceInput) }),
             ...(recoveredReason ? { recoveredReason } : {}),
           }).catch(() => {})
         } finally {
@@ -199,11 +272,13 @@ export class LiveVideoSession {
       } finally { reading = false }
     }
     void sample()
-    this.uplinkTimer = setInterval(() => void sample(), 5000)
+    this.uplinkTimer = setInterval(() => void sample(), LIVE_RTC_SAMPLE_MS)
   }
 
   async microphone(stream?: MediaStream, outputLabel?: string) {
     this.micPeak = 0
+    this.lastMicSample = this.lastMicSignal = undefined
+    this.micSinceInput = undefined
     this.mic = stream?.getAudioTracks()[0]
     if (this.mic && this.options.provider === 'openai' && !this.direct) {
       // Track labels stay local. Headsets, dedicated standalone mics, virtual cables,
@@ -425,6 +500,7 @@ export class LiveVideoSession {
       const events = this.events = peer.createDataChannel('oai-events')
       this.audio = peer.addTransceiver('audio', { direction: 'sendrecv' }).sender
       this.video = peer.addTransceiver('video', { direction: 'sendonly' }).sender
+      this.screenSender = new LiveScreenSender(this.video)
       peer.ontrack = ({ track, receiver }) => {
         if (this.peer !== peer || track.kind !== 'audio') { track.stop(); return }
         this.stopAudioStats?.()
@@ -434,6 +510,7 @@ export class LiveVideoSession {
       }
       const started = new Promise<void>((resolve, reject) => {
         let starting = false
+        let sessionStart: number | undefined
         let failed = false
         this.cancelSetup = () => reject(new Error('live_rtc_cancelled'))
         const fail = () => {
@@ -468,9 +545,21 @@ export class LiveVideoSession {
             return
           }
           if (this.finalized) return
+          const at = performance.now()
+          const receivedAt = Date.now()
+          if (event.type === 'session.started' && sessionStart === undefined) sessionStart = at
+          if (event.type === 'session.input_transcript.delta' && 'delta' in event
+            && typeof event.delta === 'string' && event.delta) this.micSinceInput = undefined
+          const timed = event.type === 'session.input_transcript.delta' || event.type === 'session.output_transcript.delta'
+            || event.type === 'session.delegation.created'
+          const micIdleMs = this.lastMicSignal !== undefined && this.lastMicSample !== undefined
+            && at - this.lastMicSample < LIVE_RTC_SAMPLE_MS && this.mic?.enabled && this.audio?.track === this.mic
+            ? Math.round(at - this.lastMicSignal) : undefined
+          const timing = timed && sessionStart !== undefined
+            ? { receivedAt, elapsedMs: Math.round(at - sessionStart), ...(micIdleMs !== undefined && { micIdleMs }) } : {}
           const forward = async () => {
             if (failed || this.peer !== peer) return
-            const result = await window.workbench.liveVoiceMedia({ callId, type: 'rtc', event })
+            const result = await window.workbench.liveVoiceMedia({ callId, type: 'rtc', event, ...timing })
             if (failed || this.peer !== peer) return
             if (result.command) this.command(result.command)
             return result
@@ -512,9 +601,10 @@ export class LiveVideoSession {
             if (!result || failed || this.peer !== peer) return
             this.ready = true
             if (this.audio) {
-              void prioritizeMicrophone(this.audio)
+              void prioritizeSpeech(this.audio)
               this.watchUplink(this.audio)
             }
+            this.screenSender?.bind(this.sharedTrack)
             if (this.remote) playback(this.remote)
             if (result.model) badge(result.model)
             resolve()
@@ -559,6 +649,7 @@ export class LiveVideoSession {
     clearInterval(this.uplinkTimer)
     this.uplinkTimer = undefined
     this.micPeak = 0
+    this.lastMicSample = this.lastMicSignal = undefined
     const peer = this.peer
     this.peer = undefined
     this.cancelSetup?.()
@@ -567,6 +658,9 @@ export class LiveVideoSession {
     this.events = undefined
     this.binding = undefined
     this.audio = this.video = undefined
+    this.screenSender?.unbind()
+    this.screenSender = undefined
+    this.micSinceInput = undefined
     this.ready = false
     this.rtcAudioActive = false
     if (!this.direct && this.mix && !this.closed && this.camera) {
@@ -580,6 +674,10 @@ export class LiveVideoSession {
     peer?.close()
   }
 
+  private guideUpdate?: (patch: LiveGuidePatch) => void
+
+  applyGuides(patch: LiveGuidePatch) { this.guideUpdate?.(patch) }
+
   private frames(stream: MediaStream, target: LiveVideoSource) {
     const gate = target.kind !== 'camera'
     const rtc = this.options.provider === 'openai'
@@ -592,42 +690,151 @@ export class LiveVideoSession {
     if (!context) throw new Error('live_canvas_unavailable')
     const hd = document.createElement('canvas')
     const hdContext = hd.getContext('2d')
+    const jpegMotion = gate && !rtc ? new ScreenMotion() : undefined
+    const guideKey = target.kind === 'screen' || target.kind === 'window' ? crypto.randomUUID() : undefined
+    let guide: { image: HTMLImageElement; box: NonNullable<LiveGuidePatch['box']> } | undefined
+    let revision = 0
+    let dirty = false
+    let painted: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; track: MediaStreamTrack } | undefined
+    let lastPaint = -Infinity
+    let unavailable = false
+    const paint = (ctx: CanvasRenderingContext2D, w: number, h: number) => {
+      if (!guide) return
+      const [x, y, width, height] = guide.box
+      ctx.drawImage(guide.image, x * w, y * h, width * w, height * h)
+    }
+    // Preserve the raw preview and recording, and use the raw sender outside
+    // annotated intervals. Never copy a 4K canvas at the monitor refresh rate.
+    const renderRtc = (now: number) => {
+      if (!rtc || unavailable || !this.video || !this.sharedTrack || (!dirty && now - lastPaint < 1000 / MAX_SCREEN_FPS)) return
+      if (!guide) {
+        if (painted) {
+          painted.track.stop()
+          painted = undefined
+          void this.video.replaceTrack(this.sharedTrack).catch(() => {
+            if (this.camera === stream && !painted) this.options.failed()
+          })
+          this.screenSender?.bind(this.sharedTrack)
+        }
+        return
+      }
+      const ratio = Math.min(1, SCREEN_LONG_EDGE / Math.max(source.videoWidth, source.videoHeight))
+      const w = Math.max(1, Math.round(source.videoWidth * ratio))
+      const h = Math.max(1, Math.round(source.videoHeight * ratio))
+      if (!painted) {
+        const output = document.createElement('canvas')
+        output.width = w
+        output.height = h
+        const ctx = output.getContext('2d')
+        if (!ctx || !output.captureStream) return
+        let track: MediaStreamTrack | undefined
+        try { track = output.captureStream(MAX_SCREEN_FPS).getVideoTracks()[0] } catch { /* Keep the raw video and HD tap available. */ }
+        if (!track) {
+          unavailable = true
+          console.warn('[LiveVoice] Screen guide capture unavailable')
+          return
+        }
+        painted = { canvas: output, ctx, track }
+        void this.video.replaceTrack(track).then(() => {
+          if (this.camera === stream && painted?.track === track) this.screenSender?.bind(track)
+        }).catch(() => {
+          track.stop()
+          if (this.camera === stream && painted?.track === track) {
+            painted = undefined
+            unavailable = true
+            this.screenSender?.bind(this.sharedTrack)
+            console.warn('[LiveVoice] Could not attach screen guides')
+          }
+        })
+      }
+      const { canvas: output, ctx } = painted
+      if (output.width !== w || output.height !== h) { output.width = w; output.height = h }
+      ctx.drawImage(source, 0, 0, w, h)
+      paint(ctx, w, h)
+      lastPaint = now
+    }
     let previous: Uint32Array | undefined
     let sending = false
-    let sentAt = -Infinity
+    let checkedAt = -Infinity
+    let pendingChange = false
+    let wasIdle = false
     const tick = async () => {
-      if (sending || !source.videoWidth || stream !== this.camera || performance.now() - sentAt < 500) return
-      const ratio = Math.min(1, 1024 / Math.max(source.videoWidth, source.videoHeight))
+      if (sending || !source.videoWidth || !source.videoHeight || stream !== this.camera) return
+      const now = performance.now()
+      if (gate && rtc) {
+        if (guide || painted) renderRtc(now)
+        this.screenSender?.observeFrame(source, now, painted?.canvas)
+      }
+      // Detect motion independently of network pacing. Wake a quiet screen
+      // immediately, but don't turn local HD taps into extra provider traffic.
+      const fps = jpegMotion?.sample(source, now)
+      const idle = fps === 1
+      const awake = wasIdle && !idle
+      wasIdle = idle
+      const jpegInterval = this.options.provider === 'doubao_voice' ? DOUBAO_JPEG_INTERVAL_MS : LIVE_JPEG_INTERVAL_MS
+      const jpegReady = !rtc && now - this.lastJpegAt >= jpegInterval
+      if (!dirty && !awake && !(pendingChange && jpegReady) && now - checkedAt < (idle ? 1000 : 500)) return
+      checkedAt = now
+      const guidesChanged = dirty
+      dirty = false
+      const edge = this.options.provider === 'doubao_voice' ? 1280 : 1024
+      const ratio = Math.min(1, edge / Math.max(source.videoWidth, source.videoHeight))
       canvas.width = Math.round(source.videoWidth * ratio)
       canvas.height = Math.round(source.videoHeight * ratio)
       context.drawImage(source, 0, 0, canvas.width, canvas.height)
+      paint(context, canvas.width, canvas.height)
+      let changed = true
       if (gate) {
         const pixels = new Uint32Array(context.getImageData(0, 0, canvas.width, canvas.height).data.buffer)
-        if (previous?.length === pixels.length && pixels.every((v, i) => v === previous![i])) return
-        previous = pixels
+        changed = guidesChanged || previous?.length !== pixels.length || pixels.some((v, i) => v !== previous![i])
+        if (changed) previous = pixels
       }
+      if (!rtc && changed) pendingChange = true
+      if (!changed && !(jpegReady && pendingChange)) return
       sending = true
-      sentAt = performance.now()
       try {
-        if (hdContext && window.workbench.pushLiveVideoFrameTap) {
+        if (changed && hdContext && window.workbench.pushLiveVideoFrameTap) {
           const hdRatio = Math.min(1, 1920 / Math.max(source.videoWidth, source.videoHeight))
           hd.width = Math.max(1, Math.round(source.videoWidth * hdRatio))
           hd.height = Math.max(1, Math.round(source.videoHeight * hdRatio))
           hdContext.drawImage(source, 0, 0, hd.width, hd.height)
-          window.workbench.pushLiveVideoFrameTap({ callId: this.options.callId,
+          paint(hdContext, hd.width, hd.height)
+          window.workbench.pushLiveVideoFrameTap({ callId: this.options.callId, ...(guideKey && { guideKey }),
             ...(target.kind === 'browser' && { tabAudioAvailable: !!stream.getAudioTracks?.().length }), frame: {
             sourceKind: target.kind === 'browser' ? 'tab' : target.kind, title: target.name,
             width: hd.width, height: hd.height, capturedAt: Date.now(),
             mimeType: 'image/jpeg', data: hd.toDataURL('image/jpeg', 0.88).split(',')[1]!,
           } })
         }
-        if (rtc) return
-        const reply = await window.workbench.liveVoiceMedia({ type: 'frame', callId: this.options.callId, data: canvas.toDataURL('image/jpeg', 0.84).split(',')[1]! })
+        // No FIFO of old screenshots. On the next available slot encode
+        // only the current canvas, including a last change that has settled.
+        if (!jpegReady || !pendingChange) return
+        pendingChange = false
+        const data = encodeFrame(canvas, this.options.provider)
+        this.lastJpegAt = performance.now()
+        const reply = await window.workbench.liveVoiceMedia({ type: 'frame', callId: this.options.callId, data })
         if (stream === this.camera && reply.model && reply.model !== this.options.model) this.options.badge(reply.model)
       } catch { if (stream === this.camera) await this.select(null).catch(() => this.options.failed()) }
       finally { sending = false }
     }
-    // Changed screen frames need not wait for a polling interval after a long idle period.
+    if (guideKey) this.guideUpdate = patch => {
+      if (patch.key !== guideKey || stream !== this.camera) return
+      const version = ++revision
+      const apply = (next: typeof guide) => {
+        if (stream !== this.camera || version !== revision) return
+        guide = next
+        dirty = true
+        void tick()
+      }
+      const box = patch.box
+      if (!patch.png || !box) return apply(undefined)
+      const image = new Image()
+      image.onload = () => apply({ image, box })
+      image.onerror = () => apply(undefined)
+      image.src = 'data:image/png;base64,' + patch.png
+    }
+    // Observe incoming changes promptly. The timer also lets an idle capture
+    // settle to 1 fps when the OS stops producing duplicate frames.
     let callback: number | undefined
     const next = () => {
       if (stream !== this.camera) return
@@ -637,6 +844,9 @@ export class LiveVideoSession {
     if (gate && typeof source.requestVideoFrameCallback === 'function') callback = source.requestVideoFrameCallback(next)
     const timer = setInterval(() => void tick(), 500)
     this.polling = () => {
+      this.guideUpdate = undefined
+      revision++
+      painted?.track.stop()
       clearInterval(timer)
       if (callback !== undefined) source.cancelVideoFrameCallback(callback)
       source.srcObject = null
@@ -645,6 +855,8 @@ export class LiveVideoSession {
   }
 
   private clearSource() {
+    this.sharedTrack = undefined
+    this.screenSender?.unbind()
     this.finishRecording?.()
     this.finishRecording = undefined
     if (this.camera) window.workbench?.pushLiveVideoFrameTap?.({ callId: this.options.callId, frame: null })
@@ -683,12 +895,6 @@ export class LiveVideoSession {
       return
     }
     try {
-      // Start the audio graph inside the picker gesture, before the first IPC await.
-      if (source.kind !== 'camera') {
-        void this.ensureMix().catch(() => {
-          if (this.version === version && this.audioEnabled) this.disableAudio()
-        })
-      }
       if (!this.direct && this.peer && !this.ready) {
         await this.returnToAudio()
         if (this.closed || version !== this.version) return
@@ -719,22 +925,23 @@ export class LiveVideoSession {
       this.camera = stream
       const track = stream.getVideoTracks()[0]
       if (!track) throw new Error('live_track_unavailable')
+      if (source.kind !== 'camera') this.sharedTrack = track
       track.onended = () => { if (stream === this.camera) void this.select(null) }
-      const shareAudioEnabled = source.kind !== 'camera' && (source.kind !== 'browser' || !!stream.getAudioTracks?.().length)
-      this.audioEnabled = shareAudioEnabled
-      if (!shareAudioEnabled && this.mix) void this.dropMix().catch(() => {})
-      this.options.changed({ videoSource: source, videoStream: stream, shareAudioEnabled })
+      // A tab may supply audio in the same display grant. Keep it muted and
+      // disconnected until the user turns on audio for this specific source.
+      for (const audio of stream.getAudioTracks?.() ?? []) audio.enabled = false
+      this.options.changed({ videoSource: source, videoStream: stream, shareAudioEnabled: false })
       if (provider === 'openai') {
         if (!this.peer) await this.connect()
-        else if (stream === this.camera) await this.video?.replaceTrack(track)
+        else if (stream === this.camera) {
+          await this.video?.replaceTrack(track)
+          if (stream === this.camera) this.screenSender?.bind(this.sharedTrack)
+        }
       }
       if (stream === this.camera) {
         this.frames(stream, source)
-        if (source.kind === 'browser' && shareAudioEnabled) {
-          const track = stream.getAudioTracks()[0]!
-          track.onended = () => { if (this.camera === stream) this.disableAudio() }
-          void this.setShareAudio(true).catch(() => { if (this.camera === stream) this.disableAudio() })
-        }
+        const tab = source.kind === 'browser' && stream.getAudioTracks?.()[0]
+        if (tab) tab.onended = () => { if (this.camera === stream) this.disableAudio() }
         if (this.options.recording) {
           this.finishRecording = recordSharedVideo(this.options.recording, source, stream, ++this.segmentIndex)
         }

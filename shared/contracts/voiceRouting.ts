@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isSpeechChannel, speechEndpoint, type SpeechChannel } from '../providers/capabilities/speech'
+import { isRealtimeChannel, realtimeEndpoint, type RealtimeChannel } from '../providers/capabilities/realtimeVoice'
 import { isOfficialMetaEndpoint } from '../providers/capabilities/meta'
 import { tryReadGoogleVertexEndpoint } from '../providers/capabilities/google-vertex'
 import { isLoopbackProviderEndpoint } from '../providers/providerSourceKind'
@@ -49,20 +51,27 @@ export const VOICE_IPC_CHANNELS = Object.freeze({
   dictationRecordingDelete: 'voice:dictation:recording-delete',
 } as const)
 
-export const VOICE_PROVIDER_IDS = ['deepseek', 'google', 'openai'] as const
+export const VOICE_PROVIDER_IDS = ['deepseek', 'google', 'openai', 'xiaomi_mimo', 'minimax'] as const
 export type VoiceProviderId = (typeof VOICE_PROVIDER_IDS)[number]
 
-export const LIVE_VOICE_PROVIDER_IDS = ['google', 'openai', 'meta_muse'] as const
+export const LIVE_VOICE_PROVIDER_IDS = ['google', 'openai', 'meta_muse', 'qwen', 'xai', 'doubao_voice'] as const
 export type LiveVoiceProviderId = (typeof LIVE_VOICE_PROVIDER_IDS)[number]
 
-export const VOICE_CHANNEL_IDS = ['google-vertex', 'google', 'deepseek', 'openai', 'meta_muse'] as const
+export const VOICE_CHANNEL_IDS = ['google-vertex', 'google', 'deepseek', 'xiaomi_mimo', 'minimax', 'openai', 'meta_muse', 'qwen', 'xai', 'doubao_voice'] as const
 export type CustomModalityChannelId = `api_${string}` | `plugin:${string}:${string}`
 export function isCustomModalityChannelId(value: unknown): value is CustomModalityChannelId {
   return typeof value === 'string' && /^(?:api_[^\s:]+|plugin:[^\s:]+:[^\s:]+)$/u.test(value)
 }
 export type VoiceChannelId = (typeof VOICE_CHANNEL_IDS)[number]
 
-export const SPEECH_TO_TEXT_EXECUTION_PREFERENCES = ['auto', 'deepseek', 'google', 'openai', 'off'] as const
+/** Auto follows the chat provider. Ark's voice service has its own credentials. */
+export function sessionVoiceChannel(provider: string): VoiceChannelId | undefined {
+  const id = provider.trim().toLowerCase()
+  if (id === 'volcengine') return 'doubao_voice'
+  return id === 'openai-responses' ? 'openai' : VOICE_CHANNEL_IDS.find(channel => channel === id)
+}
+
+export const SPEECH_TO_TEXT_EXECUTION_PREFERENCES = ['auto', 'deepseek', 'xiaomi_mimo', 'google', 'openai', 'off'] as const
 export type SpeechToTextExecutionPreference = (typeof SPEECH_TO_TEXT_EXECUTION_PREFERENCES)[number] | CustomModalityChannelId
 
 export const VOICE_RECOGNITION_LANGUAGES = [
@@ -85,14 +94,14 @@ export const DEFAULT_VOICE_MICROPHONE_DEVICE_ID = 'default' as const
 export const DEFAULT_VOICE_CAMERA_DEVICE_ID = 'default' as const
 export const MAX_RECENT_DICTATION_RECORDINGS = 20 as const
 
-export const TEXT_TO_SPEECH_EXECUTION_PREFERENCES = ['auto', 'deepseek', 'google', 'openai', 'off'] as const
+export const TEXT_TO_SPEECH_EXECUTION_PREFERENCES = ['auto', 'deepseek', 'minimax', 'xiaomi_mimo', 'google', 'openai', 'off'] as const
 export type TextToSpeechExecutionPreference = (typeof TEXT_TO_SPEECH_EXECUTION_PREFERENCES)[number] | CustomModalityChannelId
 
 export const TEXT_TO_SPEECH_CACHE_MODES = ['persistent', 'memory'] as const
 export type TextToSpeechCacheMode = (typeof TEXT_TO_SPEECH_CACHE_MODES)[number]
 export const DEFAULT_TEXT_TO_SPEECH_CACHE_MODE: TextToSpeechCacheMode = 'persistent'
 
-export const LIVE_VOICE_EXECUTION_PREFERENCES = ['auto', 'google', 'openai', 'meta_muse', 'off'] as const
+export const LIVE_VOICE_EXECUTION_PREFERENCES = ['auto', ...LIVE_VOICE_PROVIDER_IDS, 'off'] as const
 export type LiveVoiceExecutionPreference = (typeof LIVE_VOICE_EXECUTION_PREFERENCES)[number]
 
 export const LIVE_VOICE_TRANSCRIPT_MODES = ['card', 'bubbles'] as const
@@ -118,6 +127,7 @@ export type LiveInteractionReasoningMode = (typeof LIVE_INTERACTION_REASONING_MO
 export const DEFAULT_LIVE_INTERACTION_REASONING_MODE: LiveInteractionReasoningMode = 'inherit'
 
 export const VOICE_DELEGATED_TURN_METADATA_KEY = 'hbsVoiceDelegatedTurnV1' as const
+export const VOICE_HISTORY_RESULT_CHARS = 4096
 
 function metadataRecord(raw: unknown): Record<string, unknown> | undefined {
   return raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : undefined
@@ -140,6 +150,7 @@ export function readStoredLiveVoiceTurnMetadata(raw: unknown) {
 export type VoiceDelegatedTurnMetadata = {
   readonly schemaVersion: 1
   readonly internal: true
+  readonly requestId?: string
   readonly callId?: string | undefined
   readonly spokenRequest?: string | undefined
   readonly deliverToChat?: boolean | undefined
@@ -150,6 +161,7 @@ export function readVoiceDelegatedTurnMetadata(raw: unknown): VoiceDelegatedTurn
   const value = metadataRecord(storedField(raw, VOICE_DELEGATED_TURN_METADATA_KEY))
   if (value?.schemaVersion !== 1 || value.internal !== true) return undefined
   return { schemaVersion: 1 as const, internal: true as const,
+    ...(typeof value.requestId === 'string' && value.requestId.trim() ? { requestId: value.requestId } : {}),
     ...(typeof value.callId === 'string' ? {callId:value.callId} : {}),
     ...(typeof value.spokenRequest === 'string' ? {spokenRequest:value.spokenRequest} : {}),
     ...(typeof value.continuous === 'boolean' ? { continuous: value.continuous } : {}),
@@ -167,6 +179,7 @@ export const DEFAULT_GOOGLE_TTS_MODEL = 'gemini-3.8-flash-tts' as const
 export const DEFAULT_OPENAI_TTS_MODEL = 'gpt-realtime-2.1-mini' as const
 
 export const DEFAULT_GOOGLE_LIVE_MODEL = 'gemini-4-live' as const
+export const DEFAULT_GEMINI_API_LIVE_MODEL = 'gemini-live-1' as const
 export const DEFAULT_OPENAI_LIVE_MODEL = 'gpt-realtime-2.1' as const
 export const DEFAULT_OPENAI_VIDEO_LIVE_MODEL = 'gpt-live-1.2' as const
 
@@ -286,7 +299,7 @@ export const CURATED_OPENAI_TTS_MODELS: readonly CuratedVoiceModelOption[] = Obj
 
 export const CURATED_GOOGLE_LIVE_MODELS: readonly CuratedVoiceModelOption[] = Object.freeze([
   {
-    id: 'gemini-live-1',
+    id: DEFAULT_GEMINI_API_LIVE_MODEL,
     provider: 'google',
     label: 'Gemini Live 1',
     note: 'Gemini API 实时语音对话，支持打断和工具调用',
@@ -354,7 +367,12 @@ export type VoiceEndpointProtocol =
   | 'google_vertex_native'
   | 'google_native'
   | 'meta_official'
+  | 'qwen_official'
+  | 'xai_official'
+  | 'doubao_voice_official'
   | 'deepseek_official'
+  | 'minimax_official'
+  | 'xiaomi_mimo_official'
   | 'openai_official'
   | 'openai_compatible_relay'
   | 'invalid'
@@ -411,6 +429,9 @@ export interface TextToSpeechSettingsDto {
   readonly googleModel: string
   readonly openaiModel: string
   readonly deepseekVoice: string
+  readonly minimaxModel?: string
+  readonly minimaxVoice?: string
+  readonly mimoVoice?: string
   readonly googleVoice: string
   readonly openaiVoice: string
 }
@@ -423,12 +444,38 @@ export const LIVE_AUDIO_DEVICE_EVENTS = [
   'output_lost', 'output_changed', 'output_rebound', 'output_failed',
   'mic_muted', 'mic_unmuted',
 ] as const
+// Never send free-form codec strings, names, device IDs or SDP as diagnostics.
+export const LIVE_AUDIO_CODECS = ['opus', 'multiopus', 'pcmu', 'pcma', 'g722', 'isac', 'ilbc', 'l16', 'red', 'other'] as const
+export interface LiveAudioCaptureStats {
+  micSampleRate?: number
+  micChannels?: number
+  micSampleSize?: number
+  contextSampleRate?: number
+  echoCancellation?: boolean
+  noiseSuppression?: boolean
+  autoGainControl?: boolean
+}
+
+export interface LiveAudioEncodingStats {
+  codec?: typeof LIVE_AUDIO_CODECS[number]
+  rtpClockHz?: number
+  codecChannels?: number
+  opusStereo?: boolean
+  trackSampleRate?: number
+  trackChannels?: number
+  payloadKbps?: number
+}
+
+/** Shared cadence for audio health samples. */
+export const LIVE_RTC_SAMPLE_MS = 5_000
+
 export type LiveMediaRequest = { callId: string } & (
   | { type: 'audio-device'; event: typeof LIVE_AUDIO_DEVICE_EVENTS[number] }
+  | { type: 'audio-capture'; capture: LiveAudioCaptureStats }
   | { type: 'truncate'; playbackId: number; playedMs: number }
   | { type: 'offer'; sdp: string; drainOnHangup?: boolean }
   | { type: 'microphone'; noiseReduction: LiveMicrophoneNoiseReduction }
-  | { type: 'rtc'; event: unknown }
+  | { type: 'rtc'; event: unknown; elapsedMs?: number; micIdleMs?: number; receivedAt?: number }
   | {
     type: 'rtc-audio-stats'
     source: 'mic' | 'mix' | 'none'
@@ -438,8 +485,13 @@ export type LiveMediaRequest = { callId: string } & (
     packetsSent: number | null
     totalAudioEnergy: number | null
     packetsLost: number | null
+    roundTripMs?: number
+    sendQueueMs?: number
+    micWithoutTranscriptMs?: number
+    encoding?: LiveAudioEncodingStats
     recoveredReason?: 'clock_frozen' | 'zero_uplink_energy'
   }
+  | { type: 'rtc-video-stats'; stats: Record<string, number> }
   | { type: 'audio-only' }
   | { type: 'frame'; data: string }
 )
@@ -467,6 +519,8 @@ export interface VoiceMediaPermissionsStatusDto {
 }
 
 export interface LiveVoiceSettingsDto {
+  readonly qwenModel?: string
+  readonly doubaoVoiceModel?: string
   /** Omission keeps the session agent as the delegation target. */
   readonly metaResponsesModel?: string
   readonly metaResponsesWebSearch?: boolean
@@ -492,12 +546,13 @@ export interface LiveVoiceSettingsDto {
 export interface VoiceSettingsSnapshotDto {
   /** Eligibility of built-in automatic routes, independent of fixed session or plugin choices. */
   readonly automaticAvailability?: Readonly<{ stt: boolean; tts: boolean; live: boolean }>
+  readonly automaticByChannel?: Readonly<Record<string, { stt: boolean; live: boolean }>>
   readonly microphoneDeviceId?: string | undefined
   readonly cameraDeviceId?: string | undefined
   readonly speechToText: SpeechToTextSettingsDto
   readonly textToSpeech: TextToSpeechSettingsDto
   readonly live?: LiveVoiceSettingsDto | undefined
-  readonly channels: Readonly<Record<Exclude<VoiceChannelId, 'meta_muse'>, VoiceChannelStatusDto> & { meta_muse?: VoiceChannelStatusDto }>
+  readonly channels: Readonly<Record<Exclude<VoiceChannelId, 'meta_muse' | RealtimeChannel | SpeechChannel>, VoiceChannelStatusDto> & Partial<Record<'meta_muse' | RealtimeChannel | SpeechChannel, VoiceChannelStatusDto>>>
 }
 
 export interface VoiceSettingsUpdatePayload {
@@ -522,6 +577,9 @@ export interface VoiceSettingsUpdatePayload {
     readonly googleModel?: string | undefined
     readonly openaiModel?: string | undefined
     readonly deepseekVoice?: string | undefined
+    readonly minimaxModel?: string
+    readonly minimaxVoice?: string
+    readonly mimoVoice?: string
     readonly googleVoice?: string | undefined
     readonly openaiVoice?: string | undefined
   } | undefined
@@ -534,6 +592,8 @@ export interface VoiceSettingsUpdatePayload {
     readonly interactionReasoningMode?: LiveInteractionReasoningMode | undefined
     readonly speechEagerness?: LiveSpeechEagerness
     readonly execution?: LiveVoiceExecutionPreference | undefined
+    readonly qwenModel?: string
+    readonly doubaoVoiceModel?: string
     readonly channelId?: string | null | undefined
     readonly transcriptMode?: LiveVoiceTranscriptMode | undefined
     readonly recordingScope?: LiveVoiceRecordingScope | undefined
@@ -650,6 +710,7 @@ export interface LiveVoiceCallTurnMetadata {
   readonly callStartedAt?: number | undefined
   readonly channelBadge?: string | undefined
   readonly delegated?: boolean | undefined
+  readonly unverifiedInput?: boolean
   readonly syntheticUserPlaceholder?: boolean | undefined
   readonly syntheticAssistantPlaceholder?: boolean | undefined
   readonly usage?: LiveVoiceCallTurnUsageMetadata | undefined
@@ -776,7 +837,14 @@ export function joinDictationSegments(items: readonly DictationSegment[]): strin
   return text
 }
 
+export interface LiveGuidePatch {
+  readonly key: string
+  readonly png?: string
+  readonly box?: readonly [number, number, number, number]
+}
+
 export type LiveVoiceEventDto = { readonly afterAudio?: number } & (
+  | { readonly type: 'guide_patch'; readonly callId: string; readonly patch: LiveGuidePatch }
   | { readonly type: 'share_audio'; readonly callId: string; readonly enabled: boolean; readonly windowId?: string | undefined }
   | { readonly type: 'watch_audio'; readonly callId: string; readonly pcmBase64: string | null; readonly sampleRate?: number }
   | { readonly type: 'rtc_command'; readonly callId: string; readonly command: Record<string, unknown> }
@@ -803,6 +871,7 @@ export type LiveVoiceEventDto = { readonly afterAudio?: number } & (
       readonly type: 'transcript'
       readonly callId: string
       readonly role: 'user' | 'assistant'
+      readonly unverified?: boolean
       readonly text: string
       readonly final: boolean
       readonly itemId?: string | undefined
@@ -826,6 +895,7 @@ export type LiveVoiceEventDto = { readonly afterAudio?: number } & (
       readonly type: 'turn_sealed'
       readonly callId: string
       readonly turnIndex: number
+      readonly unverifiedInput?: boolean
       /** Presence opts into exact pairing. Missing sides must not consume another turn's audio. */
       readonly recording?: {
         readonly user?: { readonly startMs: number; readonly endMs: number }
@@ -858,7 +928,23 @@ export type LiveVoiceEventDto = { readonly afterAudio?: number } & (
     }
 )
 
+/** Both the draft owner and recording cleanup must agree on what makes a call nonempty. */
+export function hasLiveCallActivity(event: LiveVoiceEventDto): boolean {
+  switch (event.type) {
+    case 'turn_sealed':
+    case 'turn_persisted':
+      return Boolean(event.userText.trim() || event.assistantText.trim())
+    case 'tool_call':
+      return event.toolName !== 'remain_silent' && event.toolName !== 'end_voice_call'
+    case 'delegation_status':
+      return event.status !== 'idle'
+    default:
+      return false
+  }
+}
+
 export interface VoiceTranscribeRequestDto {
+  readonly sessionAgentRoute?: Pick<LiveVoiceSessionAgentRouteHint, 'apiProvider'>
   readonly transcriptionId?: string
   readonly secretaryDictation?: boolean
   readonly workspacePath?: string | null | undefined
@@ -891,6 +977,7 @@ export interface VoiceTranscribeResultDto {
 }
 
 export interface VoiceSynthesizeRequestDto {
+  readonly sessionAgentRoute?: Pick<LiveVoiceSessionAgentRouteHint, 'apiProvider'>
   readonly channelId?: string
   readonly speed?: number
   readonly voiceProfileId?: string
@@ -1424,6 +1511,7 @@ export function readLiveVoiceCallTurnMetadata(
     ...(callStartedAt !== undefined ? { callStartedAt } : {}),
     ...(channelBadge ? { channelBadge } : {}),
     ...(record.delegated === true ? { delegated: true } : {}),
+    ...(record.unverifiedInput === true ? { unverifiedInput: true } : {}),
     ...(record.syntheticUserPlaceholder === true ? { syntheticUserPlaceholder: true } : {}),
     ...(record.syntheticAssistantPlaceholder === true ? { syntheticAssistantPlaceholder: true } : {}),
     ...(usage ? { usage } : {}),
@@ -1608,6 +1696,26 @@ export function classifyVoiceChannelEndpoint(
 
   const configured = typeof rawBaseUrl === 'string' ? rawBaseUrl.trim() : ''
 
+  if (isSpeechChannel(channelId)) {
+    const baseUrl = speechEndpoint(channelId, configured)
+    const mimo = channelId === 'xiaomi_mimo'
+    const completions = baseUrl && baseUrl + '/chat/completions'
+    return {
+      protocol: baseUrl ? `${channelId}_official` : 'invalid', baseUrl,
+      asrUrl: mimo ? completions : undefined,
+      ttsUrl: mimo ? completions : baseUrl && baseUrl + '/t2a_v2',
+      supportsSpeechToText: !!baseUrl && mimo, supportsTextToSpeech: !!baseUrl,
+      supportsStreamingStt: false, supportsLiveVoice: false,
+    }
+  }
+  if (isRealtimeChannel(channelId)) {
+    const realtimeWsUrl = realtimeEndpoint(channelId, configured)
+    return {
+      protocol: realtimeWsUrl ? `${channelId}_official` : 'invalid',
+      realtimeWsUrl, baseUrl: configured || undefined,
+      supportsSpeechToText: false, supportsStreamingStt: false, supportsTextToSpeech: false, supportsLiveVoice: !!realtimeWsUrl,
+    }
+  }
   if (channelId === 'meta_muse' && isOfficialMetaEndpoint(configured)) {
     return {
       protocol: 'meta_official', origin: 'https://api.meta.ai', baseUrl: 'https://api.meta.ai/v1',

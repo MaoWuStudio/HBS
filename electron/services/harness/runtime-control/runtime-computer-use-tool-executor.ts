@@ -374,7 +374,6 @@ export async function executeHostComputerUseTool(
     }
     assertCurrent()
 
-    const args = request.args ?? {}
     const service = getComputerUseService()
     const stopRevision = service.stopRevision
     const identity = desktopControllerIdentity(
@@ -382,8 +381,18 @@ export async function executeHostComputerUseTool(
       permissionState.turnId,
       options.providerToolCallIdentity,
     )
+    const clearGuides = toolName === 'act' && request.args?.action === 'clear_annotations' && request.args.batch === undefined
+    const binding = !clearGuides && toolName === 'act' && request.args?.window_id == null && request.args?.target_ref != null
+      ? service.bindObservedControl(identity, request.args) : undefined
+    const args: Readonly<Record<string, unknown>> = binding?.args ?? request.args ?? {}
+    const targetedRequest = binding ? { ...request, args } : request
     const epoch = toolName === 'act' ? service.controlEpochFor(identity.rootSessionId) : undefined
-    const windowId = typeof args.window_id === 'string' ? args.window_id : undefined
+    const windowId = !clearGuides && typeof args.window_id === 'string' ? args.window_id : undefined
+    if (toolName === 'act' && !clearGuides && !windowId?.trim()) {
+      throw new ComputerUseServiceError('ERR_INVALID_ARGS', '请指定操作窗口，或使用刚才观察到的单个控件引用。', true, false)
+    }
+    const guide = toolName === 'act' && args.action === 'annotate' && windowId ? canonicalizeWindowId(windowId) : undefined
+    const originalSource = guide ? livePerception.guideSource(sessionId, guide)?.grant : undefined
     const apiProvider = request.apiProvider ?? readSessionApiProvider(sessionId)
     const targetId = toolName === 'inspect_visual'
       ? service.inspectWindowForApproval(identity.rootSessionId,args,apiProvider,request.model) : windowId
@@ -429,12 +438,17 @@ export async function executeHostComputerUseTool(
       : undefined
 
     const runExecuteTool = (useTransientElevation?: boolean) => {
+      if (guide && originalSource !== livePerception.guideSource(sessionId, guide)?.grant) {
+        throw new ComputerUseServiceError('ERR_STALE_REF', '共享画面已变化，请重新观察。', true, false)
+      }
       if (epoch !== undefined && epoch !== service.controlEpochFor(identity.rootSessionId)) {
         throw new ComputerUseServiceError('USER_INTERRUPTED', '等待期间目标或控制权已变化，请重新观察。', false, false)
       }
       return service.executeTool({
         toolName,
         args,
+        ...(binding && { assertObservation: binding.assertObservation }),
+        assertCurrent,
         ...(approvedHostWindowId ? { approvedHostWindowId } : {}),
         ...(useTransientElevation ? { useTransientElevation: true } : {}),
         identity,
@@ -447,7 +461,7 @@ export async function executeHostComputerUseTool(
 
     const providerToolCallIdentity = options.providerToolCallIdentity
     const promptAndElevate = async (): Promise<'persistent' | 'once'> => {
-      const scope = await approveComputerUseUacElevation(request, evidence, {
+      const scope = await approveComputerUseUacElevation(targetedRequest, evidence, {
         permissionState,
         providerToolCallIdentity,
         signal: options.signal,
@@ -478,7 +492,7 @@ export async function executeHostComputerUseTool(
     let result
     if (needsProactiveUac) {
       if (isProtectedDesktopTarget(targetWindow)) {
-        await approveComputerUseAction(request, evidence, {
+        await approveComputerUseAction(targetedRequest, evidence, {
           permissionState,
           providerToolCallIdentity: options.providerToolCallIdentity,
           elevationGranted,
@@ -496,7 +510,7 @@ export async function executeHostComputerUseTool(
       const liveShare = evidence.action === 'window_manage:share' && args.source === 'monitor'
         && livePerception.hasMonitor(identity.rootSessionId, typeof args.monitor_id === 'string' ? args.monitor_id : 'monitor:primary')
       const grantedRead = evidence.kind === 'observation' && targetId && service.ownsMonitor(identity.rootSessionId, targetId)
-      if (!liveShare && !grantedRead) await approveComputerUseAction(request, evidence, {
+      if (!liveShare && !grantedRead) await approveComputerUseAction(targetedRequest, evidence, {
         permissionState,
         providerToolCallIdentity: options.providerToolCallIdentity,
         elevationGranted,

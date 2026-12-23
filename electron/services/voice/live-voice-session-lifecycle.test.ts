@@ -132,6 +132,40 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
     await manager.shutdownAll()
   })
 
+  it('refreshes persona, history and model on back-to-back calls without replaying an old greeting', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    let revision = 1
+    const deps = {
+      configSnapshot: createOpenAiLiveConfig({ openaiModel: 'gpt-realtime-2.1' }),
+      connectWebSocket: ws.connectWebSocket,
+      readSessionMetadata: () => revision === 1 ? {} : {
+        liveVoiceRoute: { channelId: 'openai', model: 'gpt-realtime-2.1-mini' },
+      },
+      sessionAgentBridge: {
+        readStartupContext: () => 'history-' + revision,
+        readVoicePersona: () => 'persona-' + revision,
+        cancelTask: vi.fn(), delegateTask: vi.fn(),
+      },
+      persistTurn: async () => true,
+    }
+    try {
+      const first = await manager.startSession({ sessionId: 'same', openingMessage: 'first-greeting' }, deps)
+      expect(first).toMatchObject({ ok: true, model: 'gpt-realtime-2.1' })
+      const initial = JSON.stringify(ws.sockets[0]!.sent)
+      for (const value of ['persona-1', 'history-1', 'first-greeting']) expect(initial).toContain(value)
+      await manager.stopSession(first.callId!)
+      revision++
+      const second = await manager.startSession({ sessionId: 'same' }, deps)
+      expect(second).toMatchObject({ ok: true, model: 'gpt-realtime-2.1-mini' })
+      expect(second.callId).not.toBe(first.callId)
+      const refreshed = JSON.stringify(ws.sockets[1]!.sent)
+      expect(refreshed).toContain('persona-2')
+      expect(refreshed).toContain('history-2')
+      expect(refreshed).not.toMatch(/persona-1|history-1|first-greeting|response\.create/u)
+    } finally { await manager.shutdownAll() }
+  })
+
   it('picks the session live model without modifying the saved channel or another session', async () => {
     const manager = new LiveVoiceSessionManager()
     const ws = createAutoHandshakeWebSocketHarness()
@@ -149,10 +183,14 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
     }
   })
 
-  it('hands off audio to GPT-Live with an unsealed turn and returns to a seeded voice socket without a UI hangup', async () => {
+  it.each(['gpt-realtime-2.1', 'gpt-realtime-2.1-mini'])('automatically hands off %s to GPT-Live and resumes the original model with call history', async model => {
     const manager = new LiveVoiceSessionManager()
     const ws = createAutoHandshakeWebSocketHarness()
-    const configSnapshot = createOpenAiLiveConfig({ openaiModel: 'gpt-realtime-2.1-mini' })
+    const configSnapshot = createOpenAiLiveConfig()
+    configSnapshot.voiceSettings!.live = { execution: 'auto' }
+    Object.assign(configSnapshot.providers.openai!, {
+      modelAllowlistMode: 'explicit', modelAllowlist: [...new Set(['gpt-live-1.2', 'gpt-transcribe', 'gpt-realtime-2.1-mini', model])],
+    })
     const events: LiveVoiceEventDto[] = []
     const delegateTask = vi.fn().mockResolvedValue({ ok: true, summary: 'started' })
     const persistTurn = vi.fn().mockResolvedValue(true)
@@ -160,11 +198,12 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
       session: { id: 'private-session' }, transport: { type: 'webrtc', sdp: 'v=0\r\nanswer' },
     }, { status: 201 }))
     const started = await manager.startSession({ sessionId: 'call' }, {
-      configSnapshot, connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({}),
+      configSnapshot, connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({ preferredApiProvider: 'openai' }),
       sessionAgentBridge: { readStartupContext: () => 'project alpha', delegateTask, cancelTask: vi.fn(), recallHistory: () => [] },
       fetchImpl, persistTurn, onEvent: event => events.push(event),
     })
-    expect(started.ok).toBe(true)
+    expect(started).toMatchObject({ ok: true, model })
+    expect(fetchImpl).not.toHaveBeenCalled()
     const callId = started.callId!
     const send = (event: unknown) => manager.handleMedia({ type: 'rtc', event, callId })
     ws.sockets[0]!.serverSendJson({ type: 'conversation.item.input_audio_transcription.delta', delta: 'look at the board' })
@@ -181,6 +220,7 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
     expect(String(init.body)).toContain('report_watch_event')
     expect(String(init.body)).not.toContain('continuous')
     expect(String(init.body)).toContain('Answer by voice')
+    expect(String(init.body)).toContain('HongBaoShu (鸿宝书) is the host application')
     expect(String(init.body)).toContain('shared audio')
     expect(String(init.body)).not.toContain('noise_reduction')
     manager.sendWatchAudio(callId, 'AAE=', 24000)
@@ -225,10 +265,26 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
       mixRunning: false, packetsSent: 350, packetsLost: null, totalAudioEnergy: 1.234 }
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
     try {
-      await manager.handleMedia({ ...stats, deviceLabel: 'private-device' })
+      await manager.handleMedia({ type: 'audio-capture', callId, capture: {
+        micSampleRate: 16000, micChannels: 1, echoCancellation: false, deviceId: 'private-device',
+      } })
+      expect(info).toHaveBeenCalledWith('[LiveVoice] Audio capture', {
+        call: expect.any(String), micSampleRate: 16000, micChannels: 1, echoCancellation: false,
+      })
+      await expect(manager.handleMedia({ type: 'audio-capture', callId, capture: { micChannels: 0 } })).rejects.toThrow('live_media_invalid')
+      const encoding = { codec: 'opus', rtpClockHz: 48000, codecChannels: 2, opusStereo: false, trackChannels: 1, payloadKbps: 28.4 }
+      await manager.handleMedia({ ...stats, deviceLabel: 'private-device', encoding: { ...encoding, sdp: 'private-device' } })
+      expect(info).toHaveBeenCalledWith('[LiveVoice] RTC audio', expect.objectContaining(encoding))
+      for (const invalid of [{ codec: 'private-device' }, { trackSampleRate: Infinity }, { payloadKbps: -1 }, { opusStereo: 'yes' }]) {
+        await expect(manager.handleMedia({ ...stats, encoding: invalid })).rejects.toThrow('live_media_invalid')
+      }
       expect(info).toHaveBeenCalledWith('[LiveVoice] RTC audio', expect.objectContaining({
         inputDeltas: 1, outputDeltas: 1, source: 'mic', packetsSent: 350, micPeak: 42,
       }))
+      const video = { callId, type: 'rtc-video-stats', stats: { encodedWidth: 1056, targetFps: 8, limitFps: 8, encodedFps: 7, trackId: 'private-device' } }
+      await manager.handleMedia(video)
+      expect(info).toHaveBeenLastCalledWith('[LiveVoice] RTC video', { call: expect.any(String), encodedWidth: 1056, targetFps: 8, limitFps: 8, encodedFps: 7 })
+      await expect(manager.handleMedia({ ...video, stats: { encodedWidth: 'private-device' } })).rejects.toThrow('live_media_invalid')
       await expect(manager.handleMedia({ ...stats, source: 'private-device' })).rejects.toThrow('live_media_invalid')
       await expect(manager.handleMedia({ ...stats, packetsSent: 'private-device' })).rejects.toThrow('live_media_invalid')
       for (const recoveredReason of ['clock_frozen', 'zero_uplink_energy']) {
@@ -240,8 +296,16 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
       }
       expect(JSON.stringify(info.mock.calls)).not.toMatch(/private-device|start a test|checking the light/u)
     } finally { info.mockRestore() }
-    await manager.handleMedia({ type: 'audio-only', callId })
+    expect(await manager.handleMedia({ type: 'audio-only', callId })).toMatchObject({ model })
     await vi.waitFor(() => expect(JSON.stringify(ws.sockets[1]?.sent)).toContain('checking the light'))
+    const restoredContext = ws.sockets[1]!.sent.find(packet => packet.type === 'conversation.item.create') as
+      { item: { content: { text: string }[] } }
+    const seed = restoredContext.item.content[0]!.text
+    expect(seed).toContain('start a test')
+    expect(seed).toContain('已读取页面。')
+    expect(seed).toContain(JSON.stringify(text.trim()))
+    expect(seed).not.toContain('当前画面。')
+    expect(ws.sockets[1]!.sent.some(packet => packet.type === 'response.create')).toBe(false)
     expect(manager.hasSessionCall('call')).toBe(true)
     expect(events.some(event => event.type === 'status' && event.status === 'ended')).toBe(false)
     expect(JSON.stringify([events, result])).not.toContain('sk-openai-live')
@@ -255,7 +319,107 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
     await expect(send(delegation)).rejects.toThrow()
   })
 
-  it('owns exactly one audio-only capture and retires late samples on source change, mute, camera and hangup', async () => {
+  it('hands off silent task state across both connection races without replaying actions, images or foreign calls', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createMockWebSocketHarness((socket, packet) => {
+      if (packet.type === 'session.update' && ws.sockets.length === 1) queueMicrotask(() => socket.serverSendJson({ type: 'session.updated' }))
+    })
+    const offers: string[] = []
+    const events: LiveVoiceEventDto[] = []
+    const persistTurn = vi.fn(async () => true)
+    const { callId } = await manager.startSession({ sessionId: 'switch' }, {
+      configSnapshot: createOpenAiLiveConfig(), connectWebSocket: ws.connectWebSocket,
+      readSessionMetadata: () => ({}), persistTurn, onEvent: event => events.push(event),
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body))
+        offers.push(JSON.stringify(body.session.input))
+        return Response.json({ transport: { sdp: 'v=0\r\nanswer' } })
+      },
+    })
+    if (!callId) throw new Error('missing call')
+    const share = () => manager.handleMedia({ type: 'offer', callId, sdp: 'v=0\r\nm=audio 9' })
+    const started = () => manager.handleMedia({ type: 'rtc', callId, event: { type: 'session.started' } })
+    const update = { callId, kind: 'completed', status: 'completed', triggerVoiceResponse: false } as const
+    try {
+      manager.pushSessionUpdate('switch', { ...update, kind: 'progress', status: 'working', summary: 'OPENING_TAB' })
+      manager.pushSessionUpdate('switch', { ...update, kind: 'approval', status: 'waiting_approval', summary: 'WAIT_FOR_PERMISSION' })
+      manager.pushSessionUpdate('switch', { ...update, kind: 'chat', status: 'idle', summary: 'PRIVATE_CHAT',
+        images: [{ data: 'IMAGE_BYTES', mimeType: 'image/png' }] })
+      await share()
+      expect(offers[0]).toContain('OPENING_TAB')
+      expect(offers[0]).toContain('WAIT_FOR_PERMISSION')
+      expect(offers[0]).not.toMatch(/PRIVATE_CHAT|IMAGE_BYTES/)
+      const evidence = 'A页 🌏'.repeat(120) + 'END_OF_RESULT'
+      manager.pushSessionUpdate('switch', { ...update, summary: 'TAB_OPENED', reference: { callId, text: evidence } })
+      await started()
+      const commands = events.flatMap(event => event.type === 'rtc_command' ? [event.command] : [])
+      expect(commands.length).toBeGreaterThan(1)
+      for (const command of commands) {
+        expect(command).toMatchObject({ type: 'session.thinking.append', delegation_id: null })
+        expect(Buffer.byteLength(String(command.content))).toBeLessThanOrEqual(500)
+      }
+      const extra = commands.map(command => JSON.parse(String(command.content).split('\n')[1]!)).join('')
+      expect(extra).toContain('TAB_OPENED')
+      expect(extra).toContain(evidence)
+      manager.pushSessionUpdate('switch', { ...update, callId: 'unrelated', summary: 'DIFFERENT_CALL' })
+      manager.pushSessionUpdate('switch', { ...update, summary: 'FOREIGN_DATA', reference: { callId: 'unrelated', text: 'OTHER_PAGE' } })
+      await manager.handleMedia({ type: 'audio-only', callId })
+      manager.pushSessionUpdate('switch', { ...update, kind: 'question', status: 'waiting_question', summary: 'CHOOSE_NEXT_TAB' })
+      const resumed = ws.sockets[1]!
+      await vi.waitFor(() => expect(resumed.sent[0]?.type).toBe('session.update'))
+      resumed.serverSendJson({ type: 'session.updated' })
+      const sent = JSON.stringify(resumed.sent)
+      expect(sent).toContain('TAB_OPENED')
+      expect(sent).toContain(evidence)
+      expect(sent).not.toMatch(/WAIT_FOR_PERMISSION|DIFFERENT_CALL|FOREIGN_DATA|OTHER_PAGE|IMAGE_BYTES|PRIVATE_CHAT|response\.create/)
+      expect(sent.match(/CHOOSE_NEXT_TAB/g)).toHaveLength(1)
+      expect(sent.indexOf('TAB_OPENED')).toBeLessThan(sent.indexOf('CHOOSE_NEXT_TAB'))
+      await share()
+      expect(offers[1]).toContain('CHOOSE_NEXT_TAB')
+      expect(offers[1]).toContain(evidence)
+      const before = events.length
+      await started()
+      expect(events.slice(before).some(event => event.type === 'rtc_command')).toBe(false)
+    } finally { await manager.shutdownAll() }
+    expect(persistTurn).not.toHaveBeenCalled()
+  })
+
+  it('reads long hidden results by task ID on both transports without reopening ordinary chat history', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    const recallHistory = vi.fn(() => [])
+    const events: LiveVoiceEventDto[] = []
+    const { callId } = await manager.startSession({ sessionId: 'task-session' }, {
+      configSnapshot: createOpenAiLiveConfig(), connectWebSocket: ws.connectWebSocket,
+      readSessionMetadata: () => ({}), onEvent: event => events.push(event),
+      sessionAgentBridge: { delegateTask: vi.fn(), cancelTask: vi.fn(), recallHistory },
+      fetchImpl: async () => Response.json({ transport: { sdp: 'v=0\r\nanswer' } }),
+    })
+    if (!callId) throw new Error('missing call')
+    try {
+      await manager.handleMedia({ callId, type: 'offer', sdp: 'v=0\r\nm=audio 9' })
+      await manager.handleMedia({ callId, type: 'rtc', event: { type: 'session.started' } })
+      manager.pushSessionUpdate('task-session', { callId, requestId: 'task-one', kind: 'completed', status: 'completed',
+        summary: 'done', reference: { callId, text: '文'.repeat(11000) + 'SECRET_TEST_RESULT' }, triggerVoiceResponse: false })
+      const lookup = { type: 'response.function_call_arguments.done', name: 'recall_session_history',
+        call_id: 'lookup', arguments: JSON.stringify({ taskId: 'task-one', query: 'SECRET_TEST_RESULT' }) }
+      const result = await manager.handleMedia({ callId, type: 'rtc', event: lookup })
+      expect(result.command?.type).toBe('session.thinking.append')
+      expect(result.command?.content).toContain('SECRET_TEST_RESULT')
+      await manager.handleMedia({ callId, type: 'audio-only' })
+      await vi.waitFor(() => expect(JSON.stringify(ws.sockets[1]?.sent)).toContain('task-one'))
+      const socket = ws.sockets[1]!
+      expect(JSON.stringify(socket.sent)).not.toContain('SECRET_TEST_RESULT')
+      socket.serverSendJson({ ...lookup, call_id: 'denied', arguments: JSON.stringify({ taskId: 'task-one', sessionId: 'elsewhere' }) })
+      await vi.waitFor(() => expect(JSON.stringify(socket.sent)).toContain('voice_task_result_unavailable'))
+      expect(JSON.stringify(socket.sent)).not.toContain('SECRET_TEST_RESULT')
+      socket.serverSendJson(lookup)
+      await vi.waitFor(() => expect(JSON.stringify(socket.sent)).toContain('SECRET_TEST_RESULT'))
+      expect(recallHistory).not.toHaveBeenCalled()
+    } finally { await manager.shutdownAll() }
+  })
+
+  it('starts every share silently and keeps a manual audio grant only across frames of that same share', async () => {
     const { bindLiveShareAudio } = await import('./live-share-audio')
     const live = new LivePerceptionCoordinator()
     const { callId } = await live.start({ actorKind: 'chat', actorLabel: 'A', sessionId: 'A', rootSessionId: 'A' },
@@ -272,6 +436,14 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
     try {
       tap('screen')
       live.setExpanded(true)
+      expect(live.snapshot().call).toMatchObject({ videoActive: true, shareAudioEnabled: false })
+      expect(live.microphoneSource(callId!)).not.toBeNull()
+      expect(sync).toHaveBeenCalledWith(callId, expect.stringContaining('画面伴音已关闭'), undefined)
+      expect(capture).not.toHaveBeenCalled()
+      expect(live.setShareAudio(callId!, true)).toBe(true)
+      expect(live.microphoneSource(callId!)).toBeNull()
+      live.tap({ callId, frame: { sourceKind: 'screen', width: 1, height: 1, capturedAt: 2, data: '/9j/', mimeType: 'image/jpeg' } })
+      expect(live.snapshot().call?.shareAudioEnabled).toBe(true)
       expect(capture).toHaveBeenCalledOnce()
       expect(capture.mock.calls[0]![0]).toEqual({ audio: 'system_exclude_hbs' })
       expect(sync).toHaveBeenCalledWith(callId, expect.stringContaining('系统声音，已排除鸿宝书'), undefined)
@@ -284,18 +456,109 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
       capture.mock.calls[1]![2]('stale')
       expect(send).not.toHaveBeenCalledWith(callId, 'stale')
       tap('window')
+      expect(live.snapshot().call?.shareAudioEnabled).toBe(false)
+      expect(live.snapshot().call?.shareAudioWindowId).toBeUndefined()
+      expect(capture).toHaveBeenCalledTimes(2)
+      expect(live.setShareAudio(callId!, true)).toBe(true)
       expect(capture.mock.calls[2]![0]).toEqual({ audio: 'process', window_id: 'hwnd:0x1' })
       expect(sync).toHaveBeenCalledWith(callId, expect.stringContaining('窗口进程声音'), undefined)
       tap('tab')
+      expect(capture.mock.calls[2]![1].aborted).toBe(true)
+      expect(live.snapshot().call?.shareAudioEnabled).toBe(false)
+      expect(live.setShareAudio(callId!, true)).toBe(true)
       expect(sync).toHaveBeenCalledWith(callId, expect.stringContaining('标签页声音'), undefined)
       expect(live.snapshot().call?.shareAudioEnabled).toBe(true)
       tap('camera')
       expect(live.snapshot().call?.shareAudioEnabled).toBe(false)
       expect(capture).toHaveBeenCalledTimes(3)
       tap('screen')
-      live.end(callId!)
+      expect(live.snapshot().call?.shareAudioEnabled).toBe(false)
+      expect(live.setShareAudio(callId!, true)).toBe(true)
+      live.tap({ callId, frame: null })
       expect(capture.mock.calls[3]![1].aborted).toBe(true)
+      tap('screen')
+      expect(live.snapshot().call?.shareAudioEnabled).toBe(false)
+      expect(capture).toHaveBeenCalledTimes(4)
+      expect(live.setShareAudio(callId!, true)).toBe(true)
+      live.end(callId!)
+      expect(capture.mock.calls[4]![1].aborted).toBe(true)
     } finally { detach() }
+  })
+
+  it('isolates delayed duplex captions from commands, preserves fresh requests and coalesces only replaceable step updates', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const events: LiveVoiceEventDto[] = []
+    const delegateTask = vi.fn().mockResolvedValue({ ok: true, delivery: 'started' })
+    const persistTurn = vi.fn().mockResolvedValue(true)
+    const started = await manager.startSession({ sessionId: 'rtc-delay' }, {
+      configSnapshot: createOpenAiLiveConfig({ openaiModel: 'gpt-live-1.2' }), readSessionMetadata: () => ({}),
+      sessionAgentBridge: { delegateTask, cancelTask: vi.fn() }, onEvent: e => events.push(e), persistTurn,
+      fetchImpl: async () => Response.json({ transport: { sdp: 'v=0\r\na' } }),
+    })
+    const callId = started.callId!
+    const send = (event: unknown, elapsedMs: number, micIdleMs: number) =>
+      manager.handleMedia({ callId, type: 'rtc', event, elapsedMs, micIdleMs, receivedAt: Date.now() })
+    const line = (event_id: string, delta: string, start_ms: number, user = true) => ({
+      type: user ? 'session.input_transcript.delta' : 'session.output_transcript.delta',
+      start_ms, end_ms: start_ms + 400, event_id, delta,
+    })
+    const ask = (id: string, offset_ms: number, target = 'client') =>
+      ({ type: 'session.delegation.created', offset_ms, delegation: { id, target } })
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      await manager.handleMedia({ type: 'offer', callId, sdp: 'v=0\r\nm=audio 9', drainOnHangup: true })
+      await send({ type: 'session.started' }, 0, 0)
+      await send(line('out', '完成。', 2_000, false), 2_700, 200)
+      await send(line('suspect', '好，拜拜', 3_000), 43_400, 9_000)
+      await send(line('suspect', '好，拜拜', 3_000), 43_500, 9_100)
+      await send(line('reply', '再见。', 3_500, false), 44_000, 9_600)
+      await send(line('praise', '，这次不错', 4_000), 45_000, 10_600)
+      const skipped = await send(ask('late', 4_600), 46_000, 11_600)
+      expect(skipped.command).toMatchObject({ type: 'session.thinking.append', delegation_id: 'late' })
+      expect(info).toHaveBeenCalledWith('[LiveVoice] RTC delegation', expect.objectContaining({
+        inputLagMs: 40_600, delegationLagMs: 41_400, unverified: true,
+      }))
+      expect(JSON.stringify(info.mock.calls)).not.toContain('拜拜')
+      const captions = events.filter(e => e.type === 'transcript')
+      expect(captions.filter(e => e.role === 'user' && !e.final)).toHaveLength(2)
+      expect(captions.find(e => e.role === 'user' && e.final)).toMatchObject({
+        text: '好，拜拜，这次不错', startMs: 3_000, endMs: 4_400, unverified: true,
+      })
+      expect(new Set(captions.filter(e => e.role === 'assistant').map(e => e.itemId)).size).toBe(1)
+      await send(line('quiet', '挂了', 47_000), 47_500, 13_100)
+      await send(ask('end', 47_600, 'end_voice_call'), 47_800, 13_400)
+      expect(events.some(e => e.type === 'remote_hangup_requested')).toBe(false)
+      await send(line('now', '向下滑', 49_000), 49_500, 80)
+      await send(ask('out-of-order', 48_500), 49_550, 130)
+      expect(delegateTask).not.toHaveBeenCalled()
+      await send(line('ack', '好的', 49_600, false), 50_100, 680)
+      expect((await send(ask('fresh', 50_000), 50_200, 780)).command?.type).toBe('session.thinking.append')
+      expect(delegateTask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ request: '向下滑' }))
+
+      const step = (summary: string) => manager.pushSessionUpdate('rtc-delay', {
+        kind: 'progress', status: 'working', summary: '[执行进展] ' + summary, triggerVoiceResponse: false,
+      })
+      step('1')
+      const first = events.at(-1)
+      if (first?.type !== 'rtc_command') throw new Error('missing progress')
+      step('2')
+      step('3')
+      expect(events.at(-1)).toBe(first)
+      await send({ type: 'session.thinking.appended', client_event_id: first.command.event_id }, 51_000, 0)
+      const latest = events.at(-1)
+      if (latest?.type !== 'rtc_command') throw new Error('missing progress')
+      expect(latest.command.content).toBe('[执行进展] 3')
+      step('4')
+      manager.pushSessionUpdate('rtc-delay', { kind: 'completed', status: 'completed', summary: '完成', triggerVoiceResponse: true })
+      const result = events.at(-1)
+      expect(result).toMatchObject({ command: { type: 'session.commentary.append', content: expect.stringContaining('完成') } })
+      await send({ type: 'session.thinking.appended', client_event_id: latest.command.event_id }, 52_000, 0)
+      expect(events.at(-1)).toBe(result)
+      await manager.stopSession(callId)
+      expect(persistTurn).toHaveBeenCalledWith(expect.objectContaining({
+        userText: '好，拜拜，这次不错', liveVoiceCallTurn: expect.objectContaining({ unverifiedInput: true }),
+      }))
+    } finally { info.mockRestore(); await manager.shutdownAll() }
   })
 
   it('separates full duplex turns, consumes requests once, and voices only task and control acknowledgements', async () => {
@@ -416,6 +679,34 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
     } finally { await manager.shutdownAll() }
   })
 
+  it.each([['openai', 24000], ['google', 16000]] as const)('measures %s PCM payload after resampling without logging samples', async (provider, rate) => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const started = await manager.startSession({ sessionId: 'audio-metrics' }, {
+      configSnapshot: provider === 'openai' ? createOpenAiLiveConfig() : createGoogleLiveConfig({ googleModel: 'gemini-4-live' }),
+      connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({}),
+    })
+    const clock = vi.spyOn(performance, 'now')
+    try {
+      const pcmBase64 = Buffer.alloc(rate * 2, 42).toString('base64')
+      for (let second = 0; second <= 5; second++) {
+        clock.mockReturnValue(second * 1000)
+        expect(manager.sendAudioChunk({ callId: started.callId, pcmBase64, sampleRate: rate })).toBe(true)
+      }
+      const samples = info.mock.calls.filter(([tag]) => tag === '[LiveVoice] PCM audio')
+      expect(samples).toHaveLength(2)
+      expect(samples[0]?.[1]).toMatchObject({ sampleRate: rate, channels: 1, codec: 'pcm16le', nominalKbps: rate * 16 / 1000 })
+      expect(samples[0]?.[1]).not.toHaveProperty('payloadKbps')
+      expect(samples[1]?.[1]).toMatchObject({ payloadKbps: rate * 16 / 1000 })
+      expect(JSON.stringify(samples)).not.toContain(pcmBase64.slice(0, 12))
+    } finally {
+      clock.mockRestore()
+      info.mockRestore()
+      await manager.shutdownAll()
+    }
+  })
+
   it('updates only Realtime input processing on microphone changes and preserves it on audio resumption', async () => {
     const manager = new LiveVoiceSessionManager()
     const ws = createAutoHandshakeWebSocketHarness()
@@ -455,6 +746,10 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
       expect(updates()).toHaveLength(3)
       expect(updates()[2]).toEqual({ type: 'session.update', event_id: expect.any(String),
         session: { type: 'realtime', audio: { input: { noise_reduction: null } } } })
+      const report = vi.spyOn(console, 'info').mockImplementation(() => {})
+      manager.sendAudioChunk({ callId, pcmBase64: 'AAAAAA==', sampleRate: 16000 })
+      expect(report).toHaveBeenCalledWith('[LiveVoice] PCM audio', expect.objectContaining({ sampleRate: 24000 }))
+      report.mockClear()
       await manager.handleMedia({ callId, type: 'offer', sdp: 'v=0\r\nm=audio 9' })
       await manager.handleMedia({ callId, type: 'rtc', event: { type: 'session.started' } })
       await profile('near_field')
@@ -463,6 +758,9 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
       await vi.waitFor(() => expect(ws.sockets[1]?.sent[0]).toMatchObject({
         session: { audio: { input: { noise_reduction: { type: 'near_field' } } } },
       }))
+      manager.sendAudioChunk({ callId, pcmBase64: 'AAAAAA==', sampleRate: 24000 })
+      expect(report).toHaveBeenCalledWith('[LiveVoice] PCM audio', expect.objectContaining({ sampleRate: 24000 }))
+      report.mockRestore()
     } finally { await manager.shutdownAll() }
   })
 
@@ -602,7 +900,7 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
       if (payload.setup && sock === ws.sockets[0]) sock.serverSendJson({ setupComplete: {} })
     })
     const manager = new LiveVoiceSessionManager()
-    const started = await manager.startSession({ sessionId: 'chat', voice: 'hbs-voice/google/Leda' }, {
+    const started = await manager.startSession({ sessionId: 'chat', provider: 'google', voice: 'hbs-voice/google/Leda' }, {
       configSnapshot: bothProviders,
       connectWebSocket: ws.connectWebSocket,
       readSessionMetadata: () => ({}),
@@ -1516,7 +1814,7 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
     await manager.stopSession(conv.callId!)
   })
 
-  it('ignores stale persisted live/stt models in auto mode (uses gemini-4-live and gemini-transcribe-live-1) while respecting explicit google pinning', async () => {
+  it('uses Gemini Live 1 for automatic Google calls and keeps dictation and manual model selection independent', async () => {
     const wsHarness = createAutoHandshakeWebSocketHarness()
     const staleAutoConfig = createGoogleLiveConfig({
       apiKey: 'AIza-auto-live-decouple',
@@ -1540,7 +1838,7 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
       },
     )
     expect(autoLive.ok).toBe(true)
-    expect(autoLive.model).toBe('gemini-4-live')
+    expect(autoLive.model).toBe('gemini-live-1')
     await manager.stopSession(autoLive.callId!)
 
     const autoDictation = await manager.startSession(
@@ -1580,10 +1878,272 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
     await manager.stopSession(pinnedLive.callId!)
   })
 
-  it('prioritizes openai for openai-codex active sessions and falls back to explicitly allowlisted gpt-live-1.2 in auto mode', async () => {
+  it('does not spend on another channel or a different Google call model when the automatic default is unavailable', async () => {
+    const ws = createAutoHandshakeWebSocketHarness()
+    const manager = new LiveVoiceSessionManager()
+    const config = createGoogleLiveConfig()
+    config.providers.openai = createOpenAiLiveConfig().providers.openai!
+    config.voiceSettings!.live = { execution: 'openai', channelId: 'openai', videoModel: 'gemini-4-live' }
+    const google = config.providers.google!
+    google.modelAllowlistMode = 'explicit'
+    google.modelAllowlist = ['gemini-helium', 'gemini-4-live']
+    const start = (liveVoiceRoute: unknown, mode: 'dictation' | 'conversation' = 'conversation') =>
+      manager.startSession({ sessionId: 'new-google', mode }, {
+        configSnapshot: config, connectWebSocket: ws.connectWebSocket, persistTurn: async () => true,
+        readSessionMetadata: () => ({ preferredApiProvider: 'google', preferredModelId: 'api_google::gemini-helium',
+          preferredBackendType: 'native_agent', liveVoiceExecution: 'openai', liveVoiceRoute, speechToTextRoute: 'auto' }),
+      })
+    expect(await start('auto')).toMatchObject({ ok: false })
+    expect(await start('auto', 'dictation')).toMatchObject({ ok: false })
+    expect(ws.sockets).toHaveLength(0)
+    const pinned = await start({ channelId: 'google', model: 'gemini-4-live' })
+    expect(pinned).toMatchObject({ ok: true, channelId: 'google', model: 'gemini-4-live' })
+    await manager.stopSession(pinned.callId!)
+    const other = await start({ channelId: 'openai', model: 'gpt-realtime-2.1' })
+    expect(other).toMatchObject({ ok: true, channelId: 'openai', model: 'gpt-realtime-2.1' })
+    await manager.stopSession(other.callId!)
+    google.modelAllowlist.push('gemini-live-1')
+    const automatic = await start('auto')
+    expect(automatic).toMatchObject({ ok: true, channelId: 'google', model: 'gemini-live-1' })
+    await manager.stopSession(automatic.callId!)
+  })
+
+  it.each([
+    ['qwen', 'qwen3.8-omni-flash-realtime', 'ws-123.cn-beijing.maas.aliyuncs.com', 16000],
+    ['qwen', 'qwen3.5-omni-flash-realtime', 'dashscope-intl.aliyuncs.com', 16000],
+    ['qwen', 'qwen-audio-3.1-realtime-flash', 'dashscope.aliyuncs.com', 16000],
+    ['qwen', 'qwen-audio-3.1-realtime-plus', 'dashscope.aliyuncs.com', 16000],
+    ['xai', 'grok-voice-3.0', 'api.x.ai', 24000],
+  ] as const)('binds %s / %s to its own socket, captions, session tools and recording', async (provider, model, host, rate) => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    const events: LiveVoiceEventDto[] = []
+    const qwen = provider === 'qwen'
+    const video = model.includes('omni')
+    const config: AppConfig = { activeMode: 'api', providers: { ...bothProviders.providers, [provider]: {
+      apiKey: 'fixture', baseUrl: 'https://' + host + (qwen ? '/compatible-mode/v1' : '/v1'),
+      modelAllowlistMode: 'explicit', modelAllowlist: [model],
+    } } }
+    const delegateTask = vi.fn().mockResolvedValue({ ok: true, delivery: 'started', requestId: 'q' })
+    const persistTurn = vi.fn().mockResolvedValue(true)
+    const open = manager.startSession({ sessionId: 'session', mode: 'conversation' }, {
+      configSnapshot: config, connectWebSocket: ws.connectWebSocket, persistTurn, onEvent: e => events.push(e),
+      sessionAgentBridge: { delegateTask, cancelTask: vi.fn(), readStartupContext: () => 'prior task' },
+      readSessionMetadata: () => ({ preferredApiProvider: provider, preferredBackendType: 'native_agent',
+        liveVoiceRoute: model.endsWith('plus') ? { channelId: provider, model } : 'auto' }),
+    })
+    await vi.waitFor(() => expect(ws.sockets).toHaveLength(1))
+    const socket = ws.sockets[0]!
+    const send = socket.serverSendJson
+    if (qwen) {
+      expect(socket.sent).toEqual([])
+      send({ type: 'session.created' })
+    }
+    const started = await open
+    expect(started).toMatchObject({ ok: true, channelId: provider, provider, model, inputSampleRate: rate, outputSampleRate: 24000 })
+    const callId = started.callId!
+    try {
+      const endpoint = qwen ? 'wss://' + host + '/api-ws/v1/realtime' : 'wss://api.grok.com/v1/realtime'
+      expect(socket.url).toBe(endpoint + '?model=' + model)
+      expect(socket.headers.Authorization).toBe('Bearer fixture')
+      const fn = { name: 'delegate_to_session_agent' }
+      expect(socket.sent[0]).toMatchObject({ type: 'session.update', session: {
+        turn_detection: { type: 'server_vad' },
+        tools: expect.arrayContaining([expect.objectContaining(qwen
+          ? { type: 'function', function: expect.objectContaining(fn) } : { ...fn, type: 'function' })]),
+      } })
+      expect(JSON.stringify(socket.sent)).toContain('prior task')
+      if (!qwen) expect(socket.sent[0]).toMatchObject({ session: {
+        audio: { input: { transcription: { model: 'grok-transcribe' } } },
+      } })
+      expect(JSON.stringify(socket.sent[0])).not.toContain('gpt-transcribe')
+      const frame = { type: 'frame', callId, data: '/9j/AAAA' }
+      if (video) {
+        expect(socket.sent[0]).toMatchObject({ session: { input_audio_transcription: { model: 'qwen3-asr-flash-realtime' } } })
+        await manager.handleMedia(frame)
+        await manager.handleMedia({ type: 'audio-only', callId })
+        await manager.handleMedia({ ...frame, data: '/9j/BBBB' })
+        expect(socket.sent.some(m => m.type === 'input_image_buffer.append')).toBe(false)
+      } else {
+        expect(JSON.stringify(socket.sent[0])).not.toContain('control_live_video')
+        await expect(manager.handleMedia(frame)).rejects.toThrow('live_video_session_unavailable')
+      }
+      manager.sendAudioChunk({ callId, pcmBase64: Buffer.alloc(48).toString('base64'), sampleRate: 24000 })
+      expect(socket.sent.find(m => m.type === 'input_audio_buffer.append')?.audio).toBe(Buffer.alloc(rate / 500).toString('base64'))
+      if (video) {
+        expect(socket.sent.filter(m => m.type === 'input_image_buffer.append')).toEqual([{ type: 'input_image_buffer.append', image: '/9j/BBBB' }])
+        await expect(manager.handleMedia({ ...frame, data: '/9j/' + 'A'.repeat(262144) })).rejects.toThrow('live_frame_invalid')
+      }
+      const item = { item_id: 'u' }
+      send({ ...item, type: 'input_audio_buffer.speech_started', audio_start_ms: 0 })
+      for (const value of ['条', '图']) {
+        send(qwen ? { ...item, type: 'conversation.item.input_audio_transcription.delta', text: '画', stash: value }
+          : { ...item, type: 'conversation.item.input_audio_transcription.updated', transcript: '画' + value })
+      }
+      expect(events.at(-1)).toMatchObject({ type: 'transcript', role: 'user', text: '画图', final: false })
+      send({ ...item, type: 'input_audio_buffer.speech_stopped', audio_end_ms: 1 })
+      send({ ...item, type: 'conversation.item.input_audio_transcription.completed', transcript: '画图' })
+      send({ type: 'response.created', response: { id: 'r' } })
+      const tool = { type: 'response.function_call_arguments.done', call_id: 'only-once', name: fn.name,
+        response_id: 'r', arguments: '{"request":"画图"}' }
+      send(tool)
+      send(tool)
+      await vi.waitFor(() => expect(socket.sent).toContainEqual(expect.objectContaining({
+        type: 'conversation.item.create', item: expect.objectContaining({ type: 'function_call_output', call_id: 'only-once' }),
+      })))
+      expect(delegateTask).toHaveBeenCalledTimes(1)
+      send({ type: qwen ? 'response.audio.delta' : 'response.output_audio.delta', delta: 'AQADAA==' })
+      expect(events.at(-1)).toMatchObject({ type: 'audio_out', sampleRate: 24000 })
+      send({ type: qwen ? 'response.audio_transcript.done' : 'response.output_audio_transcript.done', transcript: '来了' })
+      send({ type: 'response.done', response: { id: 'r', status: 'completed' } })
+    } finally { await manager.stopSession(callId) }
+    expect(socket.closed).toBe(true)
+    expect(persistTurn).toHaveBeenCalledWith(expect.objectContaining({ modelId: model, userText: '画图', assistantText: '来了' }))
+  })
+
+  it.each([
+    ['doubao-seeduplex-3.0', '1.2.6.1', '/duplex/realtime/dialogue'],
+    ['doubao-seed-realtime-1.0', '1.3.0.0', '/realtime'],
+  ])('runs %s with an isolated voice key, batched tools, captions, interrupts and acknowledged shutdown', async (model, version, path) => {
+    const video = version === '1.3.0.0'
+    const ws = createMockWebSocketHarness((sock, payload) => {
+      if (payload.type === 'session.create') queueMicrotask(() => sock.serverSendJson({ type: 'session.created' }))
+    })
+    const manager = new LiveVoiceSessionManager()
+    const sessionId = 'doubao-call'
+    const events: LiveVoiceEventDto[] = []
+    const persistTurn = vi.fn().mockResolvedValue(true)
+    const delegateTask = vi.fn().mockResolvedValue({ ok: true, delivery: 'started', requestId: 'job' })
+    const started = await manager.startSession({ sessionId }, {
+      configSnapshot: { activeMode: 'api', providers: { volcengine: { apiKey: 'ark-key' }, doubao_voice: { apiKey: 'speech-key' } } },
+      connectWebSocket: ws.connectWebSocket, onEvent: event => events.push(event), persistTurn,
+      readSessionMetadata: () => video ? { preferredApiProvider: 'openai', liveVoiceRoute: { channelId: 'doubao_voice', model } }
+        : { preferredApiProvider: 'volcengine', liveVoiceRoute: 'auto' },
+      sessionAgentBridge: { delegateTask, cancelTask: vi.fn(), readStartupContext: () => 'prior context' },
+    })
+    expect(started).toMatchObject({ ok: true, provider: 'doubao_voice', model, inputSampleRate: 16000, outputSampleRate: 24000 })
+    const callId = started.callId!
+    const socket = ws.sockets[0]!
+    const { sent, serverSendJson: send } = socket
+    expect(socket.url).toBe('wss://openspeech.bytedance.com/api/v3' + path)
+    expect(socket.headers).toEqual({ 'X-Api-Key': 'speech-key' })
+    expect(sent[0]).toMatchObject({ type: 'session.create', session: {
+      model: version, instructions: expect.stringContaining('prior context'),
+      audio: { input: { format: { type: 'pcm', rate: 16000 } }, output: { format: { type: 'pcm_s16le', rate: 24000 } } },
+    } })
+    expect(JSON.stringify(sent[0]).includes('control_live_video')).toBe(video)
+    const frame = { callId, type: 'frame', data: '/9j/AA==' }
+    if (video) {
+      expect(sent[0]).toMatchObject({ extension: { video: { frame_format: 'JPEG', frame_rate: 2 } } })
+      expect(sent.some(m => m.type === 'input_image_buffer.append')).toBe(false)
+      await manager.handleMedia(frame)
+      expect(sent.at(-1)).toMatchObject({ type: 'input_image_buffer.append', image: frame.data })
+    } else await expect(manager.handleMedia(frame)).rejects.toThrow('live_video_session_unavailable')
+    vi.useFakeTimers()
+    try {
+      const push = (size: number) => manager.sendAudioChunk({ callId, pcmBase64: Buffer.alloc(size).toString('base64'), sampleRate: 16000 })
+      const audio = () => sent.filter(m => m.type === 'input_audio_buffer.append')
+      push(300)
+      push(1620)
+      expect(audio()).toHaveLength(1)
+      expect(audio()[0]?.audio).toEqual(Buffer.alloc(640).toString('base64'))
+      await vi.advanceTimersByTimeAsync(20)
+      expect(audio()).toHaveLength(2)
+      manager.sendAudioStreamEnd(callId)
+      expect(sent.at(-1)?.type).toBe('input_audio_mute.commit')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(audio()).toHaveLength(2)
+      push(640)
+      expect(sent.at(-2)?.type).toBe('input_audio_unmute.commit')
+    } finally { vi.useRealTimers() }
+    const input = (phase: string, text?: string) => send({ type: 'conversation.item.input_audio_transcription.' + phase, item_id: 'u', text })
+    input('started')
+    input('completed', '看一下页面')
+    if (video) send({ type: 'response.created', response_id: 'r' })
+    const fc = { type: 'response.function_call_arguments.done', response_id: 'r', items: [
+      { call_id: '1', name: 'delegate_to_session_agent', arguments: '{"request":"看一下页面"}' },
+      { call_id: '2', name: 'unknown', arguments: '{}' },
+    ] }
+    send(fc)
+    send(fc)
+    await vi.waitFor(() => expect(sent.find(e => e.type === 'conversation.item.create')).toMatchObject({
+      items: [{ call_id: '1', role: 'tool' }, { call_id: '2', role: 'tool' }],
+    }))
+    expect(delegateTask).toHaveBeenCalledTimes(1)
+    expect(sent.filter(e => e.type === 'conversation.item.create')).toHaveLength(1)
+    expect(sent.some(e => e.type === 'response.create')).toBe(false)
+    send({ type: 'response.output_text.done', response_id: 'r', text: '我来看看' })
+    send({ type: 'response.output_audio.delta', response_id: 'r', delta: 'AA==' })
+    expect(events.at(-1)).toMatchObject({ type: 'audio_out', sampleRate: 24000 })
+    if (video) {
+      send({ type: 'conversation.item.input_audio_transcription.started', item_id: 'u2' })
+      send({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'u2', delta: '未确认的字幕' })
+      send({ type: 'conversation.item.input_audio_transcription.failed', item_id: 'u2' })
+      expect(events.some(e => e.type === 'interrupted')).toBe(false)
+      send({ type: 'response.canceled', response_id: 'r' })
+      expect(events.some(e => e.type === 'interrupted')).toBe(true)
+      send({ type: 'response.output_audio.delta', response_id: 'r', delta: 'AA==' })
+      expect(events.filter(e => e.type === 'audio_out')).toHaveLength(1)
+    }
+    send({ type: 'response.done', response_id: 'r', usage: { input_tokens: 123, output_tokens: 45 } })
+    const stopped = manager.stopSession(callId)
+    expect(sent.at(-1)?.type).toBe('session.close')
+    expect(socket.closed).toBe(false)
+    send({ type: 'session.closed' })
+    expect(await stopped).toBe(true)
+    expect(socket.closed).toBe(true)
+    expect(persistTurn).toHaveBeenCalledTimes(1)
+    expect(persistTurn).toHaveBeenCalledWith(expect.objectContaining({
+      modelId: model, userText: '看一下页面', assistantText: '我来看看', liveVoiceCallTurn: expect.objectContaining({
+        delegated: true, usage: expect.objectContaining({ inputTokens: 123, outputTokens: 45 }),
+      }),
+    }))
+  })
+
+  it('does not use Ark credentials for speech or a Doubao Voice key on custom endpoints', async () => {
+    const providers: AppConfig['providers'][] = [{}, { doubao_voice: { baseUrl: 'https://example.org', apiKey: 'speech-key' } }]
+    for (const extra of providers) {
+      const ws = createMockWebSocketHarness()
+      const manager = new LiveVoiceSessionManager()
+      const result = await manager.startSession({ sessionId: 'no-voice' }, {
+        connectWebSocket: ws.connectWebSocket, configSnapshot: { activeMode: 'api', providers: {
+          ...bothProviders.providers, volcengine: { apiKey: 'ark-key' }, ...extra,
+        } }, readSessionMetadata: () => ({ preferredApiProvider: 'volcengine' }),
+      })
+      expect(result).toMatchObject({ ok: false, reasonCode: 'live_voice_no_channel_configured' })
+      expect(ws.sockets).toHaveLength(0)
+    }
+  })
+
+  it('never sends a voice key to a relay or substitutes another model on an incompatible route', async () => {
+    for (const [provider, model, baseUrl] of [
+      ['xai', 'grok-voice-3.0', 'https://api.x.ai.example/v1'],
+      ['qwen', 'qwen3.8-omni-flash-realtime', 'https://dashscope.aliyuncs.com/compatible-mode/v1'],
+      ['qwen', 'grok-voice-3.0', 'https://dashscope.aliyuncs.com/compatible-mode/v1'],
+      ['qwen', 'qwen-audio-3.1-realtime-flash', 'https://example.com/compatible-mode/v1'],
+    ] as const) {
+      const ws = createAutoHandshakeWebSocketHarness()
+      const result = await new LiveVoiceSessionManager().startSession({ provider, model }, {
+        connectWebSocket: ws.connectWebSocket, configSnapshot: { activeMode: 'api', providers: {
+          ...bothProviders.providers, [provider]: { apiKey: 'fixture', baseUrl },
+        } },
+      })
+      expect(result.ok).toBe(false)
+      expect(ws.sockets).toEqual([])
+    }
+  })
+
+  it('keeps automatic live voice within the active channel and honors manual selection', async () => {
+    expect(buildOrderedLiveChannels({ execution: 'google', preferredChannelId: 'google' })).toEqual(['google'])
+    expect(buildOrderedLiveChannels({ execution: 'google', preferredChannelId: 'google-vertex' })).toEqual(['google-vertex'])
     expect(buildOrderedLiveChannels({ execution: 'google', preferredChannelId: 'meta_muse' })).toEqual(['google-vertex', 'google'])
     expect(buildOrderedLiveChannels({ execution: 'openai', preferredChannelId: 'meta_muse' })).toEqual(['openai'])
-    expect(buildOrderedLiveChannels({ execution: 'auto', activeApiProvider: 'openai-codex' })[0]).toBe('openai')
+    for (const activeApiProvider of ['deepseek', 'anthropic', 'openai-codex']) {
+      expect(buildOrderedLiveChannels({ execution: 'auto', activeApiProvider })).toEqual([])
+    }
+    for (const activeApiProvider of ['google', 'google-vertex', 'openai']) {
+      expect(buildOrderedLiveChannels({ execution: 'auto', activeApiProvider })).toEqual([activeApiProvider])
+    }
 
     const wsHarness = createAutoHandshakeWebSocketHarness()
     const config = createOpenAiLiveConfig({ apiKey: 'sk-openai-allowlist', openaiVoice: 'marin' })
@@ -1599,7 +2159,7 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
       {
         configSnapshot: config,
         connectWebSocket: wsHarness.connectWebSocket,
-        readSessionMetadata: () => ({ apiProvider: 'openai-codex' }),
+        readSessionMetadata: () => ({ apiProvider: 'openai' }),
         persistTurn: async () => true,
       },
     )
@@ -1607,5 +2167,35 @@ describe('LiveVoiceSessionManager connection, resumption, routing, and hangup li
     expect(started.channelId).toBe('openai')
     expect(started.model).toBe('gpt-live-1.2')
     await manager.stopSession(started.callId!)
+  })
+
+  it('uses the active selection before saved metadata and keeps manual-only video off automatic screen sharing', async () => {
+    const configSnapshot = createOpenAiLiveConfig()
+    configSnapshot.voiceSettings!.live = { execution: 'auto' }
+    const settings = configSnapshot.providers.openai!
+    settings.modelAllowlistMode = 'explicit'
+    settings.modelAllowlist = ['gpt-realtime-2.1', 'gpt-live-transcribe', 'gpt-live-1.2']
+    settings.modelPolicy = { manualOnly: ['gpt-live-1.2'] }
+    const ws = createAutoHandshakeWebSocketHarness()
+    const manager = new LiveVoiceSessionManager()
+    const fetchImpl = vi.fn(async () => Response.json({ transport: { sdp: 'v=0\r\nanswer' } }))
+    const deps = { configSnapshot, connectWebSocket: ws.connectWebSocket, fetchImpl,
+      readSessionMetadata: () => ({ preferredApiProvider: 'openai' }) }
+    try {
+      const unavailable = await manager.startSession({ sessionId: 'switch', sessionAgentRoute: { apiProvider: 'deepseek' } }, deps)
+      expect(unavailable.ok).toBe(false)
+      expect(ws.sockets).toHaveLength(0)
+      const { callId } = await manager.startSession({ sessionId: 'switch', voice: 'hbs-voice/google/Leda' }, deps)
+      const offer = { callId, type: 'offer', sdp: 'v=0\r\nm=audio 9' }
+      await expect(manager.handleMedia(offer)).rejects.toThrow('live_video_model_unavailable')
+      expect(fetchImpl).not.toHaveBeenCalled()
+      expect(ws.sockets[0]?.closed).toBe(false)
+      configSnapshot.voiceSettings!.live!.videoModel = 'gpt-live-1.2'
+      expect(await manager.handleMedia(offer)).toMatchObject({ model: 'gpt-live-1.2' })
+      await manager.handleMedia({ callId, type: 'audio-only' })
+      delete configSnapshot.providers.openai
+      await expect(manager.handleMedia(offer)).rejects.toThrow('live_video_credentials_unavailable')
+      expect(fetchImpl).toHaveBeenCalledOnce()
+    } finally { await manager.shutdownAll() }
   })
 })

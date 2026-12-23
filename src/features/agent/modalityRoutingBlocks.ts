@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isSpeechChannel, MIMO_ASR, speechPreset, speechVoice, speechVoices, type SpeechChannel } from '@shared/providers/capabilities/speech'
+import { isRealtimeChannel, realtimePreset, realtimeModel } from '@shared/providers/capabilities/realtimeVoice'
 import { voiceRouteExecution } from '@shared/contracts/sessionVoiceRoutes'
 import { META_IMAGE, META_LIVE } from '@shared/providers/capabilities/meta'
 import {
+  DEFAULT_GEMINI_API_LIVE_MODEL,
   isCustomModalityChannelId,
+  sessionVoiceChannel,
   toGoogleLiveTranscribeModel,
 } from '@shared/contracts/voiceRouting'
 import { createElement, type MouseEvent, type ReactNode } from 'react'
 import { CircleAlert } from 'lucide-react'
 import type { AgentProfile } from '@shared/agents/agentProfiles'
-import { readSessionExecutionRoute } from '@shared/runtime/sessionExecutionRoute'
+import { sessionModalityChannel } from '@shared/runtime/sessionExecutionRoute'
 import { GenerationRouting } from './GenerationRouting'
 import type { generationOverride } from '@shared/contracts/generationScopes'
 import type { GenerationParameters } from '@shared/contracts/generationParameters'
@@ -253,11 +257,12 @@ export function buildModalityPickerChannels(
         ? CURATED_GOOGLE_TTS_MODELS
         : CURATED_GOOGLE_LIVE_MODELS
     const googleVoiceIsRelay = Boolean(googleDiscovered?.isRelay)
+    const apiDefault = slot === 'live' ? DEFAULT_GEMINI_API_LIVE_MODEL : googleDefaultVoiceModelId
     result.push({
       channelId: 'google',
       displayName: googleDiscovered?.displayName ?? 'Google Gemini',
-      defaultModelId: googleDefaultVoiceModelId,
-      ...(!googleVoiceIsRelay ? { defaultModelLabel: resolveCuratedLabel(googleCurated, googleDefaultVoiceModelId) } : {}),
+      defaultModelId: apiDefault,
+      ...(!googleVoiceIsRelay ? { defaultModelLabel: resolveCuratedLabel(googleCurated, apiDefault) } : {}),
       providerFamily: 'google',
       kind: 'builtin',
       isRelay: googleVoiceIsRelay,
@@ -322,6 +327,18 @@ export function buildModalityPickerChannels(
       })
     }
 
+    if (slot === 'live') {
+      for (const channelId of ['qwen', 'xai', 'doubao_voice'] as const) {
+        const channel = discoveredByChannel.get(channelId)
+        if (!channel?.supportsLiveVoice || !channel.hasEnabledApiKey || channel.isRelay) continue
+        const defaultModelId = realtimePreset(channelId)
+        result.push({
+          channelId, displayName: channel.displayName, providerFamily: channelId, kind: 'builtin',
+          defaultModelId, defaultModelLabel: realtimeModel(channelId, defaultModelId)?.label ?? defaultModelId,
+          isRelay: false, ready: true, statusHint: '', models: mergeModels([], channel.models, 'live'),
+        })
+      }
+    }
     const meta = discoveredByChannel.get('meta_muse')
     if (slot === 'live' && meta?.supportsLiveVoice && meta.hasEnabledApiKey) {
       result.push({
@@ -332,6 +349,16 @@ export function buildModalityPickerChannels(
       })
     }
     if (slot === 'stt' || slot === 'tts') {
+      for (const channelId of ['xiaomi_mimo', 'minimax'] as const) {
+        const channel = discoveredByChannel.get(channelId)
+        const preset = speechPreset(channelId, slot)
+        if (!channel || !preset || channel.isRelay || !channel.hasEnabledApiKey
+          || !(slot === 'stt' ? channel.supportsSpeechToText : channel.supportsTextToSpeech)) continue
+        const models = mergeModels([], channel.models, slot)
+        result.push({ channelId, displayName: channel.displayName, providerFamily: channelId, kind: 'builtin',
+          defaultModelId: preset, defaultModelLabel: models.find(item => item.id === preset)?.label ?? preset,
+          isRelay: false, ready: true, statusHint: '', models })
+      }
       for (const extra of discoveredCatalog?.channels ?? []) {
         if (result.some((item) => item.channelId === extra.channelId)) continue
         const supported = slot === 'stt' ? extra.supportsSpeechToText : extra.supportsTextToSpeech
@@ -483,7 +510,7 @@ export function buildModalityPickerChannels(
 }
 
 export interface ResolvedSlotSelection {
-  readonly execution: VideoGenerationExecutionPreference | Model3dExecutionPreference | 'deepseek'
+  readonly execution: VideoGenerationExecutionPreference | Model3dExecutionPreference | LiveVoiceExecutionPreference | SpeechChannel | 'deepseek'
   readonly selectedChannelId?: string | undefined
   readonly selectedModelId?: string | undefined
   readonly activeChannel?: ModalityPickerChannelOption | undefined
@@ -506,9 +533,8 @@ export function resolveModalitySlotSelection(
     return { activeChannel, activeModel }
   }
   const automatic = (): ResolvedSlotSelection => {
-    const metadata = session?.metadata
-    const provider = readSessionExecutionRoute(metadata)?.apiProvider ?? metadata?.apiProvider
-    const preferred = provider === 'openai-responses' ? 'openai' : provider
+    const provider = sessionModalityChannel(session?.metadata)
+    const preferred = provider && slot !== 'image' ? sessionVoiceChannel(provider) : provider
     const streaming = slot === 'stt' && (voice?.speechToText.effectiveStreaming ?? voice?.speechToText.streaming)
     const candidates = channels.filter(channel => {
       if (!channel.ready || !channel.defaultModelId) return false
@@ -517,10 +543,8 @@ export function resolveModalitySlotSelection(
       if (!streaming) return true
       return doesVoiceChannelSupportStreamingStt(Object.values(voice?.channels ?? {}).find(item => item.channelId === channel.channelId))
     })
-    // Gemini sessions prefer Vertex. Image routing checks the selected channel's policy after selection.
-    const channel = candidates.find(item => item.channelId === preferred && (slot === 'image' || preferred !== 'google'))
-      ?? (slot === 'image' ? candidates.find(item => !item.isRelay) : undefined)
-      ?? candidates[0]
+    const channel = provider ? candidates.find(item => item.channelId === preferred)
+      : slot === 'image' ? candidates.find(item => !item.isRelay) ?? candidates[0] : candidates[0]
     if (!channel || channel.automaticAllowed === false) return { execution: 'auto' }
     const selectedChannelId = channel.channelId
     const selectedModelId = channel.defaultModelId
@@ -534,6 +558,9 @@ export function resolveModalitySlotSelection(
       const selectedChannelId = voice?.speechToText.execution === execution ? voice.speechToText.channelId ?? execution : execution
       const selectedModelId = voice?.speechToText.openaiModel
       return { execution, selectedChannelId, selectedModelId, ...pickActive(selectedChannelId, selectedModelId) }
+    }
+    if (execution === 'xiaomi_mimo') {
+      return { execution, selectedChannelId: execution, selectedModelId: MIMO_ASR, ...pickActive(execution, MIMO_ASR) }
     }
     const storedChannel = voice?.speechToText.execution === execution ? voice.speechToText.channelId : undefined
     const selectedChannelId = execution === 'google'
@@ -561,6 +588,10 @@ export function resolveModalitySlotSelection(
       const selectedModelId = voice?.textToSpeech.openaiModel
       return { execution, selectedChannelId, selectedModelId, ...pickActive(selectedChannelId, selectedModelId) }
     }
+    if (isSpeechChannel(execution)) {
+      const selected = speechPreset(execution, 'tts', voice?.textToSpeech)
+      return { execution, selectedChannelId: execution, selectedModelId: selected, ...pickActive(execution, selected) }
+    }
     const storedChannel = voice?.textToSpeech.execution === execution ? voice.textToSpeech.channelId : undefined
     const selectedChannelId = execution === 'google'
       ? storedChannel ?? (voice?.channels['google-vertex']?.supportsTextToSpeech ? 'google-vertex' : 'google')
@@ -582,6 +613,10 @@ export function resolveModalitySlotSelection(
   if (slot === 'live') {
     const execution = normalizeLiveVoiceExecutionPreference(voiceExecution) ?? voice?.live?.execution ?? 'auto'
     if (execution === 'auto') return automatic()
+    if (isRealtimeChannel(execution)) {
+      const model = realtimePreset(execution, voice?.live)
+      return { execution, selectedChannelId: execution, selectedModelId: model, ...pickActive(execution, model) }
+    }
     if (execution === 'meta_muse') return { execution, selectedChannelId: execution, selectedModelId: META_LIVE, ...pickActive(execution, META_LIVE) }
     const storedChannel = voice?.live?.execution === execution ? voice.live.channelId : undefined
     const selectedChannelId = execution === 'google'
@@ -742,6 +777,7 @@ export interface ModalityRoutingBlocksInput {
 
 function resolveEffectiveVoicePersonaProvider(selection: ResolvedSlotSelection): VoiceProviderId {
   const execution = selection.execution === 'auto' ? selection.activeChannel?.providerFamily : selection.execution
+  if (isSpeechChannel(execution)) return execution
   if (execution === 'deepseek') return 'deepseek'
   if (execution === 'openai' || isCustomModalityChannelId(execution)) return 'openai'
   return 'google'
@@ -758,12 +794,12 @@ function buildDynamicVoicePersonaRow(input: {
   onSelectVoice: (voiceId: string) => void
 }): PrototypeFormRowInput {
   const { popupKey, label, provider, selectedVoiceId, popup, setPopup, uiText, onSelectVoice } = input
-  const voices: readonly CuratedVoicePersonaOption[] = provider === 'deepseek'
+  const voices: readonly CuratedVoicePersonaOption[] = isSpeechChannel(provider) ? speechVoices[provider] : provider === 'deepseek'
     ? DEEPSEEK_TTS_VOICES
     : provider === 'openai'
       ? OPENAI_TTS_VOICES
       : GOOGLE_TTS_VOICES
-  const providerBadge = provider === 'deepseek'
+  const providerBadge = provider === 'minimax' ? 'MiniMax' : provider === 'xiaomi_mimo' ? 'MiMo' : provider === 'deepseek'
     ? 'DeepSeek'
     : provider === 'openai'
       ? 'OpenAI'
@@ -825,7 +861,7 @@ export interface ResolvedLiveVideoModelDisplay {
   readonly off: boolean
   readonly savedId: string
   readonly savedNotEnabled: boolean
-  readonly activeLiveProvider: 'google' | 'openai'
+  readonly activeLiveProvider: 'google' | 'openai' | 'xai' | 'qwen' | 'doubao_voice'
   readonly chosen: { readonly id: string; readonly label: string }
   readonly options: readonly { readonly id: string; readonly label: string }[]
   readonly enabledCount: number
@@ -854,9 +890,21 @@ export function resolveLiveVideoModelDisplay(
       enabledCount: 0,
     }
   }
+  const callChannel = liveSelection.selectedChannelId
+  if (isRealtimeChannel(callChannel)) {
+    const profile = realtimeModel(callChannel, liveSelection.selectedModelId ?? '')
+    const chosen = profile?.video
+      ? { id: profile.id, label: profile.label }
+      : { id: '', label: uiText('当前渠道暂不支持此用途') }
+    const missing = !!profile?.video && !!discoveredCatalog && !liveSelection.activeModel
+    return {
+      off: !profile?.video, activeLiveProvider: callChannel, chosen, options: [chosen],
+      savedId: chosen.id, savedNotEnabled: missing, enabledCount: chosen.id && !missing ? 1 : 0,
+    }
+  }
   const activeLiveProvider = resolveEffectiveVoicePersonaProvider(liveSelection) === 'openai' ? 'openai' : 'google'
   const videoOptions = liveChannels
-    .filter(channel => liveSelection.execution === 'auto' || channel.providerFamily === activeLiveProvider)
+    .filter(channel => !isRealtimeChannel(channel.channelId) && (liveSelection.execution === 'auto' || channel.providerFamily === activeLiveProvider))
     .flatMap(channel => channel.models.filter(model => supportsLiveVideoInput(channel.channelId, model.id)))
   const dedupedEnabled = [...new Map(videoOptions.map(m => [m.id, { id: m.id, label: m.label }])).values()]
   const autoOption = { id: '', label: uiText('自动') }
@@ -927,6 +975,7 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
   const sttSelection = resolveModalitySlotSelection('stt', modalitySettings, sttChannels, session)
 
   const sttStreamingAssessment = ((): { supported: boolean; lockReason?: string } => {
+    if (sttSelection.selectedChannelId === 'xiaomi_mimo') return { supported: false }
     if (sttSelection.execution === 'deepseek') {
       return {
         supported: false,
@@ -1015,7 +1064,7 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
   }
 
   const voiceRoutingNote = uiText(
-    '输入框麦克风听写、助手消息条朗读、实时语音通话（Live）与本地音视频转写工具（transcribe_media）共用此处的语音路由。选择自动跟随会话渠道时，若已配置 Google Vertex AI 凭证则优先走 Vertex AI 通道。',
+    '自动跟随会话渠道时，听写、通话和朗读只使用当前渠道。缺少可用模型时，可手动选择其他渠道。Gemini API 通话默认使用 Gemini Live 1。',
   )
   blocks.push({
     title: uiText('语音识别（STT）'),
@@ -1046,7 +1095,8 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
       ? discoveredCatalog?.modalityProviders?.find((item) => item.channelId === ttsSelection.selectedChannelId)?.provider
       : undefined
     const activeTtsProvider = resolveEffectiveVoicePersonaProvider(ttsSelection)
-    const activeTtsVoiceId = activeTtsProvider === 'deepseek'
+    const activeTtsVoiceId = isSpeechChannel(activeTtsProvider) ? speechVoice(activeTtsProvider, voice?.textToSpeech)
+      : activeTtsProvider === 'deepseek'
       ? (voice?.textToSpeech.deepseekVoice ?? DEFAULT_DEEPSEEK_TTS_VOICE)
       : activeTtsProvider === 'openai'
         ? (voice?.textToSpeech.openaiVoice ?? DEFAULT_OPENAI_TTS_VOICE)
@@ -1089,7 +1139,9 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
             onUpdateSettings({
               voice: {
                 textToSpeech:
-                  activeTtsProvider === 'deepseek'
+                  activeTtsProvider === 'minimax' ? { minimaxVoice: voiceId }
+                    : activeTtsProvider === 'xiaomi_mimo' ? { mimoVoice: voiceId }
+                    : activeTtsProvider === 'deepseek'
                     ? { deepseekVoice: voiceId }
                     : activeTtsProvider === 'openai'
                       ? { openaiVoice: voiceId }
@@ -1175,7 +1227,8 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
       })
     }
     const activeLiveProvider = resolveEffectiveVoicePersonaProvider(liveSelection)
-    if (!metaLive) {
+    const fixedVoice = metaLive || isRealtimeChannel(liveSelection.execution) || isRealtimeChannel(liveSelection.activeChannel?.channelId)
+    if (!fixedVoice) {
       const videoDisplay = resolveLiveVideoModelDisplay(
         modalitySettings,
         discoveredCatalog,
@@ -1217,7 +1270,7 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
         ],
       })
     }
-    if (!metaLive && (activeLiveProvider === 'openai' || liveSelection.execution === 'auto')) liveRows.push({
+    if (!fixedVoice && (activeLiveProvider === 'openai' || liveSelection.execution === 'auto')) liveRows.push({
       label: uiText('接话积极度'), isSeg: true,
       segs: segList(['low','medium','high'] as const, voice?.live?.speechEagerness ?? 'medium', value => {
         if (value === 'low' || value === 'medium' || value === 'high') onUpdateSettings({ voice: { live: { speechEagerness: value } } })
@@ -1238,7 +1291,7 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
       voice?.live?.recordingScope,
       DEFAULT_LIVE_VOICE_RECORDING_SCOPE,
     )
-    if (!metaLive) liveRows.push(
+    if (!fixedVoice) liveRows.push(
       buildDynamicVoicePersonaRow({
         popupKey: 'voice-live-active-persona',
         label: uiText('通话音色'),
@@ -1362,11 +1415,18 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
         { value: 'auto', label: '自动跟随会话渠道' },
         { value: 'google', label: '优先 Gemini / Vertex' },
         { value: 'deepseek', label: '优先 DeepSeek' },
+        { value: 'xiaomi_mimo', label: 'Xiaomi MiMo' },
         { value: 'openai', label: '优先 OpenAI' },
         { value: 'off', label: '已关闭' },
       ]
+      const ttsOptions: readonly { value: TextToSpeechExecutionPreference; label: string }[] = [
+        ...sttTtsOptions, { value: 'minimax', label: 'MiniMax' },
+      ]
       const liveOptions: readonly { value: LiveVoiceExecutionPreference; label: string }[] = [
         { value: 'meta_muse', label: 'Meta Muse' },
+        { value: 'qwen', label: 'Qwen' },
+        { value: 'xai', label: 'xAI' },
+        { value: 'doubao_voice', label: '豆包语音' },
         { value: 'auto', label: '自动跟随会话渠道' },
         { value: 'google', label: '优先 Gemini / Vertex' },
         { value: 'openai', label: '优先 OpenAI' },
@@ -1390,7 +1450,7 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
           buildScopeOverrideSelectRow({
             popupKey: 'voice-scope-agent-tts',
             label: 'Agent 默认 · 语音朗读',
-            options: sttTtsOptions,
+            options: ttsOptions,
             rawValue: profile.textToSpeechExecution,
             normalize: normalizeTextToSpeechExecutionPreference,
             popup,
@@ -1429,7 +1489,7 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
           buildScopeOverrideSelectRow({
             popupKey: 'voice-scope-sess-tts',
             label: '当前会话 · 语音朗读',
-            options: sttTtsOptions,
+            options: ttsOptions,
             rawValue: voiceRouteExecution(session.metadata, 'tts') ?? session.metadata?.textToSpeechExecution,
             normalize: normalizeTextToSpeechExecutionPreference,
             popup,

@@ -53,6 +53,20 @@
 .hbs-capability-settings button:disabled { opacity: .55; cursor: default; }
 .hbs-route-fields { display: grid; gap: 10px; padding: 9px var(--context-inset); }
 .hbs-route-fields label, .hbs-route-fields .hbs-route-field { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.hbs-voice-label { display: inline-flex; align-items: center; gap: 2px; }
+.hbs-voice-help {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--text-tertiary);
+  cursor: help;
+}
+.hbs-voice-help:is(:hover, :focus-visible, [aria-expanded="true"]) { background: var(--hover); color: var(--text-primary); }
+.hbs-capability-settings .hbs-model-context-body p.hbs-voice-description { margin: 5px 0 0; line-height: 1.6; color: var(--text-secondary); }
 .hbs-route-picker {
   display: flex;
   flex: 1;

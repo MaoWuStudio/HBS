@@ -595,6 +595,7 @@ function isCanonicalHostRuntimeTool(
 function createHostToolParameters(
   logicalName: HbsHarnessWorkspaceRuntimeToolName,
   capability: RuntimeCapabilityEntry,
+  view: 'model' | 'validation' = 'model',
 ): Record<string, unknown> {
   if (logicalName === 'browser' || logicalName === 'present_browser') {
     const definition = getBrowserControlToolDefinition(logicalName)
@@ -602,7 +603,7 @@ function createHostToolParameters(
     return definition.parameters
   }
   if (isComputerUseToolName(logicalName)) {
-    const definition = getComputerUseToolDefinition(logicalName)
+    const definition = getComputerUseToolDefinition(logicalName, view)
     if (!definition) throw new Error('computer_use_plugin_not_installed_or_enabled')
     // A previously installed desktop plugin can still declare the old controls.
     if (logicalName === 'observe' && isJsonObject(definition.parameters.properties)) {
@@ -675,6 +676,9 @@ function snapshotAdmittedTools(
       ? createMediaReadParameters(input.providerMediaReadRoute, input.providerMediaReadRoute === 'google' && !input.youtubeDisabled)
       : createHostToolParameters(logicalName, capability)
     assertObjectJsonSchema(inputSchema)
+    const desktopSchema = logicalName === 'observe' || logicalName === 'act'
+      ? createHostToolParameters(logicalName, capability, 'validation') : undefined
+    if (desktopSchema) assertObjectJsonSchema(desktopSchema)
     const description = hostToolDescription(
       logicalName,
       canonical,
@@ -685,20 +689,20 @@ function snapshotAdmittedTools(
         capabilityId: capability.id,
         ...(logicalName === 'file_read' && executableNames.has('media_read') && !input.providerMediaReadDisabled && input.providerMediaReadRoute === 'google'
           ? legacyMediaSliceValidation(inputSchema) : {}),
-        // Validate historical hints without adding them to the model's schema.
-        ...(logicalName === 'observe'
+        // Validate existing desktop calls without putting legacy controls back on the model surface.
+        ...(desktopSchema
           ? {
               schemaValidation: 'host' as const,
               validate(args: unknown) {
-                if (isJsonObject(args)) {
+                if (logicalName === 'observe' && isJsonObject(args)) {
                   const { resolution, screenshot_resolution, ...rest } = args
                   const hint = resolution ?? screenshot_resolution
                   if ((resolution === undefined || screenshot_resolution === undefined)
                     && typeof hint === 'string' && ['low', 'medium', 'high', 'ultra_high'].includes(hint)) {
-                    return validateToolArguments(inputSchema, rest)
+                    return validateToolArguments(desktopSchema, rest)
                   }
                 }
-                return validateToolArguments(inputSchema, args)
+                return validateToolArguments(desktopSchema, args)
               },
             } : {}),
         ...(logicalName === CLARIFICATION_TOOL_NAME ? { executionKind: 'interaction' as const } : {}),
@@ -1105,6 +1109,13 @@ function projectRuntimeExecutionOutcome(
       status: 'completed' as const,
       content,
       ...displayFields,
+      ...(hostComputerUseResult && tool.capability.name === 'act' && request.arguments.finish_annotation === true
+        && outputData?.status === 'ok' && (
+          request.arguments.action === 'clear_annotations' && outputData.action === 'clear_annotations'
+          || request.arguments.action === 'annotate' && outputData.delivery === 'delivered_verified'
+            && outputData.completed_steps === outputData.total_steps
+            && outputData.completed_steps === (Array.isArray(request.arguments.annotations) ? request.arguments.annotations.length : 1)
+        ) && { guidesDelivered: true }),
       ...(reasonCode ? { reasonCode } : {}),
     })
   }
@@ -1853,7 +1864,8 @@ async function executeWorkspaceRuntimeTool(snapshot: Readonly<WorkspaceRuntimeTo
     const reportProgress = isComputerUseToolName(toolName) ? undefined : livePerception.bindExecutionProgress(snapshot.sessionId)
     const stepTitle = typeof effective.arguments.title === 'string' ? effective.arguments.title.trim() : ''
     if (stepTitle) reportProgress?.({ kind: 'step', toolName, stepTitle })
-    const result = await executeWorkspaceRuntimeToolBody(snapshot, effective)
+    let result = await executeWorkspaceRuntimeToolBody(snapshot, effective)
+    if (before.updatedInput && result.guidesDelivered) result = { ...result, guidesDelivered: false }
     if (result.status === 'failed') {
       reportProgress?.({ kind: 'step', toolName, stepTitle, result: result.reasonCode ?? '失败' })
     }

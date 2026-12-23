@@ -657,6 +657,87 @@ describe('voice-session-agent-bridge', () => {
     }
   })
 
+  it('admits a voice page turn through the host desktop transaction, records it and releases the lease without a chat request', async () => {
+    mkdirSync(ARTIFACT_ROOT, { recursive: true })
+    const runDirectory = mkdtempSync(path.join(ARTIFACT_ROOT, 'voice-desktop-'))
+    if (path.dirname(runDirectory) !== ARTIFACT_ROOT) throw new Error('Unexpected fixture path')
+    harness.isolatedStorageDir = runDirectory
+    const { livePerception } = await import('../../services/voice/live-perception-coordinator')
+    const { ComputerUseService, installComputerUseService, resetComputerUseServiceForTesting } = await import('../../services/computer-use/computer-use-service')
+    const plugin = await import('../../services/computer-use/computer-use-plugin')
+    const catalog = await import('../../services/tools/permissions/trusted-permission-profile-catalog-host')
+    const { DEFAULT_HBS_TRUSTED_PERMISSION_PROFILE_CATALOG_SNAPSHOT } = await import('../../services/tools/permissions/trusted-permission-profile-catalog')
+    const approval = await import('../../services/config/settings-approval-host')
+    const control = await import('../../services/harness/chat/chat-turn-control-service')
+    const requestBuiltinTool = vi.fn().mockResolvedValueOnce({ approved: false, status: 'denied' }).mockResolvedValue({ approved: true })
+    const spies = [
+      vi.spyOn(control, 'currentChatTurnControlService').mockReturnValue(undefined),
+      vi.spyOn(approval, 'currentSettingsApprovalHost').mockReturnValue({ requestBuiltinTool } as unknown as import('../../services/config/settings-approval-host').SettingsApprovalHost),
+      vi.spyOn(plugin, 'ensureComputerUsePlugin').mockResolvedValue(true),
+      vi.spyOn(plugin, 'isComputerUsePlatformSupported').mockReturnValue(true),
+      vi.spyOn(plugin, 'isComputerUsePluginReady').mockReturnValue(true),
+      vi.spyOn(catalog, 'getHbsTrustedPermissionProfileCatalogHostState').mockReturnValue({
+        status: 'ready', generation: 1, snapshot: DEFAULT_HBS_TRUSTED_PERMISSION_PROFILE_CATALOG_SNAPSHOT, customCatalogStatus: 'ready',
+      }),
+    ]
+    let started: string | undefined
+    try {
+      initDatabase()
+      const { id: sessionId } = createMainOwnedSession({ title: 'Voice navigation', provisional: false })
+      const { callId } = await livePerception.start({ sessionId, rootSessionId: sessionId, actorKind: 'chat', actorLabel: 'chat' },
+        false, async id => ({ ok: true, callId: id }), async () => true)
+      started = callId
+      const source = callId && livePerception.microphoneSource(callId)
+      if (!callId || !source) throw new Error('missing call lease')
+      const win = { window_id: 'hwnd:0x17', pid: 417, exe_name: 'msedge.exe', foreground: true }
+      const callTool = vi.fn(async (tool: string, args: Record<string, unknown>) => {
+        const data = tool === 'window_manage' ? { windows: [win] }
+          : tool === 'observe' ? { window_id: args.window_id, snapshot_id: 'snap_1' }
+          : { feedback: { vertical_scroll_percent: 20 } }
+        return { isError: false, content: [{ type: 'text', text: JSON.stringify({ status: 'ok', ...data }) }] }
+      })
+      const desktop = installComputerUseService(new ComputerUseService({ sidecarClient: {
+        callTool, isAlive: () => true, configureOverlay: vi.fn(), notifyTurnEnded: vi.fn(), shutdown: vi.fn(),
+      } as unknown as import('../../services/computer-use/sidecar-client').ComputerUseSidecarClient }))
+      const bridge = createHostLiveVoiceSessionAgentBridge()
+      const request = { sessionId, callId, source: source.epoch, intent: { kind: 'page', key: 'PageDown' } as const }
+      expect(await bridge.desktopAction?.(request)).toMatchObject({ ok: false, desktopHandoff: 'gesture' })
+      expect(callTool.mock.calls.some(([name]) => name === 'act')).toBe(false)
+      expect(await bridge.desktopAction?.(request)).toMatchObject({ ok: true, desktopHandoff: 'gesture' })
+      const acts = callTool.mock.calls.filter(([name]) => name === 'act')
+      expect(acts).toHaveLength(1)
+      expect(acts[0]?.[1]).toMatchObject({ window_id: 'hwnd:0x17', keys: ['PageDown'] })
+      expect(desktop.getState().status).toBe('idle')
+      expect(getDb().prepare('SELECT COUNT(*) n FROM runtime_events WHERE session_id=?').get(sessionId)).toMatchObject({ n: 4 })
+      expect(getDb().prepare('SELECT COUNT(*) n FROM messages WHERE session_id=?').get(sessionId)).toMatchObject({ n: 0 })
+      const scroll = { ...request, intent: { kind: 'scroll', mode: 'continuous', direction: 'down', speed: 'slow' } as const }
+      expect(await bridge.desktopAction?.(scroll)).toMatchObject({ ok: true, desktopHandoff: 'gesture' })
+      await vi.waitFor(() => expect(desktop.getState().scrolling).toBe(true))
+      expect(await bridge.desktopAction?.({ ...request, intent: { kind: 'control', action: 'stop' } })).toMatchObject({ ok: true })
+      await vi.waitFor(() => expect(desktop.getState().status).toBe('idle'))
+      expect(getDb().prepare('SELECT COUNT(*) n FROM messages WHERE session_id=?').get(sessionId)).toMatchObject({ n: 0 })
+      expect(await bridge.desktopAction?.(scroll)).toMatchObject({ ok: true, desktopHandoff: 'gesture' })
+      await vi.waitFor(() => expect(desktop.getState().scrolling).toBe(true))
+      livePerception.authorizeSource(callId, { sourceKind: 'screen', monitorId: 'monitor:primary' })
+      livePerception.tap({ callId, frame: { sourceKind: 'screen', width: 2, height: 2, capturedAt: Date.now(), mimeType: 'image/jpeg', data: '/9j/' } })
+      await vi.waitFor(() => expect(desktop.getState().status).toBe('idle'))
+      expect(await bridge.desktopAction?.(request)).toBeUndefined()
+      livePerception.tap({ callId, frame: null })
+      const resumed = livePerception.microphoneSource(callId)!
+      expect(await bridge.desktopAction?.({ ...scroll, source: resumed.epoch })).toMatchObject({ ok: true, desktopHandoff: 'gesture' })
+      await vi.waitFor(() => expect(desktop.getState().scrolling).toBe(true))
+      livePerception.end(callId)
+      await vi.waitFor(() => expect(desktop.getState().status).toBe('idle'))
+      expect(await bridge.desktopAction?.(request)).toBeUndefined()
+    } finally {
+      if (started) livePerception.end(started)
+      for (const spy of spies) spy.mockRestore()
+      await resetComputerUseServiceForTesting()
+      await closeDatabase()
+      await rm(runDirectory, { recursive: true, force: true })
+    }
+  })
+
   it('delegates idle tasks as started, steers active tasks, cancels session turns, and forwards completion/approval/question updates', async () => {
     mkdirSync(ARTIFACT_ROOT, { recursive: true })
     const runDirectory = mkdtempSync(path.join(ARTIFACT_ROOT, 'voice-agent-bridge-'))
@@ -734,7 +815,7 @@ describe('voice-session-agent-bridge', () => {
       const send = dispatchedSends[0] as { userTurn: { messageId: string } }
       const delegatedMeta = voiceDelegationForInput(sessionId, send.userTurn.messageId)
       expect(delegatedMeta).toMatchObject({
-        schemaVersion: 1, internal: true, spokenRequest: '请为语音模块补充集成测试',
+        schemaVersion: 1, internal: true, requestId: first.requestId, spokenRequest: '请为语音模块补充集成测试',
       })
       const mainChatVoiceCtx = voiceDelegationContext(delegatedMeta, sessionId, send.userTurn.messageId)
       expect(mainChatVoiceCtx).toContain('hwnd:0x77')
@@ -896,6 +977,13 @@ describe('voice-session-agent-bridge', () => {
       const second = await bridge.delegateTask({ sessionId, callId, request: '顺便把超时边界也测一下' })
       expect(await bridge.delegateTask({ sessionId, callId, request: '  顺便把超时边界也测一下 ' }))
         .toMatchObject({ ok: true, delivery: 'already_in_progress' })
+      const repeated = { sessionId, callId, request: '再点一下' }
+      const firstClick = await bridge.delegateTask({ ...repeated, modelTurn: 0 })
+      const nextClick = await bridge.delegateTask({ ...repeated, modelTurn: 1 })
+      expect([firstClick.delivery, nextClick.delivery]).toEqual(['steered', 'steered'])
+      expect(firstClick.requestId).not.toBe(nextClick.requestId)
+      expect(await bridge.delegateTask({ ...repeated, modelTurn: 0 })).toMatchObject({ delivery: 'already_in_progress' })
+      expect(await bridge.delegateTask(repeated)).toMatchObject({ delivery: 'already_in_progress' })
       turnControl.act({ type: 'pause', sessionId, expectedRevision: turnControl.read(sessionId).revision })
       const queued = await bridge.delegateTask({ sessionId, callId, request: '之后再生成文档', delivery: 'queue' })
       expect(queued.delivery).toBe('queued')
@@ -908,6 +996,11 @@ describe('voice-session-agent-bridge', () => {
 
       const receivedUpdates: LiveVoiceSessionUpdate[] = []
       const unsubscribe = bridge.subscribeSessionUpdates!(sessionId, (upd) => { receivedUpdates.push(upd) })
+
+      const voiceLease = tryAcquireMainSessionOperation({ sessionId, owner: 'chat_dispatch', inputMessageId: send.userTurn.messageId })
+      expect(receivedUpdates.at(-1)).toMatchObject({ requestId: first.requestId, callId, status: 'working' })
+      if (voiceLease.ok) voiceLease.lease.release()
+      expect(receivedUpdates.at(-1)).toMatchObject({ requestId: first.requestId, callId, kind: 'cancelled' })
 
       const leaseAttempt = tryAcquireMainSessionOperation({ sessionId, owner: 'chat_dispatch' })
       expect(leaseAttempt.ok).toBe(true)

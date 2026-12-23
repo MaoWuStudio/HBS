@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { realtimeEndpoint, realtimeModels } from '@shared/providers/capabilities/realtimeVoice'
 /**
  * ModelFetcher — 从 API 和 CLI 本地缓存获取可用模型列表
  *
@@ -1465,6 +1466,16 @@ export class ModelFetcher {
 
   private async requestApiModels(provider: string, config: ApiModelConfig): Promise<ModelEntry[]> {
     const signal = createModelCatalogRequestSignal(config.request)
+    if (provider === 'doubao_voice') {
+      // There is no chat /models route. Discovery never opens a billable socket.
+      signal?.throwIfAborted()
+      if (!config.apiKey || config.capabilityRoute?.protocolAdapterId || !realtimeEndpoint(provider, config.baseUrl)) {
+        throw new Error('provider_endpoint_invalid')
+      }
+      return config.includeModalities ? realtimeModels.doubao_voice.map(({ id, label }) => ({
+        id, displayName: label, provider, supportsThinking: false, capabilities: ['live'], catalogSource: 'official_reference',
+      })) : []
+    }
     try {
       const binding = config.capabilityRoute?.protocolAdapterId
       const models = binding

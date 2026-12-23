@@ -3,7 +3,7 @@ import { armVoiceVideo } from '../ipc/runtime/live-video-grant'
 import { loadConfig } from '../services/config/config-store'
 import { app, BrowserWindow, ipcMain, screen, type IpcMainInvokeEvent } from 'electron'
 import path from 'node:path'
-import { LIVE_ISLAND_IPC as channels, type LiveIslandBounds, type LiveIslandControlAction } from '@shared/live/liveIslandState'
+import { LIVE_ISLAND_IPC as channels, liveIslandScale, type LiveIslandBounds, type LiveIslandControlAction } from '@shared/live/liveIslandState'
 import { WORKBENCH_NOTIFICATION_OPEN_CHANNEL } from '@shared/contracts/workbenchNotifications'
 import { assertHostPinnedMainFrame, installHostPinnedTopLevelNavigationGuard, type HostPinnedAppLocation } from '../ipc/runtime/host-pinned-app-trust'
 import { livePerception as live, liveRecord } from '../services/voice/live-perception-coordinator'
@@ -16,25 +16,31 @@ export function registerLiveIsland(main: () => BrowserWindow | null, location: H
   let island: BrowserWindow | null = null
   let boundMain: BrowserWindow | null = null
   let ready = false
+  let area: Electron.Rectangle | undefined
+  let size: LiveIslandBounds | undefined
   const events = ['focus', 'blur', 'minimize', 'restore', 'show', 'hide', 'closed'] as const
   function bindMain(next: BrowserWindow | null) {
     if (boundMain === next) return
     const previous: NodeJS.EventEmitter | null = boundMain
     for (const event of events) previous?.removeListener(event, publish)
+    previous?.removeListener('move', updateDisplay)
     boundMain = next
     const current: NodeJS.EventEmitter | null = next
     for (const event of events) current?.on(event, publish)
+    current?.on('move', updateDisplay)
+    if (current) updateDisplay()
   }
   function snapshot() {
-    return { ...live.snapshot(), hostVisible: !!island && !island.isDestroyed() && island.isVisible() }
+    return { ...live.snapshot(), hostVisible: !!island && !island.isDestroyed() && island.isVisible(),
+      ...(area && { islandArea: { width: area.width, height: area.height } }) }
   }
-  let size: LiveIslandBounds = { width: 336, height: 56 }
   const desktop = getComputerUseService()
   const detachAudio = bindLiveShareAudio(live, (id, pcm, rate) => liveVoiceSessionManager.sendWatchAudio(id, pcm, rate))
   const detach = desktop.subscribeState(state => live.setDesktop(state))
   live.onRelease = owner => { void desktop.stop(owner.sessionId) }
   live.interruptDesktop = owner => desktop.interrupt(owner.rootSessionId)
   live.yieldDesktop = sessionId => desktop.yieldToSteering(sessionId)
+  live.stopScroll = sessionId => desktop.controlScroll(sessionId, 'stop')
   live.controlDesktop = async (sessionId, action) => {
     const holder = live.snapshot().desktopControl
     if (!holder || holder.sessionId !== sessionId) return false
@@ -59,17 +65,31 @@ export function registerLiveIsland(main: () => BrowserWindow | null, location: H
     win.webContents.send(channels.watchPacket, packet)
   })
 
-  function layout() {
-    if (!island || island.isDestroyed()) return
-    const { bounds, workArea } = screen.getPrimaryDisplay()
-    const width = Math.min(bounds.width, Math.ceil(size.width))
-    const height = Math.min(bounds.height, Math.ceil(size.height))
-    const x = bounds.x + Math.floor((bounds.width - width) / 2)
+  function updateDisplay() {
+    const { bounds, workArea } = boundMain && !boundMain.isDestroyed()
+      ? screen.getDisplayMatching(boundMain.isMinimized() ? boundMain.getNormalBounds() : boundMain.getBounds())
+      : screen.getPrimaryDisplay()
     const y = Math.max(bounds.y + 8, workArea.y + 6)
-    island.setBounds({ x, y, width, height })
-    island.setIgnoreMouseEvents(!!size.ignoreMouseEvents, { forward: true })
+    const height = Math.max(1, workArea.height - (y - workArea.y))
+    if (area?.x === workArea.x && area.y === y && area.width === workArea.width && area.height === height) return
+    area = { x: workArea.x, y, width: workArea.width, height }
+    layout()
+    if (island && ready && !island.isDestroyed()) island.webContents.send(channels.changed, snapshot())
+  }
+
+  function layout() {
+    if (!island || island.isDestroyed() || !area) return
+    // First paint includes the transparent stage insets. Subsequent reports are already scaled.
+    const scale = liveIslandScale(area.width, area.height)
+    const width = Math.min(area.width, Math.ceil(size?.width ?? 336 * scale))
+    const height = Math.min(area.height, Math.ceil(size?.height ?? 56 * scale))
+    const x = area.x + Math.floor((area.width - width) / 2)
+    island.setBounds({ x, y: area.y, width, height })
+    island.setIgnoreMouseEvents(!!size?.ignoreMouseEvents, { forward: true })
   }
   function create() {
+    updateDisplay()
+    size = undefined
     const win = new BrowserWindow({
       show: false, frame: false, transparent: true, alwaysOnTop: true, skipTaskbar: true,
       backgroundColor: '#00000000', focusable: false, resizable: false, hasShadow: false, fullscreenable: false,
@@ -112,9 +132,9 @@ export function registerLiveIsland(main: () => BrowserWindow | null, location: H
   }
   bindMain(main())
   const unsubscribe = live.subscribe(publish)
-  screen.on('display-metrics-changed', layout)
-  screen.on('display-removed', layout)
-  screen.on('display-added', layout)
+  screen.on('display-metrics-changed', updateDisplay)
+  screen.on('display-removed', updateDisplay)
+  screen.on('display-added', updateDisplay)
 
   function trusted(event: IpcMainInvokeEvent) {
     assertHostPinnedMainFrame(event, event.sender === island?.webContents ? () => island : main, location)
@@ -232,6 +252,7 @@ export function registerLiveIsland(main: () => BrowserWindow | null, location: H
   ipcMain.handle(channels.control, (event, raw: unknown) => { trusted(event); return actLiveIsland(raw) })
   app.once('will-quit', () => {
     live.controlVideo = undefined
+    live.stopScroll = undefined
     live.controlDesktop = undefined
     live.yieldDesktop = undefined
     detachAudio()
@@ -241,9 +262,9 @@ export function registerLiveIsland(main: () => BrowserWindow | null, location: H
     live.stopWatch()
     detachWatch()
     island?.destroy()
-    screen.off('display-metrics-changed', layout)
-    screen.off('display-removed', layout)
-    screen.off('display-added', layout)
+    screen.off('display-metrics-changed', updateDisplay)
+    screen.off('display-removed', updateDisplay)
+    screen.off('display-added', updateDisplay)
   })
   return { rebind: publish, window: () => island }
 }

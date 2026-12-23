@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { createRoot } from 'react-dom/client'
+import { liveIslandScale } from '@shared/live/liveIslandState'
 import {
   AlertCircle,
   Camera,
@@ -50,6 +51,10 @@ function hasDesktopSummary({ desktopControl, phase }: LiveIslandSnapshot) {
 
 function displayPhase(snapshot: LiveIslandSnapshot, result: DesktopResult | null): DisplayPhase {
   const { phase, desktopControl, call } = snapshot
+  if (phase === 'working' && !desktopControl?.waitingForInput) {
+    if (desktopControl?.scrolling) return 'working'
+    if (desktopControl?.waitingForScene) return 'observing'
+  }
   if (phase === 'working' && desktopControl?.failed) return 'failed'
   if (result && call?.delegatedTaskStatus === result && (!desktopControl || sharesDesktop(snapshot))
     && (phase === 'working' || phase === 'listening' || phase === 'speaking' || phase === 'thinking')) return result
@@ -117,7 +122,8 @@ function resolveCompactSummary(
     const scopeLabel = desktopControl.targetScope === 'desktop'
       ? t('全局桌面')
       : (desktopControl.targetWindowTitle?.trim() || desktopControl.controllerLabel || t('桌面窗口'))
-    const step = !desktopControl.waitingForInput && !desktopControl.betweenSteps && desktopControl.activeStepTitle?.trim()
+    const step = !desktopControl.scrolling && !desktopControl.waitingForScene
+      && !desktopControl.waitingForInput && !desktopControl.betweenSteps && desktopControl.activeStepTitle?.trim()
     return step ? `${scopeLabel} · ${step}` : scopeLabel
   }
   if (call) {
@@ -232,14 +238,22 @@ export function LiveDynamicIslandView({
     const observer = new ResizeObserver(report)
     observer.observe(node)
     return () => observer.disconnect()
-  }, [snapshot?.phase === 'idle', snapshot?.expanded, !!snapshot, preview])
+  }, [snapshot?.phase === 'idle', snapshot?.expanded, snapshot?.islandArea?.width, snapshot?.islandArea?.height, !!snapshot, preview])
 
   if (!snapshot || snapshot.phase === 'idle') return null
 
-  const { call, watch, desktopControl, expanded, phase } = snapshot
+  const { call, watch, desktopControl, expanded, phase, islandArea } = snapshot
+  const scale = islandArea ? liveIslandScale(islandArea.width, islandArea.height) : 1.25
+  const stageStyle = {
+    zoom: scale,
+    // Reserve a pixel for fractional zoom rounding, then subtract the pill, gap and insets.
+    '--island-drawer-limit': islandArea ? Math.floor((islandArea.height - 1) / scale - 64) + 'px' : undefined,
+  } as CSSProperties
   const primarySessionId = resolvePrimarySessionId(snapshot)
   const visiblePhase = displayPhase(snapshot, desktopResult)
-  const phaseLabel = resolvePhaseLabel(visiblePhase, call, t)
+  const phaseLabel = visiblePhase === 'working' && desktopControl?.scrolling
+    ? t(desktopControl.activeStepTitle || '正在滚动')
+    : visiblePhase === 'observing' && desktopControl?.waitingForScene ? t('等待画面') : resolvePhaseLabel(visiblePhase, call, t)
   const summary = resolveCompactSummary(snapshot, t)
   const queuedCount = desktopControl?.queuedControllers?.length ?? 0
   const desktopStep = desktopControl?.status === 'paused' ? t('已暂停')
@@ -254,23 +268,19 @@ export function LiveDynamicIslandView({
     ? call.secretaryAvatar
     : null
   const hasDrawerContent = Boolean(call || watch || (desktopControl && queuedCount > 0))
-  const showDesktop = !safeAvatar && phase !== 'error'
-    && ((desktopControl && (!call || hasDesktopSummary(snapshot) || sharesDesktop(snapshot)))
-      || visiblePhase === 'completed' || visiblePhase === 'failed')
+  const showGroundcrawl = !safeAvatar && phase !== 'error' && (call || desktopControl)
+  const muted = visiblePhase === 'listening' ? call?.muted : visiblePhase === 'speaking' && call?.speakerMuted
   const dispatch = (action: LiveIslandControlAction) => {
     void window.workbench?.controlLiveIsland?.(action)
   }
 
   return (
-    <div ref={stageRef} className="hbs-top-island-stage" data-phase={phase} data-expanded={expanded ? 'true' : 'false'}>
+    <div ref={stageRef} className="hbs-top-island-stage" data-phase={phase} data-expanded={expanded ? 'true' : 'false'} style={stageStyle}>
       <div className="hbs-top-island-shell">
-        <div className="hbs-top-island-pill" role="region" aria-label={t('实时状态灵动岛')}>
-          {showDesktop ? (
-            <span className="hbs-island-groundcrawl" data-phase={visiblePhase}
-              data-voice={visiblePhase === 'working' && sharesDesktop(snapshot)}
-              style={{ '--energy': energy.toFixed(3) } as CSSProperties} aria-hidden="true">
-              <GroundcrawlMark />
-            </span>
+        <div className="hbs-top-island-pill hbs-island-glass" role="region" aria-label={t('实时状态灵动岛')}>
+          {showGroundcrawl ? (
+            <GroundcrawlMark phase={visiblePhase} energy={energy} muted={muted}
+              voice={visiblePhase === 'working' && sharesDesktop(snapshot)} />
           ) : (
             <span className="hbs-top-island-orb" data-phase={phase}
               style={{ '--energy': energy.toFixed(3) } as CSSProperties} aria-hidden="true">
@@ -404,7 +414,7 @@ export function LiveDynamicIslandView({
         </div>
 
         {expanded && (
-          <div className="hbs-top-island-drawer" role="region" aria-label={t('实时详情面板')}>
+          <div className="hbs-top-island-drawer hbs-island-glass" role="region" aria-label={t('实时详情面板')}>
             {(call?.videoActive || watch) && (
               <div
                 className="hbs-top-island-preview"
