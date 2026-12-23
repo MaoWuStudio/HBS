@@ -585,6 +585,30 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
     expect(JSON.stringify(reply?.content)).toContain(step)
   })
 
+  it('does not advertise OpenAI image generation automatically to a DeepSeek conversation', async () => {
+    harness.providerName = 'openai-compatible-deepseek'
+    harness.imageChannelEnabled = true
+    harness.agentProfiles = [{ id: 'master', kind: 'coordinator', active: true, tools: { generate_image: true } }]
+    const sessionId = 'image-channel-boundary'
+    createCoreProfileSession(sessionId, 'Automatic image routing')
+    const workspace = registerCoreToolWorkspace(sessionId, 'auto-image')
+    updateSessionMeta(sessionId, { metadata: { preferredWorkspacePath: workspace, preferredProjectPath: workspace, imageGenerationExecution: 'auto' } })
+    selectWorkspacePermissionProfile(sessionId)
+    const requests: HarnessModelRequest[] = []
+    harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream(request) {
+      requests.push(request)
+      yield { type: 'text_delta', delta: 'OK' }
+      yield { type: 'done', finishReason: 'stop' }
+    } }
+    const admission = admittedUserTurn({ messageId: sessionId + '-input', displayContent: '请生成图片' })
+    const result = await dispatchChatToSession({ sessionId, content: admission.displayContent, rawUserContent: admission.displayContent,
+      backendType: 'native_agent', apiProvider: 'deepseek', model: 'deepseek-v4-flash', userMessageId: admission.messageId,
+      userTurnAdmission: admission, rendererUserTurnClaim: 'new', allowedTools: ['generate_image'], emitResponses: false })
+    expect(result).toMatchObject({ ok: true, completed: true })
+    expect(requests).toHaveLength(1)
+    expect(requests[0]!.tools.some(tool => tool.name === 'generate_image' || tool.description?.includes('generate_image ('))).toBe(false)
+  })
+
   it.each([true, false])('sends a compact image capability on hello and loads its native parameters on demand (scripts=%s)', async runCodeEnabled => {
     harness.providerName = 'openai-compatible-deepseek'
     harness.imageChannelEnabled = true
@@ -592,7 +616,7 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
     const sessionId = `visual-disclosure-${runCodeEnabled}`
     createCoreProfileSession(sessionId, 'Visual tool discovery')
     const workspace = registerCoreToolWorkspace(sessionId, 'visual-disclosure')
-    updateSessionMeta(sessionId, { metadata: { preferredWorkspacePath: workspace, preferredProjectPath: workspace, imageGenerationExecution: 'auto' } })
+    updateSessionMeta(sessionId, { metadata: { preferredWorkspacePath: workspace, preferredProjectPath: workspace, imageGenerationExecution: 'openai' } })
     selectWorkspacePermissionProfile(sessionId)
     const entry = runCodeEnabled ? 'run_tool_script' : 'access_tool_catalog'
     const requests: HarnessModelRequest[] = []
