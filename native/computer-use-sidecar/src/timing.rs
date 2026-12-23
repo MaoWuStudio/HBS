@@ -14,7 +14,14 @@ pub enum Phase {
 }
 thread_local! { static TOTALS: RefCell<[Duration;6]> = const { RefCell::new([Duration::ZERO;6]) }; }
 
+thread_local! { static GUIDE: RefCell<(Instant,Option<u64>)> = RefCell::new((Instant::now(),None)); }
+pub fn guide_presented() {
+    GUIDE.with_borrow_mut(|(start, shown)| {
+        shown.get_or_insert_with(|| start.elapsed().as_millis() as u64);
+    });
+}
 pub fn reset() {
+    GUIDE.set((Instant::now(), None));
     TOTALS.set([Duration::ZERO; 6]);
 }
 pub struct Timer(Phase, Instant);
@@ -30,8 +37,12 @@ impl Drop for Timer {
 pub fn snapshot() -> serde_json::Value {
     let [declared, pointer, input, settle, readback, encode] =
         TOTALS.with_borrow(|v| v.map(|d| d.as_millis() as u64));
-    serde_json::json!({"declared_wait_ms":declared, "pointer_anim_ms":pointer,
-        "input_dwell_ms":input, "post_settle_ms":settle, "capture_readback_ms":readback, "resize_encode_ms":encode})
+    let mut values = serde_json::json!({"declared_wait_ms":declared, "pointer_anim_ms":pointer,
+        "input_dwell_ms":input, "post_settle_ms":settle, "capture_readback_ms":readback, "resize_encode_ms":encode});
+    if let Some(ms) = GUIDE.with_borrow(|v| v.1) {
+        values["guide_present_ms"] = ms.into();
+    }
+    values
 }
 
 #[test]

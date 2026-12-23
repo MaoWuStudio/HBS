@@ -32,6 +32,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 [target.'cfg(windows)'.dependencies]
 uiautomation = { version = "0.25.3", default-features = false, features = ["control", "pattern", "input"] }
 windows-core = "0.62"
+windows-numerics = "0.3.1"
 windows = { version = "0.62", features = [
   "Foundation",
   "Globalization",
@@ -49,6 +50,9 @@ windows = { version = "0.62", features = [
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
   "Win32_System_Diagnostics_ToolHelp",
+  "Win32_Graphics_Direct2D_Common",
+  "Win32_Graphics_DirectWrite",
+  "Win32_Graphics_Imaging",
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D11",
   "Win32_Graphics_Dwm",

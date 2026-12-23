@@ -266,7 +266,7 @@ export function normalizeTurnInput(
     throw new TypeError('Harness turn input must be an object.')
   }
   if (input.lifecycle !== undefined && (!input.lifecycle || typeof input.lifecycle !== 'object'
-      || [input.lifecycle.beforeTurn, input.lifecycle.projectContext, input.lifecycle.beforeModelRequest, input.lifecycle.beforeStop].some(callback => callback !== undefined && typeof callback !== 'function'))) {
+      || [input.lifecycle.beforeTurn, input.lifecycle.projectContext, input.lifecycle.beforeModelRequest, input.lifecycle.finalizeModelRequest, input.lifecycle.toolReceipt, input.lifecycle.beforeStop].some(callback => callback !== undefined && typeof callback !== 'function'))) {
     throw new TypeError('lifecycle callbacks must be functions.')
   }
   const sessionId = requireIdentifier(input.sessionId, 'sessionId')

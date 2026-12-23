@@ -139,6 +139,9 @@ impl SidecarWorkerHandle {
                             if req.op != WindowManageOp::Unshare && d3d_slot.is_none() {
                                 d3d_slot = SharedD3dDevice::create().ok();
                             }
+                            if req.op == WindowManageOp::Unshare {
+                                overlay.clear_annotations();
+                            }
                             if req.op != WindowManageOp::ListMonitors {
                                 overlay.hide();
                                 wgc_slot = None;
@@ -220,7 +223,7 @@ impl SidecarWorkerHandle {
                             recorder.execute(req, &ring, &ct)
                         }
                         WorkerCommand::InspectVisual(req) => {
-                            execute_inspect_visual(req, &mut d3d_slot, &mut wgc_slot, &mut ring)
+                            execute_inspect_visual(req,&overlay, &mut d3d_slot, &mut wgc_slot, &mut ring)
                         }
                         WorkerCommand::Act(req, progress) => {
                             let epoch = req.control_epoch;
@@ -240,7 +243,7 @@ impl SidecarWorkerHandle {
                                 && crate::observer::post_frame::eligible(&req, &ring)
                             {
                                 resp.observation_required = true;
-                                crate::observer::post_frame::capture(&req, &mut ring, &mut d3d_slot, &mut wgc_slot, &ct)
+                                crate::observer::post_frame::capture(&req, &mut ring, &mut d3d_slot, &mut wgc_slot, &ct,&overlay)
                             } else {
                                 None
                             };
@@ -267,6 +270,7 @@ impl SidecarWorkerHandle {
                                 resp.retry = crate::protocol::RetrySafety::Unsafe;
                             }
                             if resp.error_code == Some("USER_INTERRUPTED") {
+                                overlay.clear_annotations();
                                 raw_input::acknowledge_escape();
                                 crate::actuator::advance_epoch(epoch.saturating_add(1));
                             }
@@ -278,6 +282,9 @@ impl SidecarWorkerHandle {
                             crate::observer::post_frame::result(resp, post, &mut ring)
                         }
                         WorkerCommand::ConfigureOverlay(req) => {
+                            if req.clear_annotations {
+                                overlay.clear_annotations();
+                            }
                             if let Some(cfg) = req.overlay {
                                 overlay.apply_config(cfg);
                             }
@@ -289,6 +296,10 @@ impl SidecarWorkerHandle {
                                 }
                                 overlay.set_user_wait(waiting);
                             }
+                            if let Some(target)=req.guide_target {
+                                let patch=overlay.guide_patch(&target,req.guide_revision);
+                                CallToolResult::success(vec![ContentBlock::text(patch.to_string())])
+                            }else{
                             let resp = ConfigureOverlayResponse {
                                 status: "ok",
                                 border_visible: overlay.is_active(),
@@ -297,13 +308,13 @@ impl SidecarWorkerHandle {
                             let text =
                                 serde_json::to_string(&resp).unwrap_or_else(|_| "{}".to_string());
                             CallToolResult::success(vec![ContentBlock::text(text)])
+                            }
                         }
                         WorkerCommand::TurnEnded(req) => {
                             watch = crate::observer::watch::WatchSource::default();
                             recorder.cancel();
                             crate::win32::monitor::release();
                             ring.drop_desktop();
-                            overlay.clear_annotations();
                             wgc_slot = None;
                             if let Some(ref mut w) = ui_events {
                                 w.clear_target();
@@ -317,6 +328,7 @@ impl SidecarWorkerHandle {
                     };
                     drain_thread_messages();
                     if let Some(epoch) = observed_epoch && raw_input::escape() {
+                        overlay.clear_annotations();
                         raw_input::acknowledge_escape();
                         crate::actuator::advance_epoch(epoch.saturating_add(1));
                         overlay.hide();
