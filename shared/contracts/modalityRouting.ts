@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isSpeechChannel, speechServices, type SpeechChannel } from '../providers/capabilities/speech'
+import { isRealtimeChannel, realtimeModel, type RealtimeChannel } from '../providers/capabilities/realtimeVoice'
 import { isOfficialMetaEndpoint, META_LIVE, META_MEDIA, META_VIDEO } from '../providers/capabilities/meta'
 import { META_DEFAULT_BASE_URL } from '../providers/providerDefaults'
 import { isLoopbackProviderEndpoint } from '../providers/providerSourceKind'
@@ -483,7 +485,7 @@ export interface DiscoveredModalityChannelCatalogDto {
   readonly disabled?: boolean
   readonly channelId: string
   readonly displayName: string
-  readonly providerFamily: 'meta_muse' | 'google' | 'openai' | 'deepseek' | 'volcengine' | 'tencent_hunyuan'
+  readonly providerFamily: SpeechChannel | RealtimeChannel | 'meta_muse' | 'google' | 'openai' | 'deepseek' | 'volcengine' | 'tencent_hunyuan'
   readonly isRelay: boolean
   readonly configured: boolean
   readonly hasEnabledApiKey: boolean
@@ -573,8 +575,11 @@ export interface Model3dGenerationSettingsDto {
 }
 
 /** Candidates for ordinary requests, before a tool supplies input-specific constraints. */
-export type AutomaticModalityModels = Partial<Record<'stt' | 'live' | 'tts' | 'image' | 'video',
-  { channelId: string; model: string } | null>>
+type PreviewSlot = 'stt' | 'live' | 'tts' | 'image' | 'video'
+export type AutomaticModalityModels = Partial<Record<PreviewSlot, { channelId: string; model: string } | null>> & {
+  /** These hints are never executable targets. */
+  unavailable?: Partial<Record<PreviewSlot, { reason: 'unsupported' } | { reason: 'doubao_voice_key' } | { reason: 'not_enabled'; preset: string }>>
+}
 
 export interface ModalitySettingsSnapshotDto {
   readonly model3dRoute?: { readonly channelId?: string; readonly model?: string; readonly reason?: string }
@@ -654,6 +659,7 @@ export function supportsVertexTranscribe1(baseUrl: string | undefined): boolean 
 
 export function supportsLiveVideoInput(provider: string, modelId: string): boolean {
   const id = stripModalityCatalogVendorPrefix(modelId).toLowerCase()
+  if (isRealtimeChannel(provider)) return realtimeModel(provider, modelId)?.video === true
   if (isDedicatedRealtimeModel(id) || /transcribe-live|live-translate/u.test(id)) return false
   if (provider === 'openai') return /^gpt-live-[a-z0-9][a-z0-9._-]*$/u.test(id)
   return (provider === 'google' || provider === 'google-vertex') && /^gemini-(?:live-[a-z0-9.-]+|[a-z0-9.-]+-live(?:-[a-z0-9.-]+)?)$/u.test(id)
@@ -662,6 +668,8 @@ export function supportsLiveVideoInput(provider: string, modelId: string): boole
 // Developer Live 1 supports BidiGenerateContent. Duplex requires Live Interactions.
 export function supportsLiveModelForChannel(channelId: string, modelId: string): boolean {
   const id = stripModalityCatalogVendorPrefix(modelId).toLowerCase()
+  if (isRealtimeChannel(channelId)) return !!realtimeModel(channelId, modelId)
+  if (realtimeModel('qwen', id) || realtimeModel('xai', id) || realtimeModel('doubao_voice', id)) return false
   if (channelId === 'meta_muse' || id === META_LIVE) return channelId === 'meta_muse' && modelId === META_LIVE
   if (id.startsWith('gpt-live-')) return supportsLiveVideoInput(channelId, id)
   if (id === 'gemini-live-duplex-1' || isDedicatedRealtimeModel(id)) return false
@@ -828,6 +836,13 @@ export function classifyModalityModelCapabilities(
   input: ModalityModelClassificationInput,
 ): readonly ModalityCapabilityKind[] {
   const bare = stripModalityCatalogVendorPrefix(input.id).toLowerCase()
+  if (isSpeechChannel(input.providerHint)) {
+    const row = speechServices[input.providerHint].find(item => item.id === input.id)
+    if (row) return !input.isRelay && input.declared?.[row.kind] !== false ? [row.kind] : []
+  }
+  if (isRealtimeChannel(input.providerHint) && realtimeModel(input.providerHint, input.id)) {
+    return !input.isRelay && input.declared?.live !== false ? ['live'] : []
+  }
   if (input.providerHint === 'meta_muse' && !input.isRelay) {
     const media = META_MEDIA.find(item => item.id === input.id)
     return media ? [media.kind] : []
@@ -922,6 +937,8 @@ export function classifyModalityEndpoint(
   }
 
   const configured = typeof rawBaseUrl === 'string' ? rawBaseUrl.trim() : ''
+
+  if (providerId === 'doubao_voice') return { protocol: 'invalid', supportsImageGeneration: false, supportsImageEdit: false }
 
   // Vertex AI uses GCP OAuth / service-account credentials and Vertex model
   // routes rather than OpenAI-compatible Bearer relays; native Vertex image

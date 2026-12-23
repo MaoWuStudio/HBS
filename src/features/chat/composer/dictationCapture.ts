@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { joinDictationSegments, type DictationFinishResult, type LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
+import { joinDictationSegments, type DictationFinishResult, type LiveVoiceEventDto, type VoiceProviderId } from '@shared/contracts/voiceRouting'
 import { startWavRecording, type ActiveWavRecording } from '@/features/voice/wavRecorder'
 import { getVoicePersonalPreferences } from '@/features/voice/voicePersonalPreferences'
 
@@ -9,6 +9,7 @@ type Clip = Awaited<ReturnType<ActiveWavRecording['stop']>>
 /** One instance per microphone acquisition. A callback can only dispose its own stream. */
 export function startDictationCapture(input: {
   sessionId: string | null
+  apiProvider?: string | null | undefined
   workspacePath: string | null
   privateInput: boolean
   onLevel: (rms: number) => void
@@ -21,6 +22,7 @@ export function startDictationCapture(input: {
   const bridge = window.workbench
   const target = { sessionId: input.sessionId, workspacePath: input.workspacePath,
     ...(input.privateInput ? { privateInput: true } : {}) }
+  const speechTarget = { ...target, ...(input.apiProvider && { sessionAgentRoute: { apiProvider: input.apiProvider } }) }
   const prefs = getVoicePersonalPreferences()
   const pending: { pcmBase64: string; sampleRate: number }[] = []
   const segments = new Map<string, Transcript>()
@@ -37,7 +39,7 @@ export function startDictationCapture(input: {
   let stopping = false
   let realtime = false
   let clip: Clip | undefined
-  let provider: 'google' | 'openai' | 'deepseek' | undefined
+  let provider: VoiceProviderId | undefined
   let model: string | undefined
 
   function cleanup() {
@@ -130,7 +132,7 @@ export function startDictationCapture(input: {
     }
     realtime = !!speech.dictationPolicy?.realtime && speech.dictationPolicy.mode !== 'faithful' && !input.privateInput
     unsubscribe = bridge.onLiveVoiceEvent(receive)
-    const started = await bridge.startLiveVoiceCall({ ...target, mode: 'dictation' })
+    const started = await bridge.startLiveVoiceCall({ ...speechTarget, mode: 'dictation' })
     if (closed) {
       if (started.callId) void bridge.stopLiveVoiceCall({ callId: started.callId }).catch(() => {})
       return
@@ -141,7 +143,7 @@ export function startDictationCapture(input: {
       return
     }
     callId = started.callId
-    provider = started.provider === 'meta_muse' ? undefined : started.provider
+    provider = started.provider === 'openai' || started.provider === 'google' ? started.provider : undefined
     model = started.model
     for (const chunk of pending.splice(0)) push(chunk)
   }
@@ -182,7 +184,7 @@ export function startDictationCapture(input: {
     }
     transcriptionId = crypto.randomUUID()
     const result = await bridge.transcribeSpeech({
-      ...target, transcriptionId,
+      ...speechTarget, transcriptionId,
       audioBase64: clip.wavBase64, mimeType: 'audio/wav', fileName: 'dictation.wav',
     }).finally(() => { transcriptionId = undefined })
     provider = result.provider

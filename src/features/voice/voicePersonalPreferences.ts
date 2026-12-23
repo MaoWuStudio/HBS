@@ -18,6 +18,7 @@ import {
 
 export interface VoicePersonalPreferencesSnapshot {
   readonly automaticAvailability?: VoiceSettingsSnapshotDto['automaticAvailability']
+  readonly automaticByChannel?: VoiceSettingsSnapshotDto['automaticByChannel']
   readonly speechExecution?: string
   readonly liveExecution?: string
   readonly microphoneDeviceId: string
@@ -71,6 +72,7 @@ function snapshotsEqual(
     || a.automaticAvailability?.stt !== b.automaticAvailability?.stt
     || a.automaticAvailability?.tts !== b.automaticAvailability?.tts
     || a.automaticAvailability?.live !== b.automaticAvailability?.live
+    || JSON.stringify(a.automaticByChannel) !== JSON.stringify(b.automaticByChannel)
     || a.recognitionLanguage !== b.recognitionLanguage
     || a.dictationBufferEnabled !== b.dictationBufferEnabled
     || a.vocabulary.length !== b.vocabulary.length
@@ -91,6 +93,7 @@ export function publishVoicePersonalPreferences(
 
   const next: VoicePersonalPreferencesSnapshot = Object.freeze({
     automaticAvailability: voice.automaticAvailability ?? currentSnapshot.automaticAvailability,
+    automaticByChannel: isSnapshotDto ? voice.automaticByChannel : voice.automaticByChannel ?? currentSnapshot.automaticByChannel,
     speechExecution: stt?.execution ?? currentSnapshot.speechExecution,
     liveExecution: 'live' in voice ? voice.live?.execution : currentSnapshot.liveExecution,
     microphoneDeviceId: voice.microphoneDeviceId !== undefined

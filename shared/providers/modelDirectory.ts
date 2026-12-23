@@ -32,7 +32,7 @@ export interface DirectoryItem {
   contextWindow?: number
 }
 export interface ProviderModelPolicy {
-  selection?: { preset: 'current' | 'rules'; pinned?: string[]; excluded?: string[] }
+  selection?: { preset: 'recommended' | 'current' | 'rules'; pinned?: string[]; excluded?: string[] }
   disabled?: boolean
   hidden?: string[]
   manualOnly?: string[]
@@ -57,7 +57,7 @@ export function parseModelPolicy(input: unknown): ProviderModelPolicy {
   const policy: ProviderModelPolicy = {}
   if (input.selection !== undefined) {
     const selection = input.selection
-    if (!record(selection) || (selection.preset !== 'current' && selection.preset !== 'rules')) throw new Error('invalid_model_selection')
+    if (!record(selection) || (selection.preset !== 'current' && selection.preset !== 'recommended' && selection.preset !== 'rules')) throw new Error('invalid_model_selection')
     policy.selection = { preset: selection.preset }
     for (const key of ['pinned', 'excluded'] as const) {
       if (selection[key] !== undefined) policy.selection[key] = strings(selection[key])
@@ -113,6 +113,8 @@ export function isChatCatalogModel(model: Pick<ProviderCatalogModel, 'id' | 'cap
   const id = model.id.split('/').at(-1) ?? model.id
   return !/(?:^|[-_.])(?:embeddings?|rerank(?:er)?|moderation)(?:$|[-_.])/iu.test(id)
     && !/^(?:whisper|tts|deepseek-(?:asr|tts)|gpt-(?:image|realtime|transcribe)|chatgpt-image|dall-e|imagen|veo|sora|gemini-nano-banana)(?:$|[-_.])/iu.test(id)
+    && !/^(?:speech-[\d.]+-(?:hd|turbo)|mimo-v[\d.]+-(?:asr|tts))(?:$|-)/iu.test(id)
+    && !/^(?:grok-voice-|doubao-(?:seeduplex|seed-realtime)-|qwen[\d.]+-omni-.*-realtime|qwen-audio-[\d.]+-realtime-)/iu.test(id)
     && !/^muse-(?:(?:image|video)-2\.0|realtime-voice-1\.0)$/iu.test(id)
     && !/^(?:gpt|gemini)-.*(?:tts|transcribe|realtime|live)(?:$|[-_.])/iu.test(id)
 }

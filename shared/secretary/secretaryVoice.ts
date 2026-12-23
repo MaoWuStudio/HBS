@@ -8,7 +8,7 @@ export function secretaryVoiceChoice(provider: VoiceProviderId, id: string) {
 
 export function readCallVoice(value: unknown) {
   const raw = typeof value === 'string' ? value.trim() : ''
-  const match = /^hbs-voice\/(google|openai|deepseek)\/(.+)$/u.exec(raw)
+  const match = /^hbs-voice\/(google|openai|deepseek|xiaomi_mimo|minimax)\/(.+)$/u.exec(raw)
   const family = match?.[1]
   return { family, forProvider: (provider: VoiceProviderId) => family
     ? family === provider ? match?.[2] : undefined

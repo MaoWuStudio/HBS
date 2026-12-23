@@ -1624,7 +1624,7 @@ export const EN_US_PROTOTYPE_MESSAGES = {
   "prototype.modality.sttOffDesc": "Composer dictation and local media transcription are disabled",
   "prototype.modality.sttStreamingDesc": "Streams recognized words live into the composer as you speak; automatically falls back to batch transcription on disconnect.",
   "prototype.modality.sttBatchDesc": "High-accuracy full-clip transcription after recording stops (default), with steadier punctuation and homophones.",
-  "prototype.modality.voiceRoutingInfo": "Composer dictation, reply read-aloud, Live voice calls, and local media transcription (transcribe_media) share these voice routes. In Auto mode, Google Vertex AI credentials take priority when configured.",
+  "prototype.modality.voiceRoutingInfo": "In Auto mode, dictation, calls, and read-aloud use only the current chat channel. If no model is available, you can choose another channel manually. Gemini API calls default to Gemini Live 1.",
   "prototype.modality.sttSectionTitle": "Speech-to-Text (STT)",
   "prototype.modality.aboutVoiceRouting": "About voice routing",
   "prototype.modality.ttsModelLabel": "Read-aloud model",

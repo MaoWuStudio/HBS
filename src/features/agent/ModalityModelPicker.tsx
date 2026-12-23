@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { type SpeechChannel } from '@shared/providers/capabilities/speech'
+import { type RealtimeChannel } from '@shared/providers/capabilities/realtimeVoice'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { RefreshCw } from 'lucide-react'
@@ -27,7 +29,7 @@ export interface ModalityPickerChannelOption {
   readonly defaultModelId?: string
   readonly automaticAllowed?: boolean
   readonly defaultModelLabel?: string | undefined
-  readonly providerFamily: 'meta_muse' | 'google' | 'openai' | 'deepseek' | 'volcengine' | 'tencent_hunyuan' | 'plugin'
+  readonly providerFamily: SpeechChannel | RealtimeChannel | 'meta_muse' | 'google' | 'openai' | 'deepseek' | 'volcengine' | 'tencent_hunyuan' | 'plugin'
   readonly kind?: 'builtin' | 'custom-api' | 'plugin' | undefined
   readonly isLocal?: boolean | undefined
   readonly isRelay: boolean
@@ -41,7 +43,7 @@ export interface ModalityPickerChannelOption {
 export interface ModalityModelPickerProps {
   readonly anchor: HTMLElement
   readonly title: string
-  readonly execution: VideoGenerationExecutionPreference | Model3dExecutionPreference | 'deepseek' | 'model'
+  readonly execution: VideoGenerationExecutionPreference | Model3dExecutionPreference | SpeechChannel | RealtimeChannel | 'deepseek' | 'model'
   readonly scopeItems?: readonly { name: string; on: boolean; click: () => void }[]
   readonly video?: boolean
   readonly model3d?: boolean

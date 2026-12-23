@@ -11,6 +11,9 @@ import {
 } from './test-support/live-voice-harness'
 import { describe, expect, it, vi } from 'vitest'
 import { LiveRecordingClock } from './live-recording-clock'
+import { checkpointVoiceTranscript, recallVoiceHistory } from './live-voice-history'
+import { LivePerceptionCoordinator } from './live-perception-coordinator'
+import { finalizeMainOwnedSessionDraft } from '../persistence/main-owned-session-state-service'
 import { PROVISIONAL_SESSION_METADATA_KEY } from '@shared/chat/provisionalSessionLifecycle'
 import { googleVertexBaseUrl } from '@shared/providers/googleVertex'
 import {
@@ -349,6 +352,68 @@ describe('LiveVoiceSessionManager dictation streaming and canonical SQLite turn 
       ).toBe(true)
       expect(getSessionMetadata(draft.id)?.[PROVISIONAL_SESSION_METADATA_KEY]).toBeUndefined()
       expect(getSessionById(draft.id)?.title).toBe('帮我梳理一下今天需要处理的邮件')
+    })
+  })
+
+  it.each([false, true])('adopts a screen-share draft once at hangup and respects earlier adoption (%s)', async alreadyAdopted => {
+    await withIsolatedVoiceDatabase('live-share-draft-', async () => {
+      const created = createMainOwnedSession({ title: '新对话', provisional: true })
+      if (!created.provisional) throw new Error('draft unavailable')
+      const sessionId = created.id
+      const perception = new LivePerceptionCoordinator()
+      const manager = new LiveVoiceSessionManager(perception)
+      const events: LiveVoiceEventDto[] = []
+      const observed: unknown[] = []
+      const { callId } = await manager.startSession({ sessionId }, {
+        configSnapshot: createOpenAiLiveConfig({ openaiModel: 'gpt-live-1.2' }),
+        fetchImpl: async () => Response.json({ transport: { sdp: 'v=0\r\na' } }),
+        onEvent(event) {
+          events.push(event)
+          if (event.type === 'turn_sealed') observed.push(getSessionMetadata(sessionId)?.[PROVISIONAL_SESSION_METADATA_KEY])
+        },
+      })
+      if (!callId) throw new Error('call unavailable')
+      const send = (event: unknown) => manager.handleMedia({ callId, type: 'rtc', event })
+      try {
+        await manager.handleMedia({ callId, type: 'offer', sdp: 'v=0\r\nm=audio 9' })
+        await send({ type: 'session.started' })
+        perception.authorizeSource(callId, { sourceKind: 'screen', monitorId: 'monitor:primary' })
+        expect(perception.tap({ callId, frame: { sourceKind: 'screen', width: 5, height: 5, capturedAt: 1,
+          mimeType: 'image/jpeg', data: '/9j/' } })).toBe(true)
+        expect(getSessionMetadata(sessionId)?.[PROVISIONAL_SESSION_METADATA_KEY]).toBeDefined()
+        if (alreadyAdopted) {
+          finalizeMainOwnedSessionDraft({ sessionId, provisionalOwnerToken: created.provisionalOwnerToken,
+            title: '已有标题', taskDescription: '已有任务' })
+        }
+        await send({ type: 'session.input_transcript.delta', delta: '帮我看一下画面' })
+        await send({ type: 'session.output_transcript.delta', delta: '看到了。' })
+        await manager.stopSession(callId)
+        await vi.waitFor(() => expect(events.some(event => event.type === 'turn_persisted')).toBe(true))
+        expect(observed).toEqual([undefined])
+        expect(getSessionById(sessionId)?.title).toBe(alreadyAdopted ? '已有标题' : '帮我看一下画面')
+        expect(getSessionMetadata(sessionId)?.taskDescription).toBe(alreadyAdopted ? '已有任务' : '帮我看一下画面')
+        expect(getMessagePage({ sessionId, limit: 20 }).messages.map(row => row.content)).toEqual(['帮我看一下画面', '看到了。'])
+      } finally { await manager.shutdownAll() }
+    })
+  })
+
+  it('preserves disputed captions for review without making them voice history or draft titles', async () => {
+    await withIsolatedVoiceDatabase('live-late-caption-', async () => {
+      const sessionId = createMainOwnedSession({ title: '新对话', provisional: false }).id
+      const callId = 'live-late-caption'
+      const late = { userText: '迟到的转写', assistantText: '再见。', unverifiedInput: true, callId, turnIndex: 0 }
+      checkpointVoiceTranscript(sessionId, { type: 'turn_sealed', ...late })
+      expect(recallVoiceHistory(sessionId, {}, callId)).toEqual([])
+      expect(await defaultPersistLiveVoiceTurn({
+        sessionId, userText: late.userText, assistantText: late.assistantText,
+        modelId: 'gpt-live-1.2', providerLabel: 'OpenAI',
+        liveVoiceCallTurn: { schemaVersion: 1, callId, turnIndex: 0, unverifiedInput: true },
+      })).toBe(true)
+      const rows = getMessagePage({ sessionId, limit: 10 }).messages
+      expect(rows.map(row => row.content)).toEqual([late.userText, late.assistantText])
+      expect(rows.every(row => readStoredLiveVoiceTurnMetadata(row.metadata)?.unverifiedInput)).toBe(true)
+      expect(getSessionById(sessionId)?.title).not.toContain(late.userText)
+      expect(recallVoiceHistory(sessionId, {})).toEqual([])
     })
   })
 

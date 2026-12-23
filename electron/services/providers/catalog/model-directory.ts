@@ -146,7 +146,7 @@ export function readModelDirectory(config: Pick<AppConfig, 'providers'>, onlyPro
           origins.filter(e => e.version && e.evidence !== 'observation').map(e => e.version).sort()]),
         capabilities: [...caps], thinkingTiers, ...decideModel(settings, model, issue),
         ...((entry?.availability === 'stale' || isKnownCloudModel || entry && (catalog?.dynamicSelection && isRetiringModel(entry)
-          || referenceOnly(entry) && !approvedReference(settings, model))) && { automatic: false }),
+          || referenceOnly(entry) && !approvedReference(settings, model, provider, catalog?.direct))) && { automatic: false }),
         ...(entry?.maxOutputTokens !== undefined && { maxOutputTokens: entry.maxOutputTokens }),
         ...(entry?.contextWindow !== undefined && { contextWindow: entry.contextWindow }),
       })

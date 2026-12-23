@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { voiceRouteExecution } from '@shared/contracts/sessionVoiceRoutes'
+import { sessionModalityChannel } from '@shared/runtime/sessionExecutionRoute'
 import { useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { isTransientWorkspacePath } from '@shared/workspace/workspacePathGuards'
 import { isLocalTemporaryConversationSession } from '../context/conversationContext'
@@ -62,11 +63,16 @@ export function useComposerDictation(
   const privateInput = isLocalTemporaryConversationSession(draft.currentSession) || isTransientWorkspacePath(workspacePath)
     || !!(metadata?.private || metadata?.privacyMode || metadata?.temporary || metadata?.incognito
       || metadata?.historyDisabled || metadata?.historyEnabled === false)
-  const execution = voiceRouteExecution(metadata, 'stt') ?? metadata?.speechToTextExecution ?? voice.speechExecution ?? 'auto'
-  const liveExecution = voiceRouteExecution(metadata, 'live') ?? metadata?.liveVoiceExecution ?? voice.liveExecution ?? 'auto'
-  const liveAllowed = liveExecution !== 'off' && (liveExecution !== 'auto' || voice.automaticAvailability?.live !== false)
+  const profile = draft.preset.profile
+  const lead = draft.orchestrator.enabled ? draft.orchestrator.effectiveOrchestratorSlot : null
+  const provider = sessionModalityChannel(metadata, lead?.provider ?? draft.currentModel?.providerId, profile?.apiProvider)
+  const automatic = (slot: 'live' | 'stt') => provider && voice.automaticByChannel
+    ? voice.automaticByChannel[provider]?.[slot] === true : voice.automaticAvailability?.[slot] !== false
+  const execution = voiceRouteExecution(metadata, 'stt') ?? metadata?.speechToTextExecution ?? profile?.speechToTextExecution ?? voice.speechExecution ?? 'auto'
+  const liveExecution = voiceRouteExecution(metadata, 'live') ?? metadata?.liveVoiceExecution ?? profile?.liveVoiceExecution ?? voice.liveExecution ?? 'auto'
+  const liveAllowed = liveExecution !== 'off' && (liveExecution !== 'auto' || automatic('live'))
   const enabled = !!onMic || micState !== 'idle' || (execution !== 'off'
-    && (execution !== 'auto' || voice.automaticAvailability?.stt !== false)
+    && (execution !== 'auto' || automatic('stt'))
     && typeof window !== 'undefined' && typeof window.workbench?.transcribeSpeech === 'function')
   const unavailable = blocked || !draft.visible || draft.preview || !!draft.leading || draft.sending
   const scope = draft.draftScope
@@ -88,7 +94,7 @@ export function useComposerDictation(
     direct.current = null
     composing.current = false
     dismiss()
-  }, [dismiss, scope, sessionId, workspacePath, privateInput, lastMessage?.id, lastMessage?.historySequence, draft.currentModel?.providerId,
+  }, [dismiss, scope, sessionId, workspacePath, privateInput, lastMessage?.id, lastMessage?.historySequence, provider,
     draft.currentModel?.modelId, draft.editingMessageId, draft.queueEditId, draft.attachments, draft.quotes, unavailable])
 
   const valid = useCallback((job: Recording) => jobRef.current === job && !composing.current
@@ -169,6 +175,7 @@ export function useComposerDictation(
     let last = 0
     job.capture = startDictationCapture({
       sessionId, workspacePath, privateInput,
+      apiProvider: provider,
       onLevel(rms) {
         const now = Date.now()
         if (now - last < 45) return

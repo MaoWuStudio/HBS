@@ -3,6 +3,7 @@ import { useSectionDraft, useSectionDraftRef } from '@/features/configuration/se
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ProviderConfigUpdate, ProviderPromptCacheSettings, RendererApiProviderConfig } from '@shared/contracts/providerConfig'
 import { primaryCatalog, projectCatalogSelection } from '@shared/providers/catalogSelection'
+import { initialCatalogPreset } from '@shared/providers/catalogRecommendations'
 import type { ProviderModelPolicy } from '@shared/providers/modelDirectory'
 import { channelCacheControls } from '@shared/providers/promptCacheOptions'
 import { effectiveOpenAIChatCacheTtl } from '@shared/providers/openaiPromptCacheTtl'
@@ -206,13 +207,14 @@ export function useProviderChannelManager(options: {
     ? effectiveKeys.every(key => !key.baseUrlUnavailable && primaryCatalog(provider, resolveDraftEndpoint(key), draft.protocolAdapterId))
     : primaryCatalog(provider, draft.url.trim(), draft.protocolAdapterId))
   const explicitList = resolveProviderModelCatalogSelectionMode(draft.allowlist, draft.allowlistMode) === 'explicit'
+  const preset = initialCatalogPreset(provider, direct)
   const selectedPolicy = useMemo<ProviderModelPolicy>(() => {
     if (explicitList || draft.policy.selection || saved.localRuntime) return draft.policy
     if (draft.policy.autoInclude || fresh || !saved.apiKeys.length && !saved.oauthConfigured && direct) {
-      return { ...draft.policy, selection: { preset: direct ? 'current' : 'rules' } }
+      return { ...draft.policy, selection: { preset: draft.policy.autoInclude && direct && !fresh ? 'current' : preset } }
     }
     return draft.policy
-  }, [explicitList, draft.policy, saved, direct, fresh])
+  }, [explicitList, draft.policy, saved, direct, fresh, preset])
   const candidates = useMemo(() => catalog?.models ?? options.models.map(item => ({ id: item.modelId })),
     [catalog, options.models])
   const selection = !explicitList ? selectedPolicy.selection : undefined
@@ -224,8 +226,8 @@ export function useProviderChannelManager(options: {
   // The rules editor previews the same complete selection that feeds the catalog and cache controls.
   const projectDefaultIds = useCallback((rules: ProviderModelPolicy['autoInclude'], reset = false) => {
     return projectCatalogSelection(provider, candidates, { ...draft.policy, autoInclude: rules,
-      selection: reset || !selection ? { preset: direct ? 'current' : 'rules' } : selection }, direct, saved.defaultModel).enabled
-  }, [candidates, provider, direct, selection, draft.policy, saved.defaultModel])
+      selection: reset || !selection ? { preset } : selection }, direct, saved.defaultModel).enabled
+  }, [candidates, provider, direct, selection, draft.policy, saved.defaultModel, preset])
   const enabledIds = useMemo(() => explicitList ? [...new Set(draft.allowlist)] : selection ? projection.enabled
     : catalog?.defaultModelIds ?? catalog?.enabledModelIds ?? resolveProviderModelCatalogEnabledIds({ models: candidates }),
   [explicitList, draft.allowlist, selection, projection, catalog, candidates])
@@ -236,7 +238,7 @@ export function useProviderChannelManager(options: {
     : selectionFor(ids))
   const applyRules = (autoInclude: ProviderModelPolicy['autoInclude'], reset: boolean) => patch({
     ...(reset ? { allowlist: [], allowlistMode: 'implicit' } : {}),
-    policy: { ...draft.policy, autoInclude, selection: reset || !selection ? { preset: direct ? 'current' : 'rules' } : selection },
+    policy: { ...draft.policy, autoInclude, selection: reset || !selection ? { preset } : selection },
   })
   const cacheControls = useMemo(() => {
     if (!nativeApi) return []
@@ -400,7 +402,7 @@ export function useProviderChannelManager(options: {
     const config = await window.workbench.updateConfig({
       provider,
       ...(!saved.apiKeys.length && direct && !explicitList && !saved.modelPolicy?.selection && !saved.localRuntime
-        && { modelPolicy: { ...saved.modelPolicy, selection: { preset: 'current' } } }),
+        && { modelPolicy: { ...saved.modelPolicy, selection: { preset } } }),
       ...(autoVertexBaseUrl ? { baseUrl: autoVertexBaseUrl } : {}),
       apiKeyMutations: buildProviderApiKeyMutations(keys), deletedApiKeyIds: draft.deleted,
       apiKeyOrder: [...savedOrder, ...keys.filter(key => !savedOrder.includes(key.id)).map(key => key.id)],
@@ -476,5 +478,6 @@ export function useProviderChannelManager(options: {
   return { provider, saved, fresh, draft, dirty, hasChanges, oauth, patch, patchKey, pickCustomIcon, resetCustomIcon, importVertexKey, importChannel, keyEditor, setKeyEditor, addKey, removeKey, cancelKey,
     busy: busy || authentication.pending, error, authentication, save, saveKeys, cancel, login, removeAccount, quotas,
     catalog, suggestion, savedCatalog, catalogPreview: preview !== null, catalogLoading, catalogError, refreshCatalog, enabledIds, explicitList, projectDefaultIds, changeSelection, applyRules, selectedPolicy,
+    hasRecommendations: preset === 'recommended',
     adapterChanged, connectionFor, testConnection, cacheControls }
 }

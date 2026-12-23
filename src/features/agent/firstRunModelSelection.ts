@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { RendererApiProviderConfig } from '@shared/contracts/providerConfig'
 import { primaryCatalog, projectCatalogSelection, referenceOnly } from '@shared/providers/catalogSelection'
+import { initialCatalogPreset } from '@shared/providers/catalogRecommendations'
 import { decideModel, isChatCatalogModel, type ProviderModelPolicy } from '@shared/providers/modelDirectory'
 import { resolveProviderModelCatalogSelectionMode, type ProviderModelCatalogSnapshot } from '@shared/providers/providerModelCatalog'
 
@@ -26,7 +27,7 @@ export function firstRunPolicy(provider: string, config: RendererApiProviderConf
     || resolveProviderModelCatalogSelectionMode(config.modelAllowlist, config.modelAllowlistMode) === 'explicit') return
   if (config.modelPolicy?.selection) return config.modelPolicy
   const direct = isDirect(provider, config, catalog)
-  return { ...config.modelPolicy, selection: { preset: direct ? 'current' : 'rules' } }
+  return { ...config.modelPolicy, selection: { preset: initialCatalogPreset(provider, direct) } }
 }
 
 export function firstRunModelSelection(

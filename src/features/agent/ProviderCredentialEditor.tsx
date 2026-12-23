@@ -9,7 +9,7 @@ import { hasDroppedFiles, useGlobalDragReset } from '@/lib/useGlobalDragReset'
 import type { ProviderConnectionTestResult } from '@shared/providers/providerModelCatalog'
 import { ChannelTestButton, ConnectionFailure } from './ChannelFeedback'
 
-const keySites: Record<string, string> = { openai: 'https://platform.openai.com/api-keys', anthropic: 'https://console.anthropic.com/settings/keys', google: 'https://aistudio.google.com/apikey', 'google-vertex': 'https://console.cloud.google.com/apis/credentials', deepseek: 'https://platform.deepseek.com/api_keys', xai: 'https://console.x.ai' }
+const keySites: Record<string, string> = { doubao_voice: 'https://console.volcengine.com/speech/new/setting/apikeys', openai: 'https://platform.openai.com/api-keys', anthropic: 'https://console.anthropic.com/settings/keys', google: 'https://aistudio.google.com/apikey', 'google-vertex': 'https://console.cloud.google.com/apis/credentials', deepseek: 'https://platform.deepseek.com/api_keys', xai: 'https://console.x.ai' }
 
 /** Transient reveal/import state belongs to the currently edited credential. */
 export function ProviderCredentialEditor({ provider, credential, defaultEndpoint, fresh, busy, testDisabled, connection, projectChanges, onPatch, onImport, onTest, onSave, onCancel }: {
@@ -162,7 +162,7 @@ export function ProviderCredentialEditor({ provider, credential, defaultEndpoint
     <ConnectionFailure result={connection.result} onCredentials={() => secret.current?.focus()}
       onEndpoint={showEndpointField ? () => endpoint.current?.focus() : undefined} />
     <div className="hbs-channel__actions">
-      <ChannelTestButton {...connection} disabled={testDisabled || reading} onTest={onTest} />
+      {provider !== 'doubao_voice' && <ChannelTestButton {...connection} disabled={testDisabled || reading} onTest={onTest} />}
       <button type="button" className="hbs-channel__button hbs-channel__button--primary" disabled={busy || reading} onClick={onSave}>{text(fresh ? '添加到草稿' : '保存密钥')}</button>
       <button type="button" className="hbs-channel__link" onClick={onCancel}>{text('取消')}</button>
     </div>

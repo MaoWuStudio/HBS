@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isSpeechChannel, MINIMAX_TURBO, MIMO_ASR, MIMO_TTS, speechServices } from './capabilities/speech'
+import { GROK_VOICE, isRealtimeChannel, QWEN_OMNI_PUBLIC, realtimeModels, SEEDUPLEX } from './capabilities/realtimeVoice'
 import {
   DEFAULT_DEEPSEEK_STT_MODEL, DEFAULT_DEEPSEEK_TTS_MODEL,
   DEFAULT_GOOGLE_IMAGE_MODEL, DEFAULT_GOOGLE_LIVE_MODEL, DEFAULT_GOOGLE_STT_MODEL, DEFAULT_GOOGLE_TTS_MODEL,
@@ -6,7 +8,8 @@ import {
   DEFAULT_OPENAI_VIDEO_LIVE_MODEL, classifyModalityModelCapabilities, supportsLiveVideoInput, type ModalityCapabilityKind,
 } from '../contracts/modalityRouting'
 import { META_MEDIA } from './capabilities/meta'
-import { toGoogleLiveTranscribeModel } from '../contracts/voiceRouting'
+import { DEFAULT_GEMINI_API_LIVE_MODEL, toGoogleLiveTranscribeModel } from '../contracts/voiceRouting'
+import { recommendedService } from './catalogRecommendations'
 import type { ProviderModelPolicy } from './modelDirectory'
 import { catalogProduct, compareModelPreference, referenceOnly } from './catalogSelection'
 import { isRetiringModel, type ProviderCatalogModel } from './providerModelCatalog'
@@ -18,14 +21,18 @@ const googleVoice: AutomaticModel[] = [
   ['stt', DEFAULT_GOOGLE_STT_MODEL],
   ['stt-stream', toGoogleLiveTranscribeModel(DEFAULT_GOOGLE_STT_MODEL) ?? DEFAULT_GOOGLE_STT_MODEL],
   ['tts', DEFAULT_GOOGLE_TTS_MODEL],
-  ['live', DEFAULT_GOOGLE_LIVE_MODEL],
 ]
 
 /** IDs used by the automatic executors. A preset does not establish availability. */
 export const automaticModalityModels: ReadonlyMap<string, readonly AutomaticModel[]> = new Map<string, AutomaticModel[]>([
+  ['minimax', [['tts', MINIMAX_TURBO]]],
+  ['xiaomi_mimo', [['stt', MIMO_ASR], ['tts', MIMO_TTS]]],
+  ['qwen', [['live', QWEN_OMNI_PUBLIC]]],
+  ['xai', [['live', GROK_VOICE]]],
+  ['doubao_voice', [['live', SEEDUPLEX]]],
   ['meta_muse', META_MEDIA.map(({ kind, id }) => [kind, id] as const)],
-  ['google-vertex', googleVoice],
-  ['google', [...googleVoice, ['image', DEFAULT_GOOGLE_IMAGE_MODEL]]],
+  ['google-vertex', [...googleVoice, ['live', DEFAULT_GOOGLE_LIVE_MODEL]]],
+  ['google', [...googleVoice, ['live', DEFAULT_GEMINI_API_LIVE_MODEL], ['image', DEFAULT_GOOGLE_IMAGE_MODEL]]],
   ['deepseek', [['stt', DEFAULT_DEEPSEEK_STT_MODEL], ['tts', DEFAULT_DEEPSEEK_TTS_MODEL]]],
   ['openai', [
     ['stt', DEFAULT_OPENAI_STT_MODEL], ['tts', DEFAULT_OPENAI_TTS_MODEL],
@@ -47,7 +54,8 @@ export function automaticModalityTarget(provider: string, purpose: AutomaticPurp
   const explicit = mode === 'explicit'
   const video = provider === 'openai' && preset === DEFAULT_OPENAI_VIDEO_LIVE_MODEL
   const candidates = [...rows]
-  const explicitLive = explicit && purpose === 'live' && provider !== 'meta_muse'
+  const explicitLive = explicit && (purpose === 'live' && provider !== 'meta_muse'
+    || isSpeechChannel(provider) && (purpose === 'tts' || purpose === 'stt'))
   if (explicitLive) {
     // Before the first snapshot a frozen list may mix chat, live and transcription IDs.
     const known = new Set(rows.map(row => row.id))
@@ -56,18 +64,28 @@ export function automaticModalityTarget(provider: string, purpose: AutomaticPurp
     }
   }
   const eligible = candidates.filter(row => enabled.has(row.id) && row.capabilities?.includes(purpose) && !row.incompleteScope
-    && (!referenceOnly(row) || explicit || !policy?.selection || policy.selection.pinned?.includes(row.id))
+    && (!referenceOnly(row) || explicit || !policy?.selection || policy.selection.pinned?.includes(row.id)
+      || policy.selection.preset === 'recommended' && recommendedService(provider, row.id))
     && (!video || supportsLiveVideoInput(provider, row.id))
     && !row.ollamaCloud && !isRetiringModel(row) && row.lifecycle !== 'retired'
     && (!row.availability || row.availability === 'current')
     && !policy?.manualOnly?.includes(row.id) && !policy?.selection?.excluded?.includes(row.id))
+  if (isSpeechChannel(provider)) {
+    return speechServices[provider].find(model => model.kind === purpose && eligible.some(row => row.id === model.id))?.id
+  }
+  if (isRealtimeChannel(provider) && purpose === 'live') {
+    return realtimeModels[provider].find(model => eligible.some(row => row.id === model.id))?.id
+  }
   const fixed = eligible.find(row => row.id === preset)
+  if (provider === 'google' && purpose === 'live' && preset === DEFAULT_GEMINI_API_LIVE_MODEL) return fixed?.id
   if (explicitLive && !fixed) {
+    // For speech, prefer another enabled Realtime model before a video-native Live model.
+    // A screen-sharing request already restricts eligible candidates to video inputs.
     return eligible.sort((a, b) => (provider === 'openai'
-      ? Number(supportsLiveVideoInput(provider, b.id)) - Number(supportsLiveVideoInput(provider, a.id)) : 0)
+      ? Number(supportsLiveVideoInput(provider, a.id)) - Number(supportsLiveVideoInput(provider, b.id)) : 0)
       || compareModelPreference(provider, a, b, policy))[0]?.id
   }
-  if (explicit || policy?.selection?.preset !== 'current' || provider === 'deepseek' || provider === 'meta_muse') return fixed?.id
+  if (explicit || !policy?.selection || policy.selection.preset === 'rules' || provider === 'deepseek' || provider === 'meta_muse') return fixed?.id
   // Keep the actual catalog rows (including a disabled predecessor) so that
   // declared product lines and versions survive a change of wire ID.
   const track = catalogProduct(provider, rows.find(row => row.id === preset && !row.incompleteScope) ?? { id: preset }, purpose)

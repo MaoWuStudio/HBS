@@ -266,9 +266,17 @@ describe('modality model classification and discovery', () => {
     expect(channel('volcengine')?.models.map(m => m.id)).toEqual(expect.arrayContaining(['doubao-seedance-2-5-260628', 'ep-video']))
     mock.mockClear()
     expect(resolveVideoRoute(config)).toMatchObject({ channelId: 'local-8189', model: 'wan-local', reason: undefined })
+    const { sessionModelScope, previewAutomaticModalityModels } = await import('./agent-model-routes')
+    expect(previewAutomaticModalityModels(config, {}, 'api_chat').video).toBeUndefined()
+    expect(previewAutomaticModalityModels(config, {}, 'volcengine').video?.channelId).toBe('volcengine')
+    expect(previewAutomaticModalityModels(config, { preferredApiProvider: 'local-8189' }).video)
+      .toEqual({ channelId: 'local-8189', model: 'wan-local' })
+    const mixed = sessionModelScope(config, { videoGenerationRoute: { channelId: 'local-8189', model: 'wan-local' } }, { provider: 'api_chat' })
+    expect(mixed.preference('video').target).toMatchObject({ provider: 'local-8189', model: 'wan-local', reason: undefined })
     const local = config.providers['local-8189']!
     local.modelPolicy = { ...local.modelPolicy, manualOnly: ['wan-local'] }
     expect(resolveVideoRoute(config).channelId).toBe('volcengine')
+    expect(previewAutomaticModalityModels(config, {}, 'local-8189').video).toBeUndefined()
     config.videoGenerationSettings = { execution: 'volcengine', channelId: 'volcengine', model: 'ep-manual' }
     expect(resolveVideoRoute(config)).toMatchObject({ channelId: 'volcengine', model: 'ep-manual', reason: undefined })
     config.videoGenerationSettings = { execution: 'local-8189', model: 'wan-local' }

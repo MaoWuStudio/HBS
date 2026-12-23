@@ -301,10 +301,43 @@ describe('config IPC Host-pinned boundary', () => {
     const google = await api.previewAutomaticModalityModels(null, 'google')
     expect(openai.stt).toEqual({ channelId: 'openai', model: expect.stringMatching(/^gpt-/) })
     expect(google.stt).toEqual({ channelId: 'google', model: expect.stringMatching(/^gemini-/) })
+    expect(google.live).toEqual({ channelId: 'google', model: 'gemini-live-1' })
     expect(openai.image).toEqual({ channelId: 'openai', model: expect.stringMatching(/^gpt-image-/) })
     expect(google.image).toEqual({ channelId: 'google', model: expect.stringMatching(/^gemini-/) })
     expect(JSON.stringify([openai, google])).not.toMatch(/private-key|google-secret|saved-id/)
     expect(await api.previewAutomaticModalityModels(null, 'openai')).toEqual({})
+    mocks.loadConfig.mockReturnValueOnce({ ...config, providers: { ...config.providers, google: {
+      ...config.providers.google, modelAllowlistMode: 'explicit', modelAllowlist: ['gemini-helium', 'gemini-4-live'],
+    } }, voiceSettings: { live: { execution: 'openai', videoModel: 'gemini-4-live' } } })
+    const restricted = await api.previewAutomaticModalityModels(null, 'google')
+    expect([restricted.live, restricted.stt, restricted.tts]).toEqual([undefined, undefined, undefined])
+    expect(restricted.unavailable).toMatchObject({
+      live: { reason: 'not_enabled', preset: 'gemini-live-1' },
+      image: { reason: 'not_enabled', preset: 'gemini-nano-banana-3' },
+      video: { reason: 'not_enabled', preset: 'gemini-omni-1.2-flash' },
+    })
+    mocks.loadConfig.mockReturnValueOnce({ ...config, providers: { ...config.providers, deepseek: {
+      apiKey: 'deepseek-test', baseUrl: 'https://api.deepseek.com', modelAllowlistMode: 'explicit',
+      modelAllowlist: ['deepseek-flash', 'deepseek-asr', 'deepseek-tts'],
+    } } })
+    const deepseek = await api.previewAutomaticModalityModels(null, 'deepseek')
+    expect(deepseek.stt).toEqual({ channelId: 'deepseek', model: 'deepseek-asr' })
+    expect(deepseek.tts).toEqual({ channelId: 'deepseek', model: 'deepseek-tts' })
+    expect([deepseek.live, deepseek.image, deepseek.video]).toEqual([undefined, undefined, undefined])
+    expect(deepseek.unavailable?.live?.reason).toBe('unsupported')
+    const enabled = { ...config, providers: {
+      google: { apiKey: 'google-test', modelAllowlistMode: 'explicit',
+        modelAllowlist: ['gemini-helium', 'gemini-transcribe-1', 'gemini-live-1', 'gemini-3.8-flash-tts', 'gemini-nano-banana-3', 'gemini-omni-1.2-flash'] },
+      openai: { apiKey: 'openai-test', modelAllowlistMode: 'explicit',
+        modelAllowlist: ['gpt-6.1-terra', 'gpt-transcribe', 'gpt-realtime-2.1', 'gpt-realtime-2.1-mini', 'gpt-image-2.6-flare', 'sora-2'] },
+    } }
+    for (const channelId of ['google', 'openai']) {
+      mocks.loadConfig.mockReturnValueOnce(enabled)
+      const preview = await api.previewAutomaticModalityModels(null, channelId)
+      for (const slot of ['stt', 'live', 'tts', 'image', 'video'] as const) {
+        expect(preview[slot], channelId + ' ' + slot).toMatchObject({ channelId, model: expect.any(String) })
+      }
+    }
     expect(JSON.stringify(config)).toBe(before)
     expect(mocks.updateConfig).not.toHaveBeenCalled()
   })

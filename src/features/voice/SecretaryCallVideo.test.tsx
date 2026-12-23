@@ -72,11 +72,11 @@ describe('SecretaryCallWindow live video source and desktop handoff', () => {
     vi.unstubAllGlobals()
   })
 
-  it('does not offer or enumerate screen sources during audio-only Muse calls', async () => {
+  it.each(['meta_muse', 'qwen', 'xai'] as const)('does not offer or enumerate screen sources during audio-only %s calls', async provider => {
     const liveVideoSources = vi.fn().mockResolvedValue([])
     vi.stubGlobal('workbench', { liveVideoSources })
     await act(async () => root.render(
-      <I18nProvider><LiveVideoSelector snapshot={makeSnapshot({ provider: 'meta_muse' })} autoOpenNonce={1} /></I18nProvider>,
+      <I18nProvider><LiveVideoSelector snapshot={makeSnapshot({ provider, ...(provider !== 'meta_muse' && { videoAvailable: false }) })} autoOpenNonce={1} /></I18nProvider>,
     ))
     expect(liveVideoSources).not.toHaveBeenCalled()
     expect(container.querySelector('button')).toBeNull()
@@ -286,6 +286,7 @@ describe('SecretaryCallWindow live video source and desktop handoff', () => {
     const consent = container.querySelector('[role="dialog"][aria-label="实时画面共享授权"]')
     expect(consent?.textContent).toContain('允许共享实时画面？')
     expect(consent?.textContent).toContain('整个桌面 · Entire Screen')
+    expect(consent?.textContent).toContain('默认只共享画面。需要分享声音时，请手动开启「画面伴音」。')
     expect(mocks.selectLiveVideoSource).not.toHaveBeenCalled()
 
     // Quick-approve "允许本次" starts sharing immediately
@@ -369,10 +370,12 @@ describe('SecretaryCallWindow live video source and desktop handoff', () => {
     expect(container.querySelector('.hbs-live-video-state, .hbs-live-video button[title], [aria-label="实时画面源"][aria-expanded]')).toBeNull()
     const audio = container.querySelector<HTMLButtonElement>('[aria-label="画面伴音"]')!
     expect(audio.getAttribute('aria-pressed')).toBe('true')
+    expect(audio.dataset.hbsTooltip).toBe('关闭画面伴音')
     audio.click()
     expect(controlLiveIsland).toHaveBeenCalledWith({ type: 'toggle-share-audio', callId: 'call-sec-1' })
     await renderSelector(makeSnapshot({ videoSource: primaryScreen, videoStream: fakeStream, shareAudioEnabled: false }))
     expect(audio.getAttribute('aria-pressed')).toBe('false')
+    expect(audio.dataset.hbsTooltip).toContain('系统伴音（排除本应用）')
     expect(container.querySelector('.hbs-live-video-pip video')).toBeNull()
     const windowSource = { kind: 'window' as const, id: 'window:1', name: 'Editor' }
     await renderSelector(makeSnapshot({

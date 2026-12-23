@@ -34,6 +34,9 @@ function fakeView() {
   const devToolsWebContents = { focus: vi.fn() }
   const contents = Object.assign(new EventEmitter(), {
     destroyed: false,
+    throttled: true,
+    getBackgroundThrottling: vi.fn(() => contents.throttled),
+    setBackgroundThrottling: vi.fn((value: boolean) => { contents.throttled = value }),
     url: '',
     zoom: 1,
     isDestroyed: vi.fn(() => contents.destroyed),
@@ -558,6 +561,57 @@ describe('Host-owned browser tabs', () => {
     await vi.waitFor(() => expect(active.setZoomFactor).toHaveBeenCalledTimes(1))
     expect(resized.revision).toBe(revisionAfterShow)
     expect(views[0].webContents.enableDeviceEmulation).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false].flatMap(initial => [true, false].flatMap(agentFirst =>
+    [true, false].map(agentEndsFirst => ({ initial, agentFirst, agentEndsFirst })),
+  )))('keeps a shared paint awake until the last release %j', async ({ initial, agentFirst, agentEndsFirst }) => {
+    const { browser, views } = fixture()
+    await browser.open({ url: 'https://example.com/' })
+    const tab = browser['resolveTab']()!
+    const contents = tab.view!.webContents
+    const page = views[0].webContents
+    page.throttled = initial
+    const wake = () => browser['keepAwake'](contents)
+    const first = agentFirst ? wake() : undefined
+    const paint = browser['waitForExtensionPaint'](tab, contents)
+    expect(browser['waitForExtensionPaint'](tab, contents)).toBe(paint)
+    const end = first ?? wake()
+    expect(page.throttled).toBe(false)
+    if (agentEndsFirst) { end(); end() } else await paint
+    expect(page.throttled).toBe(false)
+    if (agentEndsFirst) await paint
+    else end()
+    expect(page.throttled).toBe(initial)
+    expect(page.setBackgroundThrottling.mock.calls).toEqual(initial ? [[false], [true]] : [])
+    const release = wake()
+    end()
+    expect(page.throttled).toBe(false)
+    release()
+    expect(page.throttled).toBe(initial)
+  })
+
+  it('isolates cancellation, failed paints and destruction across tabs', async () => {
+    const { browser, views } = fixture()
+    await browser.open({ url: 'https://example.com/one' })
+    const a = browser['resolveTab']()!
+    const contents = a.view!.webContents
+    await browser.open({ url: 'https://example.com/two', tabId: (await browser.createTab()).activeTabId! })
+    const b = browser['resolveTab']()!
+    const releaseB = browser['keepAwake'](b.view!.webContents)
+    const releaseA = browser['keepAwake'](contents)
+    views[0].webContents.executeJavaScriptInIsolatedWorld.mockRejectedValueOnce(new Error('cancelled'))
+    await expect(browser['waitForExtensionPaint'](a, contents)).rejects.toThrow('cancelled')
+    expect(views[0].webContents.throttled).toBe(false)
+    releaseA()
+    expect(views[0].webContents.throttled).toBe(true)
+    expect(views[1].webContents.throttled).toBe(false)
+    views[0].webContents.executeJavaScriptInIsolatedWorld.mockImplementationOnce(() => { throw new Error('closed') })
+    await expect(browser['waitForExtensionPaint'](a, contents)).rejects.toThrow('closed')
+    expect(views[0].webContents.throttled).toBe(true)
+    views[1].webContents.destroyed = true
+    releaseB()
+    expect(views[1].webContents.setBackgroundThrottling.mock.calls).toEqual([[false]])
   })
 
   it('downscales HiDPI automation screenshots to CSS viewport bounds and encodes them as JPEG while keeping user PNG screenshots lossless', async () => {

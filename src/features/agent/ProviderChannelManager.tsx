@@ -344,7 +344,7 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
           onCredentials={() => openTab('credentials')} onEndpoint={() => editEndpoint.current?.()} />}
         {vertex && (!editingVertexKey || separateKeySave) && <VertexProjectChanges state={state} />}
       </div>
-      {tab === 'info' && !detail && <div className="hbs-channel__connection-test">
+      {tab === 'info' && provider !== 'doubao_voice' && !detail && <div className="hbs-channel__connection-test">
         <ChannelTestButton {...channelTest} disabled={state.busy || state.adapterChanged} onTest={() => { void state.testConnection() }} />
         {channelTest.result?.success && <button className="hbs-channel__link" type="button" disabled={state.busy} onClick={() => {
           openTab('catalog'); void state.refreshCatalog()
@@ -370,6 +370,10 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
           {detailQuota && detailQuota.status !== 'not_integrated' && showQuota(detailQuota)}
         </> : <>
           {draft.policy.disabled && <ChannelImpact key={provider} provider={provider} fresh={state.fresh} personas={personas.map(row => row.name)} />}
+          {provider === 'doubao_voice' && (tab === 'info' || tab === 'credentials') && <div className="hbs-channel__notice">
+            {text('请在豆包语音控制台开通通话模型，填入同一项目的 API Key。方舟密钥单独管理，模型目录不验证权限。')}
+            {tab === 'info' && <button type="button" className="hbs-channel__link" onClick={() => openTab('credentials')}>{text('身份与凭据')} ›</button>}
+          </div>}
           {tab === 'info' && <>
             {state.fresh && <div className="hbs-channel__field">
               {props.presets && props.presets.length > 1 && <>
@@ -378,11 +382,12 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
                   {props.presets.map(preset => <option value={preset.id} key={preset.id}>{preset.name}</option>)}
                 </ThemedSelect>
               </>}
-              {!oauth && <button type="button" className="hbs-channel__link" onClick={() => setImporting(true)}>
+              {!oauth && provider !== 'doubao_voice' && <button type="button" className="hbs-channel__link" onClick={() => setImporting(true)}>
                 {t('prototype.channel.import.title')}
               </button>}
             </div>}
             <label className="hbs-channel__field"><span>{text('渠道名称')}</span><input aria-label={text('渠道名称')} value={draft.name} onChange={event => patch({ name: event.target.value })} placeholder={text('例如：我的中转')} /></label>
+            {provider !== 'doubao_voice' && <>
             <ChannelEndpointField key={endpointRevision} state={state} editRef={editEndpoint} />
             {draft.importedModel !== undefined && <label className="hbs-channel__field">
               <span>{t('prototype.channel.import.model')}</span>
@@ -422,6 +427,7 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
               </div>}
             <ChannelCacheSettings state={state} />
             {outputField}
+            </>}
           </>}
           {tab === 'credentials' && <>
             <CredentialStorageNotice className="hbs-channel__caption" />
@@ -489,7 +495,7 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
               {...(openRouting && { onModel3dRoute: (id: string) => { void leave('routing', id, 'model3d') } })}
               newModelIds={state.catalog?.newModelIds} modelProtocolRouting={modelProtocolRouting} policy={state.selectedPolicy}
               onPolicyChange={policy => patch({ policy })} projectDefaultIds={state.projectDefaultIds}
-              onUseDefaults={state.applyRules}
+              onUseDefaults={state.applyRules} hasRecommendations={state.hasRecommendations}
               output={{ provider, wire: outputWire, channel: draft.maxOutputTokens, unavailable: unavailableOutput, warning: outputWarning, personas, loadPersonas: () => setInspectRoles(true) }}
               onChange={state.changeSelection} />
           </>}

@@ -90,6 +90,8 @@ export interface ComputerUseStatusSnapshot {
   readonly activeToolName: ComputerUseToolName | null
   readonly activeStepTitle: string | null
   readonly waitingForInput?: boolean
+  readonly scrolling?: boolean
+  readonly waitingForScene?: boolean
   readonly stepCount: number
   readonly updatedAt: number
   readonly lastError: string | null

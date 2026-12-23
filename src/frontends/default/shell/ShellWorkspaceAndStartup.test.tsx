@@ -145,7 +145,7 @@ describe('FirstRunWelcome onboarding flow', () => {
     await click('刷新模型')
     await click('完成配置')
     expect(save).toHaveBeenLastCalledWith({ provider: 'deepseek', model: 'deepseek-flash', initializeChatDefaults: true,
-      modelAllowlist: [], modelAllowlistMode: 'implicit', modelPolicy: { selection: { preset: 'current', excluded: ['deepseek-asr'] } } })
+      modelAllowlist: [], modelAllowlistMode: 'implicit', modelPolicy: { selection: { preset: 'recommended', excluded: ['deepseek-asr'] } } })
     expect(useWorkbenchStore.getState().selectedModel).toBe('api_deepseek::deepseek-flash')
   })
 
@@ -157,7 +157,7 @@ describe('FirstRunWelcome onboarding flow', () => {
     expect(container.querySelector('input[type="radio"]:checked')).toBeNull()
     await click('保存专项模型，暂不配置对话')
     expect(save).toHaveBeenLastCalledWith({ provider: 'deepseek', modelAllowlist: [], modelAllowlistMode: 'implicit',
-      modelPolicy: { selection: { preset: 'current' } } })
+      modelPolicy: { selection: { preset: 'recommended' } } })
     expect(useWorkbenchStore.getState().selectedModel).toBe(prior)
   })
 
@@ -176,7 +176,7 @@ describe('FirstRunWelcome onboarding flow', () => {
     expect(container.querySelector('input[type="radio"]:checked')).toBeNull()
     await click('保存专项模型，暂不配置对话')
     expect(save).toHaveBeenLastCalledWith({ provider: 'deepseek', modelAllowlist: [], modelAllowlistMode: 'implicit',
-      modelPolicy: { selection: { preset: 'current', excluded: ['deepseek-flash'] } } })
+      modelPolicy: { selection: { preset: 'recommended', excluded: ['deepseek-flash'] } } })
   })
 
   it('defers setup cleanly, supports Linux basic storage notice, dev relaunch flag, pending load, and write retry', async () => {
@@ -234,7 +234,7 @@ describe('FirstRunWelcome onboarding flow', () => {
     await act(async () => container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1]!.click())
     await click('返回'); await click('保存并继续'); expect(save).toHaveBeenCalledTimes(1)
     await click('完成配置'); await act(async () => { await vi.dynamicImportSettled() })
-    expect(save).toHaveBeenLastCalledWith({ provider: 'deepseek', modelAllowlist: [], modelAllowlistMode: 'implicit', modelPolicy: { selection: { preset: 'current' } }, model: 'model-b', initializeChatDefaults: true })
+    expect(save).toHaveBeenLastCalledWith({ provider: 'deepseek', modelAllowlist: [], modelAllowlistMode: 'implicit', modelPolicy: { selection: { preset: 'recommended', pinned: ['model-b'] } }, model: 'model-b', initializeChatDefaults: true })
     expect(createOpening).toHaveBeenCalledTimes(1); expect(createCelebration).toHaveBeenCalledTimes(1)
     await click('开始使用'); expect(container.textContent).toBe('Workbench')
 
@@ -282,7 +282,7 @@ describe('FirstRunWelcome onboarding flow', () => {
     expect(button('完成配置').disabled).toBe(true)
     await act(async () => container.querySelector<HTMLInputElement>('input[type="radio"]')!.click())
     await click('完成配置')
-    expect(save).toHaveBeenLastCalledWith({ provider: 'anthropic', model: 'private-model', modelAllowlist: [], modelAllowlistMode: 'implicit', modelPolicy: { selection: { preset: 'current', pinned: ['private-model'] } }, initializeChatDefaults: true })
+    expect(save).toHaveBeenLastCalledWith({ provider: 'anthropic', model: 'private-model', modelAllowlist: [], modelAllowlistMode: 'implicit', modelPolicy: { selection: { preset: 'recommended', pinned: ['private-model'] } }, initializeChatDefaults: true })
 
     providers.openai = { apiKeys: [{ id: 'saved', name: 'Saved', enabled: true, configured: true }], legacyContextWindowOverridesPresent: false, defaultModel: 'previous', modelAllowlist: ['previous', 'private'] }
     catalog.mockResolvedValueOnce({ provider: 'openai', status: 'ready', models: [{ id: 'previous', displayName: 'Previous', availability: 'removed' }], enabledModelIds: ['previous', 'private'], updatedAt: 1, checkedAt: 1 })

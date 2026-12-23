@@ -49,7 +49,7 @@ export function isOpenAIProtocolPreference(value: unknown): value is OpenAIProto
 
 /** These channels own a native wire format or a separate credential exchange. */
 export function supportsOpenAIProtocolSelection(provider: string): boolean {
-  return !['anthropic', 'minimax', 'openai-codex', 'xai', 'google', 'google-vertex'].includes(provider.trim().toLowerCase())
+  return !['anthropic', 'minimax', 'openai-codex', 'xai', 'google', 'google-vertex', 'doubao_voice'].includes(provider.trim().toLowerCase())
 }
 
 function isCustomProtocolGateway(provider: string): boolean {
@@ -243,7 +243,7 @@ const OPENAI_ONLY_ADAPTER_PROVIDERS = new Set([
 
 export function allowedProtocolAdapterBaseProtocols(provider: string): readonly ProviderAdapterBaseProtocol[] {
   const normalized = provider.trim().toLowerCase()
-  if (normalized === 'openai-codex' || normalized === 'xai') return []
+  if (normalized === 'openai-codex' || normalized === 'xai' || normalized === 'doubao_voice') return []
   if (normalized === 'anthropic') return ['anthropic-messages']
   if (OPENAI_ONLY_ADAPTER_PROVIDERS.has(normalized)) return ['openai-compatible']
   return ['openai-compatible', 'anthropic-messages']

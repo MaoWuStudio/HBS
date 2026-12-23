@@ -33,6 +33,7 @@ import { ModelFetcher } from './model-fetcher'
 import { ProviderModelCatalogService, installProviderModelCatalogService } from './provider-model-catalog'
 import { buildProviderModelSources } from './provider-model-catalog-sources'
 import { FileProviderModelCatalogStorage } from './provider-model-catalog-storage'
+import { supplementCatalog } from './catalog-recommendation-upgrade'
 
 describe('model directory policy and auxiliary routing', () => {
   const provider = 'api_lab'
@@ -47,6 +48,157 @@ describe('model directory policy and auxiliary routing', () => {
     cleanup.push(installProviderModelCatalogService(catalog))
     return catalog
   }
+
+  it('adds missing recommendations once without replacing an existing selection or changing the default', () => {
+    const prior: ApiProviderConfig = { modelAllowlistMode: 'explicit', modelAllowlist: ['private-model', 'gemini-helium'], defaultModel: 'private-model' }
+    const snapshot = { direct: true, status: 'ready' as const, provider: 'google', checkedAt: 1, updatedAt: 1,
+      models: ['gemini-helium', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon'].map(id => model(id, { capabilities: ['chat'] })) }
+    const merged = supplementCatalog(prior, snapshot)!
+    expect(merged).toMatchObject({ ...prior, modelAllowlist: ['private-model', 'gemini-helium', 'gemini-4-neon', 'gemini-4-carbon'] })
+    expect(supplementCatalog({ ...merged, modelAllowlist: ['private-model'] }, snapshot)).toBeUndefined()
+    expect(supplementCatalog({ ...prior, modelAllowlist: ['private', 'a', 'b'] }, snapshot)).toBeUndefined()
+    expect(supplementCatalog({ ...prior, modelAllowlist: [] }, snapshot)).toBeUndefined()
+    expect(supplementCatalog({ ...prior, modelAllowlistUnavailable: true }, snapshot)).toBeUndefined()
+    expect(supplementCatalog({ ...prior, modelPolicy: { disabled: true } }, snapshot)).toBeUndefined()
+    expect(supplementCatalog(prior, { ...snapshot, status: 'stale' })).toBeUndefined()
+    expect(supplementCatalog(prior, { ...snapshot, draft: true })).toBeUndefined()
+    expect(supplementCatalog(prior, { ...snapshot, direct: false })).toBeUndefined()
+    const policy = parseModelPolicy({ selection: { preset: 'rules', excluded: ['gemini-4-carbon'] }, favorites: ['private'] })
+    expect(supplementCatalog({ modelPolicy: policy }, { ...snapshot, enabledModelIds: ['private'] })?.modelPolicy)
+      .toEqual({ ...policy, selection: { ...policy.selection, pinned: ['gemini-helium', 'gemini-4-neon'] } })
+  })
+
+  it('selects only the 11 recommended OpenAI chat, image, call and transcript IDs from a full directory', async () => {
+    const expected = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-image-2.6-flare',
+      'gpt-image-2.6-sunburst', 'gpt-realtime-2.1', 'gpt-realtime-2.1-mini', 'gpt-live-1.2', 'gpt-transcribe', 'gpt-live-transcribe']
+    const settings: ApiProviderConfig = { apiKey: 'fixture', modelPolicy: { selection: { preset: 'recommended' } } }
+    const catalog = install(async () => [...expected, 'gpt-6.2-astra', 'gpt-6.4-sol-preview', 'gpt-6.3-astra-healthcare',
+      'gpt-image-2.5-flare', 'gpt-realtime-translate'].map(id => model(id, { provider: 'openai' })))
+    const snapshot = await catalog.read('openai', buildProviderModelSources('openai', settings), { force: true })
+    expect(snapshot.enabledModelIds?.sort()).toEqual(expected.sort())
+    expect(snapshot.models.some(row => row.id === 'gpt-6.2-astra')).toBe(true)
+    expect(automaticProviderModel('openai', settings, 'live', 'gpt-realtime-2.1')).toBe('gpt-realtime-2.1')
+  })
+
+  it.each([
+    ['qwen', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen4-max', 'qwen3.5-omni-flash-realtime'],
+    ['qwen', 'https://ws-123.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', 'qwen4-max', 'qwen3.8-omni-flash-realtime'],
+    ['xai', 'https://api.x.ai/v1', 'grok-4.7', 'grok-voice-3.0'],
+  ])('recommends callable voice services independently of the %s chat listing on %s', async (provider, baseUrl, chat, live) => {
+    const { discoverModalityCatalog } = await import('./modality-model-discovery')
+    const { previewAutomaticModalityModels } = await import('./agent-model-routes')
+    const { toModalitySettingsSnapshotDto } = await import('../../config/modality-settings')
+    const settings: ApiProviderConfig = { apiKey: 'fixture', baseUrl, modelPolicy: { selection: { preset: 'recommended' } } }
+    const app: AppConfig = { activeMode: 'api', providers: { [provider]: settings } }
+    const catalog = install(async () => [model(chat, { provider })])
+    const snapshot = await catalog.read(provider, buildProviderModelSources(provider, settings), { force: true })
+    const audio = provider === 'qwen' ? ['qwen-audio-3.1-realtime-plus', 'qwen-audio-3.1-realtime-flash'] : []
+    expect(snapshot.enabledModelIds?.sort()).toEqual([chat, live, ...audio].sort())
+    const directory = readModelDirectory(app, provider)
+    expect(directory.find(row => row.model === live)).toMatchObject({ automatic: true, visible: true, capabilities: ['live'] })
+    expect(toModalitySettingsSnapshotDto(app).voice?.automaticByChannel?.[provider]).toMatchObject({ live: true, stt: false })
+    expect(previewAutomaticModalityModels(app, {}, provider).live).toEqual({ channelId: provider, model: live })
+    const discovery = await discoverModalityCatalog({ configSnapshot: app })
+    const channel = discovery.channels.find(c => c.channelId === provider)!
+    expect(channel).toMatchObject({ providerFamily: provider, supportsLiveVoice: true, isRelay: false })
+    expect(channel.models.filter(m => m.capabilities.includes('live')).map(m => m.id).sort()).toEqual([live, ...audio].sort())
+    settings.modelPolicy!.selection!.excluded = [live]
+    if (provider === 'qwen') {
+      expect(previewAutomaticModalityModels(app, {}, provider).live).toEqual({ channelId: provider, model: 'qwen-audio-3.1-realtime-flash' })
+      expect(readModelDirectory(app, provider).filter(row => row.visible).map(row => row.model).sort()).toEqual([chat, ...audio].sort())
+    }
+    settings.modelPolicy!.selection!.excluded = [live, ...audio]
+    expect(previewAutomaticModalityModels(app, {}, provider).live).toBeFalsy()
+    expect(readModelDirectory(app, provider).some(row => row.visible && row.capabilities.includes('live'))).toBe(false)
+  })
+
+  it('persists a manual Qwen voice without altering another channel or leaking a session override', async () => {
+    const { prepareModalitySettingsUpdate, toModalitySettingsSnapshotDto } = await import('../../config/modality-settings')
+    const { scopedVoiceConfig } = await import('../../persistence/session-modality-preferences')
+    const live = { execution: 'qwen', channelId: 'qwen', qwenModel: 'qwen-audio-3.1-realtime-plus' }
+    const previous = { voiceSettings: { live: { openaiModel: 'gpt-realtime-2.1-mini' } } }
+    const saved = prepareModalitySettingsUpdate({ voice: { live } }, previous, { ...previous })
+    const app: AppConfig = { activeMode: 'api', providers: {}, ...saved }
+    expect(toModalitySettingsSnapshotDto(app).voice?.live).toMatchObject({ ...previous.voiceSettings.live, ...live })
+    const temporary = scopedVoiceConfig(app, { liveVoiceRoute: { channelId: 'qwen', model: 'qwen3.8-omni-flash-realtime' } })
+    expect(temporary.voiceSettings?.live).toMatchObject({ ...previous.voiceSettings.live, qwenModel: 'qwen3.8-omni-flash-realtime' })
+    expect(app.voiceSettings?.live).toMatchObject(live)
+    expect(() => prepareModalitySettingsUpdate({ voice: { live: { ...live, qwenModel: 'grok-voice-3.0' } } }, {}, {})).toThrow()
+  })
+
+  it('lists Doubao Voice without probing chat, follows Ark for live calls only and respects opt-outs', async () => {
+    const { previewAutomaticModalityModels } = await import('./agent-model-routes')
+    const { toModalitySettingsSnapshotDto, prepareModalitySettingsUpdate } = await import('../../config/modality-settings')
+    const { discoverModalityCatalog } = await import('./modality-model-discovery')
+    const { supportsLiveVideoInput } = await import('@shared/contracts/modalityRouting')
+    const provider = 'doubao_voice'
+    const audio = 'doubao-seeduplex-3.0', video = 'doubao-seed-realtime-1.0'
+    const app: AppConfig = { activeMode: 'api', providers: { volcengine: { apiKey: 'ark-only' } } }
+    expect(previewAutomaticModalityModels(app, {}, 'volcengine').unavailable?.live?.reason).toBe('doubao_voice_key')
+    const settings: ApiProviderConfig = { apiKey: 'speech-only', modelPolicy: { selection: { preset: 'recommended' } } }
+    app.providers[provider] = settings
+    const fetcher = new ModelFetcher({ maintainedCatalog: null })
+    const catalog = install((name, config) => fetcher.fetchProviderCatalog(name, config))
+    const sources = buildProviderModelSources(provider, settings)
+    const snapshot = await catalog.read(provider, sources, { force: true })
+    expect(snapshot.enabledModelIds?.sort()).toEqual([audio, video].sort())
+    expect(await catalog.testConnection(provider, sources)).toMatchObject({ status: 'not_verified', success: false })
+    expect(resolveApiProviderConfig(provider, audio, app)).toBeNull()
+    expect(resolveApiProviderConfig(provider, 'invented', app)).toBeNull()
+    expect(supportsLiveVideoInput(provider, audio)).toBe(false)
+    expect(supportsLiveVideoInput(provider, video)).toBe(true)
+    expect(toModalitySettingsSnapshotDto(app).voice?.automaticByChannel?.volcengine).toEqual({ stt: false, live: true })
+    const found = (await discoverModalityCatalog({ configSnapshot: app })).channels.find(c => c.channelId === provider)!
+    expect(found.models.map(m => m.id).sort()).toEqual([audio, video].sort())
+    expect(found.models.every(m => m.capabilities.join() === 'live')).toBe(true)
+    const preview = () => previewAutomaticModalityModels(app, {}, 'volcengine').live
+    expect(preview()).toEqual({ channelId: provider, model: audio })
+    settings.modelPolicy!.selection!.excluded = [audio]
+    expect(preview()).toEqual({ channelId: provider, model: video })
+    const live = { execution: provider, channelId: provider, doubaoVoiceModel: video }
+    const saved = prepareModalitySettingsUpdate({ voice: { live } }, {}, {})
+    expect(toModalitySettingsSnapshotDto({ ...app, ...saved }).voice?.live).toMatchObject(live)
+    settings.modelPolicy!.selection!.excluded = [audio, video]
+    expect(preview()).toBeFalsy()
+    expect(electronNetFetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['minimax', 'MiniMax-M4', ['speech-2.8-hd', 'speech-2.8-turbo']],
+    ['xiaomi_mimo', 'mimo-v2.6-pro', ['mimo-v2.5-tts', 'mimo-v2.5-asr']],
+  ] as const)('recommends only executable speech models for %s and honors exclusions', async (provider, chat, services) => {
+    const { previewAutomaticModalityModels } = await import('./agent-model-routes')
+    const { discoverModalityCatalog } = await import('./modality-model-discovery')
+    const settings: ApiProviderConfig = { apiKey: 'test', modelPolicy: { selection: { preset: 'recommended' } } }
+    const config: AppConfig = { activeMode: 'api', providers: { [provider]: settings } }
+    const catalog = install(async () => [model(chat, { provider })])
+    const snapshot = await catalog.read(provider, buildProviderModelSources(provider, settings), { force: true })
+    expect(snapshot.enabledModelIds?.sort()).toEqual([chat, ...services].sort())
+    const channel = (await discoverModalityCatalog({ configSnapshot: config })).channels.find(row => row.channelId === provider)!
+    expect(channel.models.map(row => row.id).sort()).toEqual([...services].sort())
+    const preview = () => previewAutomaticModalityModels(config, {}, provider)
+    const tts = provider === 'minimax' ? 'speech-2.8-turbo' : 'mimo-v2.5-tts'
+    expect(preview().tts).toEqual({ channelId: provider, model: tts })
+    expect(preview().stt?.model).toBe(provider === 'minimax' ? undefined : 'mimo-v2.5-asr')
+    expect(preview().live).toBeFalsy()
+    settings.modelPolicy!.selection!.excluded = [tts]
+    expect(preview().tts?.model).toBe(provider === 'minimax' ? 'speech-2.8-hd' : undefined)
+  })
+
+  it('allows recommended DeepSeek services through both directory and speech dispatch only for the official channel', async () => {
+    const { voiceDestination } = await import('../../extensions/background-modality-routing')
+    const settings: ApiProviderConfig = { apiKey: 'fixture', modelPolicy: parseModelPolicy({ selection: { preset: 'recommended' } }) }
+    const app: AppConfig = { activeMode: 'api', providers: { deepseek: settings } }
+    const catalog = install(async () => [model('deepseek-flash', { provider: 'deepseek' })])
+    await catalog.read('deepseek', buildProviderModelSources('deepseek', settings), { force: true })
+    expect(readModelDirectory(app).filter(row => row.automatic).map(row => row.model).sort())
+      .toEqual(['deepseek-asr', 'deepseek-flash', 'deepseek-tts'])
+    expect(voiceDestination(app, 'stt')).toMatchObject({ provider: 'deepseek', model: 'deepseek-asr', reason: undefined })
+    settings.modelPolicy!.selection!.excluded = ['deepseek-asr']
+    expect(voiceDestination(app, 'stt').reason).toBeTruthy()
+    settings.baseUrl = 'https://relay.example/v1'
+    expect(readModelDirectory(app).filter(row => row.automatic)).toEqual([])
+  })
 
   async function listen(server: Server) {
     const address = await listenOnFetchLoopback(server)
@@ -233,6 +385,26 @@ describe('model directory policy and auxiliary routing', () => {
     settings.modelPolicy = { manualOnly: ['gpt-live-1.3'] }
     expect((await targets())?.['gpt-realtime-2.1']).toBeUndefined()
     expect(toModalitySettingsSnapshotDto(app).voice?.automaticAvailability?.live).toBe(false)
+  })
+
+  it('matches per-channel button eligibility to Realtime + companion ASR or an eligible native Live route', async () => {
+    const { toModalitySettingsSnapshotDto } = await import('../../config/modality-settings')
+    const { previewAutomaticModalityModels } = await import('./agent-model-routes')
+    const settings: ApiProviderConfig = { apiKey: 'fixture', modelAllowlistMode: 'explicit' }
+    const app: AppConfig = { activeMode: 'api', providers: { openai: settings, deepseek: { apiKey: 'deepseek' } } }
+    const voice = () => toModalitySettingsSnapshotDto(app).voice!
+    const preview = () => previewAutomaticModalityModels(app, {}, 'openai')
+    settings.modelAllowlist = ['gpt-realtime-2.1-mini', 'gpt-live-1.2']
+    expect(voice().automaticByChannel?.deepseek?.live).toBe(false)
+    expect(voice().automaticByChannel?.openai?.live).toBe(true)
+    expect(preview().live?.model).toBe('gpt-live-1.2')
+    settings.modelPolicy = { manualOnly: ['gpt-live-1.2'] }
+    expect(voice().automaticByChannel?.openai?.live).toBe(false)
+    expect(preview().live).toBeUndefined()
+    settings.modelAllowlist.push('gpt-live-transcribe')
+    expect(voice().automaticByChannel?.openai?.live).toBe(true)
+    expect(preview().live?.model).toBe('gpt-realtime-2.1-mini')
+    expect(previewAutomaticModalityModels(app, { apiProvider: 'openai' }, 'deepseek').live).toBeUndefined()
   })
 
   it('keeps a retiring voice available for a pin without reselecting it as the automatic preset', async () => {

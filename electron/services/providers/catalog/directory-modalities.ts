@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isSpeechChannel, speechServices } from '@shared/providers/capabilities/speech'
+import { isRealtimeChannel, realtimeModels } from '@shared/providers/capabilities/realtimeVoice'
 import {
   CURATED_DEEPSEEK_STT_MODELS,
   CURATED_DEEPSEEK_TTS_MODELS,
@@ -67,6 +69,8 @@ export function buildCuratedBaselineForChannel(
 ): DiscoveredModalityModelDto[] {
   if (channelId === 'tencent_hunyuan') return HUNYUAN_3D_MODELS.map(item => ({ ...item, capabilities: ['model3d'] }))
   if (isRelay) return []
+  if (isSpeechChannel(channelId)) return speechServices[channelId].map(({ id, label, kind }) => ({ id, label, capabilities: [kind], curated: true }))
+  if (isRealtimeChannel(channelId)) return realtimeModels[channelId].map(({ id, label }) => ({ id, label, capabilities: ['live'], curated: true }))
   if (channelId === 'meta_muse') return META_MEDIA.map(({ id, label, kind }) => ({ id, label, capabilities: [kind], curated: true }))
   if (channelId === 'google-vertex' || channelId === 'google') {
     const byId = new Map<string, { label: string; note?: string | undefined; caps: Set<ModalityCapabilityKind> }>()

@@ -36,6 +36,7 @@ const host = vi.hoisted(() => ({
   },
   catalog: {
     fetch: vi.fn(),
+    save: vi.fn(),
     detect: vi.fn(),
     capabilities: vi.fn(),
     write: vi.fn(),
@@ -92,6 +93,8 @@ vi.mock('../../services/config/config-store', async (importOriginal) => {
     ...actual,
     loadConfig: (...args: Parameters<typeof actual.loadConfig>) =>
       host.configMode === 'catalog' ? ({ providers: host.catalog.providers } as ReturnType<typeof actual.loadConfig>) : actual.loadConfig(...args),
+    saveConfigOrThrow: (...args: Parameters<typeof actual.saveConfigOrThrow>) =>
+      host.configMode === 'catalog' ? host.catalog.save(...args) : actual.saveConfigOrThrow(...args),
     updateConfig: (...args: Parameters<typeof actual.updateConfig>) =>
       host.configMode === 'catalog' ? undefined : actual.updateConfig(...args),
     getProviderApiKeyEntries: (config: ApiProviderConfig) =>
@@ -383,6 +386,7 @@ describe('model catalog IPC boundaries', () => {
     electronHarness.resetIpcState()
     trustMock.mockReset()
     host.catalog.fetch.mockReset()
+    host.catalog.save.mockReset().mockImplementation(config => { host.catalog.providers = config.providers })
     host.catalog.detect.mockReset()
     host.catalog.capabilities.mockReset()
     host.catalog.write.mockReset()
@@ -405,6 +409,26 @@ describe('model catalog IPC boundaries', () => {
   afterAll(async () => {
     await closeDatabase()
     await rm(path.resolve('.tmp/test-artifacts/catalog-handler'), { recursive: true, force: true })
+  })
+
+  it('supplements a short official saved list after discovery and never writes for a draft or a later manual removal', async () => {
+    const ids = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna']
+    host.catalog.providers = { openai: { apiKey: 'fixture', modelAllowlistMode: 'explicit', modelAllowlist: ['gpt-6-luna'] } }
+    host.catalog.fetch.mockResolvedValue(ids.map(model))
+    const read = (draft?: { apiKey: string }) => invoke(PROVIDER_MODEL_CATALOG_CHANNELS.read, { provider: 'openai', force: true, draft })
+    await read({ apiKey: 'preview' })
+    expect(host.catalog.save).not.toHaveBeenCalled()
+    const merged = ['gpt-6-luna', ...ids.slice(0, 3)]
+    expect(await read()).toMatchObject({ enabledModelIds: merged })
+    expect(host.catalog.save).toHaveBeenCalledWith(expect.anything(), { id: 'openai', persistApiKeys: false })
+    expect(host.catalog.providers.openai?.modelAllowlist).toEqual(merged)
+    host.catalog.providers.openai!.modelAllowlist = ['gpt-6-luna']
+    dispose()
+    electronHarness.resetIpcState()
+    dispose = registerModelHandlers(() => null, { kind: 'development-origin', origin: 'http://localhost:5173' })
+    expect(await read()).toMatchObject({ enabledModelIds: ['gpt-6-luna'] })
+    expect(host.catalog.save).toHaveBeenCalledOnce()
+    expect(host.catalog.providers.openai?.modelAllowlist).toEqual(['gpt-6-luna'])
   })
 
   function vertexRefreshFixture() {

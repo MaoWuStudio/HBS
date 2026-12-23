@@ -359,7 +359,7 @@ describe('runRuntimeImageGeneration', () => {
     }, { format: 'gif', delay: [20, 20] })
     const imageResponse = (bytes: Buffer) => Response.json({ data: [{ b64_json: bytes.toString('base64') }] })
 
-    it('uses the supported default for GIF and SVG in auto even while chatting with Google, without changing static routes', async () => {
+    it('keeps automatic image requests on the chat channel, allowing an explicit cross-channel GIF or SVG', async () => {
       const gif = await animation()
       const fetchImpl = vi.fn<typeof fetch>()
         .mockResolvedValueOnce(imageResponse(gif))
@@ -367,12 +367,18 @@ describe('runRuntimeImageGeneration', () => {
         .mockResolvedValueOnce(Response.json({ steps: [{ content: [{ type: 'image', data: pngBytes.toString('base64') }] }] }))
       const options = { configSnapshot: baseConfig(providers), activeChatProvider: 'google', fetchImpl, onImageGenerationProgress: vi.fn() }
       const outputPath = 'out/loop.GIF'
-      const result = await runImage({ prompt, outputPath, frameCount: 2, frameDurationMs: 20 }, options)
+      expect(await runImage({ prompt, outputPath }, options)).toMatchObject({ reasonCode: 'gemini_output_format_unsupported' })
+      expect(await runImage({ prompt, outputFormat: 'svg' }, options)).toMatchObject({ reasonCode: 'gemini_output_format_unsupported' })
+      for (const activeChatProvider of ['deepseek', 'openai-codex', 'google-vertex']) {
+        expect(await runImage({ prompt }, { ...options, activeChatProvider })).toMatchObject({ status: 'blocked' })
+      }
+      expect(fetchImpl).not.toHaveBeenCalled()
+      const result = await runImage({ prompt, provider: 'openai', outputPath, frameCount: 2, frameDurationMs: 20 }, options)
       expect(result).toMatchObject({ status: 'completed', data: { provider: 'openai', mimeType: 'image/gif' } })
       const delivered = fs.readFileSync(path.join(workspaceRoot, outputPath))
       expect(delivered).toEqual(gif)
       expect(await fixtureMetadata(delivered)).toMatchObject({ format: 'gif', pages: 2 })
-      expect(await runImage({ prompt, outputFormat: 'svg' }, options))
+      expect(await runImage({ prompt, outputFormat: 'svg', channelId: 'openai' }, options))
         .toMatchObject({ status: 'completed', data: { provider: 'openai', mimeType: 'image/svg+xml' } })
       expect(await runImage({ prompt, outputPath: 'out/normal.png' }, options))
         .toMatchObject({ status: 'completed', data: { provider: 'google', mimeType: 'image/png' } })
@@ -387,7 +393,7 @@ describe('runRuntimeImageGeneration', () => {
       const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(imageResponse(await animation()))
       const result = await runImage({
         prompt, sourceImages: ['reference.png'], outputFormat: 'gif', frameCount: 16, frameDurationMs: 2000,
-      }, { activeChatProvider: 'google', configSnapshot: baseConfig(providers), fetchImpl, onImageGenerationProgress: vi.fn() })
+      }, { activeChatProvider: 'openai', configSnapshot: baseConfig(providers), fetchImpl, onImageGenerationProgress: vi.fn() })
       expect(result).toMatchObject({ status: 'completed', data: { relativePath: expect.stringMatching(/\.gif$/u), provider: 'openai' } })
       const [url, init] = fetchImpl.mock.calls[0]!
       expect(url).toBe('https://api.openai.com/v1/images/edits')

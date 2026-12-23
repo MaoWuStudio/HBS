@@ -3,6 +3,8 @@ import { bindApprovalReviewDisplayScope, bindApprovalReviewToolOwner } from '../
 import { currentChatTurnControlService } from './chat-turn-control-service'
 import { emitNativeRuntimeObservation } from '../../providers/diagnostics/native-runtime-observer'
 import { observeChatDiagnostics } from '../runtime-events/chat-diagnostics'
+import { diagnosticKey } from '../runtime-events/diagnostic-events'
+import { recordDiagnostic } from '../runtime-events/diagnostic-journal'
 import { createHash } from 'node:crypto'
 import { normalizeProviderActivity } from '@shared/providers/providerActivity'
 import { projectModelTokens } from '../../persistence/agent-usage-observer'
@@ -186,7 +188,9 @@ function estimateGeminiPlanningFileTokens(part: Readonly<HarnessFilePart>): numb
 export function createHbsHarnessCorePlanningInputTokenEstimator(input: Readonly<{
   provider?: string | null
   model?: string | null
+  sessionId?: string
 }>): Readonly<HarnessInputTokenEstimator> {
+  let reportedMissingDimensions = false
   const family = resolveTextTokenFamily(input.model)
   const countText = (text?: string) => estimateModelTextTokens(text, family, true)
   const textPartTokens = new WeakMap<object, number>()
@@ -215,6 +219,9 @@ export function createHbsHarnessCorePlanningInputTokenEstimator(input: Readonly<
         ...estimation.messages.map((message) => message.content),
         ...estimation.context.map((entry) => entry.content),
       ]
+      let missingImageDimensions = 0
+      let estimatedImageTokens = 0
+      const onMissingDimensions = () => { missingImageDimensions++ }
       for (const content of contents) {
         for (const part of content) {
           if (part.type === 'text') {
@@ -231,15 +238,21 @@ export function createHbsHarnessCorePlanningInputTokenEstimator(input: Readonly<
             estimate = addPlanningTokenEstimate(estimate, fileTokens)
           }
           if (part.type !== 'image') continue
-          estimate = addPlanningTokenEstimate(
-            estimate,
-            estimateProviderImageTokens({
-              provider: input.provider,
-              model: input.model,
-              image: part,
-            }).tokens,
-          )
+          const before = missingImageDimensions
+          const { tokens } = estimateProviderImageTokens({
+            provider: input.provider, model: input.model, image: part, onMissingDimensions,
+          })
+          if (missingImageDimensions !== before) estimatedImageTokens = addPlanningTokenEstimate(estimatedImageTokens, tokens)
+          estimate = addPlanningTokenEstimate(estimate, tokens)
         }
+      }
+      // Planning may revisit the same history for a pressure check and for
+      // several retention candidates. Record only the first affected estimate.
+      if (missingImageDimensions && input.sessionId && !reportedMissingDimensions) {
+        reportedMissingDimensions = true
+        recordDiagnostic({ kind: 'image_estimate_fallback', session: diagnosticKey(input.sessionId),
+          modelFamily: input.model?.split('/').at(-1)?.match(/^[a-z]+/iu)?.[0].toLowerCase(),
+          missingImageDimensions, estimatedImageTokens })
       }
       return estimate
     },

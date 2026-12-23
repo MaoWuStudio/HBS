@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import { hasImageSteps } from '../../tools/image-generation/image-recovery'
 import { inspectPublicCapability } from '../../extensions/public-capabilities'
-import { scopedGenerationConfig } from '../../persistence/session-generation'
+import { scopedGenerationConfig, sessionVideoArguments } from '../../persistence/session-generation'
+import { sessionModalityChannel } from '@shared/runtime/sessionExecutionRoute'
+import { resolveSessionAgentProfile } from '@shared/agents/agentAssetAssembly'
 import { resolveSpeechToTextExecutionPreference } from '@shared/contracts/voiceRouting'
 import { inheritSessionSpeechToTextExecution } from '../../persistence/session-modality-preferences'
 import { voiceDestination } from '../../extensions/background-modality-routing'
@@ -64,7 +66,7 @@ export function resolveChatTurnCapabilities(input: Readonly<{
     mediaTypesOverride: apiProviderConfig?.visionMediaTypesOverride,
   })
   const providerImageTokenUpperBound = resolveHbsHarnessCoreImageTokenUpperBound({ providerName, provider, model, endpoint })
-  const planningInputTokenEstimator = createHbsHarnessCorePlanningInputTokenEstimator({ provider, model })
+  const planningInputTokenEstimator = createHbsHarnessCorePlanningInputTokenEstimator({ provider, model, sessionId })
   const runtimeWebSearchSettings = listRuntimeWebSearchProviderSettingsForScope({
     sessionId,
     workspacePath,
@@ -85,9 +87,11 @@ export function resolveChatTurnCapabilities(input: Readonly<{
   )
   const toolsEnabled = apiProviderConfig?.modelCapabilityOverrides?.tools !== 'unsupported'
   const profiles = appConfig.agentProfiles ?? []
-  const generation = scopedGenerationConfig(appConfig, input.sessionMetadata)
+  const profile = resolveSessionAgentProfile(input.sessionMetadata, profiles)
+  const channel = sessionModalityChannel(input.sessionMetadata, provider, profile?.apiProvider)
+  const generation = scopedGenerationConfig(appConfig, input.sessionMetadata, profile)
   const imageGenerationAvailable = toolsEnabled && Boolean(workspacePath) && toolSurfacePolicy.generateImage
-    && !resolveImageRoute(generation).reason
+    && !resolveImageRoute(generation, false, channel).reason
   const speech = resolveSpeechToTextExecutionPreference(
     inheritSessionSpeechToTextExecution(input.sessionMetadata, profiles, appConfig.voiceSettings?.speechToText?.execution), 'auto')
   const binding = toolsEnabled && workspacePath && toolSurfacePolicy.transcribeMedia && speech === 'auto'
@@ -96,10 +100,10 @@ export function resolveChatTurnCapabilities(input: Readonly<{
   const transcribeMediaAvailable = toolsEnabled && Boolean(workspacePath) && toolSurfacePolicy.transcribeMedia
     && (binding && binding.reason !== 'unbound' ? binding.available : !voiceDestination({ ...appConfig, voiceSettings: { ...appConfig.voiceSettings, speechToText: {
       ...appConfig.voiceSettings?.speechToText, execution: speech,
-    } } }, 'stt').reason)
+    } } }, 'stt', undefined, channel).reason)
   const capabilityEntries = input.capabilityEntries.filter((entry) => toolsEnabled
     && (entry.name !== 'generate_3d' || Boolean(workspacePath) && toolSurfacePolicy.generateModel3d && !resolveModel3dRoute(generation, {}, []).reason)
-    && (entry.name !== 'generate_video' || Boolean(workspacePath) && toolSurfacePolicy.generateVideo && !resolveVideoRoute(generation, {}, []).reason)
+    && (entry.name !== 'generate_video' || Boolean(workspacePath) && toolSurfacePolicy.generateVideo && !resolveVideoRoute(generation, sessionVideoArguments(generation, channel)).reason)
     && (entry.name !== 'view_image' || providerViewImageAllowed)
     && (entry.name !== 'extract_keyframes' || providerViewImageAllowed)
     && (entry.name !== 'generate_image' || imageGenerationAvailable || Boolean(workspacePath) && hasImageSteps(sessionId))
