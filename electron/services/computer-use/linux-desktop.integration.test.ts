@@ -135,11 +135,21 @@ async function start(program = fixture) {
     const ref = (name: string) => controls.find(c => c.name === name)!.ref
     const origin = { window_id, snapshot_id: observation.data.snapshot_id }
     const act = (step: Record<string, unknown>) => call('act', { ...origin, ...step })
+    // Focusing may publish an updated snapshot. Coordinates, refs and
+    // crop IDs must all belong to the same post-focus observation.
+    const focus = async () => {
+      const result = await call('window_manage', { op: 'focus', window_id })
+      expect(result.ok).toBe(true)
+      const current = result.data.initial_observation as { snapshot_id: string; elements_text: string }
+      expect(current.snapshot_id).toBeTruthy()
+      const elements = parseCompactObserveElements(current.elements_text)
+      return { snapshot_id: current.snapshot_id, ref: (name: string) => elements.find(item => item.name === name)!.ref }
+    }
     const command = async (name: string) => {
       child.stdin.write(name + '\n')
       await expect.poll(() => events).toContain('done=' + name)
     }
-    return { id, service, origin, call, act, events, command, observation, ref, close }
+    return { id, service, origin, call, act, focus, events, command, observation, ref, close }
   } catch (error) {
     await close()
     throw error
@@ -189,7 +199,7 @@ it.runIf(x11 || wayland)('binds AT-SPI refs to a real GTK peer, edits Unicode, r
 })
 
 it.runIf(x11 || wayland)('reads GTK 4 text and maps logical widget bounds onto scaled client pixels', async () => {
-  const { call, act, origin, events, observation, ref, close } = await start(gtk4Fixture)
+  const { call, act, focus, events, observation, ref, close } = await start(gtk4Fixture)
   try {
     const controls = parseCompactObserveElements(observation.data.elements_text)
     const field = controls.find(item => item.name === 'Message')!
@@ -201,11 +211,11 @@ it.runIf(x11 || wayland)('reads GTK 4 text and maps logical widget bounds onto s
     expect(JSON.stringify(edited.data.post_observation)).toContain('跨平台桌面')
     if (x11) {
       expect(observation.data.canvas_size_px).toEqual([800, 600])
-      const crop = await call('inspect_visual', { snapshot_id: origin.snapshot_id, target_ref: button.ref })
+      const current = await focus()
+      const crop = await call('inspect_visual', { snapshot_id: current.snapshot_id, target_ref: current.ref('Apply test') })
       expect(crop.ok).toBe(true)
       crop.imageSidecar?.dispose()
-      await call('window_manage', { op: 'focus', window_id: origin.window_id })
-      expect((await act({ action: 'click', point: [500, 500], crop_id: crop.data.crop_id })).ok).toBe(true)
+      expect((await act({ snapshot_id: current.snapshot_id, action: 'click', point: [500, 500], crop_id: crop.data.crop_id })).ok).toBe(true)
     } else {
       expect((await act({ action: 'click', target_ref: button.ref })).ok).toBe(true)
     }
@@ -327,15 +337,15 @@ it.runIf(portalLab)('honors system denial, validates the shared source, controls
 }, 30_000)
 
 it.runIf(x11)('maps X11 crop coordinates and verifies foreground clicks, drag, scroll, text and shortcuts', async () => {
-  const { call, act, origin, ref, events, close } = await start()
+  const { call, act, origin, focus, events, close } = await start()
   try {
-    expect((await call('window_manage', { op: 'focus', window_id: origin.window_id })).ok).toBe(true)
-    const crop = await call('inspect_visual', { snapshot_id: origin.snapshot_id, target_ref: ref('Message') })
+    const current = await focus()
+    const crop = await call('inspect_visual', { snapshot_id: current.snapshot_id, target_ref: current.ref('Message') })
     expect(crop.ok).toBe(true)
     expect(crop.data.crop_image_size_px).toBeDefined()
     crop.imageSidecar?.dispose()
     // The center of the crop is the text field. The center of the entire window is a checkbox.
-    const result = await act({ batch: [
+    const result = await act({ snapshot_id: current.snapshot_id, batch: [
       { action: 'click', point: [500, 300] },
       { action: 'click', point: [500, 500], crop_id: crop.data.crop_id },
       { action: 'type_text', text: 'Hello' },
@@ -363,18 +373,20 @@ it.runIf(x11)('maps X11 crop coordinates and verifies foreground clicks, drag, s
 })
 
 it.runIf(x11)('does not send a click through another window or reuse a resized X11 canvas', async () => {
-  const { call, origin, act, events, command, close } = await start()
+  const { call, origin, act, focus, events, command, close } = await start()
   try {
-    await call('window_manage', { op: 'focus', window_id: origin.window_id })
+    const { snapshot_id } = await focus()
     await command('cover')
-    expect(await act({ action: 'click', point: [500, 300] })).toMatchObject({
+    expect(await act({ snapshot_id, action: 'click', point: [500, 300] })).toMatchObject({
       ok: false, errorCode: 'ERR_OCCLUDED', data: { delivery: 'not_delivered', retry: 'safe' },
     })
     await command('uncover')
     await command('resize')
     await expect.poll(async () => (await call('observe', { window_id: origin.window_id })).data.canvas_size_px)
       .toEqual([540, 400])
-    expect(await act({ action: 'click', point: [500, 300] })).toMatchObject({ ok: false, errorCode: 'ERR_STALE_REF' })
+    await expect(act({ snapshot_id, action: 'click', point: [500, 300] })).rejects.toMatchObject({
+      reasonCode: 'ERR_STALE_REF', retryable: true, targetStarted: false,
+    })
     expect(events).not.toContain('clicked')
   } finally {
     await close()
