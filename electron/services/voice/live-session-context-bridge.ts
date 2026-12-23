@@ -5,6 +5,7 @@ import { HBS_HARNESS_CORE_TURN_OUTPUTS_TABLE } from '../persistence/database/hbs
 import { projectRendererHistoryMessage } from '../persistence/renderer-message-page-read-model'
 import { getMessagesByIds } from '../persistence/database/app-database'
 import { registerVoiceDelegation, voiceDelegationForInput } from './voice-delegated-turn'
+import { screenOnlyReply } from './live-call-intent'
 import { checkpointVoiceTranscript, recallVoiceHistory } from './live-voice-history'
 import { suppressedMessages } from '../secretary/secretary-memory-history'
 import { hasSecretaryProfile } from '@shared/secretary/secretarySession'
@@ -250,13 +251,16 @@ function readVoiceResult(sessionId: string, maxChars: number, event: { id: strin
   }
   // Never substitute a newer answer for a missing receipt.
   const message = getMessagesByIds(sessionId, [requestId], { imageRead: 'text', degradeCorrupted: true })[0]
-  const callId = readVoiceDelegatedTurnMetadata(message?.metadata)?.callId
-  if (message?.role !== 'assistant' || !message.content?.trim()) return { callId, summary: '' }
+  const origin = readVoiceDelegatedTurnMetadata(message?.metadata)
+  const callId = origin?.callId
+  const silent = screenOnlyReply(origin?.spokenRequest)
+  if (message?.role !== 'assistant' || !message.content?.trim()) return { callId, summary: '', silent }
   const summary = extractVoiceBroadcastSummary(message.content, maxChars)
   const text = message.content.replace(/<voice_brief>[\s\S]*?<\/voice_brief>/giu, '').trim()
   return {
     callId,
     summary,
+    silent,
     ...(callId && event.assistantMessageId && text && text !== summary && { reference: { callId, text } }),
   }
 }
@@ -360,8 +364,12 @@ export function deliverWatchEvent(sessionId: string, summary: string, frame?: Li
 }
 
 export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBridge {
-  const recent = new Map<string, number>()
+  const recent = new Map<string, Map<number | undefined, number>>()
   return {
+    async desktopAction(request) {
+      const { runVoiceDesktopAction } = await import('./live-desktop-actions')
+      return runVoiceDesktopAction(request)
+    },
     allowPhaseNarration(sessionId) {
       return !hasSecretaryProfile(getSessionMetadata(sessionId)) || secretaryStore().profile().voiceTaskHabit !== 'focused'
     },
@@ -386,7 +394,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
       const visible=recent.filter(row=>{
         if (blocked && blocked.has(row.id)) return false
         const voice=readStoredLiveVoiceTurnMetadata(row.metadata)
-        return !(row.role==='user' && (readVoiceDelegatedTurnMetadata(row.metadata) || voice?.syntheticUserPlaceholder) ||
+        return !(voice?.unverifiedInput || row.role==='user' && (readVoiceDelegatedTurnMetadata(row.metadata) || voice?.syntheticUserPlaceholder) ||
           row.role==='assistant' && voice?.syntheticAssistantPlaceholder || secretary && voice)
       })
       return [formatVoiceStartupSessionContext(visible), secretary && secretaryVoiceHistory(sessionId),secretary?.selfState].filter(Boolean).join('\n\n') || undefined
@@ -416,7 +424,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
       return 'idle'
     },
 
-    async delegateTask({ sessionId, request, routeHint, callId, deliverToChat, delivery }) {
+    async delegateTask({ sessionId, request, routeHint, callId, modelTurn, deliverToChat, delivery }) {
       const normalizedSessionId = sessionId.trim()
       const trimmedRequest = request.trim()
       if (!normalizedSessionId) {
@@ -432,15 +440,26 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
       try {
         const mode = delivery === 'queue' ? 'queue' : 'steer'
         const now = Date.now()
-        for (const [key, at] of recent) if (now - at >= 4000) recent.delete(key)
+        for (const [key, turns] of recent) {
+          for (const [turn, at] of turns) if (now - at >= 4000) turns.delete(turn)
+          if (!turns.size) recent.delete(key)
+        }
         const canonical = JSON.stringify([normalizedSessionId, callId, mode, deliverToChat === true, trimmedRequest.normalize('NFC').replace(/\s+/gu, ' ')])
         const control = currentChatTurnControlService()
-        if (callId && recent.has(canonical) && (control?.read(normalizedSessionId).active
+        // A repeated command in a different spoken turn is new input. Keep
+        // the text-only guard if either side lacks a reliable turn identity.
+        const turns = recent.get(canonical)
+        if (callId && turns && (modelTurn === undefined || turns.has(undefined) || turns.has(modelTurn))
+          && (control?.read(normalizedSessionId).active
           || getActiveMainSessionOperationOwner(normalizedSessionId) === 'chat_dispatch')) {
           return { ok: true, delivery: 'already_in_progress', summary: '该任务已在后台执行中，无需重复发起。' }
         }
         const accepted = () => {
-          if (callId) recent.set(canonical, now)
+          if (callId) {
+            const acceptedTurns = recent.get(canonical) ?? new Map<number | undefined, number>()
+            acceptedTurns.set(modelTurn, now)
+            recent.set(canonical, acceptedTurns)
+          }
           if (mode === 'steer') livePerception.interruptWatchWait(normalizedSessionId)
         }
         const childTask = currentAgentTaskService()?.documentForChild(normalizedSessionId)
@@ -454,7 +473,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
           )
           accepted()
           const execution=updated.executions.find(item=>item.requestId===requestId)
-          if(execution) registerVoiceDelegation(normalizedSessionId,'agent-input:'+execution.id,trimmedRequest,callId,deliverToChat)
+          if(execution) registerVoiceDelegation(normalizedSessionId,'agent-input:'+execution.id,trimmedRequest,callId,deliverToChat,requestId)
           return {
             ok: true,
             delivery: 'steered',
@@ -470,7 +489,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
         if (frame && !(mode === 'queue' && wasBusy)) {
           livePerception.markAttachedInput(normalizedSessionId, hydrated.userTurn.messageId, frame)
         }
-        registerVoiceDelegation(normalizedSessionId,hydrated.userTurn.messageId,trimmedRequest,callId,deliverToChat)
+        registerVoiceDelegation(normalizedSessionId,hydrated.userTurn.messageId,trimmedRequest,callId,deliverToChat,requestId)
         const normalizedSend = normalizeQueuedChatSendRequest(hydrated)
         const turnControl = control
 
@@ -482,7 +501,8 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
             send: normalizedSend,
           }, { voiceDelegated: true })
           accepted()
-          if (mode === 'steer' && wasBusy && callId && livePerception.snapshot().call?.callId === callId) {
+          if (mode === 'steer' && callId && livePerception.snapshot().call?.callId === callId
+            && (wasBusy || livePerception.desktopForCall(callId)?.scrolling)) {
             livePerception.yieldDesktop?.(normalizedSessionId)
           }
           if (mode === 'steer' && wasBusy && after.pausedReason !== null) {
@@ -578,16 +598,20 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
       const seenAttentionIds = new Set<string>()
       let terminalReportedForCurrentRun = false
       let trackingDispatch = getActiveMainSessionOperationOwner(normalizedSessionId) === 'chat_dispatch'
-      let callId = activeVoiceCallId(normalizedSessionId)
+      const activeTask = () => voiceDelegationForInput(normalizedSessionId, getActiveMainSessionInputId(normalizedSessionId))
+      let { callId, requestId } = activeTask() ?? {}
 
       const detachOperation = subscribeMainSessionOperationChanges((changedSessionId, owner) => {
         if (changedSessionId !== normalizedSessionId) return
         if (owner === 'chat_dispatch') {
           trackingDispatch = true
-          callId = activeVoiceCallId(normalizedSessionId)
+          const task = activeTask()
+          callId = task?.callId
+          requestId = task?.requestId
           terminalReportedForCurrentRun = false
           listener({
             callId,
+            ...(requestId && { requestId }),
             kind: 'incomplete',
             status: 'working',
             summary: '',
@@ -598,6 +622,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
         if (owner === null && trackingDispatch && !terminalReportedForCurrentRun) {
           listener({
             callId,
+            ...(requestId && { requestId }),
             kind: 'cancelled',
             status: 'idle',
             summary: '',
@@ -607,6 +632,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
         if (owner === null) {
           trackingDispatch = false
           callId = undefined
+          requestId = undefined
         }
       })
 
@@ -623,6 +649,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
         if (event.kind === 'approval') {
           listener({
             callId,
+            ...(requestId && { requestId }),
             kind: 'approval',
             status: 'waiting_approval',
             summary: '当前会话有一项操作正在等待用户在聊天界面点击批准授权。',
@@ -635,6 +662,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
           const questionDetail = readPendingClarificationSummary(event.id, normalizedSessionId)
           listener({
             callId,
+            ...(requestId && { requestId }),
             kind: 'question',
             status: 'waiting_question',
             summary: questionDetail
@@ -649,7 +677,9 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
           const completed = event.kind === 'completed'
           const result = readVoiceResult(normalizedSessionId,
             completed ? VOICE_COMPLETION_BRIEF_MAX_CHARS : VOICE_FAILURE_BRIEF_MAX_CHARS, event)
-          if (!result.callId || !callId || callId === result.callId) terminalReportedForCurrentRun = true
+          if ((!result.callId || !callId || callId === result.callId) && (!requestId || requestId === event.id)) {
+            terminalReportedForCurrentRun = true
+          }
           listener({
             ...result,
             callId: result.callId ?? callId,
@@ -657,7 +687,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
             requestId: event.id,
             status: completed ? 'completed' : 'failed',
             summary: result.summary || (completed ? '当前会话中的任务已经执行完成。' : '当前会话中的任务未能完成，请提醒用户查看聊天界面中的详细原因。'),
-            triggerVoiceResponse: true,
+            triggerVoiceResponse: !(completed && 'silent' in result && result.silent),
           })
         }
       })

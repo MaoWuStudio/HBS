@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isSpeechChannel, speechVoices } from '@shared/providers/capabilities/speech'
+import { isRealtimeChannel } from '@shared/providers/capabilities/realtimeVoice'
 import type { HbsAssistantConversationModels, HbsAssistantHubSnapshot, HbsAssistantProfile } from '@hongbaoshu/frontend-api/plugin'
 import { resolveAuxiliaryPlan, resolveConversationChoice, setConversationChoice,
   type AuxiliaryChoice, type AuxiliaryTarget, type ConversationTask } from '@shared/providers/auxiliaryRouting'
@@ -97,9 +99,13 @@ export function secretaryVoices() {
   if (!voice) return []
   const options = new Map<string, string>()
   for (const channel of Object.values(voice.channels)) {
-    if (channel.channelId === 'meta_muse') continue
+    if (channel.channelId === 'meta_muse' || isRealtimeChannel(channel.channelId)) continue
     if (!channel.configured || (!channel.supportsLiveVoice && !channel.supportsTextToSpeech)) continue
     const family = channel.channelId === 'google-vertex' ? 'google' : channel.channelId
+    if (isSpeechChannel(family)) {
+      for (const item of speechVoices[family]) options.set(secretaryVoiceChoice(family, item.id), item.label + ' · ' + family)
+      continue
+    }
     const voices = family === 'google' ? GOOGLE_TTS_VOICES : family === 'deepseek' ? DEEPSEEK_TTS_VOICES : OPENAI_TTS_VOICES
     for (const item of voices) options.set(secretaryVoiceChoice(family, item.id), item.label + ' · ' + family)
     const custom = family === 'google' ? [voice.live?.googleVoice, voice.textToSpeech.googleVoice]

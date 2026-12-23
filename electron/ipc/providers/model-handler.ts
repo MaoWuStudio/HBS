@@ -14,7 +14,8 @@ import path from 'node:path'
 import { GOOGLE_VERTEX_PROVIDER_ID } from '@shared/providers/googleVertex'
 import { parseProviderModelCatalogRequest, PROVIDER_MODEL_CATALOG_CHANNELS, resolveProviderModelCatalogSelectionMode } from '@shared/providers/providerModelCatalog'
 import { ModelFetcher, type ModelEntry } from '../../services/providers/catalog/model-fetcher'
-import { loadConfig } from '../../services/config/config-store'
+import { loadConfig, saveConfigOrThrow } from '../../services/config/config-store'
+import { supplementCatalog } from '../../services/providers/catalog/catalog-recommendation-upgrade'
 import { resolveAppStorageBaseDir } from '../../services/persistence/app-storage-paths'
 import { replaceMainContextCapabilitySnapshot } from '../../services/providers/capabilities/main-context-capability-registry'
 import { ProviderModelCatalogService, installProviderModelCatalogService } from '../../services/providers/catalog/provider-model-catalog'
@@ -68,6 +69,24 @@ export function registerModelHandlers(
     storage: new FileProviderModelCatalogStorage(path.join(resolveAppStorageBaseDir(), '.config', 'provider-model-catalog')),
     onChanged: (snapshot) => {
       if (discoveryController.signal.aborted) return
+      if (snapshot.direct && snapshot.status === 'ready') {
+        // Credentials or selections may have changed while the discovery was in flight.
+        const provider = snapshot.provider
+        try {
+          const config = loadConfig()
+          const settings = config.providers[provider]
+          if (settings && !settings.catalogRecommendationsApplied) {
+            const saved = catalog.executableSnapshot(provider, settings)
+            const next = saved.sourceCount && supplementCatalog(settings, saved)
+            if (next) {
+              saveConfigOrThrow({ ...config, providers: { ...config.providers, [provider]: next } }, { id: provider, persistApiKeys: false })
+              snapshot = catalog.snapshot(provider, buildProviderModelSources(provider, next))
+            }
+          }
+        } catch {
+          console.warn('[ModelCatalog] Could not supplement the saved model list.', provider)
+        }
+      }
       const window = windowGetter()
       if (window && !window.isDestroyed()) window.webContents.send(PROVIDER_MODEL_CATALOG_CHANNELS.changed, snapshot)
       notifyUpdated()
@@ -109,12 +128,22 @@ export function registerModelHandlers(
     if (request.cachedOnly) {
       return catalog.snapshot(request.provider, sources, resolveProviderModelCatalogSelectionMode(config.modelAllowlist, config.modelAllowlistMode))
     }
-    return catalog.read(request.provider, sources, {
+    const snapshot = await catalog.read(request.provider, sources, {
       force: request.force, draft: request.draft !== undefined,
       modelAllowlistMode: resolveProviderModelCatalogSelectionMode(config.modelAllowlist, config.modelAllowlistMode),
       metadataRefresh: request.force && request.provider === GOOGLE_VERTEX_PROVIDER_ID
         ? refreshMaintained(true) : undefined,
     })
+    // A synchronous refresh can finish the one-time upgrade before read() returns.
+    // Its original sources still describe the previous list.
+    if (request.force && !request.draft && snapshot.direct && !config.catalogRecommendationsApplied) {
+      const saved = loadConfig().providers[request.provider]
+      if (saved?.catalogRecommendationsApplied) {
+        return catalog.snapshot(request.provider, buildProviderModelSources(request.provider, saved),
+          resolveProviderModelCatalogSelectionMode(saved.modelAllowlist, saved.modelAllowlistMode))
+      }
+    }
+    return snapshot
   })
 
   ipcMain.handle(PROVIDER_MODEL_CATALOG_CHANNELS.test, async (event, input: unknown) => {

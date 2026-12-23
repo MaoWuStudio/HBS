@@ -86,6 +86,16 @@ export class LivePerceptionCoordinator {
   private watch: WatchLease | undefined
   private frame: LiveVideoFrame | undefined
   private grant: LiveVideoTarget | undefined
+  private guideKey?: string
+  guideDelivery?: (event: Extract<LiveVoiceEventDto, {type: 'guide_patch'}>) => void
+
+  guideSource(session: string, windowId: string) {
+    const frame = this.latest(session)
+    if (!this.call || !this.grant || !frame || !windowId
+      || (frame.sourceKind !== 'window' && frame.sourceKind !== 'screen')
+      || targetId(frame) !== windowId) return
+    return { grant: this.grant, callId: this.call.callId, key: this.guideKey, width: frame.width, height: frame.height }
+  }
   private desktop: LiveIslandSnapshot['desktopControl'] = null
   private expanded = false
   private tabAudio = false
@@ -99,7 +109,7 @@ export class LivePerceptionCoordinator {
     const holder = this.desktopForCall(callId)
     return { epoch: this.microphoneEpoch, pausedSessionId: holder?.status === 'paused' ? holder.sessionId : null }
   }
-  private readonly attachedInputs = new Set<string>()
+  private readonly attachedInputs = new Map<string, Pick<LiveVideoFrame, 'width' | 'height' | 'mimeType' | 'windowId' | 'monitorId'>>()
   private progressEpoch = 0
   private compaction?: symbol
   private progressTimer?: ReturnType<typeof setTimeout>
@@ -110,10 +120,15 @@ export class LivePerceptionCoordinator {
   audioChanged?: (id: string, enabled: boolean, windowId?: string) => void
 
   markAttachedInput(session: string, id: string, frame: LiveVideoFrame) {
-    if (this.latest(session) === frame) this.attachedInputs.add(id)
+    if (this.latest(session) === frame) {
+      const { width, height, mimeType, windowId, monitorId } = frame
+      this.attachedInputs.set(id, { width, height, mimeType, ...(monitorId && { monitorId }), ...(windowId && { windowId }) })
+    }
   }
   attachedFrame(session: string, id: string, callId: string) {
-    return this.attachedInputs.has(id) ? this.latest(session, callId) : undefined
+    const attached = this.attachedInputs.get(id)
+    const current = this.latest(session, callId)
+    if (current && attached && current.width === attached.width && current.height === attached.height) return attached
   }
 
   setShareAudio(id: string, enabled: boolean, windowId?: string | null) {
@@ -138,6 +153,7 @@ export class LivePerceptionCoordinator {
   onRelease?: (owner: Owner) => void
   interruptDesktop?: (owner: Owner) => void
   yieldDesktop?: (sessionId: string) => void
+  stopScroll?: (sessionId: string) => boolean
   controlDesktop?: (sessionId: string, action: 'pause' | 'resume') => Promise<boolean>
 
   desktopForCall(callId: string) {
@@ -266,6 +282,8 @@ export class LivePerceptionCoordinator {
       ...(state.activeToolName === null && status === 'running' && !state.lastError && { betweenSteps: true }),
       ...(state.lastError && !state.activeToolName && status === 'running' && { failed: true }),
       ...(state.waitingForInput && { waitingForInput: true }),
+      ...(state.scrolling && { scrolling: true }),
+      ...(state.waitingForScene && { waitingForScene: true }),
       targetScope: targetScope ?? 'window', queuedControllers: queuedControllers ?? [] }
     if (this.call && this.desktopForCall(this.call.callId) && !this.compaction) {
       const paused = status === 'paused' && previous?.status !== 'paused'
@@ -275,6 +293,9 @@ export class LivePerceptionCoordinator {
       const summary = paused ? '桌面已暂停，用户正在接管。'
         : resumed ? '桌面已恢复，等待核对当前画面。'
         : busy && !wasBusy ? '正在等待用户用完键鼠，当前动作尚未发送。'
+        : state.scrolling && (!previous?.scrolling || previous.activeStepTitle !== activeStepTitle)
+          ? '地爬正在处理持续滚动，以实际停止回执为准。'
+        : state.waitingForScene && !previous?.waitingForScene ? '正在等待画面或控件变化。'
         : wasBusy && !busy && status === 'running' ? '键鼠等待已结束，请以操作回执为准。' : ''
       if (summary) {
         clearTimeout(this.progressTimer)
@@ -333,6 +354,7 @@ export class LivePerceptionCoordinator {
     if (event.type === 'status') {
       if (event.status === 'ended' || event.endedAt !== undefined) return this.end(event.callId, true, event.status === 'ended')
       if (event.status === 'error') {
+        if (this.desktopForCall(event.callId)?.scrolling) this.interruptDesktop?.(this.call.owner)
         const settings = resolveErrorSettings(event.reasonCode)
         this.call = {
           ...this.call,
@@ -371,7 +393,7 @@ export class LivePerceptionCoordinator {
     if (normalHangup && this.call.status !== 'error') this.lastHangup = { sessionId: owner.sessionId, callId: id }
     this.call = null
     this.attachedInputs.clear()
-    this.frame = this.grant = undefined
+    this.frame = this.grant = this.guideKey = undefined
     if (release) {
       if (this.watch?.projection.owner.sessionId === owner.sessionId || this.watch?.projection.reusedCallId === id) this.stopWatch()
       this.onRelease?.(owner)
@@ -423,7 +445,7 @@ export class LivePerceptionCoordinator {
     const f = raw.frame
     if (f === null) {
       this.attachedInputs.clear()
-      this.grant = undefined
+      this.grant = this.guideKey = undefined
       if (!this.frame) return true
       if (this.watch?.projection.reusedCallId === this.call.callId) this.stopWatch('closed', '共享已关闭')
       this.frame = undefined
@@ -435,6 +457,8 @@ export class LivePerceptionCoordinator {
         || (f.mimeType !== 'image/jpeg' && f.mimeType !== 'image/png')
         || !f.data.startsWith(f.mimeType === 'image/png' ? 'iVBORw0KGgo' : '/9j/')) return false
       const same = this.frame && targetId(this.frame) === targetId(source) && this.frame.sourceKind === source.sourceKind
+      if (same && this.guideKey && raw.guideKey !== this.guideKey) return false
+      if (!same) this.guideKey = typeof raw.guideKey === 'string' ? raw.guideKey : undefined
       if (same && this.frame && this.frame.capturedAt > f.capturedAt) return false
       this.frame = { ...source, width: f.width, height: f.height, capturedAt: f.capturedAt, data: f.data, mimeType: f.mimeType }
       if (same) return true
@@ -442,13 +466,15 @@ export class LivePerceptionCoordinator {
     this.call = {
       ...this.call,
       videoActive: !!this.frame,
-      shareAudioEnabled: !!this.frame && this.frame.sourceKind !== 'camera'
-        && (this.frame.sourceKind !== 'tab' || raw.tabAudioAvailable === true),
+      // Granting a new picture never grants audio. Same-source frames return
+      // above, preserving the user's explicit choice only for this share.
+      shareAudioEnabled: false,
       shareAudioWindowId: undefined,
       videoSourceKind: this.frame?.sourceKind ?? null,
       videoTitle: this.frame?.title,
     }
-    if (this.call.shareAudioEnabled) this.microphoneEpoch = Symbol()
+    // Even with shared sound disabled, a new video source retires prior speech permissions.
+    this.microphoneEpoch = Symbol()
     this.tabAudio = this.frame?.sourceKind === 'tab' && raw.tabAudioAvailable === true
     this.audioChanged?.(this.call.callId, this.call.shareAudioEnabled)
     this.interruptDesktop?.(this.call.owner)

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isSpeechChannel, speechPreset, speechServices } from '@shared/providers/capabilities/speech'
+import { isRealtimeChannel, supportsRealtimeEndpoint } from '@shared/providers/capabilities/realtimeVoice'
 import { resolveModel3dRoute } from '../tools/model3d-generation/model3d-routing'
 import { normalizeModel3dExecution, supportsLiveModelForChannel } from '@shared/contracts/modalityRouting'
 import {
   DEFAULT_DEEPSEEK_STT_MODEL, DEFAULT_DEEPSEEK_TTS_MODEL, DEFAULT_GOOGLE_STT_MODEL, DEFAULT_GOOGLE_TTS_MODEL,
-  DEFAULT_OPENAI_STT_MODEL, DEFAULT_OPENAI_TTS_MODEL, resolveSpeechToTextExecutionPreference,
+  DEFAULT_OPENAI_STT_MODEL, DEFAULT_OPENAI_TTS_MODEL, resolveSpeechToTextExecutionPreference, resolveTextToSpeechExecutionPreference,
 } from '@shared/contracts/voiceRouting'
 import { capabilityPlan, type AuxiliaryTarget, type CapabilityScope, type AuxiliarySnapshot } from '@shared/providers/auxiliaryRouting'
 import { storedAuxiliarySettings } from '../config/stored-capability-routes'
@@ -29,7 +31,7 @@ const modalities = {
 export function voiceDestination(config: AppConfig, kind: 'tts' | 'stt', target?: AuxiliaryTarget, activeApiProvider?: string): Destination {
   const tts = kind === 'tts'
   const setting = tts ? config.voiceSettings?.textToSpeech : config.voiceSettings?.speechToText
-  const execution = resolveSpeechToTextExecutionPreference(setting?.execution, 'auto')
+  const execution = tts ? resolveTextToSpeechExecutionPreference(setting?.execution) : resolveSpeechToTextExecutionPreference(setting?.execution)
   if (execution === 'off') return { reason: 'disabled' }
   const preferred = execution === 'auto' ? undefined : setting?.channelId
   const candidates = target ? [target.provider] : buildOrderedVoiceChannelCandidates({ execution, preferredChannelId: preferred, activeApiProvider })
@@ -39,15 +41,17 @@ export function voiceDestination(config: AppConfig, kind: 'tts' | 'stt', target?
     const plugin = provider.startsWith('plugin:')
     if (!plugin && !inspectConfiguredVoiceChannel(provider, config)?.endpoint[tts ? 'supportsTextToSpeech' : 'supportsSpeechToText']) continue
     const google = provider === 'google' || provider === 'google-vertex'
-    const preset = provider === 'deepseek' ? tts ? DEFAULT_DEEPSEEK_TTS_MODEL : DEFAULT_DEEPSEEK_STT_MODEL
+    const preset = isSpeechChannel(provider) ? speechPreset(provider, kind, auto ? undefined : config.voiceSettings?.textToSpeech)!
+      : provider === 'deepseek' ? tts ? DEFAULT_DEEPSEEK_TTS_MODEL : DEFAULT_DEEPSEEK_STT_MODEL
       : google ? tts ? DEFAULT_GOOGLE_TTS_MODEL : DEFAULT_GOOGLE_STT_MODEL
         : tts ? DEFAULT_OPENAI_TTS_MODEL : DEFAULT_OPENAI_STT_MODEL
     const settings = config.providers[provider]
     const admission = settings && providerAdmission(provider, settings)
     const model = target?.modelId ?? (plugin ? setting?.openaiModel : auto ? admission?.resolve(kind, preset) ?? preset
-      : provider === 'deepseek' ? preset : (google ? setting?.googleModel : setting?.openaiModel) ?? preset)
+      : provider === 'deepseek' || isSpeechChannel(provider) ? preset : (google ? setting?.googleModel : setting?.openaiModel) ?? preset)
     const policy = admission?.decide(model ?? '', kind)
     const reason = plugin ? pluginModalityIssue(kind, provider, model, tts ? [] : ['media'])
+      : isSpeechChannel(provider) && !speechServices[provider].some(row => row.id === model && row.kind === kind) ? 'missing_model'
       : provider === 'deepseek' && model !== preset ? 'missing_model'
         : policy?.reason ?? (auto && !policy?.automatic ? 'manual_only' : undefined)
     if (!reason || !auto) return { provider, model, reason }
@@ -59,9 +63,13 @@ export function voiceDestination(config: AppConfig, kind: 'tts' | 'stt', target?
 export function modalityDestination(config: AppConfig, capability: string, target?: AuxiliaryTarget, types: string[] = []): Destination {
   if (capability === 'speech.live') {
     if (config.voiceSettings?.live?.execution === 'off') return { reason: 'disabled' }
-    if (!target || !['google', 'google-vertex', 'openai', 'meta_muse'].includes(target.provider)
-      || !supportsLiveModelForChannel(target.provider, target.modelId)
-      || !inspectConfiguredVoiceChannel(target.provider, config)?.endpoint.supportsLiveVoice) return { reason: 'missing_channel' }
+    if (!target || !supportsLiveModelForChannel(target.provider, target.modelId)
+      || !['google', 'google-vertex', 'openai', 'meta_muse'].includes(target.provider) && !isRealtimeChannel(target.provider)) {
+      return { reason: 'missing_channel' }
+    }
+    const endpoint = inspectConfiguredVoiceChannel(target.provider, config)?.endpoint
+    if (!endpoint?.supportsLiveVoice || isRealtimeChannel(target.provider)
+      && !supportsRealtimeEndpoint(target.provider, target.modelId, endpoint.baseUrl)) return { reason: 'missing_channel' }
     return { provider: target.provider, model: target.modelId }
   }
   if (capability === 'document.ocr') {
@@ -114,7 +122,7 @@ export function modalityRoute(config: AppConfig, input: CapabilityScope & { loca
 export function boundModalityConfig(config: AppConfig, capability: string, provider: string, model?: string): AppConfig {
   const providers = config.providers[provider] ? { [provider]: config.providers[provider] } : {}
   const execution = provider === 'google-vertex' ? 'google' : provider
-  const selected = { execution, channelId: provider, openaiModel: model, googleModel: model }
+  const selected = { execution, channelId: provider, openaiModel: model, googleModel: model, ...(provider === 'minimax' && { minimaxModel: model }) }
   if (capability.startsWith('image.')) return { ...config, providers, imageGenerationSettings: {
     ...config.imageGenerationSettings, execution, channelId: provider,
     ...(provider === 'meta_muse' ? { metaModel: model } : provider === 'google' ? { googleModel: model } : { openaiModel: model }),

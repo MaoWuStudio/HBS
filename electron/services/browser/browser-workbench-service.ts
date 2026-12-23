@@ -375,6 +375,7 @@ export class BrowserWorkbenchService {
   private readonly libraryListeners = new Set<() => void>()
   private browserExtensions: BrowserExtensions | null = null
   private readonly extensionPaints = new WeakMap<WebContents, Promise<void>>()
+  private readonly wakeLeases = new WeakMap<WebContents, { count: number; throttled: boolean }>()
   private readonly extensionListeners = new Set<() => void>()
 
   constructor(private readonly windowGetter: () => BrowserWindow | null, private readonly availability: BrowserWorkbenchAvailability = {}) {}
@@ -1545,7 +1546,7 @@ export class BrowserWorkbenchService {
       publicUrl: () => tab.state.url,
       documentRevision: () => tab.navigationEpoch,
       activity: (automation) => this.update(tab, { automation }),
-      keepAwake: () => { const before = contents.getBackgroundThrottling(); contents.setBackgroundThrottling(false); return () => { if (!contents.isDestroyed()) contents.setBackgroundThrottling(before) } },
+      keepAwake: () => this.keepAwake(contents),
       // Electron 42 can drop a press in a hidden frame widget. Keep the same
       // page in the capture host until input and its observation have settled.
       isInputSurfaceVisible: () => view.getVisible(),
@@ -3307,19 +3308,40 @@ export class BrowserWorkbenchService {
     return null
   }
 
+  // Automation and extension paints can overlap and finish in either order.
+  // Capture the policy once, even when the view moves to another window.
+  private keepAwake(contents: WebContents) {
+    let lease = this.wakeLeases.get(contents)
+    if (!lease) {
+      lease = { count: 0, throttled: contents.getBackgroundThrottling() }
+      if (lease.throttled) contents.setBackgroundThrottling(false)
+      this.wakeLeases.set(contents, lease)
+    }
+    lease.count++
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      lease.count--
+      if (lease.count > 0) return
+      this.wakeLeases.delete(contents)
+      if (lease.throttled && !contents.isDestroyed()) contents.setBackgroundThrottling(true)
+    }
+  }
+
   private waitForExtensionPaint(tab: BrowserTab, contents: WebContents) {
     const pending = this.extensionPaints.get(contents)
     if (pending) return pending
     // An active WebContentsView may not have submitted a compositor frame
     // yet. Window occlusion can suspend animation frames even on the selected
     // tab. Share one paint request and restore its previous policy on exit.
-    const throttled = contents.getBackgroundThrottling()
-    if (throttled) contents.setBackgroundThrottling(false)
-    const paint = this.executeMainIsolatedWorld(tab, contents,
-      'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))')
+    const release = this.keepAwake(contents)
+    const paint = Promise.resolve()
+      .then(() => this.executeMainIsolatedWorld(tab, contents,
+        'new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))'))
       .then(() => {}).finally(() => {
         this.extensionPaints.delete(contents)
-        if (throttled && !contents.isDestroyed()) contents.setBackgroundThrottling(true)
+        release()
       })
     this.extensionPaints.set(contents, paint)
     return paint

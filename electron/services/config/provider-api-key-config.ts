@@ -86,6 +86,8 @@ export interface ApiProviderConfig extends ProviderPromptCacheSettings {
   keyRotationMode?: ApiKeyRotationMode
   modelPolicy?: ProviderModelPolicy
   modelPolicyUnavailable?: true
+  /** Host-only marker. Never re-add recommendations after a subsequent manual edit. */
+  catalogRecommendationsApplied?: true
   openaiChatPromptCacheTtlUnavailable?: true
   modelAllowlist?: string[]
   modelAllowlistMode?: 'implicit' | 'explicit'

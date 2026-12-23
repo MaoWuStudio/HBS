@@ -20,6 +20,8 @@ import { providerToolCallIdentityKey } from '@shared/providers/providerToolCallR
 import { readToolCallApprovalReview } from '@shared/runtime/readback/toolCallDisplay'
 import { readTurnApprovalReviews, reportApprovalReview, reportApprovalReviewCircuit, withApprovalReviewDisplay } from '../../tools/permissions/approval-review-display'
 import { projectHbsHostToolOutcomeToHarnessToolResult } from './hbs-harness-tool-resolver'
+import * as journal from '../runtime-events/diagnostic-journal'
+import { diagnosticKey, projectDiagnostic } from '../runtime-events/diagnostic-events'
 import { projectHarnessTranscriptToHbsDbMessages } from '../../persistence/database/hbs-harness-message-codec'
 import { projectHarnessCoreMessagesForRenderer } from '../../persistence/database/harness-core-message-renderer-projection'
 import { RUNTIME_PROMPT_RESIZED_IMAGE_TOKEN_ESTIMATE } from '@shared/runtime/context/runtimePromptImage'
@@ -917,6 +919,36 @@ describe('HBS raw HarnessModel boundary adapter', () => {
       source: { type: 'url', url: 'https://images.example.test/photo.png' },
     }])
     expect(imageAllowance('openai-codex', 'gpt-6.3-astra', unresolved)).toBe(36_000 + 3_000)
+  })
+
+  it('reports missing dimensions only for size-sensitive estimates, once per planner without reading lazy bytes', () => {
+    const log = vi.spyOn(journal, 'recordDiagnostic').mockImplementation(() => {})
+    try {
+      const estimator = createHbsHarnessCorePlanningInputTokenEstimator({
+        provider: 'openai', model: 'gpt-6.3-astra', sessionId: 'private-session',
+      })
+      const input = (content: HarnessInputTokenEstimation['messages'][number]['content']): HarnessInputTokenEstimation => ({
+        messages: [{ role: 'user', content }], context: [], tools: [],
+        accounting: { approximateCharactersPerToken: 4, messageOverheadTokens: 4, imageTokenEstimate: 10_000 },
+      })
+      const image = { type: 'image', detail: 'original', name: 'private-file',
+        source: { type: 'url', url: 'https://private.invalid/image' } } as const
+      const lazy = { ...image, source: { type: 'base64', mediaType: 'image/png',
+        get data(): string { throw new Error('unexpected hydration') } } } as const
+      const baseline = estimator.estimateInputTokens(input([]))
+      expect(estimator.estimateInputTokens(input([{ ...lazy, width: 1600, height: 896 }])) - baseline).toBe(1680)
+      estimator.estimateInputTokens(input([{ ...image, source: { type: 'base64', mediaType: 'image/png', data: ONE_PIXEL_PNG_BASE64 } }]))
+      createHbsHarnessCorePlanningInputTokenEstimator({ provider: 'google', model: 'gemini-4-neon', sessionId: 's' })
+        .estimateInputTokens(input([image]))
+      expect(log).not.toHaveBeenCalled()
+      for (let pass = 0; pass < 2; pass++) expect(estimator.estimateInputTokens(input([image, lazy])) - baseline).toBe(72_000)
+      expect(log).toHaveBeenCalledTimes(1)
+      expect(projectDiagnostic({ ...log.mock.calls[0]![0], time: 1 })).toMatchObject({
+        kind: 'image_estimate_fallback', session: diagnosticKey('private-session'),
+        missingImageDimensions: 2, estimatedImageTokens: 72_000,
+      })
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private')
+    } finally { log.mockRestore() }
   })
 
   it('does not count Base64 payload length as planning text', () => {

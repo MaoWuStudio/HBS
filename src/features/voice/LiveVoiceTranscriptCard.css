@@ -141,6 +141,35 @@
   rotate: 180deg;
 }
 
+.hbs-voice-transcript-card__route {
+  margin: -2px 14px 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hbs-voice-transcript-card__model-switch {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 5px 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.hbs-voice-transcript-card__model-switch::before,
+.hbs-voice-transcript-card__model-switch::after {
+  content: "";
+  flex: 1 0 12px;
+  border-block-start: 1px solid var(--border-subtle);
+}
+
 .hbs-voice-transcript-card__summary {
   margin: -2px 14px 10px;
   font-size: 12.5px;

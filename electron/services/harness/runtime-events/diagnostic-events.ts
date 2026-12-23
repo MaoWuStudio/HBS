@@ -7,7 +7,7 @@ const kinds = [
   'boot', 'startup_failed', 'renderer', 'chat_error', 'turn_started', 'model_started', 'steering', 'response_receipt', 'response_disconnect',
   'first_output', 'provider_timing', 'desktop_timing', 'retry_scheduled', 'usage', 'context_compacted', 'tool_call', 'tool_result', 'skill_resolved',
   'turn_completed', 'turn_failed', 'turn_incomplete', 'turn_cancelled', 'records_lost',
-  'voice_delegation',
+  'voice_delegation', 'image_estimate_fallback',
 ] as const
 const codes = new Set([
   'process_start', 'app_ready', 'storage_root', 'secret_store_init', 'db_init', 'db_legacy_archived_retrying',
@@ -107,6 +107,7 @@ export function projectDiagnostic(value: unknown) {
     firstChunkMs: count(v.firstChunkMs), streamMs: count(v.streamMs),
     imagePrepareMs: count(v.imagePrepareMs), imageResolveMs: count(v.imageResolveMs), imageToSendMs: count(v.imageToSendMs),
     filePreparationMs: count(v.filePreparationMs), inlineImages: count(v.inlineImages), fileImages: count(v.fileImages),
+    missingImageDimensions: count(v.missingImageDimensions), estimatedImageTokens: count(v.estimatedImageTokens),
     closeCode: count(v.closeCode), steerBytes: count(v.steerBytes),
     steerState: oneOf(v.steerState, steeringStates),
     request: reference(v.request), connection: reference(v.connection), steerInput: reference(v.steerInput),
@@ -115,8 +116,8 @@ export function projectDiagnostic(value: unknown) {
     steerImages: count(v.steerImages), steerItems: count(v.steerItems),
     voiceDelegated: typeof v.voiceDelegated === 'boolean' ? v.voiceDelegated : undefined,
     voiceStage: oneOf(v.voiceStage, ['utterance', 'requested', 'invalid_arguments', 'accepted', 'rejected',
-      'interrupted', 'exception', 'result', 'cancel_requested', 'cancel_result'] as const),
-    voiceDelivery: oneOf(v.voiceDelivery, ['started', 'steered', 'queued', 'already_in_progress', 'hangup_requested', 'pause', 'resume'] as const),
+      'interrupted', 'exception', 'result', 'feedback_spoken', 'feedback_silent', 'stale_input', 'source_changed', 'cancel_requested', 'cancel_result'] as const),
+    voiceDelivery: oneOf(v.voiceDelivery, ['started', 'steered', 'queued', 'already_in_progress', 'hangup_requested', 'pause', 'resume', 'gesture'] as const),
     referenceChars: count(v.referenceChars),
     responseMode: oneOf(v.responseMode, ['full', 'delta', 'automatic'] as const),
     responseStatus: oneOf(v.responseStatus, ['completed', 'failed', 'incomplete'] as const),
@@ -133,6 +134,8 @@ export function projectDiagnostic(value: unknown) {
     input_dwell_ms: count(v.input_dwell_ms), post_settle_ms: count(v.post_settle_ms),
     capture_readback_ms: count(v.capture_readback_ms), resize_encode_ms: count(v.resize_encode_ms),
     host_ipc_and_persist_ms: count(v.host_ipc_and_persist_ms),
+    guide_present_ms: count(v.guide_present_ms), first_argument_ms: count(v.first_argument_ms),
+    annotationCount: count(v.annotationCount),
     durationMs: count(v.durationMs), delayMs: count(v.delayMs), inputTokens: count(v.inputTokens),
     outputTokens: count(v.outputTokens), lost: count(v.lost),
   }

@@ -253,13 +253,29 @@ describe('ProviderChannelManager — protocols and model catalog', () => {
       h.mocks.read.mockResolvedValue(h.catalog(['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-sonnet-4-6'], 100, true))
       await h.render({ fresh: true, initialTab: 'catalog' })
       await h.click('刷新模型')
-      expect(h.container.textContent).toContain('最新常用模型')
+      expect(h.container.textContent).toContain('推荐名单')
       expect(h.container.querySelector('.prototype-api-models__summary')?.textContent).toContain('2 / 3')
       await h.click('保存')
       const saved = h.mocks.save.mock.lastCall?.[0]
-      expect(saved).toMatchObject({ provider: 'anthropic', modelPolicy: { selection: { preset: 'current' } } })
+      expect(saved).toMatchObject({ provider: 'anthropic', modelPolicy: { selection: { preset: 'recommended' } } })
       expect(saved).not.toHaveProperty('modelAllowlist')
       expect(saved).not.toHaveProperty('initializeChatDefaults')
+    })
+
+    it('restores recommended models only after preview and leaves non-recommended models searchable', async () => {
+      h.provider = 'anthropic'
+      h.config = { ...h.config, baseUrl: 'https://api.anthropic.com', modelAllowlist: ['claude-sonnet-4-6'], modelAllowlistMode: 'explicit' }
+      h.mocks.read.mockResolvedValue(h.catalog(['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-sonnet-4-6']))
+      await h.render({ initialTab: 'catalog' })
+      await h.click('恢复推荐名单')
+      expect(h.container.querySelector('.hbs-model-rules__models')?.textContent).toContain('claude-opus-5-6加入')
+      expect(h.mocks.save).not.toHaveBeenCalled()
+      await h.click('应用到草稿')
+      await h.click('保存')
+      expect(h.mocks.save.mock.lastCall?.[0]).toMatchObject({ modelAllowlistMode: 'implicit', modelPolicy: { selection: { preset: 'recommended' } } })
+      const search = h.container.querySelector<HTMLInputElement>('.prototype-api-models__search input')!
+      await h.input(search.getAttribute('aria-label')!, 'claude-sonnet-4-6')
+      expect(h.container.textContent).toContain('claude-sonnet-4-6')
     })
 
     it('saves an explicitly empty model selection without re-enabling on catalog refresh', async () => {

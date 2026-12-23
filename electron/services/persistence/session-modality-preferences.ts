@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { AgentProfile } from '@shared/agents/agentProfiles'
 import { resolveSessionAgentProfile } from '@shared/agents/agentAssetAssembly'
+import { sessionModalityChannel } from '@shared/runtime/sessionExecutionRoute'
 import { sessionVoiceRoute, voiceRouteExecution } from '@shared/contracts/sessionVoiceRoutes'
 import type { AppConfig } from '../config/config-store'
 import type { PersistedVoiceSettings } from '../config/modality-settings'
+
+export function sessionVoiceProvider(metadata: Readonly<Record<string, unknown>> | null, config: AppConfig, active?: unknown) {
+  const profile = resolveSessionAgentProfile(metadata, config.agentProfiles ?? [])
+  return sessionModalityChannel(metadata, typeof active === 'string' ? active : undefined, profile?.apiProvider)
+}
 
 /** Resolve on the request copy. Never write a chat's destination to account-wide preferences. */
 export function scopedVoiceConfig<T extends Pick<AppConfig, 'voiceSettings'>>(config: T, metadata: Readonly<Record<string, unknown>> | null | undefined): T {
@@ -15,8 +21,12 @@ export function scopedVoiceConfig<T extends Pick<AppConfig, 'voiceSettings'>>(co
     const settings: NonNullable<PersistedVoiceSettings[typeof key]> = { ...voice[key], execution: voiceRouteExecution(metadata, slot) }
     if (typeof route === 'object') {
       settings.channelId = route.channelId
-      if (settings.execution === 'google') settings.googleModel = route.model
-      else settings.openaiModel = route.model
+      if (slot === 'tts' && settings.execution === 'minimax') settings.minimaxModel = route.model
+      else if (settings.execution === 'xiaomi_mimo') { /* MiMo has one fixed model per operation. */ }
+      else if (slot === 'live' && settings.execution === 'doubao_voice') settings.doubaoVoiceModel = route.model
+      else if (slot === 'live' && settings.execution === 'qwen') settings.qwenModel = route.model
+      else if (settings.execution === 'google') settings.googleModel = route.model
+      else if (settings.execution !== 'xai') settings.openaiModel = route.model
     } else delete settings.channelId
     voice[key] = settings
   }

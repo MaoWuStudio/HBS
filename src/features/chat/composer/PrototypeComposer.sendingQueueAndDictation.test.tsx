@@ -645,6 +645,13 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
           useWorkbenchStore.setState({ selectedModel: 'native::model-a' })
         })
         expect(h.container.querySelector('[aria-label="实时语音通话"]')).toBeTruthy()
+        mic.getModalitySettings.mockResolvedValue({ voice: {
+          ...settings(true, true).voice,
+          automaticByChannel: { 'channel-a': { stt: true, live: false }, openai: { stt: true, live: true } },
+        } })
+        await act(async () => hydrateVoicePersonalPreferencesFromHost(true))
+        expect(h.container.querySelector('[aria-label="语音输入"]')).toBeTruthy()
+        expect(h.container.querySelector('[aria-label="实时语音通话"]')).toBeNull()
         expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
       } finally { __resetVoicePersonalPreferencesForTests() }
     })

@@ -64,7 +64,7 @@ export function linuxDesktopTool(
   const parameters = structuredClone(definition.parameters)
   const properties = parameters.properties
   if (!record(properties)) throw new Error('computer_use_plugin_incomplete_toolset')
-  for (const key of ['annotations', 'region', 'label', 'style', 'ttl_ms']) if (definition.name === 'act') delete properties[key]
+  for (const key of ['annotations', 'region', 'label', 'style', 'ttl_ms', 'font_size', 'background', 'color', 'edit', 'annotation_frame', 'finish_annotation']) if (definition.name === 'act') delete properties[key]
   const x11 = session === 'x11'
   const sharing = !x11 && features.sources.length > 0
   const pointer = (x11 || sharing) && features.pointer
@@ -87,6 +87,7 @@ export function linuxDesktopTool(
     properties.app = { type: 'string', description: 'Installed desktop ID, e.g. org.gnome.TextEditor.desktop. No command line or arguments.' }
     delete properties.args
   } else if (definition.name === 'observe') {
+    delete properties.inspect
     description = 'Observe AT-SPI controls in one Linux window. Use @snapshot_id:seq refs. Use mode diff with since_snapshot_id to see changes.'
     properties.mode = { type: 'string', enum: ['full', 'skeleton', 'diff'], description: 'Default full. Skeleton omits unnamed layout containers.' }
     properties.query = { type: 'string', description: 'Match a control name, role, value or automation_id.' }
@@ -140,6 +141,10 @@ export function linuxDesktopTool(
     }
     properties.auto_observe = { type: 'string', enum: ['full', 'skeleton', 'diff', 'none'], description: 'Post-action AT-SPI controls (default full). For portal images call observe separately.' }
     if (!x11) delete properties.post_visual_region
+    if (!pointer || !x11) {
+      delete properties.scroll_mode
+      delete properties.scroll_speed
+    }
     delete properties.keep_foreground
     delete properties.post_observe_ref
   }

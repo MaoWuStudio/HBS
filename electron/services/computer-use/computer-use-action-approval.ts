@@ -273,7 +273,7 @@ export async function approveComputerUseAction(
   if (!portalTarget && isHbsFullAccessTurn(options.permissionState)) return
 
   const explicitReadApproval = (evidence.kind === 'observation'
-    || (evidence.toolName === 'act' && request.args?.post_visual_region != null))
+    || (evidence.toolName === 'act' && (request.args?.post_visual_region != null || request.args?.scroll_mode != null)))
     && options.permissionState.approvalSettings?.autoApproveReads === false
   if (!portalTarget && !computerUseActionNeedsReview(evidence) && !explicitReadApproval) return
 

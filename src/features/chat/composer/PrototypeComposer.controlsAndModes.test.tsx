@@ -230,12 +230,26 @@ describe('PrototypeComposer — model selector, modes, permissions, and channel 
       expect(route('voice').dataset.hbsTooltip).toContain('自动（gpt-realtime-2.1-mini）')
       expect(route('image').textContent).toContain('自动（gpt-image-2）')
       expect(route('video').textContent).toContain('自动（暂无可用模型）')
+      expect(route('auxiliary').querySelector('.hbs-route-label')?.textContent).toBe('输入与预测')
       expect(route('auxiliary').textContent).toContain('自动（model-a）')
       await act(async () => route('voice').click())
       const triggers = [...document.querySelectorAll<HTMLButtonElement>('.hbs-route-picker')]
       expect(triggers.map(b => b.textContent)).toEqual(['自动跟随会话渠道 · Google Vertex AI', '自动跟随会话渠道 · OpenAI', '自动跟随会话渠道 · OpenAI'])
       expect(triggers[0].dataset.hbsTooltip).toBe('自动（gemini-transcribe-1）')
       expect(triggers[2].dataset.hbsTooltip).toBe('自动（gpt-realtime-2.1-mini）')
+      const help = [...document.querySelectorAll<HTMLButtonElement>('.hbs-voice-help')]
+      expect(help.map(button => button.getAttribute('aria-label'))).toEqual(['关于识别模型', '关于通话模型', '关于朗读模型'])
+      for (const [index, text] of ['麦克风', '转写模型', '朗读按钮'].entries()) {
+        const button = help[index]!
+        const tooltip = button.dataset.hbsTooltip
+        expect(tooltip).toContain(text)
+        expect(button.getAttribute('aria-description')).toBe(tooltip)
+        await act(async () => button.click())
+        expect(document.querySelectorAll('.hbs-voice-description')).toHaveLength(1)
+        expect(document.querySelector('.hbs-voice-description')?.textContent).toBe(tooltip)
+      }
+      await act(async () => help[2]!.click())
+      expect(document.querySelector('.hbs-voice-description')).toBeNull()
       expect(document.querySelector('.hbs-route-fields')?.textContent).not.toContain('沿用默认')
       expect(row.textContent).toBe('能力路由')
       expect(window.workbench.patchSessionState).not.toHaveBeenCalled()
@@ -245,6 +259,7 @@ describe('PrototypeComposer — model selector, modes, permissions, and channel 
     it('discards a previous preview and distinguishes unavailable routes from a failed lookup', async () => {
       const late = deferred<{ image: { channelId: string; model: string } }>()
       const preview = vi.fn().mockReturnValueOnce(late.promise).mockResolvedValueOnce({ image: { channelId: 'openai', model: 'new-image' }, video: null })
+        .mockResolvedValueOnce({ unavailable: { live: { reason: 'not_enabled', preset: 'gemini-live-1' }, video: { reason: 'unsupported' } } })
       Object.assign(window.workbench, {
         getModalitySettings: async () => ({ imageGeneration: { execution: 'auto' } }),
         loadAgentProfiles: async () => [], getSessionMetadata: async () => null,
@@ -261,6 +276,35 @@ describe('PrototypeComposer — model selector, modes, permissions, and channel 
       expect(document.querySelector('[data-route="image"]')?.textContent).toContain('自动（new-image）')
       expect(document.querySelector('[data-route="video"]')?.textContent).toContain('自动（暂无法预览）')
       expect(document.querySelector('[data-route="voice"]')?.textContent).toContain('自动（暂无可用模型）')
+      await toggle()
+      await toggle()
+      expect(document.querySelector('[data-route="voice"]')?.textContent).toContain('自动（模型未启用）')
+      expect(document.querySelector('[data-route="voice"]')?.getAttribute('data-hbs-tooltip')).toContain('gemini-live-1 · 未启用')
+      expect(document.querySelector('[data-route="video"]')?.textContent).toContain('当前渠道暂不支持此用途')
+    })
+
+    it.each([
+      ['google', 'gemini-live-1', 'Gemini Live'],
+      ['openai', 'gpt-live-1.2', '同一个通话模型'],
+      ['deepseek', '', '手动选择其他渠道'],
+    ])('explains the effective %s call without promising a Realtime switch', async (channelId, model, description) => {
+      Object.assign(window.workbench, {
+        getModalitySettings: async () => ({ imageGeneration: { execution: 'auto' }, voice: {
+          speechToText: { execution: 'auto' }, textToSpeech: { execution: 'auto' }, live: { execution: 'auto' }, channels: {},
+        } }),
+        loadAgentProfiles: async () => [], getSessionMetadata: async () => null,
+        previewAutomaticModalityModels: async () => model ? { live: { channelId, model } } : { unavailable: { live: { reason: 'unsupported' } } },
+        patchSessionState: vi.fn(),
+      })
+      await h.render()
+      await h.click('模型与推理设置')
+      await act(async () => document.querySelector<HTMLButtonElement>('.hbs-modelmenu-1[aria-expanded]')!.click())
+      await act(async () => { await vi.dynamicImportSettled() })
+      await act(async () => document.querySelector<HTMLButtonElement>('[data-route="voice"]')!.click())
+      const text = document.querySelector('[aria-label="关于通话模型"]')?.getAttribute('aria-description')
+      expect(text).toContain(description)
+      expect(text).not.toContain('OpenAI Realtime')
+      expect(window.workbench.patchSessionState).not.toHaveBeenCalled()
     })
 
     it('preserves a saved voice model when its catalog cannot load', async () => {
@@ -373,6 +417,7 @@ describe('PrototypeComposer — model selector, modes, permissions, and channel 
       expect(metadata.videoGenerationRoute).toBe('off')
       await press('完成')
       await select('[data-route="auxiliary"]')
+      expect(menu.querySelector('.hbs-capability-settings > header strong')?.textContent).toBe('输入与预测')
       for (const field of menu.querySelectorAll('select')) await act(async () => {
         field.value = JSON.stringify(['test', 'small'])
         field.dispatchEvent(new Event('change', { bubbles: true }))

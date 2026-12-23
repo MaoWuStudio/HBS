@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isSpeechChannel, speechEndpoint } from './capabilities/speech'
+import { isRealtimeChannel, realtimeEndpoint } from './capabilities/realtimeVoice'
 import { isOfficialMetaEndpoint } from './capabilities/meta'
 import { officialDualProtocolEndpoints } from './openaiProtocol'
 import { isChatCatalogModel, matchesModelRule, type ProviderModelPolicy } from './modelDirectory'
 import { isOfficialAnthropicMessagesBaseUrl, isOfficialGoogleGenerateContentBaseUrl, isOfficialGoogleVertexOpenApiBaseUrl,
   OFFICIAL_API_PROVIDER_PRESETS, resolveOfficialOpenAICodexEndpoint, resolveOfficialOpenAIEndpoint } from './providerDefaults'
 import { isRetiringModel, type ProviderCatalogModel } from './providerModelCatalog'
+import { recommendedTrack } from './catalogRecommendations'
 
 type Selection = NonNullable<ProviderModelPolicy['selection']>
 type Model = Pick<ProviderCatalogModel, 'id'> & Partial<ProviderCatalogModel>
@@ -17,6 +20,8 @@ const compactVariant = /-(?:mini|lite|nano)$/u
 
 export function primaryCatalog(provider: string, endpoint?: string | null, adapter?: string | null): boolean {
   if (adapter) return false
+  if (isSpeechChannel(provider)) return !!speechEndpoint(provider, endpoint ?? undefined)
+  if (isRealtimeChannel(provider) && realtimeEndpoint(provider, endpoint ?? undefined)) return true
   if (provider === 'meta_muse') return isOfficialMetaEndpoint(endpoint ?? undefined)
   if (provider === 'moonshotai') return !!officialDualProtocolEndpoints(provider, endpoint ?? undefined)
   if (provider === 'deepseek' && endpoint) return /^https:\/\/api\.deepseek\.com(?:\/v1)?\/?$/iu.test(endpoint)
@@ -97,7 +102,33 @@ export function referenceOnly(row: Model) {
 }
 
 function eligible(row: Model) {
-  return !referenceOnly(row) && !row.incompleteScope && row.availability !== 'removed' && row.lifecycle !== 'retired' && !row.ollamaCloud && !isRetiringModel(row)
+  return !referenceOnly(row) && selectable(row)
+}
+
+function selectable(row: Model) {
+  return !row.incompleteScope && row.availability !== 'removed' && row.lifecycle !== 'retired' && !row.ollamaCloud && !isRetiringModel(row)
+}
+
+function recommendedIds(provider: string, models: readonly Model[], excluded: ReadonlySet<string>) {
+  const winners = new Map<string, { id: string; product: Product; rolling: boolean; reference: boolean }>()
+  for (const row of models) {
+    if (!selectable(row)) continue
+    const reference = referenceOnly(row)
+    const match = recommendedTrack(provider, row, reference)
+    if (!match) continue
+    const product = catalogProduct(provider, row)
+    if (product.preview) continue
+    // Some products embed the generation in the name (Kimi K, MiniMax M).
+    if (!row.productLine && match.release) product.release = match.release
+    const previous = winners.get(match.track)
+    if (!previous || (Number(previous.rolling) - Number(match.rolling) || compare(product, previous.product)
+      || Number(reference) - Number(previous.reference) || previous.id.localeCompare(row.id)) < 0) {
+      winners.set(match.track, { id: row.id, product, rolling: match.rolling, reference })
+    }
+  }
+  // Decide the recommended release before applying individual opt-outs. Removing
+  // a recommendation must not immediately select its predecessor on refresh.
+  return new Set([...winners.values()].map(item => item.id).filter(id => !excluded.has(id)))
 }
 
 // Small product-line exceptions. Only suppress the previous lineup when its
@@ -161,7 +192,8 @@ export function projectCatalogSelection(provider: string, models: readonly Model
   const selection = policy.selection ?? { preset: 'current' }
   const excluded = new Set(selection.excluded)
   function generate(omitted: ReadonlySet<string>) {
-    const ids = direct && selection.preset === 'current' ? currentIds(provider, models, omitted) : new Set<string>()
+    const ids = !direct || selection.preset === 'rules' ? new Set<string>()
+      : selection.preset === 'recommended' ? recommendedIds(provider, models, omitted) : currentIds(provider, models, omitted)
     if (policy.autoInclude) for (const row of models) {
       if (!omitted.has(row.id) && eligible(row) && matchesModelRule(row, policy.autoInclude)) ids.add(row.id)
     }

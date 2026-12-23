@@ -629,6 +629,55 @@ describe('HBS Harness Core workspace MCP, catalog, and binding surface tools', (
       expect(catalog.description).toContain('live_watch')
     })
 
+    it('keeps legacy observation selectors executable but outside the model declaration', async () => {
+      const installed = vi.spyOn(computerUsePlugin, 'getComputerUseToolDefinition').mockImplementation((_name, view) => ({
+        name: 'observe', description: 'Observe a window', parameters: {
+          type: 'object', additionalProperties: false,
+          properties: { window_id: { type: 'string' }, inspect: { type: 'boolean' },
+            ...(view === 'validation' ? { since_snapshot_id: { type: 'string' }, force_vision: { type: 'boolean' } } : {}) },
+        },
+      }))
+      try {
+        const tool = await harness.resolveTool(harness.createBinding(['observe']).binding, 'observe')
+        expect(Object.keys(tool.inputSchema.properties ?? {})).toEqual(['window_id', 'inspect'])
+        expect(await tool.validate!({ window_id: 'sample', force_vision: true })).toMatchObject({ valid: true })
+        expect(await tool.validate!({ window_id: 'sample', since_snapshot_id: 123 })).toMatchObject({ valid: false })
+        expect(await tool.validate!({ window_id: 'sample', inspect: true })).toMatchObject({ valid: true })
+      } finally { installed.mockRestore() }
+    })
+
+    it('exposes the private guide receipt only for a fully delivered native drawing', async () => {
+      const { getComputerUseService } = await import('../../computer-use/computer-use-service')
+      const desktop = getComputerUseService()
+      const installed = vi.spyOn(computerUsePlugin, 'getComputerUseToolDefinition').mockImplementation(name => name === 'act'
+        ? JSON.parse(fs.readFileSync(path.resolve('plugins/computer-use/tools/act.json'), 'utf8')) : null)
+      const ready = vi.spyOn(computerUsePlugin, 'ensureComputerUsePlugin').mockResolvedValue(true)
+      const elevation = vi.spyOn(desktop, 'ensurePersistentElevationSynced').mockResolvedValue(undefined)
+      const cached = vi.spyOn(desktop, 'getCachedWindow').mockReturnValue({
+        windowId: 'hwnd:0x12', title: 'Canvas', exeName: 'paint.exe', className: null, elevated: false,
+      })
+      const execute = vi.spyOn(desktop, 'executeTool')
+      try {
+        const { binding } = harness.createBinding(['act'])
+        const act = await harness.resolveTool(binding, 'act')
+        for (const completed of [1, 2]) {
+          execute.mockResolvedValue({ ok: true, data: { status: 'ok', delivery: 'delivered_verified', completed_steps: completed, total_steps: 2 } })
+          const context = harness.toolExecutionContext({
+            action: 'annotate', window_id: 'hwnd:0x12', finish_annotation: true,
+            annotations: [{ style: 'text', point: [20, 10], label: 'Hi' }, { style: 'text', point: [20, 60], label: '😊' }],
+          }, { callId: 'guide-' + completed })
+          const result = await act.execute(context)
+          expect(await act.execute(context)).toBe(result)
+          expect(execute).toHaveBeenCalledTimes(completed)
+          expect(result.status).toBe('completed')
+          expect(result.metadata?.hbsGuidesDelivered).toBe(completed === 2 ? true : undefined)
+          expect(JSON.stringify(result.content)).not.toContain('hbsGuidesDelivered')
+        }
+      } finally {
+        for (const spy of [execute, cached, elevation, ready, installed]) spy.mockRestore()
+      }
+    })
+
     it('hides screenshot sizing even with an older plugin while accepting historical observe arguments', async () => {
       const installed = vi.spyOn(computerUsePlugin, 'getComputerUseToolDefinition').mockReturnValue({
         name: 'observe', description: 'Observe a window', parameters: {

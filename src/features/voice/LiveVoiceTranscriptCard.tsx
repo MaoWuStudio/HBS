@@ -63,8 +63,26 @@ function stripInlineFormatting(text: string): string {
     .trim()
 }
 
+function callModelChanges(turns: readonly LiveVoiceCallTurnEntry[]) {
+  const route: string[] = []
+  const switches = new Map<number, string>()
+  for (const turn of turns) {
+    // Older and user-only turns may have a saved provider · model · voice badge only.
+    const assistant = turn.assistantMessages[0]
+    const badge = readLiveVoiceCallTurnMetadata(
+      (turn.userMessage ?? assistant)?.meta?.[LIVE_VOICE_CALL_TURN_METADATA_KEY],
+    )?.channelBadge
+    const model = assistant?.modelId?.trim() || badge?.split(' · ')[1]?.trim()
+    if (!model || model === route.at(-1)) continue
+    if (route.length) switches.set(turn.turnIndex, model)
+    route.push(model)
+  }
+  return { route: route.join(' → '), switches }
+}
+
 function buildCallSummaryPreview(turns: readonly LiveVoiceCallTurnEntry[]): string {
-  const firstUser = turns.map((t) => stripInlineFormatting(t.userMessage?.content ?? '')).find(Boolean)
+  const firstUser = turns.map((t) => readLiveVoiceCallTurnMetadata(t.userMessage?.meta?.[LIVE_VOICE_CALL_TURN_METADATA_KEY])?.unverifiedInput
+    ? '' : stripInlineFormatting(t.userMessage?.content ?? '')).find(Boolean)
   const lastAssistant = [...turns]
     .reverse()
     .map((t) =>
@@ -1017,6 +1035,7 @@ export const LiveVoiceTranscriptCard = memo(function LiveVoiceTranscriptCard({
   }, [durationMsForHeader, startedTimeLabel, turns.length, uiText])
 
   const summaryPreview = useMemo(() => buildCallSummaryPreview(turns), [turns])
+  const { route, switches } = useMemo(() => callModelChanges(turns), [turns])
   const allowTtsFallback =
     !probingMeta
     && !hasRecordingAudio
@@ -1072,7 +1091,7 @@ export const LiveVoiceTranscriptCard = memo(function LiveVoiceTranscriptCard({
       <header className="hbs-voice-transcript-card__header">
         <div
           className="hbs-voice-transcript-card__identity"
-          title={channelBadge || undefined}
+          data-hbs-tooltip={switches.size ? route : channelBadge || undefined}
         >
           <span className="hbs-voice-transcript-card__badge-icon" aria-hidden="true">
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
@@ -1137,6 +1156,11 @@ export const LiveVoiceTranscriptCard = memo(function LiveVoiceTranscriptCard({
         </div>
       )}
 
+      {!expanded && switches.size > 0 && (
+        <p className="hbs-voice-transcript-card__route" data-hbs-tooltip={route}>
+          {uiText('通话模型')} · <bdi>{route}</bdi>
+        </p>
+      )}
       {!expanded && summaryPreview && (
         <p className="hbs-voice-transcript-card__summary">{summaryPreview}</p>
       )}
@@ -1187,12 +1211,11 @@ export const LiveVoiceTranscriptCard = memo(function LiveVoiceTranscriptCard({
       <div id={panelId} ref={panelRef}>
         <div ref={turnsScrollerRef} className="hbs-voice-transcript-card__turns">
           {turns.map((turn) => {
+            const switchedTo = switches.get(turn.turnIndex)
             const rawUserMsg = turn.userMessage
-            const isSyntheticUser = Boolean(
-              rawUserMsg
-              && readLiveVoiceCallTurnMetadata(rawUserMsg.meta?.[LIVE_VOICE_CALL_TURN_METADATA_KEY])
-                ?.syntheticUserPlaceholder,
-            )
+            const userMeta = readLiveVoiceCallTurnMetadata(rawUserMsg?.meta?.[LIVE_VOICE_CALL_TURN_METADATA_KEY])
+            const isSyntheticUser = Boolean(userMeta?.syntheticUserPlaceholder)
+            const userLabel = userMeta?.unverifiedInput ? uiText('待确认') : uiText('我')
             const userMsg = isSyntheticUser ? undefined : rawUserMsg
             const visibleAssistantMsgs = turn.assistantMessages.filter(
               (m) =>
@@ -1217,6 +1240,11 @@ export const LiveVoiceTranscriptCard = memo(function LiveVoiceTranscriptCard({
 
             return (
               <div key={`${callId}-turn-${turn.turnIndex}`} style={{ display: 'contents' }}>
+                {switchedTo && (
+                  <div className="hbs-voice-transcript-card__model-switch">
+                    {uiText('通话模型已切换到 {{model}}', { model: switchedTo })}
+                  </div>
+                )}
                 {isSyntheticUser && rawUserMsg && (
                   <span hidden data-message-id={rawUserMsg.id} />
                 )}
@@ -1237,12 +1265,12 @@ export const LiveVoiceTranscriptCard = memo(function LiveVoiceTranscriptCard({
                         : undefined
                     }
                   >
-                    <span className="hbs-voice-transcript-card__speaker">{uiText('我')}</span>
+                    <span className="hbs-voice-transcript-card__speaker">{userLabel}</span>
                     <p className="hbs-voice-transcript-card__text">{userMsg.content.trim()}</p>
                     {userSpan ? (
                       <UtteranceWaveformControl
                         sliceKey={userSliceKey}
-                        speakerLabel={uiText('我')}
+                        speakerLabel={userLabel}
                         turnIndex={turn.turnIndex}
                         span={userSpan}
                         playbackState={userVisual.state}

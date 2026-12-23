@@ -1624,7 +1624,7 @@ export const ZH_CN_PROTOTYPE_MESSAGES: Readonly<Record<string, string>> = {
   "prototype.modality.sttOffDesc": "已停用输入框语音听写与本地音视频转写工具",
   "prototype.modality.sttStreamingDesc": "边说边实时将识别文字流式写入输入框；网络中断时自动回退整段识别。",
   "prototype.modality.sttBatchDesc": "录音结束后整段高精识别（默认），断句与同音词准确度更稳。",
-  "prototype.modality.voiceRoutingInfo": "输入框麦克风听写、助手消息条朗读、实时语音通话（Live）与本地音视频转写工具（transcribe_media）共用此处的语音路由。选择自动跟随会话渠道时，若已配置 Google Vertex AI 凭证则优先走 Vertex AI 通道。",
+  "prototype.modality.voiceRoutingInfo": "自动跟随会话渠道时，听写、通话和朗读只使用当前渠道。缺少可用模型时，可手动选择其他渠道。Gemini API 通话默认使用 Gemini Live 1。",
   "prototype.modality.sttSectionTitle": "语音识别（STT）",
   "prototype.modality.aboutVoiceRouting": "关于语音路由",
   "prototype.modality.ttsModelLabel": "朗读模型",

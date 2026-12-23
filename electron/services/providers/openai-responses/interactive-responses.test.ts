@@ -412,6 +412,37 @@ describe('Responses async tools and native steering', () => {
     }
   })
 
+  it.each([false, true])('includes a steer received during request preparation in the next socket delta (subscription=%s)', async subscription => {
+    let samples = 0
+    const pending: HarnessSteeringInput[] = []
+    const { model, frames } = await setup((socket, event) => {
+      if (event.type !== 'response.create') return
+      const id = 'r' + ++samples
+      send(socket, 'response.created', { id })
+      send(socket, 'response.completed', response(id, samples === 1
+        ? [{ type: 'function_call', id: 'fc1', call_id: 'c1', name: 'lookup', arguments: '{}', status: 'completed' }]
+        : [message('answer', 'Done.')]))
+    }, subscription)
+    const core = createHarnessCore({ model, tools: [{ name: 'lookup', inputSchema: { type: 'object', properties: {} },
+      execute: () => ({ status: 'completed', content: [text('Result')] }) }] })
+    const events: HarnessEvent[] = []
+    for await (const event of core.runTurn({
+      sessionId: 'late-steer', message: [text('Read.')], subscribeSteering: () => () => {},
+      receiveSteering: () => pending.splice(0),
+      lifecycle: { beforeModelRequest: () => {
+        if (samples === 1) pending.push({ id: 'late', message: [text('New instruction')] })
+        return []
+      } },
+    })) events.push(event)
+    expect(events.at(-1)?.type).toBe('turn_completed')
+    expect(events.filter(event => event.type === 'input_accepted')).toHaveLength(1)
+    expect(frames.map(frame => frame.type)).toEqual(['response.create', 'response.create'])
+    expect(frames[1]).toMatchObject({ previous_response_id: 'r1', input: [
+      { type: 'function_call_output', call_id: 'c1' },
+      { role: 'user', content: [{ type: 'input_text', text: 'New instruction' }] },
+    ] })
+  })
+
   it('accepts subscription connection metadata without projecting it as model output', async () => {
     const { model } = await setup((socket) => {
       socket.send(JSON.stringify({ type: 'codex.rate_limits', plan_type: 'fixture', rate_limits: {} }))

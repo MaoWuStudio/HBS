@@ -10,12 +10,147 @@ import { describe, expect, it, vi } from 'vitest'
 import { type LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
 import { LivePerceptionCoordinator } from './live-perception-coordinator'
 import { LiveVoiceSessionManager } from './live-voice-session-service'
-import { traceVoiceTool } from './live-task-updates'
+import { LiveTaskHandoff, traceVoiceTool } from './live-task-updates'
+import { guideReceipt } from './voice-delegated-turn'
+import { screenOnlyReply, voiceDesktopIntent } from './live-call-intent'
+import { selectDesktopAction } from './live-desktop-actions'
 import * as journal from '../harness/runtime-events/diagnostic-journal'
 import { projectDiagnostic } from '../harness/runtime-events/diagnostic-events'
 
 describe('Live voice desktop handoff, sharing and progress', () => {
   installLiveVoiceCleanup()
+
+  it('only finishes a complete, single-purpose screen drawing', () => {
+    const call = { name: 'act', arguments: { action: 'annotate', annotations: [{ style: 'text', label: '🤗' }], finish_annotation: true } }
+    expect(screenOnlyReply('只用文字回答我')).toBe(true)
+    expect(screenOnlyReply('不要出声，请在屏幕上写字')).toBe(true)
+    expect(screenOnlyReply('不要只用文字，现在可以用语言回复我')).toBe(false)
+    expect(screenOnlyReply('只在屏幕上方画个心')).toBe(false)
+    expect(guideReceipt('请在屏幕上画三个爱心', call)).toContain('尚未复看')
+    for (const text of ['画完再检查', '请画一只猫然后告诉我', '点击按钮', '标注之后关闭', '画得好吗？']) {
+      expect(guideReceipt(text, call)).toBeUndefined()
+    }
+    expect(guideReceipt('画个圈', { ...call, arguments: { ...call.arguments, finish_annotation: false } })).toBeUndefined()
+    expect(guideReceipt('画个圈', { ...call, arguments: { ...call.arguments, action: 'click' } })).toBeUndefined()
+  })
+
+  it('routes only standalone microphone commands to a narrow set of window actions', () => {
+    const win = { window_id: 'hwnd:0x12', title: 'Page', pid: 17, exe_name: 'msedge.exe', foreground: true }
+    const list = { windows: [win] }
+    expect(voiceDesktopIntent('请慢慢往下滚，直到我说停。')).toMatchObject({ kind: 'scroll', mode: 'continuous', speed: 'slow' })
+    expect(voiceDesktopIntent('帮我滚动到底部')).toMatchObject({ kind: 'scroll', mode: 'to_edge', direction: 'down' })
+    expect(voiceDesktopIntent('麻烦你持续往下滑页面，慢一点')).toMatchObject({ mode: 'continuous', speed: 'slow' })
+    expect(voiceDesktopIntent('再快一点')).toEqual({ kind: 'control', action: 'faster' })
+    expect(voiceDesktopIntent('向上滚一点')).toMatchObject({ mode: 'once', direction: 'up' })
+    expect(voiceDesktopIntent('慢一点')).toEqual({ kind: 'control', action: 'slower' })
+    expect(voiceDesktopIntent('停，往回一点')).toEqual({ kind: 'control', action: 'step-back' })
+    expect(voiceDesktopIntent('等一下')).toEqual({ kind: 'control', action: 'pause' })
+    for (const phrase of ['你先把这些标注全部清除掉', '请清除标注', '把屏幕上的标注都清除', '清空所有标注', 'clear all annotations']) {
+      expect(voiceDesktopIntent(phrase)).toEqual({ kind: 'control', action: 'clear_annotations' })
+    }
+    expect(voiceDesktopIntent('放大刚才的字')).toEqual({ kind: 'guide', edit: { op: 'scale', target: 'last_text', scale: 2 } })
+    expect(voiceDesktopIntent('把刚才的文字改成红色')).toMatchObject({ edit: { op: 'recolor', color: '#ef4444' } })
+    expect(voiceDesktopIntent('请把上一个标注往左移一点')).toMatchObject({ edit: { op: 'move', delta: [-32, 0] } })
+    expect(voiceDesktopIntent('撤销上一步标注')).toMatchObject({ edit: { op: 'undo' } })
+    for (const phrase of ['你先把这些标注全部清除掉，好谢谢你啊。你现在可以用语言回复我', '不要放大刚才的字', '能放大刚才的字吗', '删除这个', '“删除上一个标注”', '先撤销标注再写字', '不要清除标注', '清除', '清除标注吗？', '清除标注再点击', '他说往下滚', '不要往下滚', '慢慢往下滚直到看到评论', '下一页然后提交', '往下滚吗？']) {
+      expect(voiceDesktopIntent(phrase)).toBeUndefined()
+    }
+    expect(selectDesktopAction({ kind: 'browser', key: 'Left' }, list)?.args).toMatchObject({ window_id: win.window_id, keys: ['Alt', 'Left'] })
+    expect(selectDesktopAction({ kind: 'focus', app: 'edge' }, list)?.tool).toBe('window_manage')
+    expect(selectDesktopAction({ kind: 'focus', app: 'edge' }, { windows: [win, win] })).toBeUndefined()
+    for (const override of [{ is_host_workbench: true }, { elevated: true }, { foreground: false }, { exe_name: 'notepad.exe' }]) {
+      expect(selectDesktopAction({ kind: 'browser', key: 'Left' }, { windows: [{ ...win, ...override }] })).toBeUndefined()
+    }
+  })
+
+  it('stops a running scroll from fresh microphone captions before a Live delegation and consumes its duplicate', async () => {
+    const { createIdleComputerUseStatusSnapshot } = await import('@shared/computer-use/computerUseState')
+    const live = new LivePerceptionCoordinator()
+    const manager = new LiveVoiceSessionManager(live)
+    const sessionId = 'quick-stop'
+    const delegateTask = vi.fn(), cancelTask = vi.fn()
+    const stop = live.stopScroll = vi.fn(() => true)
+    try {
+      const started = await manager.startSession({ sessionId }, {
+        configSnapshot: createOpenAiLiveConfig({ openaiModel: 'gpt-live-1.2' }), readSessionMetadata: () => ({}),
+        sessionAgentBridge: { delegateTask, cancelTask }, persistTurn: async () => true,
+        fetchImpl: async () => Response.json({ transport: { sdp: 'v=0\r\na' } }),
+      })
+      const callId = started.callId!
+      await manager.handleMedia({ callId, type: 'offer', sdp: 'v=0\r\nm=audio 9' })
+      const send = (event: unknown, elapsedMs = 2000, micIdleMs = 40) =>
+        manager.handleMedia({ callId, type: 'rtc', event, elapsedMs, micIdleMs })
+      await send({ type: 'session.started' })
+      live.setDesktop({ ...createIdleComputerUseStatusSnapshot(), scrolling: true, sessionId, rootSessionId: sessionId, status: 'running' })
+      const line = { type: 'session.input_transcript.delta', start_ms: 1000, end_ms: 1400, delta: '停止滚动' }
+      await send(line, 20000, 10000)
+      expect(stop).not.toHaveBeenCalled()
+      await send({ type: 'session.interrupted' })
+      await send({ ...line, start_ms: 1600, end_ms: 1800, delta: '别滑了。' })
+      expect(stop).toHaveBeenCalledWith(sessionId)
+      await send({ type: 'session.delegation.created', offset_ms: 1900, delegation: { id: 'd', target: 'client' } })
+      expect(stop).toHaveBeenCalledTimes(1)
+      expect(delegateTask).not.toHaveBeenCalled()
+      expect(cancelTask).not.toHaveBeenCalled()
+    } finally { await manager.shutdownAll() }
+  })
+
+  it('keeps the utterance open when a delegation interrupts a potentially destructive guide edit', async () => {
+    const live = new LivePerceptionCoordinator()
+    const manager = new LiveVoiceSessionManager(live)
+    const delegateTask = vi.fn(async () => ({ ok: true, delivery: 'started' as const }))
+    const desktopAction = vi.fn()
+    try {
+      const { callId } = await manager.startSession({ sessionId: 'guides' }, {
+        configSnapshot: createOpenAiLiveConfig({ openaiModel: 'gpt-live-1.2' }), readSessionMetadata: () => ({}),
+        sessionAgentBridge: { delegateTask, desktopAction, cancelTask: vi.fn() }, persistTurn: async () => true,
+        fetchImpl: async () => Response.json({ transport: { sdp: 'v=0\r\na' } }),
+      })
+      await manager.handleMedia({ callId, type: 'offer', sdp: 'v=0\r\nm=audio 9' })
+      const send = (event: unknown) => manager.handleMedia({ callId, type: 'rtc', event, elapsedMs: 2200, micIdleMs: 40 })
+      await send({ type: 'session.started' })
+      await send({ type: 'input_audio_buffer.speech_started' })
+      await send({ type: 'session.input_transcript.delta', start_ms: 1000, end_ms: 1400, delta: '清除标注' })
+      await send({ type: 'session.delegation.created', offset_ms: 1500, delegation: { id: 'early', target: 'client' } })
+      expect(desktopAction).not.toHaveBeenCalled()
+      expect(delegateTask).not.toHaveBeenCalled()
+      await send({ type: 'session.input_transcript.delta', start_ms: 1600, end_ms: 1800, delta: '再画一个心' })
+      await send({ type: 'input_audio_buffer.speech_stopped' })
+      await send({ type: 'session.delegation.created', offset_ms: 2100, delegation: { id: 'complete', target: 'client' } })
+      expect(desktopAction).not.toHaveBeenCalled()
+      expect(delegateTask).toHaveBeenCalledWith(expect.objectContaining({ request: '清除标注再画一个心' }))
+    } finally { await manager.shutdownAll() }
+  })
+
+  it('runs one local gesture for duplicate Realtime tool calls and never upgrades a paraphrase into desktop input', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    const desktopAction = vi.fn(async () => ({ ok: true, desktopHandoff: 'gesture', summary: '已处理。' }))
+    const delegateTask = vi.fn(async () => ({ ok: true, delivery: 'started' as const }))
+    try {
+      await manager.startSession({ sessionId: 'gesture-test' }, {
+        configSnapshot: createOpenAiLiveConfig(), connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({}),
+        sessionAgentBridge: { desktopAction, delegateTask, cancelTask: vi.fn() }, persistTurn: async () => true,
+      })
+      const { serverSendJson: send } = ws.sockets[0]!
+      for (const [id, transcript] of [['a', '慢慢往下滚'], ['b', '请解释这个按钮'], ['c', '清除标注']] as const) {
+        send({ type: 'input_audio_buffer.speech_started', item_id: id })
+        send({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, transcript })
+        send({ type: 'response.created', response: { id } })
+        for (const key of id === 'a' ? ['1', '2'] : id === 'c' ? ['4', '5'] : ['3']) {
+          send({ type: 'response.function_call_arguments.done', name: 'delegate_to_session_agent',
+            response_id: id, call_id: key, arguments: JSON.stringify({ request: '往下滚' }) })
+        }
+        send({ type: 'response.done', response: { id } })
+      }
+      await vi.waitFor(() => expect(delegateTask).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(desktopAction).toHaveBeenCalledTimes(2))
+      expect(desktopAction).toHaveBeenCalledWith(expect.objectContaining({ intent: { kind: 'control', action: 'clear_annotations' } }))
+      expect(desktopAction).toHaveBeenCalledWith(expect.objectContaining({ intent: {
+        kind: 'scroll', mode: 'continuous', direction: 'down', speed: 'slow',
+      } }))
+    } finally { await manager.shutdownAll() }
+  })
 
   it('keeps a matched page result available without an extra response or another call’s reference', async () => {
     const manager = new LiveVoiceSessionManager()
@@ -59,10 +194,11 @@ describe('Live voice desktop handoff, sharing and progress', () => {
     const spy = vi.spyOn(journal, 'recordDiagnostic').mockImplementation(() => {})
     let accept!: () => void
     const gate = new Promise<void>(resolve => { accept = resolve })
+    const admitted: Array<number | undefined> = []
     try {
       await manager.startSession({ sessionId: 'pinned' }, {
         configSnapshot: createOpenAiLiveConfig(), connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({}),
-        sessionAgentBridge: { delegateTask: async () => { await gate; return { ok: true, delivery: 'started' } }, cancelTask: vi.fn() },
+        sessionAgentBridge: { delegateTask: async input => { admitted.push(input.modelTurn); await gate; return { ok: true, delivery: 'started' } }, cancelTask: vi.fn() },
         onEvent: event => events.push(event),
         persistTurn: async turn => { persisted.push([turn.userText, !!turn.liveVoiceCallTurn?.delegated]); return true },
       })
@@ -82,8 +218,96 @@ describe('Live voice desktop handoff, sharing and progress', () => {
       expect(diagnostics.find(row => row?.voiceStage === 'accepted')).toMatchObject({ modelTurn: 0, voiceDelegated: true })
       expect(diagnostics.some(row => row?.modelTurn === 0 && row.voiceDelegated === false)).toBe(false)
       expect(events.filter(e => e.type === 'turn_sealed')).toHaveLength(2)
+      expect(admitted).toEqual([0])
     } finally { accept(); await manager.shutdownAll(); spy.mockRestore() }
     expect(persisted).toEqual([['a', true], ['b', false]])
+  })
+
+  it('keeps task handoff scoped to the call, retires superseded details and indexes oversized evidence', () => {
+    const context = new LiveTaskHandoff('one')
+    const read = () => context.snapshot().join('\n')
+    expect(context.snapshot('idle')).toEqual([])
+    expect(context.snapshot('working')[0]).toContain('working')
+    context.accepted('never started', { ok: false })
+    expect(read()).toBe('')
+    context.accepted('find page', { ok: true, delivery: 'started' })
+    expect(read()).toContain('find page')
+    const update = { callId: 'one', kind: 'completed', status: 'completed', triggerVoiceResponse: false, summary: 'found page' } as const
+    context.observe({ ...update, reference: { callId: 'one', text: '资料'.repeat(6000) } })
+    expect(read()).toContain('found page')
+    expect(read()).toContain('recall_session_history')
+    expect(read()).not.toContain('资料')
+    context.observe({ ...update, kind: 'incomplete', status: 'working', summary: '' })
+    expect(JSON.parse(context.snapshot()[0]!.split('\n')[1]!).active).toEqual({ status: 'working' })
+    context.observe({ ...update, kind: 'progress', status: 'working', summary: 'first step' })
+    context.observe({ ...update, kind: 'progress', status: 'working', summary: 'second step' })
+    context.observe({ ...update, kind: 'question', status: 'waiting_question', summary: 'pending question' })
+    expect(read()).toContain('second step')
+    expect(read()).toContain('pending question')
+    expect(read()).not.toContain('first step')
+    context.observe({ ...update, kind: 'cancelled', status: 'idle', summary: '' })
+    expect(read()).toContain('cancelled')
+    expect(read()).not.toMatch(/pending question|found page/)
+    context.observe({ ...update, kind: 'failed', status: 'failed', summary: 'could not open' })
+    expect(read()).toContain('could not open')
+    context.observe({ ...update, callId: 'two' })
+    expect(read()).not.toContain('found page')
+    expect(new LiveTaskHandoff('two').snapshot()).toEqual([])
+  })
+
+  it('tracks queued and steered requests separately, including delayed admissions, progress and terminal events', () => {
+    const context = new LiveTaskHandoff('one')
+    const state = () => JSON.parse(context.snapshot()[0]!.split('\n')[1]!)
+    const work = { callId: 'one', kind: 'incomplete', status: 'working', summary: '', triggerVoiceResponse: false } as const
+    context.accepted('open page', { ok: true, delivery: 'started', requestId: 'A' })
+    context.observe({ ...work, requestId: 'A' })
+    context.accepted('next page', { ok: true, delivery: 'queued', requestId: 'B' })
+    context.accepted('use another tab', { ok: true, delivery: 'steered', requestId: 'C' })
+    context.observe({ ...work, kind: 'progress', summary: 'opening' })
+    expect(state()).toMatchObject({
+      active: { requestId: 'A', request: 'open page', followup: 'use another tab', progress: 'opening' },
+      queued: [{ requestId: 'B', request: 'next page' }],
+    })
+    const done = { ...work, requestId: 'A', status: 'completed', kind: 'completed', summary: 'page opened' } as const
+    context.observe(done)
+    expect(state().active).toBeUndefined()
+    expect(state().lastResult).toMatchObject({ requestId: 'A', request: 'open page', detail: 'page opened' })
+    expect(state().queued[0].requestId).toBe('B')
+    context.observe({ ...work, requestId: 'B' })
+    context.observe({ ...work, requestId: 'B', kind: 'question', status: 'waiting_question', summary: 'which one?' })
+    context.accepted('next page', { ok: true, delivery: 'queued', requestId: 'B' })
+    expect(context.observe(done)).toBe(false)
+    expect(context.observe({ ...done, requestId: 'past' })).toBe(false)
+    expect(state().active).toEqual({ requestId: 'B', request: 'next page', status: 'waiting_question', detail: 'which one?' })
+    expect(state().queued).toEqual([])
+    context.observe({ ...work, requestId: 'B', kind: 'cancelled', status: 'idle' })
+    context.accepted('late duplicate', { ok: true, delivery: 'started', requestId: 'B' })
+    expect(state().status).toBe('cancelled')
+    expect(state().active).toBeUndefined()
+  })
+
+  it('reads long task evidence only by a matching local key and pages without losing Unicode text', () => {
+    const tasks = new LiveTaskHandoff('a')
+    const text = 'x'.repeat(4095) + '🌍' + '长文'.repeat(7000) + 'RESULT_END'
+    tasks.observe({ callId: 'a', requestId: 'r1', kind: 'completed', status: 'completed', triggerVoiceResponse: false,
+      summary: 'finished', reference: { callId: 'a', text } })
+    expect(tasks.snapshot()[0]).toContain('taskId="r1"')
+    expect(tasks.snapshot().join('')).not.toContain('RESULT_END')
+    let offset = 0, result = ''
+    for (;;) {
+      const page = tasks.recall({ taskId: 'r1', offset })
+      if (!('excerpts' in page)) throw new Error(page.error)
+      result += page.excerpts[0]!.text
+      if (page.nextOffset === undefined) break
+      expect(page.nextOffset).toBeGreaterThan(offset)
+      offset = page.nextOffset
+    }
+    expect(result).toBe(text)
+    expect(tasks.recall({ taskId: 'r1', query: 'RESULT_END' })).toMatchObject({ ok: true, excerpts: [{ text: expect.stringContaining('RESULT_END') }] })
+    expect(tasks.recall({ taskId: 'other' }).ok).toBe(false)
+    expect(tasks.recall({ taskId: 'r1', offset: -1 }).ok).toBe(false)
+    expect(tasks.recall({ taskId: 'r1', callId: 'b' }).ok).toBe(false)
+    expect(new LiveTaskHandoff('b').recall({ taskId: 'r1' }).ok).toBe(false)
   })
 
   it('records admissions and rejected attempts without voice text or raw identifiers', async () => {
@@ -450,6 +674,7 @@ describe('Live voice desktop handoff, sharing and progress', () => {
     try {
       live.authorizeSource(callId!, { sourceKind: 'screen', monitorId: 'monitor:primary' })
       live.tap({ callId, frame: { sourceKind: 'screen', width: 5, height: 5, capturedAt: 1, mimeType: 'image/jpeg', data: '/9j/' } })
+      expect(live.setShareAudio(callId!, true)).toBe(true)
       receive({ serverContent: { inputTranscription: { text: '打开屏幕共享' } } })
       expect(live.setShareAudio(callId!, false)).toBe(true)
       receive({ toolCall: { functionCalls: [{ id: 'share', name: 'control_live_video', args: { action: 'share_screen' } }] } })
@@ -624,6 +849,7 @@ describe('Live voice desktop handoff, sharing and progress', () => {
       perception.authorizeSource(callId!, { sourceKind: 'screen', monitorId: 'monitor:primary' })
       perception.tap({ callId, frame: { sourceKind: 'screen', width: 5, height: 5, capturedAt: 1, mimeType: 'image/jpeg', data: '/9j/' } })
       const video = perception.controlVideo = vi.fn(() => '请在界面确认。')
+      expect(perception.setShareAudio(callId!, true)).toBe(true)
       await send({ type: 'session.input_transcript.delta', delta: '开启屏幕共享' })
       expect(perception.setShareAudio(callId!, false)).toBe(true)
       await send({ type: 'session.delegation.created', delegation: { id: 'mixed', target: 'client' } })
@@ -649,7 +875,9 @@ describe('Live voice desktop handoff, sharing and progress', () => {
       expect((await speak('嗯，好')).command?.type).toBe('session.thinking.append')
       expect((await speak('把画面声音关掉')).command?.type).toBe('session.commentary.append')
       expect(perception.snapshot().call?.shareAudioEnabled).toBe(false)
-      await speak('打开画面声音')
+      expect((await speak('打开画面声音')).command?.content).toContain('手动开启')
+      expect(perception.snapshot().call?.shareAudioEnabled).toBe(false)
+      expect(perception.setShareAudio(callId!, true)).toBe(true)
       expect(perception.snapshot().call?.shareAudioEnabled).toBe(true)
       await speak('别听游戏背景音了')
       expect(perception.snapshot().call?.shareAudioEnabled).toBe(false)

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useId } from 'react'
+import { memo, useId, type CSSProperties } from 'react'
+import './GroundcrawlMark.css'
 
 /** Compact monochrome artwork for the transcript and desktop controls. */
 export function GroundcrawlIcon({ size = 16, className }: { size?: number; className?: string }) {
@@ -14,8 +15,23 @@ export function GroundcrawlIcon({ size = 16, className }: { size?: number; class
   )
 }
 
-/** Keep the original artwork in layers so motion never changes the island bounds. */
-export function GroundcrawlMark() {
+export function GroundcrawlMark({ phase, energy, voice = false, muted = false }: {
+  phase: string
+  energy: number
+  voice?: boolean
+  muted?: boolean
+}) {
+  const level = muted || !Number.isFinite(energy) ? 0 : Math.max(0, Math.min(1, energy))
+  return (
+    <span className="hbs-island-groundcrawl" data-phase={phase} data-voice={voice}
+      data-muted={muted || undefined} style={{ '--energy': level.toFixed(3) } as CSSProperties} aria-hidden="true">
+      <GroundcrawlArtwork />
+    </span>
+  )
+}
+
+/** Volume changes only affect the wrapper. Keep the artwork and its animations mounted. */
+const GroundcrawlArtwork = memo(function GroundcrawlArtwork() {
   const id = useId()
   return (
     <svg className="groundcrawl-mark" width="26" height="26" viewBox="0 0 128 128" aria-hidden="true">
@@ -39,24 +55,48 @@ export function GroundcrawlMark() {
         <radialGradient id={id + "-tip"} cx=".33" cy=".18" r=".83">
           <stop stopColor="#fff3b0"/><stop offset=".45" stopColor="#ffa411"/><stop offset="1" stopColor="#e54a03"/>
         </radialGradient>
+        <radialGradient id={id + "-halo"}>
+          <stop offset=".38" stopColor="#ffbb27" stopOpacity=".88"/><stop offset="1" stopColor="#ff8a08" stopOpacity="0"/>
+        </radialGradient>
+        <linearGradient id={id + "-trail"} x1="0" y1=".6" x2="1" y2=".6">
+          <stop stopColor="#ff9d0d" stopOpacity=".03"/><stop offset=".66" stopColor="#ffa909"/><stop offset="1" stopColor="#ffdc64"/>
+        </linearGradient>
       </defs>
+      <g className="groundcrawl-sound">
+        <circle cx="75" cy="59" r="60" fill={`url(#${id}-halo)`}/>
+        <g fill="none" stroke="#ff9e1c" strokeWidth="3.5">
+          <circle className="groundcrawl-wave" cx="75" cy="59" r="46"/>
+          <circle className="groundcrawl-wave" cx="75" cy="59" r="46"/>
+        </g>
+      </g>
       <g className="groundcrawl-feelers">
         <g className="groundcrawl-near">
           <path d="M16 70Q16 57 9.5 47" stroke="#f57a06" strokeWidth="7" fill="none"/>
+          <circle className="groundcrawl-glow" cx="9.5" cy="46" r="12" fill={`url(#${id}-halo)`}/>
           <circle cx="9.5" cy="46" r="6.3" fill={`url(#${id}-tip)`}/>
         </g>
         <g className="groundcrawl-far">
           <path d="M23 69Q27 60 26 53" stroke="#f57a06" strokeWidth="7" fill="none"/>
+          <circle className="groundcrawl-glow" cx="26" cy="51" r="11.5" fill={`url(#${id}-halo)`}/>
           <circle cx="26" cy="51" r="5.65" fill={`url(#${id}-tip)`}/>
         </g>
       </g>
       <path d="M6 76C6 68 12 62 19 62C30 62 33 72 39 80L98 87C105 101 123 99 123 107C123 110 121 112 116 112H36C22 112 21 104 19 95C16 83 6 85 6 76Z" fill={`url(#${id}-foot)`}/>
       <path d="M9 76C9 69 15 64 22 65C24 65 25 67 24 68Q15 70 11 77Q9 79 9 76" fill={`url(#${id}-gleam)`}/>
-      <circle cx="75" cy="59" r="43.5" fill={`url(#${id}-shell)`} stroke="#f57909"/>
-      <circle cx="75" cy="59" r="43.5" fill={`url(#${id}-rim)`}/>
-      <circle className="groundcrawl-voice" cx="75" cy="59" r="47.5" fill="none" stroke="#f6b346" strokeWidth="4.5"/>
-      <path className="groundcrawl-glint" d="M36.5 52C40 31 59 16 81.5 19C88 20 88 23 82 24Q53 29 40 53Q35 61 36.5 52" fill={`url(#${id}-gleam)`}/>
-      <path className="groundcrawl-pointer" d="M57 42C56.7 37.6 61 35.7 64.45 38L94.4 57.7C98 60 97.1 65.2 92.35 65.45L83.94 65.89Q82.6 66 83.2 67.25L87 74.15C91 81.8 80.2 87.2 76.25 80.1L72 72.56Q71.3 71.4 70.15 72.34L63.6 78.45C60.97 80.8 58.46 78.8 58.33 75.9Z" fill="#32130e"/>
+      <g className="groundcrawl-shell">
+        <circle cx="75" cy="59" r="43.5" fill={`url(#${id}-shell)`} stroke="#f57909"/>
+        <circle cx="75" cy="59" r="43.5" fill={`url(#${id}-rim)`}/>
+        <circle className="groundcrawl-light" cx="75" cy="59" r="43" fill="#ffdc52"/>
+        <circle className="groundcrawl-voice" cx="75" cy="59" r="47.5" fill="none" stroke="#f6b346" strokeWidth="4.5"/>
+        <path className="groundcrawl-glint" d="M36.5 52C40 31 59 16 81.5 19C88 20 88 23 82 24Q53 29 40 53Q35 61 36.5 52" fill={`url(#${id}-gleam)`}/>
+        <path className="groundcrawl-pointer" d="M57 42C56.7 37.6 61 35.7 64.45 38L94.4 57.7C98 60 97.1 65.2 92.35 65.45L83.94 65.89Q82.6 66 83.2 67.25L87 74.15C91 81.8 80.2 87.2 76.25 80.1L72 72.56Q71.3 71.4 70.15 72.34L63.6 78.45C60.97 80.8 58.46 78.8 58.33 75.9Z" fill="#32130e"/>
+      </g>
+      <g className="groundcrawl-orbit">
+        <path d="M26.5 59A48.5 48.5 0 0 1 109.295 24.705" fill="none" stroke={`url(#${id}-trail)`} strokeWidth="4.6" strokeLinecap="round"/>
+        <circle cx="109.295" cy="24.705" r="11" fill={`url(#${id}-halo)`}/>
+        <circle cx="109.295" cy="24.705" r="4.8" fill="#ffb316"/>
+        <circle cx="109.295" cy="24.705" r="2.75" fill="#fffbd5"/>
+      </g>
       <path className="groundcrawl-done" d="M54 60L69 75L97 44" fill="none" stroke="#32130e"
         strokeWidth="10" strokeLinecap="round" strokeLinejoin="round"/>
       <g className="groundcrawl-approval">
@@ -73,4 +113,4 @@ export function GroundcrawlMark() {
       </g>
     </svg>
   )
-}
+})

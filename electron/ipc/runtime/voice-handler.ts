@@ -105,6 +105,8 @@ export function registerVoiceHandlers(
     win.webContents.send(VOICE_IPC_CHANNELS.liveEvent, payload)
   }
 
+  livePerception.guideDelivery = forwardLiveEvent
+
   handle(VOICE_IPC_CHANNELS.transcribe, (event, payload: unknown) => {
     const secretary = !!payload && typeof payload === 'object' && 'secretaryDictation' in payload && payload.secretaryDictation === true
     const id = payload && typeof payload === 'object' && 'transcriptionId' in payload ? payload.transcriptionId : undefined

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useSyncExternalStore } from 'react'
+import { resolveSelectedModelOption, useWorkbenchStore } from '@/store'
 import type { LiveVoiceCallTurnMetadata } from '@shared/contracts/modalityRouting'
 import { evaluateRegexPipeline } from '@shared/regex'
 import { getEffectiveRegexPacksSnapshot } from '@/features/regex/regexRulesStore'
@@ -158,8 +159,12 @@ export async function toggleReplySpeech(input: {
       context: { sceneIds: ['chat'] },
     })
     const spokenText = projected.text.trim() ? projected.text : input.text
+    const state = useWorkbenchStore.getState()
+    const apiProvider = input.sessionId && input.sessionId === state.currentSessionId
+      ? resolveSelectedModelOption(state.availableModels, state.selectedModel, state.selectedBackendType)?.providerId : undefined
     const result = await window.workbench.synthesizeSpeech({
       text: spokenText,
+      ...(apiProvider && { sessionAgentRoute: { apiProvider } }),
       ...(input.voice ? { voice: input.voice } : {}),
       sessionId: input.sessionId ?? undefined,
     })

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isSpeechChannel, speechServices } from '@shared/providers/capabilities/speech'
+import { isRealtimeChannel, realtimeModel, supportsRealtimeEndpoint } from '@shared/providers/capabilities/realtimeVoice'
 import { supportsLiveVideoInput } from '@shared/contracts/modalityRouting'
 import { readGenerationParameters } from '@shared/contracts/generationParameters'
 import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
@@ -103,12 +105,17 @@ interface PersistedTextToSpeechSettings {
   googleModel?: string
   openaiModel?: string
   deepseekVoice?: string
+  minimaxModel?: string
+  minimaxVoice?: string
+  mimoVoice?: string
   googleVoice?: string
   openaiVoice?: string
   [key: string]: unknown
 }
 
 interface PersistedLiveVoiceSettings {
+  qwenModel?: string
+  doubaoVoiceModel?: string
   metaResponsesModel?: string
   metaResponsesWebSearch?: boolean
   videoModel?: string
@@ -182,9 +189,9 @@ export function normalizePersistedVoiceSettings(raw: unknown): PersistedVoiceSet
   }
   const voiceFields = ['googleModel', 'openaiModel', 'googleVoice', 'openaiVoice']
   if (isSettingsRecord(raw.textToSpeech)) {
-    result.textToSpeech = trimStoredFields(raw.textToSpeech, [...voiceFields, 'deepseekVoice'])
+    result.textToSpeech = trimStoredFields(raw.textToSpeech, [...voiceFields, 'deepseekVoice', 'minimaxModel', 'minimaxVoice', 'mimoVoice'])
   }
-  if (isSettingsRecord(raw.live)) result.live = trimStoredFields(raw.live, [...voiceFields, 'metaResponsesModel'])
+  if (isSettingsRecord(raw.live)) result.live = trimStoredFields(raw.live, [...voiceFields, 'metaResponsesModel', 'qwenModel', 'doubaoVoiceModel'])
   return result
 }
 
@@ -294,8 +301,10 @@ function toVoiceChannelStatusDto(
     protocol: classified.protocol,
     supportsSpeechToText: (hasEnabledApiKey || isLoopbackProviderEndpoint(displayBaseUrl)) && classified.supportsSpeechToText,
     supportsStreamingStt: hasEnabledApiKey && classified.supportsStreamingStt,
-    supportsTextToSpeech: (hasEnabledApiKey || isLoopbackProviderEndpoint(displayBaseUrl)) && classified.supportsTextToSpeech,
+    supportsTextToSpeech: (hasEnabledApiKey || isLoopbackProviderEndpoint(displayBaseUrl)) && classified.supportsTextToSpeech
+      && (!isSpeechChannel(channelId) || !provider?.protocolAdapterId && provider?.authType !== 'oauth'),
     supportsLiveVoice: hasEnabledApiKey && classified.supportsLiveVoice
+      && (!isRealtimeChannel(channelId) || !provider?.protocolAdapterId && provider?.authType !== 'oauth')
       && (!meta || classified.protocol === 'meta_official' && !meta.protocolAdapterId && meta.authType !== 'oauth'),
   }
 }
@@ -343,7 +352,7 @@ function toVoiceSettingsSnapshotDto(
   const sttChannelId = normalizeOptionalModalityChannelId(config.voiceSettings?.speechToText?.channelId)
   const sttStreaming = config.voiceSettings?.speechToText?.streaming === true
   const sttRouteSupportsStreaming = (() => {
-    if (sttExecution === 'off' || sttExecution === 'deepseek') return false
+    if (sttExecution === 'off' || sttExecution === 'deepseek' || sttExecution === 'xiaomi_mimo') return false
     if (sttChannelId) {
       if ((VOICE_CHANNEL_IDS as readonly string[]).includes(sttChannelId)) {
         return Boolean(channels[sttChannelId as VoiceChannelId]?.supportsStreamingStt)
@@ -366,7 +375,7 @@ function toVoiceSettingsSnapshotDto(
   const ttsChannelId = normalizeOptionalModalityChannelId(config.voiceSettings?.textToSpeech?.channelId)
   const liveChannelId = normalizeOptionalModalityChannelId(config.voiceSettings?.live?.channelId)
   const admissions = new Map<string, ReturnType<typeof providerAdmission>>()
-  const automatic = (kind: 'stt' | 'stt-stream' | 'tts' | 'live') => VOICE_CHANNEL_IDS.some(id => {
+  const automatic = (id: VoiceChannelId, kind: 'stt' | 'stt-stream' | 'tts' | 'live') => {
     const channel = channels[id]
     const provider = config.providers[id]
     if (!provider || provider.protocolAdapterId || provider.authType === 'oauth') return false
@@ -377,14 +386,23 @@ function toVoiceSettingsSnapshotDto(
     const modelKind = kind === 'stt-stream' && id === 'openai' ? 'stt' : kind
     const admission = admissions.get(id) ?? providerAdmission(id, provider)
     admissions.set(id, admission)
-    return automaticModalityModels.get(id)?.some(([purpose, model]) =>
-      purpose === modelKind && admission.decide(admission.resolve(purpose, model), purpose).automatic
-      && (kind !== 'live' || id !== 'openai' || supportsLiveVideoInput(id, admission.resolve(purpose, model)) || admission.decide(admission.resolve('stt', DEFAULT_OPENAI_STT_MODEL), 'stt').automatic))
-  })
-  const automaticStreaming = sttStreaming && automatic('stt-stream')
+    const preset = automaticModalityModels.get(id)?.find(([purpose]) => purpose === modelKind)?.[1]
+    if (!preset) return false
+    const model = admission.resolve(modelKind, preset)
+    if (isRealtimeChannel(id) && !supportsRealtimeEndpoint(id, model, channel.baseUrl)) return false
+    return admission.decide(model, modelKind).automatic
+      && (kind !== 'live' || id !== 'openai' || admission.openAiCall(model).ready)
+  }
+  const automaticByChannel = Object.fromEntries(VOICE_CHANNEL_IDS.map(id => [id, {
+    stt: automatic(id, 'stt') || sttStreaming && automatic(id, 'stt-stream'), live: automatic(id, 'live'),
+  }]))
+  automaticByChannel.volcengine = { stt: false, live: automaticByChannel.doubao_voice?.live === true }
+  const automaticStreaming = sttStreaming && VOICE_CHANNEL_IDS.some(id => automatic(id, 'stt-stream'))
 
   return {
-    automaticAvailability: { stt: automaticStreaming || automatic('stt'), tts: automatic('tts'), live: automatic('live') },
+    automaticByChannel,
+    automaticAvailability: { stt: Object.values(automaticByChannel).some(row => row.stt),
+      tts: VOICE_CHANNEL_IDS.some(id => automatic(id, 'tts')), live: Object.values(automaticByChannel).some(row => row.live) },
     microphoneDeviceId: normalizeVoiceMicrophoneDeviceId(
       config.voiceSettings?.microphoneDeviceId,
       DEFAULT_VOICE_MICROPHONE_DEVICE_ID,
@@ -418,6 +436,9 @@ function toVoiceSettingsSnapshotDto(
       cacheMode: resolveTextToSpeechCacheMode(config.voiceSettings?.textToSpeech?.cacheMode, DEFAULT_TEXT_TO_SPEECH_CACHE_MODE),
       googleModel: normalizeModalityModelId(config.voiceSettings?.textToSpeech?.googleModel, DEFAULT_GOOGLE_TTS_MODEL),
       openaiModel: normalizeModalityModelId(config.voiceSettings?.textToSpeech?.openaiModel, DEFAULT_OPENAI_TTS_MODEL),
+      ...(config.voiceSettings?.textToSpeech?.minimaxModel && { minimaxModel: config.voiceSettings.textToSpeech.minimaxModel }),
+      ...(config.voiceSettings?.textToSpeech?.minimaxVoice && { minimaxVoice: config.voiceSettings.textToSpeech.minimaxVoice }),
+      ...(config.voiceSettings?.textToSpeech?.mimoVoice && { mimoVoice: config.voiceSettings.textToSpeech.mimoVoice }),
       deepseekVoice: normalizeVoiceOptionId(config.voiceSettings?.textToSpeech?.deepseekVoice, DEFAULT_DEEPSEEK_TTS_VOICE),
       googleVoice: normalizeVoiceOptionId(config.voiceSettings?.textToSpeech?.googleVoice, DEFAULT_GOOGLE_TTS_VOICE),
       openaiVoice: normalizeVoiceOptionId(config.voiceSettings?.textToSpeech?.openaiVoice, DEFAULT_OPENAI_TTS_VOICE),
@@ -455,6 +476,8 @@ function toVoiceSettingsSnapshotDto(
         DEFAULT_LIVE_INTERACTION_REASONING_MODE,
       ),
       speechEagerness: config.voiceSettings?.live?.speechEagerness ?? 'medium',
+      ...(config.voiceSettings?.live?.doubaoVoiceModel && { doubaoVoiceModel: config.voiceSettings.live.doubaoVoiceModel }),
+      ...(config.voiceSettings?.live?.qwenModel && { qwenModel: config.voiceSettings.live.qwenModel }),
       googleModel: normalizeModalityModelId(config.voiceSettings?.live?.googleModel, DEFAULT_GOOGLE_LIVE_MODEL),
       openaiModel: normalizeModalityModelId(config.voiceSettings?.live?.openaiModel, DEFAULT_OPENAI_LIVE_MODEL),
       googleVoice: normalizeVoiceOptionId(
@@ -657,7 +680,7 @@ function updateVoiceSettings(
   }
   if (input.textToSpeech !== undefined) {
     const tts = settingsInput(input.textToSpeech, 'text_to_speech', [
-      'execution', 'channelId', 'cacheMode', 'googleModel', 'openaiModel', 'deepseekVoice', 'googleVoice', 'openaiVoice',
+      'execution', 'channelId', 'cacheMode', 'googleModel', 'openaiModel', 'minimaxModel', 'minimaxVoice', 'mimoVoice', 'deepseekVoice', 'googleVoice', 'openaiVoice',
     ])
     const next: PersistedTextToSpeechSettings = { ...(isSettingsRecord(voice.textToSpeech) ? voice.textToSpeech : current?.textToSpeech) }
     applyRoute(next, tts, normalizeTextToSpeechExecutionPreference, 'text_to_speech', 'tts')
@@ -667,6 +690,12 @@ function updateVoiceSettings(
       next.cacheMode = cacheMode
     }
     applyVoiceModels(next, tts, 'tts')
+    if (tts.minimaxModel !== undefined) {
+      if (typeof tts.minimaxModel !== 'string' || !speechServices.minimax.some(row => row.id === tts.minimaxModel)) throw new TypeError('invalid_minimax_tts_model')
+      next.minimaxModel = tts.minimaxModel
+    }
+    if (tts.minimaxVoice !== undefined) next.minimaxVoice = validateModalityOptionUpdate(tts.minimaxVoice, 'minimax_tts_voice')
+    if (tts.mimoVoice !== undefined) next.mimoVoice = validateModalityOptionUpdate(tts.mimoVoice, 'mimo_tts_voice')
     if (tts.deepseekVoice !== undefined) next.deepseekVoice = validateModalityOptionUpdate(tts.deepseekVoice, 'deepseek_tts_voice')
     applyVoices(next, tts, 'tts')
     voice.textToSpeech = next
@@ -674,11 +703,19 @@ function updateVoiceSettings(
   if (input.live !== undefined) {
     const live = settingsInput(input.live, 'live_voice', [
       'execution', 'channelId', 'transcriptMode', 'recordingScope', 'recordingMode', 'recordVideo', 'voiceAutoStartVideo', 'videoModel', 'videoSharePolicy', 'interactionReasoningMode', 'speechEagerness',
-      'metaResponsesModel', 'metaResponsesWebSearch',
+      'metaResponsesModel', 'metaResponsesWebSearch', 'qwenModel', 'doubaoVoiceModel',
       'googleModel', 'openaiModel', 'googleVoice', 'openaiVoice',
     ])
     const next: PersistedLiveVoiceSettings = { ...(isSettingsRecord(voice.live) ? voice.live : current?.live) }
     applyRoute(next, live, normalizeLiveVoiceExecutionPreference, 'live_voice', 'live')
+    if (live.doubaoVoiceModel !== undefined) {
+      if (typeof live.doubaoVoiceModel !== 'string' || !realtimeModel('doubao_voice', live.doubaoVoiceModel)) throw new TypeError('invalid_doubao_live_model')
+      next.doubaoVoiceModel = live.doubaoVoiceModel
+    }
+    if (live.qwenModel !== undefined) {
+      if (typeof live.qwenModel !== 'string' || !realtimeModel('qwen', live.qwenModel)) throw new TypeError('invalid_qwen_live_model')
+      next.qwenModel = live.qwenModel
+    }
     if (live.transcriptMode !== undefined) {
       next.transcriptMode = normalizeLiveVoiceTranscriptMode(live.transcriptMode)
       if (!next.transcriptMode) throw new TypeError('live_voice_transcript_mode_invalid')

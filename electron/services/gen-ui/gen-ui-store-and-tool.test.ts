@@ -232,7 +232,9 @@ describe('Gen UI CAS bundle store, lineage copy-on-write state, and publish_ui t
       send(channel: string, query: RuntimeEnvelope) {
         if (channel !== runtimeChannels.request) throw new Error('wrong channel')
         calls.push(query)
-        acceptRuntimeReply(sender, { id: query.id, value: query.command ? { step: 12 } : [{ target: 'view' }] })
+        const frame = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
+        acceptRuntimeReply(sender, { id: query.id, value: query.command?.action === 'frame'
+          ? { image: frame, state: { width: 1280, height: 720 } } : query.command ? { step: 12 } : [{ target: 'view' }] })
       },
     }) as unknown as WebContents
     setRuntimeRenderer(sender, true)
@@ -242,6 +244,7 @@ describe('Gen UI CAS bundle store, lineage copy-on-write state, and publish_ui t
       ['control_runtime', { target: 'view', action: 'step', args: { frames: 12 } }],
       ['inspect_runtime', { target: 'view', action: 'step' }],
       ['control_runtime', { target: 'view', action: 'input', args: { inputJson: '{"key":"a"}' } }],
+      ['inspect_runtime', { target: 'view', action: 'frame' }],
     ]
     const core = createHarnessCore({
       compactor: null,
@@ -262,10 +265,11 @@ describe('Gen UI CAS bundle store, lineage copy-on-write state, and publish_ui t
     try {
       for await (const _event of core.runTurn({ sessionId, turnId: 'test-runtime', message: [{ type: 'text', text: 'Test' }] })) { /* consume */ }
       expect(calls.map(value => [value.sessionId, value.command?.action])).toEqual([
-        [sessionId, undefined], [sessionId, 'step'], [sessionId, 'input'],
+        [sessionId, undefined], [sessionId, 'step'], [sessionId, 'input'], [sessionId, 'frame'],
       ])
       expect(calls[2]?.command?.args).toEqual({ key: 'a' })
       expect(JSON.stringify(requests[2].messages)).toContain('step')
+      expect(requests.at(-1)?.messages.at(-1)?.content[1]).toMatchObject({ type: 'image', width: 1, height: 1 })
     } finally { setRuntimeRenderer(sender, false) }
   })
 

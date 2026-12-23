@@ -9,9 +9,11 @@ import {
 } from './liveVoiceController'
 import { publishVoicePersonalPreferences } from './voicePersonalPreferences'
 
-function capture() {
+function capture(rate: number) {
   const track = Object.assign(new EventTarget(), {
     label: 'Headset', readyState: 'live', enabled: true, stop: vi.fn(),
+    getSettings: () => ({ sampleRate: rate, sampleSize: 16, channelCount: 1, autoGainControl: true,
+      echoCancellation: false, noiseSuppression: false, deviceId: 'private-device' }),
   })
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] }
   return { track, stream, end: () => {
@@ -21,8 +23,8 @@ function capture() {
 }
 
 async function setup(input = 'headset', paired = false) {
-  const original = capture()
-  const replacement = capture()
+  const original = capture(48_000)
+  const replacement = capture(16_000)
   let online = true
   let systemOnSpeakers = false
   const getUserMedia = vi.fn(async (_request: MediaStreamConstraints) => replacement.stream)
@@ -108,6 +110,11 @@ describe('live audio endpoint recovery', () => {
     h.devices.dispatchEvent(new Event('devicechange'))
     await vi.waitFor(() => expect(h.original.track.stop).toHaveBeenCalledOnce())
     expect(h.video).toHaveBeenLastCalledWith(h.replacement.stream, 'Headset')
+    expect(h.media.mock.calls.map(([m]) => m).filter(m => (m as { type: string }).type === 'audio-capture'))
+      .toEqual([48000, 16000].map(micSampleRate => ({
+        type: 'audio-capture', callId: 'live-audio', capture: { micSampleRate, micChannels: 1, micSampleSize: 16,
+          contextSampleRate: 24000, echoCancellation: false, noiseSuppression: false, autoGainControl: true },
+      })))
     expect(h.recorder).toHaveBeenLastCalledWith(h.replacement.stream)
     expect(h.sink).toHaveBeenCalledTimes(2)
     expect(h.sink).toHaveBeenLastCalledWith('earphones')
@@ -171,7 +178,7 @@ describe('live audio endpoint recovery', () => {
 
   it.each(['hangup', 'selection', 'mute'])('respects a concurrent %s while reopening the mic', async action => {
     const h = await setup()
-    const late = capture()
+    const late = capture(48000)
     let finish!: () => void
     h.getUserMedia.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(late.stream) }))
     h.original.end()

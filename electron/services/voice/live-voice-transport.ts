@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
+import { LIVE_RTC_SAMPLE_MS, type LiveVoiceProviderId } from '@shared/contracts/voiceRouting'
 import type { ConnectVoiceWebSocket, VoiceWebSocketHandle, VoiceWebSocketObserver } from './runtime-voice-service'
+
+interface PcmPayload { sampleRate: number; bytes: number }
+interface LivePacket { data: string; video: boolean; pcm?: PcmPayload | undefined }
 
 /** The call owns the observers, turn buffers and recorder. Only the wire is replaced.
  * Queue new input during handshake; never replay packets sent on the previous wire. */
@@ -7,12 +11,14 @@ export class LiveVoiceTransport implements VoiceWebSocketHandle {
   private wire?: VoiceWebSocketHandle
   private generation = 0
   private wireSequence = 0
-  private pending: { data: string; video: boolean }[] | undefined
+  private pending: LivePacket[] | undefined
+  private meter?: { at: number; bytes: number; rate: number }
   private timer?: ReturnType<typeof setTimeout>
   private disposed = false
   private observer?: VoiceWebSocketObserver
 
   constructor(private readonly options: {
+    audioLog?: { callId: string; channel: LiveVoiceProviderId | 'google-vertex' } | undefined
     connect: ConnectVoiceWebSocket
     url: string
     headers: Readonly<Record<string, string>>
@@ -53,7 +59,7 @@ export class LiveVoiceTransport implements VoiceWebSocketHandle {
       observer.error(error)
     }
     const dial = () => {
-      this.timer = setTimeout(() => failed(new Error('OpenAI Realtime WebSocket handshake timed out.')), this.options.setupTimeout)
+      this.timer = setTimeout(() => failed(new Error('Realtime WebSocket handshake timed out.')), this.options.setupTimeout)
       try {
         this.open({
           opened: () => {
@@ -82,6 +88,7 @@ export class LiveVoiceTransport implements VoiceWebSocketHandle {
     const observer = this.observer!
     const generation = this.generation
     ++this.wireSequence
+    this.meter = undefined
     const current = () => !this.disposed && generation === this.generation
     this.wire = this.options.connect(this.options.url, headers, {
       opened: () => { if (current()) observer.opened() },
@@ -132,7 +139,7 @@ export class LiveVoiceTransport implements VoiceWebSocketHandle {
     clearTimeout(this.timer)
     try {
       if (seed) this.wire!.send(seed)
-      for (const packet of this.pending) this.wire!.send(packet.data)
+      for (const packet of this.pending) this.write(packet.data, packet.pcm)
       this.pending = undefined
     } catch (error) {
       this.fail(error instanceof Error ? error.message : String(error))
@@ -145,10 +152,36 @@ export class LiveVoiceTransport implements VoiceWebSocketHandle {
     this.observer?.closed(1011, reason)
   }
 
-  send(data: string, video = false) {
+  send(data: string, video = false, pcm?: PcmPayload) {
     if (this.disposed || (!this.pending && !this.wire)) return
-    if (this.pending) this.pending.push({ data, video })
-    else this.wire!.send(data)
+    if (this.pending) this.pending.push({ data, video, pcm })
+    else this.write(data, pcm)
+  }
+
+  private write(data: string, pcm?: PcmPayload) {
+    this.wire!.send(data)
+    const log = this.options.audioLog
+    if (!log || !pcm || !Number.isSafeInteger(pcm.sampleRate) || pcm.sampleRate <= 0) return
+    // Count PCM payload submitted to this wire, excluding base64/JSON and
+    // transport overhead. Establish a new baseline on each connection.
+    const now = performance.now()
+    const meter = this.meter
+    const initial = !meter || meter.rate !== pcm.sampleRate
+    if (!initial) {
+      meter.bytes += pcm.bytes
+      if (now - meter.at < LIVE_RTC_SAMPLE_MS) return
+    }
+    const format = { call: liveCallLogRef(log.callId), channel: log.channel, codec: 'pcm16le',
+      sampleRate: pcm.sampleRate, channels: 1, nominalKbps: pcm.sampleRate * 16 / 1000 }
+    if (initial) {
+      this.meter = { at: now, bytes: 0, rate: pcm.sampleRate }
+      console.info('[LiveVoice] PCM audio', format)
+      return
+    }
+    const elapsed = now - meter.at
+    console.info('[LiveVoice] PCM audio', { ...format, payloadKbps: Math.round(80 * meter.bytes / elapsed) / 10 })
+    meter.at = now
+    meter.bytes = 0
   }
 
   close(code?: number, reason?: string) {
