@@ -246,8 +246,8 @@ impl OverlayBorder {
         if !current() {
             return false;
         }
-        for m in &marks {
-            m.present();
+        for m in &mut marks {
+            m.present_new();
         }
         let index = pos.unwrap_or_else(|| {
             self.guides.push(Layer {
