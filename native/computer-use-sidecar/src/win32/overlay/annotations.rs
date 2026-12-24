@@ -32,6 +32,7 @@ pub(super) struct Mark {
     alpha: f32,
     erasers: Vec<(Vec<(i32, i32)>, f32)>,
     pub(super) area: Option<RectPx>,
+    entrance: Option<Instant>,
     selection: Option<(Instant, f32, CachedDibSurface)>,
     pub(super) dib: CachedDibSurface,
     pub(super) last: Option<(i32, i32)>,
@@ -127,6 +128,7 @@ impl Mark {
             last: None,
             area: None,
             selection: None,
+            entrance: None,
         };
         unsafe {
             SetWindowDisplayAffinity(hwnd_from_isize(hwnd), WDA_EXCLUDEFROMCAPTURE).ok()?;
@@ -198,7 +200,36 @@ impl Mark {
             bottom: area.bottom - dy,
         })
     }
+    pub(super) fn present_new(&mut self) {
+        if matches!(self.style, AnnotationStyle::Text) && motion_enabled() {
+            self.entrance = Some(Instant::now());
+            self.animate_entrance();
+        }
+        self.present();
+    }
+
+    fn animate_entrance(&mut self) {
+        let (Some(start), Some(area)) = (self.entrance, self.area) else {
+            return;
+        };
+        let (offset, opacity) = bubble_frame(start.elapsed(), area.height());
+        if !self.dib.upload(
+            self.hwnd,
+            area.left,
+            area.top + offset,
+            HDC::default(),
+            opacity,
+        ) {
+            // Retry the full, stationary surface on the next tick.
+            self.last = None;
+            self.entrance = None;
+        } else if opacity == 255 && offset == 0 {
+            self.entrance = None;
+        }
+    }
+
     pub(super) fn show_selection(&mut self, scale: f32) {
+        self.entrance = None;
         self.selection = Some((Instant::now(), scale, CachedDibSurface::default()));
         self.animate_selection();
     }
@@ -270,11 +301,16 @@ impl Mark {
         let dx = rect.left - self.origin.left;
         let dy = rect.top - self.origin.top;
         if self.last == Some((dx, dy)) {
+            if self.entrance.is_some() {
+                self.animate_entrance();
+                return true;
+            }
             if self.selection.is_none() || self.animate_selection() {
                 return true;
             }
             self.selection = None;
         }
+        self.entrance = None;
         self.last = Some((dx, dy));
         let t = RectPx {
             left: self.target.left + dx,
@@ -505,6 +541,101 @@ impl Mark {
     }
 }
 
+fn motion_enabled() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
+    let mut enabled = 0i32;
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(std::ptr::addr_of_mut!(enabled).cast()),
+            Default::default(),
+        )
+        .is_ok()
+            && enabled != 0
+    }
+}
+
+fn bubble_frame(elapsed: Duration, height: i32) -> (i32, u8) {
+    let remaining = (1. - elapsed.as_secs_f32() / 0.18).max(0.).powi(3);
+    let travel = (height as f32 * 0.1).clamp(3., 12.);
+    (
+        (travel * remaining).round() as i32,
+        (255. - 185. * remaining).round() as u8,
+    )
+}
+
+#[test]
+fn bubble_animation_keeps_the_complete_guide_in_capture() {
+    use crate::observer::capture::BgraFrame;
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    let Some(display) = monitor::displays().into_iter().next() else {
+        eprintln!("No display for hidden bubble test");
+        return;
+    };
+    let origin = display.rect;
+    let spec = Drawing {
+        rendered: None,
+        target: origin,
+        color: None,
+        stroke_px: None,
+        label: Some("你好 👋".into()),
+        style: AnnotationStyle::Text,
+        path: vec![],
+        font: Some(24.),
+        background: true,
+        alpha: 1.,
+        erasers: vec![],
+    };
+    let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
+    let mark = Mark::create(0, origin, &spec);
+    if initialized {
+        unsafe { CoUninitialize() }
+    }
+    // A headless CI worker may lack a compositor or capture exclusion.
+    let Some(mark) = mark else {
+        eprintln!("No capture-excluded layer for hidden bubble test");
+        return;
+    };
+    let area = mark.area.unwrap();
+    let frame = BgraFrame {
+        width: area.width() as u32,
+        height: area.height() as u32,
+        pixels: vec![0; mark.dib.pixels().len()],
+    };
+    let mut overlay = OverlayBorder::new();
+    overlay.marks.push(mark);
+    let capture = |o: &OverlayBorder| o.composite(0, area, &frame).unwrap().pixels;
+    let expected = capture(&overlay);
+    assert!(expected.iter().any(|v| *v != 0));
+    // Upload to the real layered window but never show it on the desktop.
+    for ms in [0, 66, 200] {
+        let mark = &mut overlay.marks[0];
+        mark.entrance = Some(Instant::now() - Duration::from_millis(ms));
+        mark.animate_entrance();
+        assert!(mark.last.is_some());
+        assert!(!unsafe { IsWindowVisible(hwnd_from_isize(mark.hwnd)) }.as_bool());
+        assert_eq!(capture(&overlay), expected);
+    }
+    assert!(overlay.marks[0].entrance.is_none());
+}
+
+#[test]
+fn bubble_eases_into_exact_final_bounds_without_expiring() {
+    let mut previous = bubble_frame(Duration::ZERO, 80);
+    assert_eq!(previous, (8, 70));
+    for ms in [33, 66, 99, 132, 165, 180, 30000] {
+        let frame = bubble_frame(Duration::from_millis(ms), 80);
+        assert!(frame.0 <= previous.0 && frame.1 >= previous.1);
+        if ms >= 180 {
+            assert_eq!(frame, (0, 255));
+        }
+        previous = frame;
+    }
+}
+
 fn erase(pixels: &mut [u8], width: i32, origin: (i32, i32), erasers: &[(Vec<(i32, i32)>, f32)]) {
     if erasers.is_empty() {
         return;
@@ -589,6 +720,7 @@ fn passive_guides_survive_replies_and_pause_until_cleared_or_stopped() {
             erasers: vec![],
             area: None,
             selection: None,
+            entrance: None,
             dib: CachedDibSurface::default(),
             last: Some((0, 0)),
         }
