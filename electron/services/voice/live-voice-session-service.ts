@@ -125,6 +125,7 @@ import {
 } from './runtime-voice-service'
 
 import { isLocalModalityEndpoint } from '../tools/modality-provider-credentials'
+import { SCREEN_GUIDE, screenGuideInstructions, screenGuideTool, spokenBubble, VoiceScreenGuides } from './live-screen-guide'
 import { screenOnlyReply, confirmsDesktopResume, confirmsVideoRequest, isScrollStop, desktopHandoffIntent, localCallIntent, localVideoIntent, videoCommand, voiceDesktopIntent } from './live-call-intent'
 import { formatSessionTaskUpdateMessage, liveHandoffParts, liveReferenceParts, LiveTaskHandoff, LiveTaskSpeech, traceVoiceTool, voiceTaskReference } from './live-task-updates'
 import { diagnosticKey } from '../harness/runtime-events/diagnostic-events'
@@ -139,7 +140,7 @@ const LIVE_DELEGATION_PROMPT = [
   'Keep chatting during work. Answer small talk, scene or story discussion and general questions directly.',
   'Desktop access is independent of live sharing. Without a current view, delegate a one-time desktop observation for questions about the screen or pointer when available. Use its result and say if the target could not be verified.',
   'Delegate clear actions immediately, even without a video feed. Preserve each requested step, its order, target and limits. Look for named local apps locally. Scroll one view by default. For sustained scrolling, changes in pace or direction, and stopping, relay the exact command once. Let the desktop handle repetition. Typing does not imply submitting.',
-  'Delegate on-screen writing, emoji or drawing as a desktop action. Keep the user’s wording and any request for silence. For a screen-only reply, skip spoken acknowledgements, progress and completion.',
+  'For visual guidance, use a short label or pointer when it helps clarify a target. Delegate on-screen writing and drawing when no direct annotation tool is available. Preserve the user’s wording. For screen-only replies, skip spoken acknowledgements, progress and completion.',
   'When asked to answer from a specific page or file, use its verified content. If you only have its title, an open-page receipt or insufficient excerpts, delegate a read of the relevant section now. Wait for evidence before attributing facts to that source. If reading fails, explain the limitation.',
   'Use matching [SESSION_TASK_REFERENCE] data for follow-up questions while the source is unchanged. A task receipt alone cannot confirm what a page says or that a click occurred.',
   'For temporary desktop handoff (我自己来) or explicit resume (好了，你继续吧), send the user’s exact words to delegate_to_session_agent. Reserve cancellation for ending the task.',
@@ -1399,6 +1400,10 @@ export class LiveVoiceSessionManager {
           hasSessionAgent,
         })
 
+    const guides = process.platform === 'win32' && sessionId && hasSessionAgent && !deps.disableTools
+      && !deps.watch && deps.sessionAgentBridge?.desktopAction
+      ? new VoiceScreenGuides(this.perception, sessionId, deps.sessionAgentBridge.desktopAction) : undefined
+    if (guides) toolDeclarations.push(screenGuideTool)
     if (deps.watch) toolDeclarations.length = 0
     if (deps.watch || hasSessionAgent) toolDeclarations.push({
       name: 'report_watch_event', description: 'Report a matching active observation condition silently.',
@@ -1434,8 +1439,8 @@ export class LiveVoiceSessionManager {
 
     const livePersona = !isDictation && hasSessionAgent && sessionId && deps.sessionAgentBridge?.readVoicePersona?.(sessionId)
       || 'You are a voice assistant. HongBaoShu (鸿宝书) is the host application. Never use its name for yourself, the model, or the user. Reply naturally to greetings without introducing yourself. If asked which model is speaking, give only a confirmed name for the active voice model.'
-    const conversationInstructions = (tools: boolean, video = true) => [
-      livePersona, tools && liveSystemPrompt(video), liveLanguageGuidance, liveModelGlossaryGuidance,
+    const conversationInstructions = (tools: boolean, video = true, direct = true) => [
+      livePersona, tools && liveSystemPrompt(video), tools && guides && direct && screenGuideInstructions, liveLanguageGuidance, liveModelGlossaryGuidance,
       typeof request.systemPrompt === 'string' && request.systemPrompt.trim(),
     ].filter(Boolean).join('\n\n')
     const systemPrompt = deps.watch?.instruction ?? (isDictation
@@ -1481,6 +1486,10 @@ export class LiveVoiceSessionManager {
           : this.perception.hit(args.watch_id, args.summary, context.callId) }
       }
       if (deps.watch) return { ok: false }
+      if (toolName === SCREEN_GUIDE) {
+        if (!guides) return { ok: false, error: 'screen_guide_unavailable' }
+        return guides.draw(args, context)
+      }
       const currentSource = context.callId ? this.perception.microphoneSource(context.callId) : null
       const confirmedSpeech = currentSource && context.microphoneSource?.epoch === currentSource.epoch
         ? context.spokenRequest : undefined
@@ -1524,6 +1533,7 @@ export class LiveVoiceSessionManager {
           })
           if (key) gestures.set(key, execution)
           const receipt = await execution
+          if (receipt?.ok && gesture.kind === 'control' && gesture.action === 'clear_annotations') guides?.cleared()
           if (receipt) return receipt
         }
         const words = toolName === DELEGATE_TO_SESSION_AGENT_TOOL_NAME ? args.request : args.reason
@@ -1585,6 +1595,7 @@ export class LiveVoiceSessionManager {
       ? async () => false
       : (deps.persistTurn ?? defaultPersistLiveVoiceTurn)
     const userSpeechBoundary = (callId: string) => {
+      guides?.interrupt()
       const active = this.sessions.get(callId)
       if (!active || !sessionId || !hasSessionAgent) return
       try {
@@ -1598,6 +1609,7 @@ export class LiveVoiceSessionManager {
     let callDraft = !isDictation && !deps.watch && sessionId ? readProvisionalSessionMetadata(sessionMeta) : null
     let lastPersisted: Extract<LiveVoiceEventDto, { type: 'turn_persisted' }> | undefined
     const emitEvent = (event: LiveVoiceEventDto) => {
+      if (event.type === 'interrupted') guides?.interrupt()
       // Main seals and persists turns in the same event loop. Adopt the original
       // empty draft here, before persistence can retire its token at hangup.
       if (callDraft && sessionId && hasLiveCallActivity(event)) {
@@ -1749,6 +1761,7 @@ export class LiveVoiceSessionManager {
         let detachSessionUpdates: (() => void) | undefined
         let connected = false
         const cleanupSessionObserver = () => {
+          guides?.interrupt()
           if (connected) releaseActivity()
           const fn = detachSessionUpdates
           detachSessionUpdates = undefined
@@ -1845,6 +1858,7 @@ export class LiveVoiceSessionManager {
                 dictationOnly: isDictation,
                 speakFirst: Boolean(openingMessage),
                 voice: profile ? profile.voice : openaiVoice,
+                ...(guides && !profile && { clientSystemPrompt: conversationInstructions(true, true, false) }),
                 systemPrompt: profile ? conversationInstructions(!deps.disableTools, profile.video) : systemPrompt,
                 startupContext,
                 sessionId,
@@ -2902,6 +2916,7 @@ export class LiveVoiceSessionManager {
                     status: res.ok === false ? 'failed' : 'completed',
                   })
                   const scheduling = fc.name === REMAIN_SILENT_TOOL_NAME || fc.name === 'report_watch_event'
+                    || (fc.name === SCREEN_GUIDE && res.silent === true)
                     || (
                       fc.name === DELEGATE_TO_SESSION_AGENT_TOOL_NAME
                       && res.ok !== false
@@ -3173,6 +3188,7 @@ export class LiveVoiceSessionManager {
     credential: VoiceCredentialAttempt
     model: string
     transcriptionModel?: string | undefined
+    clientSystemPrompt?: string
     transcriptionLanguage?: string | undefined
     transcriptionPrompt?: string | undefined
     dictationOnly?: boolean | undefined
@@ -3236,6 +3252,13 @@ export class LiveVoiceSessionManager {
     let spokenRequest: string | undefined
     let microphoneSource: MicrophoneSource | undefined
     let speechFinalized = false
+    // Realtime may emit a tool call before the independent input transcription.
+    // Wait only for that microphone item's first final, never a newer utterance.
+    let guideInput: { id: string; text: Promise<string | undefined>; finish: (text?: string) => void } | undefined
+    const releaseGuideInput = () => {
+      guideInput?.finish()
+      guideInput = undefined
+    }
     let speechItemId: string | undefined
     let handoffReceipt: Promise<Record<string, unknown>> | undefined
     let vadCommitAwaitingResponse = false
@@ -3287,6 +3310,7 @@ export class LiveVoiceSessionManager {
     let lastRtcTurn: OpenAiBufferedTurn | undefined
     const responseTurnById = new Map<string, OpenAiBufferedTurn>()
     const beginOpenAiConnection = () => {
+      releaseGuideInput()
       openAiConnectionSequence++
       rtcTimeline = new LiveRtcTimeline(openAiConnectionSequence)
       spokenRequest = undefined
@@ -3650,6 +3674,7 @@ export class LiveVoiceSessionManager {
     let stoppedRtcScroll = false
     const sealForHandoff = () => {
       stoppedRtcScroll = false
+      releaseGuideInput()
       microphoneSource = undefined
       if (rtcOutputActive || (!rtc && activeResponseInProgress && currentResponseSpoke)) input.speech.ended()
       rtcOutputActive = false
@@ -3916,10 +3941,12 @@ export class LiveVoiceSessionManager {
           const sdp = await exchangeLiveOffer({
             fetch: input.rawFetch, apiKey, model, sdp: payload.sdp, signal: controller.signal, callId,
             voice: input.voice, instructions: input.watch ? input.systemPrompt : [
-              input.systemPrompt,
+              input.clientSystemPrompt ?? input.systemPrompt,
               'For an explicit video sharing request, set target to "control_live_video" and action to "share_screen", "share_camera", "share_window" (include the title in query), "open_picker" or "stop".',
               'When an active watch condition is met, silently delegate with target "report_watch_event", the supplied watch_id and a brief summary.',
-              'Do not use client delegation for casual conversation, story discussion or factual questions during working tasks. Answer by voice and leave the current task running.',
+              input.toolDeclarations.some(tool => tool.name === SCREEN_GUIDE)
+                ? 'Delegate on-screen replies and marks to the client after the user finishes speaking. The client can display dictated text directly. Keep screen-only replies silent.' : '',
+              'Do not use client delegation for casual conversation, story discussion or factual questions during working tasks. Answer by voice unless the user requests an on-screen reply. Leave the current task running.',
               'Use client delegation only for the actions above. Set target to "delegate_to_session_agent" with a precise request for work, "recall_session_history" for history, or "cancel_session_task" to stop work. For a standalone goodbye or hangup, say a brief goodbye and set target to "end_voice_call". To turn off shared audio, send the request verbatim through client delegation. To enable it, guide the user to the shared audio button. If work must precede hangup, delegate the complete sequence once, including the final hangup.',
             ].join('\n'), eagerness: input.eagerness,
             history: [...(input.startupContext ? [{ role: 'user', text: input.startupContext }] : []), ...rows,
@@ -4115,7 +4142,7 @@ export class LiveVoiceSessionManager {
         const request = [fields.request, delegation?.request, currentUserDelta]
           .find((value): value is string => typeof value === 'string' && !!value.trim())?.trim()
         const watchId = fields.watch_id ?? delegation?.watch_id
-        const allowed = [CONTROL_VIDEO, END_VOICE_CALL_TOOL_NAME, 'recall_session_history', 'report_watch_event',
+        const allowed = [CONTROL_VIDEO, SCREEN_GUIDE, END_VOICE_CALL_TOOL_NAME, 'recall_session_history', 'report_watch_event',
           CANCEL_SESSION_TASK_TOOL_NAME, DELEGATE_TO_SESSION_AGENT_TOOL_NAME]
         const control = [delegation?.target, fields.target, fields.action].find(target =>
           typeof target === 'string' && target !== DELEGATE_TO_SESSION_AGENT_TOOL_NAME && allowed.includes(target))
@@ -4165,9 +4192,14 @@ export class LiveVoiceSessionManager {
           }
         }
         const spokenCommand = currentUserDelta.trim()
-        if (name === DELEGATE_TO_SESSION_AGENT_TOOL_NAME && spokenCommand) {
+        const literal = name === DELEGATE_TO_SESSION_AGENT_TOOL_NAME && delegation?.target === 'client'
+          && !parameters && input.toolDeclarations.some(tool => tool.name === SCREEN_GUIDE)
+          && request === spokenCommand && microphoneSource && !microphoneSource.pausedSessionId
+          ? spokenBubble(spokenCommand) : undefined
+        if (literal) name = SCREEN_GUIDE
+        if ((name === DELEGATE_TO_SESSION_AGENT_TOOL_NAME || name === SCREEN_GUIDE) && spokenCommand) {
           const gesture = voiceDesktopIntent(spokenCommand)
-          const guide = gesture?.kind === 'guide' || gesture?.kind === 'control' && gesture.action === 'clear_annotations'
+          const guide = name === SCREEN_GUIDE || gesture?.kind === 'guide' || gesture?.kind === 'control' && gesture.action === 'clear_annotations'
           const end = rtcTimeline.stats().inputEndMs
           if (guide && (rtcUserSpeaking || (typeof event.offset_ms === 'number' && end !== undefined && event.offset_ms < end))) {
             // Keep the transcript open. A suffix can reverse the instruction
@@ -4183,7 +4215,7 @@ export class LiveVoiceSessionManager {
         const video = delegation && name === DELEGATE_TO_SESSION_AGENT_TOOL_NAME && request
           ? localVideoIntent(request) : undefined
         if (video) name = CONTROL_VIDEO
-        const args = video ?? (name === CONTROL_VIDEO
+        const args = name === SCREEN_GUIDE ? (literal ? { text: literal } : { ...delegation, ...fields }) : video ?? (name === CONTROL_VIDEO
           ? structuredVideo ?? {
               ...(typeof delegation?.action === 'string' ? { action: delegation.action } : {}),
               ...(typeof delegation?.query === 'string' ? { query: delegation.query } : {}),
@@ -4216,7 +4248,7 @@ export class LiveVoiceSessionManager {
         const dispatch = name === DELEGATE_TO_SESSION_AGENT_TOOL_NAME
         if (dispatch && !request) return {}
         const alreadyResponding = dispatch && rtcTimeline.alreadyResponding
-        const delegatedTurn = dispatch ? sealForHandoff() : undefined
+        const delegatedTurn = dispatch || name === SCREEN_GUIDE ? sealForHandoff() : undefined
         const originatingConnection = openAiConnectionSequence
         const rawResult = await executeTool(name, args, {
           callId, sessionId: input.sessionId, workspacePath: input.workspacePath, signal: lifetime.signal,
@@ -4534,7 +4566,13 @@ export class LiveVoiceSessionManager {
                 }
               }
               speechItemId = typeof event.item_id === 'string' && event.item_id ? event.item_id : undefined
+              releaseGuideInput()
               if (speechItemId) {
+                if (microphoneSource && input.toolDeclarations.some(tool => tool.name === SCREEN_GUIDE)) {
+                  let finish!: (text?: string) => void
+                  const text = new Promise<string | undefined>(resolve => { finish = resolve })
+                  guideInput = { id: speechItemId, text, finish }
+                }
                 const turn = reserveInput(speechItemId, true)
                 turn.recordingStart ??= recordingClock.locate(event.audio_start_ms, 'start')
               }
@@ -4599,8 +4637,10 @@ export class LiveVoiceSessionManager {
               return
             }
 
-            if (external && event.type === 'conversation.item.input_audio_transcription.failed') {
+            if (event.type === 'conversation.item.input_audio_transcription.failed') {
               const id = typeof event.item_id === 'string' ? event.item_id : speechItemId
+              if (guideInput && guideInput.id === id) releaseGuideInput()
+              if (!external) return
               const turn = id ? inputTurns.get(id) : undefined
               if (turn?.awaitingUser) delete turn.pendingText
               if (!id || id === speechItemId) currentUserDelta = ''
@@ -4611,6 +4651,10 @@ export class LiveVoiceSessionManager {
               let bound = itemId ? inputTurns.get(itemId) : undefined
               const fallbackText = bound ? bound.pendingText ?? '' : currentUserDelta
               const transcript = typeof event.transcript === 'string' ? event.transcript.trim() : external ? '' : fallbackText.trim()
+              if (guideInput && event.item_id === guideInput.id) {
+                if (!bound?.awaitingUser || typeof event.transcript !== 'string' || !transcript) releaseGuideInput()
+                else guideInput.finish(transcript)
+              }
               // Uncommitted ambient noise must not reserve the next reply.
               if (!bound && !speechItemId) currentUserDelta = ''
               if (itemId && !bound && transcript) bound = reserveInput(itemId)
@@ -4721,6 +4765,9 @@ export class LiveVoiceSessionManager {
             }
 
             if (event.type === 'response.cancelled') {
+              const cancelledId = isRecord(event.response) ? event.response.id : event.response_id
+              if (typeof cancelledId === 'string') cancelledResponses.add(cancelledId)
+              if (currentResponseId && currentResponseId === cancelledId) releaseGuideInput()
               if (currentResponseSpoke) input.speech.ended()
               finalizePartialAssistantOnInterrupt()
               responseCreateInFlight = false
@@ -4735,6 +4782,7 @@ export class LiveVoiceSessionManager {
               recordOpenAiResponseDoneUsage(event)
               const finishedId = isRecord(event.response) ? event.response.id : event.response_id
               if (currentResponseId && typeof finishedId === 'string' && finishedId !== currentResponseId) return
+              if (isRecord(event.response) && event.response.status === 'cancelled' && currentResponseId === finishedId) releaseGuideInput()
               if (currentResponseSpoke) input.speech.ended()
               progressRequestInFlight = false
               responseCreateInFlight = false
@@ -5024,15 +5072,22 @@ export class LiveVoiceSessionManager {
                   if (controlsTask && handoffReceipt && !currentResponseIsAutonomous) {
                     outputPayload = await handoffReceipt
                   } else {
-                    const execution = executeTool(toolName, parsedArgs, { callId,
-                      sessionId: input.sessionId,
-                      workspacePath: input.workspacePath,
-                      spokenRequest: userAudioTurnActive && !currentResponseIsAutonomous ? spokenRequest : undefined,
-                      microphoneSource,
-                      modelTurn: preToolTurn?.turnIndex,
-                      inputItemId: currentResponseIsAutonomous ? undefined : preToolTurn?.inputItemId,
-                    })
-                    outputPayload = await execution
+                    const mic = microphoneSource
+                    const item = currentResponseIsAutonomous ? undefined : preToolTurn?.inputItemId
+                    let words = userAudioTurnActive && !currentResponseIsAutonomous ? spokenRequest : undefined
+                    if (toolName === SCREEN_GUIDE) {
+                      const pending = guideInput
+                      words = pending && userAudioTurnActive && pending.id === item ? await pending.text : undefined
+                      if (pending !== guideInput || closed || hangupRequested || originatingConnection !== openAiConnectionSequence
+                        || (typeof event.response_id === 'string' && cancelledResponses.has(event.response_id))) words = undefined
+                    }
+                    outputPayload = toolName === SCREEN_GUIDE && !words
+                      ? { ok: false, silent: true, error: 'screen_guide_input_expired' }
+                      : await executeTool(toolName, parsedArgs, { callId,
+                        sessionId: input.sessionId, workspacePath: input.workspacePath,
+                        ...(toolName === SCREEN_GUIDE && { signal: lifetime.signal }),
+                        spokenRequest: words, microphoneSource: mic, modelTurn: preToolTurn?.turnIndex, inputItemId: item,
+                      })
                   }
                   if (toolName === DELEGATE_TO_SESSION_AGENT_TOOL_NAME && outputPayload.ok === true && !outputPayload.desktopHandoff) {
                     if (preToolTurn) preToolTurn.delegated = true
@@ -5090,8 +5145,8 @@ export class LiveVoiceSessionManager {
                       item,
                     }))
                     const suppressPostDelegationDuplicateSpeech =
-                      toolName === DELEGATE_TO_SESSION_AGENT_TOOL_NAME
-                      && outputPayload.ok !== false
+                      (toolName === DELEGATE_TO_SESSION_AGENT_TOOL_NAME && outputPayload.ok !== false)
+                      || (toolName === SCREEN_GUIDE && outputPayload.silent === true)
                     if (toolName !== REMAIN_SILENT_TOOL_NAME && toolName !== 'report_watch_event' && !suppressPostDelegationDuplicateSpeech) {
                       requestOpenAiResponse({ autonomous: preToolAlreadySpoke })
                     }
@@ -5272,6 +5327,7 @@ export class LiveVoiceSessionManager {
       },
       interrupt: () => {
         if (closed || dictation) return
+        releaseGuideInput()
         responseCreateInFlight = false
         interruptPlayback()
         if (rtc) {
@@ -5295,6 +5351,7 @@ export class LiveVoiceSessionManager {
         if (!closed) {
           closed = true
           if (rtc) sealForHandoff()
+          releaseGuideInput()
           lifetime.abort()
           exchanging?.abort()
           clearOpenAiHangupTimer()
