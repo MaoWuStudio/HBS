@@ -106,6 +106,8 @@ function formatCallDuration(seconds: number): string {
 
 function formatLiveToolName(toolName: string, uiText: (key: string) => string): string {
   switch (toolName) {
+    case 'annotate_screen':
+      return uiText('标注')
     case 'delegate_to_session_agent':
       return uiText('转交主会话执行')
     case 'cancel_session_task':

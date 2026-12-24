@@ -13,6 +13,7 @@ import { LiveVoiceSessionManager } from './live-voice-session-service'
 import { LiveTaskHandoff, traceVoiceTool } from './live-task-updates'
 import { guideReceipt } from './voice-delegated-turn'
 import { screenOnlyReply, voiceDesktopIntent } from './live-call-intent'
+import { SCREEN_GUIDE, spokenBubble, VoiceScreenGuides } from './live-screen-guide'
 import { selectDesktopAction } from './live-desktop-actions'
 import * as journal from '../harness/runtime-events/diagnostic-journal'
 import { projectDiagnostic } from '../harness/runtime-events/diagnostic-events'
@@ -92,6 +93,203 @@ describe('Live voice desktop handoff, sharing and progress', () => {
       expect(stop).toHaveBeenCalledTimes(1)
       expect(delegateTask).not.toHaveBeenCalled()
       expect(cancelTask).not.toHaveBeenCalled()
+    } finally { await manager.shutdownAll() }
+  })
+
+  it('takes only literal text from a plain client delegation', () => {
+    expect(spokenBubble('请在屏幕上写你好。')).toBe('你好')
+    expect(spokenBubble('不要出声，在屏幕上写「你好，朋友 👋」')).toBe('你好，朋友 👋')
+    for (const words of ['这个按钮在哪？', '不要在屏幕上写你好', '在屏幕上写“你好”然后关闭窗口',
+      '在屏幕上显示一个笑脸', '在屏幕上写你好，再把它放大', '把你好输入到屏幕上的文本框']) {
+      expect(spokenBubble(words)).toBeUndefined()
+    }
+  })
+
+  it('only projects drawing fields and binds each mark to the original microphone and share', async () => {
+    const live = new LivePerceptionCoordinator()
+    const sessionId = 'mark-test'
+    const owner = { sessionId, rootSessionId: sessionId, actorKind: 'chat' as const, actorLabel: sessionId }
+    const start = await live.start(owner, false, async callId => ({ ok: true, callId }), async () => true)
+    const callId = start.callId!
+    const action = vi.fn(async () => ({ ok: true, desktopHandoff: 'gesture', summary: 'ok', silent: true }))
+    const guides = new VoiceScreenGuides(live, sessionId, action)
+    const context = () => ({ sessionId, callId, spokenRequest: '在屏幕上写你好', microphoneSource: live.microphoneSource(callId) })
+    const share = (id: string) => {
+      live.authorizeSource(callId, { sourceKind: 'window', windowId: id })
+      expect(live.tap({ callId, frame: { sourceKind: 'window', width: 1600, height: 900, capturedAt: 2,
+        mimeType: 'image/jpeg', data: '/9j/' } })).toBe(true)
+    }
+    try {
+      expect((await guides.draw({ text: 'wrong', position: [2, 3] }, context())).ok).toBe(false)
+      expect((await guides.draw({ text: 'Hi' }, { ...context(), spokenRequest: '你好' })).ok).toBe(false)
+      expect((await guides.draw({ text: 'wrong' }, { ...context(), spokenRequest: '你为什么在屏幕上写字？' })).ok).toBe(false)
+      share('hwnd:0x1')
+      expect((await guides.draw({ text: 'wrong' }, { ...context(), spokenRequest: '不要在屏幕上写字' })).ok).toBe(false)
+      const before = context()
+      share('hwnd:0x2')
+      expect((await guides.draw({ text: 'wrong' }, before)).ok).toBe(false)
+      for (const args of [{}, { text: ' ' }, { style: 'click', position: [0, 0] }, { text: 'x', size: NaN },
+        { style: 'arrow', position: [-1, 4] }, { style: 'box', position: [55, 1, 2, 3] },
+        { style: 'circle', position: [0, 1001] }, { text: 'x', color: 'red' }, { text: 'x', background: 0 }]) {
+        expect((await guides.draw(args, context())).ok).toBe(false)
+      }
+      const pending = guides.draw({ text: 'old' }, context())
+      guides.interrupt()
+      expect((await pending).ok).toBe(false)
+      expect(action).not.toHaveBeenCalled()
+      const result = await guides.draw({ text: '你好 👋\n再见', position: [250, 500], size: 24, background: false,
+        color: '#ffee00', action: 'click', window_id: 'elsewhere', keys: ['Enter'] }, context())
+      expect(result.ok).toBe(true)
+      expect(action).toHaveBeenCalledWith(expect.objectContaining({ intent: {
+        kind: 'annotate', grant: context().microphoneSource?.grant, target: 'hwnd:0x2', frame: [1600, 900],
+        mark: { style: 'text', label: '你好 👋\n再见', point: [400, 450], font_size: 20, color: '#ffee00', background: false },
+      } }))
+      await guides.draw({ style: 'highlight', position: [250, 100, 750, 500] }, context())
+      expect(action).toHaveBeenLastCalledWith(expect.objectContaining({ intent: expect.objectContaining({
+        mark: { style: 'highlight', region: [400, 90, 1200, 450] },
+      }) }))
+      const original = context()
+      expect(live.setShareAudio(callId, true)).toBe(true)
+      expect(live.setShareAudio(callId, false)).toBe(true)
+      expect((await guides.draw({ text: 'old' }, original)).ok).toBe(false)
+      live.end(callId)
+      expect((await guides.draw({ text: 'old' }, context())).ok).toBe(false)
+      expect(action).toHaveBeenCalledTimes(2)
+    } finally { live.end(callId) }
+  })
+
+  it.runIf(process.platform === 'win32')('draws simple Live client marks silently without starting a chat task or repeating a call ID', async () => {
+    const live = new LivePerceptionCoordinator()
+    const manager = new LiveVoiceSessionManager(live)
+    const delegateTask = vi.fn()
+    const desktopAction = vi.fn(async () => ({ ok: true, desktopHandoff: 'gesture', summary: 'done', silent: true }))
+    try {
+      const { callId } = await manager.startSession({ sessionId: 'direct-live' }, {
+        configSnapshot: createOpenAiLiveConfig({ openaiModel: 'gpt-live-1.2' }), readSessionMetadata: () => ({}),
+        sessionAgentBridge: { delegateTask, desktopAction, cancelTask: vi.fn() }, persistTurn: async () => true,
+        fetchImpl: async () => Response.json({ transport: { sdp: 'v=0\r\na' } }),
+      })
+      await manager.handleMedia({ callId, type: 'offer', sdp: 'v=0\r\nm=audio 9' })
+      const send = (event: unknown) => manager.handleMedia({ callId, type: 'rtc', event, elapsedMs: 2200, micIdleMs: 40 })
+      await send({ type: 'session.started' })
+      live.authorizeSource(callId!, { sourceKind: 'screen', monitorId: 'monitor:primary' })
+      live.tap({ callId, frame: { sourceKind: 'screen', width: 1056, height: 594, capturedAt: 1, mimeType: 'image/jpeg', data: '/9j/' } })
+      await send({ type: 'input_audio_buffer.speech_started' })
+      await send({ type: 'session.input_transcript.delta', start_ms: 1000, end_ms: 1400, delta: '请标出来，不要说话' })
+      const draw = (id: string) => send({ type: 'session.delegation.created', offset_ms: 1800,
+        delegation: { id, target: SCREEN_GUIDE, arguments: JSON.stringify({ style: 'arrow', position: [500, 500], text: '这里' }) } })
+      await draw('partial')
+      expect(desktopAction).not.toHaveBeenCalled()
+      await send({ type: 'input_audio_buffer.speech_stopped' })
+      expect((await draw('once')).command).toMatchObject({ type: 'session.thinking.append', content: 'done' })
+      await draw('once')
+      expect(desktopAction).toHaveBeenCalledTimes(1)
+      expect(desktopAction).toHaveBeenCalledWith(expect.objectContaining({ intent: expect.objectContaining({
+        kind: 'annotate', target: 'monitor:primary', mark: { style: 'arrow', point: [528, 297], label: '这里' },
+      }) }))
+      // Standard GPT-Live client delegation has no request string or tool arguments.
+      await send({ type: 'input_audio_buffer.speech_started' })
+      await send({ type: 'session.input_transcript.delta', start_ms: 1850, end_ms: 2100, delta: '在屏幕上写「你好 👋」' })
+      await send({ type: 'input_audio_buffer.speech_stopped' })
+      const bubble = await send({ type: 'session.delegation.created', offset_ms: 2200,
+        delegation: { id: 'literal', type: 'delegation', target: 'client' } })
+      expect(bubble.command).toMatchObject({ type: 'session.thinking.append', delegation_id: 'literal' })
+      expect(desktopAction).toHaveBeenLastCalledWith(expect.objectContaining({ intent: expect.objectContaining({
+        kind: 'annotate', mark: expect.objectContaining({ style: 'text', label: '你好 👋' }),
+      }) }))
+      expect(desktopAction).toHaveBeenCalledTimes(2)
+      expect(delegateTask).not.toHaveBeenCalled()
+    } finally { await manager.shutdownAll() }
+  })
+
+  it.runIf(process.platform === 'win32')('routes screen-only Realtime replies without another response.create', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    const delegateTask = vi.fn()
+    const desktopAction = vi.fn(async () => ({ ok: true, desktopHandoff: 'gesture', summary: 'done', silent: true }))
+    try {
+      await manager.startSession({ sessionId: 'direct-rtc' }, {
+        configSnapshot: createOpenAiLiveConfig(), connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({}),
+        sessionAgentBridge: { desktopAction, delegateTask, cancelTask: vi.fn() }, persistTurn: async () => true,
+      })
+      const { sent, serverSendJson: send } = ws.sockets[0]!
+      expect(JSON.stringify(sent[0])).toContain(SCREEN_GUIDE)
+      const count = sent.filter(r => r.type === 'response.create').length
+      send({ type: 'input_audio_buffer.speech_started', item_id: 'say' })
+      send({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'say', transcript: '不要出声，在屏幕上写你好' })
+      send({ type: 'response.created', response: { id: 'r' } })
+      send({ type: 'response.function_call_arguments.done', name: SCREEN_GUIDE, response_id: 'r',
+        call_id: 'label', arguments: JSON.stringify({ text: '你好 👋' }) })
+      await vi.waitFor(() => expect(JSON.stringify(sent.at(-1))).toContain('done'))
+      expect(desktopAction).toHaveBeenCalledWith(expect.objectContaining({ intent: expect.objectContaining({
+        kind: 'annotate', mark: { style: 'text', label: '你好 👋', color: '#ffffff', point: [45, 140] },
+      }) }))
+      expect(sent.filter(r => r.type === 'response.create')).toHaveLength(count)
+      expect(delegateTask).not.toHaveBeenCalled()
+    } finally { await manager.shutdownAll() }
+  })
+
+  it.runIf(process.platform === 'win32')('waits for the matching Realtime transcript and discards a superseded mark', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    const desktopAction = vi.fn(async () => ({ ok: true, desktopHandoff: 'gesture', summary: 'done', silent: true }))
+    try {
+      const { callId } = await manager.startSession({ sessionId: 'guide-race' }, {
+        configSnapshot: createOpenAiLiveConfig(), connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({}),
+        sessionAgentBridge: { desktopAction, delegateTask: vi.fn(), cancelTask: vi.fn() }, persistTurn: async () => true,
+      })
+      const { sent, serverSendJson: send } = ws.sockets[0]!
+      const place = (id: string) => {
+        send({ type: 'input_audio_buffer.speech_started', item_id: id })
+        send({ type: 'response.created', response: { id } })
+        send({ type: 'response.function_call_arguments.done', name: SCREEN_GUIDE, response_id: id,
+          call_id: 'mark-' + id, arguments: JSON.stringify({ text: id }) })
+        send({ type: 'response.done', response: { id } })
+      }
+      const confirm = (id: string) => send({ type: 'conversation.item.input_audio_transcription.completed',
+        item_id: id, transcript: '请在屏幕上写' + id })
+      place('cancelled')
+      expect(manager.interruptSession(callId!)).toBe(true)
+      confirm('cancelled')
+      await vi.waitFor(() => expect(JSON.stringify(sent)).toContain('screen_guide_input_expired'))
+      expect(desktopAction).not.toHaveBeenCalled()
+      place('old')
+      place('new')
+      confirm('old')
+      await vi.waitFor(() => expect(sent.filter(r => JSON.stringify(r).includes('screen_guide_input_expired'))).toHaveLength(2))
+      expect(desktopAction).not.toHaveBeenCalled()
+      confirm('new')
+      await vi.waitFor(() => expect(desktopAction).toHaveBeenCalledTimes(1))
+      expect(desktopAction).toHaveBeenCalledWith(expect.objectContaining({ intent: expect.objectContaining({
+        mark: expect.objectContaining({ label: 'new' }),
+      }) }))
+    } finally { await manager.shutdownAll() }
+  })
+
+  it.runIf(process.platform === 'win32')('schedules a Gemini annotation receipt silently and stacks consecutive bubbles', async () => {
+    const live = new LivePerceptionCoordinator()
+    const manager = new LiveVoiceSessionManager(live)
+    const ws = createAutoHandshakeWebSocketHarness()
+    const delegateTask = vi.fn()
+    const desktopAction = vi.fn(async () => ({ ok: true, desktopHandoff: 'gesture', summary: 'done', silent: true }))
+    try {
+      const { callId } = await manager.startSession({ sessionId: 'direct-gemini' }, {
+        configSnapshot: createGoogleLiveConfig(), connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({}),
+        sessionAgentBridge: { delegateTask, desktopAction, cancelTask: vi.fn() }, persistTurn: async () => true,
+      })
+      const { sent, serverSendJson: receive } = ws.sockets[0]!
+      expect(JSON.stringify(sent[0])).toContain(SCREEN_GUIDE)
+      live.authorizeSource(callId!, { sourceKind: 'screen', monitorId: 'monitor:one' })
+      live.tap({ callId, frame: { sourceKind: 'screen', width: 1000, height: 1000, capturedAt: 1, mimeType: 'image/jpeg', data: '/9j/' } })
+      receive({ serverContent: { inputTranscription: { text: '写两句话' } } })
+      receive({ toolCall: { functionCalls: ['one', 'two'].map(id => ({ id, name: SCREEN_GUIDE, args: { text: id } })) } })
+      await vi.waitFor(() => expect(sent.some(r => r.toolResponse)).toBe(true))
+      expect(JSON.stringify(sent.find(r => r.toolResponse))).toContain('SILENT')
+      expect(desktopAction).toHaveBeenCalledTimes(2)
+      expect(desktopAction).toHaveBeenLastCalledWith(expect.objectContaining({ intent: expect.objectContaining({
+        mark: { style: 'text', label: 'two', color: '#ffffff', point: [45, 195.2] },
+      }) }))
+      expect(delegateTask).not.toHaveBeenCalled()
     } finally { await manager.shutdownAll() }
   })
 

@@ -24,6 +24,7 @@ import { captureHbsSessionSecurityInstanceSnapshot } from '../tools/permissions/
 import { resolveMainWorkspaceConfigurationId } from '../tools/permissions/session-workspace-root-selection'
 import { getHbsTrustedPermissionProfileCatalogHostState } from '../tools/permissions/trusted-permission-profile-catalog-host'
 import { createHbsTurnPermissionState } from '../tools/permissions/turn-permission-state'
+import type { VoiceGuideIntent } from './live-screen-guide'
 import type { VoiceDesktopIntent } from './live-call-intent'
 import { livePerception, liveRecord } from './live-perception-coordinator'
 
@@ -120,7 +121,8 @@ function openVoiceTransaction(sessionId: string, turnId: string, signal: AbortSi
 }
 
 export interface VoiceDesktopRequest {
-  intent: VoiceDesktopIntent
+  intent: VoiceDesktopIntent | VoiceGuideIntent
+  signal?: AbortSignal
   sessionId: string
   callId: string
   source: symbol
@@ -130,10 +132,13 @@ const receipt = (summary: string, ok = true) => ({ ok, desktopHandoff: 'gesture'
 const pending = new Map<string, AbortController>()
 
 /** Return undefined only before any input or rejected approval, so the normal turn can handle complex work. */
-export async function runVoiceDesktopAction({ intent, sessionId, callId, source }: VoiceDesktopRequest) {
+export async function runVoiceDesktopAction({ intent, sessionId, callId, source, signal: parent }: VoiceDesktopRequest) {
   const desktop = getComputerUseService()
   const call = livePerception.snapshot().call
-  const live = () => livePerception.microphoneSource(callId)?.epoch === source
+  const live = () => {
+    const mic = livePerception.microphoneSource(callId)
+    return mic?.epoch === source && (intent.kind !== 'annotate' || (!mic.pausedSessionId && mic.grant === intent.grant))
+  }
   if (!live() || call?.owner.sessionId !== sessionId || call.owner.actorKind !== 'chat' || call.owner.rootSessionId !== sessionId) return
   if (intent.kind === 'control') {
     if (intent.action === 'clear_annotations') {
@@ -164,7 +169,7 @@ export async function runVoiceDesktopAction({ intent, sessionId, callId, source 
   const turnId = 'voice-desktop-' + randomUUID()
   const generation = getMainSessionRuntimeAuthorityGeneration(sessionId)
   const controller = new AbortController()
-  const { signal } = controller
+  const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal
   const reservation = desktop.reserveVoiceInput(sessionId, turnId, () => controller.abort())
   if (!reservation) return
   pending.set(callId, controller)
@@ -193,6 +198,30 @@ export async function runVoiceDesktopAction({ intent, sessionId, callId, source 
     if (!current() || busy()) return receipt('操作已取消。', false)
     transaction = openVoiceTransaction(sessionId, turnId, signal, current)
     if (!transaction) return
+    if (intent.kind === 'annotate') {
+      if (process.platform !== 'win32') return
+      let target = intent.target
+      if (intent.grant) {
+        const shared = target && livePerception.guideSource(sessionId, target)
+        if (!shared || shared.grant !== intent.grant || shared.width !== intent.frame?.[0] || shared.height !== intent.frame[1]) {
+          return receipt('共享目标已变化，未执行标注。', false)
+        }
+      } else {
+        if (call.videoActive || intent.mark.style !== 'text') return
+        const win = foregroundWindow(await transaction.execute('window_manage', { op: 'list' }))
+        if (!win || typeof win.window_id !== 'string' || win.pid === process.pid || win.is_host_workbench
+          || win.isHostWorkbench || win.elevated || !current() || busy()) return
+        reservation.bind(win)
+        target = win.window_id
+      }
+      dispatched = true
+      const data = await transaction.execute('act', {
+        action: 'annotate', window_id: target, auto_observe: 'none', title: '屏幕标注',
+        ...(intent.frame && { annotation_frame: intent.frame }), annotations: [intent.mark],
+      })
+      if (!current() || data.status !== 'ok') return receipt('未确认标注结果，请勿重复执行。', false)
+      return { ...receipt('已添加屏幕标注，无需重复播报。'), silent: true }
+    }
     if (intent.kind === 'guide') {
       if (process.platform !== 'win32') return
       const target = desktop.recentGuideTarget(sessionId)
