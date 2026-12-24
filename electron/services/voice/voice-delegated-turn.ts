@@ -129,7 +129,7 @@ export function voiceDelegationContext(
   const drawing = /标注|画[个一上出几]|绘制|放大.*字|屏幕.*写|写.*屏幕|表情符号|emoji|annotate|draw\b/iu.test(delegation.spokenRequest ?? '')
   const guide = drawing && process.platform === 'win32'
     ? (frame && (frame.monitorId || frame.windowId) ? `标注用 act 的 annotate，annotation_frame 填 [${frame.width},${frame.height}]，按此图像素定位，不改变点击坐标规则。` : '先确认标注目标，用 act 的 annotate 在观察图上标注。')
-      + '先定比例、轮廓和留白，相关笔画一次提交。短文字放在目标旁并避开控件，可用字号、换行和 emoji。只改局部用 edit，放大刚才的字用 scale 配合 last_text。滚动后重新核对位置。用户要求静默时只在画面作答。全部标注一次完成、不需要复看或后续操作时设置 finish_annotation。'
+      + '先定比例、轮廓和留白，相关笔画一次提交。短文字放在目标旁并避开控件，可用字号、换行和 emoji。普通回复用黑底白字气泡，省略 color；用户指定颜色时按要求设置。只改局部用 edit，放大刚才的字用 scale 配合 last_text。滚动后重新核对位置。用户要求静默时只在画面作答。全部标注一次完成、不需要复看或后续操作时设置 finish_annotation。'
     : ''
   const detailRule = delegation.deliverToChat
     ? '用户要求将完整结果发到聊天窗。首段简述结论，空行后给出完整交付正文。'

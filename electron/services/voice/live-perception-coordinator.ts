@@ -107,7 +107,7 @@ export class LivePerceptionCoordinator {
     const call = this.call
     if (call?.callId !== callId || call.shareAudioEnabled || call.muted || this.ending || call.status === 'error') return null
     const holder = this.desktopForCall(callId)
-    return { epoch: this.microphoneEpoch, pausedSessionId: holder?.status === 'paused' ? holder.sessionId : null }
+    return { epoch: this.microphoneEpoch, grant: this.grant, pausedSessionId: holder?.status === 'paused' ? holder.sessionId : null }
   }
   private readonly attachedInputs = new Map<string, Pick<LiveVideoFrame, 'width' | 'height' | 'mimeType' | 'windowId' | 'monitorId'>>()
   private progressEpoch = 0
