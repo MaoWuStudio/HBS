@@ -6,8 +6,9 @@ import {
 } from '@shared/providers/providerDefaults'
 import type { ModelContextWindowOptions } from '@shared/providers/contextWindowOverrides'
 
-// Only published long-context tiers. A large window alone says nothing about price.
-// https://developers.openai.com/api/docs/pricing and the individual model pages.
+// 只对官方明确列出长上下文输入翻倍费率的型号设置默认计价窗口。
+// 这不是模型容量或输出上限。订阅、代理和显式窗口选择独立处理。
+// https://developers.openai.com/api/docs/pricing.md
 const OPENAI_LONG_CONTEXT_MODELS = new Set([
   'gpt-5.4', 'gpt-5.4-pro', 'gpt-5.5', 'gpt-5.5-pro',
   'gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna',

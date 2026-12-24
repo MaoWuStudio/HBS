@@ -97,7 +97,7 @@ const CLAUDE_PERSISTENT_DEBUG = process.env.HBS_DEBUG_CLAUDE_PERSISTENT === '1'
 interface BootstrapConfig {
   executable: string
   model?: string
-  effort?: 'low' | 'medium' | 'high' | 'max'
+  effort?: ClaudeCodeRuntimeConfig['effort']
   nativeToolsDisabled: boolean
   allowedTools?: string[]
   mcpServerAssetIds?: string[]
@@ -813,7 +813,7 @@ export class ClaudeCodePersistentCliProvider implements AIProvider {
 
   private resolveEffort(
     config: ClaudeCodeRuntimeConfig | undefined,
-  ): 'low' | 'medium' | 'high' | 'max' | undefined {
+  ): ClaudeCodeRuntimeConfig['effort'] {
     if (!config?.extendedThinking) {
       return undefined
     }

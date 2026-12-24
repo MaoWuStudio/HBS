@@ -5,7 +5,6 @@ import {
   type ProviderToolDefinition,
   type ProviderToolWireNameIssue,
 } from '../providerToolProtocol'
-import type { OpenAICompatibleProviderProfile } from './openai-compatible-provider-profile'
 import type { ProviderAdapterToolSchemaPolicy } from '../providerAdapterContracts'
 
 const schemaMaps = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas', 'dependencies'])
@@ -138,9 +137,17 @@ function canonicalizeOpenAICompatibleToolDefinition(
   }
 }
 
+interface ToolSchemaPolicy {
+  normalizeToolSchema(schema: Readonly<Record<string, unknown>>, strict: boolean): {
+    compatible: boolean
+    schema?: Readonly<Record<string, unknown>>
+    issues: readonly { code: string; path: string; detail?: string }[]
+  }
+}
+
 export function projectOpenAICompatibleTool(
   definition: Readonly<ProviderToolDefinition>,
-  profile?: Readonly<OpenAICompatibleProviderProfile>,
+  policy?: ToolSchemaPolicy,
 ): OpenAICompatibleFunctionTool {
   const canonical = canonicalizeOpenAICompatibleToolDefinition(definition)
   if (!isObjectSchema(canonical.inputSchema)) {
@@ -149,7 +156,7 @@ export function projectOpenAICompatibleTool(
       path: '$.type',
     }])
   }
-  const normalization = profile?.normalizeToolSchema(canonical.inputSchema, false)
+  const normalization = policy?.normalizeToolSchema(canonical.inputSchema, false)
   if (normalization && (!normalization.compatible || !normalization.schema)) {
     throw new OpenAICompatibleToolProjectionError(canonical.name, normalization.issues)
   }
@@ -173,11 +180,11 @@ export function projectOpenAICompatibleTool(
 
 export function projectOpenAICompatibleTools(
   definitions: readonly Readonly<ProviderToolDefinition>[],
-  profile?: Readonly<OpenAICompatibleProviderProfile>,
+  policy?: ToolSchemaPolicy,
 ): OpenAICompatibleFunctionTool[] {
   const names = new Set<string>()
   return definitions.map((definition, index) => {
-    const projected = projectOpenAICompatibleTool(definition, profile)
+    const projected = projectOpenAICompatibleTool(definition, policy)
     if (names.has(projected.function.name)) {
       throw new OpenAICompatibleToolProjectionError(projected.function.name, [{
         code: 'duplicate_wire_name',

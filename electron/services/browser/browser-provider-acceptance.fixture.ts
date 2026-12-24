@@ -158,7 +158,12 @@ export async function runBrowserProviderAcceptance(browser: BrowserWorkbenchServ
     const openai = new OpenAI({ apiKey: config.apiKey, baseURL, maxRetries: 0 })
     const anthropic = new Anthropic({ apiKey: config.apiKey, baseURL, maxRetries: 0 })
     const model: HarnessModel = kind === 'anthropic'
-      ? createAnthropicHarnessModel({ getConfig: () => config, registerAbortController, getTransport: () => ({ stream: (request, options) => anthropic.messages.stream(request, options) }) })
+      ? createAnthropicHarnessModel({ getConfig: () => config, registerAbortController, getTransport: () => ({
+          stream(request, options) {
+            assert.equal(request.max_tokens, config.maxTokens)
+            return anthropic.messages.stream({ ...request, max_tokens: request.max_tokens }, options)
+          },
+        }) })
       : kind === 'responses' || kind === 'xai'
         ? createResponsesHarnessModel({ getConfig: () => config, registerAbortController, getTransport: () => ({ stream: async (request, options) => await openai.responses.create({ ...request, stream: true } as OpenAI.Responses.ResponseCreateParamsStreaming, options) as never }) })
         : createOpenAICompatibleHarnessModel({ getConfig: () => config, registerAbortController, getClient: () => openai })

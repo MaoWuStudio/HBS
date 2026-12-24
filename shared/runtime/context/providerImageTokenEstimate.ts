@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import {
-  claudeLimits, geminiImageResolution, resolveProviderImagePolicy,
+  claudeLimits, geminiImageResolution, OPENAI_ORIGINAL_IMAGE_BUDGET, resolveProviderImagePolicy, usesUnifiedOpenAIImageBudget,
   type ProviderImageMediaResolution, type ProviderImageTokenEstimateConfidence,
   type ProviderImageTokenEstimateSource, type ProviderImageTokenModel, type ProviderImageTokenRule,
 } from './providerImagePolicy'
@@ -50,13 +50,17 @@ export function estimateProviderImageTokens(
   return rule ? applyProviderImageTokenRule(rule, model, input) : genericFallback()
 }
 
+function inlineData(image: ProviderImageTokenEstimateImage): unknown {
+  // Do not invoke lazy media accessors or fetch URLs just to price a message.
+  const source: ProviderImageTokenEstimateImage['source'] = Object.getOwnPropertyDescriptor(image, 'source')?.value
+  return Object.getOwnPropertyDescriptor(source?.type === 'base64' ? source : image, 'data')?.value
+}
+
 function planningDimensions({ image, onMissingDimensions }: ProviderImageTokenEstimateInput) {
   if (isPositiveSafeInteger(image.width) && isPositiveSafeInteger(image.height)) {
     return { width: image.width, height: image.height }
   }
-  // Do not invoke lazy media accessors or fetch URLs just to price a message.
-  const source: ProviderImageTokenEstimateImage['source'] = Object.getOwnPropertyDescriptor(image, 'source')?.value
-  const data: unknown = Object.getOwnPropertyDescriptor(source?.type === 'base64' ? source : image, 'data')?.value
+  const data = inlineData(image)
   const size = typeof data === 'string' ? inlineImageDimensions(data) : undefined
   if (!size) onMissingDimensions?.()
   return size
@@ -122,11 +126,17 @@ function applyProviderImageTokenRule(
     tokens = size.width === 768 ? 602 : 1058
   } else {
     const detail = input.image.detail ?? 'auto'
-    const patchCap = rule.policy.patchCaps[detail]
     const dimensions = planningDimensions(input)
+    // Plan for the inline send copy. Remote URLs and wire observations have no
+    // local resize stage, so they retain the provider's published detail limits.
+    const clientBudget = dimensions && detail !== 'low' && typeof inlineData(input.image) === 'string'
+      && usesUnifiedOpenAIImageBudget(input.provider?.trim().toLowerCase(), model)
+      ? OPENAI_ORIGINAL_IMAGE_BUDGET : undefined
+    const patchCap = clientBudget?.maxPatches ?? rule.policy.patchCaps[detail]
+    const edge = clientBudget?.maxEdge ?? rule.policy.edgeCaps?.[detail]
     if (!dimensions && rule.source === 'provider_documented_rule') confidence = 'upper_bound'
-    const patchCount = dimensions && rule.policy.edgeCaps
-      ? openAIImagePatches(dimensions, rule.policy.edgeCaps[detail], patchCap)
+    const patchCount = dimensions && edge
+      ? openAIImagePatches(dimensions, edge, patchCap)
       : resolveBoundedPatchCount(dimensions?.width, dimensions?.height, patchCap, rule.policy.patchSize)
     tokens = Math.ceil(patchCount * rule.policy.multiplier)
   }

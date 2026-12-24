@@ -2351,8 +2351,8 @@ export class ComputerUseService {
       const { screenshot_resolution: _screenshotResolution, resolution: _resolution, inspect, ...wire } = { ...args }
       if (inspect !== undefined && typeof inspect !== 'boolean') throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'inspect must be a boolean.', true, false)
       if (wire.root_ref && !wire.mode) wire.mode = 'full'
-      // A single whole-view inspection. Keep model-specific limits, and avoid
-      // rounding a 1080p inspection down to the ordinary patch grid.
+      // inspect 只提高本次整屏观察的精度，下一次恢复日常预算。关闭网格取整以保留
+      // 1920×1080 的完整画面，不改变实时共享轨道，也不复用上一张图的像素坐标。
       const sizing = inspect && budget.targetSizing.detail_hint === 'original'
         ? { ...budget.targetSizing, max_long_edge: 1920, grid_multiple: 1 } : budget.targetSizing
       if (inspect) wire.force_vision = true

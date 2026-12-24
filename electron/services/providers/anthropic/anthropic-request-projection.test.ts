@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from 'node:crypto'
-import type Anthropic from '@anthropic-ai/sdk'
+import type { AnthropicWireRequest } from './harness-contract'
 import {
   snapshotHarnessFinalOutput,
   type HarnessModelMessage,
@@ -77,7 +77,7 @@ describe('Anthropic request projection — messages, tools, and output budgets',
     expect(contentBlocks(wire.messages[1]!).map((block) => block.type)).toEqual(['text', 'text', 'image', 'text'])
   })
 
-  it('uses the documented model capacity, falls back safely on custom gateways, and preserves explicit output budgets', () => {
+  it('uses model capacities and explicit limits without inferring a ceiling from a gateway or thinking budget', () => {
     const config = anthropicConfig({ maxTokens: undefined })
     expect(createAnthropicHarnessModelRequest(config, modelRequest()).max_tokens).toBe(128_000)
     expect(createAnthropicHarnessModelRequest(
@@ -91,11 +91,25 @@ describe('Anthropic request projection — messages, tools, and output budgets',
     expect(createAnthropicHarnessModelRequest(anthropicConfig({ maxTokens: 12_345 }), modelRequest()).max_tokens).toBe(12_345)
     expect(createAnthropicHarnessModelRequest(anthropicConfig({ maxTokens: 12_345 }), modelRequest({ maxOutputTokens: 2_345 })).max_tokens).toBe(2_345)
     const custom = anthropicConfig({ baseUrl: 'https://gateway.test', maxTokens: undefined })
-    expect(createAnthropicHarnessModelRequest(custom, modelRequest()).max_tokens).toBe(16_384)
-    expect(createAnthropicHarnessModelRequest(custom, modelRequest({
+    expect(createAnthropicHarnessModelRequest(custom, modelRequest())).not.toHaveProperty('max_tokens')
+    const thinking = createAnthropicHarnessModelRequest(custom, modelRequest({
       reasoning: { enabled: true, effort: 'high', budgetTokens: 20_000 },
-    })).max_tokens).toBe(24_096)
+    }))
+    expect(thinking).not.toHaveProperty('max_tokens')
+    expect(thinking.thinking).toMatchObject({ type: 'enabled', budget_tokens: 20_000 })
     expect(createAnthropicHarnessModelRequest(anthropicConfig({ baseUrl: 'https://gateway.test', maxTokens: 19_000 }), modelRequest()).max_tokens).toBe(19_000)
+  })
+
+  it('keeps native Messages capacities scoped to the actual provider and endpoint', () => {
+    const project = (provider: string, model: string, baseUrl?: string, protocolAdapterId?: string) =>
+      createAnthropicHarnessModelRequest(anthropicConfig({ provider, model, baseUrl, protocolAdapterId, maxTokens: undefined }), modelRequest({ modelId: model }))
+    expect(project('deepseek', 'deepseek-flash', 'https://api.deepseek.com/anthropic')).not.toHaveProperty('max_tokens')
+    expect(project('moonshotai', 'kimi-k3.1-pro', 'https://api.moonshot.cn/anthropic')).toHaveProperty('max_tokens', 1_048_576)
+    expect(project('moonshotai', 'kimi-k3', 'https://api.moonshot.ai/anthropic/v1')).toHaveProperty('max_tokens', 1_048_576)
+    expect(project('moonshotai', 'kimi-k3', 'https://relay.example/anthropic')).not.toHaveProperty('max_tokens')
+    expect(project('moonshotai', 'kimi-k3', 'https://api.moonshot.cn/anthropic', 'test:adapter')).not.toHaveProperty('max_tokens')
+    expect(project('anthropic', 'claude-opus-4-99')).not.toHaveProperty('max_tokens')
+    expect(project('minimax', 'MiniMax-future')).not.toHaveProperty('max_tokens')
   })
 
   it('appends a compaction instruction after external context without rewriting the wire prefix', () => {
@@ -585,6 +599,54 @@ describe('Anthropic request projection — system cache boundaries and TTL', () 
 })
 
 describe('Anthropic request projection — sampling controls, effort, and structured schemas', () => {
+  it('sends only supported sampling controls on MiniMax hosted DeepSeek-Flash Messages', () => {
+    const modelId = 'DeepSeek-Flash'
+    const config = createTestProviderConfig({
+      provider: 'minimax', model: modelId, baseUrl: 'https://api.minimax.io/anthropic', temperature: 2, topP: 1,
+    })
+    const wire = (reasoning?: HarnessModelRequest['reasoning'], overrides?: Partial<ProviderConfig>) =>
+      createAnthropicHarnessModelRequest({ ...config, ...overrides }, modelRequest({ modelId, reasoning }))
+    const off = { enabled: false, effort: 'none' } as const
+    expect(wire()).not.toHaveProperty('thinking')
+    expect(wire()).toHaveProperty('top_p', 1)
+    expect(wire()).not.toHaveProperty('temperature')
+    expect(wire({ enabled: true, effort: 'xhigh' }, { topP: 0.95 }))
+      .toMatchObject({ output_config: { effort: 'xhigh' }, top_p: 0.95 })
+    expect(wire(off)).toMatchObject({ thinking: { type: 'disabled' }, temperature: 2 })
+    expect(wire(off)).not.toHaveProperty('top_p')
+    for (const topP of [0.94, 1.1, undefined]) expect(wire(undefined, { topP })).not.toHaveProperty('top_p')
+    for (const temperature of [-1, 2.1, undefined]) expect(wire(off, { temperature })).not.toHaveProperty('temperature')
+    for (const overrides of [{ baseUrl: 'https://api.minimax.io.example/anthropic' }, { protocolAdapterId: 'test:adapter' }]) {
+      expect(wire(undefined, overrides)).not.toHaveProperty('top_p')
+      expect(wire(off, overrides)).not.toHaveProperty('temperature')
+    }
+  })
+
+  it('preserves Flash top_p and uses effort instead of a Claude token budget on official DeepSeek Messages', () => {
+    const modelId = 'deepseek-flash'
+    const config = createTestProviderConfig({
+      provider: 'deepseek', model: modelId, baseUrl: 'https://api.deepseek.com/anthropic/v1',
+      temperature: 0.4, topP: 0.97, maxTokens: 2048,
+    })
+    const wire = (reasoning?: HarnessModelRequest['reasoning'], overrides?: Partial<ProviderConfig>) =>
+      createAnthropicHarnessModelRequest({ ...config, ...overrides }, modelRequest({ modelId, reasoning }))
+    for (const reasoning of [undefined, { enabled: true, effort: 'high' }] as const) {
+      expect(wire(reasoning)).toHaveProperty('top_p', 0.97)
+      expect(wire(reasoning)).not.toHaveProperty('temperature')
+    }
+    const budget = wire({ enabled: true, effort: 'max', budgetTokens: 32000 })
+    expect(budget).toMatchObject({ top_p: 0.97, max_tokens: 2048, output_config: { effort: 'max' } })
+    expect(budget.thinking).not.toHaveProperty('budget_tokens')
+    const disabled = wire({ enabled: true, effort: 'none' })
+    expect(disabled).toMatchObject({ thinking: { type: 'disabled' }, temperature: 0.4 })
+    expect(disabled).not.toHaveProperty('output_config')
+    for (const overrides of [
+      { baseUrl: 'https://api.deepseek.com.example/anthropic' }, { protocolAdapterId: 'test:adapter' }, { provider: 'custom' },
+    ]) {
+      expect(wire({ enabled: true, effort: 'high' }, overrides)).not.toHaveProperty('top_p')
+    }
+  })
+
   it('maps a tool-free Core final-output contract to Anthropic output_config', () => {
     const wire = createAnthropicHarnessModelRequest(CONFIG, modelRequest({
       finalOutput: FINAL_OUTPUT,
@@ -925,11 +987,11 @@ describe('Anthropic request projection — PDF documents and image request batch
     ]
 
     const readBytesSpy = vi.spyOn(chatStoredFile, 'readChatAttachmentBytes').mockResolvedValue(pdfBytes)
-    const sentWires: Anthropic.Messages.MessageStreamParams[] = []
+    const sentWires: AnthropicWireRequest[] = []
     let prepareCallbackInvoked = false
     const unbind = bindProviderImageRequestPreparation(req, async (project, initialWire) => {
       prepareCallbackInvoked = true
-      const initialTyped = initialWire as Anthropic.Messages.MessageStreamParams
+      const initialTyped = initialWire as AnthropicWireRequest
       expect(initialTyped.messages[0]?.content).toEqual([
         { type: 'image', source: { type: 'base64', media_type: 'image/png', data: originalImageBase64 } },
         { type: 'document', title: 'spec.pdf', source: { type: 'base64', media_type: 'application/pdf', data: pdfBase64 } },
@@ -938,7 +1000,7 @@ describe('Anthropic request projection — PDF documents and image request batch
       const resizedWire = project({
         ...req,
         messages: [{ role: 'user', content: [resizedImagePart, text('[HBS image preparation: resized]'), pdfPart, text('Inspect both.')] }],
-      }) as Anthropic.Messages.MessageStreamParams
+      }) as AnthropicWireRequest
       expect(resizedWire.messages[0]?.content).toEqual(expectedResizedContent)
       return resizedWire as typeof initialWire
     })
@@ -978,7 +1040,7 @@ describe('Anthropic request projection — PDF documents and image request batch
       }],
     })
     const error = Object.assign(new Error('413 request_too_large: endpoint request size exceeded'), { status: 413 })
-    const requests: Anthropic.Messages.MessageStreamParams[] = []
+    const requests: AnthropicWireRequest[] = []
     const transport: AnthropicHarnessModelTransport = { stream(request) { requests.push(request); throw error } }
     const events = await collectModelEvents(createModelWithTransport(transport).model.stream(input))
     expect(events).toEqual([expect.objectContaining({

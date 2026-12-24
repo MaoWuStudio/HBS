@@ -430,7 +430,7 @@ export function composeAdmittedChatSessionTools(input: ComposeAdmittedChatSessio
             settings: {
               provider: executionRoute.providerId,
               model: executionRoute.modelId ?? params.model,
-              thinkingTier: params.thinkingTier ?? 'off',
+              ...(params.thinkingTier === undefined ? {} : { thinkingTier: params.thinkingTier }),
               allowedTools: dispatch && pendingMcp
                 ? await resolveDelegatedMcpToolNames(delegatedRuntimeToolNames, delegatedMcpServerIds, pendingMcp)
                 : delegatedRuntimeToolNames,

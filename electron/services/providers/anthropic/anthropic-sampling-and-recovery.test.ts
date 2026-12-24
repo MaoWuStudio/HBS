@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from 'node:crypto'
 import Anthropic from '@anthropic-ai/sdk'
+import type { AnthropicWireRequest } from './harness-contract'
 import {
   HarnessAbortError,
   createHarnessCore,
@@ -67,7 +68,7 @@ defineHarnessModelContractTests({
   },
   createStructuredOutputModel(jsonText) {
     const stream = vi.fn((
-      _request: Anthropic.Messages.MessageStreamParams,
+      _request: AnthropicWireRequest,
       _options: Readonly<{ signal: AbortSignal; maxRetries: 0 }>,
     ) => immediateStream([], finalMessage({ content: [{ type: 'text', text: jsonText }] })))
     return {
@@ -170,7 +171,7 @@ defineHarnessModelContractTests({
     }
   },
   createToolLoopModel() {
-    const wireRequests: Anthropic.Messages.MessageStreamParams[] = []
+    const wireRequests: AnthropicWireRequest[] = []
     const responses = [
       finalMessage({
         stopReason: 'tool_use',
@@ -352,7 +353,7 @@ describe('Anthropic HarnessModel sampling and usage accounting', () => {
     }
     const transport = {
       stream: vi.fn((
-        _request: Anthropic.Messages.MessageStreamParams,
+        _request: AnthropicWireRequest,
         _options: Readonly<{ signal: AbortSignal; maxRetries: 0 }>,
       ) => stream),
     }
@@ -966,7 +967,7 @@ describe('Anthropic HarnessModel error boundaries, refusals, and Core recovery',
   })
 
   it('shares the public boundary across independent Core sessions, tool loops, recovery, and compaction', async () => {
-    const requests: Anthropic.Messages.MessageStreamParams[] = []
+    const requests: AnthropicWireRequest[] = []
     const responses = [
       finalMessage({ content: [{ type: 'tool_use', id: 'cache-read', name: 'read', input: {} }], stopReason: 'tool_use' }),
       ...Array.from({ length: 6 }, () => finalMessage({ content: [text('Observed.')] })),

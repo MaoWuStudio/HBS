@@ -50,6 +50,7 @@ import { readSessionAttachmentBytes, readSessionViewImageBytes } from '../../per
 import { getMainSessionRuntimeAuthorityGeneration } from '../../persistence/session-runtime-authority-lifecycle'
 import { discardUnpublishedChatStoredFile, retainChatStoredFile } from '../../persistence/chat-stored-file'
 import {
+  assertGoogleDocumentSize,
   classifyGoogleMultimodalFileMimeType,
   parseGoogleMultimodalSliceInput,
 } from '@shared/providers/googleMultimodalFiles'
@@ -853,14 +854,7 @@ async function executeRead(
           if (stats.size <= 0) {
             throw new Error(`File "${resolvedPath.displayPath}" is empty and cannot be passed as native media.`)
           }
-          if (
-            (classified.category === 'paginated_document' || classified.category === 'spreadsheet' || classified.category === 'csv_document')
-            && stats.size > 50 * 1024 * 1024
-          ) {
-            throw new Error(
-              `Document "${resolvedPath.displayPath}" is ${stats.size} bytes, exceeding the 50 MB native document limit.`,
-            )
-          }
+          assertGoogleDocumentSize(request, classified, stats.size, resolvedPath.displayPath)
           const normalizedSlice = parseGoogleMultimodalSliceInput(args.slice, classified.category)
           const storedFile = await retainChatStoredFile(descriptor, stats.size, signal)
           try {

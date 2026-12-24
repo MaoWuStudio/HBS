@@ -2,13 +2,11 @@
 import OpenAI from 'openai'
 import { describe, expect, it, vi } from 'vitest'
 
-import { DEEPSEEK_OPENAI_COMPATIBLE_PROVIDER_PROFILE } from './openai-compatible/openai-compatible-deepseek'
 import {
   normalizeOpenAICompatibleErrorBody,
   withOpenAICompatibleErrorBodyNormalization,
 } from './openai-compatible/openai-compatible-error-body'
 import { createChatCompletionStreamNormalizer } from './openai-compatible/openai-compatible-google-stream'
-import type { OpenAICompatibleProviderProfile } from './openai-compatible/openai-compatible-provider-profile'
 import {
   OpenAICompatibleToolProjectionError,
   projectOpenAICompatibleToolResultImageContent,
@@ -277,7 +275,7 @@ describe('OpenAI-compatible tool protocol projection', () => {
     },
   }
 
-  it('projects neutral definitions into OpenAI function shapes and enforces wire/profile invariants', () => {
+  it('projects neutral definitions into OpenAI function shapes and validates optional schema transformations', () => {
     const [projected] = projectOpenAICompatibleTools([definition])
     expect(projected).toEqual({
       type: 'function',
@@ -301,20 +299,20 @@ describe('OpenAI-compatible tool protocol projection', () => {
         issues: [expect.objectContaining({ code: 'duplicate_wire_name' })],
       }))
 
-    const rejectingProfile = {
+    const rejectingPolicy = {
       normalizeToolSchema: () => ({ compatible: false, issues: [{ code: 'unsupported_type', path: '$.properties.path.type' }] }),
-    } as unknown as OpenAICompatibleProviderProfile
-    expect(() => projectOpenAICompatibleTools([definition], rejectingProfile)).toThrow(OpenAICompatibleToolProjectionError)
+    }
+    expect(() => projectOpenAICompatibleTools([definition], rejectingPolicy)).toThrow(OpenAICompatibleToolProjectionError)
 
     const normalizedSchema = { type: 'object', properties: { path: { type: 'string', maxLength: 128 } }, additionalProperties: false }
     const normalizeToolSchema = vi.fn(() => ({ compatible: true as const, schema: normalizedSchema, issues: [] }))
-    const [profileProjected] = projectOpenAICompatibleTools([definition], { normalizeToolSchema } as unknown as OpenAICompatibleProviderProfile)
+    const [normalized] = projectOpenAICompatibleTools([definition], { normalizeToolSchema })
     expect(normalizeToolSchema).toHaveBeenCalledWith(definition.inputSchema, false)
-    expect(profileProjected?.function.parameters).toBe(normalizedSchema)
+    expect(normalized?.function.parameters).toBe(normalizedSchema)
 
     expect(() => projectOpenAICompatibleTools([{ name: 'invalid_tool', inputSchema: { anyOf: [{ type: 'string' }] } }])).toThrow(OpenAICompatibleToolProjectionError)
-    const nonObjectProfile = { normalizeToolSchema: () => ({ compatible: true, schema: { type: 'string' }, issues: [] }) } as unknown as OpenAICompatibleProviderProfile
-    expect(() => projectOpenAICompatibleTools([definition], nonObjectProfile)).toThrow(OpenAICompatibleToolProjectionError)
+    const nonObjectPolicy = { normalizeToolSchema: () => ({ compatible: true, schema: { type: 'string' }, issues: [] }) }
+    expect(() => projectOpenAICompatibleTools([definition], nonObjectPolicy)).toThrow(OpenAICompatibleToolProjectionError)
   })
 
   it('projects raw tool-result image URLs with a provider-safe call identity', () => {
@@ -328,88 +326,6 @@ describe('OpenAI-compatible tool protocol projection', () => {
     expect(Object.isFrozen(projected)).toBe(true)
     expect(projected.every(Object.isFrozen)).toBe(true)
     expect(projectOpenAICompatibleToolResultImageContent('call-empty', [])).toEqual([])
-  })
-})
-
-describe('DeepSeek OpenAI-compatible request normalization', () => {
-  const tools = [{ type: 'function', function: { name: 'read', parameters: { type: 'object', properties: {} } } }]
-  function assistantToolMessage(reasoningContent?: unknown, content: unknown = null) {
-    return {
-      role: 'assistant',
-      content,
-      ...(reasoningContent === undefined ? {} : { reasoning_content: reasoningContent }),
-      tool_calls: [{ id: 'call-read', type: 'function', function: { name: 'read', arguments: '{}' } }],
-    }
-  }
-
-  it('preserves tool_choice and authentic thinking across enabled, default, disabled, and legacy-gap histories', () => {
-    const enabled = DEEPSEEK_OPENAI_COMPATIBLE_PROVIDER_PROFILE.normalizeRequestParameters({
-      messages: [assistantToolMessage('Need the file.')],
-      tools,
-      tool_choice: 'auto',
-      thinking: { type: 'enabled' },
-      reasoning_effort: 'high',
-    })
-    expect(enabled.parameters).toMatchObject({
-      thinking: { type: 'enabled' },
-      reasoning_effort: 'high',
-      tool_choice: 'auto',
-      messages: [expect.objectContaining({ role: 'assistant', content: '', reasoning_content: 'Need the file.' })],
-    })
-    expect(enabled.removedParameters).toEqual([])
-
-    const defaultMode = DEEPSEEK_OPENAI_COMPATIBLE_PROVIDER_PROFILE.normalizeRequestParameters({
-      messages: [{ role: 'user', content: 'Read it.' }],
-      tool_choice: 'auto',
-    })
-    expect(defaultMode.parameters).toHaveProperty('tool_choice', 'auto')
-    expect(defaultMode.parameters).not.toHaveProperty('thinking')
-
-    const disabled = DEEPSEEK_OPENAI_COMPATIBLE_PROVIDER_PROFILE.normalizeRequestParameters({
-      messages: [assistantToolMessage('Old thinking.')],
-      tools,
-      tool_choice: 'auto',
-      thinking: { type: 'disabled' },
-    })
-    expect(disabled.parameters).toMatchObject({
-      thinking: { type: 'disabled' },
-      tool_choice: 'auto',
-      messages: [expect.objectContaining({ content: '', reasoning_content: 'Old thinking.' })],
-    })
-
-    const first = DEEPSEEK_OPENAI_COMPATIBLE_PROVIDER_PROFILE.normalizeRequestParameters({
-      messages: [assistantToolMessage('Authentic earlier reasoning.', null), assistantToolMessage(undefined, null)],
-      tools,
-      tool_choice: 'auto',
-      thinking: { type: 'enabled' },
-      reasoning_effort: 'high',
-    })
-    const second = DEEPSEEK_OPENAI_COMPATIBLE_PROVIDER_PROFILE.normalizeRequestParameters(first.parameters)
-    for (const result of [first, second]) {
-      expect(result.parameters).toMatchObject({
-        thinking: { type: 'enabled' },
-        reasoning_effort: 'high',
-        tool_choice: 'auto',
-        messages: [
-          expect.objectContaining({ content: '', reasoning_content: 'Authentic earlier reasoning.' }),
-          expect.not.objectContaining({ reasoning_content: expect.anything() }),
-        ],
-      })
-    }
-    expect(first.removedParameters).not.toContainEqual(expect.objectContaining({ name: 'reasoning_effort' }))
-  })
-
-  it.each(['none', 'auto', 'required', { type: 'function', function: { name: 'read' } }])('does not erase an explicit tool choice %j or active top_p', tool_choice => {
-    const result = DEEPSEEK_OPENAI_COMPATIBLE_PROVIDER_PROFILE.normalizeRequestParameters({
-      messages: [],
-      tools,
-      tool_choice,
-      top_p: 0.97,
-      thinking: { type: 'enabled' },
-      reasoning_effort: 'low',
-    })
-    expect(result.parameters).toMatchObject({ tool_choice, top_p: 0.97, reasoning_effort: 'low' })
-    expect(result.removedParameters).toEqual([])
   })
 })
 

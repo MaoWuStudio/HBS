@@ -14,10 +14,12 @@ import {
   shouldOmitGoogleTemperature,
 } from '@shared/providers/capabilities/google'
 import { projectOfficialCompatibleReasoning } from '@shared/providers/openai-compatible/official-compatible-reasoning'
-import { resolveOfficialQwenHostname } from '@shared/providers/openaiProtocol'
+import { isKnownOpenRouterEndpoint, resolveOfficialQwenHostname } from '@shared/providers/openaiProtocol'
+import { isMiniMaxHostedFlash, miniMaxHostedFlashSampling } from '@shared/providers/capabilities/minimax'
 import { isOfficialGlmChatEndpoint } from '@shared/providers/capabilities/zhipuai'
 import { assertMimoRequestRanges } from '@shared/providers/capabilities/xiaomi'
 import { chatRouteParameters, resolveCompatibleModelPolicy } from '@shared/providers/capabilities/resolve'
+import type { CompatibleModelPolicy } from '@shared/providers/capabilities/types'
 import type { ProviderConfig } from '../../ai/types'
 import { lowerOpenAIFinalOutputJsonSchema } from '../protocol/openai-final-output-schema'
 import {
@@ -53,7 +55,16 @@ function reasoningRequestOptions(
   config: Readonly<ProviderConfig>,
   reasoning: Readonly<HarnessReasoningOptions> | undefined,
   model: string,
+  features: CompatibleModelPolicy,
+  direct: boolean,
 ): Record<string, unknown> {
+  // https://openrouter.ai/docs/guides/best-practices/reasoning-tokens
+  if (direct && isKnownOpenRouterEndpoint(config.baseUrl)) {
+    return reasoning ? { reasoning: { effort: reasoning.enabled ? reasoning.effort : 'none' } } : {}
+  }
+  if (features.reasoning) {
+    return projectOfficialCompatibleReasoning(features.reasoning, reasoning, features.encryptedSummary === true)
+  }
   const provider = config.provider.trim().toLowerCase()
   if (provider === 'google' || provider === 'google-vertex') return googleReasoningRequestOptions(reasoning, model)
   if (!reasoning) return {}
@@ -62,24 +73,12 @@ function reasoningRequestOptions(
     const effort = projectOpenAIModelEffort(policy, reasoning.enabled ? reasoning.effort : 'none')
     return effort ? { reasoning_effort: effort } : {}
   }
-  if (provider === 'deepseek') {
-    if (!reasoning.enabled || reasoning.effort === 'none') return { thinking: { type: 'disabled' } }
-    return {
-      thinking: { type: 'enabled' },
-      reasoning_effort: reasoning.effort === 'minimal'
-        ? 'low'
-        : reasoning.effort === 'xhigh'
-          ? 'max'
-          : reasoning.effort,
-    }
-  }
   if (!reasoning.enabled || reasoning.effort === 'none') {
     return provider === 'openai' && !isOfficialOpenAIAPIRoute(config) ? { reasoning_effort: 'none' } : {}
   }
-  if (isOfficialOpenAIAPIRoute(config)) return { reasoning_effort: reasoning.effort }
-  const effort = reasoning.effort === 'minimal' ? 'low'
-    : reasoning.effort === 'xhigh' || reasoning.effort === 'max' ? 'high' : reasoning.effort
-  return { reasoning_effort: effort }
+  // A compatible endpoint may support the full effort ladder. Only a known
+  // model contract above can justify changing the caller's selected effort.
+  return { reasoning_effort: reasoning.effort }
 }
 
 /**
@@ -194,9 +193,8 @@ export function createOpenAICompatibleHarnessModelRequest(
   const projection = projectHarnessModelRequestToOpenAICompatible(request, config, adapterFingerprint)
   const model = resolveOpenAICompatibleModel(config, request.modelId)
   const features = resolveCompatibleModelPolicy(config, model)
-  const thinking = features.reasoning
-    ? projectOfficialCompatibleReasoning(features.reasoning, request.reasoning, features.encryptedSummary === true)
-    : reasoningRequestOptions(config, request.reasoning, model)
+  const direct = !adapterFingerprint && !config.protocolAdapterId && !config.oauthCredentials
+  const thinking = reasoningRequestOptions(config, request.reasoning, model, features, direct)
   const officialOpenAI = !config.protocolAdapterId && isOfficialOpenAIAPIRoute(config)
   if (projection.tools.length > 0 && officialOpenAI) {
     const issue = openAIChatFunctionToolIssue(model, thinking.reasoning_effort)
@@ -206,13 +204,20 @@ export function createOpenAICompatibleHarnessModelRequest(
   const mimoThinking = features.reasoning?.mode === 'thinking-toggle'
     ? request.reasoning?.enabled !== false && request.reasoning?.effort !== 'none'
     : undefined
+  const hostedFlashSampling = direct && isMiniMaxHostedFlash(config, model)
+    ? miniMaxHostedFlashSampling(config, thinking.reasoning_effort === 'none')
+    : undefined
   const samplingBlocked = Boolean(
-    features.reasoning?.omitTemperature
+    hostedFlashSampling
+    || features.reasoning?.omitTemperature
     || mimoThinking
     || shouldOmitGoogleTemperature(config.provider, model),
   )
   const admitsSampling = !samplingBlocked && canProjectOpenAIRequestSampling(config, model, request.reasoning?.effort)
-  const temperature = samplingBlocked
+  // DeepSeek defaults to thinking. Flash still honors top_p in this mode.
+  const omitTemperature = features.reasoning?.mode === 'thinking-effort'
+    && request.reasoning?.enabled !== false && request.reasoning?.effort !== 'none'
+  const temperature = samplingBlocked || omitTemperature
     ? undefined
     : projectOpenAIRequestTemperature(config, model, request.reasoning?.effort)
   const topP = admitsSampling && typeof config.topP === 'number' && Number.isFinite(config.topP)
@@ -221,11 +226,12 @@ export function createOpenAICompatibleHarnessModelRequest(
   const normalizedCompatibleProvider = config.provider.trim().toLowerCase()
   const hasActiveCompatibleReasoning = Boolean(
     thinking.reasoning_effort
+    || (thinking.reasoning && request.reasoning?.enabled && request.reasoning.effort !== 'none')
     || (mimoThinking ?? 'thinking' in thinking)
     || model.trim().toLowerCase().includes('reasoner'),
   )
   const admitsPenalties = admitsSampling && !hasActiveCompatibleReasoning && normalizedCompatibleProvider !== 'xai'
-    && features.reasoning?.mode !== 'meta-effort'
+    && features.reasoning?.mode !== 'meta-effort' && features.reasoning?.mode !== 'thinking-effort'
   const frequencyPenalty = admitsPenalties && typeof config.frequencyPenalty === 'number' && Number.isFinite(config.frequencyPenalty)
     ? config.frequencyPenalty
     : undefined
@@ -261,6 +267,7 @@ export function createOpenAICompatibleHarnessModelRequest(
         }
       : {}),
     ...thinking,
+    ...hostedFlashSampling,
     ...(features.toolStream && config.requestMode !== 'non_streaming' && projection.tools.length > 0 ? { tool_stream: true } : {}),
     ...(maxOutputTokens === undefined ? {} : { [chatRouteParameters(config).outputLimit]: maxOutputTokens }),
     ...(temperature === undefined ? {} : { temperature }),

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { Buffer } from 'node:buffer'
+import { Buffer, constants as bufferLimits } from 'node:buffer'
 import { createHash } from 'node:crypto'
 
 import type {
@@ -13,6 +13,7 @@ import type {
 import { isChatAttachmentReadAddress } from '@shared/contracts/chatAttachmentRead'
 import { canonicalYoutubeUrl, supportsGoogleMediaRead } from '@shared/tools/mediaRead'
 import {
+  assertGoogleDocumentSize,
   classifyGoogleMultimodalFileMimeType,
   formatGoogleDurationSeconds,
   parseGoogleMultimodalSliceInput,
@@ -46,8 +47,6 @@ import type {
  * cached URI across subsequent sliced turns.
  */
 export const GOOGLE_INLINE_FILE_UPLOAD_THRESHOLD_BYTES = 4 * 1024 * 1024
-export const GOOGLE_INLINE_MEDIA_MAX_BYTES = 20 * 1024 * 1024
-export const GOOGLE_DOCUMENT_MAX_BYTES = 50 * 1024 * 1024
 
 const mediaDisabled = Symbol('Google native media disabled')
 type MediaPolicyRequest = HarnessModelRequest & { [mediaDisabled]?: true }
@@ -519,13 +518,9 @@ export async function resolveGoogleHarnessRequestFiles(
         nextParts.push(part)
         continue
       }
-      if (
-        (classified.category === 'paginated_document' || classified.category === 'spreadsheet' || classified.category === 'csv_document')
-        && resolvedLocal.byteLength > GOOGLE_DOCUMENT_MAX_BYTES
-      ) {
-        throw new Error(
-          `Document "${part.name ?? classified.mimeType}" is ${resolvedLocal.byteLength} bytes, exceeding Google Gemini's 50 MB per-document limit.`,
-        )
+      if (usesFilesApi || endpoint.isVertex) {
+        assertGoogleDocumentSize({ apiProvider: options.config.provider, model: endpoint.model },
+          classified, resolvedLocal.byteLength, part.name ?? classified.mimeType)
       }
 
       changed = true
@@ -552,13 +547,11 @@ export async function resolveGoogleHarnessRequestFiles(
           }),
         }))
       } else {
-        if (
-          (classified.category === 'audio' || classified.category === 'video')
-          && resolvedLocal.byteLength > GOOGLE_INLINE_MEDIA_MAX_BYTES
-        ) {
-          throw new Error(
-            `${classified.category === 'video' ? 'Video' : 'Audio'} "${part.name ?? classified.mimeType}" is ${resolvedLocal.byteLength} bytes, exceeding the 20 MB inline media limit when Gemini Files API upload is unavailable.`,
-          )
+        // This preparation is shared by GenerateContent and Interactions.
+        // The latter budgets the compressed request, not each raw attachment.
+        // Check only whether the inline base64 string can be represented here.
+        if ('storedFile' in resolvedLocal && Math.ceil(resolvedLocal.byteLength / 3) * 4 > bufferLimits.MAX_STRING_LENGTH) {
+          throw new Error(`File "${part.name ?? classified.mimeType}" is too large to encode as a single inline base64 string.`)
         }
         nextParts.push(Object.freeze({
           ...part,

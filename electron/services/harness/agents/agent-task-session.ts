@@ -474,7 +474,7 @@ export function ensureNativeAgentTaskSession(task: AgentTaskDocument): void {
   if (task.isolation === 'worktree') metadata.preferredUseWorktree = true
   metadata.preferredApiProvider = task.settings.provider
   if (task.settings.model) metadata.preferredModelId = task.settings.model
-  metadata.preferredThinkingTier = task.settings.thinkingTier
+  if (task.settings.thinkingTier !== undefined) metadata.preferredThinkingTier = task.settings.thinkingTier
   const defaultCacheAffinityId = buildSubagentCacheAffinityId(
     task.rootSessionId,
     'subagent',

@@ -837,7 +837,7 @@ async function* streamHarnessCoreTurnWithPinnedProvider(
           prefix: { source: 'answer_request' },
         }), compactionPolicy, {
           backendType: params.hostExecutionRoute.backendType, apiProvider: params.hostExecutionRoute.providerId, model: providerUsageModel,
-          thinkingTier: params.reasoningConfig?.tier ?? 'off',
+          thinkingTier: params.reasoningConfig?.tier,
         }, options.modelTuningSettings),
         startCompactionTelemetry,
       ),

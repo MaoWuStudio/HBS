@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { readReasoningTier, type ReasoningTier } from '@shared/runtime/reasoningRuntime'
 import {
   readSessionExecutionRoute,
   resolveSessionExecutionRoute,
@@ -80,20 +81,25 @@ export function hydrateSessionExecutionRoute<T extends {
   backendType?: string
   apiProvider?: string
   model?: string
+  thinkingTier?: ReasoningTier
 }>(
   params: T,
   metadata: Record<string, unknown> | null | undefined,
 ): T {
+  const existingRoute = readSessionExecutionRoute(metadata)
   const route = resolveSessionExecutionRoute({
-    existingRoute: readSessionExecutionRoute(metadata),
+    existingRoute,
     backendType: params.backendType,
     apiProvider: params.apiProvider,
     model: params.model,
     selectionId: params.model,
   })
   if (!route) return params
+  const inheritedTier = params.thinkingTier === undefined && existingRoute?.selectionId === route.selectionId
+    ? readReasoningTier(metadata?.preferredThinkingTier) : undefined
   return {
     ...params,
+    ...(inheritedTier === undefined ? {} : { thinkingTier: inheritedTier }),
     backendType: route.backendType,
     model: route.model,
     ...(route.apiProvider ? { apiProvider: route.apiProvider } : {}),

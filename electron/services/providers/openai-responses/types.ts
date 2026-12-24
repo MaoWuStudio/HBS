@@ -218,7 +218,7 @@ export interface OpenAIResponsesTurnAssemblerOptions {
   /** Some subscription models leave final argument fields empty after streaming their value. */
   readonly legacyCodexResponse?: Readonly<{ exposeReasoning: boolean }>
   /** Only models with explicitly visible reasoning may expose terminal-only reasoning_text. */
-  readonly terminalReasoning?: 'mimo' | 'ark'
+  readonly terminalReasoning?: 'content' | 'ark'
   readonly maxContentChars?: number | null
   readonly maxReasoningChars?: number | null
   readonly maxToolCallIdChars?: number | null

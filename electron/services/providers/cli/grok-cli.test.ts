@@ -543,18 +543,30 @@ describe('Grok Build ACP history recovery', () => {
     expect(provider.getSessionState()?.systemPromptFingerprint).toBe(systemPromptFingerprint(params.systemPrompt))
   })
 
-  it('applies reasoning effort to the runtime default model without selecting a model', async () => {
+  it.each([['mid', 'medium'], ['xhigh', 'xhigh']] as const)('applies %s effort to the runtime default model without selecting a model', async (tier, effort) => {
     const requests: AcpRequest[] = []
     spawnMock.mockImplementation(() => createAcpProcess(requests))
-    const params = { ...createBoundParams(), reasoningConfig: createReasoningRuntimeConfig({ apiProvider: 'xai', tier: 'mid' }) }
+    const params = { ...createBoundParams(), reasoningConfig: createReasoningRuntimeConfig({ apiProvider: 'xai', backendType: 'grok_build', tier }) }
     const provider = new GrokBuildCliProvider()
 
     await expect(collect(provider, params)).resolves.toEqual([{ type: 'done', content: '' }])
     expect(requests.map((request) => request.method)).toEqual(['initialize', 'session/new', 'session/prompt'])
     expect(requests.find((request) => request.method === 'session/new')?.params).toMatchObject({
-      _meta: { modelId: 'grok-test', reasoningEffort: 'medium' },
+      _meta: { modelId: 'grok-test', reasoningEffort: effort },
     })
     expect(spawnMock.mock.calls[0]?.[1]).not.toContain('--model')
+  })
+
+  it('sends the highest supported effort for an explicit Grok 4.7 model', async () => {
+    const requests: AcpRequest[] = []
+    spawnMock.mockImplementation(() => createAcpProcess(requests))
+    const model = 'grok-4.7'
+    const reasoningConfig = createReasoningRuntimeConfig({ backendType: 'grok_build', apiProvider: 'xai', model, tier: 'max' })
+    const params = { ...createBoundParams(), model, reasoningConfig }
+    await expect(collect(new GrokBuildCliProvider(), params)).resolves.toEqual([{ type: 'done', content: '' }])
+    expect(requests.find(request => request.method === 'session/set_model')?.params).toMatchObject({
+      modelId: model, _meta: { reasoningEffort: 'xhigh' },
+    })
   })
 
   it('resets a resumed default-model session to Provider default before applying low effort', async () => {

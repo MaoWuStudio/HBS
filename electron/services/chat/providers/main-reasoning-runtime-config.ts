@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { ExternalAgentRuntimeConfig } from '@shared/providers/externalAgentRuntimeConfig'
 import type { ExecutionRoute } from '@shared/providers/executionRoute'
-import { CLAUDE_56_MODELS } from '@shared/providers/capabilities/anthropic'
-import { isOfficialAnthropicMessagesBaseUrl } from '@shared/providers/providerDefaults'
 import {
   createReasoningRuntimeConfig,
   type ModelReasoningCapability,
@@ -53,7 +51,7 @@ export function projectMainReasoningRuntimeConfig(
           ...(model ? { model } : {}),
           extendedThinking: reasoningConfig.enabled,
           thinkingBudget: reasoningConfig.budgetTokens ?? 10_000,
-          ...(reasoningConfig.claudeEffort ? { effort: reasoningConfig.claudeEffort === 'xhigh' ? 'high' : reasoningConfig.claudeEffort } : {}),
+          ...(reasoningConfig.claudeEffort ? { effort: reasoningConfig.claudeEffort } : {}),
         },
       }
     case 'codex':
@@ -85,28 +83,26 @@ export function bindMainOwnedReasoningRuntime(
   resolvedDirectModelId?: string | null,
   resolvedDirectEndpoint?: string | null,
 ): DispatchChatParams {
-  const model = executionRoute.kind === 'direct_model'
-    ? executionRoute.modelId ?? resolvedDirectModelId ?? undefined
-    : executionRoute.modelId
-  // Preserve explicit off (including restored turns). Only a missing preference
-  // on the direct 5.6 API defaults to its published medium effort.
-  const defaultClaudeEffort = executionRoute.kind === 'direct_model' && executionRoute.providerId === 'anthropic'
-    && isOfficialAnthropicMessagesBaseUrl(resolvedDirectEndpoint) && CLAUDE_56_MODELS.some(id => id === model)
-  const routeRequest: MainReasoningRuntimeRouteRequest = {
-    backendType: executionRoute.backendType,
-    ...(executionRoute.kind === 'direct_model' ? { apiProvider: executionRoute.providerId } : {}),
-    ...(model ? { model } : {}),
-    endpoint: resolvedDirectEndpoint,
-    thinkingTier: params.thinkingTier ?? (defaultClaudeEffort ? 'mid' : 'off'),
-  }
-  const runtimeConfig = projectMainReasoningRuntimeConfig(routeRequest, {
-    modelReasoningCapability: resolveMainModelReasoningCapability(routeRequest),
-  })
   const {
     reasoningConfig: _untrustedReasoningConfig,
     externalAgentConfig: _untrustedExternalAgentConfig,
     ...hostParams
   } = params
+  // Omission must reach the provider. Explicit off still uses its protocol-specific projection.
+  if (params.thinkingTier === undefined) return hostParams
+  const model = executionRoute.kind === 'direct_model'
+    ? executionRoute.modelId ?? resolvedDirectModelId ?? undefined
+    : executionRoute.modelId
+  const routeRequest: MainReasoningRuntimeRouteRequest = {
+    backendType: executionRoute.backendType,
+    ...(executionRoute.kind === 'direct_model' ? { apiProvider: executionRoute.providerId } : {}),
+    ...(model ? { model } : {}),
+    endpoint: resolvedDirectEndpoint,
+    thinkingTier: params.thinkingTier,
+  }
+  const runtimeConfig = projectMainReasoningRuntimeConfig(routeRequest, {
+    modelReasoningCapability: resolveMainModelReasoningCapability(routeRequest),
+  })
   return {
     ...hostParams,
     reasoningConfig: runtimeConfig.reasoningConfig,

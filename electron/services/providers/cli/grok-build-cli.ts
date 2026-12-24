@@ -1164,18 +1164,9 @@ export class GrokBuildCliProvider implements AIProvider {
   }
 
   private reasoningEffort(params: ChatParams): string | undefined {
-    switch (params.reasoningConfig?.tier) {
-      case 'low':
-        return 'low'
-      case 'mid':
-        return 'medium'
-      case 'high':
-        return 'high'
-      case 'max':
-        return 'max'
-      default:
-        return undefined
-    }
+    const tier = params.reasoningConfig?.tier
+    if (tier === 'off') return undefined
+    return tier === 'mid' ? 'medium' : tier
   }
 
   private fingerprintSystemPrompt(value: string | undefined): string {

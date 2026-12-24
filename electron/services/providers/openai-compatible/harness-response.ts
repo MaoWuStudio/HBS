@@ -28,7 +28,6 @@ import { ProviderStreamIdleTimeoutError } from '../../../../shared/providers/pro
 import { buildProviderRequestManifest } from '../protocol/provider-request-manifest'
 import { publishProviderRequestManifest } from '../protocol/provider-request-manifest-observer'
 import { type ChatCompletionTurn as ProviderTurn } from '@hongbaoshu/ai'
-import { resolveOpenAICompatibleProviderProfile } from '../../../../shared/providers/openai-compatible/openai-compatible-provider-profile'
 import { providerRequestContainsImage, readProviderErrorStatus } from './openai-compatible-request-transport'
 import { classifyProviderHostedSearchUnsupported } from '../protocol/provider-hosted-search-error'
 import { isOfficialCompatibleJsonSchemaEndpoint, isLiveRecord, projectHistoricalToolCall } from './harness-contract'
@@ -130,10 +129,6 @@ export function transportError(
     return withProviderRequestFailure(responseError('provider_session_expired_http_410',
       detail?.trim() || 'TokenHub session expired (410001).'), evidence, config)
   }
-  const profileFact = status === undefined
-    ? undefined
-    : resolveOpenAICompatibleProviderProfile(config)
-      ?.confirmedServerLimits.httpErrors.find((candidate) => candidate.status === status)
   const connectionFailure = error instanceof OpenAI.APIConnectionError
     || isRetryableTransportConnectionError(error)
   return withProviderRequestFailure(responseError(
@@ -141,9 +136,7 @@ export function transportError(
       ? 'openai_compatible_request_failed'
       : `openai_compatible_http_${status}`,
     detail?.trim() || 'OpenAI-compatible provider could not complete the model sampling request.',
-    profileFact?.retryable
-      ?? (connectionFailure
-        || isTransientProviderStatus(status)),
+    connectionFailure || isTransientProviderStatus(status),
   ), evidence, config)
 }
 

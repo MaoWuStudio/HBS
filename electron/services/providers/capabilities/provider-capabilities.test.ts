@@ -594,6 +594,32 @@ describe('Main dispatch context-window capability', () => {
   })
 
   it.each([
+    ['gpt-6.1-terra', 'plugin:gateway'],
+    ['gpt-5.4-mini', undefined],
+  ])('releases a stale standard-rate window when %s no longer uses tiered pricing', (model, protocolAdapterId) => {
+    const provider = 'openai'
+    const endpoint = 'https://api.openai.com/v1'
+    const identity = buildContextWindowCapabilityIdentity({ provider, backendType: 'native_agent', productRoute: provider, endpoint, model })!
+    replaceMainContextCapabilitySnapshot({
+      'api:openai': [{
+        id: model, displayName: model, supportsThinking: true, provider, contextWindowIdentity: identity,
+        contextWindow: 258_400, advertisedContextWindow: 272_000, autoCompactTriggerTokens: 244_800,
+        contextWindowSource: 'provider_metadata', contextWindowStatus: 'known',
+        contextWindowOptions: { defaultTokens: 1_050_000, maximumTokens: 1_050_000, longContextThresholdTokens: 272_000 },
+      }],
+    })
+    const input = {
+      executionRoute: resolveExecutionRoute({ backendType: 'native_agent', apiProvider: provider, model })!,
+      modelId: model, canonicalBaseUrl: endpoint, protocolAdapterId,
+    }
+    expect(resolveMainDispatchContextWindowCapability(input)).toMatchObject({
+      baseTokens: 1_050_000, tokens: 997_500, autoCompactTriggerTokens: 945_000,
+    })
+    expect(resolveMainDispatchContextWindowCapability({ ...input, endpointScopedOverrides: { [model]: 120_000 } }))
+      .toMatchObject({ tokens: 120_000, source: 'user_override' })
+  })
+
+  it.each([
     ['https://dashscope.aliyuncs.com/compatible-mode/v1', 800_000],
     ['https://dashscope-intl.aliyuncs.com/compatible-mode/v1', 800_000],
     ['https://relay.example/compatible-mode/v1', 991_808],

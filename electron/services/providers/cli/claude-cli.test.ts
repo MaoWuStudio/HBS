@@ -207,15 +207,15 @@ describe('Claude provider-native tool policy', () => {
     }
   })
 
-  it('passes --no-session-persistence only on native-tools-disabled turns and allows max effort on Claude 5 models', () => {
+  it.each(['xhigh', 'max'] as const)('preserves %s effort on Claude 5 and disables persistence only on native-tools-disabled turns', effort => {
     const spawnProvider = new ClaudeCodeCliProvider('claude-sonnet-5') as unknown as SpawnProviderTestPort
     const persistentProvider = new ClaudeCodePersistentCliProvider('claude-sonnet-5') as unknown as PersistentProviderTestPort
-    const claudeMaxEffort = { runtimeId: 'claude_code' as const, extendedThinking: true, effort: 'max' as const }
-    const disabledParams: ChatParams = { ...textOnlyParams(), externalAgentConfig: claudeMaxEffort }
+    const externalAgentConfig = { runtimeId: 'claude_code' as const, extendedThinking: true, effort }
+    const disabledParams: ChatParams = { ...textOnlyParams(), externalAgentConfig }
     const enabledParams: ChatParams = {
       ...testWorkspaceParams,
       messages: [{ role: 'user', content: 'Inspect the repository.' }],
-      externalAgentConfig: claudeMaxEffort,
+      externalAgentConfig,
     }
 
     const disabledSpawnArgs = spawnProvider.buildArgs(disabledParams)
@@ -227,8 +227,8 @@ describe('Claude provider-native tool policy', () => {
     const enabledPersistentArgs = persistentProvider.buildProcessArgs(persistentProvider.resolveBootstrapConfig(enabledParams))
     expect(enabledSpawnArgs).not.toContain('--no-session-persistence')
     expect(enabledPersistentArgs).not.toContain('--no-session-persistence')
-    expect(enabledSpawnArgs.slice(enabledSpawnArgs.indexOf('--effort'), enabledSpawnArgs.indexOf('--effort') + 2)).toEqual(['--effort', 'max'])
-    expect(enabledPersistentArgs.slice(enabledPersistentArgs.indexOf('--effort'), enabledPersistentArgs.indexOf('--effort') + 2)).toEqual(['--effort', 'max'])
+    expect(enabledSpawnArgs.slice(enabledSpawnArgs.indexOf('--effort'), enabledSpawnArgs.indexOf('--effort') + 2)).toEqual(['--effort', effort])
+    expect(enabledPersistentArgs.slice(enabledPersistentArgs.indexOf('--effort'), enabledPersistentArgs.indexOf('--effort') + 2)).toEqual(['--effort', effort])
   })
 
   it('applies the empty-tools argument to spawn and persistent Claude runtimes', () => {

@@ -10,7 +10,6 @@ import {
 } from '../providerDefaults'
 
 import type { ProviderTurn } from './openai-compatible-provider-turn'
-import { resolveOpenAICompatibleProviderProfile } from './openai-compatible-provider-profile'
 
 const PROTOCOL = 'openai-compatible-chat-completions'
 
@@ -82,7 +81,6 @@ export function resolveOpenAICompatibleContinuationScope(
   adapterFingerprint?: string,
 ): OpenAICompatibleContinuationScope {
   const endpoint = config.baseUrl?.trim()
-    || resolveOpenAICompatibleProviderProfile(config)?.endpointPolicy.defaultBaseUrl
     || resolveProviderRouteBaseUrl(config.provider, undefined)
     || OPENAI_COMPATIBLE_DEFAULT_BASE_URL
   return {

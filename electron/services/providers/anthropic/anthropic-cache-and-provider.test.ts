@@ -147,7 +147,7 @@ describe('Anthropic raw Harness model Provider integration', () => {
     } finally { provider.destroy() }
   })
 
-  it('fails open when /v1/models preflight returns an error and dispatches /v1/messages with the protocol fallback', async () => {
+  it('still dispatches without inventing a limit when official model discovery fails', async () => {
     const model = 'claude-future-preview'
     const fetch = transport.mockImplementation(async (input, init) => {
       const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
@@ -155,7 +155,9 @@ describe('Anthropic raw Harness model Provider integration', () => {
         return new Response('Not Found', { status: 404 })
       }
       expect(url.pathname).toBe('/v1/messages')
-      expect(JSON.parse(String(init?.body))).toMatchObject({ model, max_tokens: 16_384, stream: false })
+      const body = JSON.parse(String(init?.body))
+      expect(body).toMatchObject({ model, stream: false })
+      expect(body).not.toHaveProperty('max_tokens')
       return Response.json(finalMessage({ model }))
     })
     const provider = new AnthropicMessagesProvider({ provider: 'anthropic', apiKey: 'test-key', model, requestMode: 'non_streaming' })

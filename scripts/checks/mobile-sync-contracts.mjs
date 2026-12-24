@@ -23,8 +23,6 @@ const syncRoots = [
   'shared/providers/openai-compatible/openai-compatible-google-stream.ts',
   'shared/providers/openai-compatible/openai-compatible-error-body.ts',
   'shared/providers/openai-compatible/openai-compatible-tool-protocol.ts',
-  'shared/providers/openai-compatible/openai-compatible-deepseek.ts',
-  'shared/providers/openai-compatible/openai-compatible-provider-profile.ts',
   'shared/providers/provider-tool-transaction-preflight.ts',
   'shared/providers/provider-stream-idle-timeout.ts',
   'shared/providers/provider-context-window-error.ts',

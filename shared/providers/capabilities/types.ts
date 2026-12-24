@@ -11,6 +11,8 @@ export interface CompatibleModelPolicy {
   readonly reasoning?: OfficialCompatibleReasoning
   /** Responses only shares Chat's effort ladder and sampling rules on selected routes. */
   readonly responsesReasoning?: OfficialCompatibleReasoning
+  /** Completed Responses may carry visible reasoning_text without a preceding delta. */
+  readonly responsesReasoningText?: true
   /** Kimi Chat and Responses accept the same implicit cache options. */
   readonly kimiImplicitCache?: true
   readonly responsesSearch?: string

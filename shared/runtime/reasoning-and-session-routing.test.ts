@@ -219,10 +219,24 @@ describe('reasoning runtime capability and tier resolution', () => {
       expect(capability.offMode).not.toBe('unsupported')
     })
 
-    it.each([undefined, { source: 'provider_metadata' as const, supportedTiers: ['low' as const, 'high' as const, 'max' as const] }])('preserves DeepSeek low with or without model metadata: %j', (modelCapability) => {
-      expect(createReasoningRuntimeConfig({ provider: 'deepseek', model: 'deepseek-v4-pro', tier: 'low', modelCapability })).toMatchObject({
-        tier: 'low', enabled: true, deepseekReasoningEffort: 'low', codexReasoningLevel: 'low',
-      })
+    it.each([
+      undefined,
+      { source: 'provider_metadata', supportedTiers: ['low', 'high', 'max'] },
+      {
+        source: 'provider_metadata', supportedTiers: ['low', 'high', 'max'],
+        codexReasoningLevelByTier: { low: 'low', high: 'high', max: 'max' },
+      },
+    ] as const)('resolves DeepSeek effort aliases before tier fallback with metadata %j', (modelCapability) => {
+      for (const [tier, expected] of [['low', 'low'], ['mid', 'high'], ['high', 'high'], ['xhigh', 'high'], ['max', 'max']]) {
+        expect(createReasoningRuntimeConfig({ provider: 'deepseek', model: 'deepseek-v4-pro', tier, modelCapability })).toMatchObject({
+          tier: expected, enabled: true, deepseekReasoningEffort: expected, codexReasoningLevel: expected,
+        })
+      }
+    })
+
+    it('does not promote DeepSeek effort to an unavailable tier', () => {
+      const modelCapability = { source: 'provider_metadata', supportedTiers: ['low', 'max'] } as const
+      expect(createReasoningRuntimeConfig({ provider: 'deepseek', model: 'deepseek-flash', tier: 'mid', modelCapability }).tier).toBe('low')
     })
   })
 
@@ -412,9 +426,12 @@ describe('reasoning runtime capability and tier resolution', () => {
 
     it('keeps Claude Code CLI tiers aligned with its supported --effort flags', () => {
       expect(resolveReasoningCapability({ backendType: 'claude_code', model: 'claude-opus-5-5' })).toMatchObject({
-        supportedTiers: ['low', 'mid', 'high', 'max'],
+        supportedTiers: ['low', 'mid', 'high', 'xhigh', 'max'],
       })
       expect(createReasoningRuntimeConfig({ backendType: 'claude_code', model: 'claude-opus-5-5', tier: 'xhigh' })).toMatchObject({
+        tier: 'xhigh', enabled: true, claudeEffort: 'xhigh',
+      })
+      expect(createReasoningRuntimeConfig({ backendType: 'claude_code', model: 'claude-sonnet-4-6', tier: 'xhigh' })).toMatchObject({
         tier: 'high', enabled: true, claudeEffort: 'high',
       })
     })

@@ -278,11 +278,13 @@ describe('Anthropic SDK upgrade keeps the HBS wire contract', () => {
   })
 
   it.each([
-    ['deepseek', 'https://api.deepseek.com', 'https://api.deepseek.com/anthropic/v1/messages', 'non_streaming'],
-    ['moonshotai', 'https://api.moonshot.cn/v1', 'https://api.moonshot.cn/anthropic/v1/messages', 'streaming'],
-    ['custom-gateway', 'https://relay.example/tenant/v1', 'https://relay.example/tenant/v1/messages', 'streaming'],
-  ] as const)('sends %s from %s to %s with %s', async (provider, baseUrl, expectedUrl, requestMode) => {
-    const model = 'fixture-model'
+    ['deepseek', 'https://api.deepseek.com', 'https://api.deepseek.com/anthropic/v1/messages', 'non_streaming', 'deepseek-flash', undefined, undefined],
+    ['deepseek', 'https://api.deepseek.com', 'https://api.deepseek.com/anthropic/v1/messages', 'streaming', 'deepseek-v4-pro', undefined, undefined],
+    ['deepseek', 'https://api.deepseek.com', 'https://api.deepseek.com/anthropic/v1/messages', 'streaming', 'deepseek-flash', 1024, 1024],
+    ['moonshotai', 'https://api.moonshot.cn/v1', 'https://api.moonshot.cn/anthropic/v1/messages', 'streaming', 'kimi-k3', undefined, 1_048_576],
+    ['moonshotai', 'https://api.moonshot.cn/v1', 'https://api.moonshot.cn/anthropic/v1/messages', 'non_streaming', 'kimi-k3', 1024, 1024],
+    ['custom-gateway', 'https://relay.example/tenant/v1', 'https://relay.example/tenant/v1/messages', 'streaming', 'fixture-model', undefined, undefined],
+  ] as const)('sends %s from %s to %s with %s on %s (configured %s, wire %s)', async (provider, baseUrl, expectedUrl, requestMode, model, maxTokens, expectedLimit) => {
     const manager = new ProviderManager()
     const executionRoute = resolveExecutionRoute({ backendType: 'native_agent', apiProvider: provider, model })!
     if (executionRoute.kind !== 'direct_model') throw new Error('Expected a direct model route')
@@ -294,6 +296,8 @@ describe('Anthropic SDK upgrade keeps the HBS wire contract', () => {
       const body = await wire.json()
       expect(body.model).toBe(model)
       expect(body.stream === true).toBe(requestMode === 'streaming')
+      if (expectedLimit === undefined) expect(body).not.toHaveProperty('max_tokens')
+      else expect(body.max_tokens).toBe(expectedLimit)
       return requestMode === 'streaming' ? completedMessageStream(model) : Response.json({
         id: 'msg', type: 'message', role: 'assistant', model, content: [{ type: 'text', text: 'done' }],
         stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 1 },
@@ -301,7 +305,7 @@ describe('Anthropic SDK upgrade keeps the HBS wire contract', () => {
     })
     try {
       manager.configureForExecutionRoute(executionRoute, { sessionId: 'session', providerConfig: {
-        provider, baseUrl, model, apiKey: 'fixture-key', openaiProtocol: 'anthropic_messages', requestMode, maxTokens: 1024,
+        provider, baseUrl, model, apiKey: 'fixture-key', openaiProtocol: 'anthropic_messages', requestMode, maxTokens,
       } })
       const lease = manager.acquireHarnessCoreSessionModelLease({ sessionId: 'session', executionRoute })
       try {

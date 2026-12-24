@@ -2,6 +2,7 @@
 import {
   cloneFrozenJsonValue,
   isJsonObject,
+  readToolSizedImageHint,
   serializeCanonicalJson,
   type HarnessContentPart,
   type HarnessModelEvent,
@@ -11,6 +12,7 @@ import {
   type HarnessToolCall,
   type JsonObject,
 } from '@hongbaoshu/harness-core'
+import { isComputerUseToolName } from '@shared/computer-use/computerUseTools'
 import {
   defineProviderTool,
   type ProviderToolDefinition,
@@ -23,6 +25,11 @@ import type { ProviderConfig } from '../../ai/types'
 import { normalizeCacheWritesByTtl } from '@shared/providers/cacheUsage'
 
 export type HarnessProjectionFail = (path: string, message: string) => never
+
+/** 保留地爬已选的截图精度。混合脚本逐张判断，旧记录没有标记时才按工具名识别。 */
+export function isDesktopObservationImage(part: Extract<HarnessContentPart, { type: 'image' }>, toolName?: string) {
+  return readToolSizedImageHint(part) ?? isComputerUseToolName(toolName)
+}
 
 export interface HarnessSessionAbortScope {
   readonly controller: AbortController

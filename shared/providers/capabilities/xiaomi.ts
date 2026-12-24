@@ -16,7 +16,7 @@ export function mimoPolicy({ provider, exact, id, baseUrl }: PolicyInput): Compa
   if (!exact || provider !== 'xiaomi_mimo' || !isOfficialMimoEndpoint(baseUrl)
     || !/^mimo-v2\.6-(?:flash|pro(?:-ultraspeed)?)$/u.test(id)) return {}
   const toggle = reasoning('thinking-toggle', 'disabled', TOGGLE_TIERS, false)
-  return { reasoning: toggle, responsesReasoning: toggle, vision: true, limits: { context: 1_048_576, output: 131_072 } }
+  return { reasoning: toggle, responsesReasoning: toggle, responsesReasoningText: true, vision: true, limits: { context: 1_048_576, output: 131_072 } }
 }
 
 /** Check the projected fields only. Thinking omits sampling and the host may override the output limit. */

@@ -112,7 +112,6 @@ export function isGoogleThinkingBudgetModel(model: string): boolean {
 /**
  * Gemini models where thinking is mandatory (turning off thinking is rejected
  * or unsupported). Covers Gemini 3+ / 4+ chat models, `gemini-2.5-pro`,
- * `gemini-2.5-flash` (excluding `gemini-2.5-flash-lite*` which defaults off),
  * and specialized `nano-banana-2+` / `robotics-er-2+` / `3.1-flash(-lite)?-image`
  * / `3-pro-image` models.
  * Sources: ai.google.dev/gemini-api/docs/thinking & /docs/openai#thinking.
@@ -120,9 +119,8 @@ export function isGoogleThinkingBudgetModel(model: string): boolean {
 export function isGoogleAlwaysOnThinkingModel(model: string): boolean {
   const id = normalizeGoogleModelId(model)
   if (!id || isGoogleNonThinkingLegacyModel(id)) return false
-  if (/^gemini-2\.5-flash-lite(?:$|-)/u.test(id)) return false
   if (/^gemini-2\.5-(?:[a-z0-9.-]+-)?image(?:$|-)/u.test(id)) return false
-  if (/^gemini-2\.5-(?:pro|flash)(?:$|-)/u.test(id)) return true
+  if (/^gemini-2\.5-pro(?:$|-)/u.test(id)) return true
   return /^gemini-(?:helium(?:$|[.-])|(?:[3-9]|\d{2,})(?:$|[.-])|(?:robotics-er|nano-banana)-(?:[2-9]|\d{2,})(?:$|[.-])|3\.1-flash(?:-lite)?-image(?:$|-)|3-pro-image(?:$|-))/u.test(id)
 }
 
@@ -167,21 +165,20 @@ export function resolveGoogleThinkingLevel(
 }
 
 /**
- * Maps an effort setting to a numeric `thinkingBudget` for Gemini 2.5 models
- * (`low: 1024`, `medium: 8192`, `high: 24576`, off: `0` for `2.5-flash-lite*`
- * or `1024` minimum for always-on `2.5-pro` / `2.5-flash`).
+ * Gemini 2.5 Pro uses 128–32,768 tokens. Flash and Flash-Lite both allow
+ * zero to disable thinking and have a 24,576-token ceiling.
+ * https://docs.cloud.google.com/gemini/platform/models/capabilities/thinking
  */
 export function resolveGoogleThinkingBudget(
   effort: string,
   model: string,
 ): number {
-  if (effort === 'none') {
-    return isGoogleAlwaysOnThinkingModel(model) ? 1_024 : 0
-  }
+  const pro = /^gemini-2\.5-pro(?:$|-)/u.test(normalizeGoogleModelId(model))
+  if (effort === 'none') return pro ? 128 : 0
   const level = resolveGoogleThinkingLevel(effort, model)
   if (level === 'minimal' || level === 'low') return 1_024
   if (level === 'medium') return 8_192
-  return 24_576
+  return pro ? 32_768 : 24_576
 }
 
 /**
@@ -256,7 +253,7 @@ export function describeGoogleReasoningCapability(model: string): GoogleReasonin
       codexReasoningLevelByTier: GEMINI_4_XHIGH_LEVEL_BY_TIER,
     }
   }
-  if (/^gemini-2\.5-flash-lite(?:$|-)/u.test(id)) {
+  if (isGoogleThinkingBudgetModel(id) && /^gemini-2\.5-flash(?:$|-)/u.test(id)) {
     return {
       offMode: 'disabled',
       supportedTiers: GEMINI_THREE_TIERS,

@@ -4,7 +4,7 @@ export interface ClaudeCodeRuntimeConfig {
   readonly model?: string
   readonly extendedThinking?: boolean
   readonly thinkingBudget?: number
-  readonly effort?: 'low' | 'medium' | 'high' | 'max'
+  readonly effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   readonly timeoutMs?: number
 }
 

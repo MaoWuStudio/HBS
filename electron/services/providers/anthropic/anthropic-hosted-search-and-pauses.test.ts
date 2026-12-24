@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import type Anthropic from '@anthropic-ai/sdk'
+import type { AnthropicWireRequest } from './harness-contract'
 import {
   HarnessAbortError,
   createHarnessCore,
@@ -348,7 +348,7 @@ describe('Anthropic hosted web search and pause continuations', () => {
   })
 
   it('lets Core own multiple pauses and a mixed call, preserving encrypted blocks and executing the client once', async () => {
-    const requests: Anthropic.Messages.MessageStreamParams[] = []
+    const requests: AnthropicWireRequest[] = []
     const secondUse = { ...serverUse, id: 'srv_search_2', input: { query: 'Claude Shannon work' } }
     const responses = [
       finalMessage({ stopReason: 'pause_turn', content: [text('Searching.'), serverUse] }),

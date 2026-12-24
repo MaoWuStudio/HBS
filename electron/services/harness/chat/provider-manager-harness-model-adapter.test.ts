@@ -1332,6 +1332,12 @@ describe('HBS raw HarnessModel boundary adapter', () => {
   it.each([
     ['gpt-6.2-sol', 'high', true],
     ['gpt-6.2-sol', 'original', true],
+    ['gpt-6.2-sol', 'low', true],
+    ['gpt-5.4', 'high', true],
+    ['gpt-5.5', 'original', true],
+    ['gpt-5.6-sol', 'low', false],
+    ['gpt-daybreak', 'original', true],
+    ['codex-auto-review', 'original', true],
     ['gpt-4o', 'high', false],
     [undefined, 'high', false],
     [undefined, 'auto', true],

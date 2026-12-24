@@ -3,7 +3,6 @@ import { createExternalContextCursor, partitionHarnessExternalContext } from '..
 import { assertObjectJsonSchema, type HarnessModelRequest } from '@hongbaoshu/harness-core'
 import {
   isGeminiHeliumModel,
-  isGoogleAlwaysOnThinkingModel,
   isGoogleNonThinkingLegacyModel,
   isGoogleThinkingBudgetModel,
   resolveGoogleThinkingBudget,
@@ -46,9 +45,7 @@ type ProjectedGeminiThinkingConfig = GeminiThinkingConfig & {
  * Projects HBS reasoning settings into `generateContent.generationConfig.thinkingConfig`.
  *
  * - Gemini 3+ & Gemini 4+ models configure thinking via `thinkingLevel`.
- * - Gemini 2.5 models configure thinking via numeric `thinkingBudget`
- *   (`low: 1024`, `medium: 8192`, `high: 24576`, off: `0` on `2.5-flash-lite*`
- *   or `1024` minimum on always-on `2.5-pro` / `2.5-flash`).
+ * - Gemini 2.5 models configure thinking via a model-specific numeric `thinkingBudget`.
  * - Retired Gemini 1.x / 2.0, Gemma, and non-thinking utility models omit `thinkingConfig`.
  */
 function projectThinkingConfig(
@@ -71,8 +68,8 @@ function projectThinkingConfig(
     const includeThoughts = request.reasoning.summary !== 'none'
     if (request.reasoning.budgetTokens !== undefined && Number.isFinite(request.reasoning.budgetTokens)) {
       const requestedBudget = Math.max(0, Math.trunc(request.reasoning.budgetTokens))
-      const thinkingBudget = requestedBudget === 0 && isGoogleAlwaysOnThinkingModel(model)
-        ? 1_024
+      const thinkingBudget = requestedBudget === 0
+        ? resolveGoogleThinkingBudget('none', model)
         : requestedBudget
       return {
         includeThoughts,

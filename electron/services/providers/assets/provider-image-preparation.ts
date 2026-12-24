@@ -17,6 +17,7 @@ export interface ProviderImageLimits {
   readonly maxHeight?: number
   readonly maxPatches?: number
   readonly patchSize?: number
+  readonly resizeOriginal?: boolean
   readonly mediaTypes?: readonly string[]
 }
 
@@ -86,7 +87,7 @@ export async function prepareProviderImage(
 ): Promise<PreparedProviderImage> {
   signal.throwIfAborted()
   if (image.source.type !== 'base64' || !isRuntimePromptImageMediaType(image.source.mediaType)
-      || image.detail === 'original' || Object.keys(limits).length === 0) {
+      || (image.detail === 'original' && !limits.resizeOriginal) || Object.keys(limits).length === 0) {
     return { image, changed: false }
   }
   const bytes = Buffer.from(image.source.data, 'base64')

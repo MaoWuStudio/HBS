@@ -208,7 +208,7 @@ export async function sendChatMessage(
     model: options?.model,
     modelLabel: options?.modelLabel,
     providerLabel: options?.providerLabel,
-    thinkingTier: options?.thinkingTier ?? 'off',
+    ...(options?.thinkingTier === undefined ? {} : { thinkingTier: options.thinkingTier }),
     ...(speedTier ? { speedTier } : {}),
     ...(options.astra ? { astra: options.astra } : {}),
     allowedTools: options?.allowedTools,

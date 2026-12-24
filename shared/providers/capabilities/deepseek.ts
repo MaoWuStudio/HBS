@@ -2,14 +2,31 @@
 import { DEEPSEEK_DEFAULT_BASE_URL } from '../providerDefaults'
 import { isOfficialDeepSeekOpenAIEndpoint } from '../openaiProtocol'
 import type { ProviderHostedToolSupportEvidence } from '../providerHostedTools'
-import type { CompatibleModelPolicy, PolicyInput } from './types'
+import { reasoning, THREE_TIERS, type CompatibleModelPolicy, type PolicyInput } from './types'
 
 // https://api-docs.deepseek.com/guides/vision/ — these two legacy names now use Flash.
 export const DEEPSEEK_FLASH_MODEL_IDS = Object.freeze(['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'])
 
+// https://api-docs.deepseek.com/guides/thinking_mode/ — medium and xhigh both mean high.
+export const DEEPSEEK_REASONING_EFFORTS = {
+  low: 'low', mid: 'high', high: 'high', xhigh: 'high', max: 'max',
+} as const
+
+const thinking = {
+  ...reasoning('thinking-effort', 'disabled', THREE_TIERS, true),
+  codexReasoningLevelByTier: DEEPSEEK_REASONING_EFFORTS,
+}
+
 export function deepseekPolicy({ raw, provider, direct, baseUrl }: PolicyInput): CompatibleModelPolicy {
-  return direct && provider === 'deepseek' && DEEPSEEK_FLASH_MODEL_IDS.includes(raw) && isOfficialDeepSeekOpenAIEndpoint(baseUrl)
-    ? { vision: true } : {}
+  if (provider !== 'deepseek') return {}
+  const official = direct && isOfficialDeepSeekOpenAIEndpoint(baseUrl)
+  const flash = DEEPSEEK_FLASH_MODEL_IDS.includes(raw)
+  return {
+    reasoning: thinking,
+    ...(official ? { responsesReasoning: thinking } : {}),
+    ...(official && (flash || raw === 'deepseek-v4-pro') ? { responsesReasoningText: true } : {}),
+    ...(official && flash ? { vision: true } : {}),
+  }
 }
 
 const DEEPSEEK_WEB_TOOLS_GUIDE = 'DeepSeek API Web Tools docs (checked 2026-11-17)'

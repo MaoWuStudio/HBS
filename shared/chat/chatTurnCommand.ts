@@ -45,7 +45,8 @@ export interface RendererChatSendRequest {
   readonly model?: string
   readonly modelLabel?: string
   readonly providerLabel?: string
-  readonly thinkingTier: ReasoningTier
+  /** Omit to inherit this session's preference or use the model default. */
+  readonly thinkingTier?: ReasoningTier
   readonly speedTier?: ModelSpeedTier
   readonly mcpRequest?: import('../extensions/composerMcp').ComposerMcpTurnRequest
   readonly astra?: import('../providers/openaiAstra').AstraTurnOptions

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import Anthropic from '@anthropic-ai/sdk'
+import type { AnthropicWireRequest } from './harness-contract'
 import {
   AnthropicMessagesStreamBudget,
   AnthropicMessagesToolProjectionError,
@@ -490,7 +491,7 @@ describe('Claude Messages async tools', () => {
   it.each(['wait', 'during', 'end_turn', 'empty', 'whitespace', 'error'] as const)('delivers a single final result with the original ID (%s)', async mode => {
     const asyncToolsEnabled = install(true)
     expect(asyncToolsEnabled).toBe('claude')
-    const requests: Anthropic.Messages.MessageStreamParams[] = []
+    const requests: AnthropicWireRequest[] = []
     let finish!: () => void
     const gate = new Promise<void>(resolve => { finish = resolve })
     const execute = vi.fn(async () => {

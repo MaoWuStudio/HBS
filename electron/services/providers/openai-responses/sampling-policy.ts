@@ -106,7 +106,7 @@ export function resolveResponsesSampling(
     }
     return effort
   }
-  const reasoningEffort = mapReasoningOptionEffort(request.reasoning) ?? (legacyCodex ? 'none' : undefined)
+  const reasoningEffort = mapReasoningOptionEffort(request.reasoning)
   // GPT-6 standard/single-agent Responses supports append-only effort changes.
   // Other models and endpoints retain ordinary request parameters, without replay.
   // https://developers.openai.com/api/docs/guides/reasoning#change-reasoning-mid-conversation
@@ -114,7 +114,8 @@ export function resolveResponsesSampling(
   // Rebuild that baseline when a configured temperature starts or stops applying.
   const mimo = features.responsesReasoning?.mode === 'thinking-toggle'
   const fixedSampling = features.responsesReasoning?.omitTemperature || (mimo && reasoningEffort !== 'none')
-  const temperature = fixedSampling ? undefined : projectOpenAIRequestTemperature(config, model, reasoningEffort)
+  const omitTemperature = features.responsesReasoning?.mode === 'thinking-effort' && reasoningEffort !== 'none'
+  const temperature = fixedSampling || omitTemperature ? undefined : projectOpenAIRequestTemperature(config, model, reasoningEffort)
   const topP = fixedSampling ? undefined : projectOpenAIRequestTopP(config, model, reasoningEffort)
   const hasCustomSampling = temperature !== undefined || topP !== undefined
   const reasoningSignature = reasoningSupport === 'mandatory' ? 'openai-responses-required-reasoning'

@@ -347,6 +347,9 @@ describe('portable OpenAI-compatible native continuation', () => {
 
   it.each(['repeat', ''])('replays only the last DeepSeek reasoning segment (%j) after signed server steps', tail => {
     const route = resolveOpenAICompatibleContinuationScope({ provider: 'deepseek' }, 'deepseek-flash', fingerprint)
+    expect(route).toEqual(resolveOpenAICompatibleContinuationScope(
+      { provider: 'deepseek', baseUrl: 'https://api.deepseek.com' }, 'deepseek-flash', fingerprint,
+    ))
     const collector = new OpenAICompatibleContinuationCollector()
     const assembler = new OpenAICompatibleProviderTurnAssembler()
     const steps = [0, 1].map(index => ({ index, reasoning_content: 'repeat', calls: [{ signature: 'opaque' }] }))

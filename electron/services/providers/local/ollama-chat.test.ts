@@ -53,6 +53,36 @@ function fixture(options: LocalModelOptions = {}, stream = true) {
 }
 
 describe('Ollama native chat through the Harness and OpenAI inference client', () => {
+  it('does not convert a context window into a generated token limit', async () => {
+    const send = vi.fn<typeof fetch>().mockResolvedValue(Response.json(result))
+    await ollamaChatFetch(send, root, { numCtx: 32768 })(url, { method: 'POST', body: JSON.stringify(body) })
+    const wire = JSON.parse(String(send.mock.calls[0]![1]!.body))
+    expect(wire.options).toMatchObject({ num_ctx: 32768 })
+    expect(wire.options).not.toHaveProperty('num_predict')
+  })
+
+  it.each([
+    ['qwen4', 'xhigh', 'xhigh'],
+    ['qwen4:35b-a3b', 'max', 'xhigh'],
+    ['library/qwen4:latest', 'medium', 'high'],
+    ['qwen3.8:27b', 'high', 'xhigh'],
+    ['qwen3.8', 'max', 'xhigh'],
+    ['gpt-oss:20b', 'xhigh', 'high'],
+    ['registry.ollama.ai/library/gpt-oss:120b', 'max', 'high'],
+    ['gpt-oss:20b', 'medium', 'medium'],
+    ['custom/gpt-oss:20b', 'max', 'max'],
+    ['custom-qwen4', 'xhigh', 'xhigh'],
+    ['qwen4', 'none', false],
+  ] as const)('projects %s effort %s to native think=%s', async (modelId, effort, think) => {
+    const { send, harness, request } = fixture({}, false)
+    send.mockResolvedValueOnce(Response.json({ ...result, model: modelId }))
+    const events = await collectModelEvents(harness.stream(createTestHarnessModelRequest({
+      modelId, reasoning: { enabled: effort !== 'none', effort },
+    })))
+    expect(events.at(-1)).toMatchObject({ type: 'done' })
+    expect(request()).toMatchObject({ model: modelId, think })
+  })
+
   it('uses saved local options and requires a real tool result echo in the desktop verification path', async () => {
     hostFetch.mockImplementation(async (target, init) => {
       if (target === root + '/api/tags') return Response.json({ models: [{ name: model }] })

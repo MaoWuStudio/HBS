@@ -361,7 +361,7 @@ export function matchesOfficialAutoResponsesAllowlist(provider: string, baseUrl?
   }
 }
 
-function isKnownOpenRouterResponsesEndpoint(baseUrl?: string): boolean {
+export function isKnownOpenRouterEndpoint(baseUrl?: string): boolean {
   const endpoint = parseStrictHttpsEndpoint(baseUrl)
   return endpoint !== undefined
     && endpoint.hostname === 'openrouter.ai'
@@ -377,7 +377,7 @@ function isKnownOpenCodeZenEndpoint(baseUrl?: string): boolean {
 
 /** Recognized public gateways that support `include: ['reasoning.encrypted_content']` on Responses. */
 export function isKnownEncryptedReasoningGatewayEndpoint(baseUrl?: string): boolean {
-  return isKnownOpenRouterResponsesEndpoint(baseUrl) || isKnownOpenCodeZenEndpoint(baseUrl)
+  return isKnownOpenRouterEndpoint(baseUrl) || isKnownOpenCodeZenEndpoint(baseUrl)
 }
 
 /**
@@ -396,7 +396,7 @@ export function resolveAutoChannelProtocolMode(
   if (supportsByModelProtocolSelection(normalized) && isKnownOpenCodeZenEndpoint(baseUrl)) {
     return 'by_model'
   }
-  if (matchesOfficialAutoResponsesAllowlist(normalized, baseUrl) || isKnownOpenRouterResponsesEndpoint(baseUrl)) {
+  if (matchesOfficialAutoResponsesAllowlist(normalized, baseUrl) || isKnownOpenRouterEndpoint(baseUrl)) {
     return 'responses'
   }
   return 'chat_completions'

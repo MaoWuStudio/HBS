@@ -106,6 +106,8 @@ describe('chat dispatch turn lifecycle, routing, and terminal settlement', () =>
         requestId: `request-${speedTier}`, backendType: 'native_agent', apiProvider: 'openai', model, speedTier, allowedTools: [] }
       const projected = projectRendererChatSendParams(normalizeQueuedChatSendRequest(send))
       if (!projected.ok) throw new Error('Expected renderer admission')
+      expect(projected.params).not.toHaveProperty('thinkingTier')
+      expect(normalizeQueuedChatSendRequest({ ...send, thinkingTier: 'off' })).toHaveProperty('thinkingTier', 'off')
       vi.mocked(resolveApiProviderConfig).mockReturnValueOnce(config)
       expect(await dispatchChatToSession({ ...projected.params, emitResponses: false })).toMatchObject({ ok: true })
       expect(projectRendererChatSendParams({ ...send, speedTier: 'invalid-tier' }).ok).toBe(false)

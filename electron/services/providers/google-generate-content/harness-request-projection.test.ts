@@ -46,6 +46,14 @@ afterEach(() => {
 })
 
 describe('Google GenerateContent request projection', () => {
+  it('omits unset generation limits and preserves explicit task limits on Google and Vertex', () => {
+    for (const config of [googleConfig(), vertexConfig()]) {
+      expect(createGoogleGenerateContentWireRequest(config, geminiPrompt())).not.toHaveProperty('generationConfig.maxOutputTokens')
+      const explicit = createGoogleGenerateContentWireRequest({ ...config, maxTokens: 8192 }, geminiPrompt({ maxOutputTokens: 32768 }))
+      expect(explicit.generationConfig?.maxOutputTokens).toBe(32768)
+    }
+  })
+
   it('keeps stable and changing paragraphs inside the system instruction without splitting arbitrary offsets', () => {
     const config = vertexConfig('test', { model: 'gemini-4-carbon' })
     const project = (tail: string, length: number) => createGoogleGenerateContentWireRequest(config, geminiPrompt({
@@ -80,6 +88,24 @@ describe('Google GenerateContent request projection', () => {
     expect(replay(formerUrl, 'gemini-3-other')).toEqual([{ text: 'answer' }])
   })
 
+  it.each([
+    ['gemini-2.5-flash', 0, 24_576],
+    ['gemini-2.5-flash-lite', 0, 24_576],
+    ['gemini-2.5-pro', 128, 32_768],
+  ] as const)('keeps the native %s thinking budget range distinct from the output limit', (model, minimum, maximum) => {
+    expect(describeGoogleReasoningCapability(model).offMode).toBe(minimum ? 'unsupported' : 'disabled')
+    for (const config of [googleConfig({ model }), vertexConfig('test', { model })]) {
+      const generation = (reasoning?: HarnessModelRequest['reasoning']) =>
+        createGoogleGenerateContentWireRequest(config, geminiPrompt({ reasoning })).generationConfig
+      expect(generation()?.thinkingConfig).not.toHaveProperty('thinkingBudget')
+      expect(generation({ enabled: false, effort: 'none' })?.thinkingConfig?.thinkingBudget).toBe(minimum)
+      expect(generation({ enabled: true, effort: 'high', budgetTokens: 0 })?.thinkingConfig?.thinkingBudget).toBe(minimum)
+      const high = generation({ enabled: true, effort: 'high' })
+      expect(high?.thinkingConfig?.thinkingBudget).toBe(maximum)
+      expect(high).not.toHaveProperty('maxOutputTokens')
+    }
+  })
+
   it('defaults to gemini-4-hydrogen and maps Gemini 4, 3, 2.5, 2.0, and Gemma 4 thinking/sampling configs', () => {
     expect(DEFAULT_GOOGLE_GENERATE_CONTENT_MODEL).toBe('gemini-4-hydrogen')
     expect(describeGoogleReasoningCapability('gemini-2.5-flash-lite')).toMatchObject({
@@ -93,7 +119,7 @@ describe('Google GenerateContent request projection', () => {
     expect(resolveGoogleThinkingLevel('minimal', 'gemini-3.6-flash')).toBe('minimal')
     expect(resolveGoogleThinkingLevel('minimal', 'gemini-3.8-flash')).toBe('low')
     expect(resolveGoogleThinkingLevel('medium', 'gemini-3-pro-preview')).toBe('high')
-    expect(resolveGoogleThinkingBudget('none', 'gemini-2.5-pro')).toBe(1_024)
+    expect(resolveGoogleThinkingBudget('none', 'gemini-2.5-pro')).toBe(128)
     expect(resolveGoogleThinkingBudget('none', 'gemini-2.5-flash-lite')).toBe(0)
 
     expect(createGoogleGenerateContentWireRequest(
@@ -109,7 +135,7 @@ describe('Google GenerateContent request projection', () => {
       geminiPrompt({ reasoning: { enabled: true, effort: 'high' } }),
     ).generationConfig).toEqual({
       temperature: 0.5,
-      thinkingConfig: { includeThoughts: true, thinkingBudget: 24_576 },
+      thinkingConfig: { includeThoughts: true, thinkingBudget: 32_768 },
     })
 
     expect(createGoogleGenerateContentWireRequest(

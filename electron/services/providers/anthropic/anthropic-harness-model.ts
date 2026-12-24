@@ -6,7 +6,6 @@ import { createProviderStreamAttempt } from '../protocol/provider-stream-attempt
 import { harnessContentDelta, harnessToolDelta, parseHarnessStructuredFinalOutput, remainingStreamedDelta } from '../protocol/harness-model-primitives'
 import { prepareProviderImageWireRequest } from '../assets/provider-image-request-budget'
 import { AnthropicHostedSearchObserver } from './anthropic-hosted-search'
-import type Anthropic from '@anthropic-ai/sdk'
 import {
   cloneFrozenJsonValue,
   isJsonObject,
@@ -37,6 +36,7 @@ import {
   AnthropicReasoningConfigurationError,
   anthropicContinuationScope,
   type AnthropicMessage,
+  type AnthropicWireRequest,
   isMessagesErrorBody,
   isRecord,
   integrationError,
@@ -146,7 +146,7 @@ export function createAnthropicHarnessModel(
           return
         }
         const adapterFingerprint = adapter?.fingerprint
-        let wireRequest: Anthropic.Messages.MessageStreamParams
+        let wireRequest: AnthropicWireRequest
         let reasoningReplay: JsonObject | undefined
         const model = pinnedConfig.model?.trim() || request.modelId?.trim() || configuredAnthropicModel(pinnedConfig)
         let wireConfig = pinnedConfig
@@ -211,7 +211,7 @@ export function createAnthropicHarnessModel(
           // Only the beta types expose "titles". Keep the standard Messages
           // transport, signature binding, and every other request field intact.
           const thinking = { type: 'adaptive', ...wireRequest.thinking, display: 'titles' } as const
-          wireRequest = { ...wireRequest, thinking } as Anthropic.Messages.MessageStreamParams
+          wireRequest = { ...wireRequest, thinking } as AnthropicWireRequest
           reasoningEnabled = false
         }
         if (wireRequest.messages.some(item => item.role === 'system' && 'output_config' in item)) betas.push(EFFORT_UPDATE_BETA)

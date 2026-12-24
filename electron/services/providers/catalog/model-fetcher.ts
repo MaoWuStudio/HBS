@@ -797,8 +797,9 @@ function applyEndpointModelContextWindowOverrides(
       defaultTokens: model.advertisedContextWindow, defaultEffectiveTokens: model.contextWindow,
     }
     const threshold = direct ? longContextThreshold(provider, config.baseUrl, model.id, defaults) : undefined
-    if (!override && !threshold) return model
-    const contextWindowOptions = { ...defaults, ...(threshold && { longContextThresholdTokens: threshold }), selection: override }
+    if (!override && !threshold && !defaults.longContextThresholdTokens) return model
+    const { longContextThresholdTokens: _previousThreshold, ...windowDefaults } = defaults
+    const contextWindowOptions = { ...windowDefaults, ...(threshold && { longContextThresholdTokens: threshold }), selection: override }
     const capacity = resolveModelContextWindow(contextWindowOptions)
     if (!capacity) {
       const { contextWindow: _window, advertisedContextWindow: _advertised, autoCompactTriggerTokens: _trigger, ...rest } = model
@@ -812,7 +813,7 @@ function applyEndpointModelContextWindowOverrides(
       contextWindow: capacity.effectiveTokens,
       ...(capacity.baseTokens ? { advertisedContextWindow: capacity.baseTokens } : {}),
       autoCompactTriggerTokens: capacity.autoCompactTriggerTokens,
-      contextWindowSource: override ? 'user_override' as const : model.contextWindowSource,
+      contextWindowSource: override ? 'user_override' as const : defaults.defaultSource ?? model.contextWindowSource,
       contextWindowStatus: 'known' as const,
     }
   })

@@ -729,7 +729,7 @@ export class OpenAIResponsesTurnAssembler {
       ?? (isRecord(item) && typeof item.id === 'string' ? wireIndexById.get(item.id) : undefined)
       ?? ((functionCallItem(item) || customToolCallItem(item)) && item.call_id ? wireIndexByCallId.get(item.call_id) : undefined))
     const reservedIndexes = new Set(matchedIndexes)
-    const exposeTerminalReasoning = this.options.terminalReasoning === 'mimo' && response.status === 'completed'
+    const exposeTerminalReasoning = this.options.terminalReasoning === 'content' && response.status === 'completed'
     const unmatchedReasoning = this.options.legacyCodexResponse?.exposeReasoning && response.status === 'completed'
       ? new Set(this.reasoningByPart.keys()) : undefined
     let nextUnobservedIndex = output.length

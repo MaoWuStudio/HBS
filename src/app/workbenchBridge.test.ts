@@ -167,6 +167,7 @@ describe('workbench chat history ownership', () => {
       userTurn: { version: 1, messageId: 'side-user', displayContent: 'side request' },
     }))
     expect(sendChat.mock.calls[0]?.[0]).not.toHaveProperty('cwd')
+    expect(sendChat.mock.calls[0]?.[0]).not.toHaveProperty('thinkingTier')
     expect(useWorkbenchStore.getState().currentSessionId).toBe('another-session')
   })
 

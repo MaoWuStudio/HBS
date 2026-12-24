@@ -67,6 +67,26 @@ function projectMessages(input: unknown) {
   })
 }
 
+// Ollama uses the model default for unsupported names. Only map known library
+// tags; a custom namespace may implement a different thinking ladder.
+// https://docs.ollama.com/capabilities/thinking
+function nativeThinking(model: string, effort: unknown, enabled?: boolean) {
+  if (enabled === false || effort === 'none') return false
+  if (typeof effort !== 'string') return enabled
+  const family = model.toLowerCase().replace(/^(?:registry\.ollama\.ai\/)?library\//u, '').replace(/:[^/:]+$/u, '')
+  const level = effort === 'minimal' ? 'low' : effort
+  switch (family) {
+    case 'qwen4':
+      return level === 'medium' ? 'high' : level === 'max' ? 'xhigh' : level
+    case 'qwen3.8':
+      return level === 'high' || level === 'max' ? 'xhigh' : level
+    case 'gpt-oss':
+      return level === 'xhigh' || level === 'max' ? 'high' : level
+    default:
+      return effort
+  }
+}
+
 function nativeBody(wire: Row, prefs: LocalModelOptions, reasoning?: HarnessReasoningOptions) {
   if (typeof wire.model !== 'string' || !wire.model.trim()) throw new Error('ollama_no_model')
   const options = {
@@ -78,9 +98,7 @@ function nativeBody(wire: Row, prefs: LocalModelOptions, reasoning?: HarnessReas
     stop: typeof wire.stop === 'string' ? [wire.stop] : wire.stop,
   }
   const format = wire.response_format == null ? undefined : object(wire.response_format)
-  const effort = wire.reasoning_effort ?? reasoning?.effort
-  const think = reasoning?.enabled === false || effort === 'none' ? false
-    : typeof effort === 'string' ? effort : reasoning?.enabled
+  const think = nativeThinking(wire.model, wire.reasoning_effort ?? reasoning?.effort, reasoning?.enabled)
   return {
     model: wire.model, messages: projectMessages(wire.messages), stream: wire.stream === true,
     ...(wire.tool_choice !== 'none' && Array.isArray(wire.tools) && wire.tools.length && { tools: wire.tools }),

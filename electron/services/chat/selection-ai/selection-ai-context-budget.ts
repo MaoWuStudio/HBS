@@ -22,13 +22,11 @@ export function resolveSelectionAiContextBudget(input: {
   readonly contextWindowCapability: Readonly<ContextWindowCapability>
   readonly configuredMaxOutputTokens?: number
 }): SelectionAiContextBudget {
-  const capability = input.contextWindowCapability
   const maxOutputTokens = resolveProviderMaxOutputTokensForDispatch({
     configuredMaxTokens: input.configuredMaxOutputTokens,
-    contextWindowCapability: capability,
   })
   return Object.freeze({
-    contextWindowCapability: capability,
+    contextWindowCapability: input.contextWindowCapability,
     ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
   })
 }

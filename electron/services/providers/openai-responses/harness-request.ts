@@ -298,7 +298,7 @@ export function prepareResponsesHarnessModelRequest(
   } else if (!usesOpenAIResponsesFormat(config.provider)) input = projectXaiResponsesInputItems(input)
   const wire: ResponsesHarnessWireRequest = {
     ...wireRequest,
-    ...(legacyCodex ? { tool_choice: 'auto' as const, parallel_tool_calls: true, text: { verbosity: 'low' as const } } : {}),
+    ...(legacyCodex ? { tool_choice: 'auto' as const, parallel_tool_calls: true } : {}),
     ...(serviceTier === undefined ? {} : { service_tier: serviceTier }),
     model,
     input,

@@ -71,6 +71,7 @@ describe('Gemini 4 cache writes', () => {
     expect(bodies[1]).toMatchObject({ previous_interaction_id: 'i1', continuation_token: 'cursor' })
     expect(bodies[2]).toMatchObject({ previous_interaction_id: 'i2' })
     for (const body of bodies) {
+      expect(body).not.toHaveProperty('generation_config.max_output_tokens')
       if (enabled === false) expect(body).toMatchObject({ cache_control: { mode: 'off' } })
       else expect(body).not.toHaveProperty('cache_control')
       expect(body).not.toHaveProperty('cacheControl')

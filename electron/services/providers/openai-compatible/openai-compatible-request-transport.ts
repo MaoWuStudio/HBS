@@ -18,9 +18,6 @@ import {
 } from '../../../../shared/providers/provider-stream-idle-timeout'
 import { assertProviderToolTransactions } from '../../../../shared/providers/provider-tool-transaction-preflight'
 import { getProviderVcrMode, isProviderVcrReplayRequired, runProviderVcr } from '../testing/provider-vcr-harness'
-import {
-  resolveOpenAICompatibleProviderProfile,
-} from '../../../../shared/providers/openai-compatible/openai-compatible-provider-profile'
 
 export const PROVIDER_IMAGE_DATA_URL_RE =
   /^data:(image\/(?:png|jpeg|gif|webp));base64,([a-z0-9+/=]+)$/i
@@ -121,10 +118,7 @@ export function normalizeOpenAICompatibleHarnessCompletionRequest(
     sessionId?: string
   }>,
 ): Record<string, unknown> {
-  const providerProfile = resolveOpenAICompatibleProviderProfile(input.providerConfig)
-  const normalizedBaseRequest = providerProfile
-    ? { ...providerProfile.normalizeRequestParameters(request).parameters }
-    : { ...request }
+  const normalizedBaseRequest = { ...request }
   const config = input.providerConfig
   if (!('prompt_cache_key' in normalizedBaseRequest)) {
     const key = chatPromptCacheKey(config, input.sessionId)

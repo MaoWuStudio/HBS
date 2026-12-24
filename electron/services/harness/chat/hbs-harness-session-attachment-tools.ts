@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { assertObjectJsonSchema, isJsonObject, type HarnessContentPart, type HarnessTool, type HarnessToolDefinition, type HarnessToolResolver, type JsonObject } from '@hongbaoshu/harness-core'
 import {
+  assertGoogleDocumentSize,
   classifyGoogleMultimodalFileMimeType,
   createHbsStoredFileContentUrl,
   parseGoogleMultimodalSliceInput,
@@ -114,6 +115,8 @@ async function readFile(file: HbsStoredUserFileAttachment, args: JsonObject, off
 }, media: {
   types?: readonly RuntimePromptImageMediaType[]
   multimodalFileSupport?: boolean | 'pdf'
+  apiProvider?: string
+  model?: string
   mediaReadRoute?: MediaReadRoute
   ready: (part: HarnessContentPart) => void
 }): Promise<unknown> {
@@ -152,12 +155,10 @@ async function readFile(file: HbsStoredUserFileAttachment, args: JsonObject, off
     if (!classifiedMultimodal) {
       throw new Error(`Attachment "${file.name}" (${metadata.mimeType}) is not a supported native multimodal document, spreadsheet, audio, or video format.`)
     }
-    if (
-      (classifiedMultimodal.category === 'paginated_document' || classifiedMultimodal.category === 'spreadsheet' || classifiedMultimodal.category === 'csv_document')
-      && metadata.byteLength > 50 * 1024 * 1024
-    ) {
+    if (media.multimodalFileSupport === 'pdf' && metadata.byteLength > 50 * 1024 * 1024) {
       throw new Error(`Attachment "${file.name}" is ${metadata.byteLength} bytes, exceeding the 50 MB native document limit.`)
     }
+    assertGoogleDocumentSize(media, classifiedMultimodal, metadata.byteLength, file.name)
     const detail = args.detail
     if (detail !== undefined && detail !== 'auto' && detail !== 'low' && detail !== 'high' && detail !== 'original') {
       throw new TypeError('detail must be "auto", "low", "high", or "original".')
@@ -292,6 +293,8 @@ export function createHbsHarnessSessionReadToolResolver(input: Readonly<{
   youtubeDisabled?: boolean
   providerImageMediaTypes?: readonly RuntimePromptImageMediaType[]
   providerMultimodalFileSupport?: boolean | 'pdf'
+  apiProvider?: string
+  model?: string
   dispatchSignal?: AbortSignal
 }>): HarnessToolResolver {
   const entry = getCanonicalToolRegistryEntry('file_read')!
@@ -416,7 +419,10 @@ export function createHbsHarnessSessionReadToolResolver(input: Readonly<{
           const mediaParts: HarnessContentPart[] = []
           const result = entry
             ? entry.kind === 'file'
-              ? await readFile(entry.file, request.arguments, offset, signal, { sessionId: input.sessionId, generation: input.runtimeAuthorityGeneration, contentHash }, { types: providerImageMediaTypes, multimodalFileSupport: providerMultimodalFileSupport, mediaReadRoute: mediaRoute, ready: part => mediaParts.push(part) })
+              ? await readFile(entry.file, request.arguments, offset, signal, { sessionId: input.sessionId, generation: input.runtimeAuthorityGeneration, contentHash }, {
+                  types: providerImageMediaTypes, multimodalFileSupport: providerMultimodalFileSupport, mediaReadRoute: mediaRoute,
+                  apiProvider: input.apiProvider, model: input.model, ready: part => mediaParts.push(part),
+                })
               : readImageAttachment(entry.image, request.arguments, offset, input.sessionId)
             : {
                 attachments: entries.slice(offset, offset + length).map(describeAttachment),

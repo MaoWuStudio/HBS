@@ -23,7 +23,7 @@ import type { RespondHbsToolApprovalResult } from '@shared/permissions/toolAppro
 import { readConversationInputBudgetPolicy } from '@shared/chat/conversationContextPolicy'
 import type { RendererRuntimeContextLedgerRequest } from '@shared/runtime/runtimeContextLedger'
 import { STAGE_WORKFLOW_CHANGED_CHANNEL } from '@shared/workflows/stageWorkflows'
-import { normalizeReasoningTier } from '@shared/runtime/reasoningRuntime'
+import { readReasoningTier } from '@shared/runtime/reasoningRuntime'
 import {
   readPreferredSessionExecutionRoute,
   readSessionExecutionRoute,
@@ -442,7 +442,7 @@ export function initializeChatRuntime(
       sessionId, requestId, content, backendType, model: model ?? engineering?.selectionId ?? (typeof route?.preferredModelId === 'string' ? route.preferredModelId : undefined),
       apiProvider: engineering?.apiProvider ?? (typeof route?.preferredApiProvider === 'string' ? route.preferredApiProvider : undefined),
       ...(speedTier ? { speedTier } : {}),
-      thinkingTier: normalizeReasoningTier(route?.preferredThinkingTier, 'off'),
+      thinkingTier: readReasoningTier(route?.preferredThinkingTier),
       userTurn: { version: 1, messageId: requestId + ':input', displayContent: content, attachments: attachments ?? [], quotes: quotes ?? [] },
     }, route))
     const queue = currentChatTurnControlService()
@@ -472,7 +472,7 @@ export function initializeChatRuntime(
       const metadata = getSessionMetadata(task.sessionId)
       const send = normalizeQueuedChatSendRequest(hydrateSessionExecutionRoute({
         sessionId: task.sessionId, requestId, content: task.prompt, backendType: 'native_agent',
-        thinkingTier: normalizeReasoningTier(metadata?.preferredThinkingTier, 'off'),
+        thinkingTier: readReasoningTier(metadata?.preferredThinkingTier),
         userTurn: { version: 1, messageId: `${requestId}:input`, displayContent: task.prompt, attachments: [], quotes: [] },
       }, metadata))
       const queue = currentChatTurnControlService()
@@ -564,7 +564,6 @@ export function initializeChatRuntime(
         sessionId: goal.sessionId, requestId: `goal:${work.workId}`, userMessageId: user.id,
         content: user.content, rawUserContent: user.content, goalWork: work,
         ...(latest ? {} : { rendererUserTurnClaim: 'existing' as const }),
-        thinkingTier: normalizeReasoningTier(getSessionMetadata(goal.sessionId)?.preferredThinkingTier, 'off'),
         goalContinuation: { goalId: goal.id, ...(latest ? { fromTurnId: latest.id } : {}),
           allowInterrupted: goal.resumeRequested, ...(approvalSource ? { approvalSourceMessageId: approvalSource.id } : {}) },
       })
@@ -698,7 +697,6 @@ export function initializeChatRuntime(
         allowedTools: request.toolSelection
           ? request.toolSelection.allowedTools && [...request.toolSelection.allowedTools]
           : [...getCapabilityBroker().snapshot(request.sessionId).activeTools],
-        thinkingTier: normalizeReasoningTier(getSessionMetadata(request.sessionId)?.preferredThinkingTier, 'off'),
         runtimeTaskContinuation: {
           fromTurnId: request.fromTurnId,
           notificationId: request.notificationId,
@@ -760,7 +758,6 @@ export function initializeChatRuntime(
         allowedTools: request.toolSelection
           ? request.toolSelection.allowedTools && [...request.toolSelection.allowedTools]
           : [...getCapabilityBroker().snapshot(request.sessionId).activeTools],
-        thinkingTier: normalizeReasoningTier(getSessionMetadata(request.sessionId)?.preferredThinkingTier, 'off'),
         inboxContinuation: {
           fromTurnId: request.fromTurnId,
           eventIds: request.eventIds,
@@ -2321,9 +2318,7 @@ export async function handleChatContinue(params: ChatContinueParams) {
           ...(providerLabel ? { providerLabel } : {}),
           ...(params.speedSelection && resumeRoute?.apiProvider === params.speedSelection.provider
               && resumeRoute.model === params.speedSelection.model ? { speedTier: params.speedSelection.tier } : {}),
-          ...(metadata?.preferredThinkingTier !== undefined
-            ? { thinkingTier: normalizeReasoningTier(metadata.preferredThinkingTier, 'off') }
-            : {}),
+          thinkingTier: readReasoningTier(metadata?.preferredThinkingTier),
           ...(sampling ? { samplingRetry: { requestId: sampling.requestId, assistantMessageId: continuationMessageId } }
             : { interruptedContinuation: { fromTurnId: continuation!.turnId, assistantMessageId: continuationMessageId } }),
         }

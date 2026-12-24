@@ -44,7 +44,7 @@ export interface NativeAgentTaskDispatchInput {
   readonly content: string
   readonly apiProvider: string
   readonly model?: string
-  readonly thinkingTier: ReasoningTier
+  readonly thinkingTier?: ReasoningTier
   readonly allowedTools?: readonly string[]
   readonly finalOutput?: HarnessTurnInput['finalOutput']
   readonly work: AgentTaskWork

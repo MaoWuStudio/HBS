@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-import type { ContextWindowCapability } from '@shared/providers/modelCapabilities'
 
 export const DEFAULT_DIRECT_PROVIDER_MAX_OUTPUT_TOKENS = 4_096
 
@@ -53,23 +52,12 @@ export function resolveMainProviderWireOutputBudget(input: {
   })
 }
 
+/** Effective input capacity and long-context pricing thresholds do not describe model output limits. */
 export function resolveProviderMaxOutputTokensForDispatch(input: {
   readonly hostMaxOutputTokens?: number
   readonly configuredMaxTokens?: number
-  readonly contextWindowCapability?: Readonly<ContextWindowCapability>
-  /** @deprecated Route identity is ignored; output limits are never inferred from it. */
-  readonly provider?: string
-  /** @deprecated Route identity is ignored; output limits are never inferred from it. */
-  readonly baseUrl?: string
-  /** @deprecated Route identity is ignored; output limits are never inferred from it. */
-  readonly model?: string
 }) {
-  const hostMaxOutputTokens = positiveInteger(input.hostMaxOutputTokens, 0)
-  const resolved = hostMaxOutputTokens > 0
-    ? hostMaxOutputTokens
-    : positiveInteger(input.configuredMaxTokens, 0)
-  if (resolved <= 0) return undefined
-  return input.contextWindowCapability?.status === 'known'
-    ? Math.max(1, Math.min(resolved, input.contextWindowCapability.tokens))
-    : resolved
+  return positiveInteger(input.hostMaxOutputTokens, 0)
+    || positiveInteger(input.configuredMaxTokens, 0)
+    || undefined
 }

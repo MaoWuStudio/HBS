@@ -216,7 +216,9 @@ function resolveEndpointCapacity(input: DispatchContextInput, modelId: string, s
     && descriptor.productRoute === descriptor.provider && !input.protocolAdapterId && !input.protocolConfig?.protocolAdapterId
     && (!registered || registered.contextWindowOptions || registered.status === 'unknown')
     ? longContextThreshold(descriptor.provider, input.canonicalBaseUrl, modelId, contextWindowOptions) : undefined
-  const restoredDefault = (registered?.source === 'user_override' || threshold) && selection === undefined
+  // A previous catalog projection may have priced the same model on a different transport.
+  const restoredDefault = selection === undefined
+    && (registered?.source === 'user_override' || threshold !== undefined || registered?.contextWindowOptions?.longContextThresholdTokens !== undefined)
     ? resolveModelContextWindow({ ...contextWindowOptions, selection: undefined, longContextThresholdTokens: threshold }) : undefined
   let resolved: ContextWindowCapability
   if (selectedCapacity && identity) {

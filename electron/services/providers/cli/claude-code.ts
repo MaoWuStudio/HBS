@@ -458,7 +458,7 @@ export class ClaudeCodeCliProvider implements AIProvider {
 
   private resolveEffort(
     config: ClaudeCodeRuntimeConfig | undefined,
-  ): 'low' | 'medium' | 'high' | 'max' | undefined {
+  ): ClaudeCodeRuntimeConfig['effort'] {
     if (!config?.extendedThinking) {
       return undefined
     }

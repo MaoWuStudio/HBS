@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// Constrain the encoded desktop stream only. Recording, the preview and the
-// high-detail frame tap all consume the original track. Never upscale a window.
+// 地爬的 OpenAI WebRTC 屏幕上行只缩小编码副本。4K 桌面按 16:9 发 1056×594，
+// 降低持续编码和上行开销。预览、录制与高清取帧仍读原始轨道，小窗口不放大。
+// 1/3/5/8 FPS 是本地按画面变化选择的发送上限，不等于模型实际采样率。
 export const SCREEN_LONG_EDGE = 1056
 export const MAX_SCREEN_FPS = 8
 const PROBE_INTERVAL_MS = 1000 / MAX_SCREEN_FPS
