@@ -42,6 +42,7 @@ import type {
   RuntimePromptImageDetail,
   RuntimePromptImageMediaType,
 } from '@shared/runtime/context/runtimePromptImage'
+import { usesUnifiedOpenAIImageBudget } from '@shared/runtime/context/providerImagePolicy'
 import {
   parseRuntimeRecoveryPolicy,
   type RuntimeRecoveryPolicy,
@@ -443,9 +444,10 @@ function providerAcceptsHarnessCoreImageDetails(
   modelId: string | undefined,
   details: readonly RuntimePromptImageDetail[],
 ): boolean {
-  return providerName !== 'openai-codex-oauth'
-    || isModernOpenAIGptModel(modelId ?? '')
-    || details.every((detail) => detail === 'auto')
+  if (providerName !== 'openai-codex-oauth' || isModernOpenAIGptModel(modelId ?? '')) return true
+  // The final wire projection also checks the subscription endpoint.
+  const unified = usesUnifiedOpenAIImageBudget('openai-codex', modelId)
+  return details.every(detail => detail === 'auto' || (unified && (detail === 'high' || detail === 'original')))
 }
 
 export function isHarnessCoreModelOnlyDispatchEligible(

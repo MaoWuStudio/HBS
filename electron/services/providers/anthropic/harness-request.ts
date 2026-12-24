@@ -2,6 +2,7 @@
 import { resolveMainClaudeCapabilities } from '../capabilities/main-context-capability-registry'
 import { CLAUDE_56_MODELS, resolveAnthropicThinkingOffMode } from '@shared/providers/capabilities/anthropic'
 import { KIMI_K3_MODELS } from '@shared/providers/capabilities/moonshotai'
+import { isMiniMaxHostedFlash, miniMaxHostedFlashSampling } from '@shared/providers/capabilities/minimax'
 import { officialDualProtocolEndpoints } from '@shared/providers/openaiProtocol'
 import { getClaudeEffortForTier, resolveEffectiveReasoningTier, resolveReasoningCapability } from '@shared/runtime/reasoningRuntime'
 import { projectAnthropicSpeed } from '@shared/providers/anthropicServiceTier'
@@ -22,13 +23,14 @@ import { ANTHROPIC_MESSAGES_DEFAULT_BASE_URL } from '@shared/providers/providerD
 import { stripGoogleVertexAnthropicModelPrefix } from '@shared/providers/googleVertex'
 import type { ProviderToolDefinition } from '@shared/providers/providerToolProtocol'
 import type { ProviderConfig } from '../../ai/types'
-import { resolveAnthropicMessagesMaxOutputTokens, resolveAnthropicProtocolFallbackMaxOutputTokens } from './anthropic-messages-tool-result-budget'
+import { resolveAnthropicMessagesMaxOutputTokens } from './anthropic-messages-tool-result-budget'
 import { isOfficialAnthropicMessagesEndpoint, normalizeAnthropicSdkBaseUrl, usesAnthropicApiVersion20261021 } from './anthropic-client-options'
 import { planProviderReasoningReplay } from '../protocol/provider-reasoning-replay'
 import { isMiniMaxMessagesProvider, miniMaxMessagesReasoningOptions } from './minimax-messages-policy'
 import { usesOfficialGoogleVertexAnthropic } from './vertex-anthropic-endpoint'
 import { projectAnthropicMessagesTools } from '@hongbaoshu/ai'
 import {
+  type AnthropicWireRequest,
   requiredIdentifier,
   configuredAnthropicModel,
   integrationError,
@@ -239,7 +241,7 @@ export function createAnthropicHarnessModelRequest(
   request: Readonly<HarnessModelRequest>,
   onReasoningReplay?: (state: JsonObject | undefined) => void,
   adapterFingerprint?: string,
-): Anthropic.Messages.MessageStreamParams {
+): AnthropicWireRequest {
   const configuredModel = config.model?.trim()
   const model = configuredModel
     ? configuredModel
@@ -252,11 +254,19 @@ export function createAnthropicHarnessModelRequest(
       integrationError('modelId', 'must match the pinned configured Anthropic model.')
     }
   }
-  const thinkingBudgetTokens = request.reasoning?.enabled ? request.reasoning.budgetTokens : undefined
+  const messagesEndpoint = officialDualProtocolEndpoints(config.provider, config.baseUrl)?.messages
+  const directMessages = Boolean(messagesEndpoint) && !adapterFingerprint && !config.protocolAdapterId && !config.oauthCredentials
+    && normalizeAnthropicSdkBaseUrl(config.baseUrl) === messagesEndpoint
+  const deepseekMessages = directMessages && config.provider === 'deepseek'
+  // DeepSeek uses effort, ignores budget_tokens and enables thinking by default.
+  // https://api-docs.deepseek.com/guides/anthropic_api/
+  const reasoning = deepseekMessages && request.reasoning
+    ? { ...request.reasoning, enabled: request.reasoning.enabled && request.reasoning.effort !== 'none', budgetTokens: undefined }
+    : request.reasoning
   const maxTokens = resolveAnthropicMessagesMaxOutputTokens(config, {
     model,
     hostMaxOutputTokens: request.maxOutputTokens,
-  }) ?? resolveAnthropicProtocolFallbackMaxOutputTokens(thinkingBudgetTokens)
+  })
   const finalOutputJsonSchema = (() => {
     if (request.finalOutput === undefined) return undefined
     if (request.tools.length > 0 && request.finalOutput.toolMode !== 'available' || request.hostedTools?.length) {
@@ -287,9 +297,7 @@ export function createAnthropicHarnessModelRequest(
   const discovered = direct ? resolveMainClaudeCapabilities(model, config.baseUrl) : undefined
   const metadata = discovered?.reasoningCapability
   // Kimi reads only top-level cache_control. Check the URL after protocol and credential routing.
-  const kimiEndpoint = config.provider === 'moonshotai' && officialDualProtocolEndpoints(config.provider, config.baseUrl)?.messages
-  const kimiMessages = Boolean(kimiEndpoint) && !adapterFingerprint && !config.protocolAdapterId && !config.oauthCredentials
-    && KIMI_K3_MODELS.includes(model) && normalizeAnthropicSdkBaseUrl(config.baseUrl) === kimiEndpoint
+  const kimiMessages = directMessages && config.provider === 'moonshotai' && KIMI_K3_MODELS.includes(model)
   const officialCacheRoute = officialDirect2026 || officialVertexAnthropic
   const disableCaching = officialCacheRoute && config.anthropicPromptCacheTtl === 'off'
     && !config.oauthCredentials && !config.authToken && !config.keyless && !config.protocolAdapterId && !adapterFingerprint
@@ -318,7 +326,7 @@ export function createAnthropicHarnessModelRequest(
     const options = miniMaxMessagesReasoningOptions(model, request.reasoning)
     return {
       model,
-      max_tokens: maxTokens,
+      ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }),
       messages: projectHarnessModelRequestToAnthropicMessages(request, {
         continuationScope: anthropicContinuationScope(config, model, adapterFingerprint),
         // MiniMax's Anthropic Messages whitelist excludes `type: 'document'` blocks.
@@ -326,6 +334,8 @@ export function createAnthropicHarnessModelRequest(
       }),
       ...(miniMaxSystem ? { system: miniMaxSystem } : {}),
       ...options,
+      ...(!adapterFingerprint && !config.oauthCredentials && isMiniMaxHostedFlash(config, model)
+        ? miniMaxHostedFlashSampling(config, options.thinking?.type === 'disabled') : {}),
       ...(finalOutputJsonSchema ? { output_config: { ...options.output_config, format: { type: 'json_schema' as const, schema: finalOutputJsonSchema } } } : {}),
       ...(tools.length > 0 ? { tools, tool_choice: { type: 'auto' as const } } : {}),
     }
@@ -355,7 +365,6 @@ export function createAnthropicHarnessModelRequest(
   ).sharedSessionPrefix.length > 0
   const maxSystemCacheBlocks = kimiMessages ? 0 : 4 - (tools.length > 0 ? 1 : 0) - (hasSharedSessionPrefix ? 1 : 0) - 1
   const system = projectSystemPrompt(request, maxSystemCacheBlocks, cacheControl, hasSharedSessionPrefix)
-  const reasoning = request.reasoning
   if ((direct || officialVertexAnthropic) && reasoning?.enabled && reasoning.budgetTokens !== undefined
     && CLAUDE_56_MODELS.some(id => id === canonicalAnthropicModelAlias(model))) {
     throw new AnthropicReasoningConfigurationError(`${model} supports adaptive thinking only. Select an effort instead of a token budget.`)
@@ -383,7 +392,7 @@ export function createAnthropicHarnessModelRequest(
       `Anthropic thinking budget (${thinking.budget_tokens}) must be at least 1024 tokens.`,
     )
   }
-  if (thinking?.type === 'enabled' && thinking.budget_tokens >= maxTokens) {
+  if (thinking?.type === 'enabled' && maxTokens !== undefined && thinking.budget_tokens >= maxTokens) {
     integrationError('reasoning.budgetTokens',
       `Anthropic thinking budget (${thinking.budget_tokens}) must be smaller than the maximum output tokens (${maxTokens}). Lower the thinking effort or raise the maximum output tokens.`,
     )
@@ -431,7 +440,7 @@ export function createAnthropicHarnessModelRequest(
   onReasoningReplay?.(reasoningReplay.state)
   return {
     model,
-    max_tokens: maxTokens,
+    ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }),
     ...(requestThinking ? { thinking: requestThinking } : {}),
     messages,
     // Tools plus the shared and complete system boundaries use at most three
@@ -457,6 +466,14 @@ export function createAnthropicHarnessModelRequest(
         }
       : {}),
     ...((() => {
+      const hasTemperature = typeof config.temperature === 'number' && Number.isFinite(config.temperature)
+      const hasTopP = typeof config.topP === 'number' && Number.isFinite(config.topP)
+      if (deepseekMessages) {
+        return {
+          ...(requestThinking?.type === 'disabled' && hasTemperature ? { temperature: config.temperature } : {}),
+          ...(hasTopP ? { top_p: config.topP } : {}),
+        }
+      }
       // API 2026-10-21 removed temperature/top_p/top_k on all models (400 even at defaults).
       // Compatible 2023-06-01 gateways and Vertex AI retain legacy sampling for older models.
       const admitsSampling = !officialDirect2026
@@ -464,8 +481,6 @@ export function createAnthropicHarnessModelRequest(
         && !reasoningReplay.baselineEffort
         && !ANTHROPIC_MODELS_REQUIRING_DEFAULT_TEMPERATURE.has(canonicalAnthropicModelAlias(model))
       if (!admitsSampling) return {}
-      const hasTemperature = typeof config.temperature === 'number' && Number.isFinite(config.temperature)
-      const hasTopP = typeof config.topP === 'number' && Number.isFinite(config.topP)
       const hasTopK = typeof config.topK === 'number' && Number.isSafeInteger(config.topK) && config.topK >= 1
       return {
         ...(hasTemperature ? { temperature: config.temperature } : {}),

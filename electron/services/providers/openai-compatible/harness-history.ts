@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import {
   assertHarnessRequestEnvelope,
+  isDesktopObservationImage,
   projectHarnessSystemInstructionText,
   matchHarnessToolResult,
   projectHarnessToolCalls,
@@ -15,7 +16,8 @@ import {
   type HarnessToolCall,
 } from '@hongbaoshu/harness-core'
 import type { ProviderToolDefinition } from '@shared/providers/providerToolProtocol'
-import { compatibleImageDetail, supportsHunyuanImageDetails, supportsLowToolImageDetail } from '@shared/runtime/context/providerImagePolicy'
+import { compatibleImageDetail, supportsHunyuanImageDetails, supportsLowToolImageDetail, usesUnifiedOpenAIImageBudget } from '@shared/runtime/context/providerImagePolicy'
+import { isOfficialOpenAIAPIRoute } from '../openai-responses/model-policy'
 import { parseRuntimePromptImage, runtimePromptImageDataUrl } from '@shared/runtime/context/runtimePromptImage'
 import type { ProviderConfig } from '../../ai/types'
 import {
@@ -28,7 +30,6 @@ import { createProviderImageSidecar, readInspectedImage, type ProviderImageSidec
 import { projectOpenAICompatibleTools } from '@hongbaoshu/ai'
 import { projectOpenAICompatibleContinuation, resolveOpenAICompatibleContinuationScope } from '../../../../shared/providers/openai-compatible/openai-compatible-continuation'
 import { fingerprintProviderContinuationEndpoint } from '../protocol/provider-continuation'
-import { resolveOpenAICompatibleProviderProfile } from '../../../../shared/providers/openai-compatible/openai-compatible-provider-profile'
 import {
   projectOpenAICompatibleToolResultImageContent,
   type OpenAICompatibleFunctionTool,
@@ -196,10 +197,13 @@ function appendWireText(
   wireContent.push(Object.freeze({ type: 'text' as const, text }))
 }
 
+type ChatImageDetails = 'unified' | 'native' | 'compatible'
+
 function projectProviderSafeContent(
   content: readonly HarnessContentPart[],
   path: string,
-  nativeImageDetails: boolean,
+  imageDetails: ChatImageDetails,
+  toolName?: string,
 ): Readonly<OpenAICompatibleHarnessContentProjection> {
   if (!Array.isArray(content)) integrationError(path, 'expected an array of content parts.')
   const textParts: string[] = []
@@ -219,7 +223,9 @@ function projectProviderSafeContent(
     }
     if (part.type === 'image') {
       const imageUrl = admitHarnessImage(part, `${path}[${index}]`)
-      const wireDetail = !part.detail || part.detail === 'auto' ? undefined : compatibleImageDetail(part.detail, nativeImageDetails)
+      const original = imageDetails === 'unified' && part.detail !== 'low' && !isDesktopObservationImage(part, toolName)
+      const wireDetail = original ? 'original'
+        : !part.detail || part.detail === 'auto' ? undefined : compatibleImageDetail(part.detail, imageDetails !== 'compatible')
       const image = Object.freeze({ url: imageUrl, ...(wireDetail ? { detail: wireDetail } : {}) })
       imageUrls.push(image)
       wireContent.push(Object.freeze({ type: 'image_url' as const, image_url: image }))
@@ -244,9 +250,9 @@ function projectProviderSafeContent(
 function projectUserMessageContent(
   content: readonly HarnessContentPart[],
   path: string,
-  nativeImageDetails: boolean,
+  imageDetails: ChatImageDetails,
 ): string | readonly OpenAICompatibleHarnessUserContentPart[] {
-  const projected = projectProviderSafeContent(content, path, nativeImageDetails)
+  const projected = projectProviderSafeContent(content, path, imageDetails)
   if (!projected.text && projected.imageUrls.length === 0) {
     integrationError(path, 'user message is empty.')
   }
@@ -261,14 +267,14 @@ function projectToolResult(
   message: Readonly<HarnessModelMessage>,
   path: string,
   call: Readonly<{ id: string; name: string }>,
-  nativeImageDetails: boolean,
+  imageDetails: ChatImageDetails,
   preserveLow: boolean,
 ): Readonly<{
   toolMessage: Readonly<Record<string, unknown>>
   imageContent: OpenAICompatibleToolImageTranscriptMessage['content']
 }> {
   matchHarnessToolResult(message, path, () => call, integrationError)
-  const content = projectProviderSafeContent(message.content, `${path}.content`, nativeImageDetails)
+  const content = projectProviderSafeContent(message.content, `${path}.content`, imageDetails, call.name)
   return Object.freeze({
     toolMessage: Object.freeze({
       role: 'tool' as const,
@@ -277,7 +283,7 @@ function projectToolResult(
     }),
     imageContent: projectOpenAICompatibleToolResultImageContent(
       call.id,
-      nativeImageDetails ? content.imageUrls : content.imageUrls.map(image =>
+      imageDetails !== 'compatible' ? content.imageUrls : content.imageUrls.map(image =>
         preserveLow && image.detail === 'low' ? image : image.url),
     ),
   })
@@ -285,7 +291,7 @@ function projectToolResult(
 
 function externalContextContent(
   contexts: readonly HarnessExternalContext[],
-  nativeImageDetails: boolean,
+  imageDetails: ChatImageDetails,
 ): string | readonly OpenAICompatibleHarnessUserContentPart[] | undefined {
   if (!Array.isArray(contexts)) integrationError('context', 'expected an array.')
   if (contexts.length === 0) return undefined
@@ -308,7 +314,7 @@ function externalContextContent(
     const projected = projectProviderSafeContent(
       context.content,
       `context[${index}].content`,
-      nativeImageDetails,
+      imageDetails,
     )
     textParts.push(prefix, projected.text, suffix)
     appendWireText(wireContent, prefix)
@@ -372,7 +378,9 @@ export function projectHarnessModelRequestToOpenAICompatible(
     systemPrompt,
   )
   const model = resolveOpenAICompatibleModel(config, request.modelId)
-  const nativeImageDetails = usesNativeGPT6Chat(config, model) || supportsHunyuanImageDetails(config, model)
+  const imageDetails: ChatImageDetails = !adapterFingerprint && !config.protocolAdapterId && !config.oauthCredentials
+    && isOfficialOpenAIAPIRoute(config) && usesUnifiedOpenAIImageBudget(config.provider, model)
+    ? 'unified' : usesNativeGPT6Chat(config, model) || supportsHunyuanImageDetails(config, model) ? 'native' : 'compatible'
   const preserveLow = !config.protocolAdapterId && supportsLowToolImageDetail(config.provider, model, config.baseUrl)
   // Chat supports 12h only on content blocks. Explicit mode with no breakpoints disables caching.
   const chatCacheTtl = resolveOpenAIChatCacheTtl(config, model)
@@ -384,8 +392,8 @@ export function projectHarnessModelRequestToOpenAICompatible(
     systemBoundary.hasDynamicSystemSuffix,
   )
   const partitionedContext = partitionHarnessExternalContext(request.context, request.messageTimeline, request)
-  const sharedSessionPrefixContext = externalContextContent(partitionedContext.sharedSessionPrefix, nativeImageDetails)
-  const instanceSessionPrefixContext = externalContextContent(partitionedContext.instanceSessionPrefix, nativeImageDetails)
+  const sharedSessionPrefixContext = externalContextContent(partitionedContext.sharedSessionPrefix, imageDetails)
+  const instanceSessionPrefixContext = externalContextContent(partitionedContext.instanceSessionPrefix, imageDetails)
   // Bailian Chat requires string system messages. Mark the first stable user
   // block only, never a mutable system suffix, injected step or current question.
   const qwenCache = systemBoundary.hasDynamicSystemSuffix ? undefined : resolveQwenPromptCacheOptions(config, model)
@@ -414,12 +422,12 @@ export function projectHarnessModelRequestToOpenAICompatible(
   const continuationScope = resolveOpenAICompatibleContinuationScope(config, model, fingerprintProviderContinuationEndpoint, adapterFingerprint)
   const turnStartTargetIndex = request.turnStartMessageIndex
   const appendStepContext = createExternalContextCursor(partitionedContext.stepContext, entries => {
-    const content = externalContextContent(entries, nativeImageDetails)
+    const content = externalContextContent(entries, imageDetails)
     if (content) messages.push({ role: 'user', content })
   })
   let externalContextInsertionIndex: number | undefined
   const appendForkContext = createExternalContextCursor(partitionedContext.forkPrefix, entries => {
-    const content = externalContextContent(entries, nativeImageDetails)
+    const content = externalContextContent(entries, imageDetails)
     if (content) {
       const index = messages.length
       messages.push({ role: 'user', content })
@@ -446,7 +454,7 @@ export function projectHarnessModelRequestToOpenAICompatible(
       const content = projectUserMessageContent(
         message.content,
         `${path}.content`,
-        nativeImageDetails,
+        imageDetails,
       )
       const stableFirstUser = qwenCache && messages.length === (systemPrompt ? 1 : 0)
         && index < request.cacheHint.stablePrefixMessageCount && (turnStartTargetIndex === undefined || index < turnStartTargetIndex)
@@ -510,7 +518,7 @@ export function projectHarnessModelRequestToOpenAICompatible(
         candidate,
         resultPath,
         call,
-        nativeImageDetails,
+        imageDetails,
         preserveLow,
       ))
     }
@@ -537,7 +545,7 @@ export function projectHarnessModelRequestToOpenAICompatible(
   }
   externalContextInsertionIndex ??= messages.length
   appendStepContext(request.messages.length)
-  const context = externalContextContent(partitionedContext.turnScoped, nativeImageDetails)
+  const context = externalContextContent(partitionedContext.turnScoped, imageDetails)
   // Keep this turn's external context in place while assistant/tool history grows.
   // Only real user input reanchors it; tool-result image messages are not anchors.
   if (context) messages.splice(externalContextInsertionIndex ?? messages.length, 0,
@@ -570,14 +578,12 @@ export function projectHarnessModelRequestToOpenAICompatible(
       'structured final output cannot be combined with callable tools.',
     )
   }
-  const profile = resolveOpenAICompatibleProviderProfile(config)
   const clientTools = projectOpenAICompatibleTools(
     request.tools.map((tool): ProviderToolDefinition => ({
       name: tool.name,
       ...(tool.description === undefined ? {} : { description: tool.description }),
       inputSchema: tool.inputSchema as unknown as Readonly<Record<string, unknown>>,
     })),
-    profile,
   )
   const hostedTools = projectDeepSeekHostedSearch(
     request.hostedTools ?? [],

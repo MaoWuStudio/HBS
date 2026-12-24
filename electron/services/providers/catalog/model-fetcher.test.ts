@@ -656,6 +656,9 @@ describe('ModelFetcher core discovery and projection', () => {
       })
       for (const config of [{ baseUrl: 'https://relay.example/v1' }, { productRoute: 'openai-codex' }, { adapterIdentity: 'adapter' }]) {
         expect(project(config)[0].contextWindow).toBe(997_500)
+        const refreshed = fetcher.projectProviderCatalog('openai', config, defaults)[0]
+        expect(refreshed.contextWindow).toBe(997_500)
+        expect(refreshed.contextWindowOptions).not.toHaveProperty('longContextThresholdTokens')
       }
       expect(fetcher.projectProviderCatalog('openai-codex', {}, models)[0].contextWindow).toBe(997_500)
       expect(fetcher.projectProviderCatalog('openai', {}, [{ ...models[0], contextWindow: 121_600,

@@ -2,7 +2,7 @@
 import type Database from 'better-sqlite3'
 import type { HarnessModelUsage } from '@hongbaoshu/harness-core'
 import type { AgentTask, AgentTaskExecution } from '@shared/agents/agentTasks'
-import type { ReasoningTier } from '@shared/runtime/reasoningRuntime'
+import { readReasoningTier, type ReasoningTier } from '@shared/runtime/reasoningRuntime'
 import { isSubagentProfile, type SubagentProfile } from '@shared/agents/subagentProfiles'
 import { AGENT_TASK_USAGE_KEYS, ensureAgentTaskSamplesSchema, isAgentTaskSample, isAgentTaskUsage, readTaskSamples, replaceTaskSamples, upsertTaskSample, usageOverlays,
   type AgentTaskSampleObservation } from './agent-task-samples'
@@ -17,7 +17,7 @@ export interface AgentTaskSettings {
   readonly provider: string
   readonly model?: string
   readonly profileId?: string
-  readonly thinkingTier: ReasoningTier
+  readonly thinkingTier?: ReasoningTier
   readonly allowedTools?: readonly string[]
   readonly subagent?: SubagentProfile
   readonly inheritedContext?: string
@@ -81,7 +81,7 @@ void _assertAgentTaskUsageCoversCoreUsage
 
 export function isAgentTaskSettings(value: unknown): value is AgentTaskSettings {
   return object(value) && id(value.provider)
-    && ['off', 'low', 'mid', 'high', 'xhigh', 'max'].includes(String(value.thinkingTier))
+    && (value.thinkingTier === undefined || readReasoningTier(value.thinkingTier) !== undefined)
     && ['model', 'profileId'].every(key => value[key] === undefined || id(value[key]))
     && (value.allowedTools === undefined || Array.isArray(value.allowedTools) && value.allowedTools.every(id))
     && (value.subagent === undefined || isSubagentProfile(value.subagent))

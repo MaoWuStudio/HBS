@@ -197,7 +197,7 @@ describe('OpenAI Codex Responses request projection', () => {
     }))
 
     expect(projection.input).toEqual([{
-      role: 'user', content: [{ type: 'input_image', image_url: `data:image/png;base64,${ONE_PIXEL_PNG_BASE64}`, detail: 'auto' }],
+      role: 'user', content: [{ type: 'input_image', image_url: `data:image/png;base64,${ONE_PIXEL_PNG_BASE64}`, detail: 'original' }],
     }])
   })
 
@@ -225,10 +225,10 @@ describe('OpenAI Codex Responses request projection', () => {
       },
     },
     {
-      name: 'a non-auto image detail request',
+      name: 'an unsupported low image detail request',
       image: {
         type: 'image' as const,
-        detail: 'high' as const,
+        detail: 'low' as const,
         source: {
           type: 'base64' as const,
           mediaType: 'image/png',
@@ -240,8 +240,10 @@ describe('OpenAI Codex Responses request projection', () => {
     expect(() => project(modelRequest({ messages: [{ role: 'user', content: [image] }] }))).toThrow()
   })
 
-  it('normalizes tool-result image detail hints to auto without relaxing user-message validation', () => {
-    const call = toolCall('observe')
+  it.each([
+    ['read_record', 'original'], ['observe', 'auto'], ['act', 'auto'],
+  ] as const)('preserves the subscription desktop budget separately from uploads for %s', (toolName, detail) => {
+    const call = toolCall('observation', toolName)
     const projected = project(modelRequest({
       messages: Object.freeze([
         Object.freeze({
@@ -280,21 +282,28 @@ describe('OpenAI Codex Responses request projection', () => {
     expect(projected.input[2]).toEqual({
       type: 'function_call_output', call_id: call.id, output: [
         { type: 'input_text', text: '{"ok":true}' },
-        { type: 'input_image', image_url: `data:image/png;base64,${ONE_PIXEL_PNG_BASE64}`, detail: 'auto' },
+        { type: 'input_image', image_url: `data:image/png;base64,${ONE_PIXEL_PNG_BASE64}`, detail },
       ],
     })
   })
 
-  it('retains distinct GPT-6 details for repeated images', () => {
+  it.each(['gpt-5.4', 'gpt-5.5', 'gpt-5.6-sol', 'gpt-6.2-sol', 'gpt-daybreak', 'codex-auto-review'])('uses original detail for repeated %s images', modelId => {
     const source = { type: 'base64' as const, mediaType: 'image/png', data: ONE_PIXEL_PNG_BASE64 }
     const wire = project(modelRequest({
-      modelId: 'gpt-6.2-sol', messages: [{ role: 'user', content: [{ type: 'image', source, detail: 'high' }] }],
+      modelId, messages: [{ role: 'user', content: [{ type: 'image', source, detail: 'high' }] }],
       context: [{ id: 'map', content: [{ type: 'image', source, detail: 'original' }] }],
     }))
     expect(wire.input).toMatchObject([
-      { content: expect.arrayContaining([expect.objectContaining({ type: 'input_image', detail: 'high' })]) },
+      { content: expect.arrayContaining([expect.objectContaining({ type: 'input_image', detail: 'original' })]) },
       { content: expect.arrayContaining([expect.objectContaining({ type: 'input_image', detail: 'original' })]) },
     ])
+  })
+
+  it('keeps the auto-only restriction on older subscription models and unknown proxies', () => {
+    const image = { type: 'image' as const, detail: 'high' as const, source: { type: 'base64' as const, mediaType: 'image/png', data: ONE_PIXEL_PNG_BASE64 } }
+    const messages = [{ role: 'user' as const, content: [image] }]
+    expect(() => project(modelRequest({ modelId: 'gpt-4o', messages }))).toThrow(/image detail/u)
+    expect(() => project(modelRequest({ messages }), 'https://custom.example/codex')).toThrow(/image detail/u)
   })
 })
 

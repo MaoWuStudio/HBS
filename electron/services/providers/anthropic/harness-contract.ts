@@ -26,14 +26,19 @@ export interface AnthropicHarnessMessageStream extends AsyncIterable<unknown> {
   finalMessage(): Promise<AnthropicMessage>
 }
 
+// Some Messages endpoints own their output default. Keep the field absent
+// through projection, accounting and transport when no limit was resolved.
+type WithOptionalOutputLimit<T> = Omit<T, 'max_tokens'> & { max_tokens?: number }
+export type AnthropicWireRequest = WithOptionalOutputLimit<Anthropic.Messages.MessageStreamParams>
+
 export interface AnthropicHarnessModelTransport {
   resolveMaxOutputTokens?(model: string, signal: AbortSignal): Promise<number | undefined>
   create?(
-    request: Anthropic.Messages.MessageCreateParamsNonStreaming,
+    request: WithOptionalOutputLimit<Anthropic.Messages.MessageCreateParamsNonStreaming>,
     options: Readonly<{ signal: AbortSignal; maxRetries: 0; headers?: Readonly<Record<string, string>> }>,
   ): PromiseLike<AnthropicMessage>
   stream(
-    request: Anthropic.Messages.MessageStreamParams,
+    request: AnthropicWireRequest,
     options: Readonly<{ signal: AbortSignal; maxRetries: 0; headers?: Readonly<Record<string, string>> }>,
   ): AnthropicHarnessMessageStream
 }

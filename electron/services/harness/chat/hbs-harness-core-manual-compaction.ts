@@ -60,7 +60,7 @@ import { AGENT_TASK_METADATA_KEY } from '@shared/agents/agentTasks'
 import { withHbsCompactionDiagnostics } from './hbs-harness-core-compaction-diagnostics'
 import { resolveSessionCompaction, resolveSessionToolSurfacePolicy } from '../agents/agent-runtime-context-policy'
 import { createHbsHarnessCoreCompactionModel, resolveHbsCompactionModelOverride, withHbsCompactionReasoning, HbsHarnessCoreCompactionModelError, type HbsHarnessCoreCompactionModel } from './hbs-harness-core-compaction-model'
-import { normalizeReasoningTier } from '@shared/runtime/reasoningRuntime'
+import { readReasoningTier } from '@shared/runtime/reasoningRuntime'
 
 import { CLARIFICATION_TOOL_NAME } from '@shared/tools/clarification'
 import { contextWindowCapabilityIdentityEquals } from '@shared/providers/modelCapabilities'
@@ -396,7 +396,7 @@ export function createHbsHarnessCoreManualCompaction(
         ...(compactionPolicy?.summaryModel?.model ? { modelId: compactionPolicy.summaryModel.model } : {}),
       }), compactionPolicy, {
         backendType: executionRoute.backendType, apiProvider: executionRoute.providerId, model,
-        thinkingTier: orchestrator?.thinkingTier ?? normalizeReasoningTier(metadata.preferredThinkingTier, 'off'),
+        thinkingTier: orchestrator?.thinkingTier ?? readReasoningTier(metadata.preferredThinkingTier),
       }, appConfig.modelTuning)
       try {
         let persistedTools: readonly HarnessToolDefinition[] | undefined

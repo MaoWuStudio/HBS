@@ -288,18 +288,15 @@ describe('provider data projection', () => {
 })
 
 describe('Provider wire output token budgets', () => {
-  it('returns undefined for unconfigured routes even when context capacity is known', () => {
-    expect(resolveProviderMaxOutputTokensForDispatch({
-      contextWindowCapability: { status: 'known', tokens: 200_000, source: 'provider_catalog' },
-    })).toBeUndefined()
+  it('leaves the wire limit unset when neither source provides a positive safe integer', () => {
+    expect(resolveProviderMaxOutputTokensForDispatch({})).toBeUndefined()
+    expect(resolveProviderMaxOutputTokensForDispatch({ hostMaxOutputTokens: 0, configuredMaxTokens: -1 })).toBeUndefined()
+    expect(resolveProviderMaxOutputTokensForDispatch({ configuredMaxTokens: Number.MAX_SAFE_INTEGER + 1 })).toBeUndefined()
   })
 
-  it('keeps a Main-selected Host wire ceiling authoritative and clamps configured values to known capacity', () => {
+  it('prefers an explicit Host limit and preserves the configured value otherwise', () => {
     expect(resolveProviderMaxOutputTokensForDispatch({ hostMaxOutputTokens: 4_096, configuredMaxTokens: 2_048 })).toBe(4_096)
-    expect(resolveProviderMaxOutputTokensForDispatch({
-      configuredMaxTokens: 12_000,
-      contextWindowCapability: { status: 'known', tokens: 8_192, source: 'user_override' },
-    })).toBe(8_192)
+    expect(resolveProviderMaxOutputTokensForDispatch({ hostMaxOutputTokens: 1.5, configuredMaxTokens: 384_000 })).toBe(384_000)
   })
 
   it('keeps planning reserves advisory and leaves maxOutputTokens undefined when unconfigured', () => {

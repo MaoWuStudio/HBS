@@ -32,7 +32,7 @@ export function resolveHbsCompactionModelOverride(
 export function withHbsCompactionReasoning(
   model: HarnessModel,
   policy: RuntimeContextCompactionPolicy | undefined,
-  sessionModel: { backendType?: string; apiProvider?: string; model?: string; thinkingTier: ReasoningTier },
+  sessionModel: { backendType?: string; apiProvider?: string; model?: string; thinkingTier?: ReasoningTier },
   tuningSettings?: unknown,
 ): HarnessModel {
   const mode = policy?.summaryReasoning ?? (policy?.summaryModel ? 'default' : 'inherit')
@@ -43,7 +43,7 @@ export function withHbsCompactionReasoning(
   if (mode === 'inherit' && sameModel) return model
   // Inherit the product tier across models, then lower it using the target's
   // capability. A source budget or effort spelling is not a portable setting.
-  const tier = mode === 'inherit' ? createReasoningRuntimeConfig({
+  const tier = mode === 'inherit' && thinkingTier === undefined ? 'default' : mode === 'inherit' ? createReasoningRuntimeConfig({
     ...sessionRoute, tier: thinkingTier, modelCapability: resolveMainModelReasoningCapability(sessionRoute),
   }).tier : mode
   if (sameModel) {
@@ -52,7 +52,7 @@ export function withHbsCompactionReasoning(
       ...(model.releaseTurn ? { releaseTurn: model.releaseTurn.bind(model) } : {}),
       async *stream(request: Parameters<HarnessModel['stream']>[0]) {
         const { reasoning: _sessionReasoning, ...summaryRequest } = request
-        const reasoning = mode === 'default' ? undefined : projectHbsHarnessReasoningOptions(createReasoningRuntimeConfig({
+        const reasoning = tier === 'default' ? undefined : projectHbsHarnessReasoningOptions(createReasoningRuntimeConfig({
           ...selection, tier, modelCapability: resolveMainModelReasoningCapability(selection),
         }))
         yield* model.stream({ ...summaryRequest, ...(reasoning === undefined ? {} : { reasoning }) })
@@ -79,7 +79,7 @@ export function withHbsCompactionReasoning(
         if (content.length === 0) return []
         return [{ role: message.role === 'tool' || message.role === 'system' ? 'user' : message.role, content }]
       })
-      const reasoning = mode === 'default' ? undefined : projectHbsHarnessReasoningOptions(createReasoningRuntimeConfig({
+      const reasoning = tier === 'default' ? undefined : projectHbsHarnessReasoningOptions(createReasoningRuntimeConfig({
         ...selection, tier, modelCapability: resolveMainModelReasoningCapability(selection),
       }))
       yield* model.stream({ ...summaryRequest, ...(language && { systemPrompt: language }), messages, turnStartMessageIndex: messages.length, context: [], tools: [],

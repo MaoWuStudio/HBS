@@ -4,7 +4,7 @@ import { stripGoogleVertexAnthropicModelPrefix } from '../../providers/capabilit
 import { isHunyuanChatModel, isOfficialHunyuanEndpoint } from '../../providers/capabilities/hunyuan'
 import { isOfficialArkEndpoint } from '../../providers/capabilities/volcengine'
 import { isOfficialDeepSeekOpenAIEndpoint, resolveOfficialQwenHostname } from '../../providers/openaiProtocol'
-import { isModernOpenAIGptModel } from '../../providers/modelIdentity'
+import { isModernOpenAIGptModel, normalizeCanonicalModelSlug } from '../../providers/modelIdentity'
 import type { RuntimePromptImageDetail } from './runtimePromptImage'
 
 export type ProviderImageTokenEstimateSource =
@@ -216,7 +216,24 @@ export function resolveProviderImagePolicy(input: ProviderImageTokenModel) {
   return { provider, model, rule }
 }
 
-/** A regular send copy targets the model's high-detail grid, even with automatic detail. */
+/**
+ * 仅用于普通图片的发送副本，长边和 32×32 图块数同时生效。它们不代表模型的计费上限。
+ * 地爬的桌面截图由 desktopImagePolicy 定尺寸，实时共享在视频发送端独立限帧。
+ */
+export const OPENAI_ORIGINAL_IMAGE_BUDGET = Object.freeze({
+  maxEdge: 6_000, grid: 32, maxPatches: 10_000,
+})
+export const CODEX_HIGH_IMAGE_BUDGET = Object.freeze({
+  maxEdge: 2_048, grid: 32, maxPatches: 2_500,
+})
+
+export function usesUnifiedOpenAIImageBudget(provider: string | undefined, model?: string): boolean {
+  if (provider !== 'openai' && provider !== 'openai-codex') return false
+  const id = normalizeCanonicalModelSlug(model)
+  return isModernOpenAIGptModel(id) || /^gpt-(?:5\.[456]|daybreak)(?:-|$)/u.test(id) || id === 'codex-auto-review'
+}
+
+/** High-detail budget for routes without original-detail support. */
 export function openAIHighDetailPatchBudget(provider: string, model?: string): number | undefined {
   const policy = resolveProviderImagePolicy({ provider, model }).rule?.policy
   return policy?.kind === 'patch_grid' && policy.patchSize === 32 ? policy.patchCaps.high : undefined
@@ -292,6 +309,9 @@ export function desktopImagePolicy(input: ProviderImageTokenModel): DesktopImage
   if (provider === 'google' || provider === 'google-vertex' || family('gemini')) {
     return { maxEdge: 1920, detail: 'original' }
   }
+  // 地爬会反复观察桌面。OpenAI 日常截图按 1600 长边和 32 像素网格发送，
+  // 16:9 通常得到 1600×896。需要读小字时由 observe(inspect) 单次提高精度。
+  // 保持截图尺寸与坐标锚点一致，不能在普通附件处理阶段再按另一套预算缩放。
   // https://developers.openai.com/api/docs/guides/tools-computer-use-integration
   if (provider === 'openai' || provider === 'openai-codex' || family('gpt')) {
     if (isModernOpenAIGptModel(model)) {

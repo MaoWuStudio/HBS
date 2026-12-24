@@ -191,12 +191,15 @@ describe('native task execution, profiles, budgets, workflows, and usage', () =>
     }
     try {
       const session = createMainOwnedSession({ title: 'Shared default persona', provisional: false })
-      expect(await send(session.id, 'Delegate an implementation task.')).toMatchObject({ ok: true, assistantResponseText: 'Parent integrated the child result.' })
+      expect(await send(session.id, 'Delegate an implementation task.', 'deepseek', 'deepseek-v4-flash', { omitThinkingTier: true }))
+        .toMatchObject({ ok: true, assistantResponseText: 'Parent integrated the child result.' })
       const task = service.list(session.id)[0]
       expect(task).toMatchObject({ profileId: upgradeAfterAcceptance ? 'coder' : 'master', provider: 'deepseek', model: 'deepseek-v4-flash', executions: [{ status: 'completed' }] })
       expect(childRequest?.systemPrompt).toContain('讨论、判断还是实际行动')
       expect(childRequest?.systemPrompt).not.toContain('你是当前 Chat 会话的主协作智能体')
       expect(childRequest?.systemPrompt).not.toContain('Claude Worker')
+      expect(childRequest?.reasoning).toBeUndefined()
+      expect(getSessionById(task.childSessionId)?.metadata).not.toHaveProperty('preferredThinkingTier')
       expect(JSON.stringify(childRequest?.context)).toContain('Your final response is returned to the parent')
       expect(JSON.stringify(childRequest?.context)).toContain(session.id)
       expect(getSessionById(task.childSessionId)?.metadata?.agentConfig).toMatchObject({ id: 'master' })

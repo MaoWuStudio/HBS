@@ -61,6 +61,10 @@ vi.mock('../../providers/auth/xai-oauth-fetch', () => ({
 
 import { projectHbsHarnessReasoningOptions } from '../../harness/chat/hbs-harness-reasoning'
 import { AnthropicMessagesProvider } from '../../providers/anthropic/anthropic-messages'
+import { createAnthropicHarnessModelRequest } from '../../providers/anthropic/harness-request'
+import { createOpenAICompatibleHarnessModelRequest } from '../../providers/openai-compatible/harness-request'
+import { createResponsesHarnessModelRequest } from '../../providers/openai-responses/harness-request'
+import { createTestHarnessModelRequest } from '../../providers/test-support/harness-request-builder'
 import { createOpenAICodexHarnessModel } from '../../providers/openai-codex/openai-codex-harness-model'
 import { connectLoopbackResponsesSocket } from '../../providers/openai-responses/test-support/loopback-responses-socket'
 import { prepareHarnessCoreChatDispatchContext } from '../dispatch/chat-dispatch-harness-core-context-preparation'
@@ -572,7 +576,7 @@ describe('Main reasoning runtime config and speed tier binding', () => {
       externalAgentConfig: { runtimeId: 'claude_code', model: 'claude-test', extendedThinking: true, effort: 'high' },
     })
     expect(projectMainReasoningRuntimeConfig({ backendType: 'claude_code', model: 'claude-test', thinkingTier: 'xhigh' })).toMatchObject({
-      externalAgentConfig: { runtimeId: 'claude_code', model: 'claude-test', extendedThinking: true, effort: 'high' },
+      externalAgentConfig: { runtimeId: 'claude_code', model: 'claude-test', extendedThinking: true, effort: 'xhigh' },
     })
     expect(projectMainReasoningRuntimeConfig({ backendType: 'codex', model: 'codex-test', thinkingTier: 'mid' })).toMatchObject({
       externalAgentConfig: { runtimeId: 'codex', model: 'codex-test', reasoningLevel: 'medium' },
@@ -815,12 +819,34 @@ describe('Main Provider wire contracts (Anthropic reasoning and Codex WebSocket 
     runtimeMocks.fetch.mockReset()
   })
 
+  it.each([undefined, 'off', 'max'] as const)('preserves DeepSeek thinking intent across all three protocols (%s)', thinkingTier => {
+    const model = 'deepseek-flash'
+    const route = { kind: 'direct_model' as const, backendType: 'native_agent' as const, providerId: 'deepseek', modelId: model, authOwner: 'host' as const }
+    const params = bindMainOwnedReasoningRuntime({ sessionId: 'ds', content: 'Hello', thinkingTier }, route)
+    const request = createTestHarnessModelRequest({ modelId: model, reasoning: projectHbsHarnessReasoningOptions(params.reasoningConfig) })
+    const config = { provider: 'deepseek', model, baseUrl: 'https://api.deepseek.com' }
+    const chat = createOpenAICompatibleHarnessModelRequest(config, request)
+    const responses = createResponsesHarnessModelRequest(config, request)
+    const messages = createAnthropicHarnessModelRequest({ ...config, baseUrl: 'https://api.deepseek.com/anthropic' }, request)
+    if (thinkingTier === undefined) {
+      expect(chat).not.toHaveProperty('thinking')
+      expect(chat).not.toHaveProperty('reasoning_effort')
+      expect(responses).not.toHaveProperty('reasoning.effort')
+      expect(messages).not.toHaveProperty('thinking')
+      expect(messages).not.toHaveProperty('output_config.effort')
+    } else {
+      expect(chat).toMatchObject({ thinking: { type: thinkingTier === 'off' ? 'disabled' : 'enabled' } })
+      expect(responses.reasoning?.effort).toBe(thinkingTier === 'off' ? 'none' : 'max')
+      expect(messages.thinking?.type).toBe(thinkingTier === 'off' ? 'disabled' : 'adaptive')
+    }
+  })
+
   it.each(['claude-opus-5-6', 'claude-sonnet-5-6'])('distinguishes a missing preference from explicit off on %s', modelId => {
     const route = { kind: 'direct_model' as const, backendType: 'native_agent' as const, providerId: 'anthropic', modelId, authOwner: 'host' as const }
     const params = { content: 'Hi', sessionId: 'claude-default' }
-    expect(bindMainOwnedReasoningRuntime(params, route).reasoningConfig).toMatchObject({ tier: 'mid', enabled: true })
+    expect(bindMainOwnedReasoningRuntime(params, route).reasoningConfig).toBeUndefined()
     expect(bindMainOwnedReasoningRuntime({ ...params, thinkingTier: 'off' }, route).reasoningConfig).toMatchObject({ tier: 'off' })
-    expect(bindMainOwnedReasoningRuntime(params, route, modelId, 'https://example.com').reasoningConfig).toMatchObject({ tier: 'off' })
+    expect(bindMainOwnedReasoningRuntime(params, route, modelId, 'https://example.com').reasoningConfig).toBeUndefined()
   })
 
   it.each([
@@ -851,8 +877,16 @@ describe('Main Provider wire contracts (Anthropic reasoning and Codex WebSocket 
           modelId: model,
           reasoning: projectHbsHarnessReasoningOptions(params.reasoningConfig),
         })) events.push(event)
-        expect(params.reasoningConfig).toMatchObject({ tier: thinkingTier ?? 'off', enabled: thinkingTier === 'low' })
-        if (thinkingTier !== 'low' && off === 'unsupported') {
+        if (thinkingTier === undefined) {
+          expect(params.reasoningConfig).toBeUndefined()
+          expect(events.at(-1)?.type).toBe('turn_completed')
+          expect(frames).toHaveLength(before + 1)
+          expect(frames.at(-1)!.body).not.toHaveProperty('thinking')
+          expect(frames.at(-1)!.body).not.toHaveProperty('output_config.effort')
+          continue
+        }
+        expect(params.reasoningConfig).toMatchObject({ tier: thinkingTier, enabled: thinkingTier === 'low' })
+        if (thinkingTier === 'off' && off === 'unsupported') {
           expect(frames).toHaveLength(before)
           expect(events.at(-1)).toMatchObject({
             type: 'turn_failed',
@@ -882,7 +916,7 @@ describe('Main Provider wire contracts (Anthropic reasoning and Codex WebSocket 
         }
       }
       expect((await core.getSession(sessionId))?.turns.at(-1)?.status).toBe('completed')
-      expect(frames).toHaveLength(off === 'unsupported' ? 1 : 3)
+      expect(frames).toHaveLength(off === 'unsupported' ? 2 : 3)
     } finally {
       provider.destroy()
     }

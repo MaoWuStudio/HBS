@@ -13,7 +13,6 @@ type ActivityEvent = Extract<HarnessModelEvent, { type: 'provider_activity' }>
 
 export interface DeepSeekHostedSearchToolWire {
   readonly type: 'deepseek_web_search'
-  readonly name: 'deepseek_web_search'
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -43,12 +42,7 @@ export function projectDeepSeekHostedSearch(
   if (Object.keys(options).length > 0) {
     throw new Error(`Unsupported DeepSeek hosted web-search option: ${Object.keys(options)[0]}.`)
   }
-  return Object.freeze([
-    Object.freeze({
-      type: 'deepseek_web_search' as const,
-      name: 'deepseek_web_search' as const,
-    }),
-  ])
+  return Object.freeze([Object.freeze({ type: 'deepseek_web_search' as const })])
 }
 
 /**

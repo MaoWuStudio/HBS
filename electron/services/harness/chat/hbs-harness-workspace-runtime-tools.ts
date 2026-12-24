@@ -2163,6 +2163,8 @@ export function createHbsHarnessSessionReadToolBinding(input: Readonly<{
   workspaceBinding?: Readonly<HbsHarnessWorkspaceRuntimeToolBinding>
   providerImageMediaTypes?: readonly RuntimePromptImageMediaType[]
   providerMultimodalFileSupport?: boolean | 'pdf'
+  apiProvider?: string
+  model?: string
   providerMediaReadRoute?: MediaReadRoute
   youtubeDisabled?: boolean
   providerMediaReadDisabled?: boolean

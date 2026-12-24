@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { readChatStoredFile, type ChatStoredFile } from '../chat/chatStoredFile'
 import { parseRuntimeUrl } from '../runtime/runtimeUrl'
+import { normalizeCanonicalModelSlug } from './modelIdentity'
 
 export const HBS_STORED_FILE_CONTENT_URL_ORIGIN = 'hongbaoshu://stored-file/' as const
 
@@ -49,6 +50,27 @@ export interface NormalizedMultimodalFileSlice {
 export interface ClassifiedGoogleMultimodalFile {
   readonly mimeType: string
   readonly category: GoogleMultimodalFileCategory
+}
+
+// The Developer API's document limit applies even when using the Files API.
+// Vertex's migrated endpoints admit larger files. A 2.5 model name alone
+// cannot identify migration status, so leave ambiguous cases to the endpoint.
+// https://ai.google.dev/gemini-api/docs/document-processing
+// https://docs.cloud.google.com/gemini/platform/models/capabilities/document-understanding
+export function assertGoogleDocumentSize(
+  route: Readonly<{ apiProvider?: string; model?: string }>,
+  file: ClassifiedGoogleMultimodalFile,
+  byteLength: number,
+  name: string,
+): void {
+  if (byteLength <= 50 * 1024 * 1024) return
+  const provider = route.apiProvider?.trim().toLowerCase()
+  const developerDocument = provider === 'google' && (file.category === 'paginated_document' || file.category === 'spreadsheet')
+  const legacyVertexPdf = provider === 'google-vertex' && file.mimeType === 'application/pdf'
+    && ['gemini-3.1-pro-preview-customtools', 'gemini-2.5-flash-image'].includes(normalizeCanonicalModelSlug(route.model))
+  if (developerDocument || legacyVertexPdf) {
+    throw new Error(`Document "${name}" is ${byteLength} bytes, exceeding the 50 MB per-document limit for this Google endpoint.`)
+  }
 }
 
 const EXTENSION_MIME_BY_SUFFIX: Readonly<Record<string, string>> = Object.freeze({

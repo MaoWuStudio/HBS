@@ -7,7 +7,7 @@ import { loadConfig, type AppConfig } from '../../config/config-store'
 import { getDb } from '../../persistence/database/app-database'
 import { buildOrchestratorExternalContext } from './hbs-harness-orchestrator-context'
 import { readTurnOrchestratorStateFromDatabase, resolveConfiguredOrchestratorTurn, type ActiveOrchestratorTurnConfig } from './hbs-harness-orchestrator-tools'
-import { normalizeReasoningTier } from '@shared/runtime/reasoningRuntime'
+import { readReasoningTier } from '@shared/runtime/reasoningRuntime'
 
 import { bindMainOwnedReasoningRuntime } from '../../chat/providers/main-reasoning-runtime-config'
 import { resolveHostBoundWorkspaceBinding } from '../../chat/dispatch/chat-dispatch-support'
@@ -42,7 +42,7 @@ export function resolveCompactionPrefixRoute(
     sessionMetadata: metadata,
     ...(inheritedTurnState ? { inheritedTurnState } : {}),
     fallbackProvider: baseRoute.providerId, fallbackModel: baseRoute.modelId,
-    fallbackThinkingTier: normalizeReasoningTier(metadata.preferredThinkingTier, 'off'),
+    fallbackThinkingTier: readReasoningTier(metadata.preferredThinkingTier),
   })
   const executionRoute = { ...baseRoute,
     providerId: orchestrator?.provider ?? baseRoute.providerId, modelId: orchestrator?.model ?? baseRoute.modelId,
@@ -97,7 +97,7 @@ export async function rebuildHbsHarnessCoreRequestPrefix(
   const params = bindMainOwnedReasoningRuntime({
     sessionId: input.sessionId,
     content: '',
-    thinkingTier: orchestrator?.thinkingTier ?? normalizeReasoningTier(input.metadata.preferredThinkingTier, 'off'),
+    thinkingTier: orchestrator?.thinkingTier ?? readReasoningTier(input.metadata.preferredThinkingTier),
   }, route, model)
   const reasoning = projectHbsHarnessReasoningOptions(params.reasoningConfig)
   const binding = resolveHostBoundWorkspaceBinding(

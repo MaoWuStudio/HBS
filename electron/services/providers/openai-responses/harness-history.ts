@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-import { compatibleImageDetail } from '@shared/runtime/context/providerImagePolicy'
+import { compatibleImageDetail, usesUnifiedOpenAIImageBudget } from '@shared/runtime/context/providerImagePolicy'
+import { resolveOfficialOpenAICodexEndpoint, resolveOfficialOpenAIEndpoint } from '@shared/providers/providerDefaults'
 import { withWireImageDimensions } from '../protocol/provider-request-manifest'
 import { resolveMainArkWebSearch } from '../capabilities/main-context-capability-registry'
 import { clientVideoItem } from './astra-media'
@@ -13,6 +14,7 @@ import {
 } from './input-history'
 import {
   assertHarnessRequestEnvelope,
+  isDesktopObservationImage,
   projectHarnessSystemInstructionText,
   matchHarnessToolResult,
   projectHarnessToolCalls,
@@ -158,6 +160,7 @@ function projectHarnessImage(
 interface ResponsesImageBudget {
   readonly allowPdf?: boolean
   readonly legacyCodex: boolean
+  readonly unifiedDetail: boolean
   readonly provider: string
   readonly images: RuntimePromptImage[]
   urlCount: number
@@ -176,7 +179,7 @@ function projectToolResult(
   }
   if (usesOpenAIResponsesFormat(budget.provider) || isCustomToolCall) {
     const content = call.name === 'media_read' ? message.content.filter(part => part.type !== 'file') : message.content
-    const projected = projectPortableContent(content, `${path}.content`, budget, true)
+    const projected = projectPortableContent(content, `${path}.content`, budget, call.name)
     const output = [...projected.inputContent]
     if (!output.length && budget.provider === 'openai-codex') {
       appendResponsesInputText(output, reference.isError ? `[Tool ended with status: ${reference.status}.]` : '[Tool completed without output.]')
@@ -306,7 +309,7 @@ function projectPortableContent(
   content: readonly HarnessContentPart[],
   path: string,
   budget: ResponsesImageBudget,
-  toolResult = false,
+  toolName?: string,
 ): Readonly<{
   inputContent: readonly ResponsesUserInputPart[]
   images: readonly RuntimePromptImage[]
@@ -345,9 +348,11 @@ function projectPortableContent(
     if (part.type !== 'image') {
       integrationError(`${path}[${index}].type`, 'unsupported content part.')
     }
-    if (budget.legacyCodex && !toolResult && part.detail !== undefined && part.detail !== 'auto') {
-      integrationError(`${path}[${index}].detail`, 'OpenAI Codex image detail must be auto for this model.')
+    if (budget.legacyCodex && !toolName && part.detail !== undefined && part.detail !== 'auto'
+      && !(budget.unifiedDetail && (part.detail === 'high' || part.detail === 'original'))) {
+      integrationError(`${path}[${index}].detail`, 'Unsupported OpenAI Codex image detail for this model.')
     }
+    const original = budget.unifiedDetail && part.detail !== 'low' && !isDesktopObservationImage(part, toolName)
     if (!budget.legacyCodex && usesOpenAIResponsesFormat(budget.provider) && part.source.type === 'url') {
       const url = requiredIdentifier(part.source.url, `${path}[${index}].source.url`)
       let parsed: URL
@@ -356,7 +361,7 @@ function projectPortableContent(
         integrationError(path, 'image URL must be credential-free HTTPS.')
       }
       budget.urlCount += 1
-      inputContent.push(withWireImageDimensions({ type: 'input_image' as const, image_url: url, detail: part.detail ?? 'auto' }, part))
+      inputContent.push(withWireImageDimensions({ type: 'input_image' as const, image_url: url, detail: original ? 'original' : part.detail ?? 'auto' }, part))
       continue
     }
     const image = projectHarnessImage(part, `${path}[${index}]`, budget.provider)
@@ -364,7 +369,7 @@ function projectPortableContent(
     inputContent.push(withWireImageDimensions(Object.freeze({
       type: 'input_image' as const,
       image_url: runtimePromptImageDataUrl(image),
-      detail: budget.legacyCodex ? 'auto' : compatibleImageDetail(image.detail, usesOpenAIResponsesFormat(budget.provider)),
+      detail: original ? 'original' : budget.legacyCodex ? 'auto' : compatibleImageDetail(image.detail, usesOpenAIResponsesFormat(budget.provider)),
     }), image))
   }
   budget.images.push(...images)
@@ -471,9 +476,15 @@ export function projectHarnessModelRequestToResponses(
   )
   const freeformApplyPatch = options?.freeformApplyPatch === true
   const customCallIds = new Set<string>()
-  const imageBudget: ResponsesImageBudget = { provider: scope?.provider ?? 'xai',
+  const imageBudget: ResponsesImageBudget = {
+    provider: scope?.provider ?? 'xai',
     allowPdf: options?.allowPdf,
-    legacyCodex: scope?.provider === 'openai-codex' && !isModernOpenAIGptModel(scope.modelId), images: [], urlCount: 0 }
+    unifiedDetail: !!scope && !options?.protocolAdapterId && usesUnifiedOpenAIImageBudget(scope.provider, scope.modelId)
+      && (scope.provider === 'openai-codex' ? !!resolveOfficialOpenAICodexEndpoint(scope.endpoint)
+        : !options?.oauth && !!resolveOfficialOpenAIEndpoint(scope.endpoint)),
+    legacyCodex: scope?.provider === 'openai-codex' && !isModernOpenAIGptModel(scope.modelId),
+    images: [], urlCount: 0,
+  }
   const partitionedContext = partitionHarnessExternalContext(request.context, request.messageTimeline, request)
   const sharedSessionPrefixEntries = externalContextEntries(
     partitionedContext.sharedSessionPrefix,

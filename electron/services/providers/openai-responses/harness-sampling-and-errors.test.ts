@@ -219,10 +219,14 @@ describe('Responses streaming deltas, usage, metadata, and capabilities', () => 
   })
 
   it.each([
-    ['non_streaming', 'high'], ['non_streaming', undefined], ['streaming', 'high'],
-  ] as const)('shows MiMo reasoning once and retains the native tool continuation (%s, %s)', async (requestMode, effort) => {
-    const modelId = 'mimo-v2.6-pro'
-    const config = createTestProviderConfig({ provider: 'xiaomi_mimo', model: modelId, requestMode })
+    ['xiaomi_mimo', 'mimo-v2.6-pro', 'non_streaming', 'high'],
+    ['xiaomi_mimo', 'mimo-v2.6-pro', 'non_streaming', undefined],
+    ['xiaomi_mimo', 'mimo-v2.6-pro', 'streaming', 'high'],
+    ['deepseek', 'deepseek-flash', 'non_streaming', 'high'],
+    ['deepseek', 'deepseek-v4-pro', 'non_streaming', undefined],
+    ['deepseek', 'deepseek-v4-flash', 'streaming', 'high'],
+  ] as const)('shows %s %s reasoning once and retains the native tool continuation (%s, %s)', async (provider, modelId, requestMode, effort) => {
+    const config = createTestProviderConfig({ provider, model: modelId, requestMode })
     const output = [
       { type: 'reasoning', id: 'rs-1', status: 'completed', content: [{ type: 'reasoning_text', text: 'Check.' }] },
       assistantMessageOutput('Reading.'),
@@ -244,7 +248,7 @@ describe('Responses streaming deltas, usage, metadata, and capabilities', () => 
     expect(events).toContainEqual({ type: 'text_delta', delta: 'Reading.' })
     const continuation = events.find(event => event.type === 'provider_continuation')
     const call = events.find(event => event.type === 'tool_call')
-    if (!continuation || !call) throw new Error('Missing MiMo tool continuation')
+    if (!continuation || !call) throw new Error('Missing native tool continuation')
     const wire = createResponsesHarnessModelRequest(config, {
       ...request,
       messages: [
@@ -265,6 +269,9 @@ describe('Responses streaming deltas, usage, metadata, and capabilities', () => 
     [{ provider: 'volcengine', model: 'glm-5-4-261123', protocolAdapterId: 'custom' }, 'high'],
     [{ provider: 'volcengine', model: 'other' }, 'high'],
     [{ provider: 'deepseek', model: 'deepseek-v4-1-flash-261214' }, 'high'],
+    [{ provider: 'deepseek', model: 'deepseek-flash' }, 'none'],
+    [{ provider: 'deepseek', model: 'deepseek-flash', baseUrl: 'https://relay.example/v1' }, 'high'],
+    [{ provider: 'deepseek', model: 'deepseek-flash', protocolAdapterId: 'custom' }, 'high'],
     [{ provider: 'zhipuai', model: 'glm-5-4-261123' }, 'high'],
     [{ provider: 'openai', model: 'gpt-5.6' }, 'high'],
   ] as const)('keeps terminal-only reasoning private outside supported routes (%j, %s)', async (route, effort) => {

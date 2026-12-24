@@ -199,22 +199,46 @@ describe('OpenAI-compatible raw HarnessModel request projection', () => {
     }
   })
 
-  it('preserves native GPT-6 image details in user input, external context and tool-result follow-up', () => {
-    const modelId = 'gpt-6-sol'
+  it.each(['gpt-5.4', 'gpt-5.5', 'gpt-5.6-sol', 'gpt-6-sol', 'gpt-daybreak'])('unifies %s Chat image details across user, context and tool images', modelId => {
     const original = { ...toolResultImage(), detail: 'original' as const }
     const low = { ...toolResultImage(), detail: 'low' as const }
+    const high = { ...toolResultImage(), detail: 'high' as const }
     const projected = projectHarnessModelRequestToOpenAICompatible(modelRequest({
       modelId,
-      context: [{ id: 'reference', content: [original] }],
+      context: [{ id: 'reference', content: [high] }],
       messages: [
-        { role: 'user', content: [original] },
+        { role: 'user', content: [original, { ...original, detail: 'auto' }] },
         { role: 'assistant', content: [], toolCalls: [createTestToolCall('inspection', 'inspect', {})] },
-        { role: 'tool', content: [low], toolResult: { callId: 'inspection', toolName: 'inspect', status: 'completed', isError: false } },
+        { role: 'tool', content: [high, low], toolResult: { callId: 'inspection', toolName: 'inspect', status: 'completed', isError: false } },
       ],
     }), createTestProviderConfig({ ...CONFIG, model: modelId }))
     const parts = projected.messages.flatMap((message) => Array.isArray(message.content) ? message.content : [])
     expect(parts.filter((part) => part.type === 'image_url').map((part) => part.image_url.detail))
-      .toEqual(['original', 'original', 'low'])
+      .toEqual(['original', 'original', 'original', 'original', 'low'])
+  })
+
+  it('keeps the desktop tool detail when an ordinary upload in the same request uses original', () => {
+    const high = { ...toolResultImage(), detail: 'high' as const }
+    const modelId = 'gpt-5.5'
+    const projected = projectHarnessModelRequestToOpenAICompatible(modelRequest({
+      modelId,
+      messages: [
+        { role: 'user', content: [high] },
+        { role: 'assistant', content: [], toolCalls: [createTestToolCall('screen', 'observe', {})] },
+        { role: 'tool', content: [high], toolResult: { callId: 'screen', toolName: 'observe', status: 'completed', isError: false } },
+      ],
+    }), createTestProviderConfig({ ...CONFIG, model: modelId }))
+    const parts = projected.messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
+    expect(parts.filter(part => part.type === 'image_url').map(part => part.image_url.detail)).toEqual(['original', 'high'])
+  })
+
+  it('keeps Chat image detail unchanged on unknown gateways and custom adapters', () => {
+    const modelId = 'gpt-5.5'
+    const request = modelRequest({ modelId, messages: [{ role: 'user', content: [{ ...toolResultImage(), detail: 'high' }] }] })
+    for (const overrides of [{ baseUrl: 'https://relay.example/v1' }, { protocolAdapterId: 'custom' }]) {
+      const wire = createOpenAICompatibleHarnessModelRequest({ ...CONFIG, ...overrides, model: modelId }, request)
+      expect(wire.messages).toMatchObject([{ role: 'user', content: [{ type: 'image_url', image_url: { detail: 'high' } }] }])
+    }
   })
 
   it.each([
@@ -562,27 +586,42 @@ describe('OpenAI-compatible raw HarnessModel request projection', () => {
     }), CONFIG)).not.toThrow()
   })
 
-  it('maps reasoning through existing provider semantics without prompt injection', () => {
+  it('projects DeepSeek thinking and sampling together without injecting them into history', () => {
+    const modelId = 'deepseek-flash'
     const deepseekConfig = createTestProviderConfig({
       ...CONFIG,
       provider: 'deepseek',
-      model: 'deepseek-chat',
+      model: modelId,
+      baseUrl: 'https://api.deepseek.com',
+      topP: 0.97,
+      frequencyPenalty: 0.3,
+      presencePenalty: 0.2,
     })
+    const project = (reasoning?: HarnessModelRequest['reasoning']) =>
+      createOpenAICompatibleHarnessModelRequest(deepseekConfig, modelRequest({ modelId, reasoning }))
+    for (const [effort, expected] of [
+      ['minimal', 'low'], ['low', 'low'], ['medium', 'high'], ['high', 'high'], ['xhigh', 'high'], ['max', 'max'],
+    ] as const) {
+      const wire = project({ enabled: true, effort })
+      expect(wire).toMatchObject({ model: modelId, thinking: { type: 'enabled' }, reasoning_effort: expected, top_p: 0.97 })
+      expect(wire).not.toHaveProperty('temperature')
+      expect(wire).not.toHaveProperty('frequency_penalty')
+      expect(wire).not.toHaveProperty('presence_penalty')
+    }
+    const implicit = project()
+    expect(implicit).not.toHaveProperty('thinking')
+    expect(implicit).not.toHaveProperty('reasoning_effort')
+    expect(implicit).not.toHaveProperty('temperature')
+    expect(implicit).toHaveProperty('top_p', 0.97)
+    for (const enabled of [false, true]) {
+      const disabled = project({ enabled, effort: 'none' })
+      expect(disabled).toMatchObject({ thinking: { type: 'disabled' }, temperature: 0.2 })
+      expect(disabled).not.toHaveProperty('reasoning_effort')
+    }
     const enabled = createOpenAICompatibleHarnessModelRequest(deepseekConfig, modelRequest({
+      modelId,
       messages: [{ role: 'user', content: [text('Think.')] }],
       reasoning: { enabled: true, effort: 'max', budgetTokens: 32_000, summary: 'auto' },
-    }))
-    const disabled = createOpenAICompatibleHarnessModelRequest(deepseekConfig, modelRequest({
-      reasoning: { enabled: false, effort: 'none', summary: 'none' },
-    }))
-    const effortNone = createOpenAICompatibleHarnessModelRequest(deepseekConfig, modelRequest({
-      reasoning: { enabled: true, effort: 'none', summary: 'none' },
-    }))
-    const low = createOpenAICompatibleHarnessModelRequest(deepseekConfig, modelRequest({
-      reasoning: { enabled: true, effort: 'low' },
-    }))
-    const medium = createOpenAICompatibleHarnessModelRequest(deepseekConfig, modelRequest({
-      reasoning: { enabled: true, effort: 'medium' },
     }))
 
     expect(enabled).toMatchObject({
@@ -591,10 +630,6 @@ describe('OpenAI-compatible raw HarnessModel request projection', () => {
       stream: true,
       stream_options: { include_usage: true },
     })
-    expect(disabled).toMatchObject({ thinking: { type: 'disabled' } })
-    expect(effortNone).toMatchObject({ thinking: { type: 'disabled' } })
-    expect(low).toMatchObject({ thinking: { type: 'enabled' }, reasoning_effort: 'low' })
-    expect(medium).toMatchObject({ thinking: { type: 'enabled' }, reasoning_effort: 'medium' })
     expect(JSON.stringify(enabled.messages)).not.toContain('budgetTokens')
     expect(JSON.stringify(enabled.messages)).not.toContain('reasoning_effort')
     expect(enabled).not.toHaveProperty('reasoning')
@@ -738,10 +773,12 @@ describe('OpenAI-compatible raw HarnessModel request projection', () => {
     }
   })
 
-  it('omits an output ceiling when neither the request nor Provider config sets one', () => {
+  it.each([
+    ['openai', 'gpt-5'], ['deepseek', 'deepseek-flash'], ['moonshotai', 'kimi-k3'], ['custom', 'relay-model'],
+  ])('omits an unconfigured Chat output ceiling for %s / %s', (provider, model) => {
     const wire = createOpenAICompatibleHarnessModelRequest(
-      createTestProviderConfig({ provider: 'openai', apiKey: 'test-key', model: 'gpt-5', maxTokens: undefined }),
-      modelRequest({ modelId: 'gpt-5' }),
+      createTestProviderConfig({ provider, model, maxTokens: undefined }),
+      modelRequest({ modelId: model }),
     )
 
     expect(wire).not.toHaveProperty('max_completion_tokens')

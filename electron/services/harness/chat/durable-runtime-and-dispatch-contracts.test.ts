@@ -708,6 +708,17 @@ describe('chat session execution route and Provider session-state metadata', () 
     })
   })
 
+  it('inherits thinking for a browser continuation without changing an explicit tier or a different route', () => {
+    const current = { ...metadata, preferredThinkingTier: 'high' }
+    const request = { backendType: 'native_agent' }
+    expect(hydrateSessionExecutionRoute(request, current)).toMatchObject({ thinkingTier: 'high' })
+    expect(hydrateSessionExecutionRoute({ ...request, thinkingTier: 'off' }, current)).toMatchObject({ thinkingTier: 'off' })
+    expect(hydrateSessionExecutionRoute({ ...request, apiProvider: 'another', model: 'deepseek-v4-pro' }, current))
+      .not.toHaveProperty('thinkingTier')
+    expect(hydrateSessionExecutionRoute(request, { ...metadata, preferredThinkingTier: 'invalid' }))
+      .not.toHaveProperty('thinkingTier')
+  })
+
   it('does not erase the existing tuple when a catalog-free write omits provider', () => {
     const next = buildSessionExecutionRouteMetadata({
       existingMetadata: metadata,

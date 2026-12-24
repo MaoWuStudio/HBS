@@ -3,6 +3,7 @@ import { createProviderStreamAttempt } from '../protocol/provider-stream-attempt
 import { resolveProviderRuntimeConfigIdentity } from '../../ai/provider-manager-config-identity'
 import { supportsExplicitOpenAIPrefixCachingModel } from '@shared/providers/modelIdentity'
 import { isOfficialArkEndpoint, usesArkReasoningContent } from '@shared/providers/capabilities/volcengine'
+import type { OpenAIResponsesTurnAssemblerOptions } from './types'
 import {
   bindAstraMedia,
   bindAstraToolReads,
@@ -127,7 +128,7 @@ export function createResponsesHarnessModel(
         return
       }
       let wireRequest: ResponsesHarnessWireRequest
-      let terminalReasoning: 'mimo' | 'ark' | undefined
+      let terminalReasoning: OpenAIResponsesTurnAssemblerOptions['terminalReasoning']
       let prefixItems: ReadonlySet<OpenAIResponsesInputItem> | undefined
       let turnContext: ResponsesHarnessModelProjection['turnContext']
       let reasoningReplay: JsonObject | undefined
@@ -149,8 +150,8 @@ export function createResponsesHarnessModel(
           candidates.set(prepared.wire.input, prepared)
           return prepared.wire
         })
-        if (config.provider === 'xiaomi_mimo' && route.features.responsesReasoning?.mode === 'thinking-toggle'
-          && wireRequest.reasoning?.effort !== 'none') terminalReasoning = 'mimo'
+        if (route.features.responsesReasoningText && !config.oauthCredentials
+          && wireRequest.reasoning?.effort !== 'none') terminalReasoning = 'content'
         if (config.provider === 'volcengine' && !config.protocolAdapterId && !config.oauthCredentials
           && isOfficialArkEndpoint(config.baseUrl) && usesArkReasoningContent(route.model)
           && request.reasoning?.enabled !== false) terminalReasoning = 'ark'

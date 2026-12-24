@@ -683,8 +683,36 @@ describe('image adaptation at the pinned model lease', () => {
   })
 
   it.each([
-    { provider: 'openai', model: 'gpt-6', edge: 1600 },
-    { provider: 'openai-codex', model: 'gpt-5.4', edge: 1600 },
+    ['openai', 'gpt-5.5', 'auto', 2560, 2560, 2560],
+    ['openai-codex', 'gpt-5.5', 'high', 2560, 2560, 2560],
+    ['openai-codex', 'gpt-6.2-sol', 'auto', 4096, 4096, 3200],
+    ['openai', 'gpt-5.6-sol', 'original', 4096, 4096, 3200],
+    ['openai', 'gpt-6.3-astra', 'auto', 8192, 512, 6000],
+  ] as const)('uses the original-detail grid for %s / %s / %s, keeping the source intact', async (provider, model, detail, width, height, edge) => {
+    const image = { ...await picture(width, height), width, height, detail }
+    const calls: HarnessModelRequest[] = []
+    const lease = prepareHarnessModelLeaseImages({
+      model: { async *stream(request) { calls.push(request); yield { type: 'done' } } }, release() {},
+    }, createTestProviderConfig({ provider, model }), { ...boundary, modelIdentity: model })
+    const core = createHarnessCore({ model: lease.model!, compactor: null })
+    expect((await collectEvents(core.runTurn({ sessionId: boundary.sessionId, message: [image] }))).at(-1)?.type).toBe('turn_completed')
+    const sent = calls[0]!.messages[0]!.content[0]!
+    if (sent.type !== 'image' || sent.source.type !== 'base64') throw new Error('Missing image')
+    expect(sent.width).toBe(edge)
+    expect(Math.ceil(sent.width! / 32) * Math.ceil(sent.height! / 32)).toBeLessThanOrEqual(10_000)
+    const planned = estimateProviderImageTokens({ provider, model, image })
+    const onWire = estimateProviderImageTokens({ provider, model, image: { width: sent.width, height: sent.height, detail: 'original' } })
+    expect(planned.tokens).toBe(onWire.tokens)
+    if (edge === width) expect(sent.source).toEqual(image.source)
+    else expect((await fixtureMetadata(Buffer.from(sent.source.data, 'base64'))).width).toBe(edge)
+    expect((await core.getSession(boundary.sessionId))!.messages[0]!.content[0]).toEqual(image)
+    lease.release()
+  })
+
+  it.each([
+    { provider: 'openai-codex', model: 'gpt-5.3-codex', edge: 1600 },
+    { provider: 'openai', baseUrl: 'https://gateway.example/v1', model: 'gpt-6', edge: 1600 },
+    { provider: 'openai', baseUrl: 'https://gateway.example/v1', model: 'gpt-5.4', edge: 1600 },
     { provider: 'xai', model: 'grok', edge: 2048 },
     { provider: 'google', baseUrl: 'https://gateway.example/google', model: 'gemini', edge: 2048 },
     { provider: 'google-vertex', model: 'gemini', edge: 2048 },
@@ -723,7 +751,7 @@ describe('image adaptation at the pinned model lease', () => {
   })
 
   it('keeps tool-managed desktop pixels and their auto detail through a mixed script, Core projection and session reload', async () => {
-    const original = await picture(2560, 200)
+    const original = await picture(8000, 200)
     const sidecar = createProviderImageSidecar(Buffer.from(original.source.data, 'base64'), 'auto')
     const observation = projectRuntimeImagePart(takeProviderImageSidecarRuntimePromptImage(sidecar)!)
     const mixed = projectHbsHostToolOutcomeToHarnessToolResult({
@@ -758,7 +786,7 @@ describe('image adaptation at the pinned model lease', () => {
     expect(terminal?.type, terminal?.type === 'turn_failed' ? terminal.message : undefined).toBe('turn_completed')
     const images = calls[1]!.messages.at(-1)?.content.filter(part => part.type === 'image')
     expect(images?.[0]).toEqual(observation)
-    expect(images?.[1]).toMatchObject({ width: 2048 })
+    expect(images?.[1]).toMatchObject({ width: 6000 })
     const restored = decodeHarnessSessionSnapshot(JSON.parse(JSON.stringify(await core.getSession(boundary.sessionId))))
     const result = restored.messages.find(message => message.role === 'tool')!
     expect(result.metadata?.[HARNESS_TOOL_SIZED_IMAGE_INDICES]).toEqual([1])

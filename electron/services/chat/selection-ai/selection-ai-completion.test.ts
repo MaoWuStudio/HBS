@@ -368,7 +368,7 @@ describe('handleSelectionAiComplete orchestration', () => {
     expect(result.contextWindowCapability.tokens).toBe(800_000)
   })
 
-  it('binds a direct selection request to the exact Main route capability and wire ceiling', async () => {
+  it('keeps the configured selection output limit independent of the 8K input capacity', async () => {
     const endpoint = resolveProviderRouteBaseUrl('openai', undefined)!
     const identity = buildContextWindowCapabilityIdentity({
       provider: 'openai',
@@ -405,7 +405,7 @@ describe('handleSelectionAiComplete orchestration', () => {
     expect(result).toMatchObject({ ok: true, completed: true })
     expect(harness.rawRequests[0]).toMatchObject({
       modelId: 'selection-model',
-      maxOutputTokens: 8_192,
+      maxOutputTokens: 100_000,
     })
     expect(harness.legacySend).not.toHaveBeenCalled()
   })

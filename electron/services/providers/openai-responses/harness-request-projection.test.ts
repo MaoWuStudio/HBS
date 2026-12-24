@@ -65,6 +65,23 @@ describe('official Responses features', () => {
     expect(implicit.top_p).toBeUndefined()
   })
 
+  it('uses the same DeepSeek effort ladder on Responses and keeps Flash top_p independent of temperature', () => {
+    const modelId = 'deepseek-flash'
+    const config = createTestProviderConfig({
+      provider: 'deepseek', model: modelId, baseUrl: 'https://api.deepseek.com/v1',
+      openaiProtocol: 'responses', temperature: 0.2, topP: 0.97,
+    })
+    for (const [effort, expected] of [
+      ['none', 'none'], ['minimal', 'low'], ['low', 'low'], ['medium', 'high'], ['high', 'high'], ['xhigh', 'high'], ['max', 'max'],
+    ] as const) {
+      const wire = createResponsesHarnessModelRequest(config, modelRequest({ modelId, reasoning: { enabled: effort !== 'none', effort } }))
+      expect(wire.reasoning?.effort).toBe(expected)
+      expect(wire.temperature).toBe(effort === 'none' ? 0.2 : undefined)
+      expect(wire.top_p).toBe(0.97)
+      expect(wire).not.toHaveProperty('thinking')
+    }
+  })
+
   it.each(['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp'])(
     'keeps %s, signed DeepSeek search and parallel tool results paired across Responses turns',
     async (modelId) => {
@@ -381,12 +398,28 @@ describe('Responses raw HarnessModel request projection', () => {
     })
   })
 
-  it('omits max_output_tokens when neither the request nor Provider config sets one', () => {
+  it.each([
+    ['xai', 'grok-4.5'], ['openai', 'gpt-5'], ['openai-codex', 'gpt-5.4'],
+    ['deepseek', 'deepseek-v4-pro'], ['moonshotai', 'kimi-k3'], ['custom', 'relay-model'],
+  ])('omits unconfigured max_output_tokens on Responses for %s / %s', (provider, model) => {
     const wire = createResponsesHarnessModelRequest(
-      createTestProviderConfig({ provider: 'xai', model: 'grok-4.5', maxTokens: undefined }),
-      modelRequest(),
+      createTestProviderConfig({ provider, model, maxTokens: undefined }),
+      modelRequest({ modelId: model }),
     )
     expect(wire).not.toHaveProperty('max_output_tokens')
+  })
+
+  it('leaves legacy Codex verbosity and effort unset unless an effort was requested', () => {
+    const modelId = 'gpt-5.5'
+    const config = createTestProviderConfig({ provider: 'openai-codex', model: modelId })
+    const implicit = createResponsesHarnessModelRequest(config, modelRequest({ modelId, reasoning: undefined }))
+    expect(implicit).not.toHaveProperty('text.verbosity')
+    expect(implicit).not.toHaveProperty('reasoning')
+    for (const effort of ['none', 'xhigh'] as const) {
+      const wire = createResponsesHarnessModelRequest(config, modelRequest({ modelId, reasoning: { enabled: effort !== 'none', effort } }))
+      expect(wire).toHaveProperty('reasoning.effort', effort)
+      expect(wire).not.toHaveProperty('text.verbosity')
+    }
   })
 
   it('requires a model selection before requesting OpenAI Responses', () => {
@@ -535,6 +568,35 @@ describe('Responses raw HarnessModel request projection', () => {
   ])('fails closed on %s', (_name, messages) => {
     expect(() => createResponsesHarnessModelRequest(CONFIG, modelRequest({ messages: messages as HarnessModelRequest['messages'] })))
       .toThrow(/Invalid Harness Core xAI Responses projection/u)
+  })
+
+  it.each(['gpt-5.4', 'gpt-5.6', 'gpt-6.2-sol', 'gpt-daybreak'])('uses original on official %s Responses without overriding low or changing gateways', modelId => {
+    const call = createTestToolCall('inspect', 'read', {})
+    const request = modelRequest({
+      modelId,
+      messages: [
+        { role: 'user', content: [
+          { ...image, detail: 'auto' },
+          { type: 'image', source: { type: 'url', url: 'https://images.example/inspect.png' }, detail: 'high' },
+          { ...image, detail: 'low' },
+        ] },
+        { role: 'assistant', content: [], toolCalls: [call] },
+        { role: 'tool', content: [{ ...image, detail: 'high' }], toolResult: { callId: call.id, toolName: call.name, status: 'completed', isError: false } },
+      ],
+    })
+    const config = createTestProviderConfig({ provider: 'openai', model: modelId })
+    expect(createResponsesHarnessModelRequest(config, request).input).toMatchObject([
+      { role: 'user', content: [{ detail: 'original' }, { detail: 'original' }, { detail: 'low' }] },
+      { type: 'function_call' },
+      { type: 'function_call_output', output: [{ detail: 'original' }] },
+    ])
+    for (const overrides of [{ baseUrl: 'https://relay.example/v1' }, { protocolAdapterId: 'custom' }]) {
+      expect(createResponsesHarnessModelRequest({ ...config, ...overrides }, request).input).toMatchObject([
+        { role: 'user', content: [{ detail: 'auto' }, { detail: 'high' }, { detail: 'low' }] },
+        { type: 'function_call' },
+        { type: 'function_call_output', output: [{ detail: 'high' }] },
+      ])
+    }
   })
 
   it('projects ordinary Core user images through the same request-wide media boundary', () => {

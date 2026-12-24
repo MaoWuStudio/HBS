@@ -422,14 +422,15 @@ describe('chat dispatch Provider usage baseline and context preparation', () => 
         executableToolNames: [],
       },
       mainContextWindowCapability: { status: 'known', tokens: 1_000, baseTokens: 1_000, autoCompactTriggerTokens: 800, source: 'user_override' },
-      configuredMaxOutputTokens: 512,
-      apiProviderConfig: { provider: 'anthropic', model: 'claude-core-owner-test', apiKey: 'test-key', maxTokens: 512 },
+      configuredMaxOutputTokens: 4_096,
+      apiProviderConfig: { provider: 'anthropic', model: 'claude-core-owner-test', apiKey: 'test-key', maxTokens: 4_096 },
       emitTelemetry,
     })
     expect(prepared.runtimeContextBudget.estimatedPromptTokens).toBeGreaterThan(1_000)
     expect(prepared.runtimeContextBudget).not.toHaveProperty('replacementEnabled')
-    expect(prepared.dispatchContextBudget.maxOutputTokens).toBe(512)
-    expect(prepared.resolveDispatchContextBudget(overWindow).maxOutputTokens).toBe(512)
+    expect(prepared.runtimeContextBudget.contextWindowTokens).toBe(1_000)
+    expect(prepared.dispatchContextBudget.maxOutputTokens).toBe(4_096)
+    expect(prepared.resolveDispatchContextBudget(overWindow).maxOutputTokens).toBe(4_096)
     expect(emitTelemetry).not.toHaveBeenCalled()
   })
 })

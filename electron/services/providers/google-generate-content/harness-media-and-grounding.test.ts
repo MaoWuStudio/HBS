@@ -16,6 +16,7 @@ import {
   type HarnessTool,
 } from '@hongbaoshu/harness-core'
 import {
+  assertGoogleDocumentSize,
   classifyGoogleMultimodalFileMimeType,
   createHbsStoredFileContentUrl,
   parseGoogleMultimodalSliceInput,
@@ -33,7 +34,6 @@ import { collectModelEvents, createSseResponse } from '../test-support'
 import { supportsGoogleNativeFileSlicing } from './endpoint'
 import {
   applyResolvedGoogleFiles,
-  GOOGLE_INLINE_MEDIA_MAX_BYTES,
   resolveGoogleHarnessRequestFiles,
   withoutGoogleMediaRead,
 } from './file-media'
@@ -107,7 +107,7 @@ describe('Google GenerateContent file alignment, slicing, and media uploads', ()
     expect(JSON.stringify(response(2))).toContain('cannot replay native media')
   })
 
-  it('sends a large multimodal body as bounded UTF-8 parts with exact original content and rejects Vertex inline media above 20 MB', async () => {
+  it('sends a large multimodal body as bounded UTF-8 parts with exact original content', async () => {
     const data = 'QUJD'.repeat(1024 * 1024 + 1)
     const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
       expect(init?.body).toBeInstanceOf(Blob)
@@ -122,20 +122,34 @@ describe('Google GenerateContent file alignment, slicing, and media uploads', ()
     })))
     expect(fetchMock).toHaveBeenCalledOnce()
     expect(events.at(-1)?.type).toBe('done')
+  })
 
-    const cfg = vertexConfig('hbs-proj')
-    const transport = createGoogleGenerateContentTransport(cfg, undefined, vi.fn<typeof fetch>())
-    expect(transport).not.toBeNull()
-    const oversizedBase64 = 'A'.repeat(Math.ceil(((GOOGLE_INLINE_MEDIA_MAX_BYTES + 1024) * 4) / 3))
-    await expect(resolveGoogleHarnessRequestFiles(
-      geminiPrompt({
-        messages: [{
-          role: 'user',
-          content: [{ type: 'file', name: 'huge.mp4', source: { type: 'base64', mediaType: 'video/mp4', data: oversizedBase64 } }],
-        }],
-      }),
-      { config: cfg, transport: transport!, signal: new AbortController().signal },
-    )).rejects.toThrow(/20 MB/u)
+  it('retains Vertex inline video above 20 MiB before GenerateContent or Interactions selection', async () => {
+    const data = 'QUJD'.repeat(Math.ceil(20 * 1024 * 1024 / 3))
+    const request = geminiPrompt({ messages: [{ role: 'user', content: [
+      { type: 'file', name: 'movie.mp4', source: { type: 'base64', mediaType: 'video/mp4', data } },
+    ] }] })
+    for (const config of [vertexConfig(), vertexConfig('v', { model: 'gemini-2.5-flash' })]) {
+      const transport = createGoogleGenerateContentTransport(config, undefined, vi.fn<typeof fetch>())!
+      const resolved = await resolveGoogleHarnessRequestFiles(request, { config, transport, signal: new AbortController().signal })
+      const wire = createGoogleGenerateContentWireRequest(config, resolved)
+      expect(wire.contents[0]!.parts[0]!.inlineData?.data).toBe(data)
+    }
+  })
+
+  it('keeps confirmed document limits scoped to their Google endpoint and media type', () => {
+    const pdf = classifyGoogleMultimodalFileMimeType('application/pdf')!
+    const csv = classifyGoogleMultimodalFileMimeType('text/csv')!
+    const size = 50 * 1024 * 1024
+    const developer = { apiProvider: 'google', model: 'gemini-4-hydrogen' }
+    const vertex = { apiProvider: 'google-vertex', model: 'gemini-4-hydrogen' }
+    expect(() => assertGoogleDocumentSize(developer, pdf, size, 'report.pdf')).not.toThrow()
+    expect(() => assertGoogleDocumentSize(developer, pdf, size + 1, 'report.pdf')).toThrow(/50 MB/u)
+    expect(() => assertGoogleDocumentSize(developer, csv, size + 1, 'dataset.csv')).not.toThrow()
+    expect(() => assertGoogleDocumentSize(vertex, pdf, size + 1, 'report.pdf')).not.toThrow()
+    expect(() => assertGoogleDocumentSize({ ...vertex, model: 'gemini-2.5-flash' }, pdf, size + 1, 'report.pdf')).not.toThrow()
+    expect(() => assertGoogleDocumentSize({ ...vertex, model: 'google/gemini-3.1-pro-preview-customtools' }, pdf, size + 1, 'report.pdf')).toThrow(/50 MB/u)
+    expect(() => assertGoogleDocumentSize({ apiProvider: 'relay' }, pdf, size + 1, 'report.pdf')).not.toThrow()
   })
 
   it.each(['gemini-3.1-pro', 'gemini-4-hydrogen'])('projects per-part mediaResolution on %s user parts and FunctionResponsePart', modelId => {

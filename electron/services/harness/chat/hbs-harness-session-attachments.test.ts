@@ -110,6 +110,7 @@ async function reader(
   vision = true,
   mediaTypes: readonly RuntimePromptImageMediaType[] = ['image/png'],
   multimodalFiles: boolean | 'pdf' = false,
+  apiProvider?: string,
 ) {
   const snapshot = await new HbsHarnessStorage({ resolveDatabase: getDb }).load(id)
   if (!snapshot) throw new Error('Missing session snapshot')
@@ -121,6 +122,7 @@ async function reader(
     runtimeAuthorityGeneration: getMainSessionRuntimeAuthorityGeneration(id),
     ...(vision ? { providerImageMediaTypes: mediaTypes } : {}),
     ...(multimodalFiles ? { providerMultimodalFileSupport: multimodalFiles } : {}),
+    apiProvider,
   })
   const tools = await binding.resolveTools({ sessionId: id, turnId, signal, session: { ...snapshot, turns: [...snapshot.turns, { id: turnId, status: 'running', inputMessageId: 'read-input', outputMessageIds: [], startedAt: 5, runtimeId: 'reader-runtime' }] } })
   const tool = tools[0] as HarnessTool
@@ -635,6 +637,28 @@ describe('retained session attachment authority and original bytes', () => {
     expect(await tool.read({ path: svg })).toMatchObject({ availableFormats: ['metadata', 'bytes', 'text'] })
     expect(await tool.read({ path: svg, format: 'text' })).toMatchObject({ content: svgBytes.toString('utf8') })
     expect(await tool.read({ path: svg, format: 'bytes' })).toMatchObject({ content: svgBytes.toString('base64') })
+  })
+
+  it('applies the document limit of the current provider to the same retained PDF', async () => {
+    const byteLength = 50 * 1024 * 1024 + 1
+    const source = await fs.promises.open(path.join(fixture.root, 'large.pdf'), 'w+')
+    let storedFile: NonNullable<ChatUserTurnDraftAttachment['storedFile']>
+    try {
+      await source.write(pdfBytes)
+      await source.truncate(byteLength)
+      storedFile = await retainChatStoredFile(source.fd, byteLength)
+    } finally { await source.close() }
+    sessionId = `attachment-${randomUUID()}`
+    await seed([{ type: 'file', name: 'large.pdf', content: '', mimeType: 'application/pdf', storedFile }])
+    const args = { path: createChatAttachmentReadAddress(readSessionFileAttachments(sessionId)[0]!.attachmentId), format: 'media' }
+    const developer = await reader(sessionId, true, [], true, 'google')
+    const vertex = await reader(sessionId, true, [], true, 'google-vertex')
+    const pdfOnly = await reader(sessionId, true, [], 'pdf')
+    expect(await developer.run(args)).toMatchObject({ status: 'failed', content: [{ text: expect.stringContaining('50 MB') }] })
+    expect(await pdfOnly.run(args)).toMatchObject({ status: 'failed' })
+    const accepted = await vertex.run(args)
+    expect(accepted.status).toBe('completed')
+    expect(accepted.content.find(part => part.type === 'file')).toMatchObject({ source: { type: 'url', byteLength, sha256: storedFile.sha256 } })
   })
 
   it('projects native multimodal file parts with slicing controls when providerMultimodalFileSupport is enabled', async () => {

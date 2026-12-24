@@ -443,6 +443,24 @@ describe('Chat Completions reasoning and native continuation lifecycle', () => {
     }))).toHaveProperty('reasoning_effort', 'high')
   })
 
+  it.each(['auto', 'none', 'required', { type: 'function', function: { name: 'lookup' } }])(
+    'passes through DeepSeek tool choice %j and native history without repairing missing reasoning',
+    tool_choice => {
+      const providerConfig = config('deepseek')
+      const call = { id: 'call-a', type: 'function', function: { name: 'lookup', arguments: '{}' } }
+      const messages = [
+        { role: 'assistant', content: 'Before.', reasoning_content: '  Earlier.  ' },
+        { role: 'assistant', content: null, tool_calls: [call] },
+        { role: 'tool', tool_call_id: call.id, content: 'Found.' },
+      ]
+      const original = { messages, tool_choice, thinking: { type: 'disabled' }, top_p: 0.97 }
+      const wire = normalizeOpenAICompatibleHarnessCompletionRequest(original, { providerConfig })
+      expect(wire).toEqual(original)
+      expect(wire.messages).toBe(messages)
+      expect(normalizeOpenAICompatibleHarnessCompletionRequest(wire, { providerConfig })).toEqual(original)
+    },
+  )
+
   it.each([
     ['google', 'explicit'], ['google', 'omitted'], ['deepseek', 'explicit'], ['deepseek', 'omitted'], ['local-11434', 'explicit'],
   ] as const)('replays %s native state through parallel tools and a fresh runtime with %s choice indexes', async (provider, indexMode) => {
@@ -487,6 +505,14 @@ describe('Chat Completions reasoning and native continuation lifecycle', () => {
     }))
     expect(second.at(-1)?.type).toBe('turn_completed')
     expect(execute).toHaveBeenCalledTimes(2)
+    if (provider === 'deepseek') {
+      // With tools declared, even the preceding answer without tool calls must retain its reasoning.
+      const history = (wires.at(-1)!.messages as Record<string, unknown>[]).filter(message => message.role === 'assistant')
+      expect(history).toMatchObject([
+        { content: null, reasoning_content: 'First thought. ', tool_calls: [{ id: 'call-a' }, { id: 'call-b' }] },
+        { content: 'Found A and B.', reasoning_content: 'Next thought.' },
+      ])
+    }
     for (const wire of wires.slice(1)) {
       const historical = (wire.messages as Record<string, unknown>[]).find((message) => message.role === 'assistant')!
       expect(historical[reasoningKey]).toBe('First thought. ')
@@ -706,7 +732,7 @@ describe('Chat cache preferences across retries and tool continuation', () => {
       expect(messages[0]).toEqual({ role: 'developer', content: [{ type: 'text', text: 'Rules. Current state.' }] })
       expect(messages[1]?.content).toContain('Shared rules.')
       expect(messages).toContainEqual({ role: 'user', content: [
-        { type: 'text', text: 'Read.' }, { type: 'image_url', image_url: { url: image } },
+        { type: 'text', text: 'Read.' }, { type: 'image_url', image_url: { url: image, detail: 'original' } },
       ] })
       expect(JSON.stringify(messages.map(message => message.content))).not.toContain('prompt_cache_breakpoint')
     }

@@ -505,7 +505,7 @@ describe('Responses tool definitions, WebSocket context, image-budget binding, a
     expect(history).toContainEqual({ type: 'configuration_update', reasoning: { effort: 'medium' } })
     expect(history).toContainEqual({
       role: 'user',
-      content: [{ type: 'input_text', text: 'selected' }, { type: 'input_image', image_url: `data:image/png;base64,${PIXEL}`, detail: 'high' }],
+      content: [{ type: 'input_text', text: 'selected' }, { type: 'input_image', image_url: `data:image/png;base64,${PIXEL}`, detail: 'original' }],
     })
     expect(JSON.stringify(history)).toContain('turn selected')
     expect(history.every((item) => finalInput.some((wireItem) => item === wireItem))).toBe(true)

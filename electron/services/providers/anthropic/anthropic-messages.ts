@@ -80,10 +80,12 @@ export class AnthropicMessagesProvider implements AIProvider {
                   return undefined
                 }
               } } : {}),
-          stream: (body, options) => client.messages.stream(body, { ...options, middleware: [middleware] }),
+          // The SDK declares max_tokens as required even for compatible HTTP endpoints
+          // where omission is valid. Narrow only here and send the exact projected body.
+          stream: (body, options) => client.messages.stream(body as Anthropic.Messages.MessageStreamParams, { ...options, middleware: [middleware] }),
           // Keep the configured request timeout without the SDK's output-token estimate gate.
           create: async (request, options) => {
-            const { data, response } = await client.messages.create(request, {
+            const { data, response } = await client.messages.create(request as Anthropic.Messages.MessageCreateParamsNonStreaming, {
               timeout: client.timeout, ...options, middleware: [middleware],
             }).withResponse()
             // An HTTP 200 generation failure has the same envelope as an SSE error.

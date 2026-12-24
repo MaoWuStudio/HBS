@@ -155,7 +155,55 @@ describe('official compatible reasoning through the public sampling boundary', (
 
   it.each(['qwen', 'moonshotai', 'zhipuai', 'volcengine'])('keeps unknown %s parameters available for a real provider attempt', provider => {
     const wire = createOpenAICompatibleHarnessModelRequest(createTestProviderConfig({ provider, model: 'future-model', temperature: 0.3, maxTokens: undefined }), request({ enabled: true, effort: 'xhigh' }))
-    expect(wire).toMatchObject({ reasoning_effort: 'high', temperature: 0.3 })
+    expect(wire).toMatchObject({ reasoning_effort: 'xhigh', temperature: 0.3 })
+  })
+
+  it.each(['openai', 'custom', 'ollama'])('preserves the selected effort on compatible %s Chat routes', provider => {
+    const model = 'gpt-5.5'
+    const baseUrl = 'https://relay.example/v1'
+    const config = createTestProviderConfig({ provider, model, baseUrl })
+    for (const tier of ['xhigh', 'max'] as const) {
+      const reasoning = projectHbsHarnessReasoningOptions(createReasoningRuntimeConfig({ provider, model, tier, endpoint: baseUrl }))
+      expect(createOpenAICompatibleHarnessModelRequest(config, request(reasoning))).toHaveProperty('reasoning_effort', tier)
+    }
+    expect(createOpenAICompatibleHarnessModelRequest(config, request())).not.toHaveProperty('reasoning_effort')
+  })
+
+  it('uses OpenRouter Chat reasoning controls only on its direct endpoint', () => {
+    const config = createTestProviderConfig({
+      provider: 'openai', model: 'openai/gpt-5.5', baseUrl: 'https://openrouter.ai/api/v1/', openaiProtocol: 'chat_completions',
+    })
+    for (const effort of ['xhigh', 'max', 'none'] as const) {
+      const wire = createOpenAICompatibleHarnessModelRequest(config, request({ enabled: effort !== 'none', effort }))
+      expect(wire.reasoning).toEqual({ effort })
+      expect(wire).not.toHaveProperty('reasoning_effort')
+    }
+    expect(createOpenAICompatibleHarnessModelRequest(config, request())).not.toHaveProperty('reasoning')
+    for (const overrides of [{ baseUrl: 'https://openrouter.ai.example/api/v1' }, { protocolAdapterId: 'test:adapter' }]) {
+      const wire = createOpenAICompatibleHarnessModelRequest({ ...config, ...overrides }, request({ enabled: true, effort: 'max' }))
+      expect(wire.reasoning_effort).toBe('max')
+      expect(wire).not.toHaveProperty('reasoning')
+    }
+  })
+
+  it('honors MiniMax hosted Flash effort and sampling controls on Chat', () => {
+    const config = createTestProviderConfig({
+      provider: 'minimax', model: 'DeepSeek-Flash', baseUrl: 'https://api.minimaxi.com/v1', temperature: 0, topP: 0.95,
+    })
+    const defaults = createOpenAICompatibleHarnessModelRequest(config, request())
+    expect(defaults.top_p).toBe(0.95)
+    expect(defaults).not.toHaveProperty('temperature')
+    expect(defaults).not.toHaveProperty('reasoning_effort')
+    for (const [tier, effort] of [['mid', 'medium'], ['xhigh', 'xhigh'], ['max', 'max'], ['off', 'none']] as const) {
+      const reasoning = projectHbsHarnessReasoningOptions(createReasoningRuntimeConfig({
+        provider: config.provider, model: config.model, endpoint: config.baseUrl, tier,
+      }))
+      const wire = createOpenAICompatibleHarnessModelRequest(config, request(reasoning))
+      expect(wire.reasoning_effort).toBe(effort)
+      expect(wire).toHaveProperty(tier === 'off' ? 'temperature' : 'top_p', tier === 'off' ? 0 : 0.95)
+      expect(wire).not.toHaveProperty(tier === 'off' ? 'top_p' : 'temperature')
+    }
+    expect(createOpenAICompatibleHarnessModelRequest({ ...config, topP: 0.9 }, request())).not.toHaveProperty('top_p')
   })
 
   it.each([
@@ -700,7 +748,7 @@ describe('DeepSeek hosted web search in OpenAI-compatible harness model', () => 
 
   it('projects deepseek_web_search without forcing tool_choice when no client tools are declared, and preserves client tools alongside it', () => {
     const hostedOnly = createOpenAICompatibleHarnessModelRequest(CONFIG, baseRequest())
-    expect(hostedOnly.tools).toEqual([{ type: 'deepseek_web_search', name: 'deepseek_web_search' }])
+    expect(hostedOnly.tools).toEqual([{ type: 'deepseek_web_search' }])
     expect(hostedOnly).not.toHaveProperty('tool_choice')
 
     const combined = createOpenAICompatibleHarnessModelRequest(
@@ -716,7 +764,7 @@ describe('DeepSeek hosted web search in OpenAI-compatible harness model', () => 
     expect(combined.tool_choice).toBe('auto')
     expect(combined.tools).toEqual([
       expect.objectContaining({ type: 'function', function: expect.objectContaining({ name: 'read_file' }) }),
-      { type: 'deepseek_web_search', name: 'deepseek_web_search' },
+      { type: 'deepseek_web_search' },
     ])
   })
 
@@ -727,8 +775,26 @@ describe('DeepSeek hosted web search in OpenAI-compatible harness model', () => 
         choices: [{
           index: 0,
           delta: { reasoning_content: '先搜索最新公告。' },
-          server_tool_event: { type: 'call_started', action: { type: 'search', queries: ['DeepSeek API 更新'] } },
         }],
+      },
+      {
+        id: 'chatcmpl-ds-1',
+        choices: [{ index: 0, delta: {}, server_tool_event: { type: 'step_reasoning_done', step: 0 } }],
+      },
+      {
+        id: 'chatcmpl-ds-1',
+        choices: [{
+          index: 0,
+          delta: {},
+          server_tool_event: {
+            type: 'call_started', step: 0,
+            call: { id: 'call_ds_1', action: { type: 'search', queries: ['DeepSeek API 更新'] } },
+          },
+        }],
+      },
+      {
+        id: 'chatcmpl-ds-1',
+        choices: [{ index: 0, delta: { reasoning_content: '已找到公告。' } }],
       },
       {
         id: 'chatcmpl-ds-1',
@@ -837,8 +903,11 @@ describe('DeepSeek hosted web search in OpenAI-compatible harness model', () => 
     expect(messages[1]).toMatchObject({
       role: 'assistant',
       content: '🚀发布全家桶 [1]。',
-      reasoning_content: '先搜索最新公告。',
-      server_tool_calls: [expect.objectContaining({ calls: [expect.objectContaining({ id: 'call_ds_1' })] })],
+      reasoning_content: '已找到公告。',
+      server_tool_calls: [{
+        reasoning_content: '先搜索最新公告。',
+        calls: [{ id: 'call_ds_1' }],
+      }],
     })
   })
 

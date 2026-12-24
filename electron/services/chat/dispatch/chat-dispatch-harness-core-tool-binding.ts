@@ -414,6 +414,8 @@ export function createChatHarnessCoreToolAdmission(input: Readonly<{
       sessionId: input.params.sessionId, turnId, runtimeAuthorityGeneration: input.runtimeAuthorityGeneration,
       ...(input.providerImageMediaTypes ? { providerImageMediaTypes: input.providerImageMediaTypes } : {}),
       providerMultimodalFileSupport: input.providerSessionPdfSupport ? 'pdf' : providerMultimodalFileSupport,
+      apiProvider: input.executionRoute.providerId,
+      model: effectiveModel,
       sessionFileReadEnabled, sessionMediaReadEnabled, sessionExtractKeyframesEnabled,
       providerMediaReadRoute: input.providerMediaReadRoute,
       youtubeDisabled: input.youtubeDisabled,

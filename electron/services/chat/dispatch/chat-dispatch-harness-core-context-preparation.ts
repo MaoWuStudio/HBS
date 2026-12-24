@@ -75,10 +75,6 @@ export function prepareHarnessCoreChatDispatchContext(input: Readonly<{
     configuredMaxTokens: typeof input.configuredMaxOutputTokens === 'number'
       ? input.configuredMaxOutputTokens
       : undefined,
-    contextWindowCapability: input.mainContextWindowCapability,
-    provider: input.apiProviderConfig?.provider,
-    baseUrl: input.apiProviderConfig?.baseUrl,
-    model: input.params.model ?? input.apiProviderConfig?.model,
   })
   const resolveDispatchContextBudget = (
     historyMessages: readonly RuntimePromptMessage[],

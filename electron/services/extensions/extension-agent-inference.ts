@@ -3,12 +3,9 @@ import { assertObjectJsonSchema, type HarnessExternalContext, type HarnessModelR
 import type { HbsExtensionAgentTurnRequest } from '@hongbaoshu/frontend-api/plugin'
 import type { ChatUserTurnDraftAttachment } from '@shared/chat/chatUserTurnDraft'
 import { resolveExecutionRoute } from '@shared/providers/executionRoute'
-import { executableSources, readModelDirectory, resolveModelTier } from '../providers/catalog/model-directory'
-import { buildProviderModelSources } from '../providers/catalog/provider-model-catalog-sources'
-import { isOfficialMiniMaxEndpoint } from '@shared/providers/capabilities/minimax'
+import { readModelDirectory, resolveModelTier } from '../providers/catalog/model-directory'
 import { capabilityPlan } from '@shared/providers/auxiliaryRouting'
 import { storedAuxiliarySettings } from '../config/stored-capability-routes'
-import { normalizeReasoningTier } from '@shared/runtime/reasoningRuntime'
 import { createSessionExecutionRoute } from '@shared/runtime/sessionExecutionRoute'
 import { isRuntimeContextSourceActive } from '@shared/runtime/runtimeContextPolicy'
 import { discoverChatEnvironmentMcpCapabilities } from '../chat/context/chat-environment-capability-projection'
@@ -46,16 +43,7 @@ export function extensionModelRoute(request: HbsExtensionAgentTurnRequest, confi
   const plan = capabilityPlan(settings, { installationId, capability: 'text.generate' })
   if (!item?.available || (request.modelId && !hostBinding && !item.automatic) || !item.capabilities.includes('chat') || plan.reason === 'disabled'
     || plan.localOnly && item.source !== 'local') throw new Error('The selected plugin model is unavailable.')
-  // The directory puts off first when allowed, otherwise the lowest supported tier.
-  const channel = config.providers[item.provider]
-  // Mixed pools are labelled remote. Use the common tiers only when an
-  // eligible official endpoint actually participates in this model route.
-  const officialMiniMax = item.provider === 'minimax' && channel && !channel.protocolAdapterId
-    && (item.source === 'official' || (channel.keyRotationMode === 'round_robin' || channel.keyRotationMode === 'failover')
-      && executableSources(item.provider, channel, buildProviderModelSources(item.provider, channel))
-        .some(({ config }) => !config.baseUrl || isOfficialMiniMaxEndpoint(config.baseUrl)))
-  const thinkingTier = request.thinkingTier ?? (officialMiniMax ? normalizeReasoningTier(item.thinkingTiers?.[0], 'off') : 'off')
-  return { ...route, apiProvider: route.apiProvider, thinkingTier }
+  return { ...route, apiProvider: route.apiProvider, thinkingTier: request.thinkingTier }
 }
 
 /** Enforce the installation's policy at dispatch too, for both persistent and ephemeral turns.
@@ -98,7 +86,10 @@ export async function runEphemeralExtensionInference(id: string, turnId: string,
     lease = manager.acquireHarnessCoreSessionModelLease({ sessionId: id, executionRoute: route, model: selected.model })
     if (!lease.model) throw new Error('Native model unavailable.')
     const reasoningRoute = { ...selected, endpoint: config.baseUrl }
-    const { reasoningConfig } = projectMainReasoningRuntimeConfig(reasoningRoute, { modelReasoningCapability: resolveMainModelReasoningCapability(reasoningRoute) })
+    const reasoningConfig = selected.thinkingTier === undefined ? undefined : projectMainReasoningRuntimeConfig(
+      { ...reasoningRoute, thinkingTier: selected.thinkingTier },
+      { modelReasoningCapability: resolveMainModelReasoningCapability(reasoningRoute) },
+    ).reasoningConfig
     const state = extensionAgentTurnState(id, turnId)
     const enabled = isRuntimeContextSourceActive(assembly.runtimeContextPolicy, 'tools')
     const discovered = enabled && assembly.mcpServerAssets.length ? await discoverChatEnvironmentMcpCapabilities({ mountedAssets: assembly.mcpServerAssets, signal }) : []

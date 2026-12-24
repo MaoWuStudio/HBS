@@ -34,7 +34,9 @@ function encodeFrame(canvas: HTMLCanvasElement, provider: string) {
   return data
 }
 
-// Gemini accepts one image/s. DashScope recommends the same cadence.
+// Gemini Live / Vertex Live 每秒最多上传一帧，切换共享源也沿用同一通话的时间戳。
+// 百炼沿用相同节奏。WebRTC 的动态帧率与本地高清取帧不占用这里的发送时隙。
+// https://ai.google.dev/gemini-api/docs/live-api/capabilities
 const LIVE_JPEG_INTERVAL_MS = 1000
 const DOUBAO_JPEG_INTERVAL_MS = 500
 
@@ -794,6 +796,8 @@ export class LiveVideoSession {
       sending = true
       try {
         if (changed && hdContext && window.workbench.pushLiveVideoFrameTap) {
+          // 为按需观察、任务交接和标注保留独立高清帧（16:9 下最高 1920×1080）。
+          // 从原始画面取样，坐标以这张图的实际宽高为准，不提高通话推流分辨率。
           const hdRatio = Math.min(1, 1920 / Math.max(source.videoWidth, source.videoHeight))
           hd.width = Math.max(1, Math.round(source.videoWidth * hdRatio))
           hd.height = Math.max(1, Math.round(source.videoHeight * hdRatio))

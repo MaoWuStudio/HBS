@@ -7,7 +7,8 @@ import { imagePreparationIdentity } from '../providers/assets/verified-image-dig
 import { createHash } from 'node:crypto'
 import { BoundedLruMap } from '@shared/runtime/boundedLruMap'
 import { isComputerUseToolName } from '@shared/computer-use/computerUseTools'
-import { openAIHighDetailPatchBudget } from '@shared/runtime/context/providerImagePolicy'
+import { CODEX_HIGH_IMAGE_BUDGET, OPENAI_ORIGINAL_IMAGE_BUDGET, openAIHighDetailPatchBudget, usesUnifiedOpenAIImageBudget } from '@shared/runtime/context/providerImagePolicy'
+import { resolveOfficialOpenAICodexEndpoint, resolveOfficialOpenAIEndpoint } from '@shared/providers/providerDefaults'
 import { usesOfficialGoogleGenerateContent } from '../providers/google-generate-content/endpoint'
 import type { ProviderConfig } from './types'
 import type { HarnessCoreModelDispatchLease } from './provider-manager-harness-core-model'
@@ -84,9 +85,26 @@ function endpointRequestLimit(config: Readonly<ProviderConfig>): number | undefi
   return undefined
 }
 
+const originalDetailLimits: Readonly<ProviderImageLimits> = Object.freeze({
+  maxWidth: OPENAI_ORIGINAL_IMAGE_BUDGET.maxEdge,
+  maxHeight: OPENAI_ORIGINAL_IMAGE_BUDGET.maxEdge,
+  patchSize: OPENAI_ORIGINAL_IMAGE_BUDGET.grid,
+  maxPatches: OPENAI_ORIGINAL_IMAGE_BUDGET.maxPatches,
+  resizeOriginal: true,
+})
+
 function endpointLimits(config: Readonly<ProviderConfig>, modelId?: string): Readonly<ProviderImageLimits> {
   const provider = config.provider.trim().toLowerCase()
   if (provider === 'google' && !config.protocolAdapterId && usesOfficialGoogleGenerateContent(config)) return {}
+  const codex = provider === 'openai-codex' && resolveOfficialOpenAICodexEndpoint(config.baseUrl)
+  const openai = provider === 'openai' && !config.oauthCredentials && resolveOfficialOpenAIEndpoint(config.baseUrl)
+  if (!config.protocolAdapterId && (codex || openai)) {
+    if (usesUnifiedOpenAIImageBudget(provider, modelId ?? config.model)) return originalDetailLimits
+    if (codex) {
+      const { maxEdge, grid, maxPatches } = CODEX_HIGH_IMAGE_BUDGET
+      return { maxWidth: maxEdge, maxHeight: maxEdge, patchSize: grid, maxPatches }
+    }
+  }
   const maxPatches = openAIHighDetailPatchBudget(provider, modelId ?? config.model)
   const browsing = { maxWidth: 2048, maxHeight: 2048, ...(maxPatches ? { patchSize: 32, maxPatches } : {}) }
   const fallback = provider === 'anthropic' || provider === 'claude' ? 'https://api.anthropic.com'
@@ -152,10 +170,13 @@ async function prepareRequest(request: HarnessModelRequest, limits: Readonly<Pro
       try {
         const managed = readToolSizedImageHint(part) ?? (isComputerUseToolName(tool?.toolName)
           || Boolean(message && tool?.toolName === 'run_tool_script' && (desktopScripts ??= collectDesktopImageScriptResults(request.messages)).has(message)))
-        if (preservePixels || (managed && target === undefined) || part.source.type !== 'base64') {
+        // Desktop screenshots and explicit crops already have a coordinate frame.
+        // Original-detail uploads use only their model grid, never a byte-budget retry.
+        const gridOnly = limits.resizeOriginal && part.detail === 'original' && !managed && !crop
+        if ((preservePixels && !gridOnly) || (managed && target === undefined) || part.source.type !== 'base64') {
           result = { image: part, changed: false }
         } else {
-          const imageLimits: Readonly<ProviderImageLimits> = managed ? {} : limits
+          const imageLimits: Readonly<ProviderImageLimits> = gridOnly ? originalDetailLimits : managed ? {} : limits
           const effectiveLimits = target === undefined ? imageLimits
             : { ...imageLimits, maxBase64Bytes: Math.min(target, imageLimits.maxBase64Bytes ?? Infinity) }
           const cacheKey = preparedCopyCacheKey(part, effectiveLimits)

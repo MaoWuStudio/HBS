@@ -778,6 +778,23 @@ describe('HBS Harness Core workspace media, notebook, image, and artifact tools'
       },
     )
 
+    it('admits a large workspace document on Vertex while preserving the Developer API limit', async () => {
+      ownedStorage.root = path.join(harness.workspaceRoot, 'media-storage')
+      const file = path.join(harness.workspaceRoot, 'large.xlsx')
+      const byteLength = 50 * 1024 * 1024 + 1
+      fs.writeFileSync(file, 'PK')
+      fs.truncateSync(file, byteLength)
+      const read = async (apiProvider: string) => {
+        const { binding } = harness.createBinding(['file_read'], undefined, { apiProvider, providerMultimodalFileSupport: true })
+        const tool = await harness.resolveTool(binding, 'read')
+        return tool.execute(harness.toolExecutionContext({ path: 'large.xlsx', format: 'media' }))
+      }
+      expect((await read('google')).status).toBe('failed')
+      const accepted = await read('google-vertex')
+      expect(accepted.status).toBe('completed')
+      expect(accepted.content.find(part => part.type === 'file')).toMatchObject({ source: { type: 'url', byteLength } })
+    })
+
     it('retains workspace files as stored-file URLs with slicing metadata on format="media" only when providerMultimodalFileSupport is enabled', async () => {
       ownedStorage.root = path.join(harness.workspaceRoot, 'media-storage')
       const xlsxBytes = Buffer.from('PK\x03\x04fake-xlsx-payload')

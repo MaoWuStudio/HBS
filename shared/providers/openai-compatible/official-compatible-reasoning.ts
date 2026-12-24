@@ -6,6 +6,7 @@ type Mode =
   | 'meta-effort'
   | 'hunyuan-effort'
   | 'thinking-toggle'
+  | 'thinking-effort'
   | 'qwen-effort'
   | 'qwen4-effort'
   | 'qwen-toggle'
@@ -51,6 +52,7 @@ export function projectCompatibleEffort(contract: OfficialCompatibleReasoning, e
   }
   if (effort === 'minimal') return 'low'
   switch (contract.mode) {
+    case 'thinking-effort': return contract.codexReasoningLevelByTier?.[effort === 'medium' ? 'mid' : effort] ?? effort
     case 'qwen4-effort': return effort === 'medium' ? 'high' : effort === 'max' ? 'xhigh' : effort
     case 'qwen-effort': return effort === 'high' || effort === 'max' ? 'xhigh' : effort
     case 'kimi-effort':
@@ -89,6 +91,7 @@ export function projectOfficialCompatibleReasoning(
     case 'kimi-always':
       // K2.7 Code already requires preserved thinking; omit redundant controls.
       return {}
+    case 'thinking-effort':
     case 'glm-effort':
     case 'volcengine-effort':
     case 'volcengine-effort-max':

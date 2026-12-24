@@ -1048,7 +1048,7 @@ export function projectRendererChatSendParams(input: unknown): ChatSendProjectio
     projected.backendType = 'native_agent'
     if (apiProvider.value) projected.apiProvider = apiProvider.value
     if (model.value) projected.model = model.value
-    projected.thinkingTier = thinkingTier ?? 'off'
+    if (thinkingTier !== undefined) projected.thinkingTier = thinkingTier
     return { ok: true, params: projected as DispatchChatParams }
   } catch {
     return { ok: false }
@@ -1075,7 +1075,8 @@ export function normalizeQueuedChatSendRequest(input: unknown): ChatQueuedMessag
   return {
     ...(candidate.commandAction === 'compact' ? { commandAction: 'compact' } : {}),
     sessionId: params.sessionId, requestId: params.requestId, backendType: 'native_agent',
-    content: projectAdmittedChatUserTurnModelContent(user), thinkingTier: params.thinkingTier ?? 'off',
+    content: projectAdmittedChatUserTurnModelContent(user),
+    ...(params.thinkingTier === undefined ? {} : { thinkingTier: params.thinkingTier }),
     ...(params.astra ? { astra: params.astra } : {}),
     ...(params.mcpRequest ? { mcpRequest: params.mcpRequest } : {}),
     ...(params.speedTier === undefined ? {} : { speedTier: params.speedTier }),

@@ -137,7 +137,7 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
     }
   }, 15_000)
 
-  it('defaults only omitted MiniMax thinking for unbound ephemeral and durable plugin turns', async () => {
+  it('preserves absent and explicit thinking preferences for ephemeral and durable plugin turns', async () => {
     const { manager, extension, document } = await installCanvasAgent('canvas.thinking')
     const { loadConfig } = await import('../../config/config-store')
     const { resolveApiProviderConfig } = await import('../providers/api-provider-config')
@@ -167,23 +167,26 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
     }
     await vi.mocked(loadConfig).withImplementation(() => config, async () => {
       await vi.mocked(resolveApiProviderConfig).withImplementation((_provider, model) => ({ provider: 'minimax', model, ...channel }), async () => {
-        const low = { thinking: { type: 'adaptive' }, output_config: { effort: 'low' } }
-        for (const model of ['MiniMax-M3.1-Flash', 'MiniMax-M4', 'MiniMax-M4-Highspeed']) {
-          expect(await run(model, true)).toMatchObject(low)
+        const expectDefault = (body: Awaited<ReturnType<typeof run>>) => {
+          expect(body).not.toHaveProperty('thinking')
+          expect(body).not.toHaveProperty('output_config.effort')
         }
-        expect(await run('MiniMax-M4', false)).toMatchObject(low)
+        for (const model of ['MiniMax-M3.1-Flash', 'MiniMax-M4', 'MiniMax-M4-Highspeed']) {
+          expectDefault(await run(model, true))
+        }
+        expectDefault(await run('MiniMax-M4', false))
         expect((await run('MiniMax-M4', true, 'off')).thinking).toEqual({ type: 'disabled' })
         expect((await run('MiniMax-M4', false, 'off')).thinking).toEqual({ type: 'disabled' })
         expect((await run('MiniMax-M4', false, 'high')).output_config).toEqual({ effort: 'high' })
-        expect((await run('MiniMax-M3', true)).thinking).toEqual({ type: 'disabled' })
+        expectDefault(await run('MiniMax-M3', true))
         channel.baseUrl = 'https://relay.example/anthropic'
-        expect((await run('MiniMax-M4', true)).thinking).toEqual({ type: 'disabled' })
+        expectDefault(await run('MiniMax-M4', true))
         const official = { id: 'a', name: 'a', apiKey: 'fixture-a', baseUrl: 'https://api.minimax.cn/anthropic' }
         const relay = { id: 'b', name: 'b', apiKey: 'fixture-b', baseUrl: channel.baseUrl }
         Object.assign(channel, { keyRotationMode: 'round_robin', apiKeys: [relay, official] })
-        expect(await run('MiniMax-M4', true)).toMatchObject(low)
+        expectDefault(await run('MiniMax-M4', true))
         Object.assign(channel, { apiKeys: [relay, { ...official, enabled: false }] })
-        expect((await run('MiniMax-M4', true)).thinking).toEqual({ type: 'disabled' })
+        expectDefault(await run('MiniMax-M4', true))
       })
     })
   }, 15_000)

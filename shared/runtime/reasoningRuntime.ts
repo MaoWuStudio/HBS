@@ -17,6 +17,8 @@ import {
 } from '../providers/capabilities/openai'
 import { grokReasoningPolicy, isOfficialXaiEndpoint } from '../providers/capabilities/xai'
 import { resolveCompatibleModelPolicy } from '../providers/capabilities/resolve'
+import { DEEPSEEK_REASONING_EFFORTS } from '../providers/capabilities/deepseek'
+import { THREE_TIERS } from '../providers/capabilities/types'
 
 export type ReasoningTier = 'off' | 'low' | 'mid' | 'high' | 'xhigh' | 'max'
 
@@ -123,20 +125,9 @@ const CLAUDE_EFFORTS: Record<ReasoningTier, ClaudeEffortLevel | undefined> = {
   max: 'max',
 }
 
-const DEEPSEEK_REASONING_EFFORTS: Record<ReasoningTier, 'low' | 'high' | 'max' | undefined> = {
-  off: undefined,
-  low: 'low',
-  mid: 'high',
-  high: 'high',
-  xhigh: 'max',
-  max: 'max',
-}
-
 const ALL_CONFIGURABLE_REASONING_TIERS: readonly ConfigurableReasoningTier[] = ['low', 'mid', 'high', 'xhigh', 'max']
-const CLAUDE_CLI_CONFIGURABLE_REASONING_TIERS: readonly ConfigurableReasoningTier[] = ['low', 'mid', 'high', 'max']
 const XAI_CONFIGURABLE_REASONING_TIERS: readonly ConfigurableReasoningTier[] = ['low', 'mid', 'high']
 const XAI_XHIGH_CONFIGURABLE_REASONING_TIERS: readonly ConfigurableReasoningTier[] = ['low', 'mid', 'high', 'xhigh']
-const DEEPSEEK_CONFIGURABLE_REASONING_TIERS: readonly ConfigurableReasoningTier[] = ['low', 'high', 'max']
 
 // Manual thinking is the wire contract for these legacy Claude families, and
 // their documented output caps bound which preset budgets can succeed.
@@ -213,7 +204,7 @@ function normalizeText(value: string | null | undefined) {
   return (value ?? '').trim().toLowerCase()
 }
 
-export function normalizeReasoningTier(value: unknown, fallback: ReasoningTier = 'mid'): ReasoningTier {
+export function readReasoningTier(value: unknown): ReasoningTier | undefined {
   return value === 'off'
     || value === 'low'
     || value === 'mid'
@@ -221,7 +212,11 @@ export function normalizeReasoningTier(value: unknown, fallback: ReasoningTier =
     || value === 'xhigh'
     || value === 'max'
     ? value
-    : fallback
+    : undefined
+}
+
+export function normalizeReasoningTier(value: unknown, fallback: ReasoningTier = 'mid'): ReasoningTier {
+  return readReasoningTier(value) ?? fallback
 }
 
 export function getReasoningBudgetForTier(
@@ -245,7 +240,7 @@ export function getClaudeEffortForTier(
 export function getDeepSeekReasoningEffortForTier(
   tier: ReasoningTier,
 ): 'low' | 'high' | 'max' | undefined {
-  return DEEPSEEK_REASONING_EFFORTS[tier]
+  return tier === 'off' ? undefined : DEEPSEEK_REASONING_EFFORTS[tier]
 }
 
 export function resolveReasoningCapability(input: {
@@ -271,7 +266,7 @@ export function resolveReasoningCapability(input: {
     const metadata = official ? input.modelCapability : undefined
     const legacyClaude = backendType === 'claude_code' || metadata?.anthropicThinkingType === 'adaptive'
       ? undefined : resolveLegacyClaudeReasoningContract(normalizedClaudeModel)
-    const fallbackTiers = official && !metadata && isClaudeWithoutXhigh(normalizedClaudeModel)
+    const fallbackTiers = (official || backendType === 'claude_code') && !input.modelCapability && isClaudeWithoutXhigh(normalizedClaudeModel)
       ? ALL_CONFIGURABLE_REASONING_TIERS.filter(tier => tier !== 'xhigh') : ALL_CONFIGURABLE_REASONING_TIERS
     const supportsEffort = legacyClaude ? legacyClaude.supportedTiers.length > 0 : true
     return withModelReasoningCapability({
@@ -285,9 +280,7 @@ export function resolveReasoningCapability(input: {
       supportsReasoningSummary: false,
       supportsStreamingReasoningSummary: false,
       exposesProviderReasoning: supportsEffort,
-    }, backendType === 'claude_code'
-      ? CLAUDE_CLI_CONFIGURABLE_REASONING_TIERS
-      : (legacyClaude?.supportedTiers ?? fallbackTiers), input.modelCapability)
+    }, legacyClaude?.supportedTiers ?? fallbackTiers, input.modelCapability)
   }
 
   if (backendType === 'codex') {
@@ -360,8 +353,12 @@ export function resolveReasoningCapability(input: {
     }, xaiSupportedTiers, metadata)
   }
 
-  if (providerOrModel.includes('deepseek')) {
-    return withModelReasoningCapability({
+  const { reasoning: officialCompatible, encryptedSummary } = resolveCompatibleModelPolicy(
+    { provider, baseUrl: input.endpoint ?? undefined }, model,
+  )
+  // A hosting provider can expose a different effort ladder for the same underlying model.
+  if (provider === 'deepseek' || (!officialCompatible && providerOrModel.includes('deepseek'))) {
+    const capability = withModelReasoningCapability({
       requestShape: 'deepseek-reasoning-content',
       promptEnvelopeReasoningMode: 'native-reasoning-field',
       supportsBudgetTokens: false,
@@ -371,12 +368,16 @@ export function resolveReasoningCapability(input: {
       supportsReasoningSummary: false,
       supportsStreamingReasoningSummary: false,
       exposesProviderReasoning: true,
-    }, DEEPSEEK_CONFIGURABLE_REASONING_TIERS, input.modelCapability)
+    }, THREE_TIERS, input.modelCapability)
+    if (provider !== 'deepseek') return capability
+    // The catalog lists native levels only. Keep aliases for saved preferences
+    // even after refresh, without adding levels to the model's supported tiers.
+    return {
+      ...capability,
+      codexReasoningLevelByTier: { ...DEEPSEEK_REASONING_EFFORTS, ...capability.codexReasoningLevelByTier },
+    }
   }
 
-  const { reasoning: officialCompatible, encryptedSummary } = resolveCompatibleModelPolicy(
-    { provider, baseUrl: input.endpoint ?? undefined }, model,
-  )
   if (officialCompatible) {
     const summary = encryptedSummary === true
     return withModelReasoningCapability({
