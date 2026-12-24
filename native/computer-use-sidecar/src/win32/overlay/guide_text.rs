@@ -91,7 +91,7 @@ pub(super) fn label(
             r: base,
             g: base,
             b: base,
-            a: 0.94,
+            a: if ink == [1.; 3] { 1. } else { 0.94 },
         };
         rt.BeginDraw();
         rt.Clear(None);
@@ -135,6 +135,9 @@ fn multilingual_emoji_and_multiline_text_scale_without_window() {
     use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
     let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let render = |s, size| label(s, size, [1.; 3], false, (1920, 1080)).unwrap();
+    let bubble = label("Hi", 24., [1.; 3], true, (1920, 1080)).unwrap();
+    let contains = |pixel: [u8; 4]| bubble.pixels.chunks_exact(4).any(|p| p == pixel);
+    assert!(contains([0, 0, 0, 255]) && contains([255; 4]) && contains([0; 4]));
     let small = render("开始 Go", 22.);
     let large = render("开始 Go\n🎉😊👍", 44.);
     assert!(large.height > 2 * small.height && large.width > small.width);
