@@ -388,7 +388,24 @@ impl CachedDibSurface {
 
             let slice = core::slice::from_raw_parts_mut(self.bits, (w as usize) * (h as usize) * 4);
             paint(slice);
+            let ok = self.upload(hwnd, screen_left, screen_top, screen_dc, 255);
+            let _ = ReleaseDC(None, screen_dc);
+            ok
+        }
+    }
 
+    // Reuse the final premultiplied bitmap during an entrance. No glyph layout
+    // or intermediate animation frame is written to the model's guide surface.
+    fn upload(
+        &self,
+        hwnd: isize,
+        screen_left: i32,
+        screen_top: i32,
+        screen_dc: HDC,
+        alpha: u8,
+    ) -> bool {
+        let (w, h) = (self.width, self.height);
+        unsafe {
             let dst_pt = POINT {
                 x: screen_left,
                 y: screen_top,
@@ -404,7 +421,7 @@ impl CachedDibSurface {
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: alpha,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             let info = UPDATELAYEREDWINDOWINFO {
@@ -420,9 +437,7 @@ impl CachedDibSurface {
                 prcDirty: &dirty,
             };
             let h_win = hwnd_from_isize(hwnd);
-            let ok = UpdateLayeredWindowIndirect(h_win, &info).as_bool();
-            let _ = ReleaseDC(None, screen_dc);
-            ok
+            UpdateLayeredWindowIndirect(h_win, &info).as_bool()
         }
     }
 }
