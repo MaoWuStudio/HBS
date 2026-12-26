@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 /** Feature-local bilingual copy keeps the same typed keys without duplicating them in the startup bundle. */
 const messages = {
+  'settings.toolDetail.scope': ['Scope', '使用范围'],
   'settings.channelIcon.change': ['Change channel icon', '更换渠道图标'],
   'settings.channelIcon.upload': ['Upload channel icon', '上传渠道图标'],
   'settings.channelIcon.changeHint': ['Click to change the channel icon', '点击更换渠道图标'],
