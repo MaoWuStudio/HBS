@@ -1032,6 +1032,13 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
         callId: 'live-ui-1',
         status: 'speaking',
       })
+      // Keep audio queued on the fixed mock clock while the device controls are exercised.
+      eventListener?.({
+        type: 'audio_out',
+        callId: 'live-ui-1',
+        sampleRate: 24_000,
+        pcmBase64: encodeFloat32ToBase64Pcm16(new Float32Array(2_400).fill(0.1)),
+      })
       eventListener?.({
         type: 'transcript',
         callId: 'live-ui-1',
@@ -1105,6 +1112,7 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
     expect(container.querySelector('.hbs-live-device-popover option:disabled')).toBeNull()
     expect(startLiveVoiceCall).toHaveBeenCalledOnce()
 
+    expect(interruptBtn.disabled).toBe(false)
     await act(async () => {
       interruptBtn.click()
     })
