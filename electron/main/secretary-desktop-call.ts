@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { screen, type BrowserWindow, type Point, type Rectangle } from 'electron'
+import { getMainLocale } from '../i18n/main-locale'
 import { createSecretaryPopup, showSecretaryIncomingWindow } from './secretary-incoming-window'
 import { installStageGestures, renderStagePatch, secretaryCallStage } from './secretary-call-stage'
 import type { SecretaryCall } from '@shared/secretary/secretaryCall'
@@ -65,7 +66,7 @@ export class SecretaryDesktopCallWindow {
   private paint(patch:Partial<SecretaryDesktopCall> = {}) {
     const win=this.window
     if(!this.ready || !win || win.isDestroyed())return
-    void win.webContents.executeJavaScriptInIsolatedWorld(world,[{code:renderStagePatch(patch,this.mini,this.captions)}]).catch(error=>{
+    void win.webContents.executeJavaScriptInIsolatedWorld(world,[{code:renderStagePatch(patch,this.mini,this.captions,getMainLocale())}]).catch(error=>{
       if(this.window===win && !win.isDestroyed())console.warn('[Secretary] Call display:',error)
     })
   }

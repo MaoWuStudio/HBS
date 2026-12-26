@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { WorkspaceDirectoryPage, WorkspaceFileNode } from '@shared/workspace/workspaceFiles'
+import { translateActiveUiText } from '@/i18n/I18nProvider'
 
 /** One open palette owns this append-only list and the matches for its current query. */
 export class QuickOpenFileIndex {
@@ -62,7 +63,7 @@ export async function scanQuickOpenFiles(input: {
         try {
           page = await input.readPage(directory, cursor)
           cursor = page.nextCursor
-          if (page.nextCursor && seenCursors.has(page.nextCursor)) throw new Error('文件目录分页未能继续，请重试。')
+          if (page.nextCursor && seenCursors.has(page.nextCursor)) throw new Error(translateActiveUiText('文件目录分页未能继续，请重试。'))
         } catch (error) {
           if (input.signal.aborted) return []
           if (!directory) throw error

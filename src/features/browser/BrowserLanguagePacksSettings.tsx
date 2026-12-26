@@ -8,6 +8,7 @@ import type {
   HbsBrowserLanguagePacksState,
 } from '@hongbaoshu/frontend-api/plugin'
 import { browserUserServiceError } from '@shared/browser/browserUserServiceErrors'
+import { useI18n } from '@/i18n/I18nProvider'
 import { useNativeSurfaceOverlay } from '@/features/workbench/nativeSurfaceVisibility'
 import { useBrowserServiceText as usePrototypeText } from './useBrowserServiceText'
 
@@ -21,6 +22,9 @@ function formatPackBytes(bytes: number): string {
 
 export function BrowserLanguagePacksSettings() {
   const text = usePrototypeText()
+  const { runtimeLocale } = useI18n()
+  const runtimeLocaleRef = useRef(runtimeLocale)
+  runtimeLocaleRef.current = runtimeLocale
   const mirrorSelectId = useId()
   const customMirrorInputId = useId()
   const confirmTitleId = useId()
@@ -50,7 +54,7 @@ export function BrowserLanguagePacksSettings() {
   useEffect(() => {
     let active = true
     void loadPacks().catch((err) => {
-      if (active) setError(browserUserServiceError(err))
+      if (active) setError(browserUserServiceError(err, { locale: runtimeLocaleRef.current }))
     })
     const unsubscribe = window.workbench.onBrowserLanguagePacksChanged?.((next) => {
       if (!active) return
@@ -94,7 +98,7 @@ export function BrowserLanguagePacksSettings() {
         }
         setStatusMessage(`${text('已卸载语言包')}：${targetPack.label}`)
       }).catch((err) => {
-        setError(browserUserServiceError(err))
+        setError(browserUserServiceError(err, { locale: runtimeLocaleRef.current }))
       }).finally(() => {
         setBusyAction(false)
       })
@@ -116,7 +120,7 @@ export function BrowserLanguagePacksSettings() {
     }).catch((err) => {
       const msg = err instanceof Error ? err.message : String(err)
       if (!/abort/iu.test(msg)) {
-        setError(browserUserServiceError(err))
+        setError(browserUserServiceError(err, { locale: runtimeLocaleRef.current }))
       }
     })
   }
@@ -131,7 +135,7 @@ export function BrowserLanguagePacksSettings() {
         setSnapshot(next)
       }
     }).catch((err) => {
-      setError(browserUserServiceError(err))
+      setError(browserUserServiceError(err, { locale: runtimeLocaleRef.current }))
     })
   }
 
@@ -152,7 +156,7 @@ export function BrowserLanguagePacksSettings() {
       }
       setStatusMessage(text('已保存语言包下载源'))
     } catch (err) {
-      setError(browserUserServiceError(err))
+      setError(browserUserServiceError(err, { locale: runtimeLocaleRef.current }))
     } finally {
       setBusyAction(false)
     }
@@ -169,7 +173,7 @@ export function BrowserLanguagePacksSettings() {
         setStatusMessage(`${text('已从本地导入语言包')}（${result.importedModelIds.length} 个方向）`)
       }
     } catch (err) {
-      setError(browserUserServiceError(err))
+      setError(browserUserServiceError(err, { locale: runtimeLocaleRef.current }))
     } finally {
       setBusyAction(false)
     }
@@ -386,7 +390,7 @@ export function BrowserLanguagePacksSettings() {
 
                   {pack.error && !isDownloading && (
                     <small role="alert" className="hbs-browser-record-error">
-                      {browserUserServiceError(pack.error)}
+                      {browserUserServiceError(pack.error, { locale: runtimeLocale })}
                     </small>
                   )}
                 </div>

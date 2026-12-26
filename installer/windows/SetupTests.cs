@@ -148,8 +148,7 @@ internal static class SetupTests
             Require(engine.Install(target, false, n => stage = n) == 0 && stage == 100, "finishing and successful receipt");
             Set("SIZE", "1300000");
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
-            ExerciseView("2052");
-            ExerciseView("1033");
+            foreach (string lcid in new[] { "2052", "1028", "1033", "1041", "1042", "1036", "1031", "3082", "1049", "1046", "1040" }) ExerciseView(lcid);
             app.Shutdown();
             return 0;
         }

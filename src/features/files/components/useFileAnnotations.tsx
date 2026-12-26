@@ -14,6 +14,7 @@ import { buildFileAnnotationAttachments, buildFileAnnotationQuotes, collectFileA
 import type { FileTextSelection } from '@/features/files/fileTextSelection'
 import { insertComposerReference } from '@/features/chat/composer/composerInsertion'
 import { useWorkbenchStore } from '@/store'
+import { usePrototypeText } from '@/i18n/usePrototypeText'
 import './FileAnnotations.css'
 
 const message = (failure: unknown) => {
@@ -32,6 +33,7 @@ const message = (failure: unknown) => {
 type Draft = { key: string; location: FileAnnotationLocation; selection: FileTextSelection; editing?: DocumentAnnotationRecord }
 
 function SavedAttachment({ attachment, location, annotationId }: { attachment: DocumentAnnotationAttachment; location: FileAnnotationLocation; annotationId: string }) {
+  const uiText = usePrototypeText()
   const key = JSON.stringify([location.folderPath, location.relativePath, annotationId, attachment.id, attachment.blobId])
   const [loaded, setLoaded] = useState<{ key: string; value: ChatUserTurnDraftAttachment } | null>(null)
   const [failure, setFailure] = useState<{ key: string; text: string } | null>(null)
@@ -40,23 +42,23 @@ function SavedAttachment({ attachment, location, annotationId }: { attachment: D
   const setError = (text: string) => setFailure({ key, text })
   const read = useCallback(async () => {
     if (value) return value
-    if (!window.workbench?.readWorkspaceFileAnnotationAttachment) throw new Error('当前环境无法读取批注附件。')
+    if (!window.workbench?.readWorkspaceFileAnnotationAttachment) throw new Error(uiText('当前环境无法读取批注附件。'))
     const result = await window.workbench.readWorkspaceFileAnnotationAttachment({ ...location, annotationId, attachmentId: attachment.id })
     setLoaded({ key, value: result }); return result
-  }, [attachment.id, annotationId, key, location, value])
-  useEffect(() => { if (attachment.type === 'image') void read().catch((failure) => setError(message(failure))) }, [attachment.type, read])
+  }, [attachment.id, annotationId, key, location, uiText, value])
+  useEffect(() => { if (attachment.type === 'image') void read().catch((failure) => setError(uiText(message(failure)))) }, [attachment.type, read, uiText])
   return <span className="file-annotation-attachment">
-    <button type="button" data-hbs-tooltip={error ?? `下载原始附件 ${attachment.name}`} onClick={() => {
+    <button type="button" data-hbs-tooltip={error ?? uiText('下载原始附件 {{name}}', { name: attachment.name })} onClick={() => {
       const save = window.workbench?.saveWorkspaceFileAnnotationAttachment
       if (save) {
-        void save({ ...location, annotationId, attachmentId: attachment.id }).catch(failure => setError(message(failure)))
+        void save({ ...location, annotationId, attachmentId: attachment.id }).catch(failure => setError(uiText(message(failure))))
         return
       }
       void read().then((result) => {
       const bytes = Uint8Array.fromBase64(result.content)
       const url = URL.createObjectURL(new Blob([bytes], { type: result.mimeType ?? 'application/octet-stream' }))
       const link = document.createElement('a'); link.href = url; link.download = result.name; link.click(); window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-    }).catch((failure) => setError(message(failure))) }}>
+    }).catch((failure) => setError(uiText(message(failure)))) }}>
       {value && attachment.type === 'image' ? <img src={`data:${value.mimeType};base64,${value.content}`} alt={attachment.name} /> : <FileTypeIcon path={attachment.name} />}<span>{attachment.name}</span>
     </button>{error && <span role="alert">{error}</span>}
   </span>
@@ -66,6 +68,7 @@ function SavedAttachment({ attachment, location, annotationId }: { attachment: D
 export function useFileAnnotations({ workspacePath, relativePath, operationContext, resourceKey, file, visible, requestedAnnotationId, navigationToken }: {
   workspacePath: string | null; relativePath: string; operationContext: WorkspaceFileOperationContext | null; resourceKey?: string; file: WorkspaceFileResource | null; visible: boolean; requestedAnnotationId?: string; navigationToken?: number
 }) {
+  const uiText = usePrototypeText()
   const navigate = useNavigate()
   const toast = useWorkbenchStore((state) => state.addToast)
   const key = JSON.stringify([workspacePath, relativePath])
@@ -95,9 +98,9 @@ export function useFileAnnotations({ workspacePath, relativePath, operationConte
   }, [available, key, location])
   useEffect(() => {
     setError(null)
-    if (visible) void refresh().catch((failure) => { if (activeKey.current === key) setError({ key, text: message(failure) }) })
+    if (visible) void refresh().catch((failure) => { if (activeKey.current === key) setError({ key, text: uiText(message(failure)) }) })
     return () => { loadRevision.current += 1 }
-  }, [refresh, visible, key])
+  }, [refresh, visible, key, uiText])
   const open = useCallback(async (id: string) => {
     if (!available) return
     const revision = ++openRevision.current
@@ -105,9 +108,9 @@ export function useFileAnnotations({ workspacePath, relativePath, operationConte
     try {
       const record = await window.workbench!.readWorkspaceFileAnnotation({ ...location, annotationId: id })
       if (activeKey.current === key && revision === openRevision.current) setPanel({ key, record })
-    } catch (failure) { if (activeKey.current === key && revision === openRevision.current) setError({ key, text: message(failure) }) }
+    } catch (failure) { if (activeKey.current === key && revision === openRevision.current) setError({ key, text: uiText(message(failure)) }) }
     finally { setBusy((current) => current === key ? null : current) }
-  }, [available, key, location])
+  }, [available, key, location, uiText])
   const closePanel = () => { openRevision.current += 1; setPanel(null) }
   const openedNavigation = useRef('')
   useEffect(() => {
@@ -131,16 +134,16 @@ export function useFileAnnotations({ workspacePath, relativePath, operationConte
     })
   }
   const mutate = async (mutation: FileAnnotationMutation, target = location, targetKey = key, originals?: Pick<AnnotationComposerInput, 'files' | 'signal'>) => {
-    if (!window.workbench?.mutateWorkspaceFileAnnotations) throw new Error('当前环境无法保存批注。')
+    if (!window.workbench?.mutateWorkspaceFileAnnotations) throw new Error(uiText('当前环境无法保存批注。'))
     setBusy(targetKey); setError(null)
     try {
       const result = await saveFileAnnotationWithOriginals(target, mutation, originals)
       if (activeKey.current === targetKey) {
         setPanel({ key: targetKey, record: result.annotation })
-        void refresh().catch((failure) => { if (activeKey.current === targetKey) setError({ key: targetKey, text: message(failure) }) })
+        void refresh().catch((failure) => { if (activeKey.current === targetKey) setError({ key: targetKey, text: uiText(message(failure)) }) })
       }
       return result
-    } catch (failure) { if (activeKey.current === targetKey) setError({ key: targetKey, text: message(failure) }); throw failure }
+    } catch (failure) { if (activeKey.current === targetKey) setError({ key: targetKey, text: uiText(message(failure)) }); throw failure }
     finally { setBusy((current) => current === targetKey ? null : current) }
   }
   const saveDraft = async (draft: Draft, input: AnnotationComposerInput) => {
@@ -157,16 +160,16 @@ export function useFileAnnotations({ workspacePath, relativePath, operationConte
     setBusy(key); setError(null)
     try {
       const { records, omitted } = record ? { records: [record], omitted: 0 } : await collectFileAnnotationRecords(location)
-      if (omitted) toast({ type: 'warning', message: `${omitted} 项文件批注未能读取，原始记录已保留。` })
-      if (!records.length) { if (!omitted) toast({ type: 'info', message: '此文件还没有批注。' }); return }
+      if (omitted) toast({ type: 'warning', message: uiText('{{count}} 项文件批注未能读取，原始记录已保留。', { count: omitted }) })
+      if (!records.length) { if (!omitted) toast({ type: 'info', message: uiText('此文件还没有批注。') }); return }
       const current = useWorkbenchStore.getState()
       const existingAttachments = current.currentSessionId === currentSessionId ? current.pendingAttachments : []
       for (const insertion of buildFileAnnotationQuotes(records, location)) insertComposerReference(insertion, destination)
       if (activeKey.current === key) { setPanel(null); navigate('/chat') }
       const { insertions, issues } = await buildFileAnnotationAttachments(records, location, (input) => window.workbench!.readWorkspaceFileAnnotationAttachment(input), existingAttachments)
       for (const insertion of insertions) insertComposerReference(insertion, destination)
-      if (issues.length) toast({ type: 'warning', message: `批注正文已加入草稿，部分附件未加入：\n${issues.join('\n')}` })
-    } catch (failure) { if (activeKey.current === key) { setError({ key, text: message(failure) }); setPanel((current) => current?.key === key ? current : { key, record: null }) } }
+      if (issues.length) toast({ type: 'warning', message: uiText('批注正文已加入草稿，部分附件未加入：\n{{issues}}', { issues: issues.join('\n') }) })
+    } catch (failure) { if (activeKey.current === key) { setError({ key, text: uiText(message(failure)) }); setPanel((current) => current?.key === key ? current : { key, record: null }) } }
     finally { setBusy((current) => current === key ? null : current) }
   }
   const attachments = (record: DocumentAnnotationRecord, values: readonly DocumentAnnotationAttachment[] | undefined) => values?.length ? <div className="annotation-attachment-list">{values.map((attachment) => <SavedAttachment key={attachment.id} attachment={attachment} annotationId={record.id} location={location} />)}</div> : undefined
@@ -176,29 +179,29 @@ export function useFileAnnotations({ workspacePath, relativePath, operationConte
     open: (id: string) => { void open(id) },
     annotate: available ? annotate : undefined,
     headerActions: <>
-      <button type="button" className="file-view-icon-button file-annotation-header" aria-label="文件批注" data-hbs-tooltip={available ? '查看文件批注' : '当前环境无法读取批注'} disabled={!available} onClick={() => { if (currentPanel) closePanel(); else setPanel({ key, record: null }) }}><StickyNote size={14} /><span>{currentItems.length || ''}{listing.key === key && listing.nextCursor ? '+' : ''}</span>{(currentError || skippedEntries > 0) && <i />}</button>
-      <button type="button" className="file-view-icon-button" aria-label="汇总批注到对话" data-hbs-tooltip="汇总全部批注到对话" disabled={!available || busy === key} onClick={() => { void stage() }}><MessageSquarePlus size={14} /></button>
+      <button type="button" className="file-view-icon-button file-annotation-header" aria-label={uiText('文件批注')} data-hbs-tooltip={available ? uiText('查看文件批注') : uiText('当前环境无法读取批注')} disabled={!available} onClick={() => { if (currentPanel) closePanel(); else setPanel({ key, record: null }) }}><StickyNote size={14} /><span>{currentItems.length || ''}{listing.key === key && listing.nextCursor ? '+' : ''}</span>{(currentError || skippedEntries > 0) && <i />}</button>
+      <button type="button" className="file-view-icon-button" aria-label={uiText('汇总批注到对话')} data-hbs-tooltip={uiText('汇总全部批注到对话')} disabled={!available || busy === key} onClick={() => { void stage() }}><MessageSquarePlus size={14} /></button>
     </>,
     overlay: <>
-      {visible && currentPanel && !currentDraft && <aside className="file-annotations-panel" aria-label="文件批注面板">
+      {visible && currentPanel && !currentDraft && <aside className="file-annotations-panel" aria-label={uiText('文件批注面板')}>
         {record ? <><AnnotationThread key={record.id} localAttachments quote={record.quote} note={record.note} createdAt={record.createdAt} resolved={record.resolved} saving={busy === key} error={currentError} attachments={attachments(record, record.attachments)} replies={record.replies?.map((reply) => ({ ...reply, attachments: attachments(record, reply.attachments) }))}
           onClose={closePanel} onEdit={() => addDraft({ key, location, editing: record, selection: { text: record.quote, rect: { left: 0, right: 0, top: 0, bottom: 0 } } })}
           onDelete={() => { void mutate({ action: 'delete', annotationId: record.id }).catch(() => undefined) }} onResolve={(resolved) => { void mutate({ action: 'resolve', annotationId: record.id, resolved }).catch(() => undefined) }}
           onReply={async (input) => { await mutate({ action: 'reply', annotationId: record.id, note: input.note, attachments: input.attachments }, location, key, input) }} />
-          <button className="file-annotations-stage" type="button" disabled={busy === key} onClick={() => { void stage(record) }}><MessageSquarePlus size={14} />添加此批注到对话</button>
+          <button className="file-annotations-stage" type="button" disabled={busy === key} onClick={() => { void stage(record) }}><MessageSquarePlus size={14} />{uiText('添加此批注到对话')}</button>
         </> : <>
-          <header><strong>文件批注</strong><button type="button" aria-label="关闭文件批注" onClick={closePanel}><X size={15} /></button></header>
-          <button type="button" className="file-annotations-create" disabled={!file || busy === key} onClick={annotateFile}>批注此文件</button>
-          {currentError && <p className="annotation-error" role="alert">{currentError}<button type="button" onClick={() => { void refresh().then(() => setError(null)).catch((failure) => setError({ key, text: message(failure) })) }}>重试</button></p>}
-          {skippedEntries > 0 && <p className="annotation-error" role="status">{skippedEntries} 项文件批注未能读取，原始记录已保留。</p>}
-          {busy === key && <p role="status">正在读取…</p>}
-          {!currentItems.length && busy !== key && !currentError && !skippedEntries && <p className="file-annotations-empty">选择正文后点“批注”，或批注整个文件。</p>}
-          <ol>{currentItems.map((item, index) => <li key={item.id}><button type="button" onClick={() => { void open(item.id) }}><span className="file-annotation-number">{index + 1}</span><span><strong>{item.notePreview || item.quotePreview || '附件批注'}</strong><small>{item.resolved ? '已解决' : item.selection ? `第 ${item.selection.startLine} 行` : item.sourceLabelPreview || '文件批注'}{item.replyCount ? ` · ${item.replyCount} 条回复` : ''}{item.attachmentCount ? ` · ${item.attachmentCount} 个附件` : ''}</small></span></button></li>)}</ol>
-          {listing.key === key && listing.nextCursor && <button type="button" onClick={() => { void refresh(listing.nextCursor!).catch((failure) => setError({ key, text: message(failure) })) }}>加载更多批注</button>}
+          <header><strong>{uiText('文件批注')}</strong><button type="button" aria-label={uiText('关闭文件批注')} onClick={closePanel}><X size={15} /></button></header>
+          <button type="button" className="file-annotations-create" disabled={!file || busy === key} onClick={annotateFile}>{uiText('批注此文件')}</button>
+          {currentError && <p className="annotation-error" role="alert">{currentError}<button type="button" onClick={() => { void refresh().then(() => setError(null)).catch((failure) => setError({ key, text: uiText(message(failure)) })) }}>{uiText('重试')}</button></p>}
+          {skippedEntries > 0 && <p className="annotation-error" role="status">{uiText('{{count}} 项文件批注未能读取，原始记录已保留。', { count: skippedEntries })}</p>}
+          {busy === key && <p role="status">{uiText('正在读取…')}</p>}
+          {!currentItems.length && busy !== key && !currentError && !skippedEntries && <p className="file-annotations-empty">{uiText('选择正文后点“批注”，或批注整个文件。')}</p>}
+          <ol>{currentItems.map((item, index) => <li key={item.id}><button type="button" onClick={() => { void open(item.id) }}><span className="file-annotation-number">{index + 1}</span><span><strong>{item.notePreview || item.quotePreview || uiText('附件批注')}</strong><small>{item.resolved ? uiText('已解决') : item.selection ? uiText('第 {{line}} 行', { line: item.selection.startLine }) : item.sourceLabelPreview || uiText('文件批注')}{item.replyCount ? ` · ${uiText('{{count}} 条回复', { count: item.replyCount })}` : ''}{item.attachmentCount ? ` · ${uiText('{{count}} 个附件', { count: item.attachmentCount })}` : ''}</small></span></button></li>)}</ol>
+          {listing.key === key && listing.nextCursor && <button type="button" onClick={() => { void refresh(listing.nextCursor!).catch((failure) => setError({ key, text: uiText(message(failure)) })) }}>{uiText('加载更多批注')}</button>}
         </>}
       </aside>}
-      {drafts.map((draft) => <aside key={draft.key} className="file-annotations-panel" hidden={!visible || draft.key !== key} aria-label="编写文件批注">
-        <header><strong>{draft.editing ? '编辑批注' : '新批注'}</strong></header>
+      {drafts.map((draft) => <aside key={draft.key} className="file-annotations-panel" hidden={!visible || draft.key !== key} aria-label={uiText('编写文件批注')}>
+        <header><strong>{draft.editing ? uiText('编辑批注') : uiText('新批注')}</strong></header>
         <AnnotationComposer localAttachments quote={draft.selection.text} initialNote={draft.editing?.note} existingAttachments={draft.editing?.attachments} saving={busy === draft.key} error={error?.key === draft.key ? error.text : null} onCancel={() => setDrafts((current) => current.filter((item) => item !== draft))} onSave={(input) => saveDraft(draft, input)} />
       </aside>)}
     </>,

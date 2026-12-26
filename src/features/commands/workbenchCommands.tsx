@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type PropsWithChildren } from 'react'
 import { isBuiltinModuleId, type BuiltinModulesSnapshot } from '@shared/extensions/builtinModules'
+import { usePrototypeText } from '@/i18n/usePrototypeText'
 
 import { KEY_DEFAULTS, matchesShortcut, type WorkbenchCommandId } from '@shared/commands/workbenchKeyBindings'
 export { KEY_DEFAULTS, matchesShortcut, type WorkbenchCommandId } from '@shared/commands/workbenchKeyBindings'
@@ -215,12 +216,13 @@ export function useWorkbenchHoldCommand(id: WorkbenchCommandId, handlers: HoldCo
 }
 
 export function ShortcutPreferences() {
+  const uiText = usePrototypeText()
   const commands = useWorkbenchCommands()
   return <section className="shortcut-preferences">
-    <p>选择快捷键后按下新的组合键。Backspace 清除绑定。</p>
+    <p>{uiText('选择快捷键后按下新的组合键。Backspace 清除绑定。')}</p>
     {Object.entries(KEY_DEFAULTS).map(([id, item]) => <label key={id}>
-      <span>{item.label}</span>
-      <input aria-label={item.label} readOnly value={commands.binding(id as WorkbenchCommandId)}
+      <span>{uiText(item.label)}</span>
+      <input aria-label={uiText(item.label)} readOnly value={commands.binding(id as WorkbenchCommandId)}
         onKeyDown={(event) => {
           if (event.key === 'Tab') return
           event.preventDefault(); event.stopPropagation()
@@ -232,6 +234,6 @@ export function ShortcutPreferences() {
           commands.setBinding(id as WorkbenchCommandId, value)
         }} />
     </label>)}
-    <button type="button" onClick={commands.resetBindings}>恢复默认快捷键</button>
+    <button type="button" onClick={commands.resetBindings}>{uiText('恢复默认快捷键')}</button>
   </section>
 }

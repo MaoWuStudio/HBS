@@ -14,6 +14,7 @@ import { browserCatalog, downloadRelease, latestRelease } from './browser-extens
 import { declaredOptional, extensionSites, needsNewPermissions } from './browser-extension-permissions'
 import { EXTENSION_REMOTE_UPDATE_DEFAULT_CONCURRENCY } from '../extensions/extension-remote-update-scheduler'
 import { MARKETPLACE_CATALOG_DEFAULT_STARTUP_DELAY_MS, MARKETPLACE_CATALOG_DEFAULT_TTL_MS } from '../extensions/marketplace-catalog-service'
+import { getMainTranslator } from '../../i18n/main-locale'
 
 interface Source { sourceId: string; source: string; repository?: string; releaseId?: string }
 interface Installation extends Source { id: string; key: string; name: string; version: string; icon?: string; installed: boolean; enabled: boolean; pinned: boolean; allowFileAccess: boolean; allowUserScripts: boolean; manifest: ChromeExtensionManifest; grants: string[] }
@@ -421,7 +422,8 @@ export class BrowserExtensions {
   private async pick(kind: unknown, assertCurrent: () => void, candidates: Map<string, Candidate>) {
     candidates.clear()
     if (kind !== 'folder' && kind !== 'archive') throw new Error('安装来源无效。')
-    const result = await dialog.showOpenDialog(this.host.window()!, { title: kind === 'folder' ? '选择扩展文件夹' : '选择扩展 ZIP / CRX', properties: [kind === 'folder' ? 'openDirectory' : 'openFile'], ...(kind === 'archive' ? { filters: [{ name: 'ZIP / CRX', extensions: ['zip', 'crx'] }] } : {}) })
+    const t = getMainTranslator()
+    const result = await dialog.showOpenDialog(this.host.window()!, { title: kind === 'folder' ? t('electronUi.dialogSelectExtensionFolder') : t('electronUi.dialogSelectExtensionArchive'), properties: [kind === 'folder' ? 'openDirectory' : 'openFile'], ...(kind === 'archive' ? { filters: [{ name: 'ZIP / CRX', extensions: ['zip', 'crx'] }] } : {}) })
     assertCurrent(); if (result.canceled || !result.filePaths[0]) return
     const filename = await fs.realpath(result.filePaths[0])
     if (kind === 'folder') await this.candidate(candidates, filename, `local:${filename}`, '本地文件')

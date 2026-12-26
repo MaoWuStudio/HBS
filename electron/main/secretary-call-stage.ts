@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { SecretaryDesktopCall } from '@shared/secretary/secretaryDesktopCall'
+import { createTranslator, type AppLocale } from '@shared/i18n/core'
 
 const icons = {
   mini:'M5 12h14', mic:'M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z M5 11a7 7 0 0 0 14 0 M12 18v4',
@@ -45,25 +46,35 @@ root.onkeydown=e=>{if(root.dataset.mini==='true' && (e.key==='Enter'||e.key===' 
 void 0;
 `
 
-export function renderStagePatch(state: Partial<SecretaryDesktopCall>, mini:boolean, captions:boolean) {
+export function renderStagePatch(state: Partial<SecretaryDesktopCall>, mini:boolean, captions:boolean, locale?: AppLocale) {
+  const effectiveLocale: AppLocale = locale ?? (state.english ? 'en-US' : 'zh-CN')
+  const t = createTranslator(effectiveLocale)
+  const labels = {
+    lang: effectiveLocale,
+    voiceCall: t('electronUi.voiceCall'),
+    expandCall: t('electronUi.expandCall'),
+    reply: t('electronUi.replyMessage'),
+    voiceSettings: t('electronUi.goToVoiceSettings'),
+    mini: t('electronUi.minimize'),
+    mic: t('electronUi.muteMic'),
+    speaker: t('electronUi.muteSpeaker'),
+    video: t('electronUi.liveVideoSource'),
+    captions: t('electronUi.liveCaptions'),
+    hangup: t('electronUi.endCall'),
+  }
   // Values cross the isolated-world boundary as data. All user text uses textContent.
-  return `(()=>{const s=${JSON.stringify(state)},m=document.querySelector('main'),q=id=>document.querySelector(id);
+  return `(()=>{const s=${JSON.stringify(state)},l=${JSON.stringify(labels)},m=document.querySelector('main'),q=id=>document.querySelector(id);
     if(!m)return;
-    m.dataset.mini=${mini};m.tabIndex=${mini?0:-1};m.setAttribute('aria-label',${JSON.stringify(mini?'展开通话':'语音通话')});
+    document.documentElement.lang=l.lang;
+    m.dataset.mini=${mini};m.tabIndex=${mini?0:-1};m.setAttribute('aria-label',${mini}?l.expandCall:l.voiceCall);
     for(const key of ['surface','ink','accent'])if(key in s)m.style.setProperty('--'+key,s[key]);
     if('settingsLabel'in s)q('#settings').dataset.customLabel=s.settingsLabel||'';
-    if('english'in s) {
-      document.documentElement.lang=s.english?'en':'zh-CN';
-      q('header span').textContent=s.english?'Voice call':'语音通话';
-      q('#reply').textContent=s.english?'Reply':'回复留言';
-      for(const [id,en,zh] of [['mini','Minimize','最小化'],['mic','Mute microphone','麦克风静音'],['speaker','Mute speaker','扬声器静音'],['video','Live video source','实时画面源'],['captions','Live captions','实时字幕'],['hangup','Hang up','挂断']]){
-        const a=q('#'+id);a.title=s.english?en:zh;a.setAttribute('aria-label',a.title);
-      }
+    q('header span').textContent=l.voiceCall;
+    q('#reply').textContent=l.reply;
+    for(const [id,text] of [['mini',l.mini],['mic',l.mic],['speaker',l.speaker],['video',l.video],['captions',l.captions],['hangup',l.hangup]]){
+      const a=q('#'+id);a.title=text;a.setAttribute('aria-label',text);
     }
-    if('settingsLabel'in s || 'english'in s){
-      q('#settings').textContent=q('#settings').dataset.customLabel||(document.documentElement.lang==='en'?'Voice settings':'前往语音设置');
-    }
-    if(document.documentElement.lang==='en')m.setAttribute('aria-label',${JSON.stringify(mini?'Expand call':'Voice call')});
+    q('#settings').textContent=q('#settings').dataset.customLabel||l.voiceSettings;
     if('phase'in s)m.dataset.phase=s.phase;if('level'in s)m.style.setProperty('--level',s.level);
     if('muted'in s){q('#mic').setAttribute('aria-pressed',s.muted);m.dataset.muted=s.muted}
     if('speakerMuted'in s)q('#speaker').setAttribute('aria-pressed',s.speakerMuted);

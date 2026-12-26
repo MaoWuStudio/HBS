@@ -6,6 +6,7 @@ import { MarkdownDiffBlock } from '@/components/content/MarkdownDiffBlock'
 import { ImageOff } from 'lucide-react'
 import { useWorkbenchStore } from '@/store'
 import { useI18n } from '@/i18n/I18nProvider'
+import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { CodeBlock } from '@/components/content/CodeBlock'
 import { TerminalCommandBoundary } from '@/features/terminal/TerminalCommandBoundary'
 import { WorkspaceMarkdownImage } from '@/components/content/WorkspaceMarkdownImage'
@@ -93,6 +94,7 @@ const MARKDOWN_COMPONENTS: ExtendedMarkdownComponents = {
     )
   },
   a({ href, children, node, ...props }) {
+    const uiText = usePrototypeText()
     const fileContext = useContext(FileContext)
     const ref = decodeFileReference(node?.properties?.dataHbsRef) ?? (typeof node?.properties?.href === 'string'
       ? parseMarkdownFileReference(node.properties.href, markdownNodeText(children), fileContext ?? undefined)
@@ -102,7 +104,7 @@ const MARKDOWN_COMPONENTS: ExtendedMarkdownComponents = {
       const link = <ChatFileReferenceLink reference={ref} {...(isCodeVariant ? { variant: 'code' as const } : {})} />
       return props.id ? <span id={props.id} tabIndex={props.tabIndex}>{link}</span> : link
     }
-    if (fileContext && href && !href.startsWith('#') && !/^https?:\/\//iu.test(href) && !/^mailto:/iu.test(href)) return <span className="message__link" data-hbs-tooltip="此链接不在当前文件的工作区中。">{children}</span>
+    if (fileContext && href && !href.startsWith('#') && !/^https?:\/\//iu.test(href) && !/^mailto:/iu.test(href)) return <span className="message__link" data-hbs-tooltip={uiText('此链接不在当前文件的工作区中。')}>{children}</span>
     return (
       <a {...props} href={href} target={href?.startsWith('#') ? undefined : '_blank'} rel="noopener noreferrer" className="message__link">
         {children}

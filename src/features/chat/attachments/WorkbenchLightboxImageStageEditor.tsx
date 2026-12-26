@@ -1871,7 +1871,7 @@ export function WorkbenchLightboxImageStageEditor({
                   <button
                     type="button"
                     className="hbs-media-lightbox__btn hbs-media-lightbox__btn--icon"
-                    aria-label="评论"
+                    aria-label={uiText('评论')}
                     data-hbs-tooltip={uiText('评论 · 文字进批注，图上只留编号')}
                     aria-pressed={ed.tool === '评论'}
                     onClick={() => setTool('评论')}
@@ -1884,7 +1884,7 @@ export function WorkbenchLightboxImageStageEditor({
                 <button
                   type="button"
                   className="hbs-media-lightbox__btn hbs-media-lightbox__btn--icon"
-                  aria-label="裁剪"
+                  aria-label={uiText('裁剪')}
                   data-hbs-tooltip={uiText('裁剪')}
                   aria-pressed={false}
                   onClick={() => setTool('裁剪')}

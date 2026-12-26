@@ -2,6 +2,7 @@
 import { decodeAppCloseResult } from './extension-close-result'
 import type { ExtensionDocumentsBinding } from '../../services/extensions/extension-manager'
 import { installSecretaryHandler } from './secretary-handler'
+import { getMainTranslator } from '../../i18n/main-locale'
 import {
   currentPluginManagementService,
   type RemoteUpdateObservedProbe,
@@ -549,9 +550,10 @@ export function registerExtensionsHandlers(
   register(EXTENSION_CHANNELS.installFromPicker, async (event): Promise<Extract<ExtensionInstallResult, { ok: true }>['value']> => {
     const win = windowGetter()
     if (!win || win.isDestroyed()) throw new ExtensionOperationError('unavailable', 'The HBS window is unavailable.')
+    const t = getMainTranslator()
     const selection = await dialog.showOpenDialog(win, {
-      title: '选择扩展目录',
-      buttonLabel: '安装扩展',
+      title: t('electronUi.dialogSelectExtensionDir'),
+      buttonLabel: t('electronUi.dialogInstallExtensionBtn'),
       properties: ['openDirectory'],
     })
     assertSender(event)
@@ -692,8 +694,9 @@ export function registerExtensionsHandlers(
     if (!extension) throw new ExtensionOperationError('not_found', 'The installed extension was not found.')
     const win = windowGetter()
     if (!win || win.isDestroyed()) throw new ExtensionOperationError('unavailable', 'The HBS window is unavailable.')
+    const t = getMainTranslator()
     const selection = await dialog.showOpenDialog(win, {
-      title: `更新 ${extension.name} — 选择同来源的扩展目录`, buttonLabel: '更新包', properties: ['openDirectory'],
+      title: t('electronUi.dialogUpdateExtensionTitle', { name: extension.name }), buttonLabel: t('electronUi.dialogUpdateExtensionBtn'), properties: ['openDirectory'],
       ...(extension.sourceDirectory ? { defaultPath: extension.sourceDirectory } : {}),
     })
     assertSender(event)
@@ -712,9 +715,10 @@ export function registerExtensionsHandlers(
     if (!extension) throw new ExtensionOperationError('not_found', 'The retained extension identity was not found.')
     const win = windowGetter()
     if (!win || win.isDestroyed()) throw new ExtensionOperationError('unavailable', 'The HBS window is unavailable.')
+    const t = getMainTranslator()
     const selection = await dialog.showOpenDialog(win, {
-      title: `为 ${extension.name}（${extension.packageId}）关联来源；保留原设置和数据`,
-      buttonLabel: '关联来源', properties: ['openDirectory'],
+      title: t('electronUi.dialogAssociateSourceTitle', { name: extension.name, packageId: extension.packageId }),
+      buttonLabel: t('electronUi.dialogAssociateSourceBtn'), properties: ['openDirectory'],
     })
     assertSender(event)
     if (selection.canceled || selection.filePaths.length === 0) return { status: 'cancelled' }

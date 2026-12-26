@@ -2,6 +2,7 @@
 import { useEffect, useState, type RefObject } from 'react'
 import { Check, Copy, Image, Maximize2, Minimize2 } from 'lucide-react'
 import { useI18n } from '@/i18n/I18nProvider'
+import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { useCopyFeedback } from '@/hooks/useCopyFeedback'
 
 async function copyPng(svg: string) {
@@ -24,8 +25,8 @@ export function FigureActions({ owner, source, format, read }: {
   format: 'SVG' | 'JSON' | 'CSV'
   read: () => string
 }) {
-  const { locale, t } = useI18n()
-  const zh = locale.startsWith('zh')
+  const { t } = useI18n()
+  const uiText = usePrototypeText()
   const [wide, setWide] = useState(false)
   const [failed, setFailed] = useState(false)
   const [isImage, setImage] = useState(false)
@@ -47,13 +48,14 @@ export function FigureActions({ owner, source, format, read }: {
       await copy(() => png ? copyPng(read()) : navigator.clipboard.writeText(read()))
     } catch { setFailed(true) }
   }
-  const label = zh ? '复制 ' : 'Copy '
-  const screen = wide ? (zh ? '退出全屏' : 'Exit fullscreen') : (zh ? '全屏' : 'Fullscreen')
+  const copyFormatLabel = uiText('复制 {{format}}', { format })
+  const copyPngLabel = uiText('复制 {{format}}', { format: 'PNG' })
+  const screen = wide ? uiText('退出全屏') : uiText('全屏')
   return <>
-    <button type="button" aria-label={label + format} data-hbs-tooltip={label + format} onClick={() => void write(false)}>
+    <button type="button" aria-label={copyFormatLabel} data-hbs-tooltip={copyFormatLabel} onClick={() => void write(false)}>
       {copied && !isImage ? <Check size={15} /> : <Copy size={15} />}
     </button>
-    {format === 'SVG' && <button type="button" aria-label={label + 'PNG'} data-hbs-tooltip={label + 'PNG'} onClick={() => void write(true)}>
+    {format === 'SVG' && <button type="button" aria-label={copyPngLabel} data-hbs-tooltip={copyPngLabel} onClick={() => void write(true)}>
       {copied && isImage ? <Check size={15} /> : <Image size={15} />}
     </button>}
     {typeof document !== 'undefined' && document.fullscreenEnabled && <button type="button" aria-label={screen} data-hbs-tooltip={screen}

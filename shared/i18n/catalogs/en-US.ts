@@ -14,6 +14,7 @@ import { EN_US_PROJECT_MEMORY_MESSAGES } from './projectMemoryMessages'
 import { EN_US_COMPOSER_COMMAND_MESSAGES } from './composerCommandMessages'
 import { EN_US_UI_BACKFILL_MESSAGES } from './uiBackfillMessages'
 import { EN_US_MARKETPLACE_CATALOG_MESSAGES } from './marketplaceCatalogMessages'
+import { pickI18n122Messages, type I18n122MessageKey } from './i18n122Messages'
 
 const EN_US_TYPED_MESSAGES = {
   ...EN_US_GIT_SYNC_MESSAGES,
@@ -31,7 +32,7 @@ const EN_US_TYPED_MESSAGES = {
   ...EN_US_TOOL_MANAGEMENT_MESSAGES,
 }
 
-export type TranslationKey = keyof typeof EN_US_TYPED_MESSAGES
+export type TranslationKey = keyof typeof EN_US_TYPED_MESSAGES | I18n122MessageKey
 
 /** Public catalog assembled in the original insertion order. */
 export const EN_US_MESSAGES: Readonly<Record<TranslationKey, string>> & Readonly<Record<string, string>> = Object.assign(
@@ -39,4 +40,5 @@ export const EN_US_MESSAGES: Readonly<Record<TranslationKey, string>> & Readonly
   EN_US_TYPED_MESSAGES,
   EN_US_UI_BACKFILL_MESSAGES,
   EN_US_MARKETPLACE_CATALOG_MESSAGES,
+  pickI18n122Messages('en-US'),
 )

@@ -49,7 +49,10 @@ function PermissionConfirmationApp() {
   }, [])
 
   useEffect(() => {
-    if (prompt) document.documentElement.dataset.hbsTheme = prompt.theme
+    if (!prompt) return
+    document.documentElement.dataset.hbsTheme = prompt.theme
+    if (prompt.locale) document.documentElement.lang = prompt.locale
+    if (prompt.windowTitle) document.title = prompt.windowTitle
   }, [prompt])
 
   // 卡片已经挂上：让 Main 显示窗口，用户不会先看到一层空的遮挡。

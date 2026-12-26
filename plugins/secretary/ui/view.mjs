@@ -86,16 +86,26 @@ export const mediaPreviewAccess = () => mediaPreviewCap;
 export const fileLeasesAccess = () => fileLeasesCap;
 export const browserAccess = () => browserCap;
 export const connectionsAccess = () => connectionsCap;
-export const t = (zh, en) => {
+export const t = (zh, en, params) => {
+  let template;
   if (hostLanguageMessages && Object.prototype.hasOwnProperty.call(hostLanguageMessages, zh)) {
-    return hostLanguageMessages[zh];
+    template = hostLanguageMessages[zh];
+  } else {
+    const resolved = resolveSecretaryLocale(language);
+    if (resolved === 'zh-CN') template = zh;
+    else if (resolved === 'en-US') template = en;
+    else {
+      const table = loadedLocaleTables.get(resolved);
+      template = table && Object.prototype.hasOwnProperty.call(table, zh)
+        ? table[zh]
+        : (resolved === 'zh-TW' ? zh : en);
+    }
   }
-  const resolved = resolveSecretaryLocale(language);
-  if (resolved === 'zh-CN') return zh;
-  if (resolved === 'en-US') return en;
-  const table = loadedLocaleTables.get(resolved);
-  if (table && Object.prototype.hasOwnProperty.call(table, zh)) return table[zh];
-  return resolved === 'zh-TW' ? zh : en;
+  if (!params) return template;
+  return Object.entries(params).reduce(
+    (text, [key, value]) => text.replaceAll(`{{${key}}}`, () => String(value)),
+    template,
+  );
 };
 const pending = new Map();
 let sequence = 0;

@@ -1634,7 +1634,7 @@
   "OAuth 服务商": "OAuth-Anbieter",
   "OAuth 客户端与手动令牌（高级）": "OAuth-Client & manuelles Token (Erweitert)",
   "OAuth Client ID": "OAuth Client ID",
-  "OAuth Client Secret（选填）": "OAuth Client Secret (optional)",
+  "OAuth Client Secret（选填）": "OAuth-Client-Secret (optional)",
   "QQ 邮箱": "QQ Mail",
   "Skill 候选": "Skill-Kandidat",
   "SMTP 端口": "SMTP-Port",
@@ -1667,5 +1667,16 @@
   "获取授权码": "Code holen",
   "允许按前台指令直接发送新邮件（关闭则先生成草稿卡待确认）": "Direktes Senden neuer E-Mails auf Chat-Anweisung erlauben (deaktivieren, um zuerst einen Entwurf zur Bestätigung zu erstellen)",
   "未填写自定义准则时，后台监听仅对确需礼貌确认的真实联系人来信稳妥处理，对通知与营销推送自动归档或静默。": "Ohne eigene Regeln archiviert oder ignoriert die Hintergrundüberwachung Benachrichtigungen und Werbung und beantwortet nur echte Kontaktnachrichten zurückhaltend.",
-  "外发新邮件": "Gesendete E-Mail"
+  "外发新邮件": "Gesendete E-Mail",
+  "正在下载 {{count}} 个文件": "{{count}} Datei(en) werden heruntergeladen",
+  "已打开外部 Chrome 登录窗口（{{host}}）：完成登录后直接关闭该窗口，将自动同步目标站登录态并回到页面…": "Externes Chrome-Anmeldefenster geöffnet ({{host}}). Schließen Sie es nach der Anmeldung, um automatisch zu synchronisieren und zurückzukehren…",
+  "已打开外部 Chrome 登录窗口：完成登录后直接关闭该窗口，将自动同步目标站登录态并回到页面…": "Externes Chrome-Anmeldefenster geöffnet. Schließen Sie es nach der Anmeldung, um automatisch zu synchronisieren und zurückzukehren…",
+  "已同步 {{host}} 登录状态（{{count}} 项 Cookie），正在回到页面": "Anmeldestatus für {{host}} synchronisiert ({{count}} Cookies).",
+  "已同步 {{host}} 登录状态，正在回到页面": "Anmeldestatus für {{host}} synchronisiert.",
+  "未检测到 {{host}} 的新登录状态；如需登录请重新在外部 Chrome 完成后关闭窗口": "Keine neue Anmeldesitzung für {{host}} erkannt.",
+  "这是{{name}}的浏览器。可在上方输入网址或关键词按回车访问，或让 TA 浏览并随时接管控制权。": "Dies ist der Browser von {{name}}. Geben Sie oben eine URL oder Suchanfrage ein und drücken Sie die Eingabetaste, oder lassen Sie das Browsen übernehmen.",
+  "已在你的 {{browser}} 窗口接管操作，完成后点上方「交还控制权」继续。": "Sie haben die Steuerung in {{browser}} übernommen. Klicken Sie oben auf „KI fortsetzen“, wenn Sie fertig sind.",
+  "任务已暂停，可直接在 {{browser}} 查看或点上方「交还控制权」继续。": "Aufgabe pausiert. Prüfen Sie sie in {{browser}} oder klicken Sie oben auf „KI fortsetzen“.",
+  "AI 正在你的 {{browser}} 标签页中执行操作…": "Die KI bedient diesen Tab in {{browser}}…",
+  "正在按需获取 {{browser}} 标签页快照…": "Schnappschuss aus {{browser}} wird erstellt…"
 }

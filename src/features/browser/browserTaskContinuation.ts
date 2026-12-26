@@ -5,6 +5,7 @@ import type { BrowserWorkbenchState } from '@shared/browser/browserWorkbench'
 import { isAgentExecutionActive } from '@shared/agents/agentTasks'
 import { CHAT_USER_TURN_DRAFT_VERSION } from '@shared/chat/chatUserTurnDraft'
 import { sendChatMessage } from '@/app/workbenchBridge'
+import { translateActiveUiText } from '@/i18n/I18nProvider'
 import { browserPageViews } from './browserPageState'
 
 /** Capture whether the original owner is still waiting BEFORE releasing its browser gate. */
@@ -31,7 +32,7 @@ export async function prepareBrowserContinuation(owner: BrowserControllerIdentit
   // A user pressed Resume after the prior response ended. This is a new, visible
   // user instruction through normal admission; it does not resume a paused Goal.
   const instruction = `继续之前的浏览器任务。人工接管已交还，请先重新观察页面，再决定下一步，不要重放旧点击。页面引用：${JSON.stringify(target)}`
-  const userTurn = { version: CHAT_USER_TURN_DRAFT_VERSION, messageId: crypto.randomUUID(), displayContent: '继续浏览器任务' }
+  const userTurn = { version: CHAT_USER_TURN_DRAFT_VERSION, messageId: crypto.randomUUID(), displayContent: translateActiveUiText('继续浏览器任务') }
   return async (state) => {
     assertResumedOwner(state)
     await sendChatMessage(owner.sessionId, instruction, { backendType: 'native_agent', userTurn })

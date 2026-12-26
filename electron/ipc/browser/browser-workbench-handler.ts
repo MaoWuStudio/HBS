@@ -18,6 +18,7 @@ import { assertHostPinnedMainFrame, type HostPinnedAppLocation } from '../runtim
 import { openBrowserExternalLink, registerBrowserUserActionHandlers } from './browser-user-actions-handler'
 import { BrowserUserDataStore } from '../../services/browser/browser-user-data-store'
 import { BrowserTranslationService } from '../../services/browser/browser-translation-service'
+import { getMainTranslator } from '../../i18n/main-locale'
 import { BrowserUserServices } from '../../services/browser/browser-user-services'
 import { BrowserLanguagePackStore, resolveBundledBergamotDirectory } from '../../services/browser/local-nmt/browser-language-pack-store'
 import { BergamotEngineHost, createLocalBergamotTranslationModel } from '../../services/browser/local-nmt/bergamot-translation-model'
@@ -245,23 +246,25 @@ export function registerBrowserWorkbenchHandlers(windowGetter: () => BrowserWind
     externalAuthHandoff: runExternalAuth,
     parseAnnotationMutation: annotationMutation,
     selectLocalFile: async () => {
-      const selected = await dialog.showOpenDialog(window(), { title: '打开本地文件', properties: ['openFile'], filters: [{ name: '网页与文档', extensions: ['html', 'htm', 'pdf', 'svg', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'webp'] }, { name: '所有文件', extensions: ['*'] }] })
+      const t = getMainTranslator()
+      const selected = await dialog.showOpenDialog(window(), { title: t('electronUi.dialogOpenLocalFile'), properties: ['openFile'], filters: [{ name: t('electronUi.filterWebAndDocs'), extensions: ['html', 'htm', 'pdf', 'svg', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'webp'] }, { name: t('electronUi.filterAllFiles'), extensions: ['*'] }] })
       return selected.canceled || !selected.filePaths[0] ? null : selected.filePaths[0]
     },
     saveScreenshot: async (bytes, assertCurrent) => {
-      const selected = await dialog.showSaveDialog(window(), { title: '保存网页截图', defaultPath: `网页截图-${new Date().toISOString().replace(/[:.]/gu, '-')}.png`, filters: [{ name: 'PNG 图片', extensions: ['png'] }] })
+      const t = getMainTranslator()
+      const selected = await dialog.showSaveDialog(window(), { title: t('electronUi.dialogSaveScreenshot'), defaultPath: `${t('electronUi.screenshotFilePrefix')}-${new Date().toISOString().replace(/[:.]/gu, '-')}.png`, filters: [{ name: t('electronUi.filterPngImages'), extensions: ['png'] }] })
       assertCurrent()
       if (selected.canceled || !selected.filePath) return null
       await writeFile(selected.filePath, bytes)
       return { path: selected.filePath }
     },
     pickAnnotationFiles: async () => {
-      const selected = await dialog.showOpenDialog(window(), { title: '选择批注附件', properties: ['openFile', 'multiSelections'] })
+      const selected = await dialog.showOpenDialog(window(), { title: getMainTranslator()('electronUi.dialogPickAnnotationAttachment'), properties: ['openFile', 'multiSelections'] })
       return selected.canceled ? [] : selected.filePaths
     },
     chooseAnnotationDestination: async (name) => {
       const safe = name.replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '_').replace(/[. ]+$/u, '')
-      const selected = await dialog.showSaveDialog(window(), { title: '保存批注附件', defaultPath: safe || 'attachment', properties: ['showOverwriteConfirmation', 'createDirectory'] })
+      const selected = await dialog.showSaveDialog(window(), { title: getMainTranslator()('electronUi.dialogSaveAnnotationAttachment'), defaultPath: safe || 'attachment', properties: ['showOverwriteConfirmation', 'createDirectory'] })
       return selected.canceled ? null : selected.filePath ?? null
     },
   }))

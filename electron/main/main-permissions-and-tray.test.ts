@@ -702,9 +702,10 @@ describe('main Codex permission dialogs', () => {
 
     expect(accepted).toBe(false)
     expect(mocks.showMessageBox).toHaveBeenCalledWith(parentWindow, expect.objectContaining({
-      message: 'Allow commands to use 2 registered workspace roots?',
+      title: 'electronUi.confirmWorkspaceRootsTitle',
+      message: 'electronUi.confirmWorkspaceRootsMessagePlural',
       detail: '1. workspace-a\nD:\\work\\a\n\n2. workspace-b\nD:\\work\\b',
-      buttons: ['Cancel', 'Use these roots'],
+      buttons: ['permissions.confirm.cancel', 'electronUi.confirmWorkspaceRootsConfirm'],
     }))
   })
 })

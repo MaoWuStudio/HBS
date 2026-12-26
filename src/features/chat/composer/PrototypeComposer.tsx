@@ -82,7 +82,7 @@ export function PrototypeComposerSurface({ model, slots }: { model: PrototypeCom
     {model.draft.retainedRecovery && <div role="status" style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '4px 12px' }}>
       {text('旧草稿中无法读取的内容已单独保留。')}
     </div>}
-    <input type="file" ref={model.draft.fileInputRef} multiple hidden aria-label="添加文件或图片" onChange={(event) => { model.draft.appendFiles(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = '' }} />
+    <input type="file" ref={model.draft.fileInputRef} multiple hidden aria-label={text('添加文件或图片')} onChange={(event) => { model.draft.appendFiles(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = '' }} />
     {callPicker.popup}
     <LiveVoiceComposerAttachment sessionId={model.draft.sessionId} visible={model.draft.visible}><PrototypeInterruptions sessionId={model.draft.sessionId} visible={model.draft.visible} onStop={model.draft.stop}><ComposerTemplate values={{...model.values,...callPicker.trigger,plusAdds:[]}} slots={{ ...slots, Blocks: () => model.preview,
       AttachmentStrip: model.attachmentLayout !== 'collapsed' && model.caps.on

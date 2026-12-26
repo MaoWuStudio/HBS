@@ -7,6 +7,7 @@ import type {
   HbsPermissionConfirmationPrompt,
 } from '@shared/permissions/permissionConfirmation'
 import type { createTranslator } from '@shared/i18n/core'
+import type { AppLocale } from '@shared/i18n/localeContract'
 import type { HbsPermissionConfirmationWindowHost } from './main-permission-confirmation-window'
 import type {
   HbsPermissionProfileConfirmationOutcome,
@@ -29,6 +30,7 @@ const DECLINED: HbsPermissionProfileConfirmationOutcome = Object.freeze({
 /** Owns the Host confirmation copy and button-to-decision projection. */
 export function createMainHbsPermissionDialogs(options: Readonly<{
   getTranslator: () => ReturnType<typeof createTranslator>
+  getLocale?: () => AppLocale
   /** Main 管理的授权窗口；缺席或建窗失败时退回原生确认，不因 UI 故障放行。 */
   confirmationWindow?: HbsPermissionConfirmationWindowHost
   getTheme?: () => ResolvedThemePreset
@@ -75,6 +77,7 @@ export function createMainHbsPermissionDialogs(options: Readonly<{
             { icon: 'network', title: t('permissions.confirm.fullAccessNetworkTitle'), description: t('permissions.confirm.fullAccessNetworkDetail') },
           ] as const)
         : Object.freeze([])
+      const locale = options.getLocale?.()
       const projection: Omit<HbsPermissionConfirmationPrompt, 'requestId'> = {
         tone: fullAccess ? 'danger' : 'question',
         title,
@@ -84,6 +87,8 @@ export function createMainHbsPermissionDialogs(options: Readonly<{
         confirmLabel,
         cancelLabel,
         theme: options.getTheme?.() ?? 'light',
+        ...(locale ? { locale } : {}),
+        windowTitle: t('electronUi.permissionConfirmWindowTitle', { appName: t('common.appName') }),
         ...(offersRemember
           ? {
               remember: Object.freeze({
@@ -129,15 +134,21 @@ export function createMainHbsPermissionDialogs(options: Readonly<{
   const confirmWorkspaceRootSelectionChange = async (
     prompt: Readonly<HbsWorkspaceRootSelectionConfirmationPrompt>,
   ): Promise<boolean> => {
+    const t = options.getTranslator()
     const detail = prompt.roots.map((root, index) => (
       `${index + 1}. ${root.workspaceId}\n${root.canonicalPath}`
     )).join('\n\n')
     const result = await dialog.showMessageBox(prompt.parentWindow, {
       type: 'warning',
-      title: 'Confirm command workspace roots',
-      message: `Allow commands to use ${prompt.roots.length} registered workspace root${prompt.roots.length === 1 ? '' : 's'}?`,
+      title: t('electronUi.confirmWorkspaceRootsTitle'),
+      message: t(
+        prompt.roots.length === 1
+          ? 'electronUi.confirmWorkspaceRootsMessageSingle'
+          : 'electronUi.confirmWorkspaceRootsMessagePlural',
+        { count: prompt.roots.length },
+      ),
       detail,
-      buttons: ['Cancel', 'Use these roots'],
+      buttons: [t('permissions.confirm.cancel'), t('electronUi.confirmWorkspaceRootsConfirm')],
       defaultId: 0,
       cancelId: 0,
       noLink: true,

@@ -39,6 +39,7 @@ import {
   type WorkbenchAttentionEvent,
 } from '../../services/notifications/workbench-notification-events'
 import { WORKBENCH_NOTIFICATION_SETTINGS_CHANNEL, WORKBENCH_NOTIFICATION_UPDATE_CHANNEL, WORKBENCH_NOTIFICATION_OPEN_CHANNEL } from '@shared/contracts/workbenchNotifications'
+import { getMainTranslator } from '../../i18n/main-locale'
 
 function readRecentNotificationMessages(sessionId: string, limit: number): DbMessage[] {
   const database = getDb()
@@ -84,9 +85,9 @@ function describeWorkbenchNotificationEvent(event: WorkbenchAttentionEvent): Wor
       contactName = session.title.trim()
     } else {
       try {
-        contactName = secretaryStore().profile().nickname?.trim() || session?.title?.trim() || '秘书'
+        contactName = secretaryStore().profile().nickname?.trim() || session?.title?.trim() || getMainTranslator()('electronUi.secretaryDefaultName')
       } catch {
-        contactName = session?.title?.trim() || '秘书'
+        contactName = session?.title?.trim() || getMainTranslator()('electronUi.secretaryDefaultName')
       }
     }
   }
@@ -147,11 +148,11 @@ function describeWorkbenchNotificationEvent(event: WorkbenchAttentionEvent): Wor
       if (row.content.trim()) summaries.push(compactNotificationPreview(row.content, 110))
       const projected = projectRendererHistoryMessage(event.sessionId, row)
       for (const item of collectChatDeliveredArtifacts(projected.toolCalls ?? [])) {
-        summaries.push(`已交付文件：${item.name}`)
+        summaries.push(getMainTranslator()('electronUi.deliveredFile', { name: item.name }))
       }
     }
     for (const receipt of receipts) summaries.push(receipt.trim())
-    for (const sticker of stickers) summaries.push(`已发送表情：${sticker}`)
+    for (const sticker of stickers) summaries.push(getMainTranslator()('electronUi.sentSticker', { name: sticker }))
   }
 
   if (!summaries.length) {
@@ -167,7 +168,7 @@ function describeWorkbenchNotificationEvent(event: WorkbenchAttentionEvent): Wor
       const projected = projectRendererHistoryMessage(event.sessionId, targetAssistant)
       const files = collectChatDeliveredArtifacts(projected.toolCalls ?? []).map((item) => item.name)
       if (files.length && !summaries.length) {
-        summaries.push(`已生成文件：${files.slice(0, 3).join('、')}`)
+        summaries.push(getMainTranslator()('electronUi.generatedFiles', { names: files.slice(0, 3).join(', ') }))
       }
     }
   }
@@ -241,7 +242,7 @@ export function registerNotificationHandlers(getWindow: () => BrowserWindow | nu
     desktop: (id, body) => {
       const { preferences, desktopSupported } = service.read()
       if (!preferences.system || !desktopSupported) return false
-      const notification = new Notification({ title: '用量提醒', body, silent: !preferences.sound })
+      const notification = new Notification({ title: getMainTranslator()('electronUi.usageReminder'), body, silent: !preferences.sound })
       active.add(notification)
       notification.on('click', () => {
         const window = getWindow()

@@ -1667,5 +1667,16 @@
   "获取授权码": "Get code",
   "允许按前台指令直接发送新邮件（关闭则先生成草稿卡待确认）": "Allow sending new emails directly from chat instructions (uncheck to draft first)",
   "未填写自定义准则时，后台监听仅对确需礼貌确认的真实联系人来信稳妥处理，对通知与营销推送自动归档或静默。": "Without custom instructions, background watch stays silent or archives notifications/promotions and only handles genuine contact messages conservatively.",
-  "外发新邮件": "Outbound email"
+  "外发新邮件": "Outbound email",
+  "正在下载 {{count}} 个文件": "Downloading {{count}} file(s)",
+  "已打开外部 Chrome 登录窗口（{{host}}）：完成登录后直接关闭该窗口，将自动同步目标站登录态并回到页面…": "External Chrome sign-in window opened ({{host}}). Close it after signing in to sync back automatically…",
+  "已打开外部 Chrome 登录窗口：完成登录后直接关闭该窗口，将自动同步目标站登录态并回到页面…": "External Chrome sign-in window opened. Close it after signing in to sync back automatically…",
+  "已同步 {{host}} 登录状态（{{count}} 项 Cookie），正在回到页面": "Synced {{host}} session ({{count}} cookies).",
+  "已同步 {{host}} 登录状态，正在回到页面": "Synced {{host}} session.",
+  "未检测到 {{host}} 的新登录状态；如需登录请重新在外部 Chrome 完成后关闭窗口": "No new sign-in session detected for {{host}}.",
+  "这是{{name}}的浏览器。可在上方输入网址或关键词按回车访问，或让 TA 浏览并随时接管控制权。": "This is {{name}}’s browser. Enter a URL or search above and press Enter, or ask them to browse.",
+  "已在你的 {{browser}} 窗口接管操作，完成后点上方「交还控制权」继续。": "You have control in {{browser}}. Click Resume AI above when finished.",
+  "任务已暂停，可直接在 {{browser}} 查看或点上方「交还控制权」继续。": "Task paused. Inspect in {{browser}} or click Resume AI above.",
+  "AI 正在你的 {{browser}} 标签页中执行操作…": "AI is operating this tab in {{browser}}…",
+  "正在按需获取 {{browser}} 标签页快照…": "Capturing snapshot from {{browser}}…"
 }

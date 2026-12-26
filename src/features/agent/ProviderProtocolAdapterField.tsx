@@ -3,12 +3,14 @@ import { ThemedSelect } from '@/components/ui/ThemedSelect'
 import { allowedProtocolAdapterBaseProtocols } from '@shared/providers/openaiProtocol'
 import { useInstalledExtensions } from '@/features/extensions/ExtensionRegistry'
 import { useI18n } from '@/i18n/I18nProvider'
+import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { useThemeOptional } from '@/theme/ThemeProvider'
 
 export function ProviderProtocolAdapterField({ provider, oauth, value, onChange }: {
   provider: string; oauth: boolean; value: string | null; onChange(value: string): void
 }) {
-  const { t, locale } = useI18n()
+  const { t } = useI18n()
+  const uiText = usePrototypeText()
   const { extensions } = useInstalledExtensions()
   const safeMode = useThemeOptional()?.customizationSafeMode
   const allowedProtocols = !oauth ? allowedProtocolAdapterBaseProtocols(provider) : []
@@ -34,9 +36,8 @@ export function ProviderProtocolAdapterField({ provider, oauth, value, onChange 
     </ThemedSelect>
   </label>
   {catalog && <small className="hbs-channel__caption">
-    {locale.startsWith('zh') ? '目录请求' : 'Directory request'} · GET <bdi>{catalog.path}</bdi>
-    {catalog.examples?.length ? locale.startsWith('zh') ? ' · 离线映射示例已通过' : ' · Offline mapping examples passed' : ''}
-    {locale.startsWith('zh') ? '。刷新和连接测试会访问所选渠道。模型验证可能计费。' :
-      '. Refresh and connection tests contact this channel. Inference checks may incur charges.'}
+    {uiText('目录请求')} · GET <bdi>{catalog.path}</bdi>
+    {catalog.examples?.length ? uiText(' · 离线映射示例已通过') : ''}
+    {uiText('。刷新和连接测试会访问所选渠道。模型验证可能计费。')}
   </small>}</>
 }

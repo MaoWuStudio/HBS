@@ -5,6 +5,7 @@ import type { WorkspaceGitCommitRequest, WorkspaceGitReviewMutationRequest, Work
 import { isWorkspaceNotAGitRepositoryFailure } from '@shared/workspace/workspaceGitReview'
 import { acquireWorkspaceFileWatch } from '@/features/workspace/workspaceFileWatch'
 import { useI18n } from '@/i18n/I18nProvider'
+import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { notifyWorkspaceGitChanged, subscribeWorkspaceGitChanges } from './workspaceGitChanges'
 
 export interface WorkspaceGitReviewPort {
@@ -17,6 +18,7 @@ export interface WorkspaceGitReviewPort {
 }
 export function useWorkspaceGitReview(folderPath: string, context: WorkspaceFileOperationContext | null, visible = true, binding?: {identity:string;port:WorkspaceGitReviewPort}) {
   const { t } = useI18n()
+  const uiText = usePrototypeText()
   const [snapshot, setSnapshot] = useState<WorkspaceGitReviewSnapshot | null>(null)
   const [syncState, setSyncState] = useState<WorkspaceGitSyncState | null>(null)
   const [syncError, setSyncError] = useState<string | null>(null)
@@ -41,7 +43,7 @@ export function useWorkspaceGitReview(folderPath: string, context: WorkspaceFile
 
   const refresh = useCallback(async () => {
     if (!folderPath) { setSnapshot(null); setError(null); return }
-    if (!binding && !window.workbench?.getWorkspaceGitReview) { setError('当前环境未连接 Git 工作区服务。'); return }
+    if (!binding && !window.workbench?.getWorkspaceGitReview) { setError(uiText('当前环境未连接 Git 工作区服务。')); return }
     const epoch = ++requestEpoch.current
     setLoading(true)
     try {
@@ -105,7 +107,7 @@ export function useWorkspaceGitReview(folderPath: string, context: WorkspaceFile
       snapshotRef.current = result.snapshot
       setSnapshot(result.snapshot)
       setPushOutcome(result.pushOutcome)
-      setError(result.ok ? null : result.error || 'Git 操作未完成。')
+      setError(result.ok ? null : result.error || uiText('Git 操作未完成。'))
       try {
         const next = 'syncState' in result ? (result as WorkspaceGitSyncResult).syncState : await readSyncState()
         if (ownerRef.current === owner && epoch === requestEpoch.current) { syncRef.current = next; setSyncState(next); setSyncError(null) }
@@ -113,7 +115,7 @@ export function useWorkspaceGitReview(folderPath: string, context: WorkspaceFile
         if (ownerRef.current === owner && epoch === requestEpoch.current) { syncRef.current = null; setSyncState(null); setSyncError(failure instanceof Error ? failure.message : String(failure)) }
       }
       if (ownerRef.current !== owner || epoch !== requestEpoch.current) return result.ok
-      if (result.ok) setNotice(`${success}${result.recoveryIds?.length ? ' 丢弃前的文件已保留在 Files 历史中。' : ''}`)
+      if (result.ok) setNotice(`${success}${result.recoveryIds?.length ? ' ' + uiText('丢弃前的文件已保留在 Files 历史中。') : ''}`)
       else {
         const messages = result.commitHash ? [t('gitSync.commitCreated', { hash: result.commitHash.slice(0, 12) })] : []
         if (result.pushOutcome) messages.push(t(result.pushOutcome.remote === 'succeeded'
@@ -131,20 +133,20 @@ export function useWorkspaceGitReview(folderPath: string, context: WorkspaceFile
       }
       return false
     } finally { notifyWorkspaceGitChanged(folderPath); mutationBusy.current = false; setBusy(false) }
-  }, [folderPath, owner, refresh, readSyncState, t])
+  }, [folderPath, owner, refresh, readSyncState, t, uiText])
 
   const mutate = useCallback((action: WorkspaceGitReviewMutationRequest['action'], filePath?: string, hunkId?: string) => perform(
     (current) => binding ? binding.port.mutate({ expectedRevision: current.revision, action, path: filePath, hunkId }) : window.workbench.mutateWorkspaceGitReview({ folderPath, context, expectedRevision: current.revision, action, path: filePath, hunkId }),
-    action === 'stage' ? '已采纳并加入暂存区。' : action === 'unstage' ? '已撤销采纳，文件内容保持不变。' : '已丢弃所选未暂存变更。',
-  ), [binding, context, folderPath, perform])
+    action === 'stage' ? uiText('已采纳并加入暂存区。') : action === 'unstage' ? uiText('已撤销采纳，文件内容保持不变。') : uiText('已丢弃所选未暂存变更。'),
+  ), [binding, context, folderPath, perform, uiText])
   const commit = useCallback((input: Pick<WorkspaceGitCommitRequest, 'message' | 'includeUnstaged' | 'push'>) => perform(
     (current) => binding ? binding.port.commit({ expectedRevision: current.revision, ...input }) : window.workbench.commitWorkspaceGitReview({ folderPath, context, expectedRevision: current.revision, ...input }),
-    input.push ? '已提交并推送。' : '已创建本地提交。',
-  ), [binding, context, folderPath, perform])
+    input.push ? uiText('已提交并推送。') : uiText('已创建本地提交。'),
+  ), [binding, context, folderPath, perform, uiText])
   const push = useCallback(() => perform(
     (current) => binding ? binding.port.push({ expectedRevision: current.revision }) : window.workbench.pushWorkspaceGitReview({ folderPath, context, expectedRevision: current.revision }),
-    '已推送到当前分支配置的远程目标。',
-  ), [binding, context, folderPath, perform])
+    uiText('已推送到当前分支配置的远程目标。'),
+  ), [binding, context, folderPath, perform, uiText])
   const synchronize = useCallback((input: WorkspaceGitSyncAction) => {
     const state = syncRef.current
     if (!state) return Promise.resolve(false)

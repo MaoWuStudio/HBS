@@ -1,7 +1,7 @@
 {
   "name": "hongbaoshu-workbench",
   "desktopName": "hongbaoshu.desktop",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "HBS（鸿宝书）- 开源、免费的多 AI 工作台",
   "author": {
     "name": "Maowu Studio",
@@ -610,7 +610,16 @@
       "include": "scripts/build/windows-installer.nsh",
       "installerLanguages": [
         "zh_CN",
-        "en_US"
+        "zh_TW",
+        "en_US",
+        "ja_JP",
+        "ko_KR",
+        "fr_FR",
+        "de_DE",
+        "es_ES",
+        "ru_RU",
+        "pt_BR",
+        "it_IT"
       ],
       "shortcutName": "鸿宝书"
     }

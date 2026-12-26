@@ -10,7 +10,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { DEFAULT_COMPACTION_INSTRUCTION } from '@hongbaoshu/harness-core'
 import { ORCHESTRATOR_SETTINGS_CHANNELS } from '@shared/agents/orchestratorSettings'
-import type { LocalePreference } from '@shared/i18n/core'
+import { ensureLocaleMessagesLoaded, isAppLocale, type LocalePreference } from '@shared/i18n/core'
 import { APP_BUILD_INFO_CHANNEL } from '@shared/app/appBuildInfo'
 import { isLocalAvatarDataUrl, PROFILE_AVATAR_MAX_EDGE, type ProductBootstrapState, type ProductBootstrapUpdate } from '@shared/app/productBootstrap'
 import { readImageSharpMetadata } from '../../services/providers/assets/sharp-runtime'
@@ -301,6 +301,9 @@ export function registerConfigHandlers(
 
   handle('config:locale-preference:set', (_event, localePreference: LocalePreference) => {
     const saved = saveLocalePreference(localePreference)
+    if (isAppLocale(saved)) {
+      void ensureLocaleMessagesLoaded(saved).catch(() => {})
+    }
     safeSendToWindow(windowGetter, SETTINGS_CHANGED_CHANNEL, {
       keys: ['localePreference'], values: { localePreference: saved },
     } satisfies SettingsChangedEvent)

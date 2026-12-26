@@ -436,5 +436,6 @@
   "尚未收到标签页观测结果。": "No tab observations yet.",
   "最近截图": "Last screenshot",
   "无头浏览器最近截图": "Last headless browser screenshot",
-  "执行截图操作后，这里会显示页面预览。": "A preview appears here after a screenshot operation."
+  "执行截图操作后，这里会显示页面预览。": "A preview appears here after a screenshot operation.",
+  "移除扩展 {{name}}？": "Remove extension {{name}}?"
 }

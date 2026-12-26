@@ -8,6 +8,7 @@ import {
   scrollBlockDocumentOutlineItem,
   type BlockDocumentOutlineItem,
 } from './blockDocumentOutline'
+import { usePrototypeText } from '@/i18n/usePrototypeText'
 import './MarkdownDocumentOutlineNavigator.css'
 
 interface BlockDocumentOutlineNavigatorProps {
@@ -25,6 +26,7 @@ export function BlockDocumentOutlineNavigator({
   onSelect,
   className,
 }: BlockDocumentOutlineNavigatorProps) {
+  const uiText = usePrototypeText()
   if (items.length === 0) {
     return null
   }
@@ -32,7 +34,7 @@ export function BlockDocumentOutlineNavigator({
   return (
     <nav
       className={['markdown-document-outline', className].filter(Boolean).join(' ')}
-      aria-label={title ?? "章节缩略导航"}
+      aria-label={title ?? uiText('章节缩略导航')}
     >
       <div className="markdown-document-outline__strip">
         {items.map((item) => (
@@ -50,8 +52,8 @@ export function BlockDocumentOutlineNavigator({
       </div>
       <div className="markdown-document-outline__panel">
         <div className="markdown-document-outline__title">
-          <strong>{title ?? '本页大纲'}</strong>
-          <span>只显示当前页标题</span>
+          <strong>{title ?? uiText('本页大纲')}</strong>
+          <span>{uiText('只显示当前页标题')}</span>
         </div>
         {items.map((item) => (
           <button

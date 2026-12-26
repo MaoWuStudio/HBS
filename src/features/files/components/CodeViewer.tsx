@@ -16,6 +16,7 @@ import { DiffContent } from '@/features/diff/components/DiffContent'
 import { FileMarkdownPreview } from './FileMarkdownPreview'
 import { FileSelectionToolbar } from './FileSelectionToolbar'
 import { useI18n } from '@/i18n/I18nProvider'
+import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { FileViewerFrame, type FileViewerMetaItem } from './FileViewerFrame'
 import { formatEncodingLabel, formatFileModifiedAt, inferTextLanguageLabel } from './fileViewerFormatting'
 import {
@@ -122,6 +123,7 @@ export function CodeViewer({
   highlightRange,
 }: CodeViewerProps) {
   const { t } = useI18n()
+  const uiText = usePrototypeText()
   const navigate = useNavigate()
   const addToast = useWorkbenchStore((state) => state.addToast)
   const { copied, copy } = useCopyFeedback(fileContent)
@@ -201,7 +203,7 @@ export function CodeViewer({
   const statusBarItems = useMemo<FileViewerMetaItem[]>(
     () => [
       ...contextMetaItems,
-      ...(diffError ? [{ key: 'diff-read-error', content: <button type="button" className="file-view-diff-notice" data-hbs-tooltip={diffError} onClick={() => setDiffRevision((value) => value + 1)}>变更未读 · 重试</button> }] : []),
+      ...(diffError ? [{ key: 'diff-read-error', content: <button type="button" className="file-view-diff-notice" data-hbs-tooltip={diffError} onClick={() => setDiffRevision((value) => value + 1)}>{uiText('变更未读 · 重试')}</button> }] : []),
       { key: 'modified', content: fileModifiedLabel, align: 'right' },
       { key: 'encoding', content: fileEncodingLabel, align: 'right' },
       { key: 'language', content: fileLanguageLabel, align: 'right' },
@@ -255,12 +257,12 @@ export function CodeViewer({
       headerMetaItems={[]}
       headerActions={<>
         {isMarkdown && <div className="file-view-modes">
-          <div className="file-view-modes__wide"><button type="button" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}>预览</button><button type="button" aria-pressed={mode === 'source'} onClick={() => setMode('source')}>源码</button></div>
-          <button type="button" className="file-view-modes__narrow" aria-label={mode === 'source' ? '切到预览' : '切到源码'} onClick={() => setMode(mode === 'source' ? 'preview' : 'source')}>{mode === 'source' ? <Eye size={14} /> : <Code2 size={14} />}</button>
+          <div className="file-view-modes__wide"><button type="button" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}>{uiText('预览')}</button><button type="button" aria-pressed={mode === 'source'} onClick={() => setMode('source')}>{uiText('源码')}</button></div>
+          <button type="button" className="file-view-modes__narrow" aria-label={mode === 'source' ? uiText('切到预览') : uiText('切到源码')} onClick={() => setMode(mode === 'source' ? 'preview' : 'source')}>{mode === 'source' ? <Eye size={14} /> : <Code2 size={14} />}</button>
         </div>}
-        {hasDiff && <button type="button" className="file-view-change-toggle" aria-label="切换文件变更" aria-pressed={mode === 'changes'} data-hbs-tooltip="查看此文件在磁盘上的变更" onClick={() => setMode(mode === 'changes' ? view.previous : 'changes')}><span className="file-view-change-toggle__label">变更</span><span className="file-view-change-toggle__add">+{diffCounts.additions}</span><span className="file-view-change-toggle__del">−{diffCounts.deletions}</span></button>}
-        <button type="button" className="file-view-icon-button" aria-label={copied ? t('messageList.copied') : '复制文件内容'} data-hbs-tooltip={copied ? t('messageList.copied') : '复制文件内容'} data-copied={copied ? '' : undefined} onClick={() => { void copy(() => navigator.clipboard.writeText(fileContent)).catch(() => addToast({ type: 'error', message: '复制失败，请重试。' })) }}>{copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</button>
-        <button type="button" className="file-view-icon-button" aria-label={selection ? '添加选区到对话' : dirty ? '添加未保存草稿到对话' : '添加文件到对话'} data-hbs-tooltip={selection ? '添加选区到对话' : dirty ? '添加未保存草稿到对话' : '添加文件到对话'} disabled={!workspacePath || attaching} onClick={() => { void attachFile() }}><MessageSquarePlus size={14} /></button>
+        {hasDiff && <button type="button" className="file-view-change-toggle" aria-label={uiText('切换文件变更')} aria-pressed={mode === 'changes'} data-hbs-tooltip={uiText('查看此文件在磁盘上的变更')} onClick={() => setMode(mode === 'changes' ? view.previous : 'changes')}><span className="file-view-change-toggle__label">{uiText('变更')}</span><span className="file-view-change-toggle__add">+{diffCounts.additions}</span><span className="file-view-change-toggle__del">−{diffCounts.deletions}</span></button>}
+        <button type="button" className="file-view-icon-button" aria-label={copied ? t('messageList.copied') : uiText('复制文件内容')} data-hbs-tooltip={copied ? t('messageList.copied') : uiText('复制文件内容')} data-copied={copied ? '' : undefined} onClick={() => { void copy(() => navigator.clipboard.writeText(fileContent)).catch(() => addToast({ type: 'error', message: uiText('复制失败，请重试。') })) }}>{copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}</button>
+        <button type="button" className="file-view-icon-button" aria-label={selection ? uiText('添加选区到对话') : dirty ? uiText('添加未保存草稿到对话') : uiText('添加文件到对话')} data-hbs-tooltip={selection ? uiText('添加选区到对话') : dirty ? uiText('添加未保存草稿到对话') : uiText('添加文件到对话')} disabled={!workspacePath || attaching} onClick={() => { void attachFile() }}><MessageSquarePlus size={14} /></button>
         {headerActions}
       </>}
       statusBarItems={statusBarItems}

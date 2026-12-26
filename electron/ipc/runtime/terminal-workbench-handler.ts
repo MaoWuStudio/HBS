@@ -13,6 +13,7 @@ import { selectTerminalShell, TerminalShellCatalog } from '../../services/termin
 import { terminalSourceDirectories } from '../../services/terminal/terminal-source-directories'
 import { assertHostPinnedMainFrame, type HostPinnedAppLocation } from './host-pinned-app-trust'
 import type { TerminalWorkbenchState } from '@shared/terminal/terminalWorkbench'
+import { getMainTranslator } from '../../i18n/main-locale'
 
 function record(value: unknown): Record<string, unknown> {
   if (value === undefined) return {}
@@ -81,7 +82,8 @@ export function registerTerminalWorkbenchHandlers(windowGetter: () => BrowserWin
   const selectExportPath = async (title: string) => {
     const window = windowGetter()
     if (!window) throw new Error('terminal_owner_closed')
-    const selected = await dialog.showSaveDialog(window, { title: '导出完整终端输出', defaultPath: `${title}.log`, filters: [{ name: '原始终端输出 (UTF-8 / VT)', extensions: ['log'] }] })
+    const t = getMainTranslator()
+    const selected = await dialog.showSaveDialog(window, { title: t('electronUi.dialogExportTerminal'), defaultPath: `${title}.log`, filters: [{ name: t('electronUi.filterRawTerminalOutput'), extensions: ['log'] }] })
     return selected.canceled || !selected.filePath ? null : selected.filePath
   }
   const bindSelection = (id: string, sessionId: string | null) => references.bindSelection(id, sessionId)

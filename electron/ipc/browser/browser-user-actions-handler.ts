@@ -5,6 +5,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { BrowserUserPreferencesPatch } from '@shared/browser/browserUserActions'
 import type { BrowserWorkbenchService } from '../../services/browser/browser-workbench-service'
+import { getMainTranslator } from '../../i18n/main-locale'
 
 function record(value: unknown): Record<string, unknown> {
   if (value === undefined || value === null) return {}
@@ -48,14 +49,16 @@ export function registerBrowserUserActionHandlers(host: {
   })
   register('browser-workbench:open-local-file', async (payload) => {
     const selectedTab = tabId(record(payload).tabId)
-    const selected = await dialog.showOpenDialog(window(), { title: '打开本地文件', properties: ['openFile'], filters: [{ name: '网页与文档', extensions: ['html', 'htm', 'pdf', 'svg', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'webp'] }, { name: '所有文件', extensions: ['*'] }] })
+    const t = getMainTranslator()
+    const selected = await dialog.showOpenDialog(window(), { title: t('electronUi.dialogOpenLocalFile'), properties: ['openFile'], filters: [{ name: t('electronUi.filterWebAndDocs'), extensions: ['html', 'htm', 'pdf', 'svg', 'txt', 'png', 'jpg', 'jpeg', 'gif', 'webp'] }, { name: t('electronUi.filterAllFiles'), extensions: ['*'] }] })
     if (selected.canceled || !selected.filePaths[0]) return null
     return browser.openUserLocalFile(selected.filePaths[0], selectedTab)
   })
   register('browser-workbench:save-screenshot', async (payload) => {
     const selectedTab = tabId(record(payload).tabId)
     const bytes = await browser.captureUserScreenshot(selectedTab)
-    const selected = await dialog.showSaveDialog(window(), { title: '保存网页截图', defaultPath: `网页截图-${new Date().toISOString().replace(/[:.]/gu, '-')}.png`, filters: [{ name: 'PNG 图片', extensions: ['png'] }] })
+    const t = getMainTranslator()
+    const selected = await dialog.showSaveDialog(window(), { title: t('electronUi.dialogSaveScreenshot'), defaultPath: `${t('electronUi.screenshotFilePrefix')}-${new Date().toISOString().replace(/[:.]/gu, '-')}.png`, filters: [{ name: t('electronUi.filterPngImages'), extensions: ['png'] }] })
     if (selected.canceled || !selected.filePath) return null
     await fs.writeFile(selected.filePath, bytes)
     return { path: selected.filePath }

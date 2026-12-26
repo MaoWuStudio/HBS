@@ -10,6 +10,7 @@ import {
 } from 'echarts/components'
 import { SVGRenderer } from 'echarts/renderers'
 import type { HbsChartSpec, HbsChartValue } from '@hongbaoshu/frontend-api/plugin'
+import { translateActiveUiText } from '@/i18n/I18nProvider'
 
 use([BarChart, BoxplotChart, CustomChart, GaugeChart, HeatmapChart, LineChart, PieChart,
   RadarChart, ScatterChart, DataZoomComponent, GraphicComponent, GridComponent, LegendComponent,
@@ -102,7 +103,7 @@ function chartOptions(spec: HbsChartSpec, node: HTMLElement, width: number, heig
   }
   if (series.every(s => s.values.every(v => v === null))) return { ...base, graphic: {
     type: 'text', left: 'center', top: 'middle',
-    style: { text: document.documentElement.lang.startsWith('zh') ? '暂无观测值' : 'No observations', fill: theme.secondary },
+    style: { text: translateActiveUiText('暂无观测值'), fill: theme.secondary },
   } }
   if (['metric', 'level', 'gauge', 'progress'].includes(type)) {
     return { ...base, ...scalarOptions(spec, theme, width, height) }

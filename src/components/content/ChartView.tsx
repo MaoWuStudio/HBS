@@ -5,6 +5,7 @@ import { chartObservation, type HbsChartSpec, type HbsChartValue } from '@hongba
 import { usePreviewVisible } from '@/features/chat/activity/ActivityPreview'
 import { useMessagePresentationState } from '@/features/chat/activity/messagePresentationState'
 import { useI18n } from '@/i18n/I18nProvider'
+import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { useThemeOptional } from '@/theme/ThemeProvider'
 import { FigureActions } from './FigureActions'
 import { ChartQuoteContext } from './ChartBlock'
@@ -41,8 +42,8 @@ function csv(spec: HbsChartSpec) {
 type Mode = 'chart' | 'table' | 'source'
 type Plot = ReturnType<typeof import('@/features/content/chartRenderer').renderChart>
 export default function ChartView({ spec, source }: { spec: HbsChartSpec; source: string }) {
-  const { t, locale } = useI18n()
-  const zh = locale.startsWith('zh')
+  const { t } = useI18n()
+  const uiText = usePrototypeText()
   const theme = useThemeOptional()
   const quote = useContext(ChartQuoteContext)
   const [mode, setMode] = useMessagePresentationState<Mode>('chart-mode', 'chart')
@@ -81,12 +82,12 @@ export default function ChartView({ spec, source }: { spec: HbsChartSpec; source
     <figcaption>
       <strong>{label}{spec.unit && ['pie', 'donut', 'radar', 'heatmap', 'percentBar'].includes(spec.type) ? ' · ' + spec.unit : ''}</strong>
       <div className="hbs-chart-tabs">
-        {([['chart', zh ? '图表' : 'Chart', ChartNoAxesCombined], ['table', zh ? '数据' : 'Data', Table2],
+        {([['chart', uiText('图表'), ChartNoAxesCombined], ['table', uiText('数据'), Table2],
           ['source', t('content.diagram.source'), Code2]] as const).map(([value, name, Icon]) =>
           <button key={value} type="button" aria-label={name} data-hbs-tooltip={name} aria-pressed={mode === value} onClick={() => setMode(value)}><Icon size={15} /></button>)}
       </div>
       <div className="hbs-chart-actions">
-        {mode === 'chart' && !scalar && <button type="button" aria-label={zh ? '重置视图' : 'Reset view'} data-hbs-tooltip={zh ? '重置视图' : 'Reset view'} onClick={() => plot.current?.reset()}><RotateCcw size={15} /></button>}
+        {mode === 'chart' && !scalar && <button type="button" aria-label={uiText('重置视图')} data-hbs-tooltip={uiText('重置视图')} onClick={() => plot.current?.reset()}><RotateCcw size={15} /></button>}
         <FigureActions owner={box} source={source} format={mode === 'chart' ? 'SVG' : mode === 'table' ? 'CSV' : 'JSON'}
           read={() => mode === 'table' ? csv(spec) : mode === 'source' ? source : plot.current!.svg()} />
       </div>
@@ -103,7 +104,7 @@ export default function ChartView({ spec, source }: { spec: HbsChartSpec; source
     </table></div>}
     {point && (!scalar || quote) && mode !== 'source' && <div className="hbs-chart-reading">
       <span aria-live="polite">{scalar ? '' : description}</span>
-      {quote && <button type="button" onClick={() => quote(description)}><TextQuote size={15} />{zh ? '引用' : 'Quote'}</button>}
+      {quote && <button type="button" onClick={() => quote(description)}><TextQuote size={15} />{uiText('引用')}</button>}
     </div>}
   </figure>
 }

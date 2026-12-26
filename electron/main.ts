@@ -3,7 +3,8 @@ import { PRODUCT_BOOTSTRAP_CHANGED_CHANNEL, type ProductBootstrapState, type Res
 import { EXTENSION_RESOURCE_SCHEME } from '@shared/extensions/extensionContracts'
 import { findBuiltinThemeContribution } from '@shared/settings/builtinThemes'
 import { GEN_UI_RESOURCE_SCHEME } from '@shared/chat/chatUiArtifactDelivery'
-import { createTranslator, detectAppLocale, ensureLocaleMessagesLoaded, isAppLocale, resolveBaseAppLocale } from '@shared/i18n/core'
+import { ensureLocaleMessagesLoaded, resolveBaseAppLocale } from '@shared/i18n/core'
+import { getMainLocale, getMainTranslator } from './i18n/main-locale'
 import { WORKBENCH_MEDIA_SCHEME } from '@shared/workspace/mediaPreview'
 import { WORKTREE_CHANNELS } from '@shared/workspace/worktreeManagement'
 import { CHAT_COMPOSER_DRAFT_READY_CHANNEL, CHAT_COMPOSER_DRAFT_FLUSH_REQUEST_CHANNEL, CHAT_COMPOSER_DRAFT_FLUSH_RESULT_CHANNEL, CHAT_COMPOSER_DRAFT_DELETED_CHANNEL } from '@shared/chat/chatComposerDraft'
@@ -432,18 +433,6 @@ function registerWorkbenchMediaProtocol() {
   protocol.handle(WORKBENCH_MEDIA_SCHEME, createWorkbenchMediaProtocolHandler(devOrigin ?? 'null', imageOrigin))
 }
 
-function getMainTranslator() {
-  let locale = detectAppLocale(app.getPreferredSystemLanguages?.() ?? app.getLocale())
-  try {
-    const preference = loadLocalePreference()
-    if (isAppLocale(preference)) locale = preference
-  } catch {
-    // Fall back to OS locale when config is unreadable during early boot.
-  }
-  void ensureLocaleMessagesLoaded(locale).catch(() => {})
-  return createTranslator(locale)
-}
-
 function loadBrandImage(assetRelativePath: string) {
   const assetPath = resolveExistingBrandAssetPath({
     appPath: app.getAppPath(),
@@ -513,6 +502,8 @@ const floatingAssistant = createFloatingAssistantController({
   openWorkbench: () => showMainWindow(),
   icon: () => loadBrandImage(APP_ICON_ASSET) ?? null,
   disable: () => syncProductBootstrap(updateProductBootstrap({ windowBehavior: { floatingDockEnabled: false } })),
+  getTranslator: getMainTranslator,
+  getLocale: getMainLocale,
 })
 
 function syncProductBootstrap(snapshot: ProductBootstrapState) {
@@ -565,6 +556,7 @@ function resolveMainThemePreset(): ResolvedThemePreset {
 
 const hbsPermissionDialogs = createMainHbsPermissionDialogs({
   getTranslator: getMainTranslator,
+  getLocale: getMainLocale,
   confirmationWindow: hbsPermissionConfirmationWindow,
   getTheme: resolveMainThemePreset,
 })
@@ -579,13 +571,24 @@ async function hideMainWindowToBackground(options?: { showTip?: boolean }) {
   }
 }
 
-const MAIN_APPLICATION_LOAD_FAILED_HTML = `<!doctype html>
-<html lang="zh-CN">
+function escapeLoadFailedHtml(value: string): string {
+  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+}
+
+function buildMainApplicationLoadFailedHtml(): string {
+  const locale = getMainLocale()
+  const t = getMainTranslator()
+  const appName = t('common.appName')
+  const title = escapeLoadFailedHtml(t('electronUi.startupFailedTitle', { appName }))
+  const detail = escapeLoadFailedHtml(t('electronUi.startupFailedDetail'))
+  const closeLabel = escapeLoadFailedHtml(t('electronUi.startupFailedClose'))
+  return `<!doctype html>
+<html lang="${escapeLoadFailedHtml(locale)}">
   <head>
     <meta charset="utf-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>HongBaoShu</title>
+    <title>${escapeLoadFailedHtml(appName)}</title>
     <style>
       :root { color-scheme: light dark; font-family: "Segoe UI", system-ui, sans-serif; }
       body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #f5f5f7; color: #34343a; -webkit-app-region: drag; }
@@ -596,8 +599,9 @@ const MAIN_APPLICATION_LOAD_FAILED_HTML = `<!doctype html>
       @media (prefers-color-scheme: dark) { body { background: #17181b; color: #ececf0; } p { color: #a8aab2; } }
     </style>
   </head>
-  <body><main><h1>鸿宝书启动失败</h1><p>请重新打开应用。HongBaoShu could not start; please restart the application.</p><button type="button" onclick="window.close()">关闭窗口</button></main></body>
+  <body><main><h1>${title}</h1><p>${detail}</p><button type="button" onclick="window.close()">${closeLabel}</button></main></body>
 </html>`
+}
 
 function loadMainApplication(win: BrowserWindow) {
   void loadMainWindowDocument({
@@ -605,7 +609,7 @@ function loadMainApplication(win: BrowserWindow) {
     target: VITE_DEV_SERVER_URL
       ? { kind: 'url', value: VITE_DEV_SERVER_URL }
       : { kind: 'file', value: path.join(__dirname, '../dist/index.html') },
-    fallbackUrl: `data:text/html;charset=utf-8,${encodeURIComponent(MAIN_APPLICATION_LOAD_FAILED_HTML)}`,
+    fallbackUrl: `data:text/html;charset=utf-8,${encodeURIComponent(buildMainApplicationLoadFailedHtml())}`,
     onLoadFailure: (error) => {
       console.error('[Main] Main application document failed to load:', error)
     },
@@ -983,6 +987,7 @@ ipcMain.handle('window:close-behavior:set', (event, updates: {
 app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) return
   mainProcessLogger.recordBootStage('app_ready')
+  await ensureLocaleMessagesLoaded(getMainLocale()).catch(() => {})
   applicationPlatform.configureWebAuthn(app)
   const initialWindowScale = windowPlatform.refreshDisplays()
   const hostBuildInfo = resolveHostAppBuildInfo({ version: app.getVersion() })
@@ -1234,7 +1239,14 @@ app.whenReady().then(async () => {
         liveIslandWindow: () => liveIsland?.window() ?? null,
         onProductBootstrapChanged: syncProductBootstrap,
         hardwareAccelerationAtStartup,
-        onLocalePreferenceChanged: () => trayController.refreshMenu(),
+        onLocalePreferenceChanged: () => {
+          void ensureLocaleMessagesLoaded(getMainLocale()).finally(() => {
+            trayController.refreshMenu()
+            if (loadProductBootstrap().windowBehavior.floatingDockEnabled) {
+              floatingAssistant.sync(true)
+            }
+          })
+        },
       },
     )
   } catch (err) { console.error('[Main] Config handlers failed:', err) }
@@ -1372,7 +1384,8 @@ app.whenReady().then(async () => {
   if (process.defaultApp && process.argv[1]) app.setAsDefaultProtocolClient('hongbaoshu', process.execPath, [path.resolve(process.argv[1])])
   else if (versionInstallation) app.setAsDefaultProtocolClient('hongbaoshu', shellExecutable)
   else app.setAsDefaultProtocolClient('hongbaoshu')
-  const localizedAppDisplayName = getMainTranslator()('common.appName')
+  const mainTranslator = getMainTranslator()
+  const localizedAppDisplayName = mainTranslator('common.appName')
   void deferMainStartupTask(() => ensureWindowsToastAppIdentity({
     isPackaged: app.isPackaged,
     appUserModelId,
@@ -1392,6 +1405,8 @@ app.whenReady().then(async () => {
     execPath: shellExecutable,
     appUserModelId,
     appDisplayName: localizedAppDisplayName,
+    markdownTypeDescription: mainTranslator('electronUi.markdownDocument'),
+    openWithLabel: mainTranslator('electronUi.openWithApp', { appName: localizedAppDisplayName }),
   })).catch((error) => {
     console.warn('[Main] Windows Markdown OpenWith registration skipped:', error)
   })

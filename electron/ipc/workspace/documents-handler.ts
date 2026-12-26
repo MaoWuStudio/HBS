@@ -12,6 +12,7 @@ import { issueMainOwnedWorkspaceContext, resolveMainOwnedRegisteredWorkspace } f
 import { assertHostPinnedMainFrame, isHostPinnedAppUrl, type HostPinnedAppLocation } from '../runtime/host-pinned-app-trust'
 import { normalizeFilesystemPathForComparison } from '../../services/sandbox/filesystem/filesystem-path-normalization'
 import { loadPersistedSelectionAiCoordinator } from '../chat/providers/chat-proxy-handler'
+import { getMainTranslator } from '../../i18n/main-locale'
 
 export function createDocumentsAiPort(loadCoordinator: () => Promise<import('../../services/chat/selection-ai/selection-ai-persisted-run-coordinator').SelectionAiPersistedRunCoordinator> = loadPersistedSelectionAiCoordinator): DocumentsAiPort { return {
   async generate(input) {
@@ -42,7 +43,7 @@ export function getDocumentsEditingService(): DocumentsEditingService {
   const db = getDb()
   if (!current || current.db !== db) current = { db, service: new DocumentsEditingService(db, createDocumentsAiPort(), async name => {
     const safe = name.replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '_').replace(/[. ]+$/u, '')
-    const selected = await dialog.showSaveDialog({ title: '保存文档批注附件', defaultPath: safe || 'attachment', properties: ['showOverwriteConfirmation', 'createDirectory'] })
+    const selected = await dialog.showSaveDialog({ title: getMainTranslator()('electronUi.dialogSaveDocAnnotationAttachment'), defaultPath: safe || 'attachment', properties: ['showOverwriteConfirmation', 'createDirectory'] })
     return selected.canceled ? null : selected.filePath ?? null
   }) }
   return current.service

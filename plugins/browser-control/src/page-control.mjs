@@ -561,7 +561,7 @@ export class BrowserPageControl {
           const {X509Certificate} = await import('node:crypto'), certificate = new X509Certificate(Buffer.from(cert.tableNames[0], 'base64'))
           value.certificate = {subject:certificate.subject,issuer:certificate.issuer,validFrom:certificate.validFrom,validTo:certificate.validTo,fingerprint:certificate.fingerprint256}
         }
-      } catch { value.error = '当前引擎没有提供证书详情。' } finally { await session?.detach().catch(()=>{}) }
+      } catch { value.error = 'browser_certificate_unavailable' } finally { await session?.detach().catch(()=>{}) }
       return { ...await this.metadata(), value }
     }
     if (input.operation === 'control' || input.operation === 'close') {

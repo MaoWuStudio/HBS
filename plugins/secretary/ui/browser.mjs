@@ -472,7 +472,7 @@ function updateDownloadIndicator() {
   downloadsBtn.classList.toggle('is-downloading', activeRows.length > 0);
   const label = t('下载', 'Downloads');
   downloadsBtn.title = activeRows.length > 0
-    ? (paused ? t('下载已暂停', 'Downloads paused') : t(`正在下载 ${activeRows.length} 个文件`, `Downloading ${activeRows.length} file(s)`))
+    ? (paused ? t('下载已暂停', 'Downloads paused') : t('正在下载 {{count}} 个文件', 'Downloading {{count}} file(s)', { count: activeRows.length }))
     : label;
   downloadsBtn.setAttribute('aria-label', label);
   downloadsBtn.replaceChildren(icon('download', 14));
@@ -1495,26 +1495,35 @@ function draw() {
       dismissBtn.setAttribute('aria-label', dismissBtn.title);
       dismissBtn.append(icon('close', 12));
       actions.append(dismissBtn);
-      const hostLabel = tabExternalAuth?.targetHost ? `（${tabExternalAuth.targetHost}）` : '';
+      const targetHost = tabExternalAuth?.targetHost ?? '';
       const bannerCopy = busyHere
-        ? t(
-          `已打开外部 Chrome 登录窗口${hostLabel}：完成登录后直接关闭该窗口，将自动同步目标站登录态并回到页面…`,
-          'External Chrome sign-in window opened. Close it after signing in to sync back automatically…'
-        )
+        ? (targetHost
+          ? t(
+            '已打开外部 Chrome 登录窗口（{{host}}）：完成登录后直接关闭该窗口，将自动同步目标站登录态并回到页面…',
+            'External Chrome sign-in window opened ({{host}}). Close it after signing in to sync back automatically…',
+            { host: targetHost }
+          )
+          : t(
+            '已打开外部 Chrome 登录窗口：完成登录后直接关闭该窗口，将自动同步目标站登录态并回到页面…',
+            'External Chrome sign-in window opened. Close it after signing in to sync back automatically…'
+          ))
         : tabExternalAuth?.phase === 'synced'
           ? (tabExternalAuth.importedCookies ?? 0) > 0
             ? t(
-              `已同步 ${tabExternalAuth.targetHost} 登录状态（${tabExternalAuth.importedCookies ?? 0} 项 Cookie），正在回到页面`,
-              `Synced ${tabExternalAuth.targetHost} session (${tabExternalAuth.importedCookies ?? 0} cookies).`
+              '已同步 {{host}} 登录状态（{{count}} 项 Cookie），正在回到页面',
+              'Synced {{host}} session ({{count}} cookies).',
+              { host: targetHost, count: tabExternalAuth.importedCookies ?? 0 }
             )
             : t(
-              `已同步 ${tabExternalAuth.targetHost} 登录状态，正在回到页面`,
-              `Synced ${tabExternalAuth.targetHost} session.`
+              '已同步 {{host}} 登录状态，正在回到页面',
+              'Synced {{host}} session.',
+              { host: targetHost }
             )
           : tabExternalAuth?.phase === 'no_cookies'
             ? t(
-              `未检测到 ${tabExternalAuth.targetHost} 的新登录状态；如需登录请重新在外部 Chrome 完成后关闭窗口`,
-              `No new sign-in session detected for ${tabExternalAuth.targetHost}.`
+              '未检测到 {{host}} 的新登录状态；如需登录请重新在外部 Chrome 完成后关闭窗口',
+              'No new sign-in session detected for {{host}}.',
+              { host: targetHost }
             )
             : tabExternalAuth?.phase === 'error'
               ? (tabExternalAuth.message || t('外部 Chrome 登录同步失败，请重试', 'External Chrome sign-in failed.'))
@@ -1543,7 +1552,11 @@ function draw() {
     freezeImgTabId = null;
     stage.replaceChildren();
     const stand = el('div', null, 'standby'),
-      tip = el('p', t('这是' + contact.name + '的浏览器。可在上方输入网址或关键词按回车访问，或让 TA 浏览并随时接管控制权。', 'This is ' + contact.name + '’s browser. Enter a URL or search above and press Enter, or ask them to browse.'));
+      tip = el('p', t(
+        '这是{{name}}的浏览器。可在上方输入网址或关键词按回车访问，或让 TA 浏览并随时接管控制权。',
+        'This is {{name}}’s browser. Enter a URL or search above and press Enter, or ask them to browse.',
+        { name: contact.name }
+      ));
     stand.append(tip, avatar(contact.avatar, 72), el('time'), el('small'));
     stage.append(stand);
     clock();
@@ -1592,12 +1605,28 @@ function companionFrame(item, control) {
   const phase = control?.phase ?? item.phase;
   const placeholder = el('div', null, 'companion-stage-placeholder');
   const phaseNote = phase === 'human'
-    ? t('已在你的 ' + browserName + ' 窗口接管操作，完成后点上方「交还控制权」继续。', 'You have control in ' + browserName + '. Click Resume AI above when finished.')
+    ? t(
+      '已在你的 {{browser}} 窗口接管操作，完成后点上方「交还控制权」继续。',
+      'You have control in {{browser}}. Click Resume AI above when finished.',
+      { browser: browserName }
+    )
     : phase === 'paused'
-      ? t('任务已暂停，可直接在 ' + browserName + ' 查看或点上方「交还控制权」继续。', 'Task paused. Inspect in ' + browserName + ' or click Resume AI above.')
+      ? t(
+        '任务已暂停，可直接在 {{browser}} 查看或点上方「交还控制权」继续。',
+        'Task paused. Inspect in {{browser}} or click Resume AI above.',
+        { browser: browserName }
+      )
       : phase === 'running'
-        ? t('AI 正在你的 ' + browserName + ' 标签页中执行操作…', 'AI is operating this tab in ' + browserName + '…')
-        : t('正在按需获取 ' + browserName + ' 标签页快照…', 'Capturing snapshot from ' + browserName + '…');
+        ? t(
+          'AI 正在你的 {{browser}} 标签页中执行操作…',
+          'AI is operating this tab in {{browser}}…',
+          { browser: browserName }
+        )
+        : t(
+          '正在按需获取 {{browser}} 标签页快照…',
+          'Capturing snapshot from {{browser}}…',
+          { browser: browserName }
+        );
   placeholder.append(el('strong', item.title || browserName), el('p', phaseNote));
 
   const banner = el('div', null, 'companion-stage-banner');

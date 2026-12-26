@@ -8,7 +8,7 @@ import { APPROVAL_USAGE_UI_MESSAGES } from '@shared/i18n/catalogs/approvalUsageU
 import { BROWSER_SERVICE_COPY } from '@shared/i18n/catalogs/browserServiceMessages'
 import { PERMISSION_UI_MESSAGES } from '@shared/i18n/catalogs/permissionUiMessages'
 import { ZH_CN_MESSAGES } from '@shared/i18n/catalogs/zh-CN'
-import { ensureLocaleMessagesLoaded, getLocaleSourceOverride, type AppLocale } from '@shared/i18n/core'
+import { createTranslator, ensureLocaleMessagesLoaded, getLocaleSourceOverride, type AppLocale } from '@shared/i18n/core'
 import { ENGLISH as BROWSER_EN } from '../../plugins/browser/src/translations'
 import { BROWSER_SERVICE_ENGLISH } from '../../plugins/browser/src/browserServiceCopy'
 import { ENGLISH as TERMINAL_EN } from '../../plugins/terminal/src/translations'
@@ -763,5 +763,106 @@ describe('Renderer sourceText localization coverage guard', () => {
       }
     }
     expect(missingOverrides).toEqual([])
+  })
+
+  it('guards bundled extensions with ui/i18n catalogs across all 10 non-zh-CN locales', () => {
+    const repoRoot = process.cwd()
+    const extensionTargets = ['design'] as const
+    const nonBaseLocales: readonly PluginLocale[] = ['en-US', ...LAZY_PLUGIN_LOCALES]
+    const unmapped: string[] = []
+
+    for (const extName of extensionTargets) {
+      const extRoot = path.join(repoRoot, 'extensions', extName)
+      const enJsonPath = path.join(extRoot, 'ui/i18n/en-US.json')
+      if (!fs.existsSync(enJsonPath)) continue
+
+      const manifestPath = path.join(extRoot, 'plugin.json')
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+        extensions?: { 'com.hongbaoshu'?: { i18n?: Record<string, Record<string, string>> } }
+      }
+      const manifestI18n = manifest.extensions?.['com.hongbaoshu']?.i18n ?? {}
+      const manifestEnKeys = Object.keys(manifestI18n['en-US'] ?? {}).sort()
+      expect(manifestEnKeys.length, `${extName}:plugin.json en-US keys`).toBeGreaterThan(0)
+      for (const locale of nonBaseLocales) {
+        const table = manifestI18n[locale]
+        expect(table, `${extName}:plugin.json missing ${locale}`).toBeDefined()
+        expect(Object.keys(table ?? {}).sort(), `${extName}:plugin.json ${locale} keys`).toEqual(manifestEnKeys)
+        for (const [k, v] of Object.entries(table ?? {})) {
+          expect(typeof v === 'string' && v.length > 0, `${extName}:plugin.json ${locale}:${k}`).toBe(true)
+          expect(findCorruptedCodePoint(v), `${extName}:plugin.json ${locale}:${k}`).toBeNull()
+        }
+      }
+
+      const enCatalog = JSON.parse(fs.readFileSync(enJsonPath, 'utf8')) as Record<string, string>
+      const sourceKeys = Object.keys(enCatalog)
+      expect(sourceKeys.length, `${extName}:ui/i18n/en-US.json`).toBeGreaterThan(0)
+
+      for (const locale of LAZY_PLUGIN_LOCALES) {
+        const jsonPath = path.join(extRoot, 'ui/i18n', `${locale}.json`)
+        expect(fs.existsSync(jsonPath), `${extName}:${locale} file exists`).toBe(true)
+        const catalog = JSON.parse(fs.readFileSync(jsonPath, 'utf8')) as Record<string, string>
+        expect(Object.keys(catalog).length, `${extName}:${locale} key count`).toBe(sourceKeys.length)
+        for (const key of sourceKeys) {
+          const val = catalog[key]
+          expect(typeof val === 'string' && val.length > 0, `${extName}:${locale}:${key}`).toBe(true)
+          expect(extractPlaceholders(val!), `${extName}:${locale}:${key} placeholders`).toEqual(
+            extractPlaceholders(enCatalog[key]!),
+          )
+          expect(findCorruptedCodePoint(val!), `${extName}:${locale}:${key} codepoints`).toBeNull()
+        }
+      }
+
+      const uiSrcDir = path.join(extRoot, 'ui/src')
+      function walkExtUi(currentDir: string) {
+        for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
+          const fullPath = path.join(currentDir, entry.name)
+          if (entry.isDirectory()) {
+            walkExtUi(fullPath)
+            continue
+          }
+          if (!/\.ts$/u.test(entry.name) || /\.(test|spec)\.ts$/u.test(entry.name) || entry.name === 'translations.ts') {
+            continue
+          }
+          const code = fs.readFileSync(fullPath, 'utf8')
+          const sf = ts.createSourceFile(fullPath, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+          const varMap = new Map<string, ts.Node[]>()
+          ts.forEachChild(sf, function collect(node) {
+            if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && node.name.text !== 't') {
+              varMap.set(node.name.text, [...(varMap.get(node.name.text) ?? []), node.initializer])
+            }
+            ts.forEachChild(node, collect)
+          })
+          ts.forEachChild(sf, function check(node) {
+            if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 't') {
+              const arg = node.arguments[0]
+              if (arg) {
+                for (const literal of extractCjkLiteralsFromAst(arg, varMap)) {
+                  if (!(literal in enCatalog)) {
+                    unmapped.push(`${extName}/${path.relative(uiSrcDir, fullPath)}: ${JSON.stringify(literal)}`)
+                  }
+                }
+              }
+            }
+            ts.forEachChild(node, check)
+          })
+        }
+      }
+      walkExtUi(uiSrcDir)
+    }
+
+    expect(unmapped).toEqual([])
+  })
+
+  it('prevents zh-TW duplicate-word stutter regressions across the catalog', async () => {
+    await ensureLocaleMessagesLoaded('zh-TW')
+    const translateTw = createTranslator('zh-TW')
+    const stutters: string[] = []
+    for (const key of Object.keys(ZH_CN_MESSAGES)) {
+      const val = translateTw(key as never)
+      if (val.includes('系統系統')) {
+        stutters.push(`${key}: ${JSON.stringify(val)}`)
+      }
+    }
+    expect(stutters).toEqual([])
   })
 })

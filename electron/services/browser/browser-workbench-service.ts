@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { cancelBrowserRecording, recordBrowserPage } from './browser-page-recorder'
+import { getMainTranslator } from '../../i18n/main-locale'
 import { currentBrowserCompanion } from './companion/companion-service'
 import { listBrowserControlActivities, onBrowserControlActivitiesChanged, setBrowserControlActivity } from './browser-control-activity'
 import type { BrowserExtensionContextMenuItem } from '@shared/browser/browserExtensions'
@@ -1209,7 +1210,7 @@ export class BrowserWorkbenchService {
         break
       }
       case 'choose-directory': {
-        const selected = await dialog.showOpenDialog(this.ensureOwner(), { title: '下载位置', defaultPath: this.preferences().downloads().downloadDirectory ?? app.getPath('downloads'), properties: ['openDirectory', 'createDirectory'] })
+        const selected = await dialog.showOpenDialog(this.ensureOwner(), { title: getMainTranslator()('electronUi.dialogDownloadLocation'), defaultPath: this.preferences().downloads().downloadDirectory ?? app.getPath('downloads'), properties: ['openDirectory', 'createDirectory'] })
         assertCurrent()
         if (!selected.canceled && selected.filePaths[0]) this.setUserPreferences({ downloadDirectory: selected.filePaths[0] })
         break

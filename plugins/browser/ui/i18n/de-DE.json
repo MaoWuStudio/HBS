@@ -436,5 +436,6 @@
   "尚未收到标签页观测结果。": "Noch keine Tab-Beobachtungen vorhanden.",
   "最近截图": "Letzter Screenshot",
   "无头浏览器最近截图": "Letzter Screenshot des Headless-Browsers",
-  "执行截图操作后，这里会显示页面预览。": "Nach einer Screenshot-Aktion wird hier eine Seitenvorschau angezeigt."
+  "执行截图操作后，这里会显示页面预览。": "Nach einer Screenshot-Aktion wird hier eine Seitenvorschau angezeigt.",
+  "移除扩展 {{name}}？": "Erweiterung {{name}} entfernen?"
 }

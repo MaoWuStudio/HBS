@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useRef, useState } from 'react'
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
+import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { useInstalledExtensions } from '@/features/extensions/ExtensionRegistry'
 import type { useInstructionPredictionState } from '@/features/chat/composer/useInstructionPredictionState'
 import { resolveSelectedModelOption, useWorkbenchStore } from '@/store'
@@ -36,19 +37,20 @@ export function predictionPolicyPanel(prediction: Model) {
 }
 
 function PredictionPolicyPanel({ prediction }: { prediction: Model }) {
+  const uiText = usePrototypeText()
   const { sessionId, workspacePath: path, names: targets } = usePredictionTargets()
   const { extensions } = useInstalledExtensions()
-  const scopes = [{ key: '', name: '全局' },
+  const scopes = [{ key: '', name: uiText('全局') },
     ...(path ? [{ key: predictionWorkspaceKey(path), name: targets.workspace }] : []),
     ...(sessionId ? [{ key: 'session:' + sessionId, name: targets.session }] : []),
-    ...extensions.filter(item => item.enabled).map(item => ({ key: 'plugin:' + item.id, name: '插件 · ' + item.name })),
+    ...extensions.filter(item => item.enabled).map(item => ({ key: 'plugin:' + item.id, name: uiText('插件 · {{name}}', { name: item.name }) })),
   ]
   const [selected, select] = useState('')
   const scope = scopes.find(item => item.key === selected)
   return <section className="hbs-pred-policy">
     <div className="hbs-pred-body">
-      <label>设置范围<ThemedSelect value={selected} data-hbs-tooltip={selected.startsWith('workspace:') ? path : scope?.name} onChange={event => select(event.currentTarget.value)}>
-        {!scope && <option value={selected} disabled>原对象已不可用</option>}
+      <label>{uiText('设置范围')}<ThemedSelect value={selected} data-hbs-tooltip={selected.startsWith('workspace:') ? path : scope?.name} onChange={event => select(event.currentTarget.value)}>
+        {!scope && <option value={selected} disabled>{uiText('原对象已不可用')}</option>}
         {scopes.map(item => <option key={item.key} value={item.key}>{item.name}</option>)}
       </ThemedSelect></label>
       {scope && <PolicyEditor key={JSON.stringify([scope.key, sessionId, path])} scope={scope.key} prediction={prediction} path={path} sessionId={sessionId} />}
@@ -59,6 +61,7 @@ function PredictionPolicyPanel({ prediction }: { prediction: Model }) {
 function PolicyEditor({ prediction, scope, sessionId, path }: {
   prediction: Model; scope: string; sessionId?: string | null; path?: string | null
 }) {
+  const uiText = usePrototypeText()
   const { settings } = prediction.state
   const plugin = scope.startsWith('plugin:')
   const [draft, edit] = useSettingsDraft<{ policy: PredictionPolicy; base: InstructionPredictionSettings } | null>('policy:' + scope, null)
@@ -103,7 +106,7 @@ function PolicyEditor({ prediction, scope, sessionId, path }: {
       const next = await prediction.updateSettings({ ...scoped(value), expectedSettings: expected })
       edit(null)
       setUndo(reverting ? undefined : { before: saved, after: next.settings })
-      setStatus(reverting ? '已撤销' : '已保存')
+      setStatus(reverting ? uiText('已撤销') : uiText('已保存'))
     } catch (err) { setError(errorText(err)) }
     finally { setBusy(false) }
   }
@@ -125,7 +128,7 @@ function PolicyEditor({ prediction, scope, sessionId, path }: {
           setResult(reply.candidates)
           if (reply.receipt) setPreview(current => current && { ...current, receipt: reply.receipt })
           void api.recordPredictionUsage?.(request.requestId, 'shown')
-        } else setStatus(reply.status === 'empty' ? '没有可靠建议' : '已取消')
+        } else setStatus(reply.status === 'empty' ? uiText('没有可靠建议') : uiText('已取消'))
       } else setPreview(await api.previewInstructionPrediction(request))
     } catch (err) { setError(errorText(err)) }
     finally { operation.current = null; setBusy(false) }
@@ -150,48 +153,48 @@ function PolicyEditor({ prediction, scope, sessionId, path }: {
           const values = predictionChoices[key] as readonly string[]
           const inherited = predictionSettingsForScope({ ...settings, ...scoped({}) }, scope ? path : null,
             scope.startsWith('session:') ? sessionId : null, plugin ? scope.slice(7) : undefined)
-          return <label key={key}>{labels[key][0]}<ThemedSelect aria-label={labels[key][0]} value={policy[key] ?? ''} onChange={e => change({ [key]: e.target.value || undefined })}>
-            <option value="">{scope ? '继承' : '默认'} · {labels[key][1 + values.indexOf(inherited[key])]}</option>
-            {values.map((value, i) => <option key={value} value={value} disabled={plugin && value === 'session'}>{labels[key][i+1]}</option>)}
+          return <label key={key}>{uiText(labels[key][0])}<ThemedSelect aria-label={uiText(labels[key][0])} value={policy[key] ?? ''} onChange={e => change({ [key]: e.target.value || undefined })}>
+            <option value="">{scope ? uiText('继承') : uiText('默认')} · {uiText(labels[key][1 + values.indexOf(inherited[key])])}</option>
+            {values.map((value, i) => <option key={value} value={value} disabled={plugin && value === 'session'}>{uiText(labels[key][i+1])}</option>)}
           </ThemedSelect></label>
         })}
-        <label>候选数量<input type="number" min="1" step="1" value={policy.count ?? ''} placeholder={String(effective.count ?? (plugin ? '按场景' : 3))}
+        <label>{uiText('候选数量')}<input type="number" min="1" step="1" value={policy.count ?? ''} placeholder={String(effective.count ?? (plugin ? uiText('按场景') : 3))}
           onChange={event => change({ count: event.target.value ? event.target.valueAsNumber : undefined })} /></label>
-        <label>单次输入预算<input type="number" min="1" step="1" placeholder={effective.inputBudget ? String(effective.inputBudget) : '未指定 · Token'}
+        <label>{uiText('单次输入预算')}<input type="number" min="1" step="1" placeholder={effective.inputBudget ? String(effective.inputBudget) : uiText('未指定 · Token')}
           value={policy.inputBudget ?? ''} onChange={event => change({ inputBudget: event.target.value ? event.target.valueAsNumber : undefined })} /></label>
       </div>
       <div className="hbs-pred-grid">
         {(Object.keys(switches) as (keyof typeof switches)[]).filter(key => key === 'includePersonalStyle' ? !!scope
           : plugin ? key !== 'chatEnabled' : !scope || key !== 'pluginEnabled').map(key =>
-          <label key={key}>{switches[key]}<button type="button" role="switch" aria-label={switches[key]} aria-checked={effective[key]}
+          <label key={key}>{uiText(switches[key])}<button type="button" role="switch" aria-label={uiText(switches[key])} aria-checked={effective[key]}
             disabled={!settings.enabled && key !== 'localOnly' || Boolean(scope && (key === 'localOnly' ? settings.policy?.localOnly : settings.policy?.[key] === false))}
             onClick={() => change({ ...(key === 'learningEnabled' && { profileEnabled: effective.profileEnabled }), [key]: !effective[key] })} /></label>)}
       </div>
-      {plugin && <label className="wide">补充偏好<input value={policy.guidance ?? ''}
+      {plugin && <label className="wide">{uiText('补充偏好')}<input value={policy.guidance ?? ''}
         onChange={event => change({ guidance: event.target.value || undefined })} /></label>}
-      {!plugin && <label className="wide">提炼降噪<input placeholder={effective.noiseGuidance || '例如，忽略口头填充词，保留明确的纠正'} value={policy.noiseGuidance ?? ''}
+      {!plugin && <label className="wide">{uiText('提炼降噪')}<input placeholder={effective.noiseGuidance || uiText('例如，忽略口头填充词，保留明确的纠正')} value={policy.noiseGuidance ?? ''}
         onChange={event => change({ noiseGuidance: event.target.value || undefined })} /></label>}
-      <div className="hbs-pred-actions"><ThemedSelect aria-label="指令模块" value={name} onChange={event => setName(event.target.value as PredictionPromptName)}>
-        {(Object.keys(names) as PredictionPromptName[]).filter(item => !plugin || item !== 'profile').map(item => <option value={item} key={item}>{names[item]}</option>)}
-      </ThemedSelect><small>{policy.prompts?.[name] !== undefined ? '本范围已修改' : effective.prompts[name] ? '继承上级' : '内置指令'}</small>
-        <button type="button" onClick={() => void navigator.clipboard.writeText(text).then(() => setStatus('已复制'), err => setError(errorText(err)))}>复制</button>
-        <button type="button" disabled={policy.prompts?.[name] === undefined} onClick={() => prompt()}>{scope ? '恢复继承' : '恢复默认'}</button>
+      <div className="hbs-pred-actions"><ThemedSelect aria-label={uiText('指令模块')} value={name} onChange={event => setName(event.target.value as PredictionPromptName)}>
+        {(Object.keys(names) as PredictionPromptName[]).filter(item => !plugin || item !== 'profile').map(item => <option value={item} key={item}>{uiText(names[item])}</option>)}
+      </ThemedSelect><small>{policy.prompts?.[name] !== undefined ? uiText('本范围已修改') : effective.prompts[name] ? uiText('继承上级') : uiText('内置指令')}</small>
+        <button type="button" onClick={() => void navigator.clipboard.writeText(text).then(() => setStatus(uiText('已复制')), err => setError(errorText(err)))}>{uiText('复制')}</button>
+        <button type="button" disabled={policy.prompts?.[name] === undefined} onClick={() => prompt()}>{scope ? uiText('恢复继承') : uiText('恢复默认')}</button>
       </div>
-      <textarea aria-label="预测提示词" value={text} onChange={event => prompt(event.target.value)} />
+      <textarea aria-label={uiText('预测提示词')} value={text} onChange={event => prompt(event.target.value)} />
       <div className="hbs-pred-actions">
-        <button type="button" onClick={() => { invalidate(); edit({ policy: {}, base: settings }) }}>{scope ? '清除本范围覆盖' : '重置策略'}</button>
-        {undo && !draft && <button type="button" onClick={() => void save(undo.before, undo.after, true)}>撤销修改</button>}
-        {draft && <button type="button" onClick={() => { edit(null); invalidate() }}>放弃修改</button>}
-        <button type="button" className="primary" disabled={!draft || !text.trim()} onClick={() => draft && void save(policy, draft.base)}>保存策略</button>
+        <button type="button" onClick={() => { invalidate(); edit({ policy: {}, base: settings }) }}>{scope ? uiText('清除本范围覆盖') : uiText('重置策略')}</button>
+        {undo && !draft && <button type="button" onClick={() => void save(undo.before, undo.after, true)}>{uiText('撤销修改')}</button>}
+        {draft && <button type="button" onClick={() => { edit(null); invalidate() }}>{uiText('放弃修改')}</button>}
+        <button type="button" className="primary" disabled={!draft || !text.trim()} onClick={() => draft && void save(policy, draft.base)}>{uiText('保存策略')}</button>
       </div>
-      {!plugin && <details className="hbs-pred-preview"><summary>本机预览与试运行</summary>
-        <input aria-label="测试草稿" placeholder="留空预测下一步，也可输入草稿" value={testDraft} onChange={event => { invalidate(); setTestDraft(event.target.value) }} />
+      {!plugin && <details className="hbs-pred-preview"><summary>{uiText('本机预览与试运行')}</summary>
+        <input aria-label={uiText('测试草稿')} placeholder={uiText('留空预测下一步，也可输入草稿')} value={testDraft} onChange={event => { invalidate(); setTestDraft(event.target.value) }} />
         <div className="hbs-pred-actions">
-          <button type="button" disabled={!!draft} onClick={() => void inspect(false)}>本机预览</button>
-          <button type="button" disabled={!!draft || !preview || preview.mode === 'unavailable'} onClick={() => void inspect(true)}>试运行一次</button>
-          <small>试运行会消耗模型额度，不会发送消息。</small>
+          <button type="button" disabled={!!draft} onClick={() => void inspect(false)}>{uiText('本机预览')}</button>
+          <button type="button" disabled={!!draft || !preview || preview.mode === 'unavailable'} onClick={() => void inspect(true)}>{uiText('试运行一次')}</button>
+          <small>{uiText('试运行会消耗模型额度，不会发送消息。')}</small>
         </div>
-        {preview && <><strong>{preview.target} {preview.estimate ? ' · 约 ' + preview.estimate + ' 输入 Token' : ''}</strong>
+        {preview && <><strong>{preview.target} {preview.estimate ? uiText(' · 约 {{count}} 输入 Token', { count: preview.estimate }) : ''}</strong>
           <div>{preview.reason}</div><small>{preview.sources.join(' · ')}</small>
           <pre>{preview.systemPrompt + '\n\n' + preview.input}</pre>
           {preview.receipt && <small>{preview.receipt}</small>}</>}

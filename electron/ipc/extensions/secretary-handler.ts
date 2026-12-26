@@ -21,6 +21,7 @@ import { liveVoiceSessionManager } from '../../services/voice/live-voice-session
 import { subscribeWorkbenchAttention, onWorkbenchDecisionSettled } from '../../services/notifications/workbench-notification-events'
 import { shareWithSecretary, secretaryConversationModels, secretaryExtensionRequest, secretaryDecision, bindSecretaryCalls, chiefSession, missedSecretaryCall, secretaryRequest, secretaryStore, subscribeSecretary, subscribeSecretaryBrowserPane, settleSecretaryInvitation } from '../../services/secretary/secretary-runtime'
 import { record, required } from '../../services/secretary/secretary-store'
+import { getMainTranslator } from '../../i18n/main-locale'
 
 export function installSecretaryHandler(window: () => BrowserWindow | null, trayChanged?: () => void) {
   const activeNotifications = new Set<Notification>()
@@ -79,7 +80,7 @@ export function installSecretaryHandler(window: () => BrowserWindow | null, tray
         const reason = invitation.reason.trim()
         const extra = invitation.openingMessage.trim()
         const body = extra && extra !== reason ? `${reason} — ${extra}` : reason
-        const notice = new Notification({ title: `${invitation.name} · 未接来电`, body, silent: true })
+        const notice = new Notification({ title: getMainTranslator()('electronUi.missedCall', { name: invitation.name }), body, silent: true })
         activeNotifications.add(notice)
         notice.on('click', () => {
           const host = window()
@@ -188,7 +189,7 @@ export function installSecretaryHandler(window: () => BrowserWindow | null, tray
         if (!record(change)) throw new Error('无效的秘书设置。')
         if(change.method==='uploadTone'){
           if(!record(change.input) || (change.input.slot!=='ringback' && change.input.slot!=='ringtone'))throw new Error('无效的铃声类型。')
-          const options:Electron.OpenDialogOptions={properties:['openFile'],filters:[{name:'音频',extensions:['mp3','wav','ogg','webm']}]}
+          const options:Electron.OpenDialogOptions={properties:['openFile'],filters:[{name:getMainTranslator()('electronUi.audioFiles'),extensions:['mp3','wav','ogg','webm']}]}
           const win=window(), choice=win?await dialog.showOpenDialog(win,options):await dialog.showOpenDialog(options)
           const file=choice.filePaths[0]
           if(!choice.canceled && file)importSecretaryTone(secretaryStore(),change.input.slot,await fs.readFile(file),path.extname(file).toLowerCase())

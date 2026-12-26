@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useSyncExternalStore } from 'react'
 import { DEFAULT_CHAT_NAVIGATION } from '@shared/settings/appearancePreferences'
+import { translateActiveUiText } from '@/i18n/I18nProvider'
 
 export type ChatNavigationRailStyle = 'capsules' | 'fisheye'
 
@@ -22,7 +23,7 @@ export function readChatNavigationRailPreferences(strict = false, field?: keyof 
   if (!strict && raw === lastRaw) return snapshot
   let value: unknown
   try { value = JSON.parse(raw ?? '{}') } catch (error) { if (strict) throw error; value = null }
-  if (strict && (!record(value) || value.chat !== undefined && !record(value.chat))) throw new Error('导航条配置无法读取，原配置已保留。')
+  if (strict && (!record(value) || value.chat !== undefined && !record(value.chat))) throw new Error(translateActiveUiText('导航条配置无法读取，原配置已保留。'))
   const chat = record(value) && record(value.chat) ? value.chat : {}
   if (strict && ((field === undefined || field === 'show') && chat.show !== undefined && !['auto', 'always', 'off'].includes(String(chat.show))
       || (field === undefined || field === 'side') && chat.side !== undefined && !['left', 'right'].includes(String(chat.side))
@@ -60,11 +61,11 @@ export function updateChatNavigationRailPreferences(patch: Partial<ChatNavigatio
     try {
       value = JSON.parse(raw)
     } catch {
-      throw new Error('导航条配置无法读取，原配置已保留。')
+      throw new Error(translateActiveUiText('导航条配置无法读取，原配置已保留。'))
     }
   }
   if (!record(value) || (value.chat !== undefined && !record(value.chat))) {
-    throw new Error('导航条配置无法读取，原配置已保留。')
+    throw new Error(translateActiveUiText('导航条配置无法读取，原配置已保留。'))
   }
   const chat = record(value.chat) ? value.chat : {}
   const nextChat = { ...chat, ...patch }

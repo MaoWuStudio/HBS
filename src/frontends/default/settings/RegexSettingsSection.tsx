@@ -2038,7 +2038,7 @@ export function RegexSettingsSection() {
                     aria-label={uiText('试运行文件名')}
                     className="hbs-regex-input hbs-regex-input--mono"
                     value={sandboxFilePath}
-                    placeholder="通知.docx"
+                    placeholder={uiText('通知.docx')}
                     onChange={(event) => setSandboxFilePath(event.currentTarget.value)}
                   />
                 </div>

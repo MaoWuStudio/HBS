@@ -16,6 +16,7 @@ import type {
   BrowserWorkbenchZoomRequest,
 } from '@shared/browser/browserWorkbench'
 import { useWorkbenchStore } from '@/store'
+import { translateActiveUiText } from '@/i18n/I18nProvider'
 
 const EMPTY_BROWSER_WORKBENCH_STATE: BrowserWorkbenchState = {
   enabled: true,
@@ -83,7 +84,7 @@ export async function openBrowserWorkbench(input: BrowserWorkbenchOpenRequest): 
 /** Links honor the user's browser preference; the address bar always targets its own tab. */
 export async function openPreferredBrowserLink(input: BrowserWorkbenchOpenRequest): Promise<void> {
   const workbench = getWorkbench()
-  if (!workbench) throw new Error('浏览器服务不可用。')
+  if (!workbench) throw new Error(translateActiveUiText('浏览器服务不可用。'))
   const preferences = await workbench.browserWorkbenchGetPreferences()
   if (!preferences.openLinksInPanel && /^https?:/iu.test(input.url)) { await workbench.browserWorkbenchOpenExternalLink({ url: input.url }); return }
   const state = useWorkbenchStore.getState()

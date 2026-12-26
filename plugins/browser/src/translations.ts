@@ -168,4 +168,5 @@ export const ENGLISH:Readonly<Record<string,string>>={
   "等待外部窗口关闭…": "Waiting for external window to close…",
   "Edge 伴侣": "Edge Companion",
   "Chrome 伴侣": "Chrome Companion",
+  "移除扩展 {{name}}？": "Remove extension {{name}}?",
 }

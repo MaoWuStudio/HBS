@@ -436,5 +436,6 @@
   "尚未收到标签页观测结果。": "Nenhuma observação de guia ainda.",
   "最近截图": "Última captura de tela",
   "无头浏览器最近截图": "Última captura de tela do navegador headless",
-  "执行截图操作后，这里会显示页面预览。": "Uma prévia aparecerá aqui após uma operação de captura de tela."
+  "执行截图操作后，这里会显示页面预览。": "Uma prévia aparecerá aqui após uma operação de captura de tela.",
+  "移除扩展 {{name}}？": "Remover a extensão {{name}}?"
 }

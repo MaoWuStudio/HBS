@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import { WorkbenchStatePanel } from '@/components/layout/WorkbenchStatePanel'
 import { useI18n } from '@/i18n/I18nProvider'
+import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { useCopyFeedback } from '@/hooks/useCopyFeedback'
 import { useWorkbenchStore } from '@/store'
 import {
@@ -108,6 +109,7 @@ export function DiffContent({
   selectedFileMeta = null,
 }: DiffContentProps) {
   const { t } = useI18n()
+  const uiText = usePrototypeText()
   const { copied, copy } = useCopyFeedback(diffData?.path ?? selectedPath)
   const [suggestionLine, setSuggestionLine] = useState<number | null>(null)
   const [suggestionText, setSuggestionText] = useState('')
@@ -343,10 +345,10 @@ export function DiffContent({
                 <span>{hunk.header}</span>
                 {review && <div className="diff-content__review-actions">
                   {review.state === 'staged'
-                    ? <button type="button" disabled={review.busy} onClick={() => review.onUnstageHunk(hi)} data-hbs-tooltip="取消这个变更块的暂存，保留工作区文件">撤销采纳</button>
+                    ? <button type="button" disabled={review.busy} onClick={() => review.onUnstageHunk(hi)} data-hbs-tooltip={uiText('取消这个变更块的暂存，保留工作区文件')}>{uiText('撤销采纳')}</button>
                     : <>
-                      <button type="button" disabled={review.busy} onClick={() => review.onAcceptHunk(hi)} data-hbs-tooltip="将这个变更块加入 Git 暂存区">采纳</button>
-                      <button type="button" disabled={review.busy} onClick={() => review.onDiscardHunk(hi)} data-hbs-tooltip="只丢弃这个未暂存的变更块">丢弃</button>
+                      <button type="button" disabled={review.busy} onClick={() => review.onAcceptHunk(hi)} data-hbs-tooltip={uiText('将这个变更块加入 Git 暂存区')}>{uiText('采纳')}</button>
+                      <button type="button" disabled={review.busy} onClick={() => review.onDiscardHunk(hi)} data-hbs-tooltip={uiText('只丢弃这个未暂存的变更块')}>{uiText('丢弃')}</button>
                     </>}
                 </div>}
                 {hunkFocus && (

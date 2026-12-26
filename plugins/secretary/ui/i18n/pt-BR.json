@@ -1667,5 +1667,16 @@
   "获取授权码": "Obter código",
   "允许按前台指令直接发送新邮件（关闭则先生成草稿卡待确认）": "Permitir envio direto de novos e-mails por instrução no chat (desmarque para gerar rascunho antes)",
   "未填写自定义准则时，后台监听仅对确需礼貌确认的真实联系人来信稳妥处理，对通知与营销推送自动归档或静默。": "Sem instruções personalizadas, o monitoramento em segundo plano arquiva ou silencia notificações e promoções e trata com cautela apenas mensagens reais de contatos.",
-  "外发新邮件": "E-mail enviado"
+  "外发新邮件": "E-mail enviado",
+  "正在下载 {{count}} 个文件": "Baixando {{count}} arquivo(s)",
+  "已打开外部 Chrome 登录窗口（{{host}}）：完成登录后直接关闭该窗口，将自动同步目标站登录态并回到页面…": "Janela externa de login do Chrome aberta ({{host}}). Feche-a após entrar para sincronizar e retornar automaticamente…",
+  "已打开外部 Chrome 登录窗口：完成登录后直接关闭该窗口，将自动同步目标站登录态并回到页面…": "Janela externa de login do Chrome aberta. Feche-a após entrar para sincronizar e retornar automaticamente…",
+  "已同步 {{host}} 登录状态（{{count}} 项 Cookie），正在回到页面": "Sessão de {{host}} sincronizada ({{count}} cookies).",
+  "已同步 {{host}} 登录状态，正在回到页面": "Sessão de {{host}} sincronizada.",
+  "未检测到 {{host}} 的新登录状态；如需登录请重新在外部 Chrome 完成后关闭窗口": "Nenhuma nova sessão de login detectada para {{host}}.",
+  "这是{{name}}的浏览器。可在上方输入网址或关键词按回车访问，或让 TA 浏览并随时接管控制权。": "Este é o navegador de {{name}}. Digite um URL ou pesquisa acima e pressione Enter, ou peça para navegar.",
+  "已在你的 {{browser}} 窗口接管操作，完成后点上方「交还控制权」继续。": "Você está no controle no {{browser}}. Clique em Retomar IA acima quando terminar.",
+  "任务已暂停，可直接在 {{browser}} 查看或点上方「交还控制权」继续。": "Tarefa pausada. Verifique no {{browser}} ou clique em Retomar IA acima.",
+  "AI 正在你的 {{browser}} 标签页中执行操作…": "A IA está operando esta guia no {{browser}}…",
+  "正在按需获取 {{browser}} 标签页快照…": "Capturando instantâneo do {{browser}}…"
 }

@@ -436,5 +436,6 @@
   "尚未收到标签页观测结果。": "Nessuna osservazione di schede al momento.",
   "最近截图": "Ultimo screenshot",
   "无头浏览器最近截图": "Ultimo screenshot browser headless",
-  "执行截图操作后，这里会显示页面预览。": "Un'anteprima appare qui dopo un'operazione di screenshot."
+  "执行截图操作后，这里会显示页面预览。": "Un'anteprima appare qui dopo un'operazione di screenshot.",
+  "移除扩展 {{name}}？": "Rimuovere l’estensione {{name}}?"
 }

@@ -4,9 +4,13 @@ import { openSecretary } from '@/features/extensions/extensionWorkbenchViews'
 import { useEffect, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useHbsSessionActions } from '@hongbaoshu/frontend-api/experimental'
+import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { useWorkbenchStore } from '@/store'
 
 export function WorkbenchNotifications() {
+  const uiText = usePrototypeText()
+  const uiTextRef = useRef(uiText)
+  uiTextRef.current = uiText
   const actions = useHbsSessionActions()
   const actionsRef = useRef(actions)
   actionsRef.current = actions
@@ -32,7 +36,7 @@ export function WorkbenchNotifications() {
         if (result.ok) {
           if (locationKey.current === originalLocation) navigate('/', { state: { hbsSessionId: event.sessionId } })
         } else if (result.error.code !== 'cancelled') useWorkbenchStore.getState().addToast({ type: 'error', message: result.error.message })
-      }).catch((failure) => { if (request === epoch) useWorkbenchStore.getState().addToast({ type: 'error', message: failure instanceof Error ? failure.message : '无法打开通知对应的会话。' }) })
+      }).catch((failure) => { if (request === epoch) useWorkbenchStore.getState().addToast({ type: 'error', message: failure instanceof Error ? failure.message : uiTextRef.current('无法打开通知对应的会话。') }) })
     })
     return () => { epoch += 1; stopOpen?.() }
   }, [navigate])

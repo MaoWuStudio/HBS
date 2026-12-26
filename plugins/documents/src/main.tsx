@@ -156,6 +156,7 @@ function App() {
   )
   const uiTextNow = (source: string, params?: Record<string, string | number>) =>
     translatePluginText(localeRef.current, source, DOCUMENTS_ENGLISH, params)
+  const colonSep = () => (localeRef.current === 'zh-CN' || localeRef.current === 'zh-TW' || localeRef.current === 'ja-JP' ? '：' : ': ')
   const [entries, setEntries] = useState<readonly HbsDocumentEntry[]>([])
   const [catalogIssues, setCatalogIssues] = useState<readonly { path: string }[]>([])
   const [active, setActiveState] = useState<string | null>(null), [parentId, setParentId] = useState<string | null>(null)
@@ -416,7 +417,7 @@ function App() {
         })
         lastOpenedId = created.id
       } catch (failure) {
-        issues.push(`${file.name}：${failure instanceof Error ? failure.message : String(failure)}`)
+        issues.push(`${file.name}${colonSep()}${failure instanceof Error ? failure.message : String(failure)}`)
       }
     }
     await reloadCatalog()
@@ -487,7 +488,7 @@ function App() {
         target.attachmentDrafts = [...target.attachmentDrafts ?? [], ready]
       } catch (error) {
         if (draftId) discardAttachment(draftId)
-        if (current()) target.attachmentError = [target.attachmentError, `${file.name}：${String(error)}`].filter(Boolean).join('\n')
+        if (current()) target.attachmentError = [target.attachmentError, `${file.name}${colonSep()}${String(error)}`].filter(Boolean).join('\n')
       } finally {
         target.attachmentReading = (target.attachmentReading ?? 1) - 1
         if (current()) refresh()

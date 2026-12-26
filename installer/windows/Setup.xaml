@@ -105,7 +105,7 @@
             <StackPanel x:Name="Brand" Width="{Binding ActualWidth, ElementName=BrandBox}" Height="108" RenderTransformOrigin="0.5,0">
               <StackPanel.RenderTransform><ScaleTransform/></StackPanel.RenderTransform>
               <Image x:Name="Mark" Width="46" Height="46" RenderOptions.BitmapScalingMode="HighQuality"/>
-              <TextBlock HorizontalAlignment="Center" FontFamily="SimSun, Georgia" FontSize="26" FontWeight="SemiBold" Margin="0,10,0,1">鸿宝书</TextBlock>
+              <TextBlock x:Name="BrandTitle" HorizontalAlignment="Center" FontFamily="SimSun, Georgia" FontSize="26" FontWeight="SemiBold" Margin="0,10,0,1">鸿宝书</TextBlock>
               <TextBlock x:Name="Version" HorizontalAlignment="Center" Style="{StaticResource Small}"/>
             </StackPanel>
           </Canvas>

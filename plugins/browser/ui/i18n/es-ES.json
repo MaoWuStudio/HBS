@@ -436,5 +436,6 @@
   "尚未收到标签页观测结果。": "Aún no hay observaciones de pestañas.",
   "最近截图": "Última captura",
   "无头浏览器最近截图": "Última captura del navegador sin interfaz",
-  "执行截图操作后，这里会显示页面预览。": "Aquí aparecerá una vista previa tras realizar una captura de pantalla."
+  "执行截图操作后，这里会显示页面预览。": "Aquí aparecerá una vista previa tras realizar una captura de pantalla.",
+  "移除扩展 {{name}}？": "¿Eliminar la extensión {{name}}?"
 }

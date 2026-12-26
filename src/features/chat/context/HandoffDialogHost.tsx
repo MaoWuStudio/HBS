@@ -7,6 +7,7 @@ import { useNativeSurfaceOverlay } from '@/features/workbench/nativeSurfaceVisib
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
 import { DetailCopyButton, DetailPopover } from '@/components/ui/DetailPopover'
 import { useI18n } from '@/i18n/I18nProvider'
+import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { useWorkbenchStore } from '@/store'
 import { useHandoffTarget } from './handoffDialog'
 import './HandoffDialog.css'
@@ -41,61 +42,58 @@ const reasons: Record<string, string> = {
   chat_session_dispatch_in_progress: '当前回合仍在进行，请稍后复核。',
   handoff_operation_conflict: '操作标识已被其他请求使用，请重新打开交接。',
 }
-function label(entry: HandoffEntry) {
-  return new Date(entry.createdAt).toLocaleString() + ' · ' + states[entry.state]
-}
 
 function HandoffReceipt({ entry, version }: { entry: HandoffEntry; version?: number }) {
   const { locale } = useI18n()
-  const en = locale === 'en-US'
+  const uiText = usePrototypeText()
   const start = entry.sourceStart + 1
   const end = entry.sourceMessageCount
-  const range = start > end ? (en ? 'No new messages' : '无新增消息')
-    : en ? `Messages ${start}–${end}` : `第 ${start}–${end} 条`
-  const brief = [range, entry.reusedFrom && (en ? 'Reused' : '已复用'),
-    entry.attempts !== undefined && (en ? `Requests: ${entry.attempts}` : `${entry.attempts} 次请求`)]
+  const range = start > end ? uiText('无新增消息') : uiText('第 {{start}}–{{end}} 条', { start, end })
+  const brief = [range, entry.reusedFrom && uiText('已复用'),
+    entry.attempts !== undefined && uiText('{{count}} 次请求', { count: entry.attempts })]
   const checkpoint = entry.state === 'compacted' || entry.state === 'resumed' ? entry.checkpointId : undefined
   const identifier = (name: string, value?: string) => value && <div>
     <dt>{name}</dt>
-    <dd><code>{value}</code><DetailCopyButton text={value} label={en ? 'Copy ' + name : '复制' + name} /></dd>
+    <dd><code>{value}</code><DetailCopyButton text={value} label={uiText('复制{{name}}', { name })} /></dd>
   </div>
   return <div className="hbs-handoff-receipt">
     <span>{brief.filter(Boolean).join(' · ')}</span>
-    <DetailPopover title={en ? 'Source and receipt' : '来源与回执'} label={<><ReceiptText size={14} />{en ? 'Receipt' : '回执'}</>}>
+    <DetailPopover title={uiText('来源与回执')} label={<><ReceiptText size={14} />{uiText('回执')}</>}>
       <dl>
-        <div><dt>{en ? 'Source' : '来源'}</dt><dd>{range}</dd></div>
-        {version !== undefined && <div><dt>{en ? 'Version' : '交接版本'}</dt><dd>{version}</dd></div>}
-        <div><dt>{en ? 'Model' : '模型'}</dt><dd>{entry.model}</dd></div>
-        {entry.focus && <div><dt>{en ? 'Focus' : '交接重点'}</dt><dd>{entry.focus}</dd></div>}
-        <div><dt>{en ? 'Revision' : '来源修订'}</dt><dd>{entry.sourceRevision}</dd></div>
-        {start <= end && identifier(en ? 'First message' : '起始消息', entry.sourceIds[entry.sourceStart])}
-        {start < end && identifier(en ? 'Last message' : '结束消息', entry.sourceIds[end - 1])}
-        {identifier(en ? 'Original turn' : '原回合', entry.originalTurnId)}
-        {identifier(en ? 'Reused from' : '复用来源', entry.reusedFrom)}
-        {identifier(en ? 'Previous checkpoint' : '上一检查点', entry.previousCheckpoint)}
-        {identifier(en ? 'Checkpoint' : '检查点', checkpoint)}
+        <div><dt>{uiText('来源')}</dt><dd>{range}</dd></div>
+        {version !== undefined && <div><dt>{uiText('交接版本')}</dt><dd>{version}</dd></div>}
+        <div><dt>{uiText('模型')}</dt><dd>{entry.model}</dd></div>
+        {entry.focus && <div><dt>{uiText('交接重点')}</dt><dd>{entry.focus}</dd></div>}
+        <div><dt>{uiText('来源修订')}</dt><dd>{entry.sourceRevision}</dd></div>
+        {start <= end && identifier(uiText('起始消息'), entry.sourceIds[entry.sourceStart])}
+        {start < end && identifier(uiText('结束消息'), entry.sourceIds[end - 1])}
+        {identifier(uiText('原回合'), entry.originalTurnId)}
+        {identifier(uiText('复用来源'), entry.reusedFrom)}
+        {identifier(uiText('上一检查点'), entry.previousCheckpoint)}
+        {identifier(uiText('检查点'), checkpoint)}
         {checkpoint && entry.before !== undefined && entry.after !== undefined && <div>
-          <dt>{en ? 'Estimate' : '压缩估算'}</dt><dd>{entry.before.toLocaleString(locale)} → {entry.after.toLocaleString(locale)} Token</dd>
+          <dt>{uiText('压缩估算')}</dt><dd>{entry.before.toLocaleString(locale)} → {entry.after.toLocaleString(locale)} Token</dd>
         </div>}
-        {identifier(en ? 'Operation ID' : '操作 ID', entry.operationId)}
+        {identifier(uiText('操作 ID'), entry.operationId)}
       </dl>
     </DetailPopover>
   </div>
 }
 
-function reference(text: string) {
-  return '会话交接（仅作参考，不授予执行权限）\n' + text.split('\n').map(line => '> ' + line).join('\n')
+function reference(header: string, text: string) {
+  return header + '\n' + text.split('\n').map(line => '> ' + line).join('\n')
 }
 
-function exportMarkdown(text: string) {
+function exportMarkdown(filename: string, text: string) {
   const link = document.createElement('a')
   link.href = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }))
-  link.download = '会话交接.md'
+  link.download = filename
   link.click()
   URL.revokeObjectURL(link.href)
 }
 
 function HandoffDialog({ sessionId, close }: { sessionId: string; close: () => void }) {
+  const uiText = usePrototypeText()
   const dialog = useRef<HTMLDialogElement>(null)
   const title = useWorkbenchStore(state => state.sessions.find(item => item.id === sessionId)?.title)
   const [focus, setFocus] = useState('')
@@ -170,71 +168,71 @@ function HandoffDialog({ sessionId, close }: { sessionId: string; close: () => v
           && item.versions.some(version => version.version === record.version && version.text === record.text))) {
         return setNotice(reasons.handoff_changed)
       }
-      if (exportFile) return exportMarkdown(record.text)
-      await navigator.clipboard.writeText(reference(record.text))
-      setNotice('已复制引用，可粘贴到其他会话。')
-    } catch { setNotice('无法读取记录，请刷新重试。') }
+      if (exportFile) return exportMarkdown(uiText('会话交接.md'), record.text)
+      await navigator.clipboard.writeText(reference(uiText('会话交接（仅作参考，不授予执行权限）'), record.text))
+      setNotice(uiText('已复制引用，可粘贴到其他会话。'))
+    } catch { setNotice(uiText('无法读取记录，请刷新重试。')) }
   }
   const cancelId = active ?? (pending !== 'reading' ? pending : undefined)
-  const warning = view?.error ? reasons[view.error] ?? reasons.handoff_unavailable : notice
+  const warning = view?.error ? uiText(reasons[view.error] ?? reasons.handoff_unavailable) : uiText(notice)
 
-  return <dialog className="hbs-handoff" aria-label="交接与压缩" ref={dialog} onKeyDown={event => event.stopPropagation()}>
+  return <dialog className="hbs-handoff" aria-label={uiText('交接与压缩')} ref={dialog} onKeyDown={event => event.stopPropagation()}>
     <header>
-      <div><strong>交接与压缩</strong><small>{title ?? sessionId}</small></div>
-      <button type="button" aria-label="关闭交接" onClick={dismiss}><X size={16} /></button>
+      <div><strong>{uiText('交接与压缩')}</strong><small>{title ?? sessionId}</small></div>
+      <button type="button" aria-label={uiText('关闭交接')} onClick={dismiss}><X size={16} /></button>
     </header>
     <section>
       {plan && <>
         <div className="hbs-handoff-scope">
-          <b>本会话 · 第 {plan.sourceStart + 1}–{plan.sourceMessageCount} 条</b>
+          <b>{uiText('本会话 · 第 {{start}}–{{end}} 条', { start: plan.sourceStart + 1, end: plan.sourceMessageCount })}</b>
           <span>{plan.model}</span>
         </div>
-        <small>{plan.waiting ? '将在当前回合结束后复核范围。' : plan.reusable ? '可复用本机结果，无需再次归纳。'
-          : (plan.previousCheckpoint ? '前次摘要与新增记录' : '原始会话') + ' · 正文约 ' + plan.estimate.toLocaleString() + ' Token，可能分批。'}
+        <small>{plan.waiting ? uiText('将在当前回合结束后复核范围。') : plan.reusable ? uiText('可复用本机结果，无需再次归纳。')
+          : uiText('{{source}} · 正文约 {{estimate}} Token，可能分批。', { source: plan.previousCheckpoint ? uiText('前次摘要与新增记录') : uiText('原始会话'), estimate: plan.estimate.toLocaleString() })}
           {' '}{plan.instruction}</small>
-        <input aria-label="交接重点" placeholder="希望重点保留的内容（可选）" value={focus} disabled={busy || !!editing} onChange={event => setFocus(event.currentTarget.value)} />
+        <input aria-label={uiText('交接重点')} placeholder={uiText('希望重点保留的内容（可选）')} value={focus} disabled={busy || !!editing} onChange={event => setFocus(event.currentTarget.value)} />
       </>}
       <div className="hbs-handoff-actions">
         {(changed || !plan || active && !pending) && <button type="button" disabled={!!editing || !!pending}
-          onClick={() => void submit({ type: 'inspect', sessionId, focus })}>{changed ? '更新预估' : '刷新'}</button>}
-        {cancelId && <button type="button" onClick={() => void submit({ type: 'cancel', sessionId, operationId: cancelId })}>取消操作</button>}
+          onClick={() => void submit({ type: 'inspect', sessionId, focus })}>{changed ? uiText('更新预估') : uiText('刷新')}</button>}
+        {cancelId && <button type="button" onClick={() => void submit({ type: 'cancel', sessionId, operationId: cancelId })}>{uiText('取消操作')}</button>}
         {plan && !changed && !busy && !editing && <>
-          <button type="button" onClick={() => generate('record')}>仅整理交接</button>
+          <button type="button" onClick={() => generate('record')}>{uiText('仅整理交接')}</button>
           {(plan.goalId || plan.interrupted) && <button type="button" onClick={() => generate('continue')}>
-            {plan.interrupted ? '保存、压缩并续接中断回合' : '保存、压缩并继续原目标'}
+            {plan.interrupted ? uiText('保存、压缩并续接中断回合') : uiText('保存、压缩并继续原目标')}
           </button>}
-          <button type="button" className="primary" onClick={() => generate('compact')}>保存交接并压缩</button>
+          <button type="button" className="primary" onClick={() => generate('compact')}>{uiText('保存交接并压缩')}</button>
         </>}
       </div>
-      {(warning || busy || !view) && <p role="status">{warning || (busy && pending !== 'reading' ? plan?.waiting ? '等待当前回合结束…' : '正在整理并核验…' : '正在读取…')}</p>}
+      {(warning || busy || !view) && <p role="status">{warning || (busy && pending !== 'reading' ? plan?.waiting ? uiText('等待当前回合结束…') : uiText('正在整理并核验…') : uiText('正在读取…'))}</p>}
       {entry && <article>
         <div className="hbs-handoff-actions">
-          <ThemedSelect aria-label="交接历史" value={entry.operationId} disabled={!!editing || !!pending}
+          <ThemedSelect aria-label={uiText('交接历史')} value={entry.operationId} disabled={!!editing || !!pending}
             onChange={event => { setSelected(event.currentTarget.value); setVersion(undefined); setNotice('') }}>
-            {view?.entries.map(item => <option key={item.operationId} value={item.operationId}>{label(item)}</option>)}
+            {view?.entries.map(item => <option key={item.operationId} value={item.operationId}>{new Date(item.createdAt).toLocaleString() + ' · ' + uiText(states[item.state])}</option>)}
           </ThemedSelect>
-          {record && entry.versions.length > 1 && <ThemedSelect aria-label="交接版本" value={record.version} disabled={!!editing}
+          {record && entry.versions.length > 1 && <ThemedSelect aria-label={uiText('交接版本')} value={record.version} disabled={!!editing}
             onChange={event => setVersion(Number(event.currentTarget.value))}>
-            {entry.versions.map(item => <option key={item.version} value={item.version}>版本 {item.version}</option>)}
+            {entry.versions.map(item => <option key={item.version} value={item.version}>{uiText('版本 {{version}}', { version: item.version })}</option>)}
           </ThemedSelect>}
         </div>
-        {entry.reason && <p role="status">{reasons[entry.reason] ?? '未完成，请检查会话状态和模型配置。'}</p>}
+        {entry.reason && <p role="status">{uiText(reasons[entry.reason] ?? '未完成，请检查会话状态和模型配置。')}</p>}
         <HandoffReceipt key={entry.operationId} entry={entry} version={record?.version} />
         {record && (editing ? <>
-          <textarea aria-label="修订交接" value={editing.text} onChange={event => setEditing({ ...editing, text: event.currentTarget.value })} />
+          <textarea aria-label={uiText('修订交接')} value={editing.text} onChange={event => setEditing({ ...editing, text: event.currentTarget.value })} />
           <div className="hbs-handoff-actions">
-            {discard && <small>有未保存修改</small>}
-            <button type="button" disabled={busy} onClick={() => { setEditing(undefined); setDiscard(false) }}>放弃修改</button>
+            {discard && <small>{uiText('有未保存修改')}</small>}
+            <button type="button" disabled={busy} onClick={() => { setEditing(undefined); setDiscard(false) }}>{uiText('放弃修改')}</button>
             <button type="button" className="primary" disabled={busy || !editing.text.trim() || editing.text === record.text} onClick={() => {
               void submit({ type: 'edit', sessionId, operationId: entry.operationId, ...editing })
-            }}>保存新版本</button>
+            }}>{uiText('保存新版本')}</button>
           </div>
         </> : <>
           <div className="hbs-handoff-text">{record.text}</div>
           <div className="hbs-handoff-actions">
-            <button type="button" disabled={busy} onClick={() => setEditing({ text: record.text, version: entry.versions[0].version })}><Pencil size={13} />修订</button>
-            <button type="button" onClick={() => void useRecord(true)}><Download size={13} />导出</button>
-            <button type="button" onClick={() => void useRecord(false)}><Copy size={13} />复制引用</button>
+            <button type="button" disabled={busy} onClick={() => setEditing({ text: record.text, version: entry.versions[0].version })}><Pencil size={13} />{uiText('修订')}</button>
+            <button type="button" onClick={() => void useRecord(true)}><Download size={13} />{uiText('导出')}</button>
+            <button type="button" onClick={() => void useRecord(false)}><Copy size={13} />{uiText('复制引用')}</button>
           </div>
         </>)}
       </article>}

@@ -47,6 +47,10 @@ export interface HbsPermissionConfirmationPrompt {
   readonly remember?: Readonly<HbsPermissionConfirmationRemember>
   /** 已解析的主题档；system 由 Main 按当前系统外观解析后下发。页面缩放由 Main 直接施加。 */
   readonly theme: ResolvedThemePreset
+  /** 当前界面语言标记，供授权窗口同步 <html lang>。 */
+  readonly locale?: string
+  /** 本地化的窗口标题，供授权窗口同步 document.title。 */
+  readonly windowTitle?: string
 }
 
 export type HbsPermissionConfirmationReadResult =

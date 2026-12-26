@@ -15,6 +15,7 @@ import { ZH_CN_PROJECT_MEMORY_MESSAGES } from './projectMemoryMessages'
 import { ZH_CN_COMPOSER_COMMAND_MESSAGES } from './composerCommandMessages'
 import { ZH_CN_UI_BACKFILL_MESSAGES } from './uiBackfillMessages'
 import { ZH_CN_MARKETPLACE_CATALOG_MESSAGES } from './marketplaceCatalogMessages'
+import { pickI18n122Messages } from './i18n122Messages'
 
 /** Partial locale catalog assembled in the original insertion order. */
 export const ZH_CN_MESSAGES: Record<string, string> = Object.assign(
@@ -34,5 +35,6 @@ export const ZH_CN_MESSAGES: Record<string, string> = Object.assign(
   ZH_CN_TOOL_MANAGEMENT_MESSAGES,
   ZH_CN_UI_BACKFILL_MESSAGES,
   ZH_CN_MARKETPLACE_CATALOG_MESSAGES,
+  pickI18n122Messages('zh-CN'),
   ZH_CN_LATE_MESSAGES,
 )

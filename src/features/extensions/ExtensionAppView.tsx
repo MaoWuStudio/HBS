@@ -43,6 +43,7 @@ import { browserPageKey, readBrowserPageTarget } from '@shared/browser/browserPr
 import { prepareBrowserContinuation } from '@/features/browser/browserTaskContinuation'
 import { useFileIconMode } from '@/features/content/fileIconPreferences'
 import { useExtensionGitPopover } from './useExtensionGitPopover'
+import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { useWorkbenchCommands, type WorkbenchCommandId } from '@/features/commands/workbenchCommands'
 import { observeExtensionUiEnvironment, readExtensionUiEnvironment } from './extensionUiEnvironment'
 import { getActiveExtensionPluginMessages } from '@shared/i18n/core'
@@ -262,6 +263,7 @@ export function ExtensionAppFrame({ document, context, popover = false, navigate
   }, [])
   useGlobalDragReset(fileLeaseDropActive, clearFileLeaseDropTarget)
   const gitPopup = useExtensionGitPopover(document, () => frame.current ? generation.current : null)
+  const uiText = usePrototypeText()
   const gitPopupRef = useRef(gitPopup)
   gitPopupRef.current = gitPopup
   const fileIconMode = useFileIconMode()
@@ -1104,7 +1106,7 @@ export function ExtensionAppFrame({ document, context, popover = false, navigate
           fontWeight: 500,
         }}
       >
-        松开插入终端路径
+        {uiText('松开插入终端路径')}
       </div>
     )}
     {fileLeaseDropActive && Boolean(document.capabilities?.fileLeasesV1) && (
@@ -1128,7 +1130,7 @@ export function ExtensionAppFrame({ document, context, popover = false, navigate
           event.preventDefault()
           event.stopPropagation()
           if (typeof window.workbench?.extensionsGrantDroppedFileLeases !== 'function') {
-            useWorkbenchStore.getState().addToast({ type: 'error', message: '当前宿主暂不支持受控文件租约拖放。' })
+            useWorkbenchStore.getState().addToast({ type: 'error', message: uiText('当前宿主暂不支持受控文件租约拖放。') })
             return
           }
           void window.workbench.extensionsGrantDroppedFileLeases({
@@ -1168,7 +1170,7 @@ export function ExtensionAppFrame({ document, context, popover = false, navigate
           fontWeight: 500,
         }}
       >
-        松开授权本地文件给当前扩展
+        {uiText('松开授权本地文件给当前扩展')}
       </div>
     )}
     {previewSession?.kind === 'lightbox' && (
@@ -1252,7 +1254,7 @@ export function ExtensionAppFrame({ document, context, popover = false, navigate
         <div style={{ position: 'absolute', ...decisionBounds, pointerEvents: 'none' }} className="secretary-decisions">
           {crossContact && (
             <div className="secretary-decisions__source" data-cross-contact-session={crossContact.contactSessionId}>
-              <span>来自：{crossContact.contactName}</span>
+              <span>{uiText('来自：{{name}}', { name: crossContact.contactName })}</span>
               <button
                 type="button"
                 onClick={() => {
@@ -1269,7 +1271,7 @@ export function ExtensionAppFrame({ document, context, popover = false, navigate
                   )
                 }}
               >
-                跳转查看对话
+                {uiText('跳转查看对话')}
               </button>
             </div>
           )}

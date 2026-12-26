@@ -30,6 +30,7 @@ import {
   type TranslationKey,
   type TranslationParams,
 } from '@shared/i18n/core'
+import { translateSourceText } from '@shared/i18n/sourceText'
 
 interface I18nContextValue {
   locale: AppLocale
@@ -42,6 +43,21 @@ interface I18nContextValue {
 }
 
 const FALLBACK_LOCALE: AppLocale = 'zh-CN'
+let activeRuntimeLocale: RuntimeLocale = FALLBACK_LOCALE
+
+export function getActiveRuntimeLocale(): RuntimeLocale {
+  if (typeof document !== 'undefined' && document.documentElement?.lang) {
+    return activeRuntimeLocale === FALLBACK_LOCALE
+      ? detectAppLocale(document.documentElement.lang)
+      : activeRuntimeLocale
+  }
+  return activeRuntimeLocale
+}
+
+export function translateActiveUiText(source: string, params?: TranslationParams): string {
+  const locale = getActiveRuntimeLocale()
+  return translateSourceText(source, createTranslator(locale), params, locale)
+}
 
 const FALLBACK_I18N_CONTEXT: I18nContextValue = {
   locale: FALLBACK_LOCALE,
@@ -209,11 +225,12 @@ export function I18nProvider({ children }: PropsWithChildren) {
   const languageTag = activeExtPack ? activeExtPack.packId : locale
 
   useLayoutEffect(() => {
+    activeRuntimeLocale = runtimeLocale
     setActiveExtensionLocalePreference(activeExtPack ? activeExtPack.preference : null)
     if (typeof document !== 'undefined') {
       document.documentElement.lang = languageTag
     }
-  }, [activeExtPack, languageTag])
+  }, [activeExtPack, languageTag, runtimeLocale])
 
   useEffect(() => {
     if (!isLocaleMessagesLoaded(locale)) {
