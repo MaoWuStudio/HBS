@@ -174,10 +174,19 @@ export async function projectHbsHarnessMediaRead(input: Readonly<{
     let mediaType = detectPreviewMimeTypeFromSignature(header.subarray(0, bytesRead))
       ?? (input.mimeType && input.mimeType !== 'application/octet-stream' ? input.mimeType : inferPreviewMimeTypeFromPath(name))
     if (!/^(?:audio|video)\//u.test(mediaType)) throw new TypeError('media_read accepts audio or video only.')
-    // Local decoding is required by the OpenAI callback. Google reads the
-    // original natively, so unavailable probing leaves duration/tracks unknown.
+    // Metadata requests can still identify the verified original without a decoder.
+    // Only tolerate a missing executable here, never a missing source file.
+    let missingProbe = false
     const probe = await probeMediaReadSource(original.absolutePath, signal).catch((error: unknown) => {
       signal.throwIfAborted()
+      if (args.metadata_only && typeof error === 'object' && error !== null
+        && 'code' in error && error.code === 'ENOENT'
+        && 'syscall' in error && error.syscall === 'spawn ffprobe'
+        && 'path' in error && error.path === 'ffprobe') {
+        missingProbe = true
+        return undefined
+      }
+      // Google can read the whole original natively. OpenAI and reviews need local decoding.
       if (route !== 'google' || question) throw error
       return undefined
     })
@@ -224,7 +233,8 @@ export async function projectHbsHarnessMediaRead(input: Readonly<{
     }
     const receipt = {
       path, name, category, mediaType, sourceVersion: storedFile.sha256, byteLength: storedFile.byteLength,
-      ...(slice ? { slice } : {}), ...(part?.detail ? { detail } : {}), ...(review && { review }),
+      ...(slice && !missingProbe ? { slice } : {}), ...(part?.detail ? { detail } : {}), ...(review && { review }),
+      ...(missingProbe ? { probeUnavailable: 'ffprobe not found. Duration, tracks and selected offsets could not be verified.' } : {}),
       ...(probe ? { durationSec: probe.duration, hasAudio: probe.hasAudio, hasVideo: Boolean(probe.video) } : {}),
       transfer: args.metadata_only ? 'metadata_only' : review ? 'selected_clip_for_review' : route === 'google' ? 'whole_original_for_native_analysis'
         : category === 'audio' || slice?.video?.contentLayers?.every(layer => layer === 'audio')

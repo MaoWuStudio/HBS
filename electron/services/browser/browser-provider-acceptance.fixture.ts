@@ -279,7 +279,8 @@ export async function runBrowserProviderAcceptance(browser: BrowserWorkbenchServ
         const unavailable = await presentationTool.execute({ sessionId, turnId, modelTurn: 19, callId: 'placeholder_presentation', arguments: { target: { engine: 'embedded', tabId: 'pending' }, presentation: 'reveal', follow: true }, signal })
         const unavailableText = unavailable.content.find(part => part.type === 'text')
         assert.ok(unavailableText && unavailableText.type === 'text')
-        const unavailableReceipt = JSON.parse(unavailableText.text).data.data
+        const unavailableReceipt = JSON.parse(unavailableText.text).data
+        assert.ok(unavailableReceipt, unavailableText.text)
         assert.equal(unavailableReceipt.reason, 'target_unavailable')
         assert.equal(unavailableReceipt.effectivePresentation, 'silent')
         assert.equal(unavailableReceipt.follow, false)

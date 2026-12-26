@@ -46,6 +46,7 @@ import {
   notebookImageFixture,
   notebookNumberFixtureBytes,
 } from '../../workspace/files/test-support/notebook-fixture'
+import * as mediaReadSource from '../../workspace/media/media-read-source'
 import {
   createHbsHarnessProgrammaticToolBinding,
   createHbsHarnessWorkspaceRuntimeToolBinding,
@@ -709,6 +710,47 @@ describe('HBS Harness Core workspace media, notebook, image, and artifact tools'
       const result = await media.execute(harness.toolExecutionContext({ path: 'clip.wav' }))
       expect(result.status).toBe('cancelled')
       expect(fs.readdirSync(path.join(ownedStorage.root, 'chat-original-files'))).toEqual([])
+    })
+
+    it('reports basic metadata only for a missing ffprobe executable and never bypasses a required decode', async () => {
+      ownedStorage.root = path.join(harness.workspaceRoot, 'media-metadata')
+      const wav = Buffer.concat([
+        Buffer.from('52494646247d000057415645666d74201000000001000100803e0000007d00000200100064617461007d0000', 'hex'),
+        Buffer.alloc(32_000),
+      ])
+      fs.writeFileSync(path.join(harness.workspaceRoot, 'clip.wav'), wav)
+      const { binding } = harness.createBinding(['media_read'], undefined, { providerMediaReadRoute: 'openai' })
+      const media = await harness.resolveTool(binding, 'media_read')
+      const probe = vi.spyOn(mediaReadSource, 'probeMediaReadSource')
+      const missing = Object.assign(new Error('spawn ffprobe ENOENT'), {
+        code: 'ENOENT', syscall: 'spawn ffprobe', path: 'ffprobe',
+      })
+      let nextCall = 0
+      const read = (metadataOnly: boolean) => media.execute(harness.toolExecutionContext({
+        path: 'clip.wav', start_sec: 0.25, end_sec: 0.75, tracks: ['audio'], metadata_only: metadataOnly,
+      }, { callId: `metadata-${++nextCall}` }))
+      try {
+        probe.mockRejectedValue(missing)
+        const metadata = await read(true)
+        expect(metadata.status).toBe('completed')
+        expect(metadata.content).toHaveLength(1)
+        const part = metadata.content[0]
+        if (part?.type !== 'text') throw new Error('Expected a text-only metadata receipt')
+        const receipt: unknown = JSON.parse(part.text)
+        expect(receipt).toMatchObject({
+          transfer: 'metadata_only', name: 'clip.wav', category: 'audio', byteLength: wav.length,
+          sourceVersion: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u),
+          probeUnavailable: expect.stringContaining('ffprobe'),
+        })
+        for (const field of ['durationSec', 'hasAudio', 'hasVideo', 'slice']) expect(receipt).not.toHaveProperty(field)
+        expect((await read(false)).status).toBe('failed')
+        probe.mockRejectedValueOnce(Object.assign(new Error('source missing'), { code: 'ENOENT', syscall: 'open', path: 'clip.wav' }))
+        expect((await read(true)).status).toBe('failed')
+        probe.mockRejectedValueOnce(Object.assign(new Error('access denied'), { code: 'EACCES', syscall: 'spawn ffprobe', path: 'ffprobe' }))
+        expect((await read(true)).status).toBe('failed')
+      } finally {
+        probe.mockRestore()
+      }
     })
 
     it.skipIf(['ffmpeg', 'ffprobe'].some(cmd => spawnSync(cmd, ['-version'], { windowsHide: true }).status !== 0))(
