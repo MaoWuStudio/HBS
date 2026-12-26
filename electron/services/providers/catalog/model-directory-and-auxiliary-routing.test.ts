@@ -18,7 +18,7 @@ import { resolveDirectModelProtocol } from '@shared/providers/directModelProtoco
 import { decideModel, parseModelPolicy } from '@shared/providers/modelDirectory'
 import { type ProviderCatalogModel } from '@shared/providers/providerModelCatalog'
 import type { ProviderConfig } from '../../ai/types'
-import { resolveApiProviderConfig } from '../../chat/providers/api-provider-config'
+import { resolveApiProviderConfig } from '../../routing/api-provider-config'
 import type { ApiProviderConfig, AppConfig } from '../../config/config-store'
 import { preserveCapabilityRows, storedAuxiliarySettings } from '../../config/stored-capability-routes'
 import { guardAuxiliaryProvider } from '../auxiliary-admission'

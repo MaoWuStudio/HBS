@@ -51,7 +51,7 @@ vi.mock('../../providers/testing/provider-vcr-harness', () => ({
 
 import { getCapabilityBroker } from '../../ai/capability-broker'
 import { completeProviderOwnedGuardianSampling } from '../../chat/permissions/provider-owned-guardian-completion'
-import { issueHbsApprovalReviewerFinalOutputSchema } from '../../ai/provider-final-output-schema'
+import { issueHbsApprovalReviewerFinalOutputSchema } from '../../providers/protocol/provider-final-output-schema'
 import {
   issueHbsApprovalReviewEvidenceFromMainSnapshot,
   issueHbsApprovalReviewTurnBindingFromMainSnapshot,

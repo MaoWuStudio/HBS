@@ -163,8 +163,8 @@ vi.mock('../../tools/mcp/mcp-remote-json-rpc-client', async (importOriginal) => 
       ? { fetchPort: (url, init) => fetch(harness.mcpEndpoints[new URL(String(url)).hostname] ?? harness.mcpEndpoint, init) } : {}) }) }
 })
 
-vi.mock('../providers/api-provider-config', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../providers/api-provider-config')>(),
+vi.mock('../../routing/api-provider-config', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../routing/api-provider-config')>(),
   resolveApiProviderConfig: vi.fn(() => ({
     provider: 'deepseek',
     apiKey: 'test-key',
@@ -175,8 +175,8 @@ vi.mock('../providers/api-provider-config', async (importOriginal) => ({
   })),
 }))
 
-vi.mock('../../harness/chat/durable-hbs-harness-core-runtime', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../../harness/chat/durable-hbs-harness-core-runtime')>()
+vi.mock('../../harness/sessions/durable-harness-runtime', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../harness/sessions/durable-harness-runtime')>()
   return {
     ...original,
     bindDurableHbsHarnessCoreRuntime: (input: Parameters<typeof original.bindDurableHbsHarnessCoreRuntime>[0]) =>
@@ -188,10 +188,10 @@ vi.mock('../../harness/chat/durable-hbs-harness-core-runtime', async (importOrig
 })
 
 vi.mock(
-  '../../harness/chat/hbs-harness-workspace-runtime-tools',
+  '../../harness/tool-bindings/workspace-runtime-tools',
   async (importOriginal) => {
     const original = await importOriginal<
-      typeof import('../../harness/chat/hbs-harness-workspace-runtime-tools')
+      typeof import('../../harness/tool-bindings/workspace-runtime-tools')
     >()
     return {
       ...original,
@@ -1418,7 +1418,7 @@ describe('Core reviewer deferred tool admission', () => {
         'run_tool_script',
       ])
       expect(request?.tools.find((tool) => tool.name === 'exec_command')?.description)
-        .toContain('Host selects PowerShell 7+ (pwsh.exe) when available')
+        .toContain('Host selects PowerShell 7+ (pwsh.exe) by default')
       expect(request?.tools.find((tool) => tool.name === 'exec_command')?.description)
         .toContain('PowerShell uses -NoProfile -Command when login is false')
     }

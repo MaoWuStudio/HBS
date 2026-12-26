@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { isJsonObject } from '@hongbaoshu/harness-core'
 import type { HbsExtensionAgentContextReport, HbsExtensionAgentContext, HbsMemorySelection } from '@hongbaoshu/frontend-api/plugin'
-import type { PrepareActivity } from '../harness/chat/conversation-activity'
+import type { PrepareActivity } from '../harness/sessions/conversation-activity'
 import { memoryFingerprint } from '../harness/memory/memory-library'
 import { getDb } from '../persistence/database/app-database'
 import { isExtensionRecord } from './extension-manifest'

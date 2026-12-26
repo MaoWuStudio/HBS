@@ -17,7 +17,7 @@ import {
   issueHbsApprovalReviewerFinalOutputSchema,
   parseHbsApprovalReviewPayload,
   type HostFinalOutputJsonSchema,
-} from '../../ai/provider-final-output-schema'
+} from '../../providers/protocol/provider-final-output-schema'
 import {
   isIssuedHbsApprovalReviewEvidence,
   revalidateHbsApprovalReviewTurnBinding,

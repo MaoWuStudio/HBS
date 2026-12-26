@@ -28,7 +28,7 @@ import { listSecretaryLifecycle, installSecretarySessionCleanup, detachMissingRo
 import { DEFAULT_SECRETARY_CONDUCT, DEFAULT_SECRETARY_DREAM_PROMPT, chiefDefaultTools, roleConfig } from './secretary-store'
 import { suppressedMessages } from './secretary-memory-history'
 import { manageSecretaryMemory, memoryRoles, roleMemory } from './secretary-memory'
-import { createHbsHarnessCoreTurnId } from '../chat/dispatch/chat-dispatch-transcript-lifecycle'
+import { createHbsHarnessCoreTurnId } from '../harness/sessions/harness-turn-id'
 import { secretaryToolGrant, secretaryModelToolName } from './secretary-tool-disclosure'
 import { hasInspectableRuntime } from '../gen-ui/runtime-requests'
 import {
@@ -51,7 +51,7 @@ import { secretaryFileReference, retainSecretaryAttachments, saveBytes, attachme
 import { beginSecretarySpeech, secretaryHistoryChanged, secretaryMediaChanged, STORED_CALL_ID_SQL, HIDDEN_DELEGATION_SQL } from './secretary-im'
 import type { HbsAssistantApprovalMode, HbsAssistantPendingDecision, HbsAssistantThread } from '@hongbaoshu/frontend-api/plugin'
 import { assistantAttachments, assistantBusy, secretaryActivity, readSecretaryHistory, resolveSecretaryUiArtifact, searchSecretaryHistory, secretaryHistorySessions } from './secretary-im'
-import { currentChatTurnControlService } from '../harness/chat/chat-turn-control-service'
+import { currentChatTurnControlService } from '../harness/sessions/chat-turn-control-service'
 import type { HbsAssistantHubRoutine, HbsAssistantHubSnapshot, HbsAssistantRoutineRun } from '@hongbaoshu/frontend-api/plugin'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'

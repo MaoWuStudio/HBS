@@ -13,7 +13,7 @@ import type { RuntimeCapabilityExecutionRequest, RuntimeCapabilityExecutionResul
 import type { RuntimeCapabilityEntry } from '@shared/runtime/runtimeCapability'
 import type { RuntimeRecoveryPolicy } from '@shared/runtime/recoveryPolicy'
 import type { ReasoningRuntimeConfigPayload } from '@shared/runtime/reasoningRuntime'
-import type { HostProviderNativeToolPolicy } from './provider-native-tool-policy'
+import type { HostProviderNativeToolPolicy } from '../providers/protocol/provider-native-tool-policy'
 import type { ClarificationRequest, ClarificationResult } from '@shared/tools/clarification'
 import type { ToolSurfaceRoutingTrace } from '@shared/tools/toolSurfaceRoutingSnapshot'
 import type { ProviderMessageMetadata } from '@shared/providers/messageMetadata'
@@ -44,7 +44,7 @@ import type {
 import type { ExternalAgentRuntimeConfig } from '@shared/providers/externalAgentRuntimeConfig'
 import type { ContextWindowCapability } from '@shared/providers/modelCapabilities'
 import type { HbsTurnPermissionState } from '../tools/permissions/turn-permission-state'
-import type { ExternalAgentMainWorkspaceBinding } from './external-agent-workspace-binding'
+import type { ExternalAgentMainWorkspaceBinding } from '../providers/cli/external-agent-workspace-binding'
 import type {
   RuntimePromptImage,
   RuntimePromptImageMediaType,

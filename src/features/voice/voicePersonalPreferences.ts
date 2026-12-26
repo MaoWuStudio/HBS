@@ -17,6 +17,8 @@ import {
 } from '@shared/contracts/modalityRouting'
 
 export interface VoicePersonalPreferencesSnapshot {
+  readonly liveCallModels?: VoiceSettingsSnapshotDto['liveCallModels']
+  readonly liveRoute?: Pick<NonNullable<VoiceSettingsSnapshotDto['live']>, 'channelId' | 'videoModel'>
   readonly automaticAvailability?: VoiceSettingsSnapshotDto['automaticAvailability']
   readonly automaticByChannel?: VoiceSettingsSnapshotDto['automaticByChannel']
   readonly speechExecution?: string
@@ -69,6 +71,8 @@ function snapshotsEqual(
     || a.recordVideo !== b.recordVideo
     || a.videoSharePolicy !== b.videoSharePolicy
     || a.speechExecution !== b.speechExecution || a.liveExecution !== b.liveExecution
+    || a.liveRoute?.channelId !== b.liveRoute?.channelId || a.liveRoute?.videoModel !== b.liveRoute?.videoModel
+    || JSON.stringify(a.liveCallModels) !== JSON.stringify(b.liveCallModels)
     || a.automaticAvailability?.stt !== b.automaticAvailability?.stt
     || a.automaticAvailability?.tts !== b.automaticAvailability?.tts
     || a.automaticAvailability?.live !== b.automaticAvailability?.live
@@ -96,6 +100,8 @@ export function publishVoicePersonalPreferences(
     automaticByChannel: isSnapshotDto ? voice.automaticByChannel : voice.automaticByChannel ?? currentSnapshot.automaticByChannel,
     speechExecution: stt?.execution ?? currentSnapshot.speechExecution,
     liveExecution: 'live' in voice ? voice.live?.execution : currentSnapshot.liveExecution,
+    liveRoute: 'live' in voice ? { channelId: voice.live?.channelId, videoModel: voice.live?.videoModel } : currentSnapshot.liveRoute,
+    liveCallModels: isSnapshotDto ? voice.liveCallModels : voice.liveCallModels ?? currentSnapshot.liveCallModels,
     microphoneDeviceId: voice.microphoneDeviceId !== undefined
       ? normalizeVoiceMicrophoneDeviceId(voice.microphoneDeviceId, DEFAULT_VOICE_MICROPHONE_DEVICE_ID)
       : currentSnapshot.microphoneDeviceId,

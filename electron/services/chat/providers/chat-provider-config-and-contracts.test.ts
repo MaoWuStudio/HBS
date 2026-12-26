@@ -59,7 +59,7 @@ vi.mock('../../providers/auth/xai-oauth-fetch', () => ({
   XAI_OAUTH_SDK_DUMMY_KEY: 'oauth-dummy-key',
 }))
 
-import { projectHbsHarnessReasoningOptions } from '../../harness/chat/hbs-harness-reasoning'
+import { projectHbsHarnessReasoningOptions } from '../../harness/model-adapters/harness-reasoning'
 import { AnthropicMessagesProvider } from '../../providers/anthropic/anthropic-messages'
 import { createAnthropicHarnessModelRequest } from '../../providers/anthropic/harness-request'
 import { createOpenAICompatibleHarnessModelRequest } from '../../providers/openai-compatible/harness-request'
@@ -69,9 +69,9 @@ import { createOpenAICodexHarnessModel } from '../../providers/openai-codex/open
 import { connectLoopbackResponsesSocket } from '../../providers/openai-responses/test-support/loopback-responses-socket'
 import { prepareHarnessCoreChatDispatchContext } from '../dispatch/chat-dispatch-harness-core-context-preparation'
 import type { DispatchChatParams } from '../dispatch/chat-dispatch-support'
-import { resolveApiProviderConfig, resolveApprovalReviewerProvider } from './api-provider-config'
+import { resolveApiProviderConfig, resolveApprovalReviewerProvider } from '../../routing/api-provider-config'
 import { bindMainChatSpeedTier } from './main-chat-speed-tier'
-import { bindMainOwnedReasoningRuntime, projectMainReasoningRuntimeConfig } from './main-reasoning-runtime-config'
+import { bindMainOwnedReasoningRuntime, projectMainReasoningRuntimeConfig } from '../../routing/main-reasoning-runtime-config'
 
 function credentials(overrides: Partial<ProviderOAuthCredentials> = {}): ProviderOAuthCredentials {
   return {

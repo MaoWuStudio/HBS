@@ -8,7 +8,7 @@ import { isAuthorizedDelegatedAgentMessageMetadata, resolveAgentTaskWork, type A
 
 import type { DirectModelExecutionRoute } from '@shared/providers/executionRoute'
 import type { ProviderConfig } from '../../ai/types'
-import { resolveMainProviderDynamicCredentialOwner } from '../../ai/provider-credential-owner'
+import { resolveMainProviderDynamicCredentialOwner } from '../../providers/auth/provider-credential-owner'
 import { APPROVAL_REVIEW_RECENT_ENTRIES } from './approval-review-evidence-projection'
 import { getApprovalReviewMessageRows, getMessagesByIds } from '../../persistence/database/app-database'
 import {

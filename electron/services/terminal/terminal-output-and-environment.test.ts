@@ -40,8 +40,8 @@ vi.mock('./terminal-command-shell', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./terminal-command-shell')>()
   return {
     ...actual,
-    resolveTerminalCommandShell: (...args: Parameters<typeof actual.resolveTerminalCommandShell>) => (
-      envMocks.interceptModelContext ? envMocks.selectedShell(...args) : actual.resolveTerminalCommandShell(...args)
+    resolveTerminalShellById: (...args: Parameters<typeof actual.resolveTerminalShellById>) => (
+      envMocks.interceptModelContext ? envMocks.selectedShell(...args) : actual.resolveTerminalShellById(...args)
     ),
   }
 })
@@ -449,6 +449,16 @@ describe('terminal output snapshot capture and paging', () => {
 })
 
 describe('terminal shell catalog and history markers', () => {
+  it('keeps Windows PowerShell selectable without choosing it automatically when pwsh is absent', async () => {
+    const catalog = new TerminalShellCatalog({
+      platform: 'win32',
+      resolve: async id => id === 'powershell' || id === 'cmd' ? { executablePath: id + '.exe', argv: [] } : undefined,
+      version: async () => '5.1',
+    })
+    expect((await catalog.resolve()).id).toBe('cmd')
+    expect((await catalog.resolve('powershell')).id).toBe('powershell')
+  })
+
   it('uses detected shells and real versions, retaining a usable shell when its version probe fails', async () => {
     const resolve = vi.fn(async (id: string) => {
       if (id === 'bash') throw new Error('terminal_shell_not_found: bash')
@@ -555,6 +565,21 @@ describe('terminal shell catalog and history markers', () => {
         bundledPowerShellCandidates: [path.join(bundledDir, 'pwsh.exe')],
       })
       expect(fromBundled?.executablePath).toBe(await realpath(path.join(bundledDir, 'pwsh.exe')))
+      const legacy = path.join(quotedCustom, 'powershell.exe')
+      await writeFile(legacy, 'MZ')
+      const options = {
+        env: { PATH: quotedCustom },
+        bundledPowerShellCandidates: [path.join(bundledDir, 'pwsh.exe')],
+      }
+      const selected = { ...options, preferredShellId: () => 'powershell' }
+      for (const language of ['powershell', 'PS1']) {
+        expect(await resolveTerminalCommandShell(language, options)).toEqual(fromBundled)
+        expect((await resolveTerminalCommandShell(language, selected))?.executablePath).toBe(await realpath(legacy))
+      }
+      expect(await resolveTerminalCommandShell('pwsh', selected)).toEqual(fromBundled)
+      await expect(resolveTerminalCommandShell('ps1', {
+        env: { PATH: quotedCustom }, bundledPowerShellCandidates: [], queryRegistryAppPath: async () => undefined,
+      })).resolves.toMatchObject({ executablePath: await realpath(path.join(quotedCustom, 'pwsh.exe')) })
 
       const hostWindowsAppsPwsh = process.env.LOCALAPPDATA
         ? path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps', 'pwsh.exe')

@@ -144,6 +144,8 @@ function formatToolActionSurfaceSummary(input: {
       'The tool catalog exposes admitted tools through existing Host owners; discovery grants no new authority.',
     ] : []),
     'Use Host config APIs or callable native edit/write for application/config changes; never mutate application settings via shell commands.',
+    'Prefer the admitted tool that owns the requested operation. A shell install does not register an app resource. Reuse a running task and check its final state before retrying.',
+    'Report completion only for outcomes supported by receipts. Check requested identity, actual execution and any requested delivery separately. State remaining gaps when a step fails or is unverified.',
     ...(hasSubagentDispatchTool ? [
       input.coordinator
         ? '当前角色是 coordinator。对适合独立开展的工作，直接用 dispatch_agent_task 派发子任务。'
@@ -171,7 +173,7 @@ function formatToolActionSurfaceSummary(input: {
         '用户要求亲自操作、测试终端联动，或步骤需要用户在终端中输入或确认时，主动给出简短下一步，说明操作、预期结果和回传方式。其余可自行完成的工作使用本轮可调用的 Agent 工具推进。',
         `用户终端的默认 shell 是 ${input.terminalShellLanguage}。需要用户运行的命令，单独放进带 \`${input.terminalShellLanguage}\` 标签的围栏代码块；每块只写一条命令，不加 $ 或 PS> 提示符，不混入输出。界面会添加「运行」按钮；用户点击后可继续输入、中断或把输出引用回会话。`,
         (process.platform === 'win32'
-          ? '代码块标签决定解释器。powershell 使用 Windows PowerShell 5.1，pwsh 使用 PowerShell 7，bash 会查找 bash。'
+          ? '代码块标签决定解释器。powershell 和 ps1 默认使用随包 PowerShell 7，用户明确选择 Windows PowerShell 时使用 5.1。pwsh 始终使用 PowerShell 7，bash 会查找 bash。'
           : '代码块标签决定解释器。按实际 shell 编写命令，使用 POSIX 路径并保留文件名大小写。')
           + '模型的 exec_command 命令进入任务面，不进入用户终端。用户要亲自运行或测试终端联动时直接给运行块，以用户操作后的终端回传验证，不用自己的命令工具试跑或代替用户终端。',
         '程序正在等待输入时，指导用户在该次执行的「继续输入」或对应终端中输入；后续输入写为普通文字或行内代码，不另包成新的 shell 运行块。',

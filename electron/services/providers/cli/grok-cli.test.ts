@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createReasoningRuntimeConfig } from '@shared/runtime/reasoningRuntime'
 import type { AIProvider, ChatChunk, ChatParams } from '../../ai/types'
-import { resolveExternalAgentMainWorkspaceBinding } from '../../ai/external-agent-workspace-binding'
+import { resolveExternalAgentMainWorkspaceBinding } from './external-agent-workspace-binding'
 
 const spawnMock = vi.hoisted(() => vi.fn())
 

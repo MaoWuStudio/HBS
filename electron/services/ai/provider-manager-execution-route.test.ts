@@ -10,12 +10,12 @@ vi.mock('../tools/permissions/session-security-instance', async () => (
 ).sessionSecurityInstanceModuleStub)
 
 import { resolveExecutionRoute } from '@shared/providers/executionRoute'
-import { issueApprovalReviewerProviderTransportPolicy } from './approval-reviewer-provider-transport-policy'
-import { resolveExternalAgentMainWorkspaceBinding } from './external-agent-workspace-binding'
+import { issueApprovalReviewerProviderTransportPolicy } from '../providers/protocol/approval-reviewer-provider-transport-policy'
+import { resolveExternalAgentMainWorkspaceBinding } from '../providers/cli/external-agent-workspace-binding'
 import {
   isIssuedHbsApprovalReviewerFinalOutputSchema,
   issueHbsApprovalReviewerFinalOutputSchema,
-} from './provider-final-output-schema'
+} from '../providers/protocol/provider-final-output-schema'
 import { ProviderManager } from './provider-manager'
 import { createOpenAICompatibleProviderCredentialKeyId } from './provider-manager-routing'
 import {
@@ -23,7 +23,7 @@ import {
   issueContextCompactionProviderNativeToolPolicy,
   issueSelectionAiProviderNativeToolPolicy,
   resolveHostPromptCacheKeySessionId,
-} from './provider-native-tool-policy'
+} from '../providers/protocol/provider-native-tool-policy'
 import { bindChatParamsToExecutionRoute } from './routed-chat-params'
 import { dispatchSyntheticProviderForTest } from './test-support/provider-manager-synthetic-dispatch'
 import type { AIProvider, ChatParams, ProviderConfig } from './types'

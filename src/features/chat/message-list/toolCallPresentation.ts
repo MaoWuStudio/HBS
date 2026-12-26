@@ -245,13 +245,25 @@ export function unwrapCatalogInvocationCall(call: ToolCallType): ToolCallType | 
     return null
   }
   const hasExplicitArgs = Boolean(call.arguments && Object.keys(call.arguments).length > 0)
+  const prefix = call.status === 'pending' ? call.argumentsJson?.slice(0, STREAMING_TOOL_ARG_SCAN_LIMIT) : undefined
+  const objectStart = prefix?.match(/"arguments"\s*:\s*(?=\{)/u)
+  // Never take the nested tool's "name" field for the catalog target while streaming.
   const streamingArgs = call.status === 'pending' && !hasExplicitArgs
-    ? readStreamingToolArguments(call)
+    ? objectStart ? extractStreamingToolArguments(prefix?.slice(0, objectStart.index)) : readStreamingToolArguments(call)
     : undefined
   const args = hasExplicitArgs ? call.arguments! : (streamingArgs ?? {})
   const targetName = readToolArgString(args, ['name'])
   if (!targetName || targetName === 'access_tool_catalog' || resolveBuiltinToolLogicalName(targetName) === 'access_tool_catalog') {
     return null
+  }
+  const direct = args.arguments
+  if (direct !== undefined) {
+    if (!isRecord(direct) || args.arguments_json !== undefined) return null
+    return { ...call, name: targetName, arguments: direct, argumentsJson: JSON.stringify(direct) }
+  }
+  if (prefix && objectStart && args.arguments_json === undefined) {
+    const nested = prefix.slice(objectStart.index! + objectStart[0].length)
+    return { ...call, name: targetName, arguments: extractStreamingToolArguments(nested) ?? {}, argumentsJson: nested }
   }
   const rawArgsJson = typeof args.arguments_json === 'string' ? args.arguments_json : undefined
   const hasStreamingInvoke = rawArgsJson === undefined

@@ -290,6 +290,9 @@ export interface HarnessToolExecutionContext {
   readonly parentCallId?: string
   readonly arguments: JsonObject
   readonly signal: AbortSignal
+  /** For parallel-safe readers only. Release the shared execution gate once
+   * remaining work uses only a private snapshot. Does not settle the call. */
+  readonly releaseReadLock?: () => void
   /** Host orchestration only. Child calls retain this turn's schema, budget and execution owner. */
   readonly invokeTool?: (call: Readonly<HarnessToolCall>, signal?: AbortSignal) => Promise<Readonly<HarnessToolResult>>
   /** Same-session retained results; callers must project metadata before disclosure. */
@@ -305,6 +308,9 @@ export interface HarnessTool extends HarnessToolDefinition {
   /** Defaults to direct. Programmatic tools stay active for Host orchestration
    * but are omitted from model definitions and cannot be called directly by the model. */
   readonly modelVisibility?: 'direct' | 'programmatic'
+  /** By default any native async call can overlap the next sample. In named
+   * mode the Host waits for calls without a task_handle, preserving wire IDs. */
+  readonly asyncSampling?: 'named'
   /** A Host-owned full JSON Schema validator replaces Core's restricted subset. */
   readonly schemaValidation?: 'host'
   readonly concurrency?: 'serial' | 'parallel_safe'
@@ -431,7 +437,13 @@ export type HarnessModelFailure = Readonly<{
 }>
 
 export type HarnessModelEvent =
-  | Readonly<{ type: 'steering'; inputs: readonly HarnessSteeringInput[]; status: 'accepted' | 'applied' | 'failed' | 'unknown'; message?: string }>
+  | Readonly<{
+      type: 'steering'
+      inputs: readonly HarnessSteeringInput[]
+      /** Deferred inputs were already accepted. Boundary inputs were never sent. Both remain owned by Core. */
+      status: 'accepted' | 'applied' | 'failed' | 'unknown' | 'deferred' | 'boundary'
+      message?: string
+    }>
   | Readonly<{ type: 'provider_activity'; activity: Readonly<HarnessProviderActivity>; replaySafe?: boolean }>
   | Readonly<{
       type: 'provider_continuation'

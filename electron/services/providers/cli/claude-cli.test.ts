@@ -25,8 +25,8 @@ vi.mock('./process-utils', async (importOriginal) => ({
 }))
 
 import type { ChatChunk, ChatParams } from '../../ai/types'
-import { resolveExternalAgentMainWorkspaceBinding } from '../../ai/external-agent-workspace-binding'
-import { issueSelectionAiProviderNativeToolPolicy } from '../../ai/provider-native-tool-policy'
+import { resolveExternalAgentMainWorkspaceBinding } from './external-agent-workspace-binding'
+import { issueSelectionAiProviderNativeToolPolicy } from '../protocol/provider-native-tool-policy'
 import { subscribeSubagentCompletion, type SubagentCompletionEvent } from '../../notifications/workbench-notification-events'
 import { ClaudeCodeCliProvider } from './claude-code'
 import { ClaudeCodePersistentCliProvider } from './claude-code-persistent'

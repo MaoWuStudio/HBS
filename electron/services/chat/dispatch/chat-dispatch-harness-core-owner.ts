@@ -11,7 +11,7 @@ import type { ChatMessage } from '../../ai/types'
 import {
   isHarnessCoreHostToolDispatchEligible,
   isHarnessCoreModelOnlyDispatchEligible,
-} from '../../harness/chat/provider-manager-harness-model-adapter'
+} from '../../harness/model-adapters/harness-model-adapter'
 import type { DispatchChatParams } from './chat-dispatch-support'
 import type { HarnessSessionTranscriptOwner } from '../history/chat-session-transcript-owner-admission'
 

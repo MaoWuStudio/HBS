@@ -20,8 +20,8 @@ const bindingDependencies = vi.hoisted(() => ({
   createDeferredBinding: vi.fn(),
 }))
 
-vi.mock('../../harness/chat/hbs-harness-workspace-runtime-tools', async () => ({
-  HBS_HARNESS_WORKSPACE_RUNTIME_TOOL_NAMES: (await import('../../harness/chat/hbs-harness-workspace-runtime-tool-contract')).HBS_HARNESS_WORKSPACE_RUNTIME_TOOL_NAMES,
+vi.mock('../../harness/tool-bindings/workspace-runtime-tools', async () => ({
+  HBS_HARNESS_WORKSPACE_RUNTIME_TOOL_NAMES: (await import('../../harness/tool-bindings/workspace-runtime-tool-contract')).HBS_HARNESS_WORKSPACE_RUNTIME_TOOL_NAMES,
   createHbsHarnessWorkspaceRuntimeToolBinding: bindingDependencies.createBinding,
   createDeferredHbsHarnessWorkspaceRuntimeToolBinding: bindingDependencies.createDeferredBinding,
 }))

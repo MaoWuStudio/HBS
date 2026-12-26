@@ -540,7 +540,7 @@ describe('Office layout preview service', () => {
   it('identifies the platform renderer and invalidates previews when its profile changes', async () => {
     const windows = process.platform === 'win32'
     const profile = windows ? 'collabora-profile.xcu' : 'libreoffice-profile.xcu'
-    for (const file of ['office.py', 'office_renderer.py', profile, 'docx_validation.py', 'document_files.py']) {
+    for (const file of ['office.py', 'office_renderer.py', profile, 'docx_validation.py', 'document_files.py', 'chart_preview.py', 'workbook_ooxml.py']) {
       fs.writeFileSync(path.join(root, file), file)
     }
     const runtime = new DocumentRuntimeService(root, root, root)
@@ -559,7 +559,11 @@ describe('Office layout preview service', () => {
     })
     fs.writeFileSync(path.join(root, profile), 'changed')
     vi.mocked(getDocumentRuntimeService).mockReturnValueOnce(runtime)
-    expect((await layout.resolve('word')).fingerprint).not.toBe(first.fingerprint)
+    const second = await layout.resolve('word')
+    expect(second.fingerprint).not.toBe(first.fingerprint)
+    fs.writeFileSync(path.join(root, 'chart_preview.py'), 'changed')
+    vi.mocked(getDocumentRuntimeService).mockReturnValueOnce(runtime)
+    expect((await layout.resolve('word')).fingerprint).not.toBe(second.fingerprint)
   })
 
   it('reuses source-hashed PDF caches after reopen and owner restart, while changed files and explicit refresh produce current pages', async () => {
@@ -759,7 +763,34 @@ print(json.dumps({'paragraphs': [p.text for p in Document('mixed.docx').paragrap
       const scripts = path.join(path.dirname(wordSkill.manifestPath), 'scripts')
       const helper = path.join(scripts, 'office.py')
 
+      const kit = await run(['-B', '-X', 'utf8', path.resolve('plugins/office/test/kit_test.py'), '--scripts', scripts])
+      expect(kit).toMatchObject({ passed: true, skipped: 0 })
+      expect(kit.tests).toBeGreaterThan(0)
       await run([path.resolve('plugins/office/test/authoring-fixture.py'), workspace])
+      const batch = await run(['-B', '-X', 'utf8', '-c', `
+import sys, json
+sys.path.insert(0, sys.argv[1])
+import hbs_artifact as art
+doc = art.open('source.docx')
+edited = doc.edit([dict(paragraph=3, old='Draft', new='Approved')], output='updated.docx')
+deck = art.open('source.pptx')
+slide = deck.find('Quarterly review')[0]
+after = deck.edit([dict(slide=slide['slide'], shape=slide['shape'], old='Quarterly', new='Annual')], output='updated.pptx')
+book = art.open('source.xlsx')
+totals = book.simulate({'base': [], 'more': [dict(sheet='Budget', cell='B2', value=15)]}, [('Budget','D4')])
+area = book.render_range('Budget','A2:D3')
+print(json.dumps(dict(
+    body=edited.paragraphs([3])[0]['text'], wordPage=edited.locate('Approved')[0]['page'],
+    pages=deck.compare_layout(after)['changed'], cached=after.render_shape(1, slide['shape'])['reusedPdf'],
+    totals=totals, printText=[item['text'] for item in area['pages']],
+)))
+`, scripts])
+      expect(batch).toMatchObject({
+        body: 'Result: Approved', wordPage: 1, pages: [1], cached: true,
+        totals: { base: { status: 'success', values: { "'Budget'!D4": 80 } }, more: { status: 'success', values: { "'Budget'!D4": 90 } } },
+      })
+      expect(batch.printText.join(' ')).toContain('60')
+      expect(batch.printText.join(' ')).not.toContain('Revenue')
       const original = fs.readFileSync(path.join(workspace, 'budget.xlsx'))
       const recalc = await run([helper, 'recalc', path.join(workspace, 'budget.xlsx'), '--output', path.join(workspace, 'budget-calculated.xlsx')])
       expect(recalc).toMatchObject({ committed: true, status: 'success', audit: { errors: [], formulaCount: 3 } })
@@ -799,6 +830,7 @@ print(json.dumps({'paragraphs': [p.text for p in Document('mixed.docx').paragrap
         for (const page of rendered.pages) expect(fs.statSync(page.image).size).toBeGreaterThan(1000)
         observations.push({ file, preview, rendered })
       }
+      expect(fs.existsSync(path.join(scripts, '__pycache__'))).toBe(false)
       passed = true
     } finally {
       releaseMainWorkspaceToolExecutionContext(context)

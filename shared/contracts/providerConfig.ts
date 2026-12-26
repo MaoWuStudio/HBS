@@ -63,6 +63,8 @@ export interface RendererProviderApiKeyEntry {
   configured: true
   /** Display-only prefix/suffix hint; never a replacement credential. */
   maskedKey?: string
+  /** User-assigned subscription or seat label within this channel. */
+  quotaGroup?: string
   /** Optional credential-scoped endpoint override (e.g. per-project Vertex AI Cloud API keys). */
   baseUrl?: string
   /** The saved credential-scoped route could not be read; isolate this entry until repaired. */
@@ -134,6 +136,8 @@ interface ProviderApiKeyMutationMetadata {
   name: string
   enabled: boolean
   note?: string
+  /** Omission preserves the binding across key resets. Null explicitly unlinks it. */
+  quotaGroup?: string | null
   /** Optional credential-scoped endpoint; null clears an existing per-key override. */
   baseUrl?: string | null
 }

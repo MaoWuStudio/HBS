@@ -44,7 +44,7 @@ When a filesystem preview has `fullList`, pass those arguments to `glob` for the
 
 ## Session originals
 
-Read `hongbaoshu://attachment` to list current-session originals (including retained files and chat-uploaded images), then use their returned addresses. Attachment reads default to metadata; inspect `availableFormats` before selecting a format. Session attachment addresses (`hongbaoshu://attachment/<id>`) can also be passed directly to `media_read`, `generate_image` (`sourceImages`/`markup`/`mask`), `view_image` (`path`/`detail`/`crop`), `transcribe_media`, or `write` (`source_attachment`). Reading an attachment grants no access to the filesystem path from which it originated.
+Read `hongbaoshu://attachment` to list current-session originals (including retained files and chat-uploaded images), then use their returned addresses. In main conversations with `view_image`, you can also query `access_tool_catalog` with `query:"@images"` (optional `arguments:{"source":"user"|"tool","limit":20,"cursor":"..."}`) to list historical uploaded images and tool screenshots newest-first across the active branch (including pre-compaction turns) before inspecting one with `view_image`. Attachment reads default to metadata; inspect `availableFormats` before selecting a format. Session attachment addresses (`hongbaoshu://attachment/<id>`) can also be passed directly to `media_read`, `generate_image` (`sourceImages`/`markup`/`mask`), `view_image` (`path`/`detail`/`crop`), `transcribe_media`, or `write` (`source_attachment`). Reading an attachment grants no access to the filesystem path from which it originated.
 
 | Format | Content and continuation unit |
 | --- | --- |

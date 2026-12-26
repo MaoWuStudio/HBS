@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createElectronMock } from '../../test-support/electron-mock'
 import { listenOnFetchLoopback } from '../providers/testing/fetch-loopback-server'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { bindMediaReader } from '../workspace/media/media-review'
+import { projectHbsHarnessMediaRead } from '../harness/tool-bindings/media-read-tool'
+import { retainChatStoredBytes } from '../persistence/chat-stored-file'
 import { readAppShutdownActivity } from '../config/app-shutdown-activity'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, promises as fs, rmSync } from 'node:fs'
@@ -16,11 +20,11 @@ import { parsePersonalCommand } from '@shared/commands/personalCommands'
 import { parseAuxiliarySettings } from '@shared/providers/auxiliaryRouting'
 import { fingerprintProviderEndpoint } from '@shared/providers/modelCapabilities'
 import type { ProviderVisionOverride } from '@shared/providers/providerVisionOverrides'
-import { resolveApiProviderConfig } from '../chat/providers/api-provider-config'
+import { resolveApiProviderConfig } from '../routing/api-provider-config'
 import { resolveChatTurnCapabilities } from '../chat/dispatch/chat-turn-capabilities'
 import { resolveSessionToolSurfacePolicy } from '../harness/agents/agent-runtime-context-policy'
 import { configureProviderNeutralCommandTaskHistoryRoot } from '../tools/runtime-command/provider-neutral-command-executor'
-import { verifyProviderModel } from '../providers/auth/provider-verification'
+import { verifyProviderModel } from '../ai/provider-verification'
 import { createProviderStructuredToolsIdentity, readProviderStructuredToolsCapability, resetProviderStructuredToolsCapabilityMemoryForTest } from '../providers/capabilities/provider-structured-tools-capability'
 import { governProviderModel, observeModelPolicyChanges } from '../config/model-governance'
 import { ProviderManagementService } from '../config/provider-management'
@@ -162,6 +166,11 @@ describe('background capability routing, modality transports, transcription and 
       return
     }
     if (req.url?.includes('/api_native/')) {
+      if (body.includes('reject-review')) {
+        res.writeHead(400, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'upstream-private-detail' } }))
+        return
+      }
       res.writeHead(200, { 'Content-Type': 'text/event-stream' })
       const text = body.includes('keywords') ? '{"keywords":["native"]}' : 'native'
       res.end('data: ' + JSON.stringify({
@@ -288,6 +297,72 @@ describe('background capability routing, modality transports, transcription and 
     reply = 'not JSON'; await expect(run()).rejects.toThrow('invalid_output')
     onRequest = () => configure([{ ...scope, mode: 'off' }]); await expect(run()).rejects.toThrow('cancelled')
   })
+
+  it.skipIf(['ffmpeg', 'ffprobe'].some(cmd => spawnSync(cmd, ['-version'], { windowsHide: true }).status !== 0))(
+    'reviews only the selected clip on the configured media route and refuses stale or disabled destinations', async () => {
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('fixture')
+      const target = { provider: 'api_native', modelId: 'gemini-3-flash-preview' }
+      updateConfig(prev => ({ providers: { ...prev.providers, [target.provider]: {
+        localRuntime: { engine: 'compatible', startup: 'connect' }, defaultModel: target.modelId, modelAllowlist: [target.modelId],
+        openaiProtocol: 'google_generate_content', baseUrl: 'http://127.0.0.1:' + address.port + '/api_native/v1beta',
+      } } }))
+      const capability = 'media.understand'
+      expect(bindMediaReader(loadConfig())).toBeUndefined()
+      configure([{ capability, mode: 'model', target }])
+      expect(bindMediaReader(loadConfig(), 'openai', ['google'])).toBe('openai')
+      const route = bindMediaReader(loadConfig())
+      if (typeof route !== 'object') throw new Error('missing routed reader')
+      const signal = new AbortController().signal
+      const src = path.join(mocks.root, 'source.mp4')
+      execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=96x64:rate=10:duration=2',
+        '-f', 'lavfi', '-i', 'sine=duration=2', '-c:v', 'mpeg4', src], { windowsHide: true })
+      const storedFile = await retainChatStoredBytes(await fs.readFile(src), signal)
+      const read = (args: Record<string, string | number | boolean | string[]>) => projectHbsHarnessMediaRead({
+        route, sessionId: 'review', name: 'source.mp4', path: src, args: { path: src, ...args }, storedFile, signal, assertCurrent() {},
+      })
+      const selected = { review: 'Describe 0.45 s', fps: 10, start_sec: 0.3, end_sec: 0.7, tracks: ['video'] }
+      await expect(read({})).rejects.toThrow(/No native/)
+      await expect(read({ ...selected, metadata_only: true })).rejects.toThrow()
+      await expect(read({ metadata_only: true })).resolves.toMatchObject({ programData: { hasAudio: true } })
+      expect(requests).toHaveLength(0)
+      const result = await read(selected)
+      expect(result.content).toHaveLength(1)
+      expect(result.programData).toMatchObject({ transfer: 'selected_clip_for_review', review: {
+        summary: 'native', provider: target.provider, tracks: ['video'], startSec: 0.3, endSec: 0.7, timeBase: 'source_seconds',
+      } })
+      const body = requests[0].body
+      expect(body).not.toContain('source.mp4')
+      expect(body).not.toContain('clip.webm')
+      expect(body).toContain('source [0.3, 0.7)')
+      expect(body).toContain('Clip 0 s = source 0.3 s')
+      expect(body).toContain('source seconds (clip time + 0.3 s)')
+      expect(body).toContain(selected.review)
+      expect(body).toContain('"fps":10')
+      expect(body).not.toContain('startOffset')
+      const encoded = /"data"\s*:\s*"([A-Za-z0-9+/=]+)"/u.exec(body)?.[1]
+      if (!encoded) throw new Error('missing clip bytes')
+      const probe = execFileSync('ffprobe', ['-v','error','-count_frames','-show_entries','stream=codec_type,nb_read_frames','-of','json','pipe:0'],
+        { windowsHide: true, input: Buffer.from(encoded, 'base64') })
+      expect(JSON.parse(probe.toString()).streams).toEqual([{ codec_type: 'video', nb_read_frames: '4' }])
+      const audio = { review: 'Listen at 1.25 s', tracks: ['audio'], end_sec: 1.5 }
+      await read({ ...audio, start_sec: 1 })
+      expect(requests[1].body).toContain('source [1, 1.5)')
+      expect(requests[1].body).toContain(audio.review)
+      await read(audio)
+      expect(requests[2].body).toContain(audio.review)
+      expect(requests[2].body).not.toContain('Clip 0 s')
+      const failure = await read({ ...selected, review: 'reject-review' })
+      expect(JSON.stringify(failure)).not.toContain('upstream-private-detail')
+      expect(failure).toMatchObject({ status: 'failed', reasonCode: 'media_review_failed',
+        programData: { capability, startSec: 0.3, endSec: 0.7, tracks: ['video'], code: expect.any(String), hint: expect.any(String) },
+        content: [{ type: 'text', text: JSON.stringify(failure.programData) }],
+      })
+      configure([{ capability, mode: 'off' }])
+      await expect(read(selected)).rejects.toThrow(/unavailable or changed/)
+      expect(requests).toHaveLength(4)
+    },
+  )
 
   it('uses specialized transports, native multimodal endpoints, local OCR, and custom local STT', { timeout: 20_000 }, async () => {
     const capabilities = ['speech.synthesize', 'speech.transcribe', 'video.generate']

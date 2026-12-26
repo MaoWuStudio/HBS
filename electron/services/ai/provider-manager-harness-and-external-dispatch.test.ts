@@ -79,7 +79,7 @@ vi.mock('../providers/cli/claude-code', () => ({
   },
 }))
 
-import { resolveExternalAgentMainWorkspaceBinding } from './external-agent-workspace-binding'
+import { resolveExternalAgentMainWorkspaceBinding } from '../providers/cli/external-agent-workspace-binding'
 import { ProviderManager } from './provider-manager'
 import { createCredentialRoutedHarnessLease } from './provider-manager-credential-routing'
 import {

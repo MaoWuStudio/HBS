@@ -5,9 +5,9 @@ import {
   CJK_AWARE_APPROXIMATE_INPUT_TOKEN_ESTIMATOR, UTF8_BYTE_UPPER_BOUND_INPUT_TOKEN_ESTIMATOR,
   createHarnessCore, createModelHarnessCompactor, type HarnessModel, type HarnessModelRequest, type JsonObject,
 } from '@hongbaoshu/harness-core'
-import { bindDurableHbsHarnessCoreRuntime } from '../harness/chat/durable-hbs-harness-core-runtime'
+import { bindDurableHbsHarnessCoreRuntime } from '../harness/sessions/durable-harness-runtime'
 import { commitDream, dreamInput } from '../harness/memory/dream-learning'
-import { activityDuration } from '../harness/chat/conversation-activity'
+import { activityDuration } from '../harness/sessions/conversation-activity'
 import { closeDatabase, getDb, getMessages, getSessionMetadata } from '../persistence/database/app-database'
 import { createHbsHarnessCoreUserMetadata } from '../persistence/database/hbs-harness-core-presentation'
 import { HbsHarnessStorage } from '../persistence/database/hbs-harness-storage'

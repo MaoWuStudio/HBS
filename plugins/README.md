@@ -1,6 +1,8 @@
 # HBS 插件作者指南
 
-本页规定 HBS 插件的目录清单、公开类型、隔离页面桥与生命周期契约。Skill、MCP 与界面组件可单独或组合安装；MCP 协议与认证详见 [MCP 接入规范](../electron/services/tools/mcp/README.md)，许可边界见 [LICENSING.md](../LICENSING.md)。
+Skill、MCP 与界面组件可单独安装，也可组合成一个包。新建插件从[可安装示例](#示例与安装)开始。查 `contributes` 用[清单与公开类型](#清单与公开类型)，查 `apps[].requirements` 和消息用[页面桥与可选能力](#页面桥与可选能力)，更新与卸载看[安装生命周期](#更新卸载随包工作面与官方扩展)。
+
+协议与认证见 [MCP 接入规范](../electron/services/tools/mcp/README.md)，可替换前端见 [React 前端契约](../packages/frontend-api/README.md#react-frontend)，许可边界见 [LICENSING.md](../LICENSING.md)。
 
 ## 示例与安装
 
@@ -25,19 +27,23 @@
 | [Packet 网关](plugin-author/templates/protocol-adapter) | 安装后在兼容渠道中选择 `template.gateway:packet` | 移除请求中的 `store`，解开流式帧及完整响应的 `packet` 外层 |
 | [审阅约定](plugin-author/templates/lifecycle-hooks) | 直接选择模板目录 | 新会话收到审阅提示，命令 Hook 由用户在插件详情单独授信 |
 
-安装入口位于「插件 → HBS 市场 / 添加」（市场目录通过远端 HTTPS JSON 同步并配合 `If-None-Match` ETag、6 小时缓存与本地内置目录离线回退，可用 `HBS_MARKETPLACE_CATALOG_URL` 覆盖，支持一键安装；另支持本地目录、拖拽文件夹/ZIP，以及单一智能地址栏自动识别 `owner/repo`、GitHub 仓库/子树/清单直链、`raw.githubusercontent.com` 清单直链及 GitHub Release / HTTPS ZIP；自动识别 `.agents` / `.claude-plugin` / `.cursor-plugin` / `.github` 下的 `marketplace.json` 路由与纯技能/MCP 目录）。远端 ZIP 解压自动跳过符号链接并记录告警，同时执行重定向跳数、下载体积、条目数与解压比上限；安装只复制包内容到 Host 安装存储，不隐式执行 `npm install`、`postinstall` 或构建脚本。
+在「插件 → HBS 市场 / 添加」中安装。宿主只复制包内容，不执行 `npm install`、`postinstall` 或构建脚本。
+
+- 市场通过 HTTPS JSON 同步，支持一键安装、ETag 条件请求（`If-None-Match`）、6 小时缓存与离线内置目录。用 `HBS_MARKETPLACE_CATALOG_URL` 覆盖地址。
+- 可选择本地目录、拖入文件夹或 ZIP，也可输入 `owner/repo`、GitHub 仓库、子树、清单直链（含 `raw.githubusercontent.com`）、GitHub Release 或 HTTPS ZIP 地址。宿主识别纯技能、MCP 目录及 `.agents`、`.claude-plugin`、`.cursor-plugin`、`.github` 下的 `marketplace.json`。
+- 远端 ZIP 受重定向跳数、下载体积、条目数与解压比限制。解压跳过符号链接并记录告警。
 
 ## 声明发现与执行
 
 - 包安装、组件启用、用户挂载、当轮准入与执行授权各自维护。已挂载 MCP 进入普通 Core Chat 的规则见 [MCP 准入合同](../electron/services/tools/mcp/README.md#chat-准入与工具可见性)。
 - 市场中的独立 HTTP MCP 使用保存回执确认连接，详见[服务身份与认证](../electron/services/tools/mcp/README.md#7-远程-oauth服务配置与回归入口)。
 - 四个内置写作技能以 [writing/skills](writing/skills) 下的 `SKILL.md` 为源，运行 `npm run generate:writing-skills` 投影到 Shared，`npm run check:writing-skills` 校验一致性。[插件编写](plugin-author/skills/hbs-plugin-author)及其[模板](plugin-author/templates)、[交互视图](generative-ui/skills/hbs-generative-ui)分别由 `plugin-author-examples.test.ts` 与 `gen-ui-store-and-tool.test.ts` 同源校验。
-- [图像](image-generation/skills/hbs-image-generation/SKILL.md)、[视频](video-generation/skills/hbs-video-generation/SKILL.md)和 [3D](model3d-generation/skills/hbs-3d-generation/SKILL.md) 生成指南沿用系统技能清单，正文按需通过 `skills_read` 读取。更新指南时同步 [Shared 投影](../shared/assets)，由 [skills-assets.test.ts](../electron/services/assets/skills-assets.test.ts) 校验同源。秘书按获准使用的工具挂载对应指南，技能与快捷入口不授予执行权限。
+- [图像](image-generation/skills/hbs-image-generation/SKILL.md)、[视频](video-generation/skills/hbs-video-generation/SKILL.md)、[3D](model3d-generation/skills/hbs-3d-generation/SKILL.md) 生成指南沿用系统技能清单，正文按需通过 `skills_read` 读取。更新指南时同步 [Shared 投影](../shared/assets)，由 [skills-assets.test.ts](../electron/services/assets/skills-assets.test.ts) 校验同源。秘书按获准使用的工具挂载对应指南，技能与快捷入口不授予执行权限。
 - 智能体自建扩展使用 `manage_plugins` 的 `prepare_authoring`（或 `export_theme`）在 `<appStorage>/authoring/plugins/<slug>/src` 下分配稳定受管源码目录并获取本会话窄作用域读写租约，避免污染用户工作区，已装扩展详情提供「打开源码目录」入口。
 
 ## 清单与公开类型
 
-最小根清单 `plugin.json` 遵循 [Agent Plugins 1.0.0 schema](https://agent-plugins.org/schemas/1.0.0/plugin.schema.json)（同时只读兼容无 `$schema` 的 `plugin.json`、`.claude-plugin/plugin.json`、`.codex-plugin/plugin.json`、`.cursor-plugin/plugin.json`、`.github/plugin/plugin.json`、`.plugin/plugin.json` 及 Agent Plugins 1.1 草案的顶层 `displayName`、`assets/icon.*` / `logo` 与非敏感 `userConfig`/`variables` 投影；显式声明不受支持的 `agent-plugins.org/schemas/2.x` 主版本将被拒绝）：
+根清单 `plugin.json` 遵循 [Agent Plugins 1.0.0 schema](https://agent-plugins.org/schemas/1.0.0/plugin.schema.json)。以下是最小示例。
 
 ```json
 {
@@ -46,51 +52,66 @@
 }
 ```
 
-- **Skill**：`skills/<name>/SKILL.md`（兼容自定义 `skills` 目录声明与数组型 `allowed-tools`、扩展 `metadata`；重名叶子目录自动去重并记告警，保留 frontmatter 显示名供 `/skill` 匹配）。
-- **MCP**：根 `mcp.json`、`.mcp.json`、`mcp_config.json` 或清单引用的 `mcpServers`（空 `mcpServers: {}` 回退至根 MCP 文件；兼容 VS Code `servers` 顶层结构、顶层平铺、`url`/`serverUrl`/`httpUrl` 与 `"streamable-http"` / `"streamableHttp"` / `"streamable_http"` / `"http"` / 缺省 `type` 推断；stdio 中 `PLUGIN_ROOT` / `CLAUDE_PLUGIN_ROOT` / `CURSOR_PLUGIN_ROOT` 为只读安装根，`PLUGIN_DATA` / `CLAUDE_PLUGIN_DATA` 为私有数据根，支持 `${user_config.*}` 与 `${VAR:-default}` 插值且不可覆盖保留路径变量；`node` 映射 Host runtime，单 token 裸命令如 `npx`/`uvx` 与包内相对可执行文件经 Host 受控环境与 Job Object 托管运行；敏感 `userConfig` 键不落入明文 `settings.json`，敏感凭据与启停/端点覆盖保存在宿主安全库）。
-- **HBS 扩展命名空间**：放在 `extensions['com.hongbaoshu']`（`schemaVersion: 1`，可选声明显示名 `displayName`、最低宿主版本 `minHostVersion`、破坏性升级提示 `breaking`、包内相对图标路径 `icon` 及深色主题变体 `iconDark`，支持 `.svg` / `.png` / `.webp` / `.jpg` / `.jpeg` / `.avif` / `.gif` / `.ico`，未声明时回退至默认占位图标；多语言展示文案可内联在 `i18n.<locale>` 或放在包内 `locales/<locale>.json`，使用点分键如 `displayName`、`description`、`apps.<id>.title`、`actions.<id>.label`、`settings.<id>.label`、`settings.<id>.description`、`settings.<id>.options.<value>`、`themes.<id>.label` 等，单文件或单键异常仅记 `warning` 并回退默认文案），编辑器/CI 可用 [@hongbaoshu/frontend-api/schemas/hbs-plugin-extension-v1.schema.json](../packages/frontend-api/schemas/hbs-plugin-extension-v1.schema.json) 校验；独立类型入口 `@hongbaoshu/frontend-api/plugin` 不依赖 React（见 [Frontend API](../packages/frontend-api/README.md)）。组件级错误仅使依赖该组件的入口不可用，其余合法组件继续工作。
+宿主也可读取无 `$schema` 的 `plugin.json`、`.claude-plugin/plugin.json`、`.codex-plugin/plugin.json`、`.cursor-plugin/plugin.json`、`.github/plugin/plugin.json` 与 `.plugin/plugin.json`，并兼容 Agent Plugins 1.1 草案的顶层 `displayName`、`assets/icon.*` / `logo` 及非敏感 `userConfig` / `variables` 投影。显式声明 `agent-plugins.org/schemas/2.x` 会被拒绝。
 
-`contributes` 支持的字段：
+### Skill 与 MCP 文件
+
+- `skills/<name>/SKILL.md` 支持自定义 `skills` 目录、数组型 `allowed-tools` 与扩展 `metadata`。重名叶子目录去重并记告警，保留 frontmatter 显示名供 `/skill` 匹配。
+- 用清单的 `mcpServers` 引用服务。空对象回退至根 `mcp.json`、`.mcp.json` 或 `mcp_config.json`。支持 VS Code `servers`、顶层平铺、`url` / `serverUrl` / `httpUrl` 与 `streamable-http` / `streamableHttp` / `streamable_http` / `http` 或缺省 `type` 推断。
+- stdio 只读安装根为 `PLUGIN_ROOT` / `CLAUDE_PLUGIN_ROOT` / `CURSOR_PLUGIN_ROOT`，私有数据根为 `PLUGIN_DATA` / `CLAUDE_PLUGIN_DATA`。支持 `${user_config.*}` 与 `${VAR:-default}` 插值，保留路径变量不能覆盖。
+- `node` 映射到宿主运行时。裸命令（单个词，如 `npx`、`uvx`）和包内相对可执行文件由宿主受控环境与 Job Object 托管。敏感 `userConfig` 键不写入明文 `settings.json`，凭据、启停与端点覆盖保存在宿主安全库。
+
+### HBS 扩展命名空间
+
+在 `extensions["com.hongbaoshu"]` 设置 `schemaVersion: 1`。编辑器和 CI 可用 [JSON Schema](../packages/frontend-api/schemas/hbs-plugin-extension-v1.schema.json) 校验，[公开类型](../packages/frontend-api/README.md#plugin-entry)从 `@hongbaoshu/frontend-api/plugin` 导入。
+
+- 可选 `displayName`、`minHostVersion` 和 `breaking` 分别声明显示名、最低宿主版本和破坏性更新。图标 `icon` 与深色变体 `iconDark` 用包内相对路径，支持 SVG、PNG、WebP、JPG、JPEG、AVIF、GIF、ICO，未声明时使用占位图标。
+- 多语言文案可放在 `i18n.<locale>` 或包内 `locales/<locale>.json`。使用点分键，如 `displayName`、`description`、`apps.<id>.title`、`actions.<id>.label`、`settings.<id>.label`、`settings.<id>.description`、`settings.<id>.options.<value>`、`themes.<id>.label`。单文件或单键异常记 `warning` 并回退默认文案。
+
+`contributes` 字段按[交互与外观](#交互与外观声明)、[会话与工具](#会话与工具声明)、[服务与后台任务](#服务与后台声明)分组。组件错误仅影响依赖它的入口。
+
+### 交互与外观声明
 
 | 字段 | 已实现语义 |
 | --- | --- |
 | `actions` | `context-bar`、`composer-menu`、`composer-bar`、`activity-bar`，支持 `open-app`、`open-popover` 和写入草稿的 `insert-draft` |
-| `slashCommands` | `id`、`label` 和 `action` 必填，可附 `description`、`argumentHint`、`aliases`。命令可展开模板、打开同包应用或调用受控宿主动作 |
-| `agents` | 只读派遣角色，声明 `id`、`name`、`description` 和包内 Markdown `entry`，可附 `thinkingTier`、`inputBudgetTokens`、`contextTurns` |
-| `promptModules` | 随包 Markdown 提示词模块。必填 `id`、`name`、`description`、包内相对 `path`，可附 `tags`、`defaultEnabled`、激活条件、采样参数与宿主块开关。展示名和说明使用 `promptModules.<id>.name` 与 `promptModules.<id>.description` 翻译键。 |
-| `widgets` | `context-bar`、`activity-bar`、`composer-bar` 原生挂件，支持 `pill`（默认）、`ring`、`meter`、`dot`，以及与 `actions` 相同的点击命令 |
-| `providerAdapters` | 为显式绑定它的 OpenAI-compatible 或 Anthropic Messages（`/v1/messages`）渠道转换请求、SSE 事件、完整响应或错误。声明 `id`、`label`、`baseProtocol: "openai-compatible" \| "anthropic-messages"`，并至少提供一项 `catalog`、`declarative` 或包内 `script` |
-| `hooks` | `prompt` 在事件匹配时向会话提供上下文，`command` 在用户授信后执行。插件详情显示命令原文和信任状态 |
-| `apps` | 包内 HTML `entry`（`page` / `surface` / `workspace`，可声明静态 `resourceRoots`、`requirements` 与无边框工作面侧栏宽度同步 `sidebarSync`），或免 HTML 的宿主原生对话工作面（`placement: "workspace"`、`hostSurface: "chat"`，绑定同包 `sessionProfile` 及可选 `workspaceSlot`、`starterPrompts`） |
-| `tools` | 声明 Host 实现的 `browserAutomationV1`、`browserPresentationV1` 与 `desktopAutomationV1` 及包内 JSON 定义（可选绑定同包 `mcpServer`；不执行插件侧 Main 代码） |
+| `slashCommands` | `id`、`label` 和 `action` 必填，可附 `description`、`argumentHint`、`aliases`。[命令](#命令与派遣角色)可展开模板、打开同包应用或调用受控宿主动作 |
+| `widgets` | `context-bar`、`activity-bar`、`composer-bar` [原生挂件](#挂件与浮层)，支持 `pill`（默认）、`ring`、`meter`、`dot`，以及与 `actions` 相同的点击命令 |
+| `apps` | HTML `entry`（`page` / `surface` / `workspace`）可声明 `resourceRoots`、`requirements` 和 `sidebarSync`，见[页面桥](#页面桥与可选能力)。[原生对话工作面](#场景会话与提示词资产)可省略 HTML |
 | `settings` | `boolean`、`string`、`number`、`choice`；页面可读 `#hbs-extension-settings` 快照 |
 | `themes` | `light` / `dark` / `paper` / `eink` 基色与经安全校验的 CSS 自定义属性 `tokens`（拒绝 CSS 转义、外链 `url()` 与控制字符） |
 | `styles` | 声明包内 `.css` 样式表（`id`、`path`、可选布尔设置开关 `enabledBySetting`；Host 剥离 `@import`/`@font-face`/`@namespace` 与外部 `url()`/`image-set()`，且主窗口执行静态 CSP；启用包即生效、停用即移除） |
 | `shellLayout` | 声明默认外壳方位（`sidebarSide`: `'left' \| 'right'`，`dockSide`: `'right' \| 'bottom'`） |
 | `controlOverlays` | 声明受控窗口与内置浏览器的呼吸流光边框、微纱罩与游标配色预设（`id`、`label`、`primaryColor`、`activeColor`、`glowRadiusPx`、`breathingPeriodMs`、`shimmerPeriodMs`、`shimmerIntensity`、`veilColor`、`veilOpacity`、`cursorColor`；越界数值由 Host 归一化钳制，由桌面/浏览器控制面消费） |
 | `languagePacks` | 声明界面语言包（BCP-47 `id`、显示名 `label`、可选 `fallbackLocale`、包内 JSON 词包 `messages` 及可选 `sourceOverrides`、`pluginMessages`；启用包时挂载至「设置 → 界面语言」并同步内置工作面插件，停用或卸载时自动回退） |
-| `agentSurfaces` / `capabilityManagement` | 注册独立智能体工作面、限制插件自有资源与指定设置页，见[独立工作面与快捷入口](#独立工作面与快捷入口) |
-| `skillPresentation` / `skillSlots` | 设置技能显示名、默认启用、标签与既有消费者槽位（用户覆盖优先） |
-| `sessionProfiles` | 命名会话画像，用 `sessionProfiles.<id>.name` 和 `.description` 本地化。安装快照在 `contributes.sessionProfiles` 提供角色声明。 |
-| `workspaceSlots` | 声明插件自有的工作区显示通道（`id`、`name`、可选 `description`）。用户在「工作区设置」中选择显示通道。每个槽位可用 `sessionProfile` 声明项目会话默认值。 |
 | `docs` | 声明包内只读 Markdown 指南章节（`id`、`title`、`path` 及可选 `locales` 多语言路径映射；支持 `i18n` 键 `docs.<id>.title`），启用后聚合显示在宿主「使用说明」底部「扩展与创作指南」分组及全局搜索中；根目录 `README.<locale>.md` / `README.md` 则在「插件详情 → 说明文档」页签独立展示 |
-| `regexRulePacks` | 声明随包正则规则包，启用后并入宿主通用正则管线与隐私保险箱规则集（见 `@hongbaoshu/frontend-api/plugin` 导出的 `HbsPluginRegexRulePack`） |
 | `surfaceSlots` / `surfaceViews` | 声明具名扩展插槽或向 `<packageId>:<slotId>` 贡献同契约子视图/皮肤，由 `surfaceSlotsV1` 能力解析 |
-| `modalityProviders` | 声明同包 MCP 驱动的多模态能力提供方（TTS、STT、生图、生视频、3D 生成），详见[多模态提供方](#多模态提供方) |
-| `backgroundTasks` | 声明受宿主调度与单独授权管理的后台任务（声明式推理或同包 MCP 服务），详见[托管后台任务](#托管后台任务) |
-| `capabilityProviders` | 声明对外共享的业务能力操作、输入输出契约与字段适配，详见[共享业务能力](#共享业务能力) |
-| `consumesCapabilities` | 声明本包按业务合同消费的共享业务能力需求，详见[共享业务能力](#共享业务能力) |
-| `assistantExtensions` | 向个人秘书贡献专职分身、例程草案、电话网关、表情包与连接器卡片，详见[跨插件助理贡献](#跨插件助理贡献) |
 | `settingsPage` | 声明由宿主挂载的扩展设置页（当前仅限随包秘书使用 `assistantHubV1`） |
 | `controls` | 仅保留实验性 `composer-model-controls` + `contextPolicyV1` |
 
-### 文件、模型与媒体请求
+### 会话与工具声明
 
-`workspace-slots:request` 的文件动作接受集合 `id`、`rootIndex`（从 0 开始，默认 0）及 `relativePath`。`list-dir` 返回名称与种类，`stat` 返回种类、大小与修改时间，`read-text` 返回 UTF-8 文本。`write-text`、`mkdir`、`delete-path` 需要写权限。宿主校验当前挂载及规范路径，保护 `.git` 和 `.hongbaoshu`。`resolve-asset-url` 返回本文档的资源 URL。包内静态文件、插件私有媒体、槽位资产与宿主媒体支持单段 HTTP Range。宿主向本包 stdio 服务的 `tools/call._meta.hbsWorkspaceSlots` 提供槽位 ID、项目及可用的规范根目录。
+| 字段 | 已实现语义 |
+| --- | --- |
+| `agents` | [只读派遣角色](#命令与派遣角色)，声明 `id`、`name`、`description` 和包内 Markdown `entry`，可附 `thinkingTier`、`inputBudgetTokens`、`contextTurns` |
+| `promptModules` | 随包 Markdown 提示词模块。必填 `id`、`name`、`description`、包内相对 `path`，可附 `tags`、`defaultEnabled`、激活条件、采样参数与宿主块开关。展示名和说明使用 `promptModules.<id>.name` 与 `promptModules.<id>.description` 翻译键。 |
+| `hooks` | [生命周期 Hooks](#生命周期-hooks) 可提供上下文或在用户单独授信后执行命令 |
+| `tools` | 声明 Host 实现的 `browserAutomationV1`、`browserPresentationV1` 与 `desktopAutomationV1` 及包内 JSON 定义（可选绑定同包 `mcpServer`；不执行插件侧 Main 代码） |
+| `agentSurfaces` / `capabilityManagement` | 注册独立智能体工作面、限制插件自有资源与指定设置页，见[独立工作面与快捷入口](#独立工作面与快捷入口) |
+| `skillPresentation` / `skillSlots` | 设置技能显示名、默认启用、标签与既有消费者槽位（用户覆盖优先） |
+| `sessionProfiles` | [命名会话画像](#场景会话与提示词资产)，用 `sessionProfiles.<id>.name` 和 `.description` 本地化。安装快照在 `contributes.sessionProfiles` 提供角色声明。 |
+| `workspaceSlots` | 声明插件自有的工作区显示通道（`id`、`name`、可选 `description`）。用户在「工作区设置」中选择显示通道。每个槽位可用 `sessionProfile` 声明项目会话默认值。 |
+| `regexRulePacks` | 声明随包正则规则包，启用后并入宿主通用正则管线与隐私保险箱规则集（见 `@hongbaoshu/frontend-api/plugin` 导出的 `HbsPluginRegexRulePack`） |
 
-`agent-runtime:run-turn` 可指定 `modelTier`、`responseJsonSchema`、`sampling`、`envelopeMode`、`skills`（显式模型优先。`fast`、`balanced`、`deep` 对应用户在「能力路由 → 插件 → 模型档位」指定的目标。直接请求未分配的档位时沿用默认原生模型。已分配的目标失效会报错，推理强度由 `thinkingTier` 设置）。`ephemeral: true` 使用独立单次采样（同键可并行，可回报模型提出的工具调用）；缺省按安装实例、应用、角色范围和 `sessionKey` 续接持久私有回合，完成事件可带输入、输出、缓存输入 Token 与 `finishReason`。私有会话的列出、归档、移入回收站、恢复、删除和开启新篇章详见[插件会话与账号连接](#插件会话与账号连接)。
+### 服务与后台声明
 
-TTS、图像与视频结果的 `mediaUrl` 形如 `hbs-extension://<token>/__host-media/<leaseId>`，文档退场时回收。实时语音经 `modality:live-voice-open`（返回操作句柄与采样率）、`live-voice-audio`（PCM16）与 `live-voice-end-input` 交互，音频与转写随 `hbs:workbench-changed` 送达；未配置通道返回 `not_configured`。语音的语言、语速与风格提示随支持选项的渠道生效。
+| 字段 | 已实现语义 |
+| --- | --- |
+| `providerAdapters` | 为显式绑定的渠道转换模型目录、请求、SSE 事件、完整响应或错误，见[渠道协议适配器](#渠道协议适配器) |
+| `modalityProviders` | 声明同包 MCP 驱动的多模态能力提供方（TTS、STT、生图、生视频、3D 生成），详见[多模态提供方](#多模态提供方) |
+| `backgroundTasks` | 声明受宿主调度与单独授权管理的后台任务（声明式推理或同包 MCP 服务），详见[托管后台任务](#托管后台任务) |
+| `capabilityProviders` / `consumesCapabilities` | 提供或消费[共享业务能力](#共享业务能力) |
+| `assistantExtensions` | 向个人秘书提供[跨插件助理贡献](#跨插件助理贡献) |
 
 ### 场景会话与提示词资产
 
@@ -122,7 +143,7 @@ TTS、图像与视频结果的 `mediaUrl` 形如 `hbs-extension://<token>/__host
 - `workspaceSlots[].sessionProfile` 接受同包画像 ID 或内联配置，两种写法支持相同的提示词、标签、MCP 与压缩字段。画像的 `promptModules`、`compaction.promptModule` 与 `mcpServers` 均以本地 ID 引用同包声明。
 - `envelopeMode` 选择 `collab`（默认）、`autonomous` 或 `bare`。角色正文、宿主指令、采样参数与预览的对应关系见 [PromptEnvelope 合同](../shared/prompts/README.md)。
 - `builtinTools: { mode, tools? }` 的模式为 `inherit`（默认）、`none`、`allowlist` 或 `denylist`。列表在宿主已准入的内置工具上取交集或差集。`inheritUserPreset` 默认 `full`，`sampling-only` 继承人格采样，`none` 只取宿主渠道、模型与场景自己的采样。后两种模式可通过显式内置工具列表和同包 MCP 选择装配工具。画像 `skills` 使用包内局部 ID，并遵从技能启停。
-- 声明 `hostSurface: "chat"` 的工作面应用无需编写包内 HTML，直接挂载宿主的原生对话流、输入框、右侧工作台面板与独立会话侧栏（支持 `apps.<id>.description` 与 `apps.<id>.starterPrompts.<index>` 本地化）；在该入口新建或分叉的会话记录 `metadata.extensionAssistantApp`，自动装配所绑定的同包 `sessionProfile`（可选声明 `workspaceSlot` 以在侧栏和工作区菜单限定专属项目集合）。停用、卸载或进入安全模式后，历史会话回退至主对话侧栏保留访问。
+- 声明 `placement: "workspace"` 和 `hostSurface: "chat"` 的工作面应用无需编写包内 HTML，直接挂载宿主的原生对话流、输入框、右侧工作台面板与独立会话侧栏（可选 `starterPrompts`，支持 `apps.<id>.description` 与 `apps.<id>.starterPrompts.<index>` 本地化）；在该入口新建或分叉的会话记录 `metadata.extensionAssistantApp`，自动装配所绑定的同包 `sessionProfile`（可选声明 `workspaceSlot` 以在侧栏和工作区菜单限定专属项目集合）。停用、卸载或进入安全模式后，历史会话回退至主对话侧栏保留访问。
 - 插件模块声明了非空匹配条件时，默认按条件自动激活。`activationScope: "referenced"` 将模块限定在引用链内，`defaultEnabled: false` 关闭自动激活。显式引用仍需满足模型、场景和标签条件（详见[条件与合并顺序](../shared/prompts/README.md)）。
 - `excludeBuiltinPromptModules` 可以移除场景中继承的内置预设模块。用户自选预设的挂载、预设里的显式选择以及会话里的逐项覆盖优先。宿主会话元数据中的 `promptModuleOverrides` 以运行时模块 ID 映射到 `true` 或 `false`，同一模块以会话选择为准。
 - 停用、卸载或进入安全模式时，后续装配撤下该包的模块和场景默认值。路径、正文或局部引用出错时，宿主记录组件级告警，其余条目独立生效。
@@ -187,14 +208,23 @@ TTS、图像与视频结果的 `mediaUrl` 形如 `hbs-extension://<token>/__host
 
 ## 页面桥与可选能力
 
-页面运行在 opaque origin 的隔离 iframe 中（CSP 严格限定在当前文档专属 `hbs-extension://<token>` 源，子资源返回 `access-control-allow-origin: *` 以支持 sandboxed opaque iframe 加载模块，受 128-bit 不可预测 token 与单源 `connect-src` 保护），仅通过 `postMessage` 与 `parent` 通信（校验 `event.source === parent` 并按 `requestId` 匹配；更新/停用/重载后旧 frame 身份失效）：
+页面运行在 opaque origin 的隔离 iframe 中。CSP 将资源与 `connect-src` 限定到文档专属的 `hbs-extension://<token>`。子资源返回 `access-control-allow-origin: *` 供隔离页面加载模块，token 为不可预测的 128 位值。更新、停用或重载后旧 frame 身份失效。
+
+页面仅通过 `postMessage` 与 `parent` 通信，校验 `event.source === parent` 并按 `requestId` 匹配回执。
 
 1. 监听 `{ channel: 'hbs:app-ready', capabilities, workspaceId?, workspaceName? }`（实际权限以 `ready` 授予值为准）。
 2. 发送 `{ channel: 'hbs:app', requestId, type, ...params }`，接收 `{ channel: 'hbs:app-result', requestId, result }`（`{ ok: true, value }` 或 `{ ok: false, error }`）。
 3. 免声明的 `state:get` / `state:set` 提供当前插件自身的整对象 JSON 状态读写。
-4. **生命周期与外壳同步**：声明 `placement: "workspace", scope: "workbench"` 的应用跨工作区保活；`chrome: "frameless"` 使用自有顶栏，`sidebarSync: true` 时宿主将侧栏宽度与收起/悬停状态同步至 `hbs:app-context` 的 `sidebar`（配合 `workbenchV1` 可发 `workbench:sidebar-hover`），页面可从 `hbs:app-context` 读取 `active` 与 `queryParams`。活动栏、输入器、加号菜单及上下文栏的动作与可交互挂件支持 `quickActions`（动态项通过 `stateBinding.quickActionsKey` 覆盖同 ID 静态项，`open-app.params` 按字符串查询参数传递）。普通有状态应用声明 `apps[].closeHandshake: true` 时，收到 `hbs:app-closing` 后完成刷盘并回传原 `requestId` 与 `settled: true`，更新取消时收到 `hbs:app-close-cancelled` 恢复编辑。
 
-`apps[].requirements` 可声明的领域能力：
+`placement: "workspace", scope: "workbench"` 的应用跨工作区保活。从 `hbs:app-context` 读取 `active`、`queryParams`。使用自有顶栏时设 `chrome: "frameless"`。开启 `sidebarSync` 后，`sidebar` 同步侧栏宽度、收起与悬停状态，配合 `workbenchV1` 可发 `workbench:sidebar-hover`。
+
+活动栏、输入器、加号菜单和上下文栏的动作与交互挂件支持 `quickActions`。动态项通过 `stateBinding.quickActionsKey` 覆盖同 ID 静态项，`open-app.params` 按字符串查询参数传递。
+
+普通有状态应用可声明 `apps[].closeHandshake: true`。收到 `hbs:app-closing` 后刷盘，回传原 `requestId` 与 `settled: true`。更新取消时收到 `hbs:app-close-cancelled` 后恢复编辑。Documents 另有[关闭握手](#documents-消费者需要的规则)。
+
+按用途在 `apps[].requirements` 声明[界面与输入](#界面与输入权限)、[工作区与文件](#工作区与文件权限)、[推理与媒体](#推理与媒体权限)或[服务与任务](#服务与任务权限)能力。
+
+### 界面与输入权限
 
 | 能力 | 访问值 | 页面消息与范围 |
 | --- | --- | --- |
@@ -206,26 +236,48 @@ TTS、图像与视频结果的 `mediaUrl` 形如 `hbs-extension://<token>/__host
 | `modelPickerV1` | `request` / `read` | [宿主模型选择器](#模型选择与用途路由)提供页面局部选择、重新读取与失效。仅 `read` 允许受限自绘目录，实际推理需另获执行能力。 |
 | `predictionV1` | `read` / `read-write` | `prediction:suggest` 接收 `request`，支持补全、下一条指令、场景与最近对话、定向要求、排除项、条数。以 `predictionRequestId` 取消本文档请求。反馈和重置需要写权限，画像按安装实例和 `profileScopeKey` 保存。 |
 | `modalityV1` | `read-write`，`modalities` 数组 | `modality:get-capabilities` 返回当前授权且已配置的子模态。支持 `tts-synthesize`、`stt-transcribe`、`image-generate`、`video-generate` 及实时语音 `live-voice-open` / `live-voice-audio` / `live-voice-end-input`。STT 接受包内媒体文件名或 base64 音频，图像参考使用同包媒体；使用同一 `operationId` 调用 `modality:cancel`。 |
+
+### 工作区与文件权限
+
+| 能力 | 访问值 | 页面消息与范围 |
+| --- | --- | --- |
 | `workspaceSlotsV1` | `read` / `read-write` | `workspace-slots:request` 与 `hbs:workbench-changed`（仅限当前插件自己在 `contributes.workspaceSlots` 声明的通道：读取挂载在本通道的工作区投影、调起宿主原生多目录「工作区设置」新建/编辑弹窗、关联已有工作区、从本通道移出以及进入/退出项目协作态） |
 | `browserV1` | `read` / `read-write` | `browser:request` 与 `hbs:workbench-changed`（`scope: 'workbench'` 仅限 Host 随包内置插件，第三方包强制钳制为 `workspace`；原生视口由父壳裁剪定位；读写工作面可给 `open/search/createTab` 传入 `ownerSessionId`，内置秘书可指定秘书家族会话；`inspectImportSources({ sourceId? })` 返回来源及可选密码/Cookie/历史计数，配合 `workbench:action` `{ type: 'open-browser-import' }` 唤起原生导入并在导入后广播 `saved-data` 事件） |
 | `terminalV1` | `read` / `read-write` | `terminal:request` 与 `hbs:workbench-changed` 用于用户 PTY 创建、输入、输出和关闭。默认订阅收到完整可见状态。调用 `getState({ outputEvents: 'offsets' })` 后，插件可用 `HbsPluginHostMessage<'offsets'>` 接收增量事件。纯输出事件携带 `baseRevision`、`revision` 和各可见终端的字节水位。消费者在版本断档时重新取状态，按 offset 读取 VT 原文。`scope: 'workbench'` 仅限 Host 随包内置插件，第三方包须绑定工作区且不回退至 `os.homedir()`。 |
 | `gitReviewV1` | `read` / `read-write` | `git-review:request`（始终绑定工作区，复用 Git owner 修订与恢复记录） |
-| `documentsV1` | `read` / `read-write` | `documents:request`（绑定打开时的工作区） |
-| `conversationDraftsV1` | `attach-references` | 以 `conversation-drafts:insert-text` 将 `text` 投递到主或侧栏草稿，支持无工作区。配合 `fileLeasesV1` 可用 `conversation-drafts:attach-lease` 将当前页面的 `leaseId` 对应文件以本地副本加入草稿。配合 `mediaPreviewV1` 可用 `conversation-drafts:attach-media` 投递音视频导出副本。配合 `documentsV1` 支持 `conversation-drafts:attach-reference`，或配合 `browserV1` 支持 `browser:attach-reference`。以上请求均指定 `destination` 为 `main` 或 `side`，只插入草稿，页面仅收到投递回执。 |
+| `documentsV1` | `read` / `read-write` | `documents:request` 绑定打开时的工作区，遵循[文档编辑与关闭握手](#documents-消费者需要的规则) |
 | `fileLeasesV1` | `read` / `read-write` | 大文件使用 `fileLeasesV1`。通过 `file-leases:pick` 取得当前文档的 `leaseId` 和支持 Range 的 `streamUrl`，支持 `file-leases:list` / `file-leases:revoke` 及拖放推送事件（`type: 'dropped'`）。同包 stdio MCP 从 `_meta.hbsFileLeases` 按 ID 读取原件。读写文档可用 `save-stream-begin/chunk/finish/abort` 分块保存，已挂载的可写槽位可用 `import-file-lease` 导入。 |
-| `pluginServiceV1` | `read` / `read-write` | `plugin-service:call` 使用包内 MCP 的本地键。只读文档可调用声明了 `readOnlyHint` 的工具或该 requirement 的 `readOnlyTools`。可选 `server` 将文档绑定到一个服务。服务结果的 `structuredContent._hbsEvents` 按服务授权推送到同包页面。写权限可用 `plugin-service:store-media` 将媒体保存到 `${PLUGIN_DATA}/media/`，回执 URL 供当前文档加载。 |
-| `surfaceSlotsV1` | `read` / `read-write` | 包在 `contributes.surfaceSlots` 声明具名插槽，其他包以 `surfaceViews[].targetSlot = "<packageId>:<slotId>"` 和相同的 `contract` 贡献视图。使用 `surface-slots:list` 枚举，向 `surface-slots:resolve` 传回 `viewRef`。皮肤返回清洗后的 CSS，子文档用 `<iframe sandbox="allow-scripts">` 加载回执的 `documentUrl`。父文档与贡献包共同决定授权生命周期。 |
-| `agentRuntimeV1` | `read-write`，`scope: "extension"` | `agent-runtime:run-turn` 续接私有回合，接收 `hbs:workbench-changed` 按 `turnId` 标记的增量与终态，`abort-turn` 按 `turnId` 取消；图片传媒体文件名，MCP 传同包本地键；会话列表、归档与回收站见下文[插件会话与账号连接](#插件会话与账号连接) |
+
+### 推理与媒体权限
+
+| 能力 | 访问值 | 页面消息与范围 |
+| --- | --- | --- |
+| `agentRuntimeV1` | `read-write`，`scope: "extension"` | [`agent-runtime:run-turn`](#文件模型与媒体请求) 接收图片媒体文件名和同包 MCP 本地键。`hbs:workbench-changed` 按 `turnId` 发布增量与终态。用 `agent-runtime:abort-turn` 和 `turnId` 取消。见[私有会话](#插件会话与账号连接)、[角色存档](#多角色与存档)、[记忆](#受管记忆集合) |
+| `modalityV1` | `read-write`，`modalities` 数组 | `modality:get-capabilities` 返回授权且已配置的子模态。支持 `tts-synthesize`、`stt-transcribe`（包内媒体文件名或 base64 音频）、[图像与视频](#图片与视频生成)、[3D](#3d-生成)、[实时语音](#文件模型与媒体请求)。取消用 `modality:cancel` 与原 `operationId` |
 | `runtimePreviewV1` | `read-write` | 向已打开的会话发布当前应用的活动卡，接收用户选择的动作并回传结果。见[运行预览](#运行预览)。 |
 | `viewportSnapshotV1` | `read-write` | `viewport-snapshot:capture` 用独立临时分区打开指定应用或同包视图。页面接收带 `snapshotMode: true` 的 `hbs:app-context`。异步绘制可先将 `document.documentElement.dataset.hbsSnapshotReady` 设为 `'false'`，完成后设为 `'true'`。返回 PNG 媒体回执及像素尺寸。 |
 | `mediaPreviewV1` | `read` / `read-write` | `media-preview:open` 唤起宿主顶层多媒体灯箱（图片缩放平移、音视频播放、内嵌资源的 GLB/glTF 及 OBJ、STL、PLY 几何预览、多图导览）或文件预览弹窗（PDF、Office、Markdown、CSV/TSV、代码、压缩包、Notebook）；`read-write` 额外支持 `media-preview:edit-image` 与灯箱原地画笔/裁剪/马赛克标注，编辑、引用与移除动作通过 `hbs:workbench-changed`（`capability: 'mediaPreviewV1'`）回传。仅接受本帧 `hbs-extension://<token>/`、宿主签发的 `hbs-media://`、内联 `base64` 或同帧已授权的 `workspaceSlotsV1` / `assistantHubV1` 来源。 |
-| `assistantHubV1` | `read` / `read-write` | 声明 `scope: 'workbench'`，用 `assistant-hub:request` 读取 `snapshot` 或执行 `HbsAssistantHubRequest`。`listThreads`、`readMessages` 提供联系人及可翻页历史，消息的 `uiArtifacts` 列出微件摘要（内置秘书可用只读 `resolveUiArtifact` 解析微件归属），来源引用位点以最终显示文本的 UTF-16 偏移表示。`sendMessage`（附件可传同文档 `leaseId`）、`stopGeneration`、`markRead`、`generateAvatar` 需要写权限。`hbs:workbench-changed` 的 `stream` 增量按 `sessionId`/`messageId` 合并，`revision` 与快照对齐，收到 `history` 后重读。快照的 `pendingDecisions` 关联审批与提问，`delegations` 关联真实分身会话。`followUp` 与 `discovery` 管理持续跟进事项、日程联动、按需协作/主动发现建议与一次性历史分析；`intentSuggestions`、`dryRunIntent`、`proactiveFeedback`、`acknowledgeSleepNotice` 与 `browserSites({ action: 'inspect_import_sources', sourceId? })` 提供意图推荐、试查、反馈与导入探测；运行回执区分 `unavailable` 与 `verified_unchanged`，四问回执携带 `triggerReason`、`checkedScope`、`evidenceSummary`、`externalEffect`，免打扰窗口按配置 IANA 时区计算。 |
+| `contextPolicyV1` | `read` / `read-write` | 实验性保留能力 |
+
+### 服务与任务权限
+
+| 能力 | 访问值 | 页面消息与范围 |
+| --- | --- | --- |
+| `pluginServiceV1` | `read` / `read-write` | `plugin-service:call` 使用包内 MCP 的本地键。只读文档可调用声明了 `readOnlyHint` 的工具或该 requirement 的 `readOnlyTools`。可选 `server` 将文档绑定到一个服务。服务结果的 `structuredContent._hbsEvents` 按服务授权推送到同包页面。写权限可用 `plugin-service:store-media` 将媒体保存到 `${PLUGIN_DATA}/media/`，回执 URL 供当前文档加载。 |
+| `assistantHubV1` | `read` / `read-write` | `scope: "workbench"`，用 [秘书页面桥](#秘书页面桥) 管理联系人、历史、消息、审批与跟进 |
 | `connectionsV1` | `read` / `read-write`，可选 `providers` 过滤 | `connections:list` 与 `probe-cli` 支持只读；`connect-cli`（另需 `confirmed: true`）、`start-oauth`、`upgrade-scopes`、`cancel-oauth`、`disconnect` 需要 `read-write` |
-| `actionProposalsV1` | `read-write` | `action-proposals:create` / `list` / `resolve` / `decisions` / `ack`，管理按安装实例隔离的可编辑待确认提案与回执 |
+| `actionProposalsV1` | `read-write` | `action-proposals:create` / `list` / `resolve` / `decisions` / `ack`，按安装实例隔离[提案与回执](#账号与提案) |
 | `backgroundTasksV1` | `read` / `read-write` | [托管后台任务](#托管后台任务)的状态与结果查询、资料提交和回执。运行资格由用户另行授予 |
 | `businessCapabilitiesV1` | `read` / `read-write` | [共享业务能力](#共享业务能力)的清单查询（`capability:list` / `inspect`）与受控执行（`capability:run` / `status` / `cancel` / `ack`） |
-| `automationsV1` | `read` / `read-write` | `automations:dry-run` / `list` / `runs` 读取与单次试查；`create` / `pause` / `resume` / `delete`（带 `expected_revision`）管理后台定时任务 |
-| `contextPolicyV1` | `read` / `read-write` | 实验性保留能力 |
+| `automationsV1` | `read` / `read-write` | `automations:dry-run` / `list` / `runs` 读取与单次试查。`create` / `pause` / `resume` / `delete` 管理定时任务，见[账号与提案](#账号与提案) |
+
+### 文件、模型与媒体请求
+
+`workspace-slots:request` 的文件动作接受集合 `id`、`rootIndex`（从 0 开始，默认 0）及 `relativePath`。`list-dir` 返回名称与种类，`stat` 返回种类、大小与修改时间，`read-text` 返回 UTF-8 文本。`write-text`、`mkdir`、`delete-path` 需要写权限。宿主校验当前挂载及规范路径，保护 `.git` 和 `.hongbaoshu`。`resolve-asset-url` 返回本文档的资源 URL。包内静态文件、插件私有媒体、槽位资产与宿主媒体支持单段 HTTP Range。宿主向本包 stdio 服务的 `tools/call._meta.hbsWorkspaceSlots` 提供槽位 ID、项目及可用的规范根目录。
+
+`agent-runtime:run-turn` 可指定 `modelTier`、`responseJsonSchema`、`sampling`、`envelopeMode`、`skills`（显式模型优先。`fast`、`balanced`、`deep` 对应用户在「能力路由 → 插件 → 模型档位」指定的目标。直接请求未分配的档位时沿用默认原生模型。已分配的目标失效会报错，推理强度由 `thinkingTier` 设置）。`ephemeral: true` 使用独立单次采样（同键可并行，可回报模型提出的工具调用）；缺省按安装实例、应用、角色范围和 `sessionKey` 续接持久私有回合，完成事件可带输入、输出、缓存输入 Token 与 `finishReason`。私有会话的列出、归档、移入回收站、恢复、删除和开启新篇章详见[插件会话与账号连接](#插件会话与账号连接)。
+
+TTS、图像与视频结果的 `mediaUrl` 形如 `hbs-extension://<token>/__host-media/<leaseId>`，文档退场时回收。实时语音经 `modality:live-voice-open`（返回操作句柄与采样率）、`live-voice-audio`（PCM16）与 `live-voice-end-input` 交互，音频与转写随 `hbs:workbench-changed` 送达；未配置通道返回 `not_configured`。语音的语言、语速与风格提示随支持选项的渠道生效。
 
 ### 宿主命令选择和本页快捷目录
 
@@ -337,8 +389,13 @@ if (ready.ui?.version === 1 && ready.ui.services.includes('confirm')) {
 - **生命周期**。`agent-runtime:list-sessions` 按 `state`（默认 `active`，另支持 `archived`、`trashed`、`all`）与 `query` 查询当前应用会话。`archive-session`、`unarchive-session`、`trash-session`、`restore-session`、`delete-session` 均带 `agent-runtime:` 前缀。按 `sessionId` 精确操作，未绑定角色时也可按 `sessionKey` 操作。删除历史需要显式使用 `delete-session`。恢复时保留原归档状态。
 - 使用 `agent-runtime:context` [检查装配与请求索引](../packages/frontend-api/src/extensionAgentRuntime.ts)。传入 `{sessionKey, history?, scope?, memoryBudget?}`，返回当前选择的 `preview` 和同键当前篇章的 `requests`。预览包含历史策略和可选的角色记忆选择，查询不会启动推理。索引包含活动、请求、工具声明版本、消息数与已上报用量，省略聊天和指令原文。取消、异常或用量缺失时，不能把缺失值计作零。
 - 按篇章回查时，向同一接口传入 `{sessionId, scope?}`。从 `agent-runtime:list-sessions` 取得目标 ID，角色篇章还需携带当前有效且匹配的 `scope`。结果包括 `sessionId`、`state` 和 `requests`。这个查询只读，保留目标篇章的活动或归档状态，不返回当前装配预览。不可混用会话键、历史策略或记忆预算。回收站、其他应用、其他安装和已失效时间线的记录不可读取。
-- **账号连接（`connectionsV1`）**：按安装实例管理，OAuth 默认复用系统浏览器，Google / Microsoft 能力名为 `mail.read`、`mail.send`、`calendar.read`、`calendar.write`、`drive.read`、`contacts.read`（增量授权复用当前 `connectionId`；连接摘要返回已授 scope 与同域浏览器会话标记，缺修改权限时归档/标已读返回权限错误）。CLI 连接前展示账号并经用户确认（`connect-cli` 需 `read-write` 与 `confirmed: true`）；Google CLI 连接由本机 CLI 代办固定操作。安装详情以 `app.serviceRequirements` 投影这些服务权限并保留 `providers` 过滤。
-- **可编辑提案与后台任务（`actionProposalsV1`、`automationsV1`）**：提案创建支持标题、摘要、按钮文案、JSON 载荷、可选草稿与勾选项；`resolve` 确认时由宿主展示最终草稿与选择项（用户取消继续待决），页面重开时读 `decisions` 按 `proposalId` 去重执行并在完成后调用 `ack` 将状态置为 `executed`（邮件与 PR 确认回执按提案 ID 复用，提交后断连保留待核对状态）。后台任务支持 `automations:dry-run` 单次试查（返回核查范围、样本数、可能提醒与跳过类别），变更需传任务 ID 与 `expected_revision`。公开类型见 [Frontend API](../packages/frontend-api/README.md)。
+
+#### 账号与提案
+
+- `connectionsV1` 按安装实例管理。OAuth 默认使用系统浏览器。Google / Microsoft 支持 `mail.read`、`mail.send`、`calendar.read`、`calendar.write`、`drive.read`、`contacts.read`。增量授权复用 `connectionId`。连接摘要含已授 scope 与同域浏览器会话标记，归档或标已读缺修改权限时返回权限错误。
+- CLI 连接前展示账号并经用户确认。Google CLI 由本机 CLI 代办固定操作。安装详情在 `app.serviceRequirements` 中显示服务权限并保留 `providers` 过滤。
+- `actionProposalsV1` 提交标题、摘要、按钮文案、JSON 载荷、可选草稿与勾选项。`resolve` 时由宿主展示最终草稿与选择项，用户取消则继续待决。页面重开后读取 `decisions`，按 `proposalId` 去重执行，完成后用 `ack` 标为 `executed`。邮件与 PR 确认回执按提案 ID 复用，提交后断连保留待核对状态。
+- `automations:dry-run` 返回核查范围、样本数、可能提醒与跳过类别。变更已有任务时传任务 ID 与 `expected_revision`。
 
 ### 多角色与存档
 
@@ -441,6 +498,15 @@ const request: HbsPluginRequest = {
 | `predictionDirections` | 静态回复方向，含 `id`、`title`、`directionHint` 和可选正整数 `count`。用户在随包秘书的输入器选择一项，宿主核验来源后仅采样一次。贡献方无需申请 `assistantHubV1`，不会收到对话或回执 |
 | `cards` | 以 `open-app` 或 `open-popover` 打开连接器 |
 
+### 秘书页面桥
+
+已授权页面通过 `assistant-hub:request` 读取 `snapshot` 或发送 [HbsAssistantHubRequest](../packages/frontend-api/src/assistantHub.ts)。
+
+- **历史**。用 `listThreads`、`readMessages` 取得联系人及可翻页历史。`uiArtifacts` 列出微件摘要，内置秘书可用只读 `resolveUiArtifact` 解析归属。来源引用采用最终显示文本的 UTF-16 偏移。
+- **消息与审批**。在 `hbs:workbench-changed` 中按 `sessionId` / `messageId` 合并 `stream` 增量，`revision` 与快照对齐，收到 `history` 后重读。`pendingDecisions` 关联审批与提问，`delegations` 关联真实分身会话。`sendMessage`（附件可传同文档 `leaseId`）、`stopGeneration`、`markRead`、`generateAvatar` 需写权限。
+- **跟进与发现**。`followUp` 与 `discovery` 管理持续跟进、日程联动、按需协作、主动发现建议与一次性历史分析。运行回执区分 `unavailable` 和 `verified_unchanged`。四问回执含 `triggerReason`、`checkedScope`、`evidenceSummary`、`externalEffect`。免打扰窗口按配置 IANA 时区计算。
+- **意图与浏览器**。`intentSuggestions`、`dryRunIntent`、`proactiveFeedback`、`acknowledgeSleepNotice` 和 `browserSites({ action: 'inspect_import_sources', sourceId? })` 用于意图推荐、试查、反馈和导入探测。
+
 拥有 `assistantHubV1` 读写权限的已启用页面可以发送 `enqueueExtensionEvent`，使用包内稳定的 `eventKey` 去重。`target` 可选主秘书 `chief` 或本包贡献的 `<packageId>/<specialistId>`。`wake: true` 启动后台处理。使用 `proposeExtensionAction` 提交 `title`、`summary`、`actionLabel` 和 JSON `payload`。页面按 `proposalId` 幂等处理 `extension-action-resolved` 事件，其 `decision` 为 `confirm` 或 `dismiss`。
 
 ## Documents 消费者需要的规则
@@ -457,12 +523,9 @@ Host 持有文档目录、工作副本、修订、批注与撤销，页面通过
 - **更新、后台调度、热重载与卸载**：同来源同包名更新会停止旧实例、原子切换包内容并保留用户设置、启停状态与 `PLUGIN_DATA`；卸载仅移除安装代码，同来源重装自动恢复安装身份与保留数据（缺来源历史记录可在扩展详情手动关联）。远程源插件由用户控制更新策略（新装远程插件默认 `auto-compatible` 自动应用兼容更新，保留已有安装策略，可选 `manual` 手动确认或 `pinned` 锁定版本）；后台更新调度器在启动 20 秒后按 6 小时间隔及窗口聚焦/唤醒/联网事件执行轻量 Git SHA 或 HTTP ETag 探测，跳过未变更归档，仅当 `auto-compatible` 且通过全部安全门禁时静默应用并记入 `recentAutoUpdates` 通知。若远端声明高于当前宿主的 `minHostVersion`、包含 `breaking`/跨主版本变更、新增权限或命令 Hook，或检测到用户修改了本地安装文件，均不静默覆盖，后者由用户选择锁定版本、先备份至 `local-backups` 再更新或覆盖更新。非随包本地源插件默认开启 `devAutoReload: true`（可在详情页手动关闭），在应用启动时自动比对哈希同步离线构建产物并在运行中防抖热更新。
 - **随包与候选插件**：[Browser](browser/README.md)、[Terminal](terminal/README.md)、[Diff](diff/README.md)、[Office](office/README.md)（文档技能与各平台转换引擎、Python 运行组件）、`browser-control`（内置与无头浏览器控制）、`computer-use`（Windows 与 Linux X11/Wayland 桌面控制，Windows 默认启用、Linux 默认关闭）和带有 beta 标记的 `secretary` 七个随包插件由 `npm run build:workbench-plugins` 构建并在首次启动时自动安装。随包范围由根目录 [package.json](../package.json) 的 `build.extraResources` 中 `build/plugins` 的文件列表决定；[Documents](documents/README.md) 为独立安装的候选文档编辑器包。
 
-## 仓库验证命令
+[Browser](browser/README.md)、[Terminal](terminal/README.md)、[Diff](diff/README.md)、[Office](office/README.md)（文档技能与各平台转换引擎、Python 运行组件）、`browser-control`（内置与无头浏览器控制）、`computer-use`（Windows 与 Linux X11/Wayland 桌面控制，Windows 默认启用、Linux 默认关闭）与 `secretary`（个人秘书）七个随包插件由 `npm run build:workbench-plugins` 构建并在首次启动时自动安装。
 
-```powershell
-npm run test:app -- electron/services/extensions/plugin-author-examples.test.ts electron/services/extensions/plugin-author-mcp.integration.test.ts electron/services/extensions/plugin-author-page.integration.test.ts
-npm run smoke:frontend-api-package
-```
+[Documents](documents/README.md) 为独立安装的候选文档编辑器包。
 
 ## 正文图形
 

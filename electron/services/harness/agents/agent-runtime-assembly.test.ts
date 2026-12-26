@@ -15,7 +15,7 @@ import * as browserControl from '../../browser/browser-control-plugin'
 import { resolveSessionCompaction } from './agent-runtime-context-policy'
 import { compileExplicitChatSkill } from './chat-explicit-skill'
 import { resolveSessionCapabilityPolicy } from './workspace-session-profile'
-import { readRuntimePromptModules } from '../chat/runtime-prompt-module-readback'
+import { readRuntimePromptModules } from '../prompts/runtime-prompt-module-readback'
 
 vi.mock('../../workspace/agent-surfaces', async importOriginal => ({
   ...await importOriginal<typeof import('../../workspace/agent-surfaces')>(),
@@ -230,7 +230,7 @@ describe('resolveSessionRuntimeAssembly Agent selection', () => {
     expect(systemPromptAppend).toBe(`${promptParts.persona}\n\n${promptParts.skills.content}`)
     expect(systemPromptAppend).not.toContain('DEFERRED_SKILL_BODY')
     expect(mocks.updateSessionMeta).not.toHaveBeenCalled()
-    const { readAgentContextPreview } = await import('../chat/agent-context-preview')
+    const { readAgentContextPreview } = await import('../context/agent-context-preview')
     const contextPreview = await readAgentContextPreview({ profileId: 'preview' })
     expect(contextPreview.skills.content).toBe(promptParts.skills.content)
     expect(contextPreview.skills.skillCount).toBe(1)

@@ -18,8 +18,8 @@ import type { BrowserWindow } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import type { HarnessMessage, HarnessModelRequest } from '@hongbaoshu/harness-core'
 import { AgentHookRuntime, installAgentHookRuntime } from '../../harness/hooks/agent-hook-runtime'
-import { loadContextCompactionSessionSegments } from '../../harness/chat/context-compaction-session-store'
-import { currentChatGoalController } from '../../harness/chat/chat-goal-controller'
+import { loadContextCompactionSessionSegments } from '../../harness/compaction/context-compaction-session-store'
+import { currentChatGoalController } from '../../harness/sessions/chat-goal-controller'
 import { createSession, getDb, getMessages, getSessionMetadata, getSessionHistoryRevision, type DbMessage } from '../../persistence/database/app-database'
 import { HBS_HARNESS_CORE_SESSION_PROFILE } from '../../persistence/database/hbs-harness-core-session-profile'
 import { readHbsHarnessCoreSessionHistory, readHbsHarnessCoreSessionMessagePageInDatabase } from '../../persistence/database/hbs-harness-core-session-history-read'
@@ -34,7 +34,7 @@ describe('chat dispatch turn lifecycle, routing, and terminal settlement', () =>
   installChatDispatchHarnessLifecycle('chat-dispatch-turn-lifecycle-')
 
   it('routes retry progress to the active reply and leaves it out of history', async () => {
-    const { resolveApiProviderConfig } = await import('../providers/api-provider-config')
+    const { resolveApiProviderConfig } = await import('../../routing/api-provider-config')
     const { providerTransportProgress } = await import('../../providers/protocol/provider-request-manifest-observer')
     const sessionId = 'retry-live-progress', model = 'gpt-5'
     createCoreProfileSession(sessionId, 'Retry progress')
@@ -88,7 +88,7 @@ describe('chat dispatch turn lifecycle, routing, and terminal settlement', () =>
   it('preserves the queued processing tier through Main admission, Core, and the OpenAI request on each turn', async () => {
     const { normalizeQueuedChatSendRequest } = await import('./chat-user-turn-admission')
     const { createResponsesHarnessModelRequest } = await import('../../providers/openai-responses/harness-model')
-    const { resolveApiProviderConfig } = await import('../providers/api-provider-config')
+    const { resolveApiProviderConfig } = await import('../../routing/api-provider-config')
     const model = 'gpt-6.2-sol'
     const config = { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model, apiKey: 'fixture' }
     const sessionId = 'chat-speed-tier'
@@ -127,7 +127,7 @@ describe('chat dispatch turn lifecycle, routing, and terminal settlement', () =>
   })
 
   it.each([false, true])('restores the processing tier on retry and honors a new choice for the same model (changed=%s)', async changed => {
-    const { resolveApiProviderConfig } = await import('../providers/api-provider-config')
+    const { resolveApiProviderConfig } = await import('../../routing/api-provider-config')
     const model = 'gpt-6.2-sol', sessionId = `speed-retry-${changed}`
     const config = { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model, apiKey: 'fixture' }
     createCoreProfileSession(sessionId, 'Retry processing tier')
@@ -156,7 +156,7 @@ describe('chat dispatch turn lifecycle, routing, and terminal settlement', () =>
 
   it('registers the admitted OpenAI credential for dashboard observations before the first model response', async () => {
     const { installDashboardRateTracker } = await import('../../providers/usage/provider-rate-observations')
-    const { resolveApiProviderConfig } = await import('../providers/api-provider-config')
+    const { resolveApiProviderConfig } = await import('../../routing/api-provider-config')
     const sessionId = 'openai-dashboard-first-send', model = 'gpt-6-luna'
     const track = vi.fn(), detach = installDashboardRateTracker({ track, read: () => undefined })
     harness.providerName = 'openai-responses'; harness.requestedModel = model
@@ -178,7 +178,7 @@ describe('chat dispatch turn lifecycle, routing, and terminal settlement', () =>
   it.each([['gpt-6.2-sol', false], ['gpt-6-sol', true]] as const)(
     'admits text and explains unavailable Chat Completions tools before taking a model lease for %s',
     async (model, toolCapableWithReasoningOff) => {
-      const { resolveApiProviderConfig } = await import('../providers/api-provider-config')
+      const { resolveApiProviderConfig } = await import('../../routing/api-provider-config')
       harness.providerName = 'openai-compatible-openai'
       harness.requestedModel = model
       harness.rawHarnessModel = { capabilities: { toolCalls: toolCapableWithReasoningOff, reasoning: true }, async *stream() {

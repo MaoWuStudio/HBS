@@ -2,10 +2,10 @@
 """Transfer calculated formula caches only; never replace the user's workbook package."""
 import copy
 from bisect import bisect_left
-from zipfile import ZipFile, ZIP_DEFLATED
-from lxml import etree as ET
+from zipfile import ZipFile
 from openpyxl.utils.cell import coordinate_to_tuple
-from workbook_ooxml import NS, CellRanges, SheetCells, addresses, clear_value, dynamic_metadata, formula_ranges, parse_workbook_xml, parse_worksheet, overlaps, rectangle, sheet_bytes, sheets
+from document_files import write_parts
+from workbook_ooxml import NS, CellRanges, SheetCells, addresses, clear_value, dynamic_metadata, excel_property_parts, formula_ranges, parse_workbook_xml, parse_worksheet, overlaps, rectangle, sheet_bytes, sheets
 from workbook_value_metadata import ValueMetadataTransfer
 
 
@@ -172,8 +172,7 @@ def transfer_formula_caches(source, calculated, output):
                 cell.insert(cell.index(formula) + 1 if formula is not None else 0, value)
             changes[part] = sheet_bytes(root)
         changes.update(metadata.parts())
-        with ZipFile(output, 'w') as target:
-            for info in original.infolist():
-                target.writestr(info, changes.get(info.filename, original.read(info.filename)))
-            for part in changes.keys() - set(original.namelist()):
-                target.writestr(part, changes[part], compress_type=ZIP_DEFLATED)
+        compatibility = excel_property_parts(original)
+        changes.update(compatibility)
+        write_parts(original, output, changes)
+        return list(compatibility)

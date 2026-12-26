@@ -13,7 +13,8 @@ function record(value: unknown): value is Record<string, unknown> {
 
 // https://dev.meta.ai/docs/muse-realtime-voice
 export async function connectMetaVoice(input: {
-  id: string | undefined
+  id: string
+  signal: AbortSignal
   speech: LiveTaskSpeech
   credential: VoiceCredentialAttempt
   connect: ConnectVoiceWebSocket
@@ -38,7 +39,7 @@ export async function connectMetaVoice(input: {
   const { sessionId, emit, voice, credential } = input
   const url = credential.endpoint.realtimeWsUrl
   if (!url || credential.endpoint.protocol !== 'meta_official') throw new Error('需要 Meta Muse 官方语音端点。')
-  const callId = input.id ?? 'live-' + randomUUID()
+  const callId = input.id
   const socket = new LiveVoiceTransport({ connect: input.connect, url, headers: {}, setupTimeout: input.setupTimeout,
     audioLog: { callId, channel: 'meta_muse' } })
   const callStartedAt = Date.now()
@@ -134,7 +135,7 @@ export async function connectMetaVoice(input: {
     if (sessionId && update.kind !== 'chat') emit({
       type: 'delegation_status', callId, sessionId, status: update.status, detail: update.summary,
     })
-    const terminal = update.kind === 'completed' || update.kind === 'failed' || update.kind === 'cancelled'
+    const terminal = update.kind === 'completed' || update.kind === 'failed' || update.kind === 'cancelled' || update.kind === 'waiting'
       || (update.kind === 'incomplete' && update.status === 'failed')
     if (!update.triggerVoiceResponse && update.kind !== 'chat' && !terminal) return
     let delivered = false
@@ -264,8 +265,13 @@ export async function connectMetaVoice(input: {
 
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => fail('Meta 语音连接超时。'), input.setupTimeout)
-    function fail(detail: string) {
+    const cancel = () => fail('call_cancelled')
+    const clearSetup = () => {
       clearTimeout(timer)
+      input.signal.removeEventListener('abort', cancel)
+    }
+    function fail(detail: string) {
+      clearSetup()
       if (ready) void finish(detail)
       else {
         closed = true
@@ -273,6 +279,8 @@ export async function connectMetaVoice(input: {
         reject(new Error(detail))
       }
     }
+    if (input.signal.aborted) return cancel()
+    input.signal.addEventListener('abort', cancel, { once: true })
     try {
       socket.open({
         opened: () => {
@@ -301,7 +309,7 @@ export async function connectMetaVoice(input: {
             if (!ready || socket.resuming) {
               if (event.type === 'error') return fail('Meta 语音握手被拒绝，请检查凭据和会话设置。')
               if (event.type !== 'session.created') return
-              clearTimeout(timer)
+              clearSetup()
               socket.ready()
               if (ready) emit({ type: 'status', callId, status: 'listening' })
               if (!ready && input.startupContext) instruction(input.startupContext)

@@ -497,7 +497,7 @@ export function createClarificationToolParameters(options?: Readonly<{ includeTa
     type: 'object',
     properties: {
       ...(options?.includeTaskHandle ? {
-        task_handle: { type: 'string', description: 'Optional unique handle for async calls (use wait_for_tools when needed).' },
+        task_handle: { type: 'string', description: 'Unique async handle. Continue independent work until the answer is needed.' },
       } : {}),
       questions: {
         type: 'array',

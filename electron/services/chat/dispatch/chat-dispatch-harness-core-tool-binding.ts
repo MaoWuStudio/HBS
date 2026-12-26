@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-import { isDiscoveredHbsMcpCapability } from '../../harness/chat/hbs-harness-mcp-tools'
+import { isDiscoveredHbsMcpCapability } from '../../harness/tool-bindings/mcp-tools'
 
 import type { McpServerAsset } from '@shared/assets/assetContracts'
-import type { MediaReadRoute } from '@shared/tools/mediaRead'
+import type { MediaReader } from '@shared/tools/mediaRead'
 import type { ExecutionRoute } from '@shared/providers/executionRoute'
 import { createBuiltinCapability } from '@shared/runtime/runtimeCapabilityRegistry'
 import { getCanonicalToolRegistryEntry } from '@shared/tools/canonicalToolRegistry'
@@ -21,7 +21,7 @@ import {
   HBS_HARNESS_WORKSPACE_RUNTIME_TOOL_NAMES,
   type CreateHbsHarnessWorkspaceRuntimeToolBindingInput,
   type HbsHarnessWorkspaceRuntimeToolBinding,
-} from '../../harness/chat/hbs-harness-workspace-runtime-tools'
+} from '../../harness/tool-bindings/workspace-runtime-tools'
 import {
   resolveMainHostDurableExecutionObserver,
 } from '../../harness/runtime-control/runtime-durable-execution-control-plane'
@@ -34,7 +34,7 @@ import type {
 } from '../../tools/permissions/command-approval-request'
 import type { ClarificationRequestHandler } from '../../ai/types'
 import type { DispatchChatParams } from './chat-dispatch-support'
-import { createHbsHarnessCoreTurnId } from './chat-dispatch-transcript-lifecycle'
+import { createHbsHarnessCoreTurnId } from '../../harness/sessions/harness-turn-id'
 import {
   DEFAULT_GOOGLE_GENERATE_CONTENT_MODEL,
   supportsGoogleNativeFileSlicing,
@@ -209,7 +209,7 @@ type WorkspaceToolBindingInput = Readonly<{
   providerAllowedTools: readonly string[]
   providerImageMediaTypes?: readonly RuntimePromptImageMediaType[]
   providerMultimodalFileSupport?: boolean
-  providerMediaReadRoute?: MediaReadRoute
+  providerMediaReadRoute?: MediaReader
   youtubeDisabled?: boolean
   providerMediaReadDisabled?: boolean
   compiledSurface: Readonly<RuntimeToolSurfaceCompilerResult>
@@ -315,7 +315,7 @@ export function createChatHarnessCoreToolAdmission(input: Readonly<{
   workspaceFileReadAvailable?: boolean
   workspaceMediaReadAvailable?: boolean
   workspaceExtractKeyframesAvailable?: boolean
-  providerMediaReadRoute?: MediaReadRoute
+  providerMediaReadRoute?: MediaReader
   youtubeDisabled?: boolean
   providerMediaReadDisabled?: boolean
   params: Pick<DispatchChatParams, 'sessionId' | 'userMessageId' | 'model' | 'reasoningConfig'>

@@ -111,12 +111,15 @@ export class PendingTools {
     return undefined
   }
 
-  start(loop: HarnessToolLoop, lease: HarnessModelTurnLease, calls: readonly HarnessToolCall[], serverWorkPending = false): void {
+  start(loop: HarnessToolLoop, lease: HarnessModelTurnLease, calls: readonly HarnessToolCall[], serverWorkPending = false,
+    namedOverlap?: ReadonlySet<string>): void {
     this.canHoldWait = calls.length === 1 && !serverWorkPending
     for (const call of calls) {
       if (this.active.has(call.id)) throw new Error(`Tool call ${call.id} is already pending.`)
-      this.active.set(call.id, call.async === true)
-      if (!call.async) this.blockingCalls++
+      const handle = call.arguments?.task_handle
+      const overlap = call.async === true && (!namedOverlap?.has(call.name) || (typeof handle === 'string' && !!handle.trim()))
+      this.active.set(call.id, overlap)
+      if (!overlap) this.blockingCalls++
       if (call.async) this.asyncCalls.set(call.id, () => call)
     }
     const batch = loop.acceptToolCalls(lease, calls, async settlement => {

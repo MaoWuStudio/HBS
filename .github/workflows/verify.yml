@@ -23,6 +23,7 @@ jobs:
     outputs:
       app: ${{ steps.scope.outputs.app }}
       native: ${{ steps.scope.outputs.native }}
+      sdkDocs: ${{ steps.scope.outputs.sdkDocs }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -47,8 +48,12 @@ jobs:
           }
           $changedFiles = @(git -c core.quotePath=false diff --name-only --no-renames $env:BASE_SHA HEAD --)
           if ($LASTEXITCODE -ne 0) { throw 'Unable to determine changed files' }
+          # The first TypeScript example in each SDK README runs against its packed workspace.
+          $sdkDocs = @($changedFiles -match '^packages/(ai|harness-core)/(README(\.zh-CN)?|CHANGELOG)\.md$')
+          "sdkDocs=$(($sdkDocs.Count -gt 0).ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           # Markdown can also be a runtime prompt; exclude known documentation only.
           $codeChanges = @($changedFiles | Where-Object {
+            $_ -notin $sdkDocs -and
             $_ -notmatch '^docs/.*\.(md|markdown)$' -and
             $_ -notmatch '^(ARCHITECTURE|LICENSING|OUTPUT-POLICY|TRADEMARK)\.md$' -and
             $_ -notmatch '^\.github/(CODE_OF_CONDUCT|PULL_REQUEST_TEMPLATE)\.md$' -and
@@ -94,11 +99,11 @@ jobs:
       - run: npm run test:ai
         if: needs.scope.outputs.app == 'true'
       - run: npm run smoke:ai-package
-        if: needs.scope.outputs.app == 'true'
+        if: needs.scope.outputs.app == 'true' || needs.scope.outputs.sdkDocs == 'true'
       - run: npm run test:harness-core
         if: needs.scope.outputs.app == 'true'
       - run: npm run smoke:harness-core-package
-        if: needs.scope.outputs.app == 'true'
+        if: needs.scope.outputs.app == 'true' || needs.scope.outputs.sdkDocs == 'true'
       - run: npm run smoke:frontend-api-package
         if: needs.scope.outputs.app == 'true'
 

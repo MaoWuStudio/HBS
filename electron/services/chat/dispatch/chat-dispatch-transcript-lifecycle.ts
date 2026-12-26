@@ -4,23 +4,13 @@ import type {
   HarnessCoreTurnCompletedEvent,
   HarnessCoreTurnFailedEvent,
   HarnessCoreTurnStartedEvent,
-} from '../../harness/chat/provider-manager-harness-model-adapter'
+} from '../../harness/model-adapters/harness-model-adapter'
 import type { RuntimePromptImage } from '@shared/runtime/context/runtimePromptImage'
 import type { ChatUserTurnDraftAttachment, ChatUserTurnDraftQuote } from '@shared/chat/chatUserTurnDraft'
 import {
   ChatSessionTranscriptOwnerUnavailableError,
   type HarnessSessionTranscriptOwner,
 } from '../history/chat-session-transcript-owner-admission'
-
-const HBS_HARNESS_CORE_TURN_ID_PREFIX = 'hbs-core-turn:'
-
-export function createHbsHarnessCoreTurnId(assistantMessageId: string): string {
-  const normalizedAssistantMessageId = assistantMessageId.trim()
-  if (!normalizedAssistantMessageId) {
-    throw new TypeError('assistantMessageId must be a non-empty string.')
-  }
-  return `${HBS_HARNESS_CORE_TURN_ID_PREFIX}${normalizedAssistantMessageId}`
-}
 
 export interface AdmittedChatPendingUserTurn {
   readonly messageId: string

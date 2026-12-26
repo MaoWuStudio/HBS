@@ -16,7 +16,7 @@ import type { RuntimePromptMessage } from '@shared/runtime/context/runtimePrompt
 import { createBuiltinCapability } from '@shared/runtime/runtimeCapabilityRegistry'
 import { RUNTIME_TOOL_SURFACE_COMPILER_SCHEMA_VERSION } from '@shared/tools/runtimeToolSurfaceCompiler'
 
-import { buildChatDispatchSystemPromptEnvelope } from '../../harness/chat/chat-dispatch-system-prompt-inventory'
+import { buildChatDispatchSystemPromptEnvelope } from '../../harness/prompts/chat-dispatch-system-prompt-inventory'
 import { buildProviderRequestManifest } from '../../providers/protocol/provider-request-manifest'
 import { buildProviderRequestManifestMetadata } from '../providers/chat-provider-request-manifest-metadata'
 import {

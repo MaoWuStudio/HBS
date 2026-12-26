@@ -46,7 +46,7 @@ vi.mock('../../persistence/app-storage-paths', () => ({
 
 import {
   issueApprovalReviewerProviderTransportPolicy,
-} from '../../ai/approval-reviewer-provider-transport-policy'
+} from '../protocol/approval-reviewer-provider-transport-policy'
 import { closeDatabase, createSession, getDb } from '../../persistence/database/app-database'
 import { HBS_HARNESS_CORE_SESSION_PROFILE } from '../../persistence/database/hbs-harness-core-session-profile'
 import { HbsHarnessStorage } from '../../persistence/database/hbs-harness-storage'

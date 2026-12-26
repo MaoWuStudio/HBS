@@ -158,6 +158,7 @@ function projectApiKeyForRenderer(entry: ProviderApiKeyEntry, providerId: string
     ...(entry.lastTestedAt !== undefined ? { lastTestedAt: entry.lastTestedAt } : {}),
     ...(entry.lastStatus !== undefined ? { lastStatus: entry.lastStatus } : {}),
     ...(entry.note !== undefined ? { note: entry.note } : {}),
+    ...(entry.quotaGroup ? { quotaGroup: entry.quotaGroup } : {}),
   }
 }
 
@@ -204,8 +205,8 @@ function normalizeProviderApiKeyMutations(value: unknown): ProviderApiKeyMutatio
     const candidate = raw as Record<string, unknown>
     const action = candidate.action
     const allowedKeys = action === 'replace'
-      ? new Set(['action', 'id', 'name', 'enabled', 'note', 'baseUrl', 'apiKey'])
-      : new Set(['action', 'id', 'name', 'enabled', 'note', 'baseUrl'])
+      ? new Set(['action', 'id', 'name', 'enabled', 'note', 'baseUrl', 'quotaGroup', 'apiKey'])
+      : new Set(['action', 'id', 'name', 'enabled', 'note', 'baseUrl', 'quotaGroup'])
     if ((action !== 'preserve' && action !== 'replace')
       || Object.keys(candidate).some((key) => !allowedKeys.has(key))) {
       throw new Error('config_api_key_mutation_invalid')
@@ -232,6 +233,8 @@ function normalizeProviderApiKeyMutations(value: unknown): ProviderApiKeyMutatio
           'config_api_key_note_invalid',
           MAX_PROVIDER_KEY_NOTE_LENGTH,
         )
+    const quotaGroup = candidate.quotaGroup
+    if (quotaGroup != null && typeof quotaGroup !== 'string') throw new Error('config_api_key_quota_group_invalid')
     let baseUrl: string | null | undefined
     if (candidate.baseUrl !== undefined) {
       if (candidate.baseUrl === null) {
@@ -248,6 +251,7 @@ function normalizeProviderApiKeyMutations(value: unknown): ProviderApiKeyMutatio
       name,
       enabled: candidate.enabled,
       ...(note !== undefined ? { note } : {}),
+      ...(quotaGroup !== undefined ? { quotaGroup: quotaGroup?.trim() || null } : {}),
       ...(baseUrl !== undefined ? { baseUrl } : {}),
     }
     if (action === 'preserve') return { action, ...metadata }
@@ -343,6 +347,9 @@ function resolveProviderApiKeyUpdate(
         ...(resolvedBaseUrl !== undefined ? { baseUrl: resolvedBaseUrl } : {}),
       }
     }
+    const quotaGroup = mutation.quotaGroup === undefined ? existing?.quotaGroup : mutation.quotaGroup
+    if (quotaGroup) nextEntry.quotaGroup = quotaGroup
+    else delete nextEntry.quotaGroup
     const index = nextIndexById.get(mutation.id)
     if (index === undefined) {
       nextIndexById.set(mutation.id, nextEntries.length)

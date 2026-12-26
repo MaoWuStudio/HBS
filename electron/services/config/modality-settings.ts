@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isSpeechChannel, speechServices } from '@shared/providers/capabilities/speech'
 import { isRealtimeChannel, realtimeModel, supportsRealtimeEndpoint } from '@shared/providers/capabilities/realtimeVoice'
-import { supportsLiveVideoInput } from '@shared/contracts/modalityRouting'
+import { classifyModalityModelCapabilities, inferModalityModelFamily, supportsLiveVideoInput } from '@shared/contracts/modalityRouting'
 import { readGenerationParameters } from '@shared/contracts/generationParameters'
 import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
 import { isMetaResponsesModel, isOfficialMetaEndpoint, META_IMAGE } from '@shared/providers/capabilities/meta'
 import { automaticModalityModels } from '@shared/providers/modelDefaults'
+import { DEFAULT_GEMINI_API_LIVE_MODEL } from '@shared/contracts/voiceRouting'
 import { providerAdmission } from '../providers/catalog/model-admission'
 import { parseDictationPolicy, resolveDictationPolicy, type DictationPolicy } from '@shared/contracts/dictationPolicy'
 import { resolveProviderCredentialRouteBaseUrl } from '@shared/providers/googleVertex'
@@ -25,6 +26,7 @@ import {
   DEFAULT_LIVE_VOICE_TRANSCRIPT_MODE,
   DEFAULT_OPENAI_IMAGE_MODEL,
   DEFAULT_OPENAI_LIVE_MODEL,
+  DEFAULT_OPENAI_VIDEO_LIVE_MODEL,
   DEFAULT_OPENAI_STT_MODEL,
   DEFAULT_OPENAI_TTS_MODEL,
   DEFAULT_OPENAI_TTS_VOICE,
@@ -338,7 +340,7 @@ function canCustomChannelStreamStt(
   return classifyVoiceChannelEndpoint(channelId, resolvedBaseUrl ?? provider.baseUrl).supportsStreamingStt
 }
 
-function toVoiceSettingsSnapshotDto(
+export function toVoiceSettingsSnapshotDto(
   config: ChannelConfig & Readonly<PersistedModalitySettings>,
 ): VoiceSettingsSnapshotDto {
   const storedSttExec = config.voiceSettings?.speechToText?.execution
@@ -375,17 +377,22 @@ function toVoiceSettingsSnapshotDto(
   const ttsChannelId = normalizeOptionalModalityChannelId(config.voiceSettings?.textToSpeech?.channelId)
   const liveChannelId = normalizeOptionalModalityChannelId(config.voiceSettings?.live?.channelId)
   const admissions = new Map<string, ReturnType<typeof providerAdmission>>()
+  const admissionFor = (id: VoiceChannelId) => {
+    const provider = config.providers[id]
+    if (!provider || provider.protocolAdapterId || provider.authType === 'oauth') return
+    const admission = admissions.get(id) ?? providerAdmission(id, provider)
+    admissions.set(id, admission)
+    return admission
+  }
   const automatic = (id: VoiceChannelId, kind: 'stt' | 'stt-stream' | 'tts' | 'live') => {
     const channel = channels[id]
-    const provider = config.providers[id]
-    if (!provider || provider.protocolAdapterId || provider.authType === 'oauth') return false
     const supported = kind === 'live' ? channel.supportsLiveVoice
       : kind === 'tts' ? channel.supportsTextToSpeech : channel.supportsSpeechToText
     if (!supported || (kind === 'stt-stream' && !channel.supportsStreamingStt)) return false
     if (id === 'google-vertex' && (kind === 'stt' || kind === 'stt-stream') && !supportsVertexTranscribe1(channel.baseUrl)) return false
     const modelKind = kind === 'stt-stream' && id === 'openai' ? 'stt' : kind
-    const admission = admissions.get(id) ?? providerAdmission(id, provider)
-    admissions.set(id, admission)
+    const admission = admissionFor(id)
+    if (!admission) return false
     const preset = automaticModalityModels.get(id)?.find(([purpose]) => purpose === modelKind)?.[1]
     if (!preset) return false
     const model = admission.resolve(modelKind, preset)
@@ -397,10 +404,40 @@ function toVoiceSettingsSnapshotDto(
     stt: automatic(id, 'stt') || sttStreaming && automatic(id, 'stt-stream'), live: automatic(id, 'live'),
   }]))
   automaticByChannel.volcengine = { stt: false, live: automaticByChannel.doubao_voice?.live === true }
+  const live = config.voiceSettings?.live
+  const liveCallModels: NonNullable<VoiceSettingsSnapshotDto['liveCallModels']>[number][] = []
+  for (const channelId of ['google-vertex', 'google', 'openai'] as const) {
+    const channel = channels[channelId]
+    if (!channel?.supportsLiveVoice || channel.baseUrlUnavailable) continue
+    const admission = admissionFor(channelId)
+    if (!admission) continue
+    const openai = channelId === 'openai'
+    const preset = openai ? DEFAULT_OPENAI_LIVE_MODEL : channelId === 'google' ? DEFAULT_GEMINI_API_LIVE_MODEL : DEFAULT_GOOGLE_LIVE_MODEL
+    const automaticVoice = admission.resolve('live', preset)
+    const fixedVoice = openai ? admission.fixedOpenAiCall(live?.openaiModel, live?.videoModel)
+      : live?.googleModel?.trim() || DEFAULT_GOOGLE_LIVE_MODEL
+    const video = live?.videoModel?.trim() || (openai ? admission.resolve('live', DEFAULT_OPENAI_VIDEO_LIVE_MODEL) : undefined)
+    // Extra enabled IDs are only used to validate an explicit session override.
+    const provider = config.providers[channelId]
+    const candidates = new Set([fixedVoice, video, automaticVoice,
+      ...(provider?.modelAllowlist ?? []), ...(provider?.modelPolicy?.selection?.pinned ?? [])])
+    for (const model of candidates) {
+      if (typeof model !== 'string' || !model) continue
+      if (inferModalityModelFamily(model) !== (openai ? 'openai' : 'google')) continue
+      if (!classifyModalityModelCapabilities({ id: model, providerHint: channelId }).includes('live')) continue
+      const policy = admission.decide(model, 'live')
+      if (!policy.visible || (openai && !admission.openAiCall(model, config.voiceSettings?.speechToText?.openaiModel).ready)) continue
+      liveCallModels.push({
+        channelId, model, fixedVoice: model === fixedVoice, automaticVoice: model === automaticVoice && policy.automatic,
+        video: model === video && supportsLiveVideoInput(channelId, model) && (!!live?.videoModel || policy.automatic),
+      })
+    }
+  }
   const automaticStreaming = sttStreaming && VOICE_CHANNEL_IDS.some(id => automatic(id, 'stt-stream'))
 
   return {
     automaticByChannel,
+    liveCallModels,
     automaticAvailability: { stt: Object.values(automaticByChannel).some(row => row.stt),
       tts: VOICE_CHANNEL_IDS.some(id => automatic(id, 'tts')), live: Object.values(automaticByChannel).some(row => row.live) },
     microphoneDeviceId: normalizeVoiceMicrophoneDeviceId(

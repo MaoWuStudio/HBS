@@ -12,7 +12,7 @@ import {
   createContextCompactionSummaryUsageAccumulator,
   failContextCompactionTelemetry,
   startContextCompactionTelemetry,
-} from '../../harness/chat/context-compaction-telemetry'
+} from '../../harness/compaction/context-compaction-telemetry'
 
 type CompletionInput = Parameters<typeof completeContextCompactionTelemetry>[1]
 type FailureInput = Parameters<typeof failContextCompactionTelemetry>[1]

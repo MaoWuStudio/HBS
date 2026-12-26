@@ -64,7 +64,7 @@ export const RUNTIME_CAPABILITY_EXECUTION_EVENT_APPEND_SOURCES = [
   {
     id: 'chat-provider-runtime-capability-chunk',
     source: 'electron/services/chat/dispatch/chat-dispatch-support.ts:emitRuntimeCapabilityExecutionChunk',
-    producerSource: 'electron/services/harness/chat/hbs-harness-workspace-runtime-tools.ts:recordRuntimeExecution',
+    producerSource: 'electron/services/harness/tool-bindings/workspace-tool-outcomes.ts:recordRuntimeExecution',
     bridgeSource: 'electron/services/chat/dispatch/chat-dispatch-support.ts:emitRuntimeCapabilityExecutionChunk',
     bridgeBuilderSource: 'electron/services/harness/runtime-events/runtime-capability-execution-recorder.ts:recordRuntimeCapabilityExecution',
     centralLedgerAppendSourceId: 'runtime-capability-execution-live-record',

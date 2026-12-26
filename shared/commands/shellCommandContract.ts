@@ -11,6 +11,8 @@ export interface ShellCommandHostTransportProfile {
   executable: ShellCommandPowerShellExecutable | 'bash'
 }
 
+export const WINDOWS_COMMAND_SHELL_GUIDANCE = 'On Windows, the Host selects PowerShell 7+ (pwsh.exe) by default, preferring the bundled runtime. Use powershell.exe only for an explicit Windows PowerShell 5.1 compatibility request.'
+
 function shellCommandPowerShellEditionGuidance(
   profile?: ShellCommandHostTransportProfile,
 ): string {
@@ -20,7 +22,7 @@ function shellCommandPowerShellEditionGuidance(
   if (profile?.executable === 'powershell') {
     return 'The Host selected Windows PowerShell 5.1 (powershell.exe) for this request. Windows PowerShell 5.1 does not support && or ||; use A; if ($?) { B } when B depends on A succeeding.'
   }
-  return 'On Windows, the Host selects PowerShell 7+ (pwsh.exe) when available, otherwise Windows PowerShell 5.1 (powershell.exe). Use Windows PowerShell 5.1-compatible syntax unless the request identifies pwsh.exe; use A; if ($?) { B } rather than && when B depends on A succeeding.'
+  return WINDOWS_COMMAND_SHELL_GUIDANCE
 }
 
 export function createShellCommandHostTransportGuidance(

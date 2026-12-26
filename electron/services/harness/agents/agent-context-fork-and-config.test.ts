@@ -37,7 +37,7 @@ import { closeDatabase, createSession, getDb } from '../../persistence/database/
 import { ensureAgentTaskSchema } from '../../persistence/database/agent-task-store'
 import { HBS_HARNESS_CORE_SESSION_PROFILE } from '../../persistence/database/hbs-harness-core-session-profile'
 import { HbsHarnessStorage } from '../../persistence/database/hbs-harness-storage'
-import { projectAgentTaskIdentityContext } from '../chat/agent-task-result-context'
+import { projectAgentTaskIdentityContext } from './agent-task-result-context'
 import { createResponsesHarnessModelRequest } from '../../providers/openai-responses/harness-model'
 import { providerAuthStoreTestHooks } from '../../providers/auth/provider-auth-store'
 import { createTestHarnessModelRequest } from '../../providers/test-support'

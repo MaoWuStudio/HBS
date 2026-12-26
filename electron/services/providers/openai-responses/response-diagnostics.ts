@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isJsonObject, type HarnessSteeringInput, type JsonObject } from '@hongbaoshu/harness-core'
 import type { ResponsesWebSocketSample } from '@shared/providers/messageMetadata'
+import { readVoiceDelegatedTurnMetadata } from '@shared/contracts/voiceRouting'
 import { diagnosticKey, type DiagnosticInput } from '../../harness/runtime-events/diagnostic-events'
 import { recordDiagnostic } from '../../harness/runtime-events/diagnostic-journal'
 
@@ -72,7 +73,16 @@ export class SteeringDiagnostics {
     } catch { /* Sending is authoritative. */ }
   }
 
-  observe(scope: Scope, inputs: Inputs, state: 'accepted' | 'pending' | 'failed' | 'applied' | 'unknown',
+  recovered(scope: Scope, inputIds: readonly string[], responseId: string) {
+    try {
+      for (const id of inputIds) recordDiagnostic({
+        kind: 'steering', ...identity(scope, this.connectionId), steerInput: reference(scope, id),
+        steerState: 'recovered', response: reference(scope, responseId), recoveredInTurn: true, voiceDelegated: true,
+      })
+    } catch { /* A recovered sample is authoritative. */ }
+  }
+
+  observe(scope: Scope, inputs: Inputs, state: 'accepted' | 'pending' | 'failed' | 'applied' | 'unknown' | 'deferred' | 'boundary',
     steerId?: string, responseId?: string, closeCode?: number) {
     try {
       for (const input of inputs) {
@@ -81,7 +91,8 @@ export class SteeringDiagnostics {
           ?? { kind: 'steering', ...identity(scope, this.connectionId), steerInput }
         if (steerId) link.steerId = reference(scope, steerId)
         if (state !== 'accepted' && state !== 'pending') this.pending.delete(steerInput)
-        recordDiagnostic({ ...link, steerState: state, response: reference(scope, responseId), closeCode })
+        recordDiagnostic({ ...link, steerState: state, response: reference(scope, responseId), closeCode,
+          ...(state === 'boundary' && { voiceDelegated: Boolean(readVoiceDelegatedTurnMetadata(input.metadata)?.callId) }) })
       }
     } catch { /* Delivery decisions belong to the socket. */ }
   }

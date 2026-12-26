@@ -35,7 +35,7 @@ import type {
 } from '@shared/extensions/extensionContracts'
 import { localizeInstalledExtension } from '@shared/extensions/extensionLocalization'
 import schema from '../../../packages/frontend-api/schemas/hbs-plugin-extension-v1.schema.json'
-import { executeSkillDiscovery } from '../assets/skill-discovery'
+import { defaultSkillCatalog, executeSkillDiscovery } from '../assets/skill-discovery'
 import { openPureTransform } from '../tools/programmatic/quickjs-pure-transform'
 import { ExtensionManager } from './extension-manager'
 import { parseExtensionManifest, projectExtensionContributions } from './extension-manifest'
@@ -369,6 +369,9 @@ describe('plugin author examples, templates, schema contracts, and Office skill 
     const inventory = await readInventory()
     expect(inventory.errors).toEqual([])
     expect(inventory.assets).toHaveLength(4)
+    const catalog = defaultSkillCatalog(inventory)
+    expect(catalog.skillCount).toBe(4)
+    expect(catalog.content).not.toContain('hbs_artifact')
     for (const entry of inventory.assets) {
       const result = executeSkillDiscovery(inventory, 'skills_read', { id: entry.asset.id, scope: entry.scope })
       if (!('baseDirectory' in result) || !result.baseDirectory) throw new Error('Missing installed resource directory')
@@ -376,6 +379,20 @@ describe('plugin author examples, templates, schema contracts, and Office skill 
       expect(await fs.readFile(path.join(result.baseDirectory, 'scripts', 'office.py'), 'utf8')).toContain('def main')
       await expect(fs.access(path.join(result.baseDirectory, 'scripts', 'libreoffice-profile.xcu'))).resolves.toBeUndefined()
       expect(result.instructions).toContain('view_image')
+      if (!entry.asset.id.endsWith(':pdf')) {
+        expect(result.instructions).toContain('hbs_artifact')
+        const skill = entry.asset.id.split(':').at(-1)!
+        const guide = await manager.readSkillResource(installed.id, skill, 'references/artifacts.md')
+        expect(guide.content).toContain('import hbs_artifact')
+        expect(guide.content).toContain('Linux')
+        for (const helper of ['_linux_worker.py', '_linux_uno.py', '_lok.py']) {
+          await expect(fs.access(path.join(result.baseDirectory, 'scripts', 'hbs_artifact', helper))).resolves.toBeUndefined()
+        }
+        await expect(fs.access(path.join(result.baseDirectory, 'scripts', 'hbs_artifact', '__init__.py'))).resolves.toBeUndefined()
+        if (process.platform === 'win32' && process.arch === 'x64') {
+          await expect(fs.access(path.join(result.baseDirectory, 'scripts', 'hbs_artifact', 'hbs-office-kit.exe'))).resolves.toBeUndefined()
+        }
+      }
     }
     const pdf = inventory.assets.find(entry => entry.asset.id.endsWith(':pdf'))!
     const pdfRead = executeSkillDiscovery(inventory, 'skills_read', { id: pdf.asset.id, scope: pdf.scope })

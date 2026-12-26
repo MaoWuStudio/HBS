@@ -39,7 +39,7 @@ import {
 } from '@shared/runtime/context/runtimePromptImage'
 
 import type { ProviderConfig } from '../../ai/types'
-import { resolveProviderPromptImageSupport } from '../../ai/provider-vision-capability'
+import { resolveProviderPromptImageSupport } from '../capabilities/provider-vision-capability'
 import { readCodexAccessTokenAccountId, type ProviderOAuthCredentials } from '../auth/provider-oauth'
 import { projectHarnessModelRequestToResponses } from '../openai-responses/harness-model'
 import { buildOpenAIResponsesRequest } from '../openai-responses/request'

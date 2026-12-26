@@ -68,11 +68,11 @@ import {
   putImmutableAsyncResult,
   readTaskResultPage,
 } from './task-result-reader'
-import { captureAgentTaskResultContext } from '../chat/agent-task-result-context'
+import { captureAgentTaskResultContext } from './agent-task-result-context'
 import {
   createHbsHarnessAsyncToolsV2Resolver,
   projectAsyncToolsV2Definitions,
-} from '../chat/hbs-harness-async-tools-v2'
+} from '../tool-bindings/async-task-tools'
 
 beforeAll(() => {
   installWorkspaceRuntimeLocaleGuardPort({

@@ -3,6 +3,8 @@ import { LIVE_RTC_SAMPLE_MS } from '@shared/contracts/voiceRouting'
 
 type Timing = { startMs: number; endMs: number }
 
+export const LIVE_SPEECH_PAUSE_MS = 800
+
 function ms(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
@@ -14,12 +16,17 @@ export class LiveRtcTimeline {
   private sequence = 0
   private input: Timing | undefined
   private output: Timing | undefined
+  private replyMs = 0
   private consumedThrough = -1
   private inputLagMs: number | undefined
   private outputLagMs: number | undefined
   private ipcMs: number | undefined
   private micIdleMs: number | undefined
+  private rejected = false
   unverified = false
+
+  // Sealing a suspect caption must not authorize a retry under a new call ID.
+  get blocksDelegation() { return this.rejected || this.unverified }
 
   constructor(private readonly connection: number) {}
 
@@ -31,12 +38,27 @@ export class LiveRtcTimeline {
     return true
   }
 
-  freshAfterSuspect(event: Record<string, unknown>, packet: Record<string, unknown>) {
+  startsNewOutput(event: Record<string, unknown>) {
+    const start = ms(event.start_ms)
+    return this.output && start !== undefined && start - this.output.endMs >= LIVE_RTC_SAMPLE_MS
+  }
+
+  startsNewInput(event: Record<string, unknown>, packet: Record<string, unknown>) {
     const start = ms(event.start_ms)
     const elapsed = ms(packet.elapsedMs)
     const idle = ms(packet.micIdleMs)
-    return this.unverified && this.input && start !== undefined && elapsed !== undefined && idle !== undefined
-      && start >= this.input.endMs && idle < LIVE_RTC_SAMPLE_MS && elapsed - start < LIVE_RTC_SAMPLE_MS
+    if (!this.input || start === undefined || start < this.input.endMs) return false
+    // Some connections emit only deltas. Use the provider clock, never
+    // packet arrival order or the time spent waiting for IPC.
+    if (start - this.input.endMs >= LIVE_RTC_SAMPLE_MS) return true
+    if (packet.micSilent === true || elapsed === undefined || idle === undefined || idle >= LIVE_RTC_SAMPLE_MS) return false
+    if (this.unverified) return elapsed - start < LIVE_RTC_SAMPLE_MS
+    // A sustained reply inside the gap separates follow-ups. Count only
+    // covered speech, excluding overlaps, pauses and short acknowledgements.
+    const end = ms(event.end_ms)
+    return end !== undefined && end >= start && elapsed - end < LIVE_RTC_SAMPLE_MS
+      && this.replyMs > LIVE_SPEECH_PAUSE_MS && !!this.output && this.output.endMs <= start
+      && typeof event.delta === 'string' && !!event.delta.trim()
   }
 
   observe(user: boolean, event: Record<string, unknown>, packet: Record<string, unknown>) {
@@ -45,6 +67,11 @@ export class LiveRtcTimeline {
     const elapsed = ms(packet.elapsedMs)
     const received = ms(packet.receivedAt)
     if (received !== undefined) this.ipcMs = Math.max(0, Date.now() - received)
+    if (user) {
+      this.replyMs = 0
+      if (packet.micSilent === true) this.unverified = true
+      if (typeof event.delta === 'string' && event.delta.trim()) this.rejected = false
+    }
     if (startMs === undefined || endMs === undefined || startMs > endMs) return
     const lag = elapsed === undefined ? undefined : Math.max(0, elapsed - endMs)
     const previous = user ? this.input : this.output
@@ -62,6 +89,9 @@ export class LiveRtcTimeline {
       if (endMs <= this.consumedThrough) this.unverified = true
       this.input = span
     } else {
+      if (this.input && typeof event.delta === 'string' && event.delta.trim()) {
+        this.replyMs += Math.max(0, endMs - Math.max(startMs, this.input.endMs, previous?.endMs ?? 0))
+      }
       this.outputLagMs = lag
       this.output = span
     }
@@ -94,15 +124,16 @@ export class LiveRtcTimeline {
     const elapsed = ms(packet.elapsedMs)
     return {
       ...this.stats(),
+      micIdleMs: ms(packet.micIdleMs),
       ...(offset !== undefined && { offsetMs: offset }),
       ...(elapsed !== undefined && offset !== undefined && { delegationLagMs: Math.max(0, elapsed - offset) }),
-      beforeInput: offset !== undefined && this.input !== undefined && offset < this.input.startMs,
+      beforeInput: offset !== undefined && (this.input ? offset < this.input.startMs : offset <= this.consumedThrough),
     }
   }
 
   stats() {
     return {
-      inputLagMs: this.inputLagMs, outputLagMs: this.outputLagMs, ipcMs: this.ipcMs, micIdleMs: this.micIdleMs,
+      inputLagMs: this.inputLagMs, outputLagMs: this.outputLagMs, ipcMs: this.ipcMs, inputMicIdleMs: this.micIdleMs,
       inputEndMs: this.input?.endMs, unverified: this.unverified,
     }
   }
@@ -110,6 +141,8 @@ export class LiveRtcTimeline {
   seal() {
     if (this.input) this.consumedThrough = Math.max(this.consumedThrough, this.input.endMs)
     this.input = this.output = undefined
+    this.replyMs = 0
+    if (this.unverified) this.rejected = true
     this.unverified = false
     this.sequence++
   }

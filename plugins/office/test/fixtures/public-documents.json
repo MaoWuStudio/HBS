@@ -1,0 +1,34 @@
+{
+  "GDP.xlsx": {
+    "url": "https://budget.gov.au/content/bp1/download/bp1_s2-data-nominal-GDP.xlsx",
+    "sha256": "29e921c45b2dfe39a5495cf7a33e7412cb1917b824b071004c8c88627bcc2cd0"
+  },
+  "agenda.docx": {
+    "url": "https://www.epa.gov/system/files/documents/2022-06/PTT_Example%20Agenda_508.docx",
+    "sha256": "c05cbf424540a696c56e7176c9a0cba641c29b671b8351964dd714350ec73452"
+  },
+  "analyze-web-downloads.xlsx": {
+    "url": "https://raw.githubusercontent.com/OfficeDev/office-scripts-docs/d7c390453009f552851b89441a9f0d8f4fa31135/docs/resources/scenarios/analyze-web-downloads.xlsx",
+    "sha256": "2f9fc75acbcaef27a726f42f9d20e82f597f7e5475ae835677fdc829c179d3f2"
+  },
+  "budget.docx": {
+    "url": "https://budget.gov.au/content/bp1/download/bp1_bs-2.docx",
+    "sha256": "656139db25367d68c762f6f4e03ef56cf1a2ffb41939661bd2ec0535fa333818"
+  },
+  "conditional-formatting-samples.xlsx": {
+    "url": "https://raw.githubusercontent.com/OfficeDev/office-scripts-docs/d7c390453009f552851b89441a9f0d8f4fa31135/docs/resources/samples/conditional-formatting-samples.xlsx",
+    "sha256": "fa17f45f47e0766f13b9cbbf9e63b83962ea7852606bfe0b33807fbfbae5ec64"
+  },
+  "energy.xlsx": {
+    "url": "https://assets.publishing.service.gov.uk/media/6b2177a2963d6bb841d0c870/ET_6.2_DEC_26.xlsx",
+    "sha256": "e51a53128a377c2cb9f57243fee27938d29738e54a3243ec3569cc4dc27d6454"
+  },
+  "registration.xlsx": {
+    "url": "https://www.epa.gov/system/files/documents/2022-06/PTT_Registration%20Tracker_508.xlsx",
+    "sha256": "050da81308e37061c1d3648dadf1880eaf903cd33ab421b317dc33b14adb69d0"
+  },
+  "workshop.pptx": {
+    "url": "https://www.epa.gov/system/files/documents/2022-06/PTT_Toolbox%20Slide%20Deck_508_0.pptx",
+    "sha256": "c69294f9f3b6762e6e5343ece3782a687429a5eae98dd68b608f980b813eea3b"
+  }
+}

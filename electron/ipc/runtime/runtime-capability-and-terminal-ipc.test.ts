@@ -129,7 +129,7 @@ vi.mock('../../services/tools/runtime-command/runtime-task-notification-queue', 
   }
 })
 
-vi.mock('../../services/harness/chat/runtime-turn-checkpoint-store', () => ({
+vi.mock('../../services/harness/sessions/runtime-turn-checkpoint-store', () => ({
   subscribeRuntimeTurnCheckpointUpdates: vi.fn(() => () => undefined),
 }))
 

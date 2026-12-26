@@ -2,6 +2,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { normalizeSystemFontFamilies } from '@shared/app/productBootstrap'
+import { resolveWindowsHelperPowerShell } from '../tools/runtime-command/bundled-powershell'
 
 const execFileAsync = promisify(execFile)
 
@@ -30,15 +31,17 @@ async function runLines(file: string, args: readonly string[]): Promise<string[]
 
 export async function enumerateSystemFontFamiliesUncached(platform: NodeJS.Platform = process.platform): Promise<string[]> {
   if (platform === 'win32') {
+    const powershell = await resolveWindowsHelperPowerShell().catch(() => undefined)
+    if (!powershell) return []
     try {
-      const lines = await runLines('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WIN32_DIRECTWRITE_SCRIPT])
+      const lines = await runLines(powershell, ['-NoProfile', '-NonInteractive', '-Command', WIN32_DIRECTWRITE_SCRIPT])
       const normalized = normalizeSystemFontFamilies(lines)
       if (normalized.length > 0) return normalized
     } catch {
       // Fall through to GDI+ InstalledFontCollection when PresentationCore is unavailable.
     }
     try {
-      const lines = await runLines('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WIN32_GDI_FALLBACK_SCRIPT])
+      const lines = await runLines(powershell, ['-NoProfile', '-NonInteractive', '-Command', WIN32_GDI_FALLBACK_SCRIPT])
       return normalizeSystemFontFamilies(lines)
     } catch {
       return []

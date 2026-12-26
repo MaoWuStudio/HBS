@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createProviderStreamAttempt } from '../protocol/provider-stream-attempt'
-import { resolveProviderRuntimeConfigIdentity } from '../../ai/provider-manager-config-identity'
+import { resolveProviderRuntimeConfigIdentity } from '../auth/provider-config-identity'
 import { supportsExplicitOpenAIPrefixCachingModel } from '@shared/providers/modelIdentity'
 import { isOfficialArkEndpoint, usesArkReasoningContent } from '@shared/providers/capabilities/volcengine'
 import type { OpenAIResponsesTurnAssemblerOptions } from './types'
@@ -47,7 +47,7 @@ import { isExplicitSizeFallbackHttpRejection } from './http-size-fallback'
 import { recordResponseReceipt } from './response-diagnostics'
 import { normalizeOpenAIFinalOutputValue } from '../protocol/openai-final-output-schema'
 import { buildProviderRequestManifest, type ProviderRequestImageTokenEstimator } from '../protocol/provider-request-manifest'
-import { estimateProviderImageTokens } from '../../ai/provider-image-token-estimate'
+import { estimateProviderImageTokens } from '@shared/runtime/context/providerImageTokenEstimate'
 import { observeServiceTier, hasProviderRequestManifestObserver, providerTransportProgress, publishProviderRequestManifest } from '../protocol/provider-request-manifest-observer'
 import type { ResponsesWebSocketSample } from '@shared/providers/messageMetadata'
 import { classifyProviderHostedSearchUnsupported } from '../protocol/provider-hosted-search-error'
@@ -247,6 +247,7 @@ export function createResponsesHarnessModel(
               sessionId: request.sessionId,
               turnId: request.turnId,
               requestId: request.requestId,
+              subscription: config.provider === 'openai-codex',
               turnContext,
               // Both cache policy and xAI's tool-image lowering retain the identity of
               // external user items. Use the final input, including any new developer item.
@@ -495,6 +496,15 @@ export function createResponsesHarnessModel(
           )
           return
         }
+        // A fresh socket can return a call already present in the restored history.
+        // Reject the whole batch before publishing any executable call. Identical
+        // action arguments with a fresh call ID are valid (e.g. consecutive clicks).
+        if (websocketSample?.mode === 'full' && toolCalls.length && wireRequest.input.some(item =>
+          (item.type === 'function_call' || item.type === 'custom_tool_call') && callIds.has(item.call_id)
+        )) {
+          yield samplingError('duplicate_tool_call_id', 'Responses repeated a tool call from the restored history. No calls from this batch were executed.')
+          return
+        }
         if (
           (turn.terminalStatus !== 'completed' && !outputCutOff && !turn.steered && !interruptedContinuation)
           || (turn.terminalStatus === 'completed' && !turn.protocolValid)
@@ -614,6 +624,8 @@ export function createResponsesHarnessModel(
                 : turn.outputItems) as unknown as JsonObject[],
               ...(astra ? { astra: astra as unknown as JsonObject } : {}),
               ...(reasoningReplay && !astra?.options.persistent ? { reasoningReplay } : {}),
+              ...(config.provider === 'openai-codex' && turn.steered && !turn.outputItems.length && !turn.content && !toolCalls.length
+                ? { steered: true } : {}),
               ...(serverContinuation ? { endTurn: false } : {}),
             }),
           }

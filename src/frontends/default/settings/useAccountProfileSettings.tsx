@@ -3,7 +3,6 @@ import { Check, ChevronRight, Pencil, UserRound, X } from 'lucide-react'
 import { useLayoutEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { DEFAULT_LOCAL_PROFILE_NAME, PROFILE_AVATAR_MAX_EDGE, isProfileEmail, type ProductAccountBootstrap } from '@shared/app/productBootstrap'
-import { AccountCredits } from './AccountCredits'
 import { bootstrapRead, useSettingsRead } from './settingsReads'
 import { useSettingsDraft } from './settingsSectionDrafts'
 import type { SettingsSectionForm, SettingsSectionModel } from './settingsSectionForm'
@@ -46,10 +45,6 @@ export function useAccountProfileSettings({ uiText, setError }: SettingsSectionF
   const account = value?.account
   if (!account) return { blocks: [] }
   const name = account.localProfileName === DEFAULT_LOCAL_PROFILE_NAME ? '' : account.localProfileName
-  const email = account.localProfileEmail
-  const credits = account.mode === 'cloud' && account.authStatus === 'signed_in'
-    && value.accountCredits?.userId && value.accountCredits.userId === account.cloudIdentity?.userId
-    ? value.accountCredits.grants : undefined
 
   async function commit(change: ProfilePatch | File) {
     if (busy) return
@@ -122,7 +117,6 @@ export function useAccountProfileSettings({ uiText, setError }: SettingsSectionF
           aria-label={uiText('编辑{{field}}', { field: label })} title={display || label}
           onClick={() => { setFailure(''); setDraft({ key, text: current }) }}>
           <bdi>{display || uiText('未设置')}</bdi>
-          {isEmail && current && <span className="hbs-profile-unverified">{uiText('未验证')}</span>}
           <Pencil size={14} aria-hidden="true" />
         </button>
       ),
@@ -154,7 +148,7 @@ export function useAccountProfileSettings({ uiText, setError }: SettingsSectionF
         },
         field('localProfileName', uiText('姓名'), uiText('你在 HBS 中显示的名字')),
         field('localProfileUsername', uiText('用户名'), uiText('以 @ 开头的个人标识')),
-        field('localProfileEmail', uiText('绑定邮箱'), email ? uiText('地址已保存在本机，尚未绑定账号') : uiText('用于绑定 HBS 账号的邮箱地址')),
+        field('localProfileEmail', uiText('电子邮箱'), uiText('个人资料中的联系邮箱')),
       ] },
       ...(failure ? [{ isNote: true, note: <span role="alert">{failure}</span>, noteBg: 'var(--warning-soft)' }] : []),
       { compactTop: true, content: <div className="hbs-profile-footer">
@@ -163,7 +157,6 @@ export function useAccountProfileSettings({ uiText, setError }: SettingsSectionF
           {uiText('设置 AI 称呼与回复偏好')}<ChevronRight size={13} aria-hidden="true" />
         </button>
       </div> },
-      { content: <AccountCredits key={credits ? value.accountCredits?.userId : 'local'} grants={credits} /> },
     ],
   }
 }

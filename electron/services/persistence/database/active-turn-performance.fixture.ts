@@ -7,7 +7,7 @@ import { setImmediate as yieldToHost } from 'node:timers/promises'
 import { createHarnessCore, type HarnessSessionSnapshot, type HarnessMessage, type HarnessTurnSnapshot, type HarnessModelEvent } from '@hongbaoshu/harness-core'
 import { createSession, getDb, closeDatabase } from './app-database'
 import { HbsHarnessStorage } from './hbs-harness-storage'
-import { createHbsHarnessCorePlanningInputTokenEstimator, HBS_HARNESS_CORE_INPUT_TOKEN_ESTIMATOR } from '../../harness/chat/provider-manager-harness-model-adapter'
+import { createHbsHarnessCorePlanningInputTokenEstimator, HBS_HARNESS_CORE_INPUT_TOKEN_ESTIMATOR } from '../../harness/model-adapters/harness-model-adapter'
 import { HBS_HARNESS_CORE_SESSION_PROFILE } from './hbs-harness-core-session-profile'
 import * as history from './hbs-harness-core-session-history-read'
 

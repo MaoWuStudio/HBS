@@ -207,8 +207,8 @@ vi.mock('../../../workspace/assets/workspace-asset-scan-authority', async (impor
   }
 })
 
-vi.mock('../../../harness/chat/durable-hbs-harness-core-runtime', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../../harness/chat/durable-hbs-harness-core-runtime')>()
+vi.mock('../../../harness/sessions/durable-harness-runtime', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../harness/sessions/durable-harness-runtime')>()
   return {
     ...actual,
     bindDurableHbsHarnessCoreRuntime: (
@@ -305,8 +305,8 @@ vi.mock('../../../config/config-store', async (importOriginal) => ({
   })),
 }))
 
-vi.mock('../../providers/api-provider-config', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../providers/api-provider-config')>(),
+vi.mock('../../../routing/api-provider-config', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../routing/api-provider-config')>(),
   resolveApiProviderConfig: vi.fn((_provider?: string, requestedModel?: string) => {
     if (harness.providerName === 'google-generate-content') {
       return {
@@ -360,8 +360,8 @@ vi.mock('../../providers/api-provider-config', async (importOriginal) => ({
   }),
 }))
 
-vi.mock('../../../harness/chat/hbs-harness-workspace-runtime-tools', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../../../harness/chat/hbs-harness-workspace-runtime-tools')>()
+vi.mock('../../../harness/tool-bindings/workspace-runtime-tools', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../../../harness/tool-bindings/workspace-runtime-tools')>()
   return {
     ...original,
     createHbsHarnessWorkspaceRuntimeToolBinding: (
@@ -428,7 +428,7 @@ vi.mock('../../../providers/capabilities/main-context-capability-resolution', ()
 
 import { runHeadlessLifecycle } from '../../../../headless/lifecycle'
 import { createNativeUsageSummary, openNativeEventLog, writeNativeRunResult } from '../../../../headless/native-output'
-import { createHeadlessChatTurns } from '../../../harness/host/headless-chat-turns'
+import { createHeadlessChatTurns } from '../../../host/headless-chat-turns'
 import { createDirectApiHostToolRuntimeHost } from '../../../harness/runtime-control/direct-api-host-tool-runtime-host'
 import {
   initializeRuntimeDurableExecutionControlPlane,

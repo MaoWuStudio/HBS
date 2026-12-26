@@ -4,7 +4,7 @@ import type { ExecutionRoute } from '@shared/providers/executionRoute'
 import {
   isIssuedHbsHarnessWorkspaceRuntimeToolBinding,
   type HbsHarnessWorkspaceRuntimeToolBinding,
-} from '../../harness/chat/hbs-harness-workspace-runtime-tools'
+} from '../../harness/tool-bindings/workspace-runtime-tools'
 import type { DispatchChatParams } from './chat-dispatch-support'
 import {
   admitChatDispatchContextOwner,

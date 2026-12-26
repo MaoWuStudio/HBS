@@ -37,7 +37,7 @@ import {
   readNativeAgentTaskProfiles,
   resolveNativeAgentTaskSettings,
 } from '../harness/agents/agent-task-session'
-import { createHbsHarnessCorePlanningInputTokenEstimator } from '../harness/chat/provider-manager-harness-model-adapter'
+import { createHbsHarnessCorePlanningInputTokenEstimator } from '../harness/model-adapters/harness-model-adapter'
 import { encodeFixture } from '../providers/assets/test-support/image-fixtures.mts'
 import { runtimeCapabilityProgramDataForModel } from '../providers/direct-api/runtime-tool-loop/runtime-capability-model-result-projection'
 import { McpOperationError } from '../tools/mcp/mcp-diagnostics'
@@ -608,7 +608,7 @@ describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live
     expect(callTool).toHaveBeenCalledTimes(1)
   })
 
-  it('seals intermediate segments via record_checkpoint while keeping desktop capture active until record_stop', async () => {
+  it.each(['turn', 'goal', 'end'] as const)('keeps only the authorized recording across checkpoints (%s)', async mode => {
     let recordDir = ''
     const storageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hbs-cu-rec-'))
     const storageSpy = vi.spyOn(appStoragePaths, 'resolveAppStorageBaseDir').mockReturnValue(storageRoot)
@@ -649,15 +649,36 @@ describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live
       }
       return jsonSidecarResult({ status: 'ok' })
     })
-    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+    const client = makeSidecarClient(callTool)
+    const service = new ComputerUseService({ sidecarClient: client })
     services.push(service)
+    const goal = new AbortController()
     const identity = makeIdentity('record-checkpoint')
-    const inspect = (args: Record<string, unknown>) => service.executeTool({ toolName: 'inspect_visual', identity, args })
+    let turnId = identity.turnId
+    let call = 0
+    const inspect = (args: Record<string, unknown>) => service.executeTool({
+      toolName: 'inspect_visual', identity: { ...identity, turnId, callId: 'capture-' + ++call }, args,
+      ...(mode !== 'turn' && { goalSignal: goal.signal }),
+    })
     try {
       const started = await inspect({ action: 'record_start', window_id: 'hwnd:0x42', audio: 'none' })
       expect(started.ok).toBe(true)
       expect(started.data).toMatchObject({ status: 'recording', maxDurationMs: 30000 })
 
+      if (mode !== 'turn') {
+        await service.finishTurn(identity.sessionId, turnId)
+        expect(client.notifyTurnEnded).toHaveBeenLastCalledWith('turn_ended', false, true)
+        expect(service.getState().status).toBe('idle')
+        turnId = 'continued'
+        if (mode === 'end') {
+          goal.abort()
+          await vi.waitFor(() => expect(fs.existsSync(recordDir)).toBe(false))
+          expect(client.notifyTurnEnded).toHaveBeenLastCalledWith('stop', false)
+          expect(retainSpy).not.toHaveBeenCalled()
+          return
+        }
+        expect((await inspect({ action: 'record_stop', window_id: 'hwnd:0x77' })).ok).toBe(false)
+      }
       const seg1 = await inspect({ action: 'record_checkpoint', window_id: 'hwnd:0x42', maxDurationMs: 45000 })
       expect(seg1.ok).toBe(true)
       expect(seg1.data).toMatchObject({

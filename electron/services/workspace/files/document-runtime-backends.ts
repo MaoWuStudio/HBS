@@ -5,6 +5,7 @@ import fs from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import path from 'node:path'
 import { documentPlatform } from '../../host/platform-composition'
+import { resolveWindowsHelperPowerShell } from '../../tools/runtime-command/bundled-powershell'
 import type { DocumentRuntimeReady, DocumentRendererReady } from './document-runtime'
 
 interface DocumentRuntimeBackend {
@@ -88,7 +89,7 @@ class WindowsDocumentRuntime implements DocumentRuntimeBackend {
   ) {}
 
   async ensureRenderer(): Promise<DocumentRendererReady> {
-    const powershell = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
+    const powershell = await resolveWindowsHelperPowerShell()
     const stdout = await new Promise<string>((resolve, reject) => {
       execFile(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(this.preparationScripts, 'prepare-collabora.ps1'), '-RuntimeDirectory', this.root, '-ComponentDirectory', this.components],
         { windowsHide: true, encoding: 'utf8' }, (error, output, stderr) => {
@@ -112,7 +113,7 @@ class WindowsDocumentRuntime implements DocumentRuntimeBackend {
   }
 
   private async run(probe: boolean): Promise<Record<string, unknown>> {
-    const powershell = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
+    const powershell = await resolveWindowsHelperPowerShell()
     const stdout = await new Promise<string>((resolve, reject) => {
       execFile(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(this.preparationScripts, 'prepare-runtime.ps1'),
         '-RuntimeDirectory', this.root, '-DownloadDirectory', path.join(this.root, 'downloads'), ...(probe ? ['-ProbeOnly'] : [])],

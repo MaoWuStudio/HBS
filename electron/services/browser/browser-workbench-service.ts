@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto'
 import { app, dialog, shell, screen, MessageChannelMain, nativeImage, session as electronSession, WebContentsView, BrowserWindow, type NativeImage, type BrowserWindowConstructorOptions, type WebContents } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
+import { setImmediate as yieldToInput } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { BrowserUserPreferences, BrowserUserPreferencesPatch, BrowserViewportPresetRequest } from '@shared/browser/browserUserActions'
 import { BrowserUserPreferencesStore } from './browser-user-preferences'
@@ -1634,6 +1635,17 @@ export class BrowserWorkbenchService {
     let surfaceWindow: BrowserWindow | undefined
     let hosted = false
     let released = false
+    let awaitingPointer = false
+    // A hidden page can run animation frames at 1 Hz even with timer
+    // throttling disabled. Let Chromium paint until the real stability check
+    // permits input. Keep one tiny request in flight, never a video subscription.
+    const paintUntilInput = async () => {
+      awaitingPointer = true
+      while (awaitingPointer && hosted && !released && !signal.aborted && tab.navigationEpoch === epoch && !contents.isDestroyed()) {
+        if ((await requestHiddenFrame(contents)).isEmpty()) return
+        await yieldToInput()
+      }
+    }
     let painting: Promise<unknown> = Promise.resolve()
     let finishPainting!: () => void
     const paintingReleased = new Promise<void>(resolve => { finishPainting = resolve })
@@ -1683,13 +1695,13 @@ export class BrowserWorkbenchService {
         }
       },
       ready: async (requestFrame: boolean) => {
+        awaitingPointer = false
         while (!released) {
           const pending = painting
           await Promise.race([pending, paintingReleased])
           if (pending === painting) break
         }
-        // Hidden Chromium can throttle both Playwright's stability check and mouseMoved.
-        // Request one frame alongside each, without retaining pixels or subscribing to video.
+        // A dispatched mouse move may itself wait for a paint.
         if (hosted && !released && requestFrame) void requestHiddenFrame(contents).catch(() => {})
       },
       release: () => {
@@ -1719,9 +1731,10 @@ export class BrowserWorkbenchService {
     signal.addEventListener('abort', surface.release, { once: true })
     try {
       this.applyVisibility()
-      await surface.ready(pointer)
+      await surface.ready(false)
       signal.throwIfAborted()
       assertCurrent()
+      if (pointer && hosted) void paintUntilInput().catch(() => {})
       return surface.release
     } catch (error) { surface.release(); throw error }
     finally { signal.removeEventListener('abort', surface.release) }

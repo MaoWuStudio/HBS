@@ -44,7 +44,7 @@ vi.mock('../../workspace/media/astra-local-source', () => ({
 }))
 
 import type { ProviderConfig } from '../../ai/types'
-import { projectHbsHarnessWorkspaceToolDefinitions } from '../../harness/chat/hbs-harness-workspace-runtime-tools'
+import { projectHbsHarnessWorkspaceToolDefinitions } from '../../harness/tool-bindings/workspace-runtime-tools'
 import { createOpenAICodexHarnessModel } from '../openai-codex/openai-codex-harness-model'
 import { buildProviderRequestManifest, type ProviderRequestManifest } from '../protocol/provider-request-manifest'
 import { observeProviderRequestManifests } from '../protocol/provider-request-manifest-observer'

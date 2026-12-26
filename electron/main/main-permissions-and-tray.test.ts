@@ -42,6 +42,7 @@ interface FloatingWindowHarness {
   showInactive: ReturnType<typeof vi.fn>
   isDestroyed: () => boolean
   getPosition: () => [number, number]
+  setBounds: ReturnType<typeof vi.fn>
   once: (name: string, callback: () => void) => void
   on: (name: string, callback: () => void) => void
   destroy: () => void
@@ -792,6 +793,7 @@ describe('native floating assistant launcher', () => {
   let windows: FloatingWindowHarness[]
 
   function createFloatingWindow(options: Record<string, unknown>): FloatingWindowHarness {
+    let position: [number, number] = [Number(options.x), Number(options.y)]
     const instance: FloatingWindowHarness = {
       options,
       callbacks: new Map<string, () => void>(),
@@ -809,7 +811,11 @@ describe('native floating assistant launcher', () => {
       loadURL: vi.fn(async (_url: string) => {}),
       showInactive: vi.fn(),
       isDestroyed: () => instance.destroyed,
-      getPosition: () => [100, 200],
+      getPosition: () => position,
+      setBounds: vi.fn(({ x, y }: { x: number; y: number; width: number; height: number }) => {
+        position = [x, y]
+        instance.callbacks.get('move')?.()
+      }),
       once(name, callback) {
         instance.callbacks.set(name, callback)
       },
@@ -823,6 +829,12 @@ describe('native floating assistant launcher', () => {
     }
     windows.push(instance)
     return instance
+  }
+
+  function mouse(type: 'mouseDown' | 'mouseMove' | 'mouseUp', globalX: number, globalY: number, button = 'left') {
+    const preventDefault = vi.fn()
+    windows[0].handlers.get('before-mouse-event')!({ preventDefault }, { type, globalX, globalY, button })
+    return preventDefault
   }
 
   beforeEach(() => {
@@ -854,6 +866,58 @@ describe('native floating assistant launcher', () => {
     controller.sync(false)
     expect(window.destroyed).toBe(true)
     expect(disable).not.toHaveBeenCalled()
+  })
+
+  it('drags the icon from its grab point across displays without snapping or opening the workbench', () => {
+    const openWorkbench = vi.fn()
+    const controller = createFloatingAssistantController({ openWorkbench, disable: vi.fn(), icon: () => null, displayScale: () => 1.5 })
+    controller.sync(true)
+    const window = windows[0]
+    const [x, y] = window.getPosition()
+    expect(mouse('mouseDown', x + 30, y + 42)).toHaveBeenCalledOnce()
+    mouse('mouseMove', x - 20, y - 58)
+    expect(window.getPosition()).toEqual([x - 50, y - 100])
+    mouse('mouseMove', -200.25, 350.25)
+    expect(window.getPosition()).toEqual([-230, 308])
+    expect(mouse('mouseUp', -210, 352)).toHaveBeenCalledOnce()
+    expect(window.setBounds).toHaveBeenLastCalledWith({ x: -240, y: 310, width: 84, height: 84 })
+    expect(openWorkbench).not.toHaveBeenCalled()
+    controller.dispose()
+  })
+
+  it('keeps a drag back to the start distinct from a slightly unsteady click', () => {
+    const openWorkbench = vi.fn()
+    const controller = createFloatingAssistantController({ openWorkbench, disable: vi.fn(), icon: () => null })
+    controller.sync(true)
+    const [x, y] = windows[0].getPosition()
+    mouse('mouseDown', x + 28, y + 28)
+    mouse('mouseMove', x + 40, y + 28)
+    mouse('mouseUp', x + 28, y + 28)
+    expect(openWorkbench).not.toHaveBeenCalled()
+    mouse('mouseDown', x + 28, y + 28)
+    mouse('mouseMove', x + 30, y + 27)
+    mouse('mouseUp', x + 29, y + 28)
+    expect(windows[0].getPosition()).toEqual([x, y])
+    expect(openWorkbench).toHaveBeenCalledOnce()
+    controller.dispose()
+  })
+
+  it('cancels a press on blur and leaves right clicks to the context menu', () => {
+    const openWorkbench = vi.fn()
+    const controller = createFloatingAssistantController({ openWorkbench, disable: vi.fn(), icon: () => null })
+    controller.sync(true)
+    const [x, y] = windows[0].getPosition()
+    mouse('mouseDown', x + 28, y + 28)
+    windows[0].callbacks.get('blur')?.()
+    mouse('mouseMove', 60, 80)
+    mouse('mouseUp', 60, 80)
+    expect(mouse('mouseDown', x + 28, y + 28, 'right')).not.toHaveBeenCalled()
+    expect(mouse('mouseUp', x + 28, y + 28, 'right')).not.toHaveBeenCalled()
+    windows[0].handlers.get('context-menu')!()
+    expect(mocks.buildMenuFromTemplate).toHaveBeenCalledOnce()
+    expect(windows[0].getPosition()).toEqual([x, y])
+    expect(openWorkbench).not.toHaveBeenCalled()
+    controller.dispose()
   })
 
   it('scales the launcher frame and contents together without changing the enabled preference', () => {

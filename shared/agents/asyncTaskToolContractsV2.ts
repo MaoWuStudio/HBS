@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createExecCommandJsonSchema, createWriteStdinJsonSchema } from '../commands/unifiedExecToolContract'
-import { SUBAGENT_DISPATCH_AUTHORIZATION } from './agentTaskTools'
+import { AGENT_REPORT_PRIORITIES, SUBAGENT_DISPATCH_AUTHORIZATION } from './agentTaskTools'
 
 export const ASYNC_TASK_V2_TOOL_NAMES = [
   'list_task_activity',
@@ -115,13 +115,14 @@ export const ASYNC_TASK_V2_TOOL_SPECS: Readonly<Record<AsyncTaskV2ToolName, Asyn
   send_agent_message: Object.freeze({
     name: 'send_agent_message',
     concurrency: 'serial',
-    description: 'Place coordination data in the target inbox without starting an idle target.',
+    description: 'Place coordination data in the target inbox without starting an idle target. A child may send a concise user-visible report to its parent with target="..", report and message.',
     createInputSchema: () => ({
       type: 'object',
       properties: {
         target: nonEmptyString(),
         message: nonEmptyString(),
         if_execution: nonEmptyString(),
+        report: { type: 'string', enum: [...AGENT_REPORT_PRIORITIES] },
       },
       required: ['target', 'message'],
       additionalProperties: false,

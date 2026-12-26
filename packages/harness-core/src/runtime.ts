@@ -1048,14 +1048,20 @@ export class HarnessCoreRuntime implements HarnessCore {
         throw error
       }
     }
-    const pendingInputReceipts: HarnessMessage[] = []
+    const pendingInputReceipts: { inputMessage: HarnessMessage; claimed: boolean }[] = []
     let settlementRevision = 0
     const appendDuringSampling = (messages: readonly HarnessMessage[]) => this.appendTurnMessages(
       session!, turn!.id, messages, session!.turns.at(-1)?.pendingAssistant ?? retainedFilterPrefix,
     )
     const uncommittedSteering = new Map<string, HarnessSteeringInput>()
-    // A definitive live rejection leaves the Host's prepared input available
-    // for the next ordinary boundary, after any outstanding tool batch.
+    const queueInputReceipts = (messages: readonly HarnessMessage[]) => {
+      for (const inputMessage of messages) {
+        const claimed = uncommittedSteering.delete(inputMessage.id)
+        pendingInputReceipts.push({ inputMessage, claimed })
+      }
+    }
+    // Rejected or deliberately unsent inputs belong at the next ordinary
+    // boundary, after any outstanding tool batch.
     const boundarySteering = new Map<string, HarnessSteeringInput>()
     const receiveSteering = async (provided?: readonly HarnessSteeringInput[]): Promise<readonly HarnessMessage[]> => {
       if (!provided && !input.receiveSteering) return []
@@ -1429,8 +1435,13 @@ export class HarnessCoreRuntime implements HarnessCore {
       if (!Array.isArray(resolvedTools)) {
         throw new TypeError('resolveTools must return an array of tools.')
       }
-      pendingTools.retainHistory(session.messages)
+      // Handles are turn-local. Earlier turns may reuse the same name.
+      if (turn.outputMessageIds.length) {
+        const outputs = new Set(turn.outputMessageIds)
+        pendingTools.retainHistory(session.messages.filter(message => outputs.has(message.id)))
+      }
       const tools = createTimedTools(resolvedTools, signal, this.config)
+      const namedOverlap = new Set(tools.filter(tool => tool.asyncSampling === 'named').map(tool => tool.name))
       let definitions = input.forkToolDeclarations ?? toolDefinitions(tools)
       const resolveAvailableTools = async (): Promise<HarnessTool[]> => {
         const availableTools: HarnessTool[] = []
@@ -1535,7 +1546,7 @@ export class HarnessCoreRuntime implements HarnessCore {
           if (!steering.length) return false
           stopHookActive = false
           session = await persist(() => appendDuringSampling(steering))
-          pendingInputReceipts.push(...steering)
+          queueInputReceipts(steering)
           return true
         }
         if (steeringBoundaryOpen) await collectSteering()
@@ -1686,7 +1697,7 @@ export class HarnessCoreRuntime implements HarnessCore {
               }, session!),
             })),
           }))
-          for (const inputMessage of pendingInputReceipts.splice(0)) {
+          for (const { inputMessage } of pendingInputReceipts.splice(0)) {
             yield Object.freeze({ ...base(), type: 'input_accepted' as const, inputMessage, session })
           }
           let providerContinuation: Readonly<HarnessProviderContinuation> | undefined
@@ -1804,7 +1815,22 @@ export class HarnessCoreRuntime implements HarnessCore {
                 )
               }
               if (event.type === 'steering') {
+                if (event.status === 'boundary') {
+                  // The adapter claimed this batch without submitting it. Preserve
+                  // it even if the sample or a blocking tool is interrupted.
+                  for (const entry of event.inputs) {
+                    boundarySteering.set(entry.id, entry)
+                    uncommittedSteering.set(entry.id, entry)
+                  }
+                  continue
+                }
                 canMeasureInput = false
+                if (event.status === 'deferred') {
+                  // End the live acknowledgement wait, keeping the original input and
+                  // its Host claim until durable input_accepted, even on interruption.
+                  for (const entry of event.inputs) pendingSteering.delete(entry.id)
+                  continue
+                }
                 for (const entry of event.inputs) {
                   if (event.status === 'accepted') pendingSteering.add(entry.id)
                   else pendingSteering.delete(entry.id)
@@ -2345,7 +2371,9 @@ export class HarnessCoreRuntime implements HarnessCore {
             stopHookActive = true
           }
         }
-        const terminalAssistant = !recoverIncomplete && modelResult.toolCalls.length === 0 && !needsContinuation && (!hasUnpresentedResults || modelResult.outcome !== undefined) && finalSteering.length === 0 && pendingTools.pendingIds.length === 0 && stopContext.length === 0
+        const splitBoundaryOutcome = modelResult.outcome !== undefined && !recoverIncomplete
+          && [...boundarySteering.keys()].some(id => uncommittedSteering.has(id))
+        const terminalAssistant = !splitBoundaryOutcome && !recoverIncomplete && modelResult.toolCalls.length === 0 && !needsContinuation && (!hasUnpresentedResults || modelResult.outcome !== undefined) && finalSteering.length === 0 && pendingTools.pendingIds.length === 0 && stopContext.length === 0
         // A Stop hook, steering input or a tool result can require another sample
         // after the provider validates an answer. Keep its canonical text available
         // for revision; only a completed turn may publish a final-output receipt.
@@ -2404,8 +2432,8 @@ export class HarnessCoreRuntime implements HarnessCore {
         retainedFilterPrefix = stagePrefix ? assistant : undefined
         uncommittedFinalOutput = undefined
         reservedAssistantId.commit()
-        pendingInputReceipts.push(...acceptedSteering, ...finalSteering)
-        for (const message of acceptedSteering) uncommittedSteering.delete(message.id)
+        queueInputReceipts(acceptedSteering)
+        queueInputReceipts(finalSteering)
         uncommittedText = ''
         uncommittedReasoning = ''
         uncommittedAssistantParts = []
@@ -2428,7 +2456,10 @@ export class HarnessCoreRuntime implements HarnessCore {
           continue
         }
 
-        if (modelResult.outcome !== undefined && modelResult.toolCalls.length > 0) {
+        if (modelResult.outcome !== undefined && (modelResult.toolCalls.length > 0 || splitBoundaryOutcome)) {
+          // There is no next boundary. Keep claimed inputs after the cancelled
+          // calls and before the terminal receipt, without resampling.
+          const claimed = splitBoundaryOutcome ? await receiveSteering([...uncommittedSteering.values()]) : []
           const cancelled = buildInterruptedModelMessages({
             id: assistant.id, text: '', reasoning: '', calls: modelResult.toolCalls,
             modelMetadata: [], modelVisibility: 'history_only',
@@ -2436,7 +2467,7 @@ export class HarnessCoreRuntime implements HarnessCore {
           const outcomeMetadata = resolveTerminalAssistantMetadata()
           const reservedOutcomeAssistantId = reserveAssistantMessageId(true)
           session = await persist(() => this.appendTurnMessages(session!, turn!.id, [
-            ...cancelled,
+            ...cancelled, ...claimed,
             Object.freeze({
               id: reservedOutcomeAssistantId.id, role: 'assistant' as const,
               content: Object.freeze([]), createdAt: this.services.now(),
@@ -2445,6 +2476,8 @@ export class HarnessCoreRuntime implements HarnessCore {
             }),
           ]))
           reservedOutcomeAssistantId.commit()
+          for (const message of claimed) uncommittedSteering.delete(message.id)
+          for (const inputMessage of claimed) yield Object.freeze({ ...base(), type: 'input_accepted' as const, inputMessage, session })
         }
         if (finalSteering.length || stopContext.length) continue
         if (!modelResult.outcome && !modelResult.toolCalls.length && hasUnpresentedResults) continue
@@ -2456,7 +2489,7 @@ export class HarnessCoreRuntime implements HarnessCore {
             const messages = await receiveSteering()
             if (messages.length) {
               session = await persist(() => appendDuringSampling(messages))
-              pendingInputReceipts.push(...messages)
+              queueInputReceipts(messages)
               break
             }
           }
@@ -2484,7 +2517,7 @@ export class HarnessCoreRuntime implements HarnessCore {
         // Synchronous calls still establish a barrier; no result is fabricated.
         pendingTools.start(toolLoop, lease, modelResult.toolCalls, modelResult.providerActivities.some(
           activity => activity.status === 'running' || activity.status === 'waiting_for_continuation',
-        ))
+        ), namedOverlap)
         while (pendingTools.hasBlocking || pendingTools.hasReady) {
           const event = pendingTools.shift()
           if (event) yield await commitToolEvent(event)
@@ -2494,8 +2527,7 @@ export class HarnessCoreRuntime implements HarnessCore {
         if (deferAcceptedSteering && modelResult.steeringInputs?.length) {
           const messages = await receiveSteering(modelResult.steeringInputs)
           session = await persist(() => appendDuringSampling(messages))
-          pendingInputReceipts.push(...messages)
-          for (const message of messages) uncommittedSteering.delete(message.id)
+          queueInputReceipts(messages)
         }
         // A host may acknowledge a fully settled one-step task without another
         // provider sample. Never accept a delta, an async/nested result or a
@@ -2569,7 +2601,10 @@ export class HarnessCoreRuntime implements HarnessCore {
         const splitReceipt = interruptedOutcome !== undefined && uncommittedSteering.size > 0
         if (splitReceipt) await persistInterruptedOutputIfNeeded(undefined, true)
         else await persistInterruptedOutputIfNeeded(interruptedOutcome)
-        for (const inputMessage of await retainNativeInputs()) {
+        // The next checkpoint can be interrupted after an in-sample claim
+        // was committed. Ordinary inputs still require that checkpoint.
+        const committedClaims = pendingInputReceipts.filter(receipt => receipt.claimed).map(receipt => receipt.inputMessage)
+        for (const inputMessage of [...committedClaims, ...await retainNativeInputs()]) {
           yield Object.freeze({ ...base(), type: 'input_accepted' as const, inputMessage, session })
         }
         if (interruptedOutcome !== undefined) {

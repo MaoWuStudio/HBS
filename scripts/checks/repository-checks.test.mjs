@@ -134,6 +134,40 @@ describe('repository structure policy', () => {
     expect(result.stdout).toContain('Repository structure check passed.')
   })
 
+  it('keeps Chat dispatch above Harness and routing, and AI orchestration above providers', () => {
+    const result = runStructureCheck(createRepositoryFixture({
+      'electron/services/harness/context/prefix.ts': 'import { type Route, resolve } from "../../chat/dispatch/runtime"',
+      'electron/services/routing/route.ts': 'export { prepare } from "../chat/providers/prepare"',
+      'electron/services/harness/agents/tasks.ts': 'import {} from "../../chat"',
+      'electron/services/providers/auth/check.ts': 'void import("../../ai/provider-manager")',
+      'electron/services/providers/cli/launch.ts': 'import run, { type Config } from "../../ai/cli"',
+      'electron/services/providers/protocol/cache.ts': 'import "../../ai/register"',
+    }))
+    expect(result.status).toBe(1)
+    expect(result.stderr).toContain('must not load Chat dispatch at runtime via ../../chat/dispatch/runtime')
+    expect(result.stderr).toContain('must not load Chat dispatch at runtime via ../chat/providers/prepare')
+    expect(result.stderr).toContain('tasks.ts must not load Chat dispatch at runtime via ../../chat.')
+    for (const name of ['provider-manager', 'cli', 'register']) {
+      expect(result.stderr).toContain(`must not load AI orchestration at runtime via ../../ai/${name}`)
+    }
+  })
+
+  it('accepts Host type references, forward imports and cross-domain tests', () => {
+    const result = runStructureCheck(createRepositoryFixture({
+      'electron/services/providers/cli/contract.ts': [
+        'import type { ChatParams } from "../../ai/types"',
+        'import { type ProviderConfig } from "../../ai/types"',
+        'export type { Tool } from "../../ai/types"',
+        'export { type Response } from "../../ai/types"',
+        'type Route = import("../../ai/types").Route',
+      ].join('\n'),
+      'electron/services/ai/model.ts': 'import "../providers/cli/contract"',
+      'electron/services/chat/dispatch/turn.ts': 'import "../../harness/context/prefix"',
+      'electron/services/harness/context/prefix.test.ts': 'import "../../chat/dispatch/turn"',
+    }))
+    expect(result.status, result.stderr).toBe(0)
+  })
+
   it('blocks optional plugin implementation imports in host and renderer runtime sources', () => {
     const result = runStructureCheck(createRepositoryFixture({
       'electron/main.ts': 'import "../plugins/browser-control/src/tool"',
@@ -602,19 +636,74 @@ describe.runIf(process.platform === 'win32')('Windows launcher preinstall guard'
     root = fs.mkdtempSync(path.join(parent, 'launcher-'))
     fs.mkdirSync(path.join(root, 'scripts/checks'), { recursive: true })
     fs.copyFileSync('启动工作台.bat', path.join(root, 'launch.bat'))
+    fs.copyFileSync('启动工作台.ps1', path.join(root, 'launch.ps1'))
     fs.copyFileSync('scripts/checks/check-node-modules-locks.cjs', path.join(root, 'scripts/checks/check-node-modules-locks.cjs'))
-    fs.writeFileSync(path.join(root, 'package.json'), '{"version":"1"}')
+    const { engines } = JSON.parse(fs.readFileSync('package.json', 'utf8'))
+    fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '1', engines }))
     fs.writeFileSync(path.join(root, 'package-lock.json'), '{}')
-    fs.writeFileSync(path.join(root, 'npm.cmd'), '@echo off\r\nif "%1"=="-v" (echo 11.0.0 & exit /b 0)\r\necho %1>>called.txt\r\nexit /b -4082\r\n')
+    fs.writeFileSync(path.join(root, 'npm.cmd'), '@echo off\r\nif "%1"=="--version" (echo 11.0.0 & exit /b 0)\r\necho %1>>called.txt\r\nexit /b -4082\r\n')
+    writeFixtureFile(root, 'scripts/build/prepare-bundled-powershell.cjs', 'if (process.argv[2] !== "--print-ready") process.exitCode = 1')
   })
 
   afterEach(() => {
     if (path.dirname(root) === parent) fs.rmSync(root, { recursive: true, force: true })
   })
 
-  function launch() {
-    return spawnSync(process.env.ComSpec, ['/d', '/c', 'launch.bat --ci --no-pause'], { cwd: root, windowsHide: true, encoding: 'utf8' })
+  function launch(options = '--ci') {
+    return spawnSync(process.env.ComSpec, ['/d', '/c', `launch.bat ${options} --no-pause`], {
+      cwd: root, windowsHide: true, encoding: 'utf8',
+      env: { ...process.env, PATH: root + path.delimiter + process.env.PATH },
+    })
   }
+
+  function installFixtureDependencies() {
+    writeFixtureFile(root, 'node_modules/.package-lock.json', '{}')
+    writeFixtureFile(root, 'node_modules/electron/package.json', '{"main":"index.cjs","version":"45.0.0"}')
+    writeFixtureFile(root, 'node_modules/electron/index.cjs', 'module.exports = __filename')
+  }
+
+  it('keeps help and preflight read-only when the pinned shell needs preparation', () => {
+    installFixtureDependencies()
+    const help = launch('--help')
+    expect(help.status, help.stderr).toBe(0)
+    expect(help.stdout).toContain('launch.bat [options]')
+    expect(launch('--invalid').status).toBe(2)
+    const check = launch('--check')
+    expect(check.status).toBe(1)
+    expect(check.stdout).toContain('npm run prepare:powershell')
+    expect(fs.existsSync(path.join(root, 'called.txt'))).toBe(false)
+  })
+
+  const bundledShell = path.resolve('build/powershell', `win32-${process.arch}`, 'pwsh.exe')
+  it.skipIf(!fs.existsSync(bundledShell))('hands off a cold launch to bundled PowerShell once and preserves the npm mode and exit status', () => {
+    installFixtureDependencies()
+    const executable = path.relative(root, bundledShell)
+    writeFixtureFile(root, 'scripts/build/prepare-bundled-powershell.cjs', [
+      'const fs = require("node:fs")',
+      'if (process.argv[2] === "--print-ready") {',
+      `  if (fs.existsSync("prepared")) console.log(${JSON.stringify(executable)})`,
+      '} else fs.appendFileSync("prepared", "once")',
+    ].join('\n'))
+    writeFixtureFile(root, 'npm.cmd', [
+      '@echo off',
+      'if "%1"=="--version" (echo 11.0.0 & exit /b 0)',
+      'echo %*>>called.txt',
+      'if "%1"=="ci" exit /b 0',
+      'where.exe pwsh.exe',
+      'exit /b 37',
+    ].join('\r\n'))
+    const result = launch('--install --mirror --minimal')
+    expect(result.status, result.stdout + result.stderr).toBe(37)
+    expect(result.stdout).toContain('HBS | PowerShell 7.')
+    expect(result.stdout).toContain(bundledShell)
+    expect(fs.readFileSync(path.join(root, 'prepared'), 'utf8')).toBe('once')
+    expect(fs.readFileSync(path.join(root, 'called.txt'), 'utf8').trim().split(/\r?\n/u)).toEqual(['ci', 'run dev:frontend:minimal'])
+    const warm = launch('--electron-dev')
+    expect(warm.status, warm.stdout + warm.stderr).toBe(37)
+    expect(warm.stdout).toContain('HBS | PowerShell 7.')
+    expect(warm.stdout).not.toContain('preparing the pinned HBS runtime')
+    expect(fs.readFileSync(path.join(root, 'called.txt'), 'utf8').trim()).toMatch(/run electron:dev$/u)
+  })
 
   it('propagates a negative npm status and stops before reporting success', () => {
     const result = launch()
@@ -638,13 +727,9 @@ describe.runIf(process.platform === 'win32')('Windows launcher preinstall guard'
     const runCheckWithNode = (nodeVersion) => {
       fs.writeFileSync(
         path.join(root, 'node.cmd'),
-        `@echo off\r\necho APP_VER=1.0.2\r\necho NODE_VER=${nodeVersion}\r\necho NODE_ARCH=x64\r\necho NPM_VER=11.0.0\r\nexit /b 0\r\n`,
+        `@echo off\r\necho ${nodeVersion}\r\nexit /b 0\r\n`,
       )
-      return spawnSync(process.env.ComSpec, ['/d', '/c', 'launch.bat --check --no-pause'], {
-        cwd: root,
-        windowsHide: true,
-        encoding: 'utf8',
-      })
+      return launch('--check')
     }
 
     const vulnerable = runCheckWithNode('v26.15.0')

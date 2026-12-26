@@ -6,7 +6,7 @@ import path from 'path'
 import { fileURLToPath } from 'node:url'
 import { rendererManualChunk } from './src/shared/rendererChunkPolicy.mts'
 import { resolveBuildMetadata } from './scripts/build/build-metadata.mts'
-import { developmentWatchIgnored } from './scripts/build/development-watch.mts'
+import { cleanPreviousElectronChunks, developmentChunkFileNames, developmentWatchIgnored } from './scripts/build/development-watch.mts'
 import { windowsDevelopmentPort } from './scripts/build/development-port.mts'
 import { pdfPreviewAssets } from './scripts/build/pdf-preview-assets.mts'
 
@@ -57,6 +57,10 @@ function singleFrontendBuildBoundaryPlugin(selectedFrontend: SelectedFrontend): 
 }
 
 export default defineConfig(({ command, mode }) => {
+  // npm replaces the launcher's console title while the development server runs.
+  if (command === 'serve' && process.platform === 'win32' && process.env.HBS_DEV_LAUNCHER_TITLE) {
+    process.title = process.env.HBS_DEV_LAUNCHER_TITLE
+  }
   const selectedFrontend: SelectedFrontend = mode === 'frontend-minimal'
     ? 'minimal'
     : 'default'
@@ -64,6 +68,7 @@ export default defineConfig(({ command, mode }) => {
     ? path.resolve(repositoryRoot, 'src/frontends/minimal/MinimalFrontendRoot.tsx')
     : path.resolve(repositoryRoot, 'src/frontends/default/DefaultFrontendRoot.tsx')
   const rendererOnlyBuild = process.env.HBS_RENDERER_ONLY_BUILD === '1'
+  const devChunks = command === 'serve' ? { output: { chunkFileNames: developmentChunkFileNames } } : {}
   // Whichever entry finishes last can launch Electron. The plugin's default
   // --no-sandbox can trigger the NVIDIA overlay on Windows, even via reload().
   const startWindowsElectron: ElectronOptions['onstart'] = command === 'serve' && process.platform === 'win32'
@@ -91,6 +96,7 @@ export default defineConfig(({ command, mode }) => {
       ...(selectedFrontend === 'default' ? [pdfPreviewAssets()] : []),
       singleFrontendBuildBoundaryPlugin(selectedFrontend),
       browserPluginBuildBoundaryPlugin(),
+      !rendererOnlyBuild && command === 'serve' && cleanPreviousElectronChunks(repositoryRoot),
       ...(!rendererOnlyBuild ? [electron([
         {
           entry: {
@@ -116,6 +122,7 @@ export default defineConfig(({ command, mode }) => {
               outDir: 'dist-electron',
               reportCompressedSize: command === 'build',
               rollupOptions: {
+                ...devChunks,
                 external: mainExternals,
               },
             },
@@ -133,7 +140,7 @@ export default defineConfig(({ command, mode }) => {
           },
           vite: {
             resolve: { alias: workspacePackageAliases },
-            build: { outDir: 'dist-electron', rollupOptions: { external: mainExternals } },
+            build: { outDir: 'dist-electron', rollupOptions: { ...devChunks, external: mainExternals } },
           },
         },
         {
@@ -146,6 +153,7 @@ export default defineConfig(({ command, mode }) => {
             resolve: { alias: workspacePackageAliases },
             build: {
               outDir: 'dist-electron',
+              rollupOptions: devChunks,
             },
           },
         },
@@ -156,6 +164,7 @@ export default defineConfig(({ command, mode }) => {
             resolve: { alias: workspacePackageAliases },
             build: {
               outDir: 'dist-electron',
+              rollupOptions: devChunks,
             },
           },
         },

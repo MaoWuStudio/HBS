@@ -169,7 +169,7 @@ export class ComputerUseSidecarClient {
     }
   }
 
-  async notifyTurnEnded(reason: string, restoreForeground = false): Promise<void> {
+  async notifyTurnEnded(reason: string, restoreForeground = false, keepRecording = false): Promise<void> {
     if (this.#starting || !this.isAlive()) return
     try {
       await this.#sendRequest('tools/call', {
@@ -177,6 +177,7 @@ export class ComputerUseSidecarClient {
         arguments: {
           reason,
           restore_foreground: restoreForeground,
+          ...(keepRecording && reason === 'turn_ended' && { keep_recording: true }),
         },
       })
     } catch {

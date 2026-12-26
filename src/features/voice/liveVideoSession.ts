@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { QWEN_IMAGE_BASE64_LIMIT } from '@shared/providers/capabilities/realtimeVoice'
 import { supportsLiveVideoInput } from '@shared/contracts/modalityRouting'
-import { LIVE_RTC_SAMPLE_MS, type LiveGuidePatch, type LiveMicrophoneNoiseReduction, type LiveVideoSource } from '@shared/contracts/voiceRouting'
+import { LIVE_HANGUP_SETTLE_MS, LIVE_RTC_SAMPLE_MS, type LiveGuidePatch, type LiveMicrophoneNoiseReduction, type LiveVideoSource } from '@shared/contracts/voiceRouting'
 import { LiveAudioUplink } from './liveAudioUplink'
 import { LiveScreenSender, ScreenMotion, SCREEN_LONG_EDGE, MAX_SCREEN_FPS } from './liveScreenSender'
 import { recordSharedVideo, type LocalVideoRecording } from './liveVideoRecording'
@@ -133,6 +133,7 @@ export class LiveVideoSession {
   private micPeak = 0
   private lastMicSignal?: number
   private lastMicSample?: number
+  private zeroSince?: number
   // BidiGenerateContent video is a sequence of individual images. The
   // provider's 1 fps budget applies across source changes within one call.
   private lastJpegAt = -Infinity
@@ -149,27 +150,37 @@ export class LiveVideoSession {
   private segmentIndex = 0
   private readonly direct: boolean
   constructor(private readonly options: {
-    callId: string; provider: string; model: string
+    callId: string; provider: string; model: string; duplexRtc?: boolean | undefined
     recording?: LocalVideoRecording | undefined
     mixShare?: (stream?: MediaStream) => void
     changed: (state: SourceState) => void
     badge: (model: string) => void
     playback: (stream: MediaStream | null) => void
+    inputIssue?: (issue: 'weak' | 'stalled' | null) => void
     finished?: () => void
     failed: () => void
   }) {
-    this.direct = options.provider === 'openai' && supportsLiveVideoInput('openai', options.model)
+    this.direct = !!options.duplexRtc || options.provider === 'openai' && supportsLiveVideoInput('openai', options.model)
   }
   get usesRtc() { return this.direct || this.ready }
   get sendsAudioViaRtc() { return this.direct || this.rtcAudioActive }
   noteMicLevel(level: number) {
-    if (!this.ready || !this.mic?.enabled) return
+    if (!this.ready) return
+    if (!this.mic?.enabled || this.mic.muted) {
+      this.micPeak = 0
+      this.micSinceInput = this.lastMicSample = this.lastMicSignal = this.zeroSince = undefined
+      return
+    }
     this.micPeak = Math.max(this.micPeak, level)
     // The same onset as the local recording spans. No audio leaves the
     // renderer for this measurement. Don't infer silence without samples.
     const now = performance.now()
     if (level >= 0.035 && this.audio?.track === this.mic) this.micSinceInput ??= now
-    if (level >= 0.035 || this.lastMicSample === undefined || now - this.lastMicSample >= LIVE_RTC_SAMPLE_MS) {
+    const gap = this.lastMicSample === undefined || now - this.lastMicSample >= LIVE_RTC_SAMPLE_MS
+    // Distinguish digital silence from a quiet speaker and from a missing meter.
+    if (level !== 0 || gap || this.audio?.track !== this.mic) this.zeroSince = undefined
+    if (level === 0 && this.audio?.track === this.mic) this.zeroSince ??= now
+    if (level >= 0.035 || gap) {
       this.lastMicSignal = now
     }
     this.lastMicSample = now
@@ -179,12 +190,13 @@ export class LiveVideoSession {
     if (!sender.getStats) return
     let reading = false
     let previous: {
-      mix: NonNullable<LiveVideoSession['mix']>
+      track: MediaStreamTrack
       mic: MediaStreamTrack
       at: number
       contextTime: number
       packetsSent: number | null
       energy: number | null
+      weakSince?: number | undefined
     } | undefined
     const uplink = new LiveAudioUplink()
     let stallStrikes = 0
@@ -197,7 +209,8 @@ export class LiveVideoSession {
         const track = sender.track
         const mix = this.mix
         const mic = this.mic
-        const micPeak = Math.round(this.micPeak * 100)
+        const level = this.micPeak
+        const micPeak = Math.round(level * 100)
         this.micPeak = 0
         const report = await sender.getStats()
         if (this.audio !== sender || sender.track !== track || mix !== this.mix || mic !== this.mic) {
@@ -232,33 +245,45 @@ export class LiveVideoSession {
         const source = !track ? 'none' : track === mic ? 'mic' : 'mix'
         const mixRunning = mix ? mix.context.state === 'running' : null
         let recoveredReason: 'clock_frozen' | 'zero_uplink_energy' | undefined
-        if (source === 'mix' && mix && mixRunning && micEnabled && track === mix.output.stream.getAudioTracks()[0]) {
+        let issue: 'weak' | 'stalled' | null = null
+        if (micEnabled && !mic.muted && track && (track === mic || (mix && mixRunning && track === mix.output.stream.getAudioTracks()[0]))) {
           const at = Date.now()
-          const contextTime = mix.context.currentTime
-          if (previous?.mix === mix && previous.mic === mic && at - previous.at >= 1_000) {
+          const contextTime = mix?.context.currentTime ?? 0
+          // Only a sustained low, non-zero level following untranscribed activity
+          // is worth a passive meter hint. Silence never triggers a reconnect.
+          const weakSince = track === mic && micPeak > 0 && level < 0.035 ? this.micSinceInput : undefined
+          if (previous?.track === track && previous.mic === mic && at - previous.at >= 1_000) {
             const flatEnergy = totalAudioEnergy !== null && previous.energy !== null && totalAudioEnergy - previous.energy < 1e-6
             const stalledPackets = packetsSent !== null && previous.packetsSent !== null && packetsSent <= previous.packetsSent
-            if (contextTime - previous.contextTime <= 0.01 && (totalAudioEnergy === null || flatEnergy)) {
+            if (track !== mic && contextTime - previous.contextTime <= 0.01 && (totalAudioEnergy === null || flatEnergy)) {
               recoveredReason = 'clock_frozen'
             } else if (micPeak >= 12 && (stalledPackets || flatEnergy)) {
-              if (++stallStrikes >= 2) recoveredReason = 'zero_uplink_energy'
+              if (++stallStrikes >= 2) {
+                if (track === mic) issue = 'stalled'
+                else recoveredReason = 'zero_uplink_energy'
+              }
             } else stallStrikes = 0
+            if (weakSince !== undefined && previous.weakSince === weakSince && !flatEnergy && !stalledPackets) issue = 'weak'
           } else stallStrikes = 0
-          previous = { mix, mic, at, contextTime, packetsSent, energy: totalAudioEnergy }
+          previous = { track, mic, at, contextTime, packetsSent, energy: totalAudioEnergy, weakSince }
         } else {
           previous = undefined
           stallStrikes = 0
         }
+        this.options.inputIssue?.(issue)
         // Recovery and subsequent samples cannot wait for diagnostic IPC.
         try {
           const encoding = uplink.sample(track, report)
+          const sampleAt = performance.now()
           void window.workbench.liveVoiceMedia({
             type: 'rtc-audio-stats', callId: this.options.callId,
             source, micEnabled, micPeak, mixRunning, packetsSent, packetsLost, totalAudioEnergy,
             ...(Object.keys(encoding).length && { encoding }),
             ...(roundTripMs !== undefined && { roundTripMs }),
             ...(sendQueueMs !== undefined && { sendQueueMs }),
-            ...(this.micSinceInput !== undefined && { micWithoutTranscriptMs: Math.round(performance.now() - this.micSinceInput) }),
+            ...(this.lastMicSample !== undefined && { micSampleAgeMs: Math.round(sampleAt - this.lastMicSample) }),
+            ...(this.lastMicSignal !== undefined && { micIdleMs: Math.round(sampleAt - this.lastMicSignal) }),
+            ...(this.micSinceInput !== undefined && { micWithoutTranscriptMs: Math.round(sampleAt - this.micSinceInput) }),
             ...(recoveredReason ? { recoveredReason } : {}),
           }).catch(() => {})
         } finally {
@@ -279,7 +304,7 @@ export class LiveVideoSession {
 
   async microphone(stream?: MediaStream, outputLabel?: string) {
     this.micPeak = 0
-    this.lastMicSample = this.lastMicSignal = undefined
+    this.lastMicSample = this.lastMicSignal = this.zeroSince = undefined
     this.micSinceInput = undefined
     this.mic = stream?.getAudioTracks()[0]
     if (this.mic && this.options.provider === 'openai' && !this.direct) {
@@ -475,13 +500,17 @@ export class LiveVideoSession {
     }
   }
 
-  /** Call after local speech drains. A manual hangup can always close the peer immediately. */
+  private completeSession() {
+    this.events?.send(JSON.stringify(this.options.duplexRtc ? { event_type: 'interaction.complete' } : { type: 'session.close' }))
+  }
+
+  /** Request the provider's terminal receipt independently of audio playback. */
   finishPlayback(): Promise<void> {
     const events = this.events
     if (!this.ready || this.finalized || events?.readyState !== 'open') return Promise.resolve()
     return new Promise(resolve => {
       this.finishing = resolve
-      try { events.send(JSON.stringify({ type: 'session.close' })) }
+      try { this.completeSession() }
       catch { this.finishSession(false) }
     })
   }
@@ -499,10 +528,11 @@ export class LiveVideoSession {
     const { callId, playback, badge } = this.options
     const peer = this.peer = new RTCPeerConnection()
     try {
-      const events = this.events = peer.createDataChannel('oai-events')
+      const { duplexRtc } = this.options
+      const events = this.events = peer.createDataChannel(duplexRtc ? 'events' : 'oai-events')
       this.audio = peer.addTransceiver('audio', { direction: 'sendrecv' }).sender
       this.video = peer.addTransceiver('video', { direction: 'sendonly' }).sender
-      this.screenSender = new LiveScreenSender(this.video)
+      this.screenSender = new LiveScreenSender(this.video, duplexRtc ? 1 : undefined)
       peer.ontrack = ({ track, receiver }) => {
         if (this.peer !== peer || track.kind !== 'audio') { track.stop(); return }
         this.stopAudioStats?.()
@@ -526,14 +556,81 @@ export class LiveVideoSession {
           }
           else reject(new Error('live_rtc_failed'))
         }
+        const ready = () => {
+          this.ready = true
+          if (this.audio) {
+            void prioritizeSpeech(this.audio)
+            this.watchUplink(this.audio)
+          }
+          this.screenSender?.bind(this.sharedTrack)
+          if (this.remote) playback(this.remote)
+          resolve()
+        }
         events.onclose = fail
         events.onerror = fail
         peer.onconnectionstatechange = () => { if (peer.connectionState === 'failed') fail() }
+        if (duplexRtc) {
+          // REST already created the interaction. The channel opening, not an
+          // OpenAI session event, is the boundary for the single audio uplink.
+          const start = () => {
+            if (starting || failed || this.peer !== peer) return
+            starting = true
+            void (async () => {
+              this.rtcAudioActive = true
+              await this.bindRtcAudio()
+              if (failed || this.peer !== peer) return
+              await window.workbench.liveVoiceMedia({ callId, type: 'rtc-open' })
+              if (failed || this.peer !== peer) return
+              ready()
+            })().catch(fail)
+          }
+          const receive = ({ data }: MessageEvent) => {
+            if (this.peer !== peer || this.finalized) return
+            let event: unknown
+            if (typeof data !== 'string' && !(data instanceof ArrayBuffer)) return
+            try { event = JSON.parse(typeof data === 'string' ? data : new TextDecoder().decode(data)) }
+            catch { fail(); return }
+            if (!event || typeof event !== 'object' || !('event_type' in event)) return
+            const terminal = event.event_type === 'interaction.completed' || event.event_type === 'interaction.cancelled'
+            void started.then(async () => {
+              if (failed || this.peer !== peer) return
+              await window.workbench.liveVoiceMedia({ callId, type: 'rtc', event })
+              if (terminal && this.peer === peer) this.finishSession(true)
+            }).catch(fail)
+          }
+          // Gemini can create its own "events" channel alongside the offerer's.
+          // Listen on both, but only use one open channel for outgoing commands.
+          const channels = new Set<RTCDataChannel>()
+          const attach = (channel: RTCDataChannel) => {
+            if (this.peer !== peer || channel.label !== 'events' || channels.has(channel)) return
+            channels.add(channel)
+            channel.binaryType = 'arraybuffer'
+            channel.onmessage = receive
+            channel.onerror = fail
+            channel.onclose = () => {
+              channels.delete(channel)
+              if (this.peer !== peer || this.events !== channel) return
+              this.events = Array.from(channels).find(other => other.readyState === 'open')
+              if (!this.events) fail()
+            }
+            const open = () => {
+              if (this.peer !== peer) return
+              this.events = channel
+              start()
+            }
+            channel.onopen = open
+            if (channel.readyState === 'open') open()
+          }
+          attach(events)
+          peer.ondatachannel = ({ channel }) => attach(channel)
+          return
+        }
         events.onmessage = ({ data }) => {
           if (this.peer !== peer || typeof data !== 'string') return
           let event: unknown
           try { event = JSON.parse(data) } catch { return }
           if (!event || typeof event !== 'object' || !('type' in event)) return
+          if (this.closed && event.type !== 'session.closed' && event.type !== 'session.ended' && event.type !== 'error') return
           if (event.type === 'session.instructions.appended' && 'client_event_id' in event
             && typeof event.client_event_id === 'string' && this.interruptions.delete(event.client_event_id)) return
           if (event.type === 'error') {
@@ -552,18 +649,31 @@ export class LiveVideoSession {
           if (event.type === 'session.started' && sessionStart === undefined) sessionStart = at
           if (event.type === 'session.input_transcript.delta' && 'delta' in event
             && typeof event.delta === 'string' && event.delta) this.micSinceInput = undefined
-          const timed = event.type === 'session.input_transcript.delta' || event.type === 'session.output_transcript.delta'
-            || event.type === 'session.delegation.created'
+          const delegation = event.type === 'session.delegation.created' || event.type === 'response.function_call_arguments.done'
+          const timed = delegation || event.type === 'session.input_transcript.delta' || event.type === 'session.output_transcript.delta'
+          // During RTC the meter still observes the microphone before shared
+          // audio is mixed in. Use it for turn-taking, never to verify captions
+          // that may have come from the shared media.
           const micIdleMs = this.lastMicSignal !== undefined && this.lastMicSample !== undefined
-            && at - this.lastMicSample < LIVE_RTC_SAMPLE_MS && this.mic?.enabled && this.audio?.track === this.mic
+            && at - this.lastMicSample < LIVE_RTC_SAMPLE_MS && this.mic?.enabled && !this.mic.muted
+            && (this.audio?.track === this.mic || (delegation && this.rtcAudioActive))
             ? Math.round(at - this.lastMicSignal) : undefined
+          const micSilent = this.mic && this.audio?.track === this.mic && (!this.mic.enabled || this.mic.muted || this.mic.readyState === 'ended'
+            || micIdleMs !== undefined && this.zeroSince !== undefined && at - this.zeroSince >= LIVE_RTC_SAMPLE_MS)
           const timing = timed && sessionStart !== undefined
-            ? { receivedAt, elapsedMs: Math.round(at - sessionStart), ...(micIdleMs !== undefined && { micIdleMs }) } : {}
+            ? { receivedAt, elapsedMs: Math.round(at - sessionStart), ...(micIdleMs !== undefined && { micIdleMs }),
+                ...(micSilent && { micSilent: true }) } : {}
+          const micSignal = this.lastMicSignal
           const forward = async () => {
             if (failed || this.peer !== peer) return
             const result = await window.workbench.liveVoiceMedia({ callId, type: 'rtc', event, ...timing })
             if (failed || this.peer !== peer) return
-            if (result.command) this.command(result.command)
+            if (result.command) {
+              // The mic can pick up a continuation before the next caption reaches the host.
+              const resumed = result.optionalAcknowledgement && this.lastMicSignal !== micSignal
+                && this.lastMicSignal !== undefined && this.mic?.enabled && !this.mic.muted && this.rtcAudioActive
+              this.command(resumed ? { ...result.command, type: 'session.thinking.append' } : result.command)
+            }
             return result
           }
           if (event.type === 'session.closed' || event.type === 'session.ended') {
@@ -601,20 +711,14 @@ export class LiveVideoSession {
             checkTracks()
             const result = await forward()
             if (!result || failed || this.peer !== peer) return
-            this.ready = true
-            if (this.audio) {
-              void prioritizeSpeech(this.audio)
-              this.watchUplink(this.audio)
-            }
-            this.screenSender?.bind(this.sharedTrack)
-            if (this.remote) playback(this.remote)
+            ready()
             if (result.model) badge(result.model)
-            resolve()
           }
           void start().catch(fail)
         }
       })
       void started.catch(() => {})
+      if (duplexRtc) await this.bindRtcAudio()
       const offer = await peer.createOffer()
       await peer.setLocalDescription(offer)
       if (!offer.sdp || this.peer !== peer) throw new Error('live_offer_invalid')
@@ -640,7 +744,7 @@ export class LiveVideoSession {
 
   private closePeer() {
     if (this.ready && !this.finishing && !this.finalized && this.events?.readyState === 'open') {
-      try { this.events.send(JSON.stringify({ type: 'session.close' })) } catch { /* Peer already closing. */ }
+      try { this.completeSession() } catch { /* Peer already closing. */ }
     }
     this.finishing?.()
     this.finishing = undefined
@@ -650,8 +754,9 @@ export class LiveVideoSession {
     this.stopAudioStats = undefined
     clearInterval(this.uplinkTimer)
     this.uplinkTimer = undefined
+    this.options.inputIssue?.(null)
     this.micPeak = 0
-    this.lastMicSample = this.lastMicSignal = undefined
+    this.lastMicSample = this.lastMicSignal = this.zeroSince = undefined
     const peer = this.peer
     this.peer = undefined
     this.cancelSetup?.()
@@ -682,7 +787,7 @@ export class LiveVideoSession {
 
   private frames(stream: MediaStream, target: LiveVideoSource) {
     const gate = target.kind !== 'camera'
-    const rtc = this.options.provider === 'openai'
+    const rtc = this.options.provider === 'openai' || this.options.duplexRtc
     if (rtc && !window.workbench.pushLiveVideoFrameTap) return
     const source = document.createElement('video')
     source.srcObject = stream
@@ -759,6 +864,7 @@ export class LiveVideoSession {
     let sending = false
     let checkedAt = -Infinity
     let pendingChange = false
+    let nextSlot: ReturnType<typeof setTimeout> | undefined
     let wasIdle = false
     const tick = async () => {
       if (sending || !source.videoWidth || !source.videoHeight || stream !== this.camera) return
@@ -775,7 +881,7 @@ export class LiveVideoSession {
       wasIdle = idle
       const jpegInterval = this.options.provider === 'doubao_voice' ? DOUBAO_JPEG_INTERVAL_MS : LIVE_JPEG_INTERVAL_MS
       const jpegReady = !rtc && now - this.lastJpegAt >= jpegInterval
-      if (!dirty && !awake && !(pendingChange && jpegReady) && now - checkedAt < (idle ? 1000 : 500)) return
+      if (!dirty && !awake && !(pendingChange && (jpegReady || nextSlot === undefined)) && now - checkedAt < (idle ? 1000 : 500)) return
       checkedAt = now
       const guidesChanged = dirty
       dirty = false
@@ -792,7 +898,7 @@ export class LiveVideoSession {
         if (changed) previous = pixels
       }
       if (!rtc && changed) pendingChange = true
-      if (!changed && !(jpegReady && pendingChange)) return
+      if (!changed && !pendingChange) return
       sending = true
       try {
         if (changed && hdContext && window.workbench.pushLiveVideoFrameTap) {
@@ -813,13 +919,32 @@ export class LiveVideoSession {
         // No FIFO of old screenshots. On the next available slot encode
         // only the current canvas, including a last change that has settled.
         if (!jpegReady || !pendingChange) return
+        clearTimeout(nextSlot)
+        nextSlot = undefined
         pendingChange = false
         const data = encodeFrame(canvas, this.options.provider)
         this.lastJpegAt = performance.now()
         const reply = await window.workbench.liveVoiceMedia({ type: 'frame', callId: this.options.callId, data })
-        if (stream === this.camera && reply.model && reply.model !== this.options.model) this.options.badge(reply.model)
+        if (stream !== this.camera) return
+        // The transport clock can lag our capture clock. Keep the change
+        // pending even if this was the last different frame before idle.
+        if (reply.frameRetryMs !== undefined) {
+          pendingChange = true
+          this.lastJpegAt = performance.now() + reply.frameRetryMs - jpegInterval
+        }
+        if (reply.model && reply.model !== this.options.model) this.options.badge(reply.model)
       } catch { if (stream === this.camera) await this.select(null).catch(() => this.options.failed()) }
-      finally { sending = false }
+      finally {
+        sending = false
+        // A 500 ms poll just before a slot would cost another half second.
+        // Wake once at the transport deadline and sample the current frame.
+        if (pendingChange && nextSlot === undefined && stream === this.camera) {
+          nextSlot = setTimeout(() => {
+            nextSlot = undefined
+            void tick()
+          }, Math.max(0, Math.ceil(this.lastJpegAt + jpegInterval - performance.now())))
+        }
+      }
     }
     if (guideKey) this.guideUpdate = patch => {
       if (patch.key !== guideKey || stream !== this.camera) return
@@ -852,6 +977,7 @@ export class LiveVideoSession {
       revision++
       painted?.track.stop()
       clearInterval(timer)
+      clearTimeout(nextSlot)
       if (callback !== undefined) source.cancelVideoFrameCallback(callback)
       source.srcObject = null
     }
@@ -935,7 +1061,12 @@ export class LiveVideoSession {
       // disconnected until the user turns on audio for this specific source.
       for (const audio of stream.getAudioTracks?.() ?? []) audio.enabled = false
       this.options.changed({ videoSource: source, videoStream: stream, shareAudioEnabled: false })
-      if (provider === 'openai') {
+      if (this.options.duplexRtc) {
+        if (!this.ready || !this.video) throw new Error('live_session_not_started')
+        await window.workbench.liveVoiceMedia({ callId, type: 'rtc-video' })
+        if (this.closed || version !== this.version || this.camera !== stream) return
+      }
+      if (provider === 'openai' || this.options.duplexRtc) {
         if (!this.peer) await this.connect()
         else if (stream === this.camera) {
           await this.video?.replaceTrack(track)
@@ -959,11 +1090,31 @@ export class LiveVideoSession {
     }
   }
 
-  close() {
+  close(options?: { settleUsage?: boolean }) {
     if (this.closed) return
     this.closed = true
+    const settle = options?.settleUsage && !this.options.duplexRtc && this.ready
+      && !this.finishing && !this.finalized && this.events?.readyState === 'open'
+    if (settle) {
+      // The controller owns the mic. Detach it before clearing a mix can rebind it.
+      if (this.mic) this.mic.enabled = false
+      void this.audio?.replaceTrack(null).catch(() => {})
+      this.audio = undefined
+      this.stopAudioStats?.()
+      this.stopAudioStats = undefined
+      clearInterval(this.uplinkTimer)
+      if (this.remote) this.options.playback(null)
+      release(this.remote)
+      this.remote = undefined
+    }
     this.stopSharingForHangup()
-    this.closePeer()
+    if (settle) {
+      const timer = setTimeout(() => this.finishSession(false), LIVE_HANGUP_SETTLE_MS)
+      void this.finishPlayback().finally(() => {
+        clearTimeout(timer)
+        this.closePeer()
+      })
+    } else this.closePeer()
     void window.workbench?.liveVideoSources?.({ callId: this.options.callId, source: null }).catch(() => {})
   }
 }

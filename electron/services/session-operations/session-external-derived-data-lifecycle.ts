@@ -9,17 +9,17 @@ import {
 import {
   parseContextCompactionLedgerSnapshot,
   type ContextCompactionLedgerSnapshot,
-} from '../harness/chat/context-compaction'
+} from '../harness/compaction/context-compaction'
 import {
   CONTEXT_COMPACTION_LEDGER_RELATIVE_PATH,
   CONTEXT_COMPACTION_SIDECAR_LIMITS,
   saveContextCompactionLedger,
-} from '../harness/chat/context-compaction-store'
+} from '../harness/compaction/context-compaction-store'
 import {
   getRuntimeTurnCheckpointHistoryPath,
   getRuntimeTurnCheckpointPath,
   RUNTIME_TURN_CHECKPOINT_SIDECAR_LIMITS,
-} from '../harness/chat/runtime-turn-checkpoint-store'
+} from '../harness/sessions/runtime-turn-checkpoint-store'
 import { createProviderNeutralCommandTaskScopeDirectoryName, createProviderNeutralCommandTaskScopeKey } from '../tools/runtime-command/provider-neutral-command-task-scope'
 import {
   consumeProviderNeutralCommandSessionCleanupProof,

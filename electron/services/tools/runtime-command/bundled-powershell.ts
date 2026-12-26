@@ -83,6 +83,26 @@ async function isUsablePowerShellFile(candidate: string): Promise<boolean> {
   return !isWindowsAppsStorePowerShellPath(resolved)
 }
 
+async function findBundledPowerShell(options: ResolveBundledWindowsPowerShellOptions) {
+  for (const candidate of resolveBundledWindowsPowerShellCandidates(options)) {
+    if (await isUsablePowerShellFile(candidate)) return candidate
+  }
+  return undefined
+}
+
+/** Internal Windows scripts must not pick up a workspace executable from PATH. */
+export async function resolveWindowsHelperPowerShell(): Promise<string> {
+  const bundled = await findBundledPowerShell({})
+  if (bundled) return bundled
+  // A source checkout may run Host tests before the development runtime is staged.
+  for (const root of [process.env.ProgramW6432, process.env.ProgramFiles]) {
+    if (!root) continue
+    const installed = path.win32.join(root, 'PowerShell', '7', 'pwsh.exe')
+    if (await isUsablePowerShellFile(installed)) return installed
+  }
+  throw new Error('PowerShell 7 is unavailable for the Windows Host helper.')
+}
+
 /**
  * Sets non-intrusive PowerShell defaults (telemetry opt-out and suppressing
  * interactive upgrade banners) and prepends HBS's bundled PowerShell 7
@@ -105,14 +125,12 @@ export async function ensureBundledWindowsPowerShellOnProcessPath(
     .map(entry => entry.trim().replace(/^"(.*)"$/u, '$1'))
     .filter(Boolean)
 
-  for (const candidate of resolveBundledWindowsPowerShellCandidates(options)) {
-    if (!(await isUsablePowerShellFile(candidate))) continue
-    const pwshDir = path.win32.normalize(path.win32.dirname(candidate))
-    const remainingEntries = entries.filter(
-      entry => path.win32.normalize(entry).toLowerCase() !== pwshDir.toLowerCase(),
-    )
-    env[pathKey] = [pwshDir, ...remainingEntries].join(path.win32.delimiter)
-    return candidate
-  }
-  return undefined
+  const candidate = await findBundledPowerShell(options)
+  if (!candidate) return undefined
+  const pwshDir = path.win32.normalize(path.win32.dirname(candidate))
+  const remainingEntries = entries.filter(
+    entry => path.win32.normalize(entry).toLowerCase() !== pwshDir.toLowerCase(),
+  )
+  env[pathKey] = [pwshDir, ...remainingEntries].join(path.win32.delimiter)
+  return candidate
 }

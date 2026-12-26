@@ -14,6 +14,7 @@ import {
 import {
   getLiveVoiceRuntimeSnapshot,
   interruptGlobalLiveVoiceCall,
+  refreshLiveVoiceAudioDevices,
   resetGlobalLiveVoiceForTesting,
   startGlobalLiveVoiceCall,
   useLiveVoiceSnapshot,
@@ -944,6 +945,7 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
     })
 
     expect(startLiveVoiceCall).toHaveBeenCalledWith({
+      callAttemptId: expect.any(String),
       sessionId: 'sess-live-1',
       workspacePath: 'E:/HongBaoShu',
     })
@@ -1069,10 +1071,39 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
     expect(muteBtn.getAttribute('aria-pressed')).toBe('true')
     expect(speakerBtn.getAttribute('aria-pressed')).toBe('true')
     expect(deviceBtn.getAttribute('aria-expanded')).toBe('true')
+    expect(container.querySelector('.hbs-live-device-popover .hbs-live-mic-action')?.textContent).toBe('重连当前麦克风')
     expect(container.textContent).toContain('Google Vertex AI Live · gemini-3.8-live · Kore')
     expect(container.textContent).toContain('Studio USB Mic')
     expect(container.textContent).toContain('Studio Headphones')
     expect(endLiveVoiceAudioTurn).toHaveBeenCalledWith({ callId: 'live-ui-1' })
+
+    const [mic, speaker] = container.querySelectorAll<HTMLSelectElement>('.hbs-live-device-popover select')
+    const choose = async (select: HTMLSelectElement, value: string) => act(async () => {
+      select.value = value
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect([mic!.value, speaker!.value]).toEqual(['default', 'default'])
+    await choose(mic!, 'mic-usb')
+    await choose(speaker!, 'spk-headphones')
+    const unplug = () => act(async () => {
+      vi.mocked(navigator.mediaDevices.enumerateDevices).mockResolvedValueOnce([])
+      await refreshLiveVoiceAudioDevices()
+    })
+    await unplug()
+    expect(mic!.selectedOptions[0]).toMatchObject({ value: 'mic-usb', disabled: true, text: '麦克风已断开' })
+    expect(speaker!.selectedOptions[0]).toMatchObject({ value: 'spk-headphones', disabled: true, text: '输出设备已断开' })
+    expect(container.querySelector('.hbs-live-device-popover')?.textContent).not.toMatch(/mic-usb|spk-headphones/u)
+    await act(async () => refreshLiveVoiceAudioDevices())
+    expect(mic!.selectedOptions[0]).toMatchObject({ disabled: false, text: 'Studio USB Mic' })
+    expect(speaker!.selectedOptions[0]).toMatchObject({ disabled: false, text: 'Studio Headphones' })
+    await unplug()
+    await choose(mic!, 'default')
+    await choose(speaker!, 'default')
+    expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({
+      selectedInputDeviceId: 'default', selectedOutputDeviceId: 'default', muted: true, speakerMuted: true,
+    })
+    expect(container.querySelector('.hbs-live-device-popover option:disabled')).toBeNull()
+    expect(startLiveVoiceCall).toHaveBeenCalledOnce()
 
     await act(async () => {
       interruptBtn.click()

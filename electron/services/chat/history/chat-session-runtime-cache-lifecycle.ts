@@ -23,7 +23,7 @@ import { clearAllRuntimeWebFetchSnapshots, clearRuntimeWebFetchSnapshotsForSessi
 import { clearAllWorkspaceSearchSnapshots, revokeWorkspaceSearchSnapshots } from '../../tools/workspace-files/workspace-search-snapshots'
 import { cleanupAbandonedGrepInputs, finishGrepInputDirectoryCleanup } from '../../tools/workspace-files/structured-search-input-directory'
 import { clearRuntimeCommandUnifiedExecSessionsForSession } from '../../tools/runtime-command/runtime-command-unified-exec-session'
-import { clearAttachmentDocumentCacheForSession, initializeAttachmentDocumentCache, shutdownAttachmentDocumentCache } from '../../harness/chat/attachment-document-cache'
+import { clearAttachmentDocumentCacheForSession, initializeAttachmentDocumentCache, shutdownAttachmentDocumentCache } from '../../harness/context/attachment-document-cache'
 
 let unregisterRuntimeCacheLifecycle: (() => void) | undefined
 let grepStartupCleanup: Promise<void> | undefined

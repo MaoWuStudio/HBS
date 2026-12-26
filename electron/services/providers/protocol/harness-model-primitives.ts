@@ -20,7 +20,7 @@ import {
   isRecoverableProviderToolArgumentIssue,
   type ProviderToolTranscriptCall,
 } from '@shared/providers/providerToolProtocol'
-import { parseHbsApprovalReviewPayload } from '../../ai/provider-final-output-schema'
+import { parseHbsApprovalReviewPayload } from './provider-final-output-schema'
 import type { ProviderConfig } from '../../ai/types'
 import { normalizeCacheWritesByTtl } from '@shared/providers/cacheUsage'
 

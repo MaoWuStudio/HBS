@@ -38,7 +38,7 @@ import {
   observeChatDispatchProviderWirePayloadSignature,
 } from '../chat/dispatch/chat-dispatch-provider-payload-signature'
 import type { AppConfig } from '../config/config-store'
-import { createHbsHarnessProgrammaticTools } from '../harness/chat/hbs-harness-programmatic-tools'
+import { createHbsHarnessProgrammaticTools } from '../harness/tool-bindings/programmatic-tools'
 import { revokeMainSessionRuntimeAuthority } from '../persistence/session-runtime-authority-lifecycle'
 import { routeStamp } from '../providers/auxiliary-models'
 import { connectLoopbackResponsesSocket } from '../providers/openai-responses/test-support/loopback-responses-socket'

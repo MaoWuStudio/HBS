@@ -18,7 +18,7 @@ import { updateCapabilityScopes } from './capability-scopes'
 import { getExtensionManager } from '../extensions/extension-manager-instance'
 import { resolveAgentConfigurationRuntimeAssembly, selectableChatSkills } from '../harness/agents/agent-runtime-assembly'
 import { readHostAssetInventory } from '../assets/host-asset-inventory'
-import { projectHbsCoreChatRuntimeToolCatalog } from '../harness/chat/hbs-core-chat-tool-catalog-projection'
+import { projectHbsCoreChatRuntimeToolCatalog } from '../harness/tool-bindings/chat-tool-catalog-projection'
 import { listMcpServerRuntimes } from '../tools/mcp/mcp-server-lifecycle'
 import { managedResources } from './agent-surfaces'
 

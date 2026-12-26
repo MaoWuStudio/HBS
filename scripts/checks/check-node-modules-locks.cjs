@@ -84,7 +84,7 @@ function checkLocks(root) {
     'Get-CimInstance Win32_Process -Property ProcessId,Name,ExecutablePath | Where-Object { $owners -contains $_.ProcessId -or ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($env:HBS_MODULES_PREFIX,[StringComparison]::OrdinalIgnoreCase)) } | ForEach-Object { "PID $($_.ProcessId) $($_.Name) $($_.ExecutablePath)" }',
   ].join('\n')
   const storePwsh = path.join(process.env.LOCALAPPDATA, 'Microsoft/WindowsApps/pwsh.exe')
-  const shell = fs.existsSync(storePwsh) ? storePwsh : path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe')
+  const shell = process.argv[2] || (fs.existsSync(storePwsh) ? storePwsh : path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'))
   try {
     const rows = execFileSync(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(query, 'utf16le').toString('base64')], {
       encoding: 'utf8', windowsHide: true, env: { ...process.env, HBS_MODULES_PREFIX: fs.realpathSync.native(root) + path.sep, HBS_LOCK_FILES: JSON.stringify([...locks.keys()]) },

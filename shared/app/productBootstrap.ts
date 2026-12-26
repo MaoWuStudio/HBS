@@ -31,7 +31,7 @@ export interface ProductAccountBootstrap {
   localProfileId: string
   localProfileName: string
   localProfileUsername?: string
-  /** Local contact address. Only the identity service can verify an email. */
+  /** Contact address on the local profile. */
   localProfileEmail?: string
   localProfileAvatar?: string | null
   cloudIdentity?: ProductCloudIdentity | null
@@ -193,31 +193,12 @@ export interface WindowBehaviorBootstrap {
   closeTipShown: boolean
 }
 
-/** Read-only account snapshot. Grants include any carryover as separate, non-overlapping balances. */
-export interface AccountCreditGrant {
-  readonly id: string
-  /** Provided by billing when available. A carryover can have no payment transaction. */
-  readonly transactionId?: string
-  readonly transactionAt?: number
-  /** Exact amount with currency as displayed by the billing service. */
-  readonly paidAmount?: string
-  readonly name: string
-  readonly source: 'subscription' | 'rollover' | 'pack'
-  readonly status: 'available' | 'exhausted' | 'expired'
-  readonly original: number
-  readonly remaining: number
-  readonly issuedAt: number
-  readonly expiresAt?: number
-  readonly scope?: string
-}
-
 export interface ProductBootstrapState {
   /** Host observation only. Excluded from writable account/settings documents. */
   readonly linuxBasicStorage?: true
   /** Startup policy for this desktop process, independent of later preference edits. */
   readonly hardwareAccelerationAtStartup?: boolean | 'disabled-by-environment'
   account: ProductAccountBootstrap
-  readonly accountCredits?: { readonly userId: string; readonly grants: readonly AccountCreditGrant[] }
   appearance: AppearanceBootstrap
   windowBehavior: WindowBehaviorBootstrap
 }

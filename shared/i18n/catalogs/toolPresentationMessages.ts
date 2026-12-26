@@ -58,7 +58,7 @@ const english: Record<keyof typeof TOOL_USER_PRESENTATION, Presentation> = {
   schedule_create: ['Schedule task', 'Schedule future or recurring work.', 'Main conversation'],
   schedule_list: ['List scheduled tasks', 'Read schedules, next runs and delivery status.', 'Main conversation'],
   schedule_update: ['Manage schedule', 'Update, pause, resume or delete a schedule.', 'Main conversation'],
-  send_agent_message: ['Message subtask', 'Send information to a running subtask.', 'With an active subtask'],
+  send_agent_message: ['Task message', 'Steer a running child task or report progress, findings or alerts to the parent.', 'During delegated work'],
   wait_for_tools: ['Wait for tools', 'Wait for pending asynchronous results.', 'On routes supporting asynchronous tool calls'],
   send_user_message: ['Message user', 'Answer a follow-up or report an important finding while continuing the task.', 'Astra 6.3 main chats with direct access to Ask user'],
   browser: ['Control browser', 'View and interact with embedded browser pages.', 'Browser control extension enabled'],

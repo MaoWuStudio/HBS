@@ -12,6 +12,7 @@
   <p>
     <b>简体中文</b> ·
     <a href="README.en.md">English</a> ·
+    <a href="#hbs-sdk">HBS SDK</a> ·
     <a href="https://maowu.studio">官网与在线体验</a> ·
     <a href="https://maowu.studio/docs.html">使用手册</a> ·
     <a href="https://github.com/MaoWuStudio/HongBaoShu-Plugin-Marketplace">插件市场</a> ·
@@ -25,8 +26,8 @@
 
 ### 特性
 
-- **自研 Agent Harness 运行时** — 桌面端、后台任务与 Linux Headless（如 Terminal-Bench 评测）共用零外部运行时依赖的 [Harness Core](packages/harness-core/README.md)，内置并行/串行工具调度、按需工具目录与脚本编排、双估算器上下文压缩、转向插话（Steering）及中断会话恢复。
-- **原生协议直连，自带密钥** — 独立 [AI 协议包](packages/ai/README.md)分别适配 OpenAI Responses、Anthropic Messages、Gemini（Interactions / GenerateContent）与 Vertex AI 等原生协议，内置 DeepSeek、通义、Kimi、智谱、MiniMax、xAI 与本机 Ollama 等 14 家预设及任意兼容端点，支持多密钥故障切换与会话缓存粘性。
+- **自研 Agent Harness 运行时** — 桌面端、后台任务与 Linux Headless（如 Terminal-Bench 评测）共用零外部运行时依赖的 [Harness Core](packages/harness-core/README.zh-CN.md)，内置并行/串行工具调度、按需工具目录与脚本编排、双估算器上下文压缩、转向插话（Steering）及中断会话恢复。
+- **原生协议直连，自带密钥** — 桌面端在 [AI 协议包](packages/ai/README.zh-CN.md)基础上接入 OpenAI Responses、Anthropic Messages、Gemini（Interactions / GenerateContent）与 Vertex AI 等原生协议，内置 DeepSeek、通义、Kimi、智谱、MiniMax、xAI 与本机 Ollama 等 14 家预设及任意兼容端点，支持多密钥故障切换与会话缓存粘性。
 - **原生沙箱与受控执行** — 读写文件、执行终端、操作内置浏览器与桌面窗口（Windows UI Automation / Linux AT-SPI & Wayland Portal，检测到你移动鼠标即自动停手），由「请求批准 / 帮我批准 / 完全访问」三档权限及 Windows 命令 Broker / Linux Bubblewrap 原生沙箱隔离保护。
 - **双模协作与多工作面** — 支持规划审查模型与执行模型分工、并行子智能体与长任务编排；随包集成浏览器（含本地离线网页翻译）、终端、Diff、Office 与个人秘书工作面。
 - **开放插件生态与本地优先** — 内置[官方插件市场](https://github.com/MaoWuStudio/HongBaoShu-Plugin-Marketplace)，兼容 `Agent Plugins 1.0` 及 Claude Code、Codex、Cursor 的技能与 MCP 清单（安装仅复制文件，不静默执行安装脚本）；会话与系统凭据库密钥留在本地，遥测默认关闭，内置 11 种界面语言。
@@ -40,6 +41,33 @@
 > [!NOTE]
 > Windows 首版使用 Ed25519 校验更新清单，尚无 Authenticode 代码签名，首次安装若提示“未知发布者”，核对发布页 SHA-256 后即可运行。详见[代码签名政策](docs/code-signing.md)与[隐私说明](docs/privacy.md)。
 
+### HBS SDK
+
+两个 TypeScript 包都没有外部运行时依赖。可以用 npm 单独安装 [AI](https://www.npmjs.com/package/@hongbaoshu/ai) 或 [Harness Core](https://www.npmjs.com/package/@hongbaoshu/harness-core)，也可以在项目中一起安装。
+
+```sh
+npm install @hongbaoshu/ai @hongbaoshu/harness-core
+```
+
+两个包都通过 ESM 导入。下表的示例可离线运行，无需启动桌面应用。
+
+| 想做什么 | 入口 | 示例 |
+| --- | --- | --- |
+| 接入模型、读取流式响应 | [`@hongbaoshu/ai`](packages/ai/README.zh-CN.md) · `createModel` | [单次请求](examples/agent/basic-chat.mts) · [流式取消](examples/agent/streaming.mts) |
+| 在已有 Agent 中调度工具 | [`@hongbaoshu/harness-core`](packages/harness-core/README.zh-CN.md) · `createHarnessToolLoop` | [并行读取与串行写入](examples/agent/tool-orchestration.mts) |
+| 运行完整会话 | [`@hongbaoshu/harness-core`](packages/harness-core/README.zh-CN.md) · `createHarnessCore` | [工具回传](examples/agent/tool-calling.mts) · [中断恢复](examples/agent/persistent-agent.mts) |
+
+也可直接 Fork 或克隆本仓库。在仅用于 SDK 的全新检出目录中，用 [指定版本的 Node.js](.node-version) 从根目录运行下列命令。已有开发环境请跳过第一行。
+
+```sh
+npm ci --ignore-scripts --no-audit --workspace @hongbaoshu/ai --workspace @hongbaoshu/harness-core
+npm run build:ai
+npm run build:harness-core
+node examples/agent/tool-calling.mts
+```
+
+要在其他项目中试用本地改动，运行 `npm run pack:sdk` 获取两个[经过验证的本地安装包](CONTRIBUTING.md#sdk-验证与本地打包)。
+
 ### 从源码构建
 
 ```powershell
@@ -48,7 +76,7 @@ npm run dev   # Windows 也可直接双击 启动工作台.bat
 ```
 
 - **工程文档**：[开发环境与验证](CONTRIBUTING.md) · [架构与运行合同](ARCHITECTURE.md) · [原生命令沙箱](native/runtime-command-broker/README.md) · [文档索引](docs/README.md)
-- **扩展与包**：[插件作者指南](plugins/README.md) · [`@hongbaoshu/frontend-api`](packages/frontend-api/README.md) · [AI 协议包](packages/ai/README.md) · [Harness Core](packages/harness-core/README.md)
+- **扩展与包**：[插件作者指南](plugins/README.md) · [`@hongbaoshu/frontend-api`](packages/frontend-api/README.md) · [HBS SDK](#hbs-sdk)
 
 ### 许可
 

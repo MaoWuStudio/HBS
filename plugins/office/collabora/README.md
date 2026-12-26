@@ -39,6 +39,14 @@ cd build
 make -f Makefile -f "$recipe/hbs-converter.mk" CONFIG=Release PLATFORM=x64 APP_NAME=HBSOfficeRuntime VENDOR=MaoWuStudio hbs-converter
 ```
 
+## 原生接口构建
+
+`node plugins/office/build.mjs` 在 Windows x64 上用 Visual Studio 的 x64 C++ 工具链和 Windows SDK 编译 [COKit 适配程序](kit-worker.cpp)。它使用已核验组件的 `mergedlo.dll` 和运行时库，沿用同一份源码标签。原离线转换器归档、组件锁和发布附件保持不变。
+
+- [构建脚本](build-kit.mjs)按锁定的提交获取 `engine/include/COKit/COKit.hxx` 并核对 SHA-256。离线构建时，可从同一份源码检出中把未修改的 LF 版头文件预放到 `build/native-vendor/office-kit/<commit>/COKit.hxx`。运行时不下载、不编译。
+- COKit 使用版本相关的 C++ 虚函数接口。更新引擎时同步复核头文件、提交、MSVC 运行库 ABI、脚本和原生测试。源提交不匹配则构建失败，运行时锁摘要不匹配则适配程序拒绝加载引擎。
+- 固定的 [UNO 操作](kit-operations.mjs) 随程序一起编译。用户的文本、工作表名和单元格内容以 JSON 数据传入。子进程通过私有标准输入输出与调用脚本交互，不监听端口，不发放跨任务句柄。
+
 ## 打包与验收
 
 词典、字体和旧版源码地址的对应关系见[组件来源与许可](../../../third_party/collabora/SOURCE.md)。打包时保留原始物料清单，移除授权未明的瓜拉尼语拼写词典及印尼语、俄语断词数据和相应注册项。缺少自动断词数据会改变部分文档换行，可能影响分页。韩语词典的生成源码随组件分发，按来源锁下载，打包脚本校验 SHA-256。

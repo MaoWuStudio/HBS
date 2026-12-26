@@ -10,7 +10,7 @@ import type { ExtensionWorkbenchScope } from '../extensions/extension-workbench-
 import { createProductionRuntimeCommandBrokerPathResolver, createRuntimeCommandBrokerClient } from '../tools/runtime-command/runtime-command-broker-client'
 import { TerminalWorkbenchService } from './terminal-workbench-service'
 import { TerminalShellCatalog } from './terminal-shell-catalog'
-import { resolveTerminalCommandShell } from './terminal-command-shell'
+import { resolveTerminalShellById } from './terminal-command-shell'
 import { createTerminalPluginPort } from './terminal-plugin-port'
 import { TerminalOutputReferences } from './terminal-output-references'
 
@@ -30,8 +30,8 @@ type ExecuteInput = TerminalWorkbenchExecuteRequest & { preferredTerminalId?: st
 const psQuote = (value: string) => `'${value.replaceAll("'", "''")}'`
 const installedWindowsShells: Record<'powershell' | 'pwsh', boolean> = process.platform === 'win32'
   ? {
-      powershell: await resolveTerminalCommandShell('powershell').then(() => true, () => false),
-      pwsh: await resolveTerminalCommandShell('pwsh').then(() => true, () => false),
+      powershell: await resolveTerminalShellById('powershell').then(() => true, () => false),
+      pwsh: await resolveTerminalShellById('pwsh').then(() => true, () => false),
     }
   : { powershell: false, pwsh: false }
 
@@ -152,7 +152,7 @@ describe('Windows PowerShell command history and line editing', () => {
     if (path.dirname(root) !== path.resolve('.tmp/test-artifacts')) throw new Error('unsafe_test_cleanup')
     await mkdir(root, { recursive: true })
     historySettings.file = path.join(root, 'shell-history.txt')
-    const shell = await resolveTerminalCommandShell(language)
+    const shell = await resolveTerminalShellById(language)
     if (!shell) throw new Error(`Missing test interpreter: ${language}`)
     const service = new TerminalWorkbenchService({
       storageRoot: path.join(root, 'output'), isEnabled: () => true, publish: () => {},

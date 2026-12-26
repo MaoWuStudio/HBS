@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { ChatParams } from '../../ai/types'
-import { revalidateExternalAgentMainWorkspaceBinding } from '../../ai/external-agent-workspace-binding'
+import { revalidateExternalAgentMainWorkspaceBinding } from './external-agent-workspace-binding'
 export const CLI_HOST_MANAGED_NONE = '__hongbaoshu_host_managed_none__'
 
 export function isCliHostManagedRuntimeEnabled() {

@@ -136,7 +136,7 @@ it('retains real Core messages across an explicit history restart and archives a
   const owner = await manager.installDirectory(path.resolve('examples/extensions/role-memory'))
   const doc = await manager.readAppDocument(owner.id,'stage')
   const request = (input:object) => manager.advancedRequest(owner.id,'stage',doc.url,input)
-  const {bindDurableHbsHarnessCoreRuntime} = await import('../harness/chat/durable-hbs-harness-core-runtime')
+  const {bindDurableHbsHarnessCoreRuntime} = await import('../harness/sessions/durable-harness-runtime')
   const {getMainSessionRuntimeAuthorityGeneration} = await import('../persistence/session-runtime-authority-lifecycle')
   const {extensionAgentTurnState} = await import('./extension-agent-runtime')
   const {CJK_AWARE_APPROXIMATE_INPUT_TOKEN_ESTIMATOR,UTF8_BYTE_UPPER_BOUND_INPUT_TOKEN_ESTIMATOR} = await import('@hongbaoshu/harness-core')

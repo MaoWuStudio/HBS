@@ -5,7 +5,7 @@ import type { BackgroundRoute } from '@shared/extensions/backgroundTasks'
 import {
   capabilityPlan, inferenceCapabilities, type AuxiliaryPlan, type AuxiliaryTarget,
 } from '@shared/providers/auxiliaryRouting'
-import { resolveApiProviderConfig } from '../chat/providers/api-provider-config'
+import { resolveApiProviderConfig } from '../routing/api-provider-config'
 import { isJsonObject } from '@shared/providers/providerContinuationJson'
 import { acceptsModelMedia } from '../providers/capabilities/model-input-capabilities'
 import { AuxiliaryError, runAuxiliaryInference } from '../chat/selection-ai/auxiliary-inference'

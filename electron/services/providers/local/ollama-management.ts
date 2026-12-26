@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { createHarnessCore, type HarnessToolExecutionContext, type HarnessToolResult, type JsonObject } from '@hongbaoshu/harness-core'
 import { parseLocalModelManagementRequest, type LocalModelInfo, type LocalModelInventory, type LocalModelVerification } from '@shared/contracts/localModelManagement'
 import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
-import { OpenAICompatibleProvider } from '../../ai/openai-compatible-core'
+import { OpenAICompatibleProvider } from '../openai-compatible/openai-compatible-core'
 import type { SettingsExecutionContext } from '../../config/app-settings-service'
 import { currentProviderManagementService } from '../../config/provider-management'
 

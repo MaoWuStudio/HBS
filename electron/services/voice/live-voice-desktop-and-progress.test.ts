@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { type LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
 import { LivePerceptionCoordinator } from './live-perception-coordinator'
 import { LiveVoiceSessionManager } from './live-voice-session-service'
-import { LiveTaskHandoff, traceVoiceTool } from './live-task-updates'
+import { liveFindingBriefs, LiveTaskHandoff, traceVoiceTool } from './live-task-updates'
 import { guideReceipt } from './voice-delegated-turn'
 import { screenOnlyReply, voiceDesktopIntent } from './live-call-intent'
 import { SCREEN_GUIDE, spokenBubble, VoiceScreenGuides } from './live-screen-guide'
@@ -20,6 +20,56 @@ import { projectDiagnostic } from '../harness/runtime-events/diagnostic-events'
 
 describe('Live voice desktop handoff, sharing and progress', () => {
   installLiveVoiceCleanup()
+
+  it('retires call-owned observations on hangup without cancelling a separately approved window turn', async () => {
+    const live = new LivePerceptionCoordinator()
+    const owner = { sessionId: 'window', rootSessionId: 'window', actorKind: 'chat' as const, actorLabel: 'window' }
+    const stop = live.onRelease = vi.fn()
+    const interrupt = live.interruptDesktop = vi.fn()
+    const { createIdleComputerUseStatusSnapshot } = await import('@shared/computer-use/computerUseState')
+    live.setDesktop({ ...createIdleComputerUseStatusSnapshot(), ...owner, status: 'running', activeToolName: 'act' })
+    for (const assistant of [false, true]) {
+      const { callId } = await live.start(owner, false, async id => ({ ok: true, callId: id }), async () => true)
+      const source = { sourceKind: 'window' as const, windowId: 'hwnd:0x1' }
+      live.authorizeSource(callId!, source)
+      const frame = { ...source, width: 320, height: 240, capturedAt: 1, mimeType: 'image/jpeg', data: '/9j/' }
+      live.tap({ callId, frame })
+      const watch = live.beginWatch(owner, source, 'watch')
+      expect(watch.ok && watch.projection.reusedCallId).toBe(callId)
+      interrupt.mockClear()
+      if (assistant) {
+        live.event({ type: 'remote_hangup_requested', callId: callId! })
+        live.tap({ callId, frame: null })
+      }
+      live.end(callId!, true, true)
+      expect(stop).not.toHaveBeenCalled()
+      expect(interrupt).not.toHaveBeenCalled()
+      expect(live.microphoneSource(callId!)).toBeNull()
+      expect(live.tap({ callId, frame })).toBe(false)
+      expect(live.preview()).toBeNull()
+      expect(live.snapshot()).toMatchObject({ call: null, watch: null, desktopControl: { status: 'running' } })
+    }
+  })
+
+  it('still stops desktop control on revocation, call failure, continuous scrolling and display sharing', async () => {
+    const { createIdleComputerUseStatusSnapshot } = await import('@shared/computer-use/computerUseState')
+    const owner = { sessionId: 'safe', rootSessionId: 'safe', actorKind: 'chat' as const, actorLabel: 'safe' }
+    for (const kind of ['revoke', 'failure', 'scroll', 'display']) {
+      const live = new LivePerceptionCoordinator()
+      const stop = live.onRelease = vi.fn()
+      const { callId } = await live.start(owner, false, async id => ({ ok: true, callId: id }), async () => true)
+      live.setDesktop({ ...createIdleComputerUseStatusSnapshot(), ...owner, status: 'running', scrolling: kind === 'scroll' })
+      if (kind === 'display') {
+        live.authorizeSource(callId!, { sourceKind: 'screen', monitorId: 'monitor:primary' })
+        live.tap({ callId, frame: { sourceKind: 'screen', width: 320, height: 240, capturedAt: 1, mimeType: 'image/jpeg', data: '/9j/' } })
+        expect(live.hasMonitor('safe', 'monitor:primary')).toBe(true)
+      }
+      if (kind === 'revoke') live.revoke('safe')
+      else live.end(callId!, true, kind !== 'failure')
+      expect(stop).toHaveBeenCalledExactlyOnceWith(owner)
+      expect(live.hasMonitor('safe', 'monitor:primary')).toBe(false)
+    }
+  })
 
   it('only finishes a complete, single-purpose screen drawing', () => {
     const call = { name: 'act', arguments: { action: 'annotate', annotations: [{ style: 'text', label: '🤗' }], finish_annotation: true } }
@@ -375,7 +425,14 @@ describe('Live voice desktop handoff, sharing and progress', () => {
       manager.pushSessionUpdate(sessionId, { ...update, reference: { callId: 'old', text } })
       expect(sent).toHaveLength(start)
       expect(events).toHaveLength(eventCount)
-      manager.pushSessionUpdate(sessionId, { ...update, reference: { callId: callId!, text } })
+      const spy = vi.spyOn(journal, 'recordDiagnostic').mockImplementation(() => {})
+      try {
+        manager.pushSessionUpdate(sessionId, { ...update, reference: { callId: callId!, text } })
+        const stages = spy.mock.calls.map(([row]) => projectDiagnostic({ ...row, time: 1 })?.voiceStage)
+        expect(stages).toContain('feedback_requested')
+        expect(stages).not.toContain('feedback_spoken')
+        expect(stages).not.toContain('assistant_caption')
+      } finally { spy.mockRestore() }
       expect(sent.slice(start)).toMatchObject([
         { type: 'conversation.item.create', item: { content: [{ text: expect.stringContaining(text) }, { text: expect.stringContaining('已读取页面') }] } },
         { type: 'response.create' },
@@ -414,11 +471,30 @@ describe('Live voice desktop handoff, sharing and progress', () => {
       await vi.waitFor(() => expect(events.some(e => e.type === 'tool_call' && e.status === 'completed')).toBe(true))
       const diagnostics = spy.mock.calls.map(([row]) => projectDiagnostic({ ...row, time: 1 }))
       expect(diagnostics.find(row => row?.voiceStage === 'accepted')).toMatchObject({ modelTurn: 0, voiceDelegated: true })
+      expect(diagnostics.filter(row => row?.voiceStage === 'assistant_caption')).toHaveLength(acknowledged ? 2 : 1)
       expect(diagnostics.some(row => row?.modelTurn === 0 && row.voiceDelegated === false)).toBe(false)
       expect(events.filter(e => e.type === 'turn_sealed')).toHaveLength(2)
       expect(admitted).toEqual([0])
     } finally { accept(); await manager.shutdownAll(); spy.mockRestore() }
     expect(persisted).toEqual([['a', true], ['b', false]])
+  })
+
+  it('keeps narration separate from step telemetry and retires it across dispatch boundaries', () => {
+    const tasks = new LiveTaskHandoff('call')
+    const progress = { kind: 'progress', status: 'working', summary: 'partial', triggerVoiceResponse: true } as const
+    tasks.observe({ ...progress, kind: 'approval', status: 'waiting_approval', summary: 'approval requested' })
+    expect(tasks.currentBrief()).toBeUndefined()
+    tasks.observe(progress)
+    tasks.observe({ ...progress, summary: 'busy', triggerVoiceResponse: false })
+    expect(tasks.currentBrief()).toEqual({ kind: 'progress', summary: 'partial' })
+    expect(tasks.observe({ ...progress, callId: 'retired' })).toBe(false)
+    expect(tasks.snapshot()[0]).toContain('partial')
+    tasks.observe({ ...progress, kind: 'incomplete', summary: '' })
+    expect(tasks.currentBrief()).toBeUndefined()
+    tasks.observe(progress)
+    tasks.observe({ ...progress, kind: 'completed', status: 'completed', summary: 'verified' })
+    expect(tasks.currentBrief()).toEqual({ kind: 'completed', summary: 'verified' })
+    expect(tasks.snapshot()[0]).not.toContain('partial')
   })
 
   it('keeps task handoff scoped to the call, retires superseded details and indexes oversized evidence', () => {
@@ -487,14 +563,16 @@ describe('Live voice desktop handoff, sharing and progress', () => {
   it('reads long task evidence only by a matching local key and pages without losing Unicode text', () => {
     const tasks = new LiveTaskHandoff('a')
     const text = 'x'.repeat(4095) + '🌍' + '长文'.repeat(7000) + 'RESULT_END'
+    const reportedAt = Date.now() - 2000, lastObservationAt = reportedAt - 5000
     tasks.observe({ callId: 'a', requestId: 'r1', kind: 'completed', status: 'completed', triggerVoiceResponse: false,
-      summary: 'finished', reference: { callId: 'a', text } })
+      summary: 'finished', reference: { callId: 'a', text }, reportedAt, lastObservationAt })
     expect(tasks.snapshot()[0]).toContain('taskId="r1"')
     expect(tasks.snapshot().join('')).not.toContain('RESULT_END')
     let offset = 0, result = ''
     for (;;) {
       const page = tasks.recall({ taskId: 'r1', offset })
       if (!('excerpts' in page)) throw new Error(page.error)
+      expect(page).toMatchObject({ reportedAt, lastObservationAt })
       result += page.excerpts[0]!.text
       if (page.nextOffset === undefined) break
       expect(page.nextOffset).toBeGreaterThan(offset)
@@ -575,6 +653,16 @@ describe('Live voice desktop handoff, sharing and progress', () => {
     }
   })
 
+  it('packs each distinct finding once, preserving whole and oversized quotes within the RTC budget', () => {
+    const facts = new Map(['第一条', '第二条', '🌱'.repeat(87), '"新结论"'.repeat(170)].map(text => [text, { reportedAt: Date.now() }]))
+    const parts = [...liveFindingBriefs(facts)]
+    expect(parts[0]).toContain('第一条')
+    expect(parts[0]).toContain('第二条')
+    expect(parts.every(s => Buffer.byteLength(s) <= 500)).toBe(true)
+    expect(parts.filter(s => s.includes('🌱'))).toHaveLength(1)
+    expect(parts.slice(2).map(s => JSON.parse(s.slice(s.indexOf('"')))).join('')).toBe('"新结论"'.repeat(170))
+  })
+
   it('keeps WebRTC progress on the active delegation, respects speech and never delays urgent updates', async () => {
     const perception = new LivePerceptionCoordinator()
     const manager = new LiveVoiceSessionManager(perception)
@@ -588,8 +676,13 @@ describe('Live voice desktop handoff, sharing and progress', () => {
     })
     const callId = started.callId!
     const send = (event: unknown) => manager.handleMedia({ callId, type: 'rtc', event })
-    const narrate = (type: string) => {
+    const narrate = (type?: string) => {
+      const count = events.length
       perception.reportExecutionProgress(sessionId, { kind: 'phase_narration', summary: '我去看下一页' })
+      if (!type) {
+        expect(events).toHaveLength(count)
+        return
+      }
       expect(events.at(-1)).toMatchObject({ type: 'rtc_command', command: { type, delegation_id: 'ongoing' } })
     }
     const clock = vi.spyOn(Date, 'now').mockReturnValue(100_000)
@@ -603,30 +696,90 @@ describe('Live voice desktop handoff, sharing and progress', () => {
       expect(delegateTask.mock.calls.at(-1)?.[0]).not.toHaveProperty('continuous')
       delegateTask.mockResolvedValueOnce({ ok: true, delivery: 'queued', requestId: 'later' })
       await send({ type: 'session.delegation.created', delegation: { id: 'later-id', request: '稍后处理', delivery: 'queue' } })
-      narrate('session.commentary.append')
-      expect(events.at(-1)).toMatchObject({ command: { content: expect.stringContaining('kind=progress') } })
       narrate('session.thinking.append')
+      expect(events.at(-1)).toMatchObject({ command: { content: expect.stringContaining('kind=progress') } })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        narrate()
+        const before = events.length
+        const finding = (summary: string) => perception.reportExecutionProgress(sessionId, { kind: 'phase_narration', summary })
+        finding('旧发现')
+        await send({ type: 'session.output_transcript.delta', delta: '上一句' })
+        vi.advanceTimersByTime(1500)
+        finding('当前发现')
+        vi.advanceTimersByTime(1500)
+        await send({ type: 'session.output_transcript.delta', delta: '还没说完' })
+        vi.advanceTimersByTime(2499)
+        expect(events.slice(before).filter(e => e.type === 'rtc_command')).toEqual([])
+        vi.advanceTimersByTime(1)
+        expect(events.slice(before).filter(e => e.type === 'rtc_command')).toMatchObject([
+          { command: { type: 'session.thinking.append', content: expect.stringContaining('当前发现') } },
+        ])
+        expect(JSON.stringify(events.slice(before))).not.toContain('旧发现')
+        finding('普通更新')
+        const offset = events.length
+        const retain = (summary: string) => perception.reportExecutionProgress(sessionId,
+          { kind: 'phase_narration', priority: 'finding', summary })
+        retain('第一条')
+        retain('第一条')
+        retain('第二条')
+        perception.reportExecutionProgress(sessionId, { kind: 'phase_narration', priority: 'alert', summary: '异常' })
+        const appended = () => events.slice(offset).flatMap(e => e.type === 'rtc_command' ? [e.command] : [])
+        expect(appended()).toMatchObject([{ type: 'session.thinking.append', delegation_id: 'ongoing', content: expect.stringContaining('[Main task alert]') }])
+        await Promise.resolve()
+        expect(appended()).toHaveLength(2)
+        const batch = JSON.stringify(appended()[1])
+        expect(batch.match(/第一条/gu)).toHaveLength(1)
+        expect(batch).toContain('第二条')
+        expect(batch).not.toContain('普通更新')
+        retain('连续解说期间')
+        await Promise.resolve()
+        expect(appended()).toHaveLength(3)
+        expect(JSON.stringify(appended()[2])).toContain('连续解说期间')
+        retain('已撤回的候选')
+        finding('即将过期')
+        manager.pushSessionUpdate(sessionId, { kind: 'approval', status: 'waiting_approval', summary: '待审', triggerVoiceResponse: true })
+        vi.advanceTimersByTime(3000)
+        await Promise.resolve()
+        expect(JSON.stringify(events.slice(before))).not.toContain('已撤回的候选')
+        expect(JSON.stringify(events.slice(before))).not.toContain('即将过期')
+      } finally { vi.useRealTimers() }
       clock.mockReturnValue(109_000)
       await send({ type: 'session.output_transcript.delta', delta: '好的' })
-      narrate('session.thinking.append')
+      narrate()
       await send({ type: 'session.output_audio.done' })
       clock.mockReturnValue(116_999)
-      narrate('session.thinking.append')
+      narrate()
       clock.mockReturnValue(117_001)
-      narrate('session.commentary.append')
-      clock.mockReturnValue(126_000)
-      await send({ type: 'session.input_transcript.delta', delta: '等等' })
       narrate('session.thinking.append')
+      await send({ type: 'session.output_transcript.delta', delta: '这里是第一项。' })
+      clock.mockReturnValue(124_999)
+      narrate()
+      clock.mockReturnValue(125_100)
+      narrate('session.thinking.append')
+      await send({ type: 'session.output_audio.started' })
+      await send({ type: 'session.output_transcript.delta', delta: '还在讲话。' })
+      clock.mockReturnValue(133_200)
+      narrate()
+      await send({ type: 'session.output_audio.done' })
+      clock.mockReturnValue(142_000)
+      await send({ type: 'session.input_transcript.delta', delta: '等等' })
+      narrate()
       await send({ type: 'session.output_transcript.delta', delta: '我在听' })
       await send({ type: 'response.done' })
-      clock.mockReturnValue(135_000)
-      narrate('session.commentary.append')
-      expect(events).toContainEqual(expect.objectContaining({ type: 'turn_sealed', userText: '等等', assistantText: '我在听' }))
-      clock.mockReturnValue(144_000)
-      await send({ type: 'input_audio_buffer.speech_started' })
+      clock.mockReturnValue(151_000)
       narrate('session.thinking.append')
+      expect(events).toContainEqual(expect.objectContaining({ type: 'turn_sealed', userText: '等等', assistantText: '我在听' }))
+      clock.mockReturnValue(160_000)
+      await send({ type: 'input_audio_buffer.speech_started' })
+      narrate()
+      await send({ type: 'session.output_audio.started' })
+      await send({ type: 'session.output_transcript.delta', delta: '上一句的尾音' })
+      await send({ type: 'session.output_audio.done' })
+      clock.mockReturnValue(169_000)
+      narrate()
       await send({ type: 'input_audio_buffer.speech_stopped' })
-      narrate('session.commentary.append')
+      narrate('session.thinking.append')
       for (const [kind, status] of [['approval', 'waiting_approval'], ['question', 'waiting_question'], ['completed', 'completed']] as const) {
         manager.pushSessionUpdate(sessionId, { kind, status, summary: '紧急更新', triggerVoiceResponse: true })
         expect(events.at(-1)).toMatchObject({ command: { type: 'session.commentary.append', delegation_id: 'ongoing' } })
@@ -816,7 +969,7 @@ describe('Live voice desktop handoff, sharing and progress', () => {
     try {
       expect(sent[0]).toMatchObject({ session: { tools: expect.arrayContaining([expect.objectContaining({
         name: 'delegate_to_session_agent', parameters: expect.objectContaining({
-          properties: expect.objectContaining({ delivery: expect.objectContaining({ type: 'string', enum: ['steer', 'queue'] }) }), required: ['request'],
+          properties: expect.objectContaining({ delivery: expect.objectContaining({ type: 'string', enum: ['steer', 'queue', 'conversation'] }) }), required: ['request'],
         }),
       })]) } })
       receive({ type: 'input_audio_buffer.speech_started' })
@@ -925,7 +1078,7 @@ describe('Live voice desktop handoff, sharing and progress', () => {
       manager.pushSessionUpdate(sessionId, { kind: 'question', status: 'waiting_question', summary: '选哪个', triggerVoiceResponse: true })
       expect(sent.at(-1)).toMatchObject({ clientContent: { turnComplete: true } })
       expect(JSON.stringify(sent.at(-1))).not.toContain('打开目录')
-      expect(JSON.stringify(sent[0])).toContain('"enum":["steer","queue"]')
+      expect(JSON.stringify(sent[0])).toContain('"enum":["steer","queue","conversation"]')
       receive({ toolCall: { functionCalls: [{ id: 'queued', name: 'delegate_to_session_agent',
         args: { request: '后续任务', delivery: 'queue' } }] } })
       expect(delegateTask).toHaveBeenCalledWith(expect.objectContaining({ request: '后续任务', delivery: 'queue' }))
@@ -994,6 +1147,20 @@ describe('Live voice desktop handoff, sharing and progress', () => {
     } finally { vi.useRealTimers(); await manager.shutdownAll() }
   })
 
+  it('keeps standalone conversational feedback local without consuming investigation requests or quoted instructions', async () => {
+    const { liveConversationCue } = await import('./live-call-intent')
+    const feedback = '我发现,是我提示词写的有问题吗?就是为什么老感觉有时候会抢我的话'
+    expect(liveConversationCue(feedback)).toBe('feedback')
+    expect(liveConversationCue('你还在吗？')).toBe('check')
+    expect(liveConversationCue('请等一下，我还没说完，先暂停任务')).toBeUndefined()
+    expect(liveConversationCue(feedback, 'waiting_question')).toBeUndefined()
+    expect(liveConversationCue('你还在吗', 'waiting_approval')).toBeUndefined()
+    for (const text of ['为什么你老是抢话？帮我查一下日志', '打开文件看看是不是我提示词写的有问题',
+      '发消息问他你还在吗', '“你为什么一直打断我”', '请查一下为什么老是打断我', '你还在吗，然后打开浏览器']) {
+      expect(liveConversationCue(text), text).toBeUndefined()
+    }
+  })
+
   it('routes parameterless client events locally and keeps compound business requests actionable', async () => {
     const { localVideoIntent, localCallIntent, desktopHandoffIntent } = await import('./live-call-intent')
     for (const words of ['等一下，我来', '我自己来', '这个验证码我自己来']) expect(desktopHandoffIntent(words)).toBe('pause')
@@ -1007,7 +1174,8 @@ describe('Live voice desktop handoff, sharing and progress', () => {
       expect(localCallIntent(text), text).toBe('hangup')
     }
     expect(localCallIntent('先这样', '好，那先这样，再见')).toBe('hangup')
-    for (const text of ['别挂断', '先关掉网页，然后挂断电话', '告诉我怎么挂断', '给他发再见', '别把画面声音关掉']) {
+    for (const text of ['别挂断', '先关掉网页，然后挂断电话', '告诉我怎么挂断', '给他发再见', '别把画面声音关掉',
+      '那先别挂吧，我再修复一下', '等一下再挂吧', '先挂一下吧，你帮我修复这个问题', '先挂吧，然后发个消息', '他说“先挂吧”', '“先挂断”', '先挂一下吧？']) {
       expect(localCallIntent(text)).toBeUndefined()
     }
     expect(localCallIntent('好的', '', 'waiting_approval')).toBeUndefined()
@@ -1092,6 +1260,43 @@ describe('Live voice desktop handoff, sharing and progress', () => {
       expect(delegateTask).toHaveBeenCalledOnce()
     } finally { await manager.shutdownAll() }
   })
+
+  it.each(['那行,那先再挂吧,我看我再修复一下', '哦 等一下 那你先挂一下吧,我先开始修复这个问题'])(
+    'ends a standalone spoken RTC hangup without waiting for a chat task (%s)', async words => {
+      const manager = new LiveVoiceSessionManager(new LivePerceptionCoordinator())
+      const events: LiveVoiceEventDto[] = []
+      const delegateTask = vi.fn().mockResolvedValue({ ok: true, delivery: 'started' })
+      const persistTurn = vi.fn().mockResolvedValue(true)
+      const { callId } = await manager.startSession({ sessionId: 'rtc-end' }, {
+        configSnapshot: createOpenAiLiveConfig({ openaiModel: 'gpt-live-1.2' }), readSessionMetadata: () => ({}),
+        sessionAgentBridge: { delegateTask, cancelTask: vi.fn() }, onEvent: e => events.push(e), persistTurn,
+        fetchImpl: async () => Response.json({ transport: { sdp: 'v=0\r\na' } }),
+      })
+      const send = (event: unknown) => manager.handleMedia({ callId, type: 'rtc', event })
+      const delegate = (id: string, request?: string) => send({ type: 'session.delegation.created', delegation: { id, target: 'client', request } })
+      try {
+        await manager.handleMedia({ callId, type: 'offer', sdp: 'v=0\r\nm=audio 9', drainOnHangup: true })
+        await send({ type: 'session.started' })
+        await send({ type: 'input_audio_buffer.speech_started' })
+        await send({ type: 'session.input_transcript.delta', delta: '先挂吧' })
+        await delegate('early')
+        await send({ type: 'session.input_transcript.delta', delta: '这句话是例子，先别挂' })
+        await send({ type: 'input_audio_buffer.speech_stopped' })
+        await send({ type: 'session.output_transcript.delta', delta: '好，先挂了。' })
+        await delegate('wrong', '挂断')
+        expect(events.some(e => e.type === 'remote_hangup_requested')).toBe(false)
+        expect(delegateTask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ request: '先挂吧这句话是例子，先别挂' }))
+        await send({ type: 'session.input_transcript.delta', delta: words })
+        await delegate('end', '转告主会话用户接下来要修复问题')
+        await delegate('duplicate')
+        expect(events.filter(e => e.type === 'remote_hangup_requested')).toHaveLength(1)
+        expect(delegateTask).toHaveBeenCalledOnce()
+        await send({ type: 'session.output_transcript.delta', delta: '好的，先挂了。' })
+        await manager.stopSession(callId!)
+        expect(persistTurn).toHaveBeenCalledWith(expect.objectContaining({ userText: words, assistantText: '好的，先挂了。' }))
+      } finally { await manager.shutdownAll() }
+    },
+  )
 
   it('requires matching spoken video intent on Realtime WS, including after autonomous turns', async () => {
     const perception = new LivePerceptionCoordinator()

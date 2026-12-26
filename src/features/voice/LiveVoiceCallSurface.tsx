@@ -27,6 +27,7 @@ import {
   useLiveDesktopLabel,
   interruptGlobalLiveVoiceCall,
   refreshLiveVoiceAudioDevices,
+  retryLiveVoiceMicrophone,
   resolveLiveVoiceAdminPrompt,
   resolveLiveVoiceConflictPrompt,
   selectLiveVoiceInputDevice,
@@ -95,6 +96,35 @@ function resolveVoiceFloor(snapshot: LiveVoiceRuntimeSnapshot): {
     return { floor: 'user', energy: snapshot.micLevel }
   }
   return { floor: 'idle', energy: 0 }
+}
+
+function microphoneHint(snapshot: LiveVoiceRuntimeSnapshot, uiText: (text: string) => string) {
+  if (snapshot.muted || snapshot.closingByAssistant || snapshot.status === 'error') return null
+  switch (snapshot.micIssue) {
+    case 'weak': return uiText('输入电平低')
+    case 'stalled': return uiText('语音发送停滞')
+    case 'interrupted': return uiText('麦克风输入中断')
+    case 'missing': return uiText('麦克风已断开')
+    case 'failed': return uiText('麦克风重连失败')
+    default: return null
+  }
+}
+
+function audioDeviceOptions(
+  devices: LiveVoiceRuntimeSnapshot['inputDevices'],
+  selected: string,
+  defaultLabel: string,
+  disconnectedLabel: string,
+) {
+  // Keep the selected value in the native control. Otherwise it displays the
+  // first available device and choosing that device cannot fire a change.
+  return <>
+    {selected !== 'default' && !devices.some(device => device.deviceId === selected) && (
+      <option value={selected} disabled>{disconnectedLabel}</option>
+    )}
+    {!devices.some(device => device.deviceId === 'default') && <option value="default">{defaultLabel}</option>}
+    {devices.map(device => <option key={device.deviceId} value={device.deviceId}>{device.label}</option>)}
+  </>
 }
 
 function formatCallDuration(seconds: number): string {
@@ -290,6 +320,7 @@ function LiveVoiceDockedCard({
     }
   }, [deviceOpen])
 
+  const micHint = microphoneHint(snapshot, uiText)
   const speakerLabel = snapshot.closingByAssistant
     ? uiText('正在结束…')
     : snapshot.status === 'connecting'
@@ -343,7 +374,11 @@ function LiveVoiceDockedCard({
               />
             ))}
           </span>
-          <span className="hbs-live-speaker-title">{speakerLabel}</span>
+          {micHint && (snapshot.micIssue !== 'weak' || floor === 'user') ? (
+            <button type="button" className="hbs-live-speaker-title hbs-live-mic-action"
+              aria-expanded={deviceOpen} data-hbs-tooltip={uiText('检查麦克风输入')}
+              onClick={() => setDeviceOpen(true)}>{micHint}</button>
+          ) : <span className="hbs-live-speaker-title">{speakerLabel}</span>}
           {snapshot.startedAt !== null && (
             <span className="hbs-live-timer">{formatCallDuration(snapshot.elapsedSeconds)}</span>
           )}
@@ -495,12 +530,11 @@ function LiveVoiceDockedCard({
                     void selectLiveVoiceInputDevice(event.currentTarget.value)
                   }}
                 >
-                  {snapshot.inputDevices.map((dev) => (
-                    <option key={dev.deviceId} value={dev.deviceId}>
-                      {dev.label}
-                    </option>
-                  ))}
+                  {audioDeviceOptions(snapshot.inputDevices, snapshot.selectedInputDeviceId,
+                    uiText('默认麦克风'), uiText('麦克风已断开'))}
                 </ThemedSelect>
+                <button type="button" className="hbs-live-mic-action" disabled={snapshot.closingByAssistant || snapshot.status === 'error'}
+                  onClick={() => void retryLiveVoiceMicrophone()}>{uiText('重连当前麦克风')}</button>
               </div>
               <div className="hbs-live-device-field">
                 <label htmlFor={speakerSelectId} className="hbs-live-device-label">
@@ -514,11 +548,8 @@ function LiveVoiceDockedCard({
                     void selectLiveVoiceOutputDevice(event.currentTarget.value)
                   }}
                 >
-                  {snapshot.outputDevices.map((dev) => (
-                    <option key={dev.deviceId} value={dev.deviceId}>
-                      {dev.label}
-                    </option>
-                  ))}
+                  {audioDeviceOptions(snapshot.outputDevices, snapshot.selectedOutputDeviceId,
+                    uiText('默认扬声器'), uiText('输出设备已断开'))}
                 </ThemedSelect>
               </div>
             </div>
@@ -1006,7 +1037,7 @@ export function LiveVoiceFloatingIsland({
   const displayTitle = sessionTitle?.trim() || uiText('实时语音通话')
   const delegationBadge = resolveDelegationBadge(snapshot.delegatedTaskStatus, uiText)
   const durationText = snapshot.startedAt !== null ? formatCallDuration(snapshot.elapsedSeconds) : '0:00'
-  const taskLabel = delegationBadge?.islandLabel || (desktopLabel && uiText(desktopLabel))
+  const taskLabel = microphoneHint(snapshot, uiText) || delegationBadge?.islandLabel || (desktopLabel && uiText(desktopLabel))
   const visibleJumpTokens = [durationText, taskLabel].filter(Boolean).join(' · ')
   const actionSummary = boundSessionVisible
     ? uiText('展开通话面板')

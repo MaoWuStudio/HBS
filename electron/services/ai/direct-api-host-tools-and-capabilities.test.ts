@@ -93,7 +93,7 @@ import type { ToolExecutionContext } from '@shared/tools/toolExecutionContext'
 import { formatToolDisplayName } from '@shared/tools/toolUserPresentation'
 import { PROJECT_MEMORY_RELATIVE_PATH } from '@shared/workspace/projectMemory'
 
-import { projectHbsHarnessWorkspaceToolDefinitions } from '../harness/chat/hbs-harness-workspace-runtime-tools'
+import { projectHbsHarnessWorkspaceToolDefinitions } from '../harness/tool-bindings/workspace-runtime-tools'
 import { digestCanonicalRuntimeJson } from '../harness/runtime-control/canonical-runtime-json'
 import type { MainHostDurableExecutionObserver } from '../harness/runtime-control/main-host-durable-execution-observer'
 import { projectRuntimeHarnessToolResult } from '../harness/runtime-control/runtime-capability-harness-adapter'
@@ -216,7 +216,7 @@ describe('Direct API host tool guidance and exec_command wire', () => {
     )
     expect(defaultShell).toContain('For exec_command requests, call exec_command directly with an exact cmd')
     expect(defaultShell).toContain('the Host selects PowerShell 7+')
-    expect(defaultShell).toContain('Windows PowerShell 5.1-compatible syntax')
+    expect(defaultShell).toContain('preferring the bundled runtime')
     expect(defaultShell).toContain('cmd field is the selected shell script body')
     expect(defaultShell).toContain('Do not wrap ordinary commands in powershell -Command')
     expect(defaultShell).toContain('Prefer the workdir field over Set-Location or cd')
@@ -506,9 +506,10 @@ describe('runtime capability model projection primitive', () => {
     expect(modelJson).not.toContain('"circular"')
     expect(modelJson).not.toContain('host-private-audit')
     expect(modelJson).not.toContain('"workspacePath"')
-    expect(fileProj.resultForModel).toMatchObject({
-      data: { data: { path: 'D:\\workspace\\notes.txt', content: (execution.result.output as { data: { content: string } }).data.content } },
-    })
+    const data = { path: 'D:\\workspace\\notes.txt', content: (execution.result.output as { data: { content: string } }).data.content }
+    expect(fileProj.resultForModel).toMatchObject({ data })
+    expect(fileProj.programData).toMatchObject(data)
+    expect(fileProj.resultForGuard).toMatchObject({ data: { data } })
 
     const searchCap = createBuiltinCapability('web_search')
     const searchExec = {

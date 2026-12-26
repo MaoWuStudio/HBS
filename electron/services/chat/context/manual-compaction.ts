@@ -11,7 +11,7 @@ import { tryAcquireChatSessionOperation } from '../history/chat-session-operatio
 import { emitProtocolMessage } from '../../../main/protocol-message-emitter'
 import {
   createHarnessCoreContextCompactionFold,
-} from '../../harness/chat/context-compaction-projection'
+} from '../../harness/compaction/context-compaction-projection'
 
 export function failedCompactionResult(reason: string): ContextCompactionCommandResult {
   return {

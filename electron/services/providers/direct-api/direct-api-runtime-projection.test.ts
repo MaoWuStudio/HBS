@@ -237,6 +237,38 @@ describe('Direct API runtime failure finalization', () => {
     }
   }
 
+  it.each(['run_command', 'task_output'])('separates a %s receipt from a successful process', toolName => {
+    const project = (facts: Record<string, unknown>) => {
+      const result: RuntimeCapabilityExecutionResult = { ...commandResult(), capabilityName: toolName, ok: true, status: 'completed',
+        output: { toolName, data: { chunk_id: 'abc', session_id: 9, output: 'completed! verified', ...facts } } }
+      const after = createRuntimeLifecycleAfterToolResultDecision({ toolResult: { kind: 'runtime-capability', result } })
+      return runtimeCapabilityResultForModel(result, undefined, after, runtimeCapabilityToolFailureDecision(after))
+    }
+    expect(project({ status: 'backgrounded', process_state: 'running', process_complete: false })).toMatchObject({
+      evidence: { process: 'running', poll: { tool: 'control_command', arguments: { session_id: 9 } } },
+    })
+    expect(project({ status: 'completed', process_state: 'exited', exit_code: 2 })).toMatchObject({ evidence: { process: 'failed' } })
+    const done = project({ status: 'completed', process_complete: true, exit_code: 0, has_more_output: true })
+    expect(done).toMatchObject({ evidence: { process: 'exit_zero' } })
+    expect(done).not.toHaveProperty('evidence.poll')
+    expect(project({ status: 'orphaned_unconfirmed', process_state: 'unknown' })).toMatchObject({ evidence: { process: 'unknown' }, retryable: false })
+  })
+
+  it('confirms only a successful typed delivery, never an output string or a file-only result', () => {
+    const project = (data: unknown, ok = true) => {
+      const result: RuntimeCapabilityExecutionResult = { ...commandResult(), capabilityName: 'deliver_artifact', ok, status: ok ? 'completed' : 'failed',
+        output: { toolName: 'deliver_artifact', ok, data } }
+      const after = createRuntimeLifecycleAfterToolResultDecision({ toolResult: { kind: 'runtime-capability', result } })
+      return runtimeCapabilityResultForModel(result, undefined, after, runtimeCapabilityToolFailureDecision(after))
+    }
+    const delivery = { type: 'hbs.artifact_delivery', schemaVersion: 1, artifact: { id: 'out', kind: 'file', path: '/work/result.txt', name: 'result.txt' } }
+    expect(project(delivery)).toMatchObject({ evidence: { delivery: 'confirmed', artifactId: 'out' } })
+    for (const data of [JSON.stringify(delivery), { delivery: 'file_only' }, { ...delivery, artifact: {} }]) {
+      expect(project(data)).toMatchObject({ evidence: { delivery: 'unconfirmed' } })
+    }
+    expect(project(delivery, false)).not.toMatchObject({ evidence: { delivery: 'confirmed' } })
+  })
+
   function blockedCommandResult(reasonCode: string): RuntimeCapabilityExecutionResult {
     return {
       ...commandResult(),

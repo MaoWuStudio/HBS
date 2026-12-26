@@ -116,6 +116,32 @@ export interface GoogleWireModelSlice {
  */
 export const googleWireModelSlices = new WeakMap<GeminiContent, readonly GoogleWireModelSlice[]>()
 
+// Google requires request-wide unique media names, including nested tool
+// responses. Allocate in wire order so later reads cannot rename a cached prefix.
+function uniqueInputNames(contents: GeminiContent[]) {
+  const used = new Set<string>()
+  const next = new Map<string, number>()
+  function project(part: GeminiPart): GeminiPart {
+    const response = part.functionResponse
+    if (response?.parts) return { ...part, functionResponse: { ...response, parts: response.parts.map(project) } }
+    const name = (part.fileData ?? part.inlineData)?.displayName
+    if (!name) return part
+    let displayName = name
+    if (used.has(name)) {
+      const dot = name.lastIndexOf('.')
+      const [stem, suffix] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, '']
+      let index = next.get(name) ?? 2
+      do { displayName = `${stem}-${index++}${suffix}` } while (used.has(displayName))
+      next.set(name, index)
+    }
+    used.add(displayName)
+    if (displayName === name) return part
+    return part.fileData ? { ...part, fileData: { ...part.fileData, displayName } }
+      : { ...part, inlineData: { ...part.inlineData!, displayName } }
+  }
+  return contents.map(entry => entry.role === 'user' ? { ...entry, parts: entry.parts.map(project) } : entry)
+}
+
 export function createGoogleGenerateContentWireRequest(
   config: Readonly<ProviderConfig>,
   request: Readonly<HarnessModelRequest>,
@@ -393,7 +419,7 @@ export function createGoogleGenerateContentWireRequest(
   )
 
   return {
-    contents,
+    contents: endpoint.isVertex ? contents : uniqueInputNames(contents),
     ...(systemInstruction ? { systemInstruction } : {}),
     ...(wireTools.length > 0 ? { tools: wireTools } : {}),
     ...(toolConfig ? { toolConfig } : {}),

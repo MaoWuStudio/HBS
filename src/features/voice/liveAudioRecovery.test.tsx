@@ -4,14 +4,14 @@ import { GaplessPcmPlayer } from './liveAudioBridge'
 import { LiveVideoSession } from './liveVideoSession'
 import {
   getLiveVoiceRuntimeSnapshot, hangupGlobalLiveVoiceCall, refreshLiveVoiceAudioDevices,
-  resetGlobalLiveVoiceForTesting, selectLiveVoiceInputDevice, selectLiveVoiceOutputDevice,
+  resetGlobalLiveVoiceForTesting, retryLiveVoiceMicrophone, selectLiveVoiceInputDevice, selectLiveVoiceOutputDevice,
   startGlobalLiveVoiceCall, toggleLiveVoiceMicMute,
 } from './liveVoiceController'
 import { publishVoicePersonalPreferences } from './voicePersonalPreferences'
 
 function capture(rate: number) {
   const track = Object.assign(new EventTarget(), {
-    label: 'Headset', readyState: 'live', enabled: true, stop: vi.fn(),
+    label: 'Headset', readyState: 'live', enabled: true, muted: false, stop: vi.fn(),
     getSettings: () => ({ sampleRate: rate, sampleSize: 16, channelCount: 1, autoGainControl: true,
       echoCancellation: false, noiseSuppression: false, deviceId: 'private-device' }),
   })
@@ -103,7 +103,7 @@ describe('live audio endpoint recovery', () => {
     await refreshLiveVoiceAudioDevices()
     expect(h.getUserMedia).toHaveBeenCalledTimes(1)
     expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({
-      selectedInputDeviceId: 'headset', selectedOutputDeviceId: 'earphones', micLevel: 0,
+      selectedInputDeviceId: 'headset', selectedOutputDeviceId: 'earphones', micLevel: 0, micIssue: 'missing',
     })
     toggleLiveVoiceMicMute()
     h.setOnline(true)
@@ -119,6 +119,7 @@ describe('live audio endpoint recovery', () => {
     expect(h.sink).toHaveBeenCalledTimes(2)
     expect(h.sink).toHaveBeenLastCalledWith('earphones')
     expect(h.replacement.track.enabled).toBe(false)
+    expect(getLiveVoiceRuntimeSnapshot().micIssue).toBeNull()
     h.samples(1)
     expect(h.send).not.toHaveBeenCalled()
     const signal = { type: 'audio-device', callId: 'live-audio', event: 'input_signal' }
@@ -128,6 +129,143 @@ describe('live audio endpoint recovery', () => {
     expect(h.send).toHaveBeenCalledOnce()
     expect(h.media).toHaveBeenCalledWith(signal)
     expect(h.start).toHaveBeenCalledOnce()
+  })
+
+  it('observes track interruption and resumption without overriding user mute or restarting the call', async () => {
+    const h = await setup()
+    const { track } = h.original
+    track.muted = true
+    track.dispatchEvent(new Event('mute'))
+    expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ micIssue: 'interrupted', muted: false })
+    await refreshLiveVoiceAudioDevices()
+    expect(h.getUserMedia).toHaveBeenCalledOnce()
+    track.muted = false
+    track.dispatchEvent(new Event('unmute'))
+    expect(getLiveVoiceRuntimeSnapshot().micIssue).toBeNull()
+    expect(h.media.mock.calls.map(([p]) => p).filter(p => (p as { type: string }).type === 'audio-device'))
+      .toEqual(['input_interrupted', 'input_resumed'].map(event => ({ type: 'audio-device', callId: 'live-audio', event })))
+    toggleLiveVoiceMicMute()
+    track.dispatchEvent(new Event('unmute'))
+    await retryLiveVoiceMicrophone()
+    expect(h.replacement.track.enabled).toBe(false)
+    expect(h.getUserMedia.mock.lastCall?.[0].audio).toMatchObject({ deviceId: { exact: 'headset' } })
+    track.muted = true
+    track.dispatchEvent(new Event('mute'))
+    expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ micIssue: null, muted: true })
+    expect(h.start).toHaveBeenCalledOnce()
+  })
+
+  it('reports a disabled track even without an event and allows explicit recovery after a failed retry', async () => {
+    vi.useFakeTimers()
+    try {
+      const h = await setup()
+      h.original.track.enabled = false
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(getLiveVoiceRuntimeSnapshot().micIssue).toBe('interrupted')
+      expect(h.original.track.enabled).toBe(false)
+      h.getUserMedia.mockRejectedValueOnce(new Error('not available'))
+      await retryLiveVoiceMicrophone()
+      expect(getLiveVoiceRuntimeSnapshot().micIssue).toBe('failed')
+      expect(h.original.track.stop).not.toHaveBeenCalled()
+      await retryLiveVoiceMicrophone()
+      expect(getLiveVoiceRuntimeSnapshot().micIssue).toBeNull()
+      expect(h.video).toHaveBeenLastCalledWith(h.replacement.stream, 'Default Headset')
+      expect(h.start).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('does not capture a fallback device after a failed explicit switch', async () => {
+    const h = await setup()
+    h.getUserMedia.mockRejectedValueOnce(new Error('not ready'))
+    await selectLiveVoiceInputDevice('other')
+    expect(h.getUserMedia).toHaveBeenCalledTimes(2)
+    expect(h.original.track.stop).not.toHaveBeenCalled()
+    expect(getLiveVoiceRuntimeSnapshot().selectedInputDeviceId).toBe('headset')
+    expect(h.media).toHaveBeenCalledWith({ type: 'audio-device', callId: 'live-audio', event: 'input_failed' })
+  })
+
+  it('keeps the old sender, recording and track listeners when RTC refuses a replacement', async () => {
+    const h = await setup()
+    vi.spyOn(LiveVideoSession.prototype, 'sendsAudioViaRtc', 'get').mockReturnValue(true)
+    h.video.mockRejectedValueOnce(new Error('replaceTrack failed'))
+    await retryLiveVoiceMicrophone()
+    expect(h.video).toHaveBeenLastCalledWith(h.original.stream, 'Default Headset')
+    expect(h.recorder).toHaveBeenLastCalledWith(h.original.stream)
+    expect(h.original.track.stop).not.toHaveBeenCalled()
+    expect(h.original.track.enabled).toBe(true)
+    expect(h.replacement.track.stop).toHaveBeenCalledOnce()
+    expect(getLiveVoiceRuntimeSnapshot().micIssue).toBe('failed')
+    h.original.track.muted = true
+    h.original.track.dispatchEvent(new Event('mute'))
+    expect(getLiveVoiceRuntimeSnapshot().micIssue).toBe('interrupted')
+  })
+
+  it.each(['mute', 'hangup'])('respects %s while the RTC sender is still switching tracks', async action => {
+    const h = await setup()
+    vi.spyOn(LiveVideoSession.prototype, 'sendsAudioViaRtc', 'get').mockReturnValue(true)
+    let finish!: () => void
+    h.video.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const pending = retryLiveVoiceMicrophone()
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    expect(h.replacement.track.enabled).toBe(false)
+    if (action === 'mute') {
+      toggleLiveVoiceMicMute()
+      expect(h.original.track.enabled).toBe(false)
+    } else {
+      await hangupGlobalLiveVoiceCall()
+      expect(h.replacement.track.stop).toHaveBeenCalledOnce()
+    }
+    finish()
+    await pending
+    expect(h.original.track.stop).toHaveBeenCalledOnce()
+    expect(h.replacement.track.enabled).toBe(false)
+    if (action === 'mute') {
+      expect(h.recorder).toHaveBeenLastCalledWith(h.replacement.stream)
+      toggleLiveVoiceMicMute()
+      expect(h.replacement.track.enabled).toBe(true)
+    } else expect(h.recorder).not.toHaveBeenCalledWith(h.replacement.stream)
+  })
+
+  it('follows the latest default when Windows changes it during a pending reconnect', async () => {
+    const h = await setup('default')
+    const obsolete = capture(48_000)
+    let finish!: () => void
+    h.getUserMedia.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(obsolete.stream) }))
+    const pending = retryLiveVoiceMicrophone()
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    h.changeDefault()
+    const changed = refreshLiveVoiceAudioDevices()
+    await vi.waitFor(() => expect(h.media).toHaveBeenCalledWith(expect.objectContaining({ event: 'input_changed' })))
+    finish()
+    await Promise.all([pending, changed])
+    expect(obsolete.track.stop).toHaveBeenCalledOnce()
+    expect(h.recorder).not.toHaveBeenCalledWith(obsolete.stream)
+    expect(h.recorder).toHaveBeenLastCalledWith(h.replacement.stream)
+  })
+
+  it('allows unmuting the original live input after the new default fails to open', async () => {
+    const h = await setup('default')
+    h.changeDefault()
+    h.getUserMedia.mockRejectedValueOnce(new Error('busy'))
+    await refreshLiveVoiceAudioDevices()
+    expect(getLiveVoiceRuntimeSnapshot().micIssue).toBe('failed')
+    toggleLiveVoiceMicMute()
+    toggleLiveVoiceMicMute()
+    expect(h.original.track.enabled).toBe(true)
+    expect(h.original.track.stop).not.toHaveBeenCalled()
+  })
+
+  it('detects a new default input endpoint with the same label and never logs the endpoint', async () => {
+    const h = await setup('default', true)
+    const devices = await h.devices.enumerateDevices()
+    h.devices.enumerateDevices.mockResolvedValueOnce([
+      ...devices.map(d => d.kind === 'audioinput' && d.deviceId === 'default' ? { ...d, groupId: 'new' } : d),
+      { kind: 'audioinput', deviceId: 'new-private-headset', label: 'Headset', groupId: 'new' },
+    ])
+    await refreshLiveVoiceAudioDevices()
+    expect(h.original.track.stop).toHaveBeenCalledOnce()
+    expect(h.media).toHaveBeenCalledWith({ type: 'audio-device', callId: 'live-audio', event: 'input_changed' })
+    expect(JSON.stringify(h.media.mock.calls)).not.toContain('private')
   })
 
   it('reopens a changed default microphone even when Chromium keeps the same alias', async () => {

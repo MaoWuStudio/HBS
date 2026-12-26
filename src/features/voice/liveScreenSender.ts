@@ -79,7 +79,7 @@ export class LiveScreenSender {
   private measured?: { ssrc: number; time: number; bytes: number; encoded: number; encodeSeconds: number }
   private sampling = false
 
-  constructor(private readonly sender: RTCRtpSender) {}
+  constructor(private readonly sender: RTCRtpSender, private readonly maxFps = MAX_SCREEN_FPS) {}
 
   unbind() {
     this.track = undefined
@@ -105,7 +105,7 @@ export class LiveScreenSender {
   resize(width?: number, height?: number, fps = MAX_SCREEN_FPS) {
     const track = this.track
     const scale = track && width && height ? Math.max(1, Math.max(width, height) / SCREEN_LONG_EDGE) : 1
-    const target = track ? fps : undefined
+    const target = track ? Math.min(this.maxFps, fps) : undefined
     if ((this.scale === scale && this.targetFps === target) || !this.sender.getParameters || !this.sender.setParameters) return
     this.targetFps = target
     this.scale = scale

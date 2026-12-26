@@ -59,29 +59,6 @@ const isTransientBusyRejection = (value: unknown): boolean => (
   && (value as Record<string, unknown>).errorCode === 'chat_session_dispatch_in_progress'
 )
 
-let activeGlobalArbiter: SessionInboxWakeArbiter | null = null
-const composerDraftListeners = new Set<(sessionId: string) => void>()
-
-export function notifySessionInboxChanged(sessionId: string): void {
-  activeGlobalArbiter?.wake(sessionId)
-}
-
-export function notifySessionComposerDraftChanged(sessionId: string): void {
-  activeGlobalArbiter?.wake(sessionId)
-  for (const listener of composerDraftListeners) {
-    try { listener(sessionId) } catch { /* Listener isolation */ }
-  }
-}
-
-export function subscribeSessionComposerDraftChanged(listener: (sessionId: string) => void): () => void {
-  composerDraftListeners.add(listener)
-  return () => { composerDraftListeners.delete(listener) }
-}
-
-export function installGlobalSessionInboxWakeArbiter(arbiter: SessionInboxWakeArbiter | null): void {
-  activeGlobalArbiter = arbiter
-}
-
 export function createSessionInboxWakeArbiter(dependencies: Readonly<{
   resolveDatabase(): Database.Database
   isBusy(sessionId: string): boolean

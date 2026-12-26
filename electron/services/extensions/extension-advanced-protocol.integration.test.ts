@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHarnessCore, type HarnessModelRequest } from '@hongbaoshu/harness-core'
 import { HbsHarnessStorage } from '../persistence/database/hbs-harness-storage'
-import { projectExternalPromptSegments, projectPromptSegment } from '../harness/chat/effective-prompt-segments'
-import { retainPromptReadback } from '../harness/chat/prompt-readback'
-import { readAgentContextPreview } from '../harness/chat/agent-context-preview'
+import { projectExternalPromptSegments, projectPromptSegment } from '../harness/prompts/effective-prompt-segments'
+import { retainPromptReadback } from '../harness/prompts/prompt-readback'
+import { readAgentContextPreview } from '../harness/context/agent-context-preview'
 import { promises as fs } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { readChatAttachmentBytes, verifyChatStoredFile } from '../persistence/chat-stored-file'
@@ -23,8 +23,8 @@ import { bindExtensionAgentDispatch, extensionAgentStream, extensionAgentTurnCon
 import { closeDatabase, createSession, getDb, getMessages, getSessionMetadata } from '../persistence/database/app-database'
 import { loadProductBootstrap, updateConfig } from '../config/config-store'
 import { updateModelTuning } from '../config/model-tuning-settings'
-import { previewDraftPromptContext } from '../harness/chat/draft-prompt-context'
-import { resolveRuntimeContextLedger } from '../harness/chat/runtime-context-ledger'
+import { previewDraftPromptContext } from '../harness/prompts/draft-prompt-context'
+import { resolveRuntimeContextLedger } from '../harness/context/runtime-context-ledger'
 import { readEffectivePromptSegments } from '@shared/runtime/runtimeContextLedgerCodec'
 import { readPluginPromptModules } from '../assets/plugin-prompt-inventory'
 import { readPromptModuleSource } from '../assets/prompt-module-source'
@@ -761,7 +761,7 @@ it.each(['collab', 'autonomous', 'bare'] as const)('projects the %s envelope and
   bindExtensionAgentDispatch(async (id) => {
     const result = await resolveSessionRuntimeAssemblyForDispatch(id, { route })
     expect(result?.promptParts.skills.content).toContain('Mounted skill body.')
-    const { assembleRuntimeSystemPromptParts } = await import('../harness/chat/agent-runtime-prompt')
+    const { assembleRuntimeSystemPromptParts } = await import('../harness/prompts/agent-runtime-prompt')
     observed = assembleRuntimeSystemPromptParts(result, {})['agent-preset'] ?? ''
     return 'ok'
   }, async () => {})
@@ -865,7 +865,7 @@ it('runs concurrent ephemeral samples with no session rows, precise cancellation
   const { owner, request, manager } = await canvas()
   const { runEphemeralExtensionInference, extensionModelRoute, extensionOutputContract } = await import('./extension-agent-inference')
   const { ProviderManager } = await import('../ai/provider-manager')
-  const config = await import('../chat/providers/api-provider-config')
+  const config = await import('../routing/api-provider-config')
   const configure = vi.spyOn(ProviderManager.prototype, 'configureForExecutionRoute').mockImplementation(() => true)
   const resolve = vi.spyOn(config, 'resolveApiProviderConfig').mockReturnValue({ provider: 'test-model', model: 'balanced' })
   const samples: HarnessModelRequest[] = []

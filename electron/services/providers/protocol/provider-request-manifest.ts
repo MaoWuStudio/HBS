@@ -17,7 +17,7 @@ import type { ProviderInputTokenCountSource } from '@shared/providers/providerTo
 import type {
   ProviderImageTokenEstimateConfidence,
   ProviderImageTokenEstimateSource,
-} from '../../ai/provider-image-token-estimate'
+} from '@shared/runtime/context/providerImageTokenEstimate'
 
 export type ProviderRequestProtocol =
   | 'openai-compatible'

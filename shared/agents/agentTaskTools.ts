@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 export const AGENT_TASK_TOOL_NAMES = ['spawn_agent', 'wait_agent', 'interrupt_agent', 'send_agent_message'] as const
 export type AgentTaskToolName = typeof AGENT_TASK_TOOL_NAMES[number]
+export const AGENT_REPORT_PRIORITIES = ['progress', 'finding', 'alert'] as const
+export type AgentReportPriority = typeof AGENT_REPORT_PRIORITIES[number]
+export function isAgentReportPriority(value: unknown): value is AgentReportPriority {
+  return AGENT_REPORT_PRIORITIES.some(priority => priority === value)
+}
 export const SUBAGENT_DISPATCH_AUTHORIZATION = 'Dispatch directly with explicit user authorization or in the coordinator role. Otherwise, for independent investigations, research or implementation slices, first use ask_user_question to explain why and how to split the work, and wait for consent. Handle browser and desktop interactions, targeted lookups and tightly coupled small changes in the current session unless the user requests delegation.'
 export interface AgentTaskProfileOption { readonly id: string; readonly name: string; readonly role: string; readonly provider: string; readonly model?: string; readonly modelSource?: 'parent_session' | 'subagent_profile'; readonly thinkingTier?: string; readonly contextTurns?: number }
 export const AGENT_TASK_TOOL_DESCRIPTIONS: Readonly<Record<AgentTaskToolName, string>> = {
   spawn_agent: `Start a native subtask (title + prompt) or continue an existing one (task_id + prompt). ${SUBAGENT_DISPATCH_AUTHORIZATION} Inherits workspace, provider, model and parent permissions. Use context_mode="fork" to reuse relevant parent context on the same model route, isolation="worktree" for an isolated Git worktree, or profile_id for a configured role. Await results via inspect_agent_tasks.`,
-  wait_agent: 'Wait for a subtask (default 30s; timeout_ms=0 reads snapshot without waiting) or omit task_id to list tasks. Match execution_id in task.executions[]; timeout does not stop the child.',
+  wait_agent: 'Wait for a subtask or omit task_id to list. Check task.executions[] by execution_id. A report can return early while work continues. Read indexed reports with report_ref.',
   interrupt_agent: 'Interrupt an active child execution (requires task_id and execution_id) while retaining partial history.',
-  send_agent_message: 'Queue a steering message to an active child execution (task_id, execution_id, message); use dispatch_agent_task with task_id to resume an idle task.',
+  send_agent_message: 'Steer an active child with task_id, execution_id and message. From a child, send a concise user-visible update to your parent with report and message only. Reports do not finish the task.',
 }
 
 function summarizeSubagentProfileOption(profile: AgentTaskProfileOption): string {
@@ -53,10 +58,10 @@ export function createAgentTaskToolParameters(name: AgentTaskToolName, profiles?
         context_mode: { type: 'string', enum: ['fresh', 'fork', 'portable'], description: contextModeDescription },
         output_schema: { ...text(), description: outputSchemaDescription },
       }
-    : name === 'send_agent_message' ? { task_id: text(), execution_id: text(), message: text() }
-    : name === 'wait_agent' ? { task_id: text(), execution_id: text(), timeout_ms: { type: 'integer', minimum: 0, description: 'Default 30000 for one task; zero reads current status. Without task_id, return a list immediately.' } }
+    : name === 'send_agent_message' ? { task_id: text(), execution_id: text(), message: text(), report: { type: 'string', enum: [...AGENT_REPORT_PRIORITIES] } }
+    : name === 'wait_agent' ? { task_id: text(), execution_id: text(), timeout_ms: { type: 'integer', minimum: 0, description: 'Default 30000 for one task; zero reads current status. Without task_id, return a list immediately.' }, report_ref: text(), cursor: text() }
     : { task_id: text(), execution_id: text() }
-  const required = name === 'spawn_agent' ? ['prompt'] : name === 'send_agent_message' ? ['task_id', 'execution_id', 'message'] : name === 'interrupt_agent' ? ['task_id', 'execution_id'] : []
+  const required = name === 'spawn_agent' ? ['prompt'] : name === 'send_agent_message' ? ['message'] : name === 'interrupt_agent' ? ['task_id', 'execution_id'] : []
   return { type: 'object', properties, required, additionalProperties: false } as const
 }
 export function parseAgentTaskToolArguments(name: AgentTaskToolName, value: unknown): Record<string, string | number> | null {
@@ -82,5 +87,11 @@ export function parseAgentTaskToolArguments(name: AgentTaskToolName, value: unkn
   }
   if (name === 'spawn_agent' && (normalized.task_id ? normalized.title !== undefined || normalized.profile_id !== undefined || normalized.isolation !== undefined || normalized.context_mode !== undefined : normalized.title === undefined)) return null
   if (name === 'wait_agent' && normalized.execution_id !== undefined && normalized.task_id === undefined) return null
+  if (name === 'send_agent_message' && (normalized.report === undefined
+    ? !normalized.task_id || !normalized.execution_id
+    : !isAgentReportPriority(normalized.report) || normalized.task_id !== undefined || normalized.execution_id !== undefined)) return null
+  if (name === 'wait_agent' && (normalized.report_ref
+    ? normalized.task_id !== undefined || normalized.timeout_ms !== undefined
+    : normalized.cursor !== undefined)) return null
   return normalized
 }

@@ -6,7 +6,7 @@ export const toolDiscoveryTerms: Readonly<Record<string, readonly string[]>> = {
   generate_image: ['生成图片', '画一张', '生图', '图像生成', '文生图', '动图', '矢量图', 'gif', 'svg', 'generate image', 'text to image'],
   generate_3d: ['生成 3D 模型', '生成三维模型', '文生3D', '图生3D', 'generate 3d', 'text to 3d', 'image to 3d'],
   generate_video: ['生成视频', '文生视频', '图生视频', 'generate video', 'text to video'],
-  live_watch: ['盯屏', '哨兵', '监看', '等待画面变化', '实时观察', '实时视听', '视频分析', '进程伴音', 'watch screen', 'monitor window', 'observe_clip'],
+  live_watch: ['盯屏', '哨兵', '监看', '等待画面变化', '实时观察', '后台观察', '持续观察', '边操作边看', '画面变化', '实时视听', '视频分析', '进程伴音', 'watch screen', 'monitor window', 'background observation', 'observe_clip'],
   view_image: ['查看图片', '看图', '识别图片', 'view image', 'inspect image'],
   extract_keyframes: ['提取关键帧', '抽帧', '视频抽帧', '关键帧', 'extract keyframes', 'video frames', 'keyframes'],
   web_search: ['网页搜索', '网络搜索', '搜索网页', '上网搜索', 'web search', 'search the web'],

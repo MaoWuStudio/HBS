@@ -4,14 +4,16 @@ import { createHash, randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { assertObjectJsonSchema, type HarnessModelUsage, type HarnessSteeringInput } from '@hongbaoshu/harness-core'
 import { isAgentExecutionActive, type AgentExecutionStatus, type AgentTask, type AgentTaskDetail, type AgentTaskExecution, type AgentTaskIsolation, type AgentTaskUsage, type AgentWaitReason } from '@shared/agents/agentTasks'
-import { notifySessionInboxChanged } from '../../chat/dispatch/session-inbox-wake-arbiter'
+import { pendingReportForWait } from './agent-task-reports'
+import { notifySessionInboxChanged } from '../sessions/session-inbox-signals'
+import { isAgentReportPriority, type AgentReportPriority } from '@shared/agents/agentTaskTools'
 import { AgentTaskStore, projectAgentTask, type AgentTaskAuthorizationSource, type AgentTaskDocument, type AgentTaskSettings, type AgentTaskSample } from '../../persistence/database/agent-task-store'
 import {
   appendSessionInboxEvent,
   findAgentTaskAliasByTaskId,
   findAgentTaskIdByAlias,
   listAgentExecutionSourcesForTask,
-  listSessionInboxEvents,
+  readAgentMailboxReceipt,
   markAgentExecutionSourceRevoked,
   readAgentExecutionSampleFinalityMap,
   readAgentExecutionSource,
@@ -21,6 +23,7 @@ import {
   registerAgentTaskAlias,
   upsertAgentExecutionContract,
   upsertAgentExecutionSource,
+  type SessionInboxEventRecord,
 } from '../../persistence/database/session-async-state-store'
 import { issueAgentTaskWork, resolveAgentTaskScope, resolveAgentTaskWork, readAgentTaskWorkIdentity, retireAgentTaskWork, type AgentTaskScope, type AgentTaskScopeClaims, type AgentTaskWork } from './agent-task-authority'
 import { hasActiveBranchAsyncResultRead, putImmutableAsyncResult, recordAsyncResultRead } from './task-result-reader'
@@ -47,6 +50,7 @@ export interface AgentTaskServicePorts {
   readonly assertSession: (sessionId: string) => void
   readonly isTurnActive?: (sessionId: string, turnId: string) => boolean
   readonly changed: (task: AgentTask) => void
+  readonly reported?: (event: SessionInboxEventRecord) => void
   readonly onError: (error: unknown) => void
   readonly now?: () => number
 }
@@ -141,7 +145,8 @@ function aggregateUsage(
 export class AgentTaskService {
   private readonly running = new Map<string, RunningExecution>()
   private readonly waitReasons = new Map<string, AgentWaitReason[]>()
-  private readonly listeners = new Set<(task: AgentTask) => void>()
+  private readonly listeners = new Set<(task: AgentTask, report?: { executionId: string; priority: AgentReportPriority; eventId: string }) => void>()
+  private reportRevision = 0
   private readonly messageListeners = new Map<string, Set<() => void>>()
   private readonly initialized = new Set<string>()
   private readonly recoveringErrors = new Map<string, unknown>()
@@ -153,6 +158,9 @@ export class AgentTaskService {
   rawDatabase(): Database.Database {
     return this.ports.store.rawDatabase()
   }
+
+  /** Avoid re-reading the persistent inbox on every step of an unchanged turn. */
+  get reportVersion() { return this.reportRevision }
 
   isConsumerTurnActive(sessionId: string, turnId: string): boolean {
     return this.ports.isTurnActive ? this.ports.isTurnActive(sessionId, turnId) : true
@@ -330,6 +338,16 @@ export class AgentTaskService {
     const task = this.ports.store.findChild(sessionId), active = task ? this.running.get(task.id) : undefined
     return active && !active.controller.signal.aborted ? active.work : undefined
   }
+  /** Observe in-flight children without recovering a session or loading its history. */
+  *runningChildren(parentSessionId: string) {
+    for (const { controller, work } of this.running.values()) {
+      if (controller.signal.aborted) continue
+      const identity = readAgentTaskWorkIdentity(work)
+      if (identity.parentSessionId === parentSessionId) {
+        yield { taskId: identity.taskId, childSessionId: identity.childSessionId }
+      }
+    }
+  }
   async drainChildren(sessionId: string, work: AgentTaskWork, signal: AbortSignal): Promise<void> {
     const activeChildren = () => this.list(sessionId).some(task => task.parentSessionId === sessionId && task.executions.some(execution => isRunnableExecution(task, execution)))
     if (!activeChildren()) return
@@ -497,8 +515,8 @@ export class AgentTaskService {
     return { message_id: id, receipt: 'queued', execution_id: executionId }
   }
   /**
-   * V2 `send_agent_message` mailbox: supports parent/child/sibling non-waking mailbox
-   * storage (`stored` / `already_stored`) and in-turn steering when the target is actively running.
+   * The two surfaces share a non-waking mailbox. Only an explicitly published
+   * report from the exact current child work may enter a parent or voice brief.
    */
   sendMailboxMessage(input: Readonly<{
     senderSessionId: string
@@ -506,6 +524,7 @@ export class AgentTaskService {
     to: string
     message: string
     kind?: 'steer' | 'question' | 'result_note' | 'handoff'
+    report?: { work: AgentTaskWork; priority: AgentReportPriority }
     deliveryHint?: 'next_safe_boundary' | 'mailbox'
     requestId: string
     callId?: string
@@ -516,8 +535,49 @@ export class AgentTaskService {
     const { recipientSessionId, targetTaskId } = this.resolveRecipientSessionByAddress(input.senderSessionId, input.to)
     const messageRef = `agent-mailbox:${digest([input.senderSessionId, input.senderTurnId, input.callId ?? input.requestId])}`
     const database = this.ports.store.rawDatabase()
-    const existing = listSessionInboxEvents(database, recipientSessionId)
-      .find(event => event.producerKind === 'agent_message' && event.producerFactId === messageRef)
+    if (input.report) {
+      const { work, priority } = input.report
+      const { taskId, executionId, parentSessionId } = resolveAgentTaskWork(work, input.senderSessionId)
+      const source = readAgentExecutionSource(database, taskId, executionId)
+      if (!isAgentReportPriority(priority) || input.to !== '..' || this.running.get(taskId)?.work !== work
+        || parentSessionId !== recipientSessionId || !source || source.revokedReason || source.parentSessionId !== parentSessionId) {
+        throw new Error('agent_report_source_invalid')
+      }
+      const task = this.getForModel(parentSessionId, taskId)
+      if (task.parentSessionId !== parentSessionId || !task.executions.some(e => e.id === executionId && isAgentExecutionActive(e.status))) {
+        throw new Error('agent_report_source_invalid')
+      }
+      const resultRef = `report:${messageRef}`
+      const now = this.now()
+      const event = database.transaction(() => {
+        const existing = readAgentMailboxReceipt(database, parentSessionId, messageRef)
+        const manifest = putImmutableAsyncResult(database, {
+          resultRef, rootSessionId: root, ownerSessionId: parentSessionId, sourceKind: 'agent_execution',
+          sourceId: `${taskId}:${executionId}`, sourceTurnId: source.parentTurnId, text: input.message, createdAt: now,
+        })
+        const kind = `agent.report.${priority}`
+        if (existing && (existing.kind !== kind || manifest.content_hash !== `sha256:${createHash('sha256').update(input.message).digest('hex')}`)) {
+          throw new Error('agent_message_replay_diverged')
+        }
+        const stored = appendSessionInboxEvent(database, {
+          rootSessionId: root, recipientSessionId: parentSessionId, producerKind: 'agent_message', producerFactId: messageRef,
+          factVersion: 1, kind, sourceSessionId: input.senderSessionId, sourceTurnId: input.senderTurnId,
+          sourceMessageId: source.sourceMessageId, ...(input.callId && { sourceCallId: input.callId }), sourceWakeEpoch: source.wakeEpoch,
+          payload: { taskId, executionId, resultRef, hash: manifest.content_hash }, createdAt: now,
+        })
+        if (!stored) throw new Error('agent_message_recipient_missing')
+        return existing ? undefined : stored
+      })()
+      if (event) {
+        this.reportRevision++
+        try { this.ports.reported?.(event) } catch (error) { this.ports.onError(error) }
+        for (const listener of this.listeners) {
+          try { listener(task, { executionId, priority, eventId: event.eventId }) } catch (error) { this.ports.onError(error) }
+        }
+      }
+      return { status: event ? 'stored' : 'already_stored', message_ref: messageRef }
+    }
+    const existing = readAgentMailboxReceipt(database, recipientSessionId, messageRef)
     if (existing) {
       let existingPayload: Record<string, unknown> | undefined
       try { existingPayload = JSON.parse(existing.payloadJson) as Record<string, unknown> } catch { existingPayload = undefined }
@@ -623,10 +683,11 @@ export class AgentTaskService {
     signal: AbortSignal,
     options?: Readonly<{
       modelVisibleOnly?: boolean
+      reportedInTurn?: Set<string>
       subscribeSteering?: (listener: () => void) => () => void
       hasSteering?: () => boolean
     }>,
-  ): Promise<{ task: AgentTask; timedOut: boolean; steered?: boolean }> {
+  ): Promise<{ task: AgentTask; timedOut: boolean; steered?: boolean; reported?: AgentReportPriority }> {
     const readTask = () => options?.modelVisibleOnly ? this.getForModel(sessionId, taskId) : this.get(sessionId, taskId)
     const initial = readTask(), selected = executionId ?? initial.executions.at(-1)!.id
     if (!initial.executions.some(execution => execution.id === selected)) throw new Error('agent_task_execution_missing')
@@ -634,6 +695,14 @@ export class AgentTaskService {
     if (signal.aborted) throw signal.reason ?? new Error('agent_task_wait_cancelled')
     if (settled(initial) || timeoutMs === 0) return { task: initial, timedOut: !settled(initial) }
     if (options?.hasSteering?.() === true) return { task: initial, timedOut: false, steered: true }
+    const seen = options?.reportedInTurn
+    if (seen && options.modelVisibleOnly && initial.parentSessionId === sessionId) {
+      const pending = pendingReportForWait(this, sessionId, selected)
+      if (pending && !seen.has(pending.eventId)) {
+        seen.add(pending.eventId)
+        return { task: initial, timedOut: false, reported: pending.priority }
+      }
+    }
     return await new Promise((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined
       let detachSteering = () => {}
@@ -648,11 +717,16 @@ export class AgentTaskService {
         clean()
         try { resolve({ task: readTask(), timedOut: false, steered: true }) } catch (error) { reject(error) }
       }
-      const change = (rawTask: AgentTask) => {
+      const change = (rawTask: AgentTask, report?: { executionId: string; priority: AgentReportPriority; eventId: string }) => {
         if (rawTask.id !== taskId) return
         try {
           const current = options?.modelVisibleOnly ? this.getForModel(sessionId, taskId) : rawTask
           if (settled(current)) { clean(); resolve({ task: current, timedOut: false }) }
+          else if (report?.executionId === selected && seen && options?.modelVisibleOnly && current.parentSessionId === sessionId) {
+            seen.add(report.eventId)
+            clean()
+            resolve({ task: current, timedOut: false, reported: report.priority })
+          }
         } catch (error) { clean(); reject(error) }
       }
       this.listeners.add(change); signal.addEventListener('abort', abort, { once: true })

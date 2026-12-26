@@ -79,8 +79,8 @@ vi.mock('../../services/chat/selection-ai/selection-ai-persisted-run-coordinator
 
 import { normalizeQueuedChatSendRequest } from '../../services/chat/dispatch/chat-user-turn-admission'
 import { pendingClarificationRequests, resetPendingClarificationRequestsForTests } from '../../services/chat/permissions/clarification'
-import { installChatTurnControlService } from '../../services/harness/chat/chat-turn-control-service'
-import { publishWorkbenchAttention } from '../../services/notifications/workbench-notification-events'
+import { installChatTurnControlService } from '../../services/harness/sessions/chat-turn-control-service'
+import { publishWorkbenchAttention, settleWorkbenchDecision } from '../../services/notifications/workbench-notification-events'
 import { closeDatabase, getDb, initDatabase } from '../../services/persistence/database/app-database'
 import { ChatTurnControlStore, ensureChatTurnControlSchema } from '../../services/persistence/database/chat-turn-control-store'
 import { encodeFixture } from '../../services/providers/assets/test-support/image-fixtures.mts'
@@ -668,7 +668,7 @@ describe('voice-session-agent-bridge', () => {
     const catalog = await import('../../services/tools/permissions/trusted-permission-profile-catalog-host')
     const { DEFAULT_HBS_TRUSTED_PERMISSION_PROFILE_CATALOG_SNAPSHOT } = await import('../../services/tools/permissions/trusted-permission-profile-catalog')
     const approval = await import('../../services/config/settings-approval-host')
-    const control = await import('../../services/harness/chat/chat-turn-control-service')
+    const control = await import('../../services/harness/sessions/chat-turn-control-service')
     const requestBuiltinTool = vi.fn().mockResolvedValueOnce({ approved: false, status: 'denied' }).mockResolvedValue({ approved: true })
     const spies = [
       vi.spyOn(control, 'currentChatTurnControlService').mockReturnValue(undefined),
@@ -738,7 +738,39 @@ describe('voice-session-agent-bridge', () => {
     }
   })
 
-  it('delegates idle tasks as started, steers active tasks, cancels session turns, and forwards completion/approval/question updates', async () => {
+  it('announces only outstanding approvals and clears them on settlement or detach', () => {
+    vi.useFakeTimers()
+    const updates: LiveVoiceSessionUpdate[] = []
+    const sessionId = 'live-decisions'
+    const detach = createHostLiveVoiceSessionAgentBridge().subscribeSessionUpdates!(sessionId, update => updates.push(update))
+    const notify = (id: string) => publishWorkbenchAttention({ window: {} as BrowserWindow, sessionId, kind: 'approval', id })
+    try {
+      notify('quick')
+      settleWorkbenchDecision('quick')
+      vi.runOnlyPendingTimers()
+      expect(updates.map(u => [u.status, u.summary])).toEqual([['waiting_approval', ''], ['working', '']])
+      notify('one')
+      notify('two')
+      settleWorkbenchDecision('one')
+      settleWorkbenchDecision('unrelated')
+      vi.runOnlyPendingTimers()
+      expect(updates.filter(u => u.triggerVoiceResponse)).toHaveLength(1)
+      expect(updates.at(-1)?.status).toBe('waiting_approval')
+      settleWorkbenchDecision('two')
+      expect(updates.at(-1)).toMatchObject({ status: 'working', triggerVoiceResponse: false, summary: expect.stringContaining('已处理') })
+      notify('late')
+      detach()
+      const count = updates.length
+      vi.runOnlyPendingTimers()
+      settleWorkbenchDecision('late')
+      expect(updates).toHaveLength(count)
+    } finally {
+      detach()
+      vi.useRealTimers()
+    }
+  })
+
+  it('delegates idle tasks as started, steers active tasks, cancels session turns, and forwards completion/approval/question updates', async ({ onTestFinished }) => {
     mkdirSync(ARTIFACT_ROOT, { recursive: true })
     const runDirectory = mkdtempSync(path.join(ARTIFACT_ROOT, 'voice-agent-bridge-'))
     const cleanupTarget = path.resolve(runDirectory)
@@ -778,6 +810,10 @@ describe('voice-session-agent-bridge', () => {
 
       const { livePerception } = await import('../../services/voice/live-perception-coordinator')
       const { checkpointVoiceTranscript } = await import('../../services/voice/live-voice-history')
+      if (livePerception.sync) {
+        const sync = vi.spyOn(livePerception, 'sync').mockImplementation(() => {})
+        onTestFinished(() => { sync.mockRestore() })
+      }
       const { callId } = await livePerception.start({ sessionId, rootSessionId: sessionId, actorKind: 'chat', actorLabel: 'chat' },
         false, async id => ({ ok: true, callId: id }), async () => true)
       if (!callId) throw new Error('call lease unavailable')
@@ -857,6 +893,8 @@ describe('voice-session-agent-bridge', () => {
       expect(ongoing).not.toHaveProperty('continuous')
       const guidance = voiceDelegationContext(ongoing, sessionId)
       expect(guidance).toContain('同一轮连续调用工具推进')
+      expect(guidance).toContain('create_goal')
+      expect(guidance).toContain('解说和局部进度不结束目标')
       expect(guidance).toContain('USER_INTERRUPTED')
       expect(guidance).not.toContain('用一句话给出结论')
       await bridge.delegateTask({ callId, sessionId, request: '点击确定按钮', routeHint: { thinkingTier: 'mid' } })
@@ -894,6 +932,8 @@ describe('voice-session-agent-bridge', () => {
       expect(mainChatVoiceCtx).not.toContain('hwnd:0xdead')
       expect(mainChatVoiceCtx?.match(/只看测试窗口/gu)).toHaveLength(1)
       expect(voiceDelegationContext(undefined, sessionId)).toContain('看到了')
+      expect(voiceDelegationContext(undefined, sessionId)).toContain('[!IMPORTANT]')
+      expect(voiceDelegationContext(undefined, sessionId)).toContain('[!WARNING]')
       checkpointVoiceTranscript(sessionId, { type: 'turn_persisted', sessionId, ...spoken })
       expect(voiceDelegationContext(undefined, sessionId)).not.toContain('看到了')
       const { executeLiveWatch } = await import('../../services/voice/live-watch')
@@ -941,7 +981,48 @@ describe('voice-session-agent-bridge', () => {
       livePerception.tap({ callId, frame: { ...tab, data, mimeType: 'image/png', width: 1, height: 1, capturedAt: Date.now() } })
       expect(voiceDelegationContext(delegatedMeta, sessionId, send.userTurn.messageId)).not.toContain('live.png')
       const watchInput = { action: 'start', tab_id: 'tab-1', condition: '测试结束', wait: false }
+      const collected = await executeLiveWatch(sessionId, { ...watchInput, delivery: 'collect' }, undefined, async () => {})
+      const collectedId = String(collected.data.watch_id)
+      const read = (args = {}, owner = sessionId, signal?: AbortSignal) => executeLiveWatch(owner, {
+        action: 'read', watch_id: collectedId, ...args,
+      }, signal, async () => {})
+      expect((await read()).data).toMatchObject({ status: 'watching', reported: false, frameAvailable: true, reportEvidence: 'no_report' })
+      expect(await read()).not.toHaveProperty('frame')
+      const sampledAt = Date.now() + 20
+      livePerception.tap({ callId, frame: { ...tab, data, mimeType: 'image/png', width: 1, height: 1, capturedAt: sampledAt } })
+      expect(await read({ include_frame: true })).toMatchObject({
+        data: { reported: false, capturedFrames: 1, frameIncluded: true }, frame: { data, capturedAt: sampledAt },
+      })
+      await expect(read({}, 'foreign')).rejects.toThrow('live_watch_result_unavailable')
+      const pending = new AbortController()
+      const cancelledRead = read({ wait: true }, sessionId, pending.signal)
+      pending.abort(new Error('cancel reader'))
+      await expect(cancelledRead).rejects.toThrow('cancel reader')
+      const queuedBefore = dispatchedSends.length
+      const receipt = read({ wait: true })
+      expect(livePerception.hit(collectedId, '页面出现', callId)).toBe(true)
+      expect(await receipt).toMatchObject({ data: { status: 'triggered', summary: '页面出现', frameIncluded: false, reportEvidence: 'unverified_model_report', frameRelation: 'latest_at_receipt' } })
+      expect(await read()).not.toHaveProperty('frame')
+      expect(await read({ include_frame: true })).toMatchObject({ frame: { data } })
+      expect(dispatchedSends).toHaveLength(queuedBefore)
+      const clip = await executeLiveWatch(sessionId, {
+        ...watchInput, delivery: 'collect', mode: 'observe_clip', duration_seconds: 10,
+      }, undefined, async () => {})
+      const clipId = String(clip.data.watch_id)
+      expect(livePerception.hit(clipId, '出现变化', callId)).toBe(true)
+      const poll = () => executeLiveWatch(sessionId, { action: 'read', watch_id: clipId, after_report: 1 }, undefined, async () => {})
+      const newer = sampledAt + 1000
+      livePerception.tap({ callId, frame: { ...tab, data, mimeType: 'image/png', width: 1, height: 1, capturedAt: newer } })
+      const info = (await poll()).data
+      expect(info).toMatchObject({ reportStatus: 'no_new_reports', reports: [], reportTimes: [], report_count: 1,
+        newerCaptureAt: newer, capturedAt: sampledAt, frameRelation: 'latest_at_receipt' })
+      expect(info.reportAgeMs).toBe(Number(info.readAt) - Number(info.reportedAt))
+      expect(info.frameAgeMs).toBe(Math.max(0, Number(info.readAt) - sampledAt))
+      livePerception.stopWatch('observed')
+      expect((await poll()).data).toMatchObject({ reportStatus: 'no_new_reports', reports: [], reportTimes: [],
+        newerCaptureAt: newer, capturedAt: sampledAt, reportedAt: info.reportedAt })
       const watch = await executeLiveWatch(sessionId, watchInput, undefined, async () => {})
+      await expect(read()).rejects.toThrow('live_watch_result_unavailable')
       expect(watch.ok).toBe(true)
       expect(livePerception.snapshot().watch?.reusedCallId).toBe(callId)
       expect(livePerception.hit(String(watch.data.watch_id), '旧观察事件', 'other')).toBe(false)
@@ -963,7 +1044,9 @@ describe('voice-session-agent-bridge', () => {
       await vi.waitFor(() => expect(livePerception.snapshot().watch).toBeTruthy())
       expect(livePerception.hit(livePerception.snapshot().watch!.watchId, '编译通过', callId)).toBe(true)
       expect(await waiting).toMatchObject({ frame: { data }, data: { status: 'triggered', summary: '编译通过' } })
-      await bridge.cancelTask({ sessionId, callId })
+      expect(await bridge.cancelTask({ sessionId, callId })).toMatchObject({ stopped: false, taskStatus: 'already_settled' })
+      expect(harness.handleChatStop).not.toHaveBeenCalled()
+      await bridge.cancelTask({ sessionId, callId, scope: 'session' })
       expect(harness.handleChatStop).toHaveBeenCalledWith(sessionId, { originLiveCallId: callId })
       revokeMainSessionRuntimeAuthority(sessionId, 'chat_generation_stopped', { originLiveCallId: callId })
       expect(livePerception.snapshot().call?.callId).toBe(callId)
@@ -1018,7 +1101,9 @@ describe('voice-session-agent-bridge', () => {
         webContents: { isDestroyed: () => false, send: vi.fn() },
       } as unknown as BrowserWindow
       publishWorkbenchAttention({ window: fakeWin, kind: 'approval', sessionId, id: 'app-req-1' })
-      expect(receivedUpdates.some((u) => u.kind === 'approval' && u.status === 'waiting_approval' && u.triggerVoiceResponse)).toBe(true)
+      expect(receivedUpdates.at(-1)).toMatchObject({ kind: 'approval', status: 'waiting_approval', triggerVoiceResponse: false })
+      settleWorkbenchDecision('app-req-1')
+      expect(receivedUpdates.at(-1)?.status).toBe('working')
 
       pendingClarificationRequests.set('clarify-1', {
         win: fakeWin,
@@ -1067,6 +1152,21 @@ describe('voice-session-agent-bridge', () => {
       expect(receivedUpdates.at(-1)).toMatchObject({ summary: expect.stringContaining('已读取维基'),
         reference: { callId: 'live-wiki', text: report } })
       expect(receivedUpdates.at(-1)?.summary).not.toContain('Alpha')
+      const shortReport = '已核对前两批。\n\n第三批还没到，合计是暂估。'
+      db.prepare("UPDATE messages SET content=? WHERE session_id=? AND id='wiki-result'").run(shortReport, sessionId)
+      const goals = await import('../../services/harness/sessions/chat-goal-controller')
+      const current = vi.spyOn(goals, 'currentChatGoalController').mockReturnValue({
+        continues: () => false,
+        readCurrent: () => ({ id: 'g', status: 'waiting', waitReason: 'model_blocked' }),
+        ownsTurn: (_session: string, turn: string) => turn === 'hbs-core-turn:wiki-result',
+      } as never)
+      try {
+        publishWorkbenchAttention({ window: fakeWin, kind: 'completed', sessionId, id: 'waiting', assistantMessageId: 'wiki-result' })
+        expect(receivedUpdates.at(-1)).toMatchObject({ callId: 'live-wiki', kind: 'waiting', status: 'idle', continuing: true,
+          summary: expect.stringContaining('第三批还没到') })
+        publishWorkbenchAttention({ window: fakeWin, kind: 'completed', sessionId, id: 'independent', assistantMessageId: 'another' })
+        expect(receivedUpdates.at(-1)).toMatchObject({ kind: 'completed', status: 'completed' })
+      } finally { current.mockRestore() }
       publishWorkbenchAttention({ window: fakeWin, kind: 'completed', sessionId, id: 'missing', assistantMessageId: 'missing' })
       expect(receivedUpdates.at(-1)?.reference).toBeUndefined()
       expect(receivedUpdates.at(-1)?.summary).not.toContain('维基')
@@ -1106,8 +1206,12 @@ describe('voice-session-agent-bridge', () => {
       expect(page.map(item => item.at)).toEqual([2140, 2141, 2142, 2143, 2144, 2145, 2146, 2147])
       expect(JSON.stringify(bridge.recallHistory!(sessionId, { query: '日常', limit: 999 })).length).toBeLessThanOrEqual(4096)
 
-      harness.handleChatStop.mockResolvedValue({ ok: true, historyMutations: [] })
-      expect(await bridge.cancelTask({ sessionId, reason: 'user_cancelled' })).toEqual({ ok: true, stopped: true })
+      harness.handleChatStop.mockClear().mockResolvedValue({ ok: true, historyMutations: [] })
+      expect(await bridge.cancelTask({ sessionId, reason: 'user_cancelled' })).toMatchObject({
+        ok: true, stopped: false, taskStatus: 'already_settled',
+      })
+      expect(harness.handleChatStop).not.toHaveBeenCalled()
+      expect(await bridge.cancelTask({ sessionId, scope: 'session', reason: 'user_cancelled' })).toEqual({ ok: true, stopped: true })
       expect(harness.handleChatStop).toHaveBeenCalledWith(sessionId)
 
       unsubscribe()

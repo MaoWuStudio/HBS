@@ -4,7 +4,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { UNREADABLE_PROVIDER_ROUTE_ENDPOINT } from '@shared/providers/providerDefaults'
 import type { ProviderQuotaChannel } from '@shared/providers/providerQuota'
-import { resolveMainProviderDynamicCredentialOwner } from '../../ai/provider-credential-owner'
+import { resolveMainProviderDynamicCredentialOwner } from './provider-credential-owner'
 import type { ApiProviderConfig } from '../../config/provider-api-key-config'
 import type { ProviderOAuthCredentials } from './provider-oauth'
 

@@ -5,7 +5,6 @@
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
-const { unzipSync } = require('fflate')
 const manifest = require('../../third_party/powershell/manifest.json')
 
 const repoRoot = path.resolve(__dirname, '../..')
@@ -147,6 +146,8 @@ async function prepareBundledPowerShell(
   fsImpl.mkdirSync(stagingDirectory, { recursive: true })
 
   try {
+    // The launcher can check an existing runtime before npm dependencies are installed.
+    const { unzipSync } = require('fflate')
     const entries = unzipSync(archiveBytes)
     const resolvedStagingRoot = path.resolve(stagingDirectory)
     let extractedFiles = 0
@@ -223,9 +224,17 @@ module.exports = {
 }
 
 if (require.main === module && process.platform === 'win32') {
-  const targetArch = process.argv[2] ?? process.arch
-  prepareBundledPowerShell(targetArch).catch((error) => {
-    console.error(`[bundled-powershell] ${error instanceof Error ? error.message : String(error)}`)
-    process.exitCode = 1
-  })
+  if (process.argv[2] === '--print-ready') {
+    // A stale pwsh.exe must be replaced before it starts holding its own files open.
+    const paths = createBundledPowerShellPaths(process.arch)
+    if (isPreparedBundledPowerShellReady(paths)) {
+      console.log(path.relative(repoRoot, path.join(paths.destinationDirectory, 'pwsh.exe')))
+    }
+  } else {
+    const targetArch = process.argv[2] ?? process.arch
+    prepareBundledPowerShell(targetArch).catch((error) => {
+      console.error(`[bundled-powershell] ${error instanceof Error ? error.message : String(error)}`)
+      process.exitCode = 1
+    })
+  }
 }

@@ -4,18 +4,18 @@ import { VOICE_DELEGATED_TURN_METADATA_KEY } from '@shared/contracts/voiceRoutin
 import { guideReceipt, voiceDelegationForInput } from '../../voice/voice-delegated-turn'
 import type { OrchestratorPhase } from '@shared/agents/orchestratorSettings'
 import type { HarnessEvent, HarnessHostedToolDescriptor, HarnessTurnInput, JsonObject } from '@hongbaoshu/harness-core'
-import { WORKSPACE_CONTEXT_RECEIPT } from '../../harness/chat/workspace-context-segment'
-import { currentChatTurnControlService } from '../../harness/chat/chat-turn-control-service'
-import { currentChatGoalController } from '../../harness/chat/chat-goal-controller'
+import { WORKSPACE_CONTEXT_RECEIPT } from '../../harness/context/workspace-context-segment'
+import { currentChatTurnControlService } from '../../harness/sessions/chat-turn-control-service'
+import { currentChatGoalController } from '../../harness/sessions/chat-goal-controller'
 import { yieldToWorkbench } from '../../session-operations/yield-to-workbench'
 import { normalizeProviderMessageMetadata } from '@shared/providers/messageMetadata'
 import type {
   HarnessCoreAwareProviderStreamFactoryOptions,
-} from '../../harness/chat/provider-manager-harness-core-dispatch'
+} from '../../harness/model-adapters/harness-model-dispatch'
 import type { HarnessExternalContext } from '@hongbaoshu/harness-core'
-import type { PrepareActivity } from '../../harness/chat/conversation-activity'
-import { bindDurableHbsHarnessCoreRuntime } from '../../harness/chat/durable-hbs-harness-core-runtime'
-import type { HbsHarnessWorkspaceRuntimeToolBinding } from '../../harness/chat/hbs-harness-workspace-runtime-tools'
+import type { PrepareActivity } from '../../harness/sessions/conversation-activity'
+import { bindDurableHbsHarnessCoreRuntime } from '../../harness/sessions/durable-harness-runtime'
+import type { HbsHarnessWorkspaceRuntimeToolBinding } from '../../harness/tool-bindings/workspace-runtime-tools'
 import {
   createHbsHarnessCoreAssistantMetadata,
   createHbsHarnessCoreUserMetadata,
@@ -29,7 +29,7 @@ import { finishBrowserTurn } from '../../browser/browser-workbench-service'
 import { finishComputerUseTurn } from '../../computer-use/computer-use-service'
 import { CHAT_CALLER_TOOL_SELECTION_METADATA_KEY } from './chat-background-command-resume'
 import { createAgentHookTurnLifecycle } from '../../harness/hooks/agent-hook-turn'
-import { resolveHostBoundWorkspaceBinding } from './chat-dispatch-support'
+import { resolveHostBoundWorkspaceBinding } from '../../harness/sessions/host-workspace-binding'
 import { getSessionMetadata } from '../../persistence/database/app-database'
 import { isAuthorizedDelegatedAgentMessageMetadata } from '../../harness/agents/agent-task-authority'
 import { captureDiscoveryTurn } from '../../secretary/discovery-turn'
@@ -41,6 +41,7 @@ type DurableTurn = NonNullable<
 /** Builds the one durable Core turn descriptor after transcript-owner selection. */
 export function createAdmittedChatHarnessCoreDurableTurn(input: Readonly<{
   personalMemory?: () => readonly HarnessExternalContext[]
+  collectReports?: NonNullable<HarnessTurnInput['lifecycle']>['finalizeModelRequest']
   prepareActivity?: PrepareActivity
   regex?: SessionRegexRuntime
   contextOwner: ChatDispatchContextOwner
@@ -93,6 +94,9 @@ export function createAdmittedChatHarnessCoreDurableTurn(input: Readonly<{
     || !input.turnId
   ) return undefined
   const userMessageId = input.params.userMessageId
+  const anchorGoal = !!input.params.goalWork && !input.params.goalContinuation?.allowInterrupted
+  let goalBoundary: number | undefined
+  const continuations: { index: number; activity: boolean }[] = []
   const discovery = input.params.rendererUserTurnClaim === 'new' && !input.params.scheduledDelivery &&
     !input.params.samplingRetry && !input.params.agentTaskWork && !input.params.goalContinuation &&
     !input.params.interruptedContinuation && !input.params.runtimeTaskContinuation &&
@@ -149,7 +153,7 @@ export function createAdmittedChatHarnessCoreDurableTurn(input: Readonly<{
     resolveCwd: sessionId => resolveHostBoundWorkspaceBinding(sessionId, input.params.cwd, getSessionMetadata(sessionId))?.canonicalPath,
     ...(!input.params.interruptedContinuation && !input.params.goalContinuation && !input.params.runtimeTaskContinuation && !input.params.inboxContinuation && !input.params.orchestratorContinuation && !input.params.agentTaskWork ? { prompt: input.params.content } : {}) })
   const voiceTask = voiceDelegationForInput(input.params.sessionId, userMessageId)
-  const turnLifecycle: NonNullable<HarnessTurnInput['lifecycle']> = input.orchestratorTurnLifecycle
+  const baseLifecycle: NonNullable<HarnessTurnInput['lifecycle']> = input.orchestratorTurnLifecycle
     ? {
         projectContext: input.orchestratorTurnLifecycle.projectContext,
         async beforeTurn(boundary) {
@@ -167,6 +171,13 @@ export function createAdmittedChatHarnessCoreDurableTurn(input: Readonly<{
           && session.messages.at(-1)?.metadata?.hbsGuidesDelivered === true
           ? guideReceipt(voiceTask.spokenRequest, call) : undefined,
       }) }
+  const turnLifecycle: NonNullable<HarnessTurnInput['lifecycle']> = input.collectReports ? {
+    ...baseLifecycle,
+    finalizeModelRequest: boundary => [
+      ...baseLifecycle.finalizeModelRequest?.(boundary) ?? [],
+      ...input.collectReports?.(boundary) ?? [],
+    ],
+  } : baseLifecycle
   return Object.freeze({
     regex: input.regex,
     bindRuntime: input.prepareActivity ? options => bindDurableHbsHarnessCoreRuntime({ ...options, prepareActivity: input.prepareActivity }) : bindDurableHbsHarnessCoreRuntime,
@@ -174,11 +185,45 @@ export function createAdmittedChatHarnessCoreDurableTurn(input: Readonly<{
     inputMessageId: userMessageId,
     assistantMessageId: input.assistantMessageId,
     runtimeAuthorityGeneration: input.runtimeAuthorityGeneration,
-    turnLifecycle: input.personalMemory ? {
+    turnLifecycle: input.personalMemory || anchorGoal ? {
       ...turnLifecycle,
+      async beforeTurn(boundary) {
+        // A continuation reuses the original user input. Pin only the stable
+        // policy there, leaving new events and current authority at the tail.
+        if (anchorGoal) {
+          const index = boundary.session.messages.findIndex(message => message.id === userMessageId && message.role === 'user')
+          if (index >= 0) goalBoundary = index + 1
+          const receipts = input.params.goalWork && currentChatGoalController()?.continuationReceipts(input.params.goalWork)
+          continuations.length = 0
+          if (receipts?.size) boundary.session.messages.forEach((message, offset) => {
+            const activity = receipts.get(message.id)
+            if (message.role === 'assistant' && offset > index && activity !== undefined) {
+              continuations.push({ index: offset + 1, activity })
+            }
+          })
+        }
+        return await turnLifecycle.beforeTurn?.(boundary) ?? []
+      },
       projectContext(boundary) {
         const context = turnLifecycle.projectContext?.(boundary) ?? boundary.context
-        return [...context, ...input.personalMemory!()]
+        const sourceMessageCount = goalBoundary
+        const anchored = sourceMessageCount === undefined ? context : context.map(entry =>
+          entry.id === 'goal-policy' && entry.metadata?.source === 'hbs-goal-policy'
+            ? { ...entry, metadata: { ...entry.metadata, placement: 'model_step', sourceMessageCount,
+              projectedMessageIndex: boundary.messageTimeline.project(sourceMessageCount) } }
+            : entry)
+        // Replay the same small state receipt at each retained boundary. Appending
+        // bare consecutive assistant replies invites repetition on continuation.
+        const events: HarnessExternalContext[] = []
+        for (const { index, activity } of continuations) {
+          const projected = boundary.messageTimeline.project(index)
+          if (!projected || projected === boundary.messageTimeline.project(index - 1)) continue
+          events.push({ id: 'goal-continuation-' + index,
+            metadata: { source: 'hbs-goal-continuation', placement: 'model_step', sourceMessageCount: index, projectedMessageIndex: projected },
+            content: [{ type: 'text', text: JSON.stringify({ event: 'goal_continuation', status: 'running', previousAction: activity }) }],
+          })
+        }
+        return [...anchored, ...events, ...input.personalMemory?.() ?? []]
       },
     } : turnLifecycle,
     ...(input.bareEnvelope && { bareEnvelope: true }),    subscribeSteering: (sessionId, listener) => currentChatTurnControlService()?.subscribeSteering(sessionId, listener) ?? (() => {}),

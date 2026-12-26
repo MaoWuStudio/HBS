@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { chatRouteParameters } from '@shared/providers/capabilities/resolve'
+import { isBailianTokenPlanEndpoint } from '@shared/providers/capabilities/qwen'
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
 import { FieldInfo } from '@/components/ui/FieldInfo'
 import { useScopedConfirmation } from '@/components/ui/useScopedConfirmation'
@@ -295,6 +296,8 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
       return undefined
     }
   }
+  const tokenPlanKey = (credential: ApiKeyDraft) => nativeApi && !credential.baseUrlUnavailable
+    && isBailianTokenPlanEndpoint(resolveCredentialEndpoint(credential))
   const credentialEndpointSummary = (credential: ApiKeyDraft): string => {
     if (credential.baseUrlUnavailable && !credential.baseUrl?.trim()) return t('apiConfig.endpointUnavailable')
     const resolved = resolveCredentialEndpoint(credential)
@@ -324,6 +327,7 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
     document.getElementById(`channel-tab-${next}`)?.focus()
   }
   const editor = key && keyTest && <ProviderCredentialEditor key={key.id} provider={provider} credential={key} defaultEndpoint={resolveCredentialEndpoint(key, true)} fresh={state.fresh} busy={state.busy} testDisabled={state.adapterChanged} connection={keyTest}
+    tokenPlan={tokenPlanKey(key)}
     projectChanges={vertex && <VertexProjectChanges state={state} keysOnly />}
     onPatch={update => state.patchKey(key.id, update)} onImport={(contents, projectId) => state.importVertexKey(key.id, contents, projectId)}
     onTest={() => { void state.testConnection(key.id) }} onSave={() => { void state.saveKeys() }} onCancel={state.cancelKey} />
@@ -441,7 +445,7 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
                 ? credential.apiKey.trim() ? maskProviderApiKey(credential.apiKey) : credential.maskedKey ?? '••••••••'
                 : draft.accounts.find(account => account.id === item.id)?.accountId
               const hint = credential
-                ? [baseHint, credentialEndpointSummary(credential)].filter(Boolean).join(' · ')
+                ? [baseHint, credentialEndpointSummary(credential), tokenPlanKey(credential) && credential.quotaGroup].filter(Boolean).join(' · ')
                 : baseHint
               return <div className="hbs-channel__member" key={item.id}>
               <button type="button" className="hbs-channel__member-main" onClick={() => { setDetail(item.id); state.setKeyEditor(null) }}><span><strong>{item.name}</strong>{marked === item.id && <span className="hbs-channel__badge">{text(draft.mode === 'manual' ? '固定' : '首选')}</span>}{!item.enabled && <span className="hbs-channel__caption">{text('已停用')}</span>}</span><span className="hbs-channel__caption">{hint}</span></button>

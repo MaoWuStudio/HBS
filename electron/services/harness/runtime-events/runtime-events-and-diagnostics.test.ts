@@ -53,12 +53,12 @@ vi.mock('../../persistence/database/app-database', () => ({
   getMessages: () => [],
 }))
 
-import { createHbsHarnessCoreTurnId } from '../../chat/dispatch/chat-dispatch-transcript-lifecycle'
-import { createHbsHarnessSkillToolResolver } from '../chat/hbs-harness-skill-tools'
+import { createHbsHarnessCoreTurnId } from '../sessions/harness-turn-id'
+import { createHbsHarnessSkillToolResolver } from '../tool-bindings/skill-tools'
 import {
   createHarnessCoreToolCallReferenceScope,
   streamBoundHarnessCoreTurn,
-} from '../chat/provider-manager-harness-model-adapter'
+} from '../model-adapters/harness-model-adapter'
 import { digestCanonicalRuntimeJson } from '../runtime-control/canonical-runtime-json'
 import {
   createRuntimeDurableExecutionStore,

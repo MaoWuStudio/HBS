@@ -141,7 +141,7 @@ import { installInitialWorkbenchPackages } from './services/extensions/bundled-w
 import { reconcileLegacyCatalogStdioExtensions } from './services/extensions/catalog-mcp-install'
 import { getExtensionManager } from './services/extensions/extension-manager-instance'
 import { notifySecretarySitesChanged } from './services/secretary/secretary-runtime'
-import { contextCompactionCommandService } from './services/harness/chat/context-compaction-command-service'
+import { contextCompactionCommandService } from './services/harness/compaction/context-compaction-command-service'
 import { createDirectApiHostToolRuntimeHost } from './services/harness/runtime-control/direct-api-host-tool-runtime-host'
 import {
   initializeRuntimeDurableExecutionControlPlane,

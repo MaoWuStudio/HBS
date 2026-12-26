@@ -8,8 +8,8 @@ import {
   type SessionNavigationOutline,
   type SessionNavigationTurnOutline,
 } from '@shared/chat/sessionNavigationOutline'
-import { readContextCompactionSegmentsInDatabase } from '../harness/chat/context-compaction-session-store'
-import { readHarnessCoreContextCompactionSummary } from '../harness/chat/context-compaction-projection'
+import { readContextCompactionSegmentsInDatabase } from '../harness/compaction/context-compaction-session-store'
+import { readHarnessCoreContextCompactionSummary } from '../harness/compaction/context-compaction-projection'
 import { getSessionHistoryRevisionFromDatabase } from './database/app-database'
 import {
   assertEmptyUnassignedHarnessSessionTranscriptInDatabase,

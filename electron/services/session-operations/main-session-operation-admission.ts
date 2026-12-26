@@ -24,6 +24,7 @@ export type MainSessionOperationAdmission =
 interface ActiveMainSessionOperation {
   owner: MainSessionOperationOwner
   readonly inputMessageId?: string
+  readonly readRetryAt?: () => number | undefined
   token: symbol
 }
 
@@ -62,11 +63,18 @@ export function getActiveMainSessionInputId(sessionId: string) {
   return activeOperations.get(sessionId.trim())?.inputMessageId
 }
 
+/** Only the live dispatch can supply a retry deadline. No provider error text or history. */
+export function getActiveMainSessionRetryAt(sessionId: string) {
+  const operation = activeOperations.get(sessionId.trim())
+  return operation?.owner === 'chat_dispatch' ? operation.readRetryAt?.() : undefined
+}
+
 /** Serializes Main-owned operations that can replace one session's context. */
 export function tryAcquireMainSessionOperation(input: {
   sessionId: string
   owner: MainSessionOperationOwner
   inputMessageId?: string | undefined
+  readRetryAt?: () => number | undefined
 }): MainSessionOperationAdmission {
   const sessionId = input.sessionId.trim()
   if (!sessionId) return { ok: false, activeOwner: null }
@@ -76,6 +84,7 @@ export function tryAcquireMainSessionOperation(input: {
 
   const token = Symbol(input.owner)
   activeOperations.set(sessionId, { owner: input.owner, token,
+    ...(input.readRetryAt && { readRetryAt: input.readRetryAt }),
     ...(input.inputMessageId && { inputMessageId: input.inputMessageId }) })
   notifyOperationChanged(sessionId)
   let released = false

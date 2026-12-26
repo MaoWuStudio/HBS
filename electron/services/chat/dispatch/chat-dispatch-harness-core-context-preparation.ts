@@ -15,8 +15,8 @@ import { createChatContextCompactionTelemetryPublisher } from '../context/chat-c
 import * as chatDispatchSupport from './chat-dispatch-support'
 import type { DispatchChatParams } from './chat-dispatch-support'
 import { resolveBuiltinToolWireAlias } from '@shared/tools/builtinToolWireNames'
-import { projectToolAccessDefinitions } from '../../harness/chat/hbs-harness-programmatic-catalog'
-import { projectMcpServiceCatalog, type MountedMcpServiceSummary } from '../../harness/chat/hbs-harness-mcp-tools'
+import { projectToolAccessDefinitions } from '../../harness/tool-bindings/programmatic-catalog'
+import { projectMcpServiceCatalog, type MountedMcpServiceSummary } from '../../harness/tool-bindings/mcp-tools'
 
 /**
  * Prepares only Host-owned limits and observability for a Core-owned turn.

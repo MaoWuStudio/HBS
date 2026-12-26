@@ -80,7 +80,7 @@ import {
   createHbsHarnessSettingsToolRegistrations,
   createHbsHarnessSettingsToolResolver,
   resolveManagementTools,
-} from '../harness/chat/hbs-harness-settings-tools'
+} from '../harness/tool-bindings/settings-tools'
 import { isInternalChatSession, publishWorkbenchAttention, subscribeWorkbenchAttention } from '../notifications/workbench-notification-events'
 import {
   compactNotificationPreview,

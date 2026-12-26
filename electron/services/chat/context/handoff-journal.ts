@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { HarnessContextCheckpoint } from '@hongbaoshu/harness-core'
 import { handoffStates, type HandoffEntry, type HandoffRequest, type HandoffState } from '@shared/chat/sessionHandoff'
-import { readHarnessCoreContextCompactionSummary } from '../../harness/chat/context-compaction-projection'
+import { readHarnessCoreContextCompactionSummary } from '../../harness/compaction/context-compaction-projection'
 import { getDb } from '../../persistence/database/app-database'
 import { readManualSummaryAttempts } from '../../persistence/agent-usage-ledger'
 import { digestHandoff, type HandoffSource } from './handoff-evidence'

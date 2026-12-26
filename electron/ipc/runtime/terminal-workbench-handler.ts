@@ -9,7 +9,7 @@ import type { TerminalQuoteEvent, TerminalQuoteRequest } from '@shared/terminal/
 import { installExtensionWorkbenchDomain } from '../../services/extensions/extension-workbench-domain'
 import { isWorkbenchDeviceEnabled, subscribeBuiltinModuleChanges } from '../../services/extensions/builtin-module-manager'
 import { loadConfig, loadTerminalDefaultShell, updateConfig } from '../../services/config/config-store'
-import { TerminalShellCatalog } from '../../services/terminal/terminal-shell-catalog'
+import { selectTerminalShell, TerminalShellCatalog } from '../../services/terminal/terminal-shell-catalog'
 import { terminalSourceDirectories } from '../../services/terminal/terminal-source-directories'
 import { assertHostPinnedMainFrame, type HostPinnedAppLocation } from './host-pinned-app-trust'
 import type { TerminalWorkbenchState } from '@shared/terminal/terminalWorkbench'
@@ -37,12 +37,13 @@ export function registerTerminalWorkbenchHandlers(windowGetter: () => BrowserWin
   const shellChoices = async (refresh = false) => {
     const available = await shells.list(refresh)
     const defaultShellId = loadConfig().terminalDefaultShell ?? 'auto'
-    return { shells: available, defaultShellId, resolvedDefaultShellId: defaultShellId === 'auto' ? available[0]?.id : available.find(shell => shell.id === defaultShellId)?.id }
+    return { shells: available, defaultShellId, resolvedDefaultShellId: selectTerminalShell(available, defaultShellId)?.id }
   }
   const terminals = new TerminalWorkbenchService({
     storageRoot,
     isEnabled: () => isWorkbenchDeviceEnabled('terminal'),
     resolveCommandMode: () => 'reuse',
+    preferredShellId: loadTerminalDefaultShell,
     resolveShell: () => shells.resolve(loadTerminalDefaultShell()),
     describeShell: shell => shells.describe(shell),
     publish: (state) => {

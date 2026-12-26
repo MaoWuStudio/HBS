@@ -152,8 +152,8 @@ vi.mock('../../../config/config-store', async (original) => ({
   }),
 }))
 
-vi.mock('../../providers/api-provider-config', async (original) => ({
-  ...await original<typeof import('../../providers/api-provider-config')>(),
+vi.mock('../../../routing/api-provider-config', async (original) => ({
+  ...await original<typeof import('../../../routing/api-provider-config')>(),
   resolveApiProviderConfig: (provider: string, model: string) => (
     provider === fixture.unavailableProvider
       ? null

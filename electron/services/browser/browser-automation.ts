@@ -430,6 +430,11 @@ export class BrowserTabAutomation {
       // The caller can choose 0 (no timeout), matching Playwright's API.
       const timeout = request.timeoutMs ?? (request.action === 'record_clip' ? 0 : 30_000)
       let remainingMs = timeout, budgetStartedAt = Date.now()
+      const pauseDeadline = () => {
+        if (timeout > 0) remainingMs -= Date.now() - budgetStartedAt
+        clearTimeout(timer)
+        if (timeout > 0 && remainingMs <= 0) throw new Error('browser_automation_timeout')
+      }
       const resumeDeadline = () => {
         budgetStartedAt = Date.now()
         if (timeout > 0) {
@@ -530,9 +535,7 @@ export class BrowserTabAutomation {
           const observation = readBrowserActionObservation({ tabId: this.owner.tabId, documentRevision: this.owner.documentRevision(), url: this.owner.publicUrl() ?? '',
             element: approvedTarget.element ? await approvedTarget.element.evaluate(observeBrowserActionElement) : null })
           const interactionIdentity = bridge!.interactionIdentity()
-          if (timeout > 0) remainingMs -= Date.now() - budgetStartedAt
-          clearTimeout(timer)
-          if (timeout > 0 && remainingMs <= 0) throw new Error('browser_automation_timeout')
+          pauseDeadline()
           await Promise.race([authorize(observation, captureCancellation.signal), interrupted])
           captureCancellation.signal.throwIfAborted()
           signal?.throwIfAborted()
@@ -684,7 +687,11 @@ export class BrowserTabAutomation {
             if (approvedTarget.element || locator) await inputTarget().press(request.keys, options)
             else await page.keyboard.press(request.keys)
             break
-          case 'wait':
+          case 'wait': {
+            // The delay or locator already owns this interval. Keep the default
+            // deadline for setup and settlement, and honor explicit total timeouts.
+            const selfTimed = request.timeoutMs === undefined && (request.waitMs ?? 0) > 0
+            if (selfTimed) pauseDeadline()
             if (locator) {
               resolvingTarget = true
               const visible = firstVisibleBrowserLocator(locator)
@@ -696,7 +703,12 @@ export class BrowserTabAutomation {
               resolvingTarget = false
             }
             else await delay(request.waitMs ?? 0, undefined, { signal: captureCancellation.signal })
+            if (selfTimed) {
+              captureCancellation.signal.throwIfAborted()
+              resumeDeadline()
+            }
             break
+          }
           case 'find_text':
             if (!request.text) throw new Error('browser_action_text_required')
             // Query the current visible matches, not the first DOM match (which

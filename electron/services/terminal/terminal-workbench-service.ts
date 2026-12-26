@@ -50,6 +50,7 @@ interface Dependencies extends UserTerminalDependencies {
   publish: (state: TerminalWorkbenchState) => void
   publishOutput?: (update: TerminalOutputUpdate) => void
   resolveShell?: () => Promise<TerminalShell>
+  preferredShellId?: () => string
   describeShell?: (shell: TerminalShell) => Promise<TerminalShell>
   environment?: NodeJS.ProcessEnv
   resolveCommandMode?: () => TerminalCommandMode
@@ -206,7 +207,9 @@ export class TerminalWorkbenchService {
     if (active) return Promise.resolve(this.select(active.state.id))
     const launch = (async () => {
       const cwd = await realpath(input.cwd || os.homedir())
-      const shell = await resolveTerminalCommandShell(input.language) ?? await (this.dependencies.resolveShell ?? resolveDefaultTerminalShell)()
+      const shell = await resolveTerminalCommandShell(input.language, {
+        preferredShellId: this.dependencies.preferredShellId,
+      }) ?? await (this.dependencies.resolveShell ?? resolveDefaultTerminalShell)()
       this.requireEnabled()
       const mode = input.mode ?? this.dependencies.resolveCommandMode?.() ?? 'reuse'
       // An omitted conversation is an unbound internal call. Only a real

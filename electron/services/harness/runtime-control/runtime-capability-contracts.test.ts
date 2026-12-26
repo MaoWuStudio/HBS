@@ -959,7 +959,7 @@ describe('tool action surface contract', () => {
     const text = buildToolActionSurfaceSummary(input).text
     expect(text).toContain('带 `pwsh` 标签的围栏代码块')
     expect(text).toContain('每块只写一条命令')
-    if (process.platform === 'win32') expect(text).toContain('powershell 使用 Windows PowerShell 5.1')
+    if (process.platform === 'win32') expect(text).toContain('powershell 和 ps1 默认使用随包 PowerShell 7')
     else {
       expect(text).toContain('使用 POSIX 路径')
       expect(text).not.toContain('Windows PowerShell 5.1')

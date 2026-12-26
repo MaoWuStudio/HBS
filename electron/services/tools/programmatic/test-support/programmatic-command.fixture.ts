@@ -10,7 +10,7 @@ import { HBS_HARNESS_CORE_SESSION_PROFILE } from '../../../persistence/database/
 import { createHbsHarnessStorage } from '../../../persistence/database/hbs-harness-storage'
 import { getRuntimeEventLedgerStore } from '../../../harness/runtime-events/runtime-event-ledger-store'
 import { getMainSessionRuntimeAuthorityGeneration } from '../../../persistence/session-runtime-authority-lifecycle'
-import { createHbsHarnessProgrammaticToolBinding, createHbsHarnessWorkspaceRuntimeToolBinding } from '../../../harness/chat/hbs-harness-workspace-runtime-tools'
+import { createHbsHarnessProgrammaticToolBinding, createHbsHarnessWorkspaceRuntimeToolBinding } from '../../../harness/tool-bindings/workspace-runtime-tools'
 import { configureProviderNeutralCommandTaskHistoryRoot, shutdownProviderNeutralCommandServices } from '../../runtime-command/provider-neutral-command-executor'
 import { initializeRuntimeCommandControlPlane, shutdownRuntimeCommandControlPlane } from '../../runtime-command/runtime-command-control-plane'
 import { createProductionRuntimeCommandBrokerPathResolver } from '../../runtime-command/runtime-command-broker-client'

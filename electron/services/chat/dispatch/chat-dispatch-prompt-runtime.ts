@@ -8,12 +8,12 @@ import {
 import {
   buildChatDispatchProviderMessageOverlayUserModelContent,
   type ChatDispatchProviderMessageOverlayParts,
-} from '../../harness/chat/chat-dispatch-system-prompt-inventory'
+} from '../../harness/prompts/chat-dispatch-system-prompt-inventory'
 import {
   buildRuntimeContextHydrationSnapshot,
   formatRuntimeContextHydrationBlock,
   type RuntimeContextHydrationInput,
-} from '../../harness/chat/runtime-context-hydration'
+} from '../../harness/context/runtime-context-hydration'
 import { buildRuntimeLongTaskHarnessRuntimeContext } from '../../harness/long-tasks/runtime-long-task-harness-runtime-context'
 import { readRuntimeVerificationPolicy } from '../../harness/long-tasks/runtime-quality-gate-store'
 import { readRuntimeTodoList } from '../../harness/long-tasks/runtime-todo-store'
@@ -25,7 +25,7 @@ type MutableContentMessage = {
   content: string
 }
 
-export { projectChatDispatchPermissionPrompt } from '../../harness/chat/runtime-permission-prompt'
+export { projectChatDispatchPermissionPrompt } from '../../harness/prompts/runtime-permission-prompt'
 
 export function replaceCurrentUserContentInWorkingHistory(
   messages: MutableContentMessage[],

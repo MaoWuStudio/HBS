@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { issueHbsApprovalReviewerFinalOutputSchema } from '../../ai/provider-final-output-schema'
+import { issueHbsApprovalReviewerFinalOutputSchema } from '../protocol/provider-final-output-schema'
 import {
   createHarnessCore,
   HarnessAbortError,

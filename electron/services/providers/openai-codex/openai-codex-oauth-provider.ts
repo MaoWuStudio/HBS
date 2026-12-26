@@ -6,7 +6,7 @@ import type { ProviderOAuthCredentials } from '../auth/provider-oauth'
 import {
   isIssuedApprovalReviewerProviderTransportPolicy,
   type ApprovalReviewerProviderTransportPolicy,
-} from '../../ai/approval-reviewer-provider-transport-policy'
+} from '../protocol/approval-reviewer-provider-transport-policy'
 import { resolveSessionCacheAffinityId } from '../../harness/agents/agent-task-session'
 import { createOpenAICodexHarnessModel } from './openai-codex-harness-model'
 import { createOpenAICodexReviewerHarnessModel } from './openai-codex-reviewer-harness-model'

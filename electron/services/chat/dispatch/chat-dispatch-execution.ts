@@ -1,35 +1,34 @@
 // SPDX-License-Identifier: MPL-2.0
-import { liveCallDisclosure } from '../../harness/chat/live-call-tool'
+import { prepareChatDispatchSessionRoute } from './chat-dispatch-session-route'
+import { createChatDispatchStreamEvents } from './chat-dispatch-stream-events'
+import { liveCallDisclosure } from '../../harness/tool-bindings/live-call-tool'
 import { livePerception } from '../../voice/live-perception-coordinator'
+import { publishLiveWorkChange } from '../../voice/live-background-work'
 import { sessionModelScope } from '../../providers/catalog/agent-model-routes'
 import { resolveHostEffectiveRegexPacks } from '../../config/regex-rules-settings'
 import { SessionRegexRuntime, isRemoteModelEndpoint, regexSceneIds } from '../../harness/regex/session-regex-runtime'
-import { createChatStreamProjection } from './chat-stream-projection'
-import { projectHbsHarnessCoreRequestToolDefinitions } from '../../harness/chat/hbs-harness-core-request-tool-definitions'
+import { projectHbsHarnessCoreRequestToolDefinitions } from '../../harness/prompts/harness-request-tool-definitions'
 import { trackChatRateRoute } from '../../providers/usage/provider-rate-observations'
 import { ADDITIONAL_SESSION_TOOL_NAMES, isSessionToolSelected } from '@shared/tools/toolConfiguration'
 import { resolveBuiltinToolLogicalName, resolveBuiltinToolWireAlias } from '@shared/tools/builtinToolWireNames'
 import { getCanonicalToolRegistryEntry } from '@shared/tools/canonicalToolRegistry'
 import type { RuntimeCapabilityEntry } from '@shared/runtime/runtimeCapability'
-import { isSessionOnlyManagementTool, resolveManagementTools } from '../../harness/chat/hbs-harness-settings-tools'
+import { isSessionOnlyManagementTool, resolveManagementTools } from '../../harness/tool-bindings/settings-tools'
 import { wasRetiredNetworkProxyEnabled } from '@shared/runtime/retiredRuntimeFeatures'
-import { isMainSessionExecutionDirectory, resolveMainSessionExecutionDirectory } from '../../tools/permissions/session-execution-directory'
 /** Provider dispatch execution after per-session admission has been granted. */
 
 import type { AssetInventoryEntry, SkillAsset } from '@shared/assets/assetContracts'
 import { parseChatSkillCommand } from '@shared/assets/chatSkillCommand'
 import { AGENT_TASK_TOOL_NAMES } from '@shared/agents/agentTaskTools'
-import { ASYNC_ORCHESTRATION_V2_TOOL_NAMES } from '../../harness/chat/hbs-harness-async-tools-v2'
+import { ASYNC_ORCHESTRATION_V2_TOOL_NAMES } from '../../harness/tool-bindings/async-task-tools'
 import { CREATE_CHAT_GOAL_TOOL_NAME, GET_CHAT_GOAL_TOOL_NAME, UPDATE_CHAT_GOAL_TOOL_NAME } from '@shared/chat/chatGoalTools'
 import { STAGE_WORKFLOW_TOOL_NAMES } from '@shared/workflows/stageWorkflows'
 import { isExternalAgentBackend, resolveExecutionRoute } from '@shared/providers/executionRoute'
-import type { ProviderTurnOutcome } from '@shared/providers/providerActivity'
 import { resolveOfficialOpenAIEndpoint, resolveProviderRouteBaseUrl } from '@shared/providers/providerDefaults'
 import { astraTurnMetadata, readAstraTurnRecovery } from '../../persistence/database/astra-turn-recovery'
 import { filterCompiledTools, resolveChatTurnCapabilities } from './chat-turn-capabilities'
 import { resolveChatSearchPlan } from '../providers/chat-search-plan'
 import { createRuntimeLifecycleBeforeToolCallDecision, projectRuntimeLifecycleBeforeToolCallTrace, } from '@shared/runtime/lifecycle/runtimeLifecycleSpine'
-import { createProviderErrorRecoveryPolicy } from '@shared/runtime/recoveryPolicy'
 import { createBuiltinCapability } from '@shared/runtime/runtimeCapabilityRegistry'
 import type { ToolExecutionContext } from '@shared/tools/toolExecutionContext'
 import { normalizeToolSurfaceEntryContext, resolveToolSurfaceScenarioActivation } from '@shared/tools/toolSurfaceScenarioActivation'
@@ -40,7 +39,6 @@ import { createWorkbenchYieldPoint } from '../../session-operations/yield-to-wor
 import { getCapabilityBroker } from '../../ai/capability-broker'
 import { buildDirectApiToolLoopGuidance, NATIVE_RUNTIME_TOOL_NAMES_FOR_PROMPT, projectDirectApiProviderToolNamesForPrompt, } from '../../ai/direct-api-host-tool-guidance'
 import { isDirectApiHostContextBoundRuntimeCapabilityName } from '../../ai/direct-api-host-tools/runtime-capability-exposure'
-import { issueExternalAgentMainWorkspaceBinding } from '../../ai/external-agent-workspace-binding'
 import { ProviderManager } from '../../ai/provider-manager'
 import { bindChatParamsToExecutionRoute } from '../../ai/routed-chat-params'
 import type { ProviderSessionState } from '../../ai/types'
@@ -48,36 +46,38 @@ import { loadConfig } from '../../config/config-store'
 import { resolveEndpointScopedContextWindowOverrides } from '../../config/endpoint-scoped-context-window-overrides'
 import { refreshSessionRuntimeAssetInventory, resolveSessionRuntimeAssemblyForDispatch } from '../../harness/agents/agent-runtime-assembly'
 import { isAuthorizedDelegatedAgentMessageMetadata, resolveAgentTaskWork } from '../../harness/agents/agent-task-authority'
+import { createAgentReportContext } from '../../harness/agents/agent-task-reports'
 import { currentAgentTaskService } from '../../harness/agents/agent-task-service'
 import { resolveSessionCacheAffinityId } from '../../harness/agents/agent-task-session'
 import { compileExplicitChatSkill } from '../../harness/agents/chat-explicit-skill'
 import { projectSessionSkills } from '../../assets/skill-discovery'
 import { currentStageWorkflowService } from '../../harness/agents/stage-workflow-service'
-import { buildChatDispatchProviderMessageOverlayUserModelContent, isChatDispatchSystemPromptMirrorCompleteForSystemPrompt, projectForkSystemPromptParts, type ChatDispatchProviderMessageOverlayParts } from '../../harness/chat/chat-dispatch-system-prompt-inventory'
+import { buildChatDispatchProviderMessageOverlayUserModelContent, isChatDispatchSystemPromptMirrorCompleteForSystemPrompt, projectForkSystemPromptParts, type ChatDispatchProviderMessageOverlayParts } from '../../harness/prompts/chat-dispatch-system-prompt-inventory'
 import { resolveModelTuning } from '@shared/prompts/modelTuning'
 import { resolveTextTokenFamily } from '@shared/runtime/context/providerTextTokenEstimate'
-import { retainPromptReadback } from '../../harness/chat/prompt-readback'
-import { projectExternalPromptSegments } from '../../harness/chat/effective-prompt-segments'
-import { resolveEffectiveAgentRuntimePrompt, shouldDeclareSkillsListDirectly } from '../../harness/chat/agent-runtime-prompt'
-import { currentChatGoalController } from '../../harness/chat/chat-goal-controller'
-import { hydrateSessionExecutionRoute } from '../../harness/chat/chat-route-and-provider-state'
-import { currentChatTurnControlService } from '../../harness/chat/chat-turn-control-service'
-import { resolveEffectiveToolSurfaceLifecycleDecision } from '../../harness/chat/chat-turn-intent-routing'
-import { createHarnessCoreProviderTurnSettlementProjectionController } from '../../harness/chat/harness-core-provider-turn-settlement-projection'
-import { selectDirectMcp, hasRequestedMcp } from '../../harness/chat/composer-mcp-request'
-import { admittedMcpDisplayByWireName, sessionAllowsMcpTool, resolveDiscoveredHbsMcpToolSelection } from '../../harness/chat/hbs-harness-mcp-tools'
-import { projectHbsHarnessReasoningOptions } from '../../harness/chat/hbs-harness-reasoning'
+import { retainPromptReadback } from '../../harness/prompts/prompt-readback'
+import { projectExternalPromptSegments } from '../../harness/prompts/effective-prompt-segments'
+import { resolveEffectiveAgentRuntimePrompt, shouldDeclareSkillsListDirectly } from '../../harness/prompts/agent-runtime-prompt'
+import { currentChatGoalController } from '../../harness/sessions/chat-goal-controller'
+import { hydrateSessionExecutionRoute } from '../../harness/model-adapters/chat-route-and-provider-state'
+import { currentChatTurnControlService } from '../../harness/sessions/chat-turn-control-service'
+import { resolveEffectiveToolSurfaceLifecycleDecision } from '../../harness/sessions/chat-turn-intent-routing'
+import { createHarnessCoreProviderTurnSettlementProjectionController } from '../../harness/model-adapters/harness-core-provider-turn-settlement-projection'
+import { selectDirectMcp, hasRequestedMcp } from '../../harness/mcp/composer-mcp-request'
+import { admittedMcpDisplayByWireName, sessionAllowsMcpTool, resolveDiscoveredHbsMcpToolSelection } from '../../harness/tool-bindings/mcp-tools'
+import { projectHbsHarnessReasoningOptions } from '../../harness/model-adapters/harness-reasoning'
 import { openAIChatFunctionToolIssue } from '@shared/providers/capabilities/openai'
 import { isOfficialGoogleGenerateContentBaseUrl } from '@shared/providers/providerDefaults'
+import { bindMediaReader } from '../../workspace/media/media-review'
 import { disabledMediaReadRoutes, resolveMediaReadRoute } from '@shared/tools/mediaRead'
 import { isAstra63 } from '@shared/providers/openaiAstra'
 import { isOfficialOpenAIAPIRoute } from '../../providers/openai-responses/model-policy'
 import { resolveCompatibleModelPolicy } from '@shared/providers/capabilities/resolve'
 import { bindMainChatSpeedTier, resolveOrchestratorChatSpeedTier } from '../providers/main-chat-speed-tier'
-import { hasHbsSessionFileAttachments } from '../../harness/chat/hbs-harness-session-attachment-tools'
-import { buildOrchestratorRules, createOrchestratorContextLifecycle } from '../../harness/chat/hbs-harness-orchestrator-context'
-import { ORCHESTRATOR_READ_ONLY_BLOCKED_SESSION_TOOLS, ORCHESTRATOR_READ_ONLY_FILE_TOOLS, readTurnOrchestratorStateFromDatabase, resolveConfiguredOrchestratorTurn } from '../../harness/chat/hbs-harness-orchestrator-tools'
-import { snapshotHbsToolPrefixDisclosure } from '../../harness/chat/hbs-harness-core-tool-prefix'
+import { hasHbsSessionFileAttachments } from '../../harness/tool-bindings/session-attachment-tools'
+import { buildOrchestratorRules, createOrchestratorContextLifecycle } from '../../harness/tool-bindings/orchestrator-context'
+import { ORCHESTRATOR_READ_ONLY_BLOCKED_SESSION_TOOLS, ORCHESTRATOR_READ_ONLY_FILE_TOOLS } from '../../harness/tool-bindings/orchestrator-tools'
+import { snapshotHbsToolPrefixDisclosure } from '../../harness/prompts/harness-tool-prefix'
 import { runtimeToolNames } from '@shared/gen-ui/runtimePreview'
 import { PUBLISH_UI_TOOL_NAME } from '@shared/chat/chatUiArtifactDelivery'
 import { buildGenUiPolicyGuidance } from '../../gen-ui/gen-ui-state-store'
@@ -85,23 +85,21 @@ import { hasExtensionAgentProfile } from '@shared/extensions/extensionAgentSessi
 import { sceneAllowsBuiltin } from '@shared/workspace/workspaceCollections'
 import { extensionAgentTurnState, extensionAgentTurnContext } from '../../extensions/extension-agent-runtime'
 import { hasSecretaryProfile } from '@shared/secretary/secretarySession'
-import { createHbsScheduleTools } from '../../harness/chat/hbs-harness-schedule-tools'
-import { isProgrammaticToolCandidate, secretaryDeferredTools, toolPolicyAllows } from '../../harness/chat/hbs-harness-programmatic-catalog'
-import { discoverTurnTools, type TurnDiscovery } from '../../harness/chat/tool-discovery'
+import { createHbsScheduleTools } from '../../harness/tool-bindings/schedule-tools'
+import { isProgrammaticToolCandidate, secretaryDeferredTools, toolPolicyAllows } from '../../harness/tool-bindings/programmatic-catalog'
+import { discoverTurnTools, type TurnDiscovery } from '../../harness/tool-bindings/tool-discovery'
 import { getActiveMarketplaceCatalogEntries } from '../../extensions/marketplace-catalog-service'
 import { listDiscoverableCapabilities } from '../../extensions/public-capabilities'
 import { discoverySurface, readDiscoveryPreferences } from '@shared/extensions/pluginDiscovery'
 import { readSessionExtensionAssistantApp } from '@shared/extensions/extensionAssistantApp'
 import { secretaryCatalogEnabled, secretaryModelToolName } from '../../secretary/secretary-tool-disclosure'
 import { SKILL_TOOL_NAMES } from '@shared/assets/skillToolContract'
-import { createHarnessCoreAwareProviderStreamFactory } from '../../harness/chat/provider-manager-harness-core-dispatch'
-import { createRuntimeContinuationDecision, type RuntimeContinuationDecision } from '../../harness/chat/runtime-continuation-decision'
-import { isAutoSessionTitleGenerationEnabled, scheduleAutoSessionTitleGeneration } from '../../harness/chat/session-title-generator'
+import { createHarnessCoreAwareProviderStreamFactory } from '../../harness/model-adapters/harness-model-dispatch'
+import { isAutoSessionTitleGenerationEnabled, scheduleAutoSessionTitleGeneration } from '../../harness/sessions/session-title-generator'
 import { buildChatToolActionSurfacePrompt } from '../../harness/contracts/tool-action-surface-contract'
 import { resolveTerminalModelShellLanguage } from '../../terminal/terminal-model-context'
 import { getDb, getMessagesByIds, getSessionMetadata } from '../../persistence/database/app-database'
-import { chatUsageContext } from './chat-usage-context'
-import { annotateUsage } from '../../persistence/agent-usage-ledger'
+import { chatUsageContext } from '../../harness/sessions/chat-usage-context'
 import { readHbsHarnessCorePresentation } from '../../persistence/database/hbs-harness-core-presentation'
 import { isHbsHarnessCoreSessionProfile } from '../../persistence/database/hbs-harness-core-session-profile'
 import { readCoreNotificationTurnsInDatabase, readPriorCoreHydrationTexts } from '../../persistence/database/hbs-harness-storage'
@@ -118,7 +116,7 @@ import {
   readMainHbsSessionEnvironmentAttachments,
   waitForMainHbsSessionEnvironmentSelection,
 } from '../../tools/permissions/environment-attachment-store'
-import { revalidateMainHbsWorkspaceBinding, type HbsMainWorkspaceBinding, } from '../../tools/permissions/main-workspace-binding'
+import type { HbsMainWorkspaceBinding } from '../../tools/permissions/main-workspace-binding'
 import { resolveSessionPermissionProfileSelection } from '../../tools/permissions/session-permission-profile-state'
 import { type HbsSessionSecurityInstanceSnapshot } from '../../tools/permissions/session-security-instance'
 import type { HbsTrustedPermissionProfileCatalogSnapshot } from '../../tools/permissions/trusted-permission-profile-catalog'
@@ -140,10 +138,10 @@ import {
   resolveMainChatEnvironmentSelection,
 } from '../permissions/chat-turn-permission-state'
 import { resolveDurableReviewerAuthority } from '../permissions/durable-reviewer-authority'
-import { createChatWorkspaceAssetAuthorityIssuer, issueChatHostWorkspaceExecutionContext } from './chat-workspace-execution-context'
-import { resolveApiProviderConfig, resolveApprovalReviewerProvider } from '../providers/api-provider-config'
+import { issueChatHostWorkspaceExecutionContext } from './chat-workspace-execution-context'
+import { resolveApiProviderConfig, resolveApprovalReviewerProvider } from '../../routing/api-provider-config'
 import { resolveDirectModelProtocol } from '@shared/providers/directModelProtocol'
-import { withSessionPromptCache } from '../providers/session-prompt-cache'
+import { withSessionPromptCache } from '../../routing/session-prompt-cache'
 import { resolvePermissionApprovalSettings } from '../../config/permission-approval-settings'
 import { DEFAULT_PERMISSION_APPROVAL_SETTINGS, type PermissionApprovalSettings } from '@shared/permissions/permissionApprovalSettings'
 import { normalizeLocale, translate } from '@shared/i18n/core'
@@ -152,11 +150,9 @@ import {
 } from '../../tools/permissions/session-workspace-root-selection'
 import {
   bindAdmittedChatTurnCanonicalRoute,
-  markAdmittedChatTurnStreamStarted,
   mergeAdmittedChatTurnMetadata,
   readAdmittedChatTurnMetadata,
   resetAdmittedChatTurnSegment,
-  setAdmittedChatTurnFinishReason,
   type AdmittedChatTurnProjection,
 } from './chat-active-turn-projection'
 import {
@@ -182,7 +178,8 @@ import {
   settleAdmittedChatDispatchStreamOutcome,
 } from './chat-dispatch-terminal-settlement'
 import { acquireChatDispatchRuntimeTaskNotificationContext, prepareChatDispatchRuntimeTaskNotification } from './chat-dispatch-runtime-task-notification'
-import { createHbsHarnessCoreTurnId, type AdmittedChatTranscriptLifecycle } from './chat-dispatch-transcript-lifecycle'
+import { createHbsHarnessCoreTurnId } from '../../harness/sessions/harness-turn-id'
+import type { AdmittedChatTranscriptLifecycle } from './chat-dispatch-transcript-lifecycle'
 import {
   ChatSessionCoreRouteUnsupportedError,
   createAdmittedChatTranscriptWriterSelection,
@@ -225,18 +222,14 @@ export interface AdmittedChatDispatcherDependencies {
 
 export function createAdmittedChatDispatcher(dependencies: AdmittedChatDispatcherDependencies) {
   const {
-    attachProviderContextAccountingMetadata,
-    attachProviderStatsRequestIdentity,
     awaitAbortableChatDispatchStep,
     bindMainOwnedReasoningRuntime,
-    buildChatDispatchCacheAttributionMetadata,
     cancelledChatDispatchResult,
     createAssistantMessageIdForDispatch,
     emitMessageMetadataChunk,
     filterAllowedToolsByRuntimeContextPolicy,
     filterCapabilityEntriesByRuntimeContextPolicy,
     isChatRuntimeContextSourceActive,
-    isUserCancelledChunk,
     markChatDispatchTerminalProjection,
     rejectedRuntimeTaskNotificationClaimResult,
     rememberSessionExecutionRoute,
@@ -258,12 +251,13 @@ async function dispatchAdmittedChatToSession(
 ) {
   const goalController = currentChatGoalController()
   let goalWork = params.goalWork
-  let directGoalSource = !params.agentTaskWork && !params.interruptedContinuation && !params.goalContinuation && !params.runtimeTaskContinuation && !params.inboxContinuation && !params.orchestratorContinuation ? params.userMessageId : undefined
+  let directGoalSource = !params.scheduledDelivery && !params.agentTaskWork && !params.interruptedContinuation && !params.goalContinuation && !params.runtimeTaskContinuation && !params.inboxContinuation && !params.orchestratorContinuation ? params.userMessageId : undefined
   const agentTasks = currentAgentTaskService()
   if (params.agentTaskWork) resolveAgentTaskWork(params.agentTaskWork, params.sessionId)
   const inheritedToolNames = params.agentTaskWork ? params.allowedTools : undefined
   const inheritedMcpServerIds = params.agentTaskWork ? resolveAgentTaskWork(params.agentTaskWork, params.sessionId).mcpServerIds : undefined
-  let agentTaskSourceUserId = params.goalContinuation?.approvalSourceMessageId
+  const scheduledGoalSource = params.scheduledDelivery && goalWork ? goalController?.approvalSource(goalWork)?.id : undefined
+  let agentTaskSourceUserId = scheduledGoalSource ?? params.goalContinuation?.approvalSourceMessageId
     ?? params.orchestratorContinuation?.approvalSourceMessageId
     ?? params.userMessageId
   const agentInteractions = new Map<'approval' | 'question', number>()
@@ -329,64 +323,11 @@ async function dispatchAdmittedChatToSession(
   if (extensionAgent && params.backendType !== 'native_agent') return rejectUnsupportedCoreRoute('Plugin agent sessions require a native model route.')
   if (secretary && isExternalAgentBackend(params.backendType)) return rejectUnsupportedCoreRoute('秘书会话需要由宿主执行工具隔离，请选择原生 API 模型。')
   const appConfig = loadConfig()
-  const orchestratorContinuationSourceTurnId = params.runtimeTaskContinuation?.fromTurnId
-    ?? params.inboxContinuation?.fromTurnId
-    ?? params.goalContinuation?.fromTurnId
-    ?? params.interruptedContinuation?.fromTurnId
-  const inheritedOrchestratorTurnState = !params.orchestratorContinuation && orchestratorContinuationSourceTurnId
-    ? readTurnOrchestratorStateFromDatabase(getDb(), params.sessionId, orchestratorContinuationSourceTurnId)
-    : undefined
-  const orchestratorTurnConfig = !isolated && params.backendType === 'native_agent'
-    ? resolveConfiguredOrchestratorTurn(appConfig, {
-        sessionMetadata,
-        fallbackProvider: params.apiProvider,
-        fallbackModel: params.model,
-        fallbackThinkingTier: params.thinkingTier,
-        fallbackSpeedTier: params.speedTier,
-        ...(params.orchestratorContinuation ? { orchestratorContinuation: params.orchestratorContinuation } : {}),
-        ...(inheritedOrchestratorTurnState ? { inheritedTurnState: inheritedOrchestratorTurnState } : {}),
-        isDelegatedAgentTask: Boolean(params.agentTaskWork),
-        isManualCompaction: false,
-      })
-    : null
-  if (orchestratorTurnConfig) {
-    const switchedModel = orchestratorTurnConfig.provider !== params.apiProvider
-      || orchestratorTurnConfig.model !== params.model
-    params = {
-      ...params,
-      ...(orchestratorTurnConfig.provider ? { apiProvider: orchestratorTurnConfig.provider } : {}),
-      ...(orchestratorTurnConfig.model ? { model: orchestratorTurnConfig.model } : {}),
-      ...(switchedModel
-        ? {
-            modelLabel: orchestratorTurnConfig.model,
-            providerLabel: orchestratorTurnConfig.provider
-              ? (appConfig.providers[orchestratorTurnConfig.provider]?.displayName ?? orchestratorTurnConfig.provider)
-              : undefined,
-          }
-        : {}),
-      ...(orchestratorTurnConfig.thinkingTier ? { thinkingTier: orchestratorTurnConfig.thinkingTier } : {}),
-    }
-  }
-  const orchestratorReadOnlyPlanning = orchestratorTurnConfig?.readOnlyEnforced === true
-  const hostWorkspaceBinding = admittedPermissionWorkspaceBinding ?? (secretary ? resolveMainSessionExecutionDirectory(params.sessionId) : undefined)
-  const hostWorkspaceBindingIsIssuedForSession = revalidateMainHbsWorkspaceBinding(hostWorkspaceBinding)
-    && hostWorkspaceBinding.sessionId === params.sessionId
-  const externalAgentWorkspaceBinding = hostWorkspaceBindingIsIssuedForSession
-    ? issueExternalAgentMainWorkspaceBinding(hostWorkspaceBinding)
-    : undefined
-  const hostBoundWorkspacePath = externalAgentWorkspaceBinding?.canonicalPath
-  const projectWorkspacePath = isMainSessionExecutionDirectory(hostWorkspaceBinding) ? undefined : hostBoundWorkspacePath
-  // A renderer cwd is neither a process working directory nor persistence
-  // authority. From this point onward every local consumer sees only the
-  // canonical Host-bound workspace, or no cwd at all.
-  params = {
-    ...params,
-    cwd: undefined,
-  }
-  const externalAgentWorkspacePath = isExternalAgentBackend(params.backendType)
-    ? hostBoundWorkspacePath
-    : undefined
-  if (isExternalAgentBackend(params.backendType) && !externalAgentWorkspacePath) {
+  const sessionRoute = prepareChatDispatchSessionRoute({
+    params, appConfig, sessionMetadata, isolated, secretary, admittedPermissionWorkspaceBinding,
+  })
+  params = sessionRoute.params
+  if (sessionRoute.status === 'workspace_required') {
     return emitChatDispatchAdmissionError(
       params,
       params.sessionId,
@@ -395,17 +336,12 @@ async function dispatchAdmittedChatToSession(
       admittedTurnProjection?.assistantMessageId,
     )
   }
-  if (externalAgentWorkspacePath) {
-    params = { ...params, cwd: externalAgentWorkspacePath }
-  }
-  const workspaceAssetAuthorityIssuer = hostWorkspaceBinding
-    ? createChatWorkspaceAssetAuthorityIssuer({ binding: hostWorkspaceBinding, sessionId: params.sessionId })
-    : undefined
-  const promptRoute = {
-    backendType: params.backendType ?? null, apiProvider: params.apiProvider ?? null,
-    model: params.model || (params.backendType === 'native_agent'
-      ? resolveApiProviderConfig(params.apiProvider, undefined, appConfig)?.model : undefined),
-  }
+  const {
+    orchestratorTurnConfig, orchestratorReadOnlyPlanning, orchestratorContinuationSourceTurnId,
+    hostWorkspaceBinding, hostWorkspaceBindingIsIssuedForSession, hostBoundWorkspacePath,
+    externalAgentWorkspaceBinding, externalAgentWorkspacePath,
+    projectWorkspacePath, workspaceAssetAuthorityIssuer, promptRoute,
+  } = sessionRoute
   let runtimeAssembly = await awaitAbortableChatDispatchStep(resolveSessionRuntimeAssemblyForDispatch(params.sessionId, {
     inheritedToolNames,
     inheritedMcpServerIds,
@@ -647,6 +583,9 @@ async function dispatchAdmittedChatToSession(
     },
   )
   let reachableCoreTurns: Set<string> | null | undefined
+  const goalSources = params.goalContinuation?.fromTurnId && !params.goalContinuation.allowInterrupted
+    && goalWork && !params.samplingRetry && runtimeAssembly?.envelopeMode !== 'bare'
+    ? goalController?.continuationSources(goalWork) : undefined
   const preparedRuntimeTaskNotification = prepareChatDispatchRuntimeTaskNotification({
     sessionId: params.sessionId,
     ...(hostBoundWorkspacePath ? { workspacePath: hostBoundWorkspacePath } : {}),
@@ -654,6 +593,7 @@ async function dispatchAdmittedChatToSession(
       ? { runtimeTaskNotificationClaim: params.runtimeTaskNotificationClaim }
       : {}),
     hasCanonicalUserTurn: canPersistCurrentUserModelContent,
+    ...(goalSources && { goalSources, runtimeAuthorityGeneration }),
     continuation: Boolean(params.continuation),
     coreRequired: harnessCoreMigrationScope === 'core_required',
     ...(params.runtimeTaskContinuation ? { runtimeTaskContinuation: params.runtimeTaskContinuation, runtimeAuthorityGeneration } : {}),
@@ -776,9 +716,8 @@ async function dispatchAdmittedChatToSession(
     return emitChatDispatchAdmissionError(params, params.sessionId, 'chat_dispatch_invalid_request',
       '此助手已停用 OpenAI 音视频读取。请在「工具 → 读取音视频 → 渠道与模型」中启用后再复核。', admittedTurnProjection?.assistantMessageId)
   }
-  const providerMediaReadRoute = configuredMediaRoute && !disabledMediaRoutes.includes(configuredMediaRoute)
-    && executionRoute.kind === 'direct_model' && !orchestratorTurnConfig && !params.astra?.media
-    ? configuredMediaRoute : undefined
+  const providerMediaReadRoute = executionRoute.kind === 'direct_model' && !orchestratorTurnConfig && !params.astra?.media
+    ? bindMediaReader(appConfig, configuredMediaRoute, disabledMediaRoutes) : undefined
   const structuredToolsRequestIntent = resolveStructuredToolsRequestIntent({
     content: params.rawUserContent ?? params.content,
   })
@@ -828,7 +767,7 @@ async function dispatchAdmittedChatToSession(
     && runtimeAssembly?.toolPreferences?.media_read !== false
     && supportedCapabilities.some(entry => entry.kind === 'builtin.tool' && entry.name === 'media_read')
     && (effectiveAllowedToolsSource !== 'explicit-caller' || effectiveAllowedTools.includes('media_read')))
-  const extractKeyframesSelected = Boolean((providerImageMediaTypes?.length ?? 0) > 0 && toolsSourceEnabled
+  const extractKeyframesSelected = Boolean(providerImageMediaTypes?.some(type => type === 'image/jpeg' || type === 'image/png') && toolsSourceEnabled
     && runtimeAssembly?.toolPreferences?.extract_keyframes !== false
     && supportedCapabilities.some(entry => entry.kind === 'builtin.tool' && entry.name === 'extract_keyframes')
     && (effectiveAllowedToolsSource !== 'explicit-caller' || effectiveAllowedTools.includes('extract_keyframes')))
@@ -892,7 +831,7 @@ async function dispatchAdmittedChatToSession(
       ...(admittedTurnProjection?.assistantMessageId ? { messageId: admittedTurnProjection.assistantMessageId } : {}) })
     return { ok: false as const, errorCode, errorMessage: message, assistantResponseText: '' }
   }
-  const continuationApprovalSourceId = params.goalContinuation?.approvalSourceMessageId
+  const continuationApprovalSourceId = scheduledGoalSource ?? params.goalContinuation?.approvalSourceMessageId
     ?? params.orchestratorContinuation?.approvalSourceMessageId
   const continuationApprovalUser = continuationApprovalSourceId
     ? getMessagesByIds(params.sessionId, [continuationApprovalSourceId])[0] : undefined
@@ -1401,8 +1340,12 @@ async function dispatchAdmittedChatToSession(
   const liveAllowed = toolsSourceEnabled && !extensionAgent && !params.agentTaskWork && !cliBackend && !orchestratorReadOnlyPlanning
     && effectiveAllowedToolsSource !== 'explicit-caller'
   const live = liveAllowed ? liveCallDisclosure(params.sessionId) : {}
+  // Keep the declaration stable on automatic Goal continuation. The invitation
+  // handler still requires a fresh, foreground user turn before sending.
+  const continuedGoal = Boolean(params.goalContinuation?.fromTurnId && !params.goalContinuation.allowInterrupted
+    && win && params.emitResponses !== false && goalWork && !params.samplingRetry)
   const allowCallInvite = Boolean(liveAllowed && !live.liveCallId && !isolated && !params.scheduledDelivery
-    && canPersistCurrentUserModelContent && selectedTool('request_voice_call')
+    && (canPersistCurrentUserModelContent || continuedGoal) && selectedTool('request_voice_call')
     && sessionModelScope(appConfig, sessionMetadata ?? {}).preference('live').mode !== 'off')
   const baseDisclosure = {
     ...live,
@@ -1724,9 +1667,6 @@ async function dispatchAdmittedChatToSession(
   // Prepare only Host-owned limits and observability. Harness Core is
   // the sole owner of history replacement, compaction, and context checkpoints.
   const response = { text: '', toolCallObserved: false }
-  let completed = false
-  let turnOutcome: ProviderTurnOutcome | undefined
-  let retryCheckpointId: string | undefined
   let terminalResponseEmitted = false
   const terminalFailure = <T extends object>(result: T) => {
     turnAuthority.sealed = false
@@ -1786,7 +1726,6 @@ async function dispatchAdmittedChatToSession(
   if (!orchestratorTurnConfig) {
     rememberSessionExecutionRoute(params)
   }
-  let latestContinuationDecision: RuntimeContinuationDecision | undefined
   let responseProjectionCoalescer: ChatResponseProjectionCoalescer | undefined
   const cancelRuntimeTurn = () => {
     responseProjectionCoalescer?.dispose(true)
@@ -1831,7 +1770,6 @@ async function dispatchAdmittedChatToSession(
       onMetadata: (meta) => mergeAdmittedChatTurnMetadata(admittedTurnProjection, meta),
     })
     responseProjectionCoalescer = providerProjections.responseProjectionCoalescer
-    const { providerThinkingProjectionDiagnostic } = providerProjections
     const regex = new SessionRegexRuntime(params.sessionId, {
       workspacePath: hostBoundWorkspacePath, modelId: params.model, backendType: executionRoute.backendType,
       apiProvider: apiProviderConfig?.provider, sceneIds: regexSceneIds(runtimeAssembly?.scene, secretary),
@@ -1840,8 +1778,11 @@ async function dispatchAdmittedChatToSession(
     const personalMemory = !isolated && !params.agentTaskWork && !params.scheduledDelivery && !runtimeAssembly?.scene
       && !sessionMetadata?.sessionProfile && !sessionMetadata?.parentSessionId && !sameDirectoryFork
       ? conversationMemory(getDb()) : undefined
+    const reports = agentTasks && harnessCoreTurnId && executionRoute.kind === 'direct_model'
+      && runtimeAssembly?.envelopeMode !== 'bare' && coordinationNames.includes('send_agent_message')
+      ? createAgentReportContext(agentTasks, params.sessionId, harnessCoreTurnId, asyncToolSurfaceVersion === 'v2') : undefined
     const durableHarnessCoreTurn = createAdmittedChatHarnessCoreDurableTurn({
-      regex, personalMemory,
+      regex, personalMemory, ...(reports && { collectReports: reports.collect }),
       ...(pluginTurn && { prepareActivity:pluginTurn.prepareActivity }),
       ...(secretary && { prepareActivity: prepareSecretaryActivity({
         sessionId: params.sessionId, background: !activityManaged, provider: apiProviderConfig?.provider ?? params.apiProvider ?? '',
@@ -2137,6 +2078,7 @@ async function dispatchAdmittedChatToSession(
         providerAttemptAttribution.beginCoreAnswerAttempt(answerAttribution.attribution)
       },
       onAnswerSampleObserved: (observation) => {
+        if (observation?.sampledTurnId === harnessCoreTurnId) reports?.accepted()
         const snapshot = chatDispatchSystemPromptEnvelope.mirrorSnapshot
         const complete = observation && isChatDispatchSystemPromptMirrorCompleteForSystemPrompt({ systemPrompt: observation.systemPrompt ?? '', snapshot })
         const broker = getCapabilityBroker()
@@ -2182,154 +2124,43 @@ async function dispatchAdmittedChatToSession(
       })
     }
     const yieldPoint = createWorkbenchYieldPoint()
-    const projectProgress = createChatStreamProjection({
+    const streamEvents = createChatDispatchStreamEvents({
       win, params, responseRoutingMeta, controllers: providerProjections, admittedTurnProjection,
       capabilityEntries, promptSnapshot: runtimeAssembly?.promptAssemblySnapshot, extensionAgent, response,
       secretaryMessageId: secretary && !sessionMetadata?.secretaryBackground ? assistantMessageId : undefined,
+      providerTurnSettlementProjection, emitProviderStreamStart, providerAttemptAttribution,
+      contextCompactionTelemetry, usageContext, mainContextWindowCapability, pluginTurn,
+      mirrorSnapshot: chatDispatchSystemPromptEnvelope.mirrorSnapshot,
       appendEvidence(text) {
         if (approvalReviewEvidenceBinding) appendHbsApprovalReviewMainAssistantEvidence(approvalReviewEvidenceBinding, text)
       },
+      sealEvidence() {
+        if (approvalReviewEvidenceBinding) {
+          turnAuthority.sealed = sealHbsApprovalReviewMainEvidence(approvalReviewEvidenceBinding)
+        }
+      },
+      onTerminalResponseEmitted: () => { terminalResponseEmitted = true },
     })
     for await (const chunk of createProviderStream()) {
-      providerTurnSettlementProjection.observe(chunk)
-      markAdmittedChatTurnStreamStarted(admittedTurnProjection)
-      emitProviderStreamStart()
-      if (providerAttemptAttribution.canFlushCoreAttempt()) {
-        providerAttemptAttribution.flush()
-      }
-      if (chunk.type !== 'tool_call_delta') responseProjectionCoalescer?.flushToolArguments()
-      switch (chunk.type) {
-        case 'metadata': {
-          if (chatDispatchSupport.shouldFlushProjectionBeforeMetadata(chunk.meta)) {
-            responseProjectionCoalescer?.flush()
-          }
-          contextCompactionTelemetry.observeProviderMetadata(chunk.meta)
-          const attributed = buildChatDispatchCacheAttributionMetadata(
-            chunk.meta,
-            chatDispatchSystemPromptEnvelope.mirrorSnapshot,
-            providerAttemptAttribution.providerPayloadFirstDiff(),
-            providerAttemptAttribution.providerWireCacheEvidence(chunk.meta.providerUsage),
-          )
-          if (usageContext) {
-            try { annotateUsage(usageContext.database, usageContext.runId, attributed) }
-            catch { /* Local diagnostics must not interrupt the response. */ }
-          }
-          mergeAdmittedChatTurnMetadata(admittedTurnProjection, emitMessageMetadataChunk(win, {
-            sessionId: params.sessionId,
-            meta: attachProviderContextAccountingMetadata(
-              attachProviderStatsRequestIdentity(
-                attributed,
-                params,
-              ),
-              params,
-              mainContextWindowCapability,
-              response.toolCallObserved ? 'unbounded_tool_loop' : 'whole_message',
-            ),
-            responseRoutingMeta,
-            emitResponses: params.emitResponses !== false,
-          }))
-          break
-        }
-
-        case 'done':
-          completed = true
-          turnOutcome = chunk.outcome
-          retryCheckpointId = chunk.retryCheckpointId
-          if (pluginTurn) pluginTurn.finishReason = chunk.finishReason
-          setAdmittedChatTurnFinishReason(admittedTurnProjection, chunk.finishReason)
-          if (approvalReviewEvidenceBinding) {
-            turnAuthority.sealed = sealHbsApprovalReviewMainEvidence(approvalReviewEvidenceBinding)
-          }
-          responseProjectionCoalescer?.dispose(true)
-          providerThinkingProjectionDiagnostic.emit()
-          if (win && params.emitResponses !== false) {
-            emitRendererChatResponse(win, {
-              type: 'response',
-              content: '',
-              isComplete: true,
-              ...(chunk.finishReason ? { finishReason: chunk.finishReason } : {}),
-              sessionId: params.sessionId,
-              ...responseRoutingMeta,
-            })
-            terminalResponseEmitted = true
-          }
-          break
-
-        case 'error':
-          responseProjectionCoalescer?.dispose(true)
-          if (isUserCancelledChunk(chunk.content)) {
-            latestContinuationDecision = createRuntimeContinuationDecision({ reason: 'user_interrupt' })
-            if (win && params.emitResponses !== false) {
-              emitRendererChatResponse(win, {
-                type: 'response',
-                content: '',
-                isComplete: true,
-                finishReason: 'cancelled',
-                sessionId: params.sessionId,
-                ...responseRoutingMeta,
-              })
-              terminalResponseEmitted = true
-            }
-          } else {
-            const providerErrorCode = chunk.code ?? 'ai_error'
-            const recoveryPolicy = chunk.recoveryPolicy ?? createProviderErrorRecoveryPolicy({
-              provider: params.apiProvider ?? params.backendType,
-              model: params.model,
-              message: chunk.content,
-              code: providerErrorCode,
-              status: chunk.status,
-              providerCode: chunk.code,
-              requestScope: 'chat',
-            })
-            latestContinuationDecision = createRuntimeContinuationDecision({ reason: 'provider_error' })
-            if (win && params.emitResponses !== false) {
-              emitRendererChatResponse(win, {
-                type: 'error',
-                code: providerErrorCode,
-                sessionId: params.sessionId,
-                message: chunk.content,
-                recoveryPolicy,
-                ...(chunk.modelCapability ? { modelCapability: chunk.modelCapability } : {}),
-                ...responseRoutingMeta,
-              })
-              terminalResponseEmitted = true
-            }
-            return terminalFailure({
-              ok: false as const,
-              errorCode: providerErrorCode,
-              errorMessage: chunk.content,
-              recoveryPolicy,
-              ...(chunk.modelCapability ? { modelCapability: chunk.modelCapability } : {}),
-              assistantResponseText: response.text,
-              continuationDecision: latestContinuationDecision,
-            })
-          }
-          return terminalFailure({
-            ok: false as const,
-            errorCode: chunk.code ?? 'ai_error',
-            errorMessage: chunk.content,
-            assistantResponseText: response.text,
-            continuationDecision: latestContinuationDecision,
-          })
-        default:
-          projectProgress(chunk)
+      const failure = streamEvents.observe(chunk)
+      if (failure) return terminalFailure(failure)
+      if (chunk.type === 'metadata' && chunk.meta.providerRecovery !== undefined) {
+        publishLiveWorkChange({ sessionId: childTask?.parentSessionId ?? params.sessionId,
+          retryChanged: true, childTaskId: childTask?.id })
       }
       // Already buffered Provider events and synchronous SQLite commits only
       // yield microtasks. Give window/IPC/stop handlers an event-loop turn during
       // long bursts without dropping or reordering any stream event.
-      const pendingYield = !completed && yieldPoint()
+      const pendingYield = !streamEvents.outcome.completed && yieldPoint()
       if (pendingYield) await pendingYield
     }
     // Finalize successful turns and route assistant mentions.
     return settleAdmittedChatDispatchStreamOutcome({
       win,
       params,
-      completed,
+      ...streamEvents.outcome,
       assistantResponseText: response.text,
       assistantMessageId,
-      turnOutcome,
-      retryCheckpointId,
-      latestContinuationDecision,
       responseProjectionCoalescer,
       transcriptLifecycle,
       providerTurnSettlementProjection,

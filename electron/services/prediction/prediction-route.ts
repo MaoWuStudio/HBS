@@ -5,11 +5,11 @@ import type { EffectivePredictionSettings } from '@shared/agents/predictionPolic
 import type { InstructionPredictionFallbackModel, InstructionPredictionModelSelection } from '@shared/agents/instructionPrediction'
 import type { InstructionPredictionDependencies } from './instruction-prediction-service'
 import type { ProviderConfig } from '../ai/types'
-import { hydrateSessionExecutionRoute } from '../harness/chat/chat-route-and-provider-state'
+import { hydrateSessionExecutionRoute } from '../harness/model-adapters/chat-route-and-provider-state'
 import { conversationRouting, conversationScopeKeys, inspectAuxiliaryTarget, routeStamp } from '../providers/auxiliary-models'
 import { guardAuxiliaryProvider } from '../providers/auxiliary-admission'
 import { readModelDirectory } from '../providers/catalog/model-directory'
-import { withSessionPromptCache } from '../chat/providers/session-prompt-cache'
+import { withSessionPromptCache } from '../routing/session-prompt-cache'
 import {
   resolveExecutionRoute,
   type DirectModelExecutionRoute,

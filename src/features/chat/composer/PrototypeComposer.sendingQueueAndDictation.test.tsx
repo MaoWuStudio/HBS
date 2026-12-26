@@ -15,6 +15,7 @@ import { translateSourceText } from '@shared/i18n/sourceText'
 import { useWorkbenchStore } from '@/store'
 import { WorkbenchUiContext } from '@/components/ui/workbenchUi'
 import { __resetVoicePersonalPreferencesForTests, hydrateVoicePersonalPreferencesFromHost } from '@/features/voice/voicePersonalPreferences'
+import { getLiveVoiceRuntimeSnapshot, resetGlobalLiveVoiceForTesting } from '@/features/voice/liveVoiceController'
 import type { PrototypeComposerOptions } from './prototypeComposerModel'
 import { insertComposerReference } from './composerInsertion'
 import { chatMessageEditComposer, readChatMessageEdit } from '../history/chatMessageEditing'
@@ -600,6 +601,112 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
   })
 
   describe('voice dictation streaming, batch fallback, review, and cancellation', () => {
+    const audio = { channelId: 'openai', model: 'gpt-realtime-2.1', fixedVoice: true, automaticVoice: true, video: false }
+    const live = { channelId: 'openai', model: 'gpt-live-1.2', fixedVoice: false, automaticVoice: false, video: true }
+    const gemini = { ...live, channelId: 'google', model: 'gemini-live-1' }
+    const mini = { ...audio, model: 'gpt-realtime-2.1-mini', fixedVoice: false, automaticVoice: false }
+    const googleVoice = { ...audio, channelId: 'google', model: 'gemini-3.8-live' }
+    const vertexVoice = { ...googleVoice, channelId: 'google-vertex' }
+    const vertexVideo = { ...gemini, channelId: 'google-vertex' }
+    it.each([
+      { name: '仅语音', target: audio, other: live },
+      { name: '带画面', target: live, other: audio },
+      { name: '带画面', target: gemini, other: googleVoice },
+      { name: '仅语音', target: googleVoice, other: gemini },
+      { name: '带画面', target: vertexVideo, other: vertexVoice },
+      { name: '仅语音', target: vertexVoice, other: vertexVideo },
+    ])('offers audio and video without replacing the editor and dials $target.model once', async ({ name, target, other }) => {
+      __resetVoicePersonalPreferencesForTests()
+      h.locale.translateKeys = true
+      const mic = h.setupDictation()
+      const google = target.channelId === 'google' || target.channelId === 'google-vertex'
+      mic.getModalitySettings.mockResolvedValue({ voice: { speechToText: {},
+        live: { execution: google ? 'google' : 'openai', channelId: target.channelId, videoModel: target.video ? target.model : other.model },
+        liveCallModels: [mini, { ...live, model: 'gpt-live-other', video: false }, target, other] } })
+      mic.startLiveVoiceCall.mockResolvedValue({ ok: true, callId: 'call-1', provider: target.channelId, model: target.model })
+      try {
+        await h.render()
+        const editor = h.input()
+        await h.click('实时语音通话')
+        expect(h.input()).toBe(editor)
+        expect(h.container.querySelector('[aria-label="仅语音"] small')?.textContent).toBe(google ? 'Gemini 3.8 Live' : 'GPT-Realtime 2.1')
+        expect(h.container.querySelector('[aria-label="带画面"] small')?.textContent).toBe(google ? 'Gemini Live 1' : 'GPT-Live 1.2')
+        await h.click('带画面有什么好处')
+        expect(h.container.textContent).toContain('增强模型对画面时序的理解')
+        expect(h.container.textContent).toContain('Live 的通话费用通常高于 Realtime。')
+        expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
+        expect(mic.getUserMedia).not.toHaveBeenCalled()
+        await h.click(name)
+        expect(mic.startLiveVoiceCall).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          sessionId: h.sessionId, callChoice: { mode: target.video ? 'video' : 'audio', channelId: target.channelId, model: target.model },
+        }))
+        expect(h.input()).toBe(editor)
+        expect(h.container.querySelector('[aria-label="选择通话方式"]')).toBeNull()
+        expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ active: true, status: 'listening', sessionId: h.sessionId })
+        expect(h.container.querySelector('[data-voice-active="true"] textarea')).toBe(editor)
+        await h.edit('通话时继续输入')
+        expect(h.input().value).toBe('通话时继续输入')
+      } finally {
+        await act(async () => resetGlobalLiveVoiceForTesting())
+        __resetVoicePersonalPreferencesForTests()
+      }
+    })
+
+    it('dismisses the help and picker separately, restores focus and closes on route changes', async () => {
+      __resetVoicePersonalPreferencesForTests()
+      h.locale.translateKeys = true
+      const mic = h.setupDictation()
+      const settings = (liveCallModels: typeof audio[]) => ({ voice: { speechToText: {}, live: { execution: 'openai' }, liveCallModels } })
+      mic.getModalitySettings.mockResolvedValue(settings([audio, live]))
+      try {
+        await h.render()
+        await h.click('实时语音通话')
+        const snail = h.container.querySelector<HTMLButtonElement>('[aria-label="了解地爬"]')!
+        expect(snail.getAttribute('aria-expanded')).toBe('false')
+        await act(async () => { snail.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
+        expect(h.container.querySelector('[role="tooltip"]')?.textContent).toContain('圈出按钮、画箭头、写提示')
+        await act(async () => { snail.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })) })
+        expect(h.container.querySelector('[role="tooltip"]')).toBeNull()
+        await h.click('了解地爬')
+        expect(h.container.querySelector('[role="tooltip"]')?.textContent).toContain('选「仅语音」也能操控桌面')
+        expect(mic.getUserMedia).not.toHaveBeenCalled()
+        await h.key('Escape')
+        expect(snail.getAttribute('aria-expanded')).toBe('false')
+        expect(snail.isConnected).toBe(true)
+        await h.click('带画面有什么好处')
+        await h.key('Escape')
+        expect(h.container.querySelector('[aria-label="选择通话方式"]')).not.toBeNull()
+        expect(h.container.textContent).not.toContain('增强模型对画面时序的理解')
+        await h.key('Escape')
+        expect(document.activeElement?.getAttribute('aria-label')).toBe('实时语音通话')
+        await h.click('实时语音通话')
+        mic.getModalitySettings.mockResolvedValue(settings([live]))
+        await act(async () => hydrateVoicePersonalPreferencesFromHost(true))
+        expect(h.container.querySelector('[aria-label="选择通话方式"]')).toBeNull()
+        expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
+      } finally { __resetVoicePersonalPreferencesForTests() }
+    })
+
+    it.each([[audio, mini], [live, gemini], [audio, gemini], [audio, { ...live, video: false }], [{ ...live, fixedVoice: true }, mini]])(
+      'keeps direct dialing for a single capability with %o and %o', async (first, second) => {
+        __resetVoicePersonalPreferencesForTests()
+        h.locale.translateKeys = true
+        const mic = h.setupDictation()
+        mic.getModalitySettings.mockResolvedValue({ voice: { speechToText: {}, live: { execution: 'openai' }, liveCallModels: [first, second] } })
+        mic.startLiveVoiceCall.mockResolvedValue({ ok: false, reasonCode: 'call_cancelled' })
+        try {
+          await h.render()
+          await h.click('实时语音通话')
+          expect(mic.startLiveVoiceCall).toHaveBeenCalledOnce()
+          expect(mic.startLiveVoiceCall.mock.calls[0]?.[0]).not.toHaveProperty('model')
+        expect(mic.startLiveVoiceCall.mock.calls[0]?.[0]).not.toHaveProperty('callChoice')
+          expect(h.container.querySelector('[aria-label="选择通话方式"]')).toBeNull()
+        } finally {
+          await act(async () => resetGlobalLiveVoiceForTesting())
+          __resetVoicePersonalPreferencesForTests()
+        }
+      })
+
     it('confirms only the current chat invitation and leaves devices untouched on decline', async () => {
       __resetVoicePersonalPreferencesForTests()
       const mic = h.setupDictation()

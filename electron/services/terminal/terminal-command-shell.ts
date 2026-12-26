@@ -8,6 +8,7 @@ import { findWindowsShell } from './windows-shell-discovery'
 export interface TerminalShell { executablePath: string; argv: readonly string[]; id?: string; name?: string; version?: string | null }
 
 export interface ResolveTerminalCommandShellOptions {
+  preferredShellId?: () => string
   env?: NodeJS.ProcessEnv
   queryRegistryAppPath?: (executableName: string) => Promise<string | undefined>
   bundledPowerShellCandidates?: readonly string[]
@@ -73,10 +74,25 @@ export async function resolveTerminalCommandShell(
   options: ResolveTerminalCommandShellOptions = {},
 ): Promise<TerminalShell | undefined> {
   const lang = language.toLowerCase()
-  const powerShell = terminalPlatform.shellSearch === 'windows' ? 'powershell' : 'pwsh'
-  const name = ({ ps1: powerShell, powershell: powerShell, pwsh: 'pwsh', bat: 'cmd', batch: 'cmd', cmd: 'cmd', bash: 'bash', sh: 'sh', zsh: 'zsh', fish: 'fish' } as Record<string, string>)[lang]
   if (lang === 'shell' || lang === 'console' || lang === 'terminal') return undefined
-  if (typeof name !== 'string' || (name === 'cmd' && terminalPlatform.shellSearch !== 'windows')) throw new Error('terminal_command_language_unsupported')
+  // A Markdown language identifies a syntax. Only a shell picker ID selects Windows PowerShell.
+  if (lang === 'ps1' || lang === 'powershell') {
+    const legacy = terminalPlatform.shellSearch === 'windows' && options.preferredShellId?.() === 'powershell'
+    return resolveTerminalShellById(legacy ? 'powershell' : 'pwsh', options)
+  }
+  const id = lang === 'bat' || lang === 'batch' ? 'cmd' : lang
+  return resolveTerminalShellById(id, options)
+}
+
+export async function resolveTerminalShellById(
+  id: string,
+  options: ResolveTerminalCommandShellOptions = {},
+): Promise<TerminalShell> {
+  const name = id.toLowerCase()
+  if (!['powershell', 'pwsh', 'cmd', 'bash', 'sh', 'zsh', 'fish'].includes(name)
+    || ((name === 'cmd' || name === 'powershell') && terminalPlatform.shellSearch !== 'windows')) {
+    throw new Error('terminal_command_language_unsupported')
+  }
   const useDefaultCache = options.env === undefined
     && options.queryRegistryAppPath === undefined
     && options.bundledPowerShellCandidates === undefined

@@ -4,6 +4,7 @@ import { isComputerUseToolName } from '@shared/computer-use/computerUseTools'
 import { TOOL_USER_PRESENTATION } from '@shared/tools/toolUserPresentation'
 import { createSessionExecutionRoute } from '@shared/runtime/sessionExecutionRoute'
 import { previewDirectModelRoute } from '@shared/providers/directModelProtocol'
+import { bindMediaReader } from '../workspace/media/media-review'
 import { resolveMediaReadRoute } from '@shared/tools/mediaRead'
 import { SECRETARY_SURFACE } from '@shared/workspace/capabilityPolicy'
 import { formatChatSkillCommand } from '@shared/assets/chatSkillCommand'
@@ -83,9 +84,11 @@ function observationHints(sessionId?: string): Record<string, string> {
   const policy = resolveSessionToolSurfacePolicy(config, metadata)
   const route = createSessionExecutionRoute({ selectionId: metadata.preferredModelId })
   const preview = route?.apiProvider && previewDirectModelRoute(route.apiProvider, route.model, config.providers[route.apiProvider])
-  const implementation = preview && resolveMediaReadRoute(preview)
+  const implementation = preview ? resolveMediaReadRoute(preview) : undefined
+  const reader = bindMediaReader(config, implementation, policy.disabledMediaRoutes)
   return {
-    media_read: !implementation ? '当前模型或渠道未确认支持音视频读取。预览文件不会让模型自动读取。'
+    media_read: typeof reader === 'object' ? '可通过已配置的媒体理解渠道复核选定片段。'
+      : !implementation ? '当前模型或渠道未确认支持音视频读取。预览文件不会让模型自动读取。'
       : policy.disabledMediaRoutes?.includes(implementation) ? '工具设置已停用此渠道的音视频读取。'
         : '实际读取取决于本轮模型和渠道。预览文件不会让模型自动读取。',
     inspect_runtime: policy.generativeUiPolicy === 'off' ? '交互视图已关闭。' : hasInspectableRuntime(sessionId)

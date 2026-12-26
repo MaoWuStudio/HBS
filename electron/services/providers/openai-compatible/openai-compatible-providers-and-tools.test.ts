@@ -19,9 +19,9 @@ vi.mock('electron', async () => {
   return createElectronMock().electronMock
 })
 
-import { OpenAICompatibleProvider } from '../../ai/openai-compatible-core'
+import { OpenAICompatibleProvider } from './openai-compatible-core'
 import type { ProviderConfig } from '../../ai/types'
-import { projectHbsHarnessReasoningOptions } from '../../harness/chat/hbs-harness-reasoning'
+import { projectHbsHarnessReasoningOptions } from '../../harness/model-adapters/harness-reasoning'
 import { googleServiceAccountFixture } from '../auth/test-support/google-service-account'
 import { readProviderRequestFailure } from '../protocol/provider-request-failure'
 import { observeProjectedProviderRequestManifests, observeProviderRequestManifests } from '../protocol/provider-request-manifest-observer'

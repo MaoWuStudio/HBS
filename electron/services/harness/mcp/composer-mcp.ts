@@ -15,8 +15,8 @@ import {
   revalidateHostMcpServerToolBinding,
   type HostMcpServerToolBinding,
 } from './mcp-host-asset-registry'
-import { bindDiscoveredHbsMcpCapability, isDiscoveredHbsMcpCapability } from '../chat/hbs-harness-mcp-tools'
-import { composerToolRequests, selectDirectMcp } from '../chat/composer-mcp-request'
+import { bindDiscoveredHbsMcpCapability, isDiscoveredHbsMcpCapability } from '../tool-bindings/mcp-tools'
+import { composerToolRequests, selectDirectMcp } from './composer-mcp-request'
 import { ComposerMcpError, getComposerPrompt, projectComposerPrompts } from '../../tools/mcp/mcp-composer-prompt'
 import { normalizeAdvertisedCapabilities, spawnMcpServerProcess } from '../../tools/mcp/mcp-server-inspector'
 import { terminateMcpProcessAndWait } from '../../tools/mcp/mcp-process-lifecycle'

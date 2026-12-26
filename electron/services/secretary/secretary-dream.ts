@@ -7,7 +7,7 @@ import { AuxiliaryError, runAuxiliaryInference } from '../chat/selection-ai/auxi
 import { loadConfig } from '../config/config-store'
 import { recheckAuxiliaryRuns } from '../config/auxiliary-routing-settings'
 import { storedAuxiliarySettings } from '../config/stored-capability-routes'
-import { currentChatTurnControlService } from '../harness/chat/chat-turn-control-service'
+import { currentChatTurnControlService } from '../harness/sessions/chat-turn-control-service'
 import { changeLearning, commitDream, dreamInput } from '../harness/memory/dream-learning'
 import { dreamDue } from '../harness/memory/dream-policy'
 import { readDreamUsage } from '../persistence/agent-usage-read-model'

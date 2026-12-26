@@ -257,8 +257,8 @@ vi.mock('@shared/providers/providerHostedTools', async (importOriginal) => {
   }
 })
 
-vi.mock('../providers/api-provider-config', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../providers/api-provider-config')>(),
+vi.mock('../../routing/api-provider-config', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../routing/api-provider-config')>(),
   resolveApiProviderConfig: vi.fn(() => ({
     provider: 'openai-codex',
     authToken: 'test-only-subscription-token',
@@ -379,7 +379,7 @@ import {
   shutdownChatHandlers,
 } from '../dispatch/chat-runtime'
 import { tryAcquireChatSessionOperation } from './chat-session-operation-admission'
-import { resolveApiProviderConfig } from '../providers/api-provider-config'
+import { resolveApiProviderConfig } from '../../routing/api-provider-config'
 import {
   pendingClarificationRequests,
   resetPendingClarificationRequestsForTests,
@@ -395,7 +395,7 @@ import {
 import { normalizeRendererChatUserTurnDraft } from '../dispatch/chat-user-turn-admission'
 import { normalizeRuntimeContextPolicy } from '@shared/runtime/runtimeContextPolicy'
 import { readHbsHarnessCoreProviderMessageMetadata } from '../../persistence/database/hbs-harness-core-presentation'
-import { buildSessionExecutionRouteMetadata } from '../../harness/chat/chat-route-and-provider-state'
+import { buildSessionExecutionRouteMetadata } from '../../harness/model-adapters/chat-route-and-provider-state'
 import {
   bindMainProvisionedSessionWorktree,
   clearMainHbsSessionWorkspaceRootSelection,

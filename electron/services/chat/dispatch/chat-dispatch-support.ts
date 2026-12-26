@@ -2,10 +2,7 @@
 /** Pure chat-dispatch projection, compaction, and capability helpers. */
 import { randomUUID } from 'node:crypto'
 import type { HarnessTurnInput } from '@hongbaoshu/harness-core'
-import type { ChatOrchestratorContinuation } from '../../harness/chat/hbs-harness-orchestrator-tools'
-import { hasExtensionAgentProfile } from '@shared/extensions/extensionAgentSession'
-import { hasSecretaryProfile } from '@shared/secretary/secretarySession'
-import { resolveMainSessionExecutionDirectory, inheritMainSessionExecutionDirectory, isMainSessionExecutionDirectory } from '../../tools/permissions/session-execution-directory'
+import type { ChatOrchestratorContinuation } from '../../harness/tool-bindings/orchestrator-tools'
 
 import type { McpServerAsset } from '@shared/assets/assetContracts'
 import type { RendererChatContinueRequest, RendererChatResponseRouting } from '@shared/chat/chatTurnCommand'
@@ -60,22 +57,18 @@ import type { ToolExecutionPlan, ToolExecutionPlanIdentityInput } from '@shared/
 import type { BrowserWindow } from 'electron'
 import { emitProtocolMessage } from '../../../main/protocol-message-emitter'
 import { getCapabilityBroker } from '../../ai/capability-broker'
-import {
-  loadConfig
-} from '../../config/config-store'
 import { resolveSessionRuntimeAssembly } from '../../harness/agents/agent-runtime-assembly'
-import { currentAgentTaskService } from '../../harness/agents/agent-task-service'
-import { HBS_HARNESS_WORKSPACE_RUNTIME_TOOL_NAMES } from '../../harness/chat/hbs-harness-workspace-runtime-tool-contract'
+import { HBS_HARNESS_WORKSPACE_RUNTIME_TOOL_NAMES } from '../../harness/tool-bindings/workspace-runtime-tool-contract'
 import {
   type ChatDispatchSystemPromptMirrorSnapshot
-} from '../../harness/chat/chat-dispatch-system-prompt-inventory'
+} from '../../harness/prompts/chat-dispatch-system-prompt-inventory'
 import {
   buildSessionExecutionRouteMetadata
-} from '../../harness/chat/chat-route-and-provider-state'
+} from '../../harness/model-adapters/chat-route-and-provider-state'
 import {
   persistRuntimeTurnCheckpoint,
   recordRuntimeTurnCheckpointTombstone,
-} from '../../harness/chat/runtime-turn-checkpoint-store'
+} from '../../harness/sessions/runtime-turn-checkpoint-store'
 import {
   type RuntimeLongTaskAuthorityEvidenceTurnSamplerEventInput
 } from '../../harness/long-tasks/runtime-long-task-authority-evidence-turn-sampler'
@@ -107,17 +100,6 @@ import { runJsonVcrSync } from '../../providers/testing/provider-vcr-harness'
 import {
   bindMainHbsRunCommandCapability,
 } from '../../tools/permissions/run-command-capability'
-import {
-  resolveMainHbsWorkspaceBinding,
-  revalidateMainHbsWorkspaceBinding,
-  type HbsMainWorkspaceBinding,
-} from '../../tools/permissions/main-workspace-binding'
-import {
-  bindMainProvisionedSessionWorktree,
-  resolveCurrentMainProvisionedSessionWorktreeBinding,
-  resolveMainHbsSessionWorkspaceBinding,
-  resolveMainWorkspaceConfigurationId,
-} from '../../tools/permissions/session-workspace-root-selection'
 import { buildCommandExecutionDiagnosticSnapshotForCapabilityResult } from '../../tools/runtime-command/diagnostics/command-execution-diagnostic-snapshot'
 import {
   type RuntimeTaskNotificationClaim
@@ -139,7 +121,7 @@ import {
 import { resolveRuntimeCapabilityDiagnosticPersistencePlan } from '../context/runtime-capability-diagnostic-policy'
 import { projectRuntimeCapabilityExecutionForRenderer } from '../../runtime-events/runtime-capability-execution-renderer-projection'
 export { emitProtocolMessage } from '../../../main/protocol-message-emitter'
-export { bindMainOwnedReasoningRuntime } from '../providers/main-reasoning-runtime-config'
+export { bindMainOwnedReasoningRuntime } from '../../routing/main-reasoning-runtime-config'
 
 export type RendererUserTurnDispatchClaim = 'new' | 'existing'
 
@@ -821,71 +803,6 @@ export function recordRuntimeTurnCheckpointTombstoneSafely(input: {
   }
 }
 
-export function resolveHostBoundWorkspaceBinding(
-  sessionId: string,
-  cwd: string | undefined,
-  metadata: Record<string, unknown> | null | undefined,
-  ancestors: ReadonlySet<string> = new Set(),
-): Readonly<HbsMainWorkspaceBinding> | undefined {
-  if (hasSecretaryProfile(metadata) || hasExtensionAgentProfile(metadata)) return resolveMainSessionExecutionDirectory(sessionId)
-  if (ancestors.has(sessionId)) throw new Error('agent_task_lineage_cycle')
-  const task = currentAgentTaskService()?.documentForChild(sessionId)
-  if (task) {
-    const parent = resolveHostBoundWorkspaceBinding(task.parentSessionId, undefined, getSessionMetadata(task.parentSessionId), new Set([...ancestors, sessionId]))
-    if (!parent) return undefined
-    if (!revalidateMainHbsWorkspaceBinding(parent)) throw new Error('agent_task_parent_workspace_changed')
-    if (task.isolation === 'worktree') {
-      if (isMainSessionExecutionDirectory(parent) || parent.roots.length !== 1
-        || getSessionMetadata(task.parentSessionId)?.preferredExecEnvironment === 'remote') {
-        throw new Error('agent_task_worktree_requires_single_git_workspace')
-      }
-      let provisioned = resolveCurrentMainProvisionedSessionWorktreeBinding(sessionId)
-      if (!provisioned) {
-        const saved = (loadConfig().workspaces ?? []).find(entry => entry.kind === 'worktree' && entry.sessionId === sessionId)
-        if (saved) provisioned = bindMainProvisionedSessionWorktree({ sessionId, workspace: saved })
-      }
-      return provisioned
-    }
-    if (isMainSessionExecutionDirectory(parent)) return inheritMainSessionExecutionDirectory(parent, sessionId)
-    if (resolveCurrentMainProvisionedSessionWorktreeBinding(task.parentSessionId) === parent && parent.roots.length === 1) {
-      const inheritedWorktree = bindMainProvisionedSessionWorktree({
-        sessionId,
-        workspace: {
-          id: parent.workspaceId,
-          name: parent.workspaceId,
-          path: parent.roots[0]!.registeredPath,
-          branch: '',
-          kind: 'worktree',
-          baseWorkspaceId: resolveMainWorkspaceConfigurationId(parent) ?? parent.workspaceId,
-          sessionId,
-        },
-      })
-      if (!inheritedWorktree) throw new Error('workspace_session_worktree_binding_unavailable')
-      return inheritedWorktree
-    }
-    const delegated = resolveMainHbsWorkspaceBinding({ sessionId, selectors: [], rootSelectorTokens: parent.roots.map(root => root.workspaceId),
-      registeredWorkspaces: parent.roots.map(root => ({ id: root.workspaceId, path: root.registeredPath, sessionId })) })
-    if (delegated.status !== 'ready') throw new Error(delegated.reasonCode)
-    return delegated.binding
-  }
-  const config = loadConfig()
-  return resolveMainHbsSessionWorkspaceBinding({
-    sessionId,
-    allowSessionDirectory: metadata?.preferredExecEnvironment !== 'remote',
-    preferProvisionedSessionWorktree: metadata?.preferredUseWorktree === true
-      && metadata?.preferredExecEnvironment !== 'remote',
-    legacyRootSelectorToken: metadata?.preferredWorkspaceId,
-    workspaceCollectionId: metadata?.preferredWorkspaceCollectionId,
-    workspaceCollections: config.workspaceCollections,
-    legacyPathSelectors: [
-      cwd,
-      metadata?.preferredWorkspacePath,
-      metadata?.preferredProjectPath,
-    ],
-    registeredWorkspaces: config.workspaces ?? [],
-  })
-}
-
 export type DispatchHistoryMessage = {
   id?: unknown
   role: string
@@ -903,7 +820,7 @@ export type DispatchChatParams = {
   /** Main-issued child execution; never accepted from Renderer/Provider envelopes. */
   agentTaskWork?: import('../../harness/agents/agent-task-authority').AgentTaskWork
   /** Main-issued goal work; never accepted from Renderer or Provider payloads. */
-  goalWork?: import('../../harness/chat/chat-goal-controller').ChatGoalWorkRef
+  goalWork?: import('../../harness/sessions/chat-goal-controller').ChatGoalWorkRef
   goalContinuation?: { goalId: string; fromTurnId?: string; allowInterrupted: boolean; approvalSourceMessageId?: string }
   content: string
   rawUserContent?: string
@@ -1105,7 +1022,7 @@ export function buildContinuationSystemPrompt(reason?: string) {
   ].filter((line): line is string => Boolean(line)).join('\n')
 }
 
-export { buildAgentPresetSystemPrompt } from '../../harness/chat/runtime-instruction-guidance'
+export { buildAgentPresetSystemPrompt } from '../../harness/prompts/runtime-instruction-guidance'
 
 export function bindCapabilityEntriesToHost(
   hostEntries: RuntimeCapabilityEntry[],
@@ -1249,7 +1166,7 @@ export function filterCapabilityEntriesByRuntimeContextPolicy(
   return capabilityEntries
 }
 
-export { buildNarrationGuidance } from '../../harness/chat/runtime-instruction-guidance'
+export { buildNarrationGuidance } from '../../harness/prompts/runtime-instruction-guidance'
 
 export type ChatDispatchAdmissionErrorCode =
   | 'chat_dispatch_runtime_shutting_down'

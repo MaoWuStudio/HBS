@@ -44,7 +44,7 @@ export function diagnosticServiceTier(value: unknown) {
 }
 
 const states = ['completed', 'failed', 'cancelled', 'indeterminate', 'incomplete'] as const
-const steeringStates = ['queued', 'preparing', 'prepared', 'sent', 'accepted', 'pending', 'applied', 'failed', 'unknown', 'retained', 'cancelled', 'requeued'] as const
+const steeringStates = ['queued', 'preparing', 'prepared', 'sent', 'accepted', 'pending', 'applied', 'failed', 'unknown', 'retained', 'cancelled', 'requeued', 'deferred', 'boundary', 'recovered'] as const
 const cacheReasons = ['model_changed', 'prompt_cache_key_changed', 'service_tier_changed', 'tools_changed', 'text_format_changed',
   'reasoning_effort_changed', 'verbosity_changed', 'context_compacted', 'input_changed', 'comparison_response_not_found'] as const
 const faultOrigins = ['lifecycle', 'policy', 'model_args', 'target', 'provider', 'host'] as const
@@ -116,7 +116,9 @@ export function projectDiagnostic(value: unknown) {
     steerImages: count(v.steerImages), steerItems: count(v.steerItems),
     voiceDelegated: typeof v.voiceDelegated === 'boolean' ? v.voiceDelegated : undefined,
     voiceStage: oneOf(v.voiceStage, ['utterance', 'requested', 'invalid_arguments', 'accepted', 'rejected',
-      'interrupted', 'exception', 'result', 'feedback_spoken', 'feedback_silent', 'stale_input', 'source_changed', 'cancel_requested', 'cancel_result'] as const),
+      'ack_requested', 'ack_silent', 'conversation', 'listening',
+      'interrupted', 'exception', 'result', 'feedback_spoken', 'feedback_requested', 'feedback_silent', 'assistant_caption',
+      'stale_input', 'source_changed', 'cancel_requested', 'cancel_result'] as const),
     voiceDelivery: oneOf(v.voiceDelivery, ['started', 'steered', 'queued', 'already_in_progress', 'hangup_requested', 'pause', 'resume', 'gesture'] as const),
     referenceChars: count(v.referenceChars),
     responseMode: oneOf(v.responseMode, ['full', 'delta', 'automatic'] as const),
@@ -134,6 +136,11 @@ export function projectDiagnostic(value: unknown) {
     input_dwell_ms: count(v.input_dwell_ms), post_settle_ms: count(v.post_settle_ms),
     capture_readback_ms: count(v.capture_readback_ms), resize_encode_ms: count(v.resize_encode_ms),
     host_ipc_and_persist_ms: count(v.host_ipc_and_persist_ms),
+    desktop_host_ms: count(v.desktop_host_ms), desktop_plugin_ms: count(v.desktop_plugin_ms),
+    desktop_elevation_ms: count(v.desktop_elevation_ms), desktop_approval_ms: count(v.desktop_approval_ms),
+    desktop_queue_ms: count(v.desktop_queue_ms), desktop_lease_ms: count(v.desktop_lease_ms),
+    desktop_pause_ms: count(v.desktop_pause_ms), desktop_wait_ms: count(v.desktop_wait_ms),
+    sidecar_dispatch_ms: count(v.sidecar_dispatch_ms), sidecar_response_ms: count(v.sidecar_response_ms),
     guide_present_ms: count(v.guide_present_ms), first_argument_ms: count(v.first_argument_ms),
     annotationCount: count(v.annotationCount),
     durationMs: count(v.durationMs), delayMs: count(v.delayMs), inputTokens: count(v.inputTokens),

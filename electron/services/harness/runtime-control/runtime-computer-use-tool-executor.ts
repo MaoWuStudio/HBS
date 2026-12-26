@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { livePerception } from '../../voice/live-perception-coordinator'
+import { currentChatGoalController } from '../sessions/chat-goal-controller'
 import { executeLiveWatch } from '../../voice/live-watch'
 import { randomUUID } from 'node:crypto'
 import { isComputerUseToolName, type ComputerUseToolName } from '@shared/computer-use/computerUseTools'
@@ -25,6 +26,7 @@ import {
   getComputerUseService,
 } from '../../computer-use/computer-use-service'
 import { desktopControllerIdentity } from '../../computer-use/desktop-controller-identity'
+import { startWindowListTiming } from '../../computer-use/window-list-timing'
 import { getSessionMetadata } from '../../persistence/database/app-database'
 import { isCurrentMainWorkspaceToolExecutionContext } from '../../sandbox/execution-context/tool-execution-context'
 import { consumeHbsBaselineToolExecutionGrant } from '../../tools/permissions/baseline-tool-execution-grant'
@@ -347,8 +349,13 @@ export async function executeHostComputerUseTool(
     }
   }
 
+  let listTiming: ReturnType<typeof startWindowListTiming> | undefined
   try {
     assertCurrent()
+    const identity = desktopControllerIdentity(sessionId, permissionState.turnId, options.providerToolCallIdentity)
+    if (toolName === 'window_manage' && request.args?.op === 'list') listTiming = startWindowListTiming(identity)
+    const goalSignal = identity.actor === 'main-agent'
+      ? currentChatGoalController()?.resourceSignal(sessionId, identity.turnId) : undefined
     if (toolName === 'live_watch') {
       assertCurrent()
       const result = await executeLiveWatch(sessionId, request.args, options.signal, async (window, audio) => {
@@ -356,7 +363,7 @@ export async function executeHostComputerUseTool(
         await approveComputerUseAction(request, evidence, { permissionState, providerToolCallIdentity: options.providerToolCallIdentity!,
           signal: options.signal, waitForUser: options.waitForUser })
         assertCurrent()
-      })
+      }, goalSignal)
       assertCurrent()
       if (result.ok && result.frame && options.onProviderMediaReady) {
         const { createProviderImageSidecar } = await import('../../providers/assets/provider-image-sidecar')
@@ -369,18 +376,15 @@ export async function executeHostComputerUseTool(
       return settle('failed', { reasonCode: 'desktop_recording_unavailable', targetStarted: false },
         'Window recording is not available on this platform.')
     }
+    listTiming?.enter('desktop_plugin_ms')
     if (!await ensureComputerUsePlugin(toolName)) {
       throw new Error('computer_use_plugin_not_installed_or_enabled')
     }
+    listTiming?.enter('desktop_host_ms')
     assertCurrent()
 
     const service = getComputerUseService()
     const stopRevision = service.stopRevision
-    const identity = desktopControllerIdentity(
-      sessionId,
-      permissionState.turnId,
-      options.providerToolCallIdentity,
-    )
     const clearGuides = toolName === 'act' && request.args?.action === 'clear_annotations' && request.args.batch === undefined
     const binding = !clearGuides && toolName === 'act' && request.args?.window_id == null && request.args?.target_ref != null
       ? service.bindObservedControl(identity, request.args) : undefined
@@ -404,7 +408,9 @@ export async function executeHostComputerUseTool(
       assertCurrent()
       targetWindow = service.getCachedWindow(targetId)
     }
+    listTiming?.enter('desktop_elevation_ms')
     await service.ensurePersistentElevationSynced()
+    listTiming?.enter('desktop_host_ms')
     assertCurrent()
     const elevationGranted = service.isElevationGranted(identity.rootSessionId)
     const monitorId = targetId && canonicalizeWindowId(targetId)
@@ -447,11 +453,13 @@ export async function executeHostComputerUseTool(
       return service.executeTool({
         toolName,
         args,
+        ...(listTiming && { listTiming }),
         ...(binding && { assertObservation: binding.assertObservation }),
         assertCurrent,
         ...(approvedHostWindowId ? { approvedHostWindowId } : {}),
         ...(useTransientElevation ? { useTransientElevation: true } : {}),
         identity,
+        ...(goalSignal && { goalSignal }),
         ...(apiProvider ? { apiProvider } : {}),
         ...(request.model ? { model: request.model } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
@@ -510,6 +518,7 @@ export async function executeHostComputerUseTool(
       const liveShare = evidence.action === 'window_manage:share' && args.source === 'monitor'
         && livePerception.hasMonitor(identity.rootSessionId, typeof args.monitor_id === 'string' ? args.monitor_id : 'monitor:primary')
       const grantedRead = evidence.kind === 'observation' && targetId && service.ownsMonitor(identity.rootSessionId, targetId)
+      listTiming?.enter('desktop_approval_ms')
       if (!liveShare && !grantedRead) await approveComputerUseAction(targetedRequest, evidence, {
         permissionState,
         providerToolCallIdentity: options.providerToolCallIdentity,
@@ -517,6 +526,7 @@ export async function executeHostComputerUseTool(
         signal: options.signal,
         waitForUser: wrappedWaitForUser,
       })
+      listTiming?.enter('desktop_host_ms')
       assertCurrent()
       if (service.stopRevision !== stopRevision) {
         throw new ComputerUseServiceError('computer_use_stopped_by_user', 'Desktop control was stopped by the user.', false, false)
@@ -604,5 +614,7 @@ export async function executeHostComputerUseTool(
       message,
       false,
     )
+  } finally {
+    listTiming?.finish()
   }
 }

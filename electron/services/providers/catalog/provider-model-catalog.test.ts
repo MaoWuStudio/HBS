@@ -121,8 +121,40 @@ describe('saved provider catalog owner', () => {
     const snapshot = await owner.read('moonshotai', [saved], { force: true })
     expect(snapshot.enabledModelIds).toEqual([old[0], old[1], 'kimi-k3'])
     for (const id of old) expect(snapshot.models.find(row => row.id === id)).toMatchObject({ lifecycle: 'deprecated', availability: 'current' })
+    expect(snapshot.models.every(row => !row.shutdownDate)).toBe(true)
     const relay = await owner.read('moonshotai', [source()], { draft: true })
     expect(relay.models.some(row => row.lifecycle === 'deprecated')).toBe(false)
+  })
+
+  it('retires only the three direct TokenHub IDs at Beijing midnight, including cached and manually saved models', async () => {
+    const old = ['kimi-k2.6', 'kimi-k2.7-code', 'kimi-k2.7-code-highspeed']
+    let now = Date.parse('2027-01-06T15:59:59.999Z')
+    const owner = new ProviderModelCatalogService({
+      storage: storage().storage, now: () => now,
+      fetchModels: async provider => [...old, 'kimi-k3', 'kimi-k2.7', 'hy4'].map(id => ({ ...model(id), provider })),
+    })
+    const direct = source('fixture', 'https://tokenhub.tencentmaas.com/v1/')
+    const saved: ProviderModelCatalogSource = { config: { apiKey: 'fixture' }, defaultModel: old[0],
+      modelAllowlist: [old[1]!], modelPolicy: { selection: { preset: 'current', pinned: [old[2]!] } } }
+    const before = await owner.read('custom', [direct], { force: true })
+    for (const id of old) {
+      expect(before.models.find(row => row.id === id)).toMatchObject({ lifecycle: 'deprecated', shutdownDate: '2027-01-07', availability: 'current' })
+      expect(owner.snapshot('tencent_hunyuan', [saved]).models.find(row => row.id === id)).toMatchObject({ lifecycle: 'deprecated' })
+    }
+    now++
+    for (const snapshot of [owner.snapshot('custom', [direct]), owner.snapshot('tencent_hunyuan', [saved])]) {
+      for (const id of old) expect(snapshot.models.find(row => row.id === id)).toMatchObject({
+        lifecycle: 'retired', shutdownDate: '2027-01-07', availability: 'removed', capabilities: [],
+      })
+    }
+    expect(owner.sourceModel('custom', direct, old[0]!)).toBeUndefined()
+    expect(owner.snapshot('custom', [direct]).models.filter(row => row.availability === 'current').map(row => row.id).sort())
+      .toEqual(['hy4', 'kimi-k2.7', 'kimi-k3'])
+    for (const input of [source(), source('fixture', 'https://tokenhub.tencentmaas.com.evil.test/v1'),
+      { config: { ...direct.config, adapterIdentity: 'adapter' } }]) {
+      const other = await owner.read('custom', [input], { draft: true })
+      expect(other.models.every(row => !row.shutdownDate && !row.lifecycle)).toBe(true)
+    }
   })
 
   it('marks cached and pinned Meta Contributor IDs as removed only on the official endpoint', async () => {

@@ -18,9 +18,9 @@ import { ExtensionFileLeases } from '../extensions/extension-file-leases'
 import { getExtensionManager } from '../extensions/extension-manager-instance'
 import { projectExtensionContributions } from '../extensions/extension-manifest'
 import { resolveSessionRuntimeAssemblyForDispatch } from '../harness/agents/agent-runtime-assembly'
-import { assembleRuntimeSystemPromptParts } from '../harness/chat/agent-runtime-prompt'
-import { buildChatDispatchSystemPromptEnvelope } from '../harness/chat/chat-dispatch-system-prompt-inventory'
-import { projectHbsHarnessCoreRequestToolDefinitions } from '../harness/chat/hbs-harness-core-request-tool-definitions'
+import { assembleRuntimeSystemPromptParts } from '../harness/prompts/agent-runtime-prompt'
+import { buildChatDispatchSystemPromptEnvelope } from '../harness/prompts/chat-dispatch-system-prompt-inventory'
+import { projectHbsHarnessCoreRequestToolDefinitions } from '../harness/prompts/harness-request-tool-definitions'
 import { currentScheduledTaskService, type ScheduledTask } from '../harness/schedules/scheduled-task-service'
 import { desktopPlatform } from '../host/platform-composition'
 import { getDb, getMessages, getSessionMetadata } from '../persistence/database/app-database'
@@ -234,7 +234,7 @@ describe('secretary core contacts, profiles, tool admission, history, and media'
   })
 
   it('admits only the enabled observations, independently of publish, editing and device commands', async () => {
-    const { bindSecretaryTools } = await import('../harness/chat/hbs-harness-secretary-tools')
+    const { bindSecretaryTools } = await import('../harness/tool-bindings/secretary-tools')
     const { setRuntimeRenderer } = await import('../gen-ui/runtime-requests')
     const { EventEmitter } = await import('node:events')
     const emitter = new EventEmitter()
@@ -336,7 +336,7 @@ describe('secretary core contacts, profiles, tool admission, history, and media'
     const owner = new ProviderManagementService({ changed: vi.fn(), selectModel: vi.fn(), readSelection: vi.fn() })
     const executeProvider = vi.spyOn(owner, 'execute')
     onTestFinished(installProviderManagementService(owner))
-    const { bindSecretaryTools } = await import('../harness/chat/hbs-harness-secretary-tools')
+    const { bindSecretaryTools } = await import('../harness/tool-bindings/secretary-tools')
     const store = secretaryStore(), sessionId = chiefSession(), allowedTools = ['configure_provider', 'update_settings']
     store.saveProfile({ allowedTools })
     const execute = vi.fn(() => ({ status: 'completed' as const, content: [] }))
@@ -353,7 +353,7 @@ describe('secretary core contacts, profiles, tool admission, history, and media'
   })
 
   it('keeps only admitted direct actions when the catalog is unavailable and rechecks MCP on use', async () => {
-    const { bindSecretaryTools } = await import('../harness/chat/hbs-harness-secretary-tools')
+    const { bindSecretaryTools } = await import('../harness/tool-bindings/secretary-tools')
     const store = secretaryStore(), sessionId = chiefSession(), allowedTools = ['update_settings']
     store.saveProfile({ allowedTools, mcpServers: ['selected'] })
     const execute = vi.fn(() => ({ status: 'completed' as const, content: [] }))
@@ -578,7 +578,7 @@ describe('secretary core contacts, profiles, tool admission, history, and media'
       'manage_plugins', 'configure_provider', 'secretary_profile', 'view_image',
       'secretary_avatar', 'publish_ui', 'secretary_handoff_coding', 'secretary_reaction',
     ]))
-    const { resolveHostBoundWorkspaceBinding } = await import('../chat/dispatch/chat-dispatch-support')
+    const { resolveHostBoundWorkspaceBinding } = await import('../harness/sessions/host-workspace-binding')
     const chief = chiefSession(), binding = resolveHostBoundWorkspaceBinding(chief, undefined, getSessionMetadata(chief))
     expect(binding?.canonicalPath).toBeTruthy()
     expect(fs.statSync(binding!.canonicalPath).isDirectory()).toBe(true)
@@ -718,7 +718,7 @@ describe('secretary core contacts, profiles, tool admission, history, and media'
       const { createHarnessCore } = await import('@hongbaoshu/harness-core')
       const { createChatAttachmentReadAddress } = await import('@shared/contracts/chatAttachmentRead')
       const { readSessionFileAttachments } = await import('../persistence/database/session-file-attachments')
-      const { createHbsHarnessSessionReadToolBinding, createHbsHarnessProgrammaticToolBinding } = await import('../harness/chat/hbs-harness-workspace-runtime-tools')
+      const { createHbsHarnessSessionReadToolBinding, createHbsHarnessProgrammaticToolBinding } = await import('../harness/tool-bindings/workspace-runtime-tools')
       const { GoogleGenerateContentProvider } = await import('../providers/google-generate-content/provider')
       const { clearGeminiUploadedFilesCacheForTesting } = await import('../providers/google-generate-content/wire-client')
       const sessionId = chiefSession(), enqueue = vi.fn()

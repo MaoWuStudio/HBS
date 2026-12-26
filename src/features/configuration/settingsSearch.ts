@@ -35,8 +35,7 @@ export function buildSettingSearchEntries(
     ['account.localProfileAvatar', '头像', 'avatar photo'],
     ['account.localProfileName', '姓名', '显示名称 full name display name'],
     ['account.localProfileUsername', '用户名', 'username handle'],
-    ['account.localProfileEmail', '绑定邮箱', '邮件地址 邮箱地址 email e-mail'],
-    ['account.credits', '可用积分', '积分包 订阅积分 月结转 积分明细 下载账单 交易ID 交易 ID credits rollover statement transaction ID'],
+    ['account.localProfileEmail', '电子邮箱', '联系邮箱 邮件地址 邮箱地址 email e-mail'],
   ] as const) {
     const address = formatHongbaoshuAddress({ kind: 'settings', section: 'profile', key: id })
     const label = translate(source)

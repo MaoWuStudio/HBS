@@ -2,6 +2,7 @@
 import { isOfficialMimoRoute } from '@shared/providers/capabilities/xiaomi'
 import { isOfficialMetaEndpoint, META_MEDIA } from '@shared/providers/capabilities/meta'
 import { isOfficialHunyuanEndpoint } from '@shared/providers/capabilities/hunyuan'
+import { isOfficialArkEndpoint } from '@shared/providers/capabilities/volcengine'
 import { resolveBailianPromptCacheTtl } from '@shared/providers/capabilities/qwen'
 import { createHash } from 'node:crypto'
 import { supportsExplicitOpenAIPrefixCachingModel } from '@shared/providers/modelIdentity'
@@ -14,6 +15,15 @@ import type { OpenAIResponsesInputItem, OpenAIResponsesRequestBody } from './typ
 import { isOfficialOpenAIAPIRoute } from './model-policy'
 
 const OPENAI_CODEX_PROMPT_CACHE_KEY_MAX_LENGTH = 64
+
+// Ark affinity is shared across Chat and Responses, but parallel forks can share a
+// Harness prefix. Use the actual session and wire model on the single direct endpoint.
+// https://ark.volcengine.com/region:cn-beijing/docs/context-cache
+export function arkPromptCacheKey(config: Readonly<ProviderConfig>, model: string, sessionId: string) {
+  if (config.provider !== 'volcengine' || config.protocolAdapterId || config.oauthCredentials
+    || !isOfficialArkEndpoint(config.baseUrl) || !sessionId.trim()) return undefined
+  return createHash('sha256').update(JSON.stringify(['hbs:ark-affinity:v1', model, sessionId])).digest('hex')
+}
 
 // On Bailian, even mode "implicit" enables paid automatic writes. Only request
 // the explicit breakpoints the user chose, and never infer a TTL on their behalf.

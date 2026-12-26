@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { DirectModelExecutionRoute } from '@shared/providers/executionRoute'
 import { describe, expect, it, vi } from 'vitest'
-import { bindMainProviderDynamicCredentialOwner } from '../../ai/provider-credential-owner'
+import { bindMainProviderDynamicCredentialOwner } from '../../providers/auth/provider-credential-owner'
 import type { ProviderConfig } from '../../ai/types'
 import { createTestProviderConfig } from '../../providers/test-support'
 import * as approvalHistoryDatabase from '../../persistence/database/app-database'
@@ -32,7 +32,7 @@ import {
   APPROVAL_REVIEWER_OPENAI_COMPATIBLE_RESPONSE_INCOMPLETE_CODE,
   isRetryableApprovalReviewerProviderCompletion,
   normalizeApprovalReviewerProviderFailureCode,
-} from '../../ai/approval-reviewer-provider-transport-policy'
+} from '../../providers/protocol/approval-reviewer-provider-transport-policy'
 import {
   appendHbsApprovalReviewMainAssistantEvidence,
   appendHbsApprovalReviewMainToolCallEvidence,

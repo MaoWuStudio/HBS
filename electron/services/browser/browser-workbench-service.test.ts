@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { app, type BrowserWindow } from 'electron'
+import { app, BrowserWindow } from 'electron'
 import type { BrowserUserPreferences } from '@shared/browser/browserUserActions'
 import type { ExtensionWorkbenchScope } from '../extensions/extension-workbench-domain'
 
@@ -561,6 +561,41 @@ describe('Host-owned browser tabs', () => {
     await vi.waitFor(() => expect(active.setZoomFactor).toHaveBeenCalledTimes(1))
     expect(resized.revision).toBe(revisionAfterShow)
     expect(views[0].webContents.enableDeviceEmulation).not.toHaveBeenCalled()
+  })
+
+  it.each(['dispatch', 'abort', 'release', 'show', 'non-pointer'])('paints only while a hidden pointer awaits input (%s)', async end => {
+    const { browser, views, window } = fixture()
+    await browser.open({ url: 'https://example.com/' })
+    browser.setBounds(null)
+    const tab = browser['resolveTab']()!
+    tab.idleInputWindow = Object.assign(new BrowserWindow({ show: false }), {
+      getContentSize: () => [1200, 800], setContentSize: vi.fn(),
+    })
+    Object.assign(window, { isVisible: () => true })
+    const controller = new AbortController()
+    const capture = views[0].webContents.capturePage
+    const tick = () => new Promise<void>(resolve => setImmediate(resolve))
+    const release = await browser['prepareBackgroundSurface'](tab, tab.view!, controller.signal, () => {}, end !== 'non-pointer')
+    try {
+      const initial = capture.mock.calls.length
+      await tick()
+      await tick()
+      if (end === 'non-pointer') expect(capture).toHaveBeenCalledTimes(initial)
+      else expect(capture.mock.calls.length).toBeGreaterThan(initial)
+      if (end === 'dispatch') await tab.automationSurface!.ready(true)
+      if (end === 'abort') controller.abort()
+      if (end === 'release') release()
+      if (end === 'show') browser.setBounds({ x: 0, y: 0, width: 640, height: 480 })
+      const last = capture.mock.calls.length
+      await tick()
+      await tick()
+      expect(capture).toHaveBeenCalledTimes(last)
+      for (const call of capture.mock.calls) expect(call).toEqual([
+        { x: 0, y: 0, width: 1, height: 1 }, { stayHidden: true, stayAwake: true },
+      ])
+      expect(window.focus).not.toHaveBeenCalled()
+    } finally { release() }
+    expect(tab.automationSurface).toBeUndefined()
   })
 
   it.each([true, false].flatMap(initial => [true, false].flatMap(agentFirst =>

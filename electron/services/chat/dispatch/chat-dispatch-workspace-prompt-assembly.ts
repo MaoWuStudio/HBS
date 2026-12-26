@@ -14,29 +14,29 @@ import { getCapabilityBroker } from '../../ai/capability-broker'
 import type { resolveSessionRuntimeAssemblyForDispatch } from '../../harness/agents/agent-runtime-assembly'
 import { resolveAgentTaskWork } from '../../harness/agents/agent-task-authority'
 import type { currentAgentTaskService } from '../../harness/agents/agent-task-service'
-import { assembleRuntimeSystemPromptParts, type resolveEffectiveAgentRuntimePrompt } from '../../harness/chat/agent-runtime-prompt'
-import { captureAgentTaskIdentityContext } from '../../harness/chat/agent-task-result-context'
+import { assembleRuntimeSystemPromptParts, type resolveEffectiveAgentRuntimePrompt } from '../../harness/prompts/agent-runtime-prompt'
+import { captureAgentTaskIdentityContext } from '../../harness/agents/agent-task-result-context'
 import {
   buildChatDispatchSystemPromptEnvelope,
   buildChatDispatchUserTurnTailModelContent,
   projectChatDispatchSystemPromptEnvelopeToProviderPromptPayload,
   type ChatDispatchProviderMessageOverlayParts,
-} from '../../harness/chat/chat-dispatch-system-prompt-inventory'
-import { capabilityPolicyHash, readForkDeclarationPrefix } from '../../harness/chat/hbs-harness-core-tool-prefix'
-import { sessionAllowsMcpTool } from '../../harness/chat/hbs-harness-mcp-tools'
+} from '../../harness/prompts/chat-dispatch-system-prompt-inventory'
+import { capabilityPolicyHash, readForkDeclarationPrefix } from '../../harness/prompts/harness-tool-prefix'
+import { sessionAllowsMcpTool } from '../../harness/tool-bindings/mcp-tools'
 import {
   captureProjectMemoryContext,
   isPrimaryProjectMemorySession,
   projectProjectMemoryContext,
   projectProjectMemoryState,
   readRetainedProjectMemory,
-} from '../../harness/chat/project-memory-context'
+} from '../../harness/memory/project-memory-context'
 import {
   captureWorkspaceAgentsSnapshot,
   projectWorkspaceAgentsContext,
   readRetainedWorkspaceAgentsContext,
-} from '../../harness/chat/workspace-agents-context'
-import { planWorkspaceContextSegment, readWorkspaceContextSegment } from '../../harness/chat/workspace-context-segment'
+} from '../../harness/context/workspace-agents-context'
+import { planWorkspaceContextSegment, readWorkspaceContextSegment } from '../../harness/context/workspace-context-segment'
 import { buildGenUiTurnTailContext } from '../../gen-ui/gen-ui-state-store'
 import { isSessionPrefixExternalContext } from '../../providers/protocol/external-context-placement'
 import { secretaryTurnAttention } from '../../secretary/secretary-runtime'

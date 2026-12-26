@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { HarnessSessionSnapshot, HarnessTool } from '@hongbaoshu/harness-core'
-import { createHbsHarnessProgrammaticTools } from '../harness/chat/hbs-harness-programmatic-tools'
+import { createHbsHarnessProgrammaticTools } from '../harness/tool-bindings/programmatic-tools'
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createHash, randomUUID } from 'node:crypto'
@@ -18,7 +18,7 @@ import { openChatStoredFile } from '../persistence/chat-stored-file'
 import { getMainSessionRuntimeAuthorityGeneration } from '../persistence/session-runtime-authority-lifecycle'
 import { decodeLocalMedia, probeMediaReadSource } from '../workspace/media/media-read-source'
 import { prepareAstraToolSource } from '../workspace/media/astra-local-source'
-import { createHbsHarnessSessionReadToolBinding } from '../harness/chat/hbs-harness-workspace-runtime-tools'
+import { createHbsHarnessSessionReadToolBinding } from '../harness/tool-bindings/workspace-runtime-tools'
 import type { BrowserWorkbenchService } from './browser-workbench-service'
 
 export async function verifyBrowserRecording(browser: BrowserWorkbenchService, url: string, stage: (label: string) => void,

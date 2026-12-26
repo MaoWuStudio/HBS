@@ -2,7 +2,7 @@
 import { readModelGovernanceRequest, readProbePolicy, type ModelGovernanceRequest,
   type ModelCapabilitySnapshot, type ModelProbe } from '@shared/providers/providerModelGovernance'
 import { removeContextWindowOverflowObservation } from '../providers/capabilities/context-window-overflow-observation-store'
-import { verifyProviderModel } from '../providers/auth/provider-verification'
+import { verifyProviderModel } from '../ai/provider-verification'
 import { capabilityDatabase, changeModelObservations, readModelObservations } from '../providers/capabilities/model-observations'
 import { modelSnapshot, resolveModelTarget, saveModelOverrides, type Target } from './model-governance-target'
 import { registerRuntimeConfigurationListener } from './config-store'

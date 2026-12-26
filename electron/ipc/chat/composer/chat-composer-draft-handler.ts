@@ -5,7 +5,7 @@ import { getDb, getMessagesByIds } from '../../../services/persistence/database/
 import { ChatComposerDraftStore } from '../../../services/persistence/database/chat-composer-draft-store'
 import { ChatTurnControlStore } from '../../../services/persistence/database/chat-turn-control-store'
 import { assertHostPinnedMainFrame, type HostPinnedAppLocation } from '../../runtime/host-pinned-app-trust'
-import { notifySessionComposerDraftChanged } from '../../../services/chat/dispatch/session-inbox-wake-arbiter'
+import { notifySessionComposerDraftChanged } from '../../../services/harness/sessions/session-inbox-signals'
 
 export function registerChatComposerDraftHandler(windowGetter: () => BrowserWindow | null, location: HostPinnedAppLocation): void {
   const queue = new ChatTurnControlStore(getDb)

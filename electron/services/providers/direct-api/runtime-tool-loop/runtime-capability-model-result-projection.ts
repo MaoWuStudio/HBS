@@ -3,7 +3,7 @@ import { readBrowserPresentationReceipt } from '@shared/browser/browserPresentat
 import { isComputerUseToolName } from '@shared/computer-use/computerUseTools'
 import { projectComputerUseProgramData } from '../../../computer-use/computer-use-program-data'
 import { CLARIFICATION_TOOL_NAME } from '@shared/tools/clarification'
-import { DELIVER_ARTIFACT_TOOL_NAME, readChatArtifactDeliveryResult } from '@shared/chat/chatArtifactDelivery'
+import { DELIVER_ARTIFACT_TOOL_NAME, isArtifactDeliveringToolName, readChatArtifactDeliveryResult } from '@shared/chat/chatArtifactDelivery'
 import {
   GENERATE_IMAGE_TOOL_NAME,
   TRANSCRIBE_MEDIA_TOOL_NAME,
@@ -95,6 +95,26 @@ export function runtimeCapabilityProgramDataForModel(capabilityName: string, vis
   }
 }
 
+// A completed tool call can still represent a running process or a nonzero exit.
+// Only consume normalized command facts. Output text is never a completion signal.
+function commandEvidence(data: Record<string, unknown> | undefined) {
+  if (!data || !data.chunk_id) return {}
+  if (data.process_state === 'unknown' || data.termination === 'unconfirmed' || data.status === 'orphaned_unconfirmed') {
+    return { evidence: { process: 'unknown' }, retryable: false }
+  }
+  if (data.process_state === 'not_started') return { evidence: { process: 'not_started' } }
+  if (data.process_state === 'running' || data.status === 'backgrounded' || data.status === 'running') {
+    if (data.process_complete || data.process_state === 'exited' || Number.isInteger(data.exit_code)) return { evidence: { process: 'unknown' } }
+    return { evidence: { process: 'running', ...(data.session_id !== undefined && {
+      poll: { tool: 'control_command', arguments: { session_id: data.session_id, yield_time_ms: 30000 } },
+    }) } }
+  }
+  if (!data.process_complete && data.process_state !== 'exited') return {}
+  const process = data.termination === 'confirmed' || data.status === 'killed' ? 'terminated'
+    : !Number.isInteger(data.exit_code) ? 'exited' : data.exit_code === 0 && data.status === 'completed' ? 'exit_zero' : 'failed'
+  return { evidence: { process, ...(data.has_more_output === true && data.read_output ? { remainingLogs: true } : {}) } }
+}
+
 export function runtimeCapabilityResultForModel(
   result: RuntimeCapabilityExecutionResult,
   harnessResult: RuntimeHarnessToolResult | undefined,
@@ -116,24 +136,34 @@ export function runtimeCapabilityResultForModel(
     ...projectRuntimeHarnessToolResultForModel(harnessResult),
     ...(taxonomy.retryable !== undefined ? { retryable: taxonomy.retryable } : {}),
   } : undefined
+  const delivers = isArtifactDeliveringToolName(semanticResult.capabilityName)
   const baseResult = projectCanonicalToolIdentitiesForModel({
     ...taxonomy,
     ok: semanticResult.ok,
     status: taxonomy.status,
     sourceStatus: semanticResult.status,
     capabilityName: resolveCanonicalToolWireName(semanticResult.capabilityName),
+    ...(delivers && { evidence: { delivery: 'unconfirmed' } }),
     toolResult,
     postToolLifecycle: runtimeLifecycleAfterToolResultSummaryForModel(afterToolResultDecision),
     guidance: runtimeCapabilityGuidanceForModel(semanticResult, taxonomy, toolFailureDecision),
     runtimeTrace: summarizeRuntimeTraceForModel(semanticResult),
   })
 
-  if ((semanticResult.capabilityName === DELIVER_ARTIFACT_TOOL_NAME || semanticResult.capabilityName === 'generate_video' || semanticResult.capabilityName === 'generate_3d')
-    && semanticResult.ok && semanticResult.status === 'completed') {
+  if (delivers && semanticResult.ok && semanticResult.status === 'completed') {
     const delivery = readChatArtifactDeliveryResult(semanticResult.output)
     // A delivery's checked target is its public result, not an incidental Host
     // implementation path. Keep this typed contract through live and reload.
-    if (delivery) return { ...baseResult, data: { ok: true, toolName: semanticResult.capabilityName, data: delivery } }
+    if (delivery) {
+      const { id, generation } = delivery.artifact
+      // Image receipts also carry the recovery step and partial-output report alongside the artifact.
+      const data = semanticResult.capabilityName === GENERATE_IMAGE_TOOL_NAME
+        && isRecord(semanticResult.output) && isRecord(semanticResult.output.data)
+        ? semanticResult.output.data : delivery
+      return { ...baseResult, evidence: { delivery: 'confirmed', artifactId: id,
+        ...(generation && { channelId: generation.channelId, model: generation.model }) },
+        data: { ok: true, toolName: semanticResult.capabilityName, data } }
+    }
   }
 
   if (isRecord(semanticResult.output) && isRecord(semanticResult.output.data)
@@ -142,6 +172,8 @@ export function runtimeCapabilityResultForModel(
     return {
       ...baseResult,
       ...(taxonomy.reason?.code ? { reasonCode: taxonomy.reason.code } : {}),
+      evidence: { delivery: semanticResult.ok && semanticResult.status === 'completed' && semanticResult.output.data.delivery === 'file_only'
+        ? 'file_only' : 'unconfirmed' },
       data: {
         ok: semanticResult.ok && semanticResult.status === 'completed',
         toolName: semanticResult.capabilityName,
@@ -221,7 +253,7 @@ export function runtimeCapabilityResultForModel(
   if (semanticResult.capabilityName === 'run_command') {
     const data = safeRuntimeCommandCapabilityDataForModel(semanticResult.output)
     return {
-      ...baseResult,
+      ...baseResult, ...commandEvidence(data),
       reasonCode: taxonomy.reason?.code,
       ...(data ? { data } : {}),
     }
@@ -229,7 +261,7 @@ export function runtimeCapabilityResultForModel(
   if (result.capabilityName === 'task_output') {
     const data = safeRuntimeTaskOutputCapabilityDataForModel(result.output)
     return {
-      ...baseResult,
+      ...baseResult, ...commandEvidence(data),
       reasonCode: taxonomy.reason?.code,
       ...(data ? { data } : {}),
     }
@@ -595,15 +627,16 @@ function runtimeCapabilityGuidanceForModel(
   if (
     result.status === 'completed'
     && isRecord(result.output)
-    && result.output.toolName === 'run_command'
+    && (result.output.toolName === 'run_command' || result.output.toolName === 'task_output')
     && isRecord(result.output.data)
-    && result.output.data.status === 'backgrounded'
+    && (result.output.data.status === 'backgrounded' || result.output.data.status === 'running')
+    && result.output.data.process_state !== 'unknown' && result.output.data.termination !== 'unconfirmed'
+    && result.output.data.process_complete !== true
   ) {
+    if (typeof result.output.data.session_id === 'number') return 'Process running in background. Use control_command with this session_id and a longer yield_time_ms. A quiet poll is normal. Wait for exit before dependent work. Do not restart or terminate just to check progress.'
     return [
       'The command has been moved to Runtime background supervision.',
-      typeof result.output.data.session_id === 'number'
-        ? 'Use control_command with the returned session_id to read output or wait for this execution; omit chars to poll. Never rerun the command to check it.'
-        : 'Use task_output with the returned taskId when this turn needs to observe or wait for the existing command; never rerun the command to check it.',
+      'Use task_output with the returned taskId when this turn needs to observe or wait for the existing command; never rerun the command to check it.',
       'Otherwise end with a concise status and let Runtime report completion or failure through background task notifications.',
       'If Runtime marked the background command as interaction-blocked, say Runtime is watching for an interaction block instead of asking the user to choose now.',
     ].filter(Boolean).join(' ')

@@ -8,6 +8,7 @@ const LOCAL_TOOL_SESSION_BUILTIN_CAPABILITY_NAMES = new Set([
   'file_read',
   'view_image',
   'media_read',
+  'extract_keyframes',
   'generate_image',
   'generate_video',
   'generate_3d',

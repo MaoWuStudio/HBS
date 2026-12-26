@@ -7,7 +7,7 @@ import { normalizeReasoningTier } from '@shared/runtime/reasoningRuntime'
 import { loadConfig, registerRuntimeConfigurationListener } from '../../config/config-store'
 import { observeAuxiliaryRun } from '../../config/auxiliary-routing-settings'
 import { registerProviderCredentialOwnerListener } from '../../providers/auth/provider-auth-store'
-import { HBS_DURABLE_SAMPLING_RETRY_POLICY } from '../../harness/chat/sampling-retry-policy'
+import { HBS_DURABLE_SAMPLING_RETRY_POLICY } from '../../harness/model-adapters/sampling-retry-policy'
 import { auxiliaryPlan, inspectAuxiliaryTarget, routeStamp, sameAuxiliaryPlan } from '../../providers/auxiliary-models'
 import { guardAuxiliaryProvider } from '../../providers/auxiliary-admission'
 import { connectionWasRefused, inheritProviderRequestFailure, readProviderRequestFailure } from '../../providers/protocol/provider-request-failure'
@@ -45,7 +45,7 @@ export class AuxiliaryError extends Error {
 }
 
 function classify(event: Failure, local: boolean) {
-  if (event.code === 'usage_budget') return 'usage_budget'
+  if (event.code === 'usage_budget' || event.code === 'media_processing_failed') return event.code
   const upstream = readProviderRequestFailure(event)
   if (upstream?.activityObserved || upstream?.status === 403) return 'denied'
   if (event.failure?.kind === 'network_unreachable') return 'offline'

@@ -370,6 +370,8 @@ export const EN_US_PROTOTYPE_MODEL_MESSAGES = {
   'prototype.channel.credentialProjectEndpoint': 'Project endpoint',
   'prototype.channel.credentialEndpoint': 'Credential endpoint',
   'prototype.channel.credentialEndpointPlaceholder': 'Leave blank to use channel endpoint',
+  'prototype.channel.tokenPlanGroup': 'Token Plan quota group (optional)',
+  'prototype.channel.tokenPlanGroupHint': 'Use the same name for keys on one subscription or seat',
   'prototype.channel.vertexAutoProjectPlaceholder': 'Auto-resolved from JSON project: {{endpoint}}',
   'prototype.channel.vertexAuth': 'Cloud API Key / JSON',
   'prototype.channel.cloudConsole': 'Google Cloud ↗',

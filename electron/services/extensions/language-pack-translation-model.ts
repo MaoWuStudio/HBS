@@ -5,9 +5,9 @@ import { resolveExecutionRoute } from '@shared/providers/executionRoute'
 import { resolveReasoningCapability } from '@shared/runtime/reasoningRuntime'
 import { loadConfig, type AppConfig } from '../config/config-store'
 import type { LanguagePackBatchTranslateInput, LanguagePackBatchTranslator } from './plugin-language-pack-generator'
-import { hydrateSessionExecutionRoute } from '../harness/chat/chat-route-and-provider-state'
+import { hydrateSessionExecutionRoute } from '../harness/model-adapters/chat-route-and-provider-state'
 import { getSessionMetadata } from '../persistence/database/app-database'
-import { resolveApiProviderConfig } from '../chat/providers/api-provider-config'
+import { resolveApiProviderConfig } from '../routing/api-provider-config'
 import { handleSelectionAiComplete } from '../chat/selection-ai/selection-ai-completion'
 
 function readConfiguredProviderDefaultModel(entry: unknown): string {

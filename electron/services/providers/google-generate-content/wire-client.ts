@@ -29,6 +29,8 @@ const GEMINI_UPLOADED_FILE_CACHE_TTL_MS = 47 * 60 * 60 * 1_000
 const GEMINI_FILE_PROCESSING_POLL_MS = 1_000
 export const GEMINI_INTERACTIONS_API_REVISION = '2026-05-20'
 
+export class GeminiFileProcessingError extends Error {}
+
 interface CachedGeminiUploadedFile {
   readonly fileUri: string
   readonly mimeType: string
@@ -711,7 +713,7 @@ export function createGoogleGenerateContentTransport(
         const failDetail = isRecord(currentRecord.error) && typeof currentRecord.error.message === 'string'
           ? currentRecord.error.message.trim()
           : 'Google Gemini failed to process the uploaded file.'
-        throw new Error(failDetail)
+        throw new GeminiFileProcessingError(failDetail)
       }
 
       const resolvedUri = typeof currentRecord.uri === 'string' && currentRecord.uri.trim()

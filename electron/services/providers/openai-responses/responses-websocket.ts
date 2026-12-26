@@ -3,10 +3,11 @@ import { ProviderReceiveTiming, type ProviderTransportProgress } from '../protoc
 import { responsesFrameHasActivity, responsesProtocolFailure } from '../protocol/openai-protocol-error'
 import { net } from 'electron'
 import { randomUUID } from 'node:crypto'
+import { readVoiceDelegatedTurnMetadata } from '@shared/contracts/voiceRouting'
 import type { ResponsesWebSocketSample } from '@shared/providers/messageMetadata'
 import { isDeepStrictEqual } from 'node:util'
 import type { HarnessExternalContext, HarnessModelRequest, HarnessSteeringInput } from '@hongbaoshu/harness-core'
-import { isResponsesBufferingFrame, type OpenAIResponsesInputItem, type OpenAIResponsesRequestBody, type OpenAIResponsesStreamEvent } from './types'
+import { isResponsesBufferingFrame, isResponsesRemoteExecutionFrame, type OpenAIResponsesInputItem, type OpenAIResponsesRequestBody, type OpenAIResponsesStreamEvent } from './types'
 import { resolveOpenAIResponsesEndpoint } from './request'
 import { appendResponsesInputText, responsesOutputAsInput, type ResponsesUserInputPart } from './input-history'
 import { markResponsesLocalControlEvent } from './local-control-event'
@@ -16,6 +17,7 @@ interface StreamOptions {
   readonly sessionId: string
   readonly turnId: string
   readonly requestId?: string
+  readonly subscription?: boolean
   readonly signal: AbortSignal
   /** Same prepared input with external context removed; it need not be a prefix. */
   readonly historyInput: readonly unknown[]
@@ -147,6 +149,10 @@ function userInput(entry: HarnessSteeringInput): Record<string, unknown> {
   return { role: 'user', content }
 }
 
+function delegatedVoice(entry: HarnessSteeringInput): boolean {
+  return Boolean(readVoiceDelegatedTurnMetadata(entry.metadata)?.callId)
+}
+
 function sameInput(a: unknown, b: unknown): boolean {
   // The request builder can add type:message and output status fields on replay.
   const left = record(a), right = record(b)
@@ -199,6 +205,7 @@ class ResponsesWebSocketSession {
   private readonly diagnostics = new SteeringDiagnostics(this.connectionId)
   private takingInput = false
   private terminal = false
+  private boundaryVoiceModel?: string
   private metadataObserver: ((event: Readonly<Record<string, unknown>>) => void) | undefined
 
   constructor(
@@ -311,10 +318,12 @@ class ResponsesWebSocketSession {
     return history.filter(item => !omitted.has(item))
   }
 
-  async *stream(request: OpenAIResponsesRequestBody, options: StreamOptions): AsyncGenerator<OpenAIResponsesStreamEvent> {
+  async *stream(request: OpenAIResponsesRequestBody, options: StreamOptions,
+    recoveringVoice?: readonly string[]): AsyncGenerator<OpenAIResponsesStreamEvent> {
     if (this.sampling) throw new Error('Responses WebSocket already has an active sample.')
     this.sampling = true
     this.terminal = false
+    if (!options.subscription || request.model !== this.boundaryVoiceModel) this.boundaryVoiceModel = undefined
     this.metadataObserver = options.onMetadataEvent
     this.receivedFrame = this.queue.length > 0
     const abort = () => { this.close(); this.wake?.() }
@@ -330,6 +339,9 @@ class ResponsesWebSocketSession {
     let created = false
     let attemptResponseId: string | undefined
     let responseObserved = false
+    let resumableParent = false
+    let remoteExecution = false
+    let boundaryQueued = false
     const completedOutput = new Map<number, unknown>()
     let serverError: Error | undefined
     let inputWork = Promise.resolve()
@@ -340,6 +352,18 @@ class ResponsesWebSocketSession {
         const rawInputs = await options.steering!.receive()
         const inputs = rawInputs.filter(entry => !this.steeredInputIds.has(entry.id))
         if (!inputs.length) return
+        // This subscription connection recovered a failed native voice handoff.
+        // Keep the live prefix and let Core append speech at the next ordinary
+        // boundary. Once claimed, a later batch cannot overtake that speech.
+        // Standalone text and mixed initial batches keep native steering.
+        if (!options.signal.aborted && (boundaryQueued
+          || (this.boundaryVoiceModel && !this.accepted.size && inputs.every(delegatedVoice)))) {
+          boundaryQueued = true
+          this.diagnostics.observe(options, inputs, 'boundary', undefined, this.currentId)
+          this.queue.push(markResponsesLocalControlEvent({ type: 'hbs.steering', inputs, status: 'boundary' }))
+          this.wake?.()
+          return
+        }
         if (this.terminal || options.signal.aborted) {
           this.diagnostics.observe(options, inputs, 'failed')
           this.queue.push(markResponsesLocalControlEvent({
@@ -455,6 +479,7 @@ class ResponsesWebSocketSession {
           finished = true; return
         }
         const event = options.normalizeProviderEvent?.(received) ?? received
+        remoteExecution ||= isResponsesRemoteExecutionFrame(event)
         if (typeof event.type === 'string' && event.type.startsWith('response.') && !event.type.startsWith('response.steer')) {
           timing?.receive()
           if (sample) {
@@ -468,7 +493,9 @@ class ResponsesWebSocketSession {
         }
         if (event.type === 'hbs.steering') {
           yield event as unknown as OpenAIResponsesStreamEvent
-          if (this.terminal && !this.accepted.size && !this.sent) { finished = true; return }
+          if (this.terminal && !this.accepted.size && !this.sent && !this.queue.some(item => item.type === 'hbs.steering')) {
+            finished = true; return
+          }
           continue
         }
         if (event.type === 'response.steer.accepted') {
@@ -587,6 +614,18 @@ class ResponsesWebSocketSession {
           const terminalResponseId = typeof response?.id === 'string' && response.id.trim()
             ? response.id
             : attemptResponseId
+          // A steered terminal ends this sample even though no automatic successor
+          // has arrived yet. A different incomplete reason cannot prove a handoff.
+          const steered = event.type === 'response.incomplete' && response?.status === 'incomplete'
+            && record(response.incomplete_details)?.reason === 'steered'
+          resumableParent = (steered || (event.type === 'response.completed' && response?.status === 'completed'))
+            && created && terminalResponseId === attemptResponseId
+            && !output.some(item => isResponsesRemoteExecutionFrame({ type: 'response.output_item.done', item }))
+          if (recoveringVoice && terminalResponseId && resumableParent && !steered && !remoteExecution
+            && !this.sent && !this.accepted.size && !options.signal.aborted && !this.failure) {
+            this.boundaryVoiceModel = request.model
+            this.diagnostics.recovered(options, recoveringVoice, terminalResponseId)
+          }
           if (hasTerminalContinuationPayload && terminalResponseId !== undefined) {
             this.currentId = terminalResponseId
             this.context = nextContext
@@ -622,6 +661,17 @@ class ResponsesWebSocketSession {
       if (this.disconnected) this.diagnostics.disconnect(options, attemptResponseId, this.closeCode)
       if (timing && this.closeCode !== undefined) timing.socket = { ...timing.socket, closeCode: this.closeCode }
       const inputs = [...this.accepted.values()].flat().concat(this.sent ?? [])
+      // Complete the original sample once. Core persists the already accepted
+      // input with its tool results before a fresh connection reads the history.
+      if (resumableParent && !remoteExecution && this.disconnected && this.closeCode === 1000
+        && this.failure === error && !options.signal.aborted && !this.sent && this.accepted.size > 0) {
+        this.diagnostics.observe(options, inputs, 'deferred', undefined, attemptResponseId, this.closeCode)
+        this.accepted.clear()
+        yield markResponsesLocalControlEvent({ type: 'hbs.steering', status: 'deferred', inputs })
+        yield markResponsesLocalControlEvent({ type: 'hbs.continuation' })
+        finished = true
+        return
+      }
       this.diagnostics.observe(options, inputs, 'unknown', undefined, undefined, this.closeCode)
       if (inputs.length) yield markResponsesLocalControlEvent({
         type: 'hbs.steering', status: 'unknown', inputs, message: 'Connection ended before steering delivery could be confirmed. The input has been retained; it was not resent.',
@@ -658,6 +708,9 @@ interface ResponsesWebSocketSessionEntry {
 
 export class ResponsesWebSocketTransport {
   private readonly sessions = new Map<string, ResponsesWebSocketSessionEntry>()
+  // The subscription adapter scopes a transport to endpoint, credential and
+  // session. Only the immediate replacement sample can confirm a safe recovery.
+  private voiceRecovery?: { turnKey: string; model: string; inputIds: string[] }
   private readonly scope: 'turn' | 'session'
   private readonly idleTimeoutMs: number
   private readonly maxAgeMs: number
@@ -758,10 +811,18 @@ export class ResponsesWebSocketTransport {
         entry ??= this.openSession(key, headers, authorization, options.onMetadataEvent)
         entry.ownerTurnId = options.turnId
         const session = entry.session
+        const recovery = this.voiceRecovery
+        const recoveringVoice = options.subscription && recovery?.turnKey === turnKey && recovery.model === request.model
+          ? recovery.inputIds : undefined
+        if (recovery?.turnKey === turnKey) this.voiceRecovery = undefined
         let observed = false
         try {
-          for await (const event of session.stream(request, options)) {
+          for await (const event of session.stream(request, options, recoveringVoice)) {
             observed = true
+            if (this.scope === 'session' && !isolatedTurnSocket && options.subscription && request.model
+              && event.type === 'hbs.steering' && event.status === 'deferred' && event.inputs.every(delegatedVoice)) {
+              this.voiceRecovery = { turnKey, model: request.model, inputIds: event.inputs.map(input => input.id) }
+            }
             yield event
           }
           return
@@ -819,11 +880,13 @@ export class ResponsesWebSocketTransport {
   }
 
   evictSession(sessionId: string): void {
+    this.voiceRecovery = undefined
     this.evictKey(JSON.stringify([sessionId]))
     this.notifyIfIdleEmpty()
   }
 
   release(sessionId: string, turnId: string): void {
+    if (this.voiceRecovery?.turnKey === JSON.stringify([sessionId, turnId])) this.voiceRecovery = undefined
     this.evictKey(JSON.stringify([sessionId, turnId]))
     if (this.scope === 'session') {
       const sessionKey = JSON.stringify([sessionId])
@@ -849,6 +912,7 @@ export class ResponsesWebSocketTransport {
   }
 
   close(): void {
+    this.voiceRecovery = undefined
     for (const entry of this.sessions.values()) {
       this.clearEntryTimer(entry)
       entry.session.close()

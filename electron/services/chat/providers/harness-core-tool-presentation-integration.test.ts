@@ -19,11 +19,11 @@ import type { ChatChunk } from '../../ai/types'
 import {
   createHbsHarnessToolResolver,
   type HbsHarnessToolHostOutcome,
-} from '../../harness/chat/hbs-harness-tool-resolver'
+} from '../../harness/tool-bindings/tool-resolver'
 import {
   createHarnessCoreToolCallReferenceScope,
   streamBoundHarnessCoreTurn,
-} from '../../harness/chat/provider-manager-harness-model-adapter'
+} from '../../harness/model-adapters/harness-model-adapter'
 import {
   ProviderToolChunkReferenceScope,
   projectProviderToolChunkReference,

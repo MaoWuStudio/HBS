@@ -8,7 +8,7 @@ import { createHarnessCore, decodeHarnessSessionSnapshot, type HarnessEvent } fr
 import { createBuiltinCapability } from '@shared/runtime/runtimeCapabilityRegistry'
 import { createOpenAICompatibleHarnessModel } from '../../providers/openai-compatible/openai-compatible-harness-model'
 import { listenOnFetchLoopback } from '../../providers/testing/fetch-loopback-server'
-import { createHbsHarnessProgrammaticToolBinding, createHbsHarnessWorkspaceRuntimeToolBinding } from '../../harness/chat/hbs-harness-workspace-runtime-tools'
+import { createHbsHarnessProgrammaticToolBinding, createHbsHarnessWorkspaceRuntimeToolBinding } from '../../harness/tool-bindings/workspace-runtime-tools'
 import { createHbsTurnPermissionState } from '../permissions/turn-permission-state'
 import { DEFAULT_HBS_TRUSTED_PERMISSION_PROFILE_CATALOG_SNAPSHOT } from '../permissions/trusted-permission-profile-catalog'
 import { captureHbsSessionSecurityInstanceSnapshot } from '../permissions/session-security-instance'

@@ -36,7 +36,7 @@ import * as providerStore from './provider-configuration-store'
 import { applyProviderConfiguration } from './provider-configuration-store'
 import { installProviderManagementService, ProviderManagementService } from './provider-management'
 import { installServiceConfigurationService, ServiceConfigurationService } from './service-configuration'
-import { createHbsHarnessSettingsToolResolver } from '../harness/chat/hbs-harness-settings-tools'
+import { createHbsHarnessSettingsToolResolver } from '../harness/tool-bindings/settings-tools'
 import {
   listProviderOAuthCredentials,
   providerAuthStoreTestHooks,
@@ -175,6 +175,21 @@ describe('provider management through shared Host owners', () => {
     expect(applyProviderConfiguration({ provider: 'deepseek', modelAllowlistMode: 'explicit',
       modelAllowlist: ['deepseek-flash'] }).modelPolicy?.selection).toBeUndefined()
     expect(discover).not.toHaveBeenCalled()
+  })
+
+  it('only exposes callable voice models and checks Realtime transcription separately from video', async () => {
+    const { toModalitySettingsSnapshotDto } = await import('./modality-settings')
+    const live = 'gpt-live-1.2'
+    const audio = 'gpt-realtime-2.1'
+    const mini = 'gpt-realtime-2.1-mini'
+    const models = (modelAllowlist: string[], apiKey = 'fixture') => toModalitySettingsSnapshotDto({
+      providers: { openai: { apiKey, modelAllowlistMode: 'explicit', modelAllowlist } },
+      voiceSettings: { live: { execution: 'openai', openaiModel: mini, videoModel: live } },
+    }).voice?.liveCallModels?.map(item => item.model)
+    expect(models([audio, live, mini, 'gpt-live-transcribe', 'gpt-6.1-terra'])).toEqual([mini, live, audio])
+    expect(models([audio, live])).toEqual([live])
+    expect(models([audio, mini, 'gpt-transcribe'])).toEqual([mini, audio])
+    expect(models([live, audio, 'gpt-transcribe'], '')).toEqual([])
   })
 
   it('distinguishes Google streaming transcription from batch and live conversation approvals', async () => {

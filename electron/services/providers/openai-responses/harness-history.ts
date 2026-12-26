@@ -623,6 +623,13 @@ export function projectHarnessModelRequestToResponses(
     }
     if (calls.length === 0) {
       if (nativeItems) continue
+      // A model change invalidates the native envelope. An empty interrupted
+      // sample carries no portable output; never import the old model's items.
+      const previousModel = message.providerContinuation?.modelId
+      if (!content && scope?.provider === 'openai-codex' && previousModel && previousModel !== scope.modelId) {
+        const previous = readProviderContinuation(message, { ...scope, modelId: previousModel })
+        if (previous?.steered === true && Array.isArray(previous.outputItems) && !previous.outputItems.length) continue
+      }
       if (!content) integrationError(`${path}.content`, 'assistant message is empty.')
       history.push(assistantMessageEntry(content))
       continue

@@ -9,7 +9,7 @@ import type { WorkspaceManager } from '../../services/workspace/workspace-manage
 import type { HostAuthorizedPathIdentity, WorkspaceFilesystemAuthorityPort } from '../../services/workspace/files/workspace-filesystem-authority-port'
 import { WorkspaceGitReviewService, type WorkspaceGitReviewAccess } from '../../services/workspace/git/workspace-git-review-service'
 import { gitReviewDigest, MAX_GIT_REVIEW_INLINE_BUFFER_BYTES, sampleOversizedGitFileDigestSync } from '../../services/workspace/git/workspace-git-review-patch'
-import { generateWorkspaceGitCommitMessage } from '../../services/harness/chat/workspace-git-commit-message'
+import { generateWorkspaceGitCommitMessage } from '../../services/harness/sessions/workspace-git-commit-message'
 import { installExtensionWorkbenchDomain } from '../../services/extensions/extension-workbench-domain'
 import { runWorkspaceGit } from '../../services/workspace/registry/workspace-git-process'
 

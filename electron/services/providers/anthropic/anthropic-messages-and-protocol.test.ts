@@ -11,7 +11,7 @@ import {
 import { createHarnessCore, type HarnessEvent, type HarnessModelRequest, type HarnessTool } from '@hongbaoshu/harness-core'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { asyncToolModeForRoute, createHbsHarnessInteractionTools } from '../../harness/chat/hbs-harness-interaction-tools'
+import { asyncToolModeForRoute, createHbsHarnessInteractionTools } from '../../harness/tool-bindings/interaction-tools'
 import { clearMainContextCapabilitySnapshotForTest, replaceMainContextCapabilitySnapshot } from '../capabilities/main-context-capability-registry'
 import { ModelFetcher } from '../catalog/model-fetcher'
 import { createTestHarnessModelRequest, textPart } from '../test-support'

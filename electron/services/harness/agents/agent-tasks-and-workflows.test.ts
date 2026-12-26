@@ -35,7 +35,7 @@ import { resolveNativeAgentTaskSettings } from './agent-task-session'
 import * as configStore from '../../config/config-store'
 import { StageWorkflowService } from './stage-workflow-service'
 import { readTaskResultPage } from './task-result-reader'
-import { captureAgentTaskIdentityContext, captureAgentTaskResultContext } from '../chat/agent-task-result-context'
+import { captureAgentTaskIdentityContext, captureAgentTaskResultContext } from './agent-task-result-context'
 
 const databases: Database.Database[] = []
 const services: AgentTaskService[] = []
@@ -303,7 +303,7 @@ describe('native agent task lifecycle', () => {
     expect(identityContext[0]?.id).toBe(`agent-identity:${task.id}`)
     expect(identityContext[0]?.content[0]).toMatchObject({
       type: 'text',
-      text: expect.stringContaining('without an opening preamble or intermediate progress notes'),
+      text: expect.stringContaining('you may use send_agent_message to report concise progress'),
     })
     expect(JSON.stringify(identityContext)).not.toContain(task.executions[0]!.id)
     pending.get(task.executions[0]!.id)!({ status: 'completed', result: 'Retained result' })

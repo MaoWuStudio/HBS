@@ -493,6 +493,25 @@
   gap: 4px;
 }
 
+.hbs-live-device-field .hbs-live-mic-action {
+  align-self: flex-start;
+}
+
+.hbs-live-mic-action {
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.hbs-live-mic-action:hover,
+.hbs-live-mic-action:focus-visible {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
+
 .hbs-live-device-label {
   font-size: 11.5px;
   font-weight: 500;

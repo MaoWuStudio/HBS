@@ -12,6 +12,7 @@ export interface ChatGoalUsageRecord {
   readonly finished: boolean
   /** Absent in older records: unknown activity must not count as an empty response. */
   readonly hasActivity?: boolean
+  readonly textDigest?: string
   readonly usage?: { readonly inputTokens?: number; readonly outputTokens?: number; readonly totalTokens?: number }
 }
 export interface ChatGoalWorkRecord {
@@ -45,6 +46,7 @@ export interface StoredChatGoal {
   readonly initialSend?: ChatQueuedMessage['send']
   readonly completionCriteria?: string
   readonly progress?: string
+  readonly progressAt?: number
   readonly result?: string
   readonly waitReason?: ChatGoalWaitReason
   /** Retired creation metadata retained for replay identity, never a runtime limit. */
@@ -130,6 +132,7 @@ function decodeGoalState(value: unknown, sessionId: string): ChatGoalState {
         || !['createdAt', 'updatedAt', 'activatedAt', 'intentRevision'].every(key => timestamp(goal[key]))
         || !['dismissed', 'initialPending', 'resumeRequested'].every(key => typeof goal[key] === 'boolean')
         || !optionalStrings(goal, ['completionCriteria', 'progress', 'result', 'anchorMessageId', 'sourceContent'])
+        || goal.progressAt !== undefined && !timestamp(goal.progressAt)
         || goal.waitReason !== undefined && !['user_stopped', 'restarted', 'turn_failed', 'session_changed', 'model_blocked', 'approval', 'question', 'empty_response', 'children'].includes(String(goal.waitReason))
         || !Array.isArray(goal.works)) throw invalid()
     ids.add(String(goal.id))
@@ -162,6 +165,7 @@ function decodeGoalState(value: unknown, sessionId: string): ChatGoalState {
       for (const request of work.requests as unknown[]) {
         if (!isPlainRecord(request) || !identifier(request.id) || requestIds.has(String(request.id))
             || request.hasActivity !== undefined && typeof request.hasActivity !== 'boolean'
+            || request.textDigest !== undefined && (typeof request.textDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(request.textDigest))
             || !['answer', 'summary'].includes(String(request.kind)) || typeof request.finished !== 'boolean') throw invalid()
         requestIds.add(String(request.id))
         if (request.usage !== undefined && !validUsageCounts(request.usage)) throw invalid()

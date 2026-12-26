@@ -13,7 +13,7 @@ import {
   type MainProviderUserContentProjectionMessage,
   type MainProviderUserContentProjectionRecord,
 } from './main-provider-user-content-store'
-import { parseContextCompactionSegment } from '../../harness/chat/context-compaction'
+import { parseContextCompactionSegment } from '../../harness/compaction/context-compaction'
 
 interface CheckpointSnapshot {
   readonly serialized: string

@@ -18,12 +18,12 @@ import { providerVisionCapabilityAllowsImageAttempt } from '@shared/providers/pr
 import {
   createProviderVisionProjectionIdentity,
   resolveProviderPromptImageSupport,
-} from '../provider-vision-capability'
+} from '../../providers/capabilities/provider-vision-capability'
 import type { RuntimeCapabilityEntry } from '@shared/runtime/runtimeCapability'
 import { XAI_DEFAULT_BASE_URL, XAI_DEFAULT_MODEL } from '@shared/providers/providerDefaults'
 import {
   isContextCompactionProviderNativeToolPolicy,
-} from '../provider-native-tool-policy'
+} from '../../providers/protocol/provider-native-tool-policy'
 import { isIssuedHbsTurnPermissionState } from '../../tools/permissions/turn-permission-state'
 import { releaseProviderNeutralCommandTurn } from '../../tools/runtime-command/provider-neutral-command-executor'
 import type { ProviderImageSidecar } from '../../providers/assets/provider-image-sidecar'

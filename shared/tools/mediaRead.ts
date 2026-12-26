@@ -6,6 +6,22 @@ import { resolveOfficialOpenAIEndpoint } from '../providers/providerDefaults'
 
 export type MediaReadRoute = 'google' | 'openai'
 
+/** An auxiliary destination is bound separately from the current model's native transport. */
+export type MediaReader = MediaReadRoute | Readonly<{
+  native?: MediaReadRoute
+  review: Readonly<{ revision: string; tracks: readonly ('video' | 'audio')[] }>
+}>
+
+export function nativeMediaReader(reader?: MediaReader) {
+  return typeof reader === 'string' ? reader : reader?.native
+}
+
+export function mediaReaderDescription(reader: MediaReader | undefined, description?: string) {
+  return typeof reader === 'object' && !reader.native
+    ? 'Inspect local metadata with metadata_only, or send a selected clip to the configured media.understand route with review. Returns text only.'
+    : description
+}
+
 /** An implementation preference never grants a tool or a filesystem permission. */
 export function mediaReadImplementationKey(route: MediaReadRoute): string {
   return `media_read:${route}`
@@ -68,18 +84,26 @@ export function canonicalYoutubeUrl(value: unknown): string | undefined {
   if (id && /^[A-Za-z0-9_-]{11}$/u.test(id)) return 'https://www.youtube.com/watch?v=' + id
 }
 
-export function createMediaReadParameters(route?: MediaReadRoute, youtube = route === 'google') {
+export function createMediaReadParameters(reader?: MediaReader, youtube = nativeMediaReader(reader) === 'google') {
+  const route = nativeMediaReader(reader)
   return {
     type: 'object',
     properties: {
       path: { type: 'string', minLength: 1, description: 'Workspace path or current-session hongbaoshu://attachment/<id>.'
         + (youtube ? ' Official Gemini also accepts public YouTube HTTPS video URLs (watch, shorts, youtu.be) without downloading.' : '') },
+      ...(typeof reader === 'object' ? {
+        review: { type: 'string', minLength: 1, description: 'Question for configured media.understand (' + reader.review.tracks.join('/') + '). Local clip only. Omitted bounds or tracks include all.' },
+      } : {}),
+      metadata_only: { type: 'boolean', description: 'Local file or attachment. Return a receipt and available track/duration metadata without sending audio or video.' },
+      source_version: { type: 'string', description: 'For a local follow-up, pin sourceVersion from the receipt and select only necessary tracks and seconds.' },
       start_sec: { type: 'number', minimum: 0, description: 'Inclusive start in source seconds. Defaults to the beginning.' },
       end_sec: { type: 'number', minimum: 0, description: 'Exclusive end in source seconds. Defaults to the end.' },
       tracks: { type: 'array', minItems: 1, items: { type: 'string', enum: ['video', 'audio'] }, description: 'Omit for all available tracks.' },
+      ...(route === 'google' || (typeof reader === 'object' && reader.review.tracks.includes('video')) ? {
+        fps: { type: 'number', maximum: 24, description: (route === 'google' ? '' : 'Review only. ') + 'Video sampling (0, 24]. Use short ranges for fast changes.' },
+      } : {}),
       ...(route === 'google' ? {
         detail: { type: 'string', enum: ['auto', 'low', 'high', 'original'] },
-        fps: { type: 'number', maximum: 24, description: 'Video frame sampling rate in (0, 24].' },
         processing: { type: 'string', enum: ['auto', 'static', 'agentic'], description: 'Use auto or agentic only for whole videos without sampling or track selection.' },
         content_layers: { type: 'array', minItems: 1, items: { type: 'string', enum: ['frames', 'audio', 'transcript'] }, description: 'Video layers instead of tracks.' },
       } : {}),

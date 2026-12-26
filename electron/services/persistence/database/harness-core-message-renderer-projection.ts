@@ -23,7 +23,7 @@ import {
   createHarnessCoreContextCompactionFoldFromCheckpoint,
   findHarnessCoreContextCompactionAssistantAnchor,
   type HarnessCoreContextCompactionPresentationCheckpoint,
-} from '../../harness/chat/context-compaction-projection'
+} from '../../harness/compaction/context-compaction-projection'
 
 import type {
   DbMessage,

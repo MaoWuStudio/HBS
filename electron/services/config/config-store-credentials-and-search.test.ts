@@ -681,6 +681,24 @@ describe('ConfigStore provider secrets, allowlists, prompt cache TTLs, and endpo
     expect(() => applyProviderConfiguration({ provider, apiKeyMutations: [{ id: 'c', name: 'New', enabled: true, action: 'replace', apiKey: 'key-c' }] })).toThrow('provider_endpoint_invalid')
   })
 
+  it('keeps the quota group on key reset, with explicit unlinking and separate secrets', () => {
+    const provider = 'qwen'
+    const key = { id: 'a', name: 'Primary', enabled: true }
+    const baseUrl = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
+    applyProviderConfiguration({ provider, baseUrl, apiKeyMutations: [
+      { ...key, action: 'replace', quotaGroup: ' seat ', apiKey: 'old-secret' },
+      { ...key, id: 'b', action: 'replace', quotaGroup: 'seat', apiKey: 'backup-secret' },
+    ] })
+    const reset = applyProviderConfiguration({ provider, apiKeyMutations: [{ ...key, action: 'replace', apiKey: 'new-secret' }] })
+    expect(reset.apiKeys.map(entry => entry.quotaGroup)).toEqual(['seat', 'seat'])
+    expect(getProviderApiKeyEntries(loadConfig().providers[provider]).map(entry => entry.apiKey)).toEqual(['new-secret', 'backup-secret'])
+    expect(() => applyProviderConfiguration({ provider, apiKeyMutations: [
+      { ...key, action: 'preserve', quotaGroup: 1 as unknown as string },
+    ] })).toThrow('config_api_key_quota_group_invalid')
+    const cleared = applyProviderConfiguration({ provider, apiKeyMutations: [{ ...key, action: 'preserve', quotaGroup: null }] })
+    expect(cleared.apiKeys.map(entry => entry.quotaGroup)).toEqual([undefined, 'seat'])
+  })
+
   it('migrates legacy primary/backup secrets without replacing owner-store values, deletes removed keys, and rolls back failed writes', () => {
     mkdirSync(harness.configDirectory, { recursive: true })
     saveProviderApiKeySecrets('deepseek', { shared: 'owner-store-secret' })

@@ -12,9 +12,10 @@ export interface ProgrammaticDiagnostic {
   readonly stack?: string
 }
 
-export type ProgrammaticCompletion =
+export type ProgrammaticCompletion = Readonly<{ fieldHints?: readonly string[] }> & (
   | Readonly<{ status: 'completed'; value: JsonValue; logs: readonly string[]; pendingCalls: number }>
   | Readonly<{ status: 'failed' | 'cancelled'; error: ProgrammaticDiagnostic; logs: readonly string[]; pendingCalls: number }>
+)
 
 export type ProgrammaticHostMessage =
   | Readonly<{ type: 'run'; code: string; tools: readonly ProgrammaticToolDescription[]; memoryLimitBytes?: number }>

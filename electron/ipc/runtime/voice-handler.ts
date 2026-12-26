@@ -146,15 +146,18 @@ export function registerVoiceHandlers(
   })
   on(LIVE_ISLAND_IPC.frame, (_event, raw: unknown) => { livePerception.tap(raw) })
   on(LIVE_ISLAND_IPC.levels, (_event, raw: unknown) => { livePerception.levels(raw) })
-  handle(VOICE_IPC_CHANNELS.liveStart, (_event, payload: unknown) => {
+  handle(VOICE_IPC_CHANNELS.liveStart, (event, payload: unknown) => {
     const session = liveRecord(payload) && typeof payload.sessionId === 'string' ? payload.sessionId.trim() : ''
-    return liveVoiceSessionManager.startSession(payload, {
+    const attempt = liveRecord(payload) ? payload.callAttemptId : undefined
+    const dial = (signal?: AbortSignal) => liveVoiceSessionManager.startSession(payload, {
       owner: liveOwner(session),
+      signal,
       admitCall: start => withSecretaryCall(payload, () => liveVoiceSessionManager.hasActiveCall(), start,
         id => liveVoiceSessionManager.stopSession(id)),
       onEvent: forwardLiveEvent,
       sessionAgentBridge: hostLiveVoiceSessionAgentBridge,
     })
+    return attempt === undefined ? dial() : runCancellable(event, pendingCalls, attempt, dial)
   })
 
   handle(VOICE_IPC_CHANNELS.liveInterrupt, (_event, payload: unknown) => {
@@ -168,6 +171,11 @@ export function registerVoiceHandlers(
     const callId = payload && typeof payload === 'object' && typeof (payload as Partial<LiveVoiceControlDto>).callId === 'string'
       ? (payload as Partial<LiveVoiceControlDto>).callId!
       : ''
+    const pending = pendingCalls.get(callId)
+    if (pending) {
+      pending.abort()
+      return true
+    }
     if (payload && typeof payload==='object' && 'secretaryError' in payload && typeof payload.secretaryError==='string') failSecretaryCall(callId,payload.secretaryError)
     return cancelSecretaryAttempt(callId) || liveVoiceSessionManager.stopSession(callId)
   })
@@ -222,10 +230,11 @@ export function registerVoiceHandlers(
 
 const pendingReviews = new Map<string, AbortController>()
 const transcriptions = new Map<string, AbortController>()
+const pendingCalls = new Map<string, AbortController>()
 
 async function runCancellable<T>(event: IpcMainInvokeEvent, active: Map<string, AbortController>, id: unknown,
   execute: (signal: AbortSignal) => Promise<T>) {
-  if (typeof id !== 'string' || !id.trim() || active.has(id)) throw new TypeError('无效的听写请求标识。')
+  if (typeof id !== 'string' || !id.trim() || active.has(id)) throw new TypeError('无效的语音请求标识。')
   const controller = new AbortController()
   const cancel = () => controller.abort()
   active.set(id, controller)
@@ -241,6 +250,7 @@ async function runCancellable<T>(event: IpcMainInvokeEvent, active: Map<string, 
 }
 
 export async function shutdownVoiceHandlers(): Promise<void> {
+  for (const controller of pendingCalls.values()) controller.abort()
   for (const controller of pendingReviews.values()) controller.abort()
   for (const controller of transcriptions.values()) controller.abort()
   await liveVoiceSessionManager.shutdownAll('application_shutdown')

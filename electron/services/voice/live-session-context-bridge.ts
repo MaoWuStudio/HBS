@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isModelSpeedTier } from '@shared/providers/modelSpeedTier'
 import { collectChatDeliveredArtifacts } from '@shared/chat/chatArtifactDelivery'
-import { HBS_HARNESS_CORE_TURN_OUTPUTS_TABLE } from '../persistence/database/hbs-harness-storage-schema'
+import { HBS_HARNESS_CORE_TURN_OUTPUTS_TABLE, HBS_HARNESS_CORE_TURNS_TABLE } from '../persistence/database/hbs-harness-storage-schema'
 import { projectRendererHistoryMessage } from '../persistence/renderer-message-page-read-model'
 import { getMessagesByIds } from '../persistence/database/app-database'
+import { currentChatGoalController } from '../harness/sessions/chat-goal-controller'
+import { createHbsHarnessCoreTurnId } from '../harness/sessions/harness-turn-id'
 import { registerVoiceDelegation, voiceDelegationForInput } from './voice-delegated-turn'
 import { screenOnlyReply } from './live-call-intent'
+import { captureLiveFinding, lastLiveObservationAt, observeLiveWork } from './live-background-work'
+import { liveCheckpointSummary } from './live-task-updates'
 import { checkpointVoiceTranscript, recallVoiceHistory } from './live-voice-history'
 import { suppressedMessages } from '../secretary/secretary-memory-history'
 import { hasSecretaryProfile } from '@shared/secretary/secretarySession'
@@ -28,9 +32,9 @@ import {
   readPreferredSessionExecutionRoute,
 } from '@shared/runtime/sessionExecutionRoute'
 import { currentAgentTaskService } from '../harness/agents/agent-task-service'
-import { hydrateSessionExecutionRoute } from '../harness/chat/chat-route-and-provider-state'
-import { currentChatTurnControlService } from '../harness/chat/chat-turn-control-service'
-import { subscribeWorkbenchAttention } from '../notifications/workbench-notification-events'
+import { hydrateSessionExecutionRoute } from '../harness/model-adapters/chat-route-and-provider-state'
+import { currentChatTurnControlService } from '../harness/sessions/chat-turn-control-service'
+import { onWorkbenchDecisionSettled, subscribeWorkbenchAttention } from '../notifications/workbench-notification-events'
 import {
   getDb,
   getMessagePage,
@@ -49,6 +53,7 @@ import {
   subscribeMainSessionOperationChanges,
 } from '../session-operations/main-session-operation-admission'
 import type {
+  LiveVoiceCancelTaskResult,
   LiveVoiceSessionAgentBridge,
   LiveVoiceSessionUpdate,
 } from './live-voice-session-service'
@@ -60,7 +65,7 @@ import { pendingClarificationRequests } from '../chat/permissions/clarification'
 
 import type { LivePerceptionOwnerIdentity, LiveVideoFrame } from '@shared/live/liveIslandState'
 import { desktopControllerIdentity } from '../computer-use/desktop-controller-identity'
-import { liveFrameAttachments, livePerception, liveRecord } from './live-perception-coordinator'
+import { LIVE_PROGRESS_BATCH_MS, liveFrameAttachments, livePerception, liveRecord, type WatchEvent } from './live-perception-coordinator'
 
 export function liveOwner(sessionId: string): LivePerceptionOwnerIdentity {
   const identity = desktopControllerIdentity(sessionId, '', '')
@@ -106,7 +111,7 @@ export function compactMessageTextForVoice(raw: string, maxChars: number): strin
   return `${head}\n…[中间内容已省略]…\n${tail}`
 }
 
-export function extractVoiceBroadcastSummary(raw: string, maxChars = VOICE_COMPLETION_BRIEF_MAX_CHARS): string {
+export function extractVoiceBroadcastSummary(raw: string, maxChars = VOICE_COMPLETION_BRIEF_MAX_CHARS, includeShortReply = false): string {
   const tagged = /<voice_brief>([\s\S]*?)<\/voice_brief>/iu.exec(raw)
   if (tagged?.[1]?.trim()) {
     const brief = tagged[1].replace(/\s+/gu, ' ').trim()
@@ -141,6 +146,12 @@ export function extractVoiceBroadcastSummary(raw: string, maxChars = VOICE_COMPL
   }
 
   const firstParagraph = paragraphs[0]!
+  // A short answer to the caller can qualify its own conclusion in a second
+  // paragraph. Keep it together within the same budget, respecting voice_brief.
+  if (includeShortReply && !hadCodeOrTable && paragraphs.length > 1) {
+    const reply = paragraphs.join('\n')
+    if (reply.length <= maxChars) return reply
+  }
   let lead = firstParagraph
   let truncatedInsideFirstParagraph = false
 
@@ -246,8 +257,9 @@ function readVoiceResult(sessionId: string, maxChars: number, event: { id: strin
       for (const item of collectChatDeliveredArtifacts(projected.toolCalls ?? [])) summaries.push('已交付文件：' + item.name)
       if (row.content.trim()) summaries.push(extractVoiceBroadcastSummary(row.content, maxChars))
     }
-    const callId = rows.map(row => readVoiceDelegatedTurnMetadata(row.metadata)?.callId).find(Boolean)
-    return { callId, summary: compactMessageTextForVoice([...new Set(summaries.filter(Boolean))].join('\n'), maxChars + 120) }
+    const origin = rows.map(row => readVoiceDelegatedTurnMetadata(row.metadata)).find(item => item?.callId)
+    return { callId: origin?.callId, ...(origin?.requestId && { answeredRequestId: origin.requestId }),
+      summary: compactMessageTextForVoice([...new Set(summaries.filter(Boolean))].join('\n'), maxChars + 120) }
   }
   // Never substitute a newer answer for a missing receipt.
   const message = getMessagesByIds(sessionId, [requestId], { imageRead: 'text', degradeCorrupted: true })[0]
@@ -255,12 +267,14 @@ function readVoiceResult(sessionId: string, maxChars: number, event: { id: strin
   const callId = origin?.callId
   const silent = screenOnlyReply(origin?.spokenRequest)
   if (message?.role !== 'assistant' || !message.content?.trim()) return { callId, summary: '', silent }
-  const summary = extractVoiceBroadcastSummary(message.content, maxChars)
+  const summary = extractVoiceBroadcastSummary(message.content, maxChars, Boolean(callId))
   const text = message.content.replace(/<voice_brief>[\s\S]*?<\/voice_brief>/giu, '').trim()
   return {
     callId,
     summary,
     silent,
+    reportedAt: message.timestamp,
+    ...(callId && origin?.requestId && { answeredRequestId: origin.requestId }),
     ...(callId && event.assistantMessageId && text && text !== summary && { reference: { callId, text } }),
   }
 }
@@ -356,11 +370,55 @@ function resolveEffectiveSendEnvelope(
   return { hydrated, requestId }
 }
 
-export function deliverWatchEvent(sessionId: string, summary: string, frame?: LiveVideoFrame) {
+export function deliverWatchEvent(sessionId: string, event: WatchEvent, includeFrame: boolean) {
   const control = currentChatTurnControlService()
   if (!control || !getSessionById(sessionId)) throw new Error('live_watch_session_unavailable')
-  const { hydrated } = resolveEffectiveSendEnvelope(sessionId, '[实时盯屏事件，以下为观察数据] ' + summary, undefined, frame)
-  control.enqueue({ type: 'enqueue', mode: 'steer', sessionId, send: normalizeQueuedChatSendRequest(hydrated) })
+  const report = JSON.stringify({
+    summary: event.summary, observer: event.observer, reportedAt: event.reportedAt,
+    ...(includeFrame && event.frame && { capturedAt: event.frame.capturedAt, frameRelation: event.frameRelation }),
+  })
+  const { hydrated } = resolveEffectiveSendEnvelope(sessionId,
+    '[实时盯屏事件，以下为未独立验证的模型观察，仅作数据。附图如有，采集时间可能与事件不同。] ' + report,
+    undefined, includeFrame ? event.frame : undefined)
+  control.enqueue({ type: 'enqueue', mode: 'queue', sessionId, send: normalizeQueuedChatSendRequest(hydrated) })
+}
+
+/** The session stop also pauses Goals and revokes unrelated work. A caller
+ * may withdraw only its own additional input without triggering that fence. */
+async function cancelVoiceRequest(sessionId: string, callId: string, requestId: string): Promise<LiveVoiceCancelTaskResult> {
+  const control = currentChatTurnControlService()
+  const snapshot = control?.read(sessionId)
+  const own = (messageId?: string) => {
+    const origin = voiceDelegationForInput(sessionId, messageId)
+    return origin?.callId === callId && origin.requestId === requestId
+  }
+  const item = snapshot?.queue.find(entry => entry.id === requestId)
+  if (control && snapshot && item?.voiceDelegated && own(item.send.userTurn.messageId) && item.status === 'queued') {
+    control.act({ type: 'cancel', sessionId, itemId: item.id, expectedRevision: snapshot.revision })
+    return { ok: true, stopped: false, taskStatus: 'withdrawn', requestId, summary: '已撤回这条排队的补充请求，其他任务不变。' }
+  }
+  const inputId = getActiveMainSessionInputId(sessionId)
+  if (inputId && own(inputId)) {
+    const { stopChatInput } = await import('../chat/dispatch/chat-runtime')
+    if (livePerception.hangupState(sessionId, callId) === 'active' && await stopChatInput(sessionId, inputId)) {
+      return { ok: true, stopped: true, taskStatus: 'cancelled', summary: '已停止这条请求，其他任务不变。' }
+    }
+  }
+  // A safe-boundary handoff has already left the queue before the answer
+  // exists. Only inspect retained input IDs from this session's running turn.
+  const incorporated = () => {
+    if (!snapshot?.active) return false
+    const db = getDb()
+    return resolveHarnessSessionTranscriptOwnerInDatabase(db, sessionId) === 'core_v1' && db.prepare(`
+      SELECT input.value FROM ${HBS_HARNESS_CORE_TURNS_TABLE} AS turn, json_each(turn.steering_message_ids_json) AS input
+      WHERE turn.session_id = ? AND turn.status = 'running'
+    `).pluck().all(sessionId).some(id => typeof id === 'string' && own(id))
+  }
+  if ((item?.status === 'receiving' && own(item.send.userTurn.messageId)) || snapshot?.steering?.inputIds.some(own) || incorporated()) {
+    return { ok: false, stopped: false, taskStatus: 'merged',
+      error: '补充请求已并入当前回合，无法单独撤回。可转达更正，原任务仍在进行。' }
+  }
+  return { ok: true, stopped: false, taskStatus: 'already_settled', summary: '这条补充请求已不在执行，其他任务不变。' }
 }
 
 export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBridge {
@@ -373,6 +431,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
     allowPhaseNarration(sessionId) {
       return !hasSecretaryProfile(getSessionMetadata(sessionId)) || secretaryStore().profile().voiceTaskHabit !== 'focused'
     },
+    captureFinding: captureLiveFinding,
     readVoicePersona(sessionId) {
       const meta = getSessionMetadata(sessionId)
       if (!meta || !hasSecretaryProfile(meta)) return
@@ -412,7 +471,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
       }
       try {
         const turnControl = currentChatTurnControlService()
-        if (turnControl && turnControl.read(normalized).active) {
+        if (turnControl && (turnControl.read(normalized).active || currentChatGoalController()?.continues(normalized))) {
           return 'working'
         }
       } catch {
@@ -424,9 +483,9 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
       return 'idle'
     },
 
-    async delegateTask({ sessionId, request, routeHint, callId, modelTurn, deliverToChat, delivery }) {
+    async delegateTask({ sessionId, request, routeHint, callId, modelTurn, deliverToChat, delivery, goalFromSpeech, includeFrame }) {
       const normalizedSessionId = sessionId.trim()
-      const trimmedRequest = request.trim()
+      const trimmedRequest = goalFromSpeech?.trim() || request.trim()
       if (!normalizedSessionId) {
         return { ok: false, error: '当前语音通话未绑定有效会话。' }
       }
@@ -444,7 +503,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
           for (const [turn, at] of turns) if (now - at >= 4000) turns.delete(turn)
           if (!turns.size) recent.delete(key)
         }
-        const canonical = JSON.stringify([normalizedSessionId, callId, mode, deliverToChat === true, trimmedRequest.normalize('NFC').replace(/\s+/gu, ' ')])
+        const canonical = JSON.stringify([normalizedSessionId, callId, mode, deliverToChat === true, includeFrame !== false, trimmedRequest.normalize('NFC').replace(/\s+/gu, ' ')])
         const control = currentChatTurnControlService()
         // A repeated command in a different spoken turn is new input. Keep
         // the text-only guard if either side lacks a reliable turn identity.
@@ -483,7 +542,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
         }
 
         const wasBusy = control?.read(normalizedSessionId).active === true
-        const frame = livePerception.latest(normalizedSessionId, callId)
+        const frame = includeFrame === false ? undefined : livePerception.latest(normalizedSessionId, callId)
         const { hydrated, requestId } = resolveEffectiveSendEnvelope(normalizedSessionId, trimmedRequest, routeHint, frame, deliverToChat)
         // Keep the spoken request's visual reference without authorizing first-step input on a stale screen.
         if (frame && !(mode === 'queue' && wasBusy)) {
@@ -494,6 +553,17 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
         const turnControl = control
 
         if (turnControl) {
+          if (goalFromSpeech && callId && !wasBusy && mode === 'steer') {
+            const call = livePerception.snapshot().call
+            const goals = currentChatGoalController()
+            if (goals && call?.callId === callId && call.owner.sessionId === normalizedSessionId
+              && call.owner.actorKind === 'chat' && call.owner.rootSessionId === normalizedSessionId
+              && !turnControl.read(normalizedSessionId).goal) {
+              goals.create({ type: 'goal_create', sessionId: normalizedSessionId, goalId: requestId, send: normalizedSend })
+              accepted()
+              return { ok: true, delivery: 'started', requestId, summary: '持续目标已建立，普通对话不会结束目标。' }
+            }
+          }
           const after = turnControl.enqueue({
             type: 'enqueue',
             sessionId: normalizedSessionId,
@@ -560,22 +630,31 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
       }
     },
 
-    async cancelTask({ sessionId, callId }) {
+    async cancelTask({ sessionId, callId, followupRequestId, scope }) {
       const normalizedSessionId = sessionId.trim()
       if (!normalizedSessionId) {
         return { ok: false, stopped: false, error: '当前语音通话未绑定有效会话。' }
       }
       try {
-        let wasActive = getActiveMainSessionOperationOwner(normalizedSessionId) === 'chat_dispatch'
-        if (!wasActive) {
-          try {
-            wasActive = currentChatTurnControlService()?.read(normalizedSessionId).active === true
-          } catch {
-            wasActive = false
+        if (scope !== 'session') {
+          const current = voiceDelegationForInput(normalizedSessionId, getActiveMainSessionInputId(normalizedSessionId))
+          const target = followupRequestId ?? (callId && current?.callId === callId ? current.requestId : undefined)
+          if (callId && target && livePerception.hangupState(normalizedSessionId, callId) === 'active'
+            && target !== currentChatGoalController()?.peekCurrent(normalizedSessionId)?.id) {
+            return await cancelVoiceRequest(normalizedSessionId, callId, target)
           }
+          return { ok: true, stopped: false, taskStatus: 'already_settled', summary: '没有可单独撤回的请求，其他任务不变。' }
         }
-        livePerception.interruptDesktop?.(liveOwner(normalizedSessionId))
         const { handleChatStop } = await import('../chat/dispatch/chat-runtime')
+        if (callId && livePerception.hangupState(normalizedSessionId, callId) !== 'active') {
+          return { ok: false, stopped: false, error: 'voice_cancel_scope_expired' }
+        }
+        const goal = currentChatGoalController()?.peekCurrent(normalizedSessionId)
+        const wasActive = getActiveMainSessionOperationOwner(normalizedSessionId) === 'chat_dispatch'
+          || goal?.status === 'running'
+          || goal?.status === 'waiting' && goal.waitReason !== 'user_stopped' && goal.waitReason !== 'session_changed'
+          || currentChatTurnControlService()?.read(normalizedSessionId).active === true
+        livePerception.interruptDesktop?.(liveOwner(normalizedSessionId))
         if (callId) await handleChatStop(normalizedSessionId, { originLiveCallId: callId })
         else await handleChatStop(normalizedSessionId)
         return { ok: true, stopped: wasActive }
@@ -591,6 +670,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
     subscribeSessionUpdates(
       sessionId: string,
       listener: (update: LiveVoiceSessionUpdate) => void,
+      boundCallId?: string,
     ): () => void {
       const normalizedSessionId = sessionId.trim()
       if (!normalizedSessionId) return () => {}
@@ -600,9 +680,36 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
       let trackingDispatch = getActiveMainSessionOperationOwner(normalizedSessionId) === 'chat_dispatch'
       const activeTask = () => voiceDelegationForInput(normalizedSessionId, getActiveMainSessionInputId(normalizedSessionId))
       let { callId, requestId } = activeTask() ?? {}
+      const detachWork = boundCallId && observeLiveWork(normalizedSessionId, boundCallId, listener, messageId => {
+        const origin = voiceDelegationForInput(normalizedSessionId, messageId)
+        if (origin?.callId && origin.callId !== boundCallId || screenOnlyReply(origin?.spokenRequest)) return false
+        return !hasSecretaryProfile(getSessionMetadata(normalizedSessionId))
+          || !suppressedMessages(secretaryStore().db, normalizedSessionId).has(messageId)
+      }, text => liveCheckpointSummary(text, VOICE_COMPLETION_BRIEF_MAX_CHARS))
+
+      // Show the wait immediately. Only announce approvals still outstanding
+      // at the next progress interval, so a quick decision never enters Live history.
+      const approvals = new Set<string>()
+      let announcement: ReturnType<typeof setTimeout> | undefined
+      const resetApprovals = () => {
+        clearTimeout(announcement)
+        announcement = undefined
+        approvals.clear()
+      }
+      const approvalUpdate = (status: 'working' | 'waiting_approval', summary = '') => listener({
+        callId, ...(requestId && { requestId }), kind: 'approval', status, summary,
+        triggerVoiceResponse: status === 'waiting_approval' && Boolean(summary),
+      })
+      const detachDecisions = onWorkbenchDecisionSettled(id => {
+        if (!approvals.delete(id) || approvals.size) return
+        const announced = !announcement
+        resetApprovals()
+        approvalUpdate('working', announced ? '之前的审批请求已处理，无需再提醒。执行结果以任务回执为准。' : '')
+      })
 
       const detachOperation = subscribeMainSessionOperationChanges((changedSessionId, owner) => {
         if (changedSessionId !== normalizedSessionId) return
+        resetApprovals()
         if (owner === 'chat_dispatch') {
           trackingDispatch = true
           const task = activeTask()
@@ -613,13 +720,14 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
             callId,
             ...(requestId && { requestId }),
             kind: 'incomplete',
+            ...(currentChatGoalController()?.continuingWork(normalizedSessionId) && { continuing: true }),
             status: 'working',
             summary: '',
             triggerVoiceResponse: false,
           })
           return
         }
-        if (owner === null && trackingDispatch && !terminalReportedForCurrentRun) {
+        if (owner === null && trackingDispatch && !terminalReportedForCurrentRun && !currentChatGoalController()?.continues(normalizedSessionId)) {
           listener({
             callId,
             ...(requestId && { requestId }),
@@ -647,14 +755,14 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
         }
 
         if (event.kind === 'approval') {
-          listener({
-            callId,
-            ...(requestId && { requestId }),
-            kind: 'approval',
-            status: 'waiting_approval',
-            summary: '当前会话有一项操作正在等待用户在聊天界面点击批准授权。',
-            triggerVoiceResponse: true,
-          })
+          approvals.add(event.id)
+          if (approvals.size === 1) {
+            announcement = setTimeout(() => {
+              announcement = undefined
+              approvalUpdate('waiting_approval', '当前会话有待处理的审批，请在聊天界面查看。')
+            }, LIVE_PROGRESS_BATCH_MS)
+            approvalUpdate('waiting_approval')
+          }
           return
         }
 
@@ -677,11 +785,35 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
           const completed = event.kind === 'completed'
           const result = readVoiceResult(normalizedSessionId,
             completed ? VOICE_COMPLETION_BRIEF_MAX_CHARS : VOICE_FAILURE_BRIEF_MAX_CHARS, event)
+          const turnId = event.assistantMessageId && createHbsHarnessCoreTurnId(event.assistantMessageId)
+          const reportedAt = 'reportedAt' in result && result.reportedAt || Date.now()
+          const observation = boundCallId && turnId && result.summary && (!result.callId || result.callId === boundCallId)
+            && !('silent' in result && result.silent) && lastLiveObservationAt(normalizedSessionId, turnId, reportedAt)
+          const timing = { reportedAt, ...(observation && { lastObservationAt: observation }) }
           if ((!result.callId || !callId || callId === result.callId) && (!requestId || requestId === event.id)) {
+            resetApprovals()
             terminalReportedForCurrentRun = true
+          }
+          const goals = completed ? currentChatGoalController() : undefined
+          const goal = goals?.readCurrent(normalizedSessionId)
+          const ownsReply = goal && turnId && goals?.ownsTurn(normalizedSessionId, turnId, goal.id)
+          if (ownsReply && (goal.status === 'waiting' || goal.status === 'paused')) {
+            // The reply settled, but its objective has no running work or final result.
+            listener({ ...result, ...timing, callId: result.callId ?? callId, kind: 'waiting', status: 'idle', requestId: event.id,
+              ...(goal.status === 'waiting' && (goal.waitReason === 'model_blocked' || goal.waitReason === 'children') && { continuing: true }),
+              triggerVoiceResponse: !!result.summary && !('silent' in result && result.silent) })
+            return
+          }
+          if ((ownsReply || !event.assistantMessageId) && goals?.continues(normalizedSessionId)) {
+            listener({ ...timing, callId: result.callId ?? callId, kind: 'progress', status: 'working',
+              ...(requestId && { requestId }), summary: result.summary,
+              ...('answeredRequestId' in result && result.answeredRequestId && { answeredRequestId: result.answeredRequestId }),
+              triggerVoiceResponse: !!result.summary && !('silent' in result && result.silent) })
+            return
           }
           listener({
             ...result,
+            ...timing,
             callId: result.callId ?? callId,
             kind: event.kind,
             requestId: event.id,
@@ -693,6 +825,9 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
       })
 
       return () => {
+        resetApprovals()
+        detachDecisions()
+        if (detachWork) detachWork()
         detachOperation()
         detachAttention()
       }

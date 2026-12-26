@@ -441,6 +441,7 @@ export type LiveMicrophoneNoiseReduction = 'near_field' | 'far_field' | null
 // Fixed event names only. Device labels, IDs and media never cross the diagnostic boundary.
 export const LIVE_AUDIO_DEVICE_EVENTS = [
   'input_lost', 'input_changed', 'input_reopened', 'input_failed', 'input_signal',
+  'input_interrupted', 'input_resumed', 'input_weak', 'input_stalled',
   'output_lost', 'output_changed', 'output_rebound', 'output_failed',
   'mic_muted', 'mic_unmuted',
 ] as const
@@ -468,14 +469,17 @@ export interface LiveAudioEncodingStats {
 
 /** Shared cadence for audio health samples. */
 export const LIVE_RTC_SAMPLE_MS = 5_000
+/** Existing grace period for a Live hangup, independent of microphone release. */
+export const LIVE_HANGUP_SETTLE_MS = 2_500
 
 export type LiveMediaRequest = { callId: string } & (
   | { type: 'audio-device'; event: typeof LIVE_AUDIO_DEVICE_EVENTS[number] }
   | { type: 'audio-capture'; capture: LiveAudioCaptureStats }
   | { type: 'truncate'; playbackId: number; playedMs: number }
+  | { type: 'rtc-open' | 'rtc-video' }
   | { type: 'offer'; sdp: string; drainOnHangup?: boolean }
   | { type: 'microphone'; noiseReduction: LiveMicrophoneNoiseReduction }
-  | { type: 'rtc'; event: unknown; elapsedMs?: number; micIdleMs?: number; receivedAt?: number }
+  | { type: 'rtc'; event: unknown; elapsedMs?: number; micIdleMs?: number; micSilent?: boolean; receivedAt?: number }
   | {
     type: 'rtc-audio-stats'
     source: 'mic' | 'mix' | 'none'
@@ -488,6 +492,9 @@ export type LiveMediaRequest = { callId: string } & (
     roundTripMs?: number
     sendQueueMs?: number
     micWithoutTranscriptMs?: number
+    /** Local meter sample freshness and observed quiet interval, independent of provider captions. */
+    micSampleAgeMs?: number
+    micIdleMs?: number
     encoding?: LiveAudioEncodingStats
     recoveredReason?: 'clock_frozen' | 'zero_uplink_energy'
   }
@@ -495,7 +502,15 @@ export type LiveMediaRequest = { callId: string } & (
   | { type: 'audio-only' }
   | { type: 'frame'; data: string }
 )
-export interface LiveMediaResponse { model?: string; sdp?: string; command?: Record<string, unknown> }
+export interface LiveMediaResponse {
+  model?: string
+  sdp?: string
+  command?: Record<string, unknown>
+  /** A successful task receipt may yield the floor if speech resumes during IPC. Never sent to the provider. */
+  optionalAcknowledgement?: true
+  /** Frame was early. Sample the current source again when the transport is ready. */
+  frameRetryMs?: number
+}
 export interface LiveVoiceSnapshot {
   readonly shareAudioEnabled: boolean
   readonly shareAudioWindowId?: string | undefined
@@ -543,7 +558,18 @@ export interface LiveVoiceSettingsDto {
   readonly openaiVoice: string
 }
 
+export interface LiveCallRoute {
+  readonly channelId: 'openai' | 'google' | 'google-vertex'
+  readonly model: string
+}
+
 export interface VoiceSettingsSnapshotDto {
+  /** A missing slot has no eligible target. Never substitute another enabled model. */
+  readonly liveCallModels?: readonly (LiveCallRoute & {
+    readonly fixedVoice: boolean
+    readonly automaticVoice: boolean
+    readonly video: boolean
+  })[]
   /** Eligibility of built-in automatic routes, independent of fixed session or plugin choices. */
   readonly automaticAvailability?: Readonly<{ stt: boolean; tts: boolean; live: boolean }>
   readonly automaticByChannel?: Readonly<Record<string, { stt: boolean; live: boolean }>>
@@ -634,7 +660,11 @@ export interface LiveVoiceSessionAgentRouteHint {
 }
 
 export interface LiveVoiceStartRequestDto {
+  /** The composer shows a resolved target. Check it again against the session at dial time. */
+  readonly callChoice?: LiveCallRoute & { readonly mode: 'audio' | 'video' }
   readonly privateInput?: boolean
+  /** Cancellation handle for an outbound call until the Host returns its callId. */
+  readonly callAttemptId?: string
   readonly secretaryAttemptId?: string
   readonly openingMessage?: string | undefined
   readonly forceReplace?: boolean
@@ -649,6 +679,7 @@ export interface LiveVoiceStartRequestDto {
 }
 
 export interface LiveVoiceStartResultDto {
+  readonly duplexRtc?: boolean
   readonly activeOwner?: import('../live/identity').LivePerceptionOwnerIdentity
   readonly retryAt?: number
   readonly ok: boolean

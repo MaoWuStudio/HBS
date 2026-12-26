@@ -39,6 +39,7 @@ export type ApiKeyRotationMode = 'manual' | 'failover' | 'round_robin'
 export interface ProviderApiKeyEntry {
   id: string
   name: string
+  quotaGroup?: string
   /** Host-only secret; Vertex stores service-account JSON in this historical slot. Never persisted in settings. */
   apiKey?: string
   /** Optional credential-scoped route override; damaged explicit values are isolated per entry. */
@@ -221,6 +222,7 @@ function normalizeProviderApiKeyMetadata(
       ? candidate.lastStatus
       : 'unknown',
     note: typeof candidate.note === 'string' ? candidate.note : undefined,
+    ...(typeof candidate.quotaGroup === 'string' && candidate.quotaGroup.trim() ? { quotaGroup: candidate.quotaGroup.trim() } : {}),
   }
 }
 

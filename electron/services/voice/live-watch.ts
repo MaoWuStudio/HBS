@@ -15,7 +15,7 @@ import { connectElectronVoiceWebSocket } from './runtime-voice-service'
 import { LiveVoiceSessionManager, resamplePcm16MonoBase64 } from './live-voice-session-service'
 import { watchSampleRate } from './live-share-audio'
 import { deliverWatchEvent, liveOwner } from './live-session-context-bridge'
-import { livePerception, liveRecord, watchInstruction } from './live-perception-coordinator'
+import { livePerception, liveRecord, watchInstruction, type WatchEvent } from './live-perception-coordinator'
 
 type Audio = 'none' | 'process' | 'system_exclude_hbs'
 interface Result { ok: boolean; data: Record<string, unknown>; frame?: LiveVideoFrame; error?: string }
@@ -138,9 +138,9 @@ async function capture(session: string, target: LiveVideoTarget, audio: Audio,
   return { frame, pcm, sampleRate }
 }
 
-interface SampleEvidence { frames: number; audioChunks: number; transcript: string[]; current: string }
+interface SampleEvidence { frames: number; audioChunks: number; transcript: Map<string | number, string>; current: number }
 
-async function monitor(id: string, session: string, target: LiveVideoTarget, condition: string, audio: Audio, signal: AbortSignal, sample?: SampleEvidence) {
+async function monitor(id: string, session: string, target: LiveVideoTarget, condition: string, audio: Audio, signal: AbortSignal, sample?: SampleEvidence, sourceCallId?: string) {
   const sidecar = new ComputerUseSidecarClient()
   const manager = new LiveVoiceSessionManager()
   const close = () => {
@@ -157,7 +157,7 @@ async function monitor(id: string, session: string, target: LiveVideoTarget, con
     const config = loadConfig()
     const policy = sessionModelScope(config, getSessionMetadata(session) ?? {}).preference('live')
     if (policy.mode === 'off') throw new Error('live_voice_disabled')
-    if (target.monitorId) {
+    if (target.monitorId && !sourceCallId) {
       const share = await sidecar.callTool('window_manage', { op: 'share', source: 'monitor', monitor_id: target.monitorId }, { signal, showTargetBorder: false })
       if (share.isError) throw new Error('ERR_SHARE_ENDED')
     }
@@ -171,10 +171,10 @@ async function monitor(id: string, session: string, target: LiveVideoTarget, con
       },
       onEvent: event => {
         if (!signal.aborted && sample && audio !== 'none' && event.type === 'transcript' && event.role === 'user') {
-          if (event.final) {
-            sample.transcript.push(event.text)
-            sample.current = ''
-          } else sample.current = event.text
+          // A final snapshot replaces the same stream, even if another
+          // utterance has started since its last partial.
+          sample.transcript.set(event.itemId ?? sample.current, event.text)
+          if (!event.itemId && event.final) sample.current++
         }
         if (!signal.aborted && event.type === 'status' && (event.endedAt !== undefined || event.status === 'error')) {
           livePerception.stopWatch('failed', event.detail ?? '实时连接已关闭')
@@ -188,17 +188,30 @@ async function monitor(id: string, session: string, target: LiveVideoTarget, con
       if (policy.localOnly || !send) throw new Error(policy.localOnly ? 'local_only' : 'watch_media_unavailable')
       await connectWatchPeer(callId, id, manager, signal, send)
     }
+    livePerception.watchChannel(id, started.provider === 'openai')
+    let lastFrame: LiveVideoFrame | undefined
     while (!signal.aborted) {
-      const { frame, pcm, sampleRate } = await capture(session, target, audio, sidecar, signal)
+      const shared = sourceCallId && livePerception.latest(session, sourceCallId)
+      if (sourceCallId && (!shared || shared.sourceKind !== target.sourceKind || shared.windowId !== target.windowId
+        || shared.monitorId !== target.monitorId || shared.tabId !== target.tabId)) throw new Error('live_watch_source_changed')
+      if (shared && shared.capturedAt === lastFrame?.capturedAt) {
+        await delay(1000, undefined, { signal })
+        continue
+      }
+      const { frame, pcm, sampleRate } = shared ? { frame: shared, pcm: undefined, sampleRate: 16000 }
+        : await capture(session, target, audio, sidecar, signal)
       signal.throwIfAborted()
-      livePerception.watchFrame(id, frame)
+      lastFrame = frame
+      livePerception.watchFrame(id, frame, started.model)
       if (sample) {
         sample.frames++
         if (pcm) sample.audioChunks++
       }
       if (started.provider === 'openai') send?.({ id: callId, type: 'frame', data: frame.data, ...(pcm ? { pcm, sampleRate } : {}) })
       else {
-        await manager.handleMedia({ callId, type: 'frame', data: frame.data })
+        const data = frame.mimeType === 'image/jpeg' ? frame.data
+          : nativeImage.createFromBuffer(Buffer.from(frame.data, 'base64')).toJPEG(94).toString('base64')
+        await manager.handleMedia({ callId, type: 'frame', data })
         if (pcm) manager.sendAudioChunk({ callId, pcmBase64: resamplePcm16MonoBase64(pcm, sampleRate, 16000), sampleRate: 16000 })
       }
       await delay(1000, undefined, { signal })
@@ -211,14 +224,97 @@ async function monitor(id: string, session: string, target: LiveVideoTarget, con
   } finally { signal.removeEventListener('abort', close) }
 }
 
+// Compute ages when the caller actually consumes a result, including
+// delayed reads after a Goal continuation. Receipt time is not capture time.
+function observationTiming(reportedAt: number | undefined, frame: LiveVideoFrame | undefined) {
+  const readAt = Date.now()
+  return {
+    readAt,
+    ...(reportedAt !== undefined && { reportAgeMs: Math.max(0, readAt - reportedAt) }),
+    ...(frame && { frameAgeMs: Math.max(0, readAt - frame.capturedAt) }),
+  }
+}
+
+function watchReceipt(watch_id: string, result: WatchEvent, includeFrame: boolean, startedAt: number, sample?: SampleEvidence): Result {
+  const { frame, ...event } = result
+  const evidence = event.status === 'observed' && sample ? {
+    capturedFrames: sample.frames, capturedAudioChunks: sample.audioChunks,
+    audioTranscript: [...sample.transcript.values()].filter(Boolean).join('\n'),
+  } : {}
+  return {
+    ok: event.status !== 'failed',
+    data: { watch_id, ...event, ...evidence, startedAt, ...observationTiming(event.reportedAt, frame), reported: event.reportedAt !== undefined,
+      ...(event.status === 'observed' && event.reportedAt === undefined && { reasonCode: 'live_watch_no_report' }),
+      ...(frame && { capturedAt: frame.capturedAt, source: frame.sourceKind, width: frame.width, height: frame.height,
+        frameIncluded: includeFrame }) },
+    ...(event.status === 'failed' && { error: event.summary }), ...(includeFrame && frame && { frame }),
+  }
+}
+
+async function readObservation(session: string, id: string, wait: boolean, includeFrame: boolean, after: number, signal?: AbortSignal): Promise<Result> {
+  const entry = livePerception.collection(session, id)
+  if (!entry) throw new Error('live_watch_result_unavailable')
+  let event = entry.event
+  if (!event && !wait) {
+    const active = livePerception.pendingObservation(session, id)
+    if (!active) throw new Error('live_watch_result_unavailable')
+    const { frame, reports, reportTimes, ...info } = active
+    return { ok: true, data: { watch_id: id, status: 'watching', ...info, report_count: reports.length,
+      reports: reports.slice(after), reportTimes: reportTimes.slice(after), ...observationTiming(info.reportedAt, frame), reported: reports.length > 0,
+      ...(reports.length && after >= reports.length ? { reportStatus: 'no_new_reports' } : {}),
+      ...(!reports.length && { reportStatus: info.rejectedReports ? 'rejected'
+        : info.reportChannel === 'client_delegation' ? 'client_delegation_has_no_summary' : 'awaiting_report' }),
+      ...(frame && { capturedAt: frame.capturedAt, frameIncluded: includeFrame }) },
+      ...(frame && includeFrame && { frame }) }
+  }
+  if (!event) {
+    // Cancelling a reader does not grant it ownership of the underlying watch.
+    let rejectWait!: (reason: unknown) => void
+    const interrupted = new Promise<never>((_, reject) => { rejectWait = reject })
+    const cancel = () => rejectWait(signal?.reason)
+    signal?.addEventListener('abort', cancel, { once: true })
+    try { event = await Promise.race([entry.result, interrupted]) }
+    finally { signal?.removeEventListener('abort', cancel) }
+  }
+  signal?.throwIfAborted()
+  if (livePerception.collection(session, id) !== entry) throw new Error('live_watch_result_unavailable')
+  const result = watchReceipt(id, event, includeFrame, entry.projection.startedAt)
+  if (event.reports) {
+    if (event.reports.length && after >= event.reports.length) result.data.reportStatus = 'no_new_reports'
+    result.data.report_count = event.reports.length
+    result.data.reports = event.reports.slice(after)
+    result.data.reportTimes = event.reportTimes?.slice(after) ?? []
+  }
+  return result
+}
+
 export async function executeLiveWatch(session: string, raw: unknown, signal: AbortSignal | undefined,
-  approve: (window: ComputerUseTargetWindowObservation | null, audio: Audio) => Promise<void>): Promise<Result> {
+  approve: (window: ComputerUseTargetWindowObservation | null, audio: Audio) => Promise<void>, goalSignal?: AbortSignal): Promise<Result> {
   signal?.throwIfAborted()
   if (!liveRecord(raw)) throw new Error('live_watch_invalid')
+  if (raw.include_frame !== undefined && typeof raw.include_frame !== 'boolean'
+    || raw.wait !== undefined && typeof raw.wait !== 'boolean'
+    || raw.delivery !== undefined && (raw.action !== 'start' || raw.delivery !== 'collect' && raw.delivery !== 'notify' || raw.wait === true)) {
+    throw new Error('live_watch_invalid')
+  }
+  if (raw.observer !== undefined && (raw.action !== 'start' || raw.observer !== 'routed' && raw.observer !== 'auto')
+    || raw.after_report !== undefined && (raw.action !== 'read' || typeof raw.after_report !== 'number'
+      || !Number.isSafeInteger(raw.after_report) || raw.after_report < 0)) throw new Error('live_watch_invalid')
+  if (raw.action === 'read') {
+    if (typeof raw.watch_id !== 'string' || !raw.watch_id) throw new Error('live_watch_result_unavailable')
+    return readObservation(session, raw.watch_id, raw.wait === true, raw.include_frame === true, Number(raw.after_report ?? 0), signal)
+  }
   if (raw.action === 'status' || raw.action === 'stop') {
     const watch = livePerception.snapshot().watch
     const own = watch?.owner.sessionId === session
-    if (own && raw.action === 'stop') livePerception.stopWatch()
+    if (raw.action === 'stop') {
+      if (raw.watch_id !== undefined && (typeof raw.watch_id !== 'string'
+        || (!livePerception.collection(session, raw.watch_id) && (!own || raw.watch_id !== watch.watchId)))) {
+        throw new Error('live_watch_result_unavailable')
+      }
+      livePerception.forgetCollection(session)
+      if (own) livePerception.stopWatch()
+    }
     return { ok: true, data: own && raw.action === 'status' ? { status: 'watching', watch_id: watch.watchId, ...watch } : { status: 'idle' } }
   }
   if (raw.action !== 'start' || typeof raw.condition !== 'string' || !raw.condition.trim()
@@ -226,7 +322,10 @@ export async function executeLiveWatch(session: string, raw: unknown, signal: Ab
   const clip = raw.mode === 'observe_clip'
   if (raw.mode !== undefined && !clip && raw.mode !== 'watch_condition') throw new Error('live_watch_mode_invalid')
   const seconds = raw.duration_seconds
-  if (clip && raw.wait === false) throw new Error('live_watch_clip_requires_wait')
+  const collect = raw.delivery === 'collect'
+  const background = raw.wait === false || raw.delivery !== undefined
+  if (collect && raw.include_frame === true) throw new Error('live_watch_frame_on_read')
+  if (clip && background && !collect) throw new Error('live_watch_clip_requires_wait')
   if (clip ? (typeof seconds !== 'number' || !Number.isSafeInteger(seconds) || seconds <= 0
     || !Number.isSafeInteger(seconds * 1000)) : seconds !== undefined) throw new Error('live_watch_duration_invalid')
   const durationMs = clip && typeof seconds === 'number' ? seconds * 1000 : undefined
@@ -259,31 +358,41 @@ export async function executeLiveWatch(session: string, raw: unknown, signal: Ab
   signal?.throwIfAborted()
   if (!currentAuthority()) throw new Error('live_watch_revoked')
   if (target.monitorId && !service.ownsMonitor(owner.rootSessionId, target.monitorId)) throw new Error('live_watch_monitor_not_shared')
-  if (!needsCapture && !livePerception.covers(owner, target, cached)) throw new Error('live_watch_source_changed')
+  if (needsCapture === livePerception.covers(owner, target, cached)
+    || (!needsCapture && livePerception.snapshot().call?.callId !== call?.callId)) throw new Error('live_watch_source_changed')
   if (!needsCapture && audio !== 'none' && !livePerception.snapshot().call?.shareAudioEnabled) {
     return { ok: false, data: { reasonCode: 'live_share_audio_disabled' }, error: '请先在通话中打开画面伴音。' }
   }
-  const lease = livePerception.beginWatch(owner, { ...target, ...(cached?.title ? { title: cached.title } : {}) }, condition, cached, raw.wait !== false, durationMs)
+  // Never expand a window request to a whole monitor or transfer call audio
+  // to another channel. Sharing continues to own and revoke the source.
+  const routed = raw.observer === 'routed'
+  if (routed && !needsCapture) {
+    const source = call && livePerception.latest(session, call.callId)
+    if (!source || audio !== 'none' || source.sourceKind !== target.sourceKind
+      || target.windowId !== source.windowId || target.tabId !== source.tabId || target.monitorId !== source.monitorId) {
+      throw new Error('live_watch_exact_silent_share_required')
+    }
+  }
+  goalSignal?.throwIfAborted()
+  const lease = livePerception.beginWatch(owner, { ...target, ...(cached?.title ? { title: cached.title } : {}) }, condition, cached, !background, durationMs, collect, routed, background ? goalSignal : undefined)
   if (!lease.ok) return { ok: false, data: { ...lease }, error: 'live_watch_lease_busy，请改用 observe 或稍后重试。' }
   const { watchId, reusedCallId } = lease.projection
-  const sample: SampleEvidence | undefined = clip && !reusedCallId ? { frames: 0, audioChunks: 0, transcript: [], current: '' } : undefined
-  if (!reusedCallId) void monitor(watchId, session, target, condition, audio, lease.signal, sample)
-  if (raw.wait === false) {
-    void lease.result.then(event => {
-      if (event.status !== 'triggered' || !currentAuthority()) return
-      deliverWatchEvent(session, event.summary, event.frame)
+  const separate = routed || !reusedCallId
+  const sample: SampleEvidence | undefined = clip && separate ? { frames: 0, audioChunks: 0, transcript: new Map(), current: 0 } : undefined
+  if (separate) void monitor(watchId, session, target, condition, audio, lease.signal, sample, reusedCallId)
+  const includeFrame = raw.include_frame === true || (raw.include_frame === undefined && raw.delivery === undefined)
+  if (background) {
+    if (!collect) void lease.result.then(event => {
+      if (event.status !== 'triggered' || goalSignal?.aborted || !currentAuthority()) return
+      deliverWatchEvent(session, event, includeFrame)
     }).catch(error => console.warn('[LiveWatch] 事件投递失败', error))
-    return { ok: true, data: { watch_id: watchId, status: 'watching' } }
+    const channel = collect && livePerception.pendingObservation(session, watchId)?.reportChannel
+    return { ok: true, data: { watch_id: watchId, status: 'watching', observer: separate ? 'routed' : 'call',
+      ...(channel && { reportChannel: channel }) } }
   }
   const stop = () => { if (livePerception.snapshot().watch?.watchId === watchId) livePerception.stopWatch() }
   signal?.addEventListener('abort', stop, { once: true })
   try {
-    const { frame, ...event } = await lease.result
-    const evidence = event.status === 'observed' && sample ? {
-      capturedFrames: sample.frames, capturedAudioChunks: sample.audioChunks,
-      audioTranscript: [...sample.transcript, sample.current].filter(Boolean).join('\n'),
-    } : {}
-    return { ok: event.status !== 'failed', data: { watch_id: watchId, ...event, ...evidence },
-      ...(event.status === 'failed' ? { error: event.summary } : {}), ...(frame ? { frame } : {}) }
+    return watchReceipt(watchId, await lease.result, includeFrame, lease.projection.startedAt, sample)
   } finally { signal?.removeEventListener('abort', stop) }
 }

@@ -58,19 +58,30 @@ function checkSourceTextIntegrity(relativeRoots) {
   }
 }
 
+function isTypeOnlyDeclaration(node) {
+  const isImport = ts.isImportDeclaration(node)
+  const clause = isImport ? node.importClause : node
+  if (clause?.isTypeOnly) return true
+  if (isImport && clause?.name) return false
+  const bindings = isImport ? clause?.namedBindings : node.exportClause
+  if (!bindings || !(ts.isNamedImports(bindings) || ts.isNamedExports(bindings))) return false
+  // Empty bindings still load the module for side effects.
+  return bindings.elements.length > 0 && bindings.elements.every(name => name.isTypeOnly)
+}
+
 function importSpecifiers(source, fileName) {
   const sourceFile = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest)
   const specifiers = []
-  const add = (node) => {
-    if (node && ts.isStringLiteralLike(node)) specifiers.push(node.text)
+  const add = (node, typeOnly = false) => {
+    if (node && ts.isStringLiteralLike(node)) specifiers.push({ specifier: node.text, typeOnly })
   }
   const visit = (node) => {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-      add(node.moduleSpecifier)
+      add(node.moduleSpecifier, isTypeOnlyDeclaration(node))
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-      add(node.moduleReference.expression)
+      add(node.moduleReference.expression, node.isTypeOnly)
     } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
-      add(node.argument.literal)
+      add(node.argument.literal, true)
     } else if (ts.isCallExpression(node) && (
       node.expression.kind === ts.SyntaxKind.ImportKeyword
       || (ts.isIdentifier(node.expression) && node.expression.text === 'require')
@@ -145,7 +156,7 @@ function checkOptionalPluginImport(importer, specifier, resolved, visited) {
   if (!file || visited?.has(file)) return
   visited ??= new Set()
   visited.add(file)
-  for (const dependency of importSpecifiers(fs.readFileSync(file, 'utf8'), file)) {
+  for (const { specifier: dependency } of importSpecifiers(fs.readFileSync(file, 'utf8'), file)) {
     checkOptionalPluginImport(importer, dependency, resolvedRepoImport(file, dependency), visited)
   }
 }
@@ -158,8 +169,19 @@ function checkImportBoundaries() {
       const isTestOnlyImporter = isTestOnlyImporterPath(importer)
       const runtimeSource = /^(?:src|electron)\//u.test(importer) && !isTestOnlyImporter
       const source = fs.readFileSync(file, 'utf8')
-      for (const specifier of importSpecifiers(source, file)) {
+      for (const { specifier, typeOnly } of importSpecifiers(source, file)) {
         const resolved = resolvedRepoImport(file, specifier)
+
+        if (runtimeSource && !typeOnly && resolved) {
+          if ((importer.startsWith('electron/services/harness/') || importer.startsWith('electron/services/routing/'))
+            && (resolved === 'electron/services/chat' || resolved.startsWith('electron/services/chat/'))) {
+            errors.push(`${importer} must not load Chat dispatch at runtime via ${specifier}. Use a session service or inject the Host operation.`)
+          }
+          if (importer.startsWith('electron/services/providers/')
+            && (resolved === 'electron/services/ai' || resolved.startsWith('electron/services/ai/'))) {
+            errors.push(`${importer} must not load AI orchestration at runtime via ${specifier}. Keep provider capabilities below the manager.`)
+          }
+        }
 
         if (runtimeSource) checkOptionalPluginImport(importer, specifier, resolved)
         if (!isTestOnlyImporter && isTestOnlyRepoPath(resolved)) {

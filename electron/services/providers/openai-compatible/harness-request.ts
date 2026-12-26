@@ -29,7 +29,7 @@ import {
   projectOpenAIModelEffort,
 } from '@shared/providers/capabilities/openai'
 import { canProjectOpenAIRequestSampling, isOfficialOpenAIAPIRoute, projectOpenAIRequestTemperature } from '../openai-responses/model-policy'
-import { openAICacheRetentionParameters } from '../openai-responses/prompt-cache-policy'
+import { arkPromptCacheKey, openAICacheRetentionParameters } from '../openai-responses/prompt-cache-policy'
 import { projectOpenAIServiceTier } from '@shared/providers/openaiServiceTier'
 import { resolveProviderMaxOutputTokensForDispatch } from '../protocol/provider-tool-result-budget'
 import { streamUsageRequestOptions } from './openai-compatible-request-transport'
@@ -253,8 +253,10 @@ export function createOpenAICompatibleHarnessModelRequest(
     : projection.tools
   const serviceTier = usesNativeGPT6Chat(config, model)
     ? projectOpenAIServiceTier(request.speedTier, model, 'chat_completions') : undefined
+  const arkKey = direct && arkPromptCacheKey(config, model, request.sessionId)
   const wire = {
     model,
+    ...(arkKey ? { prompt_cache_key: arkKey } : {}),
     ...(officialOpenAI && !config.oauthCredentials ? { store: false } : {}),
     ...(serviceTier === undefined ? {} : { service_tier: serviceTier }),
     messages: projection.messages,

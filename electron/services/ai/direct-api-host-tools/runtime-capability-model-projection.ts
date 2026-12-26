@@ -19,6 +19,7 @@ import {
   runtimeCapabilityReadbackForLifecycle,
 } from '../../providers/direct-api/runtime-tool-loop/runtime-capability-lifecycle-bindings'
 import { buildToolCallDisplayJson, type ToolCallDisplayData } from '@shared/runtime/readback/toolCallDisplay'
+import { isArtifactDeliveringToolName } from '@shared/chat/chatArtifactDelivery'
 import { PROJECT_MEMORY_RELATIVE_PATH } from '@shared/workspace/projectMemory'
 import { resolveProjectMemoryStoragePath } from '../../workspace/project-memory-storage'
 import {
@@ -128,7 +129,18 @@ export function projectRuntimeCapabilityExecutionForModel(
     || input.runtimeCapability.name === 'runtime.list_domains'
     ? projectProviderVisibleToolMetadata(rawResultForModel) as typeof rawResultForModel
     : rawResultForModel
-  const resultForModel = compactRuntimeCapabilityResult(resultForGuard)
+  const visible = compactRuntimeCapabilityResult(resultForGuard)
+  const programData = runtimeCapabilityProgramDataForModel(input.execution.result.capabilityName, visible)
+  // Match the script's field paths only when the existing projection selected
+  // this exact inner object and the outer receipt already carries every fact.
+  // Keep artifact receipts intact for the delivery card and later reads.
+  const wrapper = 'data' in visible && isRecord(visible.data) ? visible.data : undefined
+  const resultForModel = visible.ok && 'status' in visible && visible.status === 'completed'
+    && 'capabilityName' in visible && wrapper?.ok === true
+    && !isArtifactDeliveringToolName(visible.capabilityName) && wrapper.toolName === visible.capabilityName
+    && programData !== undefined && wrapper.data === programData
+    && Object.keys(wrapper).every(key => key === 'ok' || key === 'toolName' || key === 'data')
+    ? { ...visible, data: programData } : visible
 
   return {
     harnessResult,
@@ -136,7 +148,7 @@ export function projectRuntimeCapabilityExecutionForModel(
     // Legacy loop signatures use the detailed receipt regardless of model projection.
     resultForGuard,
     resultForModel,
-    programData: runtimeCapabilityProgramDataForModel(input.execution.result.capabilityName, resultForModel),
+    programData,
     // 原始输出这里还没被模型白名单洗过，展示数据只能在这一步取。
     displayJson: buildToolCallDisplayJson(input.execution.result.output, projectMemoryPresentation(input)),
     terminalReason: runtimeCapabilityTerminalReason(

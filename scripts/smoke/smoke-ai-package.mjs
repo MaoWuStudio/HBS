@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { checkSdkPackage } from './sdk-package.mjs'
 
 const root = path.resolve(import.meta.dirname, '../..')
 const base = path.join(root, '.tmp/test-artifacts')
@@ -16,15 +17,17 @@ function run(cwd, ...args) {
 }
 
 try {
-  run(root, npm, 'pack', '--workspace', '@hongbaoshu/ai', '--pack-destination', consumer, '--silent')
-  const archives = readdirSync(consumer).filter(name => name.endsWith('.tgz'))
-  assert.equal(archives.length, 1)
+  let archive = process.argv[2]
+  if (!archive) {
+    run(root, npm, 'pack', '--workspace', '@hongbaoshu/ai', '--pack-destination', consumer, '--silent')
+    const archives = readdirSync(consumer).filter(name => name.endsWith('.tgz'))
+    assert.equal(archives.length, 1)
+    archive = path.join(consumer, archives[0])
+  }
   writeFileSync(path.join(consumer, 'package.json'), '{"private":true,"type":"module"}')
-  run(consumer, npm, 'install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', './' + archives[0])
+  run(consumer, npm, 'install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', path.resolve(archive))
   const installed = path.join(consumer, 'node_modules/@hongbaoshu/ai')
-  const manifest = JSON.parse(readFileSync(path.join(installed, 'package.json'), 'utf8'))
-  assert.deepEqual(manifest.dependencies ?? {}, {})
-  assert.equal(manifest.license, 'MPL-2.0')
+  checkSdkPackage(consumer, 'ai', 'Hello HBS stop')
   assert.equal(readFileSync(path.join(installed, 'dist/LICENSE'), 'utf8'), readFileSync(path.join(root, 'LICENSE'), 'utf8'))
 
   writeFileSync(path.join(consumer, 'consumer.ts'), `
@@ -53,7 +56,7 @@ for (const protocol of ['responses', 'google_generate_content'] as const) {
 `)
   writeFileSync(path.join(consumer, 'tsconfig.json'), JSON.stringify({
     compilerOptions: { module: 'NodeNext', target: 'ES2022', lib: ['ES2022', 'DOM'], types: [], strict: true },
-    files: ['consumer.ts'],
+    files: ['consumer.ts', 'quick-start.mts'],
   }))
   run(consumer, path.join(root, 'node_modules/typescript/bin/tsc'), '--project', 'tsconfig.json')
   run(consumer, 'consumer.js')

@@ -6,7 +6,7 @@ import { ResponsesWebSocketTransport } from './responses-websocket'
 import { connectLoopbackResponsesSocket } from './test-support/loopback-responses-socket'
 import { createResponsesHarnessModel } from './harness-model'
 import { createOpenAICodexHarnessModel } from '../openai-codex/openai-codex-harness-model'
-import { createHbsHarnessInteractionTools } from '../../harness/chat/hbs-harness-interaction-tools'
+import { createHbsHarnessInteractionTools } from '../../harness/tool-bindings/interaction-tools'
 import * as journal from '../../harness/runtime-events/diagnostic-journal'
 import { diagnosticKey, projectDiagnostic } from '../../harness/runtime-events/diagnostic-events'
 
@@ -714,6 +714,209 @@ describe('Responses async tools and native steering', () => {
       type: 'response.create', previous_response_id: 'r' + (i + 1), input: [{ type: 'function_call_output', call_id: callId }],
     })))
   })
+
+  it.each([
+    { parent: 'tool', closeCode: 1000 },
+    { parent: 'text', closeCode: 1000 },
+    { parent: 'tool', closeCode: 1000, nextClick: 'click' },
+    { parent: 'tool', closeCode: 1000, nextClick: 'new-click' },
+    { parent: 'missing', closeCode: 1000 },
+    { parent: 'hosted', closeCode: 1000 },
+    { parent: 'tool', closeCode: 1006 },
+    { parent: 'text', closeCode: 1000, incomplete: 'steered' },
+    { parent: 'empty', closeCode: 1000, incomplete: 'steered' },
+    { parent: 'reasoning', closeCode: 1000, incomplete: 'steered' },
+    { parent: 'draft', closeCode: 1000, incomplete: 'steered' },
+    { parent: 'draft-no-status', closeCode: 1000, incomplete: 'steered' },
+    { parent: 'text', closeCode: 1000, incomplete: 'max_output_tokens' },
+  ])('handles a subscription close after steer acceptance %# %o', async ({ parent, closeCode, nextClick, incomplete }) => {
+    const call = (name: string) => ({ type: 'function_call', id: 'fc-' + name, call_id: name, name, arguments: '{}', status: 'completed' })
+    const sockets = new Set<WebSocket>()
+    let creates = 0
+    const { model, frames } = await setup((socket, event) => {
+      sockets.add(socket)
+      if (event.type === 'response.create') {
+        const id = 'r' + ++creates
+        send(socket, 'response.created', { id })
+        if (creates === 1) send(socket, 'response.completed', response(id, [call('click')]))
+        if (creates === 3 && nextClick) {
+          send(socket, 'response.completed', response(id, [{ ...call(nextClick), name: 'click' }]))
+        } else if (creates > 2) send(socket, 'response.completed', response(id, [message('answer', 'Continued.')]))
+      } else if (event.type === 'response.steer') {
+        socket.send(JSON.stringify({ type: 'response.steer.accepted', steer: { id: 's1', previous_response_id: 'r2' } }))
+        if (incomplete) {
+          const output: unknown[] = []
+          if (parent === 'text') output.push({ ...message('update', 'Clicked.'), status: 'incomplete' })
+          if (parent === 'reasoning') output.push({ type: 'reasoning', id: 'rs1', summary: [] })
+          if (parent === 'draft') {
+            const item = { ...call('observe'), call_id: 'draft-observe', status: 'in_progress', arguments: '' }
+            const delta = '{"target":"draft-fragment'
+            socket.send(JSON.stringify({ type: 'response.output_item.added', output_index: 0, item }))
+            socket.send(JSON.stringify({ type: 'response.function_call_arguments.delta', item_id: item.id, output_index: 0, delta }))
+            output.push({ ...item, arguments: delta })
+          }
+          if (parent === 'draft-no-status') {
+            output.push({ type: 'function_call', id: 'fc-observe', call_id: 'draft-observe', name: 'observe', arguments: '{}' })
+          }
+          send(socket, 'response.incomplete', response('r2', output, 'incomplete', incomplete))
+        } else if (parent !== 'missing') {
+          const output = parent === 'tool' ? call('observe') : message('update', 'Clicked.')
+          const hosted = parent === 'hosted' ? [{ type: 'web_search_call', id: 'search', status: 'completed' }] : []
+          send(socket, 'response.completed', response('r2', [...hosted, output]))
+        }
+        // No steer.pending, steer.failed or successor response before disconnect.
+        if (closeCode === 1006) {
+          // Confirm receipt of the preceding frames before dropping the connection.
+          socket.once('pong', () => socket.terminate())
+          socket.ping()
+        } else socket.close(closeCode)
+      }
+    }, true)
+    const click = vi.fn(() => ({ status: 'completed' as const, content: [text('Clicked once.')] }))
+    const observe = vi.fn(() => ({ status: 'completed' as const, content: [text('Observed once.')] }))
+    const core = createHarnessCore({ model, tools: [
+      { name: 'click', inputSchema: { type: 'object', properties: {} }, execute: click },
+      { name: 'observe', inputSchema: { type: 'object', properties: {} }, execute: observe },
+    ] })
+    const correction = { id: 'voice-correction', message: [text('Explain as you go.'), context[0].content[1]] }
+    const pending = steering(correction)
+    const events: HarnessEvent[] = []
+    for await (const event of core.runTurn({
+      sessionId: 'interactive', message: [text('Start work')], subscribeSteering: pending.subscribeSteering,
+      receiveSteering: () => creates === 2 ? pending.receiveSteering() : [],
+    })) events.push(event)
+    expect(click).toHaveBeenCalledTimes(nextClick === 'new-click' ? 2 : 1)
+    expect((await core.getSession('interactive'))?.messages.filter(m => m.id === correction.id))
+      .toMatchObject([{ content: correction.message }])
+    if (parent === 'missing' || parent === 'hosted' || closeCode === 1006 || incomplete === 'max_output_tokens') {
+      expect(events.at(-1)).toMatchObject(parent === 'hosted'
+        ? { type: 'turn_completed', outcome: { status: 'incomplete', reason: 'provider_activity_interrupted' } }
+        : { type: 'turn_failed', code: 'openai_websocket_delivery_unknown', retryable: false })
+      expect(frames.map(f => f.type)).toEqual(['response.create', 'response.create', 'response.steer'])
+      expect(observe).not.toHaveBeenCalled()
+      return
+    }
+    expect(events.filter(event => event.type === 'input_accepted')).toMatchObject([{ inputMessage: { id: correction.id } }])
+    const statuses = events.filter(event => event.type === 'steering').map(event => event.status)
+    expect(statuses).not.toContain('unknown')
+    expect(statuses).not.toContain('failed')
+    if (nextClick === 'click') {
+      expect(events.at(-1)).toMatchObject({ type: 'turn_failed', code: 'duplicate_tool_call_id', retryable: false })
+    } else expect(events.at(-1)?.type).toBe('turn_completed')
+    expect(sockets.size).toBe(2)
+    expect(frames.map(f => f.type)).toEqual([
+      'response.create', 'response.create', 'response.steer', 'response.create',
+      ...(nextClick === 'new-click' ? ['response.create'] : []),
+    ])
+    expect(frames[3]).toMatchObject({ previous_response_id: null, input: expect.arrayContaining([
+      expect.objectContaining({ type: 'function_call_output', call_id: 'click' }),
+      expect.objectContaining({ role: 'user', content: [
+        expect.objectContaining({ type: 'input_text', text: 'Explain as you go.' }),
+        expect.objectContaining({ type: 'input_image' }),
+      ] }),
+    ]) })
+    const restored = JSON.stringify(frames[3].input)
+    expect(restored.match(/Clicked once\./g)).toHaveLength(1)
+    expect(restored.match(/Explain as you go\./g)).toHaveLength(1)
+    expect(restored.match(/"input_image"/g)).toHaveLength(1)
+    expect(observe).toHaveBeenCalledTimes(parent === 'tool' ? 1 : 0)
+    if (parent.startsWith('draft')) expect(restored).not.toMatch(/draft-observe|fc-observe|draft-fragment/)
+    if (parent === 'tool') {
+      expect(frames[3].input).toContainEqual(expect.objectContaining({ type: 'function_call_output', call_id: 'observe' }))
+      expect(restored.match(/Observed once\./g)).toHaveLength(1)
+    }
+  })
+
+  it.each(['answer', 'tool', 'manual', 'mixed', 'later-text', 'other-session', 'other-model', 'api', 'manual-recovery'] as const)(
+    'uses a live delta for delegated speech only on a recovered subscription route (%s)', async scenario => {
+      let notify: (() => void) | undefined
+      const sockets: WebSocket[] = []
+      const log = vi.spyOn(journal, 'recordDiagnostic').mockImplementation(row => {
+        if (scenario !== 'later-text' || row.steerState !== 'boundary') return
+        // Offer a typed correction only after Core has claimed the speech.
+        if (row.voiceDelegated) setImmediate(() => notify?.())
+        else send(sockets[2], 'response.completed', response('r3', [message('m3', 'First result')]))
+      })
+      onTestFinished(() => { log.mockRestore() })
+      const useBoundary = scenario === 'answer' || scenario === 'tool' || scenario === 'later-text'
+      let creates = 0
+      const { model, frames } = await setup((socket, event) => {
+        if (event.type === 'response.create') {
+          sockets.push(socket)
+          const id = 'r' + ++creates
+          send(socket, 'response.created', { id })
+          if (creates === 1 || (creates === 3 && (!useBoundary || scenario === 'later-text'))) return
+          const output = creates === 3 && scenario === 'tool'
+            ? { id: 'fc', type: 'function_call', call_id: 'move', name: 'move', arguments: '{}', status: 'completed' }
+            : message('m' + creates, 'Answer ' + creates)
+          send(socket, 'response.completed', response(id, [output]))
+        } else if (event.type === 'response.steer') {
+          const id = 'r' + creates
+          socket.send(JSON.stringify({ type: 'response.steer.accepted', steer: { id: 's' + creates, previous_response_id: id } }))
+          send(socket, 'response.incomplete', response(id, [], 'incomplete', 'steered'))
+          if (creates === 1) socket.close(1000)
+          else {
+            send(socket, 'response.created', { id: 'successor' })
+            send(socket, 'response.completed', response('successor', [message('final', 'Updated.')]))
+          }
+        }
+      }, scenario !== 'api', undefined, 'session')
+      const execute = vi.fn(() => ({ status: 'completed' as const, content: [text('Moved once.')] }))
+      const core = createHarnessCore({ model, tools: [{ name: 'move', inputSchema: { type: 'object', properties: {} }, execute }] })
+      const voice = { hbsVoiceDelegatedTurnV1: { schemaVersion: 1, internal: true, callId: 'PRIVATE-call' } }
+      for (const first of [true, false]) {
+        const sessionId = !first && scenario === 'other-session' ? 'other' : 'interactive'
+        const manual = first ? scenario === 'manual-recovery' : scenario === 'manual'
+        const correction = {
+          id: first ? 'one' : 'two', message: [text(first ? 'PRIVATE first' : 'PRIVATE second'), context[0].content[1]],
+          ...(!manual && { metadata: voice }),
+        }
+        const extra = { id: 'extra', message: [text('Typed after speech')] }
+        const batches: HarnessSteeringInput[][] = [[correction]]
+        if (!first && scenario === 'mixed') batches[0].push(extra)
+        if (!first && scenario === 'later-text') batches.push([extra])
+        const receipts = batches.flat().map(input => ({ inputMessage: { id: input.id } }))
+        const events: HarnessEvent[] = []
+        for await (const event of core.runTurn({
+          sessionId, message: [text(first ? 'Start' : 'Continue')],
+          subscribeSteering: (_session, listener) => { notify = listener; return () => {} },
+          ...(!first && scenario === 'other-model' && { modelId: 'gpt-6.1-terra' }),
+          receiveSteering: () => creates === (first ? 1 : 3) ? batches.shift() ?? [] : [],
+        })) events.push(event)
+        expect(events.filter(event => event.type === 'turn_failed').map(event => [event.code, event.message])).toEqual([])
+        expect(events.at(-1)?.type).toBe('turn_completed')
+        expect(events.filter(event => event.type === 'input_accepted')).toMatchObject(receipts)
+        expect((await core.getSession(sessionId))?.messages.filter(m => m.id === correction.id)).toHaveLength(1)
+        if (!first && useBoundary) expect(events.filter(event => event.type === 'steering')).toEqual([])
+      }
+      const traces = log.mock.calls.map(([row]) => projectDiagnostic({ ...row, time: 1 })!).filter(row => row.kind === 'steering')
+      expect(JSON.stringify(traces)).not.toContain('PRIVATE')
+      expect(traces.map(row => row.steerState)).toEqual([
+        'sent', 'accepted', 'deferred',
+        ...(scenario === 'api' || scenario === 'manual-recovery' ? [] : ['recovered']),
+        ...(scenario === 'mixed' ? ['sent', 'sent', 'accepted', 'accepted', 'applied', 'applied']
+          : scenario === 'later-text' ? ['boundary', 'boundary']
+          : useBoundary ? ['boundary'] : ['sent', 'accepted', 'applied']),
+      ])
+      expect(sockets[1]).not.toBe(sockets[0])
+      expect(frames[2]).toMatchObject({ type: 'response.create', previous_response_id: null })
+      expect(execute).toHaveBeenCalledTimes(scenario === 'tool' ? 1 : 0)
+      if (useBoundary) {
+        expect(sockets[3]).toBe(sockets[1])
+        expect(frames.map(frame => frame.type)).toEqual([
+          'response.create', 'response.steer', 'response.create', 'response.create', 'response.create',
+        ])
+        expect(frames[4]).toMatchObject({ previous_response_id: 'r3', input: [
+          ...(scenario === 'tool' ? [expect.objectContaining({ type: 'function_call_output', call_id: 'move' })] : []),
+          expect.objectContaining({ role: 'user', content: [
+            expect.objectContaining({ text: 'PRIVATE second' }), expect.objectContaining({ type: 'input_image' }),
+          ] }),
+          ...(scenario === 'later-text' ? [expect.objectContaining({ role: 'user', content: [
+            expect.objectContaining({ text: 'Typed after speech' }),
+          ] })] : []),
+        ] })
+      }
+    })
 
   it('keeps an acknowledged user correction after a disconnect and never replays it automatically', async () => {
     const { model, frames } = await setup((socket, event) => {

@@ -7,9 +7,86 @@ import { describe, expect, it, vi } from 'vitest'
 import type { LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
 import type { AppConfig } from '../config/config-store'
 import { buildOrderedLiveChannels, LiveVoiceSessionManager } from './live-voice-session-service'
+import { toModalitySettingsSnapshotDto } from '../config/modality-settings'
+import { resolveLiveCallModes } from '@shared/contracts/sessionVoiceRoutes'
 
 describe('Live voice provider routing, wire formats and credential isolation', () => {
   installLiveVoiceCleanup()
+
+  it('binds each composer button to its routing slot and rejects a stale choice before connecting', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    const configSnapshot = createOpenAiLiveConfig({ openaiModel: 'gpt-realtime-2.1-mini' })
+    const live = configSnapshot.voiceSettings!.live!
+    live.videoModel = 'gpt-live-1.2'
+    const channel = configSnapshot.providers.openai!
+    channel.modelAllowlistMode = 'explicit'
+    channel.modelAllowlist = ['gpt-realtime-2.1', 'gpt-live-other', 'gpt-live-1.2', 'gpt-realtime-2.1-mini', 'gpt-transcribe']
+    const preview = () => {
+      const voice = toModalitySettingsSnapshotDto(configSnapshot).voice!
+      return resolveLiveCallModes(voice.liveCallModels, voice.live!.execution, 'openai', voice.live, {})
+    }
+    const modes = preview()!
+    expect(modes.audio.model).toBe('gpt-realtime-2.1-mini')
+    expect(modes.video.model).toBe('gpt-live-1.2')
+    const deps = { configSnapshot, connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({ apiProvider: 'openai' }) }
+    for (const mode of ['audio', 'video'] as const) {
+      const { model, channelId } = modes[mode]
+      const started = await manager.startSession({ sessionId: 'picker', callChoice: { mode, model, channelId } }, deps)
+      expect(started).toMatchObject({ ok: true, channelId, model })
+      await manager.stopSession(started.callId!)
+    }
+    expect(live).toMatchObject({ execution: 'openai', openaiModel: 'gpt-realtime-2.1-mini', videoModel: 'gpt-live-1.2' })
+    const socketCount = ws.sockets.length
+    live.videoModel = 'gpt-live-other'
+    const stale = await manager.startSession({ sessionId: 'picker',
+      callChoice: { mode: 'video', channelId: 'openai', model: modes.video.model } }, deps)
+    expect(stale).toMatchObject({ ok: false, reasonCode: 'live_voice_route_changed' })
+    expect(ws.sockets).toHaveLength(socketCount)
+    expect(preview()?.video.model).toBe('gpt-live-other')
+    live.videoModel = 'gpt-live-missing'
+    expect(preview()).toBeUndefined()
+    live.videoModel = 'gpt-live-1.2'
+    live.openaiModel = 'gpt-realtime-missing'
+    expect(preview()).toBeUndefined()
+    live.execution = 'auto'
+    expect(preview()?.audio.model).toBe('gpt-realtime-2.1')
+    const pinned = await manager.startSession({ sessionId: 'picker',
+      callChoice: { mode: 'audio', channelId: 'openai', model: modes.audio.model } }, {
+      ...deps, readSessionMetadata: () => ({ liveVoiceRoute: { channelId: 'openai', model: modes.audio.model } }),
+    })
+    expect(pinned).toMatchObject({ ok: true, channelId: 'openai', model: modes.audio.model })
+    await manager.stopSession(pinned.callId!)
+  })
+
+  it('keeps the two selected Gemini slots distinct and never borrows an unselected channel', async () => {
+    const configSnapshot = createGoogleLiveConfig({ googleModel: 'gemini-3.8-live' })
+    configSnapshot.providers.openai = createOpenAiLiveConfig().providers.openai!
+    const live = configSnapshot.voiceSettings!.live!
+    live.channelId = 'google'
+    live.videoModel = 'gemini-4-live'
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    const start = (mode: 'audio' | 'video', channelId: string, model: string) => manager.startSession({
+      sessionId: 'gemini-picker', callChoice: { mode, channelId, model },
+    }, {
+      configSnapshot, connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({ apiProvider: 'openai' }),
+    })
+    const voice = await start('audio', 'google', 'gemini-3.8-live')
+    expect(voice).toMatchObject({ ok: true, channelId: 'google', model: 'gemini-3.8-live' })
+    await manager.stopSession(voice.callId!)
+    const video = await start('video', 'google', 'gemini-4-live')
+    expect(video).toMatchObject({ ok: true, channelId: 'google', model: 'gemini-4-live' })
+    await manager.stopSession(video.callId!)
+    expect(await start('audio', 'openai', 'gpt-realtime-2.1')).toMatchObject({ ok: false, reasonCode: 'live_voice_route_changed' })
+    expect(await start('video', 'google-vertex', 'gemini-4-live')).toMatchObject({ ok: false, reasonCode: 'live_voice_route_changed' })
+    expect(ws.sockets).toHaveLength(2)
+    live.execution = 'auto'
+    delete live.channelId
+    const selected = await start('video', 'google', 'gemini-4-live')
+    expect(selected).toMatchObject({ ok: true, channelId: 'google', model: 'gemini-4-live' })
+    await manager.stopSession(selected.callId!)
+  })
 
   it('uses Gemini Live 1 for automatic Google calls and keeps dictation and manual model selection independent', async () => {
     const wsHarness = createAutoHandshakeWebSocketHarness()

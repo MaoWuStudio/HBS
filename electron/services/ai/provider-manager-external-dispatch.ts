@@ -12,7 +12,7 @@ import type { RuntimeCapabilityEntry } from '@shared/runtime/runtimeCapability'
 import { RuntimeCapabilityExecutionReceiptRegistry } from './runtime-capability-execution-receipt'
 import { isSameExecutionRoute, type ExternalAgentExecutionRoute } from '@shared/providers/executionRoute'
 import { readClaudeCodeRuntimeConfig } from '@shared/providers/externalAgentRuntimeConfig'
-import { revalidateExternalAgentMainWorkspaceBinding } from './external-agent-workspace-binding'
+import { revalidateExternalAgentMainWorkspaceBinding } from '../providers/cli/external-agent-workspace-binding'
 import {
   CLAUDE_PERSISTENT_PROVIDER_NAME,
   sameHostWorkspacePath,

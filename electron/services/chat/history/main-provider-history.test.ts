@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { ContextCompactionSegment } from '../../harness/chat/context-compaction'
+import type { ContextCompactionSegment } from '../../harness/compaction/context-compaction'
 import type { DbMessage } from '../../persistence/database/app-database'
 import type { ChatContextReset } from '@shared/chat/chatContextReset'
 import { revokeMainSessionRuntimeAuthority } from '../../persistence/session-runtime-authority-lifecycle'
@@ -34,7 +34,7 @@ vi.mock('../../persistence/database/hbs-harness-storage', () => ({
   readVerifiedCoreDispatchBoundaryInDatabase: mocks.readCoreDispatchBoundary,
 }))
 
-vi.mock('../../harness/chat/context-compaction-session-store', () => ({
+vi.mock('../../harness/compaction/context-compaction-session-store', () => ({
   loadContextCompactionSessionSegments: mocks.loadContextCompactionSessionSegments,
 }))
 

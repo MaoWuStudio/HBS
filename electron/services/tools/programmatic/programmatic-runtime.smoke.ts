@@ -32,6 +32,56 @@ async function smoke() {
   assert.equal(standard.status, 'completed', JSON.stringify(standard))
   if (standard.status === 'completed') assert.deepEqual(standard.value, { result: { values: [4, 6], size: 3 }, count: 1, regex: true, big: '3' })
   assert.deepEqual(standard.logs, ['ready 1'])
+  const checkReads = (code: string) => {
+    let calls = 0
+    return runProgrammaticCode({ signal: controller.signal, tools, code,
+      executeTool: async (_name, args) => {
+        const data: JsonValue = args.nested ? { data: { id: 'nested' } } : { matches: ['sensitive-field-value'] }
+        return { status: 'completed', content: [], resultRef: 'tool-result:' + (++calls), data }
+      },
+    })
+  }
+  const missed = await checkReads(`
+    const counts = [];
+    for (let i = 0; i < 9; i++) {
+      const r = await tools.hbs.echo();
+      counts.push((r.data?.data?.matches || []).length);
+    }
+    console.log('read'); return counts;`)
+  assert.equal(missed.status, 'completed')
+  if (missed.status === 'completed') assert.deepEqual(missed.value, Array(9).fill(0))
+  assert.deepEqual(missed.logs, ['read'])
+  assert.equal(missed.fieldHints?.length, 1)
+  assert.match(missed.fieldHints[0]!, /result\.data\.data.*tool-result:9/u)
+  assert.doesNotMatch(missed.fieldHints[0]!, /sensitive-field-value/u)
+  const valid = await checkReads(`
+    const plain = await tools.hbs.echo(), nested = await tools.hbs.echo({nested:true});
+    return [plain.data.matches.length, nested.data.data.id, Object.keys(plain.data), 'data' in plain.data, plain.data];`)
+  assert.equal(valid.status, 'completed')
+  if (valid.status === 'completed') assert.deepEqual(valid.value, [1, 'nested', ['matches'], false, { matches: ['sensitive-field-value'] }])
+  assert.equal(valid.fieldHints, undefined)
+
+  let callbacks = 0
+  const delays = await runProgrammaticCode({ signal: controller.signal, tools,
+    code: `const rejected = [];
+      for (const ms of [-1, 0.1, null, undefined, '10', {}, Infinity, NaN]) {
+        try { await tools.sleep(ms); } catch (e) { rejected.push(e.name); }
+      }
+      const start = Date.now();
+      const [, value] = await Promise.all([tools.sleep(40), tools.hbs.echo({ok: true}), tools.sleep(0)]);
+      const winner = await Promise.race([tools.sleep(2 ** 31).then(()=>'overflow'), tools.sleep(20).then(()=>'short')]);
+      return [rejected, value, winner, Date.now() - start >= 40, typeof setTimeout, typeof __hbs_sleep];`,
+    executeTool: async (_name, args) => { callbacks++; return args } })
+  assert.equal(delays.status, 'completed', JSON.stringify(delays))
+  assert.equal(callbacks, 1)
+  assert.equal(delays.pendingCalls, 0)
+  if (delays.status === 'completed') assert.deepEqual(delays.value, [Array(8).fill('TypeError'), { ok: true }, 'short', true, 'undefined', 'undefined'])
+  const stopWait = new AbortController()
+  const stopped = await runProgrammaticCode({ signal: stopWait.signal, tools,
+    code: `await Promise.all([tools.sleep(60000), tools.hbs.echo({})]); await tools.hbs.echo({});`,
+    executeTool: async () => { callbacks++; stopWait.abort(); return null } })
+  assert.equal(stopped.status, 'cancelled')
+  assert.equal(callbacks, 2)
 
   const jsonExample = describeProgrammaticToolOutput('web_fetch', 'hbs').split('```javascript\n')[1].split('\n```')[0]
   const jsonBody = JSON.stringify({ items: [{ id: 1, body: 'Quoted error: chat content is empty (2013). ' + '正文😀'.repeat(5000) }, { id: 2 }] })
@@ -53,7 +103,7 @@ async function smoke() {
   assert.ok(jsonReads > 1)
   assert.equal(jsonRequests, 1, 'The documented JSON continuation must not refetch the response')
   if (process.argv.includes('--json-only')) {
-    console.log(JSON.stringify({ checks: ['documented-json-continuation'], windows: jsonReads, networkRequests: jsonRequests }))
+    console.log(JSON.stringify({ checks: ['documented-json-continuation', 'program-result-fields', 'program-sleep'], windows: jsonReads, networkRequests: jsonRequests }))
     return
   }
 

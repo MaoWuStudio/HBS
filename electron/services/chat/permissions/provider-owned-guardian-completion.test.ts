@@ -32,7 +32,7 @@ import type {
 } from '@hongbaoshu/harness-core'
 import {
   issueHbsApprovalReviewerFinalOutputSchema
-} from '../../ai/provider-final-output-schema'
+} from '../../providers/protocol/provider-final-output-schema'
 import type { HarnessCoreSessionModelLeaseInput } from '../../ai/provider-manager-harness-core-model'
 import type {
   ChatChunk,

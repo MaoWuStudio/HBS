@@ -370,6 +370,8 @@ export const ZH_CN_PROTOTYPE_MODEL_MESSAGES: Readonly<Record<string, string>> = 
   'prototype.channel.credentialProjectEndpoint': '项目服务地址',
   'prototype.channel.credentialEndpoint': '凭据服务地址',
   'prototype.channel.credentialEndpointPlaceholder': '留空跟随渠道服务地址',
+  'prototype.channel.tokenPlanGroup': 'Token Plan 额度组（可选）',
+  'prototype.channel.tokenPlanGroupHint': '同一订阅或席位的密钥填写相同组名',
   'prototype.channel.vertexAutoProjectPlaceholder': '自动跟随 JSON 项目：{{endpoint}}',
   'prototype.channel.vertexAuth': 'Cloud API Key / JSON',
   'prototype.channel.cloudConsole': 'Google Cloud ↗',

@@ -21,7 +21,7 @@ import { getExtensionManager } from '../../extensions/extension-manager-instance
 import { currentAgentTaskService } from '../../harness/agents/agent-task-service'
 import { assertAgentTaskAuthorization } from '../../harness/agents/agent-task-session'
 import { currentStageWorkflowService } from '../../harness/agents/stage-workflow-service'
-import { conversationContextPolicy } from '../../harness/chat/conversation-context-policy'
+import { conversationContextPolicy } from '../../harness/context/conversation-context-policy'
 import { getDb, getMessages, getSessionById } from '../../persistence/database/app-database'
 import { readHbsHarnessCoreSessionHistory } from '../../persistence/database/hbs-harness-core-session-history-read'
 import { loadHbsHarnessCoreSnapshotInDatabase } from '../../persistence/database/hbs-harness-storage'
@@ -31,6 +31,98 @@ import { projectRendererSessionHistoryCommit } from '../../persistence/session-h
 
 describe('native task execution, profiles, budgets, workflows, and usage', () => {
   installAgentTaskDispatchHarnessLifecycle('dispatch-execution-')
+
+  it('lets Live review the latest direct child result without consuming it, and withdraws it on rewind', async () => {
+    const { livePerception } = await import('../../voice/live-perception-coordinator')
+    const { createHostLiveVoiceSessionAgentBridge } = await import('../../voice/live-session-context-bridge')
+    const { LiveTaskHandoff } = await import('../../voice/live-task-updates')
+    const { id: sessionId } = createMainOwnedSession({ title: 'Check background handoff', provisional: false })
+    const { callId } = await livePerception.start({ sessionId, rootSessionId: sessionId, actorKind: 'chat', actorLabel: 'chat' },
+      false, async id => ({ ok: true, callId: id }), async () => true)
+    const handoff = new LiveTaskHandoff(callId!)
+    const bridge = createHostLiveVoiceSessionAgentBridge()
+    const received: string[] = []
+    const detach = bridge.subscribeSessionUpdates!(sessionId, update => {
+      if (update.background && handoff.observe(update)) received.push(update.background.taskId)
+    }, callId)
+    const result = 'Both checks passed.\n\n' + 'Supporting data. '.repeat(25)
+    fixture.model = {
+      capabilities: { toolCalls: true, reasoning: false },
+      async *stream(request) {
+        if (request.sessionId !== sessionId) yield { type: 'text_delta', delta: result }
+        else if (!request.messages.some(message => message.toolResult?.callId === 'delegate')) {
+          yield call(request, 'delegate', 'dispatch_agent_task', { title: 'Review', prompt: 'Private child prompt' })
+          yield { type: 'done', finishReason: 'tool_calls' }
+          return
+        } else yield { type: 'text_delta', delta: 'Delegated.' }
+        yield { type: 'done', finishReason: 'stop' }
+      },
+    }
+    try {
+      expect(await send(sessionId, 'Delegate the checks.')).toMatchObject({ ok: true })
+      const service = currentAgentTaskService()!
+      const task = service.list(sessionId)[0]!
+      await vi.waitFor(() => expect(service.get(sessionId, task.id).executions[0]?.status).toBe('completed'))
+      await vi.waitFor(() => expect(received).toHaveLength(1), { timeout: 4500 })
+      const inbox = service.pendingResults(sessionId)
+      const brief = handoff.backgroundBrief()
+      expect(brief).toMatchObject({ source: 'agent_task', status: 'completed', summary: expect.stringContaining('Both checks passed') })
+      expect(JSON.stringify(brief)).not.toMatch(/Private child prompt|Supporting data/u)
+      expect(handoff.recall({ taskId: received[0] })).toMatchObject({ excerpts: [{ text: expect.stringContaining('Supporting data') }] })
+      expect(service.pendingResults(sessionId)).toEqual(inbox)
+      const { authorization } = service.documentForChild(task.childSessionId)!
+      replaceLatestSessionUserTurn({ sessionId, userMessageId: authorization.messageId })
+      expect(handoff.backgroundBrief()).toBeUndefined()
+      expect(handoff.recall({ taskId: received[0] }).ok).toBe(false)
+    } finally {
+      detach()
+      livePerception.end(callId!)
+    }
+  }, 15000)
+
+  it('keeps reporting the running execution when a follow-up is queued behind it', async () => {
+    const { livePerception } = await import('../../voice/live-perception-coordinator')
+    const { createHostLiveVoiceSessionAgentBridge } = await import('../../voice/live-session-context-bridge')
+    const { LiveTaskHandoff } = await import('../../voice/live-task-updates')
+    const { id: sessionId } = createMainOwnedSession({ title: 'Queue handoff', provisional: false })
+    const { callId } = await livePerception.start({ sessionId, rootSessionId: sessionId, actorKind: 'chat', actorLabel: 'chat' },
+      false, async id => ({ ok: true, callId: id }), async () => true)
+    const handoff = new LiveTaskHandoff(callId!)
+    const detach = createHostLiveVoiceSessionAgentBridge().subscribeSessionUpdates!(sessionId, update => handoff.observe(update), callId)
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    fixture.model = {
+      capabilities: { toolCalls: true, reasoning: false },
+      async *stream(request) {
+        if (request.sessionId !== sessionId) {
+          await gate
+          yield { type: 'text_delta', delta: 'Review complete.' }
+        } else if (!request.messages.some(message => message.toolResult?.callId === 'delegate')) {
+          yield call(request, 'delegate', 'dispatch_agent_task', { title: 'Review', prompt: 'Check the document.' })
+          yield { type: 'done', finishReason: 'tool_calls' }
+          return
+        } else yield { type: 'text_delta', delta: 'Started.' }
+        yield { type: 'done', finishReason: 'stop' }
+      },
+    }
+    try {
+      expect(await send(sessionId, 'Check the document.')).toMatchObject({ ok: true })
+      const service = currentAgentTaskService()!
+      const task = service.list(sessionId)[0]!
+      await vi.waitFor(() => expect(service.get(sessionId, task.id).executions[0]?.status).toBe('running'))
+      const queued = service.followup(sessionId, task.id, 'revision', 'Follow-up content')
+      expect(queued.executions.map(item => item.status)).toEqual(['running', 'queued'])
+      await vi.waitFor(() => expect(handoff.backgroundBrief()).toMatchObject({ source: 'agent_task', status: 'running' }), { timeout: 4500 })
+      expect(JSON.stringify(handoff.backgroundBrief())).not.toContain('Follow-up content')
+      release()
+      await vi.waitFor(() => expect(service.get(sessionId, task.id).executions[1]?.status).toBe('completed'))
+      expect(handoff.backgroundBrief()?.status).not.toBe('running')
+    } finally {
+      release()
+      detach()
+      livePerception.end(callId!)
+    }
+  }, 12000)
 
   it('dispatches and inspects a subtask authorized by a packed user message until that message is rewound', async () => {
     const session = createMainOwnedSession({ title: 'Packed subtask authorization', provisional: false })

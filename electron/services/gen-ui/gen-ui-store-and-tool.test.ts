@@ -25,7 +25,7 @@ import {
 import { runtimeChannels, type RuntimeEnvelope } from '@shared/gen-ui/runtimePreview'
 import { buildToolCallDisplayJson, projectToolCallDisplayJson } from '@shared/runtime/readback/toolCallDisplay'
 import type { RuntimeCapabilityEntry } from '@shared/runtime/runtimeCapability'
-import { createHbsHarnessGenUiToolResolver } from '../harness/chat/hbs-harness-gen-ui-tools'
+import { createHbsHarnessGenUiToolResolver } from '../harness/tool-bindings/gen-ui-tools'
 import type { HostMcpServerToolBinding } from '../harness/mcp/mcp-host-asset-registry'
 import { getMainSessionRuntimeAuthorityGeneration } from '../persistence/session-runtime-authority-lifecycle'
 import { HostMcpClient } from '../tools/mcp/mcp-client'

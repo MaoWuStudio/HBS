@@ -14,7 +14,7 @@ import {
   type HarnessModelRequest,
   type JsonObject,
 } from '@hongbaoshu/harness-core'
-import { estimateProviderImageTokens } from '../../ai/provider-image-token-estimate'
+import { estimateProviderImageTokens } from '@shared/runtime/context/providerImageTokenEstimate'
 import { buildProviderRequestManifest, type ProviderRequestImageTokenEstimator } from '../protocol/provider-request-manifest'
 import { observeServiceTier, hasProviderRequestManifestObserver, observeProviderFetch, providerTransportProgress, publishProviderRequestManifest, reportThinkingTitle } from '../protocol/provider-request-manifest-observer'
 import { resolveProviderStreamIdleTimeoutMs } from '../../../../shared/providers/provider-stream-idle-timeout'

@@ -439,6 +439,130 @@ describe('native continuation and public streaming lifecycle', () => {
 })
 
 describe('same-turn steering', () => {
+  it.each(['answer', 'failed-tool', 'cancel-tool', 'stream-error', 'incomplete'] as const)(
+    'retains locally claimed boundary inputs without claiming a live acknowledgement (%s)', async ending => {
+      const controller = new AbortController()
+      const input = { id: 'guide', message: [text('Continue here.')], metadata: { origin: 'test' } }
+      const samples: HarnessModelRequest[] = []
+      let pending = false
+      const execute = vi.fn(() => {
+        if (ending === 'cancel-tool') controller.abort()
+        return { status: 'failed' as const, content: [text('Not available.')] }
+      })
+      const core = createHarnessCore({
+        tools: [{ name: 'lookup', inputSchema: emptySchema, execute }],
+        model: { async *stream(request) {
+          samples.push(request)
+          if (samples.length === 1) {
+            pending = true
+            yield { type: 'steering', inputs: await request.steering!.receive(), status: 'boundary' }
+            expect(await request.steering!.receive()).toEqual([])
+            if (ending === 'stream-error') {
+              yield { type: 'error', code: 'stream_failed', message: 'Disconnected.', retryable: false }
+              return
+            }
+            if (ending === 'incomplete') {
+              yield { type: 'done', nextAction: 'incomplete',
+                outcome: { status: 'incomplete', reason: 'provider_hosted_activity_incomplete', message: 'Stopped.', retryable: false } }
+              return
+            }
+            if (ending !== 'answer') {
+              yield { type: 'tool_call', call: { id: 'call', name: 'lookup', arguments: {}, argumentsJson: '{}' } }
+              yield { type: 'done', nextAction: 'host_tools' }
+              return
+            }
+          }
+          yield { type: 'text_delta', delta: 'Done.' }
+          yield { type: 'done' }
+        } },
+      })
+      const events: HarnessEvent[] = []
+      for await (const event of core.runTurn({
+        sessionId: 's', message: [text('Start.')], signal: controller.signal,
+        receiveSteering: () => pending ? [input] : [], subscribeSteering: () => () => {},
+      })) {
+        if (event.type === 'input_accepted') pending = false
+        events.push(event)
+      }
+      if (ending !== 'stream-error') expect(events.filter(event => event.type === 'turn_failed').map(event => event.message)).toEqual([])
+      expect(events.at(-1)?.type).toBe(ending === 'cancel-tool' ? 'turn_cancelled' : ending === 'stream-error' ? 'turn_failed' : 'turn_completed')
+      expect(events.filter(event => event.type === 'steering')).toHaveLength(0)
+      expect(events.filter(event => event.type === 'input_accepted')).toHaveLength(1)
+      expect((await core.getSession('s'))?.messages.filter(message => message.id === input.id))
+        .toMatchObject([{ content: input.message, metadata: input.metadata }])
+      expect(samples).toHaveLength(ending === 'answer' || ending === 'failed-tool' ? 2 : 1)
+      expect(execute).toHaveBeenCalledTimes(ending.endsWith('-tool') ? 1 : 0)
+    })
+
+  it.each(['boundary', 'deferred'] as const)('acknowledges only durable %s claims if the next checkpoint is interrupted', async status => {
+    for (const ending of ['failed', 'cancelled', 'storage-error'] as const) {
+      const controller = new AbortController()
+      const pending: HarnessSteeringInput[] = []
+      const storage = createInMemoryHarnessStorage()
+      const core = createHarnessCore({
+        storage: {
+          load: id => storage.load(id), delete: (id, rev) => storage.delete(id, rev), list: () => storage.list(),
+          save: async (session, rev) => {
+            if (ending === 'storage-error' && session.messages.some(m => m.id === 'claimed')) throw new Error('disk unavailable')
+            await storage.save(session, rev)
+          },
+        },
+        model: { async *stream(request) {
+          pending.push({ id: 'claimed', message: [text('Change route.')] })
+          const inputs = await request.steering!.receive()
+          if (status === 'deferred') yield { type: 'steering', inputs, status: 'accepted' }
+          yield { type: 'steering', inputs, status }
+          pending.push({ id: 'ordinary', message: [text('One more thing.')] })
+          yield { type: 'text_delta', delta: 'First answer.' }
+          yield { type: 'done' }
+        } },
+      })
+      const events: HarnessEvent[] = []
+      const run = collectEvents(core.runTurn({
+        sessionId: 's', message: [text('Start.')], signal: controller.signal,
+        receiveSteering: () => pending.splice(0), subscribeSteering: () => () => {},
+        lifecycle: { beforeModelRequest({ session }) {
+          if (session.messages.some(m => m.id === 'claimed')) {
+            if (ending === 'cancelled') controller.abort()
+            else throw new Error('Cannot prepare the next request.')
+          }
+          return []
+        } },
+      }), events)
+      if (ending === 'storage-error') {
+        await expect(run).rejects.toThrow('disk unavailable')
+        expect(events.some(event => event.type === 'input_accepted')).toBe(false)
+        continue
+      }
+      await run
+      expect(events.at(-1)?.type).toBe('turn_' + ending)
+      expect(events.filter(event => event.type === 'input_accepted').map(event => event.inputMessage.id)).toEqual(['claimed'])
+      const session = decodeHarnessSessionSnapshot(await core.getSession('s'))
+      expect(session.turns[0]?.steeringMessageIds).toEqual(['claimed', 'ordinary'])
+      expect(session.turns[0]?.samplingCheckpoint?.messageIds).not.toContain('claimed')
+    }
+  })
+
+  it('retains an accepted input once if the parent fails validation after a deferred handoff', async () => {
+    const inputs = [{ id: 'correction', message: [text('Take the other route.')] }]
+    const core = createHarnessCore({
+      model: {
+        async *stream() {
+          yield { type: 'steering', inputs, status: 'accepted' }
+          yield { type: 'steering', inputs, status: 'deferred' }
+          yield { type: 'error', code: 'invalid_parent', message: 'Invalid terminal output.', retryable: false }
+        },
+      },
+    })
+    const events = await collectEvents(core.runTurn({ sessionId: 's', message: [text('Start.')] }))
+    expect(events.at(-1)?.type).toBe('turn_failed')
+    expect(events.filter(event => event.type === 'steering').map(event => event.status)).toEqual(['accepted'])
+    expect(events.filter(event => event.type === 'input_accepted')).toHaveLength(1)
+    const session = await core.getSession('s')
+    expect(session?.turns[0]?.steeringMessageIds).toEqual(['correction'])
+    expect(session?.messages.filter(entry => entry.id === 'correction')).toMatchObject([{ content: inputs[0]!.message }])
+  })
+
   it('accepts a rejected live input once even if a mailbox reoffers it before the durable receipt', async () => {
     const correction: HarnessSteeringInput = { id: 'mail', message: [text('Use the updated schedule.')] }
     let pending = false
@@ -898,6 +1022,27 @@ describe('async conversation work', () => {
     await Promise.resolve()
     expect(await stopCore.getSession('stop')).toEqual(stoppedSnap)
     expect(stopExec).toHaveBeenCalledOnce()
+  })
+
+  it('holds unnamed calls on opt-in tools without changing native async history', async () => {
+    const core = createHarnessCore({
+      tools: [{ name: 'lookup', async: true, asyncSampling: 'named', inputSchema: emptySchema,
+        execute: async () => ({ status: 'completed' as const, content: [text('result')] }) }],
+      model: { capabilities: { toolCalls: true, asyncToolCalls: true, reasoning: false }, async *stream(request): AsyncGenerator<HarnessModelEvent> {
+        const call = request.messages.find(row => row.toolCalls)?.toolCalls?.[0]
+        if (!call) {
+          yield { type: 'tool_call', call: { id: 'one', name: 'lookup', async: true, arguments: {}, argumentsJson: '{}' } }
+          yield { type: 'done', finishReason: 'tool_calls' }
+          return
+        }
+        expect(call.async).toBe(true)
+        expect(request.messages.at(-1)?.toolResult?.callId).toBe('one')
+        yield { type: 'text_delta', delta: 'done' }
+        yield { type: 'done', finishReason: 'stop' }
+      } },
+    })
+    const events = await collectEvents(core.runTurn({ sessionId: 'no-handle', message: [text('test')] }))
+    expect(events.at(-1)?.type, JSON.stringify(events.at(-1))).toBe('turn_completed')
   })
 
   it.each(['first', 'all'] as const)('wakes a %s dependency wait for new user input without cancelling the pending question', async (mode) => {

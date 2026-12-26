@@ -4,7 +4,7 @@ import { matchesModelRule, type ProviderModelPolicy } from '@shared/providers/mo
 import { isAutomaticModalityPreset } from '@shared/providers/modelDefaults'
 import { isGeminiTranscribe1Model, supportsVertexTranscribe1 } from '@shared/contracts/modalityRouting'
 import { isOfficialMetaEndpoint, isRetiredMetaModel } from '@shared/providers/capabilities/meta'
-import { describeSource, displayScope, mergeDirectoryRows, sourceKey } from './directory-projection'
+import { describeSource, displayScope, mergeDirectoryRows, sourceKey, tokenHubKimiRetirement } from './directory-projection'
 import {
   isRetiringModel,
   PROVIDER_MODEL_CATALOG_REFRESH_INTERVAL_MS,
@@ -168,6 +168,7 @@ export class ProviderModelCatalogService {
 
   /** Dispatch needs only this credential's row, before directory intersection. */
   sourceModel(provider: string, source: ProviderModelCatalogSource, id: string) {
+    if (tokenHubKimiRetirement(provider, source, id, this.now())?.lifecycle === 'retired') return undefined
     if (provider === 'meta_muse' && isOfficialMetaEndpoint(source.config.baseUrl) && isRetiredMetaModel(id)) return undefined
     const record = this.state(provider, source).record
     if (!record || record.removedIds?.includes(id)) return undefined
@@ -204,7 +205,8 @@ export class ProviderModelCatalogService {
       const config = record?.clientVersion ? { ...source.config, clientVersion: record.clientVersion } : source.config
       const projected = this.options.projectModels?.(provider, config, saved) ?? saved
       const stale = !!state.reason || Boolean(record && this.now() - record.updatedAt >= PROVIDER_MODEL_CATALOG_REFRESH_INTERVAL_MS)
-      const rows = describeSource(provider, source, projected, record?.updatedAt ?? null, stale, state.reason, this.now())
+      const now = this.now()
+      const rows = describeSource(provider, source, projected, record?.updatedAt ?? null, stale, state.reason, now)
       // An out-of-region source cannot retire a model on a compatible sibling.
       const excludeTranscribe = provider === 'google-vertex' && !supportsVertexTranscribe1(config.baseUrl)
       const eligible = (id: string) => !excludeTranscribe || !isGeminiTranscribe1Model(id)
@@ -220,6 +222,7 @@ export class ProviderModelCatalogService {
       }
       const retained = [...missing].map(id => ({
         id, provider, displayName: id, supportsThinking: false, availability: 'removed' as const, capabilities: [],
+        ...tokenHubKimiRetirement(provider, source, id, now),
         ...(record?.removedPresetLines && Object.hasOwn(record.removedPresetLines, id)
           && { productLine: record.removedPresetLines[id] }),
         origins: [{ scope: displayScope(sourceKey(provider, source)), status: 'removed' as const, updatedAt: record?.updatedAt ?? null,

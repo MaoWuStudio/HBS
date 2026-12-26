@@ -26,7 +26,7 @@ this index and the accompanying material in `resources/third-party/`.
 | Windows x64 command and computer-use executables | `windows-native/NOTICES.txt` maps the Rust dependency trees to crate versions, checksums and texts. The WebP encoder includes the bindings' own `LICENSE` and the codec's `c_src/COPYING` and `c_src/PATENTS`. |
 | Browser control MCP server | `resources/plugins/browser-control/runtime/MCP-SDK-LICENSE` accompanies the compiled server. The npm production inventory excludes this build dependency. |
 | Electron and Chromium | `LICENSE.electron.txt` and `LICENSES.chromium.html` are next to the Windows application executable. |
-| PowerShell 7.7.0 (Windows runtime) | `powershell/LICENSE`, `SOURCE.md`, `manifest.json`; the extracted `resources/powershell/win32-<arch>/` directory retains upstream `LICENSE.txt` and `ThirdPartyNotices.txt` |
+| PowerShell 7.7.1 (Windows runtime) | `powershell/LICENSE`, `SOURCE.md`, `manifest.json`; the extracted `resources/powershell/win32-<arch>/` directory retains upstream `LICENSE.txt` and `ThirdPartyNotices.txt` |
 | Mozilla Bergamot Translator & Firefox Translations models | `bergamot/LICENSE`, `SOURCE.md`, `manifest.json`; `resources/bergamot/` stages the verified WASM runtime and bundled `en <-> zh-Hans` `base` models under MPL-2.0. The Windows native sidecar statically links the components listed in [its license notices](bergamot/NATIVE-LICENSES.txt). |
 | models.dev data | `models-dev/LICENSE`, `SOURCE.md` |
 | HBS file/provider icon assets | `icons/LICENSES-icons.md`; the browser plugin also retains its own icon notice |

@@ -22,7 +22,7 @@ import {
   resolveSessionCacheAffinityId,
   resolveSubagentCacheProfileKey,
 } from '../../harness/agents/agent-task-session'
-import { rebuildHbsHarnessCoreRequestPrefix } from '../../harness/chat/hbs-harness-core-request-prefix'
+import { rebuildHbsHarnessCoreRequestPrefix } from '../../harness/prompts/harness-request-prefix'
 import { getSessionById } from '../../persistence/database/app-database'
 import { createMainOwnedSession } from '../../persistence/main-owned-session-service'
 import { createAnthropicHarnessModelRequest } from '../../providers/anthropic/anthropic-harness-model'

@@ -10,7 +10,7 @@ import {
 } from '@shared/chat/contextCompactionCommand'
 import { parseChatTurnControlRequest } from '@shared/chat/chatTurnControl'
 import { HANDOFF_CHANNEL, parseHandoffRequest } from '@shared/chat/sessionHandoff'
-import { currentChatTurnControlService } from '../../../services/harness/chat/chat-turn-control-service'
+import { currentChatTurnControlService } from '../../../services/harness/sessions/chat-turn-control-service'
 import {
   assertHostPinnedMainFrame,
   type HostPinnedAppLocation,

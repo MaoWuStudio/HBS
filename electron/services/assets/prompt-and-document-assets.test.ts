@@ -92,7 +92,7 @@ import {
   refreshSessionRuntimeAssetInventory,
   resolveSessionRuntimeAssemblyForDispatch,
 } from '../harness/agents/agent-runtime-assembly'
-import { readRuntimePromptModules } from '../harness/chat/runtime-prompt-module-readback'
+import { readRuntimePromptModules } from '../harness/prompts/runtime-prompt-module-readback'
 import { listMcpCredentials, readMcpCredentialValue, saveMcpCredential } from '../persistence/mcp-credential-store'
 import {
   ownerOnlySecretStoreTestHooks,

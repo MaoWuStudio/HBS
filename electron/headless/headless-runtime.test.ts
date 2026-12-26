@@ -12,7 +12,7 @@ import { currentPluginManagementService } from '../services/extensions/plugin-ma
 import { currentServiceConfigurationService } from '../services/config/service-configuration'
 import { currentAppSettingsService } from '../services/config/app-settings-service'
 import { closeDatabase, createSession } from '../services/persistence/database/app-database'
-import { createHbsHarnessSettingsToolRegistrations, resolveManagementTools } from '../services/harness/chat/hbs-harness-settings-tools'
+import { createHbsHarnessSettingsToolRegistrations, resolveManagementTools } from '../services/harness/tool-bindings/settings-tools'
 import { installHeadlessTools } from './install-headless-tools'
 import {
   isPathWithinDirectory,
@@ -59,7 +59,7 @@ vi.mock('electron', async () => {
   }).electronMock
 })
 
-vi.mock('../services/harness/chat/chat-turn-control-service', () => ({
+vi.mock('../services/harness/sessions/chat-turn-control-service', () => ({
   currentChatTurnControlService: () => ({ preferencesChanged: host.preferencesChanged }),
 }))
 

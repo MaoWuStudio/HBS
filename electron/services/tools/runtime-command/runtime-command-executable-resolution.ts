@@ -96,12 +96,10 @@ export function resolveRuntimeCommandSpawn(
   context: ExecutableResolverContext,
 ): SpawnResolution | RejectedResolution {
   if (invocation.shell === 'powershell') {
-    const shell = resolveFirstExecutable(
-      invocation.shellProgram
-        ? [invocation.shellProgram, 'pwsh', 'powershell']
-        : ['pwsh', 'powershell'],
-      context,
-    )
+    // The PowerShell family defaults to pwsh. Respect a requested executable
+    // (including powershell.exe) without silently changing its dialect.
+    const program = invocation.shellProgram
+    const shell = resolveExecutable(!program || program.toLowerCase() === 'powershell' ? 'pwsh' : program, context)
     if (shell.status === 'rejected') return shellUnavailable('PowerShell', shell)
     return resolvedSpawn(shell.executablePath, shell.executablePath, [
       ...(!invocation.loginShell ? ['-NoProfile'] : []),

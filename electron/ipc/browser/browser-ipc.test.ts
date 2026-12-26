@@ -171,7 +171,7 @@ vi.mock('../../services/config/config-store', async (importOriginal) => {
 vi.mock('../../services/persistence/database/app-database', () => ({
   getSessionMetadata: mocks.translation.getSessionMetadata,
 }))
-vi.mock('../../services/chat/providers/api-provider-config', () => ({
+vi.mock('../../services/routing/api-provider-config', () => ({
   resolveApiProviderConfig: mocks.translation.resolveApiProviderConfig,
 }))
 vi.mock('../../services/chat/selection-ai/selection-ai-completion', () => ({

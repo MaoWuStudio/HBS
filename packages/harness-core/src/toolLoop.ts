@@ -447,7 +447,7 @@ export class HarnessToolLoop {
         ? this.settled(plan.call, plan.result, false)
         : await (plan.tool.executionKind === 'orchestration' || plan.tool.executionKind === 'interaction'
           ? this.executeCall(lease, plan.call, plan.tool, plan.arguments)
-          : this.scheduler.run(plan.tool.concurrency === 'parallel_safe', () => this.executeCall(lease, plan.call, plan.tool, plan.arguments)))
+          : this.scheduler.run(plan.tool.concurrency === 'parallel_safe', release => this.executeCall(lease, plan.call, plan.tool, plan.arguments, this.signal, undefined, release)))
       await onSettlement?.(settlement)
       return settlement
     }
@@ -623,6 +623,7 @@ export class HarnessToolLoop {
     argumentsValue: JsonObject,
     signal = this.signal,
     parentCallId?: string,
+    releaseReadLock?: () => void,
   ): Promise<Readonly<HarnessToolCallSettlement>> {
     if (tool.executionKind !== 'orchestration') this.executionReservations -= 1
     if (signal.aborted) {
@@ -657,6 +658,7 @@ export class HarnessToolLoop {
         ...(parentCallId === undefined ? {} : { parentCallId }),
         arguments: argumentsValue,
         signal,
+        ...(releaseReadLock && { releaseReadLock }),
         reportTargetState: state => { if (targetState !== 'started') targetState = state },
         reportProgress: progress => {
           if (finished || signal.aborted || !this.onProgress || !isJsonObject(progress)) return
@@ -764,7 +766,7 @@ export class HarnessToolLoop {
     const tool = this.tools.get(call.name)
     const deferredOrchestration = tool?.executionKind === 'orchestration'
       && tool.modelVisibility === 'programmatic' && rootCallId === undefined
-    const execute = async () => {
+    const execute = async (releaseReadLock?: () => void) => {
       await this.nestedObserver?.started(call, sourceCallId, lease.modelTurn)
       let plan = await this.planCall(call, state.availableTools, 'programmatic')
       if (linked.controller.signal.aborted) plan = { kind: 'settled', call, result: syntheticResult('cancelled', 'tool_execution_cancelled', cancelledMessage(linked.controller.signal)) }
@@ -777,7 +779,7 @@ export class HarnessToolLoop {
       }
       plan = this.reservePlan(plan)
       const settlement = plan.kind === 'settled' ? this.settled(call, plan.result, false)
-        : await this.executeCall(lease, call, plan.tool, plan.arguments, linked.controller.signal, sourceCallId)
+        : await this.executeCall(lease, call, plan.tool, plan.arguments, linked.controller.signal, sourceCallId, deferredOrchestration ? undefined : releaseReadLock)
       await this.nestedObserver?.settled(settlement, sourceCallId, lease.modelTurn)
       return settlement.result
     }

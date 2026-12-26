@@ -19,6 +19,7 @@ import {
   type LiveVoiceRecordingScope,
   type LiveVoiceRecordingSpanDto,
   type LiveVoiceSessionAgentRouteHint,
+  type LiveVoiceStartRequestDto,
   type LiveVoiceStatus,
 } from '@shared/contracts/modalityRouting'
 import { useWorkbenchStore } from '@/store'
@@ -99,6 +100,7 @@ export interface LiveVoiceRuntimeSnapshot extends LiveVoiceSnapshot {
   readonly muted: boolean
   readonly speakerMuted: boolean
   readonly micLevel: number
+  readonly micIssue?: 'weak' | 'stalled' | 'interrupted' | 'missing' | 'failed' | null
   readonly outputLevel: number
   readonly startedAt: number | null
   readonly elapsedSeconds: number
@@ -112,6 +114,7 @@ export interface LiveVoiceRuntimeSnapshot extends LiveVoiceSnapshot {
 }
 
 export interface StartGlobalLiveVoiceInput {
+  readonly callChoice?: LiveVoiceStartRequestDto['callChoice']
   readonly requestedVideo?: import('@shared/live/liveIslandState').LiveVideoRequest
   readonly forceReplace?: boolean
   readonly onConflict?: (callId: string | null, currentSessionId: string | null) => void
@@ -149,6 +152,7 @@ const INITIAL_SNAPSHOT: LiveVoiceRuntimeSnapshot = Object.freeze({
   muted: false,
   speakerMuted: false,
   micLevel: 0,
+  micIssue: null,
   outputLevel: 0,
   startedAt: null,
   elapsedSeconds: 0,
@@ -185,6 +189,7 @@ const timedMicPeaks: number[] = []
 let nextFallbackTurnIndex = 0
 let activeInputSampleRate = 16_000
 let activeMic: LivePcmMicController | null = null
+let bindingMic: LivePcmMicController | undefined
 let activePlayer: GaplessPcmPlayer | null = null
 let activeVideo: LiveVideoSession | undefined
 export function dismissLiveVideoRequest(callId: string, nonce: number | undefined) {
@@ -241,6 +246,7 @@ type TranscriptUpdate = Extract<LiveVoiceEventDto, { type: 'transcript' }>
 let pendingTranscript: TranscriptUpdate | null = null
 let deviceChangeCleanup: (() => void) | null = null
 let removeMicListeners: (() => void) | undefined
+let checkMicState: (() => void) | undefined
 let micRevision = 0
 let sinkRevision = 0
 let deviceScan = 0
@@ -503,6 +509,9 @@ function clearTimers(): void {
 
 async function stopActiveMicOnly(): Promise<void> {
   micRevision++
+  const binding = bindingMic
+  bindingMic = undefined
+  void binding?.stop().catch(() => {})
   removeMicListeners?.()
   removeMicListeners = undefined
   sealOpenUserSpeechSpan()
@@ -514,7 +523,7 @@ async function stopActiveMicOnly(): Promise<void> {
   }
 }
 
-let pendingSecretaryAttempt: string | undefined
+let pendingCallAttempt: string | undefined
 let pendingTeardown: Promise<void> | undefined
 let pendingAdminDecisionResolver: ((proceed: boolean) => void) | null = null
 
@@ -574,8 +583,6 @@ function teardownActiveSessionResources(stopBackend: boolean): Promise<void> {
 }
 
 async function releaseActiveSessionResources(stopBackend: boolean): Promise<void> {
-  activeVideo?.close()
-  activeVideo = undefined
   clearTimers()
   deviceChangeCleanup?.()
   deviceChangeCleanup = null
@@ -584,8 +591,8 @@ async function releaseActiveSessionResources(stopBackend: boolean): Promise<void
   inputMissing = outputMissing = retryRecovery = false
   pendingRecovery = outputBinding = undefined
 
-  const callIdToStop = activeCallId ?? pendingSecretaryAttempt
-  pendingSecretaryAttempt = undefined
+  const callIdToStop = activeCallId ?? pendingCallAttempt
+  pendingCallAttempt = undefined
   const recordingCallId = activeRecordingCallId
   const recordingSessionId = activeRecordingSessionId
   const recordingMode = activeRecordingMode
@@ -601,11 +608,18 @@ async function releaseActiveSessionResources(stopBackend: boolean): Promise<void
     })
   }
 
-  await stopActiveMicOnly()
-
-  if (stopBackend && callIdToStop && typeof window !== 'undefined' && typeof window.workbench?.stopLiveVoiceCall === 'function') {
-    await window.workbench.stopLiveVoiceCall({ callId: callIdToStop }).catch(() => {})
+  // Queue hangup before the empty frame from close(). Otherwise the host
+  // sees an in-call source switch and interrupts unrelated in-flight input.
+  const stopCall = async () => {
+    if (stopBackend && callIdToStop && typeof window !== 'undefined') {
+      await window.workbench?.stopLiveVoiceCall?.({ callId: callIdToStop })
+    }
   }
+  const stopping = stopCall().catch(() => {})
+  activeVideo?.close({ settleUsage: stopBackend })
+  activeVideo = undefined
+  await stopActiveMicOnly()
+  await stopping
 
   activeCallId = null
   activeEventUnsubscribe?.()
@@ -733,6 +747,8 @@ function startOutputLevelAndClockTicker(gen: number): void {
     const nextElapsed = currentSnapshot.startedAt
       ? Math.max(0, Math.floor((Date.now() - currentSnapshot.startedAt) / 1000))
       : 0
+    // Track.enabled changes and a locally stopped track need not fire events.
+    if (nextElapsed !== currentSnapshot.elapsedSeconds) checkMicState?.()
     const isActuallyPlaying = activePlayer?.isPlaying() ?? false
     const nextStatus = currentSnapshot.closingByAssistant
       ? currentSnapshot.status
@@ -1083,6 +1099,16 @@ function reportAudioDevice(event: typeof LIVE_AUDIO_DEVICE_EVENTS[number]) {
     ?.catch(() => { /* A diagnostic cannot interrupt capture or playback. */ })
 }
 
+function reportCaptureSettings() {
+  const track = activeMic?.getStream?.()?.getAudioTracks?.()[0]
+  if (!activeCallId || !activeMic || !track) return
+  const capture = captureStats(track, activeMic.contextSampleRate)
+  if (Object.keys(capture).length) {
+    void window.workbench?.liveVoiceMedia?.({ type: 'audio-capture', callId: activeCallId, capture })
+      ?.catch(() => { /* Diagnostics must never interrupt device changes. */ })
+  }
+}
+
 function bindOutputDevice(id: string) {
   const player = activePlayer
   if (!player) return
@@ -1108,9 +1134,13 @@ function recoverMicrophone(gen: number) {
     retryRecovery = true
     return pendingRecovery
   }
-  const recovery = openMicForActiveCall(gen, currentSnapshot.selectedInputDeviceId, currentSnapshot.muted, true)
+  const opening = openMicForActiveCall(gen, currentSnapshot.selectedInputDeviceId, currentSnapshot.muted, true)
+  const revision = micRevision
+  const recovery = opening
     .catch(() => {
-      if (gen === activeGeneration) reportAudioDevice('input_failed')
+      if (gen !== activeGeneration || revision !== micRevision || currentSnapshot.closingByAssistant) return
+      reportAudioDevice('input_failed')
+      updateSnapshot({ micIssue: 'failed' })
     }).finally(() => {
       if (pendingRecovery !== recovery) return
       pendingRecovery = undefined
@@ -1122,6 +1152,11 @@ function recoverMicrophone(gen: number) {
     })
   pendingRecovery = recovery
   return recovery
+}
+
+export async function retryLiveVoiceMicrophone(): Promise<void> {
+  if (!activeCallId || !activeMic || !currentSnapshot.active || currentSnapshot.closingByAssistant) return
+  await (pendingRecovery ?? recoverMicrophone(activeGeneration))
 }
 
 function retainDisconnectedHeadset(selected: string, previous: readonly AudioDeviceOption[], available: readonly AudioDeviceOption[]) {
@@ -1144,8 +1179,10 @@ export async function refreshLiveVoiceAudioDevices(): Promise<void> {
   const { inputDevices, outputDevices } = currentSnapshot
   const input = retainDisconnectedHeadset(currentSnapshot.selectedInputDeviceId, inputDevices, inputs)
   const output = retainDisconnectedHeadset(currentSnapshot.selectedOutputDeviceId, outputDevices, outputs)
+  const before = inputDevices.find(d => d.deviceId === 'default')?.endpointId
+  const after = inputs.find(d => d.deviceId === 'default')?.endpointId
   const inputChanged = inputDevices !== DEFAULT_INPUT_DEVICES && input === 'default'
-    && resolveKnownDeviceLabel(inputDevices, input) !== resolveKnownDeviceLabel(inputs, input)
+    && ((before && after && before !== after) || resolveKnownDeviceLabel(inputDevices, input) !== resolveKnownDeviceLabel(inputs, input))
   const outputChanged = outputDevices !== DEFAULT_OUTPUT_DEVICES && output === 'default'
     && resolveKnownDeviceLabel(outputDevices, output) !== resolveKnownDeviceLabel(outputs, output)
   // Keep explicit selections while they are absent. Do not capture from a
@@ -1167,13 +1204,19 @@ export async function refreshLiveVoiceAudioDevices(): Promise<void> {
     inputMissing = true
     activeMic.setMuted(true)
     micRevision++
-    updateSnapshot({ micLevel: 0 })
-  } else if (inputChanged || inputMissing || track?.readyState === 'ended' || track?.muted) {
+    updateSnapshot({ micLevel: 0, micIssue: 'missing' })
+  } else if (inputChanged || inputMissing || track?.readyState === 'ended') {
     if (inputChanged) {
-      micRevision++
+      const revision = ++micRevision
       reportAudioDevice('input_changed')
+      // The new default is already in the snapshot. Another scan after an
+      // obsolete open settles would see no change and miss this switch.
+      if (pendingRecovery) {
+        await pendingRecovery
+        if (gen !== activeGeneration || revision !== micRevision || currentSnapshot.closingByAssistant) return
+      }
     }
-    inputMissing = true
+    if (track?.readyState === 'ended') inputMissing = true
     await recoverMicrophone(gen)
   }
 }
@@ -1204,7 +1247,7 @@ async function openMicForActiveCall(gen: number, deviceId: string, muted: boolea
   let installed: LivePcmMicController | undefined
   const mic = await startLivePcmMicStream({
     targetSampleRate: activeInputSampleRate,
-    requireSelectedDevice: recovery,
+    requireSelectedDevice: true,
     needsPcm: () => !activeVideo?.sendsAudioViaRtc && !currentSnapshot.closingByAssistant,
     silenceWhileMuted: currentSnapshot.provider === 'meta_muse',
     deviceId,
@@ -1228,6 +1271,7 @@ async function openMicForActiveCall(gen: number, deviceId: string, muted: boolea
         verifySignal = false
         reportAudioDevice('input_signal')
       }
+      if (currentSnapshot.micIssue === 'weak' && rms >= 0.035) updateSnapshot({ micIssue: null })
       activeVideo?.noteMicLevel(rms)
       const useLocalSpans = currentSnapshot.provider === 'doubao_voice' || currentSnapshot.provider !== 'openai' && !isRealtimeChannel(currentSnapshot.provider) || activeVideo?.usesRtc
       if (!useLocalSpans && activePlayer?.isRecording() && activeRecordingScope === 'both') {
@@ -1275,40 +1319,87 @@ async function openMicForActiveCall(gen: number, deviceId: string, muted: boolea
       }
     },
   })
-  if (gen !== activeGeneration || revision !== micRevision || !currentSnapshot.active || currentSnapshot.closingByAssistant) {
+  const stale = () => gen !== activeGeneration || revision !== micRevision || !currentSnapshot.active || currentSnapshot.closingByAssistant
+  if (stale()) {
     await mic.stop().catch(() => {})
     return
   }
   const track = mic.getStream?.()?.getAudioTracks?.()[0]
-  if (track?.readyState === 'ended') {
+  const ended = () => track?.readyState === 'ended'
+  if (ended()) {
     await mic.stop().catch(() => {})
     throw new Error('live_microphone_ended')
   }
-  if (muted !== currentSnapshot.muted) mic.setMuted(currentSnapshot.muted)
   const previousMic = activeMic
+  const video = activeVideo
+  const replacingRtc = previousMic && video?.sendsAudioViaRtc
+  if (replacingRtc) {
+    // Until replaceTrack succeeds, mute controls, recording and listeners still
+    // belong to the old mic. The candidate must never transmit before commit.
+    mic.setMuted(true)
+    void bindingMic?.stop().catch(() => {})
+    bindingMic = mic
+    let bound = false
+    try {
+      await video.microphone(mic.getStream?.(), outputDeviceLabel)
+      if (stale()) return
+      if (ended()) throw new Error('live_microphone_ended')
+      bound = true
+    } finally {
+      if (bindingMic === mic) {
+        bindingMic = undefined
+        if (!bound) {
+          void mic.stop().catch(() => {})
+          // The sender may have rejected the track while the local RTC mixer
+          // already points at it. Restore both without opening another device.
+          if (gen === activeGeneration && activeVideo === video && activeMic === previousMic && !currentSnapshot.closingByAssistant) {
+            await video.microphone(previousMic.getStream?.(), outputDeviceLabel)
+          }
+        }
+      }
+    }
+  }
+  if (replacingRtc || muted !== currentSnapshot.muted) mic.setMuted(currentSnapshot.muted)
   removeMicListeners?.()
   sealOpenUserSpeechSpan()
   installed = activeMic = mic
   inputMissing = false
+  updateSnapshot({ micIssue: null, micLevel: 0 })
   const onEnded = () => {
     if (gen !== activeGeneration || mic !== activeMic || currentSnapshot.closingByAssistant) return
     if (!inputMissing) reportAudioDevice('input_lost')
     inputMissing = true
-    updateSnapshot({ micLevel: 0 })
+    updateSnapshot({ micLevel: 0, micIssue: 'missing' })
     void refreshLiveVoiceAudioDevices()
   }
+  const checkTrack = () => {
+    if (!track || gen !== activeGeneration || mic !== activeMic || currentSnapshot.closingByAssistant || inputMissing) return
+    if (track.readyState === 'ended') return onEnded()
+    if (currentSnapshot.muted) return
+    const interrupted = track.muted || track.enabled === false
+    if (interrupted && currentSnapshot.micIssue !== 'interrupted') {
+      reportAudioDevice('input_interrupted')
+      updateSnapshot({ micLevel: 0, micIssue: 'interrupted' })
+    } else if (!interrupted && currentSnapshot.micIssue === 'interrupted') {
+      reportAudioDevice('input_resumed')
+      updateSnapshot({ micIssue: null })
+    }
+  }
+  checkMicState = checkTrack
   track?.addEventListener?.('ended', onEnded)
-  removeMicListeners = () => track?.removeEventListener?.('ended', onEnded)
+  track?.addEventListener?.('mute', checkTrack)
+  track?.addEventListener?.('unmute', checkTrack)
+  removeMicListeners = () => {
+    checkMicState = undefined
+    track?.removeEventListener?.('ended', onEnded)
+    track?.removeEventListener?.('mute', checkTrack)
+    track?.removeEventListener?.('unmute', checkTrack)
+  }
+  checkTrack()
   try {
     activePlayer?.attachRecordingMicStream(mic.getStream?.() ?? null)
-    await activeVideo?.microphone(mic.getStream?.(), outputDeviceLabel)
-    if (gen === activeGeneration && activeMic === mic && activeCallId && track) {
-      const capture = captureStats(track, mic.contextSampleRate)
-      if (Object.keys(capture).length) {
-        void window.workbench?.liveVoiceMedia?.({ type: 'audio-capture', callId: activeCallId, capture })
-          ?.catch(() => { /* Diagnostics must never interrupt device changes. */ })
-      }
-    }
+    if (!replacingRtc) await activeVideo?.microphone(mic.getStream?.(), outputDeviceLabel)
+    if (gen === activeGeneration && activeMic === mic) reportCaptureSettings()
     if (recovery && activeMic === mic) reportAudioDevice('input_reopened')
   } catch (error) {
     if (activeMic === mic) inputMissing = true
@@ -1523,10 +1614,12 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
 
     const sessionAgentRoute = input.sessionAgentRoute
       ?? (input.secretary && boundSessionId ? sessionSpeedHint(boundSessionId) : undefined)
-    pendingSecretaryAttempt = attempt
+    const dialing = attempt ?? crypto.randomUUID()
+    pendingCallAttempt = dialing
     const started = await window.workbench.startLiveVoiceCall({
+      ...(input.callChoice ? { callChoice: input.callChoice } : {}),
       ...(input.forceReplace ? { forceReplace: true } : {}),
-      ...(attempt ? { secretaryAttemptId:attempt } : {}),
+      ...(attempt ? { secretaryAttemptId: attempt } : { callAttemptId: dialing }),
       sessionId: boundSessionId,
       ...(input.openingMessage ? { openingMessage: input.openingMessage } : {}),
       ...(input.voice ? { voice: input.voice } : {}),
@@ -1541,7 +1634,11 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
       return
     }
 
-    if (pendingSecretaryAttempt === attempt) pendingSecretaryAttempt = undefined
+    if (pendingCallAttempt === dialing) pendingCallAttempt = undefined
+    if (started.reasonCode === 'call_cancelled') {
+      await hangupGlobalLiveVoiceCall()
+      return
+    }
     if (started.reasonCode === 'call_lease_conflict') {
       if (createdProvisional && !activeCallHadMeaningfulActivity) {
         activeCallCreatedProvisional = false
@@ -1567,6 +1664,7 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
       return
     }
     if (!started.ok || !started.callId) {
+      if (started.reasonCode === 'live_voice_route_changed') void hydrateVoicePersonalPreferencesFromHost(true)
       if (createdProvisional && !activeCallHadMeaningfulActivity) {
         activeCallCreatedProvisional = false
         activeCallProvisionalSessionId = null
@@ -1626,7 +1724,7 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
         recording: started.recordVideo && boundSessionId && activeRecordingMode !== 'transcript_only'
           ? { sessionId: boundSessionId, callId: started.callId, startedAt: currentSnapshot.startedAt ?? Date.now(), mode: activeRecordingMode }
           : undefined,
-        callId: started.callId, provider: started.provider, model: started.model,
+        callId: started.callId, provider: started.provider, model: started.model, duplexRtc: started.duplexRtc,
         mixShare: stream => { if (gen === activeGeneration) activeMic?.mixShare?.(stream) },
         changed: change => { if (gen === activeGeneration) updateSnapshot({ ...change, shareAudioWindowId: undefined }) },
         badge: model => {
@@ -1638,6 +1736,16 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
           updateSnapshot({ channelBadge, pendingModelSwitch: model })
         },
         playback: stream => player.attachRemoteStream(stream),
+        inputIssue: issue => {
+          if (gen !== activeGeneration || currentSnapshot.closingByAssistant || currentSnapshot.muted || inputMissing) return
+          const previous = currentSnapshot.micIssue
+          if (previous === issue || (previous && previous !== 'weak' && previous !== 'stalled')) return
+          if (issue) {
+            reportAudioDevice(issue === 'weak' ? 'input_weak' : 'input_stalled')
+            reportCaptureSettings()
+          }
+          updateSnapshot({ micIssue: issue })
+        },
         finished: () => scheduleAssistantHangupDrain(gen),
         failed: () => { if (gen === activeGeneration) void hangupGlobalLiveVoiceCall() },
       })
@@ -1735,6 +1843,7 @@ export function toggleLiveVoiceMicMute(): void {
   }
   updateSnapshot({
     muted: next,
+    ...(next && (currentSnapshot.micIssue === 'weak' || currentSnapshot.micIssue === 'stalled') && { micIssue: null }),
     ...(next ? { micLevel: 0 } : {}),
   })
 }
@@ -1773,6 +1882,7 @@ export async function selectLiveVoiceInputDevice(deviceId: string): Promise<void
   try {
     await openMicForActiveCall(gen, normalized, currentSnapshot.muted)
     if (gen === activeGeneration && currentSnapshot.selectedInputDeviceId === normalized) {
+      if (previousDeviceId !== normalized) reportAudioDevice('input_changed')
       publishVoicePersonalPreferences({ microphoneDeviceId: normalized })
       if (typeof window !== 'undefined' && typeof window.workbench?.setModalitySettings === 'function') {
         void window.workbench.setModalitySettings({
@@ -1782,6 +1892,7 @@ export async function selectLiveVoiceInputDevice(deviceId: string): Promise<void
     }
   } catch (err) {
     if (gen === activeGeneration && currentSnapshot.selectedInputDeviceId === normalized) {
+      reportAudioDevice('input_failed')
       updateSnapshot({
         selectedInputDeviceId: previousDeviceId,
         errorMessage: err instanceof Error ? err.message : String(err),

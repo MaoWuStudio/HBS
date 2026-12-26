@@ -11,8 +11,8 @@ import type {
   ChatParams,
   ProviderSessionState,
 } from '../../ai/types'
-import { revalidateExternalAgentMainWorkspaceBinding } from '../../ai/external-agent-workspace-binding'
-import { isProviderNativeToolsDisabled } from '../../ai/provider-native-tool-policy'
+import { revalidateExternalAgentMainWorkspaceBinding } from './external-agent-workspace-binding'
+import { isProviderNativeToolsDisabled } from '../protocol/provider-native-tool-policy'
 import {
   appendCappedStderr,
   resolveCliSpawnCommand,

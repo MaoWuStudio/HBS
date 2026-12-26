@@ -5,7 +5,7 @@ import { parseInstructionPredictionRequest, type InstructionPredictionRequest } 
 import { predictionSettingsForScope } from '@shared/agents/predictionPolicy'
 import { estimateRuntimePromptTokens } from '@shared/runtime/context/runtimePromptTokenEstimate'
 import { loadInstructionPredictionSettings } from '../config/config-store'
-import { conversationContextPolicy } from '../harness/chat/conversation-context-policy'
+import { conversationContextPolicy } from '../harness/context/conversation-context-policy'
 import { getSessionById } from '../persistence/database/app-database'
 import { getMainSessionRuntimeAuthorityGeneration } from '../persistence/session-runtime-authority-lifecycle'
 import { readCurrentHandoff, readHandoffSource } from '../chat/context/handoff-evidence'

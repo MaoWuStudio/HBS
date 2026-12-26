@@ -201,7 +201,7 @@ export function registerLiveIsland(main: () => BrowserWindow | null, location: H
         }
         const action: LiveIslandControlAction = { type: raw.type, callId: call.callId }
         main()?.webContents.send(channels.command, action)
-        if (raw.type === 'hangup') live.revoke(call.owner.sessionId)
+        if (raw.type === 'hangup') await liveVoiceSessionManager.stopSession(call.callId)
         return true
       }
       case 'stop-watch':
@@ -235,7 +235,7 @@ export function registerLiveIsland(main: () => BrowserWindow | null, location: H
         if (typeof raw.hangupCallId === 'string' && call?.callId === raw.hangupCallId) {
           const hangup: LiveIslandControlAction = { type: 'hangup', callId: call.callId }
           main()?.webContents.send(channels.command, hangup)
-          live.revoke(call.owner.sessionId)
+          await liveVoiceSessionManager.stopSession(call.callId)
         }
         focus()
         const navigateAction: LiveIslandControlAction = { type: 'open-route', route: raw.route }

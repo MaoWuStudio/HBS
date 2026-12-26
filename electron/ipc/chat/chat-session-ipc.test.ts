@@ -101,11 +101,11 @@ vi.mock('../../services/persistence/database/session-context-reset', () => ({
   resetChatSessionContext: mocks.contextReset,
 }))
 
-vi.mock('../../services/harness/chat/chat-turn-control-service', () => ({
+vi.mock('../../services/harness/sessions/chat-turn-control-service', () => ({
   currentChatTurnControlService: () => mocks.turnControl,
 }))
 
-vi.mock('../../services/harness/chat/chat-goal-controller', () => ({
+vi.mock('../../services/harness/sessions/chat-goal-controller', () => ({
   currentChatGoalController: () => mocks.goal,
 }))
 

@@ -12,6 +12,8 @@ import { observeProjectedProviderRequestManifests } from '../providers/protocol/
 
 export interface ProviderCredentialSelection {
   readonly credentialId: string
+  /** Only for confirmed credit exhaustion in this sampling. Auth and throttling remain per key. */
+  readonly sharedQuotaCredentialIds?: readonly string[]
   readonly reason: 'fixed' | 'sticky' | 'preferred' | 'round_robin' | 'low_quota' | 'all_low' | 'unavailable'
   readonly config: ProviderConfig
   /** Retain untagged history on an unchanged fixed/single legacy route only. */
@@ -257,6 +259,9 @@ export function createCredentialRoutedHarnessLease(input: {
                 if (upstream && ([401, 402, 403, 429].includes(upstream.status) || upstream.kind === 'billing')) {
                   if (!outputObserved && !upstream.activityObserved && !upstream.preventFailover && !controller.signal.aborted) {
                     excluded.push(selected.credentialId)
+                    if (upstream.sharedQuotaExhausted && selected.sharedQuotaCredentialIds) {
+                      excluded.push(...selected.sharedQuotaCredentialIds)
+                    }
                     failure = event
                     if (event.retryable && (!recoverableFailure || (event.retryAfterMs ?? 0) < (recoverableFailure.retryAfterMs ?? 0))) recoverableFailure = event
                     retry = true

@@ -148,10 +148,12 @@ function resolveWindowsShell(
     WINDOWS_CMD_PATH,
   ],
   loginShell = false,
+  shellProgram?: string,
 ): ReturnType<typeof resolveRuntimeCommandInvocation> {
   return resolveRuntimeCommandInvocation({
     invocation: invocation({
       shell,
+        shellProgram,
       commandText: shell === 'powershell'
         ? 'powershell -NoProfile -Command "$PSVersionTable.PSVersion"'
         : 'where powershell',
@@ -231,15 +233,22 @@ describe('runtime command invocation resolver', () => {
     expect(result.plan.hostPath.directories).not.toContain(WINDOWS_POWERSHELL_DIRECTORY)
   })
 
-  it('falls back to legacy Windows PowerShell when pwsh is unavailable', () => {
-    const result = resolveWindowsShell('powershell', [WINDOWS_POWERSHELL_PATH])
+  it.each([undefined, 'PowerShell', 'pwsh'])('does not start legacy PowerShell implicitly for %s', program => {
+    expect(resolveWindowsShell('powershell', [WINDOWS_POWERSHELL_PATH], false, program)).toMatchObject({
+      status: 'rejected', reasonCode: 'runtime_command_invocation_shell_unavailable',
+    })
+    expect(resolveWindowsShell('powershell', undefined, false, program)).toMatchObject({
+      status: 'resolved', plan: { executablePath: WINDOWS_PWSH_PATH },
+    })
+  })
 
-    expect(result.status).toBe('resolved')
-    if (result.status !== 'resolved') return
-
-    expect(result.plan.executablePath).toBe(WINDOWS_POWERSHELL_PATH)
-    expect(result.plan.hostPath.directories).toContain(WINDOWS_POWERSHELL_DIRECTORY)
-    expect(result.plan.hostPath.directories).toContain(WINDOWS_PWSH_DIRECTORY)
+  it.each(['powershell.exe', WINDOWS_POWERSHELL_PATH])('honors explicit Windows PowerShell compatibility via %s', program => {
+    expect(resolveWindowsShell('powershell', undefined, false, program)).toMatchObject({
+      status: 'resolved', plan: { executablePath: WINDOWS_POWERSHELL_PATH },
+    })
+    expect(resolveWindowsShell('powershell', [WINDOWS_PWSH_PATH], false, program)).toMatchObject({
+      status: 'rejected', reasonCode: 'runtime_command_invocation_shell_unavailable',
+    })
   })
 
   it('uses bundled pwsh by default ahead of system PATH pwsh, Store aliases, and legacy Windows PowerShell', () => {

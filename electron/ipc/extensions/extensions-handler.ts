@@ -65,7 +65,7 @@ import { prepareSkillPackage, SkillSelectionRequired } from '../../services/asse
 import { assertHostPinnedMainFrame, isHostPinnedAppUrl, type HostPinnedAppLocation } from '../runtime/host-pinned-app-trust'
 import { BUILTIN_MODULE_CHANNELS, isBuiltinModuleId } from '@shared/extensions/builtinModules'
 import { getBuiltinModuleManager } from '../../services/extensions/builtin-module-manager'
-import { conversationContextPolicy } from '../../services/harness/chat/conversation-context-policy'
+import { conversationContextPolicy } from '../../services/harness/context/conversation-context-policy'
 import { contextPolicyResult, decodeContextPolicyChange } from '../chat/context/conversation-context-policy-handler'
 import { resolveExtensionWorkbenchTarget } from './extension-workbench-target'
 import { getExtensionWorkbenchDomain } from '../../services/extensions/extension-workbench-domain'

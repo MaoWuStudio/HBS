@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_INSTRUCTION_PREDICTION_SETTINGS, type InstructionPredictionStateSnapshot } from '@shared/agents/instructionPrediction'
 import type { PredictionLearningRequest, PredictionLearningReview } from '@shared/agents/predictionLearning'
 import type { UserProfile } from '@shared/agents/userProfile'
-import type { AccountCreditGrant } from '@shared/app/productBootstrap'
 import type { AppShutdownSnapshot } from '@shared/app/appShutdown'
 import type { AppUpdateSnapshotDto } from '@shared/app/appUpdates'
 import { DEFAULT_WORKBENCH_NOTIFICATION_PREFERENCES, type WorkbenchNotificationPreferencesPatch } from '@shared/contracts/workbenchNotifications'
@@ -193,20 +192,22 @@ describe('PrototypeSettingsPage controls and sections', () => {
     await mount('profile', '/settings?section=profile#account.localProfileEmail')
     expect(document.activeElement?.getAttribute('data-setting-key')).toBe('account.localProfileEmail')
     expect(container.textContent).not.toContain('private@example.com')
-    const input = await editProfileField('绑定邮箱', 'not-an-email')
+    expect(container.textContent).toContain('个人资料仅保存在本机')
+    expect(container.textContent).toContain('个人资料中的联系邮箱')
+    const input = await editProfileField('电子邮箱', 'not-an-email')
     expect(input.type).toBe('email')
     await act(async () => named('保存').click())
     expect(container.querySelector('[role="alert"]')?.textContent).toContain('请输入有效的邮箱地址')
     expect(update).not.toHaveBeenCalled()
     await act(async () => named('取消').click())
-    await editProfileField('绑定邮箱', ' lin+test@example.org ')
+    await editProfileField('电子邮箱', ' lin+test@example.org ')
     await act(async () => named('保存').click())
     expect(update).toHaveBeenCalledWith({ account: { localProfileEmail: 'lin+test@example.org' } })
-    expect(named('编辑绑定邮箱').textContent).toContain('未验证')
-    await editProfileField('绑定邮箱', '')
+    expect(named('编辑电子邮箱').textContent).toBe('lin+test@example.org')
+    await editProfileField('电子邮箱', '')
     await act(async () => named('保存').click())
     expect(update).toHaveBeenLastCalledWith({ account: { localProfileEmail: '' } })
-    expect(named('编辑绑定邮箱').textContent).toBe('未设置')
+    expect(named('编辑电子邮箱').textContent).toBe('未设置')
 
     update.mockRejectedValueOnce(new Error('write failed'))
     const username = await editProfileField('用户名', '@star')
@@ -226,78 +227,6 @@ describe('PrototypeSettingsPage controls and sections', () => {
     await act(async () => named('保存').click())
     expect(named('编辑姓名').textContent).toBe('林二')
     expect(getUserProfile).not.toHaveBeenCalled()
-  })
-
-  it('filters matching account credits, prints sanitized statements, and keeps distinct transaction IDs in CSV', async () => {
-    const account = { localProfileName: '林一', mode: 'cloud', authStatus: 'signed_in', cloudIdentity: { userId: 'me' } }
-    const base = { original: 1000, issuedAt: Date.UTC(2026, 11, 1), scope: '对话' }
-    const grants: AccountCreditGrant[] = [
-      { ...base, id: 'CR-12', name: '包 <img src=x>', source: 'pack', remaining: 900, status: 'available', transactionId: 'TX/001', transactionAt: Date.UTC(2026, 10, 30), paidAmount: 'CNY 20.00' },
-      { ...base, id: 'CR-11', name: '十一月', source: 'rollover', remaining: 200, status: 'available' },
-      { ...base, id: 'a', name: '十二月', source: 'subscription', remaining: 500, status: 'available' },
-      { ...base, id: 'd', name: '轻量包', source: 'pack', remaining: 0, status: 'exhausted' },
-      { ...base, id: 'e', name: '十月', source: 'rollover', remaining: 700, status: 'expired', expiresAt: Date.UTC(2026, 11, 10) },
-    ]
-    let userId = 'other'
-    Object.assign(window.workbench, { getProductBootstrap: async () => ({ account, accountCredits: { userId, grants } }) })
-    await mount('profile')
-    expect(container.textContent).toContain('暂无积分记录')
-    expect(container.textContent).not.toContain('1,600')
-
-    userId = 'me'
-    await mount('hotkeys')
-    await mount('profile')
-    expect(container.textContent).toContain('1,600')
-    expect(container.textContent).toContain('含往期结转 200 积分')
-    expect(container.querySelectorAll('details')).toHaveLength(5)
-
-    const blobs: Blob[] = []
-    const names: string[] = []
-    const writeText = vi.fn().mockResolvedValue(undefined)
-    vi.stubGlobal('navigator', { clipboard: { writeText } })
-    vi.stubGlobal('URL', class extends URL {
-      static createObjectURL(blob: Blob) { blobs.push(blob); return 'blob:statement' }
-      static revokeObjectURL() {}
-    })
-    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download) })
-    const read = (blob: Blob) => new Promise<string>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(String(reader.result))
-      reader.onerror = () => reject(reader.error)
-      reader.readAsText(blob)
-    })
-    try {
-      const [pack, rollover] = container.querySelectorAll('details')
-      await act(async () => pack.querySelector('summary')!.click())
-      await act(async () => named('复制交易 ID').click())
-      expect(writeText).toHaveBeenCalledWith('TX/001')
-      await act(async () => named('下载账单').click())
-      expect(names[0]).toBe('hbs-statement-TX_001.html')
-      const bill = new DOMParser().parseFromString(await read(blobs[0]), 'text/html')
-      expect(bill.querySelector('img, script')).toBeNull()
-      expect(bill.body.textContent).toContain('包 <img src=x>')
-      expect(bill.body.textContent).toContain('交易 IDTX/001')
-      await act(async () => rollover.querySelector('summary')!.click())
-      await act(async () => rollover.querySelector<HTMLButtonElement>('.hbs-credit-bill > button')!.click())
-      expect(names[1]).toBe('hbs-statement-CR-11.html')
-      await act(async () => named('下载 CSV').click())
-      const csv = await read(blobs[2])
-      expect(csv).toContain('"CR-12","TX/001"')
-      expect(csv).toContain('"CR-11","","",""')
-
-      const filter = async (label: string, value: string) => {
-        const select = container.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!
-        await act(async () => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })) })
-      }
-      await filter('全部来源', 'pack')
-      await filter('全部状态', 'available')
-      expect(container.querySelectorAll('details')).toHaveLength(1)
-      await filter('全部状态', 'expired')
-      expect(container.textContent).toContain('没有符合筛选条件')
-      expect(named('下载 CSV').disabled).toBe(true)
-    } finally {
-      click.mockRestore()
-    }
   })
 
   it.each([

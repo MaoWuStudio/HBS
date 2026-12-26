@@ -6,7 +6,7 @@ import type { EffectivePromptSegment } from '@shared/runtime/runtimeContextLedge
 import { estimateTextTokens } from '@shared/runtime/tokenEstimate'
 import { resolveBuiltinToolLogicalName } from '@shared/tools/builtinToolWireNames'
 import type { ToolSurfaceRoutingTrace } from '@shared/tools/toolSurfaceRoutingSnapshot'
-import { activityDuration, activityGroups, decideActivity, type PrepareActivity } from '../harness/chat/conversation-activity'
+import { activityDuration, activityGroups, decideActivity, type PrepareActivity } from '../harness/sessions/conversation-activity'
 import { HBS_HARNESS_CORE_CONTEXT_CHECKPOINTS_TABLE } from '../persistence/database/hbs-harness-storage-schema'
 import { currentJob } from './routine-plan'
 import { roleMemory } from './secretary-memory'

@@ -291,7 +291,7 @@ export function useComposerDictation(
   }
 
   return {
-    enabled, liveAllowed, levels, micState, toggle, dismiss, send: () => stop(true), onKey,
+    enabled, liveAllowed, liveExecution, provider, voice, levels, micState, toggle, dismiss, send: () => stop(true), onKey,
     busy: !!candidate || micState !== 'idle',
     overlay: candidate && {
       interim: !!candidate.job.capture, incomplete: candidate.incomplete,

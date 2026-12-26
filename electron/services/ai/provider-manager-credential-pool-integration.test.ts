@@ -32,7 +32,7 @@ vi.mock('../config/config-store', async (importOriginal) => ({
 // its persisted bindings and health, shared policy, resolver and raw leases are real.
 let pool: typeof import('../providers/auth/provider-credential-pool-service')
 let providers: typeof import('./provider-manager')
-let resolveApiProviderConfig: typeof import('../chat/providers/api-provider-config').resolveApiProviderConfig
+let resolveApiProviderConfig: typeof import('../routing/api-provider-config').resolveApiProviderConfig
 const managers: InstanceType<typeof import('./provider-manager').ProviderManager>[] = []
 let unregisterQuota: (() => void) | undefined
 const artifactRoot = path.resolve(process.cwd(), '.tmp', 'test-artifacts')
@@ -43,7 +43,7 @@ beforeAll(async () => {
   // Import after the isolated storage root exists; no application storage is used.
   pool = await import('../providers/auth/provider-credential-pool-service')
   providers = await import('./provider-manager')
-  ;({ resolveApiProviderConfig } = await import('../chat/providers/api-provider-config'))
+  ;({ resolveApiProviderConfig } = await import('../routing/api-provider-config'))
 })
 
 afterAll(async () => {
@@ -92,7 +92,7 @@ it('admits an explicitly routed sibling through the real pool and keeps fresh ma
 })
 
 it.each(['failover', 'round_robin'] as const)('previews a funded reviewer credential in %s without allocating a session', async keyRotationMode => {
-  const { resolveApprovalReviewerProvider } = await import('../chat/providers/api-provider-config')
+  const { resolveApprovalReviewerProvider } = await import('../routing/api-provider-config')
   const google = {
     activeApiKeyId: 'primary', keyRotationMode,
     apiKeys: [

@@ -14,8 +14,15 @@
       "name": "NovEt-Chan"
     }
   ],
-  "homepage": "https://maowu.studio",
-  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MaoWuStudio/HBS.git",
+    "directory": "packages/harness-core"
+  },
+  "homepage": "https://github.com/MaoWuStudio/HBS/tree/main/packages/harness-core#readme",
+  "bugs": "https://github.com/MaoWuStudio/HBS/issues",
+  "keywords": ["hbs", "ai", "agent", "agent-runtime", "harness", "tool-calling", "context-compaction"],
+  "publishConfig": { "access": "public" },
   "type": "module",
   "sideEffects": false,
   "license": "MPL-2.0",
@@ -29,6 +36,8 @@
     "tsconfig.json",
     "tsconfig.build.json",
     "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
     "LICENSE",
     "LICENSING.md",
     "NOTICE",

@@ -15,8 +15,8 @@ import type { BrowserWindow } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import type { HarnessModelEvent, HarnessModelRequest, JsonObject } from '@hongbaoshu/harness-core'
 import { UPDATE_CHAT_GOAL_TOOL_NAME } from '@shared/chat/chatGoalTools'
-import { currentChatTurnControlService } from '../../harness/chat/chat-turn-control-service'
-import { currentChatGoalController } from '../../harness/chat/chat-goal-controller'
+import { currentChatTurnControlService } from '../../harness/sessions/chat-turn-control-service'
+import { currentChatGoalController } from '../../harness/sessions/chat-goal-controller'
 import { createSession, getDb, getMessages } from '../../persistence/database/app-database'
 import { HBS_HARNESS_CORE_SESSION_PROFILE } from '../../persistence/database/hbs-harness-core-session-profile'
 import { createHbsHarnessStorage } from '../../persistence/database/hbs-harness-storage'
@@ -28,27 +28,29 @@ import { dispatchChatToSession, handleChatStop, initializeChatRuntime } from './
 describe('chat dispatch Goals and two-model Orchestrator handoff', () => {
   installChatDispatchHarnessLifecycle('chat-dispatch-goals-')
 
-  it('stops three empty automatic Goal continuations and resumes explicitly without duplicating the user', async () => {
+  it.each(['empty', 'repeat', 'reasoning'])('bounds idle automatic Goal continuations (%s) and resumes without another user', async mode => {
     harness.providerName = 'openai-compatible-deepseek'
-    const sessionId = 'goal-empty-continuations'
+    const sessionId = 'goal-empty-continuations-' + mode
     createCoreProfileSession(sessionId, 'Empty Goal continuations')
     let samples = 0
     harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream() {
       if (++samples > 8) throw new Error('empty continuation did not stop')
+      if (mode === 'repeat') yield { type: 'text_delta', delta: 'The same result.' }
+      if (mode === 'reasoning') yield { type: 'reasoning_delta', delta: 'Processing' }
       yield { type: 'usage', usage: { totalTokens: 1 } }; yield { type: 'done' }
     } }
     const goals = currentChatGoalController()!
     goals.create({ type: 'goal_create', sessionId, goalId: 'empty-goal', send: {
-      sessionId, requestId: 'empty-goal-send', content: 'Finish the requested checks.', backendType: 'native_agent',
+      sessionId, requestId: 'empty-goal-send-' + mode, content: 'Finish the requested checks.', backendType: 'native_agent',
       apiProvider: 'deepseek', model: 'deepseek-v4-flash', thinkingTier: 'off',
-      userTurn: { version: 1, messageId: 'empty-goal-user', displayContent: 'Finish the requested checks.' },
+      userTurn: { version: 1, messageId: 'empty-goal-user-' + mode, displayContent: 'Finish the requested checks.' },
     } })
     await vi.waitFor(() => expect(goals.readCurrent(sessionId)).toMatchObject({ status: 'waiting', waitReason: 'empty_response', workCount: 4, activeWorkCount: 0 }), { timeout: 5000 })
     expect(samples).toBe(4)
     goals.act({ type: 'goal_action', sessionId, goalId: 'empty-goal', action: 'resume' })
     await vi.waitFor(() => expect(goals.readCurrent(sessionId)).toMatchObject({ status: 'waiting', waitReason: 'empty_response', workCount: 8, activeWorkCount: 0 }), { timeout: 5000 })
     expect(samples).toBe(8)
-    expect(getMessages(sessionId).filter(message => message.role === 'user').map(message => message.id)).toEqual(['empty-goal-user'])
+    expect(getMessages(sessionId).filter(message => message.role === 'user').map(message => message.id)).toEqual(['empty-goal-user-' + mode])
     expect(currentChatTurnControlService()!.read(sessionId).goalHistory).toEqual([])
   })
 
@@ -103,7 +105,23 @@ describe('chat dispatch Goals and two-model Orchestrator handoff', () => {
     expect(snapshot.turns[1]?.continuationOf).toBe(snapshot.turns[0]?.id)
     expect(snapshot.messages.filter(message => message.role === 'user')).toHaveLength(1)
     expect(requests).toHaveLength(4)
-    expect(JSON.stringify(requests[0]?.context)).toContain('Host commits achievement after this turn settles successfully')
+    const receipts = requests.map(request => request.context.filter(item => item.metadata?.source === 'hbs-goal-continuation'))
+    expect(receipts.map(items => items.length)).toEqual([0, 0, 1, 1])
+    expect(receipts[2]).toEqual(receipts[3])
+    for (const request of requests) {
+      expect(request.context.find(item => item.id === 'goal-policy')?.metadata).toMatchObject({
+        placement: 'model_step', sourceMessageCount: 1, projectedMessageIndex: 1,
+      })
+      expect(request.tools.map(tool => tool.name)).toEqual(requests[0]!.tools.map(tool => tool.name))
+    }
+    const policies = requests.map(request => request.context.find(item => item.id === 'goal-policy')?.content)
+    expect(policies.every(policy => JSON.stringify(policy) === JSON.stringify(policies[0]))).toBe(true)
+    const policy = policies[0]?.[0]
+    if (policy?.type !== 'text') throw new Error('missing goal policy')
+    expect(policy.text).toContain('Host commits achievement after this turn settles successfully')
+    expect(policy.text).toContain('"name":"update_goal","arguments":')
+    expect(policy.text).toContain('next tool call in the same response')
+    expect(policy.text).not.toContain('First step completed.')
     expect(goals.readCurrent(sessionId)).toMatchObject({ result: 'All requested checks passed.', usageIncomplete: false })
   })
 
@@ -453,7 +471,7 @@ describe('chat dispatch Goals and two-model Orchestrator handoff', () => {
     const executorModel = sameModel ? 'gpt-6.2-sol' : 'gpt-6-luna'
     const { SESSION_ORCHESTRATOR_METADATA_KEY } = await import('@shared/agents/orchestratorSettings')
     const { EXIT_PLAN_MODE_TOOL_NAME, REQUEST_ORCHESTRATOR_REVIEW_TOOL_NAME } = await import('@shared/chat/chatOrchestratorTools')
-    const { readTurnOrchestratorPhaseFromDatabase } = await import('../../harness/chat/hbs-harness-orchestrator-tools')
+    const { readTurnOrchestratorPhaseFromDatabase } = await import('../../harness/tool-bindings/orchestrator-tools')
     const { createResponsesHarnessModelRequest } = await import('../../providers/openai-responses/harness-model')
     const sessionId = `orchestrator-handoff-${sameModel}-${emitResponses}`
     const workspaceRoot = registerCoreToolWorkspace(sessionId, 'orchestrator-handoff')
@@ -708,7 +726,7 @@ describe('chat dispatch Goals and two-model Orchestrator handoff', () => {
   it('handles orchestrator mid-execution user steering, post-handoff tool guard, and long-task progress/completion review across two models', async () => {
     const { SESSION_ORCHESTRATOR_METADATA_KEY } = await import('@shared/agents/orchestratorSettings')
     const { EXIT_PLAN_MODE_TOOL_NAME, REQUEST_ORCHESTRATOR_REVIEW_TOOL_NAME } = await import('@shared/chat/chatOrchestratorTools')
-    const { readTurnOrchestratorPhaseFromDatabase } = await import('../../harness/chat/hbs-harness-orchestrator-tools')
+    const { readTurnOrchestratorPhaseFromDatabase } = await import('../../harness/tool-bindings/orchestrator-tools')
     const sessionId = 'orchestrator-steering-and-periodic-review'
     const workspaceRoot = registerCoreToolWorkspace(sessionId, 'orchestrator-steering-review')
     fs.writeFileSync(path.join(workspaceRoot, 'notes.txt'), 'seed-note\n', 'utf8')

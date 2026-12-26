@@ -6,8 +6,8 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HarnessTool, JsonObject } from '@hongbaoshu/harness-core'
 import { createHarnessCore, createInMemoryHarnessStorage, CJK_AWARE_APPROXIMATE_INPUT_TOKEN_ESTIMATOR, type HarnessModel } from '@hongbaoshu/harness-core'
-import { createHbsHarnessProgrammaticTools } from '../../harness/chat/hbs-harness-programmatic-tools'
-import { useWorkspaceRuntimeToolsHarness } from '../../harness/chat/test-support/workspace-runtime-tools-harness'
+import { createHbsHarnessProgrammaticTools } from '../../harness/tool-bindings/programmatic-tools'
+import { useWorkspaceRuntimeToolsHarness } from '../../harness/tool-bindings/test-support/workspace-runtime-tools-harness'
 import { encodeFixture } from '../assets/test-support/image-fixtures.mts'
 import * as database from '../../persistence/database/app-database'
 import * as store from '../../config/config-store'
@@ -394,8 +394,9 @@ describe('session model discovery through the native catalog', () => {
       partial: true, files: ['layer-0.png','layer-2.png'], generation: { result: report },
     })
     const recovered = await run({ recoverStep: 'latest' }, 'restore')
-    expect(JSON.parse((recovered.content[0] as { text: string }).text).data.data).toMatchObject({
-      partial: true, artifact: { generation: { result: { ...report, recovered: true } } },
+    expect(JSON.parse((recovered.content[0] as { text: string }).text)).toMatchObject({
+      evidence: { delivery: 'confirmed' },
+      data: { data: { stepId, partial: true, artifact: { generation: { result: { ...report, recovered: true } } } } },
     })
     expect(send).toHaveBeenCalledOnce()
   })

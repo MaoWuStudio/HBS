@@ -7,7 +7,7 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { googleVertexBaseUrl } from '@shared/providers/googleVertex'
 import { GEMINI_RESPONSE_RECORDING_METADATA_KEY } from '@shared/providers/providerResponseRecording'
-import { OpenAICompatibleProvider } from '../../ai/openai-compatible-core'
+import { OpenAICompatibleProvider } from '../openai-compatible/openai-compatible-core'
 import { createTestHarnessModelRequest, createTestProviderConfig } from '../test-support'
 import {
   ProviderResponseRecordingService,

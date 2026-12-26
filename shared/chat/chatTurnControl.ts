@@ -28,6 +28,8 @@ export interface ChatGoal {
   readonly intentRevision: number
   readonly completionCriteria?: string
   readonly progress?: string
+  /** Time of a model checkpoint, independent of goal edits and usage accounting. */
+  readonly progressAt?: number
   readonly result?: string
   readonly waitReason?: ChatGoalWaitReason
   /** Sum of reported usage only; null means no count has been reported. */

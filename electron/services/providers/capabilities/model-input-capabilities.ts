@@ -6,7 +6,7 @@ import { resolveEndpointScopedProviderVisionOverride } from '@shared/providers/p
 import { resolveMediaReadRoute } from '@shared/tools/mediaRead'
 import type { ApiProviderConfig } from '../../config/config-store'
 import type { ProviderConfig } from '../../ai/types'
-import { resolveProviderPromptImageSupport } from '../../ai/provider-vision-capability'
+import { resolveProviderPromptImageSupport } from './provider-vision-capability'
 
 export function resolveSavedModelCapabilities(channel: ApiProviderConfig | undefined, endpoint?: string, model?: string): ModelCapabilityOverrides {
   const endpointFingerprint = fingerprintProviderEndpoint(endpoint)

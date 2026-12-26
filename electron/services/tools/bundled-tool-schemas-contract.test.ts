@@ -16,15 +16,16 @@ import { ensureComputerUsePlugin } from '../computer-use/computer-use-plugin'
 import { getExtensionManager } from '../extensions/extension-manager-instance'
 import { createChatGoalReadParameters, createChatGoalCreateParameters, createChatGoalUpdateParameters } from '@shared/chat/chatGoalTools'
 import { SKILL_TOOL_NAMES, skillToolParameters } from '@shared/assets/skillToolContract'
-import { createHbsHarnessInteractionTools } from '../harness/chat/hbs-harness-interaction-tools'
-import { createHbsScheduleTools } from '../harness/chat/hbs-harness-schedule-tools'
-import { projectHbsHarnessOrchestratorToolDefinitions } from '../harness/chat/hbs-harness-orchestrator-tools'
+import { createHbsHarnessInteractionTools } from '../harness/tool-bindings/interaction-tools'
+import { createHbsScheduleTools } from '../harness/tool-bindings/schedule-tools'
+import { projectHbsHarnessOrchestratorToolDefinitions } from '../harness/tool-bindings/orchestrator-tools'
 import { describeApprovalReviewerTools } from './permissions/approval-reviewer-read-only-tool-definitions'
 import { createSecretaryTools } from '../secretary/secretary-tools'
-import { readAgentContextPreview } from '../harness/chat/agent-context-preview'
-import { HBS_HARNESS_WORKSPACE_RUNTIME_TOOL_NAMES } from '../harness/chat/hbs-harness-workspace-runtime-tool-contract'
-import { projectHbsHarnessWorkspaceToolDefinitions } from '../harness/chat/hbs-harness-workspace-runtime-tools'
-import { createHbsHarnessSettingsToolRegistrations } from '../harness/chat/hbs-harness-settings-tools'
+import { readAgentContextPreview } from '../harness/context/agent-context-preview'
+import { HBS_HARNESS_WORKSPACE_RUNTIME_TOOL_NAMES } from '../harness/tool-bindings/workspace-runtime-tool-contract'
+import { projectHbsHarnessWorkspaceToolDefinitions } from '../harness/tool-bindings/workspace-runtime-tools'
+import { createHbsHarnessSettingsToolRegistrations } from '../harness/tool-bindings/settings-tools'
+import { hostObjectSchemaValidation } from '../harness/tool-bindings/mcp-tools'
 
 const fixture = vi.hoisted(() => ({ root: '', assembly: vi.fn() }))
 vi.mock('../host/platform-composition', async original => ({
@@ -71,7 +72,16 @@ it('validates every admitted workspace tool and the chat preview with both bundl
       promptParts: { persona: '', browserStatus: '', skills: { content: '', skillCount: 0 } } } })
   const preview = await readAgentContextPreview({ profileId: profile.id })
   expect(preview.tools.map(tool => tool.name)).toContain('access_tool_catalog')
-  for (const tool of preview.tools) validate(tool.name, JSON.parse(tool.content).inputSchema)
+  for (const tool of preview.tools) {
+    const { inputSchema } = JSON.parse(tool.content)
+    if (tool.name === 'access_tool_catalog') {
+      const catalog = hostObjectSchemaValidation(inputSchema)
+      expect((await catalog.validate({ name: 'example', arguments: { nested: { value: true } } })).valid).toBe(true)
+      expect((await catalog.validate({ name: 'example', arguments: [] })).valid).toBe(false)
+    } else {
+      validate(tool.name, inputSchema)
+    }
+  }
 })
 
 it('validates optional settings, async task, workflow and secretary tools', () => {

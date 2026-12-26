@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import path from 'path'
+import type { RuntimeCommandSandboxLaunch } from './runtime-command-broker-client-contract'
 import { inheritedEnvironmentValue, isProxyEnvironmentKey, PROXY_ENVIRONMENT_KEYS } from '../../sandbox/proxy-environment'
 import {
   classifyRuntimeCommandEnvironmentRef,
@@ -107,17 +108,25 @@ export interface RuntimeCommandBrokerEnvironmentInput {
 /**
  * The broker worker is part of the Host control plane, but it is still a child
  * process and must not inherit provider credentials or arbitrary IDE state.
- * It needs only Windows loader and temporary-directory coordinates; target
- * authority is delivered separately in the authenticated bootstrap frame.
+ * The unelevated worker resolves its capability store from the Host profile.
+ * The target's environment travels separately in the bootstrap frame.
  */
 export function buildRuntimeCommandBrokerWorkerEnvironment(
   sourceEnv: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
+  launchType?: RuntimeCommandSandboxLaunch['type'],
 ): Readonly<Record<string, string>> {
   const result: Record<string, string> = {}
   for (const key of BROKER_WORKER_ENV_KEYS) {
     const value = readEnvironmentValue(sourceEnv, key, platform)
     if (isSafeEnvironmentValue(value)) result[key] = value
+  }
+  if (launchType === 'codex_native_windows_unelevated') {
+    // Match default_unelevated_sandbox_state_root: only a missing local root
+    // selects the roaming profile. Never take this path from the command.
+    const local = readEnvironmentValue(sourceEnv, 'LOCALAPPDATA', platform)
+    const value = local ?? readEnvironmentValue(sourceEnv, 'APPDATA', platform)
+    if (isSafeAbsolutePath(value, path.win32)) result[local === undefined ? 'APPDATA' : 'LOCALAPPDATA'] = value
   }
   return Object.freeze(result)
 }

@@ -778,7 +778,8 @@ describe('runtime command broker client sandbox evidence', () => {
     const worker = fakeWorker()
     const bootstrapChunks: Buffer[] = []
     worker.stdin.on('data', (chunk: Buffer) => bootstrapChunks.push(Buffer.from(chunk)))
-    const { client, socket } = clientWith({ workerSpawner: vi.fn(() => worker) })
+    const workerSpawner = vi.fn<RuntimeCommandBrokerClientDependencies['workerSpawner']>(() => worker)
+    const { client, socket } = clientWith({ workerSpawner })
     const input = startInput()
     input.sandboxLaunch = {
       type: 'codex_native_windows_unelevated',
@@ -788,14 +789,23 @@ describe('runtime command broker client sandbox evidence', () => {
       usePrivateDesktop: false,
     }
     input.terminalSession = { type: 'conpty', columns: 132, rows: 43 }
-    const attachmentPromise = client.start(input)
-    setImmediate(() => socket.receive(initialStatus()))
-    const attachment = await attachmentPromise
+    const local = String.raw`C:\Users\owner\AppData\Local`
+    vi.stubEnv('LOCALAPPDATA', local)
+    let attachment
+    try {
+      const attachmentPromise = client.start(input)
+      setImmediate(() => socket.receive(initialStatus()))
+      attachment = await attachmentPromise
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    expect(workerSpawner.mock.calls[0]![2].env.LOCALAPPDATA).toBe(local)
 
     const bootstrap = decodeRuntimeCommandBrokerFrame(
       Buffer.concat(bootstrapChunks),
       BROKER_BOOTSTRAP_MAX_BYTES,
     ) as Record<string, unknown>
+    expect(JSON.stringify(bootstrap.env)).not.toContain('LOCALAPPDATA')
     expect(bootstrap.sandboxLaunch).toEqual({
       type: 'codex_native_windows_unelevated',
       schemaVersion: 1,

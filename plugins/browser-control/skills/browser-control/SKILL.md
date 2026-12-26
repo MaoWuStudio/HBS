@@ -15,11 +15,13 @@ The enabled plugin contributes its tools independently of this skill. No skill-l
 
 For an ordinary browser task with no engine preference, use the embedded browser. Choose the independent headless service when the task needs a separate background session/profile, concurrent isolated work, or the user explicitly requests it. Do not open duplicate pages in both engines merely to perform one task. Headless viewing is a view of the same background page, not an embedded replacement.
 
-Complete the workflow in the current session unless the user requests delegation. For embedded and companion tabs, use `browser` directly or look it up with `access_tool_catalog` if deferred. Keep using the same tab for follow-up actions and verify each change before relying on it.
+Complete the workflow in the current session unless the user requests delegation. For embedded and companion tabs, use `browser` directly or look it up with `access_tool_catalog` if deferred. Keep the same tab for follow-up actions. When available, use `run_tool_script` for predictable sequences. Inspect each outcome before relying on it. Stop on ambiguous targets or pending dialogs.
+
+For transient visual changes on an authorized session tab, `live_watch` with `delivery: "collect"` can observe while you work. Read by `watch_id` when the result matters. Prefer returned page state for ordinary changes. With async scripts, name a longer batch via `task_handle` and use the time for independent work. Queue only known follow-ups via `after_success`. Never race navigation on the same tab.
 
 ## Decide when to act
 
-Check what the action requires and what it changes. Dismiss routine popups and handle clicks or checkboxes that only reveal the requested content. Verify the result before acting again.
+Check what the action requires and what it changes. Dismiss routine popups and handle clicks or checkboxes that only reveal the requested content. Verify the result before dependent actions.
 
 During loading or automatic checks, stay in the same tab. Prefer `wait` for expected content with `waitMs` up to 5000. Limit idle waits, including shell sleeps, to 5 seconds each and inspect changes before waiting again. Avoid refreshes and separate HTTP requests.
 

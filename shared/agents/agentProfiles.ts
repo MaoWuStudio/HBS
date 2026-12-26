@@ -123,6 +123,7 @@ const AGENT_TOOL_CAPABILITY_MAP: Record<AgentToolName, string[]> = {
     'file_read',
     'view_image',
     'media_read',
+    'extract_keyframes',
     'deliver_artifact',
     'generate_image',
     'generate_video',

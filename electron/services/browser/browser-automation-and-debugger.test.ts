@@ -320,6 +320,39 @@ describe('BrowserTabAutomation approval, targeting and diagnostics', () => {
     expect(browser.wait).not.toHaveBeenCalled()
   })
 
+  it('lets a timed page wait outlive the implicit deadline while retaining cancellation', async () => {
+    const controller = new AbortController()
+    const release = vi.fn()
+    const result = automation({ keepAwake: () => release }).run(
+      { action: 'wait', tabId: 'page', waitMs: 60_000 }, () => {}, controller.signal,
+    )
+    await vi.advanceTimersByTimeAsync(40_000)
+    controller.abort()
+    await expect(result).resolves.toMatchObject({ ok: false, reasonCode: 'browser_automation_cancelled' })
+    expect(release).toHaveBeenCalledOnce()
+  })
+
+  it.each([undefined, 0, 10_000])('honors locator waitMs subject to an explicit overall budget %s', async timeoutMs => {
+    const match = gate()
+    browser.wait.mockReturnValue(match.promise)
+    browser.customPage = { locator: () => ({ filter: () => ({ first: () => ({ waitFor: browser.wait }) }) }) }
+    const result = automation().run({ action: 'wait', tabId: 'page', waitMs: 60_000, timeoutMs, locator: { selector: '.late' } }, () => {})
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(browser.wait).toHaveBeenCalledWith(expect.objectContaining({ timeout: 60_000 }))
+    match.resolve()
+    await expect(result).resolves.toMatchObject(timeoutMs ? { ok: false, reasonCode: 'browser_action_target_unavailable' } : { ok: true })
+  })
+
+  it('retains the default deadline for an unspecified locator wait', async () => {
+    const match = gate()
+    browser.wait.mockReturnValue(match.promise)
+    browser.customPage = { locator: () => ({ filter: () => ({ first: () => ({ waitFor: browser.wait }) }) }) }
+    const result = automation().run({ action: 'wait', tabId: 'page', locator: { selector: '.late' } }, () => {})
+    await vi.advanceTimersByTimeAsync(30_000)
+    match.resolve()
+    await expect(result).resolves.toMatchObject({ ok: false, reasonCode: 'browser_action_target_unavailable' })
+  })
+
   it.each([0, 2])('keeps a completed click when its postSnapshot matches %i elements', async count => {
     const button = { waitFor: browser.wait, click: browser.click, elementHandle: async () => null }
     browser.customPage = { locator: (selector: string) => selector === 'button' ? button : { count: async () => count } }

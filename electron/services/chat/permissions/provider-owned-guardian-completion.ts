@@ -23,20 +23,20 @@ import {
   issueApprovalReviewerProviderTransportPolicy,
   normalizeApprovalReviewerProviderFailureCode,
   resolveApprovalReviewerProviderRuntimeOptions,
-} from '../../ai/approval-reviewer-provider-transport-policy'
+} from '../../providers/protocol/approval-reviewer-provider-transport-policy'
 import {
   isIssuedHbsApprovalReviewerFinalOutputSchema,
-} from '../../ai/provider-final-output-schema'
+} from '../../providers/protocol/provider-final-output-schema'
 import { ProviderManager } from '../../ai/provider-manager'
-import { resolveProviderPromptImageSupport } from '../../ai/provider-vision-capability'
+import { resolveProviderPromptImageSupport } from '../../providers/capabilities/provider-vision-capability'
 import type { ChatChunk, ChatMessage } from '../../ai/types'
 import {
   createHbsHarnessApprovalReviewerToolResolver,
-} from '../../harness/chat/hbs-harness-approval-reviewer-tools'
-import { projectHbsHarnessReasoningOptions } from '../../harness/chat/hbs-harness-reasoning'
+} from '../../harness/tool-bindings/approval-reviewer-tools'
+import { projectHbsHarnessReasoningOptions } from '../../harness/model-adapters/harness-reasoning'
 import {
   resolveHbsHarnessCoreInputTokenEstimator,
-} from '../../harness/chat/provider-manager-harness-model-adapter'
+} from '../../harness/model-adapters/harness-model-adapter'
 import { resolveMainDispatchContextWindowCapability } from '../../providers/capabilities/main-context-capability-resolution'
 import {
   OPENAI_CODEX_PROVIDER,

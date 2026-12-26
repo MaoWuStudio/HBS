@@ -9,6 +9,7 @@ import { loadProviderOAuthCredentials, listProviderOAuthCredentials } from '../a
 import { createOpenAICodexOAuthFetch } from '../auth/openai-codex-oauth-fetch'
 import { createXaiOAuthFetch } from '../auth/xai-oauth-fetch'
 import { resolveProviderRouteBaseUrl } from '@shared/providers/providerDefaults'
+import { bailianTokenPlanQuotaGroup } from '@shared/providers/capabilities/qwen'
 import { readClaudeQuota, readClaudeQuotaCredentials, refreshClaudeQuotaCredentials } from './claude-subscription-usage'
 import { resolveAppStorageBaseDir } from '../../persistence/app-storage-paths'
 import { ProviderQuotaError, readCodexQuota, readDeepSeekQuota, readGrokQuota } from './provider-quota-adapters'
@@ -93,7 +94,23 @@ function configuredSources(googleBilling: Pick<GoogleBillingService, 'quotaSourc
       }
       continue
     }
-    const keys = getProviderApiKeyEntries(config).filter(key => key.enabled !== false)
+    // Check the actual endpoint before preset-specific billing, including an
+    // OpenAI-compatible preset pointed at a Token Plan subscription.
+    const keys: ReturnType<typeof getProviderApiKeyEntries> = []
+    const groups = new Map<string, string[]>()
+    for (const key of getProviderApiKeyEntries(config)) {
+      if (key.enabled === false) continue
+      const group = bailianTokenPlanQuotaGroup(config, key)
+      if (!group) { keys.push(key); continue }
+      const members = groups.get(group)
+      if (members) members.push(key.id)
+      else groups.set(group, [key.id])
+    }
+    for (const [group, credentialIds] of groups) {
+      const identity = digest(provider, 'bailian-token-plan', group)
+      sources.push({ ...base, id: `${provider}:token-plan:${identity}`, identity, credentialIds,
+        name: `${base.name} · ${group}`, query: unavailable(new ProviderQuotaError('not_integrated', 'not_integrated')) })
+    }
     if (provider === 'openai') { sources.push(...openaiBalance?.quotaSources() ?? [], ...openaiBilling.quotaSources(config, keys, now)); continue }
     if (provider === 'google' && googleBilling) {
       const accounts = googleBilling.quotaSources()

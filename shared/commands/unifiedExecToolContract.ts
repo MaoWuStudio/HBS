@@ -3,6 +3,7 @@ import { RUNTIME_COMMAND_MAX_TIMEOUT_MS } from './runtimeCommandLimits'
 import {
   createShellCommandJsonSchema,
   normalizeShellCommandInput,
+  WINDOWS_COMMAND_SHELL_GUIDANCE,
   type ShellCommandInput,
 } from './shellCommandContract'
 
@@ -54,7 +55,8 @@ EXEC_COMMAND_KEYS.add(STABLE_YIELD_TIME_KEY)
 
 export const EXEC_COMMAND_MODEL_DESCRIPTION = [
   'Run a command in the Host-selected shell (pass raw script body in cmd without powershell/pwsh/cmd/bash -c wrappers; prefer workdir over cd). Inspect status and exit_code; continue a running or paged session_id with control_command rather than rerunning cmd.',
-  'On Windows, Host selects PowerShell 7+ (pwsh.exe) when available, otherwise 5.1 (avoid &&/|| unless pwsh is known; escape with backtick, literal single quotes). PowerShell uses -NoProfile -Command when login is false and -Command when login is true; prefer login:false.',
+  WINDOWS_COMMAND_SHELL_GUIDANCE,
+  'PowerShell uses -NoProfile -Command when login is false and -Command when login is true. Prefer login:false. Use backtick escapes and literal single quotes.',
   `yield_time_ms sets initial wait before backgrounding (default ${UNIFIED_EXEC_DEFAULT_YIELD_TIME_MS} ms; omit or pass 10000–30000+ ms for builds/tests to finish in one step). Settled oversized output shows head + tail with read_output for middle pages. Permission profile decides whether the resolved workdir is accessible; sandbox_permissions/justification/prefix_rule request review and do not grant authority. For Git, set workdir to repo root; never set safe.directory=*. Details: hongbaoshu://help/tool-guides/commands.md.`,
 ].join('\n')
 

@@ -5,6 +5,7 @@ import { APIConnectionError, APIUserAbortError } from 'openai/core/error'
 import type { ProviderImageLimits } from '../assets/provider-image-preparation'
 import type { CompatibleRoute } from '@shared/providers/capabilities/types'
 import { isOfficialArkEndpoint } from '@shared/providers/capabilities/volcengine'
+import { isBailianTokenPlanEndpoint } from '@shared/providers/capabilities/qwen'
 import { isOfficialXaiEndpoint } from '@shared/providers/capabilities/xai'
 import { isOfficialGlmChatEndpoint } from '@shared/providers/capabilities/zhipuai'
 import { hunyuanErrorStatus } from '@shared/providers/capabilities/hunyuan'
@@ -19,6 +20,8 @@ export interface ProviderRequestFailure {
   readonly activityObserved?: boolean
   /** A server veto or a team-wide limit cannot be bypassed by rotating keys. */
   readonly preventFailover?: true
+  /** Credit exhaustion is narrower than a generic billing rejection. */
+  readonly sharedQuotaExhausted?: true
   readonly kind?: 'authentication' | 'billing' | 'rate_limit' | 'transient' | 'request'
   readonly imageLimits?: Readonly<ProviderImageLimits>
   readonly requestMaxBytes?: number
@@ -149,6 +152,7 @@ export function isTransientProviderStatus(status: number | undefined): boolean {
 // Bailian reuses insufficient_quota for TPS/TPM saturation as well as exhausted credit.
 export function isBailianTokenLimit(route: FailureRoute, error: object): boolean {
   return route.provider === 'qwen' && !route.protocolAdapterId && !route.oauthCredentials
+    && !isBailianTokenPlanEndpoint(route.baseUrl)
     && matchesOfficialAutoResponsesAllowlist(route.provider, route.baseUrl)
     && extractErrorCodes(error).includes('insufficient_quota')
     && extractErrorMessages(error).some(message =>
@@ -276,6 +280,9 @@ export function withProviderRequestFailure<T extends HarnessModelEvent>(event: T
   inheritOverflowLimit(result, event)
   failures.set(result, Object.freeze({
     status, kind,
+    // https://help.aliyun.com/zh/model-studio/token-plan-faq
+    ...(kind === 'billing' && codes.includes('insufficient_quota') && isBailianTokenPlanEndpoint(route?.baseUrl)
+      ? { sharedQuotaExhausted: true as const } : {}),
     ...(veto || rampLimit ? { preventFailover: true as const } : {}),
     ...(imageLimits ? { imageLimits } : {}),
     ...(requestMaxBytes === undefined ? {} : { requestMaxBytes }),

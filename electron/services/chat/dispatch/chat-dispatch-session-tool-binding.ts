@@ -7,7 +7,7 @@ import type { SKILL_TOOL_NAMES } from '@shared/assets/skillToolContract'
 import { projectSessionSkills } from '../../assets/skill-discovery'
 import { PUBLISH_UI_TOOL_NAME } from '@shared/chat/chatUiArtifactDelivery'
 import { GET_CHAT_GOAL_TOOL_NAME, UPDATE_CHAT_GOAL_TOOL_NAME } from '@shared/chat/chatGoalTools'
-import type { resolveManagementTools } from '../../harness/chat/hbs-harness-settings-tools'
+import type { resolveManagementTools } from '../../harness/tool-bindings/settings-tools'
 import type { ExecutionRoute } from '@shared/providers/executionRoute'
 import type { RuntimeCapabilityEntry } from '@shared/runtime/runtimeCapability'
 import type { RuntimeToolSurfaceCompilerResult } from '@shared/tools/runtimeToolSurfaceCompiler'
@@ -34,15 +34,17 @@ import {
   captureAgentTaskResultContext,
   projectAncestorTaskContext,
   readSampledAgentTaskContext,
-} from '../../harness/chat/agent-task-result-context'
-import type { currentChatGoalController } from '../../harness/chat/chat-goal-controller'
-import type { readForkDeclarationPrefix, snapshotHbsToolPrefixDisclosure } from '../../harness/chat/hbs-harness-core-tool-prefix'
-import { asyncToolModeForRoute } from '../../harness/chat/hbs-harness-interaction-tools'
-import { describeAdmittedHbsMcpTool } from '../../harness/chat/hbs-harness-mcp-tools'
+} from '../../harness/agents/agent-task-result-context'
+import type { currentChatGoalController } from '../../harness/sessions/chat-goal-controller'
+import { currentScheduledTaskService } from '../../harness/schedules/scheduled-task-service'
+import type { readForkDeclarationPrefix, snapshotHbsToolPrefixDisclosure } from '../../harness/prompts/harness-tool-prefix'
+import { asyncToolModeForRoute } from '../../harness/tool-bindings/interaction-tools'
+import { isProgrammaticToolCandidate, secretaryDeferredTools } from '../../harness/tool-bindings/programmatic-catalog'
+import { describeAdmittedHbsMcpTool } from '../../harness/tool-bindings/mcp-tools'
 import {
   createOrchestratorExecutionMonitor,
   type resolveConfiguredOrchestratorTurn,
-} from '../../harness/chat/hbs-harness-orchestrator-tools'
+} from '../../harness/tool-bindings/orchestrator-tools'
 import {
   createHbsHarnessAgentTaskToolBinding,
   createHbsHarnessGenUiToolBinding,
@@ -54,15 +56,15 @@ import {
   createSteerableHbsHarnessToolBinding,
   wrapHbsHarnessOrchestratorPostHandoffGuard,
   type HbsHarnessWorkspaceRuntimeToolBinding,
-} from '../../harness/chat/hbs-harness-workspace-runtime-tools'
+} from '../../harness/tool-bindings/workspace-runtime-tools'
 import {
   isProviderHostedSearchAdmissionReady,
   issueProviderHostedSearchAuthorization,
-} from '../../harness/chat/provider-hosted-search-authorization'
+} from '../../harness/model-adapters/provider-hosted-search-authorization'
 import { getSessionMetadata } from '../../persistence/database/app-database'
 import { getMainSessionRuntimeAuthorityGeneration } from '../../persistence/session-runtime-authority-lifecycle'
 import { secretaryAssembly } from '../../secretary/secretary-runtime'
-import { assertSecretaryToolGranted } from '../../harness/chat/hbs-harness-secretary-tools'
+import { assertSecretaryToolGranted } from '../../harness/tool-bindings/secretary-tools'
 import type { HbsTurnPermissionState } from '../../tools/permissions/turn-permission-state'
 import { resolveDelegatedMcpToolNames } from '../context/chat-environment-capability-projection'
 import {
@@ -127,7 +129,7 @@ export interface ComposeAdmittedChatSessionToolsInput {
   readonly skillToolsAvailable: boolean
   readonly selectedSkill?: { id: string; scope: import('@shared/assets/assetContracts').AssetStoreScope }
   readonly publishUiAvailable: boolean
-  readonly providerMediaReadRoute?: import('@shared/tools/mediaRead').MediaReadRoute
+  readonly providerMediaReadRoute?: import('@shared/tools/mediaRead').MediaReader
   readonly previewTools?: readonly import('@shared/gen-ui/runtimePreview').RuntimeToolName[]
   readonly managementTools: ReturnType<typeof resolveManagementTools>
   readonly additionalSessionToolNames: ReadonlySet<string>
@@ -237,6 +239,7 @@ export function composeAdmittedChatSessionTools(input: ComposeAdmittedChatSessio
     goalController?.started(work, harnessCoreTurnId!)
     return work
   }
+  const scheduleAvailable = !secretary && !extensionAgent && additionalSessionToolNames.has('schedule') && Boolean(currentScheduledTaskService())
 
   const orchestratorMonitor = orchestratorTurnConfig
     ? createOrchestratorExecutionMonitor(orchestratorTurnConfig)
@@ -266,6 +269,7 @@ export function composeAdmittedChatSessionTools(input: ComposeAdmittedChatSessio
           sessionId: params.sessionId,
           turnId: harnessCoreTurnId,
           getWork: () => getGoalWork(),
+          scheduleAvailable,
           hasDirectUserAuthority: () => getDirectGoalSource() !== undefined,
           create: (request, invocationId) => {
             const directGoalSource = getDirectGoalSource()
@@ -455,7 +459,7 @@ export function composeAdmittedChatSessionTools(input: ComposeAdmittedChatSessio
             ? executionRoute.modelId ?? params.model : undefined,
           ...disclosure,
           ...(disclosure.allowCallInvite && win && { sendCallInvite: invite => {
-            if (invite.sessionId !== params.sessionId || win.isDestroyed() || !win.isFocused() || win.webContents.isDestroyed()) return false
+            if (params.goalContinuation?.fromTurnId || invite.sessionId !== params.sessionId || win.isDestroyed() || !win.isFocused() || win.webContents.isDestroyed()) return false
             win.webContents.send(LIVE_ISLAND_IPC.command, invite)
             return true
           } }),
@@ -482,6 +486,9 @@ export function composeAdmittedChatSessionTools(input: ComposeAdmittedChatSessio
           } : {}),
           catalogEnabled: toolsSourceEnabled,
           delegatedTask: Boolean(params.agentTaskWork),
+          getGoalWork: includeWaiting => getGoalWork() ?? (includeWaiting && getDirectGoalSource()
+            ? goalController?.waitingCheckSource(params.sessionId) : undefined),
+          canRetainWaitingGoal: origin => Boolean(getDirectGoalSource() && goalController?.canRetainWaitingGoal(params.sessionId, origin)),
           runtimeAuthorityGeneration,
           ...(dispatchSignal ? { signal: dispatchSignal } : {}),
         })
@@ -536,19 +543,24 @@ export function composeAdmittedChatSessionTools(input: ComposeAdmittedChatSessio
       )
     : []
   const currentGoalWork = getGoalWork()
+  const goalUpdateInCatalog = currentGoalWork && toolsSourceEnabled && (secretary
+    ? secretaryDeferredTools(goalToolNames, disclosure.secretarySettingsCatalog === true, disclosure).includes(UPDATE_CHAT_GOAL_TOOL_NAME)
+    : sceneToolAllowed('access_tool_catalog') && isProgrammaticToolCandidate({ name: UPDATE_CHAT_GOAL_TOOL_NAME }, disclosure))
   const goalContext = goalToolNames.includes(UPDATE_CHAT_GOAL_TOOL_NAME) && currentGoalWork
     ? [{
         id: 'goal-policy',
+        metadata: { source: 'hbs-goal-policy' },
         content: [{
           type: 'text' as const,
           text: [
+            'Persistent goal active. Keep working until the goal or stop condition is met, blocked or redirected. Resume from the last valid receipts and plan. Recheck stale or uncertain state before acting or retrying.',
+            'For ongoing work, pair brief findings with the next tool call in the same response. A text-only reply ends this turn.',
             ...(goalToolNames.includes(GET_CHAT_GOAL_TOOL_NAME)
-              ? [secretary
-                  ? 'This turn already has a persistent goal. Use get_goal directly for its objective, progress or identity.'
-                  : 'This turn already has a persistent goal. Read get_goal and update_goal through access_tool_catalog when needed. Use get_goal for the current objective, progress or identity for a human-requested control.']
-              : []),
-            'Continue the assigned work and use update_goal to report meaningful progress. Reuse completed work and inspect or wait for pending outcomes before retrying.',
-            'Use waiting only when further authorized work depends on human input or a concrete external change. Report achieved with a result and evidence after meeting the full objective. The Host commits achievement after this turn settles successfully.',
+              ? ['Use get_goal({}) only for missing state or fresh identity before an explicit human control.'] : []),
+            'update_goal({status, summary}): progress keeps work active. waiting stops automatic turns; it does not monitor changes. Use achieved with verified evidence.',
+            ...(scheduleAvailable ? ['For a timed recheck, schedule a one-time prompt (after_ms or at) before waiting.'] : []),
+            ...(goalUpdateInCatalog ? ['Call access_tool_catalog directly with {"name":"update_goal","arguments":{"status":"progress","summary":"…"}} to save one.'] : []),
+            'The Host commits achievement after this turn settles successfully.',
             ...(params.goalContinuation?.allowInterrupted
               ? ['The user explicitly requested resumption after an interruption. Inspect retained task outcomes and establish that replay is safe before retrying an effect.']
               : []),

@@ -12,7 +12,7 @@ import { ClaudeCodePersistentCliProvider } from './claude-code-persistent'
 import { ClaudeCodeCliProvider } from './claude-code'
 import { CodexCliProvider } from './codex-cli'
 import { GrokBuildCliProvider } from './grok-build-cli'
-import { resolveExternalAgentMainWorkspaceBinding } from '../../ai/external-agent-workspace-binding'
+import { resolveExternalAgentMainWorkspaceBinding } from './external-agent-workspace-binding'
 import { subscribeSubagentCompletion, type SubagentCompletionEvent } from '../../notifications/workbench-notification-events'
 
 const spawnMock = vi.hoisted(() => vi.fn())

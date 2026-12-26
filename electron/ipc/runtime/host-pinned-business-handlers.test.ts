@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events'
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { HarnessMessage } from '@hongbaoshu/harness-core'
 import { SESSION_CACHE_USAGE_READ_CHANNEL } from '@shared/chat/sessionCacheUsage'
+import { VOICE_IPC_CHANNELS } from '@shared/contracts/voiceRouting'
 import { SESSION_INDEX_PAGE_CHANNEL, SESSION_TEXT_SEARCH_CHANNEL } from '@shared/chat/sessionDiscovery'
 import {
   SESSION_ABORT_PROVISIONAL_CHANNEL,
@@ -181,7 +182,7 @@ vi.mock('../../services/session-operations/session-deletion', () => ({
   abortEmptyProvisionalSessionCompletely: mocks.abortEmptyProvisionalSessionCompletely,
 }))
 
-vi.mock('../../services/harness/chat/context-compaction-session-store', () => ({
+vi.mock('../../services/harness/compaction/context-compaction-session-store', () => ({
   loadContextCompactionSessionSegments: mocks.loadContextCompactionSessionSegments,
   readContextCompactionSegmentsInDatabase: (_db: unknown, sessionId: string) => mocks.loadContextCompactionSessionSegments(sessionId),
 }))
@@ -216,9 +217,18 @@ vi.mock('../../services/browser/browser-workbench-service', () => ({
   getBrowserWorkbenchHost: () => ({ liveVideoTab }),
 }))
 
+vi.mock('../../services/secretary/secretary-calls', () => ({ cancelSecretaryAttempt: () => false }))
+vi.mock('../../services/voice/runtime-voice-service', () => ({}))
+vi.mock('../../services/voice/dictation-recording-store', () => ({}))
+vi.mock('../../services/voice/live-watch', () => ({}))
+vi.mock('../../services/voice/live-session-context-bridge', () => ({
+  liveOwner: vi.fn(), hostLiveVoiceSessionAgentBridge: {},
+}))
 vi.mock('../../services/voice/live-voice-session-service', () => ({
   liveVoiceSessionManager: {
     videoOwner: (callId: string) => mocks.liveVideoOwner(callId),
+    startSession: vi.fn(),
+    stopSession: vi.fn(),
   },
 }))
 
@@ -241,6 +251,37 @@ function handler(channel: string) {
 }
 
 describe('Host-pinned document permissions and external window boundary', () => {
+  it('cancels only the matching pending voice request and releases its IPC listeners', async () => {
+    const { registerVoiceHandlers } = await import('./voice-handler')
+    const { liveVoiceSessionManager: manager } = await import('../../services/voice/live-voice-session-service')
+    const event = { sender: new EventEmitter() }
+    registerVoiceHandlers(windowGetter, hostPinnedAppLocation)
+    mocks.assertHostPinnedMainFrame.mockImplementation(() => undefined)
+    const signals: AbortSignal[] = []
+    vi.mocked(manager.startSession).mockImplementation((_request, deps) => new Promise(resolve => {
+      const signal = deps!.signal!
+      signals.push(signal)
+      signal.addEventListener('abort', () => resolve({ ok: false, reasonCode: 'call_cancelled' }), { once: true })
+    }))
+    const start = handler(VOICE_IPC_CHANNELS.liveStart), stop = handler(VOICE_IPC_CHANNELS.liveStop)
+    try {
+      const one = start(event, { callAttemptId: 'one' })
+      const two = start(event, { callAttemptId: 'two' })
+      expect(await stop(event, { callId: 'one' })).toBe(true)
+      await expect(one).resolves.toMatchObject({ reasonCode: 'call_cancelled' })
+      expect(signals.map(signal => signal.aborted)).toEqual([true, false])
+      expect(manager.stopSession).not.toHaveBeenCalled()
+      event.sender.emit('destroyed')
+      await expect(two).resolves.toMatchObject({ reasonCode: 'call_cancelled' })
+      expect(event.sender.listenerCount('destroyed')).toBe(0)
+      expect(event.sender.listenerCount('did-start-loading')).toBe(0)
+    } finally {
+      event.sender.emit('destroyed')
+      vi.mocked(manager.startSession).mockReset()
+      mocks.assertHostPinnedMainFrame.mockReset()
+    }
+  })
+
   it('accepts only top-level microphone capture at the pinned packaged entry', () => {
     const url = 'file:///C:/HBS/index.html'
     const location = { kind: 'packaged-file', url } as const
@@ -595,7 +636,7 @@ describe('Host-pinned business IPC boundaries', () => {
       permissionModeSeed: 'request',
       webSearchExecutionSeed: 'auto',
       imageGenerationExecutionSeed: 'auto',
-      generationDefaults: { image: 'auto', video: 'auto', model3d: 'auto', parameters: { image: [], video: [] } },
+      generationDefaults: { image: 'auto', video: 'auto', model3d: 'auto', audio: 'auto', parameters: { image: [], video: [] } },
       speechToTextExecutionSeed: 'auto',
       textToSpeechExecutionSeed: 'auto',
       liveVoiceExecutionSeed: 'auto',
@@ -620,7 +661,7 @@ describe('Host-pinned business IPC boundaries', () => {
       permissionModeSeed: 'approve_for_me',
       webSearchExecutionSeed: 'host',
       imageGenerationExecutionSeed: 'google',
-      generationDefaults: { image: { channelId: 'google', model: 'gemini-nano-banana-3' }, video: 'auto', model3d: 'auto',
+      generationDefaults: { image: { channelId: 'google', model: 'gemini-nano-banana-3' }, video: 'auto', model3d: 'auto', audio: 'auto',
         parameters: { image: [{ channelId: 'google', model: 'gemini-nano-banana-3', values: {} }], video: [] } },
       speechToTextExecutionSeed: 'deepseek',
       textToSpeechExecutionSeed: 'google',

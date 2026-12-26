@@ -253,7 +253,7 @@ export function createRuntimeCommandBrokerClient(
         maxOutputBytes: normalized.maxOutputBytes,
         receiptPath,
       }, BROKER_BOOTSTRAP_MAX_BYTES)
-      const workerEnvironment = buildRuntimeCommandBrokerWorkerEnvironment(process.env)
+      const workerEnvironment = buildRuntimeCommandBrokerWorkerEnvironment(process.env, process.platform, sandboxLaunch.type)
 
       try {
         await dependencies.paths.revalidateWorkerPath?.(workerPath, workerAuthority)

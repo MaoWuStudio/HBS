@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { compare, measure, workload } from '../benchmarks/perf-report.mjs'
 import { resolveBuildMetadata } from './build-metadata.mts'
 import { windowsDevelopmentPort } from './development-port.mts'
-import { developmentWatchIgnored } from './development-watch.mts'
+import { cleanPreviousElectronChunks, developmentWatchIgnored } from './development-watch.mts'
 
 const require = createRequire(import.meta.url)
 const directory = path.dirname(fileURLToPath(import.meta.url))
@@ -104,6 +104,56 @@ describe('Windows Vite development port', () => {
 })
 
 describe('development file watching', () => {
+  it('only retires tagged chunks from stopped Electron dev servers, before the next build', async () => {
+    await fsPromises.mkdir(artifactRoot, { recursive: true })
+    const root = await fsPromises.mkdtemp(path.join(artifactRoot, 'dev-chunks-'))
+    if (path.dirname(root) !== artifactRoot) throw new Error('Unexpected fixture path')
+    const output = path.join(root, 'dist-electron')
+    const executable = path.join(root, 'node_modules/electron/dist/electron.exe')
+    const previous = 'hbs-dev-2147483647-chat-runtime-Ab_cd-12.js'
+    const live = `hbs-dev-${process.pid}-main-12345678.js`
+    const keep = ['main.js', 'preload.js', 'main-12345678.js', 'hbs-dev-123-not-a-chunk.txt']
+    const plugin = cleanPreviousElectronChunks(root)
+    const config = { server: {}, logger: { warn: vi.fn() } }
+    const run = () => plugin.configureServer({ httpServer: {}, config })
+    try {
+      await fsPromises.mkdir(output)
+      await fsPromises.mkdir(path.dirname(executable), { recursive: true })
+      await fsPromises.writeFile(executable, 'fixture')
+      for (const name of [previous, live, ...keep]) await fsPromises.writeFile(path.join(output, name), '')
+      run()
+      expect(fs.existsSync(path.join(output, previous))).toBe(true)
+      await fsPromises.unlink(path.join(output, live))
+      plugin.configureServer({ httpServer: null, config })
+      expect(fs.existsSync(path.join(output, previous))).toBe(true)
+      if (process.platform === 'win32') {
+        const probe = vi.spyOn(fs, 'openSync').mockImplementationOnce(() => {
+          throw Object.assign(new Error('Electron is busy'), { code: 'EBUSY' })
+        })
+        try {
+          run()
+          expect(probe).toHaveBeenCalledWith(executable, 'r+')
+          expect(fs.existsSync(path.join(output, previous))).toBe(true)
+          expect(config.logger.warn).toHaveBeenCalledOnce()
+          config.logger.warn.mockClear()
+        } finally {
+          probe.mockRestore()
+        }
+      }
+      run()
+      expect(fs.readdirSync(output).sort()).toEqual(keep.sort())
+      expect(config.logger.warn).not.toHaveBeenCalled()
+      const outside = path.join(root, 'other')
+      await fsPromises.rename(output, outside)
+      await fsPromises.writeFile(path.join(outside, previous), '')
+      await fsPromises.symlink(outside, output, 'junction')
+      run()
+      expect(fs.existsSync(path.join(outside, previous))).toBe(true)
+    } finally {
+      await fsPromises.rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('watches application sources without traversing generated output, caches or nested worktrees', async () => {
     const base = path.resolve('.tmp/test-artifacts')
     await fsPromises.mkdir(base, { recursive: true })

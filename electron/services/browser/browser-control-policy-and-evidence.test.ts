@@ -7,7 +7,7 @@ import type { BrowserWorkbenchState } from '@shared/browser/browserWorkbench'
 import type { RuntimeCapabilityExecutionRequest } from '@shared/runtime/runtimeCapabilityExecution'
 import { createBuiltinCapability } from '@shared/runtime/runtimeCapabilityRegistry'
 import { DEFAULT_HARNESS_CONFIG, type HarnessModelMessage } from '@hongbaoshu/harness-core'
-import { createHbsHarnessCorePlanningInputTokenEstimator } from '../harness/chat/provider-manager-harness-model-adapter'
+import { createHbsHarnessCorePlanningInputTokenEstimator } from '../harness/model-adapters/harness-model-adapter'
 import type { HbsTurnPermissionState } from '../tools/permissions/turn-permission-state'
 
 interface ExtensionRequest {

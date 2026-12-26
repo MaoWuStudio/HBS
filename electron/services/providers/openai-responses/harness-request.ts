@@ -2,7 +2,7 @@
 import { isAstra63 } from '@shared/providers/openaiAstra'
 import { applyAstraReasoning, astraToolReads, resolveAstraTurn } from './astra-turn'
 import { providerVisionCapabilityAllowsImageAttempt } from '@shared/providers/providerVisionCapability'
-import { resolveProviderPromptImageSupport } from '../../ai/provider-vision-capability'
+import { resolveProviderPromptImageSupport } from '../capabilities/provider-vision-capability'
 import { isSessionPrefixExternalContext } from '../protocol/external-context-placement'
 import {
   cloneFrozenJsonValue,
@@ -33,6 +33,7 @@ import { APPLY_PATCH_TOOL_NAME, buildOpenAIFreeformApplyPatchTool } from './appl
 import { projectOpenAIServiceTier, resolveOpenAIServiceTierRoute } from '@shared/providers/openaiServiceTier'
 import {
   applyOpenAIResponsesPromptCachePolicy,
+  arkPromptCacheKey,
   resolveOpenAIResponsesExplicitBreakpoint,
   resolveQwenPromptCacheOptions,
   resolveOpenAISystemCacheBoundary,
@@ -244,7 +245,7 @@ export function prepareResponsesHarnessModelRequest(
     : undefined
   const wireRequest = applyOpenAIResponsesPromptCachePolicy(config, buildOpenAIResponsesRequest({
     model,
-    promptCacheKey: request.cacheHint.key,
+    promptCacheKey: arkPromptCacheKey(config, model, request.sessionId) ?? request.cacheHint.key,
     history: projection.history,
     ...(projection.tools.length === 0 && projection.hostedTools.length === 0
       ? {}

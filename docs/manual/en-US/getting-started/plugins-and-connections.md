@@ -43,7 +43,7 @@ Expand a task in plugin details or under Background in the task center. Review i
 
 ## Secretary and Unified App Connectors
 
-- **Unified app connectors**: Manage external account connections via OAuth or local CLI—Google (Gmail, Calendar, Drive, Contacts via system-browser OAuth or `gws` CLI), Microsoft (Outlook Mail, Calendar, OneDrive, Contacts via OAuth), GitHub (OAuth or `gh` CLI), IMAP/SMTP email presets (Gmail, Outlook, QQ, 163, Feishu, Tencent Exmail, or custom), and OAuth MCP servers—with incremental scope upgrades.
+- **Unified app connectors and multi-mailbox management**: Manage external account connections via OAuth or local CLI—Google (Gmail, Calendar, Drive, Contacts via system-browser OAuth or `gws` CLI), Microsoft (Outlook Mail, Calendar, OneDrive, Contacts via OAuth), GitHub (OAuth or `gh` CLI), IMAP/SMTP email presets (Gmail, Outlook, QQ, 163, Feishu, Tencent Exmail, or custom), and OAuth MCP servers—with incremental scope upgrades. Secretary can manage multiple concurrent mailboxes by ID, address, or label (aggregated inbox search, per-mailbox `read_only` / `confirm` / `autonomous` decision modes, and direct-send rules) and surfaces Host-local confidential credential cards in chat for email or managed site sign-in without sending secrets in message text.
 - **Proactive research, time zones, and automations**: Opt-in background monitoring covers email, GitHub, and calendar (default 300s interval), with separate **Digest time zone** and **Research quiet hours time zone** controls (Follow system or searchable fixed IANA zones) and per-matter mute/stop controls. Scheduled plugin automations support single `dry-run` previews, scoped authority, and four-question run receipts.
 - **Reply suggestions, command picker, and editable proposals**: Secretary’s composer includes **Suggest a reply** plus a document-bound **Choose command** / **Composer layout** menu (supporting pinned shareable personal templates; scoped prediction policy and learning live under **Settings → Conversation and sending**, and scoped plugin model selection under [Models and channels](models-and-channels.md)). Sensitive outbound actions surface editable action proposals (editable fields and batch item selection) before confirmation. Secretary also supports automatic memory distillation (`secretary.autoDreamEnabled` / `secretary.dreamPrompt`), and three approval modes (`autonomous`, `approve_for_me`, `strict`).
 - **Chat activity duration**. In the assistant profile or **Settings → Extensions → Secretary**, follow the channel, select 5, 30 or 60 minutes, or enter a custom duration. Unknown channels default to 30 minutes. The timer starts when a chat turn finishes. Background reports do not extend it. Active chats keep tool exchanges and use host compaction as needed. You can select a separate summary model.
@@ -132,6 +132,14 @@ These tools follow the active approval policy, and updates preserve local edits 
 
 Use `/skill` to select an enabled skill. To test a specific search provider, save its configuration first and click **Test** (or run `configure_service` `test_search` with `providerId`); testing a saved provider leaves your default selection unchanged.
 
+## Browser companion
+
+- **Connect Chrome / Edge**: Attach to an already-open Chrome or Edge browser without closing it or exporting encrypted cookies—either via extensionless official Chrome DevTools Direct Connect on Chrome 144+ (`chrome://inspect/#remote-debugging`) or via the per-tab Companion Extension (user-level Native Messaging bridge registration, isolating all unapproved tabs).
+
+## Windows desktop control
+
+On Windows, Desktop Control runs the manifest- and SHA-256-verified native `hbs-cu-sidecar.exe` at standard user integrity by default (UI Automation, local crops, screen annotations, and window capture). To operate Administrator windows, authorize the hash-bound persistent UAC elevation bridge under **Settings → Extensions → Desktop Control** (or grant one-off elevation when prompted) and revoke it anytime in one click.
+
 ## Linux desktop control
 
 Enable Desktop Control in Plugins. On X11 and Wayland, HBS can use AT-SPI to find controls, click buttons, select checkboxes and enter Unicode text. It can also request an installed app by desktop ID. Observe again when a control changes.
@@ -144,6 +152,12 @@ On Ubuntu, install `at-spi2-core`, `gir1.2-atspi-2.0`, `python3-gi` and `python3
 ## Office documents
 
 The Office plugin handles Word, Excel, PowerPoint and PDF files. Windows prepares managed Python and the Collabora Office conversion engine on first use. Linux and macOS preview builds include Python and use an installed copy of LibreOffice for page layout, export and recalculation. Conversion uses a private profile and a working copy.
+
+Ask the assistant to edit a specific paragraph or slide object, save a copy and list what changed. For Excel, specify the inputs and results you want to compare. For example, “Try unit prices of 80 and 100, compare net profit and keep the original workbook.” Dependency analysis may miss indirect references, so check the recalculated values. Review the actual pages for possible overflow or blank pages flagged by layout checks. In some engines, negative bars can appear on the wrong side of zero. HBS disables inverted fills in affected previews to preserve the sign. Colors can differ from Excel, and the original setting stays in the file.
+
+You can request editable Excel charts or changes to a chart’s embedded workbook in Word and PowerPoint. For example, “Bind the second series to the budget column, preserve all other charts and cells, and compare the chart cache with the source data.” Checks flag potential contrast and overlap issues involving theme colors, conditional formatting and grouped shapes. Review external data, complex rules and the final layout separately.
+
+On Windows x64 and Linux, the assistant can inspect a page, shape or cell range directly, follow formulas across sheets, refresh existing Word contents entries from bookmarks and preview title sizes. Native sessions on Linux require a system LibreOffice installation with UI resources and its matching Python UNO bridge (`python3-uno` on Debian or Ubuntu). Check line breaks and pagination in the target environment when fonts differ. Keep the original when rebuilding an entire index. Its entries and layout may change. Printed labels can differ from page positions in the editor and PDF. When prompted to send previews to a model, check the files and destination. Protect temporary previews and checkpoints in the workspace like the source document.
 
 Scanned PDFs use Windows OCR on Windows and Tesseract on Linux and macOS. Install the relevant recognition languages, such as `eng` or `chi_sim` for Tesseract. Check the output against the original pages. The source PDF remains unchanged.
 

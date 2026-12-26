@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import type { AgentTask } from '@shared/agents/agentTasks'
 import { stageWorkflowLayers, type StageWorkflow, type StageWorkflowDefinition, type StageNodeState, type StageWorkflowRequest } from '@shared/workflows/stageWorkflows'
-import { notifySessionInboxChanged } from '../../chat/dispatch/session-inbox-wake-arbiter'
+import { notifySessionInboxChanged } from '../sessions/session-inbox-signals'
 import {
   appendSessionInboxEvent,
   readCommittedConsumerTurnIds,

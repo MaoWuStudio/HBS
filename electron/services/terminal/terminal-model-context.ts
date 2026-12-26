@@ -3,7 +3,7 @@ import path from 'node:path'
 import { TERMINAL_OUTPUT_READ_GUIDANCE } from '@shared/tools/desktopBuiltinToolModelDefinitions'
 import { isBuiltinModuleEnabled } from '../extensions/builtin-module-manager'
 import { resolveDefaultTerminalShell, type TerminalShellLanguage } from './terminal-shell-catalog'
-import { resolveTerminalCommandShell } from './terminal-command-shell'
+import { resolveTerminalShellById } from './terminal-command-shell'
 import { loadTerminalDefaultShell } from '../config/config-store'
 
 function terminalModuleEnabled(): boolean {
@@ -23,7 +23,7 @@ export async function resolveTerminalModelShellLanguage(readCallable: boolean): 
   if (!readCallable || !terminalModuleEnabled()) return undefined
   try {
     const preferred = loadTerminalDefaultShell()
-    const shell = preferred === 'auto' ? await resolveDefaultTerminalShell() : await resolveTerminalCommandShell(preferred)
+    const shell = preferred === 'auto' ? await resolveDefaultTerminalShell() : await resolveTerminalShellById(preferred)
     if (!shell) return undefined
     const rawName = path.basename(shell.executablePath).toLowerCase().replace(/\.exe$/u, '')
     const name = rawName === 'pwsh-preview' ? 'pwsh' : rawName

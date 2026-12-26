@@ -18,7 +18,7 @@ import {
 } from '../providers/capabilities/capability-policy'
 import type { ToolSurfaceRoutingTrace } from '@shared/tools/toolSurfaceRoutingSnapshot'
 import type { ContextWindowCapabilityIdentity } from '@shared/providers/modelCapabilities'
-import type { ChatDispatchSystemPromptMirrorSnapshot, ChatDispatchSystemPromptParts } from '../harness/chat/chat-dispatch-system-prompt-inventory'
+import type { ChatDispatchSystemPromptMirrorSnapshot, ChatDispatchSystemPromptParts } from '../harness/prompts/chat-dispatch-system-prompt-inventory'
 import type { CommandExecutionDiagnosticSnapshot } from '../tools/runtime-command/diagnostics/command-execution-diagnostic-snapshot'
 import {
   PROVIDER_TURN_SETTLEMENT_PROJECTION_SCHEMA_VERSION,
@@ -32,7 +32,7 @@ import {
 import type { ProviderTurnSettlementProjection } from '@shared/providers/providerTurnSettlementContract'
 import { projectProviderTurnSettlementFromEvents } from './provider-turn-settlement'
 
-import type { PromptReadback } from '../harness/chat/prompt-readback'
+import type { PromptReadback } from '../harness/prompts/prompt-readback'
 
 const SESSION_CAPABILITY_BROKER_KEY = 'capabilityBrokerState'
 const CAPABILITY_BROKER_VERSION = 4

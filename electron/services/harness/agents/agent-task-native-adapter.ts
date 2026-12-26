@@ -6,7 +6,7 @@ import type { RendererChatCommandResult } from '@shared/chat/chatTurnCommand'
 import type { ReasoningTier } from '@shared/runtime/reasoningRuntime'
 import { projectAgentTask, type AgentTaskDocument } from '../../persistence/database/agent-task-store'
 import { getDb, getSessionById, getSessionMetadata } from '../../persistence/database/app-database'
-import { resolveHostBoundWorkspaceBinding } from '../../chat/dispatch/chat-dispatch-support'
+import { resolveHostBoundWorkspaceBinding } from '../sessions/host-workspace-binding'
 import { isMainSessionExecutionDirectory } from '../../tools/permissions/session-execution-directory'
 import { bindMainProvisionedSessionWorktree, resolveMainWorkspaceConfigurationId } from '../../tools/permissions/session-workspace-root-selection'
 import {

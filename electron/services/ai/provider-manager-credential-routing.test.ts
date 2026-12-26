@@ -37,12 +37,12 @@ vi.mock('../providers/auth/provider-credential-pool-service', () => ({
 
 }))
 
-import { resolveApiProviderConfig } from '../chat/providers/api-provider-config'
+import { resolveApiProviderConfig } from '../routing/api-provider-config'
 import { ProviderManager } from './provider-manager'
 import { encodeFixture } from '../providers/assets/test-support/image-fixtures.mts'
 import { paddedPng } from '../providers/assets/test-support/padded-png'
 import { hasProviderRequestManifestObserver, observeProviderRequestManifests } from '../providers/protocol/provider-request-manifest-observer'
-import { createHbsHarnessCoreCompactionModel } from '../harness/chat/hbs-harness-core-compaction-model'
+import { createHbsHarnessCoreCompactionModel } from '../harness/compaction/compaction-model'
 import { fingerprintProviderContinuationEndpoint } from '../providers/protocol/provider-continuation'
 import { createResponsesHarnessModelRequest } from '../providers/openai-responses/harness-model'
 import { createCredentialRoutedHarnessLease } from './provider-manager-credential-routing'
@@ -154,6 +154,31 @@ describe('request-boundary credential routing through ProviderManager and Core',
       ])
       expect(sample.messages[3]?.providerContinuation?.modelId).toBe('gpt-6.2-sol')
     } finally { detach(); lease.release() }
+  })
+
+  it.each([
+    [429, 'insufficient_quota', 'c'],
+    [429, 'rate_limit_exceeded', 'b'],
+    [402, 'billing_error', 'b'],
+    [401, 'invalid_api_key', 'b'],
+  ] as const)('skips a Token Plan sibling only on exhausted credits (%i %s)', async (status, code, next) => {
+    harness.config!.providers.custom = {
+      ...harness.config!.providers.custom,
+      baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      apiKeys: ['a', 'b', 'c'].map(id => ({ id, name: id, apiKey: 'secret-' + id, quotaGroup: id === 'c' ? 'other' : 'seat' })),
+    }
+    harness.select.mockImplementation((_provider, _config, _session, { exclude }) => ({
+      credentialId: ['a', 'b', 'c'].find(id => !exclude.includes(id)), reason: 'preferred',
+    }))
+    harness.fetch.mockResolvedValueOnce(Response.json({ error: { code, message: 'Rejected' } }, { status }))
+      .mockResolvedValueOnce(sse({ content: 'Recovered' }))
+    const { model, lease } = configured()
+    try {
+      const events = await collect(model.stream(createTestHarnessModelRequest(baseRequestOverrides)))
+      expect(events.at(-1)?.type).toBe('done')
+      expect(harness.fetch.mock.calls.map(([url, init]) => new Request(url, init).headers.get('authorization')))
+        .toEqual(['Bearer secret-a', 'Bearer secret-' + next])
+    } finally { lease.release() }
   })
 
   it.each(['invalid_api_key', 'insufficient_quota'])('recovers from a pre-output stream %s on the next credential', async code => {

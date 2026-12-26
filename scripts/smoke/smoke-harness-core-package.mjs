@@ -4,6 +4,7 @@ import { copyFileSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSyn
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { checkSdkPackage } from './sdk-package.mjs'
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const runDirectory = path.join(
@@ -33,21 +34,20 @@ function runNpm(args, cwd) {
   return run(process.execPath, [npmCli, ...args], cwd)
 }
 
+function packageArchive(name, supplied) {
+  if (supplied) return path.resolve(supplied)
+  const args = ['pack', '--workspace', '@hongbaoshu/' + name, '--pack-destination', runDirectory, '--silent']
+  if (name === 'harness-core') {
+    runNpm(['run', 'build:harness-core'], repositoryRoot)
+    args.push('--ignore-scripts')
+  }
+  const filename = runNpm(args, repositoryRoot)
+  return path.join(runDirectory, filename)
+}
+
 try {
   mkdirSync(consumerDirectory, { recursive: true })
-  runNpm(['run', 'build:harness-core'], repositoryRoot)
-  runNpm([
-    'pack',
-    '--workspace',
-    '@hongbaoshu/harness-core',
-    '--ignore-scripts',
-    '--pack-destination',
-    runDirectory,
-  ], repositoryRoot)
-
-  const archives = readdirSync(runDirectory).filter((name) => name.endsWith('.tgz'))
-  assert.equal(archives.length, 1, 'Expected exactly one Harness Core package archive.')
-  const archivePath = path.join(runDirectory, archives[0])
+  const archivePath = packageArchive('harness-core', process.argv[2])
   writeFileSync(path.join(consumerDirectory, 'package.json'), JSON.stringify({
     name: 'harness-core-package-smoke',
     private: true,
@@ -69,11 +69,10 @@ try {
     '@hongbaoshu',
     'harness-core',
   )
-  const installedManifest = JSON.parse(readFileSync(
-    path.join(installedPackageDirectory, 'package.json'),
-    'utf8',
-  ))
-  assert.equal(installedManifest.license, 'MPL-2.0')
+  const installedManifest = checkSdkPackage(consumerDirectory, 'harness-core', 'Hello!')
+  const standalone = 'tool-orchestration.mts'
+  copyFileSync(path.join(repositoryRoot, 'examples/agent', standalone), path.join(consumerDirectory, standalone))
+  assert.equal(run(process.execPath, [standalone], consumerDirectory), 'Two parallel reads, one serial write')
   for (const legalPath of [
     'LICENSE',
     'LICENSING.md',
@@ -306,7 +305,7 @@ createHarnessCore({ model, compactor: null }).runTurn(input)
       noEmit: true,
       skipLibCheck: false,
     },
-    include: ['type-smoke.ts'],
+    include: ['type-smoke.ts', 'quick-start.mts'],
   }, null, 2))
   run(process.execPath, [
     path.join(repositoryRoot, 'node_modules', 'typescript', 'bin', 'tsc'),
@@ -329,11 +328,9 @@ createHarnessCore({ model, compactor: null }).runTurn(input)
   console.log('Harness Core package consumer smoke passed.')
 
   // Keep the standalone check above independent. Only now add the packed AI adapter.
-  runNpm(['pack', '--workspace', '@hongbaoshu/ai', '--pack-destination', runDirectory], repositoryRoot)
-  const aiArchives = readdirSync(runDirectory).filter(name => name.endsWith('.tgz') && name !== archives[0])
-  assert.equal(aiArchives.length, 1)
+  const aiArchive = packageArchive('ai', process.argv[3])
   runNpm(['install', '--offline', '--ignore-scripts', '--no-package-lock', '--no-audit', '--no-fund',
-    path.join(runDirectory, aiArchives[0])], consumerDirectory)
+    aiArchive], consumerDirectory)
   for (const name of ['ai', 'harness-core']) {
     const installed = path.join(consumerDirectory, 'node_modules', '@hongbaoshu', name)
     assert.equal(realpathSync(installed), path.join(realpathSync(consumerDirectory), 'node_modules', '@hongbaoshu', name))

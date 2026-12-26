@@ -223,6 +223,7 @@ export type ComposerTemplateValues = {
   "onMicSend"?: React.EventHandler<React.SyntheticEvent<HTMLElement>>;
   "showLiveCall"?: boolean;
   "onLiveCall"?: React.EventHandler<React.SyntheticEvent<HTMLElement>>;
+  "liveCallExpanded"?: boolean;
   "hasContent"?: boolean;
   "generating"?: boolean;
   "onStop"?: React.EventHandler<React.SyntheticEvent<HTMLElement>>;
@@ -1658,7 +1659,8 @@ export function ComposerTemplate({
           <button
             type="button"
             aria-label={uiText("实时语音通话")}
-            data-hbs-tooltip={uiText("实时语音通话")}
+            aria-expanded={values.liveCallExpanded}
+            data-hbs-tooltip={values.liveCallExpanded ? undefined : uiText("实时语音通话")}
             onClick={values.onLiveCall}
             className={["hbs-composer-16"].filter(Boolean).join(' ')}
             style={{

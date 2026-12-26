@@ -7,7 +7,7 @@ import { createHarnessCore, type HarnessEvent, type JsonObject } from '@hongbaos
 import type { AppResourceResult } from '@shared/links/appResources'
 import { createBuiltinCapability } from '@shared/runtime/runtimeCapabilityRegistry'
 import { createMainOwnedWorkspaceFilesystemAuthorityPort, issueMainOwnedWorkspaceContext } from '../../workspace/files/workspace-filesystem-authority-composition'
-import { createHbsHarnessWorkspaceRuntimeToolBinding } from '../../harness/chat/hbs-harness-workspace-runtime-tools'
+import { createHbsHarnessWorkspaceRuntimeToolBinding } from '../../harness/tool-bindings/workspace-runtime-tools'
 import { createSession, getDb } from '../../persistence/database/app-database'
 import { HBS_HARNESS_CORE_SESSION_PROFILE } from '../../persistence/database/hbs-harness-core-session-profile'
 import { createHbsHarnessStorage } from '../../persistence/database/hbs-harness-storage'

@@ -21,6 +21,7 @@ import { useI18n } from '@/i18n/I18nProvider'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
 
 import { LiveVoiceComposerAttachment } from '@/features/voice/LiveVoiceCallSurface'
+import { useLiveCallPicker } from './LiveCallPicker'
 
 // §V1 图片标注编辑器与待发附件预览整块懒加载：不在首次聊天挂载时占启动预算
 const ComposerDiscovery = lazy(() => import('./ComposerDiscovery').then(module=>({default:module.ComposerDiscovery})))
@@ -63,6 +64,7 @@ export function PrototypeComposerSurface({ model, slots }: { model: PrototypeCom
   const review = usePredictionReview(model)
   const text = usePrototypeText()
   const actions=useComposerActions(model)
+  const callPicker = useLiveCallPicker(model)
   return <>
     {actions.editor}
     {permissionsFor && model.draft.visible && permissionsFor === model.draft.sessionId &&
@@ -81,7 +83,8 @@ export function PrototypeComposerSurface({ model, slots }: { model: PrototypeCom
       {text('旧草稿中无法读取的内容已单独保留。')}
     </div>}
     <input type="file" ref={model.draft.fileInputRef} multiple hidden aria-label="添加文件或图片" onChange={(event) => { model.draft.appendFiles(Array.from(event.currentTarget.files ?? [])); event.currentTarget.value = '' }} />
-    <LiveVoiceComposerAttachment sessionId={model.draft.sessionId} visible={model.draft.visible}><PrototypeInterruptions sessionId={model.draft.sessionId} visible={model.draft.visible} onStop={model.draft.stop}><ComposerTemplate values={{...model.values,plusAdds:[]}} slots={{ ...slots, Blocks: () => model.preview,
+    {callPicker.popup}
+    <LiveVoiceComposerAttachment sessionId={model.draft.sessionId} visible={model.draft.visible}><PrototypeInterruptions sessionId={model.draft.sessionId} visible={model.draft.visible} onStop={model.draft.stop}><ComposerTemplate values={{...model.values,...callPicker.trigger,plusAdds:[]}} slots={{ ...slots, Blocks: () => model.preview,
       AttachmentStrip: model.attachmentLayout !== 'collapsed' && model.caps.on
         ? (
           <ComposerClusteredStrip

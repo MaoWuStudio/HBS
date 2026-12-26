@@ -972,6 +972,9 @@ pub struct TurnEndedRequest {
     /// Whether to restore the pre-turn foreground window if still owned by the last target.
     #[serde(default)]
     pub restore_foreground: Option<bool>,
+    /// Keep just the active window recording while releasing this turn's input.
+    #[serde(default)]
+    pub keep_recording: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -667,7 +667,7 @@ describe('PrototypeArtifactActivity & PrototypeViewImageActivity', () => {
     await waitForCondition(() => container.querySelectorAll('.hbs-view-image-tile__img').length === 3)
   })
 
-  it.each(['direct', 'checkpoint', 'access_tool_catalog', 'run_code', 'run_tool_script', 'window', 'camera'])('folds %s recording receipts inside the activity stream with concise media copy until expanded and previewed', async mode => {
+  it.each(['direct', 'checkpoint', 'access_tool_catalog', 'object_catalog', 'run_code', 'run_tool_script', 'window', 'camera'])('folds %s recording receipts inside the activity stream with concise media copy until expanded and previewed', async mode => {
     const desktop = mode === 'window' || mode === 'camera'
     const attachmentId = 'recording-' + 'a'.repeat(32) + (mode === 'window' ? '-mp4' : '')
     const sha256 = 'sha256:' + 'b'.repeat(64)
@@ -679,8 +679,8 @@ describe('PrototypeArtifactActivity & PrototypeViewImageActivity', () => {
     const data = { ...args, source: mode, status: 'completed', attachmentId, attachmentUri: 'hongbaoshu://attachment/' + attachmentId, name: attachmentId + '.webm',
       sha256, durationMs: 5400, width: 1280, height: 720, hasAudio: true, audioCapture: 'captured' }
     const call: ToolCall = { id: 'clip', name: desktop ? 'inspect_visual' : 'browser', status: 'completed', arguments: args, result: JSON.stringify({ ok: true, status: 'completed', data }) }
-    const calls: ToolCall[] = mode === 'direct' || mode === 'checkpoint' || desktop ? [call] : mode === 'access_tool_catalog'
-      ? [{ ...call, name: mode, arguments: { name: 'browser', arguments_json: JSON.stringify(args) } }]
+    const calls: ToolCall[] = mode === 'direct' || mode === 'checkpoint' || desktop ? [call] : mode === 'access_tool_catalog' || mode === 'object_catalog'
+      ? [{ ...call, name: 'access_tool_catalog', arguments: { name: 'browser', ...(mode === 'object_catalog' ? { arguments: args } : { arguments_json: JSON.stringify(args) }) } }]
       : [{ id: 'prog', name: mode, status: 'completed', arguments: { code: 'return 1' } }, { ...call, parentCallId: 'prog' }]
     await act(async () => root.render(<I18nProvider><PrototypeUiProvider><PrototypeActivityRun sessionId="sess-media"
       items={[{ type: 'tool-group', key: 'recording', toolCalls: calls }]} /></PrototypeUiProvider></I18nProvider>))

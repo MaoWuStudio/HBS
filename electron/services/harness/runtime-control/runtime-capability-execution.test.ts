@@ -93,6 +93,8 @@ import * as desktopApproval from '../../computer-use/computer-use-action-approva
 import * as settingsApprovalHost from '../../config/settings-approval-host'
 import * as desktopPlugin from '../../computer-use/computer-use-plugin'
 import * as desktop from '../../computer-use/computer-use-service'
+import { diagnosticKey, projectDiagnostic } from '../runtime-events/diagnostic-events'
+import * as diagnosticJournal from '../runtime-events/diagnostic-journal'
 import { ComputerUseSidecarClient } from '../../computer-use/sidecar-client'
 import { issueMainWorkspaceToolExecutionContext } from '../../sandbox/execution-context/tool-execution-context'
 import { issueHbsBaselineToolExecutionGrant } from '../../tools/permissions/baseline-tool-execution-grant'
@@ -830,7 +832,7 @@ describe('Main-owned MCP runtime capability execution', () => {
 describe('Host browser and desktop tool interruption recovery', () => {
   const SESSION_ID = 'session-browser-exec'
 
-  function createAuthorizedCall(args: Record<string, unknown>, callId: string, tool: 'browser' | 'act' = 'browser') {
+  function createAuthorizedCall(args: Record<string, unknown>, callId: string, tool: 'browser' | 'act' | 'window_manage' = 'browser') {
     const capability = createBuiltinCapability(tool)
     const state = createTurnPermission({
       sessionId: SESSION_ID,
@@ -839,7 +841,9 @@ describe('Host browser and desktop tool interruption recovery', () => {
       profileId: ':workspace',
       approvalReviewer: 'user',
     })
-    const providerToolCallIdentity = JSON.stringify(['msg-1', callId])
+    const providerToolCallIdentity = tool === 'window_manage'
+      ? 'hbs-harness-tool-invocation:v1:' + JSON.stringify([SESSION_ID, state.turnId, 1, callId, capability.id])
+      : JSON.stringify(['msg-1', callId])
     const baselineGrant = issueHbsBaselineToolExecutionGrant({
       permissionState: state,
       providerToolCallIdentity,
@@ -886,6 +890,45 @@ describe('Host browser and desktop tool interruption recovery', () => {
       const result = await executeCapability(invalid.request, invalid.options)
       expect(result.output).toMatchObject({ data: { reasonCode: 'ERR_INVALID_ARGS' } })
       expect(send).not.toHaveBeenCalled()
+    } finally {
+      await service.shutdown()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it.each(['completed', 'failed'] as const)('separates window list admission and sidecar latency without logging window data (%s)', async status => {
+    const client = new ComputerUseSidecarClient()
+    const service = new desktop.ComputerUseService({ sidecarClient: client })
+    const events = vi.spyOn(diagnosticJournal, 'recordDiagnostic')
+    const approval = status === 'completed' ? 87_000 : 250
+    const response = status === 'completed' ? 250 : 87_000
+    let now = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    vi.spyOn(desktop, 'getComputerUseService').mockReturnValue(service)
+    vi.spyOn(desktopPlugin, 'isComputerUsePlatformSupported').mockReturnValue(true)
+    vi.spyOn(desktopPlugin, 'ensureComputerUsePlugin').mockImplementation(async () => { now += 5; return true })
+    vi.spyOn(service, 'ensurePersistentElevationSynced').mockImplementation(async () => { now += 13 })
+    vi.spyOn(desktopApproval, 'approveComputerUseAction').mockImplementation(async () => { now += approval })
+    const send = vi.spyOn(client, 'callTool').mockImplementation(async (_name, args, options) => {
+      expect(args).not.toHaveProperty('listTiming')
+      now += 20
+      options?.onRequestDispatched?.()
+      now += response
+      if (status === 'failed') throw new Error('sidecar_closed')
+      return { content: [{ type: 'text', text: '{"status":"ok","windows":[]}' }], isError: false }
+    })
+    try {
+      const { request, options } = createAuthorizedCall({ op: 'list', query: 'private-title' }, 'private-id', 'window_manage')
+      const result = await executeCapability(request, options)
+      expect(result.status).toBe(status)
+      expect(send).toHaveBeenCalledOnce()
+      const records = events.mock.calls.filter(([event]) => event.kind === 'desktop_timing')
+      expect(records).toHaveLength(1)
+      expect(JSON.stringify(records)).not.toContain('private-')
+      expect(projectDiagnostic({ ...records[0]![0], time: Date.now() })).toMatchObject({
+        kind: 'desktop_timing', tool: 'window_manage', call: diagnosticKey('private-id'), durationMs: 87_288, desktop_plugin_ms: 5,
+        desktop_elevation_ms: 13, desktop_approval_ms: approval, sidecar_dispatch_ms: 20, sidecar_response_ms: response,
+      })
     } finally {
       await service.shutdown()
       vi.restoreAllMocks()

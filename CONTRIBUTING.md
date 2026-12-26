@@ -25,10 +25,10 @@
 
 | 改动内容 | 定向命令 |
 | --- | --- |
-| 仅 `.md` 文档 | `npm run check:repo-docs`、`git diff --check`（不跑代码测试或构建） |
+| 仅 `.md` 文档 | `npm run check:repo-docs`、`git diff --check`。改 SDK 包的 README 或更新记录时按下表验证安装包。 |
 | 业务源码（`src/`、`electron/`、`shared/`、`scripts/`） | `npm run test:app -- <关联测试文件>`、`npm run lint:files -- <改动文件>`、`npm run typecheck:app` |
 | `packages/harness-core/` 源码 | `npm run test:harness-core -- <过滤>`、`npm run lint:harness-core`、`npm run typecheck:harness-core` |
-| [AI 协议包](packages/ai/README.md) 源码 | `npm run test:ai`、`npm run lint:ai`、`npm run typecheck:ai` |
+| [AI 协议包](packages/ai/README.zh-CN.md) 源码 | `npm run test:ai`、`npm run lint:ai`、`npm run typecheck:ai` |
 
 ### 2. 跨边界专检（仅触及对应目录或契约时加跑）
 
@@ -36,9 +36,9 @@
 | --- | --- |
 | 目录增删、测试套件重排或跨层依赖方向 | `npm run check:structure`、`npm run check:test-discovery` |
 | `shared/` 进程中立性或手机端同步契约（含 [AI 纯协议入口](packages/ai/src/protocol.ts) 及其依赖） | `npm run typecheck:shared`、`npm run lint:shared`、`npm run check:mobile-sync` |
-| `packages/ai/` 导出、清单或构建 | `npm run smoke:ai-package`，验证本地打包、离线安装、类型声明和独立调用 |
+| `packages/ai/` 导出、清单、构建、README 或更新记录 | `npm run smoke:ai-package`，验证本地打包、离线安装、类型声明和双语快速开始 |
 | `packages/frontend-api/` 源码或公开导出 | `npm run typecheck:frontend-api`、`npm run lint:frontend-api`（改公开导出或包清单加跑 `npm run smoke:frontend-api-package`；改最小前端边界加跑 `npm run check:frontend:minimal`） |
-| `packages/harness-core/` 公开导出、包清单或 `examples/agent/` | `npm run smoke:harness-core-package` 先验证 Core 独立安装，再离线安装 AI 包，检查[组合示例](packages/ai/README.md#工具和会话)的类型和运行结果 |
+| `packages/harness-core/` 公开导出、包清单、README、更新记录或 `examples/agent/` | `npm run smoke:harness-core-package` 先验证 Core 独立安装、双语快速开始及工具调度，再离线安装 AI 包，检查[组合示例](packages/ai/README.zh-CN.md#工具和会话)的类型和运行结果 |
 | `native/` 原生代码（`runtime-command-broker`、`computer-use-sidecar`、`bergamot-sidecar`、`linux-command-sandbox`、`linux-desktop`） | Rust crate 跑 `npm run check:native:fmt`、`npm run test:native`（改 broker 接线加跑 `npm run smoke:runtime-command-broker`）；改翻译 sidecar 或模型跑 `npm run build:bergamot-sidecar`、`npm run prepare:bergamot`；Linux 沙箱守卫与桌面助手在 Linux 环境分别通过 `ensure-native-runtime.cjs`、`linux-command-sandbox.test.ts`、`linux-desktop*.test.ts` 与 `bash scripts/smoke/smoke-linux-wayland.sh` 验证 |
 | 内置手册的参考页 | 修改[生成源](scripts/manual/generate-reference.ts)或上游定义后用 `npm run manual:generate` 同步中英文，再用 `npm run manual:check` 检查。手写章节直接改对应的 Markdown。 |
 | 随包插件与写作技能 | `npm run check:writing-skills` 核对写作技能源。`npm run typecheck:workbench-plugins` 覆盖 Browser、Terminal、Diff。浏览器控制另有 `npm run typecheck:browser-plugin`。变更控制插件的随包内容后按需运行 `npm run build:browser-plugin` 或 `npm run build:computer-use-plugin`，`npm run test:app` 会先执行 `npm run check:control-plugins`。 |
@@ -47,7 +47,7 @@
 ### 3. 收口总检与 CI 专用（日常单次修改不运行）
 
 - **聚合全检与构建预检**：`npm run verify:fast`（各工程类型检查、全仓 lint、仓库与手册检查）、`npm run test`（全量测试）、`npm run verify`（端到端总检）及 `npm run preflight` 仅用于大型重构收口、合并主干前或用户明确要求时。**注意 `preflight` 与 `verify` 会执行 `clean:dist` 删空 `dist`/`dist-electron`**，本机运行着 `npm run dev` 时勿执行。
-- **容器与宿主红线**：`npm run verify:portable-core` 配合的 `npm ci --ignore-scripts` 仅限 Linux 无原生环境 CI 容器，**严禁在 Windows 本机运行 `npm ci --ignore-scripts`**（会跳过安装补丁与 Electron SQLite 构建）；真实 Windows Sandbox 矩阵会持久修改宿主账户/ACL/Firewall，前提与运行命令见 [Native Command Broker 说明](native/runtime-command-broker/README.md)。
+- **容器与宿主限制**。运行桌面端时请用完整的 `npm ci`。在 Windows 桌面开发目录中执行 `npm ci --ignore-scripts` 会清除已有依赖并跳过安装补丁和 Electron SQLite 构建。无原生环境的 Linux CI 容器可配合 `npm run verify:portable-core` 使用。仅需要 SDK 时可在独立的干净目录按[SDK 验证与本地打包](#sdk-验证与本地打包)安装。真实 Windows Sandbox 矩阵会持久修改宿主账户、ACL 和防火墙，前提与运行命令见 [Native Command Broker 说明](native/runtime-command-broker/README.md)。
 
 ### 应用测试与临时产物
 
@@ -95,11 +95,28 @@
 - **构建元数据展示**：构建期通过 [scripts/build/build-metadata.mts](scripts/build/build-metadata.mts) 自动注入构建日期与 Git 短哈希（可用 `HBS_BUILD_DATE`、`HBS_BUILD_COMMIT` 覆盖），在「设置 → 关于与更新 → 版本」与主进程启动日志头展示为 `vX.Y.Z (YYYY-MM-DD · <commit>)`。
 - **子包与原生组件独立 SemVer**。[AI](packages/ai/package.json)、[Frontend API](packages/frontend-api/package.json)、[Harness Core](packages/harness-core/package.json)、随包工作面插件及 `native/` Rust crate 与桌面主程序版本解耦（根清单以 `"*"` 引用内部 workspace 包），仅在自身公开契约或产物演进时独立升版，不执行全仓同号同步。
 
-[.github/workflows/verify.yml](.github/workflows/verify.yml) 对私有仓库和公开仓库采用相同的验证规则。草稿 PR 转为可审阅时开始检查，同一 PR 有新提交时自动取消旧验证。
+### SDK 验证与本地打包
+
+[HBS SDK](README.md#hbs-sdk) 与桌面端共用本仓库。Fork 后可从根目录运行以下命令，无需启动桌面端或配置模型密钥。仅在全新检出且只使用 SDK 时用 `npm ci --ignore-scripts --no-audit --workspace @hongbaoshu/ai --workspace @hongbaoshu/harness-core` 安装开发依赖。已有完整开发环境可直接运行。
+
+| 命令 | 产物 |
+| --- | --- |
+| `npm run verify:sdk` | 检查两个包的类型、代码规范和单测，打包并从同一对归档离线安装，验证后清理临时目录。Core 的检查由其 `prepack` 触发。 |
+| `npm run pack:sdk` | 执行相同检查，成功后在 `.tmp/test-artifacts/sdk-*/` 留下两个已验证的 `.tgz`，打印绝对路径。 |
+
+在其他项目中用 `npm install` 加一个或两个归档的路径安装。归档包含 ESM 和类型声明。用 [AI](packages/ai/README.zh-CN.md#快速开始) 或 [Core](packages/harness-core/README.zh-CN.md#快速开始) 快速开始验证安装。中英文 README 的第一个 TypeScript 代码块应相同，消费者检查会从已安装的文档中提取、比对、运行并核对输出。
+
+正式版可在消费项目中用 `npm install @hongbaoshu/ai @hongbaoshu/harness-core` 安装，也可以只选其中一个。根项目和 `@hongbaoshu/frontend-api` 保留 `private: true`。
+
+以上验证与打包命令不会发布到 npm。发版时，从本仓库的目标提交核对版本、署名、许可证、`repository.directory` 和对应的 [AI 更新记录](packages/ai/CHANGELOG.md)、[Core 更新记录](packages/harness-core/CHANGELOG.md)。确认 npm 组织权限后，发布 `npm run pack:sdk` 验证过的归档。预览版用 `next`，正式版用 `latest`。桌面安装包工作流不会发布 SDK。
+
+### CI 触发条件
+
+[.github/workflows/verify.yml](.github/workflows/verify.yml) 在本仓库执行验证。草稿 PR 转为可审阅时开始检查，同一 PR 有新提交时自动取消旧验证。
 
 | 触发方式 | 验证范围 |
 | --- | --- |
-| 推送到 `main` 或非草稿 PR，仅改动已识别的文档和社区模板 | Linux 运行仓库文档与手册检查。运行时 Prompt 和技能文件按代码处理。 |
+| 推送到 `main` 或非草稿 PR，仅改动已识别的文档和社区模板 | Linux 运行仓库文档与手册检查。涉及两个 SDK 包的 README 或更新记录时，追加独立安装与示例检查。运行时 Prompt 和技能文件按代码处理。 |
 | 推送到 `main`，包含代码或无法取得推送前的提交 | 运行完整 Windows 验证，覆盖应用测试、静态检查、工作区包、原生组件和构建预检。一次推送按推送前后的整体差异判断。 |
 | 非草稿 PR 包含代码 | Linux 运行静态检查、平台测试、AI 协议包与 Harness Core 单测和三个工作区包的独立消费者验证。Windows 运行应用测试，按改动范围追加 Native 检查。 |
 | 从 Actions → verify → Run workflow 手动选择分支 | 始终运行完整 Windows 验证。 |
@@ -152,8 +169,8 @@ Windows 安装目录的 `鸿宝书.exe` 是固定启动器。`current.json` 指�
 **使用 GitHub Actions 发布**
 
 - 将 [release.yml](.github/workflows/release.yml) 合入默认分支。把上述 PEM 全文保存为 Actions Secret `HBS_UPDATE_PRIVATE_KEY`。按 [Windows 文档组件说明](plugins/office/collabora/README.md) 核对来源与可分发性。快照仅供测试。将可分发的 Collabora Office 组件包放在源码仓库的预发布版，使用 `office-runtime-<组件版本>` 标签并设置仓库变量 `HBS_OFFICE_RUNTIME_TAG` 指向它。组件发布不可标为 Latest。开启预发布更新的稳定版客户端会跳过非版本标签。
-- 公开源码仓库可以直接承载 `public` 和 `dual` 更新，留空 `HBS_RELEASE_GITHUB_REPO` 即可。使用独立公开仓库时，设置同名变量和仅对分发仓库具有发布权限的 Secret `HBS_RELEASE_TOKEN`。客户端不需要令牌。
-- 推送匹配版本的标签仅生成内部产物。手动选中该标签和表中构建选项可试构建，额外勾选 `publish_to_github` 才会发布。 正式发布会构建 Windows 和 Linux x64，并在同一个 Release 中提供 Windows 安装包及更新文件、Linux AppImage、DEB 和 `SHA256SUMS`。Linux 桌面控制会通过独立的 X11 与 Wayland 测试，Linux 更新仍需手动安装。切换到 Windows 证书时使用 `dual`，继续签署更新清单。现有 Authenticode 构建使用 `WIN_CSC_LINK`、`WIN_CSC_KEY_PASSWORD`，并核对主程序、自有原生组件和安装包的签名。托管签名服务需接入构建流程。
+- 本仓库通过 GitHub Releases 分发 `public` 和 `dual` 更新。`HBS_RELEASE_GITHUB_REPO` 默认指向当前仓库，客户端无需令牌。
+- 推送匹配版本的标签只生成工作流构建产物。手动选中该标签和表中构建选项可试构建，额外勾选 `publish_to_github` 才会发布。正式发布会构建 Windows 和 Linux x64，并在同一个 Release 中提供 Windows 安装包及更新文件、Linux AppImage、DEB 和 `SHA256SUMS`。Linux 桌面控制会通过独立的 X11 与 Wayland 测试，Linux 更新仍需手动安装。切换到 Windows 证书时使用 `dual`，继续签署更新清单。现有 Authenticode 构建使用 `WIN_CSC_LINK`、`WIN_CSC_KEY_PASSWORD`，并核对主程序、自有原生组件和安装包的签名。托管签名服务需接入构建流程。
 - 两端构建通过后，发布任务从同一次运行下载附件并逐项核对 SHA-256。Windows 四个附件和 Linux 三个附件都匹配才会发布。
 
 ## 项目治理与许可

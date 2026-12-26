@@ -53,7 +53,8 @@ function projectMessages(input: unknown) {
         const call = object(entry), fn = object(call.function)
         if (typeof call.id !== 'string' || !call.id || typeof fn.name !== 'string' || !fn.name) throw new Error('ollama_invalid_tool_call')
         names.set(call.id, fn.name)
-        const args = typeof fn.arguments === 'string' ? parse(fn.arguments) : object(fn.arguments)
+        // Only blank strings in a historical call mean no arguments. Keep malformed data invalid.
+        const args = typeof fn.arguments === 'string' ? parse(fn.arguments.trim() || '{}') : object(fn.arguments)
         return { id: call.id, function: { name: fn.name, index, arguments: args } }
       })
     }

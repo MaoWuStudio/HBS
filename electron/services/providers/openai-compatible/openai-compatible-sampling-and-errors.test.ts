@@ -736,6 +736,15 @@ describe('OpenAI-compatible vendor errors, finish reasons, and stream lifecycle'
     })
   })
 
+  it('recognizes Token Plan credit exhaustion separately from the workspace throughput error', () => {
+    const baseUrl = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
+    const error = OpenAI.APIError.generate(429, { error: { code: 'insufficient_quota',
+      message: 'You exceeded your current quota, please check your plan and billing details.' } }, undefined, new Headers())
+    const event = transportError(error, createTestProviderConfig({ provider: 'qwen', baseUrl }))
+    expect(event).toMatchObject({ type: 'error', retryable: false })
+    expect(readProviderRequestFailure(event)).toMatchObject({ kind: 'billing', sharedQuotaExhausted: true })
+  })
+
   it.each([
     ['qwen', 'insufficient_quota', 'rate_limit'],
     ['openai', 'insufficient_quota', 'billing'],

@@ -14,7 +14,7 @@ import { resolveDirectModelProtocol } from './direct-model-protocol'
 import { ExternalAgentDispatch } from './provider-manager-external-dispatch'
 import { governModelExecution } from '../providers/capabilities/model-execution-policy'
 import { createProviderImagePreparation } from './provider-manager-image-preparation'
-import { resolveProviderRuntimeConfigIdentity } from './provider-manager-config-identity'
+import { resolveProviderRuntimeConfigIdentity } from '../providers/auth/provider-config-identity'
 import { bindDirectCredentialScope, createCredentialRoutedHarnessLease, type ProviderCredentialRouting } from './provider-manager-credential-routing'
 import type {
   AIProvider,
@@ -37,7 +37,7 @@ import {
   createProviderManagerBoundaryErrorStream,
   routedChatBoundaryError,
 } from './provider-manager-route-boundary'
-import { OpenAICompatibleProvider } from './openai-compatible-core'
+import { OpenAICompatibleProvider } from '../providers/openai-compatible/openai-compatible-core'
 import { OpenAIResponsesProvider } from '../providers/openai-responses/provider'
 import {
   allowedProtocolAdapterBaseProtocols,
@@ -75,7 +75,7 @@ import { readClaudeCodeRuntimeConfig } from '@shared/providers/externalAgentRunt
 import {
   isIssuedApprovalReviewerProviderTransportPolicy,
   type ApprovalReviewerProviderTransportPolicy,
-} from './approval-reviewer-provider-transport-policy'
+} from '../providers/protocol/approval-reviewer-provider-transport-policy'
 import {
   directApiProviderCacheKey,
   snapshotDirectApiProviderConfig,

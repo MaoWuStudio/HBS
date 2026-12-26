@@ -7,8 +7,8 @@ import { createAnthropicHarnessModel } from '../../providers/anthropic/anthropic
 import { createResponsesHarnessModel } from '../../providers/openai-responses/harness-model'
 import type { OpenAIResponsesStreamEvent } from '../../providers/openai-responses'
 import { createOpenAICompatibleHarnessModel, type OpenAICompatibleHarnessModelClient } from '../../providers/openai-compatible/openai-compatible-harness-model'
-import { createHbsHarnessToolResolver } from '../../harness/chat/hbs-harness-tool-resolver'
-import { createHbsHarnessProgrammaticTools } from '../../harness/chat/hbs-harness-programmatic-tools'
+import { createHbsHarnessToolResolver } from '../../harness/tool-bindings/tool-resolver'
+import { createHbsHarnessProgrammaticTools } from '../../harness/tool-bindings/programmatic-tools'
 import { DESKTOP_BUILTIN_TOOL_MODEL_DEFINITIONS } from '@shared/tools/desktopBuiltinToolModelDefinitions'
 
 const code = `const record = await tools.hbs.lookup({ value: 'first' });

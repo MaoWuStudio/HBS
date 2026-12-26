@@ -66,15 +66,6 @@
   text-overflow: ellipsis;
 }
 
-.hbs-profile-unverified {
-  flex: none;
-  font-size: 11px;
-  color: var(--warning-text);
-  background: var(--warning-soft);
-  border-radius: 5px;
-  padding: 2px 6px;
-}
-
 .hbs-profile-edit svg {
   flex: none;
   color: var(--text-tertiary);

@@ -32,7 +32,7 @@ import {
   type InstructionPredictionSummarizeRequest,
   type InstructionPredictionSummarizeResult,
 } from '@shared/agents/instructionPrediction'
-import { resolveApiProviderConfig } from '../chat/providers/api-provider-config'
+import { resolveApiProviderConfig } from '../routing/api-provider-config'
 import { ProviderManager } from '../ai/provider-manager'
 import {
   loadConfig,
@@ -41,7 +41,7 @@ import {
   saveInstructionPredictionSettings,
   type AppConfig,
 } from '../config/config-store'
-import { captureWorkspaceAgentsSnapshot } from '../harness/chat/workspace-agents-context'
+import { captureWorkspaceAgentsSnapshot } from '../harness/context/workspace-agents-context'
 import { getRecentPredictionMessages, getSessionById, getSessionMetadata, type DbMessage } from '../persistence/database/app-database'
 import { WorkspaceGitReviewService } from '../workspace/git/workspace-git-review-service'
 import { readProjectMemoryEnabled } from '../workspace/project-memory-preferences'
@@ -789,7 +789,7 @@ export async function recordInstructionPredictionSignal(
       const timer = setTimeout(async () => {
         let deferred = false
         try {
-          const { currentChatTurnControlService } = await import('../harness/chat/chat-turn-control-service')
+          const { currentChatTurnControlService } = await import('../harness/sessions/chat-turn-control-service')
           if (scheduledSummaries.get(scope) !== timer || generation !== getMainSessionRuntimeAuthorityGeneration(input.sessionId)) return
           const live = learningContext(input, deps)
           if (live.scope !== scope || live.workspacePath !== current.workspacePath || JSON.stringify(policy) !== JSON.stringify(live.policy)) return

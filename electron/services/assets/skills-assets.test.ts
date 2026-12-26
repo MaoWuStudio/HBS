@@ -60,8 +60,8 @@ import { SettingsApprovalHost } from '../config/settings-approval-host'
 import { ExtensionManager } from '../extensions/extension-manager'
 import { getExtensionManager } from '../extensions/extension-manager-instance'
 import { compileExplicitChatSkill } from '../harness/agents/chat-explicit-skill'
-import { createHbsHarnessSettingsToolResolver } from '../harness/chat/hbs-harness-settings-tools'
-import { createHbsHarnessSkillToolResolver } from '../harness/chat/hbs-harness-skill-tools'
+import { createHbsHarnessSettingsToolResolver } from '../harness/tool-bindings/settings-tools'
+import { createHbsHarnessSkillToolResolver } from '../harness/tool-bindings/skill-tools'
 import { resolveMainHbsWorkspaceBinding } from '../tools/permissions/main-workspace-binding'
 import {
   createHbsTurnPermissionState,

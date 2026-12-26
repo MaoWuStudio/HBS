@@ -1,10 +1,26 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { ProviderPromptCacheSettings } from '../../contracts/providerConfig'
+import type { ProviderRouteEndpoint } from '../providerDefaults'
 import { matchesOfficialAutoResponsesAllowlist, resolveEffectiveChannelProtocolPreference } from '../openaiProtocol'
 import { reasoning, TOGGLE_TIERS, type CompatibleModelPolicy, type CompatibleRoute, type PolicyInput } from './types'
 
 const QWEN_EFFORT_TIERS = ['low', 'mid', 'xhigh'] as const
 const qwenSearch = 'https://help.aliyun.com/zh/model-studio/web-search'
+
+// The same origin serves separate personal subscriptions and team seats.
+// https://help.aliyun.com/zh/model-studio/use-chat-client-or-development-tool/
+export function isBailianTokenPlanEndpoint(value?: ProviderRouteEndpoint): boolean {
+  return typeof value === 'string'
+    && /^https:\/\/token-plan\.cn-beijing\.maas\.aliyuncs\.com\/(?:compatible-mode\/v1|apps\/anthropic)\/*$/u.test(value.trim())
+}
+
+export function bailianTokenPlanQuotaGroup(
+  channel: { baseUrl?: ProviderRouteEndpoint; protocolAdapterId?: string | null; authType?: string },
+  key: { baseUrl?: ProviderRouteEndpoint; quotaGroup?: string },
+) {
+  if (channel.authType === 'oauth' || channel.protocolAdapterId || !key.quotaGroup) return
+  if (isBailianTokenPlanEndpoint(key.baseUrl ?? channel.baseUrl)) return key.quotaGroup
+}
 
 // Bailian Responses silently truncates at about 80% of the advertised total.
 // https://help.aliyun.com/zh/model-studio/qwen-api-via-openai-responses

@@ -14,7 +14,7 @@ import { listenOnFetchLoopback } from '../providers/testing/fetch-loopback-serve
 import { createOpenAICompatibleHarnessModel } from '../providers/openai-compatible/openai-compatible-harness-model'
 import { createAnthropicHarnessModel } from '../providers/anthropic/anthropic-harness-model'
 import { createResponsesHarnessModel } from '../providers/openai-responses/harness-model'
-import { createHbsHarnessWorkspaceRuntimeToolBinding } from '../harness/chat/hbs-harness-workspace-runtime-tools'
+import { createHbsHarnessWorkspaceRuntimeToolBinding } from '../harness/tool-bindings/workspace-runtime-tools'
 import { createHbsTurnPermissionState } from '../tools/permissions/test-support/create-turn-permission-state'
 import { resolveMainHbsWorkspaceBinding } from '../tools/permissions/main-workspace-binding'
 import { getMainSessionRuntimeAuthorityGeneration } from '../persistence/session-runtime-authority-lifecycle'

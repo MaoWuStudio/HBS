@@ -35,7 +35,7 @@ import {
   createRuntimeContinuationDecision,
   type RuntimeContinuationDecision,
   type RuntimeContinuationReason,
-} from '../../harness/chat/runtime-continuation-decision'
+} from '../../harness/sessions/runtime-continuation-decision'
 import {
   buildRuntimeLongTaskAuthorityEvidenceTurnSample,
   type RuntimeLongTaskAuthorityEvidenceTurnSamplerEventInput,

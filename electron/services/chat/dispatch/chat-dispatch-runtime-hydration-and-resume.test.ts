@@ -108,7 +108,7 @@ import {
   acquireChatDispatchRuntimeTaskNotificationContext,
   prepareChatDispatchRuntimeTaskNotification,
 } from './chat-dispatch-runtime-task-notification'
-import { chatUsageContext } from './chat-usage-context'
+import { chatUsageContext } from '../../harness/sessions/chat-usage-context'
 
 describe('chat dispatch runtime hydration and permission prompt projection', () => {
   it('explains retained retired environment settings without advertising their tools', () => {
@@ -646,5 +646,20 @@ describe('background command conversation resumption and runtime task notificati
     filteredLease.commitFirstAnswerSample()
     expect(listRuntimeTaskNotifications(SCOPE)).toEqual([archived])
     expect(listRuntimeTaskNotifications(SCOPE)).not.toContainEqual(active)
+    const own = enqueueRuntimeTaskNotification({ ...SCOPE, priority: 'next', kind: 'background_command_completed', data: { sourceTurnId: 'prior', runtimeAuthorityGeneration: 3 } })
+    const revoked = enqueueRuntimeTaskNotification({ ...SCOPE, priority: 'next', kind: 'background_command_completed', data: { sourceTurnId: 'prior', runtimeAuthorityGeneration: 2 } })
+    const unrelated = enqueueRuntimeTaskNotification({ ...SCOPE, priority: 'next', kind: 'background_command_completed', data: { sourceTurnId: 'other' } })
+    const goal = prepareChatDispatchRuntimeTaskNotification({
+      ...SCOPE, hasCanonicalUserTurn: false, continuation: true, coreRequired: true,
+      goalSources: new Set(['prior', 'archived-turn']), runtimeAuthorityGeneration: 3,
+      isNotificationSourceReachable: item => item.data?.sourceTurnId !== 'archived-turn',
+      selectLegacyWriterForProductMutation: () => 'core_route_unsupported',
+    })
+    if (goal.status !== 'ready') throw new Error('expected goal reservation')
+    acquireChatDispatchRuntimeTaskNotificationContext(goal.coreReservationInput)!.rollback()
+    expect(listRuntimeTaskNotifications(SCOPE)).toContainEqual(own)
+    acquireChatDispatchRuntimeTaskNotificationContext(goal.coreReservationInput)!.commitFirstAnswerSample()
+    expect(listRuntimeTaskNotifications(SCOPE)).toEqual([archived, revoked, unrelated])
+    expect(acquireChatDispatchRuntimeTaskNotificationContext(goal.coreReservationInput)).toBeUndefined()
   })
 })

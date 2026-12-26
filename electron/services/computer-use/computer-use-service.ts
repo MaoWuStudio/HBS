@@ -3,6 +3,8 @@ import { diagnosticKey } from '../harness/runtime-events/diagnostic-events'
 import { recordDiagnostic } from '../harness/runtime-events/diagnostic-journal'
 import { livePerception } from '../voice/live-perception-coordinator'
 import { DesktopRecording, invalidRecording } from './desktop-recording'
+import { desktopTimingKeys } from './desktop-controller-identity'
+import type { startWindowListTiming } from './window-list-timing'
 import { DesktopScroll, validScroll, waitForDesktop, windowKey, type ScrollControl } from './desktop-continuation'
 import { createHash } from 'node:crypto'
 import { registerMainSessionRuntimeAuthorityRevoker } from '../persistence/session-runtime-authority-lifecycle'
@@ -115,6 +117,8 @@ export class ComputerUseServiceError extends Error {
 }
 
 export interface ExecuteComputerUseToolInput {
+  readonly listTiming?: ReturnType<typeof startWindowListTiming>
+  readonly goalSignal?: AbortSignal
   readonly assertCurrent?: () => void
   readonly assertObservation?: () => void
   readonly approvedHostWindowId?: string
@@ -1350,7 +1354,11 @@ export class ComputerUseService {
     this.#executionQueues.set(queueKey, chainedTail)
 
     try {
-      if (existingTail) await existingTail
+      if (existingTail) {
+        input.listTiming?.enter('desktop_queue_ms')
+        await existingTail
+        input.listTiming?.enter('desktop_host_ms')
+      }
       input.signal?.throwIfAborted()
       if (clearGuides) {
         if (generation !== plan.generation) throw new ComputerUseServiceError('ERR_ACTION_SUPERSEDED', '清除指令已过期。', false, false)
@@ -1362,7 +1370,9 @@ export class ComputerUseService {
       }
       if (plan.stopped) throw new ComputerUseServiceError('computer_use_stopped_by_user', '桌面控制已停止。', false, false)
       if (this.#releasing || this.#reserved || (this.#holder && this.#holder.rootSessionId !== queueKey)) {
+        input.listTiming?.enter('desktop_lease_ms')
         await this.#waitForLease(input.identity, input.signal)
+        input.listTiming?.enter('desktop_host_ms')
       }
       if (plan.stopped) throw new ComputerUseServiceError('computer_use_stopped_by_user', '桌面控制已停止。', false, false)
       if (generation !== plan.generation) {
@@ -1432,7 +1442,9 @@ export class ComputerUseService {
     input.signal?.throwIfAborted()
 
     if (this.#status === 'paused') {
+      input.listTiming?.enter('desktop_pause_ms')
       await this.#waitWhilePaused(input.waitForUser, input.signal)
+      input.listTiming?.enter('desktop_host_ms')
     }
     input.signal?.throwIfAborted()
     const resumed = this.#resumedTargets.get(input.identity.rootSessionId)
@@ -1483,6 +1495,12 @@ export class ComputerUseService {
       }
     }
 
+    // Never let a later user turn, child, or unrelated controller inherit a capture.
+    if (this.#recording.goal && !this.#recording.belongsTo(input.identity.sessionId, input.goalSignal)) {
+      await this.#endRetainedRecording()
+      input.signal?.throwIfAborted()
+      input.assertCurrent?.()
+    }
     const isNewSessionLease = !this.#holder || this.#holder.rootSessionId !== input.identity.rootSessionId
     if (this.#holder?.sessionId !== input.identity.sessionId || this.#holder.turnId !== input.identity.turnId ||
         this.#holder.executionId !== input.identity.executionId) {
@@ -1533,7 +1551,9 @@ export class ComputerUseService {
     let releaseProtectedInput: (() => void) | undefined
     let sidecarRequestDispatched = false
     if (!this.#hasInjectedClients && this.#persistentProbePromise === null && this.isElevationSupported()) {
+      input.listTiming?.enter('desktop_elevation_ms')
       await this.ensurePersistentElevationSynced()
+      input.listTiming?.enter('desktop_host_ms')
     }
     const useElevatedClient = Boolean(
       this.isElevationGranted(input.identity.rootSessionId) || input.useTransientElevation === true,
@@ -1547,7 +1567,9 @@ export class ComputerUseService {
     try {
       this.#setWindowHandoff(Boolean(handoffId))
       if (readWaitMs > 0 && !condition) {
+        input.listTiming?.enter('desktop_wait_ms')
         await delay(readWaitMs, undefined, { signal: callAbort.signal })
+        input.listTiming?.enter('desktop_host_ms')
         callAbort.signal.throwIfAborted()
         if (this.#holder !== input.identity) {
           throw new ComputerUseServiceError('computer_use_stopped_by_user', 'Desktop control ended before the read.', false, false)
@@ -1580,6 +1602,14 @@ export class ComputerUseService {
       const dispatch = async (name: ComputerUseToolName, args: Record<string, unknown>, step?: AbortSignal) => {
         const signal = step ? AbortSignal.any([callAbort.signal, step]) : callAbort.signal
         signal.throwIfAborted()
+        // A recording owns its native client across tool calls (including timer finalization).
+        // Only that recording's terminal operations can outlive the starting call identity.
+        const recordingBoundary = name === 'inspect_visual' && (args.action === 'record_stop' || args.action === 'record_checkpoint')
+        const ownsCapture = () => this.#recording.belongsTo(input.identity.sessionId, input.goalSignal)
+          || this.#status === 'running' && this.#holder?.rootSessionId === input.identity.rootSessionId
+          && this.#holder.sessionId === input.identity.sessionId && this.#holder.turnId === input.identity.turnId
+          && this.#holder.executionId === input.identity.executionId && this.#holder.actor === input.identity.actor
+        if (recordingBoundary && !ownsCapture()) throw new ComputerUseServiceError('USER_INTERRUPTED', '控制权已移交。', false, false)
         const marks = this.#annotationOwner
         if (marks && (marks.root !== input.identity.rootSessionId || marks.session !== input.identity.sessionId
           || (marks.client !== activeClient && name === 'act' && args.action === 'annotate'))) {
@@ -1598,7 +1628,10 @@ export class ComputerUseService {
         const send = () => activeClient.callTool(name, args, {
           showTargetBorder: settings.showTargetBorder,
           signal,
-          onRequestDispatched: () => { sidecarRequestDispatched = true },
+          onRequestDispatched: () => {
+            sidecarRequestDispatched = true
+            input.listTiming?.enter('sidecar_response_ms')
+          },
           onInputWait: name === 'act' && process.platform === 'win32' ? waiting => {
             if (callAbort.signal.aborted || this.#holder !== input.identity || args.control_epoch !== this.#controlEpoch) return
             this.#waitingForInput = waiting
@@ -1615,10 +1648,14 @@ export class ComputerUseService {
         }
         callAbort.signal.throwIfAborted()
         const sentAt = performance.now()
+        input.listTiming?.enter('sidecar_dispatch_ms')
         const raw = warmed && !warmed.isError && warm === this.#warmLease
           ? warmed : await (selectingSource && input.waitForUser ? input.waitForUser(send) : send())
+        input.listTiming?.enter('desktop_host_ms')
         signal.throwIfAborted()
-        if (this.#holder !== input.identity) throw new ComputerUseServiceError('USER_INTERRUPTED', '控制权已移交。', false, false)
+        if (recordingBoundary ? !ownsCapture() : this.#holder !== input.identity) {
+          throw new ComputerUseServiceError('USER_INTERRUPTED', '控制权已移交。', false, false)
+        }
         if (condition || scrolling) {
           const frame = raw.content.find(block => block.type === 'image')
           imageKey = frame?.type === 'image' ? createHash('sha256').update(frame.data).digest('hex') : undefined
@@ -1653,9 +1690,7 @@ export class ComputerUseService {
             timing.capture_readback_ms,
             timing.resize_encode_ms,
           ].reduce<number>((sum, value) => sum + (typeof value === 'number' && Number.isFinite(value) ? value : 0), 0)
-          const { sessionId, turnId, callId } = input.identity
-          recordDiagnostic({ kind: 'desktop_timing', session: diagnosticKey(sessionId),
-            turn: diagnosticKey(sessionId, turnId), call: diagnosticKey(callId),
+          recordDiagnostic({ kind: 'desktop_timing', tool: 'act', ...desktopTimingKeys(input.identity),
             guide_present_ms: timing.guide_present_ms, declared_wait_ms: timing.declared_wait_ms, pointer_anim_ms: timing.pointer_anim_ms,
             input_dwell_ms: timing.input_dwell_ms, post_settle_ms: timing.post_settle_ms,
             capture_readback_ms: timing.capture_readback_ms, resize_encode_ms: timing.resize_encode_ms,
@@ -1683,6 +1718,7 @@ export class ComputerUseService {
           const image = result.content.find((block): block is SidecarImageContentBlock => block.type === 'image')
           if (image) this.#preview = { id: globalThis.crypto.randomUUID(), data: image.data, windowId: this.#targetWindowId }
         }
+        if (condition) input.listTiming?.enter('desktop_wait_ms')
         return output
       }
       if (requestedWindowId.startsWith('monitor:') && input.toolName !== 'window_manage') {
@@ -1710,7 +1746,9 @@ export class ComputerUseService {
         if (input.toolName === 'act' && process.platform === 'win32') preparedArgs._foreground_only = true
       }
       if (typeof condition === 'string' && (input.toolName === 'observe' || input.toolName === 'window_manage')) {
-        return await waitForDesktop(input.toolName, preparedArgs, condition, readWaitMs, dispatch, callAbort.signal, () => imageKey)
+        const result = await waitForDesktop(input.toolName, preparedArgs, condition, readWaitMs, dispatch, callAbort.signal, () => imageKey)
+        input.listTiming?.enter('desktop_host_ms')
+        return result
       }
       if (scrolling) {
         const job = this.#scroll = new DesktopScroll(preparedArgs)
@@ -1734,7 +1772,9 @@ export class ComputerUseService {
           if (this.#scroll === job) this.#scroll = undefined
         }
       }
-      let processed = recording ? await this.#recording.execute(input, preparedArgs, callAbort.signal, dispatch)
+      let processed = recording ? await this.#recording.execute(input, preparedArgs, callAbort.signal, dispatch,
+          activeClient === this.#client && input.identity.actor === 'main-agent'
+            ? () => { void activeClient.notifyTurnEnded('stop', false) } : undefined)
         : await dispatch(input.toolName, preparedArgs)
       if (input.toolName === 'act' && activeClient === this.#client && processed.errorCode === 'ERR_UIPI_ELEVATION_REQUIRED'
         && processed.data.delivery === 'not_delivered' && (processed.data.completed_steps ?? 0) === 0 && processed.data.retry !== 'unsafe') {
@@ -1887,8 +1927,16 @@ export class ComputerUseService {
     }
   }
 
+  async #endRetainedRecording(sessionId?: string | null) {
+    if (!this.#recording.goal || sessionId && !this.#recording.belongsTo(sessionId, this.#recording.goal)) return
+    const stopped = this.#client.notifyTurnEnded('stop', false)
+    await this.#recording.cancel(sessionId ?? undefined)
+    await stopped
+  }
+
   async pause(sessionId?: string | null): Promise<ComputerUseControlResult> {
     if (this.#status !== 'running' || !this.#holder) {
+      await this.#endRetainedRecording(sessionId)
       return Object.freeze({
         snapshot: this.getState(),
         requiresContinuationTurn: false,
@@ -2019,6 +2067,7 @@ export class ComputerUseService {
     }
 
     if (this.#status === 'idle' || !this.#holder) {
+      await this.#endRetainedRecording(sessionId)
       const marks = this.#annotationOwner
       if (marks) await this.clearAnnotations(sessionId || marks.root)
       return Object.freeze({
@@ -2128,11 +2177,15 @@ export class ComputerUseService {
       ? this.#foregroundClient : null
     this.#foregroundClient = null
     const elevated = this.#elevatedClient
+    const keep = completed && this.#status === 'running'
+      && this.#recording.belongsTo(endingHolder.sessionId, this.#recording.goal)
     await Promise.all([
-      this.#client.notifyTurnEnded('turn_ended', owner === this.#client),
+      keep ? this.#client.notifyTurnEnded('turn_ended', owner === this.#client, true)
+        : this.#client.notifyTurnEnded('turn_ended', owner === this.#client),
       elevated?.isAlive() && elevated.notifyTurnEnded('turn_ended', owner === elevated),
     ])
-    await this.#recording.cancel(endingHolder.sessionId)
+    if (this.#holder !== endingHolder) return
+    if (!keep) await this.#recording.cancel(endingHolder.sessionId)
     if (this.#holder !== endingHolder) return
     this.#forgetSharedDesktop()
 
@@ -2162,7 +2215,7 @@ export class ComputerUseService {
     this.#forgetGuides()
     this.#recording.camera.revoke()
     this.#lastSyncedOverlayKey = null
-    if (this.#status !== 'idle') {
+    if (this.#status !== 'idle' || this.#recording.goal) {
       await this.stop()
     }
     this.#anchorStore.clearAll()
@@ -2190,7 +2243,7 @@ export class ComputerUseService {
     this.#unsubscribeOverlaySettings = null
     this.#userWaitCounts.clear()
     this.#lastSyncedOverlayKey = null
-    if (this.#status !== 'idle') {
+    if (this.#status !== 'idle' || this.#recording.goal) {
       await this.stop()
     }
     this.#anchorStore.clearAll()

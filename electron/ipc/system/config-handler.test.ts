@@ -77,7 +77,7 @@ const mocks = vi.hoisted(() => ({
   })),
 }))
 
-vi.mock('../../services/harness/chat/draft-prompt-context', () => ({ previewDraftPromptContext: mocks.previewDraft }))
+vi.mock('../../services/harness/prompts/draft-prompt-context', () => ({ previewDraftPromptContext: mocks.previewDraft }))
 
 const electronHarness = await vi.hoisted(async () => {
   const { createElectronMock } = await import('../../test-support/electron-mock')

@@ -1,7 +1,42 @@
 // SPDX-License-Identifier: MPL-2.0
-import { BrowserWindow, Menu, screen, type Display, type NativeImage } from 'electron'
+import { BrowserWindow, Menu, screen, type Display, type NativeImage, type Point } from 'electron'
 
 const OPEN_WORKBENCH = 'hbs-assistant://open'
+const DRAG_THRESHOLD = 4
+
+function installLauncherDrag(launcher: BrowserWindow, size: number, openWorkbench: () => void) {
+  let press: { cursor: Point; x: number; y: number; moved: boolean } | undefined
+  launcher.on('blur', () => { press = undefined })
+  launcher.webContents.on('before-mouse-event', (event, mouse) => {
+    if (mouse.type !== 'mouseDown' && mouse.type !== 'mouseMove' && mouse.type !== 'mouseUp') return
+    if (mouse.button !== 'left') {
+      press = undefined
+      return
+    }
+    // Screen coordinates stay stable as the window moves, regardless of page zoom.
+    const cursor = mouse.globalX !== undefined && mouse.globalY !== undefined
+      ? { x: mouse.globalX, y: mouse.globalY } : screen.getCursorScreenPoint()
+    if (mouse.type === 'mouseDown') {
+      const [x, y] = launcher.getPosition()
+      press = { cursor, x, y, moved: false }
+    }
+    if (!press) return
+    // Consume the whole gesture so Chromium cannot drag or activate the link as well.
+    event.preventDefault()
+    const dx = cursor.x - press.cursor.x
+    const dy = cursor.y - press.cursor.y
+    if (Math.hypot(dx, dy) >= DRAG_THRESHOLD) press.moved = true
+    if (press.moved) {
+      // setPosition can accumulate size rounding errors on fractional-DPI Windows displays.
+      launcher.setBounds({ x: press.x + Math.round(dx), y: press.y + Math.round(dy), width: size, height: size })
+    }
+    if (mouse.type === 'mouseUp') {
+      const { moved } = press
+      press = undefined
+      if (!moved) openWorkbench()
+    }
+  })
+}
 
 /** A desktop launcher has no preload, IPC, workspace state, or model connection. */
 export function createFloatingAssistantController(input: {
@@ -42,6 +77,7 @@ export function createFloatingAssistantController(input: {
       webPreferences: { zoomFactor: scale, contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
     })
     window = launcher
+    installLauncherDrag(launcher, size, input.openWorkbench)
     launcher.webContents.setWindowOpenHandler(({ url }) => { if (url === OPEN_WORKBENCH) input.openWorkbench(); return { action: 'deny' } })
     launcher.webContents.on('will-navigate', (event) => event.preventDefault())
     launcher.webContents.on('context-menu', () => Menu.buildFromTemplate([
@@ -52,7 +88,14 @@ export function createFloatingAssistantController(input: {
     launcher.on('move', () => { const [x, y] = launcher.getPosition(); position = { x, y } })
     launcher.on('closed', () => { if (window === launcher) { window = null; if (!closing) input.disable() } })
     const graphic = icon ? `<img alt="" src="${icon.toDataURL()}" />` : '<span aria-hidden="true">鸿</span>'
-    const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><title>鸿宝书 · 悬浮助手</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}body{box-sizing:border-box;padding:6px;-webkit-app-region:drag}a{width:44px;height:44px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;border:1px solid #EAECF1;border-radius:12px;background:#fff;box-shadow:0 2px 8px #0f17241a;color:#1B1F26;text-decoration:none;font:600 20px 'Segoe UI',sans-serif;-webkit-app-region:no-drag}a:hover{background:#F1F2F6}a:focus-visible{outline:2px solid #007AFF;outline-offset:-3px}img{width:30px;height:30px;pointer-events:none}</style><a href="${OPEN_WORKBENCH}" target="_blank" role="button" aria-label="打开鸿宝书" title="打开鸿宝书 · 拖动边缘移动 · 右键关闭">${graphic}</a></html>`
+    const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"><title>鸿宝书 · 悬浮助手</title><style>
+      html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
+      body{box-sizing:border-box;padding:6px;-webkit-app-region:drag;user-select:none}
+      a{width:44px;height:44px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;border:1px solid #EAECF1;border-radius:12px;background:#fff;box-shadow:0 2px 8px #0f17241a;color:#1B1F26;text-decoration:none;font:600 20px 'Segoe UI',sans-serif;-webkit-app-region:no-drag}
+      a:hover{background:#F1F2F6}
+      a:focus-visible{outline:2px solid #007AFF;outline-offset:-3px}
+      img{width:30px;height:30px;pointer-events:none}
+    </style><a href="${OPEN_WORKBENCH}" target="_blank" draggable="false" role="button" aria-label="打开鸿宝书" title="单击打开鸿宝书 · 按住拖动 · 右键菜单">${graphic}</a></html>`
     void launcher.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch((error) => console.error('[FloatingAssistant] Launcher failed to load:', error))
   }
   return { sync, dispose, refreshScale() { if (window && !window.isDestroyed()) sync(true) } }

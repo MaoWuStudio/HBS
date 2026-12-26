@@ -26,7 +26,7 @@ vi.mock('../testing/provider-vcr-harness', async original => ({
 }))
 
 import { collectModelEvents, createTestHarnessModelRequest, textPart } from '../test-support'
-import { OpenAICompatibleProvider } from '../../ai/openai-compatible-core'
+import { OpenAICompatibleProvider } from '../openai-compatible/openai-compatible-core'
 import { closeDatabase, createSession, getDb } from '../../persistence/database/app-database'
 import { HBS_HARNESS_CORE_SESSION_PROFILE } from '../../persistence/database/hbs-harness-core-session-profile'
 import { HbsHarnessStorage } from '../../persistence/database/hbs-harness-storage'

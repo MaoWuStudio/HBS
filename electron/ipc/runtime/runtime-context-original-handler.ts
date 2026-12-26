@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { ipcMain, type BrowserWindow } from 'electron'
 import { RUNTIME_CONTEXT_ORIGINAL_CHANNEL, type RuntimeContextOriginalRequest } from '@shared/runtime/runtimeContextOriginal'
-import { readRuntimeContextOriginal } from '../../services/harness/chat/runtime-context-original'
+import { readRuntimeContextOriginal } from '../../services/harness/context/runtime-context-original'
 import { assertHostPinnedMainFrame, type HostPinnedAppLocation } from './host-pinned-app-trust'
 
 export function registerRuntimeContextOriginalHandler(windowGetter?: () => BrowserWindow | null, location?: HostPinnedAppLocation) {

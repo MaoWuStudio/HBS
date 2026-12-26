@@ -54,7 +54,7 @@ vi.mock('../tools/runtime-command/runtime-command-broker-client', async (importO
 import { includePluginMcpAssets } from '../assets/plugin-mcp-inventory'
 import { defaultSkillCatalog, isSkillCatalogDeferred } from '../assets/skill-discovery'
 import { compileExplicitChatSkill } from '../harness/agents/chat-explicit-skill'
-import { projectHbsMcpToolDefinition } from '../harness/chat/hbs-harness-mcp-tools'
+import { projectHbsMcpToolDefinition } from '../harness/tool-bindings/mcp-tools'
 import {
   createHostMcpAssetProvenance,
   resolveHostMcpServerAsset,

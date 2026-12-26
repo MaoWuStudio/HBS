@@ -15,14 +15,14 @@ import {
   isContextCompactionReplacementUsable,
   type ContextCompactionMessageRef,
   type ContextCompactionSegment,
-} from '../../harness/chat/context-compaction'
+} from '../../harness/compaction/context-compaction'
 import {
   isExplicitContextCompactionReplacement,
   resolveContextCompactionReplacement,
   type ContextCompactionReferencedMessage,
   type ResolvedContextCompactionReplacement,
-} from '../../harness/chat/context-compaction-replacement-checkpoint'
-import { loadContextCompactionSessionSegments } from '../../harness/chat/context-compaction-session-store'
+} from '../../harness/compaction/context-compaction-replacement-checkpoint'
+import { loadContextCompactionSessionSegments } from '../../harness/compaction/context-compaction-session-store'
 import {
   getMainProviderUserContentProjectionStore,
   type MainProviderUserContentProjectionRecord,

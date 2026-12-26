@@ -406,7 +406,7 @@ describe('WorkbenchFindBar, PrototypeQuickOpen, and PrototypeLinkContextMenu', (
     for (const [query, expected] of [
       ['font size', '/settings?section=appearance#appearance.uiFontSize'],
       ['称呼', '/settings?section=conversation#userProfile.name'],
-      ['绑定邮箱', '/settings?section=profile#account.localProfileEmail'],
+      ['电子邮箱', '/settings?section=profile#account.localProfileEmail'],
       ['hongbaoshu://settings/appearance#appearance.themePreset', '/settings?section=appearance#appearance.themePreset'],
       ['自动保存便笺', '/settings?section=ext%3Anotes#folder'],
     ]) {

@@ -12,18 +12,18 @@ import {
 import type { ToolExecutionPlan, ToolExecutionPlanInput } from '@shared/tools/toolExecutionPlan'
 import type { BrowserWindow } from 'electron'
 import type { ProviderManager } from '../../ai/provider-manager'
-import type { resolveProviderRuntimeConfigIdentity } from '../../ai/provider-manager-config-identity'
+import type { resolveProviderRuntimeConfigIdentity } from '../../providers/auth/provider-config-identity'
 import type { ProviderSessionState } from '../../ai/types'
 import { getComputerUseService } from '../../computer-use/computer-use-service'
 import type { loadConfig } from '../../config/config-store'
-import type { createHarnessCoreProviderTurnSettlementProjectionController } from '../../harness/chat/harness-core-provider-turn-settlement-projection'
-import type { createOrchestratorExecutionMonitor } from '../../harness/chat/hbs-harness-orchestrator-tools'
-import { isProviderHostedSearchAdmissionReady } from '../../harness/chat/provider-hosted-search-authorization'
-import { planProviderHostedSearchUnsupportedFallback } from '../../harness/chat/provider-hosted-search-fallback'
+import type { createHarnessCoreProviderTurnSettlementProjectionController } from '../../harness/model-adapters/harness-core-provider-turn-settlement-projection'
+import type { createOrchestratorExecutionMonitor } from '../../harness/tool-bindings/orchestrator-tools'
+import { isProviderHostedSearchAdmissionReady } from '../../harness/model-adapters/provider-hosted-search-authorization'
+import { planProviderHostedSearchUnsupportedFallback } from '../../harness/model-adapters/provider-hosted-search-fallback'
 import {
   createRuntimeContinuationDecision,
   type RuntimeContinuationDecision,
-} from '../../harness/chat/runtime-continuation-decision'
+} from '../../harness/sessions/runtime-continuation-decision'
 import { patchMainSessionMetadataFields } from '../../persistence/database/app-database'
 import {
   inheritSessionImageGenerationExecution,

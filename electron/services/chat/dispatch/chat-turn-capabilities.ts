@@ -12,13 +12,13 @@ import type { RuntimeCapabilityEntry } from '@shared/runtime/runtimeCapability'
 import { isSessionToolSelected, mcpToolPreferenceKey } from '@shared/tools/toolConfiguration'
 import type { RuntimeToolSurfaceCompilerResult } from '@shared/tools/runtimeToolSurfaceCompiler'
 import type { ProviderConfig } from '../../ai/types'
-import { resolveProviderPromptImageSupport } from '../../ai/provider-vision-capability'
+import { resolveProviderPromptImageSupport } from '../../providers/capabilities/provider-vision-capability'
 import { loadRuntimeWebSearchProviderSettingsFromConfig, lookupRuntimeWebSearchSecretFromConfig, type AppConfig } from '../../config/config-store'
-import type { HbsToolPrefixDisclosure } from '../../harness/chat/hbs-harness-core-tool-prefix'
+import type { HbsToolPrefixDisclosure } from '../../harness/prompts/harness-tool-prefix'
 import {
   createHbsHarnessCorePlanningInputTokenEstimator,
   resolveHbsHarnessCoreImageTokenUpperBound,
-} from '../../harness/chat/provider-manager-harness-model-adapter'
+} from '../../harness/model-adapters/harness-model-adapter'
 import { resolveImageRoute } from '../../tools/image-generation/runtime-image-generation-service'
 import { resolveModel3dRoute } from '../../tools/model3d-generation/model3d-routing'
 import { resolveVideoRoute } from '../../tools/video-generation/runtime-video-generation-service'

@@ -70,6 +70,7 @@ import {
   getLiveVoiceRuntimeSnapshot,
   hangupGlobalLiveVoiceCall,
   startGlobalLiveVoiceCall,
+  type StartGlobalLiveVoiceInput,
 } from '@/features/voice/liveVoiceController'
 import { useWorkbenchCommand } from '@/features/commands/workbenchCommands'
 
@@ -386,9 +387,10 @@ export function usePrototypeComposerModel(options: PrototypeComposerOptions) {
     }
     return null
   }, [draft.sessionId, options.ensureProvisionalSession, options.ensureSessionBeforeSend, options.prepareSessionBeforeSend, uiText])
-  const startCall = useCallback((requestedVideo?: LiveVideoRequest) => {
+  const startCall = useCallback((requestedVideo?: LiveVideoRequest, callChoice?: StartGlobalLiveVoiceInput['callChoice']) => {
     void startGlobalLiveVoiceCall({
       ...(requestedVideo ? { requestedVideo } : {}),
+      ...(callChoice ? { callChoice } : {}),
       sessionId: draft.sessionId ?? null,
       workspacePath,
       sessionAgentRoute: lead ? { apiProvider: lead.provider, model: lead.model, thinkingTier: draft.thinkingTier } : {
@@ -1063,7 +1065,7 @@ export function usePrototypeComposerModel(options: PrototypeComposerOptions) {
       ctxCmOpen: false, ctxCmExpanded: Boolean(compaction.anchor), ctxCmDisabled: compaction.busy, ctxCmToggle: event => { if (!compaction.busy) compaction.setAnchor(compaction.anchor ? null : event.currentTarget) }, ctxLedger: () => { close(); options.onOpenLedger() },
     }
   }
-  return { draft, commands, plus, values, caps, attachmentLayout, prediction, dictation, menu, menuRoot, menuMaxWidth: `${position.maxWidth}px`, getModelMenu, channelBar, getPermissionMenu, getContextMenu, compaction, workspacePath, workspaceId: workspace?.id ?? null, close, imageEditor,
+  return { draft, commands, plus, values, caps, attachmentLayout, prediction, dictation, startCall, menu, menuRoot, menuMaxWidth: `${position.maxWidth}px`, getModelMenu, channelBar, getPermissionMenu, getContextMenu, compaction, workspacePath, workspaceId: workspace?.id ?? null, close, imageEditor,
     previewTarget: draft.visible ? previewTarget : null, closePreviewTarget: () => setPreviewTarget(null),
     emptyModelCatalog: draft.models.items.length === 0,
     presetSettings: modelPage === 'preset' ? preset : null,

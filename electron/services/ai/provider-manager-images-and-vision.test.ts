@@ -29,13 +29,13 @@ import { resolveComputerUseVisionBudget } from '../computer-use/vision-budget-ad
 import {
   estimateProviderImageTokens,
   type ProviderImageMediaResolution,
-} from './provider-image-token-estimate'
+} from '@shared/runtime/context/providerImageTokenEstimate'
 import {
   createProviderVisionProjectionIdentity,
   isProviderImageMediaTypeSupported,
   resolveProviderPromptImageSupport,
   resolveProviderVisionCapability,
-} from './provider-vision-capability'
+} from '../providers/capabilities/provider-vision-capability'
 import { createProviderImagePreparation } from './provider-manager-image-preparation'
 import { readBundledMaintainedModelCatalogSnapshot } from '../providers/catalog/bundled-maintained-model-catalog'
 import { clearMainContextCapabilitySnapshotForTest } from '../providers/capabilities/main-context-capability-registry'
@@ -50,7 +50,7 @@ import {
   projectRuntimeImagePart,
   takeProviderImageSidecarRuntimePromptImage,
 } from '../providers/assets/provider-image-sidecar'
-import { projectHbsHostToolOutcomeToHarnessToolResult } from '../harness/chat/hbs-harness-tool-resolver'
+import { projectHbsHostToolOutcomeToHarnessToolResult } from '../harness/tool-bindings/tool-resolver'
 import { createAnthropicHarnessModel, type AnthropicHarnessModelTransport } from '../providers/anthropic/anthropic-harness-model'
 import {
   createOpenAICompatibleHarnessModel,

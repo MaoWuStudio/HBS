@@ -18,7 +18,7 @@ import {
 import { projectGoogleServiceTier, resolveGoogleServiceTierRoute } from '@shared/providers/googleServiceTier'
 import { resolveProviderStreamIdleTimeoutMs } from '@shared/providers/provider-stream-idle-timeout'
 import { harnessContentDelta, harnessToolDelta, parseHarnessStructuredFinalOutput, summarizeProviderHostedActivityCounts } from '../protocol/harness-model-primitives'
-import { estimateProviderImageTokens } from '../../ai/provider-image-token-estimate'
+import { estimateProviderImageTokens } from '@shared/runtime/context/providerImageTokenEstimate'
 import { prepareProviderImageWireRequest } from '../assets/provider-image-request-budget'
 import { createProviderContinuation } from '../protocol/provider-continuation'
 import { isRetryableTransportConnectionError, withProviderRequestFailure } from '../protocol/provider-request-failure'
@@ -40,7 +40,7 @@ import { GoogleHostedSearchObserver } from './hosted-search'
 import { googleContinuationScope } from './continuation'
 import { BoundedLruMap } from '@shared/runtime/boundedLruMap'
 import { GoogleFunctionCallStream, GoogleUsageAccumulator } from '@hongbaoshu/ai'
-import { invalidateGeminiUploadedFileByUri } from './wire-client'
+import { GeminiFileProcessingError, invalidateGeminiUploadedFileByUri } from './wire-client'
 import {
   type GeminiGenerateContentRequest,
   type GeminiGenerateContentResponse,
@@ -173,7 +173,7 @@ export function createGoogleGenerateContentHarnessModel(
           }
           yield Object.freeze({
             type: 'error' as const,
-            code: 'google_harness_request_invalid',
+            code: error instanceof GeminiFileProcessingError ? 'media_processing_failed' : 'google_harness_request_invalid',
             message: error instanceof Error ? error.message : 'Harness Core produced a Gemini request that could not be projected safely.',
             retryable: false,
           })

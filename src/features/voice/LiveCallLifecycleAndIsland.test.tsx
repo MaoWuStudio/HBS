@@ -548,6 +548,46 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
     expect(abortProvisionalSession).not.toHaveBeenCalled()
   })
 
+  it('returns to idle when the island cancels the call before a call ID is returned', async () => {
+    const unsubscribe = vi.fn()
+    const stop = vi.fn()
+    vi.stubGlobal('workbench', {
+      startLiveVoiceCall: vi.fn().mockResolvedValue({ ok: false, reasonCode: 'call_cancelled' }),
+      stopLiveVoiceCall: stop,
+      onLiveVoiceEvent: () => unsubscribe,
+    })
+    await startGlobalLiveVoiceCall({ sessionId: 'cancelled-in-island' })
+    expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ active: false, callId: null })
+    expect(getLiveVoiceRuntimeSnapshot().status).not.toBe('error')
+    expect(unsubscribe).toHaveBeenCalledOnce()
+    expect(stop).not.toHaveBeenCalled()
+  })
+
+  it('stops a pending voice attempt from the call window without waiting for the handshake', async () => {
+    let cancel!: () => void
+    const opening = new Promise<void>(resolve => { cancel = resolve })
+    const start = vi.fn(async (_request: { callAttemptId: string }) => {
+      await opening
+      return { ok: false, reasonCode: 'call_cancelled' }
+    })
+    const stop = vi.fn().mockResolvedValue(true)
+    vi.stubGlobal('workbench', {
+      startLiveVoiceCall: start, stopLiveVoiceCall: stop, onLiveVoiceEvent: () => () => {},
+    })
+    const attempt = startGlobalLiveVoiceCall({ sessionId: 'local-cancel' })
+    try {
+      await vi.waitFor(() => expect(start).toHaveBeenCalledOnce())
+      const { callAttemptId } = start.mock.calls[0]![0]
+      await hangupGlobalLiveVoiceCall()
+      expect(callAttemptId).toEqual(expect.any(String))
+      expect(stop).toHaveBeenCalledExactlyOnceWith({ callId: callAttemptId })
+    } finally {
+      cancel()
+      await attempt
+    }
+    expect(getLiveVoiceRuntimeSnapshot().active).toBe(false)
+  })
+
   it('prompts for persistent Administrator desktop control when clicking Live Voice on unelevated Windows and proceeds after authorization', async () => {
     const computerUseGetState = vi.fn().mockResolvedValue({
       supported: true,
@@ -1540,6 +1580,7 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
     let onCommand: ((action: LiveIslandControlAction) => void) | null = null
     const primaryScreen = { kind: 'screen' as const, id: 'screen:1:0', name: '主显示器', primary: true }
     const controlLiveIsland = vi.fn(async () => true)
+    const stopLiveVoiceCall = vi.fn().mockResolvedValue(true)
     const liveVideoSources = vi.fn(async (input: { callId: string; source?: unknown; voiceToken?: string }) => {
       if (input.source !== undefined) return []
       return [
@@ -1603,7 +1644,7 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
         recordingScope: 'both',
         recordingMode: 'transcript_only',
       }),
-      stopLiveVoiceCall: vi.fn().mockResolvedValue(true),
+      stopLiveVoiceCall,
       liveVoiceMedia,
       liveVideoSources,
       controlLiveIsland,
@@ -1697,6 +1738,11 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
         callId: 'call-bg-video',
         request: { action: 'share_screen' },
       })
+      liveVideoSources.mockClear()
+      await act(async () => { await hangupGlobalLiveVoiceCall() })
+      expect(stopLiveVoiceCall).toHaveBeenCalledExactlyOnceWith({ callId: 'call-bg-video' })
+      expect(liveVideoSources).toHaveBeenCalledWith({ callId: 'call-bg-video', source: null })
+      expect(stopLiveVoiceCall).toHaveBeenCalledBefore(liveVideoSources)
     } finally {
       await act(async () => {
         await resetGlobalLiveVoiceForTesting()

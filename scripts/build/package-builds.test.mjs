@@ -331,11 +331,39 @@ describe('Electron development startup', () => {
     vi.stubEnv('HBS_RENDERER_ONLY_BUILD', '0')
     vi.stubGlobal('process', Object.create(process, {
       platform: { value: platform },
+      title: { value: 'npm run dev', writable: true },
       electronApp: { value: undefined, writable: true },
     }))
     viteConfig({ command: 'serve', mode: 'development' })
     return electronOptions.at(-1)
   }
+
+  it('tags only Electron development chunks and skips cleanup for renderer-only and release builds', () => {
+    const plugins = (command) => viteConfig({ command, mode: 'development' }).plugins.flat(Infinity)
+      .filter(Boolean).map((plugin) => plugin.name)
+    vi.stubEnv('HBS_RENDERER_ONLY_BUILD', '0')
+    expect(plugins('serve')).toContain('hbs-clean-previous-electron-chunks')
+    for (const entry of electronOptions.at(-1)) {
+      expect(entry.vite.build.rollupOptions.output.chunkFileNames).toBe(`hbs-dev-${process.pid}-[name]-[hash].js`)
+    }
+    expect(plugins('build')).not.toContain('hbs-clean-previous-electron-chunks')
+    for (const entry of electronOptions.at(-1)) {
+      expect(entry.vite.build.rollupOptions?.output?.chunkFileNames).toBeUndefined()
+    }
+    vi.stubEnv('HBS_RENDERER_ONLY_BUILD', '1')
+    expect(plugins('serve')).not.toContain('hbs-clean-previous-electron-chunks')
+  })
+
+  it('restores only the Windows launcher title after npm starts the dev server', () => {
+    vi.stubEnv('HBS_DEV_LAUNCHER_TITLE', undefined)
+    devEntries('win32')
+    expect(process.title).toBe('npm run dev')
+    vi.stubEnv('HBS_DEV_LAUNCHER_TITLE', 'HBS | PowerShell 7.7.1 | npm run dev')
+    devEntries('win32')
+    expect(process.title).toBe('HBS | PowerShell 7.7.1 | npm run dev')
+    devEntries('linux')
+    expect(process.title).toBe('npm run dev')
+  })
 
   it('keeps the Windows sandbox regardless of which entry finishes the initial build last', async () => {
     const entries = devEntries('win32')

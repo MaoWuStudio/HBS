@@ -185,7 +185,9 @@ export function projectRuntimeCommandUnifiedExecInitialPage(
   const hasMore = outputBytes !== undefined && nextOffset < (tailStartOffset ?? outputBytes)
   const incompleteLog = data.localEvidenceTruncated === true
   const truncated = hasMore || incompleteLog
-  const unconfirmedExit = data.status === 'orphaned_unconfirmed' || data.targetProcessFinalStateKnown === false
+  // A supervised live process has no final state yet. Lost ownership remains unknown.
+  const supervised = !!taskId && data.status === 'backgrounded' && data.targetProcessSpawnState === 'started'
+  const unconfirmedExit = data.status === 'orphaned_unconfirmed' || data.targetProcessFinalStateKnown === false && !supervised
   const processState = data.status === 'unavailable'
     ? 'not_started' as const
     : unconfirmedExit

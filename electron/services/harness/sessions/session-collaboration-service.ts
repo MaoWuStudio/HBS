@@ -11,7 +11,7 @@ import { PRODUCT_VISIBLE_MESSAGE_SQL_PREDICATE } from '../../persistence/databas
 import { listRendererSessionIndex, listRendererSessionIndexByIds } from '../../persistence/session-index-read-model'
 import { projectRendererHistoryMessage } from '../../persistence/renderer-message-page-read-model'
 import { normalizeFilesystemPathForComparison as normalize } from '../../sandbox/filesystem/filesystem-path-normalization'
-import { currentChatTurnControlService } from '../chat/chat-turn-control-service'
+import { currentChatTurnControlService } from './chat-turn-control-service'
 import { HIDDEN_DELEGATION_SQL } from '../../voice/stored-voice-metadata-sql'
 import { registerCollaborationWorkspace, type collaborationWorkspaces } from './session-collaboration-workspaces'
 

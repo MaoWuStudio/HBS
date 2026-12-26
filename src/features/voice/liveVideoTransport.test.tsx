@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { LIVE_HANGUP_SETTLE_MS, type LiveMediaResponse } from '@shared/contracts/voiceRouting'
 import { LiveAudioUplink } from './liveAudioUplink'
 import { LiveScreenSender } from './liveScreenSender'
 import { LiveVideoSession } from './liveVideoSession'
@@ -9,6 +10,60 @@ describe('Live screen sharing, media transport and diagnostics', () => {
     vi.useRealTimers()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it('accepts the peer-created Gemini events channel without duplicating the uplink or completion', async () => {
+    const local = { label: 'events', readyState: 'open', send: vi.fn(), close: vi.fn() }
+    const remote = { ...local, send: vi.fn(), onmessage: vi.fn(), onclose: vi.fn() }
+    const audio = { track: null as unknown, replaceTrack: vi.fn(async (track: unknown) => { audio.track = track }) }
+    const video = { replaceTrack: vi.fn(async () => {}), getParameters: () => ({ encodings: [{}] }), setParameters: vi.fn() }
+    const create = vi.fn(() => local)
+    vi.stubGlobal('RTCPeerConnection', class {
+      ondatachannel = vi.fn()
+      addTransceiver = (kind: string) => ({ sender: kind === 'audio' ? audio : video })
+      createDataChannel = create
+      createOffer = async () => ({ sdp: 'offer' })
+      setLocalDescription = async () => {}
+      setRemoteDescription = async () => { this.ondatachannel({ channel: remote }) }
+      close = vi.fn()
+    })
+    const media = vi.fn(async (req: { type: string }) => req.type === 'offer' ? { sdp: 'answer' } : {})
+    vi.stubGlobal('workbench', { liveVideoSources: vi.fn(async () => []), liveVoiceMedia: media })
+    const screen = { stop: vi.fn(), getSettings: () => ({ width: 1280, height: 720 }) }
+    const old = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+      getDisplayMedia: async () => ({ getTracks: () => [screen], getVideoTracks: () => [screen] }),
+    } })
+    const failed = vi.fn()
+    const call = new LiveVideoSession({ callId: 'r', provider: 'google', model: 'gemini-live-duplex-1', duplexRtc: true,
+      changed: vi.fn(), playback: vi.fn(), failed, badge: vi.fn() })
+    try {
+      expect(call.sendsAudioViaRtc).toBe(true)
+      await call.microphone({ getAudioTracks: () => [{}] } as MediaStream)
+      expect(create).toHaveBeenCalledWith('events')
+      expect(audio.replaceTrack).toHaveBeenCalledTimes(1)
+      expect(media.mock.calls.filter(([req]) => req.type === 'rtc-open')).toHaveLength(1)
+      const event = { event_type: 'output.transcript.start', transcript_id: 'x', source: 'user' }
+      remote.onmessage({ data: JSON.stringify(event) })
+      await Promise.resolve()
+      expect(media).toHaveBeenCalledWith({ callId: 'r', type: 'rtc', event })
+      await call.select({ kind: 'window', id: 'w', name: 'window' })
+      expect(media).toHaveBeenCalledWith({ callId: 'r', type: 'rtc-video' })
+      expect(video.replaceTrack).toHaveBeenCalledWith(screen)
+      expect(video.setParameters).toHaveBeenCalledWith(expect.objectContaining({ encodings: [expect.objectContaining({ maxFramerate: 1 })] }))
+      await call.select(null)
+      expect(video.replaceTrack).toHaveBeenLastCalledWith(null)
+      call.command({ event_type: 'function_result' })
+      expect(remote.send).toHaveBeenCalledWith('{"event_type":"function_result"}')
+      remote.onclose()
+      call.close()
+      expect(local.send).toHaveBeenCalledExactlyOnceWith('{"event_type":"interaction.complete"}')
+      expect(failed).not.toHaveBeenCalled()
+    } finally {
+      call.close()
+      if (old) Object.defineProperty(navigator, 'mediaDevices', old)
+      else Reflect.deleteProperty(navigator, 'mediaDevices')
+    }
   })
 
   it('mixes only the selected tab track into the PCM path and falls back to video after audio rejection', async () => {
@@ -215,7 +270,7 @@ describe('Live screen sharing, media transport and diagnostics', () => {
     ])
     const audioSender = { track: null as unknown, getStats,
       replaceTrack: vi.fn(async (track: unknown) => { audioSender.track = track }) }
-    const events = { readyState: 'open', onmessage: undefined as ((data: { data: string }) => void) | undefined, close: vi.fn() }
+    const events = { readyState: 'open', onmessage: undefined as ((data: { data: string }) => void) | undefined, send: vi.fn(), close: vi.fn() }
     let emitStarted!: () => void
     vi.stubGlobal('RTCPeerConnection', class {
       addTransceiver = (kind: string) => ({ sender: kind === 'video' ? videoSender : audioSender })
@@ -239,14 +294,15 @@ describe('Live screen sharing, media transport and diagnostics', () => {
         })),
       },
     })
-    const media = vi.fn(async (req: { type: string }) => req.type === 'offer' ? { sdp: 'answer' } : { model: 'gpt-live-1.2' })
+    const media = vi.fn(async (req: { type: string }): Promise<LiveMediaResponse> => req.type === 'offer' ? { sdp: 'answer' } : { model: 'gpt-live-1.2' })
     const controlLiveIsland = vi.fn()
     vi.stubGlobal('workbench', { liveVideoSources: vi.fn(async () => []), liveVoiceMedia: media, controlLiveIsland })
     const mixShare = vi.fn()
     const changed = vi.fn()
+    const inputIssue = vi.fn()
     const call = new LiveVideoSession({
       callId: 'rtc-mix', provider: 'openai', model: 'gpt-realtime-2.1',
-      mixShare, changed, badge: vi.fn(), playback: vi.fn(), failed: vi.fn(),
+      mixShare, changed, inputIssue, badge: vi.fn(), playback: vi.fn(), failed: vi.fn(),
     })
     try {
       await call.microphone({ getAudioTracks: () => [micTrack] } as unknown as MediaStream)
@@ -280,10 +336,52 @@ describe('Live screen sharing, media transport and diagnostics', () => {
         expect(media).toHaveBeenCalledWith(expect.objectContaining({ type: 'rtc', micIdleMs: 300, elapsedMs: 300 }))
         call.noteMicLevel(0.7)
         await vi.advanceTimersByTimeAsync(9700)
-        expect(media).toHaveBeenCalledWith(expect.objectContaining({ type: 'rtc-audio-stats', micWithoutTranscriptMs: 9700 }))
+        expect(media).toHaveBeenCalledWith(expect.objectContaining({
+          type: 'rtc-audio-stats', micWithoutTranscriptMs: 9700, micSampleAgeMs: 9700, micIdleMs: 9700,
+        }))
         events.onmessage?.({ data: JSON.stringify({ type: 'session.input_transcript.delta', delta: '你好' }) })
         await vi.advanceTimersByTimeAsync(5000)
         expect(media.mock.calls.filter(([packet]) => packet.type === 'rtc-audio-stats').at(-1)?.[0]).not.toHaveProperty('micWithoutTranscriptMs')
+        const input = () => {
+          events.onmessage?.({ data: JSON.stringify({ type: 'session.input_transcript.delta', delta: '喂' }) })
+          return media.mock.calls.filter(([packet]) => packet.type === 'rtc').at(-1)?.[0]
+        }
+        expect(input()).not.toHaveProperty('micSilent')
+        call.noteMicLevel(0)
+        for (let n = 0; n < 5; n++) {
+          await vi.advanceTimersByTimeAsync(1000)
+          call.noteMicLevel(0)
+        }
+        expect(input()).toHaveProperty('micSilent', true)
+        call.noteMicLevel(0.001)
+        expect(input()).not.toHaveProperty('micSilent')
+        micTrack.enabled = false
+        expect(input()).toHaveProperty('micSilent', true)
+        micTrack.enabled = true
+        const sampleMic = async (level: number, stalled = false) => {
+          if (!stalled) { packetsSent++; totalAudioEnergy += level }
+          call.noteMicLevel(level)
+          await vi.advanceTimersByTimeAsync(5_000)
+        }
+        await sampleMic(0.6)
+        await sampleMic(0)
+        await sampleMic(0)
+        await sampleMic(0.03)
+        expect(inputIssue).not.toHaveBeenCalledWith('weak')
+        expect(inputIssue).not.toHaveBeenCalledWith('stalled')
+        await sampleMic(0.02)
+        expect(inputIssue).toHaveBeenLastCalledWith('weak')
+        input()
+        await sampleMic(0.02)
+        expect(inputIssue).toHaveBeenLastCalledWith(null)
+        await sampleMic(0.6, true)
+        expect(inputIssue).not.toHaveBeenCalledWith('stalled')
+        await sampleMic(0.6, true)
+        expect(inputIssue).toHaveBeenLastCalledWith('stalled')
+        await sampleMic(0.6)
+        expect(inputIssue).toHaveBeenLastCalledWith(null)
+        expect(audioSender.track).toBe(micTrack)
+        expect(micTrack.stop).not.toHaveBeenCalled()
       }
       await call.watchAudio(pcm)
       expect(constructed).not.toHaveBeenCalled()
@@ -314,6 +412,19 @@ describe('Live screen sharing, media transport and diagnostics', () => {
       }
       expect(audioSender.replaceTrack).toHaveBeenCalledWith(mixedTrack)
       expect(createdSources.some(s => (s as { tracks?: unknown[] })?.tracks?.[0] === micTrack)).toBe(true)
+      // The shared track is not evidence of microphone speech. The separate
+      // mic meter can still prevent an acknowledgement from talking over it.
+      call.noteMicLevel(0.5)
+      await vi.advanceTimersByTimeAsync(37)
+      events.onmessage?.({ data: '{"type":"session.input_transcript.delta","delta":"测试"}' })
+      expect(media.mock.lastCall?.[0]).not.toHaveProperty('micIdleMs')
+      const mixedAck = { type: 'session.commentary.append', delegation_id: 'mixed', content: '已接收' }
+      media.mockResolvedValueOnce({ model: 'gpt-live-1.2', command: mixedAck, optionalAcknowledgement: true })
+      events.onmessage?.({ data: '{"type":"session.delegation.created"}' })
+      expect(media.mock.lastCall?.[0]).toMatchObject({ type: 'rtc', micIdleMs: 37 })
+      call.noteMicLevel(0.6)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(events.send).toHaveBeenLastCalledWith(JSON.stringify({ ...mixedAck, type: 'session.thinking.append' }))
       expect(videoSender.setParameters).toHaveBeenCalledWith({ encodings: [{ priority: 'low', scaleResolutionDownBy: 3840 / 1056, maxFramerate: 8 }], degradationPreference: 'maintain-resolution' })
       expect(media).toHaveBeenCalledWith({
         callId: 'rtc-mix', type: 'rtc-audio-stats', source: kind === 'screen' ? 'mic' : 'mix',
@@ -446,6 +557,37 @@ describe('Live screen sharing, media transport and diagnostics', () => {
       expect(screenTrack.stop).not.toHaveBeenCalled()
       expect(events.close).not.toHaveBeenCalled()
       expect(secondMic.stop).not.toHaveBeenCalled()
+      const ack = { type: 'session.commentary.append', delegation_id: 'followup', content: '已接收' }
+      media.mockResolvedValueOnce({ model: 'gpt-live-1.2', command: ack, optionalAcknowledgement: true })
+      events.onmessage?.({ data: '{"type":"session.delegation.created"}' })
+      call.noteMicLevel(0.65)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(events.send).toHaveBeenLastCalledWith(JSON.stringify({ ...ack, type: 'session.thinking.append' }))
+      // A failure or a question must still be delivered even when a caller resumes during IPC.
+      const question = { ...ack, content: '请确认目标' }
+      media.mockResolvedValueOnce({ model: 'gpt-live-1.2', command: question })
+      events.onmessage?.({ data: '{"type":"session.delegation.created"}' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(events.send).toHaveBeenLastCalledWith(JSON.stringify(question))
+      call.close({ settleUsage: true })
+      expect(events.send).toHaveBeenCalledWith(JSON.stringify({ type: 'session.close' }))
+      expect(events.close).not.toHaveBeenCalled()
+      expect(screenTrack.stop).toHaveBeenCalledOnce()
+      expect(audioSender.track).toBeNull()
+      media.mockClear()
+      events.onmessage?.({ data: '{"type":"session.delegation.created"}' })
+      events.onmessage?.({ data: '{"type":"session.output_transcript.delta","delta":"late"}' })
+      expect(media).not.toHaveBeenCalled()
+      if (kind === 'screen') {
+        const event = { type: 'session.closed', usage: { seconds: 24 } }
+        events.onmessage?.({ data: JSON.stringify(event) })
+        await vi.advanceTimersByTimeAsync(0)
+        expect(media).toHaveBeenCalledWith({ callId: 'rtc-mix', type: 'rtc', event })
+      } else {
+        await vi.advanceTimersByTimeAsync(LIVE_HANGUP_SETTLE_MS)
+        expect(media).not.toHaveBeenCalled()
+      }
+      expect(events.close).toHaveBeenCalledOnce()
     } finally {
       call.close()
       vi.useRealTimers()
@@ -587,6 +729,20 @@ describe('Live screen sharing, media transport and diagnostics', () => {
       expect(media).toHaveBeenCalledTimes(doubao ? 5 : 3)
       await vi.advanceTimersByTimeAsync(2500)
       expect(media).toHaveBeenCalledTimes(doubao ? 5 : 4)
+      if (provider === 'google') {
+        media.mockResolvedValueOnce({ model, frameRetryMs: 25 })
+        pixel = 252
+        // Current fake clock is 6100 ms. The next poll runs at 6500 ms.
+        await vi.advanceTimersByTimeAsync(400)
+        expect(media).toHaveBeenCalledTimes(5)
+        await vi.advanceTimersByTimeAsync(24)
+        expect(media).toHaveBeenCalledTimes(5)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(media).toHaveBeenCalledTimes(6)
+        await vi.advanceTimersByTimeAsync(1575)
+        expect(media).toHaveBeenCalledTimes(6)
+        expect(pushLiveVideoFrameTap).toHaveBeenCalledTimes(6)
+      }
       const pending = call.select({ kind: 'camera', id: 'lab', name: 'Lab' })
       await Promise.resolve()
       call.close()

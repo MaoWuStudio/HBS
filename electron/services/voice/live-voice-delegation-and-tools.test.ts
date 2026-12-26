@@ -554,7 +554,13 @@ describe('LiveVoiceSessionManager dual-layer delegation, queueing, and tool life
     expect(events.some((e) => e.type === 'delegation_status' && e.status === 'waiting_approval')).toBe(true)
     expect(sock.sent.slice(sentBeforeApproval)).toHaveLength(0)
 
-    // Once activeModelTurn finishes, pending update flushes as clientContent with turnComplete: true!
+    pushUpdateToVoice?.({ kind: 'approval', status: 'working', summary: '已处理', triggerVoiceResponse: false })
+    sock.serverSendJson({ serverContent: { turnComplete: true } })
+    expect(sock.sent.slice(sentBeforeApproval)).toHaveLength(0)
+
+    // A later outstanding approval still flushes when the assistant finishes speaking.
+    sock.serverSendJson({ serverContent: { outputTranscription: { text: '继续检查。' } } })
+    pushUpdateToVoice?.({ kind: 'approval', status: 'waiting_approval', summary: '下一项审批', triggerVoiceResponse: true })
     sock.serverSendJson({
       serverContent: {
         turnComplete: true,

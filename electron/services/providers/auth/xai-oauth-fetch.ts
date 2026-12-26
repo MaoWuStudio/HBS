@@ -3,8 +3,8 @@ import { net } from 'electron'
 import { resolveProviderOAuthCredentials } from './provider-oauth-service'
 import type { ProviderOAuthCredentials } from './provider-oauth'
 import { xaiOAuthUserAgent } from './xai-oauth'
-import { bindMainProviderDynamicCredentialOwner } from '../../ai/provider-credential-owner'
-import { bindProviderConfigTransportIdentity } from '../../ai/provider-manager-config-identity'
+import { bindMainProviderDynamicCredentialOwner } from './provider-credential-owner'
+import { bindProviderConfigTransportIdentity } from './provider-config-identity'
 
 export const XAI_OAUTH_SDK_DUMMY_KEY = 'hbs-xai-oauth-managed'
 

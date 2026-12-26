@@ -31,8 +31,8 @@ import { projectHarnessModelRequestToOpenAICompatible } from '../providers/opena
 import { createResponsesHarnessModelRequest } from '../providers/openai-responses/harness-model'
 import { createTestHarnessModelRequest } from '../providers/test-support'
 
-import { projectExternalPromptSegments } from './chat/effective-prompt-segments'
-import { createHbsScheduleTools } from './chat/hbs-harness-schedule-tools'
+import { projectExternalPromptSegments } from './prompts/effective-prompt-segments'
+import { createHbsScheduleTools } from './tool-bindings/schedule-tools'
 import { parseAgentHookOutput } from './hooks/agent-hook-output'
 import {
   AgentHookRuntime,
@@ -50,7 +50,7 @@ import {
   prepareAgentHookSteering,
 } from './hooks/agent-hook-turn'
 import { derivePlanScopeDescriptor } from './plans/plan-scope'
-import { createHbsFileEditingTools } from './chat/hbs-harness-file-editing-tools'
+import { createHbsFileEditingTools } from './tool-bindings/file-editing-tools'
 import { SessionRegexRuntime, isRemoteModelEndpoint, regexMcpTarget } from './regex/session-regex-runtime'
 import { inheritRegexVault, releaseRegexVault } from './regex/session-regex-vaults'
 import { ScheduledTaskService, installScheduledTaskService } from './schedules/scheduled-task-service'
@@ -878,6 +878,40 @@ describe('ScheduledTaskService and schedule tool', () => {
     return { make, delivered, onError, advance: (ms: number) => { now += ms }, now: () => now, db }
   }
 
+  it('anchors a relative check once at admission, including retries, edits and restart', () => {
+    const f = fixture(), service = f.make()
+    const input = { title: 'Review', prompt: 'Inspect the latest result.', after_ms: 45_000 }
+    const start = f.now()
+    const first = service.create('chat', 'relative', input)
+    expect(first.timing).toEqual({ at: start + 45_000 })
+    f.advance(12_000)
+    expect(service.create('chat', 'relative', input)).toEqual(first)
+    expect(() => service.create('chat', 'relative', { ...input, after_ms: 80_000 })).toThrow('schedule_request_changed')
+    const next = service.update('chat', { action: 'update', id: first.id, expected_revision: 1, after_ms: 50_000 })
+    expect(next).toMatchObject({ nextRunAt: start + 62_000 })
+    service.shutdown()
+    const restored = f.make()
+    f.advance(49_999)
+    restored.tick()
+    expect(f.delivered).not.toHaveBeenCalled()
+    f.advance(1)
+    restored.tick()
+    restored.tick()
+    expect(f.delivered).toHaveBeenCalledTimes(1)
+    expect(restored.get('chat', first.id)?.status).toBe('delivered')
+  })
+
+  it('rejects ambiguous or invalid relative clocks without creating a timer', () => {
+    const f = fixture(), service = f.make()
+    for (const invalid of [
+      ...[0, -1, 1.5, '200', Number.MAX_SAFE_INTEGER].map(after_ms => ({ after_ms })),
+      { at: new Date(f.now()).toISOString() }, { daily: { time: '12:00', time_zone: 'UTC' } },
+    ]) {
+      expect(() => service.create('chat', 'bad', { title: 'Check', prompt: 'Read', after_ms: 30, ...invalid })).toThrow()
+    }
+    expect(service.list('chat')).toEqual([])
+  })
+
   it('enforces inclusive and exclusive interval bounds, maximum runs and a single late delivery after restart', () => {
     const f = fixture(), service = f.make()
     const input = {title:'Window',prompt:'Task',at:new Date(f.now()).toISOString(),every_ms:300_000}
@@ -899,6 +933,130 @@ describe('ScheduledTaskService and schedule tool', () => {
     restored.tick()
     expect(f.delivered).toHaveBeenCalledTimes(5)
     for (const item of [bounded,counted]) expect(restored.get('chat',item.id)?.status).toBe('delivered')
+  })
+
+  it('separates ownership from reminder timing across replay, restart and retirement', () => {
+    const f = fixture(), service = f.make()
+    const origin = { sessionId: 's', goalId: 'g', intentRevision: 2, workId: 'w' }
+    const input = { title: 'Check', prompt: 'Review', after_ms: 1000 }
+    const independent = service.create('s', 'remind', { ...input, scope: 'independent' }, origin)
+    expect(independent.goalOrigin).toBeUndefined()
+    expect(service.nextGoalWake('s', 'g', 2)).toBeUndefined()
+    expect(() => service.create('s', 'remind', { ...input, scope: 'goal_check' }, origin)).toThrow('schedule_request_changed')
+    expect(() => service.create('s', 'bad', { ...input, scope: 'guess' }, origin)).toThrow('scope')
+    expect(() => service.create('foreign', 'fake', { ...input, scope: 'goal_check' }, origin)).toThrow('schedule_goal_required')
+    const check = service.create('s', 'check', input, origin)
+    service.update('s', { id: check.id, action: 'pause', expected_revision: 1 })
+    service.update('s', { id: check.id, action: 'resume', expected_revision: 2 })
+    const legacy = service.create('s', 'legacy', input, origin)
+    const { sessionId: _session, ...prior } = origin
+    f.db.prepare('UPDATE scheduled_tasks SET document_json=? WHERE id=?').run(JSON.stringify({ ...legacy, goalOrigin: prior }), legacy.id)
+    const other = service.create('s', 'other', { ...input, scope: 'goal_check' }, { ...origin, goalId: 'other' })
+    service.shutdown()
+    const restored = f.make()
+    restored.reconcileGoalChecks('s', 'g')
+    restored.reconcileGoalChecks('s', 'g')
+    expect(restored.get('s', check.id)).toMatchObject({ status: 'paused', revision: 4, goalOrigin: { scope: 'goal_check' } })
+    expect(restored.get('s', check.id)?.lastDelivery).toBeUndefined()
+    f.advance(1000)
+    restored.tick()
+    expect(f.delivered.mock.calls.map(([task]) => task.id).sort()).toEqual([legacy.id, independent.id, other.id].sort())
+  })
+
+  it('retains only eligible clocks on a criteria edit and preserves this distinction across restart', () => {
+    const f = fixture(), service = f.make()
+    const origin = { sessionId: 's', goalId: 'g', intentRevision: 0, workId: 'w' }
+    const input = { title: 'Check', prompt: 'Old action', after_ms: 5000 }
+    const check = service.create('s', 'check', input, origin)
+    const stale = service.create('s', 'stale', input, { ...origin, workId: 'stopped' })
+    const paused = service.create('s', 'paused', input, origin)
+    service.update('s', { id: paused.id, action: 'pause', expected_revision: 1 })
+    const reminder = service.create('s', 'independent', { ...input, scope: 'independent' }, origin)
+    service.reconcileGoalChecks('s', 'g', { from: 0, to: 1, queued: new Set(), workIds: new Set(['w']) })
+    service.shutdown()
+    const restored = f.make()
+    expect(restored.get('s', paused.id)?.goalOrigin?.intentRevision).toBe(0)
+    expect(restored.get('s', stale.id)?.status).toBe('paused')
+    expect(restored.get('s', reminder.id)).toEqual(reminder)
+    expect(restored.nextGoalWake('s', 'g', 0)).toBeUndefined()
+    expect(restored.nextGoalWake('s', 'g', 1)).toBe(check.nextRunAt)
+    f.advance(5000)
+    restored.tick()
+    expect(restored.goalForDelivery('s', `schedule:${check.id}:${f.now()}`, input.prompt))
+      .toMatchObject({ scope: 'goal_check', intentRevision: 1, wakeOnly: true })
+    expect(f.delivered).toHaveBeenCalledTimes(2)
+  })
+
+  it('binds only the latest delivered occurrence of a Goal-owned check, including repeated checks', () => {
+    const f = fixture(), service = f.make()
+    const source = { sessionId: 'chat', goalId: 'owner', intentRevision: 3, workId: 'origin' }
+    const input = { title: 'Check', prompt: 'Check again', at: new Date(f.now()).toISOString() }
+    const once = service.create('chat', 'one', input, source)
+    const recurring = service.create('chat', 'many', { ...input, every_ms: 60_000 }, source)
+    const unrelated = service.create('chat', 'standalone', { ...input, every_ms: 60_000 })
+    const changed = service.create('chat', 'edited', input, source)
+    service.update('chat', { id: changed.id, expected_revision: 1, action: 'update', prompt: 'Something else' })
+    expect(() => service.create('chat', 'fake', { ...input, goalOrigin: source })).toThrow('Unknown schedule field')
+    const id = (task: { id: string }) => `schedule:${task.id}:${f.now()}`
+    expect(service.nextGoalWake('chat', 'owner', 3)).toBe(f.now())
+    expect(service.nextGoalWake('chat', 'owner', 4)).toBeUndefined()
+    expect(service.goalForDelivery('chat', id(once), input.prompt)).toBeUndefined()
+    service.tick()
+    expect(service.nextGoalWake('chat', 'owner', 3)).toBe(f.now() + 60_000)
+    service.shutdown()
+    const restored = f.make()
+    expect(restored.goalForDelivery('chat', id(once), input.prompt)).toMatchObject({ goalId: 'owner', workId: 'origin', intentRevision: 3 })
+    expect(restored.goalForDelivery('chat', id(once), 'rewritten')).toBeUndefined()
+    expect(restored.goalForDelivery('foreign', id(once), input.prompt)).toBeUndefined()
+    expect(restored.goalForDelivery('chat', id(once) + '0', input.prompt)).toBeUndefined()
+    expect(restored.goalForDelivery('chat', id(changed), 'Something else')).toBeUndefined()
+    expect(restored.goalForDelivery('chat', id(unrelated), input.prompt)).toBeUndefined()
+    const first = id(recurring)
+    expect(restored.goalForDelivery('chat', first, input.prompt)).toMatchObject({ goalId: 'owner' })
+    f.advance(60_000)
+    restored.tick()
+    expect(restored.goalForDelivery('chat', first, input.prompt)).toBeUndefined()
+    expect(restored.goalForDelivery('chat', id(recurring), input.prompt)).toMatchObject({ goalId: 'owner' })
+  })
+
+  it('lets the bound check update its next occurrence without transferring a different schedule', () => {
+    const f = fixture(), service = f.make()
+    const work = { sessionId: 'chat', goalId: 'owner', workId: 'first', intentRevision: 0 }
+    const input = { title: 'Check', prompt: 'Review', at: new Date(f.now()).toISOString(), every_ms: 60_000 }
+    const owned = service.create('chat', 'initial', input, work)
+    const other = service.create('chat', 'independent', input)
+    service.tick()
+    const next = { ...work, workId: 'second' }
+    const edit = { action: 'update', expected_revision: 2, title: 'Renamed', prompt: input.prompt }
+    service.update('chat', { ...edit, id: owned.id }, next)
+    service.update('chat', { ...edit, id: other.id }, next)
+    expect(service.goalForDelivery('chat', `schedule:${owned.id}:${f.now()}`, input.prompt)).toBeUndefined()
+    f.advance(60_000)
+    service.tick()
+    const id = (task: { id: string }) => `schedule:${task.id}:${f.now()}`
+    expect(service.goalForDelivery('chat', id(owned), edit.prompt)).toMatchObject({ workId: 'second' })
+    expect(service.goalForDelivery('chat', id(other), edit.prompt)).toBeUndefined()
+    service.update('chat', { ...edit, expected_revision: 4, id: owned.id }, { ...work, intentRevision: 1 })
+    expect(service.goalForDelivery('chat', id(owned), edit.prompt)).toBeUndefined()
+  })
+
+  it('never lets an unbound update acquire another timer or revive a stopped owner', () => {
+    const f = fixture(), service = f.make()
+    const input = { title: 'Check', prompt: 'Review', at: new Date(f.now()).toISOString() }
+    const work = { sessionId: 'chat', goalId: 'owner', workId: 'first', intentRevision: 0 }
+    const own = service.create('chat', 'own', input, work)
+    const other = service.create('chat', 'other', input)
+    const stopped = service.create('chat', 'stopped', input, work)
+    const edit = { action: 'update', expected_revision: 1, prompt: 'Revised' }
+    const permit = vi.fn(() => true)
+    service.update('chat', { ...edit, id: other.id }, undefined, permit)
+    service.update('chat', { ...edit, id: stopped.id }, { ...work, goalId: 'unrelated' }, permit)
+    expect(permit).not.toHaveBeenCalled()
+    service.update('chat', { ...edit, id: own.id }, undefined, () => false)
+    service.tick()
+    for (const task of [own, other, stopped]) {
+      expect(service.goalForDelivery('chat', `schedule:${task.id}:${f.now()}`, edit.prompt)).toBeUndefined()
+    }
   })
 
   it('persists schedules and coalesces offline occurrences once without replaying accepted delivery', () => {

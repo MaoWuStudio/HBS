@@ -5,7 +5,7 @@ import type { ContextCompactionFold } from '@shared/chat/workbenchMessageProtoco
 import {
   createHarnessCoreContextCompactionFoldFromCheckpoint,
   findHarnessCoreContextCompactionAssistantAnchor,
-} from '../../harness/chat/context-compaction-projection'
+} from '../../harness/compaction/context-compaction-projection'
 import { getDb } from '../../persistence/database/app-database'
 import { emitMessageMetadataChunk } from '../dispatch/chat-dispatch-support'
 

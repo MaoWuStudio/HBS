@@ -7,7 +7,7 @@ import { createHarnessCore, type HarnessToolCall, type JsonObject } from '@hongb
 import { createBuiltinCapability } from '@shared/runtime/runtimeCapabilityRegistry'
 import { loadConfig } from '../../config/config-store'
 import { ProviderManagementService, installProviderManagementService } from '../../config/provider-management'
-import { createHbsHarnessSettingsToolBinding, createHbsHarnessWorkspaceRuntimeToolBinding } from '../../harness/chat/hbs-harness-workspace-runtime-tools'
+import { createHbsHarnessSettingsToolBinding, createHbsHarnessWorkspaceRuntimeToolBinding } from '../../harness/tool-bindings/workspace-runtime-tools'
 import { createDirectApiHostToolRuntimeHost } from '../../harness/runtime-control/direct-api-host-tool-runtime-host'
 import { installRuntimeLocaleGuardHostPorts } from '../../harness/runtime-control/runtime-locale-guard'
 import { getMainSessionRuntimeAuthorityGeneration } from '../../persistence/session-runtime-authority-lifecycle'

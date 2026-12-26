@@ -15,6 +15,17 @@ describe('ProviderChannelManager — credentials, Vertex service accounts, and O
   const h = useChannelManagerHarness()
 
   describe('API keys, rotation pool, and Vertex service accounts', () => {
+    it('edits the shared quota label only on a direct Token Plan endpoint', async () => {
+      h.config.baseUrl = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
+      await h.render()
+      await h.click('编辑密钥 · Primary')
+      await h.input('Token Plan 额度组（可选）', ' seat one ')
+      await h.click('保存密钥')
+      expect(h.mocks.save).toHaveBeenCalledWith(expect.objectContaining({
+        apiKeyMutations: [expect.objectContaining({ action: 'preserve', id: 'primary', quotaGroup: 'seat one' })],
+      }))
+    })
+
     it('shows a saved key hint and copies through Host while editing still preserves an empty secret', async () => {
       h.config.apiKeys[0].maskedKey = 'sk-abc••••••••wxyz'
       await h.render()
@@ -26,6 +37,7 @@ describe('ProviderChannelManager — credentials, Vertex service accounts, and O
       expect(h.mocks.writeClipboard).not.toHaveBeenCalled()
       expect(h.button('已复制 · Primary')).toBeDefined()
       await h.click('编辑密钥 · Primary')
+      expect(h.container.textContent).not.toContain('Token Plan')
       expect(h.container.querySelector<HTMLInputElement>('[aria-label="密钥内容"]')?.value).toBe('')
       await h.input('密钥名称', 'Renamed')
       await h.click('保存密钥')

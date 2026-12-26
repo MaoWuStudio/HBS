@@ -11,6 +11,31 @@ TAG = '{' + NS['s'] + '}'
 REL = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id'
 DA = '{http://schemas.microsoft.com/office/spreadsheetml/2017/dynamicarray}'
 RICH = '{http://schemas.microsoft.com/office/spreadsheetml/2017/richdata}'
+_CORE = '{http://schemas.openxmlformats.org/package/2006/metadata/core-properties}'
+_SPACE = '{http://www.w3.org/XML/1998/namespace}space'
+
+
+def excel_property_parts(archive):
+    """Normalize only core properties on output. Cell whitespace is significant."""
+    name = 'docProps/core.xml'
+    if name not in archive.namelist():
+        return {}
+    raw = archive.read(name)
+    if b'xml:space' not in raw:
+        return {}
+    root = parse_workbook_xml(raw)
+    if root.tag != _CORE + 'coreProperties':
+        return {}
+    changed = False
+    # openpyxl adds xml:space to metadata such as a title ending in a
+    # space. Desktop Excel rejects the file before opening any worksheet.
+    # Preserve the value itself, all custom properties and all sheet XML.
+    namespaces = (_CORE, '{http://purl.org/dc/elements/1.1/}', '{http://purl.org/dc/terms/}')
+    for prop in root:
+        if isinstance(prop.tag, str) and prop.tag.startswith(namespaces) and prop.get(_SPACE) == 'preserve':
+            del prop.attrib[_SPACE]
+            changed = True
+    return {name: ET.tostring(root, encoding='UTF-8', xml_declaration=True)} if changed else {}
 
 
 def parse_workbook_xml(content):

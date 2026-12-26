@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { createHbsHarnessInteractionTools } from '../../electron/services/harness/chat/hbs-harness-interaction-tools'
+import { createHbsHarnessInteractionTools } from '../../electron/services/harness/tool-bindings/interaction-tools'
 import fs from 'node:fs'
 import path from 'node:path'
 import { BUILTIN_SETTINGS, type BuiltinSettingDefinition } from '../../shared/settings/settingsRegistry'
@@ -27,15 +27,19 @@ const settings = Object.entries(BUILTIN_SETTINGS).map(([key, raw]) => {
 })
 
 const zhManualToolDescriptions: Readonly<Record<string, string>> = {
+  browser: '查看、操作和录制内置浏览器页面与已授权的外部浏览器伴侣标签页，或按已保存账号规则申请私有登录。',
+  inspect_visual: '放大已观察窗口或已共享画面的局部区域；也支持录制 Windows 窗口/区域画面与伴音或跨平台摄像头短片（含 `record_checkpoint` 分段封存）。',
   configure_agent: '管理人格预设、提示词模块、生命周期 Hooks、正则规则、智能预测、个人命令、多模态与辅助能力路由及上下文设置。',
+  configure_provider: '管理 API 渠道、模型选择、本地生成服务登记和订阅登录；密钥保存在 Host 凭据库。',
   manage_plugins: '浏览与搜索插件市场、安装与更新插件、准备受管创作目录、导出主题或生成语言包、启停卸载、验证清单并管理公开设置。',
   generate_image: '调用已配置的生图渠道（官方、兼容网关、本机生成服务或插件模态提供方）生成或编辑图片（支持 PNG/JPEG/WebP/GIF/SVG、Nano Banana 3 原生放大与拆层 ZIP、`file_only` 仅落盘交付及 `recoverStep` 本地步骤恢复）。',
-  transcribe_media: '调用已配置的语音识别渠道（Vertex AI / Gemini、DeepSeek ASR、OpenAI、兼容语音渠道或插件提供方）提取本地音视频语音文本。',
-  access_tool_catalog: '搜索已准入工具、按名称读取一项或多项参数并调用单项工具；也支持 `@models` 只读选型预检及主聊天 `@context`、`@time`、`@commands` 查询。',
+  transcribe_media: '调用已配置的语音识别渠道（Vertex AI / Gemini、DeepSeek ASR、小米 MiMo、OpenAI、兼容语音渠道或插件提供方）提取本地音视频或当前会话附件的语音文本。',
+  access_tool_catalog: '搜索已准入工具、按名称读取一项或多项参数并调用单项工具；也支持 `@models` 只读选型预检及主聊天 `@images`、`@context`、`@time`、`@commands` 查询。',
 }
 
 const enManualToolDescriptions: Readonly<Record<string, string>> = {
-  browser: 'View and interact with embedded browser pages and authorized companion tabs, or request private sign-in under saved account rules.',
+  browser: 'View, interact with, and record embedded browser pages and authorized companion tabs, or request private sign-in under saved account rules.',
+  inspect_visual: 'Zoom into a region of an observed desktop window or shared screen, or record Windows window/region video+audio clips and cross-platform camera captures (including `record_checkpoint` segments).',
   configure_agent: 'Manage personas, prompt modules, lifecycle hooks, regex rules, prediction policy, personal commands, capability/auxiliary routing, and context settings.',
   configure_service: 'Configure web search, manage local or remote MCP servers, remove connections, and inspect dependencies and authentication.',
   configure_provider: 'Manage API channels, model selection, local generation registrations, and subscription sign-in; credentials stay in the Host vault.',
@@ -44,8 +48,8 @@ const enManualToolDescriptions: Readonly<Record<string, string>> = {
   skills_read: 'Read a skill body or bundled reference file; reading Office/PDF skills also prepares or reuses the shared HBS document runtime without expanding execution authority.',
   file_read: 'Read workspace files, manual pages, accessible session transcripts, current session attachments, or selected/referenced terminal output (`hongbaoshu://terminal-output/...`).',
   generate_image: 'Generate or edit images (including GIF/SVG routes, Nano Banana 3 native upscale/layering ZIP bundles, `file_only` delivery without automatic visual feedback, and `recoverStep` local recovery) via configured official, compatible, local generation, or plugin image channels.',
-  transcribe_media: 'Transcribe speech from local audio or video files via configured Vertex AI / Gemini, DeepSeek ASR, OpenAI, compatible speech, or plugin STT channels.',
-  access_tool_catalog: 'Search admitted tools, read one or more definitions by name, invoke a single tool, or run read-only `@models` preflight and main-chat `@context`, `@time`, and `@commands` queries.',
+  transcribe_media: 'Transcribe speech from local audio/video files or current-session attachments via configured Vertex AI / Gemini, DeepSeek ASR, Xiaomi MiMo, OpenAI, compatible speech, or plugin STT channels.',
+  access_tool_catalog: 'Search admitted tools, read one or more definitions by name, invoke a single tool, or run read-only `@models` preflight and main-chat `@images`, `@context`, `@time`, and `@commands` queries.',
 }
 
 const toolText = (name: string) => localizeTool(name, createTranslator('zh-CN'))
@@ -57,8 +61,11 @@ const tools = CANONICAL_TOOL_REGISTRY.filter((entry) => entry.exposure === 'mode
 })
 const programs = [...PROGRAMMATIC_TOOL_NAMES, ...ADDITIONAL_SESSION_TOOL_NAMES.filter(name => name === 'apply_patch')].map(name => [resolveBuiltinToolWireAlias(name), toolText(name).label, toolText(name).description, toolText(name).condition, '沿用所调用工具的权限和确认规则；读取保留结果不重放操作'])
 const interactionNames = [...createHbsHarnessInteractionTools({ userMessageModel: 'gpt-6.3-astra' }).map(tool => tool.name), 'access_tool_catalog', 'access_mcp_service']
-const interactionTools = interactionNames
-  .map(name => [name, toolText(name).label, zhManualToolDescriptions[name] ?? toolText(name).description, toolText(name).condition])
+const interactionTools = [
+  ...interactionNames.map(name => [name, toolText(name).label, zhManualToolDescriptions[name] ?? toolText(name).description, toolText(name).condition]),
+  ['request_voice_call', '邀请实时通话', '在前台会话向用户发出实时音视频通话邀请（可附带建议共享屏幕、窗口或摄像头）。', '前台会话实时通话渠道已配置时'],
+  ['end_voice_call', '挂断实时通话', '结束当前会话正在进行的实时通话。', '当前会话持有活动实时通话时'],
+]
 const taskAndHandoffNames = [
   'list_task_activity',
   'followup_agent_task',
@@ -75,7 +82,7 @@ const schedules = ADDITIONAL_SESSION_TOOL_NAMES.filter(name => name === 'schedul
 const programGuidance = [
   '## 查找与调用工具',
   '首轮直接提供已准入的文件读写搜改、音视频读取、命令、提问、待办、技能读取、网页搜索与抓取。用 `dispatch_agent_task` 派发子任务，按本轮声明用 `inspect_agent_tasks` 查询，或用 `wait_for_activity` 等待活动、`read_task_result` 分页读取结果。浏览器和桌面操作默认由当前会话执行。内置浏览器 `browser` 默认在首轮提供。可在工作面或工作区设置中调整提供时机。技能上下文关闭或目录过长而延迟加载时，首轮直接提供 `skills_list`。技能源已开启但没有可发现技能时，`skills_list` 仍在按需工具目录中。显式指定本轮工具时，子任务、工作流和 Goal 都逐项按清单准入。',
-  '目标管理、网页展示、桌面、图片查看与生成、转写、文件移动与回收、产物交付、定时、工作流、子任务干预、工作台管理与外部 MCP 工具均按需调用。`access_tool_catalog` 的 query 搜索工具，name 读取单项完整说明和参数，names 一次读取多项，例如 `{"names":["window_manage","observe","act"]}`；`query="@models"` 只读查询本机模型目录候选与多步骤预检，主聊天另支持 `@context`、`@time`、`@commands` 只读查询。定义通过工具结果返回。执行单项时传 name 和 arguments_json。目录查询、执行和任务进度均沿用相同的顶层工具声明。',
+  '目标管理、网页展示、桌面、图片查看与生成、转写、文件移动与回收、产物交付、定时、工作流、子任务干预、工作台管理与外部 MCP 工具均按需调用。`access_tool_catalog` 的 query 搜索工具，name 读取单项完整说明和参数，names 一次读取多项，例如 `{"names":["window_manage","observe","act"]}`；`query="@models"` 只读查询本机模型目录候选与多步骤预检，主聊天另支持 `@images`、`@context`、`@time`、`@commands` 只读查询。定义通过工具结果返回。执行时传 name 和 arguments 对象，嵌套参数保留原结构。原有 arguments_json 字符串仍可用，两种格式只选一种。目录查询、执行和任务进度均沿用相同的顶层工具声明。',
   '挂载 MCP 服务时有 `access_mcp_service`，可在服务发现期间查询具体工具。开启脚本编排时有 `run_tool_script` 和 `read_tool_result`。支持异步工具调用的模型路由提供 `wait_for_tools`。关闭脚本编排仍可通过目录调用已启用的 `manage_ollama`，其命令动作沿用命令工具的准入和审批。',
   '### 并发与程序结果',
   '`control_command` 的 terminate:true 按返回的 session_id 停止指定命令，也支持非交互命令；不停止聊天或其他任务。停止请求不排在输出等待之后，日志仍可回读。根据 termination 与实际 status 判断终止是否确认。grep 的 multiline:true 支持跨行正则和点号匹配换行，分页仍保留物理行号，计数模式区分匹配行数和正则匹配次数。',
@@ -85,7 +92,7 @@ const programGuidance = [
   '文件批处理的人工审批等待暂停执行预算；用户停止仍立即取消。审批前未启动目标与已启动但终态未知分别记录；未知副作用不自动重放。文件系统 Glob 的 fullList 可交给同一工具，从头分页读取该次扫描的有序清单。后续照传 nextGlob，直到它为 null。scanLimited 或 skippedCount 表明初次扫描的覆盖不完整。每页复核当前读取权限，会话清理或应用重启后旧游标失效。',
   '文件系统 Grep 加 page_size 可分页读取同一次搜索。content 按源行展示，重叠上下文只出现一次。长行按 column_limit 个 Unicode 码点分片，照传 nextGrep 从原文下一列或下一行继续。files_with_matches 和 count 按文件分页。普通查询仍提前停止，显式 max_results 限制本次收录的匹配行或文件数。scanComplete 表示原扫描的覆盖情况。每页复核源文件读取权，目录遍历还复核原目录链的列举权。原地修改后可读回搜索时的正文，替换文件或复核权限失败会使该快照失效并释放私有正文。已交付的页按会话历史规则保留。',
   '小型正文快照留在内存。单份已入选的 UTF-8 正文达到 4 MiB，或继续保留将使本会话内存中的正文超过 16 MiB 时，桌面主进程将当前快照写入加密临时文件。每份快照使用独立密钥，密钥只留在主进程。两种存储方式使用相同的分页游标和逐页权限复核。Windows 上，若其他进程已打开该文件，密文可能保留到其句柄关闭，已失效的游标仍无法回读。',
-  'Windows 上，交给 rg 的临时输入可能含有源文件全文和转为 UTF-8 的明文副本。批次结束时主进程释放输入句柄，主进程强退时由系统关闭。其他进程预先取得的兼容读句柄或硬链接仍可能保留明文。空目录在后台回收。重启时仅清理当前 profile 内、原主进程已退出且父子目录身份仍与创建时一致的空查询目录。同名替换件、尚未完成分配的目录和旧版系统临时目录均保留。',
+  'Windows 上，交给 rg 的临时输入可能含有源文件全文和转为 UTF-8 的明文副本。批次结束时主进程释放输入句柄，主进程强退时由系统关闭。其他进程预先取得的兼容读句柄或硬链接仍可能保留明文。空目录在后台回收。重启时仅清理当前 profile 内、原主进程已退出且父子目录身份仍与创建时一致的空查询目录。同名替换件、尚未完成分配的目录和旧版系统临时目录均保留。详见[命令指南](../按需工具指南/命令执行与恢复.md)与[文件读取指南](../按需工具指南/文件与附件读取.md)。',
 ].join('\n\n')
 const pages: Record<string, string> = {
   '设置一览': table(['设置键', '名称', '说明', '类型 / 选项', '默认值', 'AI 修改'], settings),
@@ -147,15 +154,18 @@ const enTools = CANONICAL_TOOL_REGISTRY.filter((entry) => entry.exposure === 'mo
   return [entry.wireName, text.label, description, text.condition, entry.logicalName === 'update_settings' ? 'By setting category; conversation preferences and composer layout always ask' : entry.logicalName === 'file_delete' ? 'Always asks in Ask/Approve-for-me; Full Access follows governance' : 'Follows active permission profile, approval policy and operation']
 })
 const enPrograms = [...PROGRAMMATIC_TOOL_NAMES, ...ADDITIONAL_SESSION_TOOL_NAMES.filter(name => name === 'apply_patch')].map(name => [resolveBuiltinToolWireAlias(name), enToolText(name).label, enToolText(name).description, enToolText(name).condition, 'Inherits permission and approval rules of invoked tools; reading retained results does not replay actions'])
-const enInteractionTools = interactionNames
-  .map(name => [name, enToolText(name).label, enManualToolDescriptions[name] ?? enToolText(name).description, enToolText(name).condition])
+const enInteractionTools = [
+  ...interactionNames.map(name => [name, enToolText(name).label, enManualToolDescriptions[name] ?? enToolText(name).description, enToolText(name).condition]),
+  ['request_voice_call', 'Request live call', 'Invite the user to start a live voice or video call in the active foreground chat (optionally suggesting screen, window, or camera sharing).', 'When a live voice route is configured for the foreground chat'],
+  ['end_voice_call', 'End live call', 'Hang up the active live call owned by the current conversation.', 'While the conversation owns an active live call'],
+]
 const enTaskAndHandoffTools = taskAndHandoffNames
   .map(name => [name, enToolText(name).label, enToolText(name).description, enToolText(name).condition])
 const enSchedules = ADDITIONAL_SESSION_TOOL_NAMES.filter(name => name === 'schedule').map(name => [resolveBuiltinToolWireAlias(name), enToolText(name).label, enToolText(name).description, enToolText(name).condition])
 const enProgramGuidance = [
   '## Finding and using tools',
   'First-turn requests directly expose admitted file read/write/search/edit tools, `media_read` (when the route supports audio or video), commands, `ask_user_question`, `todo_write`, `skills_read`, `web_search`, and `web_fetch`. Use `dispatch_agent_task` to delegate subtasks, and depending on the turn surface use `inspect_agent_tasks` or wait with `wait_for_activity` and page through results with `read_task_result`. The current session handles browser and desktop actions by default, and the embedded `browser` tool is offered on the first turn when permitted. Surface and workspace policies can change disclosure timing. When skill context is off or deferred because the list is long, `skills_list` is offered directly (`skills_list` stays in the on-demand catalog when skill sources are enabled with zero discovered skills). When a turn specifies an explicit tool allowlist, subtasks, workflows, and Goals each admit tools strictly against that list.',
-  'Goal management, `present_browser`, desktop control, image viewing and generation, transcription, file move/trash, `deliver_artifact`, schedules, workflows, subtask interventions, workbench management, and external MCP tools are discovered on demand. In `access_tool_catalog`, use `query` to search, `name` to read one full schema, `names` to read several at once (for example `{"names":["window_manage","observe","act"]}`), `query="@models"` to inspect read-only local model candidates and multi-step preflight, or main-chat `@context`, `@time`, and `@commands` queries. Pass `name` and `arguments_json` to execute one catalog tool directly.',
+  'Goal management, `present_browser`, desktop control, image viewing and generation, transcription, file move/trash, `deliver_artifact`, schedules, workflows, subtask interventions, workbench management, and external MCP tools are discovered on demand. In `access_tool_catalog`, use `query` to search, `name` to read one full schema, `names` to read several at once (for example `{"names":["window_manage","observe","act"]}`), `query="@models"` to inspect read-only local model candidates and multi-step preflight, or main-chat `@images`, `@context`, `@time`, and `@commands` queries. Pass `name` and an `arguments` object to execute a tool. Keep nested objects intact. The legacy `arguments_json` string remains available as an alternative.',
   'Mounted MCP services expose `access_mcp_service` for service-scoped discovery and execution. Enabling programmatic orchestration adds `run_tool_script` and `read_tool_result`; routes supporting asynchronous tool calls also expose `wait_for_tools`. Even when scripting is disabled, `manage_ollama` remains callable via the catalog and its command actions follow command admission and approval.',
   '### Concurrency and programmatic results',
   '`control_command` with `terminate: true` stops the target command by `session_id` (including non-interactive commands) without stopping the conversation or sibling tasks; termination requests bypass output-wait queues while keeping logs readable. Check `termination` and `status` to confirm exit. `grep` with `multiline: true` enables cross-line regular expressions and dot-matches-newline while keeping physical line numbers across pages and distinguishing matched lines from regex match counts.',
@@ -189,7 +199,7 @@ const enPages: Record<string, { title: string; body: string }> = {
   },
   'slash-commands': {
     title: 'Slash commands',
-    body: 'Type `/` in the composer to open the command picker, including built-in commands, enabled plugin commands, and personal commands (disambiguated by source when names collide). Both localized labels/aliases, descriptions, and canonical English names are searchable case-insensitively.\n\nUse `/goal <task>` to start a multi-turn goal, `/skill` to pick an enabled skill, `/predict` to trigger instruction prediction or draft completion, and `/mcp` to open the per-turn MCP server, tool, and prompt-template picker.\n\n'
+    body: 'Type `/` (or full-width `／`) in the composer to open the command picker, including built-in commands, enabled plugin commands, and personal commands (disambiguated by source when names collide). Localized labels (including multi-word labels with spaces), aliases, descriptions, and canonical English names are all searchable case-insensitively.\n\nUse `/goal <task>` to start a multi-turn goal, `/skill` to pick an enabled skill, `/predict` to trigger instruction prediction or draft completion, and `/mcp` to open the per-turn MCP server, tool, and prompt-template picker.\n\n'
       + table(['Label', 'Command', 'Aliases', 'Description'], localizeComposerCommands(enTranslator).map((entry) => [entry.label, entry.name, entry.aliases.join(', ') || '—', entry.desc])),
   },
   'shortcuts': {

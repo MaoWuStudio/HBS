@@ -11,6 +11,28 @@ export type VoiceDesktopIntent =
   | { kind: 'focus'; app: string }
   | { kind: 'guide'; edit: { op: 'undo' | 'delete' | 'scale' | 'move' | 'recolor'; target?: 'last_text' | 'last'; scale?: number; delta?: [number, number]; color?: string } }
 
+/** Only a direct microphone command can request the persistent Goal shortcut. */
+export function spokenGoal(text: string | undefined) {
+  const match = text?.normalize('NFKC').trim().match(/^(?:\/(?:goal|目标)\s+|(?:请|麻烦你)?(?:创建|建立|开启|启动)(?:一个)?持续目标[\s,:，。：]*|(?:please )?start (?:a )?persistent goal[\s,:]+)(.+)$/iu)
+  return match?.[1]?.trim() || undefined
+}
+
+/** Only a direct, whole-task instruction can widen a voice withdrawal. Never use
+ * a provider's paraphrase, scope or cancellation reason as the user's words. */
+export function spokenSessionStop(spoken: string | undefined) {
+  if (!spoken) return false
+  const words = spoken.normalize('NFKC').toLowerCase().replace(/[。.!,、\s]+/gu, ' ').trim()
+  const english = words.match(/^(?:please )?(?:stop|cancel|abort|end|halt) (.+?)(?: now| please)?$/u)
+  if (english) return /^(?:everything|all(?: (?:the )?(?:work|tasks|goals))?|(?:the )?(?:whole|entire|main|original) (?:task|goal|session|job)|(?:the )?(?:current )?goal)$/u.test(english[1]!)
+  const text = words.replaceAll(' ', '').replace(/^(?:那就|麻烦|请|你|帮我|现在|先|把|将)+/u, '').replace(/(?:一下|了|吧|谢谢)+$/u, '')
+  const target = text.replace(/^停(?:止|下来?|掉)?|停(?:止|下来?|掉)?$|^(?:取消|中止|终止|结束)|(?:取消|中止|终止|结束)$/u, '')
+  if (!target || text === target) return false
+  if (/^(?:全|全部|全都|全部都|都|一切|所有)$/u.test(target)) return true
+  const subject = target.replace(/(?:全都|全部|都|也)$/u, '')
+  return /^(?:当前|整个会话的)?(?:所有|全部|一切|整个)的?(?:任务|工作|操作|目标|会话|goal)$/u.test(subject)
+    || /^(?:当前|原来|原|本次|这个)?的?(?:主任务|持续目标|目标|goal)$/u.test(subject)
+}
+
 /** Suppress an unsolicited follow-up, never an approval or failure. */
 export function screenOnlyReply(words?: string) {
   if (!words) return false
@@ -84,9 +106,12 @@ const acknowledgement = /^(?:嗯|哦|噢|啊|好[的嘞啦吧]?|行|可以|明�
 const farewell = /^(?:那|先|就|好的?|嗯|谢谢你?|大家|下次|我们|咱们|回头|先这样|啦|了|吧)*(?:再见|拜拜|回头见|bye(?:bye)?|goodbye)(?:啦|了|吧|咯|哦|啊|谢谢你?)*$/iu
 const closing = /^(?:那|就|好|今天|我们|咱们|我|这次|本次|的|这个|通话|测试|差不多|可以|已经)*(?:先这样|到这里|到这儿|结束了|没别的事了|没事了|聊到这|辛苦了|怎么还挂不断)(?:了|吧|啦|就好)?$/u
 const hangup = /^(?:那|好的?|嗯|谢谢|请|拜托|辛苦|麻烦|你|帮我|可以|现在|直接|给我|把|将|这[个次通]|本次|当前|的|语音|视频|电话|通话|先|赶紧|快|一下|我们)*(?:挂断|挂掉|挂了|结束(?:这次|本次|当前|这个)?(?:语音|视频)?通话|挂电话|挂(?:断|掉)?(?:这个)?(?:电话|通话)|结束电话|(?:please)?(?:hangup|end(?:the|this)?(?:voice|video)?call))(?:一下|了|吧|啦|就好|就行|谢谢|再见|拜拜|please|thanks)*$/iu
+// Captions can omit punctuation between a short goodbye and the caller's own
+// plans. Match the whole utterance so a second task still reaches the agent.
+const spokenHangup = /^(?:[哦呃嗯啊]|那|行|好的?|等一下(?=那你)|你|请|现在|先再?|就|帮我|我们)*挂(?:一下|断|掉|吧|了)(?:一下|了|吧|啦|谢谢|再见|拜拜)*(?:我(?:看我)?(?:先|再|自己|去|来|开始)*(?:修复|处理|排查|检查|调试|测试|看看)(?:一下)?(?:这个问题|问题)?)?$/u
 const polite = /^(?:请|你|帮我|麻烦|先|把|将|现在|给我|直接|那|一下|这个|的)*/u
 const audio = /^(?:关闭|关掉|打开|开启|关|开|静音|别听|不要听|听一下)?(?:共享|当前|整个|这个|的|给|游戏|画面|窗口|系统|屏幕|视频|网页|标签页|背景)*(?:伴音|声音|背景音|音乐|音频|音)(?:给|先|也|都)*(?:打开|开启|关掉|关闭|关|开|静音)?(?:一下|了|吧|掉|起来)*$/u
-const cancel = /^(?:停止|停|取消|别点了|别做了|不要点了|中止|终止)(?:一下|别点了|操作|点击|执行|当前|刚才|这个|后台|的|任务|了|吧|工作)*$/u
+const cancel = /^(?:(?:停止|停|取消|别点了|别做了|不要点了|中止|终止)(?:一下|别点了|操作|操控|控制|点击|执行|当前|刚才|这个|后台|窗口|桌面|的|任务|了|吧|工作)*|(?:please)?stop(?:controlling(?:the|this)?(?:window|desktop)|thetask)?(?:now)?)$/iu
 
 /** Only standalone handoffs. Quoted examples, questions and mixed instructions
  * must never silently resume a paused desktop. */
@@ -111,6 +136,28 @@ export function confirmsVideoRequest(spoken: string, requested: LiveVideoCommand
     && actual.query.normalize('NFKC').toLowerCase() === requested.query?.normalize('NFKC').toLowerCase()
 }
 
+/** A client delegation may turn a remark about the conversation into a made-up
+ * investigation. Match only standalone microphone speech. Mixed work requests,
+ * quoted examples and answers to pending questions must still reach the task. */
+export function liveConversationCue(spoken: string, status?: LiveVoiceDelegatedTaskStatus) {
+  if (!spoken || status === 'waiting_approval' || status === 'waiting_question'
+    || /[“”‘’「」『』"]/u.test(spoken)) return
+  const text = spoken.normalize('NFKC').replace(/[\s,。.!?、…]/gu, '')
+    .replace(/^(?:[啊哦嗯呃喂]|等一?下|就是|比如|刚刚|刚才|我?其实|我发现)+/u, '')
+  if (/^(?:你?先?听我说(?:完)?|让我(?:先)?说完|(?:我?的?话)?我?还?没(?:有)?说完(?:你就)?|(?:please)?letmefinish|ihaven'?tfinished)(?:啊|呢|吧)?$/iu.test(text)) {
+    return 'listening'
+  }
+  if (/^(?:你(?:还)?在吗|你?(?:能|可以)?听(?:到|见|得到|得见)我(?:说话|的声音)?吗|areyou(?:still)?there|canyouhearme)$/iu.test(text)) {
+    return 'check'
+  }
+  // A caller may wonder aloud if their wording was at fault. Only strip
+  // this preface when the entire remainder is feedback about turn taking.
+  const feedback = text.replace(/^(?:是|是不是)我(?:的?(?:表达|提示词|说法)(?:写|说)?的?有)?问题吗?(?:就是)?/u, '')
+  if (/^(?:你?(?:为什么|怎么|为啥))?(?:你|老感觉|有时候|总是|老是|老|又|会|就|开始|别再?|不要)*(?:抢(?:我的)?话|打断我(?:说话)?)(?:了|啊|呢|呀|吗)?$/u.test(feedback)) {
+    return 'feedback'
+  }
+}
+
 export function localCallIntent(request: string, assistant = '', status?: LiveVoiceDelegatedTaskStatus) {
   const split = (s: string) => s.normalize('NFKC').split(/[。.!！?？,，;；\n、]/u)
     .map(clause => clause.replace(/[\s\p{P}]/gu, '')).filter(Boolean)
@@ -120,8 +167,10 @@ export function localCallIntent(request: string, assistant = '', status?: LiveVo
     return status === 'waiting_approval' || status === 'waiting_question' ? undefined : 'acknowledge'
   }
   const tasks = clauses.filter(c => !acknowledgement.test(c) && !closing.test(c))
-  if (tasks.length && tasks.every(c => farewell.test(c) || hangup.test(c))) return 'hangup'
-  if (!tasks.length && split(assistant).some(c => farewell.test(c))) return 'hangup'
+  if (!/[?？“”‘’「」『』"']/u.test(request)) {
+    if (tasks.length && (tasks.every(c => farewell.test(c) || hangup.test(c)) || spokenHangup.test(tasks.join('')))) return 'hangup'
+    if (!tasks.length && split(assistant).some(c => farewell.test(c))) return 'hangup'
+  }
   if (tasks.length > 1 && tasks.every(c => cancel.test(c.replace(polite, '')))) return 'cancel'
   if (tasks.length !== 1) return
   const text = tasks[0]!.replace(polite, '')

@@ -56,13 +56,13 @@ vi.mock('../../config/config-store', async (importOriginal) => ({
   loadConfig: () => ({ providers: { openai: { defaultModel: 'gpt-test', apiKey: 'fake' } } }),
 }))
 
-vi.mock('../providers/api-provider-config', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../providers/api-provider-config')>(),
+vi.mock('../../routing/api-provider-config', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../routing/api-provider-config')>(),
   resolveApiProviderConfig: () => ({ provider: 'openai', model: 'gpt-test', apiKey: 'fake' }),
 }))
 
-vi.mock('../../harness/chat/hbs-harness-core-request-prefix', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../harness/chat/hbs-harness-core-request-prefix')>(),
+vi.mock('../../harness/prompts/harness-request-prefix', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../harness/prompts/harness-request-prefix')>(),
   rebuildHbsHarnessCoreRequestPrefix: async () => ({ context: [], tools: [] }),
 }))
 
@@ -88,10 +88,10 @@ vi.mock('../../ai/provider-manager', () => ({
   },
 }))
 
-import { installChatGoalController, type ChatGoalControllerPorts } from '../../harness/chat/chat-goal-controller'
-import type { ContextCompactionSegment } from '../../harness/chat/context-compaction'
-import { projectManualContextCompactionFoldsOntoDbMessages } from '../../harness/chat/context-compaction-message-projection'
-import { projectDiscoveredHbsMcpCapability, snapshotHbsMcpTools } from '../../harness/chat/hbs-harness-mcp-tools'
+import { installChatGoalController, type ChatGoalControllerPorts } from '../../harness/sessions/chat-goal-controller'
+import type { ContextCompactionSegment } from '../../harness/compaction/context-compaction'
+import { projectManualContextCompactionFoldsOntoDbMessages } from '../../harness/compaction/context-compaction-message-projection'
+import { projectDiscoveredHbsMcpCapability, snapshotHbsMcpTools } from '../../harness/tool-bindings/mcp-tools'
 import {
   shouldEmitRuntimeCapabilityExecutionBridge,
   shouldPersistRuntimeCapabilityExecution,
@@ -997,12 +997,17 @@ describe('chat handoff service', () => {
     try {
       controller.create({ type: 'goal_create', sessionId, goalId: 'original', sourceMessageId: users.at(-1)!.id })
       controller.act({ type: 'goal_action', sessionId, goalId: 'original', action: 'pause' })
+      expect(controller.continues(sessionId)).toBe(false)
       expect(inspectHandoff(sessionId).plan?.goalId).toBe('original')
       const command = request('continue')
       expect((await call(command)).entries[0].state).toBe('resumed')
       await call(command)
       expect(dispatch).toHaveBeenCalledOnce()
       expect(dispatch.mock.calls[0][0]).toMatchObject({ id: 'original', intentRevision: 2 })
+      const work = dispatch.mock.calls[0][1]
+      controller.started(work, 'current')
+      controller.finish(work, { succeeded: true })
+      expect(controller.continues(sessionId)).toBe(true)
       expect(getMessages(sessionId).filter(item => item.role === 'user')).toEqual(users)
     } finally { controller.shutdown() }
   })

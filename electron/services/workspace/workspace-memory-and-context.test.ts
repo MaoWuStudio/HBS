@@ -65,8 +65,8 @@ vi.mock('./project-memory', async (importOriginal) => {
     ),
   }
 })
-vi.mock('../harness/chat/workspace-agents-context', async (original) => ({
-  ...await original<typeof import('../harness/chat/workspace-agents-context')>(),
+vi.mock('../harness/context/workspace-agents-context', async (original) => ({
+  ...await original<typeof import('../harness/context/workspace-agents-context')>(),
   captureWorkspaceAgentsSnapshot: summaryMocks.captureAgents,
 }))
 vi.mock('./documents/document-context-policies', async (importOriginal) => {

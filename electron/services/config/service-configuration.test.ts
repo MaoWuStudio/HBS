@@ -81,8 +81,8 @@ import {
 import { SettingsApprovalHost } from './settings-approval-host'
 import { deleteHostAssetManifest, readHostAssetInventory, writeHostAssetManifest } from '../assets/host-asset-inventory'
 import { discoverChatEnvironmentMcpCapabilities } from '../chat/context/chat-environment-capability-projection'
-import { describeAdmittedHbsMcpTool, projectDiscoveredHbsMcpCapability } from '../harness/chat/hbs-harness-mcp-tools'
-import { createHbsHarnessSettingsToolResolver } from '../harness/chat/hbs-harness-settings-tools'
+import { describeAdmittedHbsMcpTool, projectDiscoveredHbsMcpCapability } from '../harness/tool-bindings/mcp-tools'
+import { createHbsHarnessSettingsToolResolver } from '../harness/tool-bindings/settings-tools'
 import {
   createHostMcpAssetProvenance,
   hostMcpToolBindingIdentity,

@@ -79,8 +79,8 @@ vi.mock('../providers/auth/provider-auth-store', () => ({
 vi.mock('../providers/auth/provider-oauth-service', () => ({ resolveProviderOAuthCredentials: harness.resolveOAuth }))
 vi.mock('../providers/auth/provider-credential-pool-service', () => ({ selectProviderCredential: harness.select }))
 
-import { resolveApiProviderConfig } from '../chat/providers/api-provider-config'
-import { streamBoundHarnessCoreTurn } from '../harness/chat/provider-manager-harness-model-adapter'
+import { resolveApiProviderConfig } from '../routing/api-provider-config'
+import { streamBoundHarnessCoreTurn } from '../harness/model-adapters/harness-model-adapter'
 import { projectHarnessCoreMessagesForRenderer } from '../persistence/database/harness-core-message-renderer-projection'
 import { projectHarnessTranscriptToHbsDbMessages } from '../persistence/database/hbs-harness-message-codec'
 import { paddedPng } from '../providers/assets/test-support/padded-png'
@@ -88,7 +88,7 @@ import { createXaiOAuthFetch } from '../providers/auth/xai-oauth-fetch'
 import { listenOnFetchLoopback } from '../providers/testing/fetch-loopback-server'
 import { createTestHarnessModelRequest, createTestProviderConfig, textPart, userTextMessage } from '../providers/test-support'
 import { ProviderManager } from './provider-manager'
-import { resolveProviderRuntimeConfigIdentity } from './provider-manager-config-identity'
+import { resolveProviderRuntimeConfigIdentity } from '../providers/auth/provider-config-identity'
 
 async function collect<T>(source: AsyncIterable<T>) {
   const events: T[] = []

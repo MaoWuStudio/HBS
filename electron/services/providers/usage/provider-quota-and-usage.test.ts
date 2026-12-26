@@ -290,6 +290,36 @@ describe('Main provider quota owner', () => {
   })
   afterEach(() => { vi.unstubAllEnvs() })
 
+  it('binds only explicitly grouped Token Plan keys to a stable subscription or seat without estimating credits', async () => {
+    const baseUrl = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/'
+    const apiKeys = [
+      { id: 'a', apiKey: 'secret-a', quotaGroup: 'personal' },
+      { id: 'b', apiKey: 'secret-b', quotaGroup: 'personal', baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic' },
+      { id: 'c', apiKey: 'secret-c', quotaGroup: 'team' },
+      { id: 'd', apiKey: 'secret-d', quotaGroup: 'personal', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' },
+      { id: 'e', apiKey: 'secret-e' },
+    ]
+    quotaRuntime.config.providers = { qwen: { baseUrl, apiKeys } }
+    const owner = new ProviderQuotaService()
+    const read = async () => (await owner.read({ provider: 'qwen' })).channels
+    const rows = await read()
+    expect(rows).toHaveLength(4)
+    const group = findCredentialQuotaChannel(rows, 'qwen', 'a', 'key')!
+    expect(group).toMatchObject({ credentialIds: ['a', 'b'], status: 'not_integrated' })
+    expect(group.reading).toBeUndefined()
+    expect(findCredentialQuotaChannel(rows, 'qwen', 'b', 'key')).toBe(group)
+    quotaRuntime.config.providers.openai = { baseUrl, apiKeys: apiKeys.slice(0, 2) }
+    expect((await owner.read({ provider: 'openai' })).channels).toMatchObject([{ credentialIds: ['a', 'b'], source: 'none' }])
+    apiKeys[0]!.apiKey = 'replacement'
+    expect((await read())[0]?.id).toBe(group.id)
+    apiKeys.shift()
+    expect((await read())[0]).toMatchObject({ id: group.id, credentialIds: ['b'] })
+    quotaRuntime.config.providers.qwen = { baseUrl, apiKeys, protocolAdapterId: 'third-party' }
+    expect((await read()).every(row => !row.credentialIds)).toBe(true)
+    expect(quotaRuntime.fetch).not.toHaveBeenCalled()
+    owner.stop()
+  })
+
   it('publishes each channel independently while a slow balance remains pending', async () => {
     const fast = deferred<ProviderQuotaReading>(), slow = deferred<ProviderQuotaReading>()
     const fastQuery = vi.fn(() => fast.promise), slowQuery = vi.fn(() => slow.promise)

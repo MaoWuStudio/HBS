@@ -172,7 +172,7 @@ const HONGBAOSHU_BUILTIN_TOOL_CATALOG_ITEMS = [
   },
   { name: 'get_resource_index', risk: 'low', actionKind: 'read', concurrencySafe: true },
   { name: DELIVER_ARTIFACT_TOOL_NAME, risk: 'low', actionKind: 'read', concurrencySafe: true, description: DELIVER_ARTIFACT_MODEL_DESCRIPTION },
-  { name: 'live_watch', risk: 'medium', actionKind: 'read', description: 'Watch one authorized window, display or browser tab silently until a condition occurs, or use observe_clip for a timed visual and optional audio sample. Use status or stop for this session.' },
+  { name: 'live_watch', risk: 'medium', actionKind: 'read', description: 'Watch changes during other work. For ongoing interaction start observe_clip with delivery=collect, read by watch_id between batches. Missing reports leave outcomes unknown. Stop clears evidence.' },
   { name: 'inspect_runtime', risk: 'low', actionKind: 'read', description: 'List active interactive views in this conversation or inspect a supported state, frame or picked object.' },
   { name: 'control_runtime', risk: 'low', actionKind: 'write', description: 'Control one live sandboxed interactive view by its advertised actions. Invokes only the registered simulation callback.' },
   { name: PUBLISH_UI_TOOL_NAME, risk: 'low', actionKind: 'read', concurrencySafe: true, description: PUBLISH_UI_MODEL_DESCRIPTION },

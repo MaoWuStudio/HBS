@@ -16,7 +16,7 @@ import {
 import type { HbsTurnPermissionState } from '../../tools/permissions/turn-permission-state'
 import type { DispatchChatParams } from '../dispatch/chat-dispatch-support'
 import type { AdmittedChatPendingUserTurn } from '../dispatch/chat-dispatch-transcript-lifecycle'
-import type { resolveApprovalReviewerProvider } from '../providers/api-provider-config'
+import type { resolveApprovalReviewerProvider } from '../../routing/api-provider-config'
 import { recordDefaultChatEnvironment, type createMainChatTurnPermissionState } from './chat-turn-permission-state'
 
 /** Verify the exact committed message and turn before issuing the deferred workspace context. */

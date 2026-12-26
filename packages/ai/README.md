@@ -1,12 +1,22 @@
 # `@hongbaoshu/ai`
 
-这是 HBS 的私有模型包。它只负责一次模型请求，运行时不依赖 Electron、Harness Core 或供应商 SDK。需要让模型根据工具结果继续回答时，把模型交给 [Harness Core](../harness-core/README.md)，由宿主决定哪些工具可用。
+English · [简体中文](README.zh-CN.md) · [Changelog](CHANGELOG.md)
 
-## 离线运行一次
+Send one model request, stream its response and decode tool calls through a common TypeScript interface. This package has zero runtime dependencies. For conversations that run tools and feed their results back to the model, pass your model to [Harness Core](https://github.com/MaoWuStudio/HBS/tree/main/packages/harness-core).
 
-在 `packages/ai/` 目录运行 `npm run build` 构建这个子包，再从工作区的 Node.js ES 模块运行下面的代码。`send` 在本地返回一条 Responses 响应，无需账号或网络。
+## Installation
 
-```js
+```sh
+npm install @hongbaoshu/ai
+```
+
+Use ESM imports. The following example runs with the [Node.js version used by HBS](https://github.com/MaoWuStudio/HBS/blob/main/.node-version).
+
+## Quick start
+
+Save this as `demo.mts` and run `node demo.mts`. The injected `send` returns a local Responses payload. You should see `Hello HBS stop` without a network request or credentials.
+
+```ts
 import { createModel } from '@hongbaoshu/ai'
 
 const model = createModel({
@@ -15,19 +25,31 @@ const model = createModel({
   stream: false,
   send: () => ({
     status: 'completed',
-    output: [{ type: 'message', content: [{ type: 'output_text', text: '收到' }] }],
+    output: [{ type: 'message', content: [{ type: 'output_text', text: 'Hello HBS' }] }],
   }),
 })
 
-const answer = await model.complete('请确认收到')
-console.log(answer.text, answer.finishReason) // 收到 stop
+const answer = await model.complete('Hello')
+console.log(answer.text, answer.finishReason) // Hello HBS stop
 ```
 
-`complete` 接受字符串或含 `messages` 的请求，返回 `ModelTurn`。检查 `finishReason` 再处理 `text`、`reasoning`、`toolCalls` 和可选的 `usage`。每次调用独立发起一次请求，不自动保留上次的对话。
+`complete` accepts a string or a request with `messages` and returns a `ModelTurn`. Check `finishReason` before consuming `text`, `reasoning`, `toolCalls` and optional `usage`. Each call is independent. Supply any history you want the model to see.
 
-## 接入服务
+## Use from source
 
-使用内置 HTTP 客户端时，传入完整的 `url` 和渠道需要的 `headers`，也可注入 `fetch`。认证信息由宿主提供。以下函数适用于使用 Bearer 认证的 Responses 端点。
+Clone or fork [HBS](https://github.com/MaoWuStudio/HBS). Run these commands at the root of a fresh SDK-only checkout. Skip `npm ci` in an existing development environment.
+
+```sh
+npm ci --ignore-scripts --no-audit --workspace @hongbaoshu/ai --workspace @hongbaoshu/harness-core
+npm --prefix packages/ai run build
+node examples/agent/basic-chat.mts
+```
+
+To use AI in another project, [build the SDK tarballs](https://github.com/MaoWuStudio/HBS#hbs-sdk), copy the AI archive there and run `npm install ./hongbaoshu-ai-0.1.0.tgz`. Adjust the filename to match your build.
+
+## Connect a provider
+
+Give the HTTP client a full endpoint URL and the headers required for that provider. You can inject `fetch`. The host supplies credentials. This example uses a Responses endpoint with Bearer authentication.
 
 ```ts
 import { createModel } from '@hongbaoshu/ai'
@@ -39,54 +61,56 @@ export async function ask(url: string, modelId: string, apiKey: string, signal: 
     url,
     headers: { Authorization: 'Bearer ' + apiKey },
   })
-  for await (const event of model.stream({ messages: [{ role: 'user', content: '你好' }], signal })) {
+  for await (const event of model.stream({ messages: [{ role: 'user', content: 'Hello' }], signal })) {
     if (event.type === 'text_delta') process.stdout.write(event.delta)
     if (event.type === 'done') return event.finishReason
   }
 }
 ```
 
-`stream` 方法逐个返回事件，`complete` 方法汇总结果。配置项 `stream` 控制传输格式，两种方法都默认请求 SSE。设为 `false` 时请求 JSON。传入的 `AbortSignal` 可取消请求，提前退出事件循环会释放内置 SSE 读取器。
+`stream()` yields events. `complete()` collects the result. Both request SSE by default. Set the model option `stream: false` for JSON. Cancel with an `AbortSignal`. Exiting the loop early releases the built-in SSE reader.
 
-| `protocol` | 请求和结束条件 |
+| `protocol` | Request and completion behavior |
 | --- | --- |
-| `chat_completions` | Chat Completions。收到 `finish_reason` 后仍读取尾随的用量帧。 |
-| `responses` | Responses。请求使用 `store: false`。收到 `response.completed` 或 `response.incomplete` 即结算，无需等连接关闭。 |
-| `anthropic_messages` | Messages。提供 `maxOutputTokens` 和服务端需要的认证及版本头。流式响应以 `message_stop` 结束。 |
-| `google_generate_content` | Gemini 的完整地址需包含模型名。JSON 用 `generateContent`，SSE 用 `streamGenerateContent` 和相应查询参数。工具续接会保留原生 ID 和签名。 |
+| `chat_completions` | Chat Completions reads trailing usage chunks after `finish_reason`. |
+| `responses` | Sends `store: false`. Settles on `response.completed` or `response.incomplete` without waiting for the connection to close. |
+| `anthropic_messages` | Supply `maxOutputTokens` and the required authentication and version headers. Streams end at `message_stop`. |
+| `google_generate_content` | Include the model in the URL. Use `generateContent` for JSON or `streamGenerateContent` with the required query parameters for SSE. Tool continuations preserve native IDs and signatures. |
 
-已有模型客户端时，可用 `send({ protocol, model, body, stream, signal })` 替代 URL 配置，返回已解码的 JSON 对象或异步 JSON 事件流。调用方负责认证、HTTP 错误处理和取消。需要更细的控制时，用 `buildModelRequest(settings, input)` 构造请求体，再为每次响应创建一个 `createDecoder(protocol)`。逐个传入 `accept(payload, streaming)`，读完后调用一次 `finish()`。
+To use an existing client, replace the URL configuration with `send({ protocol, model, body, stream, signal })`. Return decoded JSON or an async iterable of JSON events. Handle authentication, HTTP errors and cancellation in your transport.
 
-## 工具和会话
+For lower-level control, call `buildModelRequest(settings, input)` and create a fresh `createDecoder(protocol)` for each response. Call `accept(payload, streaming)` for each payload and `finish()` once at the end.
 
-通用入口支持文本、用户图片、系统指令、上下文、函数工具及文本工具结果。`provider` 用于把原生续接状态绑定到渠道，使用稳定的非敏感标识。原生文件、托管搜索、结构化终稿、专用推理参数及供应商专属的传输和续接仍由 HBS 的专用适配器处理。
+## Tools and conversations
 
-- **展示进度**时消费 `text_delta`、`reasoning_delta` 和 `tool_call_delta`。增量可能缺少参数或调用 ID，不能据此执行工具。
-- **处理工具调用**时只使用已确认的 `tool_call`。宿主仍需校验参数和权限。若 `arguments` 为 `null`，保留 `argumentsJson` 交给模型纠正。Gemini 分片中途才返回原生 ID 时，已发出的本地调用 ID 保持不变。
-- **处理未完成的回答**时检查 `done.nextAction`。因长度或内容过滤中断时返回 `incomplete`，不会交付这一批工具供执行。缺少终帧或参数分片未闭合时，通用解码器报告错误。
+The common interface supports text, user images, system instructions, context, function tools and text results. Use a stable, non-sensitive `provider` identifier to bind continuation state to a provider. Native files, hosted search, structured final answers, provider-specific reasoning settings and specialized transports or continuations belong to host adapters.
 
-`createModel` 的返回值可以直接传给 `createHarnessCore({ model, tools })`。Core 负责会话、执行工具和把结果送回模型。四种协议的工具回传和断流处理见[集成测试](../../electron/services/providers/protocol/portable-model.integration.test.ts)。
+- Render progress from `text_delta`, `reasoning_delta` and `tool_call_delta`. Fragments can lack arguments or IDs.
+- Execute only confirmed `tool_call` events after checking permissions and arguments. If `arguments` is `null`, preserve `argumentsJson` for correction. A late native Gemini ID does not change an already emitted local call ID.
+- Inspect `done.nextAction` for incomplete answers. Length limits and content filters produce `incomplete` and withhold the batch from execution. Missing terminal events and unfinished argument fragments produce decoder errors.
 
-在仓库根目录用 `npm --prefix packages/ai run build` 和 `npm --prefix packages/harness-core run build` 分别构建两个子包，再用仓库指定的 Node.js 运行以下离线示例。示例只依赖两个包的公开入口和 Node.js 内置模块。
+Pass the result of `createModel` directly to `createHarnessCore({ model, tools })` to run tools and maintain the conversation. See the [four-protocol integration tests](https://github.com/MaoWuStudio/HBS/blob/main/electron/services/providers/protocol/portable-model.integration.test.ts) for tool results and interrupted streams.
 
-| 命令 | 演示内容 |
+Build both packages with `npm --prefix packages/ai run build` and `npm --prefix packages/harness-core run build` at the repository root. All examples run offline.
+
+| Command | What to expect |
 | --- | --- |
-| `node examples/agent/basic-chat.mts` | [单次采样](../../examples/agent/basic-chat.mts) |
-| `node examples/agent/streaming.mts` | [注入事件流并在第一段文本后取消](../../examples/agent/streaming.mts) |
-| `node examples/agent/tool-calling.mts` | [查询订单，校验工具参数并回传结果](../../examples/agent/tool-calling.mts) |
-| `node examples/agent/persistent-agent.mts` | [跨进程恢复](../../examples/agent/persistent-agent.mts)，使用[自定义模型](../../examples/agent/custom-provider.mts)和 [SQLite 存储](../../examples/agent/custom-storage.mts)。子进程写入临时数据库后退出，父进程检查未确认的工具结果并续聊，最后清理数据库。 |
+| `node examples/agent/basic-chat.mts` | [Complete a single request](https://github.com/MaoWuStudio/HBS/blob/main/examples/agent/basic-chat.mts) |
+| `node examples/agent/streaming.mts` | [Cancel after the first text fragment](https://github.com/MaoWuStudio/HBS/blob/main/examples/agent/streaming.mts) |
+| `node examples/agent/tool-calling.mts` | [Validate an order lookup and return the result to the model](https://github.com/MaoWuStudio/HBS/blob/main/examples/agent/tool-calling.mts) |
+| `node examples/agent/persistent-agent.mts` | [Recover after a child process exits](https://github.com/MaoWuStudio/HBS/blob/main/examples/agent/persistent-agent.mts) using a [custom model](https://github.com/MaoWuStudio/HBS/blob/main/examples/agent/custom-provider.mts) and [SQLite storage](https://github.com/MaoWuStudio/HBS/blob/main/examples/agent/custom-storage.mts). Inspect the uncertain result, continue and clean up the temporary database. |
 
-## 协议转换和错误诊断
+## Protocol helpers and diagnostics
 
-| 协议 | 工具声明 | 响应处理 |
+| Protocol | Tool definitions | Response handling |
 | --- | --- | --- |
-| Chat Completions | `projectOpenAICompatibleTools` | 完整响应可用 `assembleOpenAICompatibleCompletion`。需要增量时用 `ChatCompletionDecoder` 的 `ingestChunk` 或 `ingestCompletion`，再调用 `finalize()`。 |
-| Responses | `projectResponsesFunctionTool` | `responsesOutputText` 提取输出项中的正文和拒答，`mapResponsesUsage` 整理用量。 |
-| Anthropic Messages | `projectAnthropicMessagesTools` | `AnthropicMessagesStreamBudget.observe` 核算流式预算。完整消息经 `assertFinalMessage` 检查后交给 `normalizeAnthropicMessagesToolTurn`。 |
-| Gemini GenerateContent | `projectGoogleFunctionDeclarations` | `GoogleFunctionCallStream` 拼接参数。`GoogleUsageAccumulator.observe` 按字段更新同次请求的累计用量，发送下一次续接请求前调用 `beginContinuation()`，用 `event` 区分初始输入与累计计费用量。 |
+| Chat Completions | `projectOpenAICompatibleTools` | For complete responses use `assembleOpenAICompatibleCompletion`. For incremental decoding call `ChatCompletionDecoder.ingestChunk` or `ingestCompletion`, then `finalize()`. |
+| Responses | `projectResponsesFunctionTool` | `responsesOutputText` extracts text and refusals. `mapResponsesUsage` normalizes usage. |
+| Anthropic Messages | `projectAnthropicMessagesTools` | Track streaming budgets with `AnthropicMessagesStreamBudget.observe`. Check final messages with `assertFinalMessage` before `normalizeAnthropicMessagesToolTurn`. |
+| Gemini GenerateContent | `projectGoogleFunctionDeclarations` | `GoogleFunctionCallStream` assembles arguments. `GoogleUsageAccumulator.observe` updates cumulative usage per field. Call `beginContinuation()` before another request and use `event` to distinguish initial input from cumulative billed usage. |
 
-内置 HTTP 客户端对非成功状态仅报告 HTTP 状态码。HTTP 成功后仍可能收到上游错误事件。Responses 解码器用 `ResponsesProviderError` 标识这类失败，保留能识别的 `code` 和可用的 `upstreamStatus`，不转发任意错误正文或响应头。格式错误和缺失终帧分别报告，调用方无需从原始响应中提取诊断信息。
+The built-in HTTP client reports the status code for unsuccessful responses. A successful HTTP status can still carry an upstream error event. For Responses, `ResponsesProviderError` preserves recognized `code` and available `upstreamStatus` without forwarding arbitrary payloads or headers. Malformed events and missing terminal events are reported separately.
 
-## 源码与验证
+## Source and verification
 
-桌面端使用 [src/index.ts](src/index.ts)，手机端同步 [src/protocol.ts](src/protocol.ts) 及其纯 TypeScript 依赖。两端共用 [Chat Completions 解析器](../../shared/providers/openai-compatible/)。本地打包生成独立 ESM、类型声明、内嵌源码的映射文件及 `dist/LICENSE`。检查命令见[贡献指南](../../CONTRIBUTING.md#验证)。
+Desktop uses [src/index.ts](https://github.com/MaoWuStudio/HBS/blob/main/packages/ai/src/index.ts). Mobile syncs [src/protocol.ts](https://github.com/MaoWuStudio/HBS/blob/main/packages/ai/src/protocol.ts) and its portable TypeScript dependencies. Both use the [shared Chat Completions parser](https://github.com/MaoWuStudio/HBS/tree/main/shared/providers/openai-compatible/). The tarball includes ESM, types, a source map with embedded sources and the MPL-2.0 license at `dist/LICENSE`. See [verification instructions](https://github.com/MaoWuStudio/HBS/blob/main/CONTRIBUTING.md#验证).

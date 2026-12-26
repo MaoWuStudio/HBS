@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "hbs.office",
-  "version": "0.5.0",
+  "version": "0.8.0",
   "description": "Word、Excel、PowerPoint、PDF 文件技能与独立运行依赖、公式重算、OCR 及渲染检查脚本。",
   "extensions": {
     "com.hongbaoshu": {

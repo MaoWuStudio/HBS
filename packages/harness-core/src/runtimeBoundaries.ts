@@ -41,6 +41,7 @@ export function createTimedTools(
         tool.inputSchema as unknown as JsonValue,
       ) as unknown as HarnessTool['inputSchema'],
       ...(tool.concurrency === undefined ? {} : { concurrency: tool.concurrency }),
+      ...(tool.asyncSampling === undefined ? {} : { asyncSampling: tool.asyncSampling }),
       ...(tool.executionKind === undefined ? {} : { executionKind: tool.executionKind }),
       ...(tool.schemaValidation === undefined ? {} : { schemaValidation: tool.schemaValidation }),
       ...(isAvailable === undefined ? {} : { isAvailable: (context: Parameters<NonNullable<HarnessTool['isAvailable']>>[0]) => runWithTimeout(

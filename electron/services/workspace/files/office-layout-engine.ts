@@ -28,7 +28,8 @@ export function createOfficeLayoutEngineRunner(): OfficeLayoutEngineRunner {
       : { id: 'libreoffice', name: 'LibreOffice', available: true, version: renderer.version }
     const profile = managed ? 'collabora-profile.xcu' : 'libreoffice-profile.xcu'
     const hash = createHash('sha256').update(engine.id).update(renderer.fingerprint)
-    for (const file of ['office.py', 'office_renderer.py', profile, 'docx_validation.py', 'document_files.py']) hash.update(await fs.readFile(path.join(scripts, file)))
+    const helpers = ['office.py', 'office_renderer.py', profile, 'docx_validation.py', 'document_files.py', 'chart_preview.py', 'workbook_ooxml.py']
+    for (const file of helpers) hash.update(await fs.readFile(path.join(scripts, file)))
     return { engine, fingerprint: hash.digest('hex'),
       async render(source, output, signal) {
         const work = await fs.mkdtemp(path.join(path.dirname(output), 'conversion-'))

@@ -26,7 +26,7 @@ import {
 } from '../../services/tools/runtime-command/runtime-task-notification-queue'
 import { projectRuntimeTaskNotificationForRenderer } from './runtime-task-notification-renderer-projection'
 import { emitProtocolMessage } from '../../main/protocol-message-emitter'
-import { subscribeRuntimeTurnCheckpointUpdates } from '../../services/harness/chat/runtime-turn-checkpoint-store'
+import { subscribeRuntimeTurnCheckpointUpdates } from '../../services/harness/sessions/runtime-turn-checkpoint-store'
 import { readRuntimeTodoList, updateRuntimeTodos } from '../../services/harness/long-tasks/runtime-todo-store'
 import { readRuntimeVerificationPolicy, updateRuntimeVerificationPolicy } from '../../services/harness/long-tasks/runtime-quality-gate-store'
 import {
@@ -78,7 +78,7 @@ import {
   type RuntimeWorkflowRunLedgerUpdateEvent,
 } from '@shared/workflows/runtimeWorkflowRunProtocol'
 import type { WorkflowRunLedgerRecord } from '@shared/workflows/workflowRunLedger'
-import { projectHbsCoreChatRuntimeToolCatalog } from '../../services/harness/chat/hbs-core-chat-tool-catalog-projection'
+import { projectHbsCoreChatRuntimeToolCatalog } from '../../services/harness/tool-bindings/chat-tool-catalog-projection'
 import { ExpiringLruCache } from '../../services/persistence/expiring-lru-cache'
 
 let unsubscribeRuntimeTaskNotificationBridge: (() => void) | null = null

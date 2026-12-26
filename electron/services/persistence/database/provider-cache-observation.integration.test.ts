@@ -14,7 +14,7 @@ import { normalizeAgentProfiles } from '@shared/agents/agentProfiles'
 import { isSessionToolSelected } from '@shared/tools/toolConfiguration'
 import { createDefaultRuntimeContextPolicy } from '@shared/runtime/runtimeContextPolicy'
 import * as appSettings from '../../config/app-settings-service'
-import { bindMainOwnedReasoningRuntime } from '../../chat/providers/main-reasoning-runtime-config'
+import { bindMainOwnedReasoningRuntime } from '../../routing/main-reasoning-runtime-config'
 import { getCapabilityBroker } from '../../ai/capability-broker'
 import { loadConfig, type AppConfig } from '../../config/config-store'
 import { getMainSessionRuntimeAuthorityGeneration } from '../session-runtime-authority-lifecycle'
@@ -25,7 +25,7 @@ import { resolveMainHbsWorkspaceBinding } from '../../tools/permissions/main-wor
 import { createHbsTurnPermissionState, removeTestHbsSessionSecurityInstance } from '../../tools/permissions/test-support/create-turn-permission-state'
 import { getAssetDirectory } from '../../assets/file-asset-store'
 import { resolveHostMcpServerToolBinding } from '../../harness/mcp/mcp-host-asset-registry'
-import { bindDiscoveredHbsMcpCapability, projectDiscoveredHbsMcpCapability } from '../../harness/chat/hbs-harness-mcp-tools'
+import { bindDiscoveredHbsMcpCapability, projectDiscoveredHbsMcpCapability } from '../../harness/tool-bindings/mcp-tools'
 import * as mcpLifecycle from '../../tools/mcp/mcp-server-lifecycle'
 
 const storageRoot = vi.hoisted(() => ({ value: '' }))
@@ -44,14 +44,14 @@ import { HbsHarnessStorage } from './hbs-harness-storage'
 import { HBS_HARNESS_CORE_SESSION_PROFILE } from './hbs-harness-core-session-profile'
 import { createHbsHarnessCoreAssistantMetadata, createHbsHarnessCoreUserMetadata } from './hbs-harness-core-presentation'
 import { projectHarnessCoreTranscriptForRenderer } from './harness-core-message-renderer-projection'
-import { createHbsHarnessCorePlanningInputTokenEstimator, resolveHbsHarnessCoreInputTokenEstimator, streamBoundHarnessCoreTurn } from '../../harness/chat/provider-manager-harness-model-adapter'
-import { buildChatDispatchSystemPromptEnvelope, projectChatDispatchSystemPromptEnvelopeToProviderPromptPayload } from '../../harness/chat/chat-dispatch-system-prompt-inventory'
-import { bindDurableHbsHarnessCoreRuntime } from '../../harness/chat/durable-hbs-harness-core-runtime'
-import { createHarnessCoreAwareProviderStreamFactory } from '../../harness/chat/provider-manager-harness-core-dispatch'
-import { createHbsHarnessCoreManualCompaction } from '../../harness/chat/hbs-harness-core-manual-compaction'
-import { rebuildHbsHarnessCoreRequestPrefix } from '../../harness/chat/hbs-harness-core-request-prefix'
-import { readHbsHarnessCoreToolPrefix } from '../../harness/chat/hbs-harness-core-tool-prefix'
-import { createHbsHarnessProgrammaticToolBinding, createHbsHarnessSessionReadToolBinding, createHbsHarnessSettingsToolBinding, createHbsHarnessWorkspaceRuntimeToolBinding } from '../../harness/chat/hbs-harness-workspace-runtime-tools'
+import { createHbsHarnessCorePlanningInputTokenEstimator, resolveHbsHarnessCoreInputTokenEstimator, streamBoundHarnessCoreTurn } from '../../harness/model-adapters/harness-model-adapter'
+import { buildChatDispatchSystemPromptEnvelope, projectChatDispatchSystemPromptEnvelopeToProviderPromptPayload } from '../../harness/prompts/chat-dispatch-system-prompt-inventory'
+import { bindDurableHbsHarnessCoreRuntime } from '../../harness/sessions/durable-harness-runtime'
+import { createHarnessCoreAwareProviderStreamFactory } from '../../harness/model-adapters/harness-model-dispatch'
+import { createHbsHarnessCoreManualCompaction } from '../../harness/compaction/manual-compaction-runtime'
+import { rebuildHbsHarnessCoreRequestPrefix } from '../../harness/prompts/harness-request-prefix'
+import { readHbsHarnessCoreToolPrefix } from '../../harness/prompts/harness-tool-prefix'
+import { createHbsHarnessProgrammaticToolBinding, createHbsHarnessSessionReadToolBinding, createHbsHarnessSettingsToolBinding, createHbsHarnessWorkspaceRuntimeToolBinding } from '../../harness/tool-bindings/workspace-runtime-tools'
 import { createAnthropicHarnessModel } from '../../providers/anthropic/anthropic-harness-model'
 import { buildProviderRequestManifest } from '../../providers/protocol/provider-request-manifest'
 import { buildChatDispatchCacheAttributionMetadata } from '../../chat/dispatch/chat-dispatch-support'
@@ -411,7 +411,7 @@ describe('Provider cache observation production persistence', () => {
       source: 'user_override' as const, identity: routeIdentity }
     createSession({ id: sessionId, title: sessionId, createdAt: 1, updatedAt: 1,
       hbsHarnessCoreSessionProfileSeed: HBS_HARNESS_CORE_SESSION_PROFILE, harnessSessionTranscriptOwnerSeed: 'core_v1' })
-    patchMainSessionMetadataFields(sessionId, { set: { sessionExecutionRouteV1: {
+    patchMainSessionMetadataFields(sessionId, { set: { preferredThinkingTier: 'off', sessionExecutionRouteV1: {
       version: 1, backendType: 'native_agent', apiProvider: 'anthropic', model: modelId,
       selectionId: `api_anthropic::${modelId}`,
     } } })
@@ -445,6 +445,7 @@ describe('Provider cache observation production persistence', () => {
     expect(release).toHaveBeenCalledOnce()
     expect(fixture.requests).toHaveLength(1)
     const before = fixture.requests[0]!
+    expect(before.thinking).toEqual({ type: 'disabled' })
     expect(before.tools?.map(tool => 'name' in tool ? tool.name : undefined)).toEqual(['read', 'read_tool_result', 'access_tool_catalog', 'run_tool_script'])
     const historyBefore = getMessages(sessionId)
     expect(historyBefore).toHaveLength(2)

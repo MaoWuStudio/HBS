@@ -13,7 +13,7 @@ import {
   isHbsHarnessRuntimeTaskNotificationContextActive,
   reserveHbsHarnessRuntimeTaskNotificationContext,
   rollbackHbsHarnessRuntimeTaskNotificationContext,
-} from '../../harness/chat/hbs-harness-runtime-task-notification-context'
+} from '../../harness/tool-bindings/runtime-task-notification-context'
 import type { HarnessExternalContext } from '@hongbaoshu/harness-core'
 
 export type PreparedChatDispatchRuntimeTaskNotification = Readonly<{
@@ -73,6 +73,7 @@ export function prepareChatDispatchRuntimeTaskNotification(input: Readonly<{
   workspacePath?: string
   runtimeTaskNotificationClaim?: RuntimeTaskNotificationClaim
   hasCanonicalUserTurn: boolean
+  goalSources?: ReadonlySet<string>
   continuation: boolean
   coreRequired: boolean
   runtimeTaskContinuation?: Readonly<{ notificationId: string; workspacePath: string }>
@@ -136,7 +137,8 @@ export function prepareChatDispatchRuntimeTaskNotification(input: Readonly<{
     })
   }
 
-  if (!input.hasCanonicalUserTurn) return Object.freeze({ status: 'ready' })
+  const sources = !input.hasCanonicalUserTurn && input.coreRequired ? input.goalSources : undefined
+  if (!input.hasCanonicalUserTurn && !sources?.size) return Object.freeze({ status: 'ready' })
   if (input.coreRequired) {
     const workspacePath = input.workspacePath?.trim()
     return Object.freeze({
@@ -146,7 +148,12 @@ export function prepareChatDispatchRuntimeTaskNotification(input: Readonly<{
             coreReservationInput: Object.freeze({
               sessionId: input.sessionId,
               workspacePath,
-              ...predicateOption,
+              ...(sources ? { predicate: (notification: { readonly data?: Record<string, unknown> }) => {
+                const id = notification.data?.sourceTurnId
+                return typeof id === 'string' && sources.has(id)
+                  && notification.data?.runtimeAuthorityGeneration === input.runtimeAuthorityGeneration
+                  && sourceReachable(notification)
+              } } : predicateOption),
               ...(input.signal === undefined ? {} : { signal: input.signal }),
             }),
           }

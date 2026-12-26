@@ -190,6 +190,33 @@ describe('Google GenerateContent file alignment, slicing, and media uploads', ()
     }])
   })
 
+  it('keeps distinct wire names for repeated clips without changing the first slice or source', () => {
+    const video = { type: 'file' as const, name: 'clip.mp4',
+      source: { type: 'base64' as const, mediaType: 'video/mp4', data: 'AQID' } }
+    const second = { ...video, source: { type: 'url' as const, mediaType: 'video/mp4',
+      url: 'https://generativelanguage.googleapis.com/v1beta/files/abc123' } }
+    const wire = createGoogleGenerateContentWireRequest(googleConfig({ model: 'gemini-helium' }), geminiPrompt({
+      tools: [{ name: 'media_read', inputSchema: { type: 'object', properties: {} } }],
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'Compare.' }, { ...video, name: 'clip-2.mp4' }] },
+        { role: 'assistant', content: [], toolCalls: [{ id: 'a', name: 'media_read', arguments: {}, argumentsJson: '{}' }] },
+        { role: 'tool', toolResult: { callId: 'a', toolName: 'media_read', status: 'completed', isError: false },
+          content: [{ ...video, slice: { video: { startOffsetSeconds: 1 } } }] },
+        { role: 'assistant', content: [], toolCalls: [{ id: 'b', name: 'media_read', arguments: {}, argumentsJson: '{}' }] },
+        { role: 'tool', toolResult: { callId: 'b', toolName: 'media_read', status: 'completed', isError: false },
+          content: [{ ...second, slice: { video: { startOffsetSeconds: 2 } } }, video] },
+      ],
+    }))
+    expect(wire.contents[2].parts[0].functionResponse?.parts).toMatchObject([
+      { inlineData: { displayName: 'clip.mp4' }, videoMetadata: { startOffset: '1s' } },
+    ])
+    expect(wire.contents[4].parts[0].functionResponse?.parts).toMatchObject([
+      { fileData: { displayName: 'clip-3.mp4', fileUri: second.source.url }, videoMetadata: { startOffset: '2s' } },
+      { inlineData: { displayName: 'clip-4.mp4' } },
+    ])
+    expect(video.name).toBe('clip.mp4')
+  })
+
   it('projects native File Slicing Controls across PDF, spreadsheet, audio, video, and FunctionResponsePart on AI Studio and Vertex', () => {
     const wire = createGoogleGenerateContentWireRequest(
       googleConfig({ model: 'gemini-4-neon' }),
@@ -482,6 +509,28 @@ describe('Google GenerateContent file alignment, slicing, and media uploads', ()
     } finally {
       await fs.rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it('keeps a small standalone clip inline, but surfaces failed processing of a reusable video', async () => {
+    const origin = 'https://generativelanguage.googleapis.com'
+    const bodies: unknown[] = []
+    const provider = generateContentFixture(googleConfig({ apiKey: 'clip-test', model: 'gemini-4-neon' }), async (url, init) => {
+      if (String(url).endsWith('/upload/v1beta/files')) return new Response(null, { headers: { 'x-goog-upload-url': origin + '/finalize' } })
+      if (String(url).endsWith('/finalize')) {
+        return Response.json({ file: { name: 'files/short', uri: origin + '/v1beta/files/short', state: 'FAILED' } })
+      }
+      bodies.push(await new Response(init!.body).json())
+      return sseTextCandidate()
+    })
+    const data = Buffer.from('short-clip').toString('base64')
+    const send = (name?: string) => collectModelEvents(provider.harnessModel.stream(geminiPrompt({
+      messages: [{ role: 'user', content: [{ type: 'file', ...(name && { name }),
+        source: { type: 'base64', mediaType: 'video/webm', data }, slice: { video: { fps: 20 } } }] }],
+    })))
+    await send()
+    expect(bodies).toMatchObject([{ contents: [{ parts: [{ inlineData: { mimeType: 'video/webm', data }, videoMetadata: { fps: 20 } }] }] }])
+    expect(await send('original.webm')).toContainEqual(expect.objectContaining({ type: 'error', code: 'media_processing_failed' }))
+    expect(bodies).toHaveLength(1)
   })
 
   it('uploads video files via Gemini Files API resumable protocol, polls PROCESSING to ACTIVE, and caches fileUri across turns', async () => {

@@ -65,6 +65,7 @@ export async function runProgrammaticCode(input: RunProgrammaticCodeInput): Prom
     } else if (message.type === 'result') {
       const completion = message.result
       if (!isJsonObject(completion) || !Array.isArray(completion.logs) || !completion.logs.every(log => typeof log === 'string')
+        || completion.fieldHints !== undefined && (!Array.isArray(completion.fieldHints) || !completion.fieldHints.every(hint => typeof hint === 'string'))
         || typeof completion.pendingCalls !== 'number' || !Number.isSafeInteger(completion.pendingCalls) || completion.pendingCalls < 0
         || completion.status !== 'completed' && completion.status !== 'failed'
         || completion.status === 'completed' && !isJsonValue(completion.value)

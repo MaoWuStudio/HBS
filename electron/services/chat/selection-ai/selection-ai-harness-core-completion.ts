@@ -17,8 +17,8 @@ import type { ReasoningRuntimeConfigPayload } from '@shared/runtime/reasoningRun
 import type { ChatChunk } from '../../ai/types'
 import {
   resolveHbsHarnessCoreInputTokenEstimator,
-} from '../../harness/chat/provider-manager-harness-model-adapter'
-import { projectHbsHarnessReasoningOptions } from '../../harness/chat/hbs-harness-reasoning'
+} from '../../harness/model-adapters/harness-model-adapter'
+import { projectHbsHarnessReasoningOptions } from '../../harness/model-adapters/harness-reasoning'
 import type { SelectionAiContextBudget } from './selection-ai-context-budget'
 import type { SelectionAiProviderManager } from './selection-ai-provider-manager'
 

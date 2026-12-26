@@ -21,6 +21,7 @@ export interface ApiKeyDraft {
   updatedAt?: string
   lastStatus?: 'unknown' | 'ok' | 'error'
   note?: string
+  quotaGroup?: string
 }
 
 export function createApiKeyDraft(
@@ -78,6 +79,7 @@ export function normalizeApiKeyDrafts(
           ? key.lastStatus
           : 'unknown',
         note: typeof key.note === 'string' ? key.note : undefined,
+        ...(key.quotaGroup ? { quotaGroup: key.quotaGroup } : {}),
       }
     })
     .filter((key): key is ApiKeyDraft => Boolean(key))
@@ -134,6 +136,7 @@ export function buildProviderApiKeyMutations(keys: ApiKeyDraft[]): ProviderApiKe
       name: key.name,
       enabled: key.enabled,
       ...(key.note?.trim() ? { note: key.note.trim() } : {}),
+      ...(key.quotaGroup !== undefined ? { quotaGroup: key.quotaGroup.trim() || null } : {}),
       ...(baseUrl !== undefined ? { baseUrl } : {}),
     }
     return key.apiKey

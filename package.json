@@ -1,7 +1,7 @@
 {
   "name": "hongbaoshu-workbench",
   "desktopName": "hongbaoshu.desktop",
-  "version": "1.1.7",
+  "version": "1.2.0",
   "description": "HBS（鸿宝书）- 开源、免费的多 AI 工作台",
   "author": {
     "name": "Maowu Studio",
@@ -60,6 +60,8 @@
     "test:ai": "npm run test --workspace @hongbaoshu/ai",
     "build:ai": "npm run build --workspace @hongbaoshu/ai",
     "smoke:ai-package": "node scripts/smoke/smoke-ai-package.mjs",
+    "verify:sdk": "npm run typecheck:ai && npm run lint:ai && npm run test:ai && node scripts/smoke/verify-sdk.mjs",
+    "pack:sdk": "npm run verify:sdk -- --keep",
     "pretest:app": "npm run check:control-plugins",
     "test:app": "node scripts/run-vitest.cjs",
     "test:app:fast": "node scripts/run-vitest.cjs --project node --project jsdom",

@@ -12,7 +12,9 @@ import type { ProgrammaticCompletion, ProgrammaticDiagnostic, ProgrammaticHostMe
 // This entry runs only in a utility process. No Node object is installed in the guest.
 const port = process.parentPort!
 const pending = new Map<string, QuickJSDeferredPromise>()
+const waits = new Map<QuickJSDeferredPromise, ReturnType<typeof setTimeout>>()
 const logs: string[] = []
+const fieldHints = new Map<string, string>()
 let context: QuickJSContext | undefined
 let program: QuickJSHandle | undefined
 let serialize: QuickJSHandle | undefined
@@ -54,13 +56,18 @@ function finish(result: ProgrammaticCompletion) {
   closed = true
   for (const promise of pending.values()) safeDispose('pendingPromise', promise)
   pending.clear()
+  for (const [promise, timer] of waits) {
+    clearTimeout(timer)
+    safeDispose('sleep', promise)
+  }
+  waits.clear()
   safeDispose('program', program)
   safeDispose('serialize', serialize)
   safeDispose('parse', parse)
   const runtime = context?.runtime
   safeDispose('context', context)
   safeDispose('runtime', runtime)
-  send({ type: 'result', result })
+  send({ type: 'result', result: fieldHints.size ? { ...result, fieldHints: [...fieldHints.values()] } : result })
 }
 
 function pump() {
@@ -121,7 +128,39 @@ async function run(message: Extract<ProgrammaticHostMessage, { type: 'run' }>) {
     send({ type: 'tool_call', id, name: vm.getString(name!), namespace: vm.getString(namespace!) as ProgrammaticToolDescription['namespace'], arguments: JSON.parse(vm.getString(json!)) })
     return promise.handle
   })
+  // A passive delay owns no Host tool, permission, result or durable timer.
+  // Cancelling the script tears down this utility process and all its waits.
+  const sleep = vm.newFunction('__hbs_sleep', duration => {
+    const ms = duration && vm.typeof(duration) === 'number' ? vm.getNumber(duration) : NaN
+    if (!Number.isSafeInteger(ms) || ms < 0) {
+      return { error: vm.newError({ name: 'TypeError', message: 'tools.sleep(ms) expects non-negative integer milliseconds.' }) }
+    }
+    const promise = vm.newPromise()
+    const arm = (remaining: number) => {
+      // Node would turn an overflowing timer into a near-immediate timeout.
+      const segment = Math.min(remaining, 0x7fffffff)
+      waits.set(promise, setTimeout(() => {
+        if (closed) return
+        if (remaining > segment) return arm(remaining - segment)
+        waits.delete(promise)
+        try { promise.resolve(vm.undefined) } finally { safeDispose('sleep', promise) }
+        pump()
+      }, segment))
+    }
+    arm(ms)
+    return promise.handle
+  })
+  vm.setProp(vm.global, '__hbs_sleep', sleep)
+  safeDispose('sleepFn', sleep)
   const log = vm.newFunction('__hbs_log', (value) => { logs.push(vm.getString(value!)) })
+  // One hint per tool per batch, separate from script output. Keep only the
+  // most recent reference so the caller can inspect it without repeating work.
+  const missingData = vm.newFunction('__hbs_missing_data', (tool, ref) => {
+    const name = vm.getString(tool!)
+    fieldHints.set(name, `${name}: result.data.data was undefined. Check result.data via tools.results.read({resultRef:${JSON.stringify(vm.getString(ref!))}}).`)
+  })
+  vm.setProp(vm.global, '__hbs_missing_data', missingData)
+  safeDispose('missingDataFn', missingData)
   vm.setProp(vm.global, '__hbs_call', call)
   vm.setProp(vm.global, '__hbs_log', log)
   safeDispose('callFn', call)
@@ -129,15 +168,35 @@ async function run(message: Extract<ProgrammaticHostMessage, { type: 'run' }>) {
   const bootstrap = `(() => {
     const call = globalThis.__hbs_call, log = globalThis.__hbs_log;
     const stringify = JSON.stringify, entries = ${JSON.stringify(message.tools)};
-    delete globalThis.__hbs_call; delete globalThis.__hbs_log;
+    const missing = globalThis.__hbs_missing_data, get = Reflect.get, wrap = Proxy;
+    delete globalThis.__hbs_call; delete globalThis.__hbs_log; delete globalThis.__hbs_missing_data;
+    // Diagnose actual reads, including optional chaining. Preserve JS missing
+    // values, native nested payloads, property enumeration and serialization.
+    const view = (entry, result) => {
+      const ref = result?.resultRef, data = result?.data;
+      if (typeof ref !== 'string' || !data || typeof data !== 'object' || 'data' in data) return result;
+      let reported = false;
+      result.data = new wrap(data, {
+        get(target, key, receiver) {
+          if (!reported && key === 'data' && !(key in target)) {
+            reported = true;
+            missing(entry.namespace + '.' + entry.name, ref);
+          }
+          return get(target, key, receiver);
+        }
+      });
+      return result;
+    };
     const tools = Object.create(null);
+    Object.defineProperty(tools, 'sleep', { value: globalThis.__hbs_sleep, enumerable: true });
+    delete globalThis.__hbs_sleep;
     for (const namespace of ['hbs', 'mcp', 'catalog', 'results']) tools[namespace] = Object.create(null);
     for (const entry of entries) Object.defineProperty(tools[entry.namespace], entry.name, {
       value: async (args = {}) => {
         if (args === null || typeof args !== 'object' || Array.isArray(args)) throw new TypeError('Tool arguments must be an object.');
         const json = stringify(args);
         if (typeof json !== 'string' || json[0] !== '{') throw new TypeError('Tool arguments must serialize to a JSON object.');
-        try { return await call(entry.namespace, entry.name, json); }
+        try { return view(entry, await call(entry.namespace, entry.name, json)); }
         catch (data) { const error = new Error(data.message); Object.assign(error, data); throw error; }
       }, enumerable: true
     });

@@ -83,7 +83,7 @@ import type {
   McpServerAsset,
 } from '@shared/assets/assetContracts'
 import type { RuntimeCapabilityEntry } from '@shared/runtime/runtimeCapability'
-import { sessionAllowsMcpTool, type SessionMcpToolRestriction } from '../chat/hbs-harness-mcp-tools'
+import { sessionAllowsMcpTool, type SessionMcpToolRestriction } from '../tool-bindings/mcp-tools'
 import { resolveSessionCompaction, resolveSessionRuntimeContextPolicy, resolveSessionToolSurfacePolicy } from './agent-runtime-context-policy'
 import type { GenerativeUiPolicy } from '@shared/chat/chatUiArtifactDelivery'
 

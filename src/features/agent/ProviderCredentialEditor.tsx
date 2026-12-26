@@ -12,10 +12,11 @@ import { ChannelTestButton, ConnectionFailure } from './ChannelFeedback'
 const keySites: Record<string, string> = { doubao_voice: 'https://console.volcengine.com/speech/new/setting/apikeys', openai: 'https://platform.openai.com/api-keys', anthropic: 'https://console.anthropic.com/settings/keys', google: 'https://aistudio.google.com/apikey', 'google-vertex': 'https://console.cloud.google.com/apis/credentials', deepseek: 'https://platform.deepseek.com/api_keys', xai: 'https://console.x.ai' }
 
 /** Transient reveal/import state belongs to the currently edited credential. */
-export function ProviderCredentialEditor({ provider, credential, defaultEndpoint, fresh, busy, testDisabled, connection, projectChanges, onPatch, onImport, onTest, onSave, onCancel }: {
+export function ProviderCredentialEditor({ provider, credential, defaultEndpoint, fresh, busy, testDisabled, connection, tokenPlan, projectChanges, onPatch, onImport, onTest, onSave, onCancel }: {
   provider: string; credential: ApiKeyDraft; defaultEndpoint?: string; fresh: boolean; busy: boolean; testDisabled: boolean
   connection: { testing: boolean; result: ProviderConnectionTestResult | null }
   projectChanges?: ReactNode
+  tokenPlan: boolean
   onPatch: (update: Partial<ApiKeyDraft>) => void
   onImport: (contents: string, projectId?: string) => void
   onTest: () => void; onSave: () => void; onCancel: () => void
@@ -149,6 +150,11 @@ export function ProviderCredentialEditor({ provider, credential, defaultEndpoint
         onChange={event => onPatch({ baseUrl: event.target.value, baseUrlUnavailable: undefined })} />
     </label>}
     {credential.baseUrlUnavailable && !credential.baseUrl?.trim() && <div role="status" className="hbs-channel__notice">{t('apiConfig.endpointUnavailable')}</div>}
+    {tokenPlan && <label className="hbs-channel__field">
+      <span>{t('prototype.channel.tokenPlanGroup')}</span>
+      <input aria-label={t('prototype.channel.tokenPlanGroup')} autoComplete="off" value={credential.quotaGroup ?? ''}
+        placeholder={t('prototype.channel.tokenPlanGroupHint')} onChange={event => onPatch({ quotaGroup: event.target.value })} />
+    </label>}
     {vertex && <>
       <input ref={picker} hidden aria-label={text('服务账号 JSON 文件')} type="file" accept=".json,application/json" onChange={event => {
         const file = event.target.files?.[0]

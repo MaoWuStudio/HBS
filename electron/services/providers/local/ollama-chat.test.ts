@@ -2,7 +2,7 @@
 import { createHarnessCore, type HarnessEvent } from '@hongbaoshu/harness-core'
 import type { LocalModelOptions } from '@shared/contracts/localRuntime'
 import { describe, expect, it, vi } from 'vitest'
-import { OpenAICompatibleProvider } from '../../ai/openai-compatible-core'
+import { OpenAICompatibleProvider } from '../openai-compatible/openai-compatible-core'
 import { openAICompatibleClientAuth } from '../openai-compatible/openai-compatible-client-auth'
 import { createOpenAICompatibleHarnessModel } from '../openai-compatible/openai-compatible-harness-model'
 import { OpenAIInferenceClient } from '../protocol/openai-inference-client'
@@ -238,6 +238,20 @@ describe('Ollama native chat through the Harness and OpenAI inference client', (
     expect(JSON.parse(String(send.mock.calls[0]![1]?.body)).think).toBe(false)
   })
 
+  it.each(['', '  \t\n'])('replays a no-argument tool call with blank historical arguments %j', async args => {
+    const send = vi.fn<typeof fetch>().mockResolvedValue(Response.json(result))
+    const messages = [
+      { role: 'assistant', content: null, tool_calls: [{ id: 'a', function: { name: 'status', arguments: args } }] },
+      { role: 'tool', tool_call_id: 'a', content: 'ready' },
+    ]
+    const response = await ollamaChatFetch(send, root, {})(url, { method: 'POST', body: JSON.stringify({ model, messages }) })
+    expect(response.ok).toBe(true)
+    expect(JSON.parse(String(send.mock.calls[0]![1]?.body)).messages).toMatchObject([
+      { tool_calls: [{ id: 'a', function: { name: 'status', arguments: {} } }] },
+      { tool_call_id: 'a', tool_name: 'status', content: 'ready' },
+    ])
+  })
+
   it('refuses other destinations, missing pairs, malformed arguments and remote images before dispatch', async () => {
     const send = vi.fn<typeof fetch>()
     expect(() => ollamaChatFetch(send, 'https://example.com', {})).toThrow()
@@ -247,7 +261,9 @@ describe('Ollama native chat through the Harness and OpenAI inference client', (
     }
     for (const message of [
       { role: 'tool', tool_call_id: 'missing', content: 'text' },
-      { role: 'assistant', content: null, tool_calls: [{ id: 'a', function: { name: 'read', arguments: 'oops' } }] },
+      ...[undefined, null, 'oops', 'null', '[]'].map(args => ({
+        role: 'assistant', content: null, tool_calls: [{ id: 'a', function: { name: 'read', arguments: args } }],
+      })),
       { role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://example.com/image.jpg' } }] },
     ]) {
       const response = await request(url, { method: 'POST', body: JSON.stringify({ model, messages: [message] }) })

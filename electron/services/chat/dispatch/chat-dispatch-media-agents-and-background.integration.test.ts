@@ -140,7 +140,7 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
   it('preserves absent and explicit thinking preferences for ephemeral and durable plugin turns', async () => {
     const { manager, extension, document } = await installCanvasAgent('canvas.thinking')
     const { loadConfig } = await import('../../config/config-store')
-    const { resolveApiProviderConfig } = await import('../providers/api-provider-config')
+    const { resolveApiProviderConfig } = await import('../../routing/api-provider-config')
     const { createAnthropicHarnessModelRequest } = await import('../../providers/anthropic/harness-request')
     const channel = { baseUrl: 'https://api.minimax.cn/anthropic', apiKey: 'fixture', defaultModel: 'MiniMax-M4' }
     const config = loadConfig()
@@ -278,7 +278,7 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
     expect(response('discover')).toEqual([...deferredTools].sort())
     expect(response('definition')).toMatchObject({ name: 'manage_settings', inputSchema: { type: 'object' } })
     const { resolveSessionRuntimeAssemblyForDispatch } = await import('../../harness/agents/agent-runtime-assembly')
-    const { projectHbsHarnessCoreRequestToolDefinitions } = await import('../../harness/chat/hbs-harness-core-request-tool-definitions')
+    const { projectHbsHarnessCoreRequestToolDefinitions } = await import('../../harness/prompts/harness-request-tool-definitions')
     const { projectHarnessModelRequestToOpenAICompatible } = await import('../../providers/openai-compatible/openai-compatible-harness-model')
     const assembly = await resolveSessionRuntimeAssemblyForDispatch(sessionId) ?? null
     const config = { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-flash', apiKey: 'fixture' }
@@ -819,7 +819,7 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
         ...(options.manual ? { astra: { media: { index: 0, name: audio.name, kind: 'audio' as const } } } : {}),
       })
     }
-    const exercise = async (provider: 'google' | 'openai', workspace: boolean, secretaryId?: string) => {
+    const exercise = async (provider: 'google' | 'openai', workspace: boolean, secretaryId?: string, metadataOnly = false) => {
       const { readHbsStoredMediaRoute } = await import('@shared/providers/googleMultimodalFiles')
       const id = secretaryId ?? 'media-read-' + provider + (workspace ? '-workspace' : '-attachment')
       harness.providerName = provider === 'google' ? 'google-generate-content' : 'openai-responses'
@@ -837,7 +837,7 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
         if (requests.length === 1 && request.tools.some(tool => tool.name === 'media_read')) {
           const text = request.messages.flatMap(message => message.content.flatMap(part => part.type === 'text' ? [part.text] : [])).join('\n')
           const handle = text.match(/attachment:[a-f0-9]{64}/u)?.[0]
-          const args = { path: workspace ? audio.name : 'hongbaoshu://attachment/' + encodeURIComponent(handle ?? ''), start_sec: 0.25, end_sec: 0.75, tracks: ['audio'] }
+          const args = { ...(metadataOnly ? { metadata_only: true } : { source_version: 'sha256:' + createHash('sha256').update(wav).digest('hex') }), path: workspace ? audio.name : 'hongbaoshu://attachment/' + encodeURIComponent(handle ?? ''), start_sec: 0.25, end_sec: 0.75, tracks: ['audio'] }
           yield { type: 'tool_call', call: { id: id + '-call', name: 'media_read', arguments: args, argumentsJson: JSON.stringify(args) } }
           yield { type: 'done', finishReason: 'tool_calls' }
           return
@@ -857,12 +857,18 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
       const reply = requests[1]!.messages.find(message => message.toolResult?.callId === id + '-call')
       expect(reply?.toolResult?.status, JSON.stringify(reply)).toBe('completed')
       const file = reply!.content.find(part => part.type === 'file')
+      if (metadataOnly) {
+        expect(file).toBeUndefined()
+        expect(reply?.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('"transfer":"metadata_only"') })
+        return
+      }
       expect(file).toMatchObject({ name: audio.name, source: { type: 'url', sha256: 'sha256:' + createHash('sha256').update(wav).digest('hex') },
         slice: { audio: { startOffsetSeconds: 0.25, endOffsetSeconds: 0.75 } } })
       if (file?.source.type !== 'url') throw new Error('Expected a host-backed file')
       expect(readHbsStoredMediaRoute(file.source.url)).toBe(provider)
       if (!workspace && !secretaryId) expect(harness.workspaceAuthorityPathResolutionCount).toBe(0)
     }
+    it('inspects a session attachment without emitting any audio', () => exercise('openai', false, undefined, true))
     it.each(['google', 'secretary', 'openai'])('routes YouTube in an empty %s session without filesystem authority', async mode => {
       let id = 'url-only-' + mode
       harness.providerName = mode === 'openai' ? 'openai-responses' : 'google-generate-content'

@@ -312,7 +312,9 @@ impl SidecarWorkerHandle {
                         }
                         WorkerCommand::TurnEnded(req) => {
                             watch = crate::observer::watch::WatchSource::default();
-                            recorder.cancel();
+                            if !req.keep_recording || req.reason.as_deref() != Some("turn_ended") {
+                                recorder.cancel();
+                            }
                             crate::win32::monitor::release();
                             ring.drop_desktop();
                             wgc_slot = None;

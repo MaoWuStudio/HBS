@@ -28,7 +28,7 @@ import { paddedPng } from '../../providers/assets/test-support/padded-png'
 import {
   projectHarnessModelMessageToHbsChatMessage,
   projectHbsChatMessageToHarnessContent,
-} from '../../harness/chat/provider-manager-harness-message-codec'
+} from '../../harness/model-adapters/harness-message-codec'
 import { openChatStoredFile, readChatAttachmentBytes, readChatStoredFileTextWindow, retainChatStoredFile } from '../../persistence/chat-stored-file'
 import { closeDatabase, createSession, getDb, getMessages } from '../../persistence/database/app-database'
 import { createHbsHarnessCoreUserMetadata } from '../../persistence/database/hbs-harness-core-presentation'

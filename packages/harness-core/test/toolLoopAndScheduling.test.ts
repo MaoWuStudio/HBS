@@ -66,6 +66,36 @@ const externalJsonTool = (execute: HarnessTool['execute']): HarnessTool => ({
 })
 
 describe('provider-neutral Harness tool loop', () => {
+  it.each([false, true])('releases only a completed read snapshot while keeping its receipt pending (nested=%s)', async nested => {
+    const order: string[] = []
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const reader = makeTool('reader', async context => {
+      order.push('snapshot')
+      await Promise.resolve()
+      context.releaseReadLock!()
+      context.releaseReadLock!()
+      await pending
+      order.push('read result')
+      return completed('copy')
+    }, 'parallel_safe')
+    const writer = makeTool('writer', context => {
+      expect(context.releaseReadLock).toBeUndefined()
+      order.push('write')
+      finish()
+      return completed('changed')
+    })
+    const batch = { ...makeTool('batch', async context => {
+      const [result] = await Promise.all([context.invokeTool!(call('read', 'reader')), context.invokeTool!(call('write', 'writer'))])
+      return result
+    }), executionKind: 'orchestration' as const }
+    const loop = createHarnessToolLoop({ sessionId: 's', turnId: 't', tools: [reader, writer, batch] })
+    const result = await loop.acceptToolCalls(loop.beginModelTurn(), nested ? [call('b', 'batch')]
+      : [{ ...call('read', 'reader'), async: true }, call('write', 'writer')])
+    expect(result.settlements[0]?.result.status).toBe('completed')
+    expect(order).toEqual(['snapshot', 'write', 'read result'])
+  })
+
   it('allows a deferred Host tool to invoke admitted leaves under the original model call without recursion', async () => {
     const started = vi.fn()
     const settled = vi.fn()

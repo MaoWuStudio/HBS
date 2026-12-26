@@ -11,14 +11,14 @@ import {
 } from '@shared/runtime/recoveryPolicy'
 
 import { bindChatParamsToExecutionRoute } from '../../ai/routed-chat-params'
-import { issueSelectionAiProviderNativeToolPolicy } from '../../ai/provider-native-tool-policy'
+import { issueSelectionAiProviderNativeToolPolicy } from '../../providers/protocol/provider-native-tool-policy'
 import { loadConfig } from '../../config/config-store'
 import type { UsageContext } from '../../persistence/agent-usage-observer'
 import type { ChatChunk, ProviderConfig } from '../../ai/types'
 import { resolveMainModelReasoningCapability } from '../../providers/capabilities/main-context-capability-registry'
 import { projectProviderPromptPayload } from '../../providers/protocol/provider-prompt-payload'
-import { resolveApiProviderConfig } from '../providers/api-provider-config'
-import { projectMainReasoningRuntimeConfig } from '../providers/main-reasoning-runtime-config'
+import { resolveApiProviderConfig } from '../../routing/api-provider-config'
+import { projectMainReasoningRuntimeConfig } from '../../routing/main-reasoning-runtime-config'
 import {
   resolveSelectionAiDispatchContextBudget,
 } from './selection-ai-context-budget'

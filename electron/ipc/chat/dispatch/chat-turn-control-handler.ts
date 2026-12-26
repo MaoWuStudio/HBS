@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { ipcMain, type BrowserWindow } from 'electron'
 import { CHAT_TURN_CONTROL_CHANNEL, parseChatTurnControlRequest, type ChatTurnControlResult } from '@shared/chat/chatTurnControl'
-import { currentChatTurnControlService, projectImmediateQueueImages } from '../../../services/harness/chat/chat-turn-control-service'
-import { currentChatGoalController } from '../../../services/harness/chat/chat-goal-controller'
+import { currentChatTurnControlService, projectImmediateQueueImages } from '../../../services/harness/sessions/chat-turn-control-service'
+import { currentChatGoalController } from '../../../services/harness/sessions/chat-goal-controller'
 import { verifyRendererChatTurnImages } from '../../../services/chat/dispatch/chat-user-turn-admission'
 import { assertHostPinnedMainFrame, type HostPinnedAppLocation } from '../../runtime/host-pinned-app-trust'
 

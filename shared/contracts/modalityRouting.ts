@@ -665,15 +665,15 @@ export function supportsLiveVideoInput(provider: string, modelId: string): boole
   return (provider === 'google' || provider === 'google-vertex') && /^gemini-(?:live-[a-z0-9.-]+|[a-z0-9.-]+-live(?:-[a-z0-9.-]+)?)$/u.test(id)
 }
 
-// Developer Live 1 supports BidiGenerateContent. Duplex requires Live Interactions.
+// Duplex uses the Developer API Live Interactions transport, not Vertex Bidi.
 export function supportsLiveModelForChannel(channelId: string, modelId: string): boolean {
   const id = stripModalityCatalogVendorPrefix(modelId).toLowerCase()
   if (isRealtimeChannel(channelId)) return !!realtimeModel(channelId, modelId)
   if (realtimeModel('qwen', id) || realtimeModel('xai', id) || realtimeModel('doubao_voice', id)) return false
   if (channelId === 'meta_muse' || id === META_LIVE) return channelId === 'meta_muse' && modelId === META_LIVE
   if (id.startsWith('gpt-live-')) return supportsLiveVideoInput(channelId, id)
-  if (id === 'gemini-live-duplex-1' || isDedicatedRealtimeModel(id)) return false
-  return id !== 'gemini-live-1' || channelId === 'google'
+  if (isDedicatedRealtimeModel(id)) return false
+  return !['gemini-live-1', 'gemini-live-duplex-1'].includes(id) || channelId === 'google'
 }
 
 function isRetiredGoogleLiveModel(modelId: string): boolean {

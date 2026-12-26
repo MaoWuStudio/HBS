@@ -11,7 +11,7 @@ import type { ExecuteComputerUseToolInput, ExecuteComputerUseToolOutput } from '
 import { SessionCamera } from './session-camera'
 
 type Result = ExecuteComputerUseToolOutput
-type Dispatch = (name: 'inspect_visual', args: Record<string, unknown>) => Promise<Result>
+type Dispatch = (name: 'inspect_visual', args: Record<string, unknown>, signal?: AbortSignal) => Promise<Result>
 type Options = Readonly<Record<string, unknown>>
 const NATIVE_CLIP_FILE_RE = /^(?:clip|clip-\d+)\.mp4$/u
 const NATIVE_TEMP_FILE_RE = /^(?:video|clip(?:-\d+)?)\.mp4$/u
@@ -36,6 +36,8 @@ function failed(errorCode: string): Result {
 type Job = {
   sessionId: string
   turnId: string
+  goal?: AbortSignal
+  detach?: () => void
   controller: AbortController
   camera: boolean
   windowId?: string
@@ -55,6 +57,10 @@ export class DesktopRecording {
   constructor(changed: () => void) { this.camera = new SessionCamera(changed) }
 
   get active() { return !!this.job }
+  get goal() { return this.job?.goal }
+  belongsTo(sessionId: string, goal?: AbortSignal) {
+    return !!goal && !goal.aborted && this.job?.goal === goal && this.job.sessionId === sessionId
+  }
 
   async cancelCamera(sessionId: string) {
     if (this.job?.camera) await this.cancel(sessionId)
@@ -64,6 +70,7 @@ export class DesktopRecording {
     const job = this.job
     if (!job || sessionId && job.sessionId !== sessionId) return
     this.job = undefined
+    job.detach?.()
     ++job.timerGen
     clearTimeout(job.timer)
     job.controller.abort()
@@ -82,33 +89,37 @@ export class DesktopRecording {
     })
   }
 
-  async execute(input: ExecuteComputerUseToolInput, args: Record<string, unknown>, signal: AbortSignal, dispatch: Dispatch): Promise<Result> {
+  async execute(input: ExecuteComputerUseToolInput, args: Record<string, unknown>, signal: AbortSignal, dispatch: Dispatch, onRevoke?: () => void): Promise<Result> {
     const { sessionId, turnId } = input.identity
     const old = this.job
+    const owns = old?.sessionId === sessionId
+      && (old.goal ? this.belongsTo(sessionId, input.goalSignal) : old.turnId === turnId)
     if (args.action === 'record_stop') {
-      if (!old?.finish || old.sessionId !== sessionId || old.turnId !== turnId || args.window_id && args.window_id !== old.windowId) return failed('recording_not_found')
+      if (!old?.finish || !owns || args.window_id && args.window_id !== old.windowId) return failed('recording_not_found')
       const abort = () => old.controller.abort()
       signal.addEventListener('abort', abort, { once: true })
       try { return await old.finish(false) }
-      finally { signal.removeEventListener('abort', abort); if (this.job === old) this.job = undefined }
+      finally { signal.removeEventListener('abort', abort); old.detach?.(); if (this.job === old) this.job = undefined }
     }
     if (args.action === 'record_checkpoint') {
-      if (!old?.checkpoint || old.sessionId !== sessionId || old.turnId !== turnId || args.window_id && args.window_id !== old.windowId) return failed('recording_not_found')
+      if (!old?.checkpoint || !owns || args.window_id && args.window_id !== old.windowId) return failed('recording_not_found')
       const abort = () => old.controller.abort()
       signal.addEventListener('abort', abort, { once: true })
       try {
         const nextMax = typeof args.maxDurationMs === 'number' ? args.maxDurationMs : undefined
         const res = await old.checkpoint(nextMax)
         if (old.settled || res.data.autoFinalized === true) {
+          old.detach?.()
           if (this.job === old) this.job = undefined
         }
         return res
       } finally {
         signal.removeEventListener('abort', abort)
-        if (old.settled && this.job === old) this.job = undefined
+        if (old.settled && this.job === old) { old.detach?.(); this.job = undefined }
       }
     }
     if (old && !old.settled) return failed('recording_already_active')
+    old?.detach?.()
     if (args.camera === 'list') return { ok: true, data: { devices: await this.camera.list(signal) } }
     const clip = args.action === 'record_clip'
     const duration = clip ? Number(args.durationMs ?? 5000) : Number(args.maxDurationMs ?? 30000)
@@ -122,6 +133,17 @@ export class DesktopRecording {
       segmentIndex: 0,
     }
     this.job = job
+    const goal = input.goalSignal
+    if (goal && onRevoke && !clip && !job.camera && String(args.window_id).startsWith('hwnd:')) {
+      job.goal = goal
+      const revoke = () => {
+        if (this.job !== job) return
+        if (!job.settled) onRevoke()
+        void this.cancel(sessionId).catch(error => console.warn('[Recording] Cleanup failed', error))
+      }
+      job.detach = () => goal.removeEventListener('abort', revoke)
+      goal.addEventListener('abort', revoke, { once: true })
+    }
     const abort = () => { job.controller.abort(); if (job.camera) this.camera.release() }
     signal.addEventListener('abort', abort, { once: true })
     const life = job.controller.signal
@@ -140,6 +162,7 @@ export class DesktopRecording {
       }, ms)
     }
     try {
+      job.goal?.throwIfAborted()
       let finalize: () => Promise<Result>
       let checkpointSegment: (nextMaxDurationMs?: number) => Promise<Result>
       if (typeof args.camera === 'string') {
@@ -199,12 +222,12 @@ export class DesktopRecording {
             action: 'record_checkpoint',
             window_id: job.windowId,
             ...(nextMaxDurationMs !== undefined ? { maxDurationMs: nextMaxDurationMs } : {}),
-          })
+          }, life)
           return await ingestNative(checked, false)
         }
         finalize = async () => {
           life.throwIfAborted()
-          const stopped = clip ? result : await dispatch('inspect_visual', { action: 'record_stop', window_id: job.windowId })
+          const stopped = clip ? result : await dispatch('inspect_visual', { action: 'record_stop', window_id: job.windowId }, life)
           return await ingestNative(stopped, true)
         }
       }
@@ -256,7 +279,7 @@ export class DesktopRecording {
       return failed(error instanceof Error && error.message.startsWith('camera_') ? error.message : 'recording_start_failed')
     } finally {
       signal.removeEventListener('abort', abort)
-      if (clip || !job.finish) await this.cancel(sessionId)
+      if (this.job === job && (clip || !job.finish)) await this.cancel(sessionId)
     }
   }
 }

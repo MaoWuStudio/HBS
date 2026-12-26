@@ -19,14 +19,14 @@ vi.mock('../persistence/app-storage-paths', () => ({
 
 import type { AgentTaskService } from '../harness/agents/agent-task-service'
 import { StageWorkflowService } from '../harness/agents/stage-workflow-service'
-import type { ContextCompactionSegment } from '../harness/chat/context-compaction'
-import { appendContextCompactionSegment, loadContextCompactionLedger } from '../harness/chat/context-compaction-store'
+import type { ContextCompactionSegment } from '../harness/compaction/context-compaction'
+import { appendContextCompactionSegment, loadContextCompactionLedger } from '../harness/compaction/context-compaction-store'
 import {
   getRuntimeTurnCheckpointHistoryPath,
   getRuntimeTurnCheckpointPath,
   saveRuntimeTurnCheckpointFile,
   saveRuntimeTurnCheckpointHistoryLedger,
-} from '../harness/chat/runtime-turn-checkpoint-store'
+} from '../harness/sessions/runtime-turn-checkpoint-store'
 import { AgentTaskStore } from '../persistence/database/agent-task-store'
 import {
   closeDatabase,
@@ -60,6 +60,7 @@ import {
 import { ComposerDraftCloseCoordinator } from './composer-draft-close-coordinator'
 import {
   getActiveMainSessionOperationOwner,
+  getActiveMainSessionRetryAt,
   subscribeMainSessionOperationChanges,
   tryAcquireMainSessionOperation,
   type MainSessionOperationLease,
@@ -278,6 +279,26 @@ describe('Main session operation admission', () => {
       ['operation-observer', 'history_mutation', 'history_mutation'],
       ['operation-observer', null, null],
     ])
+  })
+
+  it('reads a retry deadline only from the current dispatch lease', () => {
+    const sessionId = 'retry-deadline'
+    let retryAt: number | undefined = 123
+    const current = tryAcquireMainSessionOperation({ sessionId, owner: 'chat_dispatch', readRetryAt: () => retryAt })
+    if (!current.ok) throw new Error('Expected lease')
+    leases.push(current.lease)
+    expect(getActiveMainSessionRetryAt(sessionId)).toBe(123)
+    expect(getActiveMainSessionRetryAt('other')).toBeUndefined()
+    retryAt = undefined
+    expect(getActiveMainSessionRetryAt(sessionId)).toBeUndefined()
+    retryAt = 456
+    current.lease.transition('history_mutation')
+    expect(getActiveMainSessionRetryAt(sessionId)).toBeUndefined()
+    current.lease.release()
+    const next = tryAcquireMainSessionOperation({ sessionId, owner: 'chat_dispatch' })
+    if (!next.ok) throw new Error('Expected next lease')
+    leases.push(next.lease)
+    expect(getActiveMainSessionRetryAt(sessionId)).toBeUndefined()
   })
 
   it('transitions an active lease without exposing an unlocked interval and ignores released incarnations', () => {

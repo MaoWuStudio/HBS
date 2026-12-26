@@ -19,6 +19,17 @@ import { parseModelShutdownDate } from './official-provider-model-catalog'
 import { buildCuratedBaselineForChannel, catalogOperation, filterCapabilitiesForChannel } from './directory-modalities'
 import type { ProviderModelCatalogSource } from './provider-model-catalog'
 
+// https://cloud.tencent.com/announce/detail/2607 — TokenHub's schedule is independent of Moonshot's.
+const tokenHubKimiShutdown = '2027-01-07'
+const tokenHubKimiCutoff = Date.parse(tokenHubKimiShutdown + 'T00:00:00+08:00')
+const tokenHubKimiIds = new Set(['kimi-k2.6', 'kimi-k2.7-code', 'kimi-k2.7-code-highspeed'])
+
+export function tokenHubKimiRetirement(provider: string, { config, error }: ProviderModelCatalogSource, id: string, now: number) {
+  if (!tokenHubKimiIds.has(id) || error || config.oauthConfigured || config.adapterIdentity || config.capabilityRoute?.protocolAdapterId
+    || (!config.baseUrl?.trim() && provider !== 'tencent_hunyuan') || !isOfficialHunyuanEndpoint(config.baseUrl)) return
+  return { shutdownDate: tokenHubKimiShutdown, lifecycle: now >= tokenHubKimiCutoff ? 'retired' : 'deprecated' } as const
+}
+
 export function sourceKey(provider: string, { config }: ProviderModelCatalogSource) {
   const route = config.capabilityRoute
   return createHash('sha256').update(JSON.stringify([
@@ -89,12 +100,10 @@ export function describeSource(provider: string, source: ProviderModelCatalogSou
   const hy = direct && provider === 'tencent_hunyuan' && isOfficialHunyuanEndpoint(config.baseUrl)
   const kimi = direct && provider === 'moonshotai' && officialDualProtocolEndpoints(provider, config.baseUrl)
   const meta = provider === 'meta_muse' && isOfficialMetaEndpoint(config.baseUrl)
-  // Discovery already excludes Contributor IDs. Keep saved selections visible as removed.
-  if (meta) {
-    for (const id of [...(source.modelAllowlist ?? []), source.defaultModel]) {
-      if (id && isRetiredMetaModel(id) && !rows.has(id)) {
-        rows.set(id, { id, provider, displayName: id, supportsThinking: false })
-      }
+  // The native catalogs omit Contributor and third-party TokenHub IDs. Keep saved choices visible.
+  for (const id of [...(source.modelAllowlist ?? []), ...(source.modelPolicy?.selection?.pinned ?? []), source.defaultModel]) {
+    if (id && !rows.has(id) && (meta && isRetiredMetaModel(id) || tokenHubKimiRetirement(provider, source, id, now))) {
+      rows.set(id, { id, provider, displayName: id, supportsThinking: false })
     }
   }
   const claude = direct && provider === 'anthropic' && isOfficialAnthropicMessagesBaseUrl(config.baseUrl)
@@ -160,10 +169,11 @@ export function describeSource(provider: string, source: ProviderModelCatalogSou
     const protocol = (protocols && Object.hasOwn(protocols, id) ? protocols[id] : undefined)
       ?? config.capabilityRoute?.openaiProtocol ?? config.productRoute ?? provider
     // Re-evaluate cached dates on each read, even when model discovery is offline.
-    const lifecycle = meta && isRetiredMetaModel(id) ? 'retired'
-      : kimi && isRetiringKimiModel(id) ? 'deprecated' : claude || hy ? model.lifecycle : undefined
-    const shutdownDate = openai || lifecycle === 'deprecated' || lifecycle === 'retired'
-      ? parseModelShutdownDate(model.shutdownDate) : undefined
+    const tokenHubKimi = tokenHubKimiRetirement(provider, source, id, now)
+    const lifecycle = tokenHubKimi?.lifecycle ?? (meta && isRetiredMetaModel(id) ? 'retired'
+      : kimi && isRetiringKimiModel(id) ? 'deprecated' : claude || hy ? model.lifecycle : undefined)
+    const shutdownDate = tokenHubKimi?.shutdownDate ?? (openai || lifecycle === 'deprecated' || lifecycle === 'retired'
+      ? parseModelShutdownDate(model.shutdownDate) : undefined)
     // Claude may revise an overdue retirement. Only its lifecycle confirms retirement.
     const expired = lifecycle === 'retired' || (openai && shutdownDate && Date.parse(shutdownDate) <= now)
     const status = expired ? 'removed' : stale ? 'stale' : 'current'

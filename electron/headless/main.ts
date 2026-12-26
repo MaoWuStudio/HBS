@@ -84,7 +84,7 @@ async function main() {
   await app.whenReady()
   const proxy = process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY
   if (proxy) await session.defaultSession.setProxy({ mode: 'fixed_servers', proxyRules: proxy })
-  const { createHbsHost } = await import('../services/harness/host/create-hbs-host')
+  const { createHbsHost } = await import('../services/host/create-hbs-host')
   const { installHeadlessTools } = await import('./install-headless-tools')
   const { installNativeRuntimeObserver } = await import('../services/providers/diagnostics/native-runtime-observer')
   const eventsFile = path.join(path.dirname(output), 'native-events.jsonl')

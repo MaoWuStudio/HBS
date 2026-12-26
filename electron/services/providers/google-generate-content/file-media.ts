@@ -43,8 +43,8 @@ import type {
 
 /**
  * Inline files at or below 4 MiB avoid an extra upload round-trip on AI Studio;
- * larger files and videos use the Gemini Files API (`fileData`) and reuse the
- * cached URI across subsequent sliced turns.
+ * keep reusable video originals on the Files API. Small standalone inline
+ * clips can fail during Files processing even when the same bytes decode inline.
  */
 export const GOOGLE_INLINE_FILE_UPLOAD_THRESHOLD_BYTES = 4 * 1024 * 1024
 
@@ -367,9 +367,12 @@ function shouldUploadToGeminiFilesApi(
   usesFilesApi: boolean,
   byteLength: number,
   category: ReturnType<typeof classifyGoogleMultimodalFileMimeType>,
+  part: Readonly<HarnessFilePart>,
 ): boolean {
   if (!usesFilesApi) return false
-  if (category?.category === 'video') return true
+  const selection = part.slice?.video
+  if (category?.category === 'video' && (part.source.type !== 'base64' || part.name
+    || selection?.startOffsetSeconds !== undefined || selection?.endOffsetSeconds !== undefined)) return true
   return byteLength > GOOGLE_INLINE_FILE_UPLOAD_THRESHOLD_BYTES
 }
 
@@ -524,7 +527,7 @@ export async function resolveGoogleHarnessRequestFiles(
       }
 
       changed = true
-      if (shouldUploadToGeminiFilesApi(usesFilesApi, resolvedLocal.byteLength, classified)) {
+      if (shouldUploadToGeminiFilesApi(usesFilesApi, resolvedLocal.byteLength, classified, part)) {
         const cached = peekGeminiUploadedFileCache(new URL(endpoint.canonicalEndpoint).origin,
           options.config.authToken || options.config.apiKey, resolvedLocal.sha256, classified.mimeType)
         if (cached) options.cachedUris?.add(cached.fileUri)

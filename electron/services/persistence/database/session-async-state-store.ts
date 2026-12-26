@@ -780,10 +780,24 @@ export function readWorkflowActionReceipt(
   })
 }
 
+/** A mailbox idempotency key covers both ordinary messages and reports.
+ * Check it across kinds without decoding any other message or attachment. */
+export function readAgentMailboxReceipt(database: Database.Database, recipientSessionId: string, messageRef: string) {
+  ensureSessionAsyncStateSchema(database)
+  const row: unknown = database.prepare(`
+    SELECT kind, payload_json AS payloadJson FROM session_inbox_events
+    WHERE recipient_session_id = ? AND producer_kind = 'agent_message' AND producer_fact_id = ? AND fact_version = 1
+  `).get(recipientSessionId, messageRef)
+  if (isRecord(row) && typeof row.kind === 'string' && typeof row.payloadJson === 'string') {
+    return { kind: row.kind, payloadJson: row.payloadJson }
+  }
+}
+
 export function listSessionInboxEvents(
   database: Database.Database,
   recipientSessionId: string,
   afterSeq = 0,
+  producer?: SessionInboxProducerKind,
 ): readonly SessionInboxEventRecord[] {
   ensureSessionAsyncStateSchema(database)
   const rows = database.prepare(`
@@ -794,9 +808,9 @@ export function listSessionInboxEvents(
            source_call_id AS sourceCallId, source_wake_epoch AS sourceWakeEpoch,
            payload_hash AS payloadHash, payload_json AS payloadJson, created_at AS createdAt
     FROM session_inbox_events
-    WHERE recipient_session_id = ? AND seq > ?
+    WHERE recipient_session_id = ? AND seq > ? ${producer ? 'AND producer_kind = ?' : ''}
     ORDER BY seq ASC
-  `).all(recipientSessionId, afterSeq)
+  `).all(recipientSessionId, afterSeq, ...producer ? [producer] : [])
   const result: SessionInboxEventRecord[] = []
   for (const row of rows) {
     if (isRecord(row)) {

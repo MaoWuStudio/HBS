@@ -19,11 +19,11 @@ vi.mock('electron', async () => {
 })
 
 import type { ProviderConfig } from '../../ai/types'
-import { OpenAICompatibleProvider } from '../../ai/openai-compatible-core'
+import { OpenAICompatibleProvider } from '../openai-compatible/openai-compatible-core'
 import { createOpenAICompatibleHarnessModelRequest } from '../openai-compatible/harness-request'
 import { createProviderContinuation } from '../protocol/provider-continuation'
 import { buildProviderRequestManifest, type ProviderRequestImageTokenEstimateInput } from '../protocol/provider-request-manifest'
-import { estimateProviderImageTokens } from '../../ai/provider-image-token-estimate'
+import { estimateProviderImageTokens } from '@shared/runtime/context/providerImageTokenEstimate'
 import {
   createTestHarnessModelRequest, createTestProviderConfig, createTestToolCall, createTestToolResultMessage,
   textPart, userTextMessage, ONE_PIXEL_PNG_BASE64,
@@ -309,6 +309,31 @@ describe('GPT-6 service tiers at the model request boundary', () => {
     expect(configuredOpenAIServiceTierRoute('openai', { ...config, keyRotationMode: 'round_robin' })).toBeUndefined()
     expect(configuredOpenAIServiceTierRoute('openai', { ...config, baseUrlUnavailable: true })).toBeUndefined()
     expect(configuredOpenAIServiceTierRoute('openai', { ...config, protocolAdapterIdUnavailable: true })).toBeUndefined()
+  })
+})
+
+describe('Ark implicit cache routing', () => {
+  const route = createTestProviderConfig({ provider: 'volcengine', baseUrl: 'https://ark.cn-beijing.volces.com/api/v3/' })
+  const request = createTestHarnessModelRequest({
+    sessionId: 'private-session', modelId: 'ep-deployment-a', messages: [userTextMessage('Hello')],
+    cacheHint: { key: 'shared-prefix', stablePrefixMessageCount: 0 },
+  })
+
+  it('shares an opaque key between Chat and Responses without linking parallel forks or endpoints', () => {
+    const chat = createOpenAICompatibleHarnessModelRequest(route, request)
+    const key = chat.prompt_cache_key
+    expect(key).toMatch(/^[a-f0-9]{64}$/u)
+    for (const project of [createOpenAICompatibleHarnessModelRequest, createResponsesHarnessModelRequest]) {
+      const wire = project({ ...route, baseUrl: undefined }, { ...request, turnId: 'next', messages: [userTextMessage('Next')] })
+      expect(wire.prompt_cache_key).toBe(key)
+      expect(wire).not.toHaveProperty('prompt_cache_options')
+      expect(wire).not.toHaveProperty('prompt_cache_retention')
+      expect(project(route, { ...request, sessionId: 'fork' }).prompt_cache_key).not.toBe(key)
+      expect(project(route, { ...request, modelId: 'ep-deployment-b' }).prompt_cache_key).not.toBe(key)
+      for (const override of [{ baseUrl: 'https://relay.example/v1' }, { protocolAdapterId: 'custom' }]) {
+        expect(project({ ...route, ...override }, request).prompt_cache_key).not.toBe(key)
+      }
+    }
   })
 })
 

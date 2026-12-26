@@ -28,7 +28,7 @@ import {
   resolveHostBoundCliWorkingDirectory,
 } from './host-managed-runtime'
 import { createRuntimeProcessLocaleGuard } from './runtime-locale-guard-port'
-import { isProviderNativeToolsDisabled } from '../../ai/provider-native-tool-policy'
+import { isProviderNativeToolsDisabled } from '../protocol/provider-native-tool-policy'
 import {
   CodexAppServerTransport,
   type CodexAppServerProtocolNotification as ProtocolNotification,

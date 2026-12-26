@@ -12,8 +12,11 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+
+if __name__ == '__main__':
+    sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from document_files import create_output_directory
+from document_files import create_output_directory, page_indices
 
 
 def run_ocr(operation, request=None, timeout=None):
@@ -99,21 +102,6 @@ def doctor():
         ocr = {'available': False, 'error': str(error)}
     return {'python': sys.executable, 'libraries': libraries, 'font': str(font) if font.is_file() else None,
             'ocr': ocr, 'note': 'PDF authoring and rendering do not require Office. OCR uses locally installed language packs.'}
-
-
-def page_indices(selection, count):
-    if not selection:
-        return list(range(count))
-    indices = []
-    for part in selection.split(','):
-        bounds = part.strip().split('-')
-        if len(bounds) > 2 or not all(value.isdigit() for value in bounds):
-            raise ValueError('Pages must be one-based numbers or ascending ranges, for example 1,3-5.')
-        first, last = int(bounds[0]), int(bounds[-1])
-        if first < 1 or last < first or last > count:
-            raise ValueError(f'Page range {part!r} is outside this {count}-page PDF.')
-        indices.extend(range(first - 1, last))
-    return list(dict.fromkeys(indices))
 
 
 def object_identity(obj):

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import { ipcMain, type BrowserWindow } from 'electron'
 import { CONTEXT_POLICY_CHANNELS, isConversationInputBudget, type ContextPolicyResult, type ContextPolicyTargetInput, type ContextPolicySnapshot } from '@shared/chat/conversationContextPolicy'
-import { conversationContextPolicy, ContextPolicyError } from '../../../services/harness/chat/conversation-context-policy'
+import { conversationContextPolicy, ContextPolicyError } from '../../../services/harness/context/conversation-context-policy'
 import { SESSION_PROMPT_CACHE_CHANNELS, type SessionCacheTarget } from '@shared/chat/sessionPromptCache'
-import { sessionPromptCachePolicy } from '../../../services/harness/chat/session-prompt-cache-policy'
+import { sessionPromptCachePolicy } from '../../../services/harness/sessions/session-prompt-cache-policy'
 import { assertHostPinnedMainFrame, isHostPinnedAppUrl, type HostPinnedAppLocation } from '../../runtime/host-pinned-app-trust'
 
 function record(value: unknown): Record<string, unknown> {

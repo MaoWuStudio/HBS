@@ -8,7 +8,7 @@ import { installInitialWorkbenchPackages } from './bundled-workbench-packages'
 import { ExtensionManager } from './extension-manager'
 import { getBuiltinModuleManager, isWorkbenchDeviceEnabled } from './builtin-module-manager'
 import { getExtensionManager } from './extension-manager-instance'
-import { ConversationContextPolicyService } from '../harness/chat/conversation-context-policy'
+import { ConversationContextPolicyService } from '../harness/context/conversation-context-policy'
 
 const storage = vi.hoisted(() => ({ root: '' }))
 vi.mock('../persistence/app-storage-paths', () => ({ resolveAppStorageBaseDir: () => storage.root }))

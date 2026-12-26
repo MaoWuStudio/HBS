@@ -107,6 +107,7 @@ describe('bundled PowerShell, offline proxy settings, authorization deadline, an
     createBundledPowerShellPaths: (arch: string, root?: string) => {
       arch: string
       version: string
+      archiveSpec: { fileName: string; sha256: string }
       destinationDirectory: string
     }
   }
@@ -128,7 +129,12 @@ describe('bundled PowerShell, offline proxy settings, authorization deadline, an
     expect(() => prepareScript.normalizeSafeArchiveRelativePath('../evil.dll')).toThrow(/Unsafe/)
     expect(() => prepareScript.normalizeSafeArchiveRelativePath('C:\\Windows\\evil.dll')).toThrow(/Unsafe/)
     expect(() => prepareScript.normalizeSafeArchiveRelativePath('/etc/passwd')).toThrow(/Unsafe/)
-    expect(prepareScript.createBundledPowerShellPaths('x64').version).toBe('7.7.0')
+    for (const arch of ['x64', 'arm64'] as const) {
+      const paths = prepareScript.createBundledPowerShellPaths(arch)
+      expect(paths.version).toBe('7.7.1')
+      expect(paths.archiveSpec.fileName).toBe(`PowerShell-${paths.version}-win-${arch}.zip`)
+      expect(paths.archiveSpec.sha256).toMatch(/^[a-f0-9]{64}$/u)
+    }
 
     if (process.platform === 'win32') {
       const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hbs-bundled-pwsh-'))
@@ -254,6 +260,16 @@ describe('runtime Command broker and target environment', () => {
 
   beforeEach(() => {
     vi.mocked(longPaths.windowsLongPathsEnabled).mockResolvedValue(false)
+  })
+
+  it('passes just the Host state root to an unelevated worker, without inheriting profile credentials', () => {
+    const source = { LocalAppData: 'C:\\Local', APPDATA: 'C:\\Roaming', USERPROFILE: 'C:\\Owner', OPENAI_API_KEY: 'secret' }
+    const launch = 'codex_native_windows_unelevated'
+    expect(buildRuntimeCommandBrokerWorkerEnvironment(source, 'win32', launch)).toEqual({ LOCALAPPDATA: 'C:\\Local' })
+    expect(buildRuntimeCommandBrokerWorkerEnvironment({ APPDATA: source.APPDATA }, 'win32', launch)).toEqual({ APPDATA: 'C:\\Roaming' })
+    expect(buildRuntimeCommandBrokerWorkerEnvironment({ ...source, LocalAppData: 'relative' }, 'win32', launch)).toEqual({})
+    expect(buildRuntimeCommandBrokerWorkerEnvironment(source, 'win32', 'explicit_host_full_access')).toEqual({})
+    expect(buildRuntimeCommandBrokerWorkerEnvironment(source, 'win32', 'codex_native_windows_elevated')).toEqual({})
   })
 
   it('separates broker worker and target environments, sanitizes proxies, and rejects overrides/duplicates', () => {

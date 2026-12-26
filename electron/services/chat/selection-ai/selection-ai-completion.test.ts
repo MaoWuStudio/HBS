@@ -31,7 +31,7 @@ import {
 } from '../../providers/capabilities/main-context-capability-registry'
 import {
   issueSelectionAiProviderNativeToolPolicy,
-} from '../../ai/provider-native-tool-policy'
+} from '../../providers/protocol/provider-native-tool-policy'
 import { handleSelectionAiComplete } from '../dispatch/chat-runtime'
 import { resolveSelectionAiDispatchContextBudget } from './selection-ai-context-budget'
 import {
@@ -40,7 +40,7 @@ import {
 } from './selection-ai-provider-session'
 import type { SelectionAiProviderManager } from './selection-ai-provider-manager'
 
-vi.mock('../providers/api-provider-config', () => ({
+vi.mock('../../routing/api-provider-config', () => ({
   resolveApiProviderConfig: vi.fn((provider: string | undefined, model: string | undefined) => (
     provider
       ? {
@@ -54,9 +54,9 @@ vi.mock('../providers/api-provider-config', () => ({
   )),
 }))
 
-vi.mock('../../ai/provider-native-tool-policy', async (importOriginal) => {
+vi.mock('../../providers/protocol/provider-native-tool-policy', async (importOriginal) => {
   const actual = await importOriginal<
-    typeof import('../../ai/provider-native-tool-policy')
+    typeof import('../../providers/protocol/provider-native-tool-policy')
   >()
   return {
     ...actual,

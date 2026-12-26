@@ -42,8 +42,8 @@ vi.mock('../assets/provider-pdf-media', async (importOriginal) => {
 })
 
 import { ProviderManager } from '../../ai/provider-manager'
-import { resolveProviderVisionCapability } from '../../ai/provider-vision-capability'
-import { asyncToolModeForRoute, createHbsHarnessInteractionTools } from '../../harness/chat/hbs-harness-interaction-tools'
+import { resolveProviderVisionCapability } from '../capabilities/provider-vision-capability'
+import { asyncToolModeForRoute, createHbsHarnessInteractionTools } from '../../harness/tool-bindings/interaction-tools'
 import * as adapterRegistry from '../adapters/provider-adapter-registry'
 import { googleServiceAccountFixture as serviceAccount } from '../auth/test-support/google-service-account'
 import { clearMainContextCapabilitySnapshotForTest, replaceMainContextCapabilitySnapshot } from '../capabilities/main-context-capability-registry'

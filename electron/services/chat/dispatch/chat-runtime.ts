@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isModelSpeedTier } from '@shared/providers/modelSpeedTier'
+import { normalizeProviderRecoveryState } from '@shared/providers/providerRecovery'
 import { syncSecretaryWorkAfterResume } from '../../secretary/secretary-work-service'
 import { liveFrameAttachments, livePerception } from '../../voice/live-perception-coordinator'
+import { publishLiveWorkChange } from '../../voice/live-background-work'
 import { isAppShutdownCommitted, registerAppShutdownActivity } from '../../config/app-shutdown-activity'
 import { net, powerMonitor } from 'electron'
 import { voiceDelegationForInput,voiceDelegationContext } from '../../voice/voice-delegated-turn'
 import { secretaryHistoryChanged } from '../../secretary/secretary-im'
 import { executeManualCompaction } from '../context/manual-compaction'
-import { contextCompactionCommandService } from '../../harness/chat/context-compaction-command-service'
+import { contextCompactionCommandService } from '../../harness/compaction/context-compaction-command-service'
 /**
  * Chat IPC Handler — 处理前端的聊天请求和配置
  *
@@ -39,10 +41,6 @@ import { ProviderManager } from '../../ai/provider-manager'
 import type {
   ProviderSessionState
 } from '../../ai/types'
-import {
-  loadConfig
-} from '../../config/config-store'
-import { resolveScopedPermissionDefaults } from '../../config/scoped-permission-defaults'
 import { resolveAgentTaskWork, type AgentTaskWork } from '../../harness/agents/agent-task-authority'
 import {
   drainSessionRuntimeAssetInventory,
@@ -59,53 +57,37 @@ import { deliverBackgroundTask, startBackgroundTasks } from '../../extensions/ba
 import { currentScheduledTaskService, installScheduledTaskService } from '../../harness/schedules/scheduled-task-service'
 import { assertAgentTaskAuthorization, assertAgentTaskSessionAvailable } from '../../harness/agents/agent-task-session'
 import { currentStageWorkflowService, installStageWorkflowService, shutdownStageWorkflowService } from '../../harness/agents/stage-workflow-service'
-import { fingerprintChatDispatchAdmission } from '../../harness/chat/chat-dispatch-admission-fingerprint'
-import { currentChatGoalController, installChatGoalController } from '../../harness/chat/chat-goal-controller'
+import { currentChatGoalController, installChatGoalController } from '../../harness/sessions/chat-goal-controller'
 import {
   buildProviderSessionStateMetadata,
   hydrateSessionExecutionRoute,
   normalizeProviderSessionStateFromMetadata,
   PROVIDER_RUNTIME_STATE_KEY,
   PROVIDER_SESSION_STATE_KEY
-} from '../../harness/chat/chat-route-and-provider-state'
-import { currentChatTurnControlService, installChatTurnControlService } from '../../harness/chat/chat-turn-control-service'
-import { projectHbsChatMessageToHarnessContent } from '../../harness/chat/provider-manager-harness-message-codec'
-import { resolveRuntimeCheckpointLedger, resolveRuntimeContextLedger } from '../../harness/chat/runtime-context-ledger'
+} from '../../harness/model-adapters/chat-route-and-provider-state'
+import { currentChatTurnControlService, installChatTurnControlService } from '../../harness/sessions/chat-turn-control-service'
+import { projectHbsChatMessageToHarnessContent } from '../../harness/model-adapters/harness-message-codec'
+import { resolveRuntimeCheckpointLedger, resolveRuntimeContextLedger } from '../../harness/context/runtime-context-ledger'
 import {
   cancelAutoSessionTitleGeneration,
   enableAutoSessionTitleGeneration,
   shutdownAutoSessionTitleGenerations,
-} from '../../harness/chat/session-title-generator'
+} from '../../harness/sessions/session-title-generator'
 import { isInternalChatSession, publishWorkbenchAttention } from '../../notifications/workbench-notification-events'
 import { AgentTaskStore } from '../../persistence/database/agent-task-store'
 import {
   clearLegacyProviderTranscriptRowsForSession,
-  ensureSessionExists,
   getDb,
   getMessagesByIds,
   getSessionMetadata,
   patchMainSessionMetadataFields,
-  terminalizeInterruptedAssistantTurn,
   type DbSessionHistoryMutationWithSessionResult,
 } from '../../persistence/database/app-database'
-import {
-  commitCanonicalAssistantTurnTerminal,
-  type CanonicalAssistantTurnTerminalCommitResult,
-} from '../../persistence/database/canonical-assistant-turn-commit'
-import {
-  admitCanonicalUserTurn,
-  CanonicalUserTurnAdmissionError,
-  validateCanonicalExistingUserTurn,
-} from '../../persistence/database/canonical-user-turn-admission'
+import { CanonicalUserTurnAdmissionError } from '../../persistence/database/canonical-user-turn-admission'
 import { ChatTurnControlStore } from '../../persistence/database/chat-turn-control-store'
-import {
-  assertHarnessSessionTranscriptOwnerInDatabase,
-  resolveHarnessSessionTranscriptOwnerInDatabase,
-  type HarnessSessionTranscriptOwner,
-} from '../../persistence/database/harness-session-transcript-owner'
+import { resolveHarnessSessionTranscriptOwnerInDatabase } from '../../persistence/database/harness-session-transcript-owner'
 import { createHbsHarnessCoreUserMetadata } from '../../persistence/database/hbs-harness-core-presentation'
-import { readHbsHarnessCoreInterruptedContinuation, readHbsHarnessCoreSamplingRetry, readHbsHarnessCoreTurnHistoryCommit } from '../../persistence/database/hbs-harness-core-session-history-read'
-import { HBS_HARNESS_CORE_SESSION_PROFILE } from '../../persistence/database/hbs-harness-core-session-profile'
+import { readHbsHarnessCoreInterruptedContinuation, readHbsHarnessCoreSamplingRetry } from '../../persistence/database/hbs-harness-core-session-history-read'
 import { readCoreWakeStateInDatabase } from '../../persistence/database/hbs-harness-storage'
 import { buildHbsUserTurnAttachmentManifest } from '../../persistence/database/hbs-user-file-attachments'
 import { inspectOrdinaryChatSessionAdmissibilityInDatabase } from '../../persistence/database/ordinary-chat-session-admissibility'
@@ -136,30 +118,14 @@ import {
   revokeHbsApprovalReviewEvidenceLedgersForSession,
 } from '../../tools/permissions/approval-review-evidence-ledger'
 import {
-  type HbsMainWorkspaceBinding
-} from '../../tools/permissions/main-workspace-binding'
-import { resolveSessionPermissionProfileSelection } from '../../tools/permissions/session-permission-profile-state'
-import {
-  captureHbsSessionSecurityInstanceSnapshot,
-  revalidateHbsSessionSecurityInstanceSnapshot,
-  type HbsSessionSecurityInstanceSnapshot,
-} from '../../tools/permissions/session-security-instance'
-import { resolveMainWorkspaceConfigurationId } from '../../tools/permissions/session-workspace-root-selection'
-import { describeHbsTrustedPermissionProfile, type HbsTrustedPermissionProfileCatalogSnapshot } from '../../tools/permissions/trusted-permission-profile-catalog'
-import { HBS_BUILT_IN_PERMISSION_PROFILE_READ_ONLY } from '@shared/permissions/permissionProfiles'
-import { normalizeOrchestratorSettings } from '@shared/agents/orchestratorSettings'
-import { readTurnOrchestratorStateFromDatabase, resolveActiveOrchestratorTurnConfig } from '../../harness/chat/hbs-harness-orchestrator-tools'
-import { getHbsTrustedPermissionProfileCatalogHostState } from '../../tools/permissions/trusted-permission-profile-catalog-host'
-import {
   revokeAllHbsMcpToolApprovalSessions,
   revokeHbsMcpToolApprovalSession,
 } from '../../tools/mcp/mcp-tool-approval-memory'
 import { cancelProviderNeutralCommandTurns, hasBlockingOneShotProviderNeutralCommandTasks, quiesceProviderNeutralCommandSessionScopes, subscribeProviderNeutralCommandTaskUpdates } from '../../tools/runtime-command/provider-neutral-command-executor'
 import { createChatBackgroundCommandResumeController } from './chat-background-command-resume'
+import { installGlobalSessionInboxWakeArbiter, subscribeSessionComposerDraftChanged } from '../../harness/sessions/session-inbox-signals'
 import {
   createSessionInboxWakeArbiter,
-  installGlobalSessionInboxWakeArbiter,
-  subscribeSessionComposerDraftChanged,
   type SessionInboxWakeArbiter,
 } from './session-inbox-wake-arbiter'
 import {
@@ -180,36 +146,47 @@ import {
 import type { HostPinnedAppLocation } from '../../host/host-pinned-app-location'
 import { publishSessionHistoryRewindCommit } from '../history/publish-rewind-commit'
 
+import {
+  type ChatDispatchEntry,
+  type ChatDispatchHandle,
+  type ChatDispatchResult,
+  createChatDispatchEntry,
+  dispatchEntryMatchesIdentifier,
+  entryChatDispatchHandle,
+  fingerprintChatDispatch,
+  resolveChatDispatchAdmission,
+  revokeChatDispatchEntryRuntimeAuthority,
+  settledChatDispatchHandle,
+} from './chat-dispatch-entry'
+import {
+  commitOrdinaryAssistantTerminal,
+  commitStoppedChatDispatchEntry,
+  createAdmittedChatTranscriptLifecycle,
+  observeChatSessionTranscriptOwner,
+  readAdmittedCoreTurnHistory,
+} from './chat-dispatch-transcript-commit'
 import { createAdmittedChatDispatcher } from './chat-dispatch-execution'
-import type { ChatContinueParams, ChatDispatchAdmissionErrorCode, ChatDispatchAdmissionFailure, DispatchChatParams, RendererUserTurnDispatchClaim } from './chat-dispatch-support'
+import type {
+  ChatContinueParams,
+  ChatDispatchAdmissionErrorCode,
+  ChatDispatchAdmissionFailure,
+  DispatchChatParams,
+} from './chat-dispatch-support'
+import { resolveHostBoundWorkspaceBinding } from '../../harness/sessions/host-workspace-binding'
 import {
   cancelledChatDispatchResult,
   chatDispatchTerminalProjectionResults,
-  createAssistantMessageIdForDispatch,
   emitProtocolMessage,
   isRecord,
   markChatDispatchTerminalProjection,
   readMetadataString,
-  resolveHostBoundWorkspaceBinding,
 } from './chat-dispatch-support'
-import {
-  activateAdmittedChatTurnProjection,
-  createAdmittedChatTurnProjection,
-  readAdmittedChatTurnMetadata,
-  resolveAdmittedChatTurnTimestamp,
-  type AdmittedChatTurnProjection,
-} from './chat-active-turn-projection'
+import { activateAdmittedChatTurnProjection } from './chat-active-turn-projection'
 import { describeCanonicalUserTurnAdmissionFailure } from './chat-dispatch-canonical-user-turn-error'
 import { settleChatDispatchWithStop } from './chat-dispatch-stop-settlement'
-import {
-  assertAdmittedChatCoreTurnStartedAllowed,
-  createHbsHarnessCoreTurnId,
-  type AdmittedChatTranscriptLifecycle,
-} from './chat-dispatch-transcript-lifecycle'
-import {
-  tryAcquireChatSessionOperation,
-  type ChatSessionOperationLease,
-} from '../history/chat-session-operation-admission'
+import { createHbsHarnessCoreTurnId } from '../../harness/sessions/harness-turn-id'
+import { type AdmittedChatTranscriptLifecycle } from './chat-dispatch-transcript-lifecycle'
+import { tryAcquireChatSessionOperation } from '../history/chat-session-operation-admission'
 import { ChatSessionTranscriptOwnerUnavailableError } from '../history/chat-session-transcript-owner-admission'
 import { drainChatTerminalsBeforeProviderTeardown, runChatShutdownCleanup } from './chat-shutdown-terminal-drain'
 import {
@@ -218,11 +195,11 @@ import {
   normalizeRendererChatUserTurnDraft,
   projectAdmittedUserTurnDraft,
   projectRendererChatSendParams,
-  type RendererChatUserTurnAdmission,
 } from './chat-user-turn-admission'
 import { readMainRuntimeContextLedger } from '../context/runtime-context-ledger-read'
 
 export { __chatHandlerStreamProjectionTestHooks, resolveProviderDispatchRecordSourceFromManifestProtocol, resolveToolBridgeStrategy, wasChatDispatchTerminalProjected } from './chat-dispatch-support'
+export type { ChatDispatchHandle } from './chat-dispatch-entry'
 export type { ChatContinueParams, DispatchChatParams, ToolBridgeStrategy } from './chat-dispatch-support'
 export { handleSelectionAiComplete } from '../selection-ai/selection-ai-completion'
 export type { SelectionAiCompleteParams, SelectionAiCompleteResult } from '../selection-ai/selection-ai-completion'
@@ -346,6 +323,10 @@ export function initializeChatRuntime(
     },
     hasMessage: (sessionId, messageId) => getMessagesByIds(sessionId, [messageId]).some(message => message.role === 'user'),
     compact: (sessionId, focusInstruction) => executeManualCompaction(windowGetter, contextCompactionCommandService, { sessionId, mode: 'commit', focusInstruction }),
+    isScheduledDeliveryCurrent: send => {
+      const check = currentScheduledTaskService()?.checkGoalDelivery(send.sessionId, send.requestId, send.content)
+      return !check || check.current && currentChatGoalController()?.allowsScheduledDelivery(send.sessionId, check.origin, 'dispatch') === true
+    },
     dispatch: (send, scheduledDelivery) => {
       const projected = projectRendererChatSendParams(send)
       if (!projected.ok) throw new Error('chat_turn_control_invalid_send')
@@ -388,6 +369,7 @@ export function initializeChatRuntime(
       ] }
     },
     changed: (snapshot) => {
+      publishLiveWorkChange(snapshot)
       const win = getMainWindow()
       if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(CHAT_TURN_CONTROL_CHANGED_CHANNEL, snapshot)
     },
@@ -467,6 +449,11 @@ export function initializeChatRuntime(
       if (deliverPluginAutomation(task,requestId,meta.scheduledAt)) return
       if (deliverSecretaryRoutine(task, requestId, meta)) return
       assertAgentTaskSessionAvailable(task.sessionId)
+      if (task.goalOrigin) {
+        const goals = currentChatGoalController()
+        if (!goals) throw new Error('schedule_chat_queue_unavailable')
+        if (!goals.allowsScheduledDelivery(task.sessionId, task.goalOrigin)) throw new Error('schedule_goal_suspended')
+      }
       const child = currentAgentTaskService()?.documentForChild(task.sessionId)
       if (child) { currentAgentTaskService()!.followup(child.parentSessionId, child.id, requestId, task.prompt); return }
       const metadata = getSessionMetadata(task.sessionId)
@@ -513,9 +500,7 @@ export function initializeChatRuntime(
         && (!completingTurnId || !active.turnProjection.assistantMessageId
           || createHbsHarnessCoreTurnId(active.turnProjection.assistantMessageId) !== completingTurnId) ? active : undefined
       if (completion) {
-        completion.goalControlStop = true
-        completion.stopRequested = true
-        completion.abortController.abort(new Error('The user paused or cancelled the goal.'))
+        interruptDispatch(completion, 'The user paused or cancelled the goal.')
         // The active entry owns its cancellation and durable terminal. Do not
         // stop the whole session or cancel queued human messages.
       }
@@ -608,7 +593,9 @@ export function initializeChatRuntime(
       },
       drainBackground: waitForAgentBackgroundWork,
     }),
+    reported: publishLiveWorkChange,
     changed: (task) => {
+      publishLiveWorkChange(task)
       try {
         const win = getMainWindow()
         if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
@@ -850,23 +837,6 @@ function persistProviderState(sessionId: string, state: ProviderSessionState | n
     : { remove: [PROVIDER_RUNTIME_STATE_KEY, PROVIDER_SESSION_STATE_KEY] })
 }
 
-function ensureChatSession(
-  sessionId: string,
-  content: string,
-  permissionModeSeed: 'request' | 'approve_for_me',
-) {
-  const now = Date.now()
-  const normalized = content.trim()
-  ensureSessionExists({
-    id: sessionId,
-    title: normalized ? normalized.slice(0, 40) + (normalized.length > 40 ? '...' : '') : '新对话',
-    createdAt: now,
-    updatedAt: now,
-    permissionModeSeed,
-    hbsHarnessCoreSessionProfileSeed: HBS_HARNESS_CORE_SESSION_PROFILE,
-    harnessSessionTranscriptOwnerSeed: 'unassigned_v1',
-  })
-}
 const dispatchAdmittedChatToSession = createAdmittedChatDispatcher({
   getMainWindow: () => getMainWindow(),
   emitChatDispatchAdmissionError,
@@ -875,57 +845,6 @@ const dispatchAdmittedChatToSession = createAdmittedChatDispatcher({
   persistProviderState,
   requestCommandApproval: chatPermissionRuntimeController.requestCommandApproval,
 })
-type ChatDispatchAdmittedResult = Awaited<ReturnType<typeof dispatchAdmittedChatToSession>>
-
-type ChatDispatchResult = ChatDispatchAdmittedResult | ChatDispatchAdmissionFailure
-type ChatDispatchAdmissionAck = Readonly<{ ok: true }> | ChatDispatchAdmissionFailure
-
-export type ChatDispatchHandle = Readonly<{
-  admission: Promise<ChatDispatchAdmissionAck>
-  completion: Promise<ChatDispatchResult>
-}>
-
-type ChatDispatchEntry = {
-  params: DispatchChatParams
-  userTurnAdmission?: RendererChatUserTurnAdmission
-  rendererUserTurnClaim?: RendererUserTurnDispatchClaim
-  /** Main-only snapshot captured before this request can become active. */
-  permissionSelection: ReturnType<typeof resolveSessionPermissionProfileSelection>
-  permissionCatalogSnapshot: Readonly<HbsTrustedPermissionProfileCatalogSnapshot> | undefined
-  permissionWorkspaceBinding?: Readonly<HbsMainWorkspaceBinding>
-  permissionSessionSecurityInstance: Readonly<HbsSessionSecurityInstanceSnapshot> | undefined
-  requestId?: string
-  userMessageId?: string
-  continuationMessageId?: string
-  fingerprint: string
-  generation: number
-  promise: Promise<ChatDispatchResult>
-  admissionPromise: Promise<ChatDispatchAdmissionAck>
-  resolve: (result: ChatDispatchResult) => void
-  resolveAdmission: (result: ChatDispatchAdmissionAck) => void
-  admissionSettled: boolean
-  abortController: AbortController
-  turnProjection: AdmittedChatTurnProjection
-  stopRequested: boolean
-  stopOriginLiveCallId?: string | undefined
-  goalControlStop?: boolean
-  stopMutation?: DbSessionHistoryMutationWithSessionResult
-  runtimeAuthorityRevoked: boolean
-  revoked: boolean
-  terminalPersistenceBlocked: boolean
-  state: 'queued' | 'active' | 'settled'
-  sessionTranscriptOwner: HarnessSessionTranscriptOwner | undefined
-  transcriptWriter: 'harness_core' | 'legacy' | undefined
-  userDurablyCommitted: boolean
-  coreTerminalCommitted: boolean
-  coreTerminalHistoryEmitted: boolean
-  coreTerminalMutation?: DbSessionHistoryMutationWithSessionResult
-  coreTerminalFailureCause?: unknown
-  /** Set only after the selected transcript owner confirms the durable terminal. */
-  committedTerminalStatus?: 'completed' | 'failed' | 'cancelled'
-  sessionOperationLease?: ChatSessionOperationLease
-}
-
 type SessionChatDispatchCoordinator = {
   generation: number
   active?: ChatDispatchEntry
@@ -947,31 +866,6 @@ let chatHandlerShutdownPromise: Promise<void> | undefined
 let backgroundCommandResumeController: ReturnType<typeof createChatBackgroundCommandResumeController> | undefined
 let sessionInboxWakeArbiter: SessionInboxWakeArbiter | undefined
 let unsubscribeComposerDraftResume: (() => void) | undefined
-
-function fingerprintChatDispatch(params: DispatchChatParams) {
-  const {
-    agentTaskWork,
-    userTurnAdmission,
-    capturedContextFingerprintProjection,
-    capturedContext,
-    ...dispatchProjection
-  } = params
-  return fingerprintChatDispatchAdmission({
-    ...dispatchProjection,
-    ...(agentTaskWork ? { agentTaskIdentity: { taskId: resolveAgentTaskWork(agentTaskWork, params.sessionId).taskId,
-      executionId: resolveAgentTaskWork(agentTaskWork, params.sessionId).executionId } } : {}),
-    ...(userTurnAdmission
-      ? {
-          userTurnAdmission: userTurnAdmission.admissionDigest,
-        }
-      : {}),
-    ...(capturedContextFingerprintProjection
-      ? { capturedContext: capturedContextFingerprintProjection }
-      : capturedContext
-        ? { capturedContext }
-        : {}),
-  })
-}
 
 function emitChatDispatchAdmissionError(
   params: DispatchChatParams,
@@ -1028,185 +922,6 @@ function emitChatDispatchAdmissionError(
   }, emitted)
 }
 
-function createChatDispatchEntry(
-  params: DispatchChatParams,
-  generation: number,
-  fingerprint: string,
-): ChatDispatchEntry {
-  let resolve!: (result: ChatDispatchResult) => void
-  let resolveAdmission!: (result: ChatDispatchAdmissionAck) => void
-  const promise = new Promise<ChatDispatchResult>((resolvePromise) => {
-    resolve = resolvePromise
-  })
-  const admissionPromise = new Promise<ChatDispatchAdmissionAck>((resolvePromise) => {
-    resolveAdmission = resolvePromise
-  })
-  const { userTurnAdmission, rendererUserTurnClaim, ...dispatchParams } = params
-  delete dispatchParams.capturedContextFingerprintProjection
-  const requestId = readMetadataString(params.requestId)
-  const userMessageId = readMetadataString(
-    params.userMessageId,
-    CHAT_USER_TURN_MESSAGE_ID_MAX_BYTES,
-  )
-  const continuationMessageId = readMetadataString(params.continuation?.messageId)
-  const permissionCatalogHostState = getHbsTrustedPermissionProfileCatalogHostState()
-  const permissionCatalogSnapshot = permissionCatalogHostState.status === 'ready'
-    ? permissionCatalogHostState.snapshot
-    : undefined
-  const permissionConfig = loadConfig()
-  const permissionSessionSecurityInstance = captureHbsSessionSecurityInstanceSnapshot(
-    params.sessionId,
-  )
-  const sessionMetadataForEntry = getSessionMetadata(params.sessionId)
-  const permissionWorkspaceBinding = resolveHostBoundWorkspaceBinding(
-    params.sessionId,
-    params.cwd,
-    sessionMetadataForEntry,
-  )
-  const permissionDefaults = resolveScopedPermissionDefaults(permissionConfig, resolveMainWorkspaceConfigurationId(permissionWorkspaceBinding))
-  const permissionDefaultModeId = permissionDefaults.newSessionPermissionMode
-  const permissionDefaultProfileId = permissionDefaults.newSessionPermissionProfileId
-  const permissionDefaultApprovalPolicy = permissionDefaults.newSessionApprovalPolicy
-  const permissionDefaultApprovalReviewer = permissionDefaults.newSessionApprovalReviewer
-  let permissionSelection = resolveSessionPermissionProfileSelection(params.sessionId, {
-    ...(permissionCatalogSnapshot ? { catalogSnapshot: permissionCatalogSnapshot } : {}),
-    ...(permissionWorkspaceBinding ? { workspaceBinding: permissionWorkspaceBinding } : {}),
-    defaultModeId: permissionDefaultModeId,
-    defaultProfileId: permissionDefaultProfileId,
-    defaultApprovalPolicy: permissionDefaultApprovalPolicy,
-    defaultApprovalReviewer: permissionDefaultApprovalReviewer,
-  })
-  const orchestratorSourceTurnId = params.runtimeTaskContinuation?.fromTurnId
-    ?? params.inboxContinuation?.fromTurnId
-    ?? params.goalContinuation?.fromTurnId
-    ?? params.interruptedContinuation?.fromTurnId
-  const inheritedOrchestratorTurnState = !params.orchestratorContinuation && orchestratorSourceTurnId
-    ? readTurnOrchestratorStateFromDatabase(getDb(), params.sessionId, orchestratorSourceTurnId)
-    : undefined
-  const orchestratorEntryConfig = params.backendType === 'native_agent'
-    ? resolveActiveOrchestratorTurnConfig({
-        sessionMetadata: sessionMetadataForEntry,
-        orchestratorSettings: normalizeOrchestratorSettings(permissionConfig.orchestratorSettings),
-        ...(params.orchestratorContinuation ? { orchestratorContinuation: params.orchestratorContinuation } : {}),
-        ...(inheritedOrchestratorTurnState ? { inheritedTurnState: inheritedOrchestratorTurnState } : {}),
-        isDelegatedAgentTask: Boolean(params.agentTaskWork),
-        isManualCompaction: false,
-      })
-    : null
-  if (
-    orchestratorEntryConfig?.readOnlyEnforced
-    && permissionCatalogSnapshot
-    && permissionSelection.status === 'ready'
-  ) {
-    const readOnlyDescriptor = describeHbsTrustedPermissionProfile(
-      permissionCatalogSnapshot,
-      HBS_BUILT_IN_PERMISSION_PROFILE_READ_ONLY,
-    )
-    if (readOnlyDescriptor) {
-      permissionSelection = {
-        status: 'ready',
-        selection: {
-          ...permissionSelection.selection,
-          profileId: HBS_BUILT_IN_PERMISSION_PROFILE_READ_ONLY,
-          profileKind: readOnlyDescriptor.kind,
-          profileDigest: readOnlyDescriptor.profileDigest,
-          compilerVersion: readOnlyDescriptor.compilerVersion,
-          approvalPolicy: 'on-request',
-          approvalReviewer: 'user',
-          modeId: 'request',
-        },
-      }
-    }
-  }
-  const permissionSessionSecurityInstanceSnapshot = (
-    permissionSessionSecurityInstance.status === 'ready'
-    && revalidateHbsSessionSecurityInstanceSnapshot(
-      permissionSessionSecurityInstance.snapshot,
-      params.sessionId,
-    )
-  )
-    ? permissionSessionSecurityInstance.snapshot
-    : undefined
-  return {
-    params: dispatchParams,
-    ...(userTurnAdmission ? { userTurnAdmission } : {}),
-    ...(rendererUserTurnClaim ? { rendererUserTurnClaim } : {}),
-    permissionSelection,
-    permissionCatalogSnapshot,
-    ...(permissionWorkspaceBinding ? { permissionWorkspaceBinding } : {}),
-    permissionSessionSecurityInstance: permissionSessionSecurityInstanceSnapshot,
-    ...(requestId ? { requestId } : {}),
-    ...(userMessageId ? { userMessageId } : {}),
-    ...(continuationMessageId ? { continuationMessageId } : {}),
-    fingerprint,
-    generation,
-    promise,
-    admissionPromise,
-    resolve,
-    resolveAdmission,
-    admissionSettled: false,
-    abortController: new AbortController(),
-    turnProjection: createAdmittedChatTurnProjection(
-      !params.continuation?.messageId
-        && (params.emitResponses !== false || Boolean(
-          userTurnAdmission || rendererUserTurnClaim || params.samplingRetry || params.interruptedContinuation || params.orchestratorContinuation,
-        ))
-        ? createAssistantMessageIdForDispatch()
-        : undefined,
-    ),
-    stopRequested: false,
-    runtimeAuthorityRevoked: false,
-    revoked: false,
-    terminalPersistenceBlocked: false,
-    state: 'queued',
-    sessionTranscriptOwner: undefined,
-    transcriptWriter: undefined,
-    userDurablyCommitted: false,
-    coreTerminalCommitted: false,
-    coreTerminalHistoryEmitted: false,
-  }
-}
-
-function dispatchEntryMatchesIdentifier(
-  entry: ChatDispatchEntry,
-  requestId: string | undefined,
-  userMessageId: string | undefined,
-  continuationMessageId: string | undefined,
-) {
-  if (requestId && entry.requestId === requestId) return true
-  if (userMessageId && entry.userMessageId === userMessageId) return true
-  return Boolean(
-    !requestId
-    && !userMessageId
-    && !entry.requestId
-    && !entry.userMessageId
-    && continuationMessageId
-    && entry.continuationMessageId === continuationMessageId,
-  )
-}
-
-function resolveChatDispatchAdmission(
-  entry: ChatDispatchEntry,
-  result: ChatDispatchAdmissionAck,
-): void {
-  if (entry.admissionSettled) return
-  entry.admissionSettled = true
-  entry.resolveAdmission(result)
-}
-
-function revokeChatDispatchEntryRuntimeAuthority(
-  entry: ChatDispatchEntry,
-  reason: MainSessionRuntimeAuthorityRevocationReason,
-): void {
-  // This turn's aborted signal and disposed bindings retire its tools. A goal
-  // control must not revoke the session generation shared by queued human work.
-  if (entry.goalControlStop && reason === 'chat_generation_stopped') return
-  if (entry.runtimeAuthorityRevoked) return
-  entry.runtimeAuthorityRevoked = true
-  revokeMainSessionRuntimeAuthority(entry.params.sessionId, reason, entry.stopOriginLiveCallId
-    ? { originLiveCallId: entry.stopOriginLiveCallId } : undefined)
-}
-
 function settleQueuedChatDispatch(
   entry: ChatDispatchEntry,
   errorCode: ChatDispatchAdmissionErrorCode,
@@ -1248,58 +963,6 @@ function promoteNextChatDispatch(
   }
 }
 
-function createCoreTerminalNotCommittedError(entry: ChatDispatchEntry): Error {
-  const cause = entry.coreTerminalFailureCause
-  if (cause instanceof Error) return cause
-  return cause === undefined
-    ? new Error('hbs_harness_core_terminal_not_committed')
-    : new Error('hbs_harness_core_terminal_not_committed', { cause })
-}
-
-function commitStoppedChatDispatchEntry(
-  sessionId: string,
-  entry: ChatDispatchEntry,
-  requireCoreTerminal = true,
-): void {
-  if (entry.stopMutation || entry.terminalPersistenceBlocked) return
-  if (entry.transcriptWriter === 'harness_core') {
-    if (!entry.userDurablyCommitted) return
-    if (!entry.coreTerminalCommitted || !entry.coreTerminalMutation) {
-      if (requireCoreTerminal) {
-        throw createCoreTerminalNotCommittedError(entry)
-      }
-      return
-    }
-    if (!entry.coreTerminalHistoryEmitted) {
-      entry.stopMutation = entry.coreTerminalMutation
-    }
-    return
-  }
-  if (entry.transcriptWriter !== 'legacy') return
-  const projection = entry.turnProjection
-  if (
-    !projection.providerStreamStarted
-    || !projection.terminalPersistenceEligible
-    || !projection.assistantMessageId
-  ) return
-  assertAdmittedLegacySessionTranscriptOwner(sessionId, entry)
-  entry.stopMutation = terminalizeInterruptedAssistantTurn({
-    sessionId,
-    assistantMessageId: projection.assistantMessageId,
-    ...(entry.requestId ? { requestId: entry.requestId } : {}),
-    ...(entry.userMessageId ? { userMessageId: entry.userMessageId } : {}),
-    content: projection.responseText,
-    ...(projection.thinkingText ? { thinking: projection.thinkingText } : {}),
-    timestamp: resolveAdmittedChatTurnTimestamp(projection),
-    backendType: projection.backendType ?? null,
-    modelId: projection.modelId ?? null,
-    modelLabel: projection.modelLabel ?? null,
-    providerLabel: projection.providerLabel ?? null,
-    segments: projection.segments,
-    toolCalls: projection.toolCalls,
-  }) ?? undefined
-}
-
 function emitSessionHistoryCommit(
   source: ChatSessionHistoryCommitSource,
   mutation: DbSessionHistoryMutationWithSessionResult,
@@ -1314,248 +977,6 @@ function emitSessionHistoryCommit(
   } catch (error) {
     console.warn(`[ChatHandler] Failed to emit ${source} history commit:`, error)
   }
-}
-
-function emitUserTurnAdmissionCommit(
-  mutation: DbSessionHistoryMutationWithSessionResult,
-): void {
-  emitSessionHistoryCommit('chat_user_admission', mutation)
-}
-
-function emitAssistantTurnTerminalCommit(
-  mutation: DbSessionHistoryMutationWithSessionResult,
-): void {
-  emitSessionHistoryCommit('chat_assistant_terminal', mutation)
-}
-
-function readAdmittedCoreTurnHistory(
-  sessionId: string,
-  entry: ChatDispatchEntry,
-  expectedStatus: 'running' | 'completed' | 'failed' | 'cancelled',
-): DbSessionHistoryMutationWithSessionResult {
-  const inputMessageId = entry.userMessageId
-  const assistantMessageId = entry.turnProjection.assistantMessageId
-  if (!inputMessageId || !assistantMessageId) {
-    throw new Error('hbs_harness_core_turn_identity_missing')
-  }
-  return readHbsHarnessCoreTurnHistoryCommit({
-    sessionId,
-    turnId: createHbsHarnessCoreTurnId(assistantMessageId),
-    inputMessageId,
-    assistantMessageId,
-    expectedStatus,
-  })
-}
-
-function createPendingAdmittedUserTurn(
-  entry: ChatDispatchEntry,
-): AdmittedChatTranscriptLifecycle['pendingUserTurn'] {
-  const admission = entry.userTurnAdmission
-  if (entry.rendererUserTurnClaim === 'new' && !admission) {
-    throw new CanonicalUserTurnAdmissionError('chat_user_turn_replay_diverged')
-  }
-  if (!admission) return undefined
-  if (
-    entry.userMessageId !== admission.messageId
-    || entry.params.rawUserContent !== admission.displayContent
-  ) {
-    throw new CanonicalUserTurnAdmissionError('chat_user_turn_replay_diverged')
-  }
-  return Object.freeze({
-    messageId: admission.messageId,
-    displayContent: admission.displayContent,
-    modelContent: entry.params.content,
-    quotes: admission.quotes,
-    images: Object.freeze(projectProviderPromptImagesFromAttachments(admission.attachments)),
-    attachments: admission.attachments,
-    hasUnsupportedAttachments: admission.attachments.some((attachment) => (
-      attachment.type !== 'image'
-    )),
-  })
-}
-
-function createAdmittedChatTranscriptLifecycle(
-  sessionId: string,
-  entry: ChatDispatchEntry,
-  observedOwner: HarnessSessionTranscriptOwner,
-): AdmittedChatTranscriptLifecycle {
-  const pendingUserTurn = createPendingAdmittedUserTurn(entry)
-  return {
-    observedOwner,
-    pendingUserTurn,
-    get selectedWriter() {
-      return entry.transcriptWriter
-    },
-    get coreTerminalCommitted() {
-      return entry.coreTerminalCommitted
-    },
-    selectLegacyWriter() {
-      if (entry.transcriptWriter === 'legacy') return
-      if (entry.transcriptWriter === 'harness_core' || observedOwner === 'core_v1') {
-        throw new ChatSessionTranscriptOwnerUnavailableError()
-      }
-      commitCanonicalUserTurnEntry(sessionId, entry)
-      entry.sessionTranscriptOwner = 'legacy'
-      entry.transcriptWriter = 'legacy'
-      entry.userDurablyCommitted = true
-      assertAdmittedLegacySessionTranscriptOwner(sessionId, entry)
-      resolveChatDispatchAdmission(entry, { ok: true })
-    },
-    acceptCoreTurnStarted(event) {
-      assertAdmittedChatCoreTurnStartedAllowed({
-        observedOwner,
-        selectedWriter: entry.transcriptWriter,
-      })
-      const assistantMessageId = entry.turnProjection.assistantMessageId
-      const inputMessageId = entry.userMessageId
-      if (
-        !assistantMessageId
-        || !inputMessageId
-        || event.sessionId !== sessionId
-        || event.turnId !== createHbsHarnessCoreTurnId(assistantMessageId)
-        || event.inputMessage.id !== inputMessageId
-        || event.inputMessage.role !== 'user'
-      ) {
-        throw new Error('hbs_harness_core_turn_started_identity_mismatch')
-      }
-      if (
-        entry.transcriptWriter === 'harness_core'
-        && entry.userDurablyCommitted
-        && entry.admissionSettled
-      ) return
-      // Core emits turn_started only after its storage adapter has atomically
-      // claimed the session and saved the user/running turn. Record that durable
-      // boundary before the Renderer history projection: a projection/read
-      // failure is post-admission and must take the fail-closed recovery path.
-      entry.sessionTranscriptOwner = 'core_v1'
-      entry.transcriptWriter = 'harness_core'
-      entry.userDurablyCommitted = true
-      entry.userTurnAdmission = undefined
-      const mutation = readAdmittedCoreTurnHistory(sessionId, entry, 'running')
-      emitUserTurnAdmissionCommit(mutation)
-      resolveChatDispatchAdmission(entry, { ok: true })
-    },
-    acceptCoreTurnTerminal(event) {
-      if (entry.terminalPersistenceBlocked) {
-        throw new Error('hbs_harness_core_terminal_persistence_blocked')
-      }
-      if (entry.transcriptWriter !== 'harness_core' || !entry.userDurablyCommitted) {
-        throw new Error('hbs_harness_core_terminal_without_admission')
-      }
-      const assistantMessageId = entry.turnProjection.assistantMessageId
-      if (
-        !assistantMessageId
-        || event.sessionId !== sessionId
-        || event.turnId !== createHbsHarnessCoreTurnId(assistantMessageId)
-        || event.session.id !== sessionId
-      ) {
-        throw new Error('hbs_harness_core_terminal_identity_mismatch')
-      }
-      const expectedStatus = event.type === 'turn_completed'
-        ? 'completed' as const
-        : event.type === 'turn_failed'
-          ? 'failed' as const
-          : 'cancelled' as const
-      const mutation = readAdmittedCoreTurnHistory(sessionId, entry, expectedStatus)
-      if (entry.coreTerminalCommitted) return
-      entry.coreTerminalCommitted = true
-      entry.coreTerminalMutation = mutation
-      entry.committedTerminalStatus = expectedStatus
-      if (entry.stopRequested) {
-        entry.stopMutation = mutation
-        if (entry.goalControlStop) {
-          entry.coreTerminalHistoryEmitted = true
-          emitAssistantTurnTerminalCommit(mutation)
-        }
-        // Core has already committed this exact terminal. Only now may Main
-        // retire the generation that authorized the durable Core writer.
-        revokeChatDispatchEntryRuntimeAuthority(entry, 'chat_generation_stopped')
-      } else {
-        entry.coreTerminalHistoryEmitted = true
-        emitAssistantTurnTerminalCommit(mutation)
-      }
-    },
-  }
-}
-
-function commitOrdinaryAssistantTerminal(
-  sessionId: string,
-  entry: ChatDispatchEntry,
-  result: ChatDispatchResult,
-): CanonicalAssistantTurnTerminalCommitResult | undefined {
-  if (entry.transcriptWriter === 'harness_core') {
-    if (
-      !entry.userDurablyCommitted
-      || !entry.coreTerminalCommitted
-      || !entry.coreTerminalMutation
-    ) {
-      throw createCoreTerminalNotCommittedError(entry)
-    }
-    return undefined
-  }
-  if (entry.transcriptWriter !== 'legacy') return undefined
-  const projection = entry.turnProjection
-  if (
-    entry.terminalPersistenceBlocked
-    || entry.stopMutation
-    || entry.continuationMessageId
-    || !projection.terminalPersistenceEligible
-    || !projection.assistantMessageId
-  ) return undefined
-  assertAdmittedLegacySessionTranscriptOwner(sessionId, entry)
-  const resultRecord = result as unknown as Record<string, unknown>
-  const errorCode = readMetadataString(resultRecord.errorCode)
-  const errorMessage = readMetadataString(resultRecord.errorMessage, 4_096)
-  const settlement = result.ok
-    ? 'normal' as const
-    : errorCode === 'chat_session_dispatch_cancelled'
-      ? 'cancel' as const
-      : 'error' as const
-  const metadata = {
-    ...readAdmittedChatTurnMetadata(projection),
-    ...(projection.finishReason ? { finishReason: projection.finishReason } : {}),
-  }
-  const settledAt = resolveAdmittedChatTurnTimestamp(projection)
-  const mutation = commitCanonicalAssistantTurnTerminal({
-    sessionId,
-    assistantMessageId: projection.assistantMessageId,
-    settlement,
-    content: projection.responseText,
-    thinking: projection.thinkingText || null,
-    timestamp: settledAt,
-    ...(entry.requestId ? { requestId: entry.requestId } : {}),
-    ...(entry.userMessageId ? { userMessageId: entry.userMessageId } : {}),
-    ...(errorCode ? { reason: errorCode } : {}),
-    backendType: projection.backendType ?? null,
-    modelId: projection.modelId ?? null,
-    modelLabel: projection.modelLabel ?? null,
-    providerLabel: projection.providerLabel ?? null,
-    agentName: null,
-    segments: projection.segments,
-    toolCalls: projection.toolCalls,
-    metadata,
-    ...(settlement === 'error'
-      ? {
-          turnError: {
-            source: 'bridge',
-            code: errorCode ?? 'internal_error',
-            message: errorMessage ?? 'The provider dispatch failed.',
-            occurredAt: settledAt,
-            ...(resultRecord.recoveryPolicy && typeof resultRecord.recoveryPolicy === 'object'
-              ? { recoveryPolicy: resultRecord.recoveryPolicy }
-              : {}),
-            ...(resultRecord.continuationDecision
-              && typeof resultRecord.continuationDecision === 'object'
-              ? { continuationDecision: resultRecord.continuationDecision }
-              : {}),
-          },
-        }
-      : {}),
-  })
-  emitAssistantTurnTerminalCommit(mutation)
-  entry.committedTerminalStatus = settlement === 'normal' ? 'completed' : settlement === 'cancel' ? 'cancelled' : 'failed'
-  if (!result.ok) markChatDispatchTerminalProjection(result, true)
-  return mutation
 }
 
 /** A reminder observes an admitted task; projection or notification failure cannot settle it. */
@@ -1683,90 +1104,6 @@ async function failClosedAfterAssistantTerminalPersistence(
     : projectAssistantTerminalCommitFailure(sessionId, entry)
 }
 
-function observeChatSessionTranscriptOwner(
-  sessionId: string,
-  entry: ChatDispatchEntry,
-): HarnessSessionTranscriptOwner {
-  ensureChatSession(
-    sessionId,
-    '',
-    entry.permissionSelection.status === 'ready'
-      && entry.permissionSelection.selection.modeId === 'approve_for_me'
-      ? 'approve_for_me'
-      : 'request',
-  )
-  let owner: HarnessSessionTranscriptOwner
-  try {
-    owner = resolveHarnessSessionTranscriptOwnerInDatabase(getDb(), sessionId)
-  } catch {
-    throw new ChatSessionTranscriptOwnerUnavailableError()
-  }
-  if (owner !== 'legacy' && owner !== 'unassigned_v1' && owner !== 'core_v1') {
-    throw new ChatSessionTranscriptOwnerUnavailableError()
-  }
-  return owner
-}
-
-function assertAdmittedLegacySessionTranscriptOwner(
-  sessionId: string,
-  entry: ChatDispatchEntry,
-): void {
-  if (entry.sessionTranscriptOwner !== 'legacy') {
-    throw new ChatSessionTranscriptOwnerUnavailableError()
-  }
-  try {
-    assertHarnessSessionTranscriptOwnerInDatabase(getDb(), sessionId, 'legacy')
-  } catch {
-    throw new ChatSessionTranscriptOwnerUnavailableError()
-  }
-}
-
-function commitCanonicalUserTurnEntry(
-  sessionId: string,
-  entry: ChatDispatchEntry,
-): void {
-  const admission = entry.userTurnAdmission
-  if (entry.rendererUserTurnClaim === 'existing') {
-    if (
-      admission
-      || !entry.userMessageId
-      || typeof entry.params.rawUserContent !== 'string'
-    ) {
-      throw new CanonicalUserTurnAdmissionError('chat_user_turn_replay_diverged')
-    }
-    validateCanonicalExistingUserTurn({
-      sessionId,
-      messageId: entry.userMessageId,
-      displayContent: entry.params.rawUserContent,
-      modelContent: entry.params.content,
-    })
-    return
-  }
-  if (entry.rendererUserTurnClaim === 'new' && !admission) {
-    throw new CanonicalUserTurnAdmissionError('chat_user_turn_replay_diverged')
-  }
-  if (!admission) return
-  if (
-    entry.userMessageId !== admission.messageId
-    || entry.params.rawUserContent !== admission.displayContent
-  ) {
-    throw new CanonicalUserTurnAdmissionError('chat_user_turn_replay_diverged')
-  }
-  const mutation = admitCanonicalUserTurn({
-    sessionId,
-    messageId: admission.messageId,
-    displayContent: admission.displayContent,
-    modelContent: entry.params.content,
-    attachments: admission.attachments,
-    quotes: admission.quotes,
-    ...(entry.params.capturedContext
-      ? { capturedContext: entry.params.capturedContext }
-      : {}),
-  })
-  entry.userTurnAdmission = undefined
-  emitUserTurnAdmissionCommit(mutation)
-}
-
 function startChatDispatch(
   sessionId: string,
   coordinator: SessionChatDispatchCoordinator,
@@ -1776,6 +1113,11 @@ function startChatDispatch(
     sessionId,
     owner: 'chat_dispatch',
     inputMessageId: entry.userMessageId,
+    readRetryAt: () => {
+      if (entry.revoked || entry.abortController.signal.aborted || entry.coreTerminalCommitted) return
+      const recovery = normalizeProviderRecoveryState(entry.turnProjection.metadata?.providerRecovery)
+      if (recovery?.status === 'waiting') return recovery.retryAt
+    },
   })
   if (!operationAdmission.ok) {
     settleQueuedChatDispatch(
@@ -1799,6 +1141,7 @@ function startChatDispatch(
       sessionId,
       entry,
       observedOwner,
+      emitSessionHistoryCommit,
     )
   } catch (error) {
     entry.sessionOperationLease.release()
@@ -1837,11 +1180,18 @@ function startChatDispatch(
               if (entry.revoked || entry.abortController.signal.aborted) {
                 return cancelledChatDispatchResult()
               }
-              if (entry.revoked || entry.abortController.signal.aborted) {
-                return cancelledChatDispatchResult()
-              }
               activateAdmittedChatTurnProjection(entry.turnProjection)
-              entry.params.goalWork = currentChatGoalController()?.bindWork(sessionId, entry.params.goalWork)
+              const goals = currentChatGoalController()
+              if (entry.params.scheduledDelivery && !entry.params.goalWork) {
+                // Ownership can change between dequeue and this asynchronous admission.
+                const check = currentScheduledTaskService()?.checkGoalDelivery(sessionId, entry.params.requestId, entry.params.content)
+                const work = check?.current && !check.origin.wakeOnly ? goals?.bindScheduledWork(sessionId, check.origin) : undefined
+                if (check && (!check.current || check.origin.scope === 'goal_check' && !work)) {
+                  entry.scopedControlStop = true
+                  return cancelledChatDispatchResult()
+                }
+                entry.params.goalWork = work
+              } else entry.params.goalWork = goals?.bindWork(sessionId, entry.params.goalWork)
               const sessionTranscriptOwner = entry.sessionTranscriptOwner
               if (!sessionTranscriptOwner) {
                 throw new ChatSessionTranscriptOwnerUnavailableError()
@@ -1888,7 +1238,7 @@ function startChatDispatch(
         const result = settlement.result as ChatDispatchResult
         turnControlSucceeded = result.ok === true && !('outcome' in result && isRecord(result.outcome) && result.outcome.status === 'incomplete')
         if (settlement.kind === 'ordinary') {
-          commitOrdinaryAssistantTerminal(sessionId, entry, result)
+          commitOrdinaryAssistantTerminal(sessionId, entry, result, emitSessionHistoryCommit)
         }
         if (!entry.admissionSettled) {
           if (entry.userDurablyCommitted) {
@@ -2060,7 +1410,7 @@ function startChatDispatch(
             }) } catch (error) { console.warn('[ChatHandler] Goal settlement failed:', error) }
           }
           currentChatTurnControlService()?.settled(sessionId,
-            entry.goalControlStop === true && !terminalPersistenceFailed || turnControlSucceeded && entry.committedTerminalStatus === 'completed' && !entry.stopRequested
+            entry.scopedControlStop === true && !terminalPersistenceFailed || turnControlSucceeded && entry.committedTerminalStatus === 'completed' && !entry.stopRequested
             || !entry.stopRequested && goals?.isRequestBlocked(entry.params.goalWork) === true)
           goals?.wake(sessionId)
         }
@@ -2114,20 +1464,6 @@ function cancelAllQueuedChatDispatches(
       revokeActive,
       blockActiveTerminalPersistence,
     )
-  }
-}
-
-function settledChatDispatchHandle(result: ChatDispatchAdmissionFailure): ChatDispatchHandle {
-  return {
-    admission: Promise.resolve(result),
-    completion: Promise.resolve(result),
-  }
-}
-
-function entryChatDispatchHandle(entry: ChatDispatchEntry): ChatDispatchHandle {
-  return {
-    admission: entry.admissionPromise,
-    completion: entry.promise,
   }
 }
 
@@ -2349,6 +1685,26 @@ export async function handleChatContinue(params: ChatContinueParams) {
   }
 }
 
+/** Scope cancellation to a single independent input. A queued promotion or
+ * an automatic continuation may have won the race since the caller read it. */
+export async function stopChatInput(sessionId: string, inputId: string): Promise<boolean> {
+  const entry = chatDispatchCoordinators.get(sessionId)?.active
+  if (!entry || !inputId || entry.userMessageId !== inputId || entry.params.goalWork || entry.params.agentTaskWork
+    || entry.state !== 'active' || entry.revoked || entry.stopRequested || entry.coreTerminalCommitted) return false
+  const assistant = entry.turnProjection.assistantMessageId
+  const turns = assistant ? [createHbsHarnessCoreTurnId(assistant)] : []
+  interruptDispatch(entry, 'The user cancelled this request.')
+  await Promise.all([entry.promise, currentAgentTaskService()?.revokeTurns(sessionId, turns), cancelProviderNeutralCommandTurns(sessionId, turns)])
+  return true
+}
+
+function interruptDispatch(entry: ChatDispatchEntry, message: string) {
+  if (entry.stopRequested) return
+  entry.scopedControlStop = true
+  entry.stopRequested = true
+  entry.abortController.abort(new Error(message))
+}
+
 export async function handleChatStop(sessionId?: string, origin?: { originLiveCallId: string }): Promise<RendererChatStopResult> {
   // A detached watch can outlive the dispatch that started it.
   if (sessionId?.trim()) livePerception.revoke(sessionId.trim(), origin?.originLiveCallId)
@@ -2387,7 +1743,7 @@ export async function handleChatStop(sessionId?: string, origin?: { originLiveCa
 
   for (const entry of activeEntries) {
     entry.stopOriginLiveCallId = origin?.originLiveCallId
-    entry.goalControlStop = false
+    entry.scopedControlStop = false
     entry.stopRequested = true
   }
   // Legacy writers must be fenced before Provider teardown because Main owns

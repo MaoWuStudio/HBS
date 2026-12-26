@@ -5,7 +5,7 @@ import { MCP_RESOURCE_METHODS, mcpResourceToolDefinition } from '@shared/tools/m
 import type { RuntimeCapabilityEntry } from '@shared/runtime/runtimeCapability'
 import { projectEnvironmentMcpRuntimeCapabilities } from '@shared/runtime/runtimeCapabilityRegistry'
 import { resolveHeadlessBrowserMcpSource } from '../../browser/headless-browser-mcp'
-import { bindDiscoveredHbsMcpCapability, isDiscoveredHbsMcpCapability, resolveDiscoveredHbsMcpToolSelection } from '../../harness/chat/hbs-harness-mcp-tools'
+import { bindDiscoveredHbsMcpCapability, isDiscoveredHbsMcpCapability, resolveDiscoveredHbsMcpToolSelection } from '../../harness/tool-bindings/mcp-tools'
 import {
   createHostMcpAssetProvenance,
   resolveHostMcpServerToolBinding,

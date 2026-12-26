@@ -4,7 +4,7 @@ import { redactSensitiveReadbackText } from '@shared/runtime/readback/runtimeRea
 import { resolveBuiltinToolLogicalName } from '@shared/tools/builtinToolWireNames'
 import { getDb, getSessionMetadata } from '../persistence/database/app-database'
 import { withVerifiedCoreSnapshot } from '../persistence/database/hbs-harness-storage'
-import { activityGroups } from '../harness/chat/conversation-activity'
+import { activityGroups } from '../harness/sessions/conversation-activity'
 import { redactWorkValue } from '../connections/account-oauth'
 import { suppressedMessages } from './secretary-memory-history'
 import { record, required } from './secretary-validation'

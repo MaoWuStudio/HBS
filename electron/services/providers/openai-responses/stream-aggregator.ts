@@ -170,7 +170,7 @@ export function withoutInterruptedToolDrafts(
   turn: OpenAIResponsesProviderTurn,
   allowedToolNames?: ReadonlySet<string>,
 ): OpenAIResponsesProviderTurn {
-  if (turn.terminalStatus !== 'incomplete' || turn.incompleteReason !== 'interrupted') return turn
+  if (turn.terminalStatus !== 'incomplete' || (turn.incompleteReason !== 'interrupted' && !turn.steered)) return turn
   const draftIds = new Set<string>()
   const retained = turn.toolCalls.filter(call => {
     if (call.status !== 'malformed' || !call.issues.includes('incomplete_call') || call.issues.includes('duplicate_call_id')
@@ -792,7 +792,7 @@ export class OpenAIResponsesTurnAssembler {
         const kind = customToolCallItem(item) ? 'custom' : 'function'
         const prior = this.callsByIndex.get(outputIndex)
         // An interrupted snapshot can echo an unfinished item without a status.
-        const confirmed = !this.options.requireInterruptedToolCompletion || reason !== 'interrupted'
+        const confirmed = !this.options.requireInterruptedToolCompletion || (reason !== 'interrupted' && reason !== 'steered')
           || prior?.done === true || ('status' in item && item.status === 'completed')
         if (this.terminalCallPositions.has(outputIndex) && prior) this.recordFunctionCallConflict(prior)
         else events.push(...this.observeToolCall(item, kind, outputIndex, !outputCutOff && confirmed))

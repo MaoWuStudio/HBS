@@ -2,7 +2,7 @@
 import type { BrowserWindow } from 'electron'
 import { diagnosticKey, statusFromCode } from '../../harness/runtime-events/diagnostic-events'
 import { recordDiagnostic } from '../../harness/runtime-events/diagnostic-journal'
-import { createHbsHarnessCoreTurnId } from './chat-dispatch-transcript-lifecycle'
+import { createHbsHarnessCoreTurnId } from '../../harness/sessions/harness-turn-id'
 
 import {
   CHAT_RESPONSE_CHANNEL,
