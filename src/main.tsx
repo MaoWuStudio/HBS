@@ -11,7 +11,11 @@ const disposeFaultHandlers = installRendererFaultHandlers()
 if (import.meta.hot) import.meta.hot.dispose(disposeFaultHandlers)
 installRendererPerformanceProbe()
 
-if (location.hash === '#live-island') {
+if (location.hash === '#live-screen-reply') {
+  void import('./features/voice/LiveScreenReply').then(({ LiveScreenReply }) => {
+    createRoot(document.getElementById('root')!).render(<LiveScreenReply />)
+  })
+} else if (location.hash === '#live-island') {
   void import('./features/voice/liveIslandHost').then(({ mountLiveIslandHost }) => mountLiveIslandHost())
 } else {
   if (typeof window.workbench?.onLiveWatchPacket === 'function') {

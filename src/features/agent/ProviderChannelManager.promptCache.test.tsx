@@ -287,6 +287,26 @@ describe('ProviderChannelManager — prompt cache preferences and eligibility', 
     expect(ttl()).toBeUndefined()
   })
 
+  it('enables and clears the additional Claude output budget on the official channel only', async () => {
+    h.provider = 'anthropic'
+    h.config = { ...h.config, modelAllowlist: ['claude-opus-5-6'], baseUrl: 'https://api.anthropic.com' }
+    await h.render({ initialTab: 'info' })
+    const label = 'Claude 原生续写额外令牌数（Beta）'
+    const field = () => h.container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)
+    expect(field()?.value).toBe('')
+    expect(field()?.getAttribute('aria-description')).toContain('单独计费')
+    for (const value of ['8192', '']) {
+      await h.input(label, value)
+      await h.click('保存')
+      expect(h.mocks.save).toHaveBeenLastCalledWith(expect.objectContaining({
+        provider: 'anthropic', anthropicResumptionTokens: value ? Number(value) : null,
+      }))
+      expect(field()?.value).toBe(value)
+    }
+    await h.input('服务地址', 'https://gateway.example/v1')
+    expect(field()).toBeNull()
+  })
+
   it('opts into Claude titles only on the official channel', async () => {
     h.provider = 'anthropic'
     h.config = { ...h.config, modelAllowlist: ['claude-opus-5-6'], baseUrl: 'https://api.anthropic.com' }

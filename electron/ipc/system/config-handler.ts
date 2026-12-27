@@ -225,7 +225,7 @@ export function registerConfigHandlers(
   }))
 
   handle('app:version', () => app.getVersion())
-  handle(APP_BUILD_INFO_CHANNEL, () => resolveHostAppBuildInfo({ version: app.getVersion() }))
+  handle(APP_BUILD_INFO_CHANNEL, () => ({ ...resolveHostAppBuildInfo({ version: app.getVersion() }), packaged: app.isPackaged }))
 
   handle('config:load', event => withConfigAfterPendingWrites(undefined, config => {
     assertHostPinnedMainFrame(event, windowGetter, hostPinnedAppLocation)

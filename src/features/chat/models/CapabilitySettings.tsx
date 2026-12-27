@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { AudioLines, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Image, Layers, MessageSquare, Video } from 'lucide-react'
 import { supportsLiveVideoInput, type DiscoveredModalityCatalogDto } from '@shared/contracts/modalityRouting'
 import { sessionVoiceRoute, type SessionVoiceRoute, type VoiceSlot } from '@shared/contracts/sessionVoiceRoutes'
@@ -104,10 +104,28 @@ function describe(control: Control, kind: Capability, t: PrototypeText): { value
     : { value: routeName(route, t) }
 }
 
+function RouteHelp({ label, description, expanded, onExpand }: {
+  label: string; description: string; expanded: boolean; onExpand: (expanded: boolean) => void
+}) {
+  const t = usePrototypeText()
+  return <button type="button" className="hbs-route-help" aria-label={t('关于{{model}}', { model: label })}
+    aria-expanded={expanded} aria-description={description} data-hbs-tooltip={expanded ? undefined : description}
+    onClick={() => onExpand(!expanded)}
+    onKeyDown={event => {
+      if (event.key === 'Escape' && expanded) { event.stopPropagation(); onExpand(false) }
+    }}>
+    <CircleAlert size={13} aria-hidden="true" />
+  </button>
+}
+
 function AuxiliaryFields({ control }: { control: Control }) {
   const t = usePrototypeText()
+  const id = useId()
+  const [showHelp, setShowHelp] = useState(false)
   const snapshot = control.auxiliary
   if (!snapshot) return null
+  const follow = t('跟随会话模型')
+  const predictionHelp = t('建议选择「{{model}}」，有助于提高缓存命中率。换用其他服务商或模型后，输入预测无法复用当前会话的缓存。使用本地模型预测时，无需跟随。', { model: follow })
   return <div className="hbs-route-fields">{auxiliaryTasks.map(task => {
     const current = control.auxiliaryRoute(task)!
     const label = task === 'compaction' ? t('上下文压缩') : t('输入预测')
@@ -119,19 +137,27 @@ function AuxiliaryFields({ control }: { control: Control }) {
     ])
     const models = snapshot.models.filter(model => !model.hidden && !auxiliaryTargetIssue(model, model, !!choice.localOnly))
     for (const { provider, modelId } of models) choices.set(targetId({ provider, modelId }), { mode: 'model', target: { provider, modelId } })
-    return <label key={task}>{label}
-      <ThemedSelect aria-label={label} data-hbs-tooltip={auxiliaryName(control, task, t)}
-        value={selected} disabled={control.busy} onChange={event => {
-        const key = event.currentTarget.value
-        if (choices.has(key)) void control.saveAuxiliary(task, choices.get(key))
-      }}>
-        <option value="session">{t('跟随会话模型')}</option>
-        <option value="inherit">{t('跟随默认辅助模型')}{selected === 'inherit' && current.target && ' · ' + current.target.modelId}</option>
-        {!choices.has(selected) && <option disabled value={selected}>{auxiliaryName(control, task, t)}</option>}
-        {models.map(model => <option key={targetId(model)} value={targetId(model)}>{model.channel} · {model.name || model.modelId}</option>)}
-        {custom && <option value="parent">{t('恢复默认')}</option>}
-      </ThemedSelect>
-    </label>
+    const fieldId = id + '-' + task
+    return <div key={task}>
+      <div className="hbs-route-field">
+        <span className="hbs-route-field-title">
+          <label htmlFor={fieldId}>{label}</label>
+          {task === 'prediction' && <RouteHelp label={label} description={predictionHelp} expanded={showHelp} onExpand={setShowHelp} />}
+        </span>
+        <ThemedSelect id={fieldId} aria-label={label} data-hbs-tooltip={auxiliaryName(control, task, t)}
+          value={selected} disabled={control.busy} onChange={event => {
+            const key = event.currentTarget.value
+            if (choices.has(key)) void control.saveAuxiliary(task, choices.get(key))
+          }}>
+          <option value="session">{follow}</option>
+          <option value="inherit">{t('跟随默认辅助模型')}{selected === 'inherit' && current.target && ' · ' + current.target.modelId}</option>
+          {!choices.has(selected) && <option disabled value={selected}>{auxiliaryName(control, task, t)}</option>}
+          {models.map(model => <option key={targetId(model)} value={targetId(model)}>{model.channel} · {model.name || model.modelId}</option>)}
+          {custom && <option value="parent">{t('恢复默认')}</option>}
+        </ThemedSelect>
+      </div>
+      {task === 'prediction' && showHelp && <p className="hbs-route-description">{predictionHelp}</p>}
+    </div>
   })}</div>
 }
 
@@ -167,15 +193,9 @@ function VoiceFields({ control, ready, onClose, refresh, refreshing }: Pick<Prop
     const custom = sessionVoiceRoute(control.metadata, slot) !== undefined
     return <div key={slot}>
       <div className="hbs-route-field">
-        <span className="hbs-voice-label">{label}
-          <button type="button" className="hbs-voice-help" aria-label={t('关于{{model}}', { model: label })}
-            aria-expanded={help === slot} aria-description={description} data-hbs-tooltip={help === slot ? undefined : description}
-            onClick={() => setHelp(help === slot ? undefined : slot)}
-            onKeyDown={event => {
-              if (event.key === 'Escape' && help === slot) { event.stopPropagation(); setHelp(undefined) }
-            }}>
-            <CircleAlert size={13} aria-hidden="true" />
-          </button>
+        <span className="hbs-route-field-title">{label}
+          <RouteHelp label={label} description={description} expanded={help === slot}
+            onExpand={expanded => setHelp(expanded ? slot : undefined)} />
         </span>
         <button type="button" className="hbs-route-picker" aria-label={label} aria-description={hint}
           data-hbs-tooltip={open ? undefined : hint} disabled={control.busy} aria-expanded={open} aria-haspopup="listbox"
@@ -188,7 +208,7 @@ function VoiceFields({ control, ready, onClose, refresh, refreshing }: Pick<Prop
           <ChevronDown size={13} aria-hidden="true" />
         </button>
       </div>
-      {help === slot && <p className="hbs-voice-description">{description}</p>}
+      {help === slot && <p className="hbs-route-description">{description}</p>}
       {open && <ModalityModelPicker title={label} anchor={picker.anchor} channels={channels} busy={control.busy}
         execution={resolved.execution} selectedChannelId={resolved.selectedChannelId} selectedModelId={resolved.selectedModelId}
         scopeItems={custom ? [{ name: t('恢复默认'), on: false, click: () => void control.saveVoice(slot, null) }] : []}

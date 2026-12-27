@@ -394,6 +394,8 @@ describe('appBuildInfo', () => {
     expect(parseAppBuildInfo({ version: '0.1.0', buildDate: 'invalid', commit: 123 })).toEqual({
       version: '0.1.0',
     })
+    expect(parseAppBuildInfo({ version: '1.0.0', packaged: false })).toEqual({ version: '1.0.0', packaged: false })
+    expect(parseAppBuildInfo({ version: '1.0.0', packaged: 'false' })).toEqual({ version: '1.0.0' })
     expect(parseAppBuildInfo(null)).toBeNull()
     expect(parseAppBuildInfo({ version: '   ' })).toBeNull()
   })
@@ -413,6 +415,8 @@ describe('appBuildInfo', () => {
       commit: '9F8E7D6C5B',
     })).toBe('v0.3.0-beta.1 (9f8e7d6)')
     expect(formatAppVersionDisplay({ version: '0.1.0' })).toBe('v0.1.0')
+    expect(formatAppVersionDisplay({ version: '0.1.0', packaged: false }, '开发版')).toBe('开发版')
+    expect(formatAppVersionDisplay({ version: '0.1.0', packaged: true }, '开发版')).toBe('v0.1.0')
     expect(formatAppVersionDisplay({ version: '' })).toBe('')
   })
 })

@@ -92,7 +92,7 @@
 版本与组件发版遵循分层独立规则：
 
 - 桌面主程序以根 [package.json](package.json) 的 `version` 为准，采用 `MAJOR.MINOR.PATCH`，正式版从 `1.0.0` 起。常规功能迭代递增 `MINOR`，热修递增 `PATCH`，产品形态换代递增 `MAJOR`。预发布可附 `-beta.N` 或 `-nightly.YYYYMMDD`。数字段不加前导零，构建日期与 Git 哈希另行展示。
-- **构建元数据展示**：构建期通过 [scripts/build/build-metadata.mts](scripts/build/build-metadata.mts) 自动注入构建日期与 Git 短哈希（可用 `HBS_BUILD_DATE`、`HBS_BUILD_COMMIT` 覆盖），在「设置 → 关于与更新 → 版本」与主进程启动日志头展示为 `vX.Y.Z (YYYY-MM-DD · <commit>)`。
+- 构建时通过 [scripts/build/build-metadata.mts](scripts/build/build-metadata.mts) 自动注入构建日期与 Git 短哈希（可用 `HBS_BUILD_DATE`、`HBS_BUILD_COMMIT` 覆盖）。安装版在「设置 → 关于与更新 → 版本」和主进程启动横幅中显示 `vX.Y.Z (YYYY-MM-DD · <commit>)`。从源码启动时，设置页显示「开发版」，启动横幅显示 `dev`，两处都保留构建日期与短哈希。
 - **子包与原生组件独立 SemVer**。[AI](packages/ai/package.json)、[Frontend API](packages/frontend-api/package.json)、[Harness Core](packages/harness-core/package.json)、随包工作面插件及 `native/` Rust crate 与桌面主程序版本解耦（根清单以 `"*"` 引用内部 workspace 包），仅在自身公开契约或产物演进时独立升版，不执行全仓同号同步。
 
 ### SDK 验证与本地打包

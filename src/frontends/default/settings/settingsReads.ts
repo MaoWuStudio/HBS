@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createConfigurationReadCache } from '@/features/configuration/configurationReadCache'
 import { useAgentConfigurationRevision } from '@/features/agent/useAgentConfigurationRevision'
-import { formatAppVersionDisplay, parseAppBuildInfo } from '@shared/app/appBuildInfo'
+import { parseAppBuildInfo } from '@shared/app/appBuildInfo'
 
 type Host = Window['workbench']
 type Change<T> = (value?: T) => void
@@ -80,12 +80,9 @@ export const notificationsRead = settingsRead(
   }),
 )
 export const versionRead = settingsRead(async host => {
-  if (typeof host.getAppBuildInfo === 'function') {
-    const info = parseAppBuildInfo(await host.getAppBuildInfo())
-    return info ? formatAppVersionDisplay(info) : ''
-  }
-  const version = await host.getAppVersion?.()
-  return typeof version === 'string' ? formatAppVersionDisplay({ version }) : ''
+  return parseAppBuildInfo(typeof host.getAppBuildInfo === 'function'
+    ? await host.getAppBuildInfo()
+    : { version: await host.getAppVersion?.() })
 })
 
 export function useSettingsRead<T>(resource: ReturnType<typeof settingsRead<T>>, setError: (error: string) => void, refreshEpoch = 0) {

@@ -337,6 +337,25 @@ describe('ConfigStore provider secrets, allowlists, prompt cache TTLs, and endpo
     expect(stored()).not.toHaveProperty('modelAllowlistUnavailable')
   })
 
+  it('keeps native Claude resumption off by default and persists only an explicit additional budget', () => {
+    const { configDirectory, settingsPath } = harness
+    mkdirSync(configDirectory, { recursive: true })
+    writeFileSync(settingsPath, JSON.stringify({ providers: { anthropic: { anthropicResumptionTokens: '4096' } } }))
+    const read = () => projectConfigForRenderer(loadConfig()).providers.anthropic.anthropicResumptionTokens
+    expect(read()).toBeUndefined()
+    for (const tokens of [0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() => applyProviderConfiguration({ provider: 'anthropic', anthropicResumptionTokens: tokens }))
+        .toThrow('config_anthropic_resumption_tokens_invalid')
+    }
+    expect(() => applyProviderConfiguration({ provider: 'google', anthropicResumptionTokens: 4096 }))
+      .toThrow('config_anthropic_resumption_tokens_invalid')
+    applyProviderConfiguration({ provider: 'anthropic', anthropicResumptionTokens: 4096 })
+    applyProviderConfiguration({ provider: 'anthropic', anthropicThinkingTitles: true })
+    expect(read()).toBe(4096)
+    applyProviderConfiguration({ provider: 'anthropic', anthropicResumptionTokens: null })
+    expect(read()).toBeUndefined()
+  })
+
   it('round-trips the Claude titles opt-in independently of the prompt cache and rejects foreign settings', () => {
     const { configDirectory, settingsPath } = harness
     mkdirSync(configDirectory, { recursive: true })

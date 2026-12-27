@@ -2,10 +2,13 @@
 import { diagnosticKey } from '../harness/runtime-events/diagnostic-events'
 import { recordDiagnostic } from '../harness/runtime-events/diagnostic-journal'
 import { livePerception } from '../voice/live-perception-coordinator'
+import { voiceDrawingTarget } from '../voice/live-call-intent'
+import { voiceDelegationForInput } from '../voice/voice-delegated-turn'
+import { getActiveMainSessionInputId } from '../session-operations/main-session-operation-admission'
 import { DesktopRecording, invalidRecording } from './desktop-recording'
 import { desktopTimingKeys } from './desktop-controller-identity'
 import type { startWindowListTiming } from './window-list-timing'
-import { DesktopScroll, validScroll, waitForDesktop, windowKey, type ScrollControl } from './desktop-continuation'
+import { browserPage, DesktopScroll, validScroll, waitForBrowserPage, waitForDesktop, windowKey, type ScrollControl } from './desktop-continuation'
 import { createHash } from 'node:crypto'
 import { registerMainSessionRuntimeAuthorityRevoker } from '../persistence/session-runtime-authority-lifecycle'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -1441,6 +1444,51 @@ export class ComputerUseService {
     }
   }
 
+  async #waitForVoiceVerification(
+    input: ExecuteComputerUseToolInput, read: ExecuteComputerUseToolOutput,
+    windowId: string, pid: number | undefined, signal: AbortSignal,
+    dispatch: Parameters<typeof waitForDesktop>[4],
+  ): Promise<ExecuteComputerUseToolOutput> {
+    const { sessionId } = input.identity
+    const call = livePerception.snapshot().call
+    if (!read.ok || !call || call.owner.sessionId !== sessionId || call.status === 'error'
+      || input.identity.actor !== 'main-agent' || !windowId.startsWith('hwnd:')
+      || read.data.window_id !== windowId || input.args.root_ref || input.args.query) return read
+    const page = browserPage(read.data)
+    if (!page?.challenge || !page.instruction) return read
+    const inputId = getActiveMainSessionInputId(sessionId)
+    if (voiceDelegationForInput(sessionId, inputId)?.callId !== call.callId) return read
+    const source = livePerception.latest(sessionId, call.callId)
+    const shareId = source?.windowId ?? source?.monitorId
+    const share = () => shareId && livePerception.guideSource(sessionId, shareId)?.grant
+    const grant = share()
+    if (source && (!grant || source.sourceKind !== 'screen' && source.windowId !== windowId)) return read
+
+    // Keep this approved read pending while the user has the mouse. Each probe
+    // checks the original call, grant, turn and foreground browser before reading.
+    read.imageSidecar?.dispose()
+    const check = () => {
+      signal.throwIfAborted()
+      input.assertCurrent?.()
+      const active = livePerception.snapshot().call
+      if (this.#holder !== input.identity || this.#status !== 'running' || active?.callId !== call.callId
+        || active.status === 'error' || getActiveMainSessionInputId(sessionId) !== inputId
+        || grant !== share() || !source && livePerception.latest(sessionId, call.callId)) {
+        throw new ComputerUseServiceError('USER_INTERRUPTED', '通话、任务或共享目标已变化，已停止等待验证。', false, false)
+      }
+    }
+    check()
+    this.#waitingForScene = true
+    this.#activeStepTitle = '等待你完成人机验证'
+    this.#setWindowHandoff(true)
+    this.#emitStateChanged()
+    livePerception.reportExecutionProgress(sessionId, {
+      kind: 'phase_narration', priority: 'alert', summary: '请你在原页面完成人机验证，页面恢复后我会自动继续。',
+    })
+    const wait = () => waitForBrowserPage(page, windowId, pid, dispatch, signal, check, source?.monitorId)
+    return input.waitForUser ? input.waitForUser(wait) : wait()
+  }
+
   async #executeToolSerialized(input: ExecuteComputerUseToolInput): Promise<ExecuteComputerUseToolOutput> {
     input.signal?.throwIfAborted()
 
@@ -1462,6 +1510,17 @@ export class ComputerUseService {
     const overlayState = input.toolName === 'inspect_visual' ? undefined : this.#resolvePendingOverlayWire(input.args.op === 'share' ? 'monitor:primary' : canonicalizeWindowId(input.args.window_id) || this.#targetWindowId)
     const drawing = input.toolName === 'act' && input.args.action === 'annotate'
     const guideTarget = canonicalizeWindowId(input.args.window_id)
+    if (drawing && input.args.edit == null && input.identity.actor === 'main-agent') {
+      const session = input.identity.sessionId
+      const origin = voiceDelegationForInput(session, getActiveMainSessionInputId(session))
+      const target = voiceDrawingTarget(origin?.spokenRequest)
+      const window = this.getCachedWindow(guideTarget)
+      if (target === 'canvas' || target === 'drawing' &&
+        (guideTarget.startsWith('monitor:') || /^mspaint(?:\.exe)?$/iu.test(window?.exeName ?? ''))) {
+        throw new ComputerUseServiceError('ERR_INVALID_ARGS',
+          '当前绘图请求需要修改画布。屏幕标注不会写入应用。请使用绘图工具和 drag，在画布上绘制并检查结果。', true, false)
+      }
+    }
     const guideSource = drawing ? livePerception.guideSource(input.identity.sessionId, guideTarget) : undefined
     const preparedArgs = this.#prepareSidecarArguments(
       input.toolName,
@@ -1530,6 +1589,7 @@ export class ComputerUseService {
 
     const requestedWindowId = canonicalizeWindowId(input.args.window_id)
     const handoffId = input.toolName === 'window_manage' && readWaitMs > 0 ? requestedWindowId : undefined
+    const observedWindow = input.toolName === 'observe' ? this.getCachedWindow(requestedWindowId) : null
     if (requestedWindowId) {
       this.#targetWindowId = requestedWindowId
       this.#targetWindowTitle = this.#windowsById.get(requestedWindowId)?.title ?? null
@@ -1748,10 +1808,14 @@ export class ComputerUseService {
         }
         if (input.toolName === 'act' && process.platform === 'win32') preparedArgs._foreground_only = true
       }
+      const waitForVerification = (read: ExecuteComputerUseToolOutput) =>
+        input.toolName === 'observe' && !observedWindow?.elevated && !observedWindow?.isHostWorkbench
+          ? this.#waitForVoiceVerification(input, read, requestedWindowId, observedWindow?.pid, callAbort.signal, dispatch)
+          : read
       if (typeof condition === 'string' && (input.toolName === 'observe' || input.toolName === 'window_manage')) {
         const result = await waitForDesktop(input.toolName, preparedArgs, condition, readWaitMs, dispatch, callAbort.signal, () => imageKey)
         input.listTiming?.enter('desktop_host_ms')
-        return result
+        return await waitForVerification(result)
       }
       if (scrolling) {
         const job = this.#scroll = new DesktopScroll(preparedArgs)
@@ -1779,6 +1843,7 @@ export class ComputerUseService {
           activeClient === this.#client && input.identity.actor === 'main-agent'
             ? () => { void activeClient.notifyTurnEnded('stop', false) } : undefined)
         : await dispatch(input.toolName, preparedArgs)
+      if (input.toolName === 'observe') processed = await waitForVerification(processed)
       if (input.toolName === 'act' && activeClient === this.#client && processed.errorCode === 'ERR_UIPI_ELEVATION_REQUIRED'
         && processed.data.delivery === 'not_delivered' && (processed.data.completed_steps ?? 0) === 0 && processed.data.retry !== 'unsafe') {
         await this.ensurePersistentElevationSynced(true)

@@ -670,6 +670,8 @@ describe.runIf(process.platform === 'win32')('Windows launcher preinstall guard'
     expect(launch('--invalid').status).toBe(2)
     const check = launch('--check')
     expect(check.status).toBe(1)
+    expect(check.stdout).toContain('HBS dev')
+    expect(check.stdout).not.toContain('HBS v1')
     expect(check.stdout).toContain('npm run prepare:powershell')
     expect(fs.existsSync(path.join(root, 'called.txt'))).toBe(false)
   })
@@ -697,12 +699,12 @@ describe.runIf(process.platform === 'win32')('Windows launcher preinstall guard'
     expect(result.stdout).toContain('HBS | PowerShell 7.')
     expect(result.stdout).toContain(bundledShell)
     expect(fs.readFileSync(path.join(root, 'prepared'), 'utf8')).toBe('once')
-    expect(fs.readFileSync(path.join(root, 'called.txt'), 'utf8').trim().split(/\r?\n/u)).toEqual(['ci', 'run dev:frontend:minimal'])
+    expect(fs.readFileSync(path.join(root, 'called.txt'), 'utf8').trim().split(/\r?\n/u)).toEqual(['ci', '--silent run dev:frontend:minimal'])
     const warm = launch('--electron-dev')
     expect(warm.status, warm.stdout + warm.stderr).toBe(37)
     expect(warm.stdout).toContain('HBS | PowerShell 7.')
     expect(warm.stdout).not.toContain('preparing the pinned HBS runtime')
-    expect(fs.readFileSync(path.join(root, 'called.txt'), 'utf8').trim()).toMatch(/run electron:dev$/u)
+    expect(fs.readFileSync(path.join(root, 'called.txt'), 'utf8').trim()).toMatch(/--silent run electron:dev$/u)
   })
 
   it('propagates a negative npm status and stops before reporting success', () => {

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "generator": "scripts/generate-third-party-notices.mjs",
-  "packageLockSha256": "43edc18eff2cf0940d33119fe1ed34525c20b5483b95758dd3add7c49112fd14",
+  "packageLockSha256": "0c926717c48641fd93535c85b778f29cc152872388b28c0126b178c7502d026d",
   "supplementalManifestSha256": "2c1789194be4c6e626f0d93e09ce444530dfedb96f9e2d30b63185d714c5ad64",
   "scope": "Installed non-dev package-lock entries; HBS workspaces excluded. Nested legal files include dist; nested node_modules and .git are excluded. All selected files are retained in full. Unresolved items describe collection/provenance gaps, not full compliance status. This is not complete license clearance, source delivery, or a list of final packaged modules.",
   "summary": {
@@ -41,11 +41,11 @@
     },
     {
       "name": "@anthropic-ai/sdk",
-      "version": "1.24.0",
+      "version": "1.25.0",
       "lockPath": "node_modules/@anthropic-ai/sdk",
-      "lockVersion": "1.24.0",
-      "resolved": "https://registry.npmjs.org/@anthropic-ai/sdk/-/sdk-1.24.0.tgz",
-      "integrity": "sha512-FvU0d+67HEz7d/66DA10xmhW6Qi8krvlVvGPv6tdWQ+RZKmXRh6pcWAwo/eb+SwpWTiaXtdznoR9FcPC9DWILw==",
+      "lockVersion": "1.25.0",
+      "resolved": "https://registry.npmjs.org/@anthropic-ai/sdk/-/sdk-1.25.0.tgz",
+      "integrity": "sha512-+PBRxK7amKUKyBpP32pyTOZlStogmvBf36RBeBK5osjWmpCupq9Z6FrdN+UiIR6+KdwbCR6196UWH9YOJAiuQQ==",
       "repository": "github:anthropics/anthropic-sdk-typescript",
       "homepage": null,
       "license": "Apache-2.0",

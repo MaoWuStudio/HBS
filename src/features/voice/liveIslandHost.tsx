@@ -505,6 +505,7 @@ export function LiveDynamicIslandView({
                     className="hbs-top-island-btn"
                     aria-label={t('扬声器静音')}
                     aria-pressed={call.speakerMuted}
+                    disabled={call.screenReply !== undefined}
                     onClick={() => dispatch({ type: 'toggle-speaker', callId: call.callId })}
                   >
                     {call.speakerMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}

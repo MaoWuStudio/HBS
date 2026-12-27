@@ -162,6 +162,7 @@ export function transportError(
   provider = 'anthropic',
   config?: Readonly<Pick<ProviderConfig, 'apiKey' | 'authToken' | 'baseUrl' | 'protocolAdapterId' | 'oauthCredentials'>>,
   activityObserved = false,
+  redactToken?: (text: string) => string,
 ): HarnessModelEvent {
   const error = unwrapVertexTokenError(provider, failure)
   const providerName = isMiniMaxMessagesProvider(provider)
@@ -196,7 +197,8 @@ export function transportError(
     })
   }
   const httpStatus = errorStatus(error)
-  const detail = readAnthropicUpstreamErrorDetail(error)
+  const detail = { ...readAnthropicUpstreamErrorDetail(error) }
+  if (redactToken && detail.message) detail.message = redactToken(detail.message)
   const inferred = httpStatus === undefined || httpStatus === 200 ? anthropicErrorStatuses.get(detail.errorType ?? '') : undefined
   const status = inferred ?? httpStatus
   if (!activityObserved && hostedSearchRequested && classifyProviderHostedSearchUnsupported(error)) {

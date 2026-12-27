@@ -13,6 +13,7 @@ import { ComputerUseStatusCapsule } from '@/frontends/default/shell/ComputerUseS
 import { initialState, useWorkbenchStore } from '@/store'
 import { encodeFloat32ToBase64Pcm16 } from './liveAudioBridge'
 import { LiveDynamicIslandView } from './liveIslandHost'
+import { LiveScreenReply } from './LiveScreenReply'
 import {
   getLiveVoiceRuntimeSnapshot,
   hangupGlobalLiveVoiceCall,
@@ -928,6 +929,37 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
     }
   })
 
+  it('shows each silent answer on only the visible surface, clearing it between turns', async () => {
+    const listeners = new Set<(state: LiveIslandSnapshot) => void>()
+    vi.stubGlobal('workbench', {
+      onLiveIslandStateChanged: (cb: (state: LiveIslandSnapshot) => void) => {
+        listeners.add(cb)
+        return () => listeners.delete(cb)
+      },
+    })
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const owner = { sessionId: 'chief', rootSessionId: 'chief', actorKind: 'chat' as const, actorLabel: 'test' }
+    const emit = (hostVisible: boolean, screenReply: string) => act(async () => {
+      for (const fn of listeners) fn({ hostVisible, phase: 'speaking', watch: null, desktopControl: null, expanded: false,
+        call: { callId: 'screen', owner, status: 'speaking', muted: false, speakerMuted: true, micLevel: 0,
+          outputLevel: 0, elapsedSeconds: 2, shareAudioEnabled: false, videoActive: false, videoSourceKind: null,
+          delegatedTaskStatus: 'idle', screenReply } })
+    })
+    try {
+      await act(async () => root.render(<><LiveScreenReply /><LiveScreenReply callId="screen" /></>))
+      for (const visible of [true, false]) {
+        await emit(visible, '在工具栏右侧')
+        expect(host.querySelectorAll('[role="status"]')).toHaveLength(1)
+        expect(host.querySelector('[role="status"]')?.getAttribute('data-in-app')).toBe(String(!visible))
+        expect(host.textContent).toBe('在工具栏右侧')
+        await emit(visible, '')
+        expect(host.textContent).toBe('')
+      }
+    } finally { await act(async () => root.unmount()) }
+    expect(listeners.size).toBe(0)
+  })
+
   it('renders LiveDynamicIslandView across listening/working/watching/error phases, polls video preview when expanded, and dispatches controls', async () => {
     const controlLiveIsland = vi.fn().mockResolvedValue(true)
     const reportLiveIslandBounds = vi.fn().mockResolvedValue(undefined)
@@ -994,6 +1026,15 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
       expect(host.textContent).toContain('倾听中')
       expect(host.textContent).toContain('秘书 · 02:04')
       expect(host.querySelector('.hbs-island-groundcrawl[data-phase="listening"] .groundcrawl-feelers')).not.toBeNull()
+      const screenCall = { callId: 'screen', owner, status: 'speaking' as const, muted: false, speakerMuted: true, micLevel: 0,
+        outputLevel: 0, elapsedSeconds: 2, shareAudioEnabled: false, videoActive: false, videoSourceKind: null,
+        delegatedTaskStatus: 'idle' as const, screenReply: '在工具栏右侧' }
+      for (const expanded of [false, true]) {
+        await act(async () => pushState?.({ hostVisible: true, phase: 'speaking', call: screenCall, watch: null,
+          desktopControl: null, expanded }))
+        expect(host.textContent).not.toContain('在工具栏右侧')
+        if (expanded) expect(host.querySelector('[aria-label="扬声器静音"]')?.hasAttribute('disabled')).toBe(true)
+      }
       await act(async () => {
         pushState?.({ hostVisible: true, phase: 'compacting', call: null, watch: null, desktopControl: null, expanded: false })
       })

@@ -219,6 +219,8 @@ async function verifyWindowsRelease() {
   const unpacked = path.join(directory, 'win-unpacked')
   checkNativeFiles(unpacked)
   verifyPackagedSqlite(path.join(unpacked, 'resources'))
+  const secretary = JSON.parse(readFileSync(path.join(unpacked, 'resources/plugins/secretary/plugin.json'), 'utf8'))
+  if (secretary.name !== 'hbs.secretary') throw new Error('Invalid bundled secretary plugin manifest')
   const updateConfig = path.join(unpacked, 'resources', 'app-update.yml')
   const sha256 = createHash('sha256')
   const sha512 = createHash('sha512')

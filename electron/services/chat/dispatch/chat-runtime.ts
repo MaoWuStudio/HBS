@@ -6,7 +6,7 @@ import { liveFrameAttachments, livePerception } from '../../voice/live-perceptio
 import { publishLiveWorkChange } from '../../voice/live-background-work'
 import { isAppShutdownCommitted, registerAppShutdownActivity } from '../../config/app-shutdown-activity'
 import { net, powerMonitor } from 'electron'
-import { voiceDelegationForInput,voiceDelegationContext } from '../../voice/voice-delegated-turn'
+import { projectVoiceFrameImages, voiceDelegationForInput, voiceDelegationContext } from '../../voice/voice-delegated-turn'
 import { secretaryHistoryChanged } from '../../secretary/secretary-im'
 import { executeManualCompaction } from '../context/manual-compaction'
 import { contextCompactionCommandService } from '../../harness/compaction/context-compaction-command-service'
@@ -350,13 +350,19 @@ export function initializeChatRuntime(
       const projected = projectRendererChatSendParams(send)
       if (!projected.ok || !projected.params.userTurnAdmission) throw new Error('chat_turn_control_invalid_send')
       const user = projected.params.userTurnAdmission
-      const delegated=voiceDelegationForInput(send.sessionId,user.messageId)
+      const delegated = voiceDelegationForInput(send.sessionId, user.messageId)
       const metadata = createHbsHarnessCoreUserMetadata({
         userMessageId: user.messageId, requestId: send.requestId, displayContent: user.displayContent,
         delegated, quotes: user.quotes, attachments: user.attachments,
       })
-      const projectedParts = projectHbsChatMessageToHarnessContent({ role: 'user', content: [projected.params.content,voiceDelegationContext(delegated, send.sessionId, user.messageId, boundary)].filter(Boolean).join('\n\n'),
-        images: projectProviderPromptImagesFromAttachments(user.attachments) })
+      const projectedParts = projectHbsChatMessageToHarnessContent({
+        role: 'user',
+        content: [projected.params.content, voiceDelegationContext(delegated, send.sessionId, user.messageId, boundary)].filter(Boolean).join('\n\n'),
+        images: projectVoiceFrameImages(
+          projectProviderPromptImagesFromAttachments(user.attachments), delegated,
+          providerManager.getSessionProviderName(send.sessionId), entry.turnProjection.modelId,
+        ),
+      })
       const manifest = buildHbsUserTurnAttachmentManifest(
         user.messageId,
         metadata,

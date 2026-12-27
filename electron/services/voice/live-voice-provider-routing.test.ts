@@ -9,9 +9,90 @@ import type { AppConfig } from '../config/config-store'
 import { buildOrderedLiveChannels, LiveVoiceSessionManager } from './live-voice-session-service'
 import { toModalitySettingsSnapshotDto } from '../config/modality-settings'
 import { resolveLiveCallModes } from '@shared/contracts/sessionVoiceRoutes'
+import { LivePerceptionCoordinator } from './live-perception-coordinator'
 
 describe('Live voice provider routing, wire formats and credential isolation', () => {
   installLiveVoiceCleanup()
+
+  it('projects silent Live replies onto the island only when enabled', async () => {
+    const live = new LivePerceptionCoordinator()
+    const manager = new LiveVoiceSessionManager(live)
+    const configSnapshot = createOpenAiLiveConfig()
+    configSnapshot.voiceSettings!.live!.videoModel = 'gpt-live-1.2'
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ transport: { sdp: 'v=0\r\na' } }))
+    const deps = { configSnapshot, fetchImpl, readSessionMetadata: () => ({}), persistTurn: async () => true,
+      sessionAgentBridge: { delegateTask: vi.fn(), cancelTask: vi.fn(), desktopAction: vi.fn() } }
+    const choice = { mode: 'video', model: 'gpt-live-1.2', channelId: 'openai' }
+    const start = (callChoice: unknown) => manager.startSession({ sessionId: 'screen-reply', callChoice }, deps)
+    try {
+      for (const invalid of [{ ...choice, mode: 'other', screenReplies: true }, { ...choice, screenReplies: 'true' }]) {
+        expect(await start(invalid)).toMatchObject({ ok: false, reasonCode: 'live_voice_choice_invalid' })
+      }
+      for (const screenReplies of [true, false]) {
+        const result = await start(screenReplies ? { ...choice, screenReplies } : choice)
+        expect(result.ok).toBe(true)
+        const callId = result.callId!
+        await manager.handleMedia({ callId, type: 'offer', sdp: 'v=0\r\nm=audio 9' })
+        const instructions = String(fetchImpl.mock.calls.at(-1)?.[1]?.body)
+        expect(instructions.includes('silent on-screen text')).toBe(screenReplies)
+        expect(instructions.includes('Answer by voice')).toBe(!screenReplies)
+        const send = (event: unknown) => manager.handleMedia({ callId, type: 'rtc', event })
+        await send({ type: 'session.started' })
+        await send({ type: 'session.output_transcript.delta', delta: '工具' })
+        await send({ type: 'session.output_transcript.delta', delta: '栏上方' })
+        expect(live.snapshot().call?.screenReply).toBe(screenReplies ? '工具栏上方' : undefined)
+        expect(live.snapshot().call?.speakerMuted).toBe(screenReplies)
+        await send({ type: 'session.output_transcript.done' })
+        await send({ type: 'session.input_transcript.delta', delta: '下一步' })
+        expect(live.snapshot().call?.screenReply).toBe(screenReplies ? '' : undefined)
+        await manager.stopSession(callId)
+        expect(live.snapshot().call).toBeNull()
+      }
+    } finally { await manager.shutdownAll() }
+  })
+
+  it('shows Realtime voice-control transcripts without playing audio or requiring a shared screen', async () => {
+    const live = new LivePerceptionCoordinator()
+    const manager = new LiveVoiceSessionManager(live)
+    const configSnapshot = createOpenAiLiveConfig()
+    configSnapshot.voiceSettings!.live!.videoModel = 'gpt-live-1.2'
+    const ws = createAutoHandshakeWebSocketHarness()
+    const events: LiveVoiceEventDto[] = []
+    try {
+      const start = await manager.startSession({ sessionId: 'screen-audio',
+        callChoice: { mode: 'audio', model: 'gpt-realtime-2.1', channelId: 'openai', screenReplies: true } }, {
+        configSnapshot, connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({}),
+        onEvent: event => events.push(event), persistTurn: async () => true,
+      })
+      expect(start).toMatchObject({ ok: true, model: 'gpt-realtime-2.1' })
+      ws.sockets[0]!.serverSendJson({ type: 'response.output_audio.delta', delta: 'AAAA' })
+      ws.sockets[0]!.serverSendJson({ type: 'response.output_audio_transcript.delta', delta: '完成了' })
+      expect(live.snapshot().call).toMatchObject({ screenReply: '完成了', muted: false, speakerMuted: true })
+      expect(events.some(event => event.type === 'audio_out')).toBe(false)
+    } finally { await manager.shutdownAll() }
+  })
+
+  it('keeps Gemini assistant text and suppresses PCM without muting input', async () => {
+    const live = new LivePerceptionCoordinator()
+    const manager = new LiveVoiceSessionManager(live)
+    const configSnapshot = createGoogleLiveConfig()
+    configSnapshot.voiceSettings!.live!.channelId = 'google'
+    configSnapshot.voiceSettings!.live!.videoModel = 'gemini-4-live'
+    const ws = createAutoHandshakeWebSocketHarness()
+    const seen: LiveVoiceEventDto[] = []
+    try {
+      const start = await manager.startSession({ sessionId: 'screen-gemini',
+        callChoice: { mode: 'video', model: 'gemini-4-live', channelId: 'google', screenReplies: true } }, {
+        configSnapshot, connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({}),
+        onEvent: event => seen.push(event), persistTurn: async () => true,
+      })
+      expect(start.ok).toBe(true)
+      ws.sockets[0]!.serverSendJson({ serverContent: { outputTranscription: { text: '左上角' },
+        modelTurn: { parts: [{ inlineData: { data: 'AAAA', mimeType: 'audio/pcm' } }] } } })
+      expect(seen.some(event => event.type === 'audio_out')).toBe(false)
+      expect(live.snapshot().call).toMatchObject({ screenReply: '左上角', muted: false, speakerMuted: true })
+    } finally { await manager.shutdownAll() }
+  })
 
   it('binds each composer button to its routing slot and rejects a stale choice before connecting', async () => {
     const manager = new LiveVoiceSessionManager()

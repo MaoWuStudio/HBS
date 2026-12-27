@@ -44,7 +44,7 @@ export function formatHostStartupDiagnosticBanner(
     readonly arch?: string
   },
 ): string {
-  const versionDisplay = formatAppVersionDisplay(buildInfo) || `v${buildInfo.version}`
+  const versionDisplay = formatAppVersionDisplay({ ...buildInfo, packaged: options.isPackaged })
   const platform = options.platform ?? process.platform
   const arch = options.arch ?? process.arch
   return `[Main] HBS ${versionDisplay} ready (packaged=${options.isPackaged}, platform=${platform}-${arch})`

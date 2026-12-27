@@ -5,6 +5,7 @@ import { usesAnthropicApiVersion20261021 } from './anthropic-client-options'
 import { createProviderStreamAttempt } from '../protocol/provider-stream-attempt'
 import { harnessContentDelta, harnessToolDelta, parseHarnessStructuredFinalOutput, remainingStreamedDelta } from '../protocol/harness-model-primitives'
 import { prepareProviderImageWireRequest } from '../assets/provider-image-request-budget'
+import { AnthropicResumption, RESUMPTION_BETA } from './anthropic-resumption'
 import { AnthropicHostedSearchObserver } from './anthropic-hosted-search'
 import {
   cloneFrozenJsonValue,
@@ -102,6 +103,7 @@ export function createAnthropicHarnessModel(
       const streamingCalls = new Map<number, { id: string; name: string; argumentsJson?: string }>()
       let observedUsage: Record<string, unknown> = {}
       let serverToolObserved = false
+      let resumption: AnthropicResumption | undefined
       let terminalUsageReported = false
       let hosted: AnthropicHostedSearchObserver | undefined
       const observeUsage = (reported: unknown) => {
@@ -109,7 +111,7 @@ export function createAnthropicHarnessModel(
         if (pinnedConfig.provider === 'deepseek' && hasDeepSeekServerToolUsage(reported)) serverToolObserved = true
         observedUsage = { ...observedUsage, ...Object.fromEntries(Object.entries(reported).filter(([, value]) => value != null)) }
       }
-      const hasActivity = () => Boolean(streamedText || streamedReasoning || titleObserved || streamingCalls.size || hosted?.snapshots.length || serverToolObserved)
+      const hasActivity = () => Boolean(resumption?.active || streamedText || streamedReasoning || titleObserved || streamingCalls.size || hosted?.snapshots.length || serverToolObserved)
       try {
         if (request.signal.aborted) throw abortError()
         if (pinnedConfig.protocolAdapterId) {
@@ -216,6 +218,13 @@ export function createAnthropicHarnessModel(
         }
         if (wireRequest.messages.some(item => item.role === 'system' && 'output_config' in item)) betas.push(EFFORT_UPDATE_BETA)
         if (wireRequest.thinking && 'block_binding' in wireRequest.thinking) betas.push(THINKING_BINDING_BETA)
+        const extra = pinnedConfig.anthropicResumptionTokens
+        if (typeof extra === 'number' && Number.isSafeInteger(extra) && extra > 0
+          && pinnedConfig.provider === 'anthropic' && !adapter && !pinnedConfig.oauthCredentials
+          && usesAnthropicApiVersion20261021(pinnedConfig)) {
+          resumption = new AnthropicResumption(wireRequest, extra)
+          betas.push(RESUMPTION_BETA)
+        }
         const transportOptions = {
           signal: controller.signal, maxRetries: 0 as const,
           ...(betas.length > 0 ? { headers: { 'anthropic-beta': betas.join(',') } } : {}),
@@ -232,71 +241,106 @@ export function createAnthropicHarnessModel(
             system: sent.system, tools: sent.tools, wireRequest: sent, imageTokenEstimator,
           }))
         }
-        if (pinnedConfig.requestMode === 'non_streaming') {
-          if (!transport.create) throw new Error('Anthropic transport does not support non-streaming requests.')
-          const { output_config, ...parameters } = wireRequest
-          const nonStreamingBody = { ...parameters, ...(output_config ? { output_config } : {}), stream: false as const }
-          const preparedBody = adapter ? await adapter.prepare(nonStreamingBody as unknown as Record<string, unknown>) : nonStreamingBody as unknown as Record<string, unknown>
-          observeServiceTier(request.cacheHint, 'wire', preparedBody)
-          publishManifest(preparedBody)
-          message = await transport.create(nonStreamingBody, transportOptions)
-          observeServiceTier(request.cacheHint, 'receipt', message)
-        } else {
-          const streamingBody = { ...wireRequest, stream: true as const }
-          const preparedBody = adapter ? await adapter.prepare(streamingBody as unknown as Record<string, unknown>) : streamingBody as unknown as Record<string, unknown>
-          observeServiceTier(request.cacheHint, 'wire', preparedBody)
-          publishManifest(preparedBody)
-          const stream = transport.stream(wireRequest, transportOptions)
-          for await (const rawEvent of attempt.watch(stream)) {
-            adapter?.assertCurrent()
-            observeServiceTier(request.cacheHint, 'receipt', rawEvent)
-            const delta = budget.observe(rawEvent)
-            for (const event of hosted.observe(rawEvent)) yield event
-            if (isRecord(rawEvent)) {
-              const reported = rawEvent.type === 'message_start' && isRecord(rawEvent.message)
-                ? rawEvent.message.usage : rawEvent.type === 'message_delta' ? rawEvent.usage : undefined
-              observeUsage(reported)
-              const index = rawEvent.index
-              if (typeof index === 'number' && rawEvent.type === 'content_block_start'
-                && isRecord(rawEvent.content_block) && rawEvent.content_block.type === 'tool_use'
-                && typeof rawEvent.content_block.id === 'string' && typeof rawEvent.content_block.name === 'string') {
-                const call = { id: rawEvent.content_block.id, name: rawEvent.content_block.name }
-                streamingCalls.set(index, call)
-                yield harnessToolDelta(call.id, hostName(call.name))
-              } else if (typeof index === 'number' && rawEvent.type === 'content_block_delta'
-                && isRecord(rawEvent.delta) && rawEvent.delta.type === 'input_json_delta'
-                && typeof rawEvent.delta.partial_json === 'string') {
-                const call = streamingCalls.get(index)
-                if (call) {
-                  call.argumentsJson = (call.argumentsJson ?? '') + rawEvent.delta.partial_json
-                  yield harnessToolDelta(call.id, hostName(call.name), rawEvent.delta.partial_json)
+        let outbound: AnthropicWireRequest = resumption?.request() ?? wireRequest
+        for (;;) {
+          controller.signal.throwIfAborted()
+          if (pinnedConfig.requestMode === 'non_streaming') {
+            if (!transport.create) throw new Error('Anthropic transport does not support non-streaming requests.')
+            const { output_config, ...parameters } = outbound
+            const nonStreamingBody = { ...parameters, ...(output_config ? { output_config } : {}), stream: false as const }
+            const preparedBody = adapter ? await adapter.prepare(nonStreamingBody as unknown as Record<string, unknown>) : nonStreamingBody as unknown as Record<string, unknown>
+            observeServiceTier(request.cacheHint, 'wire', preparedBody)
+            publishManifest(preparedBody)
+            message = await transport.create(nonStreamingBody, transportOptions)
+            observeServiceTier(request.cacheHint, 'receipt', message)
+          } else {
+            const streamingBody = { ...outbound, stream: true as const }
+            const preparedBody = adapter ? await adapter.prepare(streamingBody as unknown as Record<string, unknown>) : streamingBody as unknown as Record<string, unknown>
+            observeServiceTier(request.cacheHint, 'wire', preparedBody)
+            publishManifest(preparedBody)
+            const stream = transport.stream(outbound, transportOptions)
+            for await (const rawEvent of attempt.watch(stream)) {
+              adapter?.assertCurrent()
+              observeServiceTier(request.cacheHint, 'receipt', rawEvent)
+              if (resumption && !resumption.project(rawEvent)) continue
+              const delta = budget.observe(rawEvent)
+              for (const event of hosted.observe(rawEvent)) yield event
+              if (isRecord(rawEvent)) {
+                const reported = rawEvent.type === 'message_start' && isRecord(rawEvent.message)
+                  ? rawEvent.message.usage : rawEvent.type === 'message_delta' ? rawEvent.usage : undefined
+                observeUsage(reported)
+                const index = rawEvent.index
+                if (typeof index === 'number' && rawEvent.type === 'content_block_start'
+                  && isRecord(rawEvent.content_block) && rawEvent.content_block.type === 'tool_use'
+                  && typeof rawEvent.content_block.id === 'string' && typeof rawEvent.content_block.name === 'string') {
+                  const call = { id: rawEvent.content_block.id, name: rawEvent.content_block.name }
+                  streamingCalls.set(index, call)
+                  yield harnessToolDelta(call.id, hostName(call.name))
+                } else if (typeof index === 'number' && rawEvent.type === 'content_block_delta'
+                  && isRecord(rawEvent.delta) && rawEvent.delta.type === 'input_json_delta'
+                  && typeof rawEvent.delta.partial_json === 'string') {
+                  const call = streamingCalls.get(index)
+                  if (call) {
+                    call.argumentsJson = (call.argumentsJson ?? '') + rawEvent.delta.partial_json
+                    yield harnessToolDelta(call.id, hostName(call.name), rawEvent.delta.partial_json)
+                  }
                 }
               }
-            }
-            if (!delta) continue
-            if (delta.type === 'text') {
-              streamedText += delta.content
-              yield harnessContentDelta('text_delta', delta.content)
-            } else if (titles) {
-              const title = delta.content.trim()
-              if (title) {
-                titleObserved = true
-                reportThinkingTitle(request.cacheHint, title)
+              if (!delta) continue
+              if (delta.type === 'text') {
+                streamedText += delta.content
+                yield harnessContentDelta('text_delta', delta.content)
+              } else if (titles) {
+                const title = delta.content.trim()
+                if (title) {
+                  titleObserved = true
+                  reportThinkingTitle(request.cacheHint, title)
+                }
+              } else if (reasoningEnabled) {
+                streamedReasoning += delta.content
+                yield harnessContentDelta('reasoning_delta', delta.content)
               }
-            } else if (reasoningEnabled) {
-              streamedReasoning += delta.content
-              yield harnessContentDelta('reasoning_delta', delta.content)
             }
+            message = await stream.finalMessage()
           }
-          message = await stream.finalMessage()
+          if (controller.signal.aborted) throw abortError()
+          adapter?.assertCurrent()
+          observeUsage(message.usage)
+          if (!resumption) break
+          const next = resumption.advance(message, observedUsage, pinnedConfig.requestMode !== 'non_streaming')
+          // Project each response's completed server tools once, with their own
+          // response ID. The joined message below also contains earlier blocks.
+          hosted.setResponseId(message.id)
+          for (const block of message.content) {
+            for (const event of hosted.observeBlock(block)) yield event
+          }
+          if (!next) {
+            message = resumption.finish(message, observedUsage)
+            break
+          }
+          observedUsage = {}
+          outbound = next
         }
-        if (controller.signal.aborted) throw abortError()
-        adapter?.assertCurrent()
-        observeUsage(message.usage)
-        const usage = safeUsage(observedUsage, true)
+        const usage = resumption ? resumption.usage(observedUsage, true) : safeUsage(observedUsage, true)
         if (usage) {
           terminalUsageReported = true
           yield usage
+        }
+        if (resumption?.interrupted) {
+          // Keep visible partial output, but never commit a pending call, an unsigned
+          // thinking fragment or a tokenless pause as a Core continuation.
+          const text = message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('') + resumption.partialText
+          const thinking = message.content.flatMap(block => block.type === 'thinking' ? [block.thinking] : []).join('') + resumption.partialThinking
+          const suffix = remainingStreamedDelta(streamedText, text)
+          const thought = reasoningEnabled ? remainingStreamedDelta(streamedReasoning, thinking) : ''
+          if (suffix === null || thought === null) throw new Error('Claude paused with inconsistent stream content.')
+          if (thought) yield harnessContentDelta('reasoning_delta', thought)
+          if (suffix) yield harnessContentDelta('text_delta', suffix)
+          for (const event of hosted.finish('incomplete')) yield event
+          yield { type: 'metadata', metadata: metadataForMessage(message, text, pinnedConfig.provider) }
+          yield { type: 'done', finishReason: resumption.interrupted.reason, nextAction: 'incomplete',
+            outcome: { status: 'incomplete', ...resumption.interrupted, retryable: false } }
+          return
         }
         // A successful HTTP response can still reject the schema. Preserve
         // final usage but never parse unfinished JSON or dispatch its tools.
@@ -338,7 +382,7 @@ export function createAnthropicHarnessModel(
           : contentForValidation
         // The legacy tool-turn normalizer intentionally treats pause_turn as
         // incomplete. Validate its content as a complete sample here; Core owns
-        // the explicit continuation and this adapter still makes one request.
+        // the explicit continuation for requests without native resumption.
         const normalizableMessage = { ...message, content: settledContent,
           stop_reason: message.stop_reason === 'pause_turn' ? 'end_turn' as const : message.stop_reason }
         const turn = normalizeAnthropicMessagesToolTurn(normalizableMessage)
@@ -358,7 +402,7 @@ export function createAnthropicHarnessModel(
           if (text.startsWith(streamedText) && text.length > streamedText.length) {
             yield harnessContentDelta('text_delta', text.slice(streamedText.length))
           }
-          const details = message.stop_details
+          const details = message.stop_details?.type === 'refusal' ? message.stop_details : null
           yield { type: 'metadata', metadata: {
             ...metadataForMessage(message, text, pinnedConfig.provider),
             ...(isJsonObject(details) ? { stopDetails: cloneFrozenJsonValue(details) } : {}),
@@ -429,7 +473,7 @@ export function createAnthropicHarnessModel(
             }
             continue
           }
-          for (const event of hosted.observeBlock(block)) yield event
+          if (!resumption) for (const event of hosted.observeBlock(block)) yield event
           if (block.type === 'text') {
             const consumed = Math.min(consumedText, block.text.length)
             consumedText -= consumed
@@ -541,7 +585,7 @@ export function createAnthropicHarnessModel(
         observeUsage(failureUsage)
         const activityObserved = hasActivity()
         if (!terminalUsageReported && (activityObserved || safeUsage(failureUsage))) {
-          const partialUsage = safeUsage(observedUsage)
+          const partialUsage = resumption ? resumption.usage(observedUsage, false) : safeUsage(observedUsage)
           if (partialUsage) yield partialUsage
         }
         if (adapter?.unavailableError) {
@@ -570,7 +614,8 @@ export function createAnthropicHarnessModel(
           return
         }
         if (hosted) for (const event of hosted.finish('incomplete')) yield event
-        yield attempt.failure(transportError(error, Boolean(request.hostedTools?.length), pinnedConfig.provider, pinnedConfig, activityObserved), activityObserved)
+        yield attempt.failure(transportError(error, Boolean(request.hostedTools?.length), pinnedConfig.provider, pinnedConfig, activityObserved,
+          resumption?.redact), activityObserved)
       } finally {
         adapter?.dispose()
         attempt.dispose()

@@ -105,7 +105,7 @@ try {
         if (!$branch) { $branch = 'detached' }
         if ($commit) { $revision = " ($branch @ $commit)" }
     }
-    Write-Host "HBS v$($manifest.version)$revision - $PSScriptRoot"
+    Write-Host "HBS dev$revision - $PSScriptRoot"
     $action = if ($checkOnly) { 'Check' } else { "npm run $mode" }
     $title = "HBS | PowerShell $($PSVersionTable.PSVersion) | $action"
     $Host.UI.RawUI.WindowTitle = $title
@@ -181,7 +181,8 @@ try {
         $env:PATH = "$PSHOME;$env:PATH"
         $env:HBS_DEV_LAUNCHER_TITLE = $title
         Write-Host "[3/3] Launching workbench (npm run $mode)"
-        & npm.cmd run $mode
+        # Keep the scripts' own output without npm's package@version banners.
+        & npm.cmd --silent run $mode
         $exitCode = $LASTEXITCODE
         if ($exitCode -in -1073741510, 3221225786) {
             Write-Host '[INFO] Workbench stopped by user.'

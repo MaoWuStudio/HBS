@@ -11,8 +11,8 @@ import { type LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
 import { LivePerceptionCoordinator } from './live-perception-coordinator'
 import { LiveVoiceSessionManager } from './live-voice-session-service'
 import { liveFindingBriefs, LiveTaskHandoff, traceVoiceTool } from './live-task-updates'
-import { guideReceipt } from './voice-delegated-turn'
-import { screenOnlyReply, voiceDesktopIntent } from './live-call-intent'
+import { guideReceipt, projectVoiceFrameImages, voiceDelegationContext } from './voice-delegated-turn'
+import { screenOnlyReply, voiceDesktopIntent, voiceDrawingTarget } from './live-call-intent'
 import { SCREEN_GUIDE, spokenBubble, VoiceScreenGuides } from './live-screen-guide'
 import { selectDesktopAction } from './live-desktop-actions'
 import * as journal from '../harness/runtime-events/diagnostic-journal'
@@ -20,6 +20,21 @@ import { projectDiagnostic } from '../harness/runtime-events/diagnostic-events'
 
 describe('Live voice desktop handoff, sharing and progress', () => {
   installLiveVoiceCleanup()
+
+  it('requests original detail only for automatic live frames on supported Gemini routes', () => {
+    const delegated = { schemaVersion: 1, internal: true, callId: 'live-call' } as const
+    const frame = { type: 'image', mediaType: 'image/jpeg', data: '/9j/', name: 'live.jpg', detail: 'auto' } as const
+    const upload = { ...frame, name: 'photo.jpg' }
+    const low = { ...frame, detail: 'low' } as const
+    const google = 'google-generate-content'
+    const model = 'gemini-helium'
+    expect(projectVoiceFrameImages([frame, upload, low], delegated, google, model))
+      .toEqual([{ ...frame, detail: 'original' }, upload, low])
+    expect(projectVoiceFrameImages([frame], undefined, google, model)).toEqual([frame])
+    expect(projectVoiceFrameImages([frame], delegated, google, 'gemini-2.5-pro')).toEqual([frame])
+    expect(projectVoiceFrameImages([frame], delegated, 'openai-responses', model)).toEqual([frame])
+    expect(frame.detail).toBe('auto')
+  })
 
   it('retires call-owned observations on hangup without cancelling a separately approved window turn', async () => {
     const live = new LivePerceptionCoordinator()
@@ -85,6 +100,24 @@ describe('Live voice desktop handoff, sharing and progress', () => {
     expect(guideReceipt('画个圈', { ...call, arguments: { ...call.arguments, action: 'click' } })).toBeUndefined()
   })
 
+  it('distinguishes making artwork on a canvas from pointing at existing controls', () => {
+    const context = (spokenRequest: string) => voiceDelegationContext({ schemaVersion: 1, internal: true, spokenRequest })
+    const mark = { name: 'act', arguments: { action: 'annotate', style: 'circle', finish_annotation: true } }
+    for (const words of ['帮我画个蓝色的圈, 然后在右边画个橙色的正方形', '在下面再画一组', '方块不要了，换成三角形吧',
+      '画个圆', '在画图软件里的画布上画圆', 'Draw a blue circle in Paint', 'Draw a square to the right']) {
+      expect(context(words)).toContain('drag')
+      expect(context(words)).not.toContain('finish_annotation')
+      expect(guideReceipt(words, mark)).toBeUndefined()
+    }
+    expect(voiceDrawingTarget('不要标注，请在画布里画个圆')).toBe('canvas')
+    expect(voiceDrawingTarget('不要画圆')).toBeUndefined()
+    expect(voiceDrawingTarget('这个画面怎么样')).toBeUndefined()
+    for (const words of ['在屏幕上画个爱心', '诶，橡皮擦在哪儿？帮我圈一下呗，还有取色器。', '圈出画图的橡皮擦，用箭头指向取色器', '圈出价格', 'Circle the eraser in Paint']) {
+      expect(voiceDrawingTarget(words)).toBe('guide')
+      if (process.platform === 'win32') expect(context(words)).toContain('finish_annotation')
+    }
+  })
+
   it('routes only standalone microphone commands to a narrow set of window actions', () => {
     const win = { window_id: 'hwnd:0x12', title: 'Page', pid: 17, exe_name: 'msedge.exe', foreground: true }
     const list = { windows: [win] }
@@ -96,7 +129,7 @@ describe('Live voice desktop handoff, sharing and progress', () => {
     expect(voiceDesktopIntent('慢一点')).toEqual({ kind: 'control', action: 'slower' })
     expect(voiceDesktopIntent('停，往回一点')).toEqual({ kind: 'control', action: 'step-back' })
     expect(voiceDesktopIntent('等一下')).toEqual({ kind: 'control', action: 'pause' })
-    for (const phrase of ['你先把这些标注全部清除掉', '请清除标注', '把屏幕上的标注都清除', '清空所有标注', 'clear all annotations']) {
+    for (const phrase of ['好，我看到了，把标记清掉吧。', '你先把这些标注全部清除掉', '请清除标注', '把屏幕上的标注都清除', '清空所有标注', 'clear all annotations']) {
       expect(voiceDesktopIntent(phrase)).toEqual({ kind: 'control', action: 'clear_annotations' })
     }
     expect(voiceDesktopIntent('放大刚才的字')).toEqual({ kind: 'guide', edit: { op: 'scale', target: 'last_text', scale: 2 } })
@@ -174,6 +207,8 @@ describe('Live voice desktop handoff, sharing and progress', () => {
       expect((await guides.draw({ text: 'Hi' }, { ...context(), spokenRequest: '你好' })).ok).toBe(false)
       expect((await guides.draw({ text: 'wrong' }, { ...context(), spokenRequest: '你为什么在屏幕上写字？' })).ok).toBe(false)
       share('hwnd:0x1')
+      expect((await guides.draw({ style: 'circle', position: [1, 2, 50, 52] },
+        { ...context(), spokenRequest: '画个蓝色的圈' })).ok).toBe(false)
       expect((await guides.draw({ text: 'wrong' }, { ...context(), spokenRequest: '不要在屏幕上写字' })).ok).toBe(false)
       const before = context()
       share('hwnd:0x2')
@@ -206,6 +241,40 @@ describe('Live voice desktop handoff, sharing and progress', () => {
       expect((await guides.draw({ text: 'old' }, context())).ok).toBe(false)
       expect(action).toHaveBeenCalledTimes(2)
     } finally { live.end(callId) }
+  })
+
+  it.runIf(process.platform === 'win32')('delegates the complete painting request even if Live suggests an overlay', async () => {
+    const live = new LivePerceptionCoordinator()
+    const manager = new LiveVoiceSessionManager(live)
+    const delegateTask = vi.fn(async () => ({ ok: true as const, requestId: 'draw', delivery: 'started' as const }))
+    const desktopAction = vi.fn()
+    const configSnapshot = createOpenAiLiveConfig()
+    configSnapshot.voiceSettings!.live!.videoModel = 'gpt-live-1.2'
+    try {
+      const started = await manager.startSession({ sessionId: 'paint',
+        callChoice: { mode: 'video', model: 'gpt-live-1.2', channelId: 'openai', screenReplies: true } }, {
+        configSnapshot, readSessionMetadata: () => ({}),
+        sessionAgentBridge: { delegateTask, desktopAction, cancelTask: vi.fn() }, persistTurn: async () => true,
+        fetchImpl: async () => Response.json({ transport: { sdp: 'v=0\r\na' } }),
+      })
+      expect(started).toMatchObject({ ok: true })
+      const { callId } = started
+      await manager.handleMedia({ callId, type: 'offer', sdp: 'v=0\r\nm=audio 9' })
+      const send = (event: unknown) => manager.handleMedia({ callId, type: 'rtc', event, elapsedMs: 2200, micIdleMs: 40 })
+      await send({ type: 'session.started' })
+      live.authorizeSource(callId!, { sourceKind: 'screen', monitorId: 'monitor:primary' })
+      live.tap({ callId, frame: { sourceKind: 'screen', width: 1056, height: 594, capturedAt: 1, mimeType: 'image/jpeg', data: '/9j/' } })
+      const request = '帮我画个蓝色的圈, 然后在右边画个橙色的正方形'
+      await send({ type: 'session.input_transcript.delta', start_ms: 1000, end_ms: 1400, delta: request })
+      const event = { type: 'session.delegation.created', offset_ms: 1800, delegation: { id: 'shape', target: SCREEN_GUIDE,
+        arguments: JSON.stringify({ style: 'circle', position: [100, 200, 200, 300], request: '标注一个圈', includeFrame: false }) } }
+      await send(event)
+      await send(event)
+      expect(delegateTask).toHaveBeenCalledTimes(1)
+      expect(delegateTask).toHaveBeenCalledWith(expect.objectContaining({ request }))
+      expect(delegateTask.mock.calls[0]).not.toContainEqual(expect.objectContaining({ includeFrame: false }))
+      expect(desktopAction).not.toHaveBeenCalled()
+    } finally { await manager.shutdownAll() }
   })
 
   it.runIf(process.platform === 'win32')('draws simple Live client marks silently without starting a chat task or repeating a call ID', async () => {

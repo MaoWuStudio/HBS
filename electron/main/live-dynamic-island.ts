@@ -14,6 +14,9 @@ import { getComputerUseService } from '../services/computer-use/computer-use-ser
 
 export function registerLiveIsland(main: () => BrowserWindow | null, location: HostPinnedAppLocation, focus: () => void) {
   let island: BrowserWindow | null = null
+  let reply: BrowserWindow | null = null
+  let replyReady = false
+  let lastReply = ''
   let boundMain: BrowserWindow | null = null
   let ready = false
   let area: Electron.Rectangle | undefined
@@ -74,6 +77,7 @@ export function registerLiveIsland(main: () => BrowserWindow | null, location: H
     if (area?.x === workArea.x && area.y === y && area.width === workArea.width && area.height === height) return
     area = { x: workArea.x, y, width: workArea.width, height }
     layout()
+    layoutReply()
     if (island && ready && !island.isDestroyed()) island.webContents.send(channels.changed, snapshot())
   }
 
@@ -87,19 +91,73 @@ export function registerLiveIsland(main: () => BrowserWindow | null, location: H
     island.setBounds({ x, y: area.y, width, height })
     island.setIgnoreMouseEvents(!!size?.ignoreMouseEvents, { forward: true })
   }
-  function create() {
-    updateDisplay()
-    size = undefined
+  function createSurface() {
     const win = new BrowserWindow({
       show: false, frame: false, transparent: true, alwaysOnTop: true, skipTaskbar: true,
       backgroundColor: '#00000000', focusable: false, resizable: false, hasShadow: false, fullscreenable: false,
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, preload: path.join(__dirname, 'preload.js') },
     })
-    island = win
     win.setContentProtection(true)
     win.setAlwaysOnTop(true, 'screen-saver')
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     installHostPinnedTopLevelNavigationGuard(win.webContents, location)
+    return win
+  }
+
+  function loadSurface(win: BrowserWindow, hash: string) {
+    const url = new URL(location.kind === 'packaged-file' ? location.url : location.origin)
+    url.hash = hash
+    void win.loadURL(url.href).catch(() => { if (!win.isDestroyed()) win.destroy() })
+  }
+
+  // A reply must not resize the controls, take focus or intercept a canvas drag.
+  function layoutReply() {
+    if (!reply || reply.isDestroyed() || !area) return
+    const scale = liveIslandScale(area.width, area.height)
+    const width = Math.min(area.width, Math.ceil(352 * scale))
+    const height = Math.min(area.height, Math.ceil(360 * scale))
+    const x = area.x + Math.max(0, Math.round(area.width * 0.94) - width)
+    const y = area.y + Math.max(0, Math.round(area.height * 0.92) - height)
+    reply.setBounds({ x, y, width, height })
+  }
+
+  function publishReply(state: ReturnType<typeof snapshot>) {
+    const { call } = state
+    if (call?.screenReply === undefined || call.status === 'error') {
+      if (reply && !reply.isDestroyed()) reply.destroy()
+      reply = null
+      return
+    }
+    const text = state.hostVisible ? call.screenReply : ''
+    if (!reply && text) {
+      const win = createSurface()
+      reply = win
+      replyReady = false
+      lastReply = ''
+      win.setIgnoreMouseEvents(true)
+      layoutReply()
+      win.webContents.on('did-finish-load', () => {
+        if (reply !== win || win.isDestroyed()) return
+        replyReady = true
+        publishReply(snapshot())
+      })
+      win.once('closed', () => { if (reply === win) reply = null })
+      loadSurface(win, 'live-screen-reply')
+    }
+    if (!reply || !replyReady || reply.isDestroyed() || reply.webContents.isDestroyed()) return
+    if (lastReply !== text) {
+      lastReply = text
+      reply.webContents.send(channels.changed, state)
+    }
+    if (text && !reply.isVisible()) reply.showInactive()
+    if (!text && reply.isVisible()) reply.hide()
+  }
+
+  function create() {
+    updateDisplay()
+    size = undefined
+    const win = createSurface()
+    island = win
     win.webContents.on('did-finish-load', () => {
       if (island !== win || win.isDestroyed()) return
       ready = true
@@ -112,9 +170,7 @@ export function registerLiveIsland(main: () => BrowserWindow | null, location: H
       if (boundMain && !boundMain.isDestroyed()) boundMain.webContents.send(channels.changed, snapshot())
     })
     layout()
-    const url = new URL(location.kind === 'packaged-file' ? location.url : location.origin)
-    url.hash = 'live-island'
-    void win.loadURL(url.href).catch(() => { if (!win.isDestroyed()) win.destroy() })
+    loadSurface(win, 'live-island')
   }
 
   function publish() {
@@ -126,6 +182,7 @@ export function registerLiveIsland(main: () => BrowserWindow | null, location: H
     } else if (!island) create()
     else if (ready && !island.isDestroyed() && !island.isVisible()) island.showInactive()
     const state = snapshot()
+    publishReply(state)
     for (const target of [boundMain, island]) {
       if (target && !target.isDestroyed() && !target.webContents.isDestroyed()) target.webContents.send(channels.changed, state)
     }
@@ -139,7 +196,11 @@ export function registerLiveIsland(main: () => BrowserWindow | null, location: H
   function trusted(event: IpcMainInvokeEvent) {
     assertHostPinnedMainFrame(event, event.sender === island?.webContents ? () => island : main, location)
   }
-  ipcMain.handle(channels.get, event => { trusted(event); return snapshot() })
+  ipcMain.handle(channels.get, event => {
+    if (event.sender === reply?.webContents) assertHostPinnedMainFrame(event, () => reply, location)
+    else trusted(event)
+    return snapshot()
+  })
   ipcMain.handle(channels.preview, event => { trusted(event); return live.preview() })
   ipcMain.handle(channels.bounds, (event, raw: unknown) => {
     trusted(event)
@@ -261,6 +322,7 @@ export function registerLiveIsland(main: () => BrowserWindow | null, location: H
     detach()
     live.stopWatch()
     detachWatch()
+    reply?.destroy()
     island?.destroy()
     screen.off('display-metrics-changed', updateDisplay)
     screen.off('display-removed', updateDisplay)

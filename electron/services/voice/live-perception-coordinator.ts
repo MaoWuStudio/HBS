@@ -422,6 +422,12 @@ export class LivePerceptionCoordinator {
     } finally { this.attempts.delete(attempt); done() }
   }
 
+  showScreenReply(callId: string, text: string) {
+    if (this.call?.callId !== callId || this.call.status === 'error' || this.call.screenReply === text) return
+    this.call = { ...this.call, screenReply: text, speakerMuted: true }
+    this.publish()
+  }
+
   event(event: LiveVoiceEventDto) {
     if (event.callId !== this.call?.callId) return
     if (event.type === 'remote_hangup_requested') this.ending = true
@@ -457,7 +463,7 @@ export class LivePerceptionCoordinator {
       || typeof outputLevel !== 'number' || typeof elapsedSeconds !== 'number'
       || ![micLevel, outputLevel, elapsedSeconds].every(Number.isFinite)) return
     if (muted && !this.call.muted) this.microphoneEpoch = Symbol()
-    this.call = { ...this.call, muted, speakerMuted, micLevel, outputLevel, elapsedSeconds,
+    this.call = { ...this.call, muted, speakerMuted: this.call.screenReply !== undefined || speakerMuted, micLevel, outputLevel, elapsedSeconds,
       ...(typeof secretaryName === 'string' ? { secretaryName } : {}),
       ...(typeof secretaryAvatar === 'string' ? { secretaryAvatar } : {}) }
     this.publish()

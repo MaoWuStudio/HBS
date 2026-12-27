@@ -4,6 +4,7 @@ export const APP_BUILD_INFO_CHANNEL = 'app:build-info' as const
 
 export interface AppBuildInfoDto {
   readonly version: string
+  readonly packaged?: boolean
   readonly buildDate?: string
   readonly commit?: string
 }
@@ -37,6 +38,7 @@ export function parseAppBuildInfo(raw: unknown): AppBuildInfoDto | null {
   const commit = normalizeBuildCommit(record.commit)
   return Object.freeze({
     version,
+    ...(typeof record.packaged === 'boolean' ? { packaged: record.packaged } : {}),
     ...(buildDate ? { buildDate } : {}),
     ...(commit ? { commit } : {}),
   })
@@ -46,19 +48,20 @@ export function formatAppVersionDisplay(
   input:
     | {
       readonly version?: unknown
+      readonly packaged?: boolean
       readonly buildDate?: unknown
       readonly commit?: unknown
     }
     | null
     | undefined,
+  developmentLabel = 'dev',
 ): string {
   if (!input || typeof input.version !== 'string') return ''
   const cleanVersion = input.version.trim().replace(/^v/iu, '')
   if (!cleanVersion) return ''
+  const label = input.packaged === false ? developmentLabel : `v${cleanVersion}`
   const buildDate = normalizeBuildDate(input.buildDate)
   const commit = normalizeBuildCommit(input.commit)
   const metadata = [buildDate, commit].filter((part): part is string => Boolean(part))
-  return metadata.length > 0
-    ? `v${cleanVersion} (${metadata.join(' · ')})`
-    : `v${cleanVersion}`
+  return metadata.length > 0 ? `${label} (${metadata.join(' · ')})` : label
 }

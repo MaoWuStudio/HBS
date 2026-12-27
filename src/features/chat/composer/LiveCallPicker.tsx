@@ -11,6 +11,12 @@ import type { PrototypeComposerModel } from './prototypeComposerModel'
 import './LiveCallPicker.css'
 
 const PICKER_WIDTH = 320
+const REPLY_PREFERENCE = 'hbs.voice.screenReplies.v1'
+
+function readReplyPreference() {
+  try { return window.localStorage.getItem(REPLY_PREFERENCE) === 'on' } catch { return false }
+}
+
 type Detail = { kind: 'groundcrawl' | 'video'; anchor: HTMLButtonElement; pinned: boolean }
 
 function label({ channelId, model }: LiveCallRoute) {
@@ -38,10 +44,10 @@ export function useLiveCallPicker(model: PrototypeComposerModel) {
   return {
     trigger: choices ? { onLiveCall, liveCallExpanded: !!anchor } : undefined,
     popup: choices && anchor && <LiveCallPicker anchor={anchor} editor={draft.textareaRef.current} {...choices} close={() => setAnchor(null)}
-      select={mode => {
+      select={(mode, screenReplies) => {
         setAnchor(null)
         const { channelId, model: id } = choices[mode]
-        model.startCall(undefined, { mode, channelId, model: id })
+        model.startCall(undefined, { mode, channelId, model: id, ...(screenReplies && { screenReplies }) })
       }} />,
   }
 }
@@ -51,12 +57,20 @@ function LiveCallPicker({ anchor, editor, audio, video, select, close }: {
   editor: HTMLTextAreaElement | null
   audio: LiveCallRoute
   video: LiveCallRoute
-  select: (mode: 'audio' | 'video') => void
+  select: (mode: 'audio' | 'video', screenReplies: boolean) => void
   close: () => void
 }) {
   const { t } = useI18n()
   const id = useId()
   const [detail, setDetail] = useState<Detail | null>(null)
+  const [screenReplies, setScreenReplies] = useState(readReplyPreference)
+  function toggleScreenReplies() {
+    setDetail(null)
+    setScreenReplies(!screenReplies)
+    try {
+      window.localStorage.setItem(REPLY_PREFERENCE, screenReplies ? 'off' : 'on')
+    } catch { /* The current selection still works without storage. */ }
+  }
   const [gap, setGap] = useState(12)
   useLayoutEffect(() => {
     if (!editor) return
@@ -113,15 +127,25 @@ function LiveCallPicker({ anchor, editor, audio, video, select, close }: {
         const name = t(index ? 'prototype.voice.withVideo' : 'prototype.voice.voiceOnly')
         const model = label(target)
         const Icon = index ? MonitorPlay : AudioLines
-        return <button key={name} type="button" className="hbs-call-choice" aria-label={name} aria-describedby={id + index} onClick={() => select(index ? 'video' : 'audio')}>
+        return <button key={name} type="button" className="hbs-call-choice" aria-label={name} aria-describedby={id + index} onClick={() => select(index ? 'video' : 'audio', screenReplies)}>
           <Icon aria-hidden size={19} strokeWidth={1.8} />
-          <span>{name}<small id={id + index} data-hbs-tooltip={model}>{model}</small></span>
+          <span>
+            <span className="hbs-call-name">{name}</span>
+            <small id={id + index} data-hbs-tooltip={model}>{model}</small>
+          </span>
         </button>
       })}
       <button className="hbs-call-explain" {...infoButton('video')}>
         <CircleAlert aria-hidden size={15} />
       </button>
     </div>
+    <button type="button" role="switch" className="hbs-call-screen-replies" aria-checked={screenReplies}
+      aria-label={t('prototype.voice.screenReplies')} aria-description={t('prototype.voice.screenRepliesHint')}
+      data-hbs-tooltip={t('prototype.voice.screenRepliesHint')}
+      onClick={toggleScreenReplies}>
+      <span>{t('prototype.voice.screenReplies')}</span>
+      <span className="hbs-call-screen-toggle" aria-hidden="true" />
+    </button>
     <GroundcrawlMascot {...infoButton('groundcrawl')} />
     {detail && <AnchoredPopup key={detail.kind} id={id} anchor={detail.anchor} side="top" align="end"
       style={groundcrawl ? { width: PICKER_WIDTH, bottom: 'calc(100% + 6px)' }

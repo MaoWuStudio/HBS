@@ -217,8 +217,14 @@ export function useConversationPreferenceBlocks(form: SettingsSectionForm): Prot
 export function useAboutSettings(form: SettingsSectionForm): SettingsSectionModel {
   const { uiText, setError, busy, toggle } = form
   const appUpdate = useAppUpdates()
-  const { value: version } = useSettingsRead(versionRead, setError)
+  const { value: buildInfo } = useSettingsRead(versionRead, setError)
   const updateState = appUpdate.state
+  // Wait for the host's packaging flag before using the updater's numeric fallback.
+  const version = buildInfo === undefined ? '' : formatAppVersionDisplay({
+    version: updateState?.currentVersion,
+    packaged: updateState?.unsupportedReason !== 'unpackaged',
+    ...buildInfo,
+  }, uiText('开发版'))
   const updateRow: PrototypeFormRowInput = (() => {
     if (appUpdate.shutdown?.phase === 'waiting' && appUpdate.shutdown.updateReady) {
       const { title, note } = shutdownWaitCopy(appUpdate.shutdown, uiText)
@@ -302,9 +308,7 @@ export function useAboutSettings(form: SettingsSectionForm): SettingsSectionMode
         {
           label: uiText("鸿宝书"),
           isRO: true,
-          roValue: version
-            || (updateState?.currentVersion ? formatAppVersionDisplay({ version: updateState.currentVersion }) : '')
-            || uiText("正在读取…"),
+          roValue: version || uiText("正在读取…"),
         },
         {
           label: uiText("开发团队"),

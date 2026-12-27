@@ -215,6 +215,7 @@ export function useChannelManagerHarness(): ChannelManagerHarness {
         ...(update.qwenKimiPromptCacheTtl ? { qwenKimiPromptCacheTtl: update.qwenKimiPromptCacheTtl } : {}),
         ...(update.anthropicPromptCacheTtl ? { anthropicPromptCacheTtl: update.anthropicPromptCacheTtl } : {}),
         ...(update.anthropicThinkingTitles !== undefined ? { anthropicThinkingTitles: update.anthropicThinkingTitles } : {}),
+        ...(update.anthropicResumptionTokens !== undefined ? { anthropicResumptionTokens: update.anthropicResumptionTokens ?? undefined } : {}),
         ...(update.kimiPromptCacheTtl ? { kimiPromptCacheTtl: update.kimiPromptCacheTtl } : {}),
         ...(update.kimiChatPromptCacheTtl ? { kimiChatPromptCacheTtl: update.kimiChatPromptCacheTtl } : {}),
         ...(update.kimiMessagesPromptCacheTtl ? { kimiMessagesPromptCacheTtl: update.kimiMessagesPromptCacheTtl } : {}),

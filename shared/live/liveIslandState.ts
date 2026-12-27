@@ -55,6 +55,8 @@ export interface LiveCallLevels {
 }
 export interface LiveIslandCall extends LiveCallLevels, LiveVoiceSnapshot {
   readonly callId: string
+  /** Undefined for spoken calls. An empty string keeps the screen reply mode between answers. */
+  readonly screenReply?: string
   readonly owner: LivePerceptionOwnerIdentity
   readonly status: LiveVoiceStatus
   readonly videoActive: boolean

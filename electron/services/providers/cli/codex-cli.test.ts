@@ -4,6 +4,8 @@ import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { ChildProcess } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { summarizeSessionCacheUsage } from '@shared/chat/sessionCacheUsage'
+import { mergeProviderMessageMetadata } from '@shared/providers/messageMetadataMerge'
 
 const spawn = vi.hoisted(() => vi.fn())
 vi.mock('child_process', async (importOriginal) => ({
@@ -164,6 +166,26 @@ describe('Codex app-server stdio transport', () => {
 })
 
 describe('codexTokenUsageChunk', () => {
+  it('replaces resumed usage after a counter reset and does not carry absent cache fields across snapshots', () => {
+    const snapshot = (last: Record<string, number>, total: number) => {
+      const chunk = codexTokenUsageChunk({ last, total: { inputTokens: total } }, { providerRequestId: 'turn' })
+      if (chunk?.type !== 'metadata') throw new Error('Expected a usage notification')
+      return { ...chunk.meta }
+    }
+    const resumed = snapshot({ inputTokens: 5000, cachedInputTokens: 4000, cacheWriteInputTokens: 100 }, 90000)
+    const reset = snapshot({ inputTokens: 600 }, 600)
+    const merged = mergeProviderMessageMetadata(resumed, reset)
+    expect(merged?.providerUsage).toMatchObject({ liveContextTokens: 600, cumulative: { inputTokens: 600 } })
+    expect(merged?.providerStats).not.toHaveProperty('cachedInputTokens')
+    expect(merged?.providerStats).not.toHaveProperty('cacheWriteInputTokens')
+    const zero = snapshot({ inputTokens: 700, cachedInputTokens: 0 }, 1300)
+    const repeated = mergeProviderMessageMetadata(mergeProviderMessageMetadata(merged, zero), zero)
+    expect(repeated?.providerUsage).toMatchObject({ liveContextTokens: 700, cumulative: { inputTokens: 1300 } })
+    expect(summarizeSessionCacheUsage([resumed, reset, zero, repeated].map((meta, i) => ({
+      id: String(i), role: 'assistant', meta,
+    })))).toMatchObject({ cachedInputTokens: 0, cacheMeasuredInputTokens: 700, latest: { contextInput: 700 } })
+  })
+
   it('preserves last and total usage including cache-write and reasoning subsets', () => {
     const chunk = codexTokenUsageChunk({
       last: { inputTokens: 100, cachedInputTokens: 60, cacheWriteInputTokens: 7, outputTokens: 20, reasoningOutputTokens: 8, totalTokens: 120 },

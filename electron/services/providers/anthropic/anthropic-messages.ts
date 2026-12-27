@@ -15,6 +15,7 @@ import { readGoogleVertexEndpoint } from '@shared/providers/googleVertex'
 import type { AIProvider, ProviderConfig } from '../../ai/types'
 import { createBoundedAnthropicFetch } from './anthropic-bounded-fetch'
 import { createAnthropicHarnessModel } from './anthropic-harness-model'
+import type { BetaMessageStreamParams, MessageCreateParamsNonStreaming } from '@anthropic-ai/sdk/resources/beta/messages/messages'
 import { isMessagesErrorBody } from './harness-contract'
 import {
   ANTHROPIC_MODEL_METADATA_HEADERS,
@@ -82,12 +83,15 @@ export class AnthropicMessagesProvider implements AIProvider {
               } } : {}),
           // The SDK declares max_tokens as required even for compatible HTTP endpoints
           // where omission is valid. Narrow only here and send the exact projected body.
-          stream: (body, options) => client.messages.stream(body as Anthropic.Messages.MessageStreamParams, { ...options, middleware: [middleware] }),
+          stream: (body, options) => 'resumption' in body
+            ? client.beta.messages.stream(body as BetaMessageStreamParams, { ...options, middleware: [middleware] })
+            : client.messages.stream(body as Anthropic.Messages.MessageStreamParams, { ...options, middleware: [middleware] }),
           // Keep the configured request timeout without the SDK's output-token estimate gate.
           create: async (request, options) => {
-            const { data, response } = await client.messages.create(request as Anthropic.Messages.MessageCreateParamsNonStreaming, {
-              timeout: client.timeout, ...options, middleware: [middleware],
-            }).withResponse()
+            const init = { timeout: client.timeout, ...options, middleware: [middleware] }
+            const { data, response } = 'resumption' in request
+              ? await client.beta.messages.create(request as MessageCreateParamsNonStreaming, init).withResponse()
+              : await client.messages.create(request as Anthropic.Messages.MessageCreateParamsNonStreaming, init).withResponse()
             // An HTTP 200 generation failure has the same envelope as an SSE error.
             if (isMessagesErrorBody(data)) throw new APIError(undefined, data, undefined, response.headers)
             return data

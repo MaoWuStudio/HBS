@@ -237,7 +237,7 @@ describe('PrototypeComposer — model selector, modes, permissions, and channel 
       expect(triggers.map(b => b.textContent)).toEqual(['自动跟随会话渠道 · Google Vertex AI', '自动跟随会话渠道 · OpenAI', '自动跟随会话渠道 · OpenAI'])
       expect(triggers[0].dataset.hbsTooltip).toBe('自动（gemini-transcribe-1）')
       expect(triggers[2].dataset.hbsTooltip).toBe('自动（gpt-realtime-2.1-mini）')
-      const help = [...document.querySelectorAll<HTMLButtonElement>('.hbs-voice-help')]
+      const help = [...document.querySelectorAll<HTMLButtonElement>('.hbs-route-help')]
       expect(help.map(button => button.getAttribute('aria-label'))).toEqual(['关于识别模型', '关于通话模型', '关于朗读模型'])
       for (const [index, text] of ['麦克风', '转写模型', '朗读按钮'].entries()) {
         const button = help[index]!
@@ -245,11 +245,11 @@ describe('PrototypeComposer — model selector, modes, permissions, and channel 
         expect(tooltip).toContain(text)
         expect(button.getAttribute('aria-description')).toBe(tooltip)
         await act(async () => button.click())
-        expect(document.querySelectorAll('.hbs-voice-description')).toHaveLength(1)
-        expect(document.querySelector('.hbs-voice-description')?.textContent).toBe(tooltip)
+        expect(document.querySelectorAll('.hbs-route-description')).toHaveLength(1)
+        expect(document.querySelector('.hbs-route-description')?.textContent).toBe(tooltip)
       }
       await act(async () => help[2]!.click())
-      expect(document.querySelector('.hbs-voice-description')).toBeNull()
+      expect(document.querySelector('.hbs-route-description')).toBeNull()
       expect(document.querySelector('.hbs-route-fields')?.textContent).not.toContain('沿用默认')
       expect(row.textContent).toBe('能力路由')
       expect(window.workbench.patchSessionState).not.toHaveBeenCalled()
@@ -418,6 +418,19 @@ describe('PrototypeComposer — model selector, modes, permissions, and channel 
       await press('完成')
       await select('[data-route="auxiliary"]')
       expect(menu.querySelector('.hbs-capability-settings > header strong')?.textContent).toBe('输入与预测')
+      const help = menu.querySelector<HTMLButtonElement>('button[aria-label="关于输入预测"]')!
+      expect(menu.querySelectorAll('.hbs-route-help')).toHaveLength(1)
+      const hint = help.dataset.hbsTooltip
+      expect(hint).toContain('跟随会话模型')
+      expect(hint).toContain('其他服务商或模型')
+      expect(hint).toContain('本地模型')
+      expect(help.getAttribute('aria-description')).toBe(hint)
+      await act(async () => help.click())
+      expect(menu.querySelector('.hbs-route-description')?.textContent).toBe(hint)
+      await act(async () => { help.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+      expect(help.getAttribute('aria-expanded')).toBe('false')
+      expect(menu.querySelector('.hbs-route-description')).toBeNull()
+      expect(menu.querySelectorAll('.hbs-route-fields select')).toHaveLength(2)
       for (const field of menu.querySelectorAll('select')) await act(async () => {
         field.value = JSON.stringify(['test', 'small'])
         field.dispatchEvent(new Event('change', { bubbles: true }))

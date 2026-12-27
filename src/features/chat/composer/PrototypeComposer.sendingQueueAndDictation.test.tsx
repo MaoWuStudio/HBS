@@ -608,13 +608,64 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
     const googleVoice = { ...audio, channelId: 'google', model: 'gemini-3.8-live' }
     const vertexVoice = { ...googleVoice, channelId: 'google-vertex' }
     const vertexVideo = { ...gemini, channelId: 'google-vertex' }
+    it('remembers both states of the single screen reply switch across picker openings', async () => {
+      h.locale.translateKeys = true
+      const mic = h.setupDictation()
+      mic.getModalitySettings.mockResolvedValue({ voice: { speechToText: {}, live: { execution: 'openai' }, liveCallModels: [audio, live] } })
+      await h.render()
+      const open = () => h.click('实时语音通话')
+      const checked = () => h.container.querySelector('[role="switch"][aria-label="标注回复"]')?.getAttribute('aria-checked')
+      await open()
+      expect(h.container.querySelectorAll('.hbs-call-modes [role="switch"]')).toHaveLength(1)
+      expect(checked()).toBe('false')
+      await h.click('标注回复')
+      await open()
+      expect(checked()).toBeUndefined()
+      await open()
+      expect(checked()).toBe('true')
+      await h.click('标注回复')
+      await open()
+      await open()
+      expect(checked()).toBe('false')
+      expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
+    })
+
+    it.each(['实时画面', '语音操控'])('keeps the screen reply switch separate from dialing %s', async name => {
+      __resetVoicePersonalPreferencesForTests()
+      h.locale.translateKeys = true
+      const mic = h.setupDictation()
+      mic.getModalitySettings.mockResolvedValue({ voice: { speechToText: {}, live: { execution: 'openai' }, liveCallModels: [audio, live] } })
+      mic.startLiveVoiceCall.mockResolvedValue({ ok: true, callId: 'picker', provider: 'openai', model: name === '实时画面' ? live.model : audio.model })
+      try {
+        await h.render()
+        await h.click('实时语音通话')
+        const toggle = h.container.querySelector('[role="switch"][aria-label="标注回复"]')!
+        expect(toggle.getAttribute('aria-checked')).toBe('false')
+        await h.click('标注回复')
+        expect(toggle.getAttribute('aria-checked')).toBe('true')
+        expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
+        expect(mic.getUserMedia).not.toHaveBeenCalled()
+        await h.click(name)
+        expect(mic.startLiveVoiceCall).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          callChoice: name === '实时画面'
+            ? { mode: 'video', channelId: 'openai', model: live.model, screenReplies: true }
+            : { mode: 'audio', channelId: 'openai', model: audio.model, screenReplies: true },
+        }))
+        expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ active: true, muted: false, speakerMuted: true, screenReplies: true })
+        if (name === '语音操控') expect(getLiveVoiceRuntimeSnapshot().videoPickerRequestNonce).toBe(0)
+      } finally {
+        await act(async () => resetGlobalLiveVoiceForTesting())
+        __resetVoicePersonalPreferencesForTests()
+      }
+    })
+
     it.each([
-      { name: '仅语音', target: audio, other: live },
-      { name: '带画面', target: live, other: audio },
-      { name: '带画面', target: gemini, other: googleVoice },
-      { name: '仅语音', target: googleVoice, other: gemini },
-      { name: '带画面', target: vertexVideo, other: vertexVoice },
-      { name: '仅语音', target: vertexVoice, other: vertexVideo },
+      { name: '语音操控', target: audio, other: live },
+      { name: '实时画面', target: live, other: audio },
+      { name: '实时画面', target: gemini, other: googleVoice },
+      { name: '语音操控', target: googleVoice, other: gemini },
+      { name: '实时画面', target: vertexVideo, other: vertexVoice },
+      { name: '语音操控', target: vertexVoice, other: vertexVideo },
     ])('offers audio and video without replacing the editor and dials $target.model once', async ({ name, target, other }) => {
       __resetVoicePersonalPreferencesForTests()
       h.locale.translateKeys = true
@@ -629,9 +680,9 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
         const editor = h.input()
         await h.click('实时语音通话')
         expect(h.input()).toBe(editor)
-        expect(h.container.querySelector('[aria-label="仅语音"] small')?.textContent).toBe(google ? 'Gemini 3.8 Live' : 'GPT-Realtime 2.1')
-        expect(h.container.querySelector('[aria-label="带画面"] small')?.textContent).toBe(google ? 'Gemini Live 1' : 'GPT-Live 1.2')
-        await h.click('带画面有什么好处')
+        expect(h.container.querySelector('[aria-label="语音操控"] small')?.textContent).toBe(google ? 'Gemini 3.8 Live' : 'GPT-Realtime 2.1')
+        expect(h.container.querySelector('[aria-label="实时画面"] small')?.textContent).toBe(google ? 'Gemini Live 1' : 'GPT-Live 1.2')
+        await h.click('实时画面有什么好处')
         expect(h.container.textContent).toContain('增强模型对画面时序的理解')
         expect(h.container.textContent).toContain('Live 的通话费用通常高于 Realtime。')
         expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
@@ -668,12 +719,13 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
         await act(async () => { snail.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })) })
         expect(h.container.querySelector('[role="tooltip"]')).toBeNull()
         await h.click('了解地爬')
-        expect(h.container.querySelector('[role="tooltip"]')?.textContent).toContain('选「仅语音」也能操控桌面')
+        expect(h.container.querySelector('[role="tooltip"]')?.textContent).toContain('「语音操控」会在操作桌面时按需截图')
+        expect(h.container.querySelector('[role="tooltip"]')?.textContent).toContain('选「实时画面」并共享屏幕或窗口后')
         expect(mic.getUserMedia).not.toHaveBeenCalled()
         await h.key('Escape')
         expect(snail.getAttribute('aria-expanded')).toBe('false')
         expect(snail.isConnected).toBe(true)
-        await h.click('带画面有什么好处')
+        await h.click('实时画面有什么好处')
         await h.key('Escape')
         expect(h.container.querySelector('[aria-label="选择通话方式"]')).not.toBeNull()
         expect(h.container.textContent).not.toContain('增强模型对画面时序的理解')

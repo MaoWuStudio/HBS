@@ -601,6 +601,16 @@ describe('Codex cached-WebSocket routing through the HBS Responses transport and
 })
 
 describe('ProviderManager configuration identity and Core session lease reuse', () => {
+  it('renews the model lease identity when the Claude resumption budget changes', () => {
+    const base = { provider: 'anthropic', model: 'claude-sonnet-5-6' }
+    const identity = (anthropicResumptionTokens?: number) =>
+      resolveProviderRuntimeConfigIdentity({ ...base, anthropicResumptionTokens })
+    expect(identity()).toEqual(resolveProviderRuntimeConfigIdentity(base))
+    expect(identity(8000).configRevision).not.toBe(identity().configRevision)
+    expect(identity(8000).configRevision).not.toBe(identity(16000).configRevision)
+    expect(identity(8000).principalIdentity).toBe(identity().principalIdentity)
+  })
+
   const route = { kind: 'direct_model', backendType: 'native_agent', providerId: 'xai', modelId: 'grok-test', authOwner: 'host' } as const
   const appConfig = { activeMode: 'api', providers: { xai: { authType: 'oauth', defaultModel: 'grok-test' } } } as AppConfig
   let manager: ProviderManager

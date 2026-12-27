@@ -3,6 +3,7 @@ import { prepareChatDispatchSessionRoute } from './chat-dispatch-session-route'
 import { createChatDispatchStreamEvents } from './chat-dispatch-stream-events'
 import { liveCallDisclosure } from '../../harness/tool-bindings/live-call-tool'
 import { livePerception } from '../../voice/live-perception-coordinator'
+import { projectVoiceFrameImages, voiceDelegationForInput } from '../../voice/voice-delegated-turn'
 import { publishLiveWorkChange } from '../../voice/live-background-work'
 import { sessionModelScope } from '../../providers/catalog/agent-model-routes'
 import { resolveHostEffectiveRegexPacks } from '../../config/regex-rules-settings'
@@ -638,11 +639,17 @@ async function dispatchAdmittedChatToSession(
     && !params.goalContinuation
     && !params.agentTaskWork
     && params.emitResponses !== false
+  const currentUserImages = projectVoiceFrameImages(
+    loadedMainProviderContext.currentUserImages,
+    voiceDelegationForInput(params.sessionId, params.userMessageId),
+    providerName,
+    canonicalTurnRoute.modelId,
+  )
   messages.push({
     role: 'user',
     content: currentUserModelContent,
-    ...(loadedMainProviderContext.currentUserImages.length
-      ? { images: loadedMainProviderContext.currentUserImages.map((image) => ({ ...image })) }
+    ...(currentUserImages.length
+      ? { images: currentUserImages.map((image) => ({ ...image })) }
       : {}),
   })
   accountingMessages.push({
@@ -651,8 +658,8 @@ async function dispatchAdmittedChatToSession(
     content: currentUserModelContent,
     timestamp: Date.now(),
     isComplete: true,
-    ...(loadedMainProviderContext.currentUserImages.length
-      ? { images: loadedMainProviderContext.currentUserImages.map((image) => ({ ...image })) }
+    ...(currentUserImages.length
+      ? { images: currentUserImages.map((image) => ({ ...image })) }
       : {}),
   })
   const responseMeta = Object.freeze({

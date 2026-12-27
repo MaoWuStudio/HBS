@@ -82,7 +82,7 @@ vi.mock('../../services/harness/prompts/draft-prompt-context', () => ({ previewD
 const electronHarness = await vi.hoisted(async () => {
   const { createElectronMock } = await import('../../test-support/electron-mock')
   return createElectronMock({
-    app: { getVersion: mocks.getVersion },
+    app: { getVersion: mocks.getVersion, isPackaged: false },
     clipboard: { writeText: mocks.writeClipboard },
   })
 })
@@ -499,7 +499,7 @@ describe('config IPC Host-pinned boundary', () => {
     expect(mocks.assertHostPinnedMainFrame).toHaveBeenCalledTimes(3)
 
     expect(handler('app:version')(event)).toBe('2.3.4')
-    expect(handler(APP_BUILD_INFO_CHANNEL)(event)).toMatchObject({ version: '2.3.4' })
+    expect(handler(APP_BUILD_INFO_CHANNEL)(event)).toMatchObject({ version: '2.3.4', packaged: false })
     expect(mocks.getVersion).toHaveBeenCalledTimes(2)
   })
 

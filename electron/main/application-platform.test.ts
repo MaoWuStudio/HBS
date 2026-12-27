@@ -494,6 +494,10 @@ describe('app-build-info', () => {
       { isPackaged: true, platform: 'win32', arch: 'x64' },
     )
     expect(banner).toBe('[Main] HBS v0.2.0 (2026-11-20 · a1b2c3d) ready (packaged=true, platform=win32-x64)')
+    expect(formatHostStartupDiagnosticBanner(
+      { version: '0.2.0', buildDate: '2026-11-20', commit: 'a1b2c3d' },
+      { isPackaged: false, platform: 'win32', arch: 'x64' },
+    )).toBe('[Main] HBS dev (2026-11-20 · a1b2c3d) ready (packaged=false, platform=win32-x64)')
   })
 })
 
@@ -812,8 +816,20 @@ describe('ensureWindowsMarkdownOpenWithAssociation', () => {
     expect(islandWin.showInactive).toHaveBeenCalledTimes(1)
 
     expect(mainWin.webContents.send).toHaveBeenLastCalledWith(LIVE_ISLAND_IPC.changed, expect.objectContaining({ hostVisible: true }))
+    livePerception.showScreenReply(callId, '这里是画布')
+    const reply = mocks.islandWindows[1]!
+    expect(reply.contentProtected).toBe(true)
+    expect(reply.options.focusable).toBe(false)
+    expect(reply.ignoreMouseEvents).toBe(true)
+    expect(reply.visible).toBe(false)
+    reply.emitWebContents('did-finish-load')
+    expect(reply.visible).toBe(true)
+    expect(reply.bounds!.y).toBeGreaterThan(islandWin.bounds!.height)
+    expect(reply.webContents.send).toHaveBeenLastCalledWith(LIVE_ISLAND_IPC.changed,
+      expect.objectContaining({ call: expect.objectContaining({ screenReply: '这里是画布' }) }))
     left = -1350
     mainWin.emit('move')
+    expect(reply.bounds!.x).toBeLessThan(0)
     expect(islandWin.bounds).toEqual({ x: -848, y: 8, width: 336, height: 56 })
     expect(islandWin.webContents.send).toHaveBeenLastCalledWith(LIVE_ISLAND_IPC.changed,
       expect.objectContaining({ islandArea: { width: 1360, height: 892 } }))
@@ -823,6 +839,8 @@ describe('ensureWindowsMarkdownOpenWithAssociation', () => {
     focused = true
     mainWin.emit('focus')
     expect(islandWin.visible).toBe(false)
+    expect(reply.visible).toBe(false)
+    livePerception.showScreenReply(callId, '')
     expect(mainWin.webContents.send).toHaveBeenLastCalledWith(LIVE_ISLAND_IPC.changed, expect.objectContaining({ hostVisible: false }))
     const pinned = { sender: islandWin.webContents, senderFrame: islandWin.webContents.mainFrame }
     await mocks.ipcHandlers.get(LIVE_ISLAND_IPC.bounds)?.(pinned, { width: 2400, height: 2000 })
@@ -921,5 +939,7 @@ describe('ensureWindowsMarkdownOpenWithAssociation', () => {
       lastError: null,
     })
     expect(islandWin.hide).toHaveBeenCalled()
+    livePerception.end(callId)
+    expect(reply.destroy).toHaveBeenCalled()
   })
 })

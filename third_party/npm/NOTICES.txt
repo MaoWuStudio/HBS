@@ -41,11 +41,11 @@ SOFTWARE.
 
 
 ==============================================================================
-@anthropic-ai/sdk@1.24.0
+@anthropic-ai/sdk@1.25.0
 Installed path: node_modules/@anthropic-ai/sdk
 License metadata: "Apache-2.0"
 Repository: "github:anthropics/anthropic-sdk-typescript"
-Resolved: https://registry.npmjs.org/@anthropic-ai/sdk/-/sdk-1.24.0.tgz
+Resolved: https://registry.npmjs.org/@anthropic-ai/sdk/-/sdk-1.25.0.tgz
 
 --- LICENSE (legal; file follows) ---
                                  Apache License

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createPortal } from 'react-dom'
 import { LiveVideoSelector } from './LiveVideoSelector'
+import { LiveScreenReply } from './LiveScreenReply'
 import { GroundcrawlMark } from '@/features/computer-use/GroundcrawlIcon'
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
 import { SecretaryCallWindow } from './SecretaryCallWindow'
@@ -432,7 +433,7 @@ function LiveVoiceDockedCard({
                 className="hbs-live-icon-btn"
                 aria-label={uiText('扬声器静音')} data-hbs-tooltip={uiText('扬声器静音')}
                 aria-pressed={snapshot.speakerMuted}
-                disabled={snapshot.status === 'connecting' || snapshot.status === 'error'}
+                disabled={snapshot.screenReplies || snapshot.status === 'connecting' || snapshot.status === 'error'}
                 onClick={toggleLiveVoiceSpeakerMute}
               >
                 <SpeakerSvg muted={snapshot.speakerMuted} />
@@ -972,6 +973,9 @@ export function LiveVoiceFloatingIsland({
         {liveAnnouncement}
       </span>
 
+      {snapshot.screenReplies && snapshot.callId && createPortal(
+        <LiveScreenReply key={snapshot.callId} callId={snapshot.callId} />, document.body,
+      )}
       <div className="hbs-live-island__peek" aria-hidden="true">
         <span>{boundSessionVisible ? uiText('展开实时语音') : displayTitle}</span>
       </div>

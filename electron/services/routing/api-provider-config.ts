@@ -371,6 +371,8 @@ export function resolveSelectedCredentialConfig(providerName: string, model: str
       ? { modelProtocols: { ...providerConf.modelProtocols } } : {}),
     ...projectPromptCacheSettings(providerName, providerConf, providerConf.authType),
     ...(providerName === 'anthropic' && providerConf.anthropicThinkingTitles === true ? { anthropicThinkingTitles: true } : {}),
+    ...(providerName === 'anthropic' && providerConf.anthropicResumptionTokens
+      ? { anthropicResumptionTokens: providerConf.anthropicResumptionTokens } : {}),
     // A future, unreadable Chat value is not a legacy shared preference.
     ...(providerName === 'openai' && providerConf.openaiChatPromptCacheTtlUnavailable && !providerConf.openaiChatPromptCacheTtl
       ? { openaiChatPromptCacheTtl: '30m' as const } : {}),

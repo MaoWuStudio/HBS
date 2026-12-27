@@ -58,6 +58,7 @@ function editConfig(provider: string, config: RendererApiProviderConfig, name: s
     openaiPromptCacheRetention: config.openaiPromptCacheRetention ?? 'default',
     anthropicPromptCacheTtl: config.anthropicPromptCacheTtl ?? '5m',
     anthropicThinkingTitles: config.anthropicThinkingTitles === true,
+    anthropicResumptionTokens: config.anthropicResumptionTokens?.toString() ?? '',
     kimiPromptCacheTtl: config.kimiPromptCacheTtl ?? '5m',
     kimiChatPromptCacheTtl: config.kimiChatPromptCacheTtl ?? '5m',
     kimiMessagesPromptCacheTtl: config.kimiMessagesPromptCacheTtl ?? '5m',
@@ -332,6 +333,11 @@ export function useProviderChannelManager(options: {
     const modelSelectionChanged = allowlistMode !== previous.allowlistMode
       || JSON.stringify(allowlist) !== JSON.stringify(previous.allowlist)
     const maxOutputTokens = draft.maxOutputTokens.trim() === '' ? null : Number(draft.maxOutputTokens)
+    const resumptionChanged = id === 'anthropic' && draft.anthropicResumptionTokens !== previous.anthropicResumptionTokens
+    const resumptionTokens = draft.anthropicResumptionTokens.trim() === '' ? null : Number(draft.anthropicResumptionTokens)
+    if (resumptionChanged && resumptionTokens !== null && (!Number.isSafeInteger(resumptionTokens) || resumptionTokens <= 0)) {
+      throw new Error(text('请输入正整数作为最大输出令牌数。'))
+    }
     if (draft.maxOutputTokens !== previous.maxOutputTokens && maxOutputTokens !== null
       && (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens <= 0)) {
       throw new Error(text('请输入正整数作为最大输出令牌数。'))
@@ -349,6 +355,7 @@ export function useProviderChannelManager(options: {
     }
     const update: ProviderConfigUpdate = {
       ...cacheChanges,
+      ...(resumptionChanged ? { anthropicResumptionTokens: resumptionTokens } : {}),
       ...(id === 'anthropic' && draft.anthropicThinkingTitles !== previous.anthropicThinkingTitles
         ? { anthropicThinkingTitles: draft.anthropicThinkingTitles } : {}),
       provider: id, displayName: name,

@@ -11,7 +11,7 @@
     <link rel="icon" type="image/png" href="/brand/hongbaoshu-app-icon.png" />
     <title>鸿宝书</title>
     <script>
-      if (window.location.hash === '#live-island') document.documentElement.dataset.surface = 'live-island'
+      if (['#live-island', '#live-screen-reply'].includes(window.location.hash)) document.documentElement.dataset.surface = 'live-island'
     </script>
     <style>
       html, body, #root {

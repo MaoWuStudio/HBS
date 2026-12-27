@@ -513,7 +513,7 @@
       ],
       "authMode": "none",
       "authBadge": "免登录 · Node.js",
-      "prerequisiteNote": "直接通过标准 stdio MCP 配置在本机按需拉起 npx -y @playwright/mcp@0.0.87，需本机已安装 Node.js（>= 20）。",
+      "prerequisiteNote": "直接通过标准 stdio MCP 配置在本机按需拉起 npx -y @playwright/mcp@0.0.88，需本机已安装 Node.js（>= 20）。",
       "examplePrompts": [
         "用 Playwright 打开本地开发页，走一遍注册与登录表单流程并核对错误提示",
         "读取当前页面的无障碍快照结构，帮我生成可复用的 Playwright E2E 回归测试",
@@ -545,7 +545,7 @@
         "command": "npx",
         "args": [
           "-y",
-          "@playwright/mcp@0.0.87"
+          "@playwright/mcp@0.0.88"
         ]
       },
       "packageIds": [

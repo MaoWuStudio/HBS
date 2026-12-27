@@ -2,6 +2,7 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import type { ComputerUseToolName } from '@shared/computer-use/computerUseTools'
 import type { ExecuteComputerUseToolOutput as Output } from './computer-use-service'
+import { parseCompactObserveElements } from './computer-use-program-data'
 
 type Args = Record<string, unknown>
 type Dispatch = (name: ComputerUseToolName, args: Args, signal?: AbortSignal) => Promise<Output>
@@ -70,6 +71,72 @@ export async function waitForDesktop(name: 'observe' | 'window_manage', args: Ar
       throw error
     }
     result.imageSidecar?.dispose()
+  }
+}
+
+// A human check can live in a child document. The browser title and URL
+// may stay identical throughout. Never use a page's prose alone as a signal.
+export function browserPage(data: Args) {
+  if (data.is_host_workbench || data.surface_used === 'popup' || !data.snapshot_id
+    || typeof data.exe_name !== 'string' || !/^(?:msedge|chrome|firefox|brave|vivaldi|opera)(?:\.exe)?$/iu.test(data.exe_name)) return
+  const items = parseCompactObserveElements(data.elements_text)
+  const root = items.findIndex(item => item.role === 'document')
+  if (root < 0) return
+  const chrome = items.slice(0, root)
+  const address = chrome.find(item => item.role === 'edit'
+    && /^(?:view_1017|urlbar-input|addressEditBox)$/iu.test(item.automation_id ?? ''))
+  if (!address?.value || !/^https?:\/\//iu.test(address.value)) return
+  const tabs = items.filter(item => item.role === 'tab_item')
+  const tab = tabs.findIndex(item => item.flags?.includes('selected'))
+  const end = items.findIndex((item, index) => index > root && (item.role === 'tab_list' || item.role === 'tab_item'))
+  const page = items.slice(root, end < 0 ? undefined : end)
+  const secret = page.some(item => item.flags?.includes('password') || item.flags?.includes('secure')
+    || /^(?:password|one-time (?:code|password)|密码|短信验证码|动态口令)$/iu.test(item.name))
+  if (secret) return
+  const challenge = page.some(item => item.role === 'document' &&
+    /^(?:human verification|verify (?:you are|you're) human|人机验证|人工验证挑战|真人验证)$/iu.test(item.name.trim()))
+  const instruction = page.some(item => /(?:press\s*(?:&|and)\s*hold|verify (?:you are|you're) (?:a )?human|确认您是人类|长按.{0,12}验证)/iu.test(
+    item.role === 'document' ? item.value ?? '' : item.name))
+  const usable = page.some(item => /^(?:edit|combobox|searchbox)$/u.test(item.role)
+    && /search|搜索|搜尋|查找|探す|検索|buscar|suchen|recherch/iu.test((item.automation_id ?? '') + ' ' + item.name))
+    || page.some(item => item.role === 'link') && page.some(item => item.role === 'button')
+  const loading = page.length === 1 || page.some(item => item.role === 'progressbar')
+  return { address: address.value, tab, exe: data.exe_name.toLowerCase(), challenge, instruction, usable, loading }
+}
+
+/** Keep the original read open while the user owns input. Only a fresh,
+ * usable page can replace the challenge. No actions or synthetic user turns. */
+export async function waitForBrowserPage(
+  initial: NonNullable<ReturnType<typeof browserPage>>, windowId: string, pid: number | undefined,
+  dispatch: Dispatch, signal: AbortSignal, check: () => void, monitorId?: string,
+): Promise<Output> {
+  const interrupted = (): Output => ({
+    ok: false, errorCode: 'USER_INTERRUPTED', errorMessage: '原验证页面已变化或无法确认，请停止操作，等待用户指示。',
+    data: { status: 'error', error_code: 'USER_INTERRUPTED', delivery: 'not_delivered', retry: 'unsafe' },
+  })
+  for (;;) {
+    await delay(600, undefined, { signal })
+    check()
+    const list = await dispatch('window_manage', { op: 'list', query: windowId })
+    check()
+    const win = list.ok && foregroundWindow(list.data)
+    if (!win || win.window_id !== windowId || win.elevated || win.is_host_workbench || win.isHostWorkbench
+      || monitorId && win.visible_monitor_id !== monitorId
+      || String(win.exe_name).toLowerCase() !== initial.exe || pid !== undefined && win.pid !== pid) return interrupted()
+    pid ??= Number(win.pid)
+    const read = await dispatch('observe', { window_id: windowId, mode: 'skeleton', skip_ocr: true, force_vision: false })
+    let retained = false
+    try {
+      check()
+      const page = read.ok && read.data.window_id === windowId && browserPage(read.data)
+      if (!page || page.exe !== initial.exe || page.address !== initial.address || page.tab !== initial.tab) return interrupted()
+      if (page.challenge || page.instruction || !page.usable && page.loading) continue
+      if (!page.usable) return interrupted()
+      retained = true
+      return read
+    } finally {
+      if (!retained) read.imageSidecar?.dispose()
+    }
   }
 }
 

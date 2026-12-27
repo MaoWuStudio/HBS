@@ -114,6 +114,14 @@ describe('API provider OAuth status persistence', () => {
     expect(resolve('other')).toMatchObject(persona)
   })
 
+  it('carries the native resumption budget only into the Claude channel', () => {
+    const channel = { apiKeys: [{ id: 'a', name: 'A', apiKey: 'key-a', enabled: true }], anthropicResumptionTokens: 24000 }
+    harness.select.mockReturnValue({ credentialId: 'a', reason: 'fixed' })
+    const app: AppConfig = { ...config('api_key'), providers: { anthropic: channel, openai: channel } }
+    expect(resolveApiProviderConfig('anthropic', 'claude-sonnet-5-6', app)?.anthropicResumptionTokens).toBe(24000)
+    expect(resolveApiProviderConfig('openai', 'gpt-5.6', app)).not.toHaveProperty('anthropicResumptionTokens')
+  })
+
   it('only carries the selected cache lifetime into a chat request', () => {
     const entry = { id: 'a', name: 'A', apiKey: 'key-a', enabled: true }
     const channel = { apiKeys: [entry], kimiPromptCacheTtl: '5m' as const, kimiMessagesPromptCacheTtl: '1h' as const, openaiPromptCacheTtl: '12h_prefix' as const }

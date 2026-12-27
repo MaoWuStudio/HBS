@@ -97,6 +97,8 @@ function projectProviderConfigForRenderer(
     ...(Object.keys(modelProtocols).length > 0 ? { modelProtocols } : {}),
     ...projectPromptCacheSettings(providerId, value, value.authType),
     ...(providerId === 'anthropic' && value.anthropicThinkingTitles === true ? { anthropicThinkingTitles: true } : {}),
+    ...(providerId === 'anthropic' && value.anthropicResumptionTokens
+      ? { anthropicResumptionTokens: value.anthropicResumptionTokens } : {}),
     ...(value.openaiChatPromptCacheTtlUnavailable && { openaiChatPromptCacheTtlUnavailable: true as const }),
     ...projectStoredProviderRequestModes(value.requestModesByEndpoint),
     ...(value.requestModeIssues ? { requestModeIssues: value.requestModeIssues } : {}),
@@ -527,6 +529,14 @@ export function applyProviderConfiguration(config: ProviderConfigUpdate): Render
   }
   if (cache.openaiChatPromptCacheTtl) delete nextProvider.openaiChatPromptCacheTtlUnavailable
   Object.assign(nextProvider, cache)
+  if (config.anthropicResumptionTokens !== undefined) {
+    const tokens = config.anthropicResumptionTokens
+    if (providerName !== 'anthropic' || (tokens !== null && (!Number.isSafeInteger(tokens) || tokens <= 0))) {
+      throw new Error('config_anthropic_resumption_tokens_invalid')
+    }
+    if (tokens === null) delete nextProvider.anthropicResumptionTokens
+    else nextProvider.anthropicResumptionTokens = tokens
+  }
   if (config.anthropicThinkingTitles !== undefined) {
     if (providerName !== 'anthropic' || typeof config.anthropicThinkingTitles !== 'boolean') {
       throw new Error('config_anthropic_thinking_titles_invalid')

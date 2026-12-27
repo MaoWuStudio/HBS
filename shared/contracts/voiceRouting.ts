@@ -661,7 +661,7 @@ export interface LiveVoiceSessionAgentRouteHint {
 
 export interface LiveVoiceStartRequestDto {
   /** The composer shows a resolved target. Check it again against the session at dial time. */
-  readonly callChoice?: LiveCallRoute & { readonly mode: 'audio' | 'video' }
+  readonly callChoice?: LiveCallRoute & { readonly mode: 'audio' | 'video'; readonly screenReplies?: boolean }
   readonly privateInput?: boolean
   /** Cancellation handle for an outbound call until the Host returns its callId. */
   readonly callAttemptId?: string

@@ -427,6 +427,21 @@ describe('PrototypeSettingsPage controls and sections', () => {
     expect(field().value).toBe('Second')
   })
 
+  it('does not flash the updater version while waiting for an unpackaged build in About', async () => {
+    let finish!: () => void
+    const info = { version: '1.2.2', packaged: false, buildDate: '2026-12-28', commit: 'acbd123456' }
+    const pending = new Promise<typeof info>(resolve => { finish = () => resolve(info) })
+    Object.assign(window.workbench, {
+      getAppBuildInfo: () => pending,
+      getAppUpdateState: async () => ({ status: 'idle', currentVersion: '1.2.2' }),
+    })
+    await mount('about')
+    expect(container.textContent).not.toContain('1.2.2')
+    await act(async () => finish())
+    expect(container.textContent).toContain('开发版 (2026-12-28 · acbd123)')
+    expect(container.textContent).not.toContain('1.2.2')
+  })
+
   it('uses the same restart decision and revokes the current plan in About without inventing progress', async () => {
     let advance: ((next: AppUpdateSnapshotDto) => void) | undefined
     let pending: ((next: AppShutdownSnapshot) => void) | undefined
@@ -484,7 +499,7 @@ describe('PrototypeSettingsPage controls and sections', () => {
       terminalWorkbenchSetDefaultShell: saveShell,
       getProductBootstrap: async () => bootstrap,
       updateProductBootstrap: updateBootstrap,
-      getAppBuildInfo: async () => ({ version: '0.2.0', buildDate: '2026-11-20', commit: 'a1b2c3d999' }),
+      getAppBuildInfo: async () => ({ version: '0.2.0', packaged: true, buildDate: '2026-11-20', commit: 'a1b2c3d999' }),
     })
 
     await mount('window')

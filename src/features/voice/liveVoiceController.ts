@@ -92,6 +92,7 @@ export interface LiveVoiceRuntimeSnapshot extends LiveVoiceSnapshot {
   readonly collapsed: boolean
   readonly muted: boolean
   readonly speakerMuted: boolean
+  readonly screenReplies?: boolean
   readonly micLevel: number
   readonly micIssue?: 'weak' | 'stalled' | 'interrupted' | 'missing' | 'failed' | null
   readonly outputLevel: number
@@ -143,6 +144,7 @@ const INITIAL_SNAPSHOT: LiveVoiceRuntimeSnapshot = Object.freeze({
   collapsed: false,
   muted: false,
   speakerMuted: false,
+  screenReplies: false,
   micLevel: 0,
   micIssue: null,
   outputLevel: 0,
@@ -950,6 +952,7 @@ function applyLiveEvent(gen: number, event: LiveVoiceEventDto): void {
   }
 
   if (event.type === 'audio_out') {
+    if (currentSnapshot.screenReplies) return
     activePlayer?.enqueuePcm16Base64(event.pcmBase64, event.sampleRate, event.playbackId)
     if (currentSnapshot.status !== 'speaking') updateSnapshot({ status: 'speaking' })
     return
@@ -1400,8 +1403,11 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
   const preservedOutputDevice = currentSnapshot.selectedOutputDeviceId || 'default'
 
   const attempt = input.secretary ? input.secretary.invitationId ?? crypto.randomUUID() : undefined
+  const screenReplies = input.callChoice?.screenReplies === true
   updateSnapshot({
     ...INITIAL_SNAPSHOT,
+    screenReplies,
+    speakerMuted: screenReplies,
     secretaryAttemptId:attempt,
     active: true,
     sessionId: input.sessionId,
@@ -1413,6 +1419,7 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
   })
 
   const player = new GaplessPcmPlayer()
+  if (screenReplies) player.setMuted(true)
   if (preservedOutputDevice !== 'default') {
     void player.setSinkId(preservedOutputDevice)
   }
@@ -1604,7 +1611,7 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
     if (activeRecordingMode !== 'transcript_only') {
       player.startCallRecording(activeRecordingScope)
     }
-    if (!started.model?.startsWith('gpt-live-')) {
+    if (!screenReplies && !started.model?.startsWith('gpt-live-')) {
       player.preparePlayback(started.callId, () => {
         if (gen !== activeGeneration || !activeCallId || activeVideo?.usesRtc) return
         if (currentSnapshot.status !== 'speaking') updateSnapshot({ status: 'speaking' })
@@ -1645,7 +1652,7 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
           flushTranscript()
           updateSnapshot({ channelBadge, pendingModelSwitch: model })
         },
-        playback: stream => player.attachRemoteStream(stream),
+        playback: stream => { if (!screenReplies) player.attachRemoteStream(stream) },
         inputIssue: issue => {
           if (gen !== activeGeneration || currentSnapshot.closingByAssistant || currentSnapshot.muted || inputMissing) return
           const previous = currentSnapshot.micIssue
@@ -1662,9 +1669,12 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
     }
     await openMicForActiveCall(gen, preservedInputDevice, false)
     if (gen !== activeGeneration) return
-    if (input.requestedVideo && activeVideo && activeCallId === started.callId && !currentSnapshot.closingByAssistant) {
+    // A video-capable model alone has no image. Offer the source picker before
+    // the first screen task, without selecting or granting any source.
+    const offerSource = input.callChoice?.mode === 'video' && screenReplies && !currentSnapshot.videoStream && !currentSnapshot.videoPickerRequestNonce
+    if ((input.requestedVideo || offerSource) && activeVideo && activeCallId === started.callId && !currentSnapshot.closingByAssistant) {
       updateSnapshot({ collapsed: false, videoPickerRequestNonce: (currentSnapshot.videoPickerRequestNonce ?? 0) + 1,
-        voiceVideoRequest: { type: 'request-video', callId: started.callId, request: input.requestedVideo } })
+        voiceVideoRequest: input.requestedVideo ? { type: 'request-video', callId: started.callId, request: input.requestedVideo } : null })
     }
 
     await refreshLiveVoiceAudioDevices()
@@ -1758,7 +1768,7 @@ export function toggleLiveVoiceMicMute(): void {
 }
 
 export function toggleLiveVoiceSpeakerMute(): void {
-  if (!currentSnapshot.active) return
+  if (!currentSnapshot.active || currentSnapshot.screenReplies) return
   const next = !currentSnapshot.speakerMuted
   activePlayer?.setMuted(next || outputMissing)
   updateSnapshot({

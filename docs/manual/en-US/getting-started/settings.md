@@ -11,6 +11,8 @@ Under **Settings → Conversation and sending → Conversation preferences**, se
 - **Window and startup**: Configure **Hardware acceleration** (applies on restart and notes when overridden by `HBS_DISABLE_GPU`), **Floating assistant**, **Close button behavior** (hide to tray vs quit), and default integrated terminal shell. Built-in workbench modules (Browser, Diff, Terminal) can be enabled or disabled under **Plugins → Installed**.
 - **Voice and recording**: Under **Settings → Voice**, select a microphone and run a live input level test (**Test input**), choose recognition language, configure Live Voice call defaults and global hotkey, set dictation push-to-talk / double-tap hands-free / click-to-toggle shortcuts and cleanup modes, manage the 20 most recent local clips (play, re-transcribe, copy, or clear) and **Voice dictionary** hotwords, or jump to **Agent → Capability routing → Voice** for STT, TTS (including cache policy), and Live Voice routes. Recording audio defaults (`mediaCapture.defaultAudioScope` and `mediaCapture.muteBrowserOutputWhileRecording`) are also managed in Settings.
 
+- **Screen replies**　Open the call menu in the composer to turn on silent on-screen replies in either mode. Your microphone stays on and HBS remembers the setting on this device. To point out specific items in a continuous view, select Live view and share your screen or a window.
+
 ## Instruction prediction, style profiles and composer layout
 
 Under **Settings → Conversation and sending**, you can also configure:

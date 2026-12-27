@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-screen-reply {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  box-sizing: border-box;
+  width: 100%;
+  max-height: 100%;
+  padding: 1em;
+  font: 500 clamp(15px, 4.6vw, 24px) / 2.18 'Segoe UI Variable', 'Microsoft YaHei UI', system-ui, sans-serif;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  filter: drop-shadow(0 3px 6px rgb(0 0 0 / 15%));
+}
+
+.hbs-screen-reply[data-in-app="true"] {
+  inset: auto 4vw 10vh auto;
+  width: min(100vw, 21em);
+  max-height: 65vh;
+  font-size: 16px;
+  z-index: 1000;
+}
+
+.hbs-screen-reply span {
+  box-decoration-break: clone;
+  padding: 0.39em 0.75em;
+  color: white;
+  background: black;
+  border-radius: 2em;
+}

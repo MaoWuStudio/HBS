@@ -2,6 +2,7 @@
 import { assertNormalizedHarnessIdentifier } from '../protocol/harness-model-primitives'
 import { createHash } from 'node:crypto'
 import type Anthropic from '@anthropic-ai/sdk'
+import type { BetaMessage } from '@anthropic-ai/sdk/resources/beta/messages/messages'
 import { isJsonObject, type HarnessModelRequest, type HarnessToolCall } from '@hongbaoshu/harness-core'
 import { ANTHROPIC_MESSAGES_DEFAULT_BASE_URL, MINIMAX_DEFAULT_MODEL, resolveProviderRouteBaseUrl } from '@shared/providers/providerDefaults'
 import { GOOGLE_VERTEX_PROVIDER_ID, stripGoogleVertexAnthropicModelPrefix } from '@shared/providers/googleVertex'
@@ -11,7 +12,11 @@ import { type ProviderContinuationScope } from '../protocol/provider-continuatio
 import { isMiniMaxMessagesProvider } from './minimax-messages-policy'
 import { DEFAULT_VERTEX_ANTHROPIC_MODEL, isGoogleVertexProvider, usesOfficialGoogleVertexAnthropic } from './vertex-anthropic-endpoint'
 
-export type AnthropicMessage = Anthropic.Messages.Message
+type WireMessage = Anthropic.Messages.Message | BetaMessage
+export type AnthropicMessage = Pick<WireMessage, 'id' | 'model' | 'stop_reason' | 'stop_details' | 'usage' | 'container'> & {
+  content: Array<WireMessage['content'][number]>
+  incomplete_content?: BetaMessage['incomplete_content']
+}
 
 export type AnthropicMessageParam = Anthropic.Messages.MessageParam
 

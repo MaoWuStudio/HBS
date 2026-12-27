@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { catalogCall, createCoreProfileSession, harness, installChatDispatchHarnessLifecycle } from './test-support/chat-dispatch-harness'
+import { catalogCall, createCoreProfileSession, harness, installChatDispatchHarnessLifecycle, ONE_PIXEL_PNG_BASE64 } from './test-support/chat-dispatch-harness'
 import { describe, expect, it, vi } from 'vitest'
 import { UPDATE_CHAT_GOAL_TOOL_NAME } from '@shared/chat/chatGoalTools'
 import { currentChatTurnControlService } from '../../harness/sessions/chat-turn-control-service'
@@ -18,6 +18,49 @@ function gate() {
 
 describe('voice requests during independent work', () => {
   installChatDispatchHarnessLifecycle('voice-cancellation-')
+
+  it.each([
+    ['google', 'gemini-helium', 'original'],
+    ['openai', 'gpt-6.1-terra', 'auto'],
+  ] as const)('projects live screenshots for both new and steered %s requests', async (apiProvider, model, detail) => {
+    const sessionId = 'live-frame-' + apiProvider
+    harness.providerName = apiProvider === 'google' ? 'google-generate-content' : 'openai-responses'
+    harness.requestedModel = model
+    createCoreProfileSession(sessionId, 'Live frame')
+    const control = currentChatTurnControlService()!
+    const bridge = createHostLiveVoiceSessionAgentBridge()
+    const { callId } = await livePerception.start({ sessionId, rootSessionId: sessionId, actorKind: 'chat', actorLabel: 'chat' },
+      false, async id => ({ ok: true, callId: id }), async () => true)
+    const take = gate()
+    const frames: unknown[] = []
+    harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream(request) {
+      frames.push(request.messages.at(-1)?.content.find(part => part.type === 'image'))
+      await take.promise
+      const inputs = await request.steering!.receive()
+      frames.push(inputs[0]?.message.find(part => part.type === 'image'))
+      yield { type: 'steering', inputs, status: 'accepted' }
+      yield { type: 'steering', inputs, status: 'applied' }
+      yield { type: 'text_delta', delta: 'Done.' }
+      yield { type: 'done', finishReason: 'stop' }
+    } }
+    try {
+      livePerception.authorizeSource(callId!, { sourceKind: 'screen', monitorId: 'monitor:primary' })
+      const send = (request: string) => {
+        expect(livePerception.tap({ callId: callId!, frame: { sourceKind: 'screen', width: 1, height: 1,
+          capturedAt: Date.now(), mimeType: 'image/png', data: ONE_PIXEL_PNG_BASE64 } })).toBe(true)
+        return bridge.delegateTask({ sessionId, callId, request, routeHint: { apiProvider, model }, delivery: 'steer' })
+      }
+      expect(await send('Check the canvas.')).toMatchObject({ delivery: 'started' })
+      await vi.waitFor(() => expect(frames).toHaveLength(1))
+      expect(await send('Check the toolbar too.')).toMatchObject({ delivery: 'steered' })
+      take.open()
+      await vi.waitFor(() => expect(control.read(sessionId).active).toBe(false), { timeout: 3000 })
+      expect(frames).toMatchObject([{ name: 'live.png', detail }, { name: 'live.png', detail }])
+    } finally {
+      take.open()
+      livePerception.end(callId!)
+    }
+  })
 
   it('projects a pause on join without sharing the old checkpoint or restarting the Goal', async () => {
     const sessionId = 'join-paused'

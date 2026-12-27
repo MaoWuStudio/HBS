@@ -728,6 +728,7 @@ const ROWS = {
     'O HBS seleciona os prompts pelo modelo do chat principal. Se nenhum corresponder, aparece 0 tok. Clique aqui para ler, ativar ou desativar os prompts.',
     'HBS seleziona i prompt in base al modello della chat principale. Se non ci sono corrispondenze, vedrai 0 tok. Fai clic qui per leggerli, attivarli o disattivarli.',
   ],
+  'i18n122.497': ['开发版', '開發版', 'Development build', '開発版', '개발 버전', 'Version de développement', 'Entwicklungsversion', 'Versión de desarrollo', 'Версия для разработки', 'Versão de desenvolvimento', 'Versione di sviluppo'],
 } as const satisfies Readonly<Record<string, LocaleRow>>
 
 export type I18n122MessageKey = keyof typeof ROWS

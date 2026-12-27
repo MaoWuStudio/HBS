@@ -72,6 +72,7 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
   const state = useProviderChannelManager(props)
   const { draft, patch, provider, oauth, quotas, enabledIds } = state
   const outputId = useId()
+  const resumptionId = useId()
   const editEndpoint = useRef<() => void>(null)
   const [endpointRevision, setEndpointRevision] = useState(0)
   const catalogView = useChannelCatalogView()
@@ -432,6 +433,16 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
             <ChannelCacheSettings state={state} />
             {outputField}
             </>}
+            {provider === 'anthropic' && !oauth && draft.protocolAdapterId === '' && !savedEndpointUnavailable
+              && isOfficialAnthropicMessagesBaseUrl(draft.url) && <div className="hbs-channel__field">
+                <span className="hbs-channel__field-label">
+                  <label htmlFor={resumptionId}>{t('prototype.channel.resumptionTokens')}</label>
+                  <FieldInfo label={t('prototype.channel.resumptionTokens')} hint={t('prototype.channel.resumptionHint')} />
+                </span>
+                <input id={resumptionId} type="number" min="1" step="1" placeholder={text('关闭')}
+                  aria-label={t('prototype.channel.resumptionTokens')} aria-description={t('prototype.channel.resumptionHint')}
+                  value={draft.anthropicResumptionTokens} onChange={event => patch({ anthropicResumptionTokens: event.target.value })} />
+              </div>}
           </>}
           {tab === 'credentials' && <>
             <CredentialStorageNotice className="hbs-channel__caption" />

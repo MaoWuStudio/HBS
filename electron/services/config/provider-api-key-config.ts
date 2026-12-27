@@ -58,6 +58,7 @@ export interface ResolvedProviderApiKeyEntry extends ProviderApiKeyEntry {
 
 export interface ApiProviderConfig extends ProviderPromptCacheSettings {
   anthropicThinkingTitles?: boolean
+  anthropicResumptionTokens?: number
   localRuntime?: LocalRuntimeSettings
   localRuntimeUnavailable?: true
   protocolAdapterId?: string | null
@@ -400,6 +401,7 @@ export function normalizeAndHydrateProviderConfigs(
       requestModesByEndpointRecovery,
       requestModeIssues: _rawRequestModeProjection,
       anthropicThinkingTitles,
+      anthropicResumptionTokens,
       modelProtocols: rawModelProtocols,
       // Retired gateway overrides are preserved only in the source document.
       compatibility: _retiredCompatibility, compatibilityUnavailable: _retiredIssue,
@@ -419,6 +421,8 @@ export function normalizeAndHydrateProviderConfigs(
     providers[providerId] = {
       ...safeConfig as ApiProviderConfig,
       ...(providerId === 'anthropic' && anthropicThinkingTitles === true ? { anthropicThinkingTitles: true } : {}),
+      ...(providerId === 'anthropic' && typeof anthropicResumptionTokens === 'number'
+        && Number.isSafeInteger(anthropicResumptionTokens) && anthropicResumptionTokens > 0 ? { anthropicResumptionTokens } : {}),
       ...(isProviderIconDataUrl(rawCustomIcon) ? { customIcon: rawCustomIcon } : {}),
       ...cache,
       ...(providerId === 'openai' && candidate.openaiChatPromptCacheTtl !== undefined && cache.openaiChatPromptCacheTtl === undefined

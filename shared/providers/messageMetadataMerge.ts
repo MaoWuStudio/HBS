@@ -84,17 +84,28 @@ export function mergeProviderMessageMetadata(
           : {}),
       }
     }
+  }
+  const incomingUsage = normalizeProviderUsageMetadata(nextProviderUsage)
+  // Operation notifications with a last sample replace the previous sample.
+  // A reset can omit counters that were present before compaction or resume.
+  const operationSnapshot = incomingUsage?.scope === 'operation' && incomingUsage.last ? incomingUsage : undefined
+  const snapshot = mergedProviderUsage ?? operationSnapshot
+  if (snapshot) {
     const stats = merged.providerStats && typeof merged.providerStats === 'object' ? { ...merged.providerStats } : undefined
     const attribution = merged.providerCacheAttribution && typeof merged.providerCacheAttribution === 'object'
       ? { ...merged.providerCacheAttribution } : undefined
-    reconcileProviderCacheStats(mergedProviderUsage, stats, attribution)
+    reconcileProviderCacheStats(snapshot, stats, attribution)
+    if (stats && operationSnapshot) {
+      for (const key of ['outputTokens', 'totalTokens', 'reasoningTokens'] as const) {
+        if (operationSnapshot[key] === undefined) Reflect.deleteProperty(stats, key)
+      }
+    }
     if (stats) merged.providerStats = stats
     if (attribution) merged.providerCacheAttribution = attribution
   }
-  const incomingUsage = normalizeProviderUsageMetadata(nextProviderUsage)
   const effectiveUsage = normalizeProviderUsageMetadata(merged.providerUsage)
   const contextAccounting = merged.contextAccounting
-  if (incomingUsage && isProviderUsageSnapshot(incomingUsage) && effectiveUsage?.liveContextTokens === undefined
+  if (incomingUsage && (operationSnapshot || isProviderUsageSnapshot(incomingUsage)) && effectiveUsage?.liveContextTokens === undefined
       && contextAccounting && typeof contextAccounting === 'object'
       && 'stage' in contextAccounting && contextAccounting.stage === 'usage'
       && 'tokenCountSource' in contextAccounting && contextAccounting.tokenCountSource === 'provider_usage') {

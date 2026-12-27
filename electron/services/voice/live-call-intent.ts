@@ -11,6 +11,22 @@ export type VoiceDesktopIntent =
   | { kind: 'focus'; app: string }
   | { kind: 'guide'; edit: { op: 'undo' | 'delete' | 'scale' | 'move' | 'recolor'; target?: 'last_text' | 'last'; scale?: number; delta?: [number, number]; color?: string } }
 
+/** A request to create artwork may omit the app name when a canvas is already
+ * visible. Keep that case distinct from pointing to an existing object. */
+export function voiceDrawingTarget(words?: string) {
+  if (!words) return
+  const text = words.normalize('NFKC').trim()
+  const guide = /标注|标出|圈出|圈一下|圈起来|圈住|指出|指向|高亮|用箭头|指一下|放大.*字|屏幕.*写|写.*屏幕|表情符号|emoji/iu.test(text)
+    || /(?:在|往)(?:当前|这个)?(?:屏幕|桌面|画面|页面)上?.*(?:画|绘制)|\b(?:annotate|overlay|highlight|point (?:out|to|at)|on (?:the |my )?screen|circle (?:the|this|that))\b/iu.test(text)
+  if (guide && !/(?:不要|不用|别).*?(?:标注|在屏幕上画)|\b(?:do not|don't) (?:annotate|overlay)\b/iu.test(text)) return 'guide'
+  if (/(?:不要|别|不用)(?:再|帮我|给我)?(?:画|绘制)|\b(?:do not|don't) draw\b/iu.test(text)) return
+  const canvas = /画布|画图(?:软件|程序|应用|工具|里|中|上)|(?:在|用|打开|启动|切到)(?:\s*Windows\s*)?画图|\b(?:canvas|mspaint|(?:in|open|using|launch) (?:ms |microsoft |windows )?paint)\b/iu.test(text)
+  const drawing = /画(?:个|一|两|几|只|上|出|下|成|圆|圈|方|正方|三角|[红黄橙绿蓝黑白紫粉]|[0-9])|绘制|涂色|上色|(?:换成|改成).*(?:圆|方形|三角|方块)/u.test(text)
+    || /\b(?:draw|sketch|redraw|paint (?:a|an|the)|replace .+ with (?:a |an )?(?:circle|square|triangle))\b/iu.test(text)
+    || canvas && /画(?:图|布).*画(?!面|质|布|图)/u.test(text)
+  if (drawing) return canvas ? 'canvas' : 'drawing'
+}
+
 /** Only a direct microphone command can request the persistent Goal shortcut. */
 export function spokenGoal(text: string | undefined) {
   const match = text?.normalize('NFKC').trim().match(/^(?:\/(?:goal|目标)\s+|(?:请|麻烦你)?(?:创建|建立|开启|启动)(?:一个)?持续目标[\s,:，。：]*|(?:please )?start (?:a )?persistent goal[\s,:]+)(.+)$/iu)
@@ -46,7 +62,8 @@ export function screenOnlyReply(words?: string) {
 export function voiceDesktopIntent(spoken: string): VoiceDesktopIntent | undefined {
   const text = spoken.normalize('NFKC').toLowerCase().replace(/[\s,。.!！、]/gu, '')
     .replace(/^(?:请|帮我|麻烦你|你先|先|现在|给我|please)+/u, '').replace(/(?:吧|please)$/u, '')
-  if (/^(?:(?:把)?(?:屏幕上?的?)?(?:全部|所有|这些|刚才的)?标注(?:都|全部)?(?:清除掉?|清空|擦掉|去掉)|(?:清除掉?|清空|擦掉|去掉)(?:一下)?(?:屏幕上?的?)?(?:全部|所有|这些|刚才的)?标注|clear(?:all)?(?:screen)?annotations)$/u.test(text)) {
+  const clearMarks = text.replace(/^(?:好(?:的)?)?(?:我)?看到(?:了|啦)/u, '')
+  if (/^(?:(?:把)?(?:屏幕上?的?)?(?:全部|所有|这些|刚才的)?标(?:注|记)(?:都|全部)?(?:清除掉?|清掉|清空|擦掉|去掉)|(?:清除掉?|清掉|清空|擦掉|去掉)(?:一下)?(?:屏幕上?的?)?(?:全部|所有|这些|刚才的)?标(?:注|记)|clear(?:all)?(?:screen)?annotations)$/u.test(clearMarks)) {
     return { kind: 'control', action: 'clear_annotations' }
   }
   if (/^(?:撤销|撤回)(?:上一次|上一步|刚才的|最后一次)?(?:标注|绘制|标注操作)$/u.test(text)) return { kind: 'guide', edit: { op: 'undo' } }

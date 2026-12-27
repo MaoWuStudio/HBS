@@ -17,6 +17,7 @@ import {
   refreshLiveVoiceAudioDevices,
   resetGlobalLiveVoiceForTesting,
   startGlobalLiveVoiceCall,
+  toggleLiveVoiceSpeakerMute,
   useLiveVoiceSnapshot,
 } from './liveVoiceController'
 import {
@@ -387,7 +388,7 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
     } finally { player.dispose() }
   })
 
-  it('drains Live across a late farewell and session.closed, without reopening interrupted speech on user text', async () => {
+  it.each([false, true])('handles Live remote speech and hangup with screen replies set to %s', async screenReplies => {
     vi.useFakeTimers()
     let sample = 0.15
     const clock = Date.now()
@@ -439,13 +440,28 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
       }),
     })
     try {
-      await startGlobalLiveVoiceCall({ sessionId: 'rtc-drain' })
+      await startGlobalLiveVoiceCall({ sessionId: 'rtc-drain',
+        ...(screenReplies && { callChoice: { mode: 'video', channelId: 'openai', model: 'gpt-live-1.2', screenReplies } }) })
       expect(getLiveVoiceRuntimeSnapshot().active).toBe(true)
+      expect(getLiveVoiceRuntimeSnapshot().videoPickerRequestNonce).toBe(screenReplies ? 1 : 0)
+      expect(getLiveVoiceRuntimeSnapshot().voiceVideoRequest).toBeFalsy()
+      expect(getLiveVoiceRuntimeSnapshot().videoStream).toBeFalsy()
       expect(getUserMedia).toHaveBeenCalledWith({ audio: expect.objectContaining({
         echoCancellation: true, advanced: [{ echoCancellation: 'all' }], noiseSuppression: true, autoGainControl: true,
       }) })
       expect(setParameters).toHaveBeenCalledWith({ encodings: [{ priority: 'high' }] })
       await vi.advanceTimersByTimeAsync(80)
+      if (screenReplies) {
+        const pcm = vi.spyOn(GaplessPcmPlayer.prototype, 'enqueuePcm16Base64')
+        toggleLiveVoiceSpeakerMute()
+        emit({ type: 'audio_out', callId, pcmBase64: 'AAAA', sampleRate: 24_000 })
+        emit({ type: 'transcript', role: 'assistant', final: true, text: '在右边', callId })
+        expect(play).not.toHaveBeenCalled()
+        expect(pcm).not.toHaveBeenCalled()
+        expect(track.enabled).toBe(true)
+        expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ muted: false, speakerMuted: true, entries: [{ text: '在右边' }] })
+        return
+      }
       const audio = play.mock.instances[0] as unknown as HTMLAudioElement
       interruptGlobalLiveVoiceCall()
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})

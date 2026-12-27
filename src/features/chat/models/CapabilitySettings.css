@@ -52,9 +52,9 @@
 .hbs-capability-settings footer button + button { margin-inline-start: auto; }
 .hbs-capability-settings button:disabled { opacity: .55; cursor: default; }
 .hbs-route-fields { display: grid; gap: 10px; padding: 9px var(--context-inset); }
-.hbs-route-fields label, .hbs-route-fields .hbs-route-field { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.hbs-voice-label { display: inline-flex; align-items: center; gap: 2px; }
-.hbs-voice-help {
+.hbs-route-fields .hbs-route-field { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.hbs-route-field-title { display: inline-flex; align-items: center; gap: 2px; }
+.hbs-route-help {
   display: inline-grid;
   place-items: center;
   flex: none;
@@ -65,8 +65,8 @@
   color: var(--text-tertiary);
   cursor: help;
 }
-.hbs-voice-help:is(:hover, :focus-visible, [aria-expanded="true"]) { background: var(--hover); color: var(--text-primary); }
-.hbs-capability-settings .hbs-model-context-body p.hbs-voice-description { margin: 5px 0 0; line-height: 1.6; color: var(--text-secondary); }
+.hbs-route-help:is(:hover, :focus-visible, [aria-expanded="true"]) { background: var(--hover); color: var(--text-primary); }
+.hbs-capability-settings .hbs-model-context-body p.hbs-route-description { margin: 5px 0 0; line-height: 1.6; color: var(--text-secondary); }
 .hbs-route-picker {
   display: flex;
   flex: 1;
@@ -90,7 +90,7 @@
 .hbs-route-picker:is(:hover, [aria-expanded="true"]) { border-color: var(--border-strong); }
 .hbs-route-fields select { flex: 1; min-width: 0; padding: 6px 8px; border-radius: 7px; background-color: var(--surface-2); }
 @container (max-width: 264px) {
-  .hbs-route-fields label, .hbs-route-fields .hbs-route-field { flex-direction: column; gap: 4px; align-items: stretch; }
+  .hbs-route-fields .hbs-route-field { flex-direction: column; gap: 4px; align-items: stretch; }
 }
 @media (pointer: coarse) {
   .hbs-capability-settings .hbs-route-option { min-height: 44px; }

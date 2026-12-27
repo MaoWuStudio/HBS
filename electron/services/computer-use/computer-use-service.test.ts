@@ -438,6 +438,115 @@ describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live
     }
   })
 
+  it('prevents a voice canvas edit from becoming a Paint overlay, while keeping pointer guides available', async () => {
+    const admission = await import('../session-operations/main-session-operation-admission')
+    const voice = await import('../voice/voice-delegated-turn')
+    const active = vi.spyOn(admission, 'getActiveMainSessionInputId').mockReturnValue('voice-user-1')
+    const origin = vi.spyOn(voice, 'voiceDelegationForInput')
+    try {
+      const identity = makeIdentity('canvas')
+      const window_id = 'hwnd:0x12'
+      const callTool = vi.fn(async (tool: string, _args: Record<string, unknown>) => tool === 'window_manage'
+        ? jsonSidecarResult({ status: 'ok', windows: [{ window_id, exe_name: 'mspaint.exe', title: '未命名 - 画图' }] })
+        : jsonSidecarResult({ status: 'ok' }))
+      const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
+      services.push(service)
+      await service.executeTool({ toolName: 'window_manage', identity, args: { op: 'list' } })
+      const act = (args: Record<string, unknown>) => service.executeTool({ toolName: 'act', identity, args: { window_id, ...args } })
+      const mark = { action: 'annotate', annotations: [{ style: 'circle', region: [40, 50, 110, 120] }] }
+      origin.mockReturnValue({ schemaVersion: 1, internal: true, spokenRequest: '帮我画个蓝色的圈, 然后在右边画个橙色的正方形' })
+      await expect(act(mark)).rejects.toMatchObject({ reasonCode: 'ERR_INVALID_ARGS' })
+      expect(origin).toHaveBeenCalledWith('canvas', 'voice-user-1')
+      expect(callTool).toHaveBeenCalledTimes(1)
+      const drag = { action: 'drag', point: [40, 50], to_point: [110, 120] }
+      await act(drag)
+      expect(callTool.mock.calls.at(-1)?.[1]).toMatchObject(drag)
+      origin.mockReturnValue({ schemaVersion: 1, internal: true, spokenRequest: '圈出画图的橡皮擦' })
+      await act(mark)
+      expect(callTool.mock.calls.at(-1)?.[1]).toMatchObject(mark)
+    } finally {
+      active.mockRestore()
+      origin.mockRestore()
+    }
+  })
+
+  it.each(['ready', 'tab-change', 'share-ended', 'hangup', 'steer', 'secret', 'article'] as const)(
+    'keeps a voice browser task pending for manual verification (%s)', async scenario => {
+      const { livePerception } = await import('../voice/live-perception-coordinator')
+      const admission = await import('../session-operations/main-session-operation-admission')
+      const voice = await import('../voice/voice-delegated-turn')
+      const identity = makeIdentity('voice-browser')
+      const window_id = 'hwnd:0x120'
+      const monitorId = 'monitor:primary'
+      const win = { window_id, exe_name: 'msedge.exe', foreground: true, pid: 1234, visible_monitor_id: monitorId, title: 'Shop' }
+      const { callId } = await livePerception.start({ sessionId: identity.sessionId, rootSessionId: identity.rootSessionId,
+        actorLabel: 'test', actorKind: 'chat' }, false, async key => ({ ok: true, callId: key }), async () => true)
+      const active = vi.spyOn(admission, 'getActiveMainSessionInputId').mockReturnValue('voice-user-browser')
+      const origin = vi.spyOn(voice, 'voiceDelegationForInput').mockReturnValue({
+        schemaVersion: 1, internal: true, callId, spokenRequest: '用 Edge 打开商城，搜索台灯',
+      })
+      const overlay = vi.fn(async () => {})
+      let reads = 0
+      const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+        if (name === 'window_manage') return jsonSidecarResult({ status: 'ok', windows: [win] })
+        expect(name).toBe('observe')
+        const id = 'snap_' + ++reads
+        const challenge = reads === 1 || scenario === 'ready' && reads === 2
+        const page = [
+          '[edit] [0,0,100,50] "地址和搜索栏" aid=view_1017 val="https://shop.example/"',
+          '[document] [0,50,1000,950] "Shop" aid=RootWebArea',
+          ...(challenge ? [
+            scenario === 'article' ? '[text] [1,1,50,50] "Human verification"' : '[document] [1,1,50,50] "Human verification" aid=RootWebArea',
+            '[text] [1,1,50,50] "Press &amp; hold to confirm you are a human"',
+          ] : ['[combobox] [10,20,90,50] "搜索商品" aid=search']),
+          ...(scenario === 'secret' ? ['[edit] [1,1,50,50] "Password" {password}'] : []),
+          ...(scenario === 'tab-change' && reads > 1 ? ['[tab_item] [0,0,20,30] "Another tab"'] : []),
+          '[tab_item] [20,0,40,30] "Shop" {selected,ops=invoke}',
+        ]
+        if (reads > 1) expect(args).toMatchObject({ window_id, mode: 'skeleton', skip_ocr: true, force_vision: false })
+        return jsonSidecarResult({ status: 'ok', window_id, window_title: win.title, exe_name: win.exe_name, snapshot_id: id },
+          [{ type: 'text', text: page.map((line, i) => '@' + id + ':' + (i + 1) + ' ' + line).join('\n') }])
+      })
+      const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool, overlay) })
+      services.push(service)
+      try {
+        livePerception.authorizeSource(callId!, { sourceKind: 'screen', monitorId })
+        livePerception.tap({ callId, frame: { sourceKind: 'screen', width: 1280, height: 720,
+          capturedAt: 1, mimeType: 'image/jpeg', data: '/9j/' } })
+        const waiting = vi.fn()
+        const read = service.executeTool({ toolName: 'observe', identity, args: { window_id },
+          waitForUser: async work => { waiting(); return work() } })
+        if (scenario === 'article' || scenario === 'secret') {
+          expect((await read).data.snapshot_id).toBe('snap_1')
+          expect(waiting).not.toHaveBeenCalled()
+          return
+        }
+        await vi.waitFor(() => expect(waiting).toHaveBeenCalledTimes(1))
+        expect(service.getState()).toMatchObject({ waitingForScene: true, activeStepTitle: '等待你完成人机验证' })
+        expect(overlay).toHaveBeenCalledWith({ user_wait: true })
+        if (scenario === 'hangup') livePerception.end(callId!, true, true)
+        if (scenario === 'share-ended') livePerception.tap({ callId, frame: null })
+        if (scenario === 'steer') service.yieldToSteering(identity.sessionId)
+        const result = await read
+        if (scenario === 'ready') {
+          expect(result.ok).toBe(true)
+          expect(result.data.snapshot_id).toBe('snap_3')
+          expect(result.data.elements_text).toContain('搜索商品')
+          expect(result.data.elements_text).not.toContain('Human verification')
+        } else {
+          expect(result.ok).toBe(false)
+          expect(result.data.elements_text).toBeUndefined()
+          expect(reads).toBe(scenario === 'tab-change' ? 2 : 1)
+        }
+        expect(callTool.mock.calls.every(([name]) => name === 'observe' || name === 'window_manage')).toBe(true)
+      } finally {
+        livePerception.end(callId!)
+        origin.mockRestore()
+        active.mockRestore()
+      }
+    },
+  )
+
   it('keeps marks until cleared, stopped or handed to a different desktop owner', async () => {
     const send = vi.fn(async () => jsonSidecarResult({ status: 'ok' }))
     const client = makeSidecarClient(send)

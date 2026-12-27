@@ -82,6 +82,8 @@ export interface RendererProviderApiKeyEntry {
 /** Renderer-safe provider settings. No field in this DTO may contain a secret. */
 export interface RendererApiProviderConfig extends ProviderPromptCacheSettings {
   anthropicThinkingTitles?: boolean
+  /** Total additional output tokens across native Claude resumptions. Absent disables the beta. */
+  anthropicResumptionTokens?: number
   localRuntime?: LocalRuntimeSettings
   openaiChatPromptCacheTtlUnavailable?: true
   protocolAdapterId?: string | null
@@ -157,6 +159,7 @@ export type ProviderApiKeyMutation =
  */
 export interface ProviderConfigUpdate extends ProviderPromptCacheSettings {
   anthropicThinkingTitles?: boolean
+  anthropicResumptionTokens?: number | null
   /** First-run wizard only. Bind untouched built-in roles to the confirmed chat model. */
   initializeChatDefaults?: true
   localRuntime?: LocalRuntimeSettings
