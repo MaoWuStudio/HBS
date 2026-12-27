@@ -141,7 +141,7 @@ jobs:
             build/native-runtime/win32-x64
 
   app-tests:
-    name: Windows app tests (${{ matrix.project }})
+    name: Windows app tests (${{ matrix.project }} ${{ matrix.shard }})
     needs: [scope, windows-runtime]
     if: >-
       !cancelled() && needs.windows-runtime.result == 'success'
@@ -154,11 +154,24 @@ jobs:
           # Hosted Windows runners can have only two cores. Native process tests
           # include cold PowerShell and Git startup in Vitest's per-test clock.
           - project: node
-            options: --maxWorkers=2 --testTimeout=20000
+            shard: 1/2
+            options: &node-options --maxWorkers=2 --testTimeout=20000
+          - project: node
+            shard: 2/2
+            options: *node-options
           - project: jsdom
+            shard: 1/1
             options: --maxWorkers=2
+          # Keep Electron files serial within each isolated Windows desktop.
           - project: integration
-            options: --no-file-parallelism
+            shard: 1/3
+            options: &integration-options --no-file-parallelism
+          - project: integration
+            shard: 2/3
+            options: *integration-options
+          - project: integration
+            shard: 3/3
+            options: *integration-options
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -202,7 +215,7 @@ jobs:
             # Keep Windows whoami.exe and other system utilities ahead of MSYS.
             $env:PATH = "$env:SystemRoot\System32;$gitShells;$env:PATH"
           }
-          npm run test:app -- --project ${{ matrix.project }} ${{ matrix.options }}
+          npm run test:app -- --project ${{ matrix.project }} --shard=${{ matrix.shard }} ${{ matrix.options }}
       - name: Report incremental test hygiene
         if: github.event_name == 'pull_request' && matrix.project == 'jsdom'
         shell: pwsh
@@ -218,7 +231,7 @@ jobs:
         continue-on-error: true
         run: npm run perf -- --quick
       - run: npm run smoke:runtime-command-broker
-        if: github.event_name != 'pull_request' && matrix.project == 'integration'
+        if: github.event_name != 'pull_request' && matrix.project == 'integration' && matrix.shard == '1/3'
       - run: npm run check:native:fmt
         if: needs.scope.outputs.native == 'true' && matrix.project == 'jsdom'
       - run: npm run test:native

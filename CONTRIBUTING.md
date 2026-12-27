@@ -121,7 +121,9 @@
 | 非草稿 PR 包含代码 | Linux 运行静态检查、平台测试、AI 协议包与 Harness Core 单测和三个工作区包的独立消费者验证。Windows 运行应用测试，按改动范围追加 Native 检查。 |
 | 从 Actions → verify → Run workflow 手动选择分支 | 始终运行完整 Windows 验证。 |
 
-Windows 完整验证将原生组件编译与静态检查、工作区包验证、原生测试及构建预检并行执行。应用测试按 Vitest 的 `node`、`jsdom` 和 `integration` 三个项目独立运行。各项目复用本次编译的原生组件，在自己的运行器上重新校验组件并构建随包插件。集成测试逐文件执行，避免多个真实桌面进程争用资源。
+Windows 完整验证将原生组件编译与静态检查、工作区包验证、原生测试及构建预检并行执行。应用测试使用 6 台独立的 Windows 运行器并行执行，Vitest 将 `integration` 分为 3 组、`node` 分为 2 组，`jsdom` 保持 1 组。各组复用本次验证的原生组件，在自己的运行器上重新校验组件并构建随包插件。集成测试在每组内逐文件执行，避免真实桌面进程争用资源。非 PR 验证只在集成测试第 1 组运行命令代理冒烟测试。
+
+复现指定分片时，按 CI 作业名传入项目和分片编号。例如，运行 `npm run test:app -- --project integration --shard=2/3 --no-file-parallelism` 可复现第 2 组集成测试。省略 `--shard` 可运行整个项目。
 
 Windows 验证与发行通过[同一构建步骤](.github/actions/windows-native-runtime/action.yml)分别复用命令代理、桌面控制和 Bergamot 的产物。只有推送至 `main` 的验证任务写入缓存。缓存按运行器镜像、平台、架构和各组件源码指纹区分，单独修改桌面版本不会使缓存失效。命中后仍执行 `npm run ensure:native-runtime`，检查指纹、文件摘要和运行契约，缺失或失效的组件单独重建。
 
