@@ -42,8 +42,8 @@ const desktopParameterDescriptions: Partial<Record<BuiltinToolModelName, Readonl
   web_search: {
     'query': 'Search query. Optional for image_to_image only.',
     'maxResults': `Candidates per page before local filtering (default ${WEB_SEARCH_DEFAULT_RESULT_COUNT}, max ${WEB_SEARCH_MAX_RESULTS}).`,
-    'allowedDomains': 'Allowed public source domains (e.g. ["example.com"]). Image searches filter source pages locally.',
-    'blockedDomains': 'Excluded public source domains. Image searches filter source pages locally.',
+    'allowedDomains': 'Allowed public source domains (e.g. ["example.com"]). Text search sends them to the search provider and checks results locally. Image search filters source pages locally.',
+    'blockedDomains': 'Excluded public source domains. Text search sends them to the search provider and checks results locally. Image search filters source pages locally.',
     'recency': 'Max age in days (1–365). Unknown dates remain.',
   },
   file_write: {

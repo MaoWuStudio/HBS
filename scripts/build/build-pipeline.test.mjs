@@ -354,7 +354,8 @@ describe('Electron native readiness command', () => {
   const sqliteRoot = path.dirname(require.resolve('better-sqlite3/package.json'))
   const electron = require('electron')
   const binaryName = `${process.platform}-${process.arch}.node`
-  const goodBinary = path.join(sqliteRoot, 'prebuilds', binaryName)
+  const goodBinary = ['build/Debug/better_sqlite3.node', 'build/Release/better_sqlite3.node', `prebuilds/${binaryName}`]
+    .map(name => path.join(sqliteRoot, name)).find(file => fs.existsSync(file))
   const fixtures = []
   const digest = (file) => createHash('sha256').update(fs.readFileSync(file)).digest('hex')
 
@@ -369,6 +370,10 @@ describe('Electron native readiness command', () => {
     fs.mkdirSync(artifactRoot, { recursive: true })
     const root = fs.mkdtempSync(path.join(artifactRoot, 'electron-native-recovery-'))
     fixtures.push(root)
+    // Keep resolution scoped to the fixture's binding, including the external probe and source rebuild.
+    for (const name of ['scripts/build/probe-electron-sqlite.cjs', 'third_party/sqlite/sqlite-3.55.0.zip']) {
+      fs.cpSync(path.join(repositoryRoot, name), path.join(root, name))
+    }
     const moduleRoot = path.join(root, 'node_modules/better-sqlite3')
     fs.mkdirSync(moduleRoot, { recursive: true })
     for (const name of ['lib', 'src', 'deps', 'binding.gyp', 'package.json']) {
@@ -402,7 +407,7 @@ describe('Electron native readiness command', () => {
     const run = vi.fn((executable, args, options) => {
       if (executable === electron) {
         probes += 1
-        const result = finalProbeFails && builds > 0 && !args[1].includes('nativeBinding')
+        const result = finalProbeFails && builds > 0 && args.length === 1
           ? { status: 1, stderr: 'controlled final default-loader failure' }
           : spawnSync(executable, args, options)
         calls.push({ kind: 'probe', result })
@@ -463,7 +468,7 @@ describe('Electron native readiness command', () => {
       expect(staging).toHaveLength(1)
       expect(fs.existsSync(path.join(temporaryRoot, staging[0], 'original.node'))).toBe(true)
     } else {
-      expect(staging).toEqual([])
+      expect(staging, output.error.mock.calls[0]?.[0]).toEqual([])
     }
     expect(fs.readdirSync(target.moduleRoot, { recursive: true }).filter((file) => file.endsWith('.tmp'))).toEqual([])
     return { run, host, output, calls, builds, probes, staging }
@@ -487,6 +492,7 @@ describe('Electron native readiness command', () => {
     expect(result.host.exitCode).toBe(0)
     expect(result.probes).toBe(1)
     expect(result.builds).toBe(0)
+    expect(JSON.parse(result.calls[0].result.stdout)).toMatchObject({ sqlite: expect.any(String), fts5: true })
     expect([digest(target.prebuild), digest(target.release)]).toEqual(original)
     expect(result.run.mock.calls[0][2].env.SENTINEL).toBe('kept')
   })

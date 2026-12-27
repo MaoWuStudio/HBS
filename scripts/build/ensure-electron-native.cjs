@@ -122,7 +122,8 @@ function rebuildElectronNative(electron) {
   try {
     if (!retainOriginal) {
       if (path.dirname(staging) !== temporaryRoot) throw new Error('Unexpected SQLite rebuild staging path')
-      fs.rmSync(staging, { recursive: true, force: true })
+      // Windows may briefly retain a handle after the candidate probe exits.
+      fs.rmSync(staging, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 })
     }
   } catch (error) {
     failure = new AggregateError([failure, error].filter(Boolean), `SQLite recovery cleanup failed at ${staging}.`)
