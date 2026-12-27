@@ -575,7 +575,7 @@ describe('ContextLineageModal', () => {
     expect(modal.textContent).toContain('项目工作区契约')
     expect(modal.textContent).toContain('家族适配 · DeepSeek')
     expect(modal.textContent).toContain('部分动态块（如本轮权限）将在发送时按工作区授权生成。')
-    expect(modal.querySelector('a[href="#/agent?section=context&dialog=runtime"]')).not.toBeNull()
+    expect(modal.querySelector('a[href="#/agent?section=context&dialog=model-tuning"]')).not.toBeNull()
   })
 
   it('renders plugin-context segments and active compaction prompt source in session ledger', async () => {

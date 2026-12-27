@@ -120,7 +120,7 @@ export function usePrototypeAgentContext(
     true,
     configurationRevision,
     activeSceneOption.id === 'default'
-      ? null
+      ? { followMainChat: true }
       : {
           extensionId: activeSceneOption.extensionId,
           slotId: activeSceneOption.slotId,
@@ -130,17 +130,18 @@ export function usePrototypeAgentContext(
   const [previewKind, setPreviewKind] = useState<AgentContextPreviewDialogKind | null>(null)
   const [workspaceEntryId, setWorkspaceEntryId] = useState<string | undefined>(undefined)
   const appliedContextDialog = useRef<string | null>(null)
+  useEffect(() => { setPreviewKind(null) }, [owner.profile?.id])
   useEffect(() => {
     const requested = routingOptions?.requestedContextDialog
     if (!requested) {
       appliedContextDialog.current = null
       return
     }
-    if (requested === 'runtime' && appliedContextDialog.current !== requested) {
+    if (owner.profile?.id && (requested === 'runtime' || requested === 'model-tuning') && appliedContextDialog.current !== requested) {
       appliedContextDialog.current = requested
-      setPreviewKind('runtime')
+      setPreviewKind(requested)
     }
-  }, [routingOptions?.requestedContextDialog])
+  }, [routingOptions?.requestedContextDialog, owner.profile?.id])
   const skillCatalogForPreview = useSkillCatalog({
     workspacePath: owner.workspacePath,
     enabled: previewKind === 'skills',
@@ -165,7 +166,6 @@ export function usePrototypeAgentContext(
     if (activeProfileId.current !== profileId) return
     setContextDefaults(defaults); setSummaryTab('正文'); setSummaryMarkdown(compaction?.summaryPrompt ?? defaults.summaryPrompt); setSummaryEditor(true)
   }) }
-  useEffect(() => { setPreviewKind(null) }, [owner.profile?.id])
   const context: PrototypeFormBlockInput[] = []
   if (owner.profile) {
     const preview = contextPreview.preview
@@ -244,6 +244,7 @@ export function usePrototypeAgentContext(
         attributedPlugins,
         sceneOptions,
         selectedSceneId: activeSceneOption.id,
+        previewDialogOpen: !!previewKind || !!routingOptions?.requestedContextDialog,
         onSelectScene: setSelectedSceneId,
         onOpenPreview: kind => { setWorkspaceEntryId(undefined); setPreviewKind(kind) },
         onOpenWorkspaceEntry: entryId => { setWorkspaceEntryId(entryId); setPreviewKind('workspace') },
@@ -289,7 +290,7 @@ export function usePrototypeAgentContext(
         rows: [
           {
             label: uiText('默认权限与审查模型'),
-            desc: uiText('「帮我批准」模式下由只读隔离审查代理根据宿主安全政策判断风险；此处仅作只读透明检视。'),
+            desc: uiText('「帮我批准」在需要审批时单独调用只读审查模型，不占主会话上下文。下方估算不含本次动作和相关证据。'),
             isRO: true,
             roValue: `${permModeLabel} · ${uiText(auxApproval.reviewerModelLabel)}`,
             acts: routingOptions?.onOpenPermissionSettings
@@ -325,9 +326,11 @@ export function usePrototypeAgentContext(
   const preview = contextPreview.preview
   const previewDialog = (() => {
     if (!previewKind || !preview) return null
-    if (previewKind === 'runtime') {
+    if (previewKind === 'runtime' || previewKind === 'model-tuning') {
       return createElement(RuntimeInstructionsDialog, {
-        instructions: preview.instructions,
+        key: previewKind,
+        mode: previewKind,
+        preview,
         onChanged: contextPreview.refresh,
         onClose: () => setPreviewKind(null),
       })
@@ -347,15 +350,17 @@ export function usePrototypeAgentContext(
     } else if (previewKind === 'approval') {
       const aux = preview.auxiliary?.approvalReviewer
       if (aux) {
+        // The host may supply the complete reviewer prompt or a separate overlay.
+        const policy = aux.hostOverlayPrompt?.startsWith(aux.systemPrompt) ? aux.hostOverlayPrompt : aux.systemPrompt
         entries = [
           {
             id: 'approval-system-prompt',
             title: uiText('审查系统政策提示词'),
-            content: aux.systemPrompt,
-            markdownContent: aux.systemPrompt,
+            content: policy,
+            markdownContent: policy,
             estimatedTokens: aux.estimatedPromptTokens,
           },
-          ...(aux.hostOverlayPrompt
+          ...(aux.hostOverlayPrompt && aux.hostOverlayPrompt !== policy
             ? [{
                 id: 'approval-host-overlay',
                 title: uiText('宿主环境授权边界'),

@@ -112,7 +112,11 @@ export function createAgentsPreloadApi({ ipcRenderer, webUtils, cachedInvoke, cl
     updateModelTuning: async (patch: ModelTuningUpdate): Promise<ModelTuningSettings> => parseModelTuningSettings(await ipcRenderer.invoke(MODEL_TUNING_CHANNELS.update, patch) as unknown),
     validateModelTuningImport: async (json: string): Promise<ModelTuningImportResult> => parseModelTuningImportResult(await ipcRenderer.invoke(MODEL_TUNING_CHANNELS.validate, json) as unknown),
     importModelTuning: async (json: string): Promise<ModelTuningImportResult> => parseModelTuningImportResult(await ipcRenderer.invoke(MODEL_TUNING_CHANNELS.import, json) as unknown),
-    exportModelTuning: (): Promise<string> => ipcRenderer.invoke(MODEL_TUNING_CHANNELS.export),
+    exportModelTuning: async (): Promise<string> => {
+      const result: unknown = await ipcRenderer.invoke(MODEL_TUNING_CHANNELS.export)
+      if (typeof result !== 'string') throw new Error('model_tuning_export_invalid')
+      return result
+    },
     getUserProfile: (): Promise<UserProfile> => ipcRenderer.invoke(USER_PROFILE_GET_CHANNEL),
     readAgentHooks: (): Promise<AgentHooksSnapshot> => ipcRenderer.invoke(AGENT_HOOK_CHANNELS.read),
     setAgentHookEnabled: (input: { id: string; enabled: boolean }): Promise<AgentHooksSnapshot> => ipcRenderer.invoke(AGENT_HOOK_CHANNELS.setEnabled, input),

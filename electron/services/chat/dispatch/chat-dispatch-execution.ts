@@ -53,7 +53,7 @@ import { compileExplicitChatSkill } from '../../harness/agents/chat-explicit-ski
 import { projectSessionSkills } from '../../assets/skill-discovery'
 import { currentStageWorkflowService } from '../../harness/agents/stage-workflow-service'
 import { buildChatDispatchProviderMessageOverlayUserModelContent, isChatDispatchSystemPromptMirrorCompleteForSystemPrompt, projectForkSystemPromptParts, type ChatDispatchProviderMessageOverlayParts } from '../../harness/prompts/chat-dispatch-system-prompt-inventory'
-import { resolveModelTuning } from '@shared/prompts/modelTuning'
+import { modelTuningForTools, resolveModelTuning } from '@shared/prompts/modelTuning'
 import { resolveTextTokenFamily } from '@shared/runtime/context/providerTextTokenEstimate'
 import { retainPromptReadback } from '../../harness/prompts/prompt-readback'
 import { projectExternalPromptSegments } from '../../harness/prompts/effective-prompt-segments'
@@ -1476,7 +1476,7 @@ async function dispatchAdmittedChatToSession(
     executionRoute,
     promptRoute,
     runtimeAssembly,
-    modelTuning,
+    modelTuning: modelTuningForTools(runtimeAssembly, cliBackend ? [] : surfaceNames) ?? modelTuning,
     effectiveRuntimePrompt,
     explicitSkillPrompt,
     toolActionSurfaceSummary,

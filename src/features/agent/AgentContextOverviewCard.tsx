@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { AgentContextPreview } from '@shared/agents/agentContextPreview'
 import { AnchoredPopup } from '@/components/ui/AnchoredPopup'
+import { OnboardingCoachmark } from '@/features/workbench/OnboardingCoachmark'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
 import type { AgentContextPreviewDialogKind } from './AgentContextPreviewDialog'
+import { MODEL_TUNING_COLOR, modelTuningSummary } from './modelTuningPresentation'
 
 const STORAGE_KEY = 'hbs.agentContextPreview.referenceCapacity'
+const MODEL_TIP_KEY = 'hbs.agentContextPreview.modelTuningTip.v1'
 const DEFAULT_UNKNOWN_REFERENCE_TOKENS = 512_000
 const MONO = "'JetBrains Mono','Cascadia Code',Consolas,monospace"
 
@@ -78,6 +81,47 @@ export function formatCompactCapacity(tokens: number): string {
   return tokens.toLocaleString()
 }
 
+function useModelTuningTip(eligible: boolean) {
+  const anchor = useRef<HTMLButtonElement>(null)
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    const button = anchor.current
+    if (!eligible || !button) return
+    try {
+      if (window.localStorage.getItem(MODEL_TIP_KEY)) return
+    } catch { return }
+    const show = () => {
+      setOpen(true)
+      try { window.localStorage.setItem(MODEL_TIP_KEY, '1') } catch { /* Optional preference. */ }
+    }
+    if (typeof IntersectionObserver === 'undefined') {
+      show()
+      return
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry?.isIntersecting) return
+      observer.disconnect()
+      show()
+    })
+    observer.observe(button)
+    return () => observer.disconnect()
+  }, [eligible])
+
+  useEffect(() => {
+    if (!open) return
+    const dismiss = () => setOpen(false)
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') dismiss() }
+    if (!eligible) dismiss()
+    document.addEventListener('click', dismiss, true)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('click', dismiss, true)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [open, eligible])
+  return { anchor, open: eligible && open, dismiss: () => setOpen(false) }
+}
+
 export function AgentContextOverviewCard({
   preview,
   loading,
@@ -89,6 +133,7 @@ export function AgentContextOverviewCard({
   attributedPlugins,
   sceneOptions,
   selectedSceneId,
+  previewDialogOpen,
   onSelectScene,
   onOpenPreview,
   onOpenWorkspaceEntry,
@@ -104,6 +149,7 @@ export function AgentContextOverviewCard({
   attributedPlugins: readonly AttributedPluginSummary[]
   sceneOptions?: readonly AgentContextSceneOption[]
   selectedSceneId?: string
+  previewDialogOpen?: boolean
   onSelectScene?: (sceneId: string) => void
   onOpenPreview: (kind: AgentContextPreviewDialogKind) => void
   onOpenWorkspaceEntry?: (entryId: string) => void
@@ -113,6 +159,9 @@ export function AgentContextOverviewCard({
   const [choice, setChoice] = useState<ReferenceCapacityChoice>(readStoredReferenceChoice)
   const [menuOpen, setMenuOpen] = useState(false)
   const [sceneMenuOpen, setSceneMenuOpen] = useState(false)
+  const mainScene = selectedSceneId === 'default'
+  const modelTip = useModelTuningTip(mainScene && !!preview && !previewDialogOpen && !menuOpen && !sceneMenuOpen)
+  const modelTipText = uiText('HBS 按主会话的模型匹配提示词。没有匹配时显示 0 tok。点这里查看原文或调整开关。')
 
   useEffect(() => {
     setChoice(readStoredReferenceChoice())
@@ -168,6 +217,7 @@ export function AgentContextOverviewCard({
   const segments = preview
     ? [
         { key: 'runtime', label: uiText('运行时指令'), tokens: preview.stats.runtimeTokens, color: 'var(--accent)' },
+        { key: 'model-tuning', label: uiText('模型强化提示词'), tokens: preview.stats.modelTuningTokens, color: MODEL_TUNING_COLOR },
         { key: 'persona', label: uiText('人格预设「{{name}}」', { name: profileName }), tokens: preview.stats.personaTokens, color: 'var(--success)' },
         { key: 'skills', label: uiText('技能目录'), tokens: preview.stats.skillTokens, color: 'var(--warning)' },
         { key: 'tools', label: uiText('工具定义'), tokens: preview.stats.toolTokens, color: 'var(--text-secondary)' },
@@ -193,8 +243,20 @@ export function AgentContextOverviewCard({
       tok: tokenText(preview?.stats.runtimeTokens),
       link: uiText('管理与查看 ›'),
       ariaLabel: uiText('查看运行时指令原文'),
-      disabled: !preview,
+      disabled: !preview?.instructions.length,
       click: () => onOpenPreview('runtime'),
+    },
+    {
+      dot: MODEL_TUNING_COLOR,
+      name: uiText('模型强化提示词'),
+      tag: preview ? modelTuningSummary(preview, uiText) : '',
+      tok: preview?.stats.modelTuningTokens === 0 ? '0 tok' : tokenText(preview?.stats.modelTuningTokens),
+      link: uiText('管理与查看 ›'),
+      ariaLabel: uiText('管理模型强化提示词'),
+      anchor: modelTip.anchor,
+      tooltip: mainScene && !modelTip.open ? modelTipText : undefined,
+      disabled: !preview,
+      click: () => onOpenPreview('model-tuning'),
     },
     {
       dot: 'var(--success)',
@@ -489,7 +551,7 @@ export function AgentContextOverviewCard({
                       }}
                     >
                       <span style={{ width: '100%', display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
-                        <span>{uiText('跟随智能体模型')}</span>
+                        <span>{uiText(mainScene ? '跟随会话模型' : '跟随智能体模型')}</span>
                         {activeModelCapacity !== null && (
                           <span style={{ fontFamily: MONO, fontSize: '11px', color: 'var(--text-tertiary)' }}>
                             {formatCompactCapacity(activeModelCapacity)}
@@ -650,13 +712,15 @@ export function AgentContextOverviewCard({
                 {row.name}
               </span>
             </span>
-            <span style={{ flex: 1, minWidth: '60px', fontSize: '11.5px', color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <span data-hbs-tooltip={row.tag || undefined} style={{ flex: 1, minWidth: '60px', fontSize: '11.5px', color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {row.tag}
             </span>
             <span style={{ flex: 'none', minWidth: '84px', textAlign: 'right', fontSize: '11.5px', color: 'var(--text-secondary)', fontFamily: MONO, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
               {row.tok}
             </span>
             <button
+              ref={row.anchor}
+              data-hbs-tooltip={row.tooltip}
               type="button"
               aria-label={row.ariaLabel}
               disabled={row.disabled}
@@ -676,6 +740,12 @@ export function AgentContextOverviewCard({
             >
               {row.link}
             </button>
+            {row.anchor && modelTip.open && (
+              <div style={{ display: 'flex', flexBasis: '100%', minWidth: 0 }}>
+                <OnboardingCoachmark open anchorRef={row.anchor} placement="inline"
+                  coachmarkId="model-tuning" message={modelTipText} dismissLabel={uiText('关闭提示')} onDismiss={modelTip.dismiss} />
+              </div>
+            )}
           </div>
         ))}
       </div>

@@ -33,3 +33,27 @@ HBS names and logos do not grant official status to a modified or redistributed
 version. See TRADEMARK.md. Ordinary user inputs and independent outputs do not
 become HBS-licensed material merely through use of the application; see
 OUTPUT-POLICY.md.
+
+Optional model prompt excerpts
+------------------------------
+shared/prompts/officialModelPrompts.ts and shared/prompts/gptModelPrompts.ts
+contain selected original passages.
+Each entry links to its source. Repository links pin the revision used.
+Text surrounding the selected passages, including application templates,
+has been omitted. HBS supplies short task conditions separately from the
+original passages.
+
+The short Claude excerpts come from Anthropic's public API prompting guides
+for Opus 5.6, Sonnet 5.6 and Haiku 5.5, consulted on 2026-12-27. Each entry
+links to the relevant section. These excerpts are attributed to Anthropic
+separately from the open-source materials below. Selected examples from
+Google's Gemini prompting strategies and Zhipu AI's GLM guides are also
+linked directly. The GLM review example omits guidance already provided
+by the host. These guides were consulted on 2026-12-27.
+
+Apache License, Version 2.0 (see third_party/openai-codex/LICENSE in source
+or third-party/openai-codex/LICENSE in the desktop distribution):
+  Grok Build, Copyright 2023-2026 SpaceXAI
+  OpenAI Codex, Copyright 2025 OpenAI
+  Qwen Code, Copyright 2025 Google LLC and Qwen Code contributors
+  ZCode, Z.ai and contributors

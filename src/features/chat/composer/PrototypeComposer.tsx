@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { Suspense, lazy, useRef, useState, type CSSProperties } from 'react'
+import { Suspense, lazy, useRef, type CSSProperties } from 'react'
 import {useNativeDialog} from '@/components/ui/useNativeDialog'
 import { createPortal } from 'react-dom'
 import { ProviderIcon } from '@/components/brand/ProviderIcon'
@@ -17,7 +17,6 @@ import { useComposerActions } from './ComposerActions'
 import { ModelChannelBar } from '../models/ModelChannelBar'
 import { PrototypeInterruptions } from '@/frontends/default/chat/PrototypeInterruptions'
 import './PrototypeComposer.css'
-import { useI18n } from '@/i18n/I18nProvider'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
 
 import { LiveVoiceComposerAttachment } from '@/features/voice/LiveVoiceCallSurface'
@@ -29,7 +28,6 @@ const PrototypeImageEditor = lazy(() => import('@/frontends/default/chat/Prototy
 const PrototypeComposerAttachmentPreview = lazy(() => import('./PrototypeComposerAttachmentPreview').then((module) => ({ default: module.PrototypeComposerAttachmentPreview })))
 const WindowsCommandIsolationStatus = lazy(() => import('@/features/runtime/WindowsCommandIsolationStatus').then(module => ({ default: module.WindowsCommandIsolationStatus })))
 const ContextEstimateTemplate = lazy(() => import('@/frontends/default/templates/ContextEstimateTemplate').then(module => ({ default: module.ContextEstimateTemplate })))
-const ImageTransferPermissions = lazy(() => import('./ImageTransferPermissions'))
 const PermissionMenuTemplate = lazy(() => import('@/frontends/default/templates/PermissionMenuTemplate').then(module => ({ default: module.PermissionMenuTemplate })))
 const ConfiguredModelPicker = lazy(() => import('../models/ConfiguredModelPicker').then(module => ({ default: module.ConfiguredModelPicker })))
 const ModelMenuTemplate = lazy(() => import('@/frontends/default/templates/ModelMenuTemplate').then(module => ({ default: module.ModelMenuTemplate })))
@@ -59,16 +57,12 @@ function CommandArguments({commands}:{commands:PrototypeComposerModel['commands'
   </dialog>
 }
 export function PrototypeComposerSurface({ model, slots }: { model: PrototypeComposerModel; slots?: ComposerTemplateSlots }) {
-  const [permissionsFor, setPermissionsFor] = useState<string | null>(null)
-  const { t } = useI18n()
   const review = usePredictionReview(model)
   const text = usePrototypeText()
   const actions=useComposerActions(model)
   const callPicker = useLiveCallPicker(model)
   return <>
     {actions.editor}
-    {permissionsFor && model.draft.visible && permissionsFor === model.draft.sessionId &&
-      <Suspense fallback={null}><ImageTransferPermissions key={permissionsFor} sessionId={permissionsFor} close={() => setPermissionsFor(null)} /></Suspense>}
     {model.commands.argumentsFor&&<CommandArguments commands={model.commands}/>}
     {model.draft.invalidImage && <div role="alert" style={{ fontSize: 12, color: 'var(--danger)', padding: '4px 12px', overflowWrap: 'anywhere' }}>
       {model.draft.invalidImage.message}
@@ -120,12 +114,7 @@ export function PrototypeComposerSurface({ model, slots }: { model: PrototypeCom
     {model.previewTarget && !model.imageEditor.session && <Suspense fallback={null}><PrototypeComposerAttachmentPreview target={model.previewTarget} draft={model.draft} imageEditor={model.imageEditor} workspacePath={model.workspacePath} onClose={model.closePreviewTarget} /></Suspense>}
     {model.menu && createPortal(<div ref={model.menuRoot} className="hbs-composer-menu" style={{ '--hbs-composer-menu-width': model.menuMaxWidth } as CSSProperties}>
       <Suspense fallback={null}>
-        {model.menu === 'perm' ? <PermissionMenuTemplate values={{ ...model.getPermissionMenu(),
-          ...(model.draft.sessionId && { transferLabel: t('image.transfer.manage'), permMenuLink: () => {
-            model.close()
-            setPermissionsFor(model.draft.sessionId ?? null)
-          } }),
-        }} /> : null}
+        {model.menu === 'perm' ? <PermissionMenuTemplate values={model.getPermissionMenu()} /> : null}
         {model.menu === 'model' ? <ModelMenuTemplate values={model.getModelMenu()} slots={{
           FileIcon: slots?.FileIcon ?? fallbackModelMenuIcon,
           ChannelBar: model.channelBar ? <ModelChannelBar {...model.channelBar} /> : null,

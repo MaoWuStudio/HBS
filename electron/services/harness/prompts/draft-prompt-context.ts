@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { DraftPromptContextRequest, DraftPromptContextPreview, RuntimeContextLedger } from '@shared/runtime/runtimeContextLedgerContract'
-import { readModelTuning, resolveModelTuning } from '@shared/prompts/modelTuning'
+import { modelTuningForTools, readModelTuning, resolveModelTuning } from '@shared/prompts/modelTuning'
 import { defaultModelPromptProfile } from '@shared/prompts/prompt-envelope/compiler'
 import { PROJECT_MEMORY_GUIDANCE } from '@shared/prompts/projectMemoryPolicy'
 import { resolveTextTokenFamily } from '@shared/runtime/context/providerTextTokenEstimate'
@@ -30,13 +30,13 @@ export function projectPromptContextDeclarations(
   config: AppConfig, options: { sessionId?: string; permissionPrompt?: string; terminalShellLanguage?: Awaited<ReturnType<typeof resolveTerminalModelShellLanguage>> } = {},
 ) {
   const native = route.backendType === 'native_agent'
-  const modelTuning = assembly?.modelTuning ?? resolveModelTuning(config.modelTuning, route)
   const effective = resolveEffectiveAgentRuntimePrompt(assembly)
   const surface = compileRuntimeToolSurface({ requestedAllowedTools: assembly?.permittedTools ?? [],
     requestedAllowedToolsSource: 'profile-default', capabilityEntries: assembly?.capabilityEntries ?? [],
     toolsSourceEnabled: isRuntimeContextSourceActive(assembly?.runtimeContextPolicy, 'tools') })
   const deferred: string[] = []
   const deferredDefinitions: import('@hongbaoshu/harness-core').HarnessToolDefinition[] = []
+  const modelTuning = modelTuningForTools(assembly, native ? surface.executableToolNames : []) ?? resolveModelTuning(config.modelTuning, route)
   const definitions = native ? projectHbsHarnessCoreRequestToolDefinitions({ assembly, activeTools: surface.allowedTools,
     ...(assembly?.secretarySession && { sessionId: options.sessionId }),
     onDeferredTools: entries => { deferredDefinitions.push(...entries); deferred.push(...entries.map(tool => tool.name)) },

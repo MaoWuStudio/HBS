@@ -1075,20 +1075,16 @@ describe('PrototypeComposer — model selector, modes, permissions, and channel 
       expect(iconFor('vertex-api')).toBe(vertexaiColorIcon)
     })
 
-    it('lists and revokes the selected chat image permission from the permission menu', async () => {
-      const rules = vi.fn().mockResolvedValueOnce([{ id: 'saved', source: 'cover.png', destination: 'google', purpose: 'upscale', created: 1 }])
-        .mockResolvedValueOnce([])
-      Object.assign(window.workbench, { imageTransferPermissions: rules })
+    it('shows only the three permission modes without looking up saved media grants', async () => {
+      const imageTransferPermissions = vi.fn().mockResolvedValue([])
+      Object.assign(window.workbench, { imageTransferPermissions })
       await h.render()
-      expect(rules).not.toHaveBeenCalled()
       await h.click('权限档位')
-      const open = document.querySelector<HTMLButtonElement>('[data-screen-label="权限档位菜单"] button:last-child')!
-      await act(async () => { open.click(); await vi.dynamicImportSettled() })
-      await vi.waitFor(() => expect(document.querySelector('dialog.hbs-generation-details')?.textContent).toContain('cover.png'))
-      expect(rules).toHaveBeenCalledWith({ action: 'list', sessionId: h.sessionId })
-      await act(async () => document.querySelector<HTMLButtonElement>('dialog.hbs-generation-details article button')!.click())
-      expect(rules).toHaveBeenLastCalledWith({ action: 'revoke', sessionId: h.sessionId, id: 'saved' })
-      expect(document.querySelector('dialog.hbs-generation-details article')).toBeNull()
+      const choices = [...document.querySelectorAll('[data-screen-label="权限档位菜单"] button')]
+      expect(choices.map(button => button.textContent)).toEqual([
+        expect.stringContaining('请求批准'), expect.stringContaining('帮我批准'), expect.stringContaining('完全访问'),
+      ])
+      expect(imageTransferPermissions).not.toHaveBeenCalled()
     })
 
     it('projects the three permission choices while preserving Host revision and digest checks', async () => {

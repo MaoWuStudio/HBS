@@ -92,6 +92,9 @@
 
 .hbs-runtime-dlg-nav-meta {
   flex: none;
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
   font-size: 10.5px;
   color: var(--text-faint);
   font-variant-numeric: tabular-nums;
@@ -137,6 +140,8 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
 }
 
 .hbs-runtime-dlg-toolbar-title {
@@ -155,9 +160,11 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .hbs-runtime-dlg-switch {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -244,121 +251,10 @@
   overflow-x: auto;
 }
 
-.hbs-runtime-dlg-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  background: var(--surface-1);
-}
-
-.hbs-runtime-dlg-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.hbs-runtime-dlg-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
 .hbs-runtime-dlg-hint {
   font-size: 11.5px;
   color: var(--text-tertiary);
   line-height: 1.5;
-}
-
-.hbs-runtime-dlg-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.hbs-runtime-dlg-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-2);
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  cursor: pointer;
-}
-
-.hbs-runtime-dlg-pill[aria-pressed='true'] {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-subtle));
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 500;
-}
-
-.hbs-runtime-dlg-textarea {
-  width: 100%;
-  min-height: 108px;
-  padding: 9px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-elevated);
-  color: var(--text-primary);
-  font-size: 12px;
-  line-height: 1.6;
-  resize: vertical;
-  box-sizing: border-box;
-}
-
-.hbs-runtime-dlg-textarea:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.hbs-runtime-dlg-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.hbs-runtime-dlg-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 12px;
-  border-radius: 7px;
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-1);
-  color: var(--text-primary);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.hbs-runtime-dlg-btn:hover:not(:disabled) {
-  background: var(--hover);
-}
-
-.hbs-runtime-dlg-btn.is-primary {
-  border-color: transparent;
-  background: var(--accent);
-  color: var(--accent-contrast, #fff);
-}
-
-.hbs-runtime-dlg-btn.is-danger {
-  color: var(--danger);
-}
-
-.hbs-runtime-dlg-btn:disabled {
-  opacity: 0.55;
-  cursor: default;
 }
 
 .hbs-runtime-dlg-banner {
@@ -383,6 +279,191 @@
   color: var(--accent);
 }
 
+.hbs-model-prompts-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 100%;
+  min-width: 0;
+  margin: 0 -9px;
+}
+
+.hbs-model-prompts-header strong {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hbs-model-prompts-header > button {
+  margin-left: auto;
+}
+
+.hbs-model-override {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.hbs-model-legacy {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-wrap: anywhere;
+}
+
+.hbs-model-legacy .hbs-model-prompts-row {
+  justify-content: space-between;
+}
+
+.hbs-model-legacy pre {
+  max-height: 16rem;
+  overflow: auto;
+}
+
+.hbs-model-prompts-master {
+  margin-left: 8px;
+  color: var(--text-secondary);
+}
+
+.hbs-model-prompts .hbs-runtime-dlg-nav {
+  gap: 3px;
+  width: 210px;
+}
+
+.hbs-model-prompts .hbs-runtime-dlg-nav-item {
+  min-height: 36px;
+  font-size: 13px;
+  flex: none;
+}
+
+.hbs-model-prompts .hbs-runtime-dlg-toolbar {
+  min-height: 46px;
+  padding-inline: 20px;
+}
+
+.hbs-model-prompts-list {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: 0 10px 14px 20px;
+}
+
+.hbs-model-prompts-item {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.hbs-model-prompts-row,
+.hbs-model-prompts-name,
+.hbs-model-prompts-origin {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.hbs-model-prompts-name {
+  min-height: 54px;
+  min-width: 0;
+  flex: 1;
+  gap: 10px;
+  text-align: left;
+  font-size: 13px;
+  background: transparent;
+  color: var(--text-primary);
+  border: none;
+  padding: 8px 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.hbs-model-prompts-name svg {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.hbs-model-prompts-name:hover,
+.hbs-model-prompts-name:hover svg {
+  color: var(--accent);
+}
+
+.hbs-model-prompts-row .hbs-runtime-dlg-toolbar-sub {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.hbs-model-prompts-id {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+  font-size: 11.5px;
+}
+
+.hbs-model-prompts-detail {
+  padding: 0 0 16px 24px;
+}
+
+.hbs-model-prompts-origin {
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.hbs-model-prompts-origin button {
+  margin-left: auto;
+}
+
+.hbs-model-prompts-detail > .hbs-runtime-dlg-hint {
+  margin-bottom: 8px;
+}
+
+.hbs-model-prompts-detail .hbs-runtime-dlg-source {
+  color: var(--text-secondary);
+  padding: 12px 14px;
+  background: var(--surface-2);
+  border-radius: 8px;
+}
+
+.hbs-gpt-section {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 9px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.hbs-gpt-section details {
+  flex: 1;
+  min-width: 0;
+}
+
+.hbs-gpt-section summary {
+  font-size: 12px;
+  line-height: 19px;
+  cursor: pointer;
+}
+
+.hbs-gpt-section summary::marker {
+  color: var(--text-tertiary);
+}
+
+.hbs-gpt-section summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+
+.hbs-gpt-section summary span {
+  display: inline-block;
+  margin-right: 10px;
+}
+
+.hbs-gpt-section .hbs-runtime-dlg-hint {
+  margin: 8px 0 4px;
+}
+
 @media (max-width: 720px) {
   .hbs-runtime-dlg {
     flex-direction: column;
@@ -392,5 +473,31 @@
     max-height: 180px;
     border-right: 0;
     border-bottom: 1px solid var(--border-subtle);
+  }
+  .hbs-model-prompts .hbs-runtime-dlg-nav {
+    flex-direction: row;
+    width: 100%;
+    padding: 8px 10px;
+    overflow-x: auto;
+  }
+  .hbs-model-prompts .hbs-runtime-dlg-nav-item {
+    width: auto;
+  }
+  .hbs-model-prompts .hbs-runtime-dlg-nav-item-name {
+    flex: none;
+  }
+  .hbs-model-prompts-name {
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr);
+    gap: 2px 8px;
+  }
+  .hbs-model-prompts-id {
+    grid-column: 2;
+  }
+  .hbs-model-override {
+    display: none;
+  }
+  .hbs-model-prompts-row {
+    gap: 10px;
   }
 }

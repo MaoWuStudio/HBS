@@ -51,6 +51,22 @@
   border-top: none;
 }
 
+/* In a settings list the tip takes its own line, leaving adjacent actions usable. */
+.hbs-onboarding-coachmark[data-placement="inline"] {
+  position: relative;
+  z-index: auto;
+  max-width: 100%;
+  margin-left: auto;
+  box-shadow: none;
+}
+
+.hbs-onboarding-coachmark[data-placement="inline"]::before {
+  top: -5px;
+  right: 36px;
+  border-right: none;
+  border-bottom: none;
+}
+
 .hbs-onboarding-coachmark__dot {
   flex: none;
   width: 6px;

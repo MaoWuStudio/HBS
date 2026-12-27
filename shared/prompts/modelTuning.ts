@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { normalizePersonaSamplingParameters, PERSONA_SAMPLING_PARAMETER_KEYS, type PersonaSamplingParameters } from '../agents/agentProfiles'
 import { normalizeCanonicalModelSlug, stripModelNamespacePrefix } from '../providers/modelIdentity'
+import { OFFICIAL_MODEL_PROMPTS, renderModelPromptSection, requiresBrowserControl, type ModelPromptSection, type PromptScope } from './officialModelPrompts'
 
 export interface ModelTuningRoute {
   backendType?: string | null
@@ -15,11 +16,14 @@ const traitInstructions = {
 }
 type Trait = keyof typeof traitInstructions
 const traits = Object.keys(traitInstructions) as Trait[]
-const families = [
-  { id: 'deepseek', expression: '中文协作用直白自然的短句。用连贯的段落讲清重点。', matchers: ['deepseek*'], content: '中文协作用直白自然的短句。遇到疑点，先用工具查证，再按结果继续。用连贯的段落讲清重点。' },
-  { id: 'claude', expression: '像同事一样平实交流，用简洁的段落说明依据。', matchers: ['claude*', 'sonnet*', 'opus*', 'haiku*', '*.claude-*'], content: '从用户关心的实质问题说起。像同事一样平实交流，有不同判断时直接说明依据。' },
-  { id: 'gpt', expression: '用自然的段落说明具体变化，列表留给确实需要并列的内容。', matchers: ['gpt*', 'o1*', 'o3*', 'o4*'], content: '在已授权范围内直接完成工作并验证结果。用自然的段落说明具体变化，列表留给确实需要并列的内容。' },
-  { id: 'gemini', expression: '直接回应当前任务。', matchers: ['gemini*'], content: '直接回应当前任务。' },
+// Family presets supply matchers for advanced rules, never a second persona.
+export const MODEL_TUNING_FAMILIES = [
+  { id: 'gpt', matchers: ['gpt*', 'o1*', 'o3*', 'o4*'] },
+  { id: 'claude', matchers: ['claude*', 'sonnet*', 'opus*', 'haiku*', '*.claude-*'] },
+  { id: 'gemini', matchers: ['gemini*'] },
+  { id: 'grok', matchers: ['grok-*'] },
+  { id: 'qwen', matchers: ['qwen4-max'] },
+  { id: 'glm', matchers: ['glm-*', 'glm4*', 'glm5*'] },
 ] as const
 
 export interface ModelTuningRule {
@@ -27,6 +31,9 @@ export interface ModelTuningRule {
   modelMatchers: string[]
   enabled?: boolean
   builtinFamilyEnabled?: boolean
+  officialPrompt?: 'inherit' | 'enabled' | 'enabled-v2' | 'disabled'
+  disabledGptSectionIds?: string[]
+  disabledOfficialSectionIds?: string[]
   traits?: Partial<Record<Trait, boolean>>
   disabledPromptBlockIds?: string[]
   customInstructions?: string
@@ -36,11 +43,15 @@ export interface ModelTuningSettings {
   /** Original JSON, including unknown fields and individual unrecognized rules. */
   document: Record<string, unknown>
   disabledHostPromptBlockIds?: string[]
+  enabledOfficialPromptIds?: string[]
+  officialPromptPreferences?: OfficialPromptPreferences
   rules: ModelTuningRule[]
   diagnostics: Array<{ path: string; message: string }>
 }
 export interface ModelTuningOverlay {
   family: string | null
+  officialPromptId?: string
+  unmatchedOfficialScope?: PromptScope | 'scoped'
   builtinFamilyEnabled: boolean
   matchedRules: Array<{ id: string; matcher: string }>
   traits: Trait[]
@@ -49,7 +60,10 @@ export interface ModelTuningOverlay {
   content: string
 }
 export interface ModelTuningUpdate {
+  officialPromptPreferences?: OfficialPromptPreferences
+  legacyRuleToggle?: { id: string; index: number; enabled: boolean }
   disabledHostPromptBlockIds?: string[]
+  enabledOfficialPromptIds?: string[]
   rules?: Array<Partial<ModelTuningRule> & { id: string; [field: string]: unknown }>
   removeRuleIds?: string[]
   [field: string]: unknown
@@ -62,6 +76,33 @@ export const MODEL_TUNING_CHANNELS = {
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+export interface ModelPromptChoice {
+  enabled?: boolean | 'inherit'
+  disabledSectionIds?: string[]
+}
+
+/** Owned by the prompt browser. Legacy tuning rules stay intact, including custom instructions. */
+export interface OfficialPromptPreferences {
+  families: Record<string, boolean>
+  models: Record<string, ModelPromptChoice>
+}
+
+export function readOfficialPromptPreferences(value: unknown): OfficialPromptPreferences | undefined {
+  if (!record(value) || !record(value.families) || !record(value.models)) return undefined
+  const families = Object.entries(value.families)
+  if (families.some(([, enabled]) => typeof enabled !== 'boolean')) return undefined
+  const models: Array<[string, ModelPromptChoice]> = []
+  for (const [name, choice] of Object.entries(value.models)) {
+    if (!record(choice)) return undefined
+    const { enabled, disabledSectionIds } = choice
+    if (enabled !== undefined && typeof enabled !== 'boolean' && enabled !== 'inherit') return undefined
+    if (disabledSectionIds !== undefined && (!Array.isArray(disabledSectionIds)
+      || disabledSectionIds.some(id => typeof id !== 'string' || !id.trim()))) return undefined
+    models.push([name, { ...choice }])
+  }
+  return { ...value, families: Object.fromEntries(families) as Record<string, boolean>, models: Object.fromEntries(models) }
 }
 const strings = (value: unknown): string[] => Array.isArray(value)
   ? value.filter((item): item is string => typeof item === 'string' && !!item.trim()).map(item => item.trim()) : []
@@ -87,9 +128,14 @@ export function readModelTuning(value: unknown): ModelTuningSettings {
       if (typeof item[key] === 'boolean') rule[key] = item[key]
       else if (item[key] !== undefined) report(`${path}.${key}`, '需要布尔值。')
     }
+    if (item.officialPrompt === 'enabled' || item.officialPrompt === 'enabled-v2' || item.officialPrompt === 'disabled' || item.officialPrompt === 'inherit') {
+      rule.officialPrompt = item.officialPrompt
+    } else if (item.officialPrompt !== undefined) report(`${path}.officialPrompt`, '需要有效的官方提示词选项。')
     if (typeof item.customInstructions === 'string') rule.customInstructions = item.customInstructions
     else if (item.customInstructions !== undefined) report(`${path}.customInstructions`, '需要文本。')
     if (item.disabledPromptBlockIds !== undefined) rule.disabledPromptBlockIds = list('disabledPromptBlockIds')
+    if (item.disabledGptSectionIds !== undefined) rule.disabledGptSectionIds = list('disabledGptSectionIds')
+    if (item.disabledOfficialSectionIds !== undefined) rule.disabledOfficialSectionIds = list('disabledOfficialSectionIds')
     if (record(item.traits)) {
       rule.traits = {}
       for (const trait of traits) {
@@ -112,7 +158,18 @@ export function readModelTuning(value: unknown): ModelTuningSettings {
   if (disabled !== undefined && (!Array.isArray(disabled) || disabled.length !== disabledHostPromptBlockIds.length)) {
     report('disabledHostPromptBlockIds', '需要非空字符串组成的数组。')
   }
-  return { document, rules, diagnostics, ...(Array.isArray(disabled) && { disabledHostPromptBlockIds }) }
+  const official = document.enabledOfficialPromptIds
+  const enabledOfficialPromptIds = strings(official)
+  if (official !== undefined && (!Array.isArray(official) || official.length !== enabledOfficialPromptIds.length)) {
+    report('enabledOfficialPromptIds', '需要非空字符串组成的数组。')
+  }
+  const officialPromptPreferences = readOfficialPromptPreferences(document.officialPromptPreferences)
+  if (document.officialPromptPreferences !== undefined && !officialPromptPreferences) {
+    report('officialPromptPreferences', '无法识别提示词设置文件。')
+  }
+  return { document, rules, diagnostics, ...(officialPromptPreferences && { officialPromptPreferences }),
+    ...(Array.isArray(disabled) && { disabledHostPromptBlockIds }),
+    ...(Array.isArray(official) && { enabledOfficialPromptIds }) }
 }
 
 export function parseModelTuningSettings(value: unknown): ModelTuningSettings {
@@ -131,6 +188,9 @@ export function validateModelTuningImport(json: unknown): ModelTuningImportResul
   try {
     const value: unknown = JSON.parse(json)
     if (!record(value)) return { ok: false, error: '调优配置需要 JSON 对象。' }
+    if (value.officialPromptPreferences !== undefined && !readOfficialPromptPreferences(value.officialPromptPreferences)) {
+      return { ok: false, error: '无法识别提示词设置文件。' }
+    }
     if (value.rules !== undefined && !Array.isArray(value.rules)) return { ok: false, error: 'rules 需要规则数组。' }
     return { ok: true, settings: readModelTuning(value) }
   } catch { return { ok: false, error: 'JSON 格式无效。' } }
@@ -192,10 +252,25 @@ export function preserveModelTuningFields(current: unknown, next: unknown): unkn
 /** Patch entries by ID and retain unknown siblings, including on nested settings. */
 export function mergeModelTuningUpdate(current: unknown, patch: unknown): Record<string, unknown> {
   if (!record(patch)) throw new Error('model_tuning_update_invalid')
+  if (patch.officialPromptPreferences !== undefined && !readOfficialPromptPreferences(patch.officialPromptPreferences)) {
+    throw new Error('model_tuning_official_prompts_invalid')
+  }
+  if (patch.enabledOfficialPromptIds !== undefined && (!Array.isArray(patch.enabledOfficialPromptIds)
+      || strings(patch.enabledOfficialPromptIds).length !== patch.enabledOfficialPromptIds.length)) throw new Error('model_tuning_official_prompts_invalid')
   if (patch.disabledHostPromptBlockIds !== undefined && (!Array.isArray(patch.disabledHostPromptBlockIds)
       || strings(patch.disabledHostPromptBlockIds).length !== patch.disabledHostPromptBlockIds.length)) throw new Error('model_tuning_disabled_blocks_invalid')
-  const { rules, removeRuleIds, ...fields } = patch
+  const { rules, removeRuleIds, legacyRuleToggle, ...fields } = patch
   const result = { ...(record(current) ? current : {}), ...fields }
+  // Old files may contain duplicate IDs and unrecognized records mixed with valid rules.
+  if (legacyRuleToggle !== undefined) {
+    if (!record(legacyRuleToggle) || typeof legacyRuleToggle.enabled !== 'boolean'
+      || typeof legacyRuleToggle.id !== 'string' || typeof legacyRuleToggle.index !== 'number'
+      || !Array.isArray(result.rules)) throw new Error('model_tuning_rule_invalid')
+    const index = legacyRuleToggle.index
+    const rule = result.rules[index]
+    if (!record(rule) || rule.id !== legacyRuleToggle.id) throw new Error('model_tuning_rule_invalid')
+    result.rules = result.rules.map((entry, i) => i === index ? { ...rule, enabled: legacyRuleToggle.enabled } : entry)
+  }
   if (rules === undefined && removeRuleIds === undefined) return result
   if (rules !== undefined && !Array.isArray(rules) || removeRuleIds !== undefined && !Array.isArray(removeRuleIds)) throw new Error('model_tuning_rules_invalid')
   const removed = new Set(strings(removeRuleIds))
@@ -262,40 +337,131 @@ export function matchModelTuningRule(matchers: unknown, route: ModelTuningRoute)
   return strings(matchers).flatMap(pattern => match(pattern, route) ?? []).sort(specificity).at(-1)
 }
 
-export function resolveModelTuning(value: unknown, route: ModelTuningRoute, mode?: 'collab' | 'autonomous' | 'bare'): ModelTuningOverlay {
-  const family = families.find(profile => matchModelTuningRule(profile.matchers, route))
-  const settings = readModelTuning(value)
+export function officialPromptForModel(model: ModelTuningRoute['model']) {
+  return OFFICIAL_MODEL_PROMPTS.find(item => matchModelTuningRule(item.matchers, { model }))
+}
+
+type OfficialPrompt = typeof OFFICIAL_MODEL_PROMPTS[number]
+
+export const DEFAULT_OFFICIAL_FAMILY_ENABLED = true
+
+function legacySwitch(rule: ModelTuningRule, prompt: OfficialPrompt) {
+  if (rule.officialPrompt === 'disabled') return false
+  if (rule.officialPrompt === 'enabled-v2' || (rule.officialPrompt === 'enabled' && !('family' in prompt))) return true
+  return undefined
+}
+
+export function officialFamilyDefault(settings: ModelTuningSettings, prompt: OfficialPrompt) {
+  const family = 'family' in prompt ? prompt.family : prompt.id
+  const saved = settings.officialPromptPreferences?.families[family]
+  if (saved !== undefined) return saved
+  const preset = MODEL_TUNING_FAMILIES.find(item => item.id === family)
+  const legacy = settings.rules.find(rule => rule.enabled !== false && rule.id === `family:${family}`
+    && preset && rule.modelMatchers.length === preset.matchers.length && preset.matchers.every(m => rule.modelMatchers.includes(m)))
+  // An explicit legacy list (including []) is a saved choice. Only missing defaults inherit.
+  return (legacy && legacySwitch(legacy, prompt))
+    ?? settings.enabledOfficialPromptIds?.includes(prompt.id)
+    ?? DEFAULT_OFFICIAL_FAMILY_ENABLED
+}
+
+interface PromptContext {
+  persona?: string
+  mainSession?: boolean
+  browserAvailable?: boolean
+}
+
+export function resolveModelTuning(value: unknown, route: ModelTuningRoute, mode?: 'collab' | 'autonomous' | 'bare', context?: PromptContext): ModelTuningOverlay {
+  return prepareModelTuning(readModelTuning(value), route, mode).resolve(context)
+}
+
+/** Match once. The compiler needs disabled block IDs before it can tell us which modules actually loaded. */
+export function prepareModelTuning(settings: ModelTuningSettings, route: ModelTuningRoute, mode?: 'collab' | 'autonomous' | 'bare') {
+  const family = MODEL_TUNING_FAMILIES.find(profile => matchModelTuningRule(profile.matchers, route))
   const matches = settings.rules.flatMap(rule => {
     const hit = rule.enabled !== false && matchModelTuningRule(rule.modelMatchers, route)
     return hit ? [{ rule, hit }] : []
   }).sort((a, b) => specificity(a.hit, b.hit))
-  let builtinFamilyEnabled = !!family, custom = ''
+  const candidate = mode === 'autonomous' || mode === 'bare' ? undefined : officialPromptForModel(route.model)
+  // Existing opt-ins must not silently activate a replacement passage. Opt-outs still apply.
+  const sectionField = candidate?.id === 'gpt' ? 'disabledGptSectionIds' : 'disabledOfficialSectionIds'
+  const choice = candidate ? settings.officialPromptPreferences?.models[normalizeCanonicalModelSlug(route.model)] : undefined
+  const hasFamilyChoice = family && settings.officialPromptPreferences?.families[family.id] !== undefined
+  let custom = ''
+  let useOfficial: boolean | undefined
+  let legacyMatcher: string | undefined
+  let excluded: string[] = []
   const disabled = new Set(settings.disabledHostPromptBlockIds)
   const choices: Partial<Record<Trait, boolean>> = {}
   const samplingParameters: PersonaSamplingParameters = {}
-  for (const { rule } of matches) {
-    builtinFamilyEnabled = rule.builtinFamilyEnabled ?? builtinFamilyEnabled
+  for (const { rule, hit } of matches) {
+    const toggle = candidate && legacySwitch(rule, candidate)
+    // A family choice supersedes old broad defaults. Exact and channel-specific exceptions survive.
+    if (toggle !== undefined && (!hasFamilyChoice || hit.rank >= 4)) {
+      useOfficial = toggle
+      legacyMatcher = hit.matcher
+    }
+    excluded = rule[sectionField] ?? excluded
     custom = rule.customInstructions ?? custom
     for (const id of rule.disabledPromptBlockIds ?? []) disabled.add(id)
     Object.assign(choices, rule.traits)
     Object.assign(samplingParameters, rule.samplingParameters)
   }
   const enabledTraits = traits.filter(trait => choices[trait] && (mode !== 'autonomous' || trait === 'proactive_execution'))
-  if (mode === 'autonomous' || mode === 'bare') builtinFamilyEnabled = false
+  if (choice?.enabled !== undefined) {
+    useOfficial = choice.enabled === 'inherit' ? undefined : choice.enabled
+    legacyMatcher = undefined
+  }
+  excluded = choice?.disabledSectionIds ?? excluded
+  const official = candidate && (useOfficial ?? officialFamilyDefault(settings, candidate)) ? candidate : undefined
+  const disabledPromptBlockIds = [...disabled]
+  const sections: readonly ModelPromptSection[] = !official ? [] : 'sections' in official ? official.sections : [official]
+  const selected = sections.filter(part => !excluded.includes(part.id))
+  function resolve(context: PromptContext = {}): ModelTuningOverlay {
+    const supplied = `\n${context.persona?.trim() ?? ''}\n${custom.trim()}\n`.replaceAll('\r\n', '\n')
+    const missing = new Set<PromptScope>()
+    const passages: string[] = []
+    for (const part of selected) {
+      const rendered = renderModelPromptSection(part)
+      if (supplied.includes(`\n${part.content}\n`) || supplied.includes(`\n${rendered}\n`)) continue
+      // The model applies task conditions. Only the host knows session and tool availability.
+      if ((part.scope === 'main' && context.mainSession !== true)
+        || (requiresBrowserControl(part.scope) && context.browserAvailable !== true)) {
+        missing.add(part.scope)
+        continue
+      }
+      passages.push(rendered)
+    }
+    const original = passages.join('\n\n')
+    const unmatchedOfficialScope = !original && missing.size ? missing.size === 1 ? [...missing][0] : 'scoped' : undefined
+    return {
+      family: family?.id ?? null, builtinFamilyEnabled: false,
+      ...(official && original && { officialPromptId: official.id }),
+      ...(unmatchedOfficialScope && { unmatchedOfficialScope }),
+      matchedRules: matches.map(({ rule, hit }) => ({ id: rule.id, matcher: hit.matcher })),
+      traits: enabledTraits, disabledPromptBlockIds,
+      ...(Object.keys(samplingParameters).length ? { samplingParameters } : {}),
+      content: mode === 'bare' ? '' : [original, ...enabledTraits.map(trait => traitInstructions[trait]), custom.trim()].filter(Boolean).join('\n\n'),
+    }
+  }
   return {
-    family: family?.id ?? null, builtinFamilyEnabled: !!family && builtinFamilyEnabled,
-    matchedRules: matches.map(({ rule, hit }) => ({ id: rule.id, matcher: hit.matcher })),
-    traits: enabledTraits, disabledPromptBlockIds: [...disabled],
-    ...(Object.keys(samplingParameters).length ? { samplingParameters } : {}),
-    content: mode === 'bare' ? '' : [builtinFamilyEnabled && family?.content, ...enabledTraits.map(trait => traitInstructions[trait]), custom.trim()].filter(Boolean).join('\n\n'),
+    disabledPromptBlockIds, excluded, resolve, officialEnabled: Boolean(official), legacyMatcher,
+    hasOverride: useOfficial !== undefined,
+    usesBrowser: selected.some(part => requiresBrowserControl(part.scope)),
   }
 }
 
-/** Summary sampling consumes expression choices from the summary route. */
+/** Presentation alone does not give the model a browser control tool. */
+export function modelTuningForTools(
+  assembly: { modelTuning?: ModelTuningOverlay; modelTuningWithBrowser?: ModelTuningOverlay } | null | undefined,
+  executableTools: readonly string[],
+) {
+  return assembly?.modelTuningWithBrowser && executableTools.includes('browser')
+    ? assembly.modelTuningWithBrowser : assembly?.modelTuning
+}
+
+/** Only explicit expression choices apply to summaries. */
 export function summaryLanguageGuidance(value: unknown, route: ModelTuningRoute): string {
   const tuning = resolveModelTuning(value, route)
-  if (!tuning.matchedRules.length || tuning.disabledPromptBlockIds.includes('model-tuning')) return ''
-  const family = families.find(item => item.id === tuning.family)
-  return [tuning.builtinFamilyEnabled && family?.expression,
-    ...tuning.traits.filter(trait => trait !== 'proactive_execution').map(trait => traitInstructions[trait])].filter(Boolean).join('\n\n')
+  if (tuning.disabledPromptBlockIds.includes('model-tuning')) return ''
+  return tuning.traits.filter(trait => trait !== 'proactive_execution').map(trait => traitInstructions[trait]).join('\n\n')
 }

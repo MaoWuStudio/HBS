@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isSessionCompactionMode, type RuntimeCompactionPrompt, type SessionCompactionMode } from '../runtime/runtimeContextPolicy'
+import type { ModelTuningOverlay } from '../prompts/modelTuning'
+import { PROMPT_SCOPES } from '../prompts/officialModelPrompts'
+import { createSessionExecutionRoute } from '../runtime/sessionExecutionRoute'
 
 export const AGENT_CONTEXT_PREVIEW_CHANNEL = 'config:agent-context-preview:get' as const
 
 export interface AgentContextPreviewRequest {
   profileId: string
+  /** Main chat selection only. Null means no selection. Omission preserves profile previews. */
+  mainModelId?: string | null
   workspacePath?: string | null
   extensionId?: string
   slotId?: string
@@ -94,6 +99,10 @@ export interface AgentContextPreview {
   profileName: string
   model: { id: string; provider: string | null; backendType: string }
   instructions: AgentContextPreviewSection[]
+  modelTuning: Pick<ModelTuningOverlay, 'family' | 'officialPromptId' | 'unmatchedOfficialScope' | 'builtinFamilyEnabled' | 'matchedRules' | 'content'> & {
+    enabled: boolean
+    mode: 'collab' | 'autonomous' | 'bare'
+  }
   persona: { content: string; estimatedTokens: number; moduleCount: number }
   skills: {
     content: string
@@ -108,6 +117,7 @@ export interface AgentContextPreview {
   workspace?: AgentContextPreviewWorkspace
   stats: {
     runtimeTokens: number
+    modelTuningTokens: number
     personaTokens: number
     skillTokens: number
     toolTokens: number
@@ -141,7 +151,7 @@ function validAuxiliary(value: unknown): boolean {
 }
 
 export function parseAgentContextPreviewRequest(value: unknown): AgentContextPreviewRequest {
-  if (!record(value) || Object.keys(value).some(key => !['profileId', 'workspacePath', 'extensionId', 'slotId', 'sessionProfileId', 'envelopeMode'].includes(key))
+  if (!record(value) || Object.keys(value).some(key => !['profileId', 'mainModelId', 'workspacePath', 'extensionId', 'slotId', 'sessionProfileId', 'envelopeMode'].includes(key))
     || ['extensionId', 'slotId', 'sessionProfileId'].some(key => value[key] !== undefined && (typeof value[key] !== 'string' || !value[key].trim()))
     || value.envelopeMode !== undefined && (!value.extensionId || value.slotId !== undefined || value.envelopeMode !== 'collab' && value.envelopeMode !== 'autonomous' && value.envelopeMode !== 'bare')
     || (value.slotId !== undefined || value.sessionProfileId !== undefined) && value.extensionId === undefined
@@ -149,15 +159,32 @@ export function parseAgentContextPreviewRequest(value: unknown): AgentContextPre
     || value.workspacePath !== undefined && value.workspacePath !== null && (typeof value.workspacePath !== 'string' || !value.workspacePath.trim())) {
     throw new Error('agent_context_preview_invalid_request')
   }
-  return { profileId: value.profileId, ...(value.envelopeMode && { envelopeMode: value.envelopeMode }), ...(typeof value.extensionId === 'string' && { extensionId: value.extensionId.trim() }),
+  const mainModelId = value.mainModelId
+  if (mainModelId !== undefined && (value.extensionId !== undefined
+    || mainModelId !== null && (typeof mainModelId !== 'string' || !createSessionExecutionRoute({ selectionId: mainModelId })))) {
+    throw new Error('agent_context_preview_invalid_request')
+  }
+  return { profileId: value.profileId, ...(mainModelId !== undefined && { mainModelId }), ...(value.envelopeMode && { envelopeMode: value.envelopeMode }), ...(typeof value.extensionId === 'string' && { extensionId: value.extensionId.trim() }),
     ...(typeof value.slotId === 'string' && { slotId: value.slotId.trim() }), ...(typeof value.sessionProfileId === 'string' && { sessionProfileId: value.sessionProfileId.trim() }),
     ...(value.workspacePath === undefined ? {} : { workspacePath: value.workspacePath as string | null }) }
+}
+
+function validModelTuningPreview(value: unknown): boolean {
+  return record(value) && (value.family === null || typeof value.family === 'string')
+    && (value.officialPromptId === undefined || typeof value.officialPromptId === 'string')
+    && (value.unmatchedOfficialScope === undefined || value.unmatchedOfficialScope === 'scoped'
+      || PROMPT_SCOPES.some(scope => scope === value.unmatchedOfficialScope))
+    && typeof value.builtinFamilyEnabled === 'boolean' && typeof value.enabled === 'boolean'
+    && (value.mode === 'collab' || value.mode === 'autonomous' || value.mode === 'bare')
+    && typeof value.content === 'string' && Array.isArray(value.matchedRules)
+    && value.matchedRules.every(rule => record(rule) && typeof rule.id === 'string' && typeof rule.matcher === 'string')
 }
 
 export function parseAgentContextPreview(value: unknown): AgentContextPreview {
   if (!record(value) || typeof value.profileId !== 'string' || typeof value.profileName !== 'string'
     || !record(value.model) || typeof value.model.id !== 'string' || typeof value.model.backendType !== 'string'
     || value.model.provider !== null && typeof value.model.provider !== 'string'
+    || !validModelTuningPreview(value.modelTuning)
     || value.auxiliary !== undefined && !validAuxiliary(value.auxiliary)
     || !Array.isArray(value.instructions) || !value.instructions.every(section => record(section)
       && (section.blockId === undefined || typeof section.blockId === 'string') && (section.enabled === undefined || typeof section.enabled === 'boolean')
@@ -194,7 +221,7 @@ export function parseAgentContextPreview(value: unknown): AgentContextPreview {
         && typeof entry.id === 'string' && typeof entry.title === 'string' && typeof entry.tag === 'string'
         && typeof entry.status === 'string' && ['ready', 'index', 'missing', 'disabled', 'unavailable'].includes(entry.status)
         && typeof entry.content === 'string' && count(entry.estimatedTokens))))
-    || !record(value.stats) || !['runtimeTokens', 'personaTokens', 'skillTokens', 'toolTokens', 'totalTokens'].every(key => count(value.stats && (value.stats as Record<string, unknown>)[key]))
+    || !record(value.stats) || !['runtimeTokens', 'modelTuningTokens', 'personaTokens', 'skillTokens', 'toolTokens', 'totalTokens'].every(key => count(value.stats && (value.stats as Record<string, unknown>)[key]))
     || (value.stats.workspaceTokens !== undefined && !count(value.stats.workspaceTokens))
     || typeof value.stats.complete !== 'boolean' || !Array.isArray(value.omissions) || !value.omissions.every(item => typeof item === 'string')) {
     throw new Error('agent_context_preview_invalid_response')

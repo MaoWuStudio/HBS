@@ -176,13 +176,14 @@ describe('host response validation at the preload boundary', () => {
       profileId: 'configured',
       profileName: 'Configured',
       model: { id: 'model', provider: 'provider', backendType: 'native_agent' },
+      modelTuning: { family: null, builtinFamilyEnabled: false, matchedRules: [], mode: 'collab', enabled: true, content: '' },
       instructions: [],
       persona: { content: '', estimatedTokens: 0, moduleCount: 0 },
       skills: { content: 'Mounted skill metadata', estimatedTokens: 6, skillCount: 2 },
       tools: [],
       omissions: [],
       sources: { mcp: [], plugins: [] },
-      stats: { runtimeTokens: 0, personaTokens: 0, skillTokens: 6, toolTokens: 0, totalTokens: 6, complete: true },
+      stats: { runtimeTokens: 0, modelTuningTokens: 0, personaTokens: 0, skillTokens: 6, toolTokens: 0, totalTokens: 6, complete: true },
     }
     bridge.invoke.mockResolvedValueOnce(preview).mockResolvedValueOnce({ ...preview, stats: null })
     await expect(bridge.api.getAgentContextPreview({ profileId: 'configured' })).resolves.toEqual(preview)

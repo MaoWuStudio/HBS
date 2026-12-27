@@ -3,6 +3,7 @@ import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { createPortal } from 'react-dom'
 import { defaultUrlTransform } from 'react-markdown'
 import { resolveSafeMarkdownImageSource } from '@/features/chat/attachments/markdownImageSource'
+import { modelFamilyName } from '@/features/agent/modelTuningPresentation'
 import {
   ArrowLeft,
   Bot,
@@ -140,13 +141,6 @@ const PROMPT_CATEGORY_LABELS: Partial<Record<PromptSegmentCategory, string>> = {
   'plugin-hook': '插件 Hook',
   'plugin-context': '插件上下文',
   'extension-role': '角色指令',
-}
-
-const MODEL_FAMILY_DISPLAY_NAMES: Record<string, string> = {
-  deepseek: 'DeepSeek',
-  claude: 'Claude',
-  gpt: 'GPT',
-  gemini: 'Gemini',
 }
 
 const LazyMarkdownContent = lazy(() =>
@@ -2054,7 +2048,7 @@ export function ContextLineageModal({
                     if (segment.category === 'model-tuning') {
                       if (segment.family) {
                         parts.push(uiText('家族适配 · {{family}}', {
-                          family: MODEL_FAMILY_DISPLAY_NAMES[segment.family.toLowerCase()] ?? segment.family,
+                          family: modelFamilyName(segment.family),
                         }))
                       }
                       if (segment.matchedRules && segment.matchedRules.length > 0) {
@@ -2069,7 +2063,8 @@ export function ContextLineageModal({
                   }
 
                   const configHrefForSegment = (segment: EffectivePromptSegment): string | null => {
-                    if (segment.category === 'host-policy' || segment.category === 'model-tuning') {
+                    if (segment.category === 'model-tuning') return '#/agent?section=context&dialog=model-tuning'
+                    if (segment.category === 'host-policy') {
                       return '#/agent?section=context&dialog=runtime'
                     }
                     if (segment.category === 'persona-preset' || segment.category === 'prompt-module') {

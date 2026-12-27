@@ -13,6 +13,7 @@ import {
 import { defaultAgentProfiles, normalizeAgentProfiles } from '@shared/agents/agentProfiles'
 import type { McpServerAsset } from '@shared/assets/assetContracts'
 import { resolveModelTuning } from '@shared/prompts/modelTuning'
+import { OFFICIAL_MODEL_PROMPTS } from '@shared/prompts/officialModelPrompts'
 import { PROJECT_MEMORY_GUIDANCE } from '@shared/prompts/projectMemoryPolicy'
 import { defaultModelPromptProfile, hashText } from '@shared/prompts/prompt-envelope'
 import { normalizeProviderMessageMetadata } from '@shared/providers/messageMetadata'
@@ -44,6 +45,7 @@ vi.mock('../../persistence/database/app-database', () => ({
 }))
 
 import type { AppConfig } from '../../config/config-store'
+import * as browserControl from '../../browser/browser-control-plugin'
 import { exportModelTuning, getModelTuning, importModelTuning, updateModelTuning } from '../../config/model-tuning-settings'
 import { createAnthropicHarnessModelRequest } from '../../providers/anthropic/anthropic-harness-model'
 import { providerAuthStoreTestHooks } from '../../providers/auth/provider-auth-store'
@@ -829,6 +831,163 @@ describe('draft and current prompt projection', () => {
     expect(preview.diagnostics.some((issue) => issue.source === 'workspacePath')).toBe(true)
     expect(preview.effectivePromptSegments.some((part) => part.category === 'persona-preset')).toBe(true)
     expect(draftHost.db).not.toHaveBeenCalled()
+  })
+
+  it('projects GPT sections after matching persona modules, preserving the original in the persona exactly once', async () => {
+    const model = 'gpt-6.2-astra'
+    const original = OFFICIAL_MODEL_PROMPTS.find(item => 'sections' in item && item.matchers[0] === model)!
+    if (!('sections' in original)) throw new Error('missing model sections')
+    const delivery = original.sections.find(part => part.id === 'delivery')!.content
+    const modulePath = path.join(draftHost.root, 'assets', 'prompt-modules', 'community', 'module.json')
+    const module = JSON.parse(fs.readFileSync(modulePath, 'utf8'))
+    fs.writeFileSync(modulePath, JSON.stringify({ ...module, modelMatchers: [model], tags: ['frontend'], inlineContent: delivery }))
+    updateModelTuning({ enabledOfficialPromptIds: ['gpt'] })
+    const compile = (id: string) => previewDraftPromptContext({ agentProfileId: 'role', apiProvider: 'office', model: id })
+    const first = await compile(model)
+    const tuning = first.effectivePromptSegments.find(part => part.category === 'model-tuning')!
+    expect(tuning).toMatchObject({ placement: 'persona-system', cacheAffinity: 'persona', content: first.modelTuning.content })
+    expect(tuning.content).toContain('decorative numbering')
+    expect(tuning.content).toContain('normal entry points')
+    expect(first.effectivePromptSegments.filter(part => part.content?.includes(delivery)).map(part => part.id)).toEqual(['community'])
+    const other = await compile('gpt-6.2-sol')
+    expect(other.modelTuning.content).toContain(delivery)
+    expect(other.modelTuning.content).toContain('decorative numbering')
+    updateModelTuning({ rules: [{ id: 'model', modelMatchers: [model], disabledGptSectionIds: ['interface'] }] })
+    const changed = (await compile(model)).effectivePromptSegments.find(part => part.category === 'model-tuning')!
+    expect(changed.contentHash).not.toBe(tuning.contentHash)
+    expect(changed.content).not.toContain('decorative numbering')
+    expect(changed.estimatedTokens).toBeLessThan(tuning.estimatedTokens)
+  })
+
+  it('counts the conditional Claude passage without requiring a research module and respects the exact model', async () => {
+    const model = 'claude-sonnet-5-6'
+    const modulePath = path.join(draftHost.root, 'assets', 'prompt-modules', 'community', 'module.json')
+    const module = JSON.parse(fs.readFileSync(modulePath, 'utf8'))
+    const compile = (id: string) => previewDraftPromptContext({ agentProfileId: 'role', apiProvider: 'office', model: id })
+    updateModelTuning({ enabledOfficialPromptIds: ['claude'] })
+    const before = await compile(model)
+    expect(before.modelTuning.content).toContain('When researching online, ')
+    expect(before.modelTuning.content).toContain('re-checking facts')
+    const original = before.effectivePromptSegments.find(part => part.category === 'model-tuning')!
+    expect(original).toMatchObject({ placement: 'persona-system', cacheAffinity: 'persona', content: before.modelTuning.content })
+    expect(original.estimatedTokens).toBeGreaterThan(0)
+    fs.writeFileSync(modulePath, JSON.stringify({ ...module, modelMatchers: [model], tags: ['research'] }))
+    const after = await compile(model)
+    const passages = after.effectivePromptSegments.filter(part => part.category === 'model-tuning')
+    expect(passages).toHaveLength(1)
+    expect(passages[0]!.contentHash).toBe(original.contentHash)
+    expect(passages[0]!.estimatedTokens).toBe(original.estimatedTokens)
+    const haiku = await compile('claude-haiku-5-5')
+    expect(haiku.modelTuning.content).toContain('A syntax-only check')
+    expect(haiku.modelTuning.content).not.toContain('re-checking facts')
+    expect((await compile('claude-sonnet-5')).modelTuning.content).toBe('')
+    updateModelTuning({ disabledHostPromptBlockIds: ['model-tuning'] })
+    expect((await compile(model)).effectivePromptSegments.some(part => part.category === 'model-tuning')).toBe(false)
+  })
+
+  it('projects browser verification only when the tool is executable, keeping other GLM passages available', async () => {
+    const model = 'grok-4.7'
+    const modulePath = path.join(draftHost.root, 'assets', 'prompt-modules', 'community', 'module.json')
+    const module = JSON.parse(fs.readFileSync(modulePath, 'utf8'))
+    fs.writeFileSync(modulePath, JSON.stringify({ ...module, modelMatchers: [model], tags: ['frontend'] }))
+    updateModelTuning({ enabledOfficialPromptIds: ['grok-web', 'glm-code'] })
+    const compile = (id = model) => previewDraftPromptContext({ agentProfileId: 'role', apiProvider: 'office', model: id })
+    const definition = vi.spyOn(browserControl, 'getBrowserControlToolDefinition').mockReturnValue(null)
+    const ready = vi.spyOn(browserControl, 'isBrowserControlPluginReady').mockImplementation((name = 'browser') => !!definition(name))
+    const unavailableReason = vi.spyOn(browserControl, 'browserControlUnavailableReason').mockImplementation(() => ready() ? null : 'Unavailable')
+    try {
+      const unavailable = await compile()
+      expect(unavailable.modelTuning.unmatchedOfficialScope).toBe('browser-frontend')
+      expect(unavailable.effectivePromptSegments.some(part => part.category === 'model-tuning')).toBe(false)
+      const textOnly = await compile('glm-5.3-flash')
+      expect(textOnly.modelTuning.content).toContain('Write code that reads like the surrounding code')
+      expect(textOnly.modelTuning.content).not.toContain('逐页截图')
+      definition.mockImplementation(name => name === 'browser'
+        ? { name, description: 'Inspect the current page.', parameters: { type: 'object', properties: {} } }
+        : null)
+      const active = await compile()
+      expect(active.modelTuning.officialPromptId).toBe('grok-web')
+      expect(active.effectivePromptSegments.filter(part => part.category === 'model-tuning').map(part => part.content))
+        .toEqual([active.modelTuning.content])
+      expect(active.modelTuning.content).toContain('desktop and mobile viewports')
+      expect(active.modelTuning.disabledPromptBlockIds).toContain('project-memory-guidance')
+      fs.writeFileSync(modulePath, JSON.stringify(module))
+      const unrelated = await compile()
+      expect(unrelated.modelTuning.content).toBe(active.modelTuning.content)
+      expect(unrelated.modelTuning.disabledPromptBlockIds).not.toContain('project-memory-guidance')
+      const withBrowser = await compile('glm-5.3-flash')
+      expect(withBrowser.modelTuning.content).toContain(textOnly.modelTuning.content)
+      expect(withBrowser.modelTuning.content).toContain('逐页截图')
+    } finally { unavailableReason.mockRestore(); ready.mockRestore(); definition.mockRestore() }
+  })
+
+  it('projects both Gemini conditions once and counts the full text regardless of module tags', async () => {
+    const model = 'gemini-helium'
+    const modulePath = path.join(draftHost.root, 'assets', 'prompt-modules', 'community', 'module.json')
+    const module = JSON.parse(fs.readFileSync(modulePath, 'utf8'))
+    const compile = async (tags: string[], matcher = model) => {
+      fs.writeFileSync(modulePath, JSON.stringify({ ...module, modelMatchers: [matcher], tags }))
+      const preview = await previewDraftPromptContext({ agentProfileId: 'role', apiProvider: 'office', model })
+      return preview.effectivePromptSegments.filter(part => part.category === 'model-tuning')
+    }
+    const ordinary = await compile([])
+    expect(ordinary).toHaveLength(1)
+    const { content, estimatedTokens, contentHash } = ordinary[0]!
+    expect(content).toContain('When planning interdependent steps')
+    expect(content).toContain('subsequent necessary action')
+    expect(content).toContain('When troubleshooting')
+    expect(content).toContain('initial hypotheses')
+    expect(estimatedTokens).toBe(estimateModelTextTokens(content, 'gemini'))
+    for (const tags of [['complex-planning'], ['troubleshooting'], ['complex-planning', 'troubleshooting']]) {
+      expect(await compile(tags)).toMatchObject([{ content, estimatedTokens, contentHash }])
+    }
+    expect(await compile(['complex-planning'], 'other-model')).toMatchObject([{ content, estimatedTokens, contentHash }])
+    updateModelTuning({ disabledHostPromptBlockIds: ['model-tuning'] })
+    expect(await compile(['complex-planning', 'troubleshooting'])).toEqual([])
+  })
+
+  it('applies an exact Qwen4-Max opt-in to the compiled prompt and preserves local instructions', async () => {
+    const excerpt = OFFICIAL_MODEL_PROMPTS.find(item => item.id === 'qwen4-max-style')!
+    updateModelTuning({ enabledOfficialPromptIds: [], rules: [{ id: 'selected', modelMatchers: ['office::qwen4-max'], officialPrompt: 'enabled-v2', customInstructions: 'Local addition.' }] })
+    const compile = async (model: string) => {
+      const preview = await previewDraftPromptContext({ agentProfileId: 'role', apiProvider: 'office', model })
+      return preview.effectivePromptSegments.filter(part => part.category === 'model-tuning').map(part => part.content)
+    }
+    expect(await compile('qwen4-max')).toEqual([excerpt.content + '\n\nLocal addition.'])
+    expect(await compile('qwen/qwen4-max')).toEqual([])
+    updateModelTuning({ enabledOfficialPromptIds: ['qwen4-max-style'] })
+    expect(await compile('qwen/qwen4-max')).toEqual([excerpt.content])
+    expect(await compile('qwen4-plus')).toEqual([])
+    expect(await compile('qwen4-max')).toEqual([excerpt.content + '\n\nLocal addition.'])
+    updateModelTuning({ disabledHostPromptBlockIds: ['model-tuning'] })
+    expect(await compile('qwen4-max')).toEqual([])
+  })
+
+  it('persists prompt inheritance across saves and lets an older backup restore explicit choices', () => {
+    const model = 'gpt-6.2-astra'
+    const route = { model }
+    const content = () => resolveModelTuning(JSON.parse(fs.readFileSync(filename, 'utf8')).modelTuning, route).content
+    updateModelTuning({ rules: [{ id: 'legacy', modelMatchers: [model], officialPrompt: 'enabled',
+      disabledGptSectionIds: ['feedback'], customInstructions: 'Existing preference', future: 9 }] })
+    const legacy = exportModelTuning()
+    expect(content()).toContain('check each deliverable')
+    expect(content()).not.toContain('neutral follow-up')
+    const modelDefaults = { [model]: { enabled: 'inherit' as const, disabledSectionIds: [] } }
+    updateModelTuning({ officialPromptPreferences: { families: { gpt: false, claude: true }, models: modelDefaults } })
+    expect(content()).toBe('Existing preference')
+    const reset = exportModelTuning()
+    updateModelTuning({ officialPromptPreferences: { families: { gpt: true, claude: true }, models: modelDefaults } })
+    expect(content()).toContain('neutral follow-up')
+    expect(importModelTuning(reset).ok).toBe(true)
+    expect(content()).toBe('Existing preference')
+    expect(importModelTuning(legacy).ok).toBe(true)
+    expect(content()).toContain('check each deliverable')
+    expect(content()).not.toContain('neutral follow-up')
+    expect(getModelTuning().officialPromptPreferences?.families.claude).toBe(true)
+    expect(JSON.parse(exportModelTuning()).rules).toEqual(JSON.parse(legacy).rules)
+    const beforeInvalid = exportModelTuning()
+    expect(importModelTuning('{"officialPromptPreferences":{"families":{"gpt":"false"},"models":{}}}').ok).toBe(false)
+    expect(exportModelTuning()).toBe(beforeInvalid)
   })
 
   it('retains settings and diagnostics across updates and JSON import/export', () => {

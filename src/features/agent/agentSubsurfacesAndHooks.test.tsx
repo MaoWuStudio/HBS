@@ -5,13 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentTask, AgentTaskChanged, AgentTaskResponse } from '@shared/agents/agentTasks'
 import type { AssetInventoryResult } from '@shared/assets/assetContracts'
 import type { WebSearchSettingsDto } from '@shared/chat/workbenchProtocol'
-import type { ModelTuningSettings, ModelTuningUpdate } from '@shared/prompts/modelTuning'
+import { mergeModelTuningUpdate, readModelTuning, resolveModelTuning, type ModelTuningUpdate } from '@shared/prompts/modelTuning'
+import { estimateUtf8Tokens } from '@shared/runtime/tokenEstimate'
 import type { GoogleBillingRequest, GoogleBillingState } from '@shared/providers/googleBilling'
 import type { ProviderQuotaReadInput, ProviderQuotaSnapshot } from '@shared/providers/providerQuota'
 import type { StageWorkflow, StageWorkflowChanged, StageWorkflowResponse } from '@shared/workflows/stageWorkflows'
 import { I18nProvider } from '@/i18n/I18nProvider'
+import { PrototypeUiProvider } from '@/frontends/default/shell/PrototypeUi'
 import { AgentContextPreviewDialog, type AgentContextPreviewEntry } from './AgentContextPreviewDialog'
 import { RuntimeInstructionsDialog } from './components/RuntimeInstructionsDialog'
+import { exportPromptChoices, importPromptChoices, resetPrompts } from './modelPromptCatalog'
 import { GoogleBillingConnection } from './GoogleBillingConnection'
 import { ModalityModelPicker, type ModalityPickerChannelOption } from './ModalityModelPicker'
 import {
@@ -54,6 +57,9 @@ describe('Agent context preview and runtime instructions dialogs', () => {
   const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!
   const dialogButton = (label: string) => [...dialog().querySelectorAll<HTMLButtonElement>('button')].find(
     (element) => element.textContent?.trim() === label || element.getAttribute('aria-label') === label,
+  )!
+  const modelButton = (name: string) => [...dialog().querySelectorAll<HTMLButtonElement>('.hbs-model-prompts-name')].find(
+    element => element.textContent?.includes(name),
   )!
   const click = async (element: HTMLElement) => { expect(element).toBeDefined(); await act(async () => element.click()) }
   const key = async (element: HTMLElement, value: string, shiftKey = false) => {
@@ -122,34 +128,14 @@ describe('Agent context preview and runtime instructions dialogs', () => {
     expect(document.activeElement).toBe(trigger)
   })
 
-  it('toggles a host runtime instruction block and saves a global model adaptation rule', async () => {
-    let settings: ModelTuningSettings = {
-      document: { disabledHostPromptBlockIds: [], rules: [] },
-      disabledHostPromptBlockIds: [],
-      rules: [],
-      diagnostics: [],
-    }
-    const updateModelTuning = vi.fn(async (patch: ModelTuningUpdate): Promise<ModelTuningSettings> => {
-      const nextDisabled = patch.disabledHostPromptBlockIds ?? settings.disabledHostPromptBlockIds ?? []
-      const nextRules = patch.rules
-        ? [
-            ...settings.rules.filter((rule) => !patch.rules!.some((incoming) => incoming.id === rule.id)),
-            ...patch.rules.map((incoming) => ({
-              id: incoming.id,
-              modelMatchers: incoming.modelMatchers ?? [],
-              enabled: incoming.enabled,
-              builtinFamilyEnabled: incoming.builtinFamilyEnabled,
-              traits: incoming.traits,
-              disabledPromptBlockIds: incoming.disabledPromptBlockIds,
-              customInstructions: incoming.customInstructions,
-              samplingParameters: incoming.samplingParameters,
-            })),
-          ]
-        : settings.rules
-      settings = { document: { disabledHostPromptBlockIds: nextDisabled, rules: nextRules }, disabledHostPromptBlockIds: nextDisabled, rules: nextRules, diagnostics: [] }
+  function setupInstructionDialog(initial: unknown = {}) {
+    let settings = readModelTuning(initial)
+    const updateModelTuning = vi.fn(async (patch: ModelTuningUpdate) => {
+      settings = readModelTuning(mergeModelTuningUpdate(settings.document, patch))
       return settings
     })
     const onChanged = vi.fn()
+    const onClose = vi.fn()
     window.localStorage.clear()
     vi.stubGlobal('workbench', {
       getLocalePreference: vi.fn().mockResolvedValue('zh-CN'),
@@ -158,47 +144,330 @@ describe('Agent context preview and runtime instructions dialogs', () => {
       onAgentConfigurationChanged: () => () => undefined,
     })
 
-    await act(async () => {
-      root.render(
-        <I18nProvider>
-          <RuntimeInstructionsDialog
-            instructions={[{
-              id: 'narration-guidance', blockId: 'narration-guidance', title: '交互指引',
-              content: '宿主交互指引正文', estimatedTokens: 120, toggleable: true, enabled: true,
-            }]}
-            onChanged={onChanged}
-            onClose={() => undefined}
-          />
-        </I18nProvider>,
-      )
-      await new Promise((resolve) => setTimeout(resolve, 0))
+    const renderDialog = (mode: 'runtime' | 'model-tuning') => act(async () => {
+      root.render(<I18nProvider><PrototypeUiProvider>
+        <RuntimeInstructionsDialog key={mode} mode={mode} preview={{
+          instructions: [{
+            id: 'narration-guidance', blockId: 'narration-guidance', title: '交互指引',
+            content: '宿主交互指引正文', estimatedTokens: 120, toggleable: true, enabled: true,
+          }],
+          model: { id: 'deepseek-chat', provider: 'deepseek', backendType: 'native_agent' },
+          modelTuning: { family: 'deepseek', builtinFamilyEnabled: true, matchedRules: [], mode: 'collab', enabled: true, content: '当前系列提示词' },
+          stats: { runtimeTokens: 120, modelTuningTokens: 8, personaTokens: 0, skillTokens: 0, toolTokens: 0, totalTokens: 128, complete: true },
+        }} onChanged={onChanged} onClose={onClose} />
+      </PrototypeUiProvider></I18nProvider>)
     })
+    return { renderDialog, updateModelTuning, onChanged, onClose, settings: () => settings }
+  }
+
+  it('toggles a host runtime instruction block independently of the global model prompt switch', async () => {
+    const { renderDialog, updateModelTuning, onChanged } = setupInstructionDialog()
+    await renderDialog('runtime')
 
     const rtDialog = document.querySelector('[data-runtime-instructions-dialog="true"]')!
     expect(rtDialog.textContent).toContain('宿主交互指引正文')
+    expect(rtDialog.textContent).not.toContain('DeepSeek')
     const hostSwitch = rtDialog.querySelector<HTMLButtonElement>('button[role="switch"][aria-label="启用此宿主指令"]')!
     expect(hostSwitch.getAttribute('aria-checked')).toBe('true')
     await act(async () => { hostSwitch.click(); await new Promise((resolve) => setTimeout(resolve, 0)) })
     expect(updateModelTuning).toHaveBeenCalledWith({ disabledHostPromptBlockIds: ['narration-guidance'] })
     expect(onChanged).toHaveBeenCalledTimes(1)
 
-    await click([...rtDialog.querySelectorAll<HTMLButtonElement>('button')].find((btn) => btn.textContent?.includes('DeepSeek 家族'))!)
-    await click([...rtDialog.querySelectorAll<HTMLButtonElement>('button')].find((btn) => btn.textContent?.trim() === '自然人话')!)
-    const textarea = rtDialog.querySelector<HTMLTextAreaElement>('textarea[aria-label="补充指令正文"]')!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, '先查证再作答。')
-      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await renderDialog('model-tuning')
+    expect(dialog().textContent).not.toContain('宿主交互指引正文')
+    expect(dialog().textContent).not.toContain('当前系列提示词')
+    expect(dialog().textContent).toContain('Astra 6.3')
+    await click(dialogButton('启用模型强化提示词'))
+    expect(updateModelTuning).toHaveBeenLastCalledWith({ disabledHostPromptBlockIds: ['narration-guidance', 'model-tuning'] })
+    expect(dialogButton('启用模型强化提示词').getAttribute('aria-checked')).toBe('false')
+    await click(dialogButton('启用模型强化提示词'))
+    expect(updateModelTuning).toHaveBeenLastCalledWith({ disabledHostPromptBlockIds: ['narration-guidance'] })
+  })
+
+  it('enables every bundled family and model by default without writing while browsing', async () => {
+    const { renderDialog, updateModelTuning } = setupInstructionDialog()
+    await renderDialog('model-tuning')
+    const families = ['GPT', 'Claude', 'Gemini', 'Grok', 'Qwen', 'GLM']
+    expect([...dialog().querySelectorAll('nav button')].map(item => item.getAttribute('aria-label'))).toEqual(families)
+    expect(dialogButton('启用模型强化提示词').getAttribute('aria-checked')).toBe('true')
+    for (const family of families) {
+      await click(dialogButton(family))
+      expect(dialogButton(`启用 ${family} 家族的官方提示词`).getAttribute('aria-checked')).toBe('true')
+      const switches = [...dialog().querySelectorAll('.hbs-model-prompts-row [role="switch"]')]
+      expect(switches.length).toBeGreaterThan(0)
+      expect(switches).toHaveLength(dialog().querySelectorAll('.hbs-model-prompts-name').length)
+      for (const toggle of switches) expect(toggle.getAttribute('aria-checked')).toBe('true')
+    }
+    expect(dialogButton('其他')).toBeUndefined()
+    expect(dialogButton('Hunyuan')).toBeUndefined()
+    expect(dialog().textContent).not.toContain('gpt-unknown')
+    await click(dialogButton('Qwen'))
+    expect(dialogButton('Qwen').querySelector('.hbs-runtime-dlg-nav-meta')?.textContent).toBe('1')
+    expect(dialog().textContent).toContain('1 个型号')
+    expect(dialog().querySelectorAll('.hbs-model-prompts-name')).toHaveLength(1)
+    expect(dialog().textContent).not.toMatch(/qwen-other|添加提示词/)
+    await click(dialog().querySelector<HTMLButtonElement>('.hbs-model-prompts-name')!)
+    expect(dialog().querySelector('pre')?.textContent).toContain('invented labels')
+    expect(dialog().textContent).toContain('仅主会话')
+    await click(dialogButton('Grok'))
+    expect(dialog().querySelectorAll('.hbs-model-prompts-name')).toHaveLength(3)
+    expect(updateModelTuning).not.toHaveBeenCalled()
+  })
+
+  it('hides old DeepSeek and Gemini defaults that no longer provide any instructions', async () => {
+    const { renderDialog } = setupInstructionDialog({
+      enabledOfficialPromptIds: ['gemini', 'deepseek'],
+      rules: ['gemini', 'deepseek'].map(id => ({
+        id: 'family:' + id, modelMatchers: [id + '*'], builtinFamilyEnabled: true, officialPrompt: 'enabled',
+      })),
     })
-    await act(async () => {
-      [...rtDialog.querySelectorAll<HTMLButtonElement>('button')].find((btn) => btn.textContent?.trim() === '保存规则')!.click()
-      await new Promise((resolve) => setTimeout(resolve, 0))
+    await renderDialog('model-tuning')
+    expect(dialogButton('启用 GPT 家族的官方提示词').getAttribute('aria-checked')).toBe('false')
+    await click(dialogButton('Gemini'))
+    expect(dialogButton('启用 Gemini 家族的官方提示词').getAttribute('aria-checked')).toBe('false')
+    await click(dialogButton('更多操作'))
+    expect(dialogButton('旧配置')).toBeUndefined()
+  })
+
+  it('allows one model in a disabled family and keeps a manual opt-out until it follows the family again', async () => {
+    const { renderDialog, settings } = setupInstructionDialog()
+    await renderDialog('model-tuning')
+    const family = () => dialog().querySelector<HTMLButtonElement>('[role="switch"][aria-label="启用 GPT 家族的官方提示词"]')!
+    const modelSwitch = () => dialogButton('启用 Astra 6.2 的官方提示词')
+    const content = (model: string) => resolveModelTuning(settings().document, { model }).content
+    expect(family().getAttribute('aria-checked')).toBe('true')
+    expect(modelSwitch().getAttribute('aria-checked')).toBe('true')
+    expect(content('gpt-6.2-astra')).toContain('neutral follow-up')
+    expect(content('gpt-6.3-astra')).not.toBe('')
+    await click(family())
+    expect(family().getAttribute('aria-checked')).toBe('false')
+    expect(modelSwitch().getAttribute('aria-checked')).toBe('false')
+    expect(content('gpt-6.2-astra')).toBe('')
+    expect(content('gpt-6.3-astra')).toBe('')
+    expect(content('claude-opus-5-6')).toContain('calculation')
+    await click(modelSwitch())
+    expect(family().getAttribute('aria-checked')).toBe('false')
+    expect(modelSwitch().getAttribute('aria-checked')).toBe('true')
+    expect(content('gpt-6.2-astra')).toContain('neutral follow-up')
+    expect(content('gpt-6.3-astra')).toBe('')
+    await click(modelButton('Astra 6.2'))
+    await click(dialogButton('跟随家族'))
+    expect(content('gpt-6.2-astra')).toBe('')
+    await click(family())
+    expect(content('gpt-6.2-astra')).toContain('neutral follow-up')
+    await click(modelSwitch())
+    await click(family())
+    await click(family())
+    expect(content('gpt-6.2-astra')).toBe('')
+    expect(content('gpt-6.3-astra')).not.toBe('')
+    await click(dialogButton('跟随家族'))
+    expect(content('gpt-6.2-astra')).toContain('neutral follow-up')
+  })
+
+  it('keeps reset and transfer actions in a dismissible menu inside the prompt dialog', async () => {
+    const { renderDialog, onClose } = setupInstructionDialog()
+    await renderDialog('model-tuning')
+    const trigger = dialog().querySelector<HTMLButtonElement>('button[aria-label="更多操作"]')!
+    const menu = () => dialog().querySelector<HTMLElement>('[role="menu"]')
+    expect(menu()).toBeNull()
+    await click(trigger)
+    const actions = [...menu()!.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+    expect(dialogButton('旧配置')).toBeUndefined()
+    expect(actions.map(item => item.textContent)).toEqual(expect.arrayContaining([
+      '恢复此型号默认设置', '恢复此家族默认设置', '恢复全部默认设置',
+      '导入提示词设置', '导出提示词设置', '导出完整配置',
+    ]))
+    expect(dialogButton('恢复此型号默认设置').disabled).toBe(true)
+    expect(menu()!.contains(document.activeElement)).toBe(true)
+    await key(document.activeElement as HTMLElement, 'Escape')
+    expect(menu()).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+    await click(trigger)
+    await act(async () => { dialog().dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+    expect(menu()).toBeNull()
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('resets only the expanded model after confirmation', async () => {
+    const { renderDialog, settings } = setupInstructionDialog()
+    await renderDialog('model-tuning')
+    await click(dialogButton('启用 Astra 6.2 的官方提示词'))
+    await click(dialogButton('启用 Astra 6.3 的官方提示词'))
+    await click(modelButton('Astra 6.2'))
+    await click(dialogButton('更多操作'))
+    const reset = dialogButton('恢复此型号默认设置')
+    expect(reset.disabled).toBe(false)
+    await click(reset)
+    const confirm = document.querySelector<HTMLButtonElement>('[data-confirm-action="confirm"]')!
+    expect(confirm.textContent).toBe('恢复')
+    expect(resolveModelTuning(settings().document, { model: 'gpt-6.2-astra' }).content).toBe('')
+    await click(confirm)
+    expect(resolveModelTuning(settings().document, { model: 'gpt-6.2-astra' }).content).toContain('neutral follow-up')
+    expect(resolveModelTuning(settings().document, { model: 'gpt-6.3-astra' }).content).toBe('')
+  })
+
+  it('resets one family or all families to enabled even after an explicit empty legacy list', async () => {
+    const { renderDialog, settings } = setupInstructionDialog({ enabledOfficialPromptIds: [] })
+    await renderDialog('model-tuning')
+    const reset = async (label: string) => {
+      await click(dialogButton('更多操作'))
+      await click(dialogButton(label))
+      await click(document.querySelector<HTMLButtonElement>('[data-confirm-action="confirm"]')!)
+    }
+    const content = (model: string) => resolveModelTuning(settings().document, { model }).content
+    expect(dialogButton('启用 GPT 家族的官方提示词').getAttribute('aria-checked')).toBe('false')
+    expect(content('gpt-6.2-astra')).toBe('')
+    expect(content('claude-opus-5-6')).toBe('')
+    await reset('恢复此家族默认设置')
+    expect(dialogButton('启用 GPT 家族的官方提示词').getAttribute('aria-checked')).toBe('true')
+    expect(content('gpt-6.2-astra')).toContain('neutral follow-up')
+    expect(content('claude-opus-5-6')).toBe('')
+    await click(dialogButton('启用 Astra 6.2 的官方提示词'))
+    expect(content('gpt-6.2-astra')).toBe('')
+    await reset('恢复全部默认设置')
+    expect(content('gpt-6.2-astra')).toContain('neutral follow-up')
+    expect(content('claude-opus-5-6')).toContain('calculation')
+    await click(dialogButton('Claude'))
+    expect(dialogButton('启用 Claude 家族的官方提示词').getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('shows both Gemini conditions and counts the exact selected text, even without a scene tag', async () => {
+    const { renderDialog, settings } = setupInstructionDialog()
+    await renderDialog('model-tuning')
+    await click(dialogButton('Gemini'))
+    const model = 'gemini-helium'
+    const row = () => modelButton(model).parentElement!
+    const content = () => resolveModelTuning(settings().document, { model }).content
+    await click(modelButton(model))
+    const parts = [...dialog().querySelectorAll('pre')].map(pre => pre.textContent)
+    expect(parts).toHaveLength(2)
+    expect(parts.join('\n\n')).toBe(content())
+    expect(parts[0]).toContain('When planning interdependent steps')
+    expect(parts[1]).toContain('When troubleshooting')
+    expect(dialog().textContent).not.toMatch(/仅复杂规划|仅排障|标签|按场景约/u)
+    expect(dialog().textContent).toContain('模型根据任务判断何时使用')
+    expect(row().textContent).toContain(`~${estimateUtf8Tokens(content())} tok`)
+    await click(dialogButton('启用 Gemini Helium 的操作顺序'))
+    expect(content()).toBe(parts[1])
+    expect(row().textContent).toContain(`排障 · ~${estimateUtf8Tokens(content())} tok`)
+    await click(dialogButton('启用 Gemini Helium 的修正假设'))
+    expect(content()).toBe('')
+    expect(row().textContent).toContain('~0 tok')
+  })
+
+  it('only varies the GLM 5.3 Flash estimate for the section requiring browser control', async () => {
+    const { renderDialog, settings } = setupInstructionDialog()
+    await renderDialog('model-tuning')
+    await click(dialogButton('GLM'))
+    const model = 'glm-5.3-flash'
+    const count = (browserAvailable: boolean) => estimateUtf8Tokens(
+      resolveModelTuning(settings().document, { model }, 'collab', { browserAvailable }).content,
+    )
+    const row = () => modelButton(model).parentElement!
+    expect(count(false)).toBeGreaterThan(0)
+    expect(count(true)).toBeGreaterThan(count(false))
+    expect(row().textContent).toContain(`~${count(false)}–${count(true)} tok`)
+    const hint = () => row().querySelector('.hbs-runtime-dlg-toolbar-sub')?.getAttribute('data-hbs-tooltip')
+    expect(hint()).toBe('对照参考图 · 仅在浏览器控制工具可用时发送。')
+    await click(modelButton(model))
+    expect(dialog().textContent).toContain('用户提供参考图并要求还原界面时')
+    await click(dialogButton('启用 GLM-5.3 Flash 的对照参考图'))
+    expect(row().textContent).toContain(`~${count(false)} tok`)
+    expect(hint()).not.toContain('浏览器')
+    expect(count(true)).toBe(count(false))
+  })
+
+  it('shows the three Claude API originals with their own switches, scopes and source links', async () => {
+    const { renderDialog, settings } = setupInstructionDialog()
+    await renderDialog('model-tuning')
+    await click(dialogButton('Claude'))
+    const rows = [...dialog().querySelectorAll<HTMLElement>('.hbs-model-prompts-row')]
+    expect(rows).toHaveLength(3)
+    expect(dialog().textContent).not.toMatch(/claude-fable|claude-opus-5-5|Color & Theme|通用约 0 tok/)
+    const [opus, sonnet, haiku] = rows
+    expect(opus!.textContent).toContain('Claude Opus 5.6')
+    expect(sonnet!.textContent).toContain('网页调研')
+    expect(haiku!.textContent).toContain('编程')
+    await click(sonnet!.querySelector<HTMLButtonElement>('.hbs-model-prompts-name')!)
+    expect(dialog().querySelector('pre')?.textContent).toContain('each part of the question')
+    expect(dialog().querySelector('a')?.href).toContain('prompting-claude-sonnet-5-6#limit-long-web-research')
+    expect(dialog().textContent).toContain('HBS 在原文前加上适用条件')
+    const toggle = dialogButton('启用 Claude Sonnet 5.6 的官方提示词')
+    const research = () => resolveModelTuning(settings().document, { model: 'claude-sonnet-5-6' })
+    expect(research().content).toContain('each part of the question')
+    expect(dialog().querySelector('pre')?.textContent).toBe(research().content)
+    expect(sonnet!.textContent).toContain(`~${estimateUtf8Tokens(research().content)} tok`)
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    await click(toggle)
+    expect(research().content).toBe('')
+    expect(dialogButton('启用 Claude Opus 5.6 的官方提示词').getAttribute('aria-checked')).toBe('true')
+    await click(toggle)
+    expect(research().content).toContain('each part of the question')
+  })
+
+  it('isolates family and full resets, and transfers switches without copying private tuning data', () => {
+    const model = 'gpt-6.2-astra'
+    const old = { future: 8, enabledOfficialPromptIds: ['claude', 'future'],
+      disabledHostPromptBlockIds: ['narration-guidance', 'model-tuning'],
+      rules: [{ id: 'legacy', modelMatchers: [model], customInstructions: 'Private user text', samplingParameters: { topP: 0.1 },
+        officialPrompt: 'enabled', disabledGptSectionIds: ['feedback', 'future-id'], futureFlag: true }] }
+    const settings = readModelTuning(old)
+    const backup = exportPromptChoices(settings)
+    expect(JSON.stringify(backup)).not.toMatch(/Private user text|topP|narration-guidance|futureFlag/)
+    expect(backup.families).toEqual({ gpt: false, claude: true, gemini: false, grok: false, qwen: false, glm: false })
+    expect(backup.models[model]).toMatchObject({ enabled: true, disabledSectionIds: ['feedback', 'future-id'] })
+    const family = mergeModelTuningUpdate(old, resetPrompts(settings, 'gpt'))
+    expect(family.disabledHostPromptBlockIds).toEqual(old.disabledHostPromptBlockIds)
+    expect(resolveModelTuning(family, { model }).content).toContain('Private user text')
+    expect(resolveModelTuning(family, { model }).content).toContain('neutral follow-up')
+    expect(resolveModelTuning(family, { model: 'claude-opus-5-6' }).content).toContain('calculation')
+    expect(exportPromptChoices(readModelTuning(family)).families).toEqual({ ...backup.families, gpt: true })
+    const all = mergeModelTuningUpdate(family, resetPrompts(readModelTuning(family)))
+    expect(all).toMatchObject({ future: 8, rules: old.rules, disabledHostPromptBlockIds: ['narration-guidance'] })
+    expect(readModelTuning(all).officialPromptPreferences?.models[model]?.disabledSectionIds).toEqual(['future-id'])
+    expect(exportPromptChoices(readModelTuning(all)).families).toEqual({
+      gpt: true, claude: true, gemini: true, grok: true, qwen: true, glm: true,
     })
-    expect(updateModelTuning).toHaveBeenLastCalledWith({
-      rules: [expect.objectContaining({
-        id: 'family:deepseek', modelMatchers: ['deepseek*'],
-        traits: { natural_human_tone: true }, customInstructions: '先查证再作答。',
-      })],
+    const restored = mergeModelTuningUpdate(all, importPromptChoices(readModelTuning(all), backup))
+    expect(restored.rules).toEqual(old.rules)
+    expect(restored.disabledHostPromptBlockIds).toEqual(old.disabledHostPromptBlockIds)
+    const transferred = exportPromptChoices(readModelTuning(restored))
+    expect(transferred.families).toEqual(backup.families)
+    expect(transferred.models[model]).toMatchObject({ enabled: true, disabledSectionIds: expect.arrayContaining(['feedback', 'future-id']) })
+    expect(resolveModelTuning(restored, { model: 'gpt-6.3-astra' }).content).toBe('')
+    expect(resolveModelTuning(restored, { model }).content).toBe(resolveModelTuning(old, { model }).content)
+    expect(importPromptChoices(settings, { ...backup, version: 2 })).toBeUndefined()
+    expect(importPromptChoices(settings, { ...backup, models: { [model]: { enabled: 1 } } })).toBeUndefined()
+  })
+
+  it('updates the selected legacy row even with duplicate IDs and unrelated opaque records', () => {
+    const rules = [{ future: 2 }, { id: 'same', modelMatchers: ['first'] }, { id: 'same', modelMatchers: ['second'], opaque: true }]
+    const saved = mergeModelTuningUpdate({ rules }, { legacyRuleToggle: { id: 'same', index: 2, enabled: false } })
+    expect(saved.rules).toEqual([rules[0], rules[1], { ...rules[2], enabled: false }])
+    expect(saved).not.toHaveProperty('legacyRuleToggle')
+  })
+
+  it('shows legacy matchers and instructions and disables just the selected rule', async () => {
+    const { renderDialog, settings } = setupInstructionDialog({
+      rules: [
+        { id: 'custom', modelMatchers: ['chat-latest'], customInstructions: '我的补充指令' },
+        { id: 'family:deepseek', modelMatchers: ['deepseek*'], customInstructions: '保留我的规则' },
+      ],
     })
+    await renderDialog('model-tuning')
+    await click(dialogButton('更多操作'))
+    await click(dialogButton('旧配置'))
+    expect(dialog().textContent).toContain('chat-latest')
+    expect(dialog().textContent).toContain('我的补充指令')
+    expect(dialog().textContent).toContain('deepseek*')
+    expect(dialog().textContent).toContain('保留我的规则')
+    const toggle = () => dialog().querySelector<HTMLButtonElement>('[role="switch"][aria-label="启用旧规则 chat-latest"]')!
+    expect(toggle().getAttribute('aria-checked')).toBe('true')
+    expect(resolveModelTuning(settings().document, { model: 'chat-latest' }).content).toContain('我的补充指令')
+    await click(toggle())
+    expect(toggle().getAttribute('aria-checked')).toBe('false')
+    expect(resolveModelTuning(settings().document, { model: 'chat-latest' }).content).toBe('')
+    expect(resolveModelTuning(settings().document, { model: 'deepseek-chat' }).content).toContain('保留我的规则')
   })
 })
 

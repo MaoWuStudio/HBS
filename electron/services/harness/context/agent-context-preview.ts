@@ -6,6 +6,7 @@ import { HBS_APPROVAL_REVIEWER_SYSTEM_PROMPT } from '../../tools/permissions/app
 import { HBS_APPROVAL_REVIEWER_HOST_SYSTEM_PROMPT } from '../../tools/permissions/approval-reviewer-host-authorization-overlay'
 import { resolvePermissionApprovalSettings } from '../../config/permission-approval-settings'
 import { resolveScopedPermissionDefaults } from '../../config/scoped-permission-defaults'
+import { modelTuningForTools } from '@shared/prompts/modelTuning'
 import { readProjectMemoryEnabled } from '../../workspace/project-memory-preferences'
 import { inferAgentApiProvider } from '@shared/agents/agentProfiles'
 import { parseAgentContextPreviewRequest, type AgentContextPreview, type AgentContextPreviewSection, type AgentContextPreviewSkillEntry } from '@shared/agents/agentContextPreview'
@@ -26,7 +27,7 @@ import { readWorkspaceContextPreviewForPath } from '../../workspace/workspace-co
 /** Reads declaration owners only. No Provider requests, executable leases or session state are created. */
 export async function readAgentContextPreview(raw: unknown): Promise<AgentContextPreview> {
   const input = parseAgentContextPreviewRequest(raw)
-  const { profile, assembly, workspacePath, inventoryErrors, inventory, config } = input.extensionId
+  const { profile, assembly, workspacePath, inventoryErrors, inventory, config } = input.extensionId || input.mainModelId !== undefined
     ? await resolveAgentConfigurationRuntimeAssembly(input.profileId, input.workspacePath, input)
     : await resolveAgentConfigurationRuntimeAssembly(input.profileId, input.workspacePath)
   const backendType = assembly.route?.backendType ?? profile.backendType ?? 'native_agent'
@@ -56,26 +57,38 @@ export async function readAgentContextPreview(raw: unknown): Promise<AgentContex
   }) : []
   const tools = definitions.map(projectDefinition)
   const instructions: AgentContextPreviewSection[] = []
-  const disabled = new Set(assembly.modelTuning?.disabledPromptBlockIds)
+  const tuning = modelTuningForTools(assembly, native ? surface.executableToolNames : [])
+  const disabled = new Set(tuning?.disabledPromptBlockIds)
   const add = (id: string, title: string, content: string | undefined, blockId = id) => {
     const enabled = !disabled.has(blockId) && (blockId !== 'browser-status' || !disabled.has('tool-action-surface'))
     if (assembly.envelopeMode === 'bare' || assembly.envelopeMode === 'autonomous' && blockId === 'narration-guidance') return
     instructions.push({ id, blockId, title, content: content ?? '', toggleable: true, enabled, estimatedTokens: estimateUtf8Tokens(content ?? '') })
   }
-  const parts = assembleRuntimeSystemPromptParts(assembly, {})
-  const available = assembleRuntimeSystemPromptParts(assembly, {}, undefined, assembly.modelTuning && { ...assembly.modelTuning, disabledPromptBlockIds: [] })
+  const parts = assembleRuntimeSystemPromptParts(assembly, {}, undefined, tuning)
+  const available = assembleRuntimeSystemPromptParts(assembly, {}, undefined, tuning && { ...tuning, disabledPromptBlockIds: [] })
   const memoryActive = native && !assembly.extensionAgent && !assembly.secretarySession && workspacePath && readProjectMemoryEnabled(workspacePath, config?.projectMemoryPreferences)
   add('project-memory-guidance', '项目记忆使用规则', memoryActive || disabled.has('project-memory-guidance') ? PROJECT_MEMORY_GUIDANCE : undefined)
   add('narration-guidance', '交互指引', available['narration-guidance'] ?? undefined)
-  add('model-tuning', '模型调优', available['model-tuning'] ?? undefined)
   add('context-scope', '上下文状态规则', available['context-scope'] ?? undefined)
   if (native) add('tool-guidance', '工具调用指引', buildDirectApiToolLoopGuidance({ messages: [], allowedTools: surface.allowedTools,
     capabilityEntries: surface.capabilityEntries }, { exposedRuntimeToolNames: definitions.map(tool => tool.name) }), 'tool-action-surface')
   const effectivePrompt = resolveEffectiveAgentRuntimePrompt(assembly)
   add('browser-status', '浏览器控制状态', disabled.has('browser-status') ? assembly.promptParts.browserStatus : effectivePrompt.browserStatus)
   for (const { id } of CHAT_DISPATCH_SYSTEM_PROMPT_BLOCKS) {
-    if (disabled.has(id) && !instructions.some(section => section.blockId === id)) add(id, systemPromptBlockTitles[id], available[id] ?? undefined)
+    if (id !== 'model-tuning' && disabled.has(id) && !instructions.some(section => section.blockId === id)) add(id, systemPromptBlockTitles[id], available[id] ?? undefined)
   }
+  // Keep the disabled original inspectable, but charge only the assembled prompt.
+  const modelTuning = {
+    family: tuning?.family ?? null,
+    officialPromptId: tuning?.officialPromptId,
+    unmatchedOfficialScope: tuning?.unmatchedOfficialScope,
+    builtinFamilyEnabled: tuning?.builtinFamilyEnabled ?? false,
+    matchedRules: tuning?.matchedRules ?? [],
+    mode: assembly.envelopeMode ?? 'collab',
+    enabled: !disabled.has('model-tuning'),
+    content: available['model-tuning'] ?? '',
+  }
+  const modelTuningTokens = estimateUtf8Tokens(parts['model-tuning'] ?? '')
   const skillContent = parts['skills-catalog'] ?? ''
   const personaContent = parts['agent-preset'] ?? ''
   const persona = { content: personaContent, estimatedTokens: estimateUtf8Tokens(personaContent),
@@ -121,17 +134,18 @@ export async function readAgentContextPreview(raw: unknown): Promise<AgentContex
     auxiliary: projectAuxiliaryInstructions(assembly, config, workspacePath),
     profileId: profile.id, profileName: profile.name,
     model: { id: model, provider: apiProvider, backendType },
-    instructions, persona, skills, tools, omissions,
+    instructions, modelTuning, persona, skills, tools, omissions,
     ...(deferredTools.length ? { deferredTools } : {}),
     ...(workspace ? { workspace } : {}),
     sources: projectAgentContextSources(assembly, inventory, definitions, native, { provider, model }),
     stats: {
       runtimeTokens,
+      modelTuningTokens,
       personaTokens: persona.estimatedTokens,
       skillTokens: skills.estimatedTokens,
       toolTokens,
       ...(workspace ? { workspaceTokens } : {}),
-      totalTokens: runtimeTokens + persona.estimatedTokens + skills.estimatedTokens + toolTokens + workspaceTokens,
+      totalTokens: runtimeTokens + modelTuningTokens + persona.estimatedTokens + skills.estimatedTokens + toolTokens + workspaceTokens,
       complete: omissions.length === 0,
     },
   }

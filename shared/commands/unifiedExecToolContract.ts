@@ -208,7 +208,10 @@ export function normalizeWriteStdinInput(value: unknown): WriteStdinInputNormali
   }
 }
 
-export function createExecCommandJsonSchema(options?: Readonly<{ includeLifetime?: boolean }>): Record<string, unknown> {
+export function createExecCommandJsonSchema(options?: Readonly<{
+  includeLifetime?: boolean
+  includeApprovalFields?: boolean
+}>): Record<string, unknown> {
   const shellSchema = createShellCommandJsonSchema() as Readonly<{
     properties: Readonly<Record<string, unknown>>
   }>
@@ -219,12 +222,14 @@ export function createExecCommandJsonSchema(options?: Readonly<{ includeLifetime
       shell: shellSchema.properties.shell,
       login: shellSchema.properties.login,
       workdir: shellSchema.properties.workdir,
-      prefix_rule: shellSchema.properties.prefix_rule,
+      ...(options?.includeApprovalFields === false ? {} : { prefix_rule: shellSchema.properties.prefix_rule }),
       yield_time_ms: { type: 'integer', description: `Wait in milliseconds before returning a running session_id (defaults to ${UNIFIED_EXEC_DEFAULT_YIELD_TIME_MS}; omit or set 10000–30000+ for builds/tests to finish without polling; not the execution timeout).` },
       max_output_tokens: { type: 'integer', description: 'Approximate output budget for the first page. Set 0 for metadata only.' },
       tty: { type: 'boolean' },
-      sandbox_permissions: shellSchema.properties.sandbox_permissions,
-      justification: shellSchema.properties.justification,
+      ...(options?.includeApprovalFields === false ? {} : {
+        sandbox_permissions: shellSchema.properties.sandbox_permissions,
+        justification: shellSchema.properties.justification,
+      }),
       ...(options?.includeLifetime ? {
         lifetime: {
           type: 'string',

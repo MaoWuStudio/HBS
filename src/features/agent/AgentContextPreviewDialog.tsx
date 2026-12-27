@@ -37,7 +37,7 @@ export interface AgentContextPreviewEntry {
   groups?: readonly AgentContextPreviewDetailGroup[]
 }
 
-export type AgentContextPreviewDialogKind = 'runtime' | 'tools' | 'skills' | 'mcp' | 'plugins' | 'subagents' | 'workspace' | 'approval' | 'compaction'
+export type AgentContextPreviewDialogKind = 'runtime' | 'model-tuning' | 'tools' | 'skills' | 'mcp' | 'plugins' | 'subagents' | 'workspace' | 'approval' | 'compaction'
 
 export function AgentContextPreviewDialog({
   kind,
@@ -48,7 +48,7 @@ export function AgentContextPreviewDialog({
   onManageTools,
   headerAction,
 }: {
-  kind: AgentContextPreviewDialogKind
+  kind: Exclude<AgentContextPreviewDialogKind, 'model-tuning'>
   entries: readonly AgentContextPreviewEntry[]
   initialSelectedId?: string
   omissions?: readonly string[]

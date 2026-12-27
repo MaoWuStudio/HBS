@@ -6,6 +6,9 @@ import { normalizeAgentProfiles } from '@shared/agents/agentProfiles'
 import type { AgentContextPreview } from '@shared/agents/agentContextPreview'
 import { parseAuxiliarySettings } from '@shared/providers/auxiliaryRouting'
 import { readUserProfile } from '@shared/agents/userProfile'
+import { mergeModelTuningUpdate, readModelTuning, resolveModelTuning, type ModelTuningUpdate } from '@shared/prompts/modelTuning'
+import { OFFICIAL_MODEL_PROMPTS, renderModelPromptSection } from '@shared/prompts/officialModelPrompts'
+import { estimateUtf8Tokens } from '@shared/runtime/tokenEstimate'
 import type { AssetInventoryEntry, AssetInventoryResult, PromptModuleAsset, SkillAsset } from '@shared/assets/assetContracts'
 import { getBuiltinWritingSkillAssetEntries } from '@shared/assets/builtinWritingSkills'
 import { defaultSkillPresentationState, projectSkillPresentation, skillSlotsOf } from '@shared/assets/skillCatalog'
@@ -16,7 +19,7 @@ describe('PrototypeAgentPage — context preview, persona, prompt modules, and s
   const h = useAgentPageHarness()
 
   describe('agent context preview and scope inspection', () => {
-    it('previews the current configuration and counts runtime, persona, skills and tools without reading the active session ledger', async () => {
+    it('previews the selected main model without reading the active session ledger', async () => {
       const readLedger = vi.fn()
       Object.assign(window.workbench, { getRuntimeContextLedger: readLedger })
       const models: ModelOption[] = [
@@ -24,15 +27,185 @@ describe('PrototypeAgentPage — context preview, persona, prompt modules, and s
         { id: 'api:google:chat-model', modelId: 'chat-model', name: 'Chat model', provider: 'Google', providerId: 'google', backendType: 'native_agent', channelName: 'Google', channelType: 'api', available: true, contextWindow: 900_000 },
       ]
       useWorkbenchStore.setState({ modelCatalog: models, availableModels: models, selectedModel: 'api:google:chat-model', currentSessionId: 'active-chat', sessions: [{ id: 'active-chat', title: 'Unrelated conversation', createdAt: 1, updatedAt: 1, messageCount: 1 }] })
+      vi.mocked(window.workbench.getAgentContextPreview).mockImplementation(async ({ mainModelId }) => createContextPreview({
+        model: { id: mainModelId === 'api_google::chat-model' ? 'chat-model' : 'model-one', provider: 'google', backendType: 'native_agent' },
+      }))
       await h.render('context')
-      expect(window.workbench.getAgentContextPreview).toHaveBeenCalledWith(expect.objectContaining({ profileId: 'custom' }))
+      expect(window.workbench.getAgentContextPreview).toHaveBeenCalledWith({ profileId: 'custom', workspacePath: null, mainModelId: 'api_google::chat-model' })
       expect(readLedger).not.toHaveBeenCalled()
       expect(h.container.textContent).toContain('当前配置预览')
+      expect(h.container.textContent).toContain('1,234 tok / 900,000')
+      expect(h.container.textContent).toContain('0.1%')
+      await act(async () => { useWorkbenchStore.setState({ selectedModel: models[0]!.id }) })
+      expect(window.workbench.getAgentContextPreview).toHaveBeenLastCalledWith(expect.objectContaining({ mainModelId: 'api_google::model-one' }))
       expect(h.container.textContent).toContain('1,234 tok / 100,000')
-      expect(h.container.textContent).toContain('1.2%')
-      expect(h.container.textContent).not.toContain('900,000')
       expect(h.container.textContent).not.toContain('以请求账本为准')
       expect(h.container.textContent).not.toContain('按请求装配')
+    })
+
+    it('uses the root model for a side conversation, and clears the estimate when leaving the chat', async () => {
+      const common = { title: 'Chat', createdAt: 1, updatedAt: 1, messageCount: 1 }
+      const sessions = [
+        { ...common, id: 'root', model: 'api_google::gemini-helium' },
+        { ...common, id: 'child', parentSessionId: 'root', model: 'api_openai::gpt-6.3-astra' },
+      ]
+      useWorkbenchStore.setState({ sessions, currentSessionId: 'child', selectedModel: sessions[1]!.model })
+      const get = vi.mocked(window.workbench.getAgentContextPreview).mockImplementation(async ({ mainModelId }) => {
+        const id = mainModelId === 'api_google::gemini-helium' ? 'gemini-helium' : ''
+        const tuning = resolveModelTuning({}, { model: id })
+        const modelTuningTokens = estimateUtf8Tokens(tuning.content)
+        return createContextPreview({
+          model: { id, provider: id ? 'google' : null, backendType: 'native_agent' },
+          modelTuning: { ...tuning, mode: 'collab', enabled: true },
+          stats: { ...createContextPreview().stats, modelTuningTokens, totalTokens: 1234 + modelTuningTokens },
+        })
+      })
+      await h.render('context')
+      const row = () => h.container.querySelector('[aria-label="管理模型强化提示词"]')!.parentElement!
+      expect(get).toHaveBeenLastCalledWith(expect.objectContaining({ mainModelId: 'api_google::gemini-helium' }))
+      expect(row().textContent).toContain('gemini-helium')
+      await act(async () => { useWorkbenchStore.setState({ currentSessionId: null }) })
+      expect(get).toHaveBeenLastCalledWith(expect.objectContaining({ mainModelId: null }))
+      expect(row().textContent).toContain('0 tok')
+      expect(row().textContent).not.toMatch(/sonnet|gemini|未匹配|无附加/u)
+      expect(h.container.querySelector('[title^="模型强化提示词:"]')).toBeNull()
+      expect(h.container.textContent).toContain('1,234 tok')
+    })
+
+    it('introduces model prompts once and keeps help available on the management button', async () => {
+      await h.render('context')
+      const tip = () => document.querySelector('[data-onboarding-coachmark="model-tuning"]')
+      expect(tip()?.textContent).toContain('按主会话的模型匹配')
+      await h.click(tip()!.querySelector('button'))
+      expect(tip()).toBeNull()
+      await h.renderRaw(null)
+      await h.render('context')
+      expect(tip()).toBeNull()
+      const button = h.container.querySelector('[aria-label="管理模型强化提示词"]')!
+      expect(button.getAttribute('data-hbs-tooltip')).toContain('0 tok')
+      await h.click(button)
+      expect(document.querySelector('[role="dialog"][aria-label="模型强化提示词"]')).not.toBeNull()
+    })
+
+    it.each([
+      ['claude-sonnet-5-6', 'anthropic', 'claude-sonnet-5-6 · 官方提示词', 'When researching online'],
+      ['gemini-helium', 'google', 'gemini-helium · 官方提示词', 'When planning interdependent steps'],
+      ['grok-4.7', 'xai', 'grok-4.7 · 需要浏览器控制工具', ''],
+      ['qwen4-max', 'qwen', 'qwen4-max · 仅主会话', ''],
+    ])('counts enabled %s conditions in the overview and explains missing host capabilities', async (id, provider, summary, condition) => {
+      const model = { id, provider, backendType: 'native_agent' }
+      const tuning = resolveModelTuning({}, { model: id }, 'collab')
+      if (condition) expect(tuning.content).toContain(condition)
+      else expect(tuning.content).toBe('')
+      const modelTuningTokens = estimateUtf8Tokens(tuning.content)
+      vi.mocked(window.workbench.getAgentContextPreview).mockResolvedValue(createContextPreview({
+        model, modelTuning: { ...tuning, mode: 'collab', enabled: true },
+        stats: { ...createContextPreview().stats, modelTuningTokens, totalTokens: 1234 + modelTuningTokens },
+      }))
+      await h.render('context')
+      const row = h.container.querySelector('[aria-label="管理模型强化提示词"]')!.parentElement!
+      expect(row.textContent).toContain(summary)
+      expect(row.textContent).toContain(modelTuningTokens ? `~${modelTuningTokens} tok` : '0 tok')
+      expect(row.textContent).not.toContain('官方提示词未启用')
+      const segment = h.container.querySelector<HTMLElement>('[title^="模型强化提示词:"]')
+      if (condition) expect(segment?.title).toContain(`~${modelTuningTokens} tok`)
+      else expect(segment).toBeNull()
+    })
+
+    it('lists families and switches only one model while updating the overview and the token segment', async () => {
+      let settings = readModelTuning({})
+      const model = { id: 'grok-4.7', provider: 'xai', backendType: 'native_agent' }
+      const original = OFFICIAL_MODEL_PROMPTS.find(item => item.id === 'grok-web')!
+      const browserContext = { browserAvailable: true }
+      Object.assign(window.workbench, {
+        getModelTuning: async () => settings,
+        updateModelTuning: async (patch: ModelTuningUpdate) => {
+          settings = readModelTuning(mergeModelTuningUpdate(settings.document, patch))
+          return settings
+        },
+      })
+      vi.mocked(window.workbench.getAgentContextPreview).mockImplementation(async () => {
+        const tuning = resolveModelTuning(settings.document, { model: model.id }, 'collab', browserContext)
+        const modelTuningTokens = estimateUtf8Tokens(tuning.content)
+        return createContextPreview({
+          model, modelTuning: { ...tuning, mode: 'collab', enabled: true },
+          stats: { ...createContextPreview().stats, modelTuningTokens, totalTokens: 1234 + modelTuningTokens },
+        })
+      })
+      await h.render('context')
+      const row = h.container.querySelector('[aria-label="管理模型强化提示词"]')!.parentElement!
+      expect(row.textContent).toContain('grok-4.7 · 官方提示词')
+      await h.click(row.querySelector('button'))
+      const dialog = document.querySelector('[role="dialog"][aria-label="模型强化提示词"]')!
+      expect(dialog.textContent).not.toContain('宿主运行指令')
+      expect(dialog.textContent).not.toMatch(/当前模型|官方原文节选|表达与执行风格|模型与渠道匹配条件|高级规则/)
+      const button = (label: string) => [...dialog.querySelectorAll('button')].find(item => item.textContent?.includes(label))!
+      const modelSwitch = (label: string) => dialog.querySelector<HTMLButtonElement>(`[aria-label="启用 ${label} 的官方提示词"]`)!
+      expect(dialog.querySelector('nav [aria-pressed="true"]')?.getAttribute('aria-label')).toBe('GPT')
+      expect(dialog.querySelectorAll('.hbs-model-prompts-name')[0]?.textContent).toContain('Astra 6.3')
+      expect(dialog.querySelectorAll('.hbs-model-prompts-name')[1]?.textContent).toContain('Astra 6.2')
+      await h.click(button('Astra 6.2'))
+      expect(dialog.textContent).not.toContain('编辑型号规则')
+      const source = dialog.querySelector('pre')?.textContent
+      expect(source).toContain('neutral follow-up')
+      expect(dialog.textContent).toContain('编程')
+      expect(dialog.textContent).toContain('前端设计')
+      const astra = resolveModelTuning(settings.document, { model: 'gpt-6.2-astra' }).content
+      expect(button('Astra 6.2').parentElement!.textContent).toContain(`~${estimateUtf8Tokens(astra)} tok`)
+      expect([...dialog.querySelectorAll('pre')].map(pre => pre.textContent).join('\n\n')).toBe(astra)
+      await h.click(button('Astra 6.3'))
+      expect(dialog.querySelector('pre')?.textContent).not.toEqual(source)
+      expect(modelSwitch('Astra 6.3').getAttribute('aria-checked')).toBe('true')
+      await h.click(modelSwitch('Astra 6.3'))
+      expect(modelSwitch('Astra 6.2').getAttribute('aria-checked')).toBe('true')
+      expect(modelSwitch('Astra 6.3').getAttribute('aria-checked')).toBe('false')
+      expect(resolveModelTuning(settings.document, { model: 'gpt-6.2-astra' }).content).toContain(source)
+      expect(resolveModelTuning(settings.document, { model: 'gpt-6.3-astra' }).content).toBe('')
+      await h.click(button('Astra 6.2'))
+      const feedback = () => dialog.querySelector<HTMLButtonElement>('[aria-label="启用 Astra 6.2 的回应质疑与纠错"]')!
+      await h.click(feedback())
+      expect(feedback().getAttribute('aria-checked')).toBe('false')
+      expect(modelSwitch('Astra 6.2').getAttribute('aria-checked')).toBe('true')
+      expect(resolveModelTuning(settings.document, { model: 'gpt-6.2-astra' }).content).not.toContain(source)
+      await h.click(dialog.querySelector('[aria-label="更多操作"]'))
+      await h.click(button('恢复默认段落'))
+      expect(feedback().getAttribute('aria-checked')).toBe('true')
+      expect(resolveModelTuning(settings.document, { model: 'gpt-6.2-astra' }).content).toContain(source)
+      expect(resolveModelTuning(settings.document, { model: 'gpt-6.3-astra' }).content).toBe('')
+      await h.click(dialog.querySelector('nav [aria-label="Grok"]'))
+      const toggle = () => dialog.querySelector<HTMLButtonElement>('.hbs-model-prompts-row [role="switch"]')!
+      expect(toggle().getAttribute('aria-checked')).toBe('true')
+      await h.click(button('grok-4.7'))
+      expect(dialog.querySelector('a')?.href).toBe(original.url)
+      const grokPrompt = (id: string) => resolveModelTuning(settings.document, { model: id }, 'collab', browserContext).content
+      const body = original.sections.map(renderModelPromptSection).join('\n\n')
+      expect(dialog.querySelector('pre')?.textContent).toBe(renderModelPromptSection(original.sections[0]))
+      expect(button('grok-4.7').parentElement!.textContent).toContain(`~0–${estimateUtf8Tokens(body)} tok`)
+      expect(dialog.textContent).toContain('仅在浏览器控制工具可用时发送。')
+      expect(grokPrompt(model.id)).toBe(body)
+      expect(grokPrompt('grok-4.6')).toBe(body)
+      expect(grokPrompt('grok-4.7-fast')).toBe('')
+      expect(resolveModelTuning(settings.document, { model: model.id }).content).toBe('')
+      const segment = h.container.querySelector<HTMLElement>('[title^="模型强化提示词:"]')!
+      expect(segment.title).toContain(`~${estimateUtf8Tokens(body)} tok`)
+      expect(segment.style.background).not.toBe(h.container.querySelector<HTMLElement>('[title^="运行时指令:"]')!.style.background)
+      await h.click(toggle())
+      expect(toggle().getAttribute('aria-checked')).toBe('false')
+      expect(grokPrompt(model.id)).toBe('')
+      expect(grokPrompt('grok-4.6')).toBe(body)
+      expect(h.container.querySelector('[title^="模型强化提示词:"]')).toBeNull()
+      expect(row.textContent).toContain('grok-4.7 · 官方提示词未启用')
+      expect(row.textContent).toContain('0 tok')
+      await h.click(toggle())
+      expect(grokPrompt(model.id)).toBe(body)
+      expect(row.textContent).toContain('grok-4.7 · 官方提示词')
+      expect(h.container.querySelector<HTMLElement>('[title^="模型强化提示词:"]')?.title).toContain(`~${estimateUtf8Tokens(body)} tok`)
+      expect(resolveModelTuning(settings.document, { model: 'gpt-6.2-astra' }).content).toContain(source)
+    })
+
+    it.each([['runtime', '运行时指令'], ['model-tuning', '模型强化提示词']])('opens the %s deep link when the profile becomes ready', async (kind, title) => {
+      await h.render('context', `/agent?section=context&dialog=${kind}`)
+      expect(document.querySelector('[role="dialog"]')?.getAttribute('aria-label')).toBe(title)
     })
 
     it('shows MCP and plugin attribution without counting their deferred content a second time', async () => {
@@ -63,7 +236,7 @@ describe('PrototypeAgentPage — context preview, persona, prompt modules, and s
       const hiddenCatalogModel: ModelOption = { id: 'api:openai:gpt-legacy', modelId: 'gpt-legacy', name: 'Hidden Catalog Model', provider: 'OpenAI', providerId: 'openai', backendType: 'native_agent', channelName: 'OpenAI', channelType: 'api', available: true, contextWindow: 128_000 }
       useWorkbenchStore.setState({ modelCatalog: [allowlisted, hiddenCatalogModel], availableModels: [allowlisted] })
       vi.mocked(window.workbench.getAgentContextPreview).mockResolvedValue(createContextPreview({
-        stats: { runtimeTokens: 3_000, personaTokens: 2_000, skillTokens: 1_000, toolTokens: 4_000, totalTokens: 10_000, complete: false },
+        stats: { runtimeTokens: 3_000, modelTuningTokens: 0, personaTokens: 2_000, skillTokens: 1_000, toolTokens: 4_000, totalTokens: 10_000, complete: false },
         omissions: ['权限说明和本轮运行状态在请求时生成，未计入预览。'],
       }))
       await h.render('context')
@@ -136,13 +309,13 @@ describe('PrototypeAgentPage — context preview, persona, prompt modules, and s
               { id: 'project-memory', title: '项目记忆', tag: '已启用', status: 'ready', content: 'Prefer targeted checks.', estimatedTokens: 300 },
             ],
           },
-          stats: { runtimeTokens: 300, personaTokens: 400, skillTokens: 0, toolTokens: 534, workspaceTokens: 1_500, totalTokens: 2_734, complete: true },
+          stats: { runtimeTokens: 300, modelTuningTokens: 0, personaTokens: 400, skillTokens: 0, toolTokens: 534, workspaceTokens: 1_500, totalTokens: 2_734, complete: true },
         } : {}),
       )
       await h.render('context')
       await h.click(h.container.querySelector('[aria-label="切换配置作用域"]'))
       await h.click([...h.container.querySelectorAll('[role="option"]')].find((opt) => opt.textContent?.includes('鸿宝书项目')) ?? null)
-      expect(window.workbench.getAgentContextPreview).toHaveBeenLastCalledWith({ profileId: 'custom', workspacePath: 'F:/SampleProject' })
+      expect(window.workbench.getAgentContextPreview).toHaveBeenLastCalledWith({ profileId: 'custom', workspacePath: 'F:/SampleProject', mainModelId: null })
       expect(h.container.textContent).toContain('工作区上下文 · SampleProject')
       expect(h.container.textContent).toContain('工程约定（AGENTS.md）')
       expect(h.container.textContent).toContain('2,734 tok')
@@ -154,7 +327,7 @@ describe('PrototypeAgentPage — context preview, persona, prompt modules, and s
       await h.click(wsDialog.querySelector('[aria-label="关闭"]'))
       await h.click(h.container.querySelector('[aria-label="切换配置作用域"]'))
       await h.click([...h.container.querySelectorAll('[role="option"]')].find((opt) => opt.textContent?.includes('SampleProject-Plugins')) ?? null)
-      expect(window.workbench.getAgentContextPreview).toHaveBeenLastCalledWith({ profileId: 'custom', workspacePath: 'F:/SampleProject-Plugins' })
+      expect(window.workbench.getAgentContextPreview).toHaveBeenLastCalledWith({ profileId: 'custom', workspacePath: 'F:/SampleProject-Plugins', mainModelId: null })
       expect(h.container.textContent).toContain('工作区上下文 · SampleProject-Plugins')
     })
 
@@ -165,7 +338,7 @@ describe('PrototypeAgentPage — context preview, persona, prompt modules, and s
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: clipboard } })
       vi.mocked(window.workbench.getAgentContextPreview).mockResolvedValue(createContextPreview({
         skills: { content, estimatedTokens: 100, skillCount: 1 },
-        stats: { runtimeTokens: 300, personaTokens: 400, skillTokens: 100, toolTokens: 534, totalTokens: 1334, complete: true },
+        stats: { runtimeTokens: 300, modelTuningTokens: 0, personaTokens: 400, skillTokens: 100, toolTokens: 534, totalTokens: 1334, complete: true },
       }))
       await h.render('context')
       expect(h.container.textContent).toContain('1,334 tok')
@@ -194,7 +367,7 @@ describe('PrototypeAgentPage — context preview, persona, prompt modules, and s
       const initialCalls = vi.mocked(window.workbench.getAgentContextPreview).mock.calls.length
       vi.mocked(window.workbench.getAgentContextPreview).mockResolvedValue(createContextPreview({
         skills: { content: 'Newly mounted skill metadata', estimatedTokens: 90, skillCount: 2 },
-        stats: { runtimeTokens: 300, personaTokens: 400, skillTokens: 90, toolTokens: 534, totalTokens: 1324, complete: true },
+        stats: { runtimeTokens: 300, modelTuningTokens: 0, personaTokens: 400, skillTokens: 90, toolTokens: 534, totalTokens: 1324, complete: true },
       }))
       await act(async () => { for (const listener of listeners) listener() })
       expect(vi.mocked(window.workbench.getAgentContextPreview).mock.calls.length).toBeGreaterThan(initialCalls)
@@ -240,7 +413,7 @@ describe('PrototypeAgentPage — context preview, persona, prompt modules, and s
       const callsBeforeUpdate = vi.mocked(window.workbench.getAgentContextPreview).mock.calls.length
       vi.mocked(window.workbench.getAgentContextPreview).mockResolvedValue(createContextPreview({
         tools: [{ name: 'mcp_docs_lookup', content: '{"name":"mcp_docs_lookup","description":"Connected MCP original"}', estimatedTokens: 1000 }],
-        stats: { runtimeTokens: 300, personaTokens: 400, skillTokens: 0, toolTokens: 1000, totalTokens: 1700, complete: true },
+        stats: { runtimeTokens: 300, modelTuningTokens: 0, personaTokens: 400, skillTokens: 0, toolTokens: 1000, totalTokens: 1700, complete: true },
       }))
       await act(async () => notifyMcp())
       expect(vi.mocked(window.workbench.getAgentContextPreview).mock.calls.length).toBeGreaterThan(callsBeforeUpdate)
@@ -256,7 +429,7 @@ describe('PrototypeAgentPage — context preview, persona, prompt modules, and s
 
     it('labels incomplete configuration estimates and exposes omitted runtime content on demand', async () => {
       vi.mocked(window.workbench.getAgentContextPreview).mockResolvedValue(createContextPreview({
-        stats: { runtimeTokens: 300, personaTokens: 400, skillTokens: 0, toolTokens: 534, totalTokens: 1234, complete: false },
+        stats: { runtimeTokens: 300, modelTuningTokens: 0, personaTokens: 400, skillTokens: 0, toolTokens: 534, totalTokens: 1234, complete: false },
         omissions: ['权限说明在创建回合时装配'],
       }))
       useWorkbenchStore.setState({ modelCatalog: [{ id: 'api:google:model-one', modelId: 'model-one', name: 'Configured model', provider: 'Google', providerId: 'google', backendType: 'native_agent', channelName: 'Google', channelType: 'api', available: true, contextWindow: 100_000 }] })
@@ -275,7 +448,7 @@ describe('PrototypeAgentPage — context preview, persona, prompt modules, and s
       const oldPreview = new Promise<AgentContextPreview>((resolve) => { resolveOld = resolve })
       const refreshed = createContextPreview({
         instructions: [{ id: 'new', title: '工具调用指引', content: 'Fresh runtime original', estimatedTokens: 500 }],
-        stats: { runtimeTokens: 500, personaTokens: 400, skillTokens: 0, toolTokens: 534, totalTokens: 1434, complete: true },
+        stats: { runtimeTokens: 500, modelTuningTokens: 0, personaTokens: 400, skillTokens: 0, toolTokens: 534, totalTokens: 1434, complete: true },
       })
       vi.mocked(window.workbench.getAgentContextPreview).mockReturnValueOnce(oldPreview).mockResolvedValue(refreshed)
       await h.render('context')
@@ -311,7 +484,7 @@ describe('PrototypeAgentPage — context preview, persona, prompt modules, and s
             permissionMode: 'approve_for_me',
             reviewerModelLabel: '跟随会话模型',
             systemPrompt: '审查 HBS 准备执行的具体动作。',
-            hostOverlayPrompt: '宿主授权叠加规则正文。',
+            hostOverlayPrompt: '审查 HBS 准备执行的具体动作。\n\n宿主授权叠加规则正文。',
             estimatedPromptTokens: 1120,
             tools: [
               { name: 'read_review_evidence', description: 'Read evidence', content: '{"name":"read_review_evidence"}', estimatedTokens: 120 },
@@ -326,11 +499,14 @@ describe('PrototypeAgentPage — context preview, persona, prompt modules, and s
       expect(h.container.textContent).toContain('当前使用 本机 B · compact')
       expect(h.container.textContent).toContain('自动审批（批准代理）')
       expect(h.container.textContent).toContain('帮我批准')
+      expect(h.container.textContent).toContain('不占主会话上下文')
 
       const inspectBtn = [...h.container.querySelectorAll<HTMLButtonElement>('button')].find((btn) => btn.textContent?.includes('查看提示词与工具')) ?? null
       await h.click(inspectBtn)
       expect(document.body.textContent).toContain('审查系统政策提示词')
       expect(document.body.textContent).toContain('审查 HBS 准备执行的具体动作。')
+      expect(document.body.textContent).toContain('宿主授权叠加规则正文。')
+      expect(document.body.textContent).not.toContain('宿主环境授权边界')
       expect(document.body.textContent).toContain('只读工具 · read_review_evidence')
     })
   })

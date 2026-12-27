@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 import { formatHongbaoshuShellAddress as formatHongbaoshuAddress } from '@shared/links/codec'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
-import { useEffect, useRef, useState, type SyntheticEvent } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type SyntheticEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useHbsSessionActions } from '@hongbaoshu/frontend-api/experimental'
 import { useWorkbenchStore, type Workspace } from '@/store'
 import type { SessionInfo } from '@shared/chat/workbenchMessageProtocol'
+import type { ImageTransferPermission } from '@shared/permissions/toolApprovals'
 import type { ProviderResponseRecordingState } from '@shared/providers/providerResponseRecording'
 import { isSessionArchived } from '@/features/sessions/sessionArchive'
 import { formatForkSessionTitle } from '@/features/sessions/forkSessionTitle'
 import { useI18n } from '@/i18n/I18nProvider'
 import { useNativeSurfaceOverlay } from '@/features/workbench/nativeSurfaceVisibility'
-import { Archive, ArchiveRestore, Copy, Download, FileText, Folder, GitBranch, GitFork, Link, Monitor, MoreHorizontal, Pencil, Pin, PinOff, Settings2, Trash2, type LucideIcon } from 'lucide-react'
+import { Archive, ArchiveRestore, Copy, Download, FileText, Folder, GitBranch, GitFork, Link, Monitor, MoreHorizontal, Pencil, Pin, PinOff, Settings2, ShieldCheck, Trash2, type LucideIcon } from 'lucide-react'
 import { SidebarItemMenu, type SidebarMenuEntry } from './SidebarItemMenu'
 import { ScopedPredictionSettings } from '../settings/ScopedPredictionSettings'
 import { useSidebarManagement } from './useSidebarManagement'
@@ -30,6 +31,7 @@ import { resolveSessionChatRoute } from '@/features/extensions/extensionAssistan
 import { useInstalledExtensions } from '@/features/extensions/ExtensionRegistry'
 import { useThemeOptional } from '@/theme/ThemeProvider'
 
+const ImageTransferPermissions = lazy(() => import('@/features/chat/composer/ImageTransferPermissions'))
 const EMPTY_MENU_SESSIONS: SessionInfo[] = []
 const EMPTY_MENU_WORKSPACES: Workspace[] = []
 type Menu = { sessionId?: string; workspace?: Workspace | null; collectionId?: string; x: number; y: number; trigger?: HTMLElement; archived?: boolean }
@@ -44,6 +46,8 @@ export function usePrototypeSessionMenu() {
   const safeMode = useThemeOptional()?.customizationSafeMode
   const [menu, setMenu] = useState<Menu | null>(null)
   const [profileTarget, setProfileTarget] = useState<SessionInfo>()
+  const [mediaGrants, setMediaGrants] = useState<{ menu: Menu; grants: ImageTransferPermission[] }>()
+  const [mediaTarget, setMediaTarget] = useState<{ sessionId: string; title: string; grants: ImageTransferPermission[] }>()
   const [hovered, setHovered] = useState<{ session?: SessionInfo; collectionId?: string; x: number; y?: number; bottom?: number } | null>(null)
   const [rename, setRename] = useState<{ sessionId: string; value: string } | null>(null)
   const renameRef = useRef<{ sessionId: string; value: string } | null>(null)
@@ -122,6 +126,18 @@ export function usePrototypeSessionMenu() {
     }
     return () => { current = false }
   }, [menu?.sessionId])
+  // Only query the menu's target. A delayed response must never follow the user to a different chat.
+  useEffect(() => {
+    let current = true
+    setMediaGrants(undefined)
+    if (menu && session?.id && window.workbench?.imageTransferPermissions) {
+      void window.workbench.imageTransferPermissions({ action: 'list', sessionId: session.id }).then(
+        grants => { if (current && grants.length) setMediaGrants({ menu, grants }) },
+        () => { if (current) ui.notify(t('image.transfer.failed'), 'error') },
+      )
+    }
+    return () => { current = false }
+  }, [menu, session?.id])
   useEffect(() => {
     const context = (event: MouseEvent) => {
       if (event.defaultPrevented || !(event.target instanceof Element)) return
@@ -267,6 +283,8 @@ export function usePrototypeSessionMenu() {
     forkMenu(session),
     ...(!isSessionArchived(session) && (!session.sessionKind || session.sessionKind === 'conversation') && typeof window.workbench?.reviewPredictionLearning === 'function'
       ? [item('预测与压缩', () => setProfileTarget(session), Settings2)] : []),
+    ...(mediaGrants && mediaGrants.menu === menu
+      ? [item(t('image.transfer.manage'), () => setMediaTarget({ sessionId: session.id, title: session.title, grants: mediaGrants.grants }), ShieldCheck)] : []),
     submenu('复制', [item('复制为 Markdown', () => exportMarkdown(session.id), FileText), item('复制链接', () => navigator.clipboard.writeText(formatHongbaoshuAddress({ kind: 'session', sessionId: session.id })), Link), item('复制会话 ID', () => navigator.clipboard.writeText(session.id), Copy), ...(session.workspacePath ? [item('复制工作目录', () => navigator.clipboard.writeText(session.workspacePath!), Folder)] : [])], Copy),
     item('导出为 Markdown 文件', () => exportMarkdown(session.id, true), Download),
     ...(recording?.sessionId === session.id && (recording.supported || recording.enabled) ? [submenu('原始响应记录', [
@@ -338,6 +356,9 @@ export function usePrototypeSessionMenu() {
   const hoveredCollection = collections.entries.find((entry) => entry.id === hovered?.collectionId)
   const collectionSessions = hoveredCollection ? sessions.filter(entry => belongsToProject(entry, hoveredCollection.id)).length : 0
   const overlay = createPortal(<>
+    {mediaTarget && <Suspense fallback={null}>
+      <ImageTransferPermissions key={mediaTarget.sessionId} {...mediaTarget} close={() => setMediaTarget(undefined)} />
+    </Suspense>}
     {profileTarget && <ScopedPredictionSettings kind="session" name={profileTarget.title} sessionId={profileTarget.id}
       workspacePath={profileTarget.workspacePath} onClose={() => setProfileTarget(undefined)} />}
     {menu && <SidebarItemMenu key={`${menu.sessionId ?? menu.collectionId ?? menu.workspace?.id}:${menu.x}:${menu.y}`} items={items} x={menu.x} y={menu.y} label={uiText(session ? '会话操作' : '工作区操作')} onClose={() => close(true)} onRootClose={() => close(true)} />}

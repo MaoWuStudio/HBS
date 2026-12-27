@@ -3,12 +3,17 @@ import { describe, expect, it } from 'vitest'
 
 import type { AssetInventoryResult } from '../assets/assetContracts'
 import { defaultPromptModuleAssets } from '../prompts/defaultPromptModules'
+import { OFFICIAL_MODEL_PROMPTS, renderModelPromptSection } from '../prompts/officialModelPrompts'
+import { GPT_MODEL_PROMPTS } from '../prompts/gptModelPrompts'
 import {
   exportModelTuningJson,
   mergeModelTuningUpdate,
+  officialPromptForModel,
+  prepareModelTuning,
   preserveModelTuningFields,
   readModelTuning,
   resolveModelTuning,
+  summaryLanguageGuidance,
   validateModelTuningImport,
 } from '../prompts/modelTuning'
 import { hashText, stableJson } from '../prompts/prompt-envelope/hash'
@@ -401,6 +406,281 @@ describe('user profile prompt layer', () => {
 describe('model tuning configuration', () => {
   const route = { backendType: 'native_agent', apiProvider: 'office', model: 'vendor/gpt-5' }
 
+  it('uses all curated models by default without overriding saved family, model or section choices', () => {
+    const available = { mainSession: true, browserAvailable: true }
+    for (const item of OFFICIAL_MODEL_PROMPTS) {
+      const sections = 'sections' in item ? item.sections : [item]
+      const expected = sections.map(renderModelPromptSection).join('\n\n')
+      for (const section of sections) expect(expected).toContain(section.content)
+      for (const model of item.matchers) {
+        expect(prepareModelTuning(readModelTuning({ rules: [] }), { model }).officialEnabled).toBe(true)
+        expect(prepareModelTuning(readModelTuning({ enabledOfficialPromptIds: [] }), { model }).officialEnabled).toBe(false)
+        expect(resolveModelTuning(undefined, { model }, 'collab', available)).toMatchObject({ officialPromptId: item.id, content: expected })
+        for (const mode of ['bare', 'autonomous'] as const) {
+          expect(resolveModelTuning(undefined, { model }, mode, available).content).toBe('')
+        }
+      }
+    }
+    const settings = { officialPromptPreferences: { families: { gpt: false }, models: {
+      'gpt-6.2-astra': { enabled: true, disabledSectionIds: ['feedback'] }, 'claude-opus-5-6': { enabled: false },
+    } } }
+    expect(resolveModelTuning(settings, { model: 'gpt-6.3-astra' }).content).toBe('')
+    const optedIn = resolveModelTuning(settings, { model: 'gpt-6.2-astra' }).content
+    expect(optedIn).toContain('check each deliverable')
+    expect(optedIn).not.toContain('neutral follow-up')
+    expect(resolveModelTuning(settings, { model: 'claude-opus-5-6' }).content).toBe('')
+    expect(resolveModelTuning(settings, { model: 'glm-5.4' }).content).toContain('comment density')
+    expect(resolveModelTuning({}, { model: 'gpt-not-listed' }).content).toBe('')
+  })
+
+  it.each([
+    ['openai', 'gpt-6.3-astra', 'gpt'],
+    ['google-vertex', 'publishers/anthropic/models/claude-opus-5-6@default', 'claude'],
+    ['anthropic', 'claude-opus-5-6', 'claude'],
+  ])('only appends the selected original for %s/%s in collaborative sessions', (apiProvider, model, id) => {
+    const selection = { apiProvider, model }
+    const original = officialPromptForModel(model)!
+    const content = ('sections' in original ? original.sections : [original]).map(renderModelPromptSection).join('\n\n')
+    const before = resolveModelTuning({ enabledOfficialPromptIds: [] }, selection)
+    expect(before.officialPromptId).toBeUndefined()
+    const settings = { enabledOfficialPromptIds: OFFICIAL_MODEL_PROMPTS.map(item => item.id) }
+    expect(resolveModelTuning(settings, selection)).toMatchObject({ officialPromptId: id, content })
+    for (const mode of ['bare', 'autonomous'] as const) {
+      expect(resolveModelTuning(settings, selection, mode)).toEqual(resolveModelTuning({}, selection, mode))
+    }
+  })
+
+  it('includes Claude task conditions for exact models without requiring task tags', () => {
+    const settings = { enabledOfficialPromptIds: ['claude'] }
+    const routeFor = (model: string) => ({ apiProvider: 'relay', model })
+    const read = (model: string) => resolveModelTuning(settings, routeFor(model))
+    const opus = 'claude-opus-5-6'
+    const sonnet = 'claude-sonnet-5-6'
+    const haiku = 'claude-haiku-5-5'
+    expect(read(opus).content).toContain('work the calculation out')
+    expect(read(sonnet).content).toContain('each part of the question')
+    expect(read(haiku).content).toContain('syntax-only check')
+    expect(read('api_relay::vendor/claude-sonnet-5-6:free').content).toBe(read(sonnet).content)
+    expect(read('publishers/anthropic/models/claude-haiku-5-5@default').content).toBe(read(haiku).content)
+    for (const model of [opus, sonnet, haiku]) {
+      const route = routeFor(model)
+      const { content, officialPromptId, unmatchedOfficialScope } = read(model)
+      expect(officialPromptId).toBe('claude')
+      expect(unmatchedOfficialScope).toBeUndefined()
+      expect(content).not.toMatch(/Claude|Anthropic|CSS|Color & Theme|install|同事|权限|https:/iu)
+      expect(resolveModelTuning({}, route, 'collab').content).toBe(content)
+      const excerpt = officialPromptForModel(model)
+      if (excerpt?.id !== 'claude') throw new Error(`Expected a Claude excerpt for ${model}`)
+      for (const supplied of [excerpt.content, content]) {
+        const duplicate = resolveModelTuning(settings, route, 'collab', { persona: 'Existing persona\r\n' + supplied })
+        expect(duplicate.content).toBe('')
+        expect(duplicate.officialPromptId).toBeUndefined()
+        expect(duplicate.unmatchedOfficialScope).toBeUndefined()
+      }
+    }
+    for (const model of ['claude-opus-5-5', 'claude-sonnet-5', 'claude-fable-5-2', 'claude-sonnet-5-6-test', 'sonnet', 'haiku', 'opus']) {
+      expect(read(model)).toMatchObject({ family: 'claude', builtinFamilyEnabled: false, content: '' })
+    }
+  })
+
+  it('retains explicit Claude settings without reinstating the family style or duplicating custom text', () => {
+    const model = 'claude-sonnet-5-6'
+    const family = { id: 'family:claude', modelMatchers: ['claude*'], builtinFamilyEnabled: true,
+      officialPrompt: 'enabled', samplingParameters: { temperature: 0.2 }, future: 'keep' }
+    const saved = { rules: [family] }
+    const read = (settings: unknown) => resolveModelTuning(settings, { model })
+    const original = read(saved).content
+    expect(original).toContain('re-checking facts')
+    expect(summaryLanguageGuidance(saved, { model })).toBe('')
+    const off = mergeModelTuningUpdate(saved, { rules: [{ id: 'sonnet', modelMatchers: [model], officialPrompt: 'disabled' }] })
+    expect(read(off)).toMatchObject({ family: 'claude', content: '', samplingParameters: { temperature: 0.2 } })
+    expect(resolveModelTuning(off, { model: 'claude-opus-5-6' }).content).toContain('calculation')
+    const customInstructions = original + '\nMy research preferences.'
+    const on = mergeModelTuningUpdate(off, { rules: [{ id: 'sonnet', officialPrompt: 'enabled', customInstructions }] })
+    expect(read(on).content).toBe(customInstructions)
+    expect(validateModelTuningImport(exportModelTuningJson(on))).toMatchObject({ ok: true, settings: { document: { rules: [
+      family, { id: 'sonnet', officialPrompt: 'enabled', customInstructions },
+    ] } } })
+  })
+
+  it('keeps GPT guidance specific to the requested model without enforcing a product, writing format or workflow', () => {
+    const settings = { enabledOfficialPromptIds: ['gpt'] }
+    const chapter = (model: string) => resolveModelTuning(settings, { model }).content
+    const newer = chapter('gpt-6.3-astra')
+    const previous = chapter('gpt-6.2-astra')
+    expect(newer).toContain('evaluate the feedback on its merits')
+    expect(newer).toContain('reconsider your assumptions')
+    expect(previous).toContain('check each deliverable')
+    expect(newer).not.toBe(previous)
+    expect(chapter('relay/gpt-6.2-astra:free')).toEqual(previous)
+    expect(chapter('gpt-5.5')).toContain('after a resume')
+    expect(chapter('gpt-other')).toEqual(resolveModelTuning({}, { model: 'gpt-other' }).content)
+    expect(chapter('gpt-6.3-astra-unknown')).toBe('')
+    for (const item of GPT_MODEL_PROMPTS) {
+      const ids = item.sections.map(part => part.id)
+      expect(new Set(ids).size).toBe(ids.length)
+      const content = chapter(item.matchers[0]!)
+      expect(content).toBe(item.sections.map(renderModelPromptSection).join('\n\n'))
+      expect(content).not.toMatch(
+        /Codex|OpenAI|functions\.|exec_command|apply_patch|commentary|semicolon|use colons|contrastive framing|do not (?:add|write|run) tests|skip new tests|permission|tool calls|\{\{/iu,
+      )
+    }
+  })
+
+  it('keeps GPT coding and design guidance in the prompt and honors per-model exclusions after import', () => {
+    const model = 'gpt-6.2-astra'
+    const saved = { enabledOfficialPromptIds: ['gpt'], rules: [
+      { id: 'astra', modelMatchers: [model], disabledGptSectionIds: ['feedback', 'interface', 'future'] },
+    ] }
+    const imported = validateModelTuningImport(exportModelTuningJson(saved))
+    if (!imported.ok) throw new Error(imported.error)
+    expect(imported.settings.rules).toMatchObject(saved.rules)
+    const combined = resolveModelTuning(imported.settings.document, { model })
+    expect(combined.content).toContain('normal entry points')
+    expect(combined.content).not.toMatch(/neutral follow-up|decorative numbering/u)
+    const sibling = resolveModelTuning(imported.settings.document, { model: 'gpt-6.2-sol' })
+    expect(sibling.content).toContain('decorative numbering')
+    expect(sibling.content).toContain('neutral follow-up')
+    expect(sibling.content).toContain('normal entry points')
+  })
+
+  it('deduplicates verbatim official guidance against persona and explicit text without rewriting either', () => {
+    const [part, comparison] = GPT_MODEL_PROMPTS[0]!.sections
+    const customInstructions = comparison!.content + '\nKeep my preference.'
+    const result = resolveModelTuning({ rules: [{ id: 'custom', modelMatchers: ['gpt*'], officialPrompt: 'enabled', customInstructions }] },
+      { model: 'gpt-6.3-astra' }, 'collab', { persona: '### My persona\n' + part!.content.replaceAll('\n', '\r\n') })
+    expect(result.content).not.toContain(part!.content)
+    expect(result.content.split(comparison!.content)).toHaveLength(2)
+    expect(result.content.endsWith(customInstructions)).toBe(true)
+    expect(result.content).toContain('reconsider your assumptions')
+  })
+
+  it('preserves explicit GPT options without adding the legacy collaboration defaults to chat or summaries', () => {
+    const old = { rules: [{ id: 'family:gpt', modelMatchers: ['gpt*'], builtinFamilyEnabled: true,
+      customInstructions: 'Keep my preference.', samplingParameters: { temperature: 0.4 }, future: 2 }] }
+    expect(resolveModelTuning(old, route)).toMatchObject({
+      family: 'gpt', builtinFamilyEnabled: false, content: 'Keep my preference.', samplingParameters: { temperature: 0.4 },
+    })
+    expect(summaryLanguageGuidance(old, route)).toBe('')
+    const changed = mergeModelTuningUpdate(old, { rules: [{ id: 'family:gpt', traits: { natural_human_tone: true } }] })
+    expect(summaryLanguageGuidance(changed, route)).toBe('像熟悉任务的同事一样，用自然、平实的语言交流。')
+    expect(changed.rules).toMatchObject(old.rules)
+  })
+
+  it.each([
+    ['deepseek', 'deepseek*', 'deepseek-v4-pro'],
+    ['gemini', 'gemini*', 'gemini-4-neon'],
+  ])('never reactivates the retired %s defaults on import, even with the original switches on', (family, matcher, model) => {
+    const rule = { id: 'family:' + family, modelMatchers: [matcher], enabled: true, builtinFamilyEnabled: true, officialPrompt: 'enabled' }
+    const file = exportModelTuningJson({ enabledOfficialPromptIds: [family], rules: [rule] })
+    const imported = validateModelTuningImport(file)
+    if (!imported.ok) throw new Error(imported.error)
+    const original = imported.settings.document
+    for (const route of [{ model }, { model: 'gateway/' + model + ':free' }]) {
+      expect(resolveModelTuning(original, route))
+        .toMatchObject({ content: '', builtinFamilyEnabled: false })
+      expect(summaryLanguageGuidance(original, route)).toBe('')
+      const explicit = mergeModelTuningUpdate(original, { rules: [{ id: rule.id, customInstructions: 'Only my instructions.' }] })
+      expect(resolveModelTuning(explicit, route).content).toBe('Only my instructions.')
+      expect(summaryLanguageGuidance(explicit, route)).toBe('')
+    }
+  })
+
+  it('requires a fresh selection for replacement prompts, including exact rules, wildcard choices and imports', () => {
+    const old = {
+      enabledOfficialPromptIds: ['deepseek', 'gemini', 'qwen4-max', 'grok', 'glm', 'kimi', 'minimax', 'mimo', 'doubao', 'future'],
+      rules: [
+        { id: 'all', modelMatchers: ['*'], officialPrompt: 'enabled' },
+        { id: 'grok', modelMatchers: ['grok-4.7'], officialPrompt: 'enabled', future: 42 },
+        { id: 'family:deepseek', modelMatchers: ['deepseek*'], builtinFamilyEnabled: true,
+          customInstructions: 'Keep my text', samplingParameters: { topP: 0.6 } },
+      ],
+    }
+    const context = { mainSession: true, browserAvailable: true }
+    const active = (model: string, settings: unknown = old) => resolveModelTuning(settings, { model }, 'collab', context)
+    for (const model of ['grok-4.7', 'glm-5.4', 'gemini-4-neon', 'qwen4-max', 'kimi-k3', 'mimo-v2.6-flash', 'MiniMax-M4', 'doubao-seed-2-1-pro-260915', 'hy4', 'muse-spark-1.3']) {
+      expect(active(model).content).toBe('')
+    }
+    expect(active('deepseek-v4-pro')).toMatchObject({ content: 'Keep my text', samplingParameters: { topP: 0.6 }, builtinFamilyEnabled: false })
+    expect(summaryLanguageGuidance(old, { model: 'deepseek-v4-pro' })).toBe('')
+    expect(active('gpt-6.3-astra').content).toContain('evaluate the feedback')
+    const saved = mergeModelTuningUpdate(old, { rules: [{ id: 'grok', officialPrompt: 'enabled-v2', disabledOfficialSectionIds: ['viewports', 'future'] }] })
+    expect(validateModelTuningImport(exportModelTuningJson(saved))).toMatchObject({ ok: true, settings: { document: saved } })
+    expect(saved.rules).toMatchObject([old.rules[0], { future: 42 }, old.rules[2]])
+    expect(active('grok-4.7', saved).content).toContain('Exercise the feature')
+    expect(active('grok-4.7', saved).content).not.toContain('mobile viewports')
+    expect(active('grok-4.7', mergeModelTuningUpdate(saved, old)).content).toBe('')
+    expect(() => mergeModelTuningUpdate(saved, { enabledOfficialPromptIds: [1] })).toThrow()
+  })
+
+  it('gates Grok verification on browser availability and respects narrower exclusions across gateways', () => {
+    const context = { browserAvailable: true }
+    const selection = { apiProvider: 'relay', model: 'x-ai/grok-4.7:free' }
+    const rule = { id: 'exact', modelMatchers: ['grok-4.7'], officialPrompt: 'enabled-v2', customInstructions: 'Model only.' }
+    const settings = { enabledOfficialPromptIds: [], rules: [rule] }
+    const read = (options: unknown, ctx = context) => resolveModelTuning(options, selection, 'collab', ctx)
+    expect(read(settings).content).toContain('mobile viewports')
+    expect(read(settings, { browserAvailable: false })).toMatchObject({ content: 'Model only.', unmatchedOfficialScope: 'browser-frontend' })
+    expect(resolveModelTuning(settings, { model: 'grok-4.7-fast' }, 'collab', context).content).toBe('')
+    expect(resolveModelTuning(settings, { model: 'grok-4.6' }, 'collab', context).content).toBe('')
+    const optOut = { enabledOfficialPromptIds: ['grok-web'], rules: [
+      { ...rule, officialPrompt: 'disabled' }, { id: 'all', modelMatchers: ['grok-*'], officialPrompt: 'enabled-v2' },
+      { id: 'gateway', modelMatchers: ['relay::x-ai/grok-4.7:free'], officialPrompt: 'inherit' },
+    ] }
+    expect(read(optOut).content).toBe('Model only.')
+    expect(resolveModelTuning(optOut, { model: 'grok-4.6' }, 'collab', context).content).toContain('mobile viewports')
+    expect(read({ ...settings, rules: [{ ...rule, enabled: false }] }).content).toBe('')
+    expect(read({ rules: [{ ...rule, enabled: false }] }).content).toBe(read({}).content)
+    const original = read(settings).content.split('\n\n')[0]!
+    expect(resolveModelTuning(settings, selection, 'collab', { ...context, persona: original }).content).not.toContain(original)
+    for (const mode of ['bare', 'autonomous'] as const) expect(resolveModelTuning(optOut, { model: 'grok-4.6' }, mode, context).content).toBe('')
+  })
+
+  it('sends both Gemini conditions without tags and respects independent section switches', () => {
+    for (const model of ['gemini-helium', 'gemini-4-neon', 'publishers/google/models/gemini-4-carbon@default']) {
+      const prompt = resolveModelTuning(undefined, { model })
+      expect(prompt.content).toMatch(/When planning interdependent steps[\s\S]*subsequent necessary action/u)
+      expect(prompt.content).toMatch(/When troubleshooting[\s\S]*initial hypotheses/u)
+      expect(prompt.unmatchedOfficialScope).toBeUndefined()
+    }
+    expect(resolveModelTuning(undefined, { model: 'gemini-4-neon-preview' }).content).toBe('')
+    const model = 'gemini-4-neon'
+    const selected = (...disabledSectionIds: string[]) => resolveModelTuning({
+      officialPromptPreferences: { families: {}, models: { [model]: { disabledSectionIds } } },
+    }, { model })
+    const planning = selected('hypotheses').content
+    const troubleshooting = selected('dependencies').content
+    expect(planning).toContain('When planning interdependent steps')
+    expect(planning).not.toMatch(/troubleshooting|initial hypotheses/u)
+    expect(troubleshooting).toContain('When troubleshooting')
+    expect(troubleshooting).not.toMatch(/interdependent steps|subsequent necessary action/u)
+    expect(selected().content).toBe([planning, troubleshooting].join('\n\n'))
+    const none = selected('hypotheses', 'dependencies')
+    expect(none.content).toBe('')
+    expect(none.unmatchedOfficialScope).toBeUndefined()
+  })
+
+  it('keeps GLM coding and review conditions without a browser but withholds reference comparison', () => {
+    const read = (model: string, browserAvailable = false) => resolveModelTuning(undefined, { model }, 'collab', { browserAvailable })
+    expect(read('glm-5.4').content).toContain('建议补充的测试')
+    expect(read('glm-5.3').content).not.toContain('建议补充的测试')
+    expect(read('glm-5.3').content).toContain('comment density')
+    const ordinary = read('glm-5.3-flash')
+    expect(ordinary.content).toContain('comment density')
+    expect(ordinary.content).not.toContain('参考图')
+    expect(ordinary.unmatchedOfficialScope).toBeUndefined()
+    expect(read('glm-5.3-flash', true).content).toContain('参考图')
+    expect(read('glm-5.3-flashx', true).content).toBe('')
+  })
+
+  it('restricts Qwen style instructions to the exact model in main sessions', () => {
+    expect(resolveModelTuning(undefined, { model: 'qwen4-max' })).toMatchObject({ content: '', unmatchedOfficialScope: 'main' })
+    const main = (model: string) => resolveModelTuning(undefined, { model }, 'collab', { mainSession: true }).content
+    expect(main('qwen4-max')).toContain('requested genre')
+    expect(main('qwen4-max-preview')).toBe('')
+    expect(main('qwen4-plus')).toBe('')
+  })
+
   it('applies backend, provider, family, exact model and channel-model rules in specificity order', () => {
     const rules = [
       { id: 'exact', modelMatchers: ['office::vendor/gpt-5'], customInstructions: 'Exact', traits: { natural_human_tone: false }, samplingParameters: { topP: 0.8 } },
@@ -426,7 +706,7 @@ describe('model tuning configuration', () => {
   })
 
   it.each([
-    ['deepseek-v4', 'deepseek'],
+    ['deepseek-v4', null],
     ['claude-opus', 'claude'],
     ['o1', 'gpt'],
     ['o3-mini', 'gpt'],
@@ -434,8 +714,9 @@ describe('model tuning configuration', () => {
     ['gemini-pro', 'gemini'],
     ['opencode/gpt-5.4:free', 'gpt'],
     ['publishers/anthropic/models/claude-opus-5-5@default', 'claude'],
-  ])('enables the built-in for %s independently of a persona', (model, family) => {
-    expect(resolveModelTuning(undefined, { model })).toMatchObject({ family, builtinFamilyEnabled: true, content: expect.any(String) })
+  ])('identifies %s without appending collaboration defaults', (model, family) => {
+    const result = resolveModelTuning(undefined, { model })
+    expect(result).toMatchObject({ family, builtinFamilyEnabled: false, content: '' })
   })
 
   it('matches exact model rules after stripping relay prefixes and routing/version suffixes', () => {

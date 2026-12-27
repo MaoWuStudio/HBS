@@ -617,8 +617,15 @@ describe('current configuration context preview', () => {
     const configuration = previewFixture()
     configuration.profile.apiProvider = provider
     configuration.profile.model = model
+    const tuning = resolveModelTuning({ rules: [{ id: 'custom', modelMatchers: [model], customInstructions: 'Custom style.' }] }, { model })
+    configuration.assembly.modelTuning = tuning
     sharedMocks.resolvePreviewAssembly.mockResolvedValue(configuration)
     const preview = parseAgentContextPreview(await readAgentContextPreview({ profileId: profile.id }))
+    expect(preview.modelTuning).toMatchObject({ family: tuning.family, content: tuning.content, matchedRules: [{ id: 'custom', matcher: model }] })
+    expect(preview.instructions.some(item => item.id === 'model-tuning')).toBe(false)
+    expect(preview.stats.modelTuningTokens).toBe(expectedTokens(tuning.content))
+    expect(() => parseAgentContextPreview({ ...preview, modelTuning: { ...preview.modelTuning, matchedRules: [{ id: 42 }] } })).toThrow('invalid_response')
+    expect(() => parseAgentContextPreview({ ...preview, stats: { ...preview.stats, modelTuningTokens: -1 } })).toThrow('invalid_response')
     expect(sharedMocks.resolvePreviewAssembly).toHaveBeenCalledWith(profile.id, undefined)
     const narration = preview.instructions.find((section) => section.id === 'narration-guidance')?.content
     expect(narration).toContain('[HongBaoShu Narration Guidance]')
@@ -638,7 +645,7 @@ describe('current configuration context preview', () => {
     expect(preview.skills).toEqual({ content: '', estimatedTokens: 0, skillCount: 0 })
     expect(peekGoal).not.toHaveBeenCalled()
     expect(preview.stats.totalTokens).toBe(preview.instructions.reduce((total, section) => total + expectedTokens(section.content), 0)
-      + expectedTokens(preview.persona.content) + preview.tools.reduce((total, tool) => total + expectedJsonTokens(tool.content), 0))
+      + expectedTokens(tuning.content) + expectedTokens(preview.persona.content) + preview.tools.reduce((total, tool) => total + expectedJsonTokens(tool.content), 0))
     expect(preview.stats.complete).toBe(false)
     expect(preview.omissions.join(' ')).toContain('权限')
   })
@@ -877,6 +884,9 @@ describe('current configuration context preview', () => {
     const preview = parseAgentContextPreview(await readAgentContextPreview(selection))
     expect(sharedMocks.resolvePreviewAssembly).toHaveBeenCalledWith(profile.id, undefined, selection)
     expect(preview.instructions).toContainEqual(expect.objectContaining({ blockId: 'narration-guidance', toggleable: true, enabled: false, content: expect.any(String) }))
+    expect(preview.instructions.some(item => item.id === 'model-tuning')).toBe(false)
+    expect(preview.modelTuning).toMatchObject({ enabled: false, content: 'style' })
+    expect(preview.stats.modelTuningTokens).toBe(0)
     expect(preview.stats.runtimeTokens).toBe(preview.instructions.filter((section) => section.enabled).reduce((sum, section) => sum + section.estimatedTokens, 0))
     expect(preview.auxiliary?.compaction).toMatchObject({ enabled: false, source: 'plugin-scene', promptModuleId: 'plugin-prompt:local:director', instruction: 'Retain scene facts.' })
     const reviewer = preview.auxiliary!.approvalReviewer
@@ -887,6 +897,10 @@ describe('current configuration context preview', () => {
     expect(buildApprovalReviewerReadOnlyToolDefinitions({ allowedTools: reviewer.tools.map((tool) => tool.name) })).toEqual([])
     expect(reviewer.systemPrompt).toBe(HBS_APPROVAL_REVIEWER_SYSTEM_PROMPT)
     expect(reviewer.hostOverlayPrompt).toBe(HBS_APPROVAL_REVIEWER_HOST_SYSTEM_PROMPT)
+    expect(reviewer.estimatedPromptTokens).toBe(estimateUtf8Tokens(HBS_APPROVAL_REVIEWER_HOST_SYSTEM_PROMPT))
+    expect(reviewer.estimatedToolTokens).toBe(reviewer.tools.reduce(
+      (sum, tool) => sum + estimateUtf8Tokens(JSON.stringify(JSON.parse(tool.content))), 0,
+    ))
     expect(reviewer.tools.map((tool) => tool.name).sort()).toEqual(['control_command', 'exec_command', 'read_review_evidence', 'view_image'])
     expect(reviewer.tools.every((tool) => JSON.parse(tool.content).inputSchema.type === 'object')).toBe(true)
     expect(preview.stats.totalTokens).toBe(preview.stats.runtimeTokens + preview.stats.personaTokens + preview.stats.toolTokens + preview.stats.skillTokens)

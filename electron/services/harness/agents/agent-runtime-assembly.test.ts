@@ -3,8 +3,10 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_COMPACTION_INSTRUCTION } from '@hongbaoshu/harness-core'
 import { defaultAgentProfiles } from '@shared/agents/agentProfiles'
+import { AGENT_TASK_METADATA_KEY } from '@shared/agents/agentTasks'
 import type { AssetInventoryEntry, AssetInventoryResult, SkillAsset } from '@shared/assets/assetContracts'
 import { formatChatSkillCommand, insertChatSkillCommand, parseChatSkillCommand } from '@shared/assets/chatSkillCommand'
+import { modelTuningForTools } from '@shared/prompts/modelTuning'
 import { createDefaultRuntimeContextPolicy } from '@shared/runtime/runtimeContextPolicy'
 import { createRuntimeWorkspaceAssetLease, offerChatSkillScan, prepareSessionRuntimeAssetInventory, refreshInventory, resolveInventoryRoots } from './runtime-asset-inventory'
 import type { AppConfig } from '../../config/config-store'
@@ -12,6 +14,7 @@ import type { FileAssetStoreRoots } from '../../assets/file-asset-store'
 import type { AssetScannerOptions, AssetScanResult } from '../../workspace/assets/asset-scanner'
 import type { MainOwnedWorkspaceAssetAuthorityIssuer } from '../../workspace/assets/workspace-asset-scan-authority'
 import * as browserControl from '../../browser/browser-control-plugin'
+import * as secretaryRuntime from '../../secretary/secretary-runtime'
 import { resolveSessionCompaction } from './agent-runtime-context-policy'
 import { compileExplicitChatSkill } from './chat-explicit-skill'
 import { resolveSessionCapabilityPolicy } from './workspace-session-profile'
@@ -177,6 +180,125 @@ describe('resolveSessionRuntimeAssembly Agent selection', () => {
     await expect(resolveAgentConfigurationRuntimeAssembly('missing')).rejects.toThrow('agent_profile_not_found')
   })
 
+  it('projects the main chat model without reading the chat or falling back to the profile when there is no selection', async () => {
+    const { readAgentContextPreview } = await import('../context/agent-context-preview')
+    const profile = { ...createProfile('preview', true), backendType: 'native_agent', apiProvider: 'anthropic', model: 'sonnet' }
+    mocks.loadConfig.mockReturnValue({ agentProfiles: [profile], modelTuning: { rules: [
+      { id: 'relay', modelMatchers: ['relay::gemini-helium'], customInstructions: 'From the selected channel.' },
+      { id: 'all', modelMatchers: ['*'], customInstructions: 'Wildcard rule.' },
+      { id: 'native', modelMatchers: ['backendType:native_agent'], disabledPromptBlockIds: ['narration-guidance'] },
+    ] } })
+    const read = (mainModelId: string | null) => readAgentContextPreview({ profileId: profile.id, mainModelId })
+    const selected = await read('api_relay::gemini-helium')
+    expect(selected.model).toEqual({ id: 'gemini-helium', provider: 'relay', backendType: 'native_agent' })
+    expect(selected.modelTuning.content).toContain('When troubleshooting')
+    expect(selected.modelTuning.content).toContain('From the selected channel.')
+    expect(selected.instructions.find(item => item.id === 'narration-guidance')?.enabled).toBe(false)
+    expect(selected.stats.modelTuningTokens).toBeGreaterThan(0)
+    const none = await read(null)
+    expect(none.model.id).toBe('')
+    expect(none.modelTuning).toMatchObject({ family: null, content: '', matchedRules: [] })
+    expect(none.stats.modelTuningTokens).toBe(0)
+    expect(none.instructions.find(item => item.id === 'narration-guidance')?.enabled).toBe(true)
+    expect(none.stats.totalTokens).toBe(none.stats.runtimeTokens + none.stats.personaTokens + none.stats.skillTokens + none.stats.toolTokens)
+    expect((await readAgentContextPreview({ profileId: profile.id })).model.id).toBe('sonnet')
+    expect(mocks.getSessionMetadata).not.toHaveBeenCalled()
+    expect(mocks.updateSessionMeta).not.toHaveBeenCalled()
+    for (const invalid of [{ mainModelId: 'sonnet' }, { mainModelId: {} }, { mainModelId: 'api_google::gemini-helium', extensionId: 'ext' }]) {
+      await expect(readAgentContextPreview({ profileId: profile.id, ...invalid })).rejects.toThrow('invalid_request')
+    }
+  })
+
+  it('keeps Qwen4-Max style in the main conversation and its configuration preview only', async () => {
+    const route = { backendType: 'native_agent', apiProvider: 'office', model: 'qwen4-max' }
+    const profile = { ...createProfile('shared', true), ...route }
+    mocks.loadConfig.mockReturnValue({ agentProfiles: [profile], modelTuning: { enabledOfficialPromptIds: ['qwen4-max-style'] } })
+    const preview = await resolveAgentConfigurationRuntimeAssembly(profile.id)
+    expect(preview.assembly.modelTuning?.officialPromptId).toBe('qwen4-max-style')
+    const read = async (metadata: Record<string, unknown>, inheritedToolNames?: string[]) =>
+      (await resolveSessionRuntimeAssemblyForDispatch('session', {
+        route, metadata: { tags: ['main'], ...metadata }, inheritedToolNames, persistMetadata: false,
+      }))?.modelTuning
+    expect(await read({})).toEqual(preview.assembly.modelTuning)
+    const excluded = { content: '', unmatchedOfficialScope: 'main' }
+    expect(await read({ parentSessionId: 'parent' })).toMatchObject(excluded)
+    expect(await read({ [AGENT_TASK_METADATA_KEY]: { version: 1, taskId: 'child', parentSessionId: 'parent', rootSessionId: 'parent' } })).toMatchObject(excluded)
+    expect(await read({}, [])).toMatchObject(excluded)
+    expect(await read({ localToolSession: true })).toMatchObject(excluded)
+    const secretary = vi.spyOn(secretaryRuntime, 'secretaryAssembly').mockReturnValue({ tools: [], persona: 'Secretary', selfState: '', enabledSkills: [], mcp: [] })
+    try {
+      expect(await read({ sessionProfile: 'secretary-chief', workspaceContext: 'disabled' })).toMatchObject(excluded)
+    } finally { secretary.mockRestore() }
+  })
+
+  it('selects Grok verification by executable browser availability, independent of task tags', async () => {
+    const profile = { ...createProfile('role', true), backendType: 'native_agent', apiProvider: 'office', model: 'grok-4.7' }
+    mocks.loadConfig.mockReturnValue({ agentProfiles: [profile], modelTuning: {
+      enabledOfficialPromptIds: ['grok-web'],
+      rules: [{ id: 'local', modelMatchers: ['grok-4.7'], customInstructions: 'Local addition.' }],
+    } })
+    const read = (tags: string[]) => resolveSessionRuntimeAssemblyForDispatch('session', {
+      metadata: { extensionSessionTags: tags }, persistMetadata: false,
+    })
+    const ordinary = await read([])
+    const inactive = { content: 'Local addition.', unmatchedOfficialScope: 'browser-frontend' }
+    expect(ordinary?.modelTuning).toMatchObject(inactive)
+    expect(modelTuningForTools(ordinary, ['present_browser'])).toMatchObject(inactive)
+    const active = modelTuningForTools(ordinary, ['browser'])
+    expect(active?.officialPromptId).toBe('grok-web')
+    expect(active?.content).toContain('Exercise the feature')
+    expect(active?.content).toContain('desktop and mobile viewports.\n\nLocal addition.')
+    const frontend = await read(['frontend'])
+    expect(modelTuningForTools(frontend, ['browser'])).toEqual(active)
+    expect(modelTuningForTools(frontend, [])).toMatchObject(inactive)
+    const local = await resolveSessionRuntimeAssemblyForDispatch('local', {
+      route: profile, metadata: { localToolRun: { allowedTools: ['browser'] } }, persistMetadata: false,
+    })
+    expect(modelTuningForTools(local, ['browser'])).toEqual(active)
+    expect(modelTuningForTools(local, [])).toMatchObject(inactive)
+  })
+
+  it('keeps GPT coding and frontend instructions stable across module and session tags', async () => {
+    const profile = { ...createProfile('role', true), model: 'gpt-6.2-astra', backendType: 'native_agent', apiProvider: 'office' }
+    const modelTuning = { enabledOfficialPromptIds: ['gpt'] }
+    mocks.loadConfig.mockReturnValue({ agentProfiles: [profile], modelTuning })
+    const ordinary = await resolveAgentConfigurationRuntimeAssembly('role')
+    expect(ordinary.assembly.modelTuning?.content).toContain('check each deliverable')
+    expect(ordinary.assembly.modelTuning?.content).toContain('normal entry points')
+    expect(ordinary.assembly.modelTuning?.content).toContain('decorative numbering')
+    const implementation = { ...profile, promptModuleRefs: [{ id: 'implementation-style', kind: 'prompt-module' }] }
+    mocks.loadConfig.mockReturnValue({ agentProfiles: [implementation], modelTuning })
+    const preview = await resolveAgentConfigurationRuntimeAssembly('role')
+    expect(preview.assembly.modelTuning?.content).toBe(ordinary.assembly.modelTuning?.content)
+    mocks.getSessionMetadata.mockReturnValue({ extensionSessionTags: ['frontend'] })
+    const dispatched = await resolveSessionRuntimeAssemblyForDispatch('frontend')
+    expect(dispatched?.modelTuning?.content).toBe(ordinary.assembly.modelTuning?.content)
+    mocks.loadConfig.mockReturnValue({ agentProfiles: [implementation], modelTuning: { ...modelTuning, disabledHostPromptBlockIds: ['implementation-style'] } })
+    const disabled = await resolveAgentConfigurationRuntimeAssembly('role')
+    expect(disabled.assembly.modelTuning?.content).toBe(ordinary.assembly.modelTuning?.content)
+  })
+
+  it('still filters user modules by session tags while both Gemini conditions remain in the prompt', async () => {
+    const scan = profilePromptScanResult('Local troubleshooting instructions.')
+    const { asset } = scan.assets[0]
+    if (asset.kind !== 'prompt-module') throw new Error('Expected a prompt fixture')
+    asset.tagMatchers = ['troubleshooting']
+    mocks.scanFileAssetsInBackground.mockResolvedValue(scan)
+    mocks.readSelectedPromptModules.mockReturnValue({ entries: scan.assets, errors: [] })
+    mocks.loadConfig.mockReturnValue({ agentProfiles: [{
+      ...createProfile('role', true), backendType: 'native_agent', apiProvider: 'office', model: 'gemini-helium',
+      promptModuleRefs: [{ kind: 'prompt-module', id: asset.id }],
+    }] })
+    const read = (tags: string[]) => resolveSessionRuntimeAssemblyForDispatch('session', { metadata: { tags }, persistMetadata: false })
+    const ordinary = await read([])
+    expect(ordinary?.modelTuning?.content).toContain('When planning interdependent steps')
+    expect(ordinary?.modelTuning?.content).toContain('When troubleshooting')
+    expect(ordinary?.systemPromptAppend).not.toContain('Local troubleshooting instructions.')
+    const tagged = await read(['troubleshooting'])
+    expect(tagged?.modelTuning).toEqual(ordinary?.modelTuning)
+    expect(tagged?.systemPromptAppend).toContain('Local troubleshooting instructions.')
+  })
+
   it('keeps equal persisted assembly snapshots and rewrites changed or incomplete ones', async () => {
     const sessionId = 'assembly-snapshot'
     const profile = createProfile('snapshot-owner', true)
@@ -236,7 +358,7 @@ describe('resolveSessionRuntimeAssembly Agent selection', () => {
     expect(contextPreview.skills.skillCount).toBe(1)
     expect(contextPreview.persona.content).not.toContain(promptParts.skills.content)
     expect(JSON.stringify(contextPreview)).not.toContain('DEFERRED_SKILL_BODY')
-    expect(contextPreview.stats.totalTokens).toBe(contextPreview.stats.runtimeTokens + contextPreview.stats.personaTokens
+    expect(contextPreview.stats.totalTokens).toBe(contextPreview.stats.runtimeTokens + contextPreview.stats.modelTuningTokens + contextPreview.stats.personaTokens
       + contextPreview.stats.skillTokens + contextPreview.stats.toolTokens)
     expect(configuration.agentProfiles[0]?.skillRefs).toEqual(skillRefs)
     const dispatched = await resolveSessionRuntimeAssemblyForDispatch('skill-preview-dispatch')

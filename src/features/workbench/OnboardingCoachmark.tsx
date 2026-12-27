@@ -9,10 +9,10 @@ export type OnboardingCoachmarkPlacement = 'top' | 'right' | 'left'
 export interface OnboardingCoachmarkProps {
   open: boolean
   anchorRef: RefObject<HTMLElement | null>
-  placement: OnboardingCoachmarkPlacement
+  placement: OnboardingCoachmarkPlacement | 'inline'
   message: string
   dismissLabel: string
-  coachmarkId: 'agent-config' | 'prompt-prediction'
+  coachmarkId: 'agent-config' | 'prompt-prediction' | 'model-tuning'
   onDismiss: () => void
 }
 
@@ -44,7 +44,7 @@ export function OnboardingCoachmark({
   const [coords, setCoords] = useState<PositionedCoords | null>(null)
 
   useLayoutEffect(() => {
-    if (!open) {
+    if (!open || placement === 'inline') {
       setCoords(null)
       return
     }
@@ -132,7 +132,7 @@ export function OnboardingCoachmark({
         visibility: 'hidden',
       }
 
-  return createPortal(
+  const bubble = (
     <div
       ref={bubbleRef}
       role="status"
@@ -140,7 +140,7 @@ export function OnboardingCoachmark({
       className="hbs-onboarding-coachmark"
       data-onboarding-coachmark={coachmarkId}
       data-placement={activePlacement}
-      style={style}
+      style={placement === 'inline' ? undefined : style}
       onMouseDown={(event) => {
         // Keep composer focus intact when dismissing the bubble.
         event.preventDefault()
@@ -157,7 +157,7 @@ export function OnboardingCoachmark({
       >
         <X size={12} strokeWidth={2} aria-hidden="true" />
       </button>
-    </div>,
-    document.body,
+    </div>
   )
+  return placement === 'inline' ? bubble : createPortal(bubble, document.body)
 }

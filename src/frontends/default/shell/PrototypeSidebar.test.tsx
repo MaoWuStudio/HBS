@@ -318,7 +318,10 @@ describe('usePrototypeSessionMenu actions, submenus, hover cards, rename, fork, 
   const renderScene = () => act(async () => root.render(<MemoryRouter><PrototypeUiProvider><Scene /></PrototypeUiProvider></MemoryRouter>))
   const menuItem = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"]')].find((b) => b.textContent === label || b.textContent?.includes(label))!
   const clickMenu = (label: string) => act(async () => menuItem(label).click())
-  const openSessionMenu = () => act(async () => container.querySelector<HTMLButtonElement>('[data-sess-id] [aria-label="会话操作"]')!.click())
+  const openSessionMenu = (id?: string) => act(async () => {
+    const row = id ? `[data-sess-id="${id}"]` : '[data-sess-id]'
+    container.querySelector<HTMLButtonElement>(`${row} [aria-label="会话操作"]`)!.click()
+  })
   const openProjectMenu = () => act(async () => container.querySelector<HTMLButtonElement>('[data-ws-id] [aria-label="工作区操作"]')!.click())
 
   beforeEach(() => {
@@ -454,6 +457,58 @@ describe('usePrototypeSessionMenu actions, submenus, hover cards, rename, fork, 
 
     await act(async () => { row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); vi.advanceTimersByTime(100); row.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body })); vi.advanceTimersByTime(500) })
     expect(document.querySelector('[data-screen-label="会话悬停卡"]')).toBeNull()
+  })
+
+  const mediaGrant = { id: '12c0574b-f3d6-457b-a5c1-3ff9295db92c', source: 'cover.png', destination: 'google', purpose: 'upscale', created: 1 }
+
+  it('lists and revokes media grants for the chosen chat without activating it or reloading its grants', async () => {
+    vi.useRealTimers()
+    const imageTransferPermissions = vi.fn().mockResolvedValueOnce([mediaGrant]).mockResolvedValue([])
+    vi.stubGlobal('workbench', { imageTransferPermissions })
+    useWorkbenchStore.setState({
+      currentSessionId: 'source',
+      sessions: [session('source'), session('target', 2, { title: '海报设计', workspacePath: rootA.path, workspaceCollectionId: 'project' })],
+    })
+    await renderScene()
+    await openProjectMenu()
+    expect(imageTransferPermissions).not.toHaveBeenCalled()
+    await openSessionMenu('target')
+    expect(imageTransferPermissions).toHaveBeenCalledExactlyOnceWith({ action: 'list', sessionId: 'target' })
+    await clickMenu('素材发送授权')
+    await act(async () => { await vi.dynamicImportSettled() })
+    const dialog = document.querySelector<HTMLDialogElement>('dialog.hbs-generation-details')!
+    expect(dialog.textContent).toContain('海报设计')
+    expect(dialog.textContent).toContain('cover.png')
+    expect(imageTransferPermissions).toHaveBeenCalledOnce()
+    await act(async () => dialog.querySelector<HTMLButtonElement>('article button')!.click())
+    expect(imageTransferPermissions).toHaveBeenLastCalledWith({ action: 'revoke', sessionId: 'target', id: mediaGrant.id })
+    expect(dialog.querySelector('article')).toBeNull()
+    expect(useWorkbenchStore.getState().currentSessionId).toBe('source')
+    expect(mocked.activate).not.toHaveBeenCalled()
+    await act(async () => dialog.querySelector<HTMLButtonElement>('header button')!.click())
+    await openSessionMenu('target')
+    expect(imageTransferPermissions).toHaveBeenNthCalledWith(3, { action: 'list', sessionId: 'target' })
+    expect(menuItem('素材发送授权')).toBeUndefined()
+  })
+
+  it('hides media grants in an empty chat even when another chat finishes loading late', async () => {
+    let finish!: (rows: typeof mediaGrant[]) => void
+    const pending = new Promise<typeof mediaGrant[]>(resolve => { finish = resolve })
+    const imageTransferPermissions = vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce([])
+    vi.stubGlobal('workbench', { imageTransferPermissions })
+    useWorkbenchStore.setState({
+      sessions: [...useWorkbenchStore.getState().sessions, session('other', 2, { workspacePath: rootA.path, workspaceCollectionId: 'project' })],
+    })
+    await renderScene()
+    await openSessionMenu('session')
+    expect(imageTransferPermissions).toHaveBeenCalledExactlyOnceWith({ action: 'list', sessionId: 'session' })
+    expect(menuItem('素材发送授权')).toBeUndefined()
+    await openSessionMenu('other')
+    expect(imageTransferPermissions).toHaveBeenLastCalledWith({ action: 'list', sessionId: 'other' })
+    expect(menuItem('素材发送授权')).toBeUndefined()
+    await act(async () => { finish([mediaGrant]) })
+    expect(menuItem('重命名')).toBeDefined()
+    expect(menuItem('素材发送授权')).toBeUndefined()
   })
 
   it('toggles and opens Gemini recording for the chosen session', async () => {

@@ -12,6 +12,7 @@ import { ensureComputerUsePlugin, isComputerUsePluginReady } from '../../compute
 import { yieldToWorkbench } from '../../session-operations/yield-to-workbench'
 import { COMPUTER_USE_TOOL_NAMES, isComputerUseToolName } from '@shared/computer-use/computerUseTools'
 import { HEADLESS_BROWSER_MCP_ID } from '@shared/browser/headlessBrowser'
+import { AGENT_TASK_METADATA_KEY } from '@shared/agents/agentTasks'
 import { defaultHeadlessBrowserMcpServerId } from '../../browser/headless-browser-mcp'
 import path from 'path'
 import { isDeepStrictEqual } from 'node:util'
@@ -21,7 +22,7 @@ import {
   resolveAgentProfileFromIdentity,
 } from '@shared/agents/agentAssetAssembly'
 import type { DraftPromptContextPreview, PromptSegmentContent } from '@shared/runtime/runtimeContextLedgerContract'
-import { resolveModelTuning, type ModelTuningOverlay, type ModelTuningRoute } from '@shared/prompts/modelTuning'
+import { prepareModelTuning, readModelTuning, type ModelTuningOverlay, type ModelTuningRoute } from '@shared/prompts/modelTuning'
 import { compileAgentPrompt, resolvePromptIdsForProfile, matchesPromptModule, type CompiledAgentPrompt, type CompiledAgentPromptSnapshot } from '@shared/agents/agentPromptCompiler'
 import { readWorkspaceSlotSelection, type WorkspaceSlotSelection } from '@shared/workspace/workspaceCollections'
 import { sceneAllowsBuiltin } from '@shared/workspace/workspaceCollections'
@@ -48,7 +49,7 @@ import {
 } from '@shared/agents/agentProfiles'
 import { createBuiltinCapability, projectRuntimeCapabilities } from '@shared/runtime/runtimeCapabilityRegistry'
 import { HONGBAOSHU_BUILTIN_TOOL_CATALOG } from '@shared/tools/canonicalToolRegistry'
-import { readSessionExecutionRoute } from '@shared/runtime/sessionExecutionRoute'
+import { createSessionExecutionRoute, readSessionExecutionRoute } from '@shared/runtime/sessionExecutionRoute'
 import {
   RUNTIME_CONTEXT_POLICY_SESSION_OVERRIDE_KEY,
   type RuntimeCompactionPrompt,
@@ -181,6 +182,7 @@ export interface SessionRuntimeAssemblyResult {
   capabilityEntries: RuntimeCapabilityEntry[]
   systemPromptAppend?: string
   modelTuning?: ModelTuningOverlay
+  modelTuningWithBrowser?: ModelTuningOverlay
   scene?: DraftPromptContextPreview['scene']
   route?: ModelTuningRoute
   promptParts: { sections?: PromptSegmentContent[]; selfState?: string; memoryIndex?: string; persona: string; skills: ReturnType<typeof defaultSkillCatalog>; browserStatus: string }
@@ -196,16 +198,24 @@ function assemblePromptSections(sections: PromptSegmentContent[], skills: Return
     systemPromptAppend: [persona, skills.content, browserStatus].filter(Boolean).join('\n\n') }
 }
 
-function resolveModelAdaptation(modelTuning: ModelTuningOverlay, route: ModelTuningRoute, personaSampling?: PersonaSamplingParameters, modules: CompiledAgentPrompt['modules'] = []) {
+function resolveModelAdaptation(
+  tuning: ReturnType<typeof prepareModelTuning>, route: ModelTuningRoute,
+  options: { compiledPrompt?: CompiledAgentPrompt; mainSession?: boolean; personaSampling?: PersonaSamplingParameters } = {},
+) {
+  const context = { persona: options.compiledPrompt?.systemPromptAppend, mainSession: options.mainSession }
+  const modelTuning = tuning.resolve(context)
   const disabled = new Set(modelTuning.disabledPromptBlockIds)
   const samplingParameters = { ...modelTuning.samplingParameters }
-  for (const { asset } of modules) {
+  for (const { asset } of options.compiledPrompt?.modules ?? []) {
     Object.assign(samplingParameters, normalizePersonaSamplingParameters(asset.samplingParameters))
     for (const id of asset.disabledPromptBlockIds ?? []) disabled.add(id)
   }
   modelTuning.disabledPromptBlockIds = [...disabled]
-  Object.assign(samplingParameters, personaSampling)
+  Object.assign(samplingParameters, options.personaSampling)
+  // Dispatch and previews select this variant only after the executable tool list is final.
+  const browserTuning = tuning.usesBrowser ? tuning.resolve({ ...context, browserAvailable: true }) : undefined
   return { modelTuning, route: { backendType: route.backendType, apiProvider: route.apiProvider, model: route.model },
+    ...(browserTuning && { modelTuningWithBrowser: { ...browserTuning, disabledPromptBlockIds: modelTuning.disabledPromptBlockIds } }),
     ...(Object.keys(samplingParameters).length ? { samplingParameters } : {}) }
 }
 
@@ -423,7 +433,7 @@ function assembleSessionModules(input: {
   profile: AgentProfile; inventory: AssetInventoryResult; route: ModelTuningRoute; scene: ResolvedScene
   config: ReturnType<typeof loadConfig>; metadata: Record<string, unknown>; workspacePath: string | null
   sessionId?: string; issuer?: MainOwnedWorkspaceAssetAuthorityIssuer; prepared?: PreparedPrompts
-  isolated?: boolean; errors?: NonNullable<CompiledAgentPromptSnapshot['promptModuleReadErrors']>
+  isolated?: boolean; mainSession?: boolean; errors?: NonNullable<CompiledAgentPromptSnapshot['promptModuleReadErrors']>
 }) {
   const { route, scene, config, metadata } = input
   const profile = promptProfile(input.profile, scene)!
@@ -447,10 +457,14 @@ function assembleSessionModules(input: {
   }
   const inventory = { ...local.inventory, assets: [...local.inventory.assets,
     ...declarations.assets.filter(entry => entry.manifestPath.startsWith('plugin-prompt://')), ...plugin.assets] }
-  const modelTuning = resolveModelTuning(config.modelTuning, route, scene?.envelopeMode)
+  const tuning = prepareModelTuning(readModelTuning(config.modelTuning), route, scene?.envelopeMode)
   const compiledPrompt = compileAgentPrompt(profile, inventory, { userProfile, route, scene, matchContext,
-    sessionPromptModuleOverrides: metadata.promptModuleOverrides, disabledPromptBlockIds: modelTuning.disabledPromptBlockIds,
+    sessionPromptModuleOverrides: metadata.promptModuleOverrides, disabledPromptBlockIds: tuning.disabledPromptBlockIds,
     unavailableModuleIds: new Set(errors.map(error => error.id)) })
+  const adaptation = resolveModelAdaptation(tuning, route, {
+    compiledPrompt, mainSession: input.mainSession,
+    personaSampling: scene?.inheritUserPreset === 'none' ? undefined : profile.samplingParameters,
+  })
   if (errors.length) compiledPrompt.snapshot.promptModuleReadErrors = [...compiledPrompt.snapshot.promptModuleReadErrors ?? [], ...errors]
   const summaryId = scene?.compactionModuleId
   const selectedCopy = summaryId && [...compiledPrompt.modules].reverse().find(({ asset }) => asset.source === 'local'
@@ -461,7 +475,7 @@ function assembleSessionModules(input: {
     && entry.asset.inlineContent?.trim() && matchesPromptModule(entry.asset, route, matchContext))?.asset
   const compaction = resolveSessionCompaction(config, metadata, scene?.compaction, summary && summary.kind === 'prompt-module' ? summary : undefined,
     scene?.inheritUserPreset, { sessionId: input.sessionId, workspacePath: input.workspacePath, route })
-  return { compiledPrompt, adaptation: resolveModelAdaptation(modelTuning, route, scene?.inheritUserPreset === 'none' ? undefined : profile.samplingParameters, compiledPrompt.modules), ...compaction }
+  return { compiledPrompt, adaptation, ...compaction }
 }
 
 export function resolveSessionRuntimeAssembly(
@@ -573,7 +587,7 @@ export function resolveSessionRuntimeAssembly(
         capabilityEntries: createLocalToolBuiltinCapabilityEntries(permittedTools, {
           additionalBuiltinCapabilityNames: Object.keys(HONGBAOSHU_BUILTIN_TOOL_CATALOG),
         }),
-        ...resolveModelAdaptation(resolveModelTuning(config.modelTuning, route), route),
+        ...resolveModelAdaptation(prepareModelTuning(readModelTuning(config.modelTuning), route), route),
         systemPromptAppend: '',
         promptParts: { persona: '', skills: { content: '', skillCount: 0 }, browserStatus: '' },
         runtimeContextPolicy: resolveSessionRuntimeContextPolicy(config, metadata),
@@ -652,6 +666,7 @@ export function resolveSessionRuntimeAssembly(
       assembly.snapshot.permittedTools = filterProviderVisibleToolNames(assembly.snapshot.permittedTools).filter(allowedByPolicy)
     }
     const { compiledPrompt, adaptation, runtimeContextPolicy, compactionPrompt } = assembleSessionModules({ profile, inventory,
+      mainSession: !metadata[AGENT_TASK_METADATA_KEY] && !metadata.parentSessionId && options?.inheritedToolNames === undefined,
       route, scene, config, metadata, workspacePath, sessionId, issuer: options?.workspaceAuthorityIssuer, prepared: options?.preparedPromptInput, errors: promptIssues })
     const mcpToolRestriction = scene?.allowedMcpTools ? { serverIds: scene.ownedMcpServerIds, allowedNames: [scene.allowedMcpTools] } : undefined
     const browserUnavailable = !providerOwnsToolSurface && assembly.snapshot.permittedTools.includes('browser')
@@ -769,7 +784,7 @@ export function resolveSessionRuntimeAssembly(
 }
 
 /** Current configuration declarations: no session selection, metadata writes or executable bindings. */
-export async function resolveAgentConfigurationRuntimeAssembly(profileId?: string, requestedWorkspacePath?: string | null, selected?: ModelTuningRoute & Partial<WorkspaceSlotSelection> & { sessionProfileId?: string; envelopeMode?: SessionRuntimeAssemblyResult['envelopeMode']; appId?: string }, globalCapabilityPreview: boolean | { collectionId?: string } = false) {
+export async function resolveAgentConfigurationRuntimeAssembly(profileId?: string, requestedWorkspacePath?: string | null, selected?: ModelTuningRoute & Partial<WorkspaceSlotSelection> & { mainModelId?: string | null; sessionProfileId?: string; envelopeMode?: SessionRuntimeAssemblyResult['envelopeMode']; appId?: string }, globalCapabilityPreview: boolean | { collectionId?: string } = false) {
   const config = loadConfig()
   const profiles = normalizeAgentProfiles(config.agentProfiles)
   const profile = profileId === undefined ? resolveDefaultAgentProfile(profiles) : profiles.find(profile => profile.id === profileId)
@@ -780,7 +795,7 @@ export async function resolveAgentConfigurationRuntimeAssembly(profileId?: strin
     : undefined
   const privatePreview = Boolean(selected?.extensionId && !slot && !draftAssistantApp)
   let workspacePath: string | null = null
-  if (requestedWorkspacePath && selected && !privatePreview) workspacePath = resolveWorkspacePath({}, requestedWorkspacePath, undefined)
+  if (requestedWorkspacePath && selected && selected.mainModelId === undefined && !privatePreview) workspacePath = resolveWorkspacePath({}, requestedWorkspacePath, undefined)
   else if (requestedWorkspacePath && !privatePreview) {
     const lease = createRuntimeWorkspaceAssetLease(requestedWorkspacePath)
     try { workspacePath = lease.workspace.path } finally { lease.release() }
@@ -793,7 +808,11 @@ export async function resolveAgentConfigurationRuntimeAssembly(profileId?: strin
   const defaultChannel = privatePreview && !routeProfile?.apiProvider ? Object.keys(config.providers ?? {}).find(id => config.providers[id].defaultModel) : undefined
   const apiProvider = backendType === 'native_agent' ? selected?.apiProvider ?? routeProfile?.apiProvider ?? defaultChannel ?? null : null
   const model = selected?.model ?? (apiProvider && apiProvider !== routeProfile?.apiProvider ? config.providers?.[apiProvider]?.defaultModel : routeProfile?.model) ?? null
-  const route = { backendType, apiProvider, model }
+  // No main chat means no backend either. A synthetic backend would still
+  // activate its tuning rules and suppress host instructions during compilation.
+  const main = selected?.mainModelId ? createSessionExecutionRoute({ selectionId: selected.mainModelId }) : null
+  const route = selected?.mainModelId === undefined ? { backendType, apiProvider, model }
+    : { backendType: main?.backendType ?? null, apiProvider: main?.apiProvider ?? null, model: main?.model ?? '' }
   const metadata: Record<string, unknown> = { agentConfig: { id: profile.id } }
   if (selected?.extensionId && privatePreview) {
     const scene = !config.appearance?.customizationSafeMode && getExtensionManager().resolveWorkspaceSessionProfile({
