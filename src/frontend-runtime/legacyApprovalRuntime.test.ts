@@ -443,8 +443,8 @@ describe('legacy approval projection', () => {
     expect(uacView.title).toBe('t:permissions.operation.uacElevationTitle')
     expect(uacView.description).toBe('t:permissions.operation.uacElevationDescription')
     expect(uacView.choices.map((c) => ({ label: c.label, tone: c.tone }))).toEqual([
-      { label: 't:permissions.operation.allowUacElevationForSession', tone: 'primary' },
-      { label: 't:permissions.operation.allowUacElevationOnce', tone: 'neutral' },
+      { label: 't:permissions.operation.allowUacElevationOnce', tone: 'primary' },
+      { label: 't:permissions.operation.allowUacElevationForSession', tone: 'neutral' },
       { label: 't:permissions.approval.reject', tone: 'danger' },
     ])
   })

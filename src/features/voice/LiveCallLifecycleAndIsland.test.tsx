@@ -588,20 +588,17 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
     expect(getLiveVoiceRuntimeSnapshot().active).toBe(false)
   })
 
-  it('prompts for persistent Administrator desktop control when clicking Live Voice on unelevated Windows and proceeds after authorization', async () => {
+  it.each([false, true])('starts Live Voice without checking or requesting Windows elevation (helper installed: %s)', async (elevationInstalled) => {
     const computerUseGetState = vi.fn().mockResolvedValue({
       supported: true,
       pluginReady: true,
       elevationSupported: true,
-      elevationInstalled: false,
+      elevationInstalled,
       elevationPersistent: false,
       elevated: false,
       status: 'idle',
     })
-    const computerUseControl = vi.fn().mockResolvedValue({
-      snapshot: { elevated: true, elevationPersistent: true },
-      requiresContinuationTurn: false,
-    })
+    const computerUseControl = vi.fn()
     const startLiveVoiceCall = vi.fn().mockResolvedValue({
       ok: true,
       callId: 'live-admin-1',
@@ -622,58 +619,10 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
       onLiveVoiceEvent: () => () => {},
     })
 
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    const root = createRoot(host)
-    try {
-      await act(async () => {
-        root.render(
-          createElement(
-            MemoryRouter,
-            {},
-            createElement(
-              PrototypeUiProvider,
-              null,
-              createElement(LiveVoiceFloatingIsland, {
-                visibleSessionIds: ['sess-admin-1'],
-                aboveComposer: true,
-                onJumpToSession: vi.fn(),
-              }),
-            ),
-          ),
-        )
-      })
-
-      let callStarted = false
-      let callPromise!: Promise<void>
-      await act(async () => {
-        callPromise = startGlobalLiveVoiceCall({ sessionId: 'sess-admin-1' }).then(() => {
-          callStarted = true
-        })
-        await Promise.resolve()
-      })
-      await vi.waitFor(() => {
-        expect(document.querySelector('.hbs-live-admin-modal')).not.toBeNull()
-      })
-      expect(startLiveVoiceCall).not.toHaveBeenCalled()
-      expect(callStarted).toBe(false)
-
-      const authorizeBtn = document.querySelector<HTMLButtonElement>('.hbs-live-admin-modal button[data-primary="true"]')!
-      expect(authorizeBtn).not.toBeNull()
-      await act(async () => {
-        authorizeBtn.click()
-      })
-      await callPromise
-      expect(computerUseControl).toHaveBeenCalledWith({ action: 'request-elevation' })
-      expect(startLiveVoiceCall).toHaveBeenCalledOnce()
-      expect(document.querySelector('.hbs-live-admin-modal')).toBeNull()
-    } finally {
-      await act(async () => {
-        await resetGlobalLiveVoiceForTesting()
-        root.unmount()
-      })
-      host.remove()
-    }
+    await startGlobalLiveVoiceCall({ sessionId: 'sess-admin-1' })
+    expect(startLiveVoiceCall).toHaveBeenCalledOnce()
+    expect(computerUseGetState).not.toHaveBeenCalled()
+    expect(computerUseControl).not.toHaveBeenCalled()
   })
 
   it('keeps composer children mounted across voice hangup without DOM remounts and coalesces multi-turn hangup persistence into one store refresh', async () => {

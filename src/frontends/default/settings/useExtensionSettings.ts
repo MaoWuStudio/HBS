@@ -272,19 +272,12 @@ export function useExtensionSettings(form: SettingsSectionForm, { extension }: {
       }),
   }]
   const isWindowsClient = typeof navigator !== 'undefined' && /Win/iu.test(navigator.platform || navigator.userAgent)
-  const showElevationBlock = isComputerUseExtension && (
-    cuSnapshot ? (cuSnapshot.elevationSupported ?? (cuSnapshot.supported && isWindowsClient)) : isWindowsClient
-  )
-  if (showElevationBlock) {
-    const isElevated = Boolean(cuSnapshot?.elevated)
-    const needsRefresh = !isElevated && Boolean(cuSnapshot?.elevationInstalled)
-    const statusLabel = isElevated
-      ? uiText('已授权（长期有效）')
-      : needsRefresh
-        ? uiText('待更新提权组件')
-        : uiText('标准用户权限')
+  if (isComputerUseExtension && cuSnapshot && (cuSnapshot.elevationSupported ?? (cuSnapshot.supported && isWindowsClient))) {
+    const persistent = cuSnapshot.elevationPersistent === true
+    const needsRefresh = !persistent && cuSnapshot.elevationInstalled === true
+    const temporary = !persistent && cuSnapshot.elevated === true
     const grantAction = {
-      label: needsRefresh ? uiText('更新管理员操控权限') : uiText('授予管理员操控权限'),
+      label: needsRefresh ? uiText('更新授权') : uiText('开启长期授权'),
       click: () => {
         void run(async () => {
           const res = await window.workbench.computerUseControl({ action: 'request-elevation' })
@@ -293,7 +286,7 @@ export function useExtensionSettings(form: SettingsSectionForm, { extension }: {
       },
     }
     const revokeAction = {
-      label: uiText('撤销管理员权限'),
+      label: uiText('撤销授权'),
       click: () => {
         void run(async () => {
           const res = await window.workbench.computerUseControl({ action: 'revoke-elevation' })
@@ -302,16 +295,24 @@ export function useExtensionSettings(form: SettingsSectionForm, { extension }: {
       },
     }
     blocks.push({
-      title: uiText('管理员窗口操控权限'),
+      title: uiText('管理员窗口控制'),
       isCard: true,
-      rows: [{
-        label: `${uiText('操控管理员权限窗口（Windows UAC）')} · ${statusLabel}`,
-        desc: uiText('默认以标准用户权限运行；授权后将拉起一次 Windows UAC 提示配置受保护的长期提权通道，重启工作台或电脑后仍持续有效，可随时在此一键撤销并彻底清理。'),
-        acts: isElevated
-          ? [revokeAction]
-          : needsRefresh
-            ? [grantAction, revokeAction]
-            : [grantAction],
+      rows: [persistent ? {
+        label: uiText('已长期授权'),
+        desc: uiText('重启后仍有效。撤销授权不影响普通窗口。'),
+        acts: [revokeAction],
+      } : needsRefresh ? {
+        label: uiText('长期授权待更新'),
+        desc: uiText('更新时需要 Windows 确认。普通窗口不受影响。'),
+        acts: [grantAction, revokeAction],
+      } : temporary ? {
+        label: uiText('临时授权中'),
+        desc: uiText('临时授权不会在重启后保留。'),
+        acts: [revokeAction],
+      } : {
+        label: uiText('按需授权'),
+        desc: uiText('普通窗口无需管理员权限。控制管理员窗口时，Windows 会请求确认。'),
+        acts: [grantAction],
       }],
     })
   }

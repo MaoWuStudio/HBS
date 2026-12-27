@@ -832,13 +832,18 @@ describe('Main-owned MCP runtime capability execution', () => {
 describe('Host browser and desktop tool interruption recovery', () => {
   const SESSION_ID = 'session-browser-exec'
 
-  function createAuthorizedCall(args: Record<string, unknown>, callId: string, tool: 'browser' | 'act' | 'window_manage' = 'browser') {
+  function createAuthorizedCall(
+    args: Record<string, unknown>,
+    callId: string,
+    tool: 'browser' | 'act' | 'window_manage' = 'browser',
+    profileId: HbsBuiltInPermissionProfileId = ':workspace',
+  ) {
     const capability = createBuiltinCapability(tool)
     const state = createTurnPermission({
       sessionId: SESSION_ID,
       workspaceId: 'workspace-1',
       turnId: 'turn-1',
-      profileId: ':workspace',
+      profileId,
       approvalReviewer: 'user',
     })
     const providerToolCallIdentity = tool === 'window_manage'
@@ -1045,7 +1050,43 @@ describe('Host browser and desktop tool interruption recovery', () => {
     },
   )
 
-  it('prompts for on-demand Windows UAC elevation, switches to elevated sidecar in the same turn, and settles cleanly on UAC cancel', async () => {
+  it('controls a regular Windows window on first use with full access and no approval or UAC request', async () => {
+    const client = new ComputerUseSidecarClient()
+    const service = new desktop.ComputerUseService({ sidecarClient: client })
+    const requestBuiltinTool = vi.fn()
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    vi.spyOn(desktop, 'getComputerUseService').mockReturnValue(service)
+    vi.spyOn(desktopPlugin, 'isComputerUsePlatformSupported').mockReturnValue(true)
+    vi.spyOn(desktopPlugin, 'ensureComputerUsePlugin').mockResolvedValue(true)
+    vi.spyOn(settingsApprovalHost, 'currentSettingsApprovalHost').mockReturnValue({
+      requestBuiltinTool,
+      hasPendingUserApproval: () => false,
+    } as unknown as settingsApprovalHost.SettingsApprovalHost)
+    const elevation = vi.spyOn(service, 'requestElevation').mockRejectedValue(new Error('unexpected UAC'))
+    const send = vi.spyOn(client, 'callTool').mockImplementation(async (name) => ({
+      content: [{ type: 'text', text: JSON.stringify(name === 'window_manage'
+        ? { status: 'ok', windows: [{ window_id: 'hwnd:0x401', title: 'Notes', exe_name: 'notepad.exe', elevated: false }] }
+        : { status: 'ok', delivery: 'delivered_verified' }) }],
+      isError: false,
+    }))
+    try {
+      const { request, options } = createAuthorizedCall(
+        { action: 'click', window_id: 'hwnd:0x401', point: [50, 50] }, 'ordinary-window', 'act', ':danger-full-access',
+      )
+      const result = await executeCapability(request, options)
+      expect(result.ok).toBe(true)
+      expect(send.mock.calls.map(([name]) => name)).toEqual(['window_manage', 'act'])
+      expect(requestBuiltinTool).not.toHaveBeenCalled()
+      expect(elevation).not.toHaveBeenCalled()
+      expect(service.isElevationGranted(SESSION_ID)).toBe(false)
+    } finally {
+      await service.shutdown()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it.each(['once', 'session', 'persistent'] as const)('handles on-demand Windows elevation (%s) and UAC cancellation', async (scope) => {
+    const profileId = scope === 'session' ? ':danger-full-access' : ':workspace'
     const standardClient = new ComputerUseSidecarClient()
     const elevatedClient = new ComputerUseSidecarClient()
     const service = new desktop.ComputerUseService({
@@ -1059,7 +1100,7 @@ describe('Host browser and desktop tool interruption recovery', () => {
     vi.spyOn(desktopPlugin, 'ensureComputerUsePlugin').mockResolvedValue(true)
 
     const requestBuiltinTool = vi.fn(async (input: settingsApprovalHost.BuiltinToolApprovalInput) => {
-      if (input.sessionRemember?.kind === 'desktop_uac_elevation') {
+      if (scope === 'persistent' && input.sessionRemember?.kind === 'desktop_uac_elevation') {
         input.sessionRemember.onRememberSession()
       }
       return { approved: true as const }
@@ -1069,6 +1110,7 @@ describe('Host browser and desktop tool interruption recovery', () => {
       hasPendingUserApproval: () => false,
     } as unknown as settingsApprovalHost.SettingsApprovalHost)
 
+    const elevation = vi.spyOn(service, 'requestElevation')
     const standardSend = vi.spyOn(standardClient, 'callTool').mockImplementation(async (name) => {
       if (name === 'window_manage') {
         return {
@@ -1106,22 +1148,33 @@ describe('Host browser and desktop tool interruption recovery', () => {
         { action: 'click', window_id: 'hwnd:0x400', point: [50, 50] },
         'uac-elevate-success',
         'act',
+        profileId,
       )
       const result = await executeCapability(request, options)
       expect(result.ok).toBe(true)
-      expect(requestBuiltinTool).toHaveBeenCalledWith(expect.objectContaining({
-        requireDecision: true,
-        forceUser: true,
-        arguments: expect.objectContaining({ uacElevationPrompt: true }),
-      }))
+      expect(elevation).toHaveBeenCalledWith(expect.objectContaining({ scope, rootSessionId: SESSION_ID }))
+      if (scope === 'session') {
+        expect(requestBuiltinTool).not.toHaveBeenCalled()
+        const next = createAuthorizedCall(request.args, 'uac-same-session', 'act', profileId)
+        expect((await executeCapability(next.request, next.options)).ok).toBe(true)
+        expect(elevation).toHaveBeenCalledOnce()
+        expect(service.isElevationGranted('other-session')).toBe(false)
+        expect(service.getState().elevationInstalled).toBe(false)
+      } else {
+        expect(requestBuiltinTool).toHaveBeenCalledWith(expect.objectContaining({
+          requireDecision: true,
+          forceUser: true,
+          arguments: expect.objectContaining({ uacElevationPrompt: true }),
+        }))
+      }
       expect(standardSend).toHaveBeenCalledWith('window_manage', expect.anything(), expect.anything())
       expect(elevatedSend).toHaveBeenCalledWith('act', expect.anything(), expect.anything())
-      expect(service.isElevationGranted(SESSION_ID)).toBe(true)
-      expect(service.getState().elevationPersistent).toBe(true)
+      expect(service.isElevationGranted(SESSION_ID)).toBe(scope !== 'once')
+      expect(service.getState().elevationPersistent).toBe(scope === 'persistent')
 
       // Per-session cleanup must not revoke persistent elevation.
       await service.revokeElevation(SESSION_ID)
-      expect(service.isElevationGranted(SESSION_ID)).toBe(true)
+      expect(service.isElevationGranted(SESSION_ID)).toBe(scope === 'persistent')
 
       // Explicit global revocation clears persistent elevation.
       await service.revokeElevation()
@@ -1133,9 +1186,11 @@ describe('Host browser and desktop tool interruption recovery', () => {
         { action: 'click', window_id: 'hwnd:0x400', point: [50, 50] },
         'uac-elevate-cancel',
         'act',
+        profileId,
       )
       const cancelled = await executeCapability(cancelCall.request, cancelCall.options)
       expect(cancelled.status).toBe('blocked')
+      expect(service.isElevationGranted(SESSION_ID)).toBe(false)
       expect(cancelled.output).toMatchObject({
         data: { error_code: 'ERR_UIPI_ELEVATION_CANCELLED', executed: false, retryable: false },
       })

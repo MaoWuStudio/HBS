@@ -378,9 +378,10 @@ export async function approveComputerUseUacElevation(
     readonly signal?: AbortSignal
     readonly waitForUser?: <T>(wait: () => Promise<T>) => Promise<T>
   },
-): Promise<'persistent' | 'once'> {
+): Promise<'persistent' | 'session' | 'once'> {
   if (isHbsFullAccessTurn(options.permissionState)) {
-    return 'persistent'
+    // Full access skips the app prompt. Only an explicit choice may install a persistent helper.
+    return 'session'
   }
   const host = currentSettingsApprovalHost()
   if (!host) {

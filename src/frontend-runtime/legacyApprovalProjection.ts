@@ -346,26 +346,18 @@ export function createLegacyApprovalProjection(input: Readonly<{
       )
     const choices: ApprovalChoiceBinding[] = isUacElevation
       ? [
+          choice(createOpaqueId, translator, {
+            labelKey: 'permissions.operation.allowUacElevationOnce',
+            decision: 'allow_once',
+            tone: 'primary',
+          }),
           ...(canRememberForSession
-            ? [
-                choice(createOpaqueId, translator, {
-                  labelKey: 'permissions.operation.allowUacElevationForSession',
-                  decision: 'grant_for_session',
-                  tone: 'primary',
-                }),
-                choice(createOpaqueId, translator, {
-                  labelKey: 'permissions.operation.allowUacElevationOnce',
-                  decision: 'allow_once',
-                  tone: 'neutral',
-                }),
-              ]
-            : [
-                choice(createOpaqueId, translator, {
-                  labelKey: 'permissions.operation.allowUacElevationOnce',
-                  decision: 'allow_once',
-                  tone: 'primary',
-                }),
-              ]),
+            ? [choice(createOpaqueId, translator, {
+                labelKey: 'permissions.operation.allowUacElevationForSession',
+                decision: 'grant_for_session',
+                tone: 'neutral',
+              })]
+            : []),
           choice(createOpaqueId, translator, { labelKey: 'permissions.approval.reject', decision: 'reject', tone: 'danger' }),
         ]
       : [

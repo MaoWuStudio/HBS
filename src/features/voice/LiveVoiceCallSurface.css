@@ -986,7 +986,7 @@
   padding: 0 10px;
 }
 
-.hbs-live-admin-backdrop {
+.hbs-live-conflict-backdrop {
   position: fixed;
   inset: 0;
   z-index: 1200;
@@ -998,7 +998,7 @@
   padding: 16px;
 }
 
-.hbs-live-admin-modal {
+.hbs-live-conflict-modal {
   width: min(416px, 92vw);
   border-radius: 14px;
   border: 1px solid var(--border-subtle);
@@ -1011,28 +1011,19 @@
   gap: 10px;
 }
 
-.hbs-live-admin-modal__title {
+.hbs-live-conflict-modal__title {
   font-size: 14.5px;
   font-weight: 600;
   color: var(--text-primary);
 }
 
-.hbs-live-admin-modal__desc {
+.hbs-live-conflict-modal__desc {
   font-size: 12.5px;
   line-height: 1.55;
   color: var(--text-secondary);
 }
 
-.hbs-live-admin-modal__error {
-  font-size: 12px;
-  line-height: 1.45;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
-.hbs-live-admin-modal__actions {
+.hbs-live-conflict-modal__actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;

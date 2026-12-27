@@ -28,7 +28,6 @@ import {
   interruptGlobalLiveVoiceCall,
   refreshLiveVoiceAudioDevices,
   retryLiveVoiceMicrophone,
-  resolveLiveVoiceAdminPrompt,
   resolveLiveVoiceConflictPrompt,
   selectLiveVoiceInputDevice,
   selectLiveVoiceOutputDevice,
@@ -36,7 +35,6 @@ import {
   toggleLiveVoiceMicMute,
   toggleLiveVoiceSpeakerMute,
   useLiveVoiceSnapshot,
-  type LiveVoiceAdminPromptState,
   type LiveVoiceConflictPromptState,
   type LiveVoiceRuntimeSnapshot,
 } from './liveVoiceController'
@@ -658,101 +656,6 @@ export function LiveVoiceComposerAttachment({
   )
 }
 
-function LiveVoiceAdminElevationDialog({
-  prompt,
-}: {
-  readonly prompt: LiveVoiceAdminPromptState
-}) {
-  const uiText = usePrototypeText()
-  const cardRef = useRef<HTMLDivElement | null>(null)
-  useNativeSurfaceOverlay(true, () => [cardRef.current])
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !prompt.busy) {
-        event.stopPropagation()
-        void resolveLiveVoiceAdminPrompt('cancel')
-      }
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [prompt.busy])
-
-  if (typeof document === 'undefined') return null
-  const titleText = uiText(prompt.needsUpdate ? '更新管理员级桌面操控权限' : '启用管理员级桌面操控权限')
-  const descText = uiText(
-    prompt.needsUpdate
-      ? '桌面控制组件已更新，授权一次 Windows 管理员权限即可恢复默认以管理员身份操控高权限窗口。'
-      : '实时语音默认使用管理员级桌面操控权限，以便直接聚焦并操控反重力、任务管理器等高权限窗口。一次 Windows 授权长期有效，重启后无需重复确认。',
-  )
-  return createPortal(
-    <div
-      className="hbs-live-admin-backdrop"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !prompt.busy) {
-          void resolveLiveVoiceAdminPrompt('cancel')
-        }
-      }}
-    >
-      <div
-        ref={cardRef}
-        className="hbs-live-admin-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-label={titleText}
-      >
-        <div className="hbs-live-admin-modal__title">
-          {titleText}
-        </div>
-        <div className="hbs-live-admin-modal__desc">
-          {descText}
-        </div>
-        {prompt.errorMessage && (
-          <div className="hbs-live-admin-modal__error" role="alert">
-            {prompt.errorMessage}
-          </div>
-        )}
-        <div className="hbs-live-admin-modal__actions">
-          <button
-            type="button"
-            className="hbs-live-video-consent__btn"
-            data-primary="true"
-            disabled={prompt.busy}
-            autoFocus
-            onClick={() => {
-              void resolveLiveVoiceAdminPrompt('elevate')
-            }}
-          >
-            {prompt.busy ? uiText('正在请求授权…') : uiText('授权管理员权限并通话')}
-          </button>
-          <button
-            type="button"
-            className="hbs-live-video-consent__btn"
-            disabled={prompt.busy}
-            onClick={() => {
-              void resolveLiveVoiceAdminPrompt('standard')
-            }}
-          >
-            {uiText('仅以普通权限通话')}
-          </button>
-          <button
-            type="button"
-            className="hbs-live-video-consent__btn"
-            data-subtle="true"
-            disabled={prompt.busy}
-            onClick={() => {
-              void resolveLiveVoiceAdminPrompt('cancel')
-            }}
-          >
-            {uiText('取消')}
-          </button>
-        </div>
-      </div>
-    </div>,
-    document.body,
-  )
-}
-
 function LiveVoiceCallConflictDialog({
   prompt,
   onJumpToSession,
@@ -780,7 +683,7 @@ function LiveVoiceCallConflictDialog({
   const descText = uiText('同一时间仅支持一路实时语音通话。你可以切回当前通话，或挂断当前通话并在此会话开启。')
   return createPortal(
     <div
-      className="hbs-live-admin-backdrop"
+      className="hbs-live-conflict-backdrop"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           void resolveLiveVoiceConflictPrompt('cancel')
@@ -789,14 +692,14 @@ function LiveVoiceCallConflictDialog({
     >
       <div
         ref={cardRef}
-        className="hbs-live-admin-modal hbs-live-conflict-modal"
+        className="hbs-live-conflict-modal"
         role="dialog"
         aria-modal="true"
         aria-label={titleText}
       >
-        <div className="hbs-live-admin-modal__title">{titleText}</div>
-        <div className="hbs-live-admin-modal__desc">{descText}</div>
-        <div className="hbs-live-admin-modal__actions">
+        <div className="hbs-live-conflict-modal__title">{titleText}</div>
+        <div className="hbs-live-conflict-modal__desc">{descText}</div>
+        <div className="hbs-live-conflict-modal__actions">
           <button
             type="button"
             className="hbs-live-video-consent__btn"
@@ -926,9 +829,6 @@ export function LiveVoiceFloatingIsland({
     }
   }, [shouldShowIsland])
 
-  const adminModal = snapshot.pendingAdminPrompt ? (
-    <LiveVoiceAdminElevationDialog prompt={snapshot.pendingAdminPrompt} />
-  ) : null
   const conflictModal = snapshot.pendingConflictPrompt ? (
     <LiveVoiceCallConflictDialog
       prompt={snapshot.pendingConflictPrompt}
@@ -943,7 +843,6 @@ export function LiveVoiceFloatingIsland({
   if (!shouldShowIsland) {
     return (
       <>
-        {adminModal}
         {conflictModal}
         {secretaryWindow}
       </>
@@ -1056,7 +955,6 @@ export function LiveVoiceFloatingIsland({
 
   return (
     <>
-      {adminModal}
       {conflictModal}
       {secretaryWindow}
       <aside

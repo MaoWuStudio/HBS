@@ -468,7 +468,7 @@ export async function executeHostComputerUseTool(
     }
 
     const providerToolCallIdentity = options.providerToolCallIdentity
-    const promptAndElevate = async (): Promise<'persistent' | 'once'> => {
+    const promptAndElevate = async () => {
       const scope = await approveComputerUseUacElevation(targetedRequest, evidence, {
         permissionState,
         providerToolCallIdentity,

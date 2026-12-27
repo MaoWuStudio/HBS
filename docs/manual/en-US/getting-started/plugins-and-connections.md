@@ -138,7 +138,9 @@ Use `/skill` to select an enabled skill. To test a specific search provider, sav
 
 ## Windows desktop control
 
-On Windows, Desktop Control runs the manifest- and SHA-256-verified native `hbs-cu-sidecar.exe` at standard user integrity by default (UI Automation, local crops, screen annotations, and window capture). To operate Administrator windows, authorize the hash-bound persistent UAC elevation bridge under **Settings → Extensions → Desktop Control** (or grant one-off elevation when prompted) and revoke it anytime in one click.
+On Windows, Desktop Control runs the manifest- and SHA-256-verified native `hbs-cu-sidecar.exe` with standard user privileges by default. You can control regular windows and start Live Voice without granting administrator access. When sharing your screen, choose the display or window to share.
+
+Windows may ask for confirmation (UAC) when you control a window running as administrator. In Full Access mode, the current session can reuse temporary access until a restart. When HBS prompts you, you can allow just the current action. Only an explicit choice to allow persistent access sets up the hash-bound helper that survives restarts. View, update, or revoke access in **Settings → Extensions → Desktop Control**.
 
 ## Linux desktop control
 

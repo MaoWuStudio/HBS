@@ -810,7 +810,8 @@ export class ComputerUseService {
     const scope = input?.scope ?? 'persistent'
     const wantsPersistent = scope === 'persistent'
 
-    if (wantsPersistent && !this.#hasInjectedClients && !input?.rootSessionId?.trim()) {
+    // A running temporary client cannot establish a persistent grant by itself.
+    if (wantsPersistent && !this.#hasInjectedClients && (!input?.rootSessionId?.trim() || this.#elevatedClient)) {
       try {
         await provisionWindowsPersistentElevation(this.#pathOptions, input?.signal)
       } catch (error) {
@@ -914,6 +915,8 @@ export class ComputerUseService {
       })
     }
 
+    const temporaryOnly = !this.#persistentElevationGranted && !this.#persistentElevationInstalled
+      && (this.#elevatedSessions.size > 0 || this.#transientElevationDepth > 0)
     this.#persistentElevationGranted = false
     this.#persistentElevationInstalled = false
     this.#elevatedSessions.clear()
@@ -924,7 +927,7 @@ export class ComputerUseService {
       }
       await client.shutdown().catch(() => {})
     }
-    if (!this.#hasInjectedClients && process.platform === 'win32') {
+    if (!temporaryOnly && !this.#hasInjectedClients && process.platform === 'win32') {
       try {
         await uninstallWindowsPersistentElevation(this.#pathOptions)
       } catch (error) {

@@ -62,12 +62,6 @@ export interface LiveVoiceActiveTool {
   readonly status: 'running' | 'completed' | 'failed'
 }
 
-export interface LiveVoiceAdminPromptState {
-  readonly needsUpdate: boolean
-  readonly busy: boolean
-  readonly errorMessage: string | null
-}
-
 export interface LiveVoiceConflictPromptState {
   readonly activeCallId: string | null
   readonly activeSessionId: string | null
@@ -76,7 +70,6 @@ export interface LiveVoiceConflictPromptState {
 }
 
 export interface LiveVoiceRuntimeSnapshot extends LiveVoiceSnapshot {
-  readonly pendingAdminPrompt?: LiveVoiceAdminPromptState | null
   readonly pendingConflictPrompt?: LiveVoiceConflictPromptState | null
   readonly videoPickerRequestNonce?: number
   readonly voiceVideoRequest?: Extract<import('@shared/live/liveIslandState').LiveIslandControlAction, { type: 'request-video' }> | null
@@ -132,7 +125,6 @@ const DEFAULT_INPUT_DEVICES: readonly AudioDeviceOption[] = [{ deviceId: 'defaul
 const DEFAULT_OUTPUT_DEVICES: readonly AudioDeviceOption[] = [{ deviceId: 'default', label: '默认扬声器' }]
 
 const INITIAL_SNAPSHOT: LiveVoiceRuntimeSnapshot = Object.freeze({
-  pendingAdminPrompt: null,
   pendingConflictPrompt: null,
   videoPickerRequestNonce: 0,
   voiceVideoRequest: null,
@@ -525,57 +517,6 @@ async function stopActiveMicOnly(): Promise<void> {
 
 let pendingCallAttempt: string | undefined
 let pendingTeardown: Promise<void> | undefined
-let pendingAdminDecisionResolver: ((proceed: boolean) => void) | null = null
-
-function cancelPendingAdminPrompt(): void {
-  const resolver = pendingAdminDecisionResolver
-  pendingAdminDecisionResolver = null
-  if (currentSnapshot.pendingAdminPrompt) {
-    updateSnapshot({ pendingAdminPrompt: null })
-  }
-  resolver?.(false)
-}
-
-export async function resolveLiveVoiceAdminPrompt(
-  decision: 'elevate' | 'standard' | 'cancel',
-): Promise<void> {
-  const prompt = currentSnapshot.pendingAdminPrompt
-  const resolver = pendingAdminDecisionResolver
-  if (!prompt || !resolver) return
-  if (decision === 'cancel') {
-    pendingAdminDecisionResolver = null
-    updateSnapshot({ pendingAdminPrompt: null })
-    resolver(false)
-    return
-  }
-  if (decision === 'standard') {
-    pendingAdminDecisionResolver = null
-    updateSnapshot({ pendingAdminPrompt: null })
-    resolver(true)
-    return
-  }
-  if (prompt.busy) return
-  updateSnapshot({
-    pendingAdminPrompt: { ...prompt, busy: true, errorMessage: null },
-  })
-  try {
-    await window.workbench?.computerUseControl?.({ action: 'request-elevation' })
-    if (pendingAdminDecisionResolver !== resolver) return
-    pendingAdminDecisionResolver = null
-    updateSnapshot({ pendingAdminPrompt: null })
-    resolver(true)
-  } catch (err) {
-    if (pendingAdminDecisionResolver !== resolver) return
-    const rawMsg = err instanceof Error ? err.message : String(err)
-    updateSnapshot({
-      pendingAdminPrompt: {
-        ...prompt,
-        busy: false,
-        errorMessage: rawMsg || activeUiText('已取消 Windows UAC 管理员权限授权。'),
-      },
-    })
-  }
-}
 
 function teardownActiveSessionResources(stopBackend: boolean): Promise<void> {
   pendingTeardown ??= releaseActiveSessionResources(stopBackend).finally(() => { pendingTeardown = undefined })
@@ -1447,37 +1388,6 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
   }
 
   const gen = ++activeGeneration
-  cancelPendingAdminPrompt()
-
-  if (
-    !input.secretary?.invitationId
-    && typeof window !== 'undefined'
-    && typeof window.workbench?.computerUseGetState === 'function'
-    && typeof window.workbench?.computerUseControl === 'function'
-  ) {
-    const cuState = await window.workbench.computerUseGetState().catch(() => null)
-    if (gen !== activeGeneration) return
-    if (
-      cuState
-      && cuState.supported
-      && cuState.pluginReady
-      && cuState.elevationSupported
-      && !cuState.elevated
-    ) {
-      const shouldProceed = await new Promise<boolean>((resolve) => {
-        pendingAdminDecisionResolver = resolve
-        updateSnapshot({
-          pendingAdminPrompt: {
-            needsUpdate: Boolean(cuState.elevationInstalled),
-            busy: false,
-            errorMessage: null,
-          },
-        })
-      })
-      if (!shouldProceed || gen !== activeGeneration) return
-    }
-  }
-
   claimExclusiveVoicePlayback()
   await teardownActiveSessionResources(true)
   await hydrateVoicePersonalPreferencesFromHost()
@@ -1805,7 +1715,6 @@ export async function resolveLiveVoiceConflictPrompt(
 
 export async function hangupGlobalLiveVoiceCall(): Promise<void> {
   activeGeneration += 1
-  cancelPendingAdminPrompt()
   pendingConflictNextInput = null
   const closingCallId = activeRecordingCallId ?? activeCallId ?? currentSnapshot.callId
   const closingSessionId = activeRecordingSessionId ?? currentSnapshot.sessionId

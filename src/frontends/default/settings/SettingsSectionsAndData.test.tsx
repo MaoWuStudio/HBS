@@ -833,7 +833,8 @@ describe('useArchiveSettings and usePrototypeWorktrees', () => {
       },
     }
     const baseSnapshot = createIdleComputerUseStatusSnapshot({ supported: true, pluginReady: true, elevated: false, elevationSupported: true })
-    const elevatedSnapshot = createIdleComputerUseStatusSnapshot({ supported: true, pluginReady: true, elevated: true, elevationSupported: true })
+    const elevatedSnapshot = { ...baseSnapshot, elevated: true, elevationPersistent: true, elevationInstalled: true }
+    let onStateChange!: (snapshot: typeof baseSnapshot) => void
     const computerUseGetState = vi.fn(async () => baseSnapshot)
     const computerUseControl = vi.fn(async ({ action }: { action: string }) => ({
       snapshot: action === 'request-elevation' ? elevatedSnapshot : baseSnapshot,
@@ -845,7 +846,10 @@ describe('useArchiveSettings and usePrototypeWorktrees', () => {
       getLocalePreference: async () => 'zh-CN',
       computerUseGetState,
       computerUseControl,
-      onComputerUseStateChanged: vi.fn(() => () => {}),
+      onComputerUseStateChanged: (listener: typeof onStateChange) => {
+        onStateChange = listener
+        return () => {}
+      },
     })
 
     function ComputerUseExtensionHarness() {
@@ -866,20 +870,35 @@ describe('useArchiveSettings and usePrototypeWorktrees', () => {
     try {
       await act(async () => root.render(<I18nProvider><MemoryRouter><ComputerUseExtensionHarness /></MemoryRouter></I18nProvider>))
       expect(computerUseGetState).toHaveBeenCalledOnce()
-      expect(container.textContent).toContain('管理员窗口操控权限')
-      expect(container.textContent).toContain('标准用户权限')
+      expect(container.textContent).toContain('管理员窗口控制')
+      expect(container.textContent).toContain('按需授权')
+      expect(container.textContent).toContain('普通窗口无需管理员权限')
+      expect(computerUseControl).not.toHaveBeenCalled()
 
-      const grantBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '授予管理员操控权限')
+      const grantBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '开启长期授权')
       expect(grantBtn).toBeDefined()
       await act(async () => grantBtn!.click())
       expect(computerUseControl).toHaveBeenCalledWith({ action: 'request-elevation' })
-      expect(container.textContent).toContain('已授权（长期有效）')
+      expect(container.textContent).toContain('已长期授权')
+      expect(container.textContent).not.toContain('开启长期授权')
 
-      const revokeBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '撤销管理员权限')
+      const revokeBtn = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === '撤销授权')
       expect(revokeBtn).toBeDefined()
       await act(async () => revokeBtn!.click())
       expect(computerUseControl).toHaveBeenCalledWith({ action: 'revoke-elevation' })
-      expect(container.textContent).toContain('标准用户权限')
+      expect(container.textContent).toContain('按需授权')
+
+      await act(async () => onStateChange({ ...baseSnapshot, elevated: true }))
+      expect(container.textContent).toContain('临时授权中')
+      expect(container.textContent).not.toContain('已长期授权')
+
+      await act(async () => onStateChange({ ...baseSnapshot, elevationInstalled: true }))
+      expect(container.textContent).toContain('长期授权待更新')
+      expect(container.textContent).toContain('更新授权')
+      expect(container.textContent).toContain('撤销授权')
+      await act(async () => onStateChange({ ...baseSnapshot, elevationSupported: false }))
+      expect(container.textContent).not.toContain('管理员窗口控制')
+      expect(computerUseControl).toHaveBeenCalledTimes(2)
     } finally {
       await act(async () => root.unmount())
       container.remove()
