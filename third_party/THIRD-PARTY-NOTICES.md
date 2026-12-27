@@ -50,6 +50,10 @@ changes instead of only linking the unmodified upstream version.
 
 ## Document components and other bundled assets
 
+The Windows Office bridge builds against `third_party/collabora/COKit.hxx`,
+an unmodified copy of the [Collabora Office header](https://github.com/CollaboraOnline/online.mirror/blob/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/include/COKit/COKit.hxx)
+under [MPL 2.0](https://www.mozilla.org/MPL/2.0/). Its original notice is preserved.
+
 Windows x64 ships HBSOfficeRuntime and COConvert in a separate ZIP under
 `resources/document-components/`. HBS builds them from
 [Collabora Office source](https://github.com/CollaboraOnline/online.mirror/tree/6494cb531b8eb2076901bb04a97f9b37376150d6).

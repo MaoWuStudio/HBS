@@ -63,7 +63,7 @@ jobs:
           $hasCode = $codeChanges.Count -gt 0
           # Full Windows verification already covers native tests on main.
           $hasNative = $env:GITHUB_EVENT_NAME -eq 'pull_request' -and @($codeChanges | Where-Object {
-            $_ -match '^(native/|third_party/(openai-codex|bergamot)/|\.github/workflows/|package(-lock)?\.json$|scripts/.*(native|runtime-command-broker|bergamot))'
+            $_ -match '^(native/|third_party/(openai-codex|bergamot|microsoft-conpty)/|\.github/(workflows|actions)/|package(-lock)?\.json$|scripts/.*(native|runtime-command-broker|computer-use-sidecar|cargo-release|bergamot))'
           }).Count -gt 0
           "app=$($hasCode.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "native=$($hasNative.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
@@ -127,24 +127,18 @@ jobs:
           node-version-file: .node-version
           cache: npm
       - run: npm ci --no-audit
-      # Cache only staged verification artifacts. Even a cache hit must pass
-      # the source fingerprints, executable hashes and runtime contract probes.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          key: windows-2022-runtime-${{ runner.arch }}-${{ hashFiles('native/**', 'scripts/build/*.cjs', 'third_party/bergamot/**', 'third_party/microsoft-conpty/**', 'package-lock.json') }}
-          path: &runtime-files |
-            build/bergamot-sidecar/win32-x64
-            build/computer-use-sidecar/win32-x64
-            build/runtime-command-broker/win32-x64
-            build/native-runtime/win32-x64
-      - run: npm run ensure:native-runtime
+      - uses: ./.github/actions/windows-native-runtime
       - id: runtime
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-test-runtime-${{ github.run_attempt }}
           retention-days: 1
           if-no-files-found: error
-          path: *runtime-files
+          path: |
+            build/bergamot-sidecar/win32-x64
+            build/computer-use-sidecar/win32-x64
+            build/runtime-command-broker/win32-x64
+            build/native-runtime/win32-x64
 
   app-tests:
     name: Windows app tests (${{ matrix.project }})

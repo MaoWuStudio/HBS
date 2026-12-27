@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import { createServer, resolveConfig } from 'vite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { parse } from 'yaml'
+import { buildKitWorker } from '../../plugins/office/collabora/build-kit.mjs'
 import { compare, measure, workload } from '../benchmarks/perf-report.mjs'
 import { resolveBuildMetadata } from './build-metadata.mts'
 import { windowsDevelopmentPort } from './development-port.mts'
@@ -22,6 +24,66 @@ const repositoryRoot = path.resolve(directory, '../..')
 const artifactRoot = path.resolve(repositoryRoot, '.tmp/test-artifacts')
 const { ensureElectronDevIcon } = require('./ensure-electron-dev-icon.cjs')
 const { electronNodeEnvironment } = require('../run-vitest.cjs')
+
+describe('Windows build inputs', () => {
+  const workflow = name => parse(fs.readFileSync(path.join(repositoryRoot, '.github/workflows', name + '.yml'), 'utf8'))
+  const nativeAction = './.github/actions/windows-native-runtime'
+
+  it('only packages on dispatch and shares the native preparation step with verification', () => {
+    const release = workflow('release')
+    expect(Object.keys(release.on)).toEqual(['workflow_dispatch'])
+    expect(release.on.workflow_dispatch.inputs.publish_to_github.default).toBe(false)
+    for (const job of [workflow('verify').jobs['windows-runtime'], release.jobs['release-windows']]) {
+      expect(job.steps.filter(step => step.uses === nativeAction)).toHaveLength(1)
+    }
+  })
+
+  it('checks each restored native bundle before main saves it under its own source fingerprint', () => {
+    const { steps } = parse(fs.readFileSync(path.join(repositoryRoot, nativeAction, 'action.yml'), 'utf8')).runs
+    const check = steps.findIndex(step => step.run === 'npm run ensure:native-runtime')
+    expect(steps[check]?.if).toBeUndefined()
+    const result = spawnSync(process.execPath, ['scripts/build/ensure-native-runtime.cjs', '--cache-keys'], {
+      cwd: repositoryRoot,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      encoding: 'utf8',
+      windowsHide: true,
+    })
+    expect(result.status, result.stderr).toBe(0)
+    const keys = Object.fromEntries(result.stdout.trim().split(/\r?\n/u).map(line => line.split('=')))
+    for (const [id, fingerprint] of Object.entries({
+      broker: require('./ensure-native-runtime.cjs').computeNativeRuntimeSourceFingerprint(),
+      desktop: require('./build-computer-use-sidecar.cjs').computeComputerUseSidecarSourceFingerprint(),
+      bergamot: require('./build-bergamot-sidecar.cjs').computeBergamotSidecarSourceFingerprint(),
+    })) {
+      expect(keys[id].endsWith(`-${id}-${fingerprint}`)).toBe(true)
+      const restore = steps.find(step => step.id === id)
+      expect(restore.with.key).toBe('${{ steps.keys.outputs.' + id + ' }}')
+      expect(restore.with['restore-keys']).toBeUndefined()
+      expect(steps.indexOf(restore)).toBeLessThan(check)
+      const save = steps.find(step => step.uses?.startsWith('actions/cache/save@') && step.with.key === restore.with.key)
+      expect(steps.indexOf(save)).toBeGreaterThan(check)
+      expect(save.with.path).toBe(restore.with.path)
+      expect(save.if).toContain("github.event_name == 'push'")
+      expect(save.if).toContain("github.ref == 'refs/heads/main'")
+    }
+  })
+
+  it.runIf(process.platform === 'win32' && process.arch === 'x64')('rejects a changed Office header without fetching a replacement', async () => {
+    const header = path.join(repositoryRoot, 'third_party/collabora/COKit.hxx')
+    const read = fsPromises.readFile
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const files = vi.spyOn(fsPromises, 'readFile').mockImplementation((file, ...args) =>
+      file === header ? Promise.resolve(Buffer.from('modified')) : read(file, ...args))
+    try {
+      await expect(buildKitWorker()).rejects.toThrow('Unexpected COKit header hash')
+      expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      files.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+})
 
 describe('resolveBuildMetadata', () => {
   it('uses explicit HBS_BUILD_DATE and HBS_BUILD_COMMIT overrides when provided', () => {

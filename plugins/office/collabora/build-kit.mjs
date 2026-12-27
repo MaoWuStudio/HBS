@@ -16,20 +16,8 @@ const commit = '6494cb531b8eb2076901bb04a97f9b37376150d6'
 const headerHash = '02a294ae6c844aa77191a1631ed8a274f4da1589f0eacce9882dd28f87266afb'
 
 async function kitHeader() {
-  const location = path.join(cache, commit, 'COKit.hxx')
-  let bytes
-  try {
-    bytes = await fs.readFile(location)
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error
-    const response = await fetch('https://raw.githubusercontent.com/CollaboraOnline/online.mirror/' + commit + '/engine/include/COKit/COKit.hxx')
-    if (!response.ok) throw new Error('Cannot download the locked COKit.hxx (' + response.status + ')')
-    bytes = Buffer.from(await response.arrayBuffer())
-    if (sha256(bytes) === headerHash) {
-      await fs.mkdir(path.dirname(location), { recursive: true })
-      await fs.writeFile(location, bytes, { flag: 'wx' }).catch(e => { if (e.code !== 'EEXIST') throw e })
-    }
-  }
+  const location = path.resolve(here, '../../../third_party/collabora/COKit.hxx')
+  const bytes = await fs.readFile(location)
   if (sha256(bytes) !== headerHash) throw new Error('Unexpected COKit header hash. Check ' + location)
   return bytes
 }
@@ -60,6 +48,7 @@ export async function buildKitWorker() {
   const identity = JSON.stringify({ protocol: 1, lock: sha256(lock) })
   const code = 'constexpr char kitOperations[] = R"HBS(' + script + ')HBS";\n' +
     'constexpr char kitIdentity[] = R"HBS(' + identity + ')HBS";\n'
+  await fs.mkdir(cache, { recursive: true })
   const staging = await fs.mkdtemp(path.join(cache, 'compile-'))
   try {
     await fs.writeFile(path.join(staging, 'COKit.hxx'), header)

@@ -13,6 +13,7 @@ const {
   nativeRuntimeArtifactContract,
 } = require('./build-runtime-command-broker.cjs')
 const {
+  computeComputerUseSidecarSourceFingerprint,
   createComputerUseSidecarPlan,
   createElectronBuilderComputerUseSidecarPlan,
   ensureComputerUseSidecarPlan,
@@ -388,6 +389,8 @@ function computeNativeRuntimeSourceFingerprint(fsImpl = fs) {
   const files = [
     path.join(sourceRoot, 'Cargo.toml'),
     path.join(sourceRoot, 'Cargo.lock'),
+    path.join(sourceRoot, 'build.rs'),
+    path.join(sourceRoot, 'hbs-windows-sandbox-setup.manifest'),
     path.join(repoRoot, 'scripts', 'build', 'build-runtime-command-broker.cjs'),
     path.join(repoRoot, 'scripts', 'build', 'cargo-release.cjs'),
     path.join(repoRoot, 'scripts', 'build', 'ensure-native-runtime.cjs'),
@@ -467,7 +470,7 @@ function isRecord(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
-const { prepareBergamotSidecar } = require('./build-bergamot-sidecar.cjs')
+const { computeBergamotSidecarSourceFingerprint, prepareBergamotSidecar } = require('./build-bergamot-sidecar.cjs')
 const { preparePosixDocuments } = require('./prepare-posix-documents.cjs')
 const { prepareLinuxNode } = require('./prepare-linux-node.cjs')
 
@@ -528,10 +531,15 @@ module.exports = {
 
 if (require.main === module) {
   try {
-    if (process.argv.length !== 2) {
-      throw new Error('usage: node scripts/build/ensure-native-runtime.cjs')
-    }
-    if (process.platform === 'linux') {
+    if (process.argv.length === 3 && process.argv[2] === '--cache-keys') {
+      // Use the same inputs as local validation. A desktop version bump does not change native code.
+      const prefix = `hbs-native-v2-${process.platform}-${process.arch}-${process.env.ImageVersion || 'local'}`
+      console.log(`broker=${prefix}-broker-${computeNativeRuntimeSourceFingerprint()}`)
+      console.log(`desktop=${prefix}-desktop-${computeComputerUseSidecarSourceFingerprint()}`)
+      console.log(`bergamot=${prefix}-bergamot-${computeBergamotSidecarSourceFingerprint()}`)
+    } else if (process.argv.length !== 2) {
+      throw new Error('usage: node scripts/build/ensure-native-runtime.cjs [--cache-keys]')
+    } else if (process.platform === 'linux') {
       prepareLinuxCommandGuard()
     } else if (process.platform !== 'win32') {
       console.log('[native-runtime] non-Windows development host; native runtime preparation skipped')

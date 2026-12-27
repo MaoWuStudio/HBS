@@ -1,9 +1,6 @@
 name: release
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       public_build:
@@ -82,6 +79,8 @@ jobs:
           cache: npm
 
       - run: npm ci --no-audit
+
+      - uses: ./.github/actions/windows-native-runtime
 
       - name: Exercise Windows upgrade and failure isolation
         run: npm run smoke:windows-update

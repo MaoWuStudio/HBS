@@ -43,7 +43,7 @@ make -f Makefile -f "$recipe/hbs-converter.mk" CONFIG=Release PLATFORM=x64 APP_N
 
 `node plugins/office/build.mjs` 在 Windows x64 上用 Visual Studio 的 x64 C++ 工具链和 Windows SDK 编译 [COKit 适配程序](kit-worker.cpp)。它使用已核验组件的 `mergedlo.dll` 和运行时库，沿用同一份源码标签。原离线转换器归档、组件锁和发布附件保持不变。
 
-- [构建脚本](build-kit.mjs)按锁定的提交获取 `engine/include/COKit/COKit.hxx` 并核对 SHA-256。离线构建时，可从同一份源码检出中把未修改的 LF 版头文件预放到 `build/native-vendor/office-kit/<commit>/COKit.hxx`。运行时不下载、不编译。
+- [构建脚本](build-kit.mjs)直接读取仓库中的 [COKit.hxx](../../../third_party/collabora/COKit.hxx)，不访问网络。该文件是[上游同一提交的原件](https://github.com/CollaboraOnline/online.mirror/blob/6494cb531b8eb2076901bb04a97f9b37376150d6/engine/include/COKit/COKit.hxx)，保留 MPL-2.0 声明和 LF 换行。构建时核对引擎提交和 SHA-256，缺失或不匹配时停止。
 - COKit 使用版本相关的 C++ 虚函数接口。更新引擎时同步复核头文件、提交、MSVC 运行库 ABI、脚本和原生测试。源提交不匹配则构建失败，运行时锁摘要不匹配则适配程序拒绝加载引擎。
 - 固定的 [UNO 操作](kit-operations.mjs) 随程序一起编译。用户的文本、工作表名和单元格内容以 JSON 数据传入。子进程通过私有标准输入输出与调用脚本交互，不监听端口，不发放跨任务句柄。
 

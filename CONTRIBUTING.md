@@ -123,6 +123,8 @@
 
 Windows 完整验证将原生组件编译与静态检查、工作区包验证、原生测试及构建预检并行执行。应用测试按 Vitest 的 `node`、`jsdom` 和 `integration` 三个项目独立运行。各项目复用本次编译的原生组件，在自己的运行器上重新校验组件并构建随包插件。集成测试逐文件执行，避免多个真实桌面进程争用资源。
 
+Windows 验证与发行通过[同一构建步骤](.github/actions/windows-native-runtime/action.yml)分别复用命令代理、桌面控制和 Bergamot 的产物。只有推送至 `main` 的验证任务写入缓存。缓存按运行器镜像、平台、架构和各组件源码指纹区分，单独修改桌面版本不会使缓存失效。命中后仍执行 `npm run ensure:native-runtime`，检查指纹、文件摘要和运行契约，缺失或失效的组件单独重建。
+
 验证与发布统一使用 [.node-version](.node-version) 指定的 Node 和随附 npm 11。复现干净安装时使用同一工具链，避免 npm 10 将已覆盖的 `temp → rimraf` 解析为旧依赖链。Windows 编译任务使用 `windows-2022`，以匹配 Bergamot 构建依赖的 Clang 和 MSVC 标准库。
 
 **Linux 和 macOS 桌面预览**
@@ -170,7 +172,7 @@ Windows 安装目录的 `鸿宝书.exe` 是固定启动器。`current.json` 指�
 
 - 将 [release.yml](.github/workflows/release.yml) 合入默认分支。把上述 PEM 全文保存为 Actions Secret `HBS_UPDATE_PRIVATE_KEY`。按 [Windows 文档组件说明](plugins/office/collabora/README.md) 核对来源与可分发性。快照仅供测试。将可分发的 Collabora Office 组件包放在源码仓库的预发布版，使用 `office-runtime-<组件版本>` 标签并设置仓库变量 `HBS_OFFICE_RUNTIME_TAG` 指向它。组件发布不可标为 Latest。开启预发布更新的稳定版客户端会跳过非版本标签。
 - 本仓库通过 GitHub Releases 分发 `public` 和 `dual` 更新。`HBS_RELEASE_GITHUB_REPO` 默认指向当前仓库，客户端无需令牌。
-- 推送匹配版本的标签只生成工作流构建产物。手动选中该标签和表中构建选项可试构建，额外勾选 `publish_to_github` 才会发布。正式发布会构建 Windows 和 Linux x64，并在同一个 Release 中提供 Windows 安装包及更新文件、Linux AppImage、DEB 和 `SHA256SUMS`。Linux 桌面控制会通过独立的 X11 与 Wayland 测试，Linux 更新仍需手动安装。切换到 Windows 证书时使用 `dual`，继续签署更新清单。现有 Authenticode 构建使用 `WIN_CSC_LINK`、`WIN_CSC_KEY_PASSWORD`，并核对主程序、自有原生组件和安装包的签名。托管签名服务需接入构建流程。
+- 推送版本标签不会触发打包。在 Actions → release → Run workflow 手动选中匹配的标签和构建选项。需要内部包时保留默认选项，只有勾选 `publish_to_github` 才会发布。正式发布会构建 Windows 和 Linux x64，并在同一个 Release 中提供 Windows 安装包及更新文件、Linux AppImage、DEB 和 `SHA256SUMS`。Linux 桌面控制会通过独立的 X11 与 Wayland 测试，Linux 更新仍需手动安装。切换到 Windows 证书时使用 `dual`，继续签署更新清单。现有 Authenticode 构建使用 `WIN_CSC_LINK`、`WIN_CSC_KEY_PASSWORD`，并核对主程序、自有原生组件和安装包的签名。托管签名服务需接入构建流程。
 - 两端构建通过后，发布任务从同一次运行下载附件并逐项核对 SHA-256。Windows 四个附件和 Linux 三个附件都匹配才会发布。
 
 ## 项目治理与许可

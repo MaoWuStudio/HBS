@@ -130,6 +130,10 @@ function prepareSources(arch) {
   writeJson(stamp, { revision })
 }
 
+function computeBergamotSidecarSourceFingerprint() {
+  return hash([fileHash(__filename), ...fs.readdirSync(project).sort().map(name => fileHash(path.join(project, name)))].join(':'))
+}
+
 function prepareBergamotSidecar(arch = process.arch) {
   if (process.platform !== 'win32') return
   const machine = { x64: 0x8664, arm64: 0xaa64 }[arch]
@@ -138,7 +142,7 @@ function prepareBergamotSidecar(arch = process.arch) {
   const binary = path.join(dest, executable)
   const manifest = path.join(dest, 'hbs-bergamot-sidecar.manifest.json')
   const state = path.join(root, 'build/native-runtime/win32-' + arch, 'bergamot-sidecar-state.json')
-  const fingerprint = hash([fileHash(__filename), ...fs.readdirSync(project).sort().map(name => fileHash(path.join(project, name)))].join(':'))
+  const fingerprint = computeBergamotSidecarSourceFingerprint()
   const verify = expectedHash => {
     const bytes = fs.readFileSync(binary)
     const binaryHash = hash(bytes)
@@ -176,5 +180,5 @@ function prepareBergamotSidecar(arch = process.arch) {
   console.log('[bergamot-sidecar] built and verified ' + arch + ' bundle')
 }
 
-module.exports = { prepareBergamotSidecar }
+module.exports = { computeBergamotSidecarSourceFingerprint, prepareBergamotSidecar }
 if (require.main === module) prepareBergamotSidecar()

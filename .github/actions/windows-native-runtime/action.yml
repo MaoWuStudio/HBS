@@ -1,0 +1,69 @@
+name: Prepare Windows native runtime
+description: Reuse the verified x64 components independently and rebuild any that are missing or stale.
+runs:
+  using: composite
+  steps:
+    - id: keys
+      name: Fingerprint native build inputs
+      shell: pwsh
+      run: node scripts/build/ensure-native-runtime.cjs --cache-keys >> $env:GITHUB_OUTPUT
+
+    - name: Restore command broker
+      id: broker
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ steps.keys.outputs.broker }}
+        path: |
+          build/runtime-command-broker/win32-x64
+          build/native-runtime/win32-x64/state.json
+
+    - name: Restore desktop control
+      id: desktop
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ steps.keys.outputs.desktop }}
+        path: |
+          build/computer-use-sidecar/win32-x64
+          build/native-runtime/win32-x64/computer-use-sidecar-state.json
+
+    - name: Restore Bergamot
+      id: bergamot
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ steps.keys.outputs.bergamot }}
+        path: |
+          build/bergamot-sidecar/win32-x64
+          build/native-runtime/win32-x64/bergamot-sidecar-state.json
+
+    # Always check sources, hashes and executable contracts, even on an exact hit.
+    - name: Validate or build the Windows runtime
+      shell: pwsh
+      run: npm run ensure:native-runtime
+
+    # Only main seeds these caches. Release and pull request jobs only read them.
+    - name: Save command broker
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.broker.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ steps.keys.outputs.broker }}
+        path: |
+          build/runtime-command-broker/win32-x64
+          build/native-runtime/win32-x64/state.json
+
+    - name: Save desktop control
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.desktop.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ steps.keys.outputs.desktop }}
+        path: |
+          build/computer-use-sidecar/win32-x64
+          build/native-runtime/win32-x64/computer-use-sidecar-state.json
+
+    - name: Save Bergamot
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bergamot.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ steps.keys.outputs.bergamot }}
+        path: |
+          build/bergamot-sidecar/win32-x64
+          build/native-runtime/win32-x64/bergamot-sidecar-state.json
