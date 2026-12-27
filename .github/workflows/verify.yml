@@ -7,71 +7,86 @@ on:
     branches:
       - main
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      release_check:
+        type: boolean
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  # Finish the running main build and coalesce pending pushes. A new PR revision supersedes the old one.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_attempt == 1 && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   scope:
     name: Select checks
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
-      app: ${{ steps.scope.outputs.app }}
+      full: ${{ steps.scope.outputs.full }}
       native: ${{ steps.scope.outputs.native }}
+      docs: ${{ steps.scope.outputs.docs }}
       sdkDocs: ${{ steps.scope.outputs.sdkDocs }}
+      version: ${{ steps.scope.outputs.version }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          # PRs use the merge commit's parents. A push can span multiple commits.
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
-          sparse-checkout: .github
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || github.event_name == 'workflow_dispatch' && 1 || 0 }}
+          sparse-checkout: |
+            .github
+            scripts/checks
       - name: Select runtime checks
         id: scope
-        shell: pwsh
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          RELEASE_CHECK: ${{ inputs.release_check || false }}
+        run: node scripts/checks/verify-scope.mjs
+      - name: Validate GitHub Actions workflows
+        if: steps.scope.outputs.workflows == 'true'
         run: |
-          # A newly created branch or a rewritten history can lack a comparison base.
-          if ($env:GITHUB_EVENT_NAME -eq 'push') {
-            git rev-parse --quiet --verify "$env:BASE_SHA^{commit}" | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-              'app=true' >> $env:GITHUB_OUTPUT
-              'native=false' >> $env:GITHUB_OUTPUT
-              exit 0
-            }
-          }
-          $changedFiles = @(git -c core.quotePath=false diff --name-only --no-renames $env:BASE_SHA HEAD --)
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to determine changed files' }
-          # The first TypeScript example in each SDK README runs against its packed workspace.
-          $sdkDocs = @($changedFiles -match '^packages/(ai|harness-core)/(README(\.zh-CN)?|CHANGELOG)\.md$')
-          "sdkDocs=$(($sdkDocs.Count -gt 0).ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          # Markdown can also be a runtime prompt; exclude known documentation only.
-          $codeChanges = @($changedFiles | Where-Object {
-            $_ -notin $sdkDocs -and
-            $_ -notmatch '^docs/.*\.(md|markdown)$' -and
-            $_ -notmatch '^(ARCHITECTURE|LICENSING|OUTPUT-POLICY|TRADEMARK)\.md$' -and
-            $_ -notmatch '^\.github/(CODE_OF_CONDUCT|PULL_REQUEST_TEMPLATE)\.md$' -and
-            $_ -notmatch '^\.github/ISSUE_TEMPLATE/[^/]+\.(ya?ml|md|markdown)$' -and
-            $_ -notmatch '(^|/)(AGENTS|README|CONTRIBUTING|CHANGELOG|LICENSE|NOTICE|SECURITY)(\.(md|markdown))?$'
-          })
-          $hasCode = $codeChanges.Count -gt 0
-          # Full Windows verification already covers native tests on main.
-          $hasNative = $env:GITHUB_EVENT_NAME -eq 'pull_request' -and @($codeChanges | Where-Object {
-            $_ -match '^(native/|third_party/(openai-codex|bergamot|microsoft-conpty)/|\.github/(workflows|actions)/|package(-lock)?\.json$|scripts/.*(native|runtime-command-broker|computer-use-sidecar|cargo-release|bergamot))'
-          }).Count -gt 0
-          "app=$($hasCode.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          "native=$($hasNative.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          cd "$RUNNER_TEMP"
+          curl --fail --location --silent --show-error -o actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum --check
+          tar -xzf actionlint.tar.gz actionlint
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes=
+
+  version-checks:
+    name: Check desktop version and updates
+    needs: scope
+    if: needs.scope.outputs.version == 'true'
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci --no-audit
+      - run: npm run build:workbench-plugins
+      - run: >-
+          npm run test:app -- --no-file-parallelism --testTimeout=20000
+          electron/main/application-platform.test.ts
+          electron/ipc/system/config-handler.test.ts
+          electron/services/config/app-update-service.test.ts
+          shared/workbench-platform-contracts.test.ts
+          scripts/build/desktop-release.test.mjs
 
   pr-checks:
     name: ${{ github.event_name == 'push' && 'Documentation checks' || 'PR checks' }}
     needs: scope
-    if: github.event_name == 'pull_request' || needs.scope.outputs.app == 'false'
+    if: needs.scope.outputs.docs == 'true' || (github.event_name == 'pull_request' && needs.scope.outputs.full == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -84,36 +99,33 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts --no-audit
       - name: Check documentation and manual references
-        if: needs.scope.outputs.app == 'false'
+        if: needs.scope.outputs.docs == 'true'
         run: |
           npm run check:repo-docs
           npm run manual:check
       - run: npm run verify:fast
-        if: needs.scope.outputs.app == 'true'
+        if: needs.scope.outputs.full == 'true'
         env:
           # The app TypeScript graph exceeds Node's default ~2 GiB CI heap.
           NODE_OPTIONS: --max-old-space-size=4096
       - name: Check platform selection and form controls without a native desktop
-        if: needs.scope.outputs.app == 'true'
+        if: needs.scope.outputs.full == 'true'
         run: npm run test:platform
       - run: npm run test:ai
-        if: needs.scope.outputs.app == 'true'
+        if: needs.scope.outputs.full == 'true'
       - run: npm run smoke:ai-package
-        if: needs.scope.outputs.app == 'true' || needs.scope.outputs.sdkDocs == 'true'
+        if: needs.scope.outputs.full == 'true' || needs.scope.outputs.sdkDocs == 'true'
       - run: npm run test:harness-core
-        if: needs.scope.outputs.app == 'true'
+        if: needs.scope.outputs.full == 'true'
       - run: npm run smoke:harness-core-package
-        if: needs.scope.outputs.app == 'true' || needs.scope.outputs.sdkDocs == 'true'
+        if: needs.scope.outputs.full == 'true' || needs.scope.outputs.sdkDocs == 'true'
       - run: npm run smoke:frontend-api-package
-        if: needs.scope.outputs.app == 'true'
+        if: needs.scope.outputs.full == 'true'
 
   windows-runtime:
     name: Build Windows test runtime
     needs: scope
-    # Manual runs skip scope and always exercise the full Windows suite.
-    if: >-
-      !cancelled() && (github.event_name == 'workflow_dispatch' ||
-      (needs.scope.result == 'success' && needs.scope.outputs.app == 'true'))
+    if: needs.scope.outputs.full == 'true'
     runs-on: windows-2022
     timeout-minutes: 45
     outputs:
@@ -233,16 +245,14 @@ jobs:
       - run: npm run smoke:runtime-command-broker
         if: github.event_name != 'pull_request' && matrix.project == 'integration' && matrix.shard == '1/3'
       - run: npm run check:native:fmt
-        if: needs.scope.outputs.native == 'true' && matrix.project == 'jsdom'
+        if: github.event_name == 'pull_request' && needs.scope.outputs.native == 'true' && matrix.project == 'jsdom'
       - run: npm run test:native
-        if: needs.scope.outputs.native == 'true' && matrix.project == 'jsdom'
+        if: github.event_name == 'pull_request' && needs.scope.outputs.native == 'true' && matrix.project == 'jsdom'
 
   verify:
     name: Windows static checks, packages, native tests and build
     needs: scope
-    if: >-
-      !cancelled() && (github.event_name == 'workflow_dispatch' ||
-      (github.event_name == 'push' && needs.scope.result == 'success' && needs.scope.outputs.app == 'true'))
+    if: github.event_name != 'pull_request' && needs.scope.outputs.full == 'true'
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
