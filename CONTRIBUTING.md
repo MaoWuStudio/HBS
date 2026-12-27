@@ -121,6 +121,8 @@
 | 非草稿 PR 包含代码 | Linux 运行静态检查、平台测试、AI 协议包与 Harness Core 单测和三个工作区包的独立消费者验证。Windows 运行应用测试，按改动范围追加 Native 检查。 |
 | 从 Actions → verify → Run workflow 手动选择分支 | 始终运行完整 Windows 验证。 |
 
+[CodeQL](.github/workflows/codeql.yml) 在首次推送 `vX.Y.0` 正式版标签时自动扫描一次，例如 `v1.3.0` 和 `v2.0.0`。补丁版、预发布版、普通分支推送和 PR 不触发扫描，也不设定时任务。需要单独检查时，在 Actions → CodeQL → Run workflow 手动运行。常规验证和安装包发布各自独立运行。
+
 Windows 完整验证将原生组件编译与静态检查、工作区包验证、原生测试及构建预检并行执行。应用测试使用 6 台独立的 Windows 运行器并行执行，Vitest 将 `integration` 分为 3 组、`node` 分为 2 组，`jsdom` 保持 1 组。各组复用本次验证的原生组件，在自己的运行器上重新校验组件并构建随包插件。集成测试在每组内逐文件执行，避免真实桌面进程争用资源。非 PR 验证只在集成测试第 1 组运行命令代理冒烟测试。
 
 复现指定分片时，按 CI 作业名传入项目和分片编号。例如，运行 `npm run test:app -- --project integration --shard=2/3 --no-file-parallelism` 可复现第 2 组集成测试。省略 `--shard` 可运行整个项目。
