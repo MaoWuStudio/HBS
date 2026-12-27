@@ -988,6 +988,16 @@ describe('tool action surface contract', () => {
     expect(ordinary).toContain('收到 /goal 或用户明确要求建立持续目标时')
     expect(ordinary).toContain('先用 ask_user_question 简述原因并询问是否开启 Goal，获准后')
     expect(ordinary).toContain('普通单轮可完成的多步任务直接完成')
+    expect(ordinary).toContain('从 access_tool_catalog 读取所需参数')
+    const direct = buildToolActionSurfaceSummary({
+      compiledSurface, nativeToolNames: ['ask_user_question', 'create_goal'], programmaticToolNames: ['manage_settings'],
+    }).text
+    expect(direct).toContain('直接调用 create_goal')
+    expect(direct).toContain('获准后调用 create_goal')
+    expect(direct).not.toContain('从目录')
+    const noCard = buildToolActionSurfaceSummary({ compiledSurface, nativeToolNames: ['create_goal'] }).text
+    expect(noCard).toContain('在用户明确同意后创建 Goal')
+    expect(noCard).not.toMatch(/ask_user_question|access_tool_catalog/u)
     const coordinator = buildToolActionSurfaceSummary({ ...input, coordinator: true }).text
     expect(coordinator).toContain('当前角色是 coordinator')
     expect(coordinator).not.toContain('收到用户同意后再派发')

@@ -134,9 +134,10 @@ function formatToolActionSurfaceSummary(input: {
     (name) => name === 'spawn_agent' || name === resolveCanonicalToolWireName('spawn_agent'),
   )
   const canAsk = input.callableNativeTools.includes('ask_user_question')
+  const directGoal = input.callableNativeTools.includes('create_goal')
   const goalConsent = canAsk
-    ? '先用 ask_user_question 简述原因并询问是否开启 Goal，获准后' + (input.secretary ? '调用 create_goal' : '再从目录读取并调用 create_goal')
-    : '在用户明确同意后' + (input.secretary ? '创建 Goal' : '从目录创建 Goal')
+    ? '先用 ask_user_question 简述原因并询问是否开启 Goal，获准后' + (directGoal ? '调用 create_goal' : '再从目录读取并调用 create_goal')
+    : '在用户明确同意后' + (directGoal ? '创建 Goal' : '从目录创建 Goal')
   return [
     '[HongBaoShu Tool Action Surface Contract]',
     'The current provider schema decides direct calls; visible/discovery labels grant no write capability.',
@@ -153,7 +154,7 @@ function formatToolActionSurfaceSummary(input: {
       '用户没有指定委派时，单次定点查找或紧耦合的小改动在当前会话完成。',
     ] : []),
     ...(input.goalAvailable ? [
-      input.secretary ? '收到 /goal 或用户明确要求建立持续目标时，直接调用 create_goal。已有目标时继续使用原目标。'
+      directGoal ? '收到 /goal 或用户明确要求建立持续目标时，直接调用 create_goal。已有目标时继续使用原目标。'
         : '收到 /goal 或用户明确要求建立持续目标时，直接从 access_tool_catalog 读取所需参数并创建或更新目标。已有目标时继续使用该目标。',
       `用户未提及 Goal 时，仅当任务确实需要跨多轮长时间推进并持续验证，才${goalConsent}。普通单轮可完成的多步任务直接完成，无需询问 Goal。`,
     ] : []),

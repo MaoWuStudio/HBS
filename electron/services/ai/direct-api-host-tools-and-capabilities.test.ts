@@ -184,6 +184,23 @@ describe('Direct API host tool guidance and exec_command wire', () => {
     expect(stale).not.toContain('followup_task')
   })
 
+  it('guides material choices through the question card only when directly exposed', () => {
+    const ask = 'ask_user_question'
+    const heading = '[HongBaoShu Ask User Question Guidance]'
+    for (const turnIntent of ['generic_chat', 'ask_user_question', undefined] as const) {
+      const params = { messages: [], turnIntent, allowedTools: [ask] }
+      const guidance = buildDirectApiToolLoopGuidance(params, { exposedRuntimeToolNames: [ask] })
+      expect(guidance.split(heading)).toHaveLength(2)
+      expect(guidance).toContain('use ask_user_question')
+      expect(guidance).toContain('minor reversible')
+      expect(guidance).toContain('approval')
+      expect(buildDirectApiToolLoopGuidance(params, { exposedRuntimeToolNames: [] })).not.toContain(heading)
+    }
+    expect(buildDirectApiToolLoopGuidance(
+      { messages: [], turnIntent: 'tool_surface_diagnostic' }, { exposedRuntimeToolNames: [ask] },
+    )).not.toContain(heading)
+  })
+
   it('adds selective on-demand todo guidance only when todo_write is exposed and enforces evidence persistence', () => {
     const withTodo = buildDirectApiToolLoopGuidance(
       { messages: [{ role: 'user', content: 'Investigate and fix the issue.' }], turnIntent: 'generic_chat' },
@@ -260,6 +277,13 @@ describe('Direct API host tool guidance and exec_command wire', () => {
     expect(mutation).toContain('remove temporary build, compilation, and probe artifacts')
     expect(mutation).toContain('never substitute exec_command, PowerShell, cmd, or another shell command when a structured workspace tool is blocked')
     expect(mutation).toContain('report the tool-surface or authority mismatch')
+
+    const writeOnly = buildDirectApiToolLoopGuidance(
+      { messages: [], turnIntent: 'generic_chat' }, { exposedRuntimeToolNames: ['write'] },
+    )
+    expect(writeOnly).toContain('Structured workspace mutation tools: write')
+    expect(writeOnly).not.toMatch(/apply_patch|exec_command/u)
+    expect(writeOnly).toContain('report the tool-surface or authority mismatch')
 
     const noFileTools = buildDirectApiToolLoopGuidance(
       { messages: [{ role: 'user', content: 'Delete the temporary file.' }], turnIntent: 'file_edit_modify' },

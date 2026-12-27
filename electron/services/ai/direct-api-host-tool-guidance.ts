@@ -131,8 +131,17 @@ function buildNativeFileToolGuidance(hasExposedRuntimeTool: (logicalName: string
     ...(hasExposedRuntimeTool('file_write') || hasExposedRuntimeTool('file_edit')
       ? ['Completed write/edit calls are already byte-verified on disk by the Host (verified: true); do not re-read modified files afterward solely to confirm the write landed.']
       : []),
-    ...(visibleWireNames.length > 0 ? [`Prefer these structured tools (or apply_patch) for repository source, docs, and project files. ${runCommand} may generate test inputs or remove temporary build, compilation, and probe artifacts, but never substitute ${runCommand}, PowerShell, cmd, or another shell command when a structured workspace tool is blocked—report the tool-surface or authority mismatch instead.`] : [`Never substitute ${runCommand}, PowerShell, cmd, or another shell command for workspace file mutations; report the tool-surface or authority mismatch instead.`]),
   )
+  if (visibleWireNames.length) {
+    guidance.push('Prefer the available structured file tools for repository source, docs, and project files.')
+  }
+  if (!hasExposedRuntimeTool('run_command')) {
+    guidance.push('Keep workspace mutations on the available structured tools. If blocked, report the tool-surface or authority mismatch without a shell workaround.')
+  } else if (visibleWireNames.length) {
+    guidance.push(`${runCommand} may generate test inputs or remove temporary build, compilation, and probe artifacts, but never substitute ${runCommand}, PowerShell, cmd, or another shell command when a structured workspace tool is blocked. Instead, report the tool-surface or authority mismatch.`)
+  } else {
+    guidance.push(`Never substitute ${runCommand}, PowerShell, cmd, or another shell command for workspace file mutations. Instead, report the tool-surface or authority mismatch.`)
+  }
   return guidance
 }
 
@@ -199,9 +208,8 @@ function buildNativeAskUserQuestionGuidance() {
   const { askUserQuestion } = NATIVE_RUNTIME_TOOL_NAMES_FOR_PROMPT
   return [
     '[HongBaoShu Ask User Question Guidance]',
-    `Use ${askUserQuestion} only when a user interaction card is needed to resolve a missing choice or clarification.`,
-    'Ask concise bounded questions with stable options; this is a data-collection card, not an approval, command, file, package, or verification surface.',
-    'After the card result returns, continue only from the sanitized status, projection, and answer counts.',
+    `When a missing decision or preference would materially change the outcome and available context cannot resolve it, use ${askUserQuestion} to ask in a card. Handle minor reversible details yourself.`,
+    'Ask concise questions with distinct options when useful. Rely only on answers actually submitted. Skipped or unanswered questions give no consent, and the card cannot replace Host approval.',
   ]
 }
 
@@ -236,7 +244,7 @@ export function buildDirectApiToolLoopGuidance(
   let guidance: string[] = []
 
   if (guidanceIntent === 'tool_surface_diagnostic') {
-    guidance = buildNativeToolSurfaceDiagnosticGuidance()
+    return buildNativeToolSurfaceDiagnosticGuidance().join('\n')
   } else if (guidanceIntent === 'command_execute' || guidanceIntent === 'command_gate_probe') {
     if (hasExposedRuntimeTool('run_command')) {
       guidance = buildNativeRunCommandGuidance(guidanceIntent, shellCommandTransportProfile)
@@ -253,8 +261,6 @@ export function buildDirectApiToolLoopGuidance(
     if (hasExposedRuntimeTool('run_command')) {
       guidance = buildNativeRunCommandGuidance(guidanceIntent, shellCommandTransportProfile)
     }
-  } else if (guidanceIntent === 'ask_user_question') {
-    if (hasExposedRuntimeTool(CLARIFICATION_TOOL_NAME)) guidance = buildNativeAskUserQuestionGuidance()
   } else if (
     guidanceIntent === 'legacy_visible_tools' && hasTools
   ) {
@@ -271,14 +277,17 @@ export function buildDirectApiToolLoopGuidance(
     || ['file_write', 'file_edit', 'file_move', 'file_delete']
       .some((toolName) => hasExposedRuntimeTool(toolName))
   )
-  if (guidanceIntent !== 'tool_surface_diagnostic' && structuredFileGuidanceRequired) {
+  if (structuredFileGuidanceRequired) {
     guidance.push(...buildNativeFileToolGuidance(hasExposedRuntimeTool))
   }
 
-  if (guidanceIntent !== 'tool_surface_diagnostic' && hasExposedRuntimeTool(TODO_WRITE_TOOL_NAME)) {
+  if (hasExposedRuntimeTool(TODO_WRITE_TOOL_NAME)) {
     guidance.push(...buildNativeTodoGuidance())
   }
-  if (guidanceIntent !== 'tool_surface_diagnostic' && hasTools) {
+  if (hasExposedRuntimeTool(CLARIFICATION_TOOL_NAME)) {
+    guidance.push(...buildNativeAskUserQuestionGuidance())
+  }
+  if (hasTools) {
     const hasRunToolScript = hasExposedRuntimeTool('run_code')
       || Boolean(params?.allowedTools?.some((name) => name === 'run_code' || name === 'run_tool_script'))
     guidance.push(...buildToolProgressGuidance(hasRunToolScript))

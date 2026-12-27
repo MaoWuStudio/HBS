@@ -244,7 +244,7 @@ const HONGBAOSHU_BUILTIN_TOOL_CATALOG_ITEMS = [
   { name: 'web_search', risk: 'low', actionKind: 'network', description: DESKTOP_BUILTIN_TOOL_DESCRIPTIONS.web_search },
   { name: 'runtime.list_domains', risk: 'low', domain: 'runtime', subdomain: 'runtime', actionKind: 'read', concurrencySafe: true },
   { name: 'runtime.get_status', risk: 'low', domain: 'runtime', subdomain: 'runtime', actionKind: 'read', concurrencySafe: true },
-  { name: 'ask_user_question', risk: 'low', actionKind: 'read' },
+  { name: 'ask_user_question', risk: 'low', actionKind: 'read', description: DESKTOP_BUILTIN_TOOL_DESCRIPTIONS.ask_user_question },
   { name: 'list_plans', risk: 'low', actionKind: 'read' },
   { name: 'read_plan', risk: 'low', actionKind: 'read' },
   { name: 'create_plan', risk: 'low', actionKind: 'write', cliPlanMutation: true },

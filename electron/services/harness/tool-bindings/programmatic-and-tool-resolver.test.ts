@@ -1234,6 +1234,9 @@ describe('HBS tool progress guidance, file editing, interaction tools, and catal
 
   it('exposes only wait_for_tools by default and keeps retired context receipts readable', async () => {
     expect(createHbsHarnessInteractionTools({ asyncToolsEnabled: false })).toEqual([])
+    const [claudeWait] = createHbsHarnessInteractionTools({ asyncToolsEnabled: 'claude' })
+    expect(claudeWait?.description).toContain('first result')
+    expect(claudeWait?.description).not.toContain('handle')
     const active = createHbsHarnessInteractionTools({ asyncToolsEnabled: true })
     expect(active.map((tool) => tool.name)).toEqual(['wait_for_tools'])
     expect(formatToolDisplayName('get_context_remaining')).toBe('get_context_usage')

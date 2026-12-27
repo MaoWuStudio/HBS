@@ -19,6 +19,7 @@ import { installServiceConfigurationService, ServiceConfigurationService } from 
 import type { HarnessModelEvent, HarnessModelRequest, JsonObject } from '@hongbaoshu/harness-core'
 import { HBS_TOOL_APPROVAL_REQUESTED_CHANNEL, type HbsToolApprovalRequestedEvent } from '@shared/permissions/toolApprovals'
 import { CLARIFICATION_TOOL_NAME, type ClarificationRequest } from '@shared/tools/clarification'
+import { DESKTOP_BUILTIN_TOOL_DESCRIPTIONS } from '@shared/tools/desktopBuiltinToolDescriptions'
 import { createBuiltinCapability } from '@shared/runtime/runtimeCapabilityRegistry'
 import { currentAgentTaskService } from '../../harness/agents/agent-task-service'
 import { currentStageWorkflowService } from '../../harness/agents/stage-workflow-service'
@@ -120,7 +121,10 @@ describe('chat dispatch workspace tool loop, discovery, and approval flows', () 
         userTurnAdmission: admission, rendererUserTurnClaim: 'new', requestId: 'astra-initial', thinkingTier: 'off' })
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, completed: true })
       expect(requests[0]?.tools.map(tool => tool.name)).toContain(notify)
-      expect(requests[0]?.tools.find(tool => tool.name === CLARIFICATION_TOOL_NAME)).toMatchObject({ async: true })
+      expect(requests[0]?.tools.find(tool => tool.name === CLARIFICATION_TOOL_NAME)).toMatchObject({
+        async: true, description: DESKTOP_BUILTIN_TOOL_DESCRIPTIONS.ask_user_question,
+      })
+      expect(requests[0]?.systemPrompt).toContain('[HongBaoShu Ask User Question Guidance]')
       expect(pendingAtDelivery).toBe(true)
       expect(requests[2]?.messages.find(message => message.toolResult?.callId === 'update')?.content)
         .toEqual([{ type: 'text', text: '{"accepted":true}' }])

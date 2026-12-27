@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-import { createExecCommandJsonSchema, createWriteStdinJsonSchema } from '../commands/unifiedExecToolContract'
+import {
+  createExecCommandJsonSchema, createWriteStdinJsonSchema,
+  EXEC_COMMAND_MODEL_DESCRIPTION, WRITE_STDIN_MODEL_DESCRIPTION,
+} from '../commands/unifiedExecToolContract'
 import { AGENT_REPORT_PRIORITIES, SUBAGENT_DISPATCH_AUTHORIZATION } from './agentTaskTools'
 
 export const ASYNC_TASK_V2_TOOL_NAMES = [
@@ -235,13 +238,13 @@ export const ASYNC_TASK_V2_TOOL_SPECS: Readonly<Record<AsyncTaskV2ToolName, Asyn
   exec_command: Object.freeze({
     name: 'exec_command',
     concurrency: 'serial',
-    description: 'Run a governed command. A session service requires an explicit service lifetime.',
+    description: EXEC_COMMAND_MODEL_DESCRIPTION,
     createInputSchema: () => createExecCommandJsonSchema() as unknown as Record<string, unknown>,
   }),
   control_command: Object.freeze({
     name: 'control_command',
     concurrency: 'serial',
-    description: 'Read logs, write stdin, or stop an existing command by its bound session handle.',
+    description: WRITE_STDIN_MODEL_DESCRIPTION,
     createInputSchema: () => createWriteStdinJsonSchema() as unknown as Record<string, unknown>,
   }),
   transfer_task_service: Object.freeze({

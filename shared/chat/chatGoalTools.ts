@@ -3,7 +3,7 @@ export const GET_CHAT_GOAL_TOOL_NAME = 'get_goal' as const
 export const CREATE_CHAT_GOAL_TOOL_NAME = 'create_goal' as const
 export const UPDATE_CHAT_GOAL_TOOL_NAME = 'update_goal' as const
 export const GET_CHAT_GOAL_DESCRIPTION = 'Read this conversation\'s active goal (objective, criteria, progress, status, id, intentRevision), or null if none.'
-export const CREATE_CHAT_GOAL_DESCRIPTION = 'Create a persistent goal when the user requests /goal, explicitly asks for a continuing goal, or confirms a Goal proposal via ask_user_question. For work requiring sustained verification across turns, explain why and request consent first. Handle ordinary multi-step work within the current turn. If the goal already exists, use get_goal and update_goal.'
+export const CREATE_CHAT_GOAL_DESCRIPTION = 'Create a persistent goal when the user requests /goal, explicitly asks for a continuing goal, or confirms a Goal proposal. When proposing a Goal for work requiring sustained verification across turns, explain why and wait for explicit consent. Use ask_user_question when available. Handle ordinary multi-step work within the current turn. If the goal already exists, use get_goal and update_goal.'
 export const UPDATE_CHAT_GOAL_DESCRIPTION = 'Update the active goal: report progress/waiting/achieved with summary, or apply an explicit human pause/resume/end/edit control using goalId and intentRevision from get_goal.'
 
 export interface ChatGoalModelCreate {

@@ -13,6 +13,7 @@ import {
   ASYNC_TASK_V2_TOOL_NAMES,
   ASYNC_TASK_V2_TOOL_SPECS,
 } from '@shared/agents/asyncTaskToolContractsV2'
+import { getCanonicalToolRegistryEntryByWireName } from '@shared/tools/canonicalToolRegistry'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const testStorage = vi.hoisted(() => ({ root: '' }))
@@ -782,6 +783,9 @@ describe('HBS async tasks, inbox wake, context fork, services, and V2 tools', ()
     const defsB = projectAsyncToolsV2Definitions({ spawnEnabled: true, workflowStartEnabled: true, includeCommands: true })
     expect(defsA.map(d => d.name)).toEqual([...ASYNC_TASK_V2_TOOL_NAMES])
     expect(JSON.stringify(defsA)).toBe(JSON.stringify(defsB))
+    for (const name of ['exec_command', 'control_command']) {
+      expect(defsA.find(tool => tool.name === name)?.description).toBe(getCanonicalToolRegistryEntryByWireName(name)?.description)
+    }
 
     for (const name of ASYNC_TASK_V2_TOOL_NAMES) {
       const schema = ASYNC_TASK_V2_TOOL_SPECS[name].createInputSchema()

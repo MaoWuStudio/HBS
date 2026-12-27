@@ -40,6 +40,7 @@ export function createHbsHarnessInteractionTools(options?: Readonly<{
   const asyncToolsEnabled = options?.asyncToolsEnabled ?? true
   if (asyncToolsEnabled === 'claude') return [{
     name: 'wait_for_tools', executionKind: 'interaction',
+    description: 'When blocked on pending tools, wait for the first result or the optional timeout. Check the actual result before continuing.',
     inputSchema: { type: 'object', properties: { timeout_seconds: { type: 'integer', minimum: 0 } }, additionalProperties: false },
     async execute(context) {
       if (!context.waitForTools) throw new Error('No pending-tool owner is available.')

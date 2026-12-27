@@ -34,6 +34,12 @@ describe('portable tool model guidance and desktop supplements', () => {
     return value
   }
 
+  it('carries every desktop built-in description into the canonical registry', () => {
+    for (const [name, definition] of Object.entries(DESKTOP_BUILTIN_TOOL_MODEL_DEFINITIONS)) {
+      expect(getCanonicalToolRegistryEntry(name)?.description, name).toBe(definition.description)
+    }
+  })
+
   it('describes automatic parent creation and no replacement for move on both surfaces', () => {
     for (const definitions of [BUILTIN_TOOL_MODEL_DEFINITIONS, DESKTOP_BUILTIN_TOOL_MODEL_DEFINITIONS]) {
       expect(definitions.file_move.description).toContain('Creates missing destination parent directories inside the workspace')
