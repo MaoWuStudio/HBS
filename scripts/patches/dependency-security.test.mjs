@@ -493,6 +493,31 @@ describe('installed ASAR packaging consumers', () => {
     return { src, destination, files, metadata: new Map(files.map((file) => [file, fs.lstatSync(file)])), transformedFiles }
   }
 
+  it('probes the packaged SQLite binding and rejects stale engines even if the development module is current', async () => {
+    const { verifyPackagedSqlite } = require('../build/ensure-electron-native.cjs')
+    const installed = path.dirname(require.resolve('better-sqlite3/package.json'))
+    const source = path.join(directory, 'app')
+    const sqlite = path.join(source, 'node_modules/better-sqlite3')
+    const binding = [
+      'build/Debug/better_sqlite3.node', 'build/Release/better_sqlite3.node',
+      `prebuilds/${process.platform}-${process.arch}.node`,
+    ].find(name => fs.existsSync(path.join(installed, name)))
+    expect(binding).toBeDefined()
+    for (const name of ['lib', 'package.json', binding]) {
+      fs.cpSync(path.join(installed, name), path.join(sqlite, name), { recursive: true })
+    }
+    await asar.createPackageWithOptions(source, path.join(directory, 'app.asar'), { unpack: '**/*.node' })
+    expect(() => verifyPackagedSqlite(directory)).not.toThrow()
+
+    const stale = path.join(directory, 'stale')
+    writeFixture(stale, 'app/node_modules/better-sqlite3/index.js', `module.exports = class {
+      prepare() { return { get: () => ({ sqlite: '3.54.1', fts5: 1 }) } }
+      close() {}
+    }`)
+    await asar.createPackage(path.join(stale, 'app'), path.join(stale, 'app.asar'))
+    expect(() => verifyPackagedSqlite(stale)).toThrow('Loaded SQLite 3.54.1')
+  })
+
   it('preserves ordering, Unicode and hidden files, binary bytes and unpack options', async () => {
     const source = path.join(directory, 'source')
     const archive = path.join(directory, 'direct.archive')

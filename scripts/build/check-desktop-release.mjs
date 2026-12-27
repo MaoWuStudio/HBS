@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import desktopReleaseConfig from './desktop-release.mjs'
+import { verifyPackagedSqlite } from './ensure-electron-native.cjs'
 
 const { extractFile, getRawHeader, listPackage } = createRequire(import.meta.url)('@electron/asar')
 const linux = process.platform === 'linux'
@@ -33,6 +34,7 @@ const target = process.platform + '-' + arch
 const nodeModules = path.join(resources, 'app.asar.unpacked', 'node_modules')
 assert.ok(entries.some(name => name.endsWith('/better-sqlite3/prebuilds/' + target + '.node')
   || name.endsWith('/better-sqlite3/build/Release/better_sqlite3.node')))
+verifyPackagedSqlite(resources)
 assert.ok(entries.some(name => name.endsWith('/node-pty/build/Release/pty.node')
   || name.endsWith('/node-pty/prebuilds/' + target + '/pty.node')))
 await access(path.join(resources, 'document-components', target, 'bin', 'python3'), constants.X_OK)

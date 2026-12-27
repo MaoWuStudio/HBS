@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { VOLCENGINE_DEFAULT_BASE_URL } from '../providerDefaults'
 import type { OfficialCompatibleReasoning } from '../openai-compatible/official-compatible-reasoning'
-import { reasoning, TOGGLE_TIERS, type CompatibleModelPolicy, type PolicyInput } from './types'
+import { DEEPSEEK_REASONING_EFFORTS } from './deepseek'
+import { reasoning, THREE_TIERS, TOGGLE_TIERS, type CompatibleModelPolicy, type PolicyInput } from './types'
 
 const arkModels = new Set([
   'doubao-seed-evolving', 'doubao-seed-2-1-pro-260915', 'doubao-seed-2-1-lite-260915',
@@ -9,6 +10,7 @@ const arkModels = new Set([
 ])
 const STANDARD_THREE_TIERS = ['low', 'mid', 'high'] as const
 const FOUR_TIERS = ['low', 'mid', 'high', 'max'] as const
+const arkFlashModels = new Set(['deepseek-v4-1-flash-261214', 'deepseek-v4-1-flash-economy-261214'])
 
 function arkReasoning(id: string): OfficialCompatibleReasoning | undefined {
   if (/^doubao-seed-2[.-]1(?:$|[.-])/u.test(id)) {
@@ -30,8 +32,7 @@ export function isOfficialArkEndpoint(value?: string): boolean {
 // https://docs.volcengine.com/docs/ark/api-schema-upgrade-notice
 // On these deployments reasoning.content replaces the former public summary.
 export function usesArkReasoningContent(model: string): boolean {
-  return model === 'glm-5-4-261123' || model === 'deepseek-v4-1-flash-261214'
-    || model === 'deepseek-v4-1-flash-economy-261214'
+  return model === 'glm-5-4-261123' || arkFlashModels.has(model)
 }
 
 /** Keep wire indexes for streamed parts. Empty content still permits the old summary. */
@@ -46,10 +47,22 @@ export function arkReasoningParts(content: unknown): string[] | undefined {
 }
 
 export function arkPolicy({ provider, id, raw, direct, baseUrl }: PolicyInput): CompatibleModelPolicy {
+  const official = direct && provider === 'volcengine' && isOfficialArkEndpoint(baseUrl)
+  // Ark lists a 384K output ceiling for both deployments. 128K is the default.
+  // https://ark.volcengine.com/region:cn-beijing/docs/model-list
+  if (official && arkFlashModels.has(raw)) {
+    const flash = {
+      ...reasoning('thinking-effort', 'disabled', THREE_TIERS, true),
+      codexReasoningLevelByTier: DEEPSEEK_REASONING_EFFORTS,
+    }
+    return {
+      reasoning: flash, responsesReasoning: flash, vision: true,
+      limits: { context: 1_048_576, input: 1_048_576, output: 393_216 },
+    }
+  }
   const contract = arkReasoning(id)
-  const official = direct && provider === 'volcengine' && isOfficialArkEndpoint(baseUrl) && arkModels.has(raw)
   return {
     ...(contract ? { reasoning: contract } : {}),
-    ...(official ? { responsesSearch: 'https://docs.volcengine.com/docs/ark/web-search?lang=zh', responsesPdf: true } : {}),
+    ...(official && arkModels.has(raw) ? { responsesSearch: 'https://docs.volcengine.com/docs/ark/web-search?lang=zh', responsesPdf: true } : {}),
   }
 }

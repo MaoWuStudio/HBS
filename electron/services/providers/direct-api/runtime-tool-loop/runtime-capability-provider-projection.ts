@@ -10,6 +10,7 @@ import {
 import { DEFAULT_UNSAFE_TOOL_RESULT_PROJECTION_KEYS } from '@shared/tools/toolResultProjectionSafety'
 import { resolveCanonicalToolWireName } from '@shared/tools/canonicalToolRegistry'
 import { projectWebSourceUrl } from '@shared/runtime/readback/webSourceUrl'
+import { projectWebSearchImageFields } from '@shared/runtime/readback/webSearchImage'
 import { sanitizeRuntimeCommandTerminalText } from '@shared/commands/runtimeCommandTerminalText'
 import { projectWindowsCommandSandboxSetupDiagnostics } from '@shared/commands/windowsCommandSandboxDiagnostics'
 import {
@@ -1620,7 +1621,7 @@ export function safeRuntimeWebSearchCapabilityDataForModel(output: unknown) {
   }
   if (Array.isArray(data.results)) {
     const results = data.results
-      .map(safeRuntimeWebSearchResultForModel)
+      .map(value => safeRuntimeWebSearchResultForModel(value, provider?.providerId === 'deepseek'))
       .filter((entry): entry is Record<string, unknown> => Boolean(entry))
     safeData.results = results
   }
@@ -1645,7 +1646,7 @@ function safeRuntimeWebSearchProviderForModel(value: unknown): Record<string, un
   return Object.keys(safeProvider).length ? safeProvider : undefined
 }
 
-function safeRuntimeWebSearchResultForModel(value: unknown): Record<string, unknown> | undefined {
+function safeRuntimeWebSearchResultForModel(value: unknown, includeImages: boolean): Record<string, unknown> | undefined {
   if (!isRecord(value)) {
     return undefined
   }
@@ -1654,6 +1655,7 @@ function safeRuntimeWebSearchResultForModel(value: unknown): Record<string, unkn
     return undefined
   }
   const safeResult: Record<string, unknown> = { url }
+  if (includeImages) Object.assign(safeResult, projectWebSearchImageFields(value))
   for (const key of ['sourceId', 'title', 'snippet', 'publishedAt'] as const) {
     const text = typeof value[key] === 'string' ? value[key] : undefined
     if (text !== undefined) {

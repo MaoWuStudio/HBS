@@ -14,15 +14,37 @@ import {
   type StandardSchemaV1,
   type Transport,
 } from '@modelcontextprotocol/client'
+import { isJsonObject, type JsonObject } from '@hongbaoshu/harness-core'
 import { DEFAULT_MCP_STARTUP_TIMEOUT_MS, DEFAULT_MCP_TOOL_TIMEOUT_MS, MCP_PROTOCOL_VERSION, type McpProtocolPolicy } from '@shared/extensions/mcp'
 import { buildMcpAppsClientCapabilities } from '@shared/extensions/mcpApps'
 import { describeMcpFailure, McpOperationError, McpStdioFrameDroppedError } from './mcp-diagnostics'
 import { mcpToolRequestHeaders, readMcpToolHeaders, type McpToolHeader } from './mcp-tool-headers'
 import { McpRemoteError } from './mcp-remote-errors'
 import { filterMcpCatalogItems, normalizeMcpCatalogResponse } from './mcp-catalog'
+import { compileStatelessMcpValidator } from './mcp-schema-validator'
+
+export { MCP_REISSUED_CALL_MESSAGE, MCP_UNKNOWN_COMPLETION_MESSAGE } from '@shared/extensions/mcp'
 
 type JsonRecord = Record<string, unknown>
-export { MCP_REISSUED_CALL_MESSAGE, MCP_UNKNOWN_COMPLETION_MESSAGE } from '@shared/extensions/mcp'
+type ToolDeclaration = { headers?: McpToolHeader[]; outputSchema?: JsonObject } | 'invalid-header' | 'task-required'
+interface ToolCallPlan {
+  headers?: Record<string, string>
+  outputSchema?: JsonObject
+}
+
+function validateToolOutput(schema: JsonObject, result: unknown): void {
+  if (result && typeof result === 'object' && 'isError' in result && result.isError === true) return
+  if (!result || typeof result !== 'object' || !('structuredContent' in result)) {
+    throw new McpOperationError({ kind: 'protocol', message: 'mcp_tool_structured_content_missing', completion: 'completed' })
+  }
+  let valid: boolean
+  try {
+    valid = compileStatelessMcpValidator(schema)(result.structuredContent).valid
+  } catch {
+    throw new McpOperationError({ kind: 'protocol', message: 'mcp_tool_output_schema_invalid', completion: 'completed' })
+  }
+  if (!valid) throw new McpOperationError({ kind: 'protocol', message: 'mcp_tool_output_schema_mismatch', completion: 'completed' })
+}
 
 // Keep HBS's existing discovery/result consumers authoritative. The SDK's
 // high-level list methods introduce their own cache, page cap and capability
@@ -47,8 +69,7 @@ export interface McpRequestObserver {
   onReissue?: () => void
 }
 
-export type McpClientConnection = Pick<HostMcpClient, 'connect' | 'close' | 'stdout' | 'stderr' | 'catalogExpiresAt' | 'needsToolHeaders'> & {
-  readonly hasFreshToolHeaders?: boolean
+export type McpClientConnection = Pick<HostMcpClient, 'connect' | 'close' | 'stdout' | 'stderr' | 'catalogExpiresAt' | 'needsToolCatalog' | 'hasFreshToolCatalog'> & {
   request<T = unknown>(method: string, params?: JsonRecord, timeoutMs?: number, signal?: AbortSignal, observer?: McpRequestObserver): Promise<T>
 }
 
@@ -68,8 +89,8 @@ export class HostMcpClient {
   private rejectStartup?: (error: Error) => void
   private readonly catalogExpiries = new Map<string, number>()
   private catalogRevision = 0
-  private readonly toolHeaders = new Map<string, McpToolHeader[] | null>()
-  private toolHeadersLoaded = false
+  private readonly toolDeclarations = new Map<string, ToolDeclaration>()
+  private toolCatalogLoaded = false
   private readonly probe: { maxRetries: number; timeoutMs?: number } = { maxRetries: 0 }
 
   constructor(private readonly transport: Transport & { readonly pid?: number; readonly stdout?: string; readonly stderr?: string; protectPrivateDiagnostics?: () => void; allowFrameRecovery?: () => void }, clientName: string, private readonly options: HostMcpClientOptions = {}) {
@@ -80,8 +101,8 @@ export class HostMcpClient {
         this.catalogRevision += 1
         this.catalogExpiries.set(`${kind}/list`, 0)
         if (kind === 'tools') {
-          this.toolHeaders.clear()
-          this.toolHeadersLoaded = false
+          this.toolDeclarations.clear()
+          this.toolCatalogLoaded = false
         }
         options.onListChanged?.(kind)
       },
@@ -187,17 +208,51 @@ export class HostMcpClient {
   get isClosed(): boolean { return this.closed }
   get catalogExpiresAt(): number | undefined { return this.catalogExpiries.size ? Math.min(...this.catalogExpiries.values()) : undefined }
   get needsToolHeaders(): boolean { return this.options.transportKind === 'http' && this.client.getProtocolEra() === 'modern' }
-  get hasFreshToolHeaders(): boolean {
-    if (!this.toolHeadersLoaded) return false
+  get needsToolCatalog(): boolean {
+    const version = this.client.getNegotiatedProtocolVersion()
+    return this.needsToolHeaders || Boolean(this.client.getServerCapabilities()?.tools && version && version >= '2025-06-18')
+  }
+  get hasFreshToolCatalog(): boolean {
+    if (!this.toolCatalogLoaded) return false
     const toolsExpiry = this.catalogExpiries.get('tools/list')
     return toolsExpiry === undefined || toolsExpiry > Date.now()
   }
 
-  /** Missing tools differ from tools explicitly declaring no routing headers. */
-  toolRequestHeaders(params?: JsonRecord): Record<string, string> | undefined {
-    const declarations = typeof params?.name === 'string' ? this.toolHeaders.get(params.name) : undefined
-    if (declarations === null) throw new McpOperationError({ kind: 'protocol', message: 'mcp_tool_header_declaration_invalid', completion: 'not-started' })
-    return declarations && mcpToolRequestHeaders(declarations, params?.arguments)
+  /** Pin the declaration at dispatch, even if the catalog changes while the request is in flight. */
+  toolCallPlan(params?: JsonRecord): ToolCallPlan {
+    const tool = typeof params?.name === 'string' ? this.toolDeclarations.get(params.name) : undefined
+    if (tool === 'task-required') throw new McpOperationError({ kind: 'unsupported-interaction', message: 'mcp_task_required_unsupported', completion: 'not-started' })
+    if (tool === 'invalid-header') throw new McpOperationError({ kind: 'protocol', message: 'mcp_tool_header_declaration_invalid', completion: 'not-started' })
+    return {
+      headers: tool?.headers && mcpToolRequestHeaders(tool.headers, params?.arguments),
+      outputSchema: tool?.outputSchema,
+    }
+  }
+
+  private recordTools(items: unknown[]): unknown[] {
+    const tasks: unknown = this.client.getServerCapabilities()?.tasks
+    const requests = isJsonObject(tasks) && tasks.requests
+    const tools = isJsonObject(requests) && requests.tools
+    const legacyTasks = this.client.getNegotiatedProtocolVersion() === '2025-11-25' && isJsonObject(tools) && isJsonObject(tools.call)
+    return filterMcpCatalogItems(items, item => {
+      if (!item || typeof item !== 'object' || !('name' in item) || typeof item.name !== 'string') return true
+      const tool: JsonRecord = item
+      if (legacyTasks && isJsonObject(tool.execution) && tool.execution.taskSupport === 'required') {
+        this.toolDeclarations.set(item.name, 'task-required')
+        return 'unsupported'
+      }
+      try {
+        this.toolDeclarations.set(item.name, {
+          headers: this.needsToolHeaders ? readMcpToolHeaders(tool.inputSchema) : undefined,
+          outputSchema: isJsonObject(tool.outputSchema) ? tool.outputSchema : undefined,
+        })
+        return true
+      } catch {
+        this.toolDeclarations.set(item.name, 'invalid-header')
+        console.warn(`[MCP] Excluded tool ${JSON.stringify(item.name)}: mcp_tool_header_declaration_invalid`)
+        return false
+      }
+    })
   }
 
   connect(timeoutMs = DEFAULT_MCP_STARTUP_TIMEOUT_MS, signal?: AbortSignal, prior?: PriorDiscovery, reissuedProbeTimeoutMs?: number): Promise<JsonRecord> {
@@ -240,8 +295,8 @@ export class HostMcpClient {
             this.catalogExpiries.set(method, 0)
           }
         }
-        this.toolHeaders.clear()
-        this.toolHeadersLoaded = false
+        this.toolDeclarations.clear()
+        this.toolCatalogLoaded = false
         for (const kind of ['tools', 'resources', 'prompts'] as const) {
           if (caps?.[kind]) this.options.onListChanged?.(kind)
         }
@@ -259,7 +314,7 @@ export class HostMcpClient {
 
   async request<T = unknown>(
     method: string, params?: JsonRecord, timeoutMs = DEFAULT_MCP_TOOL_TIMEOUT_MS,
-    signal?: AbortSignal, observer?: McpRequestObserver, pinnedToolHeaders?: Record<string, string>,
+    signal?: AbortSignal, observer?: McpRequestObserver, pinnedToolCall?: ToolCallPlan,
   ): Promise<T> {
     if (method === 'initialize' || method === 'notifications/initialized') throw new McpOperationError({ kind: 'protocol', message: 'MCP initialization is owned by connect().', completion: 'not-started' })
     const unavailable = this.failure ?? (this.closed ? this.transportError ?? new Error('MCP client closed') : undefined)
@@ -271,31 +326,19 @@ export class HostMcpClient {
     const requestSignal = frame ? signal ? AbortSignal.any([signal, frame.signal]) : frame.signal : signal
     try {
       if (method === 'tools/list' && params?.cursor === undefined) {
-        this.toolHeaders.clear()
-        this.toolHeadersLoaded = false
+        this.toolDeclarations.clear()
+        this.toolCatalogLoaded = false
       }
       const revision = this.catalogRevision
-      const headers = method === 'tools/call' && this.needsToolHeaders
-        ? pinnedToolHeaders ?? this.toolRequestHeaders(params) : undefined
+      const call = method === 'tools/call' ? pinnedToolCall ?? this.toolCallPlan(params) : undefined
       const result = await this.client.request({ method, ...(params ? { params } : {}) }, rawResultSchema, {
-        timeout: timeoutMs, signal: requestSignal, headers,
+        timeout: timeoutMs, signal: requestSignal, headers: call?.headers,
       })
-      if (method === 'tools/list' && this.needsToolHeaders && result && typeof result === 'object' && Array.isArray((result as JsonRecord).tools)) {
-        const record = result as JsonRecord
-        record.tools = filterMcpCatalogItems(record.tools as unknown[], item => {
-          if (!item || typeof item !== 'object' || typeof (item as JsonRecord).name !== 'string') return true
-          const tool = item as JsonRecord & { name: string }
-          try {
-            this.toolHeaders.set(tool.name, readMcpToolHeaders(tool.inputSchema))
-            return true
-          } catch {
-            this.toolHeaders.set(tool.name, null)
-            console.warn(`[MCP] Excluded tool ${JSON.stringify(tool.name)}: mcp_tool_header_declaration_invalid`)
-            return false
-          }
-        })
-        if (record.nextCursor === undefined || record.nextCursor === null) {
-          this.toolHeadersLoaded = revision === this.catalogRevision
+      if (call?.outputSchema) validateToolOutput(call.outputSchema, result)
+      if (method === 'tools/list' && result && typeof result === 'object' && 'tools' in result && Array.isArray(result.tools)) {
+        result.tools = this.recordTools(result.tools)
+        if (!('nextCursor' in result) || result.nextCursor === undefined || result.nextCursor === null) {
+          this.toolCatalogLoaded = revision === this.catalogRevision
         }
       }
       if (['tools/list', 'resources/list', 'prompts/list'].includes(method)) {

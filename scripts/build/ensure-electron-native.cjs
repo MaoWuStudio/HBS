@@ -1,23 +1,30 @@
 // SPDX-License-Identifier: MPL-2.0
 const { spawnSync } = require('node:child_process')
+const { createHash } = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 
 const repoRoot = path.resolve(__dirname, '../..')
 const ready = (result) => !result.error && result.status === 0
 
-function probe(electron, nativeBinding) {
-  const options = nativeBinding ? `, ${JSON.stringify({ nativeBinding })}` : ''
-  const source = [
-    'try {',
-    "const Database = require('better-sqlite3')",
-    `const database = new Database(':memory:'${options})`,
-    "const row = database.prepare('SELECT 1 AS ok').get()",
-    'database.close()',
-    'if (row?.ok !== 1 || !process.versions.electron) process.exit(1)',
-    '} catch (error) { console.error(error.stack || error); process.exit(1) }',
-  ].join('\n')
-  return spawnSync(electron, ['-e', source], {
+// better-sqlite3 13.2.0 ships SQLite 3.54.1. Keep its defines.gypi and replace
+// only the source files in staging. See third_party/sqlite/generate.py.
+function stageSqliteSource(staging) {
+  const { version } = JSON.parse(fs.readFileSync(path.join(staging, 'package.json'), 'utf8'))
+  if (version !== '13.2.0') throw new Error(`Review the SQLite source override for better-sqlite3 ${version}.`)
+  const archive = fs.readFileSync(path.join(repoRoot, 'third_party/sqlite/sqlite-3.55.0.zip'))
+  if (createHash('sha256').update(archive).digest('hex') !== '5ce32bc5f0289e6078de982f2afc6a85be13f5bb17e6d476a54a3f504de9e63f') {
+    throw new Error('Unexpected SQLite 3.55.0 source archive checksum.')
+  }
+  const files = require('fflate').unzipSync(archive)
+  for (const name of ['sqlite3.c', 'sqlite3.h', 'sqlite3ext.h']) {
+    fs.writeFileSync(path.join(staging, 'deps/sqlite3', name), files[name])
+  }
+}
+
+function probe(electron, ...options) {
+  const args = [path.join(__dirname, 'probe-electron-sqlite.cjs'), ...options]
+  return spawnSync(electron, args, {
     cwd: repoRoot, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8', windowsHide: true,
   })
 }
@@ -36,12 +43,13 @@ function rebuildElectronNative(electron) {
   const staging = fs.mkdtempSync(path.join(temporaryRoot, 'sqlite-rebuild-'))
   let retainOriginal = false
   let failure
+  let installed
   try {
-    for (const name of ['lib', 'src', 'deps', 'binding.gyp', 'package.json', 'prebuilds']) {
+    for (const name of ['lib', 'src', 'deps', 'binding.gyp', 'package.json']) {
       const source = path.join(moduleRoot, name)
-      if (name === 'prebuilds' && !fs.existsSync(source)) continue
       fs.cpSync(source, path.join(staging, name), { recursive: true })
     }
+    stageSqliteSource(staging)
     const addonRoot = path.dirname(require.resolve('node-addon-api/package.json', { paths: [moduleRoot] }))
     fs.cpSync(addonRoot, path.join(staging, 'node_modules/node-addon-api'), { recursive: true })
     const nodeGyp = require.resolve('node-gyp/bin/node-gyp.js', {
@@ -86,7 +94,8 @@ function rebuildElectronNative(electron) {
       fs.copyFileSync(candidate, pending, fs.constants.COPYFILE_EXCL)
       fs.renameSync(pending, destination)
       published = true
-      assertReady(probe(electron), 'Electron SQLite is still unavailable after rebuilding.')
+      installed = probe(electron)
+      assertReady(installed, 'Electron SQLite is still unavailable after rebuilding.')
     } catch (error) {
       if (published) {
         try {
@@ -119,19 +128,29 @@ function rebuildElectronNative(electron) {
     failure = new AggregateError([failure, error].filter(Boolean), `SQLite recovery cleanup failed at ${staging}.`)
   }
   if (failure) throw failure
+  return installed
 }
 
-/** Rebuild only when the installed module cannot actually run in Electron. */
-function ensureElectronNative(forceRebuild) {
+/** Verify the engine loaded by Electron, including previously cached prebuilds. */
+function ensureElectronNative(forceRebuild = false) {
   const electron = require('electron')
-  if (!forceRebuild && ready(probe(electron))) {
-    console.log('[electron-native] SQLite ready; reusing the installed Electron module')
-    return
+  let result = forceRebuild ? undefined : probe(electron)
+  if (!result || !ready(result)) {
+    console.log('[electron-native] Rebuilding and verifying SQLite for Electron')
+    result = rebuildElectronNative(electron)
   }
-  console.log('[electron-native] Rebuilding and verifying SQLite for Electron')
-  rebuildElectronNative(electron)
-  console.log('[electron-native] Rebuilt and verified SQLite in Electron')
+  const { sqlite, fts5, electron: version } = JSON.parse(result.stdout)
+  console.log(`[electron-native] Electron ${version}, SQLite ${sqlite}, FTS5 ${fts5 ? 'enabled' : 'disabled'}`)
 }
+
+function verifyPackagedSqlite(resources) {
+  const electron = process.versions.electron ? process.execPath : require('electron')
+  const result = probe(electron, '--packaged', path.resolve(resources, 'app.asar'))
+  assertReady(result, 'Packaged SQLite failed verification.')
+  console.log(`[electron-native] Packaged SQLite ${JSON.parse(result.stdout).sqlite}`)
+}
+
+module.exports = { ensureElectronNative, verifyPackagedSqlite }
 
 if (require.main === module) {
   try { ensureElectronNative(process.argv.includes('--rebuild')) }

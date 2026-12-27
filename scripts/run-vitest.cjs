@@ -62,19 +62,7 @@ function childFailureDetails(result) {
 
 function probeElectronNativeRuntime(environment) {
   const probe = childProcess.spawnSync(electronExecutable, [
-    '-e',
-    [
-      "const Database = require('better-sqlite3')",
-      "const database = new Database(':memory:')",
-      "const row = database.prepare('SELECT 1 AS ok').get()",
-      'database.close()',
-      "if (row?.ok !== 1 || !process.versions.electron) process.exit(2)",
-      'process.stdout.write(JSON.stringify({',
-      '  electron: process.versions.electron,',
-      '  node: process.versions.node,',
-      '  modules: process.versions.modules,',
-      '}))',
-    ].join('\n'),
+    path.join(__dirname, 'build/probe-electron-sqlite.cjs'),
   ], {
     cwd: repoRoot,
     env: environment,
@@ -99,6 +87,8 @@ function probeElectronNativeRuntime(environment) {
     typeof versions?.electron !== 'string'
     || typeof versions.node !== 'string'
     || typeof versions.modules !== 'string'
+    || typeof versions.sqlite !== 'string'
+    || typeof versions.fts5 !== 'boolean'
   ) {
     throw new Error('Electron native test runtime returned incomplete version facts')
   }
@@ -113,7 +103,7 @@ function runVitest(argv = process.argv.slice(2)) {
   const environment = electronNodeEnvironment()
   const versions = probeElectronNativeRuntime(environment)
   console.log(
-    `[test-runtime] Electron ${versions.electron}; Node ${versions.node}; ABI ${versions.modules}`,
+    `[test-runtime] Electron ${versions.electron}, Node ${versions.node}, ABI ${versions.modules}, SQLite ${versions.sqlite}, FTS5 ${versions.fts5 ? 'enabled' : 'disabled'}`,
   )
   const result = childProcess.spawnSync(electronExecutable, [
     vitestCli,

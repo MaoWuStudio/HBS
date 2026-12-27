@@ -110,6 +110,17 @@ describe('portable tool model guidance and desktop supplements', () => {
       }
       if (name === 'web_search') {
         const properties = desktop.properties as Record<string, unknown>
+        expect(desktop.required).toBeUndefined()
+        expect(properties.type).toMatchObject({ enum: ['text', 'text_to_image', 'image_to_image'] })
+        expect(properties.image).toMatchObject({
+          type: 'object', additionalProperties: false,
+          properties: { url: { type: 'string' }, base64: { type: 'string' }, region: { properties: {
+            x_min: { minimum: 0 }, x_max: { maximum: 1 }, y_min: { minimum: 0 }, y_max: { maximum: 1 },
+          } } },
+        })
+        delete properties.type
+        delete properties.image
+        desktop.required = ['query']
         expect(properties.page).toMatchObject({ type: 'integer', minimum: 0, maximum: 9 })
         expect(properties.timeoutMs).toMatchObject({ type: 'integer', minimum: 1 })
         delete properties.page

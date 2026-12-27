@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { EventEmitter } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
 import type { McpServerAsset } from '@shared/assets/assetContracts'
-import { resolveMcpStartupTimeoutMs, type McpServerInspectionResult, type McpToolCallResult } from '@shared/extensions/mcp'
+import { DEFAULT_MCP_TOOL_TIMEOUT_MS, resolveMcpStartupTimeoutMs, type McpServerInspectionResult, type McpToolCallResult } from '@shared/extensions/mcp'
 import { resolveMcpAssetEnvironment } from '../../assets/mcp-asset-credentials'
 import { assertHostMcpProcessDefinitionBinding, type HostMcpAssetProvenance } from './mcp-process-definition-authority'
 import type { HostMcpProcessContainmentDependencies, McpStdioProcess } from './mcp-process-containment'
@@ -344,7 +344,7 @@ export async function callSessionMcpTool(
     // A JSON-RPC error response belongs to its request. Framing, transport and
     // negotiation failures still retire the connection.
     const requestFailure = diagnostic.kind === 'unsupported-interaction' || diagnostic.kind === 'timeout'
-      || diagnostic.kind === 'protocol' && diagnostic.protocolCode !== undefined
+      || diagnostic.kind === 'protocol' && (diagnostic.protocolCode !== undefined || diagnostic.completion === 'completed')
     const callerEnded = diagnostic.kind === 'cancelled'
       || (diagnostic.kind === 'host' && diagnostic.message === 'mcp_session_authority_changed')
     const isolatedFailure = error instanceof McpStdioFrameDroppedError || (stage === 'tool' && requestFailure)
@@ -378,7 +378,12 @@ export async function requestExistingMcpSessionExtension(input: {
   input.assertCurrent(); input.signal?.throwIfAborted()
   const connection = connections.get(JSON.stringify([input.sessionId, input.serverId]))
   if (!connection || connection.id !== input.connectionId || connection.closing || connection.controller.signal.aborted || !connection.client) throw new Error('mcp_session_connection_unavailable')
-  const result = await connection.client.request(input.method, input.params, undefined, AbortSignal.any([connection.controller.signal, ...(input.signal ? [input.signal] : [])]), { privateDiagnostics: true })
+  const signal = AbortSignal.any([connection.controller.signal, ...(input.signal ? [input.signal] : [])])
+  if (input.method === 'tools/call') {
+    await prepareMcpToolCall(connection.client, DEFAULT_MCP_TOOL_TIMEOUT_MS, signal)
+    input.assertCurrent()
+  }
+  const result = await connection.client.request(input.method, input.params, undefined, signal, { privateDiagnostics: true })
   input.assertCurrent()
   if (connections.get(connection.key) !== connection || connection.controller.signal.aborted) throw new Error('mcp_session_connection_unavailable')
   return result

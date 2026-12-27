@@ -190,6 +190,17 @@ export function isMcpLoopbackHttpUrl(url: Readonly<{ protocol: string; hostname:
   return url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname.endsWith('.localhost')
     || url.hostname === '127.0.0.1' || url.hostname === '[::1]' || url.hostname === '::1')
 }
+
+/** A CIMD identifier is compared verbatim. URL parsing alone erases dot segments and empty userinfo/fragments. */
+export function assertMcpClientMetadataUrl(value: string): void {
+  const url = parseRuntimeUrl(value)
+  const path = /^https:\/\/[^/?#@]+(\/[^?#]*)(?:\?[^#]*)?$/iu.exec(value)?.[1]
+  if (!url || url.protocol !== 'https:' || !path || path === '/' || /[\s\\]/u.test(value)
+    || path.split('/').some(segment => /^(?:\.|%2e){1,2}$/iu.test(segment))) {
+    throw new Error('mcp_oauth_url_invalid')
+  }
+}
+
 export function parseMcpRemoteAuthentication(value: unknown): McpRemoteAuthentication {
   const raw = object(value)
   if (raw.type === 'none') {
@@ -212,9 +223,10 @@ export function parseMcpRemoteAuthentication(value: unknown): McpRemoteAuthentic
   if (row.clientSecretRef && !row.issuer) throw new Error('mcp_client_secret_issuer_required')
   if (row.scopes !== undefined && (!Array.isArray(row.scopes) || row.scopes.some(scope => !text(scope) || /\s/.test(scope)))) throw new Error('mcp_oauth_scopes_invalid')
   if (row.callbackPort !== undefined && (typeof row.callbackPort !== 'number' || !Number.isInteger(row.callbackPort) || row.callbackPort < 1 || row.callbackPort > 65535)) throw new Error('mcp_oauth_callback_port_invalid')
-  for (const field of ['clientMetadataUrl', 'issuer']) if (typeof row[field] === 'string') {
-    const url = parseRuntimeUrl(row[field])
-    if (!url || url.protocol !== 'https:' && !(field === 'issuer' && isMcpLoopbackHttpUrl(url))
+  if (typeof row.clientMetadataUrl === 'string') assertMcpClientMetadataUrl(row.clientMetadataUrl)
+  if (typeof row.issuer === 'string') {
+    const url = parseRuntimeUrl(row.issuer)
+    if (!url || url.protocol !== 'https:' && !isMcpLoopbackHttpUrl(url)
       || url.username || url.password || url.hash) throw new Error('mcp_oauth_url_invalid')
   }
   return row as unknown as McpRemoteAuthentication

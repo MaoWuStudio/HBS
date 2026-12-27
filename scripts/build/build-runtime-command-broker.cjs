@@ -6,6 +6,7 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const { buildCargoRelease } = require('./cargo-release.cjs')
 const conptyManifest = require('../../third_party/microsoft-conpty/manifest.json')
 
 const repoRoot = path.resolve(__dirname, '../..')
@@ -346,13 +347,7 @@ function executeBuildPlan(
   })
   if (vendor.error || vendor.status !== 0) throw new Error('User terminal ConPTY preparation failed')
 
-  const result = spawnSyncImpl(plan.cargoExecutable, plan.cargoArguments, {
-    cwd: repoRoot,
-    env: cargoEnvironment,
-    shell: false,
-    stdio: 'inherit',
-    windowsHide: true,
-  })
+  const result = buildCargoRelease(plan, repoRoot, cargoEnvironment, spawnSyncImpl)
   if (result.error) {
     throw new Error(`runtime Command broker Cargo build failed to start: ${result.error.message}`)
   }

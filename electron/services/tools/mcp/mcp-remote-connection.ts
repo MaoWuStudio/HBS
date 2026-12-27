@@ -84,8 +84,8 @@ export class RemoteMcpConnection implements McpClientConnection {
   get stdout(): string { return this.client.stdout }
   get stderr(): string { return this.client.stderr }
   get catalogExpiresAt(): number | undefined { return this.client.catalogExpiresAt }
-  get needsToolHeaders(): boolean { return this.client.needsToolHeaders }
-  get hasFreshToolHeaders(): boolean { return this.client.hasFreshToolHeaders }
+  get needsToolCatalog(): boolean { return this.client.needsToolCatalog }
+  get hasFreshToolCatalog(): boolean { return this.client.hasFreshToolCatalog }
 
   connect(timeoutMs = DEFAULT_MCP_STARTUP_TIMEOUT_MS, signal?: AbortSignal): Promise<Record<string, unknown>> {
     this.connecting ??= (async () => {
@@ -127,16 +127,14 @@ export class RemoteMcpConnection implements McpClientConnection {
         let interruptedAttempts = 0
         const rejectedHeaders = new Set<string>()
         const headerKey = (headers: Record<string, string>) => JSON.stringify([...new Headers(headers)])
-        // A stream replay must keep the same routing even when another caller
-        // refreshes the catalog. Only a HeaderMismatch can change this snapshot.
-        let toolHeaders = method === 'tools/call' && this.needsToolHeaders
-          ? this.client.toolRequestHeaders(params) ?? {} : undefined
+        // A stream replay keeps both routing and output schema from dispatch.
+        let toolCall = method === 'tools/call' ? this.client.toolCallPlan(params) : undefined
         let sessionReinitialized = false
         while (true) {
           this.check(budget)
           try {
             mayHaveExecuted = method === 'tools/call' || method === 'prompts/get'
-            return await budget.wait(this.client.request<T>(method, params, budget.remaining(), budget.signal, observer, toolHeaders))
+            return await budget.wait(this.client.request<T>(method, params, budget.remaining(), budget.signal, observer, toolCall))
           } catch (error) {
             const completion = describeMcpFailure(error, mayHaveExecuted).completion
             if (completion === 'rejected' || completion === 'not-started' || mcpRequestNotSent(error)) mayHaveExecuted = false
@@ -151,6 +149,11 @@ export class RemoteMcpConnection implements McpClientConnection {
               this.client = this.createClient()
               await budget.wait(this.client.connect(budget.remaining(), budget.signal))
               this.check(budget)
+              if (toolCall) {
+                await prepareMcpToolCall(this.client, budget.remaining(), budget.signal)
+                this.check(budget)
+                toolCall = this.client.toolCallPlan(params)
+              }
               continue
             }
             if (failure?.recovery === 'response-interrupted') {
@@ -164,18 +167,18 @@ export class RemoteMcpConnection implements McpClientConnection {
               observer?.onReissue?.()
               continue
             }
-            if (toolHeaders && describeMcpFailure(error).protocolCode === -32020) {
+            if (toolCall && this.client.needsToolHeaders && describeMcpFailure(error).protocolCode === -32020) {
               // Refresh stale routing metadata, but never send an already rejected
               // header set again. A permanent argument error must remain a rejection.
-              rejectedHeaders.add(headerKey(toolHeaders))
+              rejectedHeaders.add(headerKey(toolCall.headers ?? {}))
               const delayMs = Math.min(computeRetryBackoffMs(rejectedHeaders.size), budget.remaining())
               await budget.wait(waitAbortableDelay(delayMs, budget.signal))
               this.check(budget)
               await prepareMcpToolCall(this, budget.remaining(), budget.signal, { forceRefresh: true })
               this.check(budget)
-              const refreshed = this.client.toolRequestHeaders(params)
-              if (!refreshed || rejectedHeaders.has(headerKey(refreshed))) throw error
-              toolHeaders = refreshed
+              const refreshed = this.client.toolCallPlan(params)
+              if (!refreshed.headers || rejectedHeaders.has(headerKey(refreshed.headers))) throw error
+              toolCall = refreshed
               continue
             }
             // Network/server failures remain real tool outcomes. Only protocol-

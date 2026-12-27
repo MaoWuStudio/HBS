@@ -6,6 +6,7 @@ const crypto = require('node:crypto')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const { buildCargoRelease } = require('./cargo-release.cjs')
 
 const repoRoot = path.resolve(__dirname, '../..')
 const sidecarManifestFileName = 'hbs-cu-sidecar.manifest.json'
@@ -248,13 +249,7 @@ function executeComputerUseSidecarPlan(
   fsImpl.rmSync(temporaryManifestPath, { force: true })
 
   const cargoEnvironment = createCargoEnvironment(plan, fsImpl)
-  const result = spawnSyncImpl(plan.cargoExecutable, plan.cargoArguments, {
-    cwd: repoRoot,
-    env: cargoEnvironment,
-    shell: false,
-    stdio: 'inherit',
-    windowsHide: true,
-  })
+  const result = buildCargoRelease(plan, repoRoot, cargoEnvironment, spawnSyncImpl)
   if (result.error) {
     throw new Error(`computer-use sidecar Cargo build failed to start: ${result.error.message}`)
   }
@@ -310,6 +305,7 @@ function computeComputerUseSidecarSourceFingerprint(fsImpl = fs) {
     path.join(sourceRoot, 'Cargo.toml'),
     path.join(sourceRoot, 'Cargo.lock'),
     path.join(repoRoot, 'scripts', 'build', 'build-computer-use-sidecar.cjs'),
+    path.join(repoRoot, 'scripts', 'build', 'cargo-release.cjs'),
     ...collectRustSourceFiles(path.join(sourceRoot, 'src'), fsImpl),
   ].sort((left, right) => left.localeCompare(right))
   const hash = crypto.createHash('sha256')

@@ -95,6 +95,49 @@ describe('MCP authentication lifecycle through a real loopback callback', () => 
     }
   })
 
+  it('rejects invalid CIMD identifiers before URL normalization at save and login', async () => {
+    const { owner, binding, grant } = fixture()
+    for (const suffix of ['', '/', '/?document=client', '/./client.json', '/a/../client.json', '/%2e/client', '/a/.%2E/client', '/client#', '/client#fragment']) {
+      const authentication = { type: 'oauth', clientMetadataUrl: `https://client.example.com${suffix}` } as const
+      expect(() => parseMcpRemoteAuthentication(authentication)).toThrow('mcp_oauth_url_invalid')
+      expect(await owner.start({ ...binding, authentication })).toMatchObject({ state: 'failed' })
+    }
+    for (const url of ['https://@client.example.com/app', 'https://user@client.example.com/app', 'https://client.example.com/a\\..\\client']) {
+      expect(() => parseMcpRemoteAuthentication({ type: 'oauth', clientMetadataUrl: url })).toThrow('mcp_oauth_url_invalid')
+    }
+    expect(grant).not.toHaveBeenCalled()
+  })
+
+  it('preserves the exact CIMD client ID through authorization and code exchange, with pre-registration first', async () => {
+    const clientMetadataUrl = 'https://Client.example.com:443/.well-known/app.json?next=/../docs'
+    for (const clientId of [undefined, 'registered-client']) {
+      const { owner, binding, grant } = fixture()
+      const authentication = parseMcpRemoteAuthentication({ type: 'oauth', clientMetadataUrl, clientId })
+      const started = await owner.start({ ...binding, authentication })
+      expect(new URL(started.authorizationUrl!).searchParams.get('client_id')).toBe(clientId ?? clientMetadataUrl)
+      expect((await callback(started.authorizationUrl!)).status).toBe(200)
+      expect(grant.mock.calls[0]![0].get('client_id')).toBe(clientId ?? clientMetadataUrl)
+    }
+  })
+
+  it('uses dynamic registration when the authorization server does not support CIMD', async () => {
+    const { owner, binding, fetchPort, grant } = fixture()
+    const authentication = parseMcpRemoteAuthentication({ type: 'oauth', clientMetadataUrl: 'https://client.example.com/app.json' })
+    fetchPort.mockImplementation(async (url, init) => {
+      if (url.pathname.includes('oauth-protected-resource')) return json({ resource, authorization_servers: [issuer] })
+      if (url.pathname.includes('oauth-authorization-server')) return json({
+        ...metadata, registration_endpoint: `${issuer}/register`, client_id_metadata_document_supported: false,
+      })
+      if (url.pathname === '/register') return json({ ...JSON.parse(String(init?.body)), client_id: 'registered' }, 201)
+      if (url.pathname === '/token') return grant(new URLSearchParams(String(init?.body)))
+      return json({}, 404)
+    })
+    const started = await owner.start({ ...binding, authentication })
+    expect(new URL(started.authorizationUrl!).searchParams.get('client_id')).toBe('registered')
+    expect((await callback(started.authorizationUrl!)).status).toBe(200)
+    expect(grant.mock.calls[0]![0].get('client_id')).toBe('registered')
+  })
+
   it.each(['same-origin', 'explicit-other-origin', 'unconfigured-other-origin', 'unconfigured-token-origin', 'unconfigured-private-token-origin'] as const)(
     'binds real loopback OAuth networking to configured origins: %s', async mode => {
       const servers: Server[] = []

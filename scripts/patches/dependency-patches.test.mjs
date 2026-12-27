@@ -191,7 +191,7 @@ describe('packaging type installation patch', () => {
     await cleanupPatchFixtureDir(artifactRoot, directory)
   })
 
-  function prepare(content = original, version = '26.18.0') {
+  function prepare(content = original, version = '26.18.1') {
     const builder = path.join(directory, 'node_modules/app-builder-lib')
     fs.mkdirSync(path.join(builder, 'out/asar'), { recursive: true })
     fs.writeFileSync(path.join(builder, 'package.json'), JSON.stringify({ name: 'app-builder-lib', version }))
@@ -231,10 +231,10 @@ describe('packaging type installation patch', () => {
   })
 
   it('requires review when the builder version changes', () => {
-    const { declaration } = prepare(original, '26.18.1')
+    const { declaration } = prepare(original, '26.18.2')
     const result = runPatch()
     expect(result.status).not.toBe(0)
-    expect(result.stderr).toContain('Expected app-builder-lib 26.18.0, found 26.18.1')
+    expect(result.stderr).toContain('Expected app-builder-lib 26.18.1, found 26.18.2')
     expect(fs.readFileSync(declaration, 'utf8')).toBe(original)
   })
 

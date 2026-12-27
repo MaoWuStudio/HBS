@@ -433,6 +433,10 @@ describe('session MCP tool execution', () => {
             if (message.method === 'server/discover') {
               send({ jsonrpc: '2.0', id: message.id, result: { resultType: 'complete', supportedVersions: ['2026-07-28'], serverInfo: { name: 'fixture', version: '1' }, capabilities: { tools: {}, resources: {} } } })
             }
+            if (message.method === 'tools/list') {
+              const tools = ['missing-output', 'error'].map(name => ({ name, inputSchema: { type: 'object' }, outputSchema: { type: 'object' } }))
+              send({ jsonrpc: '2.0', id: message.id, result: { resultType: 'complete', ttlMs: 60000, cacheScope: 'private', tools } })
+            }
             if (message.method === 'resources/list' || message.method === 'resources/templates/list') {
               const key = message.method === 'resources/list' ? 'resources' : 'resourceTemplates'
               send({ jsonrpc: '2.0', id: message.id, result: { resultType: 'complete', ttlMs: 0, cacheScope: 'private', [key]: [{ uri: 'docs://one', uriTemplate: 'docs://{id}', name: 'One' }], nextCursor: 'page-two' } })
@@ -490,7 +494,8 @@ describe('session MCP tool execution', () => {
         if (request.id === undefined) return
         const result = request.method === 'server/discover'
           ? { supportedVersions: ['2026-07-28'], capabilities: { tools: {} }, serverInfo: { name: 'peer', version: '1' } }
-          : { content: [{ type: 'text', text: 'ready' }] }
+          : request.method === 'tools/list' ? { tools: [], ttlMs: 0, cacheScope: 'private' }
+            : { content: [{ type: 'text', text: 'ready' }] }
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { ...result, resultType: 'complete' } }) + '\\n')
       })`], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, stdio: 'pipe' })
     const exited = once(peer, 'close')
@@ -515,6 +520,29 @@ describe('session MCP tool execution', () => {
       if (peer.exitCode === null && peer.signalCode === null) peer.kill()
       await exited
     }
+  })
+
+  it('isolates completed output errors across stdio and UI calls while retaining state and cached declarations', async () => {
+    const server = fixture()
+    hooks.spawn.mockResolvedValueOnce(server.proc)
+    let connectionId = ''
+    const release = observeMcpSessions(event => { if (event.phase === 'started') connectionId = event.connectionId! })
+    try {
+      expect((await callManagedMcpTool(asset, 'set', { value: 'retained' }, options())).ok).toBe(true)
+      expect(await callManagedMcpTool(asset, 'missing-output', {}, options())).toMatchObject({
+        ok: false, diagnostic: { kind: 'protocol', completion: 'completed', message: 'mcp_tool_structured_content_missing' },
+      })
+      await expect(requestExistingMcpSessionExtension({
+        sessionId: 'session-a', serverId: asset.id, connectionId, method: 'tools/call',
+        params: { name: 'missing-output', arguments: {} }, assertCurrent: () => {},
+      })).rejects.toThrow('mcp_tool_structured_content_missing')
+      expect(await callManagedMcpTool(asset, 'error', {}, options())).toMatchObject({
+        ok: false, diagnostic: { kind: 'tool', completion: 'completed' }, result: { isError: true },
+      })
+      expect(await callManagedMcpTool(asset, 'get', {}, options())).toMatchObject({ ok: true, content: [{ text: 'retained' }] })
+      expect(server.messages.filter(m => m.method === 'tools/list')).toHaveLength(1)
+      expect(hooks.spawn).toHaveBeenCalledOnce()
+    } finally { release() }
   })
 
   it('retains state and metadata across calls, lists/reads resources, and binds UI extension generations', async () => {

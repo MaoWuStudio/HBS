@@ -9,6 +9,7 @@ this index and the accompanying material in `resources/third-party/`.
 | Component or material | Notices and source information, relative to this index |
 | --- | --- |
 | Installed npm production dependencies | `npm/NOTICES.txt` retains discovered license/copyright/NOTICE texts; `npm/manifest.json` identifies exact versions, locked source archives, integrity and any unresolved notice gaps |
+| SQLite 3.55.0 in better-sqlite3 13.2.0 | HBS builds the native binding with the [SQLite 3.55.0 sources](https://www.sqlite.org/2026/sqlite-src-3550000.zip), dedicated to the [public domain](https://www.sqlite.org/copyright.html). The wrapper retains its own MIT license. |
 | BlockNote ariakit/core/react 0.57.0 (separately installed Documents editor) | `blocknote/SOURCE.md`, `blocknote/manifest.json` and the original package licenses; the linked versioned archives contain the preferred TypeScript sources under MPL-2.0 |
 | Inter fonts supplied by BlockNote | `blocknote/inter/NOTICE`, `LICENSE.txt` and `manifest.json`; fonts retain OFL-1.1, separate from the editor's MPL |
 | elkjs 0.12.2 and its ELK worker | `elkjs/SOURCE.md`, original licenses/notices and fixed source records; includes Java/Xtend/GWT source routes, not only generated JavaScript |

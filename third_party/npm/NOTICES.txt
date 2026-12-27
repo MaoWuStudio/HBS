@@ -5148,6 +5148,36 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 ==============================================================================
+@noble/hashes@1.8.2
+Installed path: node_modules/@noble/hashes
+License metadata: "MIT"
+Repository: {"type":"git","url":"git+https://github.com/paulmillr/noble-hashes.git"}
+Resolved: https://registry.npmjs.org/@noble/hashes/-/hashes-1.8.2.tgz
+
+--- LICENSE (legal; file follows) ---
+The MIT License (MIT)
+
+Copyright (c) 2022 Paul Miller (https://paulmillr.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the “Software”), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+==============================================================================
 @nodable/entities@3.1.0
 Installed path: node_modules/@nodable/entities
 License metadata: "MIT"
@@ -11963,11 +11993,11 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
 ==============================================================================
-fast-deep-equal@3.1.3
+fast-deep-equal@3.1.5
 Installed path: node_modules/fast-deep-equal
 License metadata: "MIT"
 Repository: {"type":"git","url":"git+https://github.com/epoberezkin/fast-deep-equal.git"}
-Resolved: https://registry.npmjs.org/fast-deep-equal/-/fast-deep-equal-3.1.3.tgz
+Resolved: https://registry.npmjs.org/fast-deep-equal/-/fast-deep-equal-3.1.5.tgz
 
 --- LICENSE (legal; file follows) ---
 MIT License
@@ -14239,11 +14269,11 @@ https://github.com/nodeca/pako/blob/main/LICENSE
 
 
 ==============================================================================
-katex@0.18.10
+katex@0.19.2
 Installed path: node_modules/katex
 License metadata: "MIT"
 Repository: {"type":"git","url":"https://github.com/KaTeX/KaTeX.git"}
-Resolved: https://registry.npmjs.org/katex/-/katex-0.18.10.tgz
+Resolved: https://registry.npmjs.org/katex/-/katex-0.19.2.tgz
 
 --- LICENSE (legal; file follows) ---
 The MIT License (MIT)

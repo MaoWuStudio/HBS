@@ -49,6 +49,46 @@ describe('desktop release configuration', () => {
     expect(desktopReleaseConfig().win.forceCodeSigning).toBe(true)
   })
 
+  it.each([['1.99.1', false], ['1.101.0', true], ['1.102.0', true]])('configures release paths for Cargo %s', (version, trim) => {
+    const { buildCargoRelease } = require('./cargo-release.cjs')
+    const plan = { cargoExecutable: 'trusted/cargo.exe', cargoArguments: ['build', '--locked', '--release'] }
+    const env = { CARGO_HOME: 'trusted' }
+    const spawn = vi.fn().mockReturnValueOnce({ status: 0, stdout: `cargo ${version} (build)` }).mockReturnValue({ status: 0 })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    buildCargoRelease(plan, root, env, spawn)
+    expect(spawn).toHaveBeenNthCalledWith(1, plan.cargoExecutable, ['--version'], expect.objectContaining({ cwd: root, env }))
+    expect(spawn).toHaveBeenNthCalledWith(2, plan.cargoExecutable,
+      ['build', '--locked', '--release', ...(trim ? ['--config', 'profile.release.trim-paths="object"'] : [])],
+      expect.objectContaining({ cwd: root, env, shell: false, windowsHide: true }))
+    expect(warn).toHaveBeenCalledTimes(trim ? 0 : 1)
+  })
+
+  it('keeps Windows differential compression stable and pairs the WER helper with the product EXE', async () => {
+    const { Platform } = require('app-builder-lib')
+    const { beforeCopyExtraFiles } = require('app-builder-lib/out/electron/ElectronFramework.js')
+    const { compute7zCompressArgs } = require('app-builder-lib/out/targets/archive.js')
+    const { configureDifferentialAwareArchiveOptions } = require('app-builder-lib/out/targets/differentialUpdateInfoBuilder.js')
+    const config = windowsReleaseConfig()
+    expect(config.nsis.differentialPackage).toBe('store-asar')
+    vi.stubEnv('ELECTRON_BUILDER_COMPRESSION_LEVEL', undefined)
+    expect(compute7zCompressArgs('7z', configureDifferentialAwareArchiveOptions({}))).toContain('-m0=LZMA2:d=1m:c=4m')
+    const parent = path.join(root, '.tmp/test-artifacts')
+    fs.mkdirSync(parent, { recursive: true })
+    const appOutDir = fs.mkdtempSync(path.join(parent, 'wer-'))
+    try {
+      for (const suffix of ['.exe', '_wer.dll']) fs.writeFileSync(path.join(appOutDir, 'electron' + suffix), suffix)
+      await beforeCopyExtraFiles({ appOutDir, packager: {
+        platform: Platform.WINDOWS, appInfo: { productFilename: config.productName },
+        config: { ...config, electronLanguages: [] }, platformSpecificBuildOptions: {},
+      } }, require('electron/package.json').version)
+      for (const suffix of ['.exe', '_wer.dll']) {
+        expect(fs.readFileSync(path.join(appOutDir, config.productName + suffix), 'utf8')).toBe(suffix)
+      }
+    } finally {
+      if (path.dirname(appOutDir) === parent) fs.rmSync(appOutDir, { recursive: true, force: true })
+    }
+  })
+
   it.skipIf(process.platform !== 'win32')('exercises the shipping WPF layout, setup transitions, path policy and worker receipts', { timeout: 30_000 }, () => {
     const parent = path.join(root, '.tmp/test-artifacts')
     fs.mkdirSync(parent, { recursive: true })

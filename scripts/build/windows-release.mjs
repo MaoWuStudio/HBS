@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 import { NtExecutable, NtExecutableResource, Resource } from 'resedit'
 import { parse, stringify } from 'yaml'
+import { verifyPackagedSqlite } from './ensure-electron-native.cjs'
 import { readWindowsUpdateKey, verifyWindowsUpdate, windowsUpdatePayload } from '../../electron/services/config/windows-update-manifest.mts'
 
 const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
@@ -217,6 +218,7 @@ async function verifyWindowsRelease() {
   const installer = path.join(directory, file)
   const unpacked = path.join(directory, 'win-unpacked')
   checkNativeFiles(unpacked)
+  verifyPackagedSqlite(path.join(unpacked, 'resources'))
   const updateConfig = path.join(unpacked, 'resources', 'app-update.yml')
   const sha256 = createHash('sha256')
   const sha512 = createHash('sha512')

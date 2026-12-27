@@ -12,7 +12,7 @@
 - Windows 还需要 Rust stable（含 `rustfmt`）、VS Build Tools、CMake（`>= 3.20`）与 Ninja。
 - Linux 桌面预览以 x64、glibc 和 GTK 3 为目标。开发需要 Git、Python 3、C/C++ 编译器、Linux 开发头文件、Make、tar、xz、Electron 所需系统库和 Bubblewrap。可在 WSL2 的 Linux 文件系统开发，使用 WSLg 显示窗口或 Xvfb 做隔离测试。X11、Wayland 的可选依赖和授权方式见[桌面控制](docs/manual/zh-CN/使用帮助/插件与连接.md#linux-桌面控制)。密钥环不可用时，首次配置及渠道凭据页会显示提醒。
 - macOS 使用对应 CPU 架构的 Node.js 和 Xcode Command Line Tools。构建配置面向本机内部验证，未完成真实 Mac 验收。受限命令与桌面控制暂不可用。
-- 首次安装时，在仓库根目录执行 `npm ci`。`postinstall` 执行[依赖补丁](docs/conventions/dependency-patches.md)，再检查 Electron SQLite 与开发图标。需要重新构建原生依赖时用 `npm run rebuild:native`。
+- 首次安装前准备好 Python 3 和平台 C/C++ 构建工具。在仓库根目录执行 `npm ci` 时，`postinstall` 应用[依赖补丁](docs/conventions/dependency-patches.md)，检查 Electron 实际加载的 SQLite 及开发图标。若引擎版本过旧，会用仓内 SQLite 源码重建。用 `npm run ensure:electron-native` 查看实际版本，需要强制重建时用 `npm run rebuild:native`。
 - 日常开发可双击[启动工作台.bat](启动工作台.bat)或执行 `npm run dev`。批处理提供环境与依赖预检，支持 `--check`、`--ci`（或 `--install`）、`--mirror`、`--minimal`、`--electron-dev`、`--no-pause` 与 `--help`。直接运行 npm 时，最小前端使用 `npm run dev:frontend:minimal`。
 - `npm run dev` 会先执行 `predev`，检查原生依赖与图标，准备对应平台的命令与文档运行时、随包 Bergamot 模型，再构建随包插件。Vite 在 Main、三个 preload 与 worker 产物就绪后启动 Electron。
 - **构建配置与监听**：Vite 配置及构建辅助脚本使用 `.mts`（ESM，保留完整本地扩展名），根包与 Electron Main 产物保持 CommonJS。`scripts/build/development-watch.mts` 排除 Rust `target`、构建产物、临时目录与嵌套工作树。`npm run electron:dev` 会清空 `dist` 和 `dist-electron`，按开发模式构建后启动本地 Electron。制作安装包另见[发布准备](#ci-与发布准备)。

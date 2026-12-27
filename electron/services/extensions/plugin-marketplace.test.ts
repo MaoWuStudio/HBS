@@ -217,6 +217,27 @@ describe('PluginMarketplaceCatalogService', () => {
     expect(parsed.warnings).toHaveLength(5)
   })
 
+  it('keeps the Firebase warning across stale catalog refreshes only for the affected source', async () => {
+    const bundled = PLUGIN_MARKETPLACE_CATALOG.find(entry => entry.id === 'firebase')!
+    const legacy = { ...bundled, name: 'Firebase remote', prerequisiteNote: '包内官方 Firebase 技能安装即生效；内置本地 MCP（npx firebase-tools mcp）依赖本机 Node.js，访问线上 Firebase 项目前请在本机完成 firebase login。' }
+    for (const [entry, note] of [
+      [legacy, bundled.prerequisiteNote],
+      [{ ...legacy, prerequisiteNote: 'Updated advisory' }, 'Updated advisory'],
+      [{ ...legacy, source: { ...legacy.source, ref: 'a'.repeat(40) } }, legacy.prerequisiteNote],
+      [{ ...legacy, source: { ...legacy.source, repository: 'another/agent-skills' } }, legacy.prerequisiteNote],
+    ] as const) {
+      const service = new PluginMarketplaceCatalogService({
+        sourceUrl: 'https://catalog.example.com/marketplace.json', disableDiskCache: true,
+        fetchPort: async () => Response.json({ schemaVersion: 1, entries: [entry] }),
+      })
+      const refreshed = await service.refresh()
+      expect(refreshed.origin).toBe('remote')
+      expect(refreshed.entries).toMatchObject([{ name: legacy.name, prerequisiteNote: note, source: entry.source }])
+      service.dispose()
+    }
+    expect(bundled.prerequisiteNote).toContain('firebase_init')
+  })
+
   it('syncs remote catalog with ETag/304, respects TTL, persists disk cache, and invalidates stale or corrupt cache', async () => {
     let now = 1_700_000_000_000
     const bundled = [sampleEntry({ id: 'bundled-one', name: 'Bundled One' })]

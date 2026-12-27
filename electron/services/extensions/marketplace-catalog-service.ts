@@ -635,10 +635,29 @@ export function configureMarketDecisions(onChange: () => Promise<void>): void {
   }, onChange)
 }
 
+// Older catalogs for this exact pin predate the firebase_init warning. Apply it
+// to both disk and network reads, without changing the installed source.
+const legacyFirebaseNote = '包内官方 Firebase 技能安装即生效；内置本地 MCP（npx firebase-tools mcp）依赖本机 Node.js，访问线上 Firebase 项目前请在本机完成 firebase login。'
+
+function parsePluginCatalogWithAdvisories(raw: unknown) {
+  const parsed = parsePluginMarketplaceCatalogDocument(raw)
+  const firebase = PLUGIN_MARKETPLACE_CATALOG.find(entry => entry.id === 'firebase')
+  if (!firebase?.prerequisiteNote || firebase.source.kind !== 'github'
+    || firebase.source.ref !== '2b37ae267308d9d608b61ee04de775442c6e6560') return parsed
+  const { repository, ref, subdirectory } = firebase.source
+  const entries = parsed.document.entries.map(entry => {
+    if (entry.id !== firebase.id || entry.source.kind !== 'github' || entry.source.repository !== repository
+      || entry.source.ref !== ref || entry.source.subdirectory !== subdirectory
+      || (entry.prerequisiteNote && entry.prerequisiteNote !== legacyFirebaseNote)) return entry
+    return { ...entry, prerequisiteNote: firebase.prerequisiteNote }
+  })
+  return { ...parsed, document: { ...parsed.document, entries } }
+}
+
 export class PluginMarketplaceCatalogService extends MarketplaceCatalogService<PluginMarketplaceCatalogEntry> {
   constructor(options: PluginMarketplaceCatalogServiceOptions = {}) {
     super({ ...options, bundledEntries: options.bundledEntries ?? PLUGIN_MARKETPLACE_CATALOG },
-      parsePluginMarketplaceCatalogDocument, MARKETPLACE_CATALOG_CACHE_FILENAME)
+      parsePluginCatalogWithAdvisories, MARKETPLACE_CATALOG_CACHE_FILENAME)
   }
 
   override startAutomaticChecks(): void {

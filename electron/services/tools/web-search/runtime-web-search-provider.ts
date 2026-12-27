@@ -15,7 +15,9 @@ export interface RuntimeWebSearchProviderSearchInput {
   signal?: AbortSignal
   timeoutMs?: number
   page?: number
-  query: unknown
+  query?: unknown
+  type?: unknown
+  image?: unknown
   maxResults?: unknown
   apiKey?: string
   /** Normalized public domains supplied by the Host executor. */

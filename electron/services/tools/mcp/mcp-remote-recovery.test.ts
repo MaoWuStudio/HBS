@@ -392,8 +392,11 @@ describe('remote MCP classified recovery through the SDK and real HTTP', () => {
 
     let interrupt!: () => void
     const concurrentRefreshServer = await peer({ modern: true, intercept(request, response, state) {
-      if (request.method === 'tools/list' && attempts(state, 'tools/list').length === 2) {
-        json(response, request.id, { resultType: 'complete', tools: [{ name: 'write', inputSchema: { type: 'object', properties: { region: { type: 'string', 'x-mcp-header': 'Region' } } } }], ttlMs: 0, cacheScope: 'private' }); return true
+      if (request.method === 'tools/list') {
+        const corrected = attempts(state, 'tools/list').length === 2
+        const inputSchema = { type: 'object', properties: corrected ? { region: { type: 'string', 'x-mcp-header': 'Region' } } : {} }
+        const outputSchema = { type: corrected ? 'object' : 'array' }
+        json(response, request.id, { resultType: 'complete', tools: [{ name: 'write', inputSchema, outputSchema }], ttlMs: 0, cacheScope: 'private' }); return true
       }
       if (request.method !== 'tools/call') return false
       if (!request.region) { response.writeHead(400, { 'content-type': 'application/json' }); response.end(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32020, message: 'Missing region' } })); return true }

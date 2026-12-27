@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-import { projectWebSourceUrl } from '@shared/runtime/readback/webSourceUrl'
+import { isRedactedWebSourceUrl, projectWebSourceUrl } from '@shared/runtime/readback/webSourceUrl'
+import { projectWebSearchImageFields } from '@shared/runtime/readback/webSearchImage'
 import { WEB_SEARCH_DEFAULT_RESULT_COUNT, WEB_SEARCH_MAX_RESULTS } from '@shared/tools/webSearchLimits'
 
 export const RUNTIME_WEB_SEARCH_POLICY_VERSION = '2026-06-14.runtime-web-search-policy.v1' as const
 
-export interface RuntimeWebSearchNormalizedResult {
+export interface RuntimeWebSearchNormalizedResult extends ReturnType<typeof projectWebSearchImageFields> {
   sourceId: string
   title: string
   url: string
@@ -23,6 +24,8 @@ export interface RuntimeWebSearchQueryAllowDecision {
   status: 'allowed'
   reasonCode: 'web_search_query_allowed'
   query: string
+  type: 'text' | 'text_to_image' | 'image_to_image'
+  image?: ReturnType<typeof readQueryImage>
   maxResults: number
   policy: {
     status: 'allowed'
@@ -33,7 +36,7 @@ export interface RuntimeWebSearchQueryAllowDecision {
 export interface RuntimeWebSearchQueryBlockDecision {
   schemaVersion: typeof RUNTIME_WEB_SEARCH_POLICY_VERSION
   status: 'blocked'
-  reasonCode: 'web_search_query_empty'
+  reasonCode: 'web_search_query_empty' | 'web_search_type_invalid' | 'web_search_image_invalid'
   safeSummary: string
   nextAllowedActions: string[]
 }
@@ -44,10 +47,20 @@ export type RuntimeWebSearchQueryDecision =
 
 export function evaluateRuntimeWebSearchQueryPolicy(input: {
   query?: unknown
+  type?: unknown
+  image?: unknown
   maxResults?: unknown
 }): RuntimeWebSearchQueryDecision {
+  const type = input.type ?? 'text'
+  if (type !== 'text' && type !== 'text_to_image' && type !== 'image_to_image') {
+    return blockQuery('web_search_type_invalid', 'Use text, text_to_image or image_to_image.')
+  }
+  const image = type === 'image_to_image' ? readQueryImage(input.image) : undefined
+  if (type === 'image_to_image' ? !image : input.image != null) {
+    return blockQuery('web_search_image_invalid', 'Only image_to_image takes an image. Supply one public URL or standard base64 and optional relative crop coordinates.')
+  }
   const rawQuery = typeof input.query === 'string' ? input.query : ''
-  if (!rawQuery.trim()) {
+  if (!rawQuery.trim() && !(image && input.query == null)) {
     return blockQuery(
       'web_search_query_empty',
       'Web search requires a non-empty query string.',
@@ -58,6 +71,8 @@ export function evaluateRuntimeWebSearchQueryPolicy(input: {
     schemaVersion: RUNTIME_WEB_SEARCH_POLICY_VERSION,
     status: 'allowed',
     reasonCode: 'web_search_query_allowed',
+    type,
+    ...(image ? { image } : {}),
     query: rawQuery.trim(),
     maxResults: normalizeMaxResults(input.maxResults),
     policy: {
@@ -65,6 +80,35 @@ export function evaluateRuntimeWebSearchQueryPolicy(input: {
       safeSummary: 'Web search query is ready for provider dispatch.',
     },
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function readQueryImage(value: unknown) {
+  if (!isRecord(value)) return
+  const { url, base64, region } = value
+  if ((url != null) === (base64 != null)) return
+  let source: { url: string } | { base64: string }
+  if (typeof url === 'string') {
+    const safe = sanitizeSearchResultUrl(url)
+    if (!safe || isRedactedWebSourceUrl(safe)) return
+    source = { url }
+  } else if (typeof base64 === 'string' && base64.length > 0 && base64.length % 4 === 0
+    && /^[A-Za-z0-9+/]+={0,2}$/u.test(base64)) {
+    source = { base64 }
+  } else return
+  if (region == null) return source
+  if (!isRecord(region)) return
+  const crop: Record<string, number> = {}
+  for (const [key, coordinate] of Object.entries(region)) {
+    if (!['x_min', 'x_max', 'y_min', 'y_max'].includes(key)
+      || typeof coordinate !== 'number' || !Number.isFinite(coordinate) || coordinate < 0 || coordinate > 1) return
+    crop[key] = coordinate
+  }
+  if ((crop.x_min ?? 0) >= (crop.x_max ?? 1) || (crop.y_min ?? 0) >= (crop.y_max ?? 1)) return
+  return { ...source, region: crop }
 }
 
 export function sanitizeRuntimeWebSearchResult(
@@ -93,6 +137,7 @@ export function sanitizeRuntimeWebSearchResult(
     title,
     url,
     snippet,
+    ...projectWebSearchImageFields(record, sanitizeSearchResultUrl),
     ...(publishedAt ? { publishedAt } : {}),
     providerRank,
     ...(faviconUrl ? { faviconUrl } : {}),
@@ -256,9 +301,7 @@ function blockQuery(
     status: 'blocked',
     reasonCode,
     safeSummary,
-    nextAllowedActions: [
-      'Provide a non-empty query string.',
-    ],
+    nextAllowedActions: [safeSummary],
   }
 }
 

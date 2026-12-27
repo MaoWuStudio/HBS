@@ -11,14 +11,13 @@ import {
   registerClient,
   startAuthorization,
   validateAuthorizationResponseIssuer,
-  validateClientMetadataUrl,
   type AuthorizationServerMetadata,
   type FetchLike,
   type OAuthClientInformationMixed,
   type OAuthTokens,
 } from '@modelcontextprotocol/client'
 import type { McpServerAsset } from '@shared/assets/assetContracts'
-import { isMcpLoopbackHttpUrl, parseMcpRemoteAuthentication, type McpAuthenticationSummary, type McpRemoteAuthentication } from '@shared/contracts/serviceConnections'
+import { assertMcpClientMetadataUrl, isMcpLoopbackHttpUrl, parseMcpRemoteAuthentication, type McpAuthenticationSummary, type McpRemoteAuthentication } from '@shared/contracts/serviceConnections'
 import { hostMcpOAuthStore, type McpOAuthGrant, type McpOAuthStore } from '../../persistence/mcp-oauth-store'
 import { readMcpCredentialValue } from '../../persistence/mcp-credential-store'
 import { describeMcpFailure } from './mcp-diagnostics'
@@ -341,9 +340,9 @@ export class McpAuthenticationService {
     const auth = binding.authentication
     if (auth.type !== 'oauth') return undefined
     if (auth.clientId) return auth.clientId
-    if (auth.clientMetadataUrl) {
-      validateClientMetadataUrl(auth.clientMetadataUrl)
-      if (metadata.client_id_metadata_document_supported === true) return auth.clientMetadataUrl
+    if (auth.clientMetadataUrl && metadata.client_id_metadata_document_supported === true) {
+      assertMcpClientMetadataUrl(auth.clientMetadataUrl)
+      return auth.clientMetadataUrl
     }
     return undefined
   }

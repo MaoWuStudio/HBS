@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { WEB_SEARCH_SERVICES } from '@shared/contracts/webSearch'
-import { evaluateRuntimeWebSearchQueryPolicy, sanitizeRuntimeWebSearchResults } from './runtime-web-search-policy'
+import { evaluateRuntimeWebSearchQueryPolicy, sanitizeRuntimeWebSearchResults, type RuntimeWebSearchQueryAllowDecision } from './runtime-web-search-policy'
 import type { RuntimeWebSearchProvider, RuntimeWebSearchProviderFailureReasonCode, RuntimeWebSearchProviderSearchInput } from './runtime-web-search-provider'
 
 type SearchFetch = (input: string | URL, init?: RequestInit) => Promise<Pick<Response, 'ok' | 'status' | 'json'>>
@@ -22,7 +22,7 @@ export function createJsonSearchProvider(id: 'serper' | 'tavily' | 'deepseek', o
     try {
       signal?.throwIfAborted()
       const request = { ...input, query: query.query, maxResults: query.maxResults }
-      const body = id === 'serper' ? serperRequest(request) : id === 'deepseek' ? deepseekRequest(request) : tavilyRequest(request)
+      const body = id === 'serper' ? serperRequest(request) : id === 'deepseek' ? deepseekRequest(request, query) : tavilyRequest(request)
       const response = await fetchImpl(metadata.endpoint, { method: 'POST', redirect: 'error', signal,
         headers: { 'Content-Type': 'application/json', Accept: 'application/json',
           ...(id === 'serper' ? { 'X-API-KEY': input.apiKey } : { Authorization: `Bearer ${input.apiKey}` }) },
@@ -37,15 +37,23 @@ export function createJsonSearchProvider(id: 'serper' | 'tavily' | 'deepseek', o
       signal?.throwIfAborted()
       if (!record(payload)) return failure('web_search_provider_malformed_response', response.status)
       const rows = id === 'serper' ? payload.organic : payload.results
+      const imageSearch = id === 'deepseek' && query.type !== 'text'
+      if (id === 'deepseek' && (imageSearch || payload.type !== undefined) && payload.type !== query.type) {
+        return failure('web_search_provider_malformed_response', response.status)
+      }
+      // DeepSeek temporary URLs are valid for seven days. They are never fetched here.
+      const expiresAt = imageSearch ? new Date(Date.now() + 7 * 86_400_000).toISOString() : undefined
       // Serper may omit organic for a successful no-hit/answer-only response.
       const emptySerper = id === 'serper' && rows === undefined && record(payload.searchParameters) && payload.searchParameters.type === 'search'
       if (!Array.isArray(rows) && !emptySerper) return failure('web_search_provider_malformed_response', response.status)
       const results = (Array.isArray(rows) ? rows : []).filter(record).map((entry, index) => ({
         title: entry.title, url: id === 'serper' ? entry.link : entry.url,
         snippet: id === 'serper' ? entry.snippet : id === 'deepseek'
-          ? (typeof entry.snippet === 'string' && entry.snippet.trim() ? entry.snippet : entry.summary)
+          ? (typeof entry.snippet === 'string' && entry.snippet.trim() ? entry.snippet
+            : entry.summary || (typeof entry.content === 'string' ? entry.content : undefined))
           : entry.content,
-        publishedAt: id === 'serper' ? entry.date : id === 'deepseek' ? entry.published_at : entry.published_date,
+        ...(imageSearch && record(entry.image) ? { image: { ...entry.image, expiresAt }, content: entry.content } : {}),
+        publishedAt: id === 'serper' ? entry.date : id === 'deepseek' ? entry.date ?? entry.published_at : entry.published_date,
         faviconUrl: id === 'deepseek' ? (entry.site_icon ?? entry.favicon) : entry.favicon,
         providerRank: index + 1,
       }))
@@ -60,13 +68,15 @@ function serperRequest(input: SearchInput) {
     ...(input.blockedDomains ?? []).map(domain => `-site:${domain}`)]
   return { q: terms.join(' '), num: input.maxResults }
 }
-function deepseekRequest(input: SearchInput) {
-  // DeepSeek /v1/tools/search supports site:/-site: operators with a 1..128 Unicode character query bound and 1..50 count.
+function deepseekRequest(input: SearchInput, query: RuntimeWebSearchQueryAllowDecision) {
+  const count = Math.min(50, input.maxResults)
+  // site: operators are text-only. The Host still checks each result page's domain.
+  if (query.type !== 'text') {
+    return { type: query.type, query: query.query || undefined, image: query.image, count, need_content: true }
+  }
   const terms = [input.query, ...(input.allowedDomains?.length ? input.allowedDomains.map(domain => `site:${domain}`) : []),
     ...(input.blockedDomains ?? []).map(domain => `-site:${domain}`)].join(' ')
-  const withOperators = Array.from(terms)
-  const boundedQuery = withOperators.length <= 128 ? terms : Array.from(input.query).slice(0, 128).join('')
-  return { query: boundedQuery, count: Math.max(1, Math.min(50, input.maxResults)), need_content: false }
+  return { query: terms, count, need_content: false }
 }
 function tavilyRequest(input: SearchInput) {
   return { query: input.query, max_results: input.maxResults, search_depth: 'basic', topic: 'general', auto_parameters: false,

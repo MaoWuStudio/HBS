@@ -444,6 +444,79 @@ describe('native Host search providers (Exa, Serper, Tavily, DeepSeek)', () => {
   const response = (body: unknown, status = 200) => ({ ok: status < 400, status, json: async () => body })
   afterEach(() => vi.unstubAllGlobals())
 
+  describe('DeepSeek standalone search', () => {
+    const search = (options: RuntimeWebSearchExecutorInput) => runInternalRuntimeWebSearch({
+      providerId: 'deepseek',
+      providerConfigs: [{ providerId: 'deepseek', status: 'enabled', apiKeyRef: 'secret:web-search:deepseek:main' }],
+      secretResolver: () => ({ status: 'resolved', providerId: 'deepseek', apiKey: 'private-fixture-key' }),
+      ...options,
+    })
+
+    it('keeps long text queries, site operators and string content intact', async () => {
+      const fetch = vi.fn().mockResolvedValue(response({ type: 'text', results: [{ url: 'https://example.org', content: 'text only' }] }))
+      vi.stubGlobal('fetch', fetch)
+      const query = '资料😀'.repeat(100)
+      const result = await search({ type: 'text', query, allowedDomains: ['example.org'] })
+      expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ query: query + ' site:example.org', count: 5, need_content: false })
+      expect(result.results[0]?.snippet).toBe('text only')
+    })
+
+    it('preserves page attribution, ordered image segments and opaque links until expiry', async () => {
+      const url = 'https://images.example.org/original%2Fab?sig=xyz%2F123'
+      const thumbnail = 'https://images.example.org/thumb'
+      const page = 'https://news.example.org/article'
+      const originurl = 'https://cdn.example.org/original'
+      const segments = [{ type: 'text', text: 'caption' }, { type: 'image', img_url: originurl, img_alt: 'bird' }]
+      const fetch = vi.fn().mockResolvedValue(response({ type: 'text_to_image', results: [{
+        url: page, date: '2026-12-25T08:00:00+08:00', image: { url, thumbnail_url: thumbnail, originurl, image_alt: 'bird', secret: 'private' },
+        content: [...segments, { type: 'image', img_url: 'http://127.0.0.1/a' }, { type: 'image', img_url: 'javascript:alert(1)' }],
+      }, { url: 'https://other.example.com/a', image: { url } }] }))
+      vi.stubGlobal('fetch', fetch)
+      const result = await search({ query: 'bird', type: 'text_to_image', allowedDomains: ['news.example.org'] })
+      expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ type: 'text_to_image', query: 'bird', count: 5, need_content: true })
+      expect(result.results).toHaveLength(1)
+      expect(result.results[0]?.publishedAt).toBe('2026-12-25T00:00:00.000Z')
+      const project = () => safeRuntimeWebSearchCapabilityDataForModel({ toolName: 'web_search', data: result })
+      expect(project()?.results).toMatchObject([{ url: page, image: { url, thumbnail_url: thumbnail, originurl, image_alt: 'bird' }, content: segments }])
+      expect(JSON.stringify(result)).not.toContain('private')
+      const expiresAt = result.results[0]?.image?.expiresAt
+      expect(Date.parse(expiresAt!)).toBeCloseTo(Date.now() + 7 * 86_400_000, -4)
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(expiresAt!))
+      try {
+        const expired = project()
+        expect(expired?.results).toMatchObject([{ url: page, image: { expired: true, originurl }, content: segments }])
+        expect(JSON.stringify(expired)).not.toContain('images.example.org')
+      } finally { now.mockRestore() }
+      expect(fetch).toHaveBeenCalledOnce()
+    })
+
+    it.each([
+      { url: 'https://images.example.org/a.png', region: { x_min: 0.1, y_max: 0.9 } },
+      { base64: 'AQIDBA==' },
+    ])('permits image-only queries and sends just the selected fields', async image => {
+      const fetch = vi.fn().mockResolvedValue(response({ type: 'image_to_image', results: [] }))
+      vi.stubGlobal('fetch', fetch)
+      expect(await search({ type: 'image_to_image', image: { ...image, extra: 'private' } })).toMatchObject({ status: 'completed' })
+      expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ type: 'image_to_image', image, count: 5, need_content: true })
+    })
+
+    it('rejects unsupported or malformed image searches before dispatch', async () => {
+      const fetch = vi.fn()
+      vi.stubGlobal('fetch', fetch)
+      const url = 'https://images.example.org/image'
+      for (const image of [undefined, {}, { url, base64: 'AAAA' }, { base64: 'data:image/png;base64,AAAA' },
+        { url: 'https://user:pass@example.org/' }, { url: 'http://localhost/private' },
+        { url, region: { x_min: 1 } }, { url, region: { y_min: 0.7, y_max: 0.6 } }, { url, region: { x_max: 2 } }]) {
+        expect(await search({ type: 'image_to_image', image })).toMatchObject({ reasonCode: 'web_search_image_invalid' })
+      }
+      expect(await search({ query: 'cat', image: { url } })).toMatchObject({ reasonCode: 'web_search_image_invalid' })
+      expect(await search({ type: 'text_to_image' })).toMatchObject({ reasonCode: 'web_search_query_empty' })
+      expect(await search({ type: 'unknown', query: 'cat' })).toMatchObject({ reasonCode: 'web_search_type_invalid' })
+      expect(await search({ providerId: 'brave', type: 'image_to_image', image: { url } })).toMatchObject({ reasonCode: 'web_search_image_unsupported' })
+      expect(fetch).not.toHaveBeenCalled()
+    })
+  })
+
   describe('Exa', () => {
     it('uses native search and Host credentials, preserving highlights and metadata-only results', async () => {
       const fetch = vi.fn().mockResolvedValue(response({

@@ -36,7 +36,9 @@ export const RUNTIME_WEB_SEARCH_EXECUTOR_VERSION = '2026-06-14.runtime-web-searc
 
 export interface RuntimeWebSearchExecutorInput {
   signal?: AbortSignal
-  query: unknown
+  query?: unknown
+  type?: unknown
+  image?: unknown
   maxResults?: unknown
   timeoutMs?: unknown
   page?: unknown
@@ -93,6 +95,7 @@ export interface RuntimeWebSearchExecutorBlockedResult {
     | 'web_search_timeout_invalid'
     | 'web_search_page_invalid'
     | 'web_search_paging_unsupported'
+    | 'web_search_image_unsupported'
   safeSummary: string
   provider?: RuntimeWebSearchExecutorProviderProjection
   results: []
@@ -126,10 +129,7 @@ export type RuntimeWebSearchExecutorResult =
 export async function runInternalRuntimeWebSearch(
   input: RuntimeWebSearchExecutorInput,
 ): Promise<RuntimeWebSearchExecutorResult> {
-  const queryDecision = evaluateRuntimeWebSearchQueryPolicy({
-    query: input.query,
-    maxResults: input.maxResults,
-  })
+  const queryDecision = evaluateRuntimeWebSearchQueryPolicy(input)
   if (queryDecision.status === 'blocked') {
     return {
       schemaVersion: RUNTIME_WEB_SEARCH_EXECUTOR_VERSION,
@@ -171,6 +171,13 @@ export async function runInternalRuntimeWebSearch(
     ? settingsDecision.settings.activeProviderId
     : normalizeProviderIdInput(input.providerId)
   const provider = resolveRuntimeWebSearchProvider(providerRegistry, requestedProviderId)
+  if (queryDecision.type !== 'text' && provider.id !== 'deepseek') {
+    return {
+      schemaVersion: RUNTIME_WEB_SEARCH_EXECUTOR_VERSION, status: 'blocked',
+      reasonCode: 'web_search_image_unsupported', safeSummary: 'Image search requires the standalone DeepSeek search service.',
+      results: [],
+    }
+  }
   const configInput = selectProviderConfigInput(
     provider.id,
     hasHostSettings ? settingsDecision.settings.providerConfigs : input.providerConfigs,
@@ -244,7 +251,8 @@ export async function runInternalRuntimeWebSearch(
   try {
     const providerResult = await provider.search({
       ...(input.signal ? { signal: input.signal } : {}),
-      query: queryDecision.query,
+      query: queryDecision.query || undefined,
+      ...(queryDecision.type === 'text' ? {} : { type: queryDecision.type, image: queryDecision.image }),
       maxResults,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
       ...(page === undefined ? {} : { page }),

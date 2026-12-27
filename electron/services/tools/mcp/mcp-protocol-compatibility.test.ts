@@ -191,6 +191,77 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     if (version === '2026-07-28') expect(result.structuredContent[2]).toMatchObject({ 'io.modelcontextprotocol/protocolVersion': version, 'io.modelcontextprotocol/clientCapabilities': {} })
   })
 
+  it.each(['2026-07-28', '2025-11-25', '2025-06-18'])('validates successful %s outputs without masking tool failures or replaying calls', async version => {
+    const outputSchema = {
+      type: 'object', properties: { count: { type: 'integer' }, reference: { const: { id: 'item' } } }, required: ['count'],
+    }
+    const content = [{ type: 'text', text: 'detail from the server' }]
+    let reply: Record<string, unknown> = {}
+    const server = httpPeer(version, req => {
+      const complete = version === '2026-07-28' ? { resultType: 'complete' } : {}
+      if (req.method === 'tools/list') return Response.json({ jsonrpc: '2.0', id: req.id, result: {
+        ...complete, tools: [{ name: 'write', inputSchema: { type: 'object' }, outputSchema }], ttlMs: 60000, cacheScope: 'private',
+      } })
+      if (req.method === 'tools/call') return Response.json({ jsonrpc: '2.0', id: req.id, result: { ...complete, content, ...reply } })
+    })
+    const call = () => callMcpTool(baseAsset, 'write', {}, { fetchPort: server.fetchPort })
+    for (reply of [{}, { isError: false, structuredContent: { count: 'private detail' }, _meta: { secret: 'private detail' } }]) {
+      const failure = await call()
+      expect(failure).toMatchObject({ ok: false, status: 'tool_call_failed', diagnostic: { kind: 'protocol', completion: 'completed' } })
+      expect(failure.result).toBeUndefined()
+      expect(JSON.stringify(failure.diagnostic)).not.toContain('private detail')
+    }
+    reply = { isError: true, structuredContent: { count: 'failed' } }
+    expect(await call()).toMatchObject({ ok: false, diagnostic: { kind: 'tool', completion: 'completed' }, result: { content, ...reply } })
+    reply = { structuredContent: { count: 1, reference: { id: 'item' } } }
+    expect(await call()).toMatchObject({ ok: true, result: reply })
+    expect(server.requests.filter(r => r.body?.method === 'tools/call')).toHaveLength(4)
+  })
+
+  it.each([true, false])('only excludes task-only tools when 2025-11-25 negotiated task calls (%s)', async supported => {
+    const version = '2025-11-25'
+    const tasks = { requests: { tools: { call: {} } } }
+    const server = httpPeer(version, req => {
+      if (req.method === 'initialize') return Response.json({ jsonrpc: '2.0', id: req.id, result: {
+        protocolVersion: version, serverInfo: { name: 'tasks', version: '1' }, capabilities: { tools: {}, ...(supported ? { tasks } : {}) },
+      } })
+      if (req.method === 'tools/list') return Response.json({ jsonrpc: '2.0', id: req.id, result: {
+        tools: ['required', 'optional', 'forbidden'].map(taskSupport => ({ name: taskSupport, inputSchema: { type: 'object' }, execution: { taskSupport } })),
+      } })
+    })
+    const inspection = await inspectMcpServer(baseAsset, { fetchPort: server.fetchPort })
+    expect(inspection).toMatchObject({ ok: true, errors: [] })
+    expect(inspection.tools.map(t => t.name)).toEqual(supported ? ['optional', 'forbidden'] : ['required', 'optional', 'forbidden'])
+    const required = await callMcpTool(baseAsset, 'required', {}, { fetchPort: server.fetchPort })
+    if (supported) expect(required).toMatchObject({ ok: false, diagnostic: { kind: 'unsupported-interaction', completion: 'not-started' } })
+    else expect(required.ok).toBe(true)
+    expect((await callMcpTool(baseAsset, 'optional', {}, { fetchPort: server.fetchPort })).ok).toBe(true)
+    const dispatched = server.requests.filter(r => r.body?.method === 'tools/call').map(r => r.body?.params)
+    expect(dispatched).toHaveLength(supported ? 1 : 2)
+    expect(dispatched.at(-1)).toMatchObject({ name: 'optional' })
+    expect(dispatched.at(-1)).not.toHaveProperty('task')
+  })
+
+  it('isolates unusable output schemas and keeps legacy task hints out of modern extension negotiation', async () => {
+    const server = httpPeer('2026-07-28', req => {
+      if (req.method === 'server/discover') return Response.json({ jsonrpc: '2.0', id: req.id, result: {
+        resultType: 'complete', supportedVersions: ['2026-07-28'], capabilities: { tools: {}, tasks: { requests: { tools: { call: {} } } } },
+      } })
+      if (req.method === 'tools/list') return Response.json({ jsonrpc: '2.0', id: req.id, result: {
+        resultType: 'complete', ttlMs: 60000, cacheScope: 'private', tools: [
+          { name: 'bad', inputSchema: { type: 'object' }, outputSchema: { $ref: '#/$defs/missing' } },
+          { name: 'good', inputSchema: { type: 'object' }, outputSchema: {}, execution: { taskSupport: 'required' } },
+        ],
+      } })
+    })
+    const client = createRemoteMcpJsonRpcClient(baseAsset, { fetchPort: server.fetchPort })
+    clients.push(client)
+    await client.connect()
+    expect(await client.request('tools/list')).toMatchObject({ tools: [{ name: 'bad' }, { name: 'good', outputSchema: {} }] })
+    await expect(client.request('tools/call', { name: 'bad', arguments: {} })).rejects.toThrow('mcp_tool_output_schema_invalid')
+    await expect(client.request('tools/call', { name: 'good', arguments: {} })).resolves.toMatchObject({ structuredContent: ['value', null, 1] })
+  })
+
   it.each(versions.filter(version => version >= '2025-03-26'))('supports Streamable HTTP %s through inspection and actual tool calls with headers and _meta', async version => {
     const server = httpPeer(version)
     const bound = bindMcpProtocolPolicy({ ...baseAsset }, { [baseAsset.id]: 'auto' })
@@ -322,6 +393,24 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     expect(cancelled).toHaveBeenCalledOnce()
   })
 
+  it('rechecks task requirements on a replacement legacy session before retrying an expired call', async () => {
+    let session = 0
+    const server = httpPeer('2025-11-25', req => {
+      if (req.method === 'initialize') return Response.json({ jsonrpc: '2.0', id: req.id, result: {
+        protocolVersion: '2025-11-25', serverInfo: { name: 'stateful', version: '1' },
+        capabilities: { tools: {}, tasks: { requests: { tools: { call: {} } } } },
+      } }, { headers: { 'Mcp-Session-Id': `session-${++session}` } })
+      if (req.method === 'tools/list') return Response.json({ jsonrpc: '2.0', id: req.id, result: {
+        tools: [{ name: 'write', inputSchema: { type: 'object' }, execution: { taskSupport: session === 1 ? 'optional' : 'required' } }],
+      } })
+      if (req.method === 'tools/call') return new Response(null, { status: 404 })
+    })
+    const result = await callMcpTool(baseAsset, 'write', {}, { fetchPort: server.fetchPort })
+    expect(result.diagnostic).toMatchObject({ kind: 'unsupported-interaction', completion: 'not-started' })
+    expect(server.requests.filter(r => r.body?.method === 'tools/list')).toHaveLength(2)
+    expect(server.requests.filter(r => r.body?.method === 'tools/call')).toHaveLength(1)
+  })
+
   it.each(['ended', 'broken', 'before-headers'] as const)('does not replay a legacy write when its response is %s', async mode => {
     const server = httpPeer('2025-11-25', req => {
       if (req.method !== 'tools/call') return
@@ -385,7 +474,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     expect((await callMcpTool(pinned, 'echo', {}, { fetchPort: plain404.fetchPort })).diagnostic?.completion).toBe('unknown')
 
     for (const structuredContent of [null, false, 'scalar'] as const) {
-      const scalarPeer = httpPeer('2026-07-28', req => req.method === 'tools/call' ? Response.json({ jsonrpc: '2.0', id: req.id, result: { resultType: 'complete', content: [], structuredContent, _meta: { vendor: 'kept' } } }) : undefined)
+      const scalarPeer = httpPeer('2026-07-28', req => {
+        const outputSchema = { anyOf: [{ type: 'null' }, { type: 'boolean' }, { type: 'string' }] }
+        if (req.method === 'tools/list') return Response.json({ jsonrpc: '2.0', id: req.id, result: { resultType: 'complete', tools: [{ name: 'echo', inputSchema: { type: 'object' }, outputSchema }], ttlMs: 0, cacheScope: 'private' } })
+        if (req.method === 'tools/call') return Response.json({ jsonrpc: '2.0', id: req.id, result: { resultType: 'complete', content: [], structuredContent, _meta: { vendor: 'kept' } } })
+      })
       expect(await callMcpTool(pinned, 'echo', {}, { fetchPort: scalarPeer.fetchPort })).toMatchObject({ ok: true, result: { structuredContent, _meta: { vendor: 'kept' } } })
     }
 
@@ -440,7 +533,11 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     let subscriptionId: unknown
     const encode = (message: unknown) => new TextEncoder().encode(`data: ${JSON.stringify(message)}\n\n`)
     const cancelled = vi.fn(), changed = vi.fn()
+    let templateName = 'before'
     const server = httpPeer('2026-07-28', req => {
+      if (req.method === 'resources/templates/list') return Response.json({ jsonrpc: '2.0', id: req.id, result: {
+        resultType: 'complete', resourceTemplates: [{ name: templateName, uriTemplate: 'doc://example/{id}' }], ttlMs: 60000, cacheScope: 'private',
+      } })
       if (req.method === 'server/discover') return Response.json({ jsonrpc: '2.0', id: req.id, result: { resultType: 'complete', supportedVersions: ['2026-07-28'], capabilities: { tools: { listChanged: true }, resources: { listChanged: true } } } })
       if (req.method === 'tools/list') return Response.json({ jsonrpc: '2.0', id: req.id, result: { resultType: 'complete', tools: [{ name: 'echo', inputSchema: { type: 'object', properties: { region: { type: 'string', 'x-mcp-header': 'Region' } } } }], ttlMs: 1000, cacheScope: 'private' } })
       if (req.method !== 'subscriptions/listen') return
@@ -453,8 +550,12 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     const client = createRemoteMcpJsonRpcClient(baseAsset, { fetchPort: server.fetchPort, protocolPolicy: '2026-07-28', onListChanged: changed }); clients.push(client)
     await client.connect(500)
     await client.request('tools/list')
+    expect(await client.request('resources/templates/list')).toMatchObject({ resourceTemplates: [{ name: 'before' }] })
+    templateName = 'after'
     controller.enqueue(encode({ jsonrpc: '2.0', method: 'notifications/resources/list_changed', params: { _meta: { 'io.modelcontextprotocol/subscriptionId': subscriptionId } } }))
     await vi.waitFor(() => expect(changed).toHaveBeenCalledWith('resources'))
+    expect(client.catalogExpiresAt).toBe(0)
+    expect(await client.request('resources/templates/list')).toMatchObject({ resourceTemplates: [{ name: 'after' }] })
     await client.request('tools/call', { name: 'echo', arguments: { region: 'apac' } })
     expect(server.requests.find(request => request.body?.method === 'tools/call')?.headers.get('mcp-param-region')).toBe('apac')
 

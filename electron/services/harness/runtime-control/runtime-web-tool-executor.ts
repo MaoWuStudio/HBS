@@ -77,7 +77,7 @@ export async function executeHostWebTool(
   try {
     const result = name === 'web_search'
       ? await runInternalRuntimeWebSearch({
-        query: args.query, maxResults: args.maxResults, allowedDomains: args.allowedDomains,
+        query: args.query, type: args.type, image: args.image, maxResults: args.maxResults, allowedDomains: args.allowedDomains,
         blockedDomains: args.blockedDomains, recency: args.recency, page: args.page, timeoutMs: args.timeoutMs,
         providerSettings: listRuntimeWebSearchProviderSettingsForScope({
           sessionId: request.sessionId,

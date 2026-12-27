@@ -113,6 +113,13 @@ describe('Markdown rendering across surfaces', () => {
     })
   })
 
+  it('expands a large TeX macro argument without overflowing the stack', async () => {
+    const formula = String.raw`\def\f#1{\def\g{#1}}\f{${'a'.repeat(160_000)}}x`
+    await render(`$$\n${formula}\n$$`)
+    expect(container.querySelector('.katex-html')?.textContent).toBe('x')
+    expect(container.querySelector('annotation')?.textContent).toBe(formula)
+  })
+
   it('reparses streamed syntax without discarding following text', async () => {
     await render('开始 **【模块')
     expect(container.textContent).toContain('模块')

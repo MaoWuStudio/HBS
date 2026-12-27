@@ -389,6 +389,7 @@ function computeNativeRuntimeSourceFingerprint(fsImpl = fs) {
     path.join(sourceRoot, 'Cargo.toml'),
     path.join(sourceRoot, 'Cargo.lock'),
     path.join(repoRoot, 'scripts', 'build', 'build-runtime-command-broker.cjs'),
+    path.join(repoRoot, 'scripts', 'build', 'cargo-release.cjs'),
     path.join(repoRoot, 'scripts', 'build', 'ensure-native-runtime.cjs'),
     path.join(repoRoot, 'scripts', 'build', 'prepare-user-terminal-conpty.cjs'),
     path.join(repoRoot, 'third_party', 'microsoft-conpty', 'manifest.json'),
@@ -485,6 +486,7 @@ function prepareLinuxCommandGuard() {
 }
 
 async function beforePack(context) {
+  require('./ensure-electron-native.cjs').ensureElectronNative()
   fs.mkdirSync(path.join(repoRoot, 'build', 'document-components'), { recursive: true })
   await prepareBundledBergamot({ log: console.log })
   if (context?.electronPlatformName === 'linux' || context?.electronPlatformName === 'darwin') {

@@ -10,6 +10,7 @@ HBS 固定使用 `@modelcontextprotocol/client` `2.6.0`，默认采用 **AUTO �
 
 ### Chat 准入与工具可见性
 
+- 协商到 [2025-11-25 的 Tasks](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/tasks) 且服务声明 `tasks.requests.tools.call` 时，宿主从可调用目录中排除 `execution.taskSupport: "required"` 的工具。按名称直接调用会在发送前返回 `mcp_task_required_unsupported`。同服务其他工具仍可同步调用。新版扩展不沿用这项旧版判定。
 - **已挂载服务的工具按需读取**。原生聊天通过工具目录检索已准入的 MCP 工具，按 `name` 或 `names` 在工具结果中读取完整参数，包括原有的 `oneOf` 等组合约束。`access_tool_catalog` 与 `access_mcp_service`（`action: "call"`）均优先接收原生 `arguments` 对象（保留互斥的旧 `arguments_json` 字符串兼容），在参数互斥、JSON 解析或 Schema 校验失败时直接返回带字段路径的纠错提示而不执行目标工具。脚本编排关闭时也可查阅和调用。服务发现入口 `access_mcp_service` 在顶层声明挂载服务的标识与名称，连接状态和登录诊断随查询结果返回。工具源开关、显式工具范围、会话授权与服务身份共同限定可访问的工具；工作区作用域的本地 stdio MCP（`scope: 'workspace'`）仅在本机完全访问（`danger-full-access`）模式下准入与执行。仅标记 `_meta.ui.visibility: ["app"]` 等界面可见性的工具只供同一服务的 MCP App 界面经宿主审批与代理调用（详见[会话工具装配](../../chat/dispatch/chat-dispatch-execution.ts)）。
 - **MCP Apps 界面交付与沙箱代理**：声明有效 `_meta.ui.resourceUri`（或兼容 `_meta["ui/resourceUri"]`、`ui://` 前缀）的工具执行成功后，主进程在同一授权连接读取对应 HTML 资源并封存至 `hbs-gen-ui://` 独立沙箱（资源级 CSP 优先，未声明时回退到工具级 CSP；严格校验合法源并禁止通配符或指令注入，不注入宿主私有 UI Kit），通过 `postMessage` JSON-RPC 2.0（`ui/initialize`、`ui/notifications/initialized`、`tools/call`、`resources/read`、`resources/list`、`ui/update-model-context`、`ui/message`、`ui/open-link`、`ui/request-display-mode`）对接单实例保活宿主、`user-turn-tail` 摘要与草稿确认流。非 `ui://` 的 `resources/read`、`resources/list` 及 `ui/open-link` 均经桌面用户审批与速率/私有地址防护，Electron `defaultSession` 对沙箱源采取 fail-closed 权限拒绝。
 - **来源绑定与执行重验**：Main 的发现对象携带私有来源证据（stdio 与远程 HTTP 一律绑定），Core 拒绝拼装或拷贝伪造的授权；实际调用前与审批后均通过原权限与 MCP owner 重验来源身份、会话权限与实例代次（停用或更新使旧身份立即失效）。
@@ -34,6 +35,8 @@ HBS 固定使用 `@modelcontextprotocol/client` `2.6.0`，默认采用 **AUTO �
 
 ## 4. 目录分页、缓存与通知
 
+- **工具声明**随当前连接的 `tools/list` 分页加载。支持结构化输出且声明工具能力的服务（从 `2025-06-18` 起）以及新版 HTTP 服务在首次调用或目录失效时读取声明。每次调用固定当时的路由头和输出约束，收到 `HeaderMismatch` 后按刷新的声明重新计算。资源模板按需读取，`notifications/resources/list_changed` 不清除工具声明。
+- **结果校验**使用[共享校验器](mcp-schema-validator.ts)。工具有 [`outputSchema`](https://modelcontextprotocol.io/specification/2026-07-28/server/tools) 时，成功响应必须包含匹配的 `structuredContent`，允许声明支持的 `null`、标量和数组。缺失、类型不匹配或声明无法编译时，当前调用返回 `protocol` 和 `completed`，不重发、不返回不合规的结果。同一连接可继续使用。[`isError: true` 的业务错误](https://modelcontextprotocol.io/specification/draft/changelog)保留服务端错误内容，跳过成功结果校验。
 - **分页、保留字段与直连 Schema 清洗**：目录逐页无上限拉取；完整保留 `inputSchema`、`outputSchema`、扩展元数据、资源 URI/MIME、未知普通字段及任意 JSON 类型的 `structuredContent`（数组、标量、`null`、对象）、`content`、resource links、`_meta` 和 `isError`。单项工具 `null` 字段与 schema 异常隔离处理，不影响同服务其余有效工具；分页拉取中途失败保留已读有效项并将检查标为 `capability_failed`（`ok=false`）。直连模型声明投影补全空参数工具的 `properties: {}` 并展平顶层 `anyOf`/`oneOf`/`allOf`/`not` 以兼容 OpenAI/Gemini，同时在 Host 侧保留原始完整 Ajv 校验。
 - **缓存与失效**：新版尊重每页最早 `ttlMs`；无 `ttlMs` 的 2024/2025 服务按绑定摘要与认证代次缓存已发现目录，通过新版 `subscriptions/listen`、旧版 stdio / HTTP GET 流的 `list_changed` 通知以及配置/启停变更精准失效（`subscriptions/listen` 远端关闭仅失效服务端实际声明或已缓存的能力目录，不设后台轮询）。
 - **参数头编码**：新版 HTTP `tools/call` 复用未过期的工具头声明生成 `Mcp-Param-*`。支持 `string`、`integer` 和 `boolean`，同时兼容 `number` 声明的有限小数。缺失值、`null`、对象、数组和超出安全范围的整数不写头，原始参数留在请求体中。非法 `x-mcp-header` 声明从目录排除。空字符串编码为 `=?base64??=`，中文、换行、首尾空白与 Base64 sentinel 按协议编码。stdio 在消息体携带 metadata。
@@ -59,6 +62,8 @@ HBS 固定使用 `@modelcontextprotocol/client` `2.6.0`，默认采用 **AUTO �
 - **重发副作用提示**：wire 重发不提供业务去重；重发后收到响应时附带 `reissued` 计数与 `MCP_REISSUED_CALL_MESSAGE` 警告交给模型。SDK 请求 signal 与 Host 退出/取消 signal 合并传递，取消立即关闭对应响应流；discovery 重建客户端时使用 UUID 映射 wire probe ID 避免碰撞。
 
 ## 7. 远程 OAuth、服务配置与回归入口
+
+保存配置和选择 [CIMD 客户端标识](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-03#section-3) 时检查原始 HTTPS 地址。路径必须存在且不能只有 `/`，不能包含 `.` 或 `..` 路径段（含百分号编码）、用户信息或片段。授权和换取令牌使用原始字符串，保留显式端口、大小写和查询参数。服务器未声明支持 CIMD 时，仍可使用预注册客户端或动态注册。
 
 市场安装独立 HTTP MCP 时，桌面端和 Host 共用[请求装配与保存结果核对](../../../../shared/extensions/pluginMcpAssembly.ts)。个人安装只匹配个人配置中的独立 HTTP 连接，重新启用时保留已有名称和原始地址。聊天安装在审批前记录主服务与伴随服务的目标，写入前复核来源、标识和配置，遇到变化时跳过该连接并提示核对。配置服务在保存回执中返回 `configuredMcpServerId`。仅当回执标识与个人连接清单中的独立 HTTP 服务一致，且符合请求指定的已有服务标识时，才继续关联角色或提示该服务登录。并发新增的连接即使地址相同也不能代替目标。配置已保存但无法核对身份时，保留配置并提示核对，跳过自动绑定。
 

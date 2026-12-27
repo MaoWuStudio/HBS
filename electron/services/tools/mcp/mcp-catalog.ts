@@ -8,14 +8,15 @@ type JsonRecord = Record<string, unknown>
 
 const invalidCatalogItems = new WeakMap<unknown[], Readonly<{ invalid: readonly number[]; originalIndices: readonly number[] }>>()
 
-export function filterMcpCatalogItems(items: unknown[], valid: (item: unknown) => boolean): unknown[] {
+export function filterMcpCatalogItems(items: unknown[], valid: (item: unknown) => boolean | 'unsupported'): unknown[] {
   const previous = invalidCatalogItems.get(items)
   const rejected = [...previous?.invalid ?? []]
   const originalIndices: number[] = []
   const retained = items.filter((item, index) => {
     const originalIndex = previous?.originalIndices[index] ?? index + 1
-    if (valid(item)) { originalIndices.push(originalIndex); return true }
-    rejected.push(originalIndex)
+    const admission = valid(item)
+    if (admission === true) { originalIndices.push(originalIndex); return true }
+    if (admission !== 'unsupported') rejected.push(originalIndex)
     return false
   })
   if (retained.length === items.length) return items
@@ -23,7 +24,7 @@ export function filterMcpCatalogItems(items: unknown[], valid: (item: unknown) =
   return retained
 }
 
-function sanitizeOptionalSchemaObject(schema: unknown): unknown {
+function sanitizeOptionalSchemaObject(schema: unknown, kind: 'input' | 'output'): unknown {
   if (!isJsonRecord(schema)) return schema
   let changed = false
   const next: JsonRecord = { ...schema }
@@ -36,7 +37,7 @@ function sanitizeOptionalSchemaObject(schema: unknown): unknown {
     changed = true
   }
   if (
-    next.type === undefined
+    kind === 'input' && next.type === undefined
     && (Object.keys(next).length === 0 || isJsonRecord(next.properties) || Array.isArray(next.anyOf) || Array.isArray(next.oneOf))
   ) {
     next.type = 'object'
@@ -69,12 +70,12 @@ function sanitizeRawToolCandidate(item: unknown): unknown {
       changed = true
     }
   }
-  const normalizedInput = sanitizeOptionalSchemaObject(next.inputSchema)
+  const normalizedInput = sanitizeOptionalSchemaObject(next.inputSchema, 'input')
   if (normalizedInput !== next.inputSchema) {
     next.inputSchema = normalizedInput
     changed = true
   }
-  const normalizedOutput = sanitizeOptionalSchemaObject(next.outputSchema)
+  const normalizedOutput = sanitizeOptionalSchemaObject(next.outputSchema, 'output')
   if (normalizedOutput !== next.outputSchema) {
     next.outputSchema = normalizedOutput
     changed = true
@@ -142,7 +143,7 @@ export function normalizeDiscoveredItems(value: unknown, key: 'tools' | 'resourc
 }
 
 function normalizeMcpInputSchema(value: unknown): Record<string, unknown> {
-  const sanitized = sanitizeOptionalSchemaObject(value)
+  const sanitized = sanitizeOptionalSchemaObject(value, 'input')
   if (!isJsonRecord(sanitized)) throw new Error('mcp_discovery_payload_invalid')
   if (sanitized.type !== undefined && sanitized.type !== 'object') {
     throw new Error('mcp_discovery_payload_invalid')
@@ -231,18 +232,17 @@ export async function requestOptionalList(
   }
 }
 
-/** Refresh modern HTTP header declarations on the same authorized connection
- * when missing or expired. Cached valid headers skip redundant tools/list RPCs. */
+/** Use the same authorized connection for routing, task support and output schemas. */
 export async function prepareMcpToolCall(
   client: McpClientConnection,
   timeoutMs: number,
   signal?: AbortSignal,
   options?: { forceRefresh?: boolean },
 ): Promise<void> {
-  if (!client.needsToolHeaders) return
-  if (!options?.forceRefresh && client.hasFreshToolHeaders) return
+  if (!client.needsToolCatalog) return
+  if (!options?.forceRefresh && client.hasFreshToolCatalog) return
   const warnings: string[] = []
   await requestOptionalList(client, 'tools/list', 'tools', warnings, timeoutMs, signal)
   if (signal?.aborted) throw new Error('MCP request aborted')
-  if (warnings.length) console.warn('[MCP] Tool header discovery:', warnings.join('; '))
+  if (warnings.length) console.warn('[MCP] Tool discovery:', warnings.join('; '))
 }

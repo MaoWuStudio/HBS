@@ -40,10 +40,10 @@ const desktopParameterDescriptions: Partial<Record<BuiltinToolModelName, Readonl
     'context_lines': 'Context lines around matches in content mode.',
   },
   web_search: {
-    'query': 'Search query.',
+    'query': 'Search query. Optional for image_to_image only.',
     'maxResults': `Candidates per page before local filtering (default ${WEB_SEARCH_DEFAULT_RESULT_COUNT}, max ${WEB_SEARCH_MAX_RESULTS}).`,
-    'allowedDomains': 'Allowed public domains (e.g. ["example.com"]), sent to search provider and checked locally.',
-    'blockedDomains': 'Excluded public domains, sent to search provider and checked locally.',
+    'allowedDomains': 'Allowed public source domains (e.g. ["example.com"]). Image searches filter source pages locally.',
+    'blockedDomains': 'Excluded public source domains. Image searches filter source pages locally.',
     'recency': 'Max age in days (1–365). Unknown dates remain.',
   },
   file_write: {
@@ -74,6 +74,24 @@ function createDesktopParameters(name: BuiltinToolModelName): Record<string, unk
   const parameters: Record<string, unknown> = BUILTIN_TOOL_MODEL_DEFINITIONS[name].createParameters()
   if (name === 'web_search') {
     const properties = parameters.properties as Record<string, unknown>
+    delete parameters.required
+    properties.type = {
+      type: 'string', enum: ['text', 'text_to_image', 'image_to_image'],
+      description: 'Defaults to text. Only standalone DeepSeek Search supports image modes. Image results include a source page, image and ordered content. Temporary image links expire after seven days. Repeat the search on HTTP 410.',
+    }
+    properties.image = {
+      type: 'object', additionalProperties: false,
+      description: 'Required only for image_to_image. Send exactly one of url or base64 to DeepSeek.',
+      properties: {
+        url: { type: 'string', description: 'Public HTTP(S) image URL without credentials.' },
+        base64: { type: 'string', description: 'Standard base64 image bytes without a data URL prefix.' },
+        region: {
+          type: 'object', additionalProperties: false,
+          description: 'Optional relative crop. Defaults to the entire image. Each minimum must be below its maximum.',
+          properties: Object.fromEntries(['x_min', 'y_min', 'x_max', 'y_max'].map(key => [key, { type: 'number', minimum: 0, maximum: 1 }])),
+        },
+      },
+    }
     properties.page = { type: 'integer', minimum: 0, maximum: BRAVE_WEB_SEARCH_LAST_PAGE, description: 'Brave pagination index from nextPage.' }
     properties.timeoutMs = { type: 'integer', minimum: 1, maximum: MAX_HOST_TIMER_DELAY_MS, description: 'Optional request timeout in ms.' }
   }

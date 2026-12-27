@@ -3,7 +3,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const builderDirectory = path.resolve(__dirname, '../../node_modules/app-builder-lib')
-const expectedVersion = '26.18.0'
+const expectedVersion = '26.18.1'
 const original = 'import type { FilesystemEntry } from "@electron/asar/lib/filesystem";\n'
   + 'export declare function checkFileInArchive(asarFile: string, relativeFile: string, messagePrefix: string): Promise<FilesystemEntry>;\n'
 const patched = 'import type * as asar from "@electron/asar";\n'

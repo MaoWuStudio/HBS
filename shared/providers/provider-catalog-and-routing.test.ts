@@ -149,6 +149,21 @@ describe('compatible models and endpoint capabilities', () => {
     expect(resolveCompatibleModelPolicy({ provider: 'private', baseUrl: 'https://relay.example/v1' }, model)).toEqual({})
   })
 
+  it.each(['deepseek-v4-1-flash-261214', 'deepseek-v4-1-flash-economy-261214'])('scopes %s to the official Ark deployment', model => {
+    const provider = 'volcengine'
+    const policy = resolveCompatibleModelPolicy({ provider }, model)
+    expect(policy.vision).toBe(true)
+    expect(policy.limits).toEqual({ context: 1_048_576, input: 1_048_576, output: 393_216 })
+    expect(policy.responsesSearch).toBeUndefined()
+    expect(policy.responsesReasoning?.supportedTiers).toEqual(['low', 'high', 'max'])
+    expect(projectOfficialCompatibleReasoning(policy.reasoning!, { enabled: true, effort: 'medium' }, false))
+      .toEqual({ thinking: { type: 'enabled' }, reasoning_effort: 'high' })
+    expect(resolveCompatibleModelPolicy({ provider, baseUrl: 'https://relay.example/v1' }, model)).toEqual({})
+    expect(resolveCompatibleModelPolicy({ provider, protocolAdapterId: 'custom' }, model)).toEqual({})
+    expect(resolveCompatibleModelPolicy({ provider: 'byteplus' }, model)).toEqual({})
+    expect(resolveCompatibleModelPolicy({ provider }, model + '-preview')).toEqual({})
+  })
+
   it('uses the shared effort mapping only on the applicable Responses routes', () => {
     const relay = { baseUrl: 'https://relay.example/v1' }
     const qwen = resolveCompatibleModelPolicy({ provider: 'bailian', ...relay }, 'qwen4-35b-a3b')
