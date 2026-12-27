@@ -858,6 +858,19 @@ describe('config projection and modality settings', () => {
     cleanupConfigHarness(harness.runDirectory)
   })
 
+  it('persists dedicated audio bindings separately from voice and video and rejects wrong model families', () => {
+    const moss = { execution: 'local-sound', channelId: 'local-sound', model: 'MOSS-SoundEffect-v2.0' }
+    const seed = { execution: 'volcengine', channelId: 'volcengine', model: 'doubao-seed-audio-1-5-261128' }
+    expect(saveModalitySettings({ audioGeneration: moss }).audioGeneration).toEqual(moss)
+    expect(loadConfig(['audioGenerationSettings']).audioGenerationSettings).toEqual(moss)
+    const other = { ...moss, model: 'independent-sfx-v1' }
+    expect(saveModalitySettings({ audioGeneration: other }).audioGeneration).toEqual(other)
+    expect(() => saveModalitySettings({ audioGeneration: { ...seed, model: other.model } })).toThrow()
+    expect(saveModalitySettings({ audioGeneration: seed }).audioGeneration).toEqual(seed)
+    expect(saveModalitySettings({ audioGeneration: { execution: 'off' } }).audioGeneration).toEqual({ execution: 'off' })
+    expect(saveModalitySettings({ audioGeneration: { execution: 'auto' } }).audioGeneration).toEqual({ execution: 'auto' })
+  })
+
   it('keeps 3D selection separate, rejects mismatched channels, and clears stale ids', () => {
     const scene = { execution: 'tencent_hunyuan', channelId: 'tencent_hunyuan', model: 'hy-3d-3.6-flash' }
     const video = { execution: 'volcengine', channelId: 'volcengine', model: 'ep-video-1' }

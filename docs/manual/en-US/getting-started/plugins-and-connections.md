@@ -1,6 +1,6 @@
 # Plugins and connections
 
-Open the **Plugins** page (`Ctrl+Shift+X`) to browse the Marketplace, manage browser extensions and installed plugins, and configure standalone or plugin-bundled MCP servers. Seven bundled plugins—Browser, Browser Control, Desktop Control (enabled by default on Windows, opt-in on Linux), Terminal, Diff, Office Documents, and Secretary—install automatically on first launch alongside six built-in skill sets (Writing, Generative UI, Image Generation, Video Generation, 3D Generation, and Plugin Authoring), preserving your disable/uninstall choices and data across app updates.
+Open the **Plugins** page (`Ctrl+Shift+X`) to browse the Marketplace, manage browser extensions and installed plugins, and configure standalone or plugin-bundled MCP servers. Seven bundled plugins—Browser, Browser Control, Desktop Control (enabled by default on Windows, opt-in on Linux), Terminal, Diff, Office Documents, and Secretary—install automatically on first launch alongside eight built-in skill sets (Writing, Generative UI, Image Generation, Video Generation, Audio Generation, 3D Generation, Local Model Authoring, and Plugin Authoring), preserving your disable/uninstall choices and data across app updates.
 
 ## Installing and updating plugins
 

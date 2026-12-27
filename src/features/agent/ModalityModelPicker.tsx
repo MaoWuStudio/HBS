@@ -15,7 +15,7 @@ import {
   type ModelCatalogGroup,
 } from './modelCatalogGrouping'
 
-export type ModalitySlotId = 'stt' | 'tts' | 'live' | 'image' | 'video' | 'model3d'
+export type ModalitySlotId = 'stt' | 'tts' | 'live' | 'image' | 'video' | 'model3d' | 'audio'
 
 export interface ModalityPickerModelItem {
   readonly id: string

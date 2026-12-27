@@ -6,7 +6,7 @@ import type { ToolExecutionContext } from '@shared/tools/toolExecutionContext'
 import type { ChatArtifactDeliveryResult } from '@shared/chat/chatArtifactDelivery'
 import type { PersistedModalitySettings } from '../../config/modality-settings'
 import type { WorkspaceFilesystemAuthorityPort } from '../../workspace/files/workspace-filesystem-authority-port'
-import { agentUsageGeneration, recordModel3dUsage } from '../../persistence/agent-usage-ledger'
+import { agentUsageGeneration, recordAudioUsage, recordModel3dUsage } from '../../persistence/agent-usage-ledger'
 import { recordVideoJob, type VideoJob } from './video-journal'
 import { claimVideoJob, VideoGenerationError, type VideoLifecycle } from './video-lifecycle'
 import type { VideoResponse } from './video-request'
@@ -37,7 +37,7 @@ export async function runVideoJob(
   ) => Promise<ChatArtifactDeliveryResult>,
 ) {
   const owner = claimVideoJob(initial.id, initial.sessionId)
-  const kind = initial.kind === 'model3d' ? 'model3d_generation' : 'video_generation'
+  const kind = initial.kind === 'audio' ? 'audio_generation' : initial.kind === 'model3d' ? 'model3d_generation' : 'video_generation'
   let job = initial
   let persisted = initial.phase !== 'submitting'
   const save = (patch: Partial<VideoJob>) => {
@@ -48,6 +48,14 @@ export async function runVideoJob(
   const nativeScene = initial.kind === 'model3d' && initial.channelId === 'tencent_hunyuan'
   let recorded = false
   const observe = (status: 'completed' | 'failed' | 'cancelled' = 'completed') => {
+    if (db && job.kind === 'audio' && !recorded && job.model && job.acceptedAt && job.usageGeneration !== undefined) {
+      const durationMs = job.usage?.durationMs ?? (job.durationSec && Math.round(job.durationSec * 1000))
+      if (durationMs !== undefined || status !== 'completed') recorded = !!recordAudioUsage(db, job.usageGeneration, {
+        id: job.id, turnId: job.turnId, sessionId: job.sessionId, model: job.model, acceptedAt: job.acceptedAt,
+        status, provider: job.channelId, durationMs,
+      })
+      return
+    }
     if (!db || !nativeScene || recorded || !job.model || !job.upstream || job.acceptedAt === undefined
       || job.usageGeneration === undefined || !Number.isSafeInteger(job.usageGeneration)) return
     recorded = !!recordModel3dUsage(db, job.usageGeneration, {
@@ -65,7 +73,8 @@ export async function runVideoJob(
       job = { ...job, identity }
       // Pin the generation once, before submission. A resumed job must never
       // acquire a post-clear generation, including jobs with no original fence.
-      if (nativeScene && db) {
+      if (job.kind === 'audio') job = { ...job, acceptedAt: Date.now() }
+      if ((nativeScene || job.kind === 'audio') && db) {
         try { job = { ...job, usageGeneration: agentUsageGeneration(db) } }
         catch { /* Optional usage observation is independent of the journal. */ }
       }
@@ -97,6 +106,10 @@ export async function runVideoJob(
       return receipt
     })
   } catch (error) {
+    if (persisted && job.kind === 'audio' && job.phase === 'submitting' && (signal.aborted || error instanceof VideoGenerationError)) {
+      if (signal.aborted) lifecycle.settled('cancelled')
+      else lifecycle.settled('failed')
+    }
     if (persisted && job.kind === 'model3d' && error instanceof VideoGenerationError && error.code === 'model3d_invalid_result') {
       save({ phase: 'failed' })
     }
@@ -105,6 +118,7 @@ export async function runVideoJob(
       throw new VideoGenerationError((job.kind ?? 'video') + '_submission_unknown', '未能确认提交结果，请先核对渠道记录，避免重复生成。')
     }
     if (job.phase === 'accepted' || job.phase === 'staged') {
+      if (job.kind === 'audio') throw new VideoGenerationError('audio_recovery_pending', '音频已暂存，请勿重复生成。')
       if (job.kind === 'model3d') throw new VideoGenerationError('model3d_recovery_pending', '3D 模型取回中断，已保留原任务。')
       throw new VideoGenerationError('video_recovery_pending', '已保留原视频任务，将尝试恢复。请勿重复生成。')
     }

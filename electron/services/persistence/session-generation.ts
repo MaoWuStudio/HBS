@@ -28,7 +28,7 @@ export function turnModelPreference(tool: string, config: Settings, metadata: Me
     const origin = metadata?.speechToTextExecution !== undefined ? '会话' : profile?.speechToTextExecution !== undefined ? '角色' : '全局'
     return hint(origin, inheritSessionSpeechToTextExecution(metadata, config.agentProfiles ?? [], config.voiceSettings?.speechToText?.execution))
   }
-  const kind = tool === 'generate_image' ? 'image' : tool === 'generate_video' ? 'video' : tool === 'generate_3d' ? 'model3d' : undefined
+  const kind = tool === 'generate_image' ? 'image' : tool === 'generate_video' ? 'video' : tool === 'generate_audio' ? 'audio' : tool === 'generate_3d' ? 'model3d' : undefined
   if (!kind) return
   const scope = generationScope(kind, generationSettingsSnapshot(config), profile, metadata)
   const origin = scope.sessionSource === 'agent' ? scope.agentInherited ? '全局' : '角色'
@@ -45,7 +45,7 @@ export function creationGenerationDefaults(config: Settings, metadata: Metadata)
   for (const kind of generationKinds) {
     const initial = generationScope(kind, snapshot, profile, metadata)
     const choice = initial.sessionSource === 'legacy' ? initial.session : initial.agent
-    if (kind !== 'model3d') parameters[kind] = captureGenerationParameters(kind, snapshot, profile, choice)
+    if (kind === 'image' || kind === 'video') parameters[kind] = captureGenerationParameters(kind, snapshot, profile, choice)
     if (typeof choice === 'string' || choice.model) defaults[kind] = choice
   }
   return defaults
@@ -84,7 +84,7 @@ export function scopedGenerationConfig(
       if (channelId) scoped.imageGenerationSettings.channelId = channelId
       else delete scoped.imageGenerationSettings.channelId
     }
-    for (const field of ['videoGeneration', 'model3dGeneration'] as const) {
+    for (const field of ['videoGeneration', 'model3dGeneration', 'audioGeneration'] as const) {
       const selected = patch[field]
       if (!selected) continue
       const { execution, channelId, model } = selected

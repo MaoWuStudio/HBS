@@ -338,7 +338,7 @@ export function withToolCallProgress(value: unknown, progress: ToolCallProgress)
       ? { codexMcpProgress: progress }
       : progress.kind === 'image_generation'
         ? { imageGenerationProgress: stripImageGenerationPreviewDataUrl(progress) }
-        : progress.kind === 'video_generation' || progress.kind === 'model3d_generation'
+        : progress.kind === 'audio_generation' || progress.kind === 'video_generation' || progress.kind === 'model3d_generation'
           ? { videoGenerationProgress: progress }
           : { searchProgress: progress }),
   })

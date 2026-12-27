@@ -151,7 +151,7 @@ function describeLiveToolStatus(rawCall: ToolCall, t: Translator): string {
   const lowerName = rawName.toLowerCase()
   const logicalName = normalizeLogicalToolName(rawName)
 
-  if (logicalName === 'generate_video' || logicalName === 'generate_3d') return runningGenerationTitle(call, t)
+  if (logicalName === 'generate_audio' || logicalName === 'generate_video' || logicalName === 'generate_3d') return runningGenerationTitle(call, t)
   if (rawName === GENERATE_IMAGE_TOOL_NAME) {
     if (pending) return t('prototype.chat.imageGenComposingPrompt')
     const progress = readToolCallDisplayProgress(call.displayJson)
@@ -313,6 +313,7 @@ function describeLiveRuntimeCapabilityStatus(item: RuntimeCapabilityChainItem, t
 
   if (toolId === GENERATE_IMAGE_TOOL_NAME) return t('messageList.toolActivity.runningImageGeneration')
   if (toolId === 'generate_video') return t('messageList.toolActivity.runningVideoGeneration')
+  if (toolId === 'generate_audio') return t('messageList.toolActivity.runningAudioGeneration')
   if (toolId === 'generate_3d') return t('messageList.toolActivity.runningModel3dGeneration')
   if (toolId === DELIVER_ARTIFACT_TOOL_NAME || toolId === PUBLISH_UI_TOOL_NAME) return t('messageList.toolActivity.runningDelivery')
   if (toolId === 'view_image') return t('messageList.toolActivity.runningViewImage')

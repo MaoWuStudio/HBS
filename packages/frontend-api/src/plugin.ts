@@ -532,6 +532,8 @@ export interface HbsPluginNamespaceV1 {
     capabilityProviders?: readonly import('./businessCapabilities.js').HbsCapabilityProvider[]
     consumesCapabilities?: readonly import('./businessCapabilities.js').HbsCapabilityRequirement[]
     backgroundTasks?: readonly import('./backgroundTasks.js').HbsBackgroundTask[]
+    /** Host-managed engines. References are relative to this package, never launch commands. */
+    inferenceEngines?: readonly HbsPluginInferenceEngine[]
     modalityProviders?: readonly HbsPluginModalityProvider[]
     assistantExtensions?: HbsAssistantExtensions
     actions?: readonly HbsPluginAction[]
@@ -694,3 +696,10 @@ export type HbsPluginHostMessage<TerminalOutputEvents extends 'state' | 'offsets
   | Readonly<{ channel: 'hbs:app-closing'; requestId: string }>
   | Readonly<{ channel: 'hbs:app-close-cancelled' }>
   | Readonly<{ channel: 'hbs:context-policy-changed' }>
+
+/** Immutable engine manifest. SHA-256 covers the exact UTF-8 JSON file. */
+export interface HbsPluginInferenceEngine {
+  readonly id: string
+  readonly manifest: string
+  readonly sha256: string
+}

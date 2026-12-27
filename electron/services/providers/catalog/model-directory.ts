@@ -82,7 +82,8 @@ export function readModelDirectory(config: Pick<AppConfig, 'providers'>, onlyPro
         rows.push({
           provider, model, label: options.name ?? model, source: 'local', thinkingTiers: [],
           targetId: targetId(model),
-          identity: fingerprint([provider, model, sources.map(s => sourceKey(provider, s)).sort(), settings.localRuntime.generationProtocol, options]),
+          identity: fingerprint([provider, model, sources.map(s => sourceKey(provider, s)).sort(), settings.localRuntime.generationProtocol,
+            settings.localRuntime.managedPackage, settings.localRuntime.packageSource, options]),
           capabilities: generationCapabilities(options), ...decideModel(settings, model, issue),
         })
       }

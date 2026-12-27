@@ -17,7 +17,7 @@ import type { BrowserPageTarget } from '../browser/browserPresentation'
 /** Portable intents. Credentials stay in the platform Host, outside tool arguments/results. */
 export type ProviderManagementRequest =
   | { action: 'list' }
-  | { action: 'register_generation'; provider: string; baseUrl: string; displayName?: string; model: string; name?: string; generationKind: 'image' | 'image-edit' | 'video' | 'model3d' }
+  | { action: 'register_generation'; provider: string; baseUrl: string; displayName?: string; model: string; name?: string; generationKind: 'image' | 'image-edit' | 'video' | 'model3d' | 'audio' }
   | { action: 'configure'; provider: string; displayName?: string; baseUrl?: string; authType?: 'api_key' | 'oauth'; model?: string; openaiProtocol?: OpenAIProtocolPreference; modelProtocols?: Record<string, ExplicitModelProtocol>; protocolAdapterId?: string | null; requestMode?: 'streaming' | 'non_streaming'; activeApiKeyId?: string; activeOAuthCredentialId?: string; modelAllowlist?: string[] }
   | { action: 'models' | 'test' | 'authenticate'; provider: string }
   | { action: 'credential'; provider: string; environmentVariable?: string; source?: CredentialImportSource; keyId?: string; name?: string; baseUrl?: string }
@@ -80,8 +80,8 @@ const nullable = <const T extends object>(schema: T) => ({ anyOf: [schema, { typ
 export function providerManagementToolParameters() {
   return { type: 'object', additionalProperties: false, required: ['action'], properties: {
     action: { type: 'string', enum: ['list', 'configure', 'register_generation', 'models', 'test', 'credential', 'credential_fields', 'verify', 'inspect', 'save', 'authenticate', 'cancel_auth', 'logout', 'select_model'] },
-    generationKind: nullable({ type: 'string', enum: ['image', 'image-edit', 'video', 'model3d'],
-      description: 'register_generation: register one model on a loopback service. Use a local- provider ID, baseUrl, model, optional name. image-edit also generates images. Image/video require compatible endpoints, model3d requires the HBS GLB endpoint. No process launch.' }),
+    generationKind: nullable({ type: 'string', enum: ['image', 'image-edit', 'video', 'model3d', 'audio'],
+      description: 'register_generation: register one model on a loopback service. Use a local- provider ID, baseUrl, model, optional name. image-edit also generates images. Image/video require compatible endpoints, model3d requires the HBS GLB endpoint. audio uses an HBS Audio compatible service at /v1/audio/generations. No process launch.' }),
     provider: nullable({ type: 'string' }), displayName: nullable({ type: 'string' }), baseUrl: nullable({ type: 'string' }), model: nullable({ type: 'string' }),
     item: nullable({ type: 'string', enum: modelProbeItems }), revision: nullable({ type: 'string' }),
     contextWindow: nullable({ type: 'integer', minimum: 0 }),
@@ -190,7 +190,7 @@ export function parseProviderManagementRequest(value: unknown): ProviderManageme
   }
   if (action !== 'list' && typeof row.provider !== 'string') throw new Error('provider_required')
   if (action === 'register_generation' && (typeof row.model !== 'string' || typeof row.baseUrl !== 'string'
-    || !/^local-[^\s:]+$/u.test(String(row.provider)) || !['image', 'image-edit', 'video', 'model3d'].includes(String(row.generationKind)))) {
+    || !/^local-[^\s:]+$/u.test(String(row.provider)) || !['image', 'image-edit', 'video', 'model3d', 'audio'].includes(String(row.generationKind)))) {
     throw new Error('provider_arguments_invalid')
   }
   if (typeof row.provider === 'string' && ['__proto__', 'prototype', 'constructor'].includes(row.provider.trim())) throw new Error('provider_id_invalid')

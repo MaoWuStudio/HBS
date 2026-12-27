@@ -173,6 +173,51 @@ describe('complete plugin management', () => {
     await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
 
+  it('installs immutable engine contributions as static files, revokes them on disable and rejects tampering', async () => {
+    const { draftEngine, writeEngineDraft } = await import('./inference-engine-author')
+    const { resolveRecipe, updateInferenceEngines } = await import('../providers/local/model-engines')
+    const { inspectRepository } = await import('../providers/local/model-discovery')
+    const { storedLocalRuntime } = await import('../providers/local/runtime-options')
+    const { managedRegistration } = await import('@shared/contracts/localModelCatalog')
+    const signal = new AbortController().signal
+    const send = vi.fn(async () => Response.json({ sha: 'c'.repeat(40), cardData: { license: 'MIT' },
+      siblings: [{ rfilename: 'model.safetensors', size: 8, lfs: { sha256: 'a'.repeat(64) } }] }))
+    const spec = { repository: 'example/tiny', model: 'tiny', files: ['model.safetensors'], estimateMiB: 10, kind: 'image',
+      adapter: 'raise RuntimeError("must never execute at plugin install")\ndef build(weights, torch): pass' }
+    const draft = await draftEngine('tiny', spec, signal, send)
+    const { sourcePath } = await writeEngineDraft('tiny', draft, signal)
+    const revoke = vi.fn()
+    const sync = () => updateInferenceEngines(manager.readInferenceEngines(), revoke)
+    const off = manager.onInstallationsChanged(sync)
+    try {
+      const result = await service.execute({ action: 'install', source: { kind: 'local', path: sourcePath } }, context())
+      expect(result.status, result.message).toBe('completed')
+      const id = result.installation!.installationId
+      const descriptor = draft.descriptor
+      const settings = managedRegistration(descriptor, 'tiny', undefined, 5)
+      expect(resolveRecipe(descriptor.id).plugin?.digest).toBe(draft.digest)
+      const inspected = await inspectRepository(spec.repository, { platform: 'win32', arch: 'x64', ram: 1024, freeDisk: 1024, cpu: 'test', budgetMiB: 0 }, signal, send)
+      expect(inspected.item.descriptor).toEqual(descriptor)
+      expect(inspected.item).not.toHaveProperty('adapter')
+      expect(() => resolveRecipe(descriptor.id, { ...settings.localRuntime, packageSource: 'other/repo' })).toThrow()
+      await manager.setEnabled(id, false)
+      expect(inspected.recipe.plugin?.current()).toBe(false)
+      expect(revoke).toHaveBeenCalledWith(descriptor.id)
+      expect(() => resolveRecipe(descriptor.id)).toThrow()
+      expect(storedLocalRuntime(settings.localRuntime, settings.baseUrl).localRuntime).toEqual(settings.localRuntime)
+      await manager.setEnabled(id, true)
+      expect(resolveRecipe(descriptor.id).plugin?.current()).toBe(true)
+      await fs.writeFile(path.join(sourcePath, 'runtime/adapter.py'), 'changed')
+      await expect(manager.updateDirectory(id, sourcePath)).rejects.toThrow()
+      expect(resolveRecipe(descriptor.id).plugin?.current()).toBe(true)
+      await manager.uninstall(id)
+      expect(() => resolveRecipe(descriptor.id)).toThrow()
+    } finally { off(); updateInferenceEngines([], revoke) }
+    for (const file of ['../escape.safetensors', 'C:/x.json', 'model.py', 'image.bin', 'CON.json']) {
+      await expect(draftEngine('bad', { ...spec, files: [file] }, signal, send)).rejects.toThrow()
+    }
+  })
+
   it('retains and clears MCP connection config, app data, and keepData=false uninstalls cleanly', async () => {
     const saved = new Set<string>(['independent-connection'])
     manager = new ExtensionManager(path.join(root, 'extensions'), {

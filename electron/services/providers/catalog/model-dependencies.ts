@@ -31,7 +31,7 @@ export function modelDependencies(provider: string, candidates: Map<string, stri
     if (binding?.mode === 'model') add('route', binding.target?.modelId, binding.target?.provider)
   }
   for (const option of [config.voiceSettings?.speechToText, config.voiceSettings?.textToSpeech, config.voiceSettings?.live,
-    config.imageGenerationSettings, config.videoGenerationSettings, config.model3dGenerationSettings]) {
+    config.imageGenerationSettings, config.videoGenerationSettings, config.model3dGenerationSettings, config.audioGenerationSettings]) {
     if (!option || !option.execution || option.execution === 'off' || option.execution === 'auto') continue
     const channel = option.channelId ?? option.execution
     if ('videoModel' in option) add('route', option.videoModel, channel)

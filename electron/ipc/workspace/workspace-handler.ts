@@ -2,6 +2,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { WORKSPACE_GIT_CREATE_BRANCH_CHANNEL } from '@shared/workspace/workspaceGitReview'
+import { issueMainSessionDirectoryContext, resolveMainSessionExecutionDirectory } from '../../services/tools/permissions/session-execution-directory'
 import { readWorkspaceScene } from '../../services/workspace/files/scene-preview'
 import { parseMediaEdit } from '@shared/workspace/mediaEdit'
 import { registerWorkspaceOfficePreviewHandlers } from './workspace-office-preview-handler'
@@ -985,7 +986,36 @@ export function registerWorkspaceHandlers(
       return listings
     },
   ))
-  handle(CHAT_FILE_METADATA_CHANNEL, (_event, payload) => withWorkspace(
+  // A conversation without a registered project owns a private session-work directory.
+  // Only the three preview operations below may use this binding. It never grants write or listing access.
+  const withMediaPreview = async <Result>(
+    payload: unknown,
+    accessMode: 'read-only',
+    allowedKeys: readonly string[],
+    operation: (input: ReturnType<typeof resolveWorkspaceInvocation>) => Result,
+  ): Promise<Awaited<Result>> => {
+    const record = exactObject(payload, allowedKeys)
+    const request = optionalContext(record.context)
+    if (request?.source === 'chat' && request.actor === 'user'
+      && typeof request.sessionId === 'string' && request.sessionId.trim() && typeof request.workspaceRoot === 'string'
+      && typeof record.folderPath === 'string' && typeof record.relativePath === 'string'
+      && /^generated-(?:images|videos|audio|3d)[/\\][^/\\:\0]+\.(?:png|jpe?g|webp|gif|mp4|webm|wav|glb)$/iu.test(record.relativePath)) {
+      const sessionId = request.sessionId
+      let binding
+      try { binding = resolveMainSessionExecutionDirectory(sessionId, { create: false }) }
+      catch { /* A registered project can also have a generated media folder. */ }
+      if (binding && (request.workspaceId == null || request.workspaceId === binding.workspaceId)
+        && [record.folderPath, request.workspaceRoot].every(root => path.isAbsolute(root)
+          && normalizeFilesystemPathForComparison(root) === normalizeFilesystemPathForComparison(binding.canonicalPath))) {
+        const context = issueMainSessionDirectoryContext(binding, { sessionId, accessMode, actor: 'user', persistence: 'workspace' })
+        const workspace = { id: binding.workspaceId, name: binding.workspaceId, path: binding.canonicalPath, branch: '' }
+        try { return await operation({ record, context, workspace, requestContext: request }) }
+        finally { releaseMainWorkspaceToolExecutionContext(context) }
+      }
+    }
+    return withWorkspace(payload, accessMode, allowedKeys, operation)
+  }
+  handle(CHAT_FILE_METADATA_CHANNEL, (_event, payload) => withMediaPreview(
     payload, 'read-only', ['folderPath', 'relativePath', 'context'],
     ({ record, context }) => manager.getChatFileMetadataAuthorized(context, resolvePathWithinToolExecutionContext(
       context, requiredString(record.relativePath, 'workspace_relative_path'), 'read',
@@ -1032,11 +1062,11 @@ export function registerWorkspaceHandlers(
       ),
     }),
   ))
-  handle('workspace:read-scene', (_event, payload) => withWorkspace(
+  handle('workspace:read-scene', (_event, payload) => withMediaPreview(
     payload, 'read-only', ['folderPath', 'relativePath', 'context', 'revision'],
     ({ record, context }) => readWorkspaceScene(context, requiredString(record.relativePath, 'workspace_relative_path'), record.revision),
   ))
-  handle('workspace:read-file', (_event, payload) => withWorkspace(
+  handle('workspace:read-file', (_event, payload) => withMediaPreview(
     payload, 'read-only', ['folderPath', 'relativePath', 'context', 'fullText', 'revision'],
     ({ record, context }) => {
       const target = resolvePathWithinToolExecutionContext(

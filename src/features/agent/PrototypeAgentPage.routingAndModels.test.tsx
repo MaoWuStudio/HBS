@@ -401,7 +401,7 @@ describe('PrototypeAgentPage — auxiliary, capability routing, and orchestrator
       expect(fieldValue('durationSec').value).toBe('6')
     })
 
-    it.each([['video', '视频', 'wan-2', 'Wan Local'], ['model3d', '3D', 'mesh-local', 'Mesh Local']] as const)(
+    it.each([['video', '视频', 'wan-2', 'Wan Local'], ['model3d', '3D', 'mesh-local', 'Mesh Local'], ['audio', '音频', 'custom-sound-v3', 'Audio Local']] as const)(
       'preserves %s conversation creation state across local model selection and per-chat reset',
       async (kind, label, id, displayName) => {
         const routeKey = kind + 'GenerationRoute'

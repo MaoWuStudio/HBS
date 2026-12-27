@@ -637,12 +637,12 @@ export function PrototypeActivityRun({ items, workspaceRoot, sessionId, thinking
   const collapsedSingleSettingsCall = !open && totalCollapsedUndoCandidates === 1 && undoableSettingsCalls.length === 1
     ? undoableSettingsCalls[0]
     : undefined
-  const generationOnly = (summary.kind === 'video' || summary.kind === 'model3d')
+  const generationOnly = (summary.kind === 'video' || summary.kind === 'model3d' || summary.kind === 'media')
     && allCalls.length > 0
     && foldVisible.every(item => item.type === 'tool-call' || item.type === 'tool-group' || item.type === 'plan-tool-chain')
     && allCalls.every(call => {
       const name = resolveBuiltinToolLogicalName(call.name)
-      return name === 'generate_video' || name === 'generate_3d'
+      return name === 'generate_audio' || name === 'generate_video' || name === 'generate_3d'
     })
   const failedCall = !open && !generationOnly ? allCalls.filter(call => isHostDefectToolCall(call, allCalls)).at(-1) : undefined
   const hasCollapsedActionNodes = !open && Boolean(

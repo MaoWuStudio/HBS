@@ -14,6 +14,7 @@ import { issueMainWorkspaceToolExecutionContext, releaseMainWorkspaceToolExecuti
 import { hostReadableFileRevision } from '../../sandbox/filesystem/host-authorized-file-mutation'
 import type { WorkspaceFilesystemAuthorityPort } from '../../workspace/files/workspace-filesystem-authority-port'
 import { deliverArtifact } from '../workspace-files/deliver-artifact'
+import { wavInfo } from '../audio-generation/wav'
 import { VideoGenerationError } from './video-lifecycle'
 import type { VideoJob } from './video-journal'
 import type { VideoResponse } from './video-request'
@@ -21,6 +22,8 @@ import type { VideoResponse } from './video-request'
 export interface VideoMedia extends GeneratedModalityFile {
   usage?: VideoResponse['usage']
   durationSec?: number | undefined
+  sampleRate?: number
+  channels?: number
   width?: number
   height?: number
   revisedPrompt?: string
@@ -36,15 +39,16 @@ export async function digestFile(filename: string, signal: AbortSignal) {
 
 export async function receiveGeneratedFile<T>(
   { response, durationSec, usage }: VideoResponse, signal: AbortSignal, consume: (file: VideoMedia) => Promise<T>,
-  kind: 'video' | 'model3d',
+  kind: 'video' | 'model3d' | 'audio',
   stage?: (staged: Staged, duration: number | undefined, usage: VideoResponse['usage']) => void,
 ) {
+  const audio = kind === 'audio'
   const scene = kind === 'model3d'
-  if (!response.body) throw new Error(scene ? '3D 模型响应为空。' : '视频响应为空。')
+  if (!response.body) throw new Error(audio ? '音频响应为空。' : scene ? '3D 模型响应为空。' : '视频响应为空。')
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'hbs-' + kind + '-'))
   let retain = false
   try {
-    const filename = path.join(dir, scene ? 'model.glb' : 'video')
+    const filename = path.join(dir, audio ? 'audio.wav' : scene ? 'model.glb' : 'video')
     const hash = createHash('sha256')
     const stream = Readable.from(response.body as unknown as AsyncIterable<Uint8Array>)
     stream.on('data', chunk => hash.update(chunk))
@@ -56,17 +60,19 @@ export async function receiveGeneratedFile<T>(
       await handle.read(prefix, 0, prefix.length, 0)
       byteLength = (await handle.stat()).size
     } finally { await handle.close() }
-    const mimeType = scene ? 'model/gltf-binary' : prefix.subarray(0, 4).toString('hex') === '1a45dfa3' ? 'video/webm' : 'video/mp4'
+    const mimeType = audio ? 'audio/wav' : scene ? 'model/gltf-binary' : prefix.subarray(0, 4).toString('hex') === '1a45dfa3' ? 'video/webm' : 'video/mp4'
     if (scene) {
       const bytes = await fs.readFile(filename, { signal })
       try { validateGeneratedGlb(bytes) }
       catch { throw new VideoGenerationError('model3d_invalid_result', '3D 模型格式错误或引用了外部资源。') }
     } else validateKnownMediaBytes(prefix, mimeType)
+    const audioInfo = audio ? wavInfo(await fs.readFile(filename, { signal })) : undefined
+    if (audioInfo) durationSec = audioInfo.durationSec
     if (stage) {
       stage({ folder: path.basename(dir), mime: mimeType, digest: hash.digest('hex') }, durationSec, usage)
       retain = true
     }
-    const result = await consume({ path: filename, mimeType, byteLength, durationSec, ...(scene && usage && { usage }) })
+    const result = await consume({ path: filename, mimeType, byteLength, durationSec, ...audioInfo, ...(scene && usage && { usage }) })
     retain = false
     return result
   } finally {
@@ -77,12 +83,13 @@ export async function receiveGeneratedFile<T>(
 export async function reopenStagedMedia(staged: Staged, signal: AbortSignal): Promise<VideoMedia> {
   const dir = path.join(os.tmpdir(), staged.folder)
   const scene = staged.mime === 'model/gltf-binary'
-  const filename = path.join(dir, scene ? 'model.glb' : 'video')
+  const filename = path.join(dir, staged.mime === 'audio/wav' ? 'audio.wav' : scene ? 'model.glb' : 'video')
   const stat = await fs.lstat(filename)
   if (!(await fs.lstat(dir)).isDirectory() || !stat.isFile() || stat.nlink !== 1
       || await digestFile(filename, signal) !== staged.digest) throw new Error('video_stage_changed')
   if (scene) validateGeneratedGlb(await fs.readFile(filename, { signal }))
-  return { path: filename, mimeType: staged.mime, byteLength: stat.size }
+  return { path: filename, mimeType: staged.mime, byteLength: stat.size,
+    ...(staged.mime === 'audio/wav' && wavInfo(await fs.readFile(filename, { signal }))) }
 }
 
 export async function releaseStagedMedia(file: VideoMedia) {
@@ -116,7 +123,7 @@ export async function placeGeneratedFile(file: VideoMedia, dest: Destination, jo
   // An interrupted write can land on disk before its commit receipt. Only adopt byte-identical output.
   const landed = changed && previous && job.staged && await digestFile(target.absolutePath, signal) === job.staged.digest
   if (changed && !landed) throw new VideoGenerationError((job.kind ?? 'video') + '_output_changed',
-    job.kind ? '3D 模型保存位置已变更，未覆盖文件。' : '视频保存位置已变更，未覆盖文件。')
+    job.kind === 'audio' ? '音频保存位置已变更，未覆盖文件。' : job.kind ? '3D 模型保存位置已变更，未覆盖文件。' : '视频保存位置已变更，未覆盖文件。')
   const directory = path.dirname(file.path)
   const src = issueMainWorkspaceToolExecutionContext({ sessionId: job.sessionId, workspaceId: 'generated:' + job.id,
     rootPath: directory, accessMode: 'read-only', actor: 'system', persistence: 'runtime', revalidateRegistration: () => !signal.aborted })
@@ -124,8 +131,8 @@ export async function placeGeneratedFile(file: VideoMedia, dest: Destination, jo
     const copy = async (filename: string, output: ResolvedToolExecutionPath, expected: typeof previous) => {
       const source = authority.resolvePathWithinToolExecutionContext(src, filename, 'read')
       const identity = authority.captureHostReadableFileIdentity({ context: src, target: source })
-      if (job.kind === 'model3d' && job.staged && await digestFile(source.absolutePath, signal) !== job.staged.digest) {
-        throw new Error('model3d_stage_changed')
+      if (job.kind && job.staged && await digestFile(source.absolutePath, signal) !== job.staged.digest) {
+        throw new Error(job.kind + '_stage_changed')
       }
       signal.throwIfAborted()
       onTargetStart?.()
@@ -144,7 +151,7 @@ export async function placeGeneratedFile(file: VideoMedia, dest: Destination, jo
     }, signal })
     const mimeType = job.kind === 'model3d' ? 'model/gltf-binary' : file.mimeType
     const generation = job.generation && readGenerationRecord({ ...job.generation, result: {
-      mimeType, width: file.width, height: file.height, durationSec: file.durationSec ?? job.durationSec,
+      mimeType, sampleRate: file.sampleRate, channels: file.channels, billableMs: job.usage?.durationMs, width: file.width, height: file.height, durationSec: file.durationSec ?? job.durationSec,
     } })
     return { ...result, artifact: { ...result.artifact, mimeType, ...(generation && { generation }) } }
   } finally { releaseMainWorkspaceToolExecutionContext(src) }

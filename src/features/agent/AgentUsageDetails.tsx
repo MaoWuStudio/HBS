@@ -243,8 +243,8 @@ function Receipt({ item, format, query, push }: {
       {!query.rootRunId && <button type="button" className="hbs-usage-btn" onClick={() => push({ workspacePath: query.workspacePath, workspace: query.workspace, rootRunId: item.rootRunId })}>{text('查看关联执行')}</button>}
     </div>
     {stats.length > 0 && <Metrics pairs={stats} />}
-    {requests > 0 && !item.measuredRequests && item.providerCredits === undefined &&
-      <p>{text(item.capability === 'model3d.generate' ? '用量未知' : '未提供完整 Token 用量')}</p>}
+    {requests > 0 && !item.measuredRequests && item.providerCredits === undefined && !(item.capability === 'audio.generate' && item.output?.durationMs != null) &&
+      <p>{text(item.capability === 'model3d.generate' || item.capability === 'audio.generate' ? '用量未知' : '未提供完整 Token 用量')}</p>}
     {item.output && <p>{[
       item.output.items != null && text('{{count}} 个结果', { count: number(item.output.items) }),
       item.output.durationMs != null && text('{{count}} 秒', { count: number(item.output.durationMs / 1000) }),

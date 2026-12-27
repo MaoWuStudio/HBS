@@ -84,7 +84,7 @@ export function readImageGenerationToolProgress(value: unknown): ImageGeneration
 }
 
 export interface VideoGenerationToolProgress {
-  readonly kind: 'video_generation' | 'model3d_generation'
+  readonly kind: 'video_generation' | 'model3d_generation' | 'audio_generation'
   readonly phase: 'preparing' | 'queued' | 'generating' | 'receiving' | 'saving'
   readonly percent?: number | undefined
 }
@@ -92,7 +92,7 @@ export interface VideoGenerationToolProgress {
 export function readVideoGenerationToolProgress(value: unknown): VideoGenerationToolProgress | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const { kind, phase, percent } = value as Record<string, unknown>
-  if ((kind !== 'video_generation' && kind !== 'model3d_generation') || (phase !== 'preparing' && phase !== 'queued' && phase !== 'generating'
+  if ((kind !== 'video_generation' && kind !== 'model3d_generation' && kind !== 'audio_generation') || (phase !== 'preparing' && phase !== 'queued' && phase !== 'generating'
     && phase !== 'receiving' && phase !== 'saving')) return undefined
   return { kind, phase, ...(typeof percent === 'number' && percent >= 0 && percent <= 100 ? { percent } : {}) }
 }

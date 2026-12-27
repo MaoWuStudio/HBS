@@ -21,6 +21,7 @@ import { sessionVoiceRoute } from '@shared/contracts/sessionVoiceRoutes'
 import { voiceDestination } from '../../extensions/background-modality-routing'
 import { resolveImageRoute } from '../../tools/image-generation/runtime-image-generation-service'
 import { resolveVideoRoute } from '../../tools/video-generation/video-routing'
+import { resolveAudioRoute } from '../../tools/audio-generation/audio-routing'
 import { resolveModel3dRoute } from '../../tools/model3d-generation/model3d-routing'
 import { inspectConfiguredModalityChannel } from '../../tools/modality-provider-credentials'
 import { inspectConfiguredVoiceChannel } from '../../voice/runtime-voice-service'
@@ -69,9 +70,10 @@ export function sessionModelScope(config: AppConfig, metadata: Metadata, active?
       case 'chat': return chat
       case 'image':
       case 'image-edit': return resolveImageRoute(scoped, purpose === 'image-edit', channel)
+      case 'audio':
       case 'model3d':
       case 'video': {
-        const route = purpose === 'video' ? resolveVideoRoute(scoped, sessionVideoArguments(scoped, channel)) : resolveModel3dRoute(scoped)
+        const route = purpose === 'audio' ? resolveAudioRoute(scoped) : purpose === 'video' ? resolveVideoRoute(scoped, sessionVideoArguments(scoped, channel)) : resolveModel3dRoute(scoped)
         return { provider: route.channelId, model: route.model, reason: route.reason }
       }
       case 'stt':
@@ -99,7 +101,7 @@ export function sessionModelScope(config: AppConfig, metadata: Metadata, active?
   function preference(purpose: ModelPurpose) {
     const plan = modelAccessPlan(routes, metadata, purpose, purpose === 'chat' && chat.model ? { provider: chat.provider, modelId: chat.model } : undefined)
     const kind = purpose === 'image-edit' ? 'image' : purpose
-    const generation = kind === 'image' || kind === 'video' || kind === 'model3d'
+    const generation = kind === 'image' || kind === 'video' || kind === 'model3d' || kind === 'audio'
       ? generationScope(kind, settings, profile, metadata) : undefined
     const choice = generation?.session ?? (purpose === 'chat' ? chat : purpose === 'stt' ? stt : purpose === 'tts' ? tts : live)
     const voiceKey = purpose === 'stt' ? 'speechToText' : purpose === 'tts' ? 'textToSpeech' : 'live'
@@ -140,6 +142,7 @@ export function sessionModelScope(config: AppConfig, metadata: Metadata, active?
       }
       case 'video': return channel.localRuntime?.engine === 'generation'
         ? registeredGenerationTarget(channel, 'video', model)?.model === model : supportsVideoModelForChannel(provider, model)
+      case 'audio': return !resolveAudioRoute(scoped, { channelId: provider, model }).reason
       case 'model3d': return channel.localRuntime?.engine === 'generation'
         ? registeredGenerationTarget(channel, 'model3d', model)?.model === model : provider === 'tencent_hunyuan'
     }

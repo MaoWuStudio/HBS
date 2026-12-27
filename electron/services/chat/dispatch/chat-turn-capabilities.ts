@@ -20,6 +20,7 @@ import {
   resolveHbsHarnessCoreImageTokenUpperBound,
 } from '../../harness/model-adapters/harness-model-adapter'
 import { resolveImageRoute } from '../../tools/image-generation/runtime-image-generation-service'
+import { resolveAudioRoute } from '../../tools/audio-generation/audio-routing'
 import { resolveModel3dRoute } from '../../tools/model3d-generation/model3d-routing'
 import { resolveVideoRoute } from '../../tools/video-generation/runtime-video-generation-service'
 import { listProviderNeutralCommandTasks } from '../../tools/runtime-command/provider-neutral-command-executor'
@@ -33,6 +34,7 @@ export function resolveChatTurnCapabilities(input: Readonly<{
   sessionMetadata?: Readonly<Record<string, unknown>> | null
   model?: string
   direct: boolean
+  canManageLibrary?: boolean
   providerName?: string
   apiProviderConfig: Readonly<ProviderConfig> | null
   appConfig: AppConfig
@@ -90,6 +92,9 @@ export function resolveChatTurnCapabilities(input: Readonly<{
   const profile = resolveSessionAgentProfile(input.sessionMetadata, profiles)
   const channel = sessionModalityChannel(input.sessionMetadata, provider, profile?.apiProvider)
   const generation = scopedGenerationConfig(appConfig, input.sessionMetadata, profile)
+  // Keep already permitted tools callable when a channel can be installed during this turn.
+  // The executor re-reads routes and enforces the live channel and transfer policy at invocation.
+  const dynamic = Boolean(workspacePath && input.direct && input.canManageLibrary)
   const imageGenerationAvailable = toolsEnabled && Boolean(workspacePath) && toolSurfacePolicy.generateImage
     && !resolveImageRoute(generation, false, channel).reason
   const speech = resolveSpeechToTextExecutionPreference(
@@ -102,11 +107,12 @@ export function resolveChatTurnCapabilities(input: Readonly<{
       ...appConfig.voiceSettings?.speechToText, execution: speech,
     } } }, 'stt', undefined, channel).reason)
   const capabilityEntries = input.capabilityEntries.filter((entry) => toolsEnabled
-    && (entry.name !== 'generate_3d' || Boolean(workspacePath) && toolSurfacePolicy.generateModel3d && !resolveModel3dRoute(generation, {}, []).reason)
-    && (entry.name !== 'generate_video' || Boolean(workspacePath) && toolSurfacePolicy.generateVideo && !resolveVideoRoute(generation, sessionVideoArguments(generation, channel)).reason)
+    && (entry.name !== 'generate_audio' || Boolean(workspacePath) && toolSurfacePolicy.generateAudio && (dynamic || !resolveAudioRoute(generation).reason))
+    && (entry.name !== 'generate_3d' || Boolean(workspacePath) && toolSurfacePolicy.generateModel3d && (dynamic || !resolveModel3dRoute(generation, {}, []).reason))
+    && (entry.name !== 'generate_video' || Boolean(workspacePath) && toolSurfacePolicy.generateVideo && (dynamic || !resolveVideoRoute(generation, sessionVideoArguments(generation, channel)).reason))
     && (entry.name !== 'view_image' || providerViewImageAllowed)
     && (entry.name !== 'extract_keyframes' || providerViewImageAllowed)
-    && (entry.name !== 'generate_image' || imageGenerationAvailable || Boolean(workspacePath) && hasImageSteps(sessionId))
+    && (entry.name !== 'generate_image' || imageGenerationAvailable || dynamic && toolSurfacePolicy.generateImage || Boolean(workspacePath) && hasImageSteps(sessionId))
     && (entry.name !== 'transcribe_media' || transcribeMediaAvailable)
     && (entry.kind !== 'mcp.tool' || isSessionToolSelected(mcpToolPreferenceKey(entry.sourceRef.id, entry.name), input.toolPreferences)))
   return {

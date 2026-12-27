@@ -37,7 +37,7 @@ async function recover(job: VideoJob, options: RecoveryOptions) {
   }
   const lease = job.managed
     ? issueManagedGeneratedImageWriteLease({ relativeOutputPath: job.target, sessionId, config,
-      mediaDirectory: scene ? 'generated-3d' : 'generated-videos' })
+      mediaDirectory: job.kind === 'audio' ? 'generated-audio' : scene ? 'generated-3d' : 'generated-videos' })
     : null
   const context = lease?.context ?? authority.resolveHostWorkspaceWriteContext({ folderPath: workspaceRoot, workspaceRoot, workspaceId, sessionId })
   if (!context) return
@@ -63,7 +63,7 @@ async function recover(job: VideoJob, options: RecoveryOptions) {
       }
       // Only query a previously accepted task. Never recreate a task, switch identities,
       // invoke a plugin or replay the conversation on startup.
-      if (!lifecycle.resume || job.channelId.startsWith('plugin:')) throw new Error('video_task_not_resumable')
+      if (job.kind === 'audio' || !lifecycle.resume || job.channelId.startsWith('plugin:')) throw new Error('video_task_not_resumable')
       const resolve = scene ? resolveModel3dRoute : resolveVideoRoute
       const route = resolve(config, { channelId: job.channelId, model: job.model }, [], true)
       if (route.reason || route.channelId !== job.channelId || route.model !== job.model) throw new Error('video_original_route_unavailable')

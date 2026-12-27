@@ -3,10 +3,12 @@ import path from 'node:path'
 import type { AssetInventoryEntry, AssetInventoryError, AssetInventoryResult, SkillAsset } from '@shared/assets/assetContracts'
 import { projectSkillEnablement, projectSkillPresentation, skillSlotsOf, type SkillPresentationState } from '@shared/assets/skillCatalog'
 import { getBuiltinWritingSkillAssetEntries } from '@shared/assets/builtinWritingSkills'
+import { getBuiltinLocalModelAuthorSkillAssetEntries } from '@shared/assets/builtinLocalModelAuthorSkill'
 import { getBuiltinPluginAuthorSkillAssetEntries } from '@shared/assets/builtinPluginAuthorSkill'
 import { getBuiltinGenerativeUiSkillAssetEntries } from '@shared/assets/builtinGenerativeUiSkill'
 import { getBuiltinImageGenerationSkillAssetEntries } from '@shared/assets/builtinImageGenerationSkill'
 import { getBuiltinVideoGenerationSkillAssetEntries } from '@shared/assets/builtinVideoGenerationSkill'
+import { getBuiltinAudioGenerationSkillAssetEntries } from '@shared/assets/builtinAudioGenerationSkill'
 import { getBuiltin3dGenerationSkillAssetEntries } from '@shared/assets/builtin3dGenerationSkill'
 import { getExtensionManager } from '../extensions/extension-manager-instance'
 import { readSkillEnablementState, readSkillPresentationState } from './skill-presentation-store'
@@ -30,10 +32,12 @@ export async function includeSkillPresentation(inventory: AssetInventoryResult, 
   const discovered = [
     ...getBuiltinWritingSkillAssetEntries(),
     ...getBuiltinPluginAuthorSkillAssetEntries(),
+    ...getBuiltinLocalModelAuthorSkillAssetEntries(),
     ...getBuiltinGenerativeUiSkillAssetEntries(),
     ...getBuiltinImageGenerationSkillAssetEntries(),
     ...getBuiltinVideoGenerationSkillAssetEntries(),
     ...getBuiltin3dGenerationSkillAssetEntries(),
+    ...getBuiltinAudioGenerationSkillAssetEntries(),
     ...(bundles.status === 'fulfilled' ? bundles.value.assets : []),
     ...inventory.assets,
   ]

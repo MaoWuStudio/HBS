@@ -524,6 +524,31 @@ describe('workspace IPC Main-owned registry boundary', () => {
     }
   })
 
+  it('allows private generated media previews only for the owning session and never as project access', async () => {
+    const { resolveMainSessionExecutionDirectory } = await import('../../services/tools/permissions/session-execution-directory')
+    const binding = resolveMainSessionExecutionDirectory('preview-session')
+    const folderPath = binding.canonicalPath
+    const relativePath = 'generated-audio/test.wav'
+    const context = { sessionId: 'preview-session', workspaceId: null, workspaceRoot: folderPath, actor: 'user', source: 'chat' }
+    const request = { folderPath, relativePath, context }
+    fs.mkdirSync(path.join(folderPath, 'generated-audio'), { recursive: true })
+    fs.writeFileSync(path.join(folderPath, relativePath), 'fixture')
+    const metadata = vi.fn().mockResolvedValue({ name: 'test.wav' })
+    registerWorkspaceHandlers(windowGetter, hostPinnedAppLocation, { registry, manager: { ...manager, getChatFileMetadataAuthorized: metadata } })
+    const read = (patch: object) => handler(CHAT_FILE_METADATA_CHANNEL)({}, { ...request, ...patch })
+    await expect(read({})).resolves.toEqual({ name: 'test.wav' })
+    expect(metadata.mock.calls[0][0]).toMatchObject({ workspaceId: binding.workspaceId, sessionId: context.sessionId })
+    expect(isCurrentMainWorkspaceToolExecutionContext(metadata.mock.calls[0][0])).toBe(false)
+    for (const patch of [{ sessionId: 'unrelated' }, { workspaceRoot: os.tmpdir() }, { workspaceId: 'another' }, { source: 'runtime' }]) {
+      await expect(read({ context: { ...context, ...patch } })).rejects.toThrow('workspace_selector_not_registered')
+    }
+    for (const entry of ['test.wav', 'generated-audio/../test.wav', 'generated-audio/test.txt']) {
+      await expect(read({ relativePath: entry })).rejects.toThrow('workspace_selector_not_registered')
+    }
+    await expect(handler('workspace:write-file')({}, { ...request, content: 'no' })).rejects.toThrow('workspace_selector_not_registered')
+    expect(metadata).toHaveBeenCalledTimes(1)
+  })
+
   it('enforces Host-pinned registry, activate/remove/save, Documents preview, offline status, and branch switching contracts', async () => {
     const untrusted = { sender: 'untrusted-renderer' }
     mocks.assertHostPinnedMainFrame.mockImplementationOnce(() => { throw new Error('host_frame_not_trusted') })

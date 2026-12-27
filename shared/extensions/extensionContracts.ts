@@ -264,6 +264,7 @@ export interface ExtensionContributions {
   readonly capabilityProviders?: readonly import('@hongbaoshu/frontend-api/plugin').HbsCapabilityProvider[]
   readonly consumesCapabilities?: readonly import('@hongbaoshu/frontend-api/plugin').HbsCapabilityRequirement[]
   readonly backgroundTasks?: readonly import('@hongbaoshu/frontend-api/plugin').HbsBackgroundTask[]
+  readonly inferenceEngines?: readonly import('@hongbaoshu/frontend-api/plugin').HbsPluginInferenceEngine[]
   readonly modalityProviders?: readonly import('@hongbaoshu/frontend-api/plugin').HbsPluginModalityProvider[]
   readonly assistantExtensions?: import('@hongbaoshu/frontend-api/plugin').HbsAssistantExtensions
   /** Declarative tools backed by public Host domain capabilities; never executable Main modules. */

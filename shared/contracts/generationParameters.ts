@@ -195,7 +195,7 @@ function imageFile(value: unknown): GeneratedImageFile[] {
 }
 
 export interface GenerationRecord {
-  readonly kind: ParameterKind | 'model3d'
+  readonly kind: ParameterKind | 'model3d' | 'audio'
   readonly channelId: string
   readonly model?: string | undefined
   readonly modelSource: GenerationParameterSource
@@ -203,6 +203,7 @@ export interface GenerationRecord {
   readonly sources: Readonly<Record<string, GenerationParameterSource>>
   readonly inputs?: readonly string[] | undefined
   readonly result?: {
+    sampleRate?: number; channels?: number; billableMs?: number
     mimeType?: string | undefined; width?: number | undefined; height?: number | undefined; durationSec?: number | undefined
     stepId?: string; recovered?: boolean; partial?: boolean; upstreamError?: boolean
     expected?: number; files?: GeneratedImageFile[]; missing?: string[]
@@ -214,6 +215,8 @@ function isSource(value: unknown): value is GenerationParameterSource {
     || value === 'call' || value === 'local' || value === 'auto' || value === 'protocol'
 }
 function traceValue(key: string, value: unknown): value is Scalar {
+  if (key === 'kind') return value === 'sfx' || value === 'ambience' || value === 'instrumental'
+  if (key === 'steps') return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
   if (key === 'operation') return nativeImageOperations.some(op => value === op)
   if (key === 'layerCount') return typeof value === 'number' && Number.isInteger(value) && value >= 3 && value <= 6
   if (key === 'deliveredFiles') return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
@@ -228,7 +231,7 @@ function traceValue(key: string, value: unknown): value is Scalar {
 /** Host receipt projection only. Never copy prompts, path arguments, credentials, URLs, file bytes or raw responses. */
 export function readGenerationRecord(raw: unknown): GenerationRecord | undefined {
   if (!record(raw) || !id(raw.channelId) || !isSource(raw.modelSource)
-    || !record(raw.parameters) || !record(raw.sources) || !['image','video','model3d'].some(k => k === raw.kind)) return
+    || !record(raw.parameters) || !record(raw.sources) || !['image','video','model3d','audio'].some(k => k === raw.kind)) return
   const parameters: Record<string, Scalar> = {}
   const sources: Record<string, GenerationParameterSource> = {}
   for (const [key, value] of Object.entries(raw.parameters)) {
@@ -251,8 +254,8 @@ export function readGenerationRecord(raw: unknown): GenerationRecord | undefined
       if (Array.isArray(missing)) result.missing = missing.filter(isImageOutputName)
     }
     if (mimeType === 'application/zip') result.mimeType = mimeType
-    else if (id(mimeType) && /^(?:(?:image|video)\/[\w.+-]+|model\/gltf-binary)$/u.test(mimeType)) result.mimeType = mimeType
-    for (const k of ['durationSec','width','height'] as const) {
+    else if (id(mimeType) && /^(?:(?:image|video|audio)\/[\w.+-]+|model\/gltf-binary)$/u.test(mimeType)) result.mimeType = mimeType
+    for (const k of ['durationSec','width','height','sampleRate','channels','billableMs'] as const) {
       const v = raw.result[k]
       if (typeof v === 'number' && Number.isFinite(v) && v > 0) result[k] = v
     }

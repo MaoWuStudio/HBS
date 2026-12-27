@@ -22,7 +22,9 @@
   "shared/contracts/dictationPolicy.ts",
   "shared/contracts/generationParameters.ts",
   "shared/contracts/generationScopes.ts",
+  "shared/contracts/localModelCatalog.ts",
   "shared/contracts/localModelManagement.ts",
+  "shared/contracts/localModelPackages.ts",
   "shared/contracts/localRuntime.ts",
   "shared/contracts/mcpAvailability.ts",
   "shared/contracts/modalityRouting.ts",
@@ -114,5 +116,6 @@
   "shared/tools/builtinToolWireNames.ts",
   "shared/tools/clarification.ts",
   "shared/tools/toolExecutionPlan.ts",
+  "shared/tools/toolObjectInput.ts",
   "shared/tools/toolUserPresentation.ts"
 ]

@@ -14,6 +14,7 @@ export const HBS_HARNESS_WORKSPACE_RUNTIME_TOOL_NAMES = Object.freeze([
   'deliver_artifact',
   'generate_image',
   'generate_video',
+  'generate_audio',
   'generate_3d',
   'transcribe_media',
   'file_read',

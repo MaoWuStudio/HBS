@@ -8,7 +8,7 @@ export const ADDITIONAL_SESSION_TOOL_NAMES = ['apply_patch', 'schedule'] as cons
 export const SESSION_CONFIGURABLE_TOOL_NAMES = [
   ...ADDITIONAL_SESSION_TOOL_NAMES,
   'publish_ui', 'inspect_runtime', 'control_runtime', 'spawn_agent', 'start_workflow', 'create_goal', 'update_settings', 'configure_service', 'configure_provider',
-  'configure_agent', 'manage_local_models', 'manage_plugins', 'manage_skills', 'skills_read', 'run_code',
+  'configure_agent', 'manage_model_library', 'manage_local_models', 'manage_plugins', 'manage_skills', 'skills_read', 'run_code',
 ] as const
 
 export const LIFECYCLE_TOOL_NAMES: readonly string[] = [
@@ -21,11 +21,11 @@ export const COMPANION_HIDDEN_TOOL_NAMES: readonly string[] = [
 ]
 
 export const TOOL_PRESENTATION_GROUPS = {
-  files: ['glob_files', 'search_files', 'file_read', 'view_image', 'media_read', 'extract_keyframes', 'deliver_artifact', 'publish_ui', 'inspect_runtime', 'control_runtime', 'generate_image', 'transcribe_media', 'file_write', 'file_edit', 'apply_patch', 'file_move', 'file_delete'],
+  files: ['glob_files', 'search_files', 'file_read', 'view_image', 'media_read', 'extract_keyframes', 'deliver_artifact', 'publish_ui', 'inspect_runtime', 'control_runtime', 'generate_image', 'generate_video', 'generate_audio', 'generate_3d', 'transcribe_media', 'file_write', 'file_edit', 'apply_patch', 'file_move', 'file_delete'],
   commands: ['live_watch', 'run_command', 'task_output', ...COMPUTER_USE_TOOL_NAMES],
   web: ['web_search', 'web_fetch', 'browser', 'present_browser'],
   collaboration: ['spawn_agent', 'wait_agent', 'interrupt_agent', 'send_agent_message', 'start_workflow', 'wait_workflow', 'control_workflow'],
-  management: ['update_settings', 'configure_service', 'configure_provider', 'configure_agent', 'manage_local_models', 'manage_plugins', 'manage_skills'],
+  management: ['update_settings', 'configure_service', 'configure_provider', 'configure_agent', 'manage_model_library', 'manage_local_models', 'manage_plugins', 'manage_skills'],
   orchestration: ['wait_for_tools', 'run_code', 'read_program_result', 'skills_read', 'ask_user_question', 'todo_write', 'get_goal', 'create_goal', 'update_goal', 'schedule'],
 } as const
 

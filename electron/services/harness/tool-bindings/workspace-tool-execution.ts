@@ -99,7 +99,7 @@ function isEffectfulTool(tool: Readonly<AdmittedRuntimeTool>, args: Readonly<Rec
   if (tool.capability.name === 'live_watch') return args.action !== 'status'
   if (tool.capability.name === 'window_manage') return typeof args.op !== 'string' || !['list', 'list_monitors'].includes(args.op)
   return isDurableFileMutation(tool)
-    || tool.capability.name === 'generate_3d'
+    || tool.capability.name === 'generate_audio' || tool.capability.name === 'generate_3d'
     || tool.capability.name === 'generate_video'
     || tool.capability.name === 'generate_image'
     || tool.capability.name === 'run_command'
@@ -239,7 +239,7 @@ async function executeWorkspaceRuntimeToolBody(
       onFileMutationTargetStart: () => request.reportTargetState?.('started'),
       onSearchProgress: progress => request.reportProgress?.({ ...progress }),
       onImageGenerationProgress: progress => request.reportProgress?.({ ...progress }),
-      ...((tool.capability.name === 'generate_video' || tool.capability.name === 'generate_3d' || tool.capability.name === 'generate_image') && { videoInvocation: { callId: request.callId, turnId: request.turnId, modelTurn: request.modelTurn } }),
+      ...((tool.capability.name === 'generate_video' || tool.capability.name === 'generate_audio' || tool.capability.name === 'generate_3d' || tool.capability.name === 'generate_image') && { videoInvocation: { callId: request.callId, turnId: request.turnId, modelTurn: request.modelTurn } }),
       onVideoGenerationProgress: progress => request.reportProgress?.({ ...progress }),
       isExecutionOpen: () => currentAuthorityFailure(snapshot, linked.signal) === null,
       activeMediaSidecars: new Set(),

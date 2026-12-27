@@ -554,7 +554,7 @@ export class AgentManagementService {
         }
       }
       const current = () => {
-        if (scope === 'global') return loadConfig(['webSearchSettings', 'imageGenerationSettings', 'videoGenerationSettings', 'model3dGenerationSettings'])
+        if (scope === 'global') return loadConfig(['webSearchSettings', 'imageGenerationSettings', 'videoGenerationSettings', 'model3dGenerationSettings', 'audioGenerationSettings'])
         if (scope === 'profile') return { profile: loadAgentProfiles().find(item => item.id === input.id) ?? null }
         const session = this.ports.readSession(context.sessionId)
         return {

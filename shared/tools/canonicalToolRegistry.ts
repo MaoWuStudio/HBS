@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { CONFIGURE_PROVIDER_TOOL_NAME, CONFIGURE_PROVIDER_DESCRIPTION } from '../contracts/providerManagement'
 import { CONFIGURE_AGENT_TOOL_NAME, CONFIGURE_AGENT_DESCRIPTION } from '../contracts/agentManagement'
+import { MODEL_LIBRARY_TOOL, MODEL_LIBRARY_DESCRIPTION } from '../contracts/modelLibraryManagement'
 import { MANAGE_LOCAL_MODELS_TOOL_NAME, MANAGE_LOCAL_MODELS_DESCRIPTION } from '../contracts/localModelManagement'
 import { MANAGE_PLUGINS_TOOL_NAME, MANAGE_PLUGINS_DESCRIPTION } from '../contracts/pluginManagement'
 import { DESKTOP_BUILTIN_TOOL_DESCRIPTIONS } from './desktopBuiltinToolDescriptions'
@@ -127,6 +128,7 @@ const HONGBAOSHU_BUILTIN_TOOL_CATALOG_ITEMS = [
   { name: CONFIGURE_SERVICE_TOOL_NAME, risk: 'medium', actionKind: 'write', description: CONFIGURE_SERVICE_DESCRIPTION },
   { name: CONFIGURE_PROVIDER_TOOL_NAME, risk: 'medium', actionKind: 'write', description: CONFIGURE_PROVIDER_DESCRIPTION },
   { name: CONFIGURE_AGENT_TOOL_NAME, risk: 'medium', actionKind: 'write', description: CONFIGURE_AGENT_DESCRIPTION },
+  { name: MODEL_LIBRARY_TOOL, risk: 'medium', actionKind: 'write', description: MODEL_LIBRARY_DESCRIPTION },
   { name: MANAGE_LOCAL_MODELS_TOOL_NAME, risk: 'medium', actionKind: 'command', description: MANAGE_LOCAL_MODELS_DESCRIPTION },
   { name: MANAGE_PLUGINS_TOOL_NAME, risk: 'medium', actionKind: 'write', description: MANAGE_PLUGINS_DESCRIPTION },
   { name: MANAGE_SKILLS_TOOL_NAME, risk: 'medium', actionKind: 'write', description: MANAGE_SKILLS_DESCRIPTION },
@@ -176,6 +178,7 @@ const HONGBAOSHU_BUILTIN_TOOL_CATALOG_ITEMS = [
   { name: 'inspect_runtime', risk: 'low', actionKind: 'read', description: 'List active interactive views in this conversation or inspect a supported state, frame or picked object.' },
   { name: 'control_runtime', risk: 'low', actionKind: 'write', description: 'Control one live sandboxed interactive view by its advertised actions. Invokes only the registered simulation callback.' },
   { name: PUBLISH_UI_TOOL_NAME, risk: 'low', actionKind: 'read', concurrencySafe: true, description: PUBLISH_UI_MODEL_DESCRIPTION },
+  { name: 'generate_audio', risk: 'medium', actionKind: 'write', concurrencySafe: false, description: '根据文字生成独立 WAV 音效、环境声或纯配乐。需要选型、定时或分轨时用 skills_read 读取 hbs-audio-generation。' },
   { name: 'generate_3d', risk: 'medium', actionKind: 'write', concurrencySafe: true, description: '生成本地 GLB 模型。文字 prompt、单图 sourceImage、混元公开多视图 viewUrls 三选一。复杂造型、参考图准备或批注迭代时用 skills_read 读取 hbs-3d-generation。' },
   { name: 'generate_video', risk: 'medium', actionKind: 'write', concurrencySafe: true, description: '根据文字和可选参考帧生成视频并保存本地。仅在指定项目路径时填写 saveToPath。复杂运镜、首尾帧过渡或多镜头主体一致性要求下用 skills_read 读取 hbs-video-generation。' },
   { name: GENERATE_IMAGE_TOOL_NAME, risk: 'medium', actionKind: 'write', concurrencySafe: true, description: GENERATE_IMAGE_MODEL_DESCRIPTION },
@@ -322,6 +325,7 @@ const CLAUDE_HOST_MANAGED_BUILTIN_TOOL_NAME_ORDER = [
   GENERATE_IMAGE_TOOL_NAME,
   'generate_video',
   'generate_3d',
+  'generate_audio',
   TRANSCRIBE_MEDIA_TOOL_NAME,
   'glob_files',
   'search_files',
@@ -383,6 +387,7 @@ const RUNTIME_NATIVE_DISPATCHABLE_TOOL_NAME_ORDER = [
   GENERATE_IMAGE_TOOL_NAME,
   'generate_video',
   'generate_3d',
+  'generate_audio',
   TRANSCRIBE_MEDIA_TOOL_NAME,
   'glob_files',
   'search_files',
@@ -470,7 +475,7 @@ const EXTERNAL_DEDICATED_MODEL_TOOL_NAME_SET = new Set<string>([
   ...AGENT_TASK_TOOL_NAMES,
   CONFIGURE_SERVICE_TOOL_NAME,
   MANAGE_SKILLS_TOOL_NAME,
-  MANAGE_PLUGINS_TOOL_NAME, CONFIGURE_PROVIDER_TOOL_NAME, CONFIGURE_AGENT_TOOL_NAME, MANAGE_LOCAL_MODELS_TOOL_NAME,
+  MANAGE_PLUGINS_TOOL_NAME, CONFIGURE_PROVIDER_TOOL_NAME, CONFIGURE_AGENT_TOOL_NAME, MODEL_LIBRARY_TOOL, MANAGE_LOCAL_MODELS_TOOL_NAME,
   ...STAGE_WORKFLOW_TOOL_NAMES,
   GET_CHAT_GOAL_TOOL_NAME,
   CREATE_CHAT_GOAL_TOOL_NAME,

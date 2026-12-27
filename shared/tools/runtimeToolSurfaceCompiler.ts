@@ -81,6 +81,7 @@ const COMMAND_SURFACE_ONLY_TOOL_NAMES = new Set<string>([
 ])
 const NATIVE_DISPATCHABLE_TOOL_NAME_SET = new Set<string>(RUNTIME_NATIVE_DISPATCHABLE_TOOL_NAMES)
 const DEFAULT_TOOL_NAME_SET = new Set<string>(DEFAULT_TOOL_NAMES)
+const GENERATION_TOOL_NAMES = ['generate_image', 'generate_video', 'generate_audio', 'generate_3d'] as const
 const CONDITIONALLY_MOUNTED_TOOL_NAME_SET = new Set<string>([
   'browser',
   'present_browser',
@@ -92,7 +93,7 @@ const CONDITIONALLY_MOUNTED_TOOL_NAME_SET = new Set<string>([
   'live_watch',
   'media_read',
   'extract_keyframes',
-  'generate_image',
+  ...GENERATION_TOOL_NAMES,
   'transcribe_media',
   'task_output',
   TODO_WRITE_TOOL_NAME,
@@ -107,7 +108,7 @@ const ADDITIVE_CAPABILITY_TOOL_NAME_SET = new Set<string>([
   'live_watch',
   'media_read',
   'extract_keyframes',
-  'generate_image',
+  ...GENERATION_TOOL_NAMES,
   'transcribe_media',
 ])
 type ToolSurfaceAllowedToolsSource =

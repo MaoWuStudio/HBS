@@ -39,7 +39,7 @@ The three voice settings control microphone dictation, real-time calls and readi
 
 Ordinary requests use your configured defaults. To compare options first, ask “Which image models can I use here? Compare them with my default and wait before generating.” The agent can use `@models` in `access_tool_catalog` to read the local snapshot. This does not refresh accounts or send test requests. Results reflect the tools and routes available to the current session. The snapshot can be out of date. Prices without reliable evidence are marked unknown.
 
-An agent can use a `modelRef` for a single image generation, image edit, video, 3D or transcription request. Your saved model stays unchanged. After a restart, session switch, relevant settings change or revocation, ask for a fresh lookup if a reference expires. A multi-step preflight checks candidates and restrictions without creating files or transferring assets between channels. Chat, speech synthesis and live call results are for comparison only.
+An agent can use a `modelRef` for a single image generation, image edit, audio, video, 3D or transcription request. Your saved model stays unchanged. After a restart, session switch, relevant settings change or revocation, ask for a fresh lookup if a reference expires. A multi-step preflight checks candidates and restrictions without creating files or transferring assets between channels. Chat, speech synthesis and live call results are for comparison only.
 
 ### Image transfers and recovery
 
@@ -121,7 +121,39 @@ Choose **Download model** and enter a tag such as `qwen3:8b`. You can cancel the
 
 Click a model name to set its loading policy, idle retention and engine context window. Verification runs a tool round trip on the local model. A conversation can use a smaller input budget. Model sampling overrides take priority over persona defaults. Clear a field to inherit its default. A seed of zero is an explicit value.
 
+### Deploy local models in chat or with the assistant
+
+With tools and local model management enabled, ask the main chat or assistant to find a compatible public image model, install it, run an inference check and use it for this conversation. You can supply a public Hugging Face or ModelScope repository URL.
+
+1. The agent uses `manage_model_library` to inspect the device and library. Built-in options are ranked by hardware fit. Online search sends the search term to the selected hub. Search hits require inspection.
+2. Review the repository, model architecture, license when known, size and estimated GPU memory. Setup uses the same installation, verification, scheduling and approval services as the desktop. Choose a directory or a single weights file in the native picker for imports.
+3. The verification action runs real inference and checks the output format. Routing is a separate decision. The default scope is the current session starting next turn. Profile and global routes apply to new sessions. Use the regular generation tools to deliver media.
+
+In Get models, choose Hugging Face / ModelScope to search by keyword or inspect a repository URL. Compatibility depends on the available engine adapters. Some derivatives use compatible network weights from the repository alongside pinned configs, tokenizers and safety components. Repository scripts are never executed. You can inspect an installation and retry it from chat. Ollama remains separately managed by `manage_ollama`.
+
+### Model library and GPU scheduling
+
+Open **Models and providers → Local models → Model library** for HBS-managed image, video, 3D and audio models. Ollama and external services manage their own storage and processes. The library counts shared files once across weights, dependencies and reclaimable cache. External folders referenced in place are excluded.
+
+- **Move library** creates a new `model-runtimes` folder under the selected parent for current and future downloads. Allow space for a full copy. Keep HBS open until the move finishes. HBS switches locations after copying and verification, then removes the old managed files. Existing folders are protected.
+- **Uninstall** keeps provider settings and routes for later reinstallation. Removing SD 1.5 preserves any weights still needed by AnimateDiff. Once the last reference is gone, those weights can be removed separately. External originals stay in place.
+- **Clear cache** removes cached downloads, incomplete files and engine caches. Installed environments retain access to shared dependencies. Future installations may download them again. Wait for installations and generation requests to finish before maintenance.
+
+The GPU budget is in MiB. Use 0 for automatic scheduling with about 1 GiB of headroom on the visible GPU and a free-memory check before launching a process. A manual budget further limits estimated reservations. Raise it if a single model exceeds the limit. Actual use depends on inputs, drivers and other applications. When telemetry is unavailable, models run one at a time.
+
+Requests for one model reuse a process in sequence. Different models can run concurrently when they fit. HBS unloads the least recently used idle model first under pressure. Running jobs continue and queued requests can be cancelled. **Unload idle models** frees memory after generation and keeps files on disk.
+
 ### Local image, video and 3D services
+
+In Local models → Get models → Recommended models, choose a model and select Download and set up. Setup needs network access and extra disk space for isolated Python and CUDA dependencies. The managed adapters target Windows and Linux x64 with NVIDIA GPUs. Use English prompts. Select immediate release or an idle interval, then choose the model under capability routing and start a new chat.
+
+| Local model | Weights and license | Generation |
+| --- | --- | --- |
+| [Stable Diffusion 1.5](https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-v1-5) | About 2.74 GB, CreativeML Open RAIL-M | Text to PNG, JPEG or WebP. Default 512 × 512. Both dimensions must be multiples of 8 |
+| [AnimateDiff-Lightning 8-step](https://huggingface.co/ByteDance/AnimateDiff-Lightning) | About 0.91 GB plus the base above, CreativeML Open RAIL-M | Text to silent MP4. Default 512 × 288, 2 seconds at 8 fps. Landscape, portrait or square. Duration times frame rate must give 2–32 whole frames |
+| [Shap-E](https://huggingface.co/openai/shap-e) | About 1.79 GB, MIT | Text to self-contained GLB with vertex colors or plain geometry. Reference images, target face counts and PBR textures are unavailable |
+
+The video engine verifies and reuses the shared base, downloading missing components. For local copies, select Use existing weights for each folder, starting with the base model. Keep referenced folders in place. You can also connect an external inference service.
 
 Under **Local models**, add a service and select **Local generation**. Enter its loopback API root, such as `http://127.0.0.1:7860/v1`. Read the catalog and select models or enter model IDs manually. Assign image generation, image generation with editing, video, or 3D according to the service. Generation models appear in the corresponding capability pickers. Reading the catalog does not generate media.
 
@@ -130,6 +162,14 @@ By default HBS connects to an existing service. For manual, first-use or applica
 Select a default model under image, video or 3D routing. Agents can follow the global choice or set their own. New conversations retain their initial choice. You can override it, restore it or copy the current agent setting. Follow the link icon to the source. Older conversations show only recorded settings. Adjust plugin choices under plugin task assignments. Asking for a model for a single call leaves defaults intact.
 
 Compatible services use `/images/generations`, `/images/edits` and `/videos`. HBS 3D requires `POST /models/3d/generations`, accepting a multipart model ID and either a prompt or one image, and returning a self-contained GLB or a job ID. Use skills, scripts or MCP for specialized workflows and LoRA. The agent can deliver authorized output files with `deliver_artifact`.
+
+### Adding a new architecture
+
+Give the model repository and desired output to chat or the secretary. For unrecognized architectures, the agent can use `hbs-local-model-author` to read the model card, draft an inference plugin and install it. Review the code before approving model setup. Setup checks and inference use an isolated worker with read-only weights and no network. Review sources and dependencies. For text-to-image models, `manage_model_library.adapt` reconciles pipeline metadata and tokenizer dependencies. Declarative pipelines can retry memory errors with sequential offload. The storage total counts hard-linked weights once.
+
+For custom inference, give chat or the secretary the model and official source URLs and describe the output. The agent can inspect source and weight metadata, choose a template or write a full adapter, and revise it using diagnostics. Use `/skill @system/hbs-local-model-author` for optional guidance. Existing approvals apply. A smoke test checks the file format. Review the delivered content separately.
+
+Request a test generation and inspect the result. Disabling a plugin revokes its engines and leaves the model data in the library. Changed versions get new identifiers. Verify the new model before switching routes.
 
 ## Managing and testing one model
 
@@ -169,7 +209,7 @@ For `configure_provider`, use `inspect` to read the target and revision, then `s
 - **Grok search** uses native web search on the official Grok 4.6 and 4.7 models and their `-latest` aliases when automatic routing and provider search are allowed. If Grok reports search usage, HBS does not automatically resend a rate-limited request with another key, even if no search event arrived.
 - **Gemini** follows the thinking capability reported by Google AI Studio. HBS omits thinking parameters when the model explicitly rules them out. Google Search suggestions appear below the associated answer and open the search results directly. A completed answer can still show a failed search.
 - **Claude capabilities** come from the official model list when available. HBS uses the reported thinking modes, effort levels and web search support. Refreshing the official Anthropic catalog also exposes `Claude Opus 5.6` and `Sonnet 5.6` according to account access (both use adaptive thinking, defaulting to medium effort on direct requests when unspecified; Opus 5.6 requires 30-day data retention except for eligible zero-data-retention organizations—see [Anthropic’s migration guide](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide)). Enabling **Claude 5.6 · Thinking Titles (Beta)** under **Connection** streams thinking titles in the status bar on official direct streams (skipped on compatible gateways and non-streaming requests). Without effort metadata, Opus 4.6 and Sonnet 4.6 retain `max` and use `high` for a saved `xhigh` selection. When the model supports async tools and the session allows waiting, Claude can keep working while a clarification is pending. Ending a wait leaves the task running. Permissions and approvals still apply.
-- **Media routing, generation parameters & protocol adapters**: Reuse official credentials or bind a compatible channel, registered local generation service, or plugin provider (`plugin:<packageId>:<providerId>`) for image generation (`generate_image`, including animated GIF 2–16 frames and vector SVG output routes), video generation (`generate_video`), 3D generation (`generate_3d`), speech/live voice, transcription (`transcribe_media`), and structured classification. Configure per-channel/model generation parameter defaults under Capability routing (inheriting Global → Agent → Session), and open **Generation details** on any generated image, video, or 3D card to inspect submitted parameters or click **Add to draft** to reuse them. Automatic defaults cover Google image `gemini-nano-banana-3`, OpenAI image `gpt-image-2.6-flare` (confirming before `gpt-image-2.6-sunburst`), Gemini API video `gemini-omni-1.2-flash` (Vertex AI also supports `veo-3.1-generate-001` / `fast` / `lite`), Volcengine `Seedance`, OpenAI video `sora-2` / `sora-2-pro`, Tencent Hunyuan 3D `Hy3D 3.6` / `Hy3D 3.6 Flash`, transcription `gemini-transcribe-1` (`gemini-4-carbon` for video audio tracks) / `deepseek-asr` / Xiaomi MiMo `mimo-v2.5-asr` / `gpt-transcribe`, TTS `gemini-3.8-flash-tts` / `deepseek-tts` / MiniMax `speech-2.8-turbo` (and `hd`) / Xiaomi MiMo `mimo-v2.5-tts` / `gpt-realtime-2.1-mini`, and Live Voice on Gemini API (`gemini-live-1`), Vertex AI (`gemini-4-live`), OpenAI (`gpt-realtime-2.1`), Meta (`Muse Realtime Voice`), Qwen (`qwen3.8-omni-flash-realtime`), xAI (`grok-voice-3.0`), and Doubao Voice (`doubao-seeduplex-3.0` / `doubao-seed-realtime-1.0`). OpenAI-compatible and Anthropic Messages channels can also bind enabled plugin protocol adapters in channel settings or `configure_provider`.
+- **Media routing, generation parameters & protocol adapters**: Reuse official credentials or bind a compatible channel, registered local generation service, or plugin provider (`plugin:<packageId>:<providerId>`) for image generation (`generate_image`, including animated GIF 2–16 frames and vector SVG output routes), video generation (`generate_video`), audio generation (`generate_audio`), 3D generation (`generate_3d`), speech/live voice, transcription (`transcribe_media`), and structured classification. Configure per-channel/model generation parameter defaults under Capability routing (inheriting Global → Agent → Session), and open **Generation details** on any generated image, video, audio, or 3D card to inspect submitted parameters or click **Add to draft** to reuse them. Automatic defaults cover Google image `gemini-nano-banana-3`, OpenAI image `gpt-image-2.6-flare` (confirming before `gpt-image-2.6-sunburst`), Gemini API video `gemini-omni-1.2-flash` (Vertex AI also supports `veo-3.1-generate-001` / `fast` / `lite`), Volcengine `Seedance`, OpenAI video `sora-2` / `sora-2-pro`, Tencent Hunyuan 3D `Hy3D 3.6` / `Hy3D 3.6 Flash`, transcription `gemini-transcribe-1` (`gemini-4-carbon` for video audio tracks) / `deepseek-asr` / Xiaomi MiMo `mimo-v2.5-asr` / `gpt-transcribe`, TTS `gemini-3.8-flash-tts` / `deepseek-tts` / MiniMax `speech-2.8-turbo` (and `hd`) / Xiaomi MiMo `mimo-v2.5-tts` / `gpt-realtime-2.1-mini`, and Live Voice on Gemini API (`gemini-live-1`), Vertex AI (`gemini-4-live`), OpenAI (`gpt-realtime-2.1`), Meta (`Muse Realtime Voice`), Qwen (`qwen3.8-omni-flash-realtime`), xAI (`grok-voice-3.0`), and Doubao Voice (`doubao-seeduplex-3.0` / `doubao-seed-realtime-1.0`). OpenAI-compatible and Anthropic Messages channels can also bind enabled plugin protocol adapters in channel settings or `configure_provider`.
 - **Gemini continuation** can reuse unchanged text and historical images. HBS rechecks the current content when context is removed or permissions change. Continuation does not guarantee a cache hit. If a Vertex organization policy explicitly rejects storage before processing a default request, HBS uses stateless `generateContent` in the same region.
 - **Conversation history, reasoning & caching**: HBS keeps conversation history and compaction checkpoints on this device; transient retries report waiting, reconnecting, request-sent, and connection-waiting phases. Gemini continuation requires a matching local prefix and connection identity, and Gemini 4 on AI Studio/Vertex uses upstream automatic implicit caching (no manual `cachedContents`). UI reasoning tiers map automatically to native parameters (OpenAI/xAI `effort`, Claude 4.6+ adaptive / 5.x / 4.5 `budget_tokens`, Gemini 4 `thinking_level`, DeepSeek/Qwen/Kimi/GLM/MiniMax/Doubao fields) without sending unsupported parameters.
 - **Service tiers** include `standard`, `fast`/`priority`, `ultrafast` (eligible OpenAI routes), and `flex` (OpenAI), plus Vertex AI Priority PayGo (`global`, `us`, `eu` multi-regions) and Anthropic/Vertex Claude Fast Mode (`standard`/`fast` on eligible Claude 5.x models).
@@ -183,6 +223,31 @@ Configure a Meta API key under Models & Channels, refresh the catalog and enable
 - [Muse Video 2](https://dev.meta.ai/docs/muse-video) generates 720p video with sound from text and reference images. Choose a whole number of seconds from 4 to 30. First and last frames serve as visual references and may vary in the result.
 - Use `referenceVideoPaths` to edit or restyle clips, or `previousVideoPath` to continue a clip. Use workspace MP4 or MOV files or generated video paths. Each clip must match the supported dimensions, run at 24 fps without rotation metadata and last at least 4 seconds. Input video is billed and may total up to 30 seconds. Continuation returns the new footage only.
 - Use `referenceAudioPaths` for MP3, WAV, OGG, FLAC or M4A files in the workspace. You can supply up to 5 reference videos and 5 audio clips, with 128 MiB of audio in total. Refer to each list in order with tags like `@Video1` and `@Audio1`. The previous clip is separate. Check the files and recipient before approving transfer.
+
+### Sound effects and ambience
+
+Open Local models → Get models. Review the engine, hardware, size and license. On Windows and Linux x64, setup also downloads a private Python environment, CUDA dependencies and any required inference code. Allow extra space for dependencies and caches. The service card shows progress and lets you cancel. Retry reuses verified files.
+
+| Source | How to use it |
+| --- | --- |
+| Recommended models | Select a model and choose Download and set up |
+| Use existing weights | Select the original model folder containing `model_index.json`. Keep verified files in place |
+| Hugging Face / ModelScope | Choose a base, enter a public repository URL or a Hugging Face `owner/repo` and optionally set a model ID |
+| Compatible model folder | Set an independent model ID and select a folder matching the base. Main weights may differ |
+| Main weights file | Select a complete `.safetensors` file for the main network. HBS copies the file and downloads the remaining components |
+
+Check the source and license of custom weights. The engine checks the main tensor layout and requires matching companion files. LoRA deltas and different architectures require a suitable inference service.
+
+- [MOSS-SoundEffect-v2.0](https://huggingface.co/OpenMOSS-Team/MOSS-SoundEffect-v2.0) supports Chinese and English, requires NVIDIA BF16 and uses about 11.2 GB of weights. It produces 48 kHz audio at 0.1–30 seconds with 45, 60 or 100 steps.
+- [AudioLDM S Full v2](https://huggingface.co/cvssp/audioldm-s-full-v2) uses Diffusers and NVIDIA CUDA with about 1.69 GB of weights. Use English prompts for 16 kHz effects and ambience. The adapter supports 0.1–10 seconds. The weights are CC BY-NC-SA 4.0, noncommercial only.
+
+Select the audio route globally, per agent, or per conversation. Automatic routing prefers an eligible local model. The first request starts the worker. After five minutes of inactivity HBS releases its GPU memory. Change this interval in service settings, select immediate release or use Release GPU memory on the service card.
+
+For an existing service, use Add local service → Local generation → HBS Audio. Enter a base URL such as `http://127.0.0.1:17865/v1`, then discover or manually add model IDs. Configure supported tasks per custom model. The service accepts `POST /audio/generations` and returns WAV. Existing MOSS settings remain usable. Failures on a selected local channel never trigger an automatic paid retry.
+
+For cloud generation, enable Seed Audio 1.5 in Ark, configure the official Volcengine channel and allow `doubao-seed-audio-1-5-261128`. This sends the description to Ark. Its requested length is a prompt target up to 360 seconds. Billing uses the original provider duration. For instrumental generation select a channel that supports it.
+
+Ask for an eight-second forest stream. The `generate_audio` tool delivers a WAV with playback and generation details. Set `delivery: "file_only"` for intermediate files or `saveToPath` for a workspace-relative WAV path. Check the original submission before repeating a request after a connection or download error.
 
 ### 3D generation and local previews
 

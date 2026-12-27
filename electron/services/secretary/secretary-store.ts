@@ -26,7 +26,7 @@ export const chiefDefaultTools = [
   ...readOnlyMediaTools,
   ...secretaryGovernanceTools, 'web_search', 'web_fetch', 'browser', 'present_browser',
   'secretary_history', 'secretary_memory', 'secretary_matter', 'secretary_routines', 'secretary_specialists', 'secretary_work_accounts', 'secretary_github', 'secretary_email', 'secretary_calendar', 'secretary_drive', 'secretary_call_user', 'secretary_presence', 'secretary_reaction', 'ask_user_question', 'get_goal', 'create_goal', 'update_goal',
-  'view_image', 'extract_keyframes', 'secretary_avatar', 'secretary_stickers', 'send_sticker', 'send_voice_message', 'generate_video', 'generate_3d', 'generate_image', 'transcribe_media',
+  'view_image', 'extract_keyframes', 'secretary_avatar', 'secretary_stickers', 'send_sticker', 'send_voice_message', 'generate_video', 'generate_audio', 'generate_3d', 'generate_image', 'transcribe_media',
   'live_watch', 'run_command', 'task_output', ...COMPUTER_USE_TOOL_NAMES,
   'deliver_artifact', 'publish_ui', 'secretary_handoff_coding', 'file_read', 'glob_files', 'search_files',
 ]

@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isEnginePackage, packageById } from '@shared/contracts/localModelCatalog'
+import { managedModel } from './managed-models'
 import type { LocalGenerationModel } from '@shared/contracts/localRuntime'
 import { decideModel, type DirectoryCapability } from '@shared/providers/modelDirectory'
 import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
 import type { ApiProviderConfig } from '../../config/provider-api-key-config'
 
-type MediaKind = 'image' | 'video' | 'model3d'
+type MediaKind = 'image' | 'video' | 'model3d' | 'audio'
 
 export function generationCapabilities(model: LocalGenerationModel): DirectoryCapability[] {
   return model.kind === 'image-edit' ? ['image', 'image-edit'] : [model.kind]
@@ -24,9 +26,15 @@ export function registeredGenerationTarget(
     const policy = decideModel(channel, model)
     if (!options.enabled || !policy.available || (!id && (!policy.visible || !policy.automatic))) continue
     if (!generationCapabilities(options).includes(kind) || (runtime.generationProtocol === 'model3d') !== (kind === 'model3d')) continue
+    if ((runtime.generationProtocol === 'audio') !== (kind === 'audio')) continue
     if (edit && options.kind !== 'image-edit') {
       if (id) return { reason: 'unsupported_input' }
       continue
+    }
+    if (runtime.managedPackage && (isEnginePackage(runtime.managedPackage) || packageById(runtime.managedPackage)?.visual)) {
+      try {
+        if (!managedModel(runtime.managedPackage, runtime).ready) return { reason: 'model_not_installed' }
+      } catch { return { reason: 'model_storage_unavailable' } }
     }
     return { model, options }
   }

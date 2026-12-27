@@ -82,7 +82,7 @@ export function runtimeCapabilityProgramDataForModel(capabilityName: string, vis
     case 'file_read': case 'file_write': case 'file_edit': case 'file_rename':
     case 'file_move': case 'file_delete': case 'list_files':
     case 'glob_files': case 'search_files': case 'view_image':
-    case DELIVER_ARTIFACT_TOOL_NAME: case GENERATE_IMAGE_TOOL_NAME: case 'generate_video': case 'generate_3d': case 'present_browser':
+    case DELIVER_ARTIFACT_TOOL_NAME: case GENERATE_IMAGE_TOOL_NAME: case 'generate_video': case 'generate_audio': case 'generate_3d': case 'present_browser':
     case 'todo_write':
       return isRecord(data) && data.toolName === resolveCanonicalToolWireName(capabilityName)
         && typeof data.ok === 'boolean' ? data.data : undefined
@@ -168,7 +168,7 @@ export function runtimeCapabilityResultForModel(
 
   if (isRecord(semanticResult.output) && isRecord(semanticResult.output.data)
     && (semanticResult.capabilityName === GENERATE_IMAGE_TOOL_NAME
-      || ((semanticResult.capabilityName === 'generate_video' || semanticResult.capabilityName === 'generate_3d') && semanticResult.output.data.delivery === 'file_only'))) {
+      || ((semanticResult.capabilityName === 'generate_video' || semanticResult.capabilityName === 'generate_audio' || semanticResult.capabilityName === 'generate_3d') && semanticResult.output.data.delivery === 'file_only'))) {
     return {
       ...baseResult,
       ...(taxonomy.reason?.code ? { reasonCode: taxonomy.reason.code } : {}),

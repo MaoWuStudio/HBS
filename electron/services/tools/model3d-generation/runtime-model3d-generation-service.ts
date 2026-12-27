@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { packageById } from '@shared/contracts/localModelCatalog'
 import { createReadStream } from 'node:fs'
 import { Readable } from 'node:stream'
 import type { ToolExecutionContext } from '@shared/tools/toolExecutionContext'
@@ -53,6 +54,13 @@ export async function withGeneratedModel3d<T>(args: Args, files: Record<string, 
   if (local) {
     const mode = generationValue(local.mode, typeof params.mode === 'string' ? params.mode : undefined, local.locked)
     if (mode) params.mode = mode
+    const visual = provider && packageById(provider.localRuntime?.managedPackage)?.visual
+    if (visual) {
+      if (Object.keys(files).length || params.pbr || params.textureResolution || params.faceCount !== undefined) {
+        throw new VideoGenerationError('model3d_unsupported_input', '此本机模型支持文字生成顶点色网格或白模，不支持参考图、指定面数或 PBR 贴图。')
+      }
+      params.mode ??= visual.modes?.includes('textured') ? 'textured' : 'geometry'
+    }
     validateModel3dArgs({ ...args, ...(files.sourceImage && { sourceImage: 'sourceImage' }), ...params })
   }
   if (hooks?.lifecycle.prepared) {

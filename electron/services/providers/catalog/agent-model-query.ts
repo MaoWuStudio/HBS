@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { localAudioProfile, packageById } from '@shared/contracts/localModelCatalog'
 import { createHmac, randomBytes } from 'node:crypto'
 import {
   IMAGE_OUTPUT_FORMAT_VALUES, MAX_SOURCE_IMAGE_COUNT, UPSCALE_IMAGE_SIZES, nativeImageOperations, nativeImageOutput,
@@ -114,9 +115,14 @@ function directory(session: Session) {
   }
   function describe(row: DirectoryItem, purpose: ModelPurpose) {
     const product = catalogProduct(row.provider, { id: row.model, capabilities: row.capabilities }, purpose)
+    const visual = packageById(config.providers[row.provider]?.localRuntime?.managedPackage)?.visual
     return { ...((purpose === 'image' || purpose === 'image-edit') && native(row) && {
         operations: purpose === 'image-edit' ? nativeImageOperations : ['svg_layering'], upscaleSizes: UPSCALE_IMAGE_SIZES, maxSourceImages: MAX_SOURCE_IMAGE_COUNT,
         upscaleInput: '发送时逐张检查尺寸与比例。8K 要求源图超过 2048 个 32×32 图块，或长边至少 4096 像素。' }),
+      ...(purpose === 'audio' && { format: 'wav', ...(row.source === 'local'
+        ? { durationMode: 'parameter', ...localAudioProfile(config.providers[row.provider]?.localRuntime, row.model) }
+        : { kinds: ['sfx', 'ambience', 'instrumental'], minSeconds: 0.1, maxSeconds: 360, durationMode: 'prompt' }) }),
+      ...(visual && { visual }),
       branch: product.branchId, preview: product.preview, variant: product.variantKind,
       contextWindow: row.contextWindow, maxOutputTokens: row.maxOutputTokens, thinkingTiers: row.thinkingTiers,
       parameters: parameters(row, purpose), cost: 'unknown', evidence: 'local_snapshot' }

@@ -7,6 +7,7 @@ export type TurnArtifactDelivery = {
   messageId: string
   toolCallId: string
   artifacts: ChatDeliveredArtifact[]
+  generatedAudio?: boolean
   generatedVideo?: boolean
   generatedScene?: boolean
 }
@@ -26,10 +27,11 @@ export function collectTurnArtifactDeliveries(messages: readonly ChatMessage[]):
       if (!artifacts.length) continue
       // Providers can reuse a generation call ID in a later assistant message.
       const kind = artifacts[0]?.kind
-      const identity = JSON.stringify([kind === 'video' || kind === 'scene' ? message.id : null, call.id])
+      const identity = JSON.stringify([kind === 'video' || kind === 'audio' || kind === 'scene' ? message.id : null, call.id])
       if (seenCalls.has(identity)) continue
       seenCalls.add(identity)
       deliveries.push({ messageId: message.id, toolCallId: call.id, artifacts,
+        ...(call.name === 'generate_audio' && kind === 'audio' && { generatedAudio: true }),
         ...(call.name === 'generate_video' && kind === 'video' && { generatedVideo: true }),
         ...(call.name === 'generate_3d' && kind === 'scene' && { generatedScene: true }) })
     }

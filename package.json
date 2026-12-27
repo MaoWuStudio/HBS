@@ -311,6 +311,11 @@
     ],
     "extraResources": [
       {
+        "from": "examples",
+        "to": "model-engines",
+        "filter": ["moss-soundeffect/server.py", "local-engines/*.py", "local-engines/*.lock"]
+      },
+      {
         "from": "LICENSE",
         "to": "licenses/hbs/LICENSE"
       },

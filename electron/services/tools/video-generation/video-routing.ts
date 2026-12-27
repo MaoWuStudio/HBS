@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { packageById } from '@shared/contracts/localModelCatalog'
 import { videoInputKind } from './video-inputs'
 import type { DirectoryItem } from '@shared/providers/modelDirectory'
 import { supportsVideoModelForChannel as routable } from '@shared/contracts/modalityRouting'
@@ -28,7 +29,9 @@ function configured(config: AppConfig, id: string): boolean {
 }
 
 function visibleVideos(config: AppConfig, id: string): DirectoryItem[] {
-  return readModelDirectory(config, id).filter(row => row.available && row.visible && row.capabilities.includes('video') && routable(id, row.model))
+  const provider = config.providers[id]
+  return readModelDirectory(config, id).filter(row => row.available && row.visible && row.capabilities.includes('video')
+    && routable(id, row.model) && (!provider?.localRuntime?.managedPackage || registeredGenerationTarget(provider, 'video', row.model)?.model === row.model))
 }
 
 function orderedChannels(config: AppConfig) {
@@ -72,6 +75,9 @@ export function resolveVideoRoute(
     }
     if (!channelId || !configured(config, channelId)) return { channelId, model, reason: 'missing_channel' }
 
+    if (files.length && packageById(config.providers[channelId]?.localRuntime?.managedPackage)?.visual?.input === 'text') {
+      return { channelId, model, reason: 'unsupported_input' }
+    }
     const local = registeredGenerationTarget(config.providers[channelId]!, 'video', model)
     if (local) {
       const manual = authority === 'binding' || recovering || fixed === channelId && local.model === saved?.model
@@ -96,6 +102,7 @@ export function resolveVideoRoute(
   // into another provider or infer availability from a successful credential check.
   for (const channelId of orderedChannels(config)) {
     if (museInputs && channelId !== 'meta_muse') continue
+    if (files.length && packageById(config.providers[channelId]?.localRuntime?.managedPackage)?.visual?.input === 'text') continue
     const row = visibleVideos(config, channelId).find(item => item.automatic && (!requested || item.model === requested))
     if (row) return { channelId, model: row.model, reason: undefined }
   }

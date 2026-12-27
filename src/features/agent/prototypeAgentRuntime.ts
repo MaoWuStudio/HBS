@@ -643,7 +643,7 @@ export function usePrototypeAgentRouting(
   const requestedRouteTab = typeof shortcut === 'object' && shortcut ? shortcut.kind ?? 'video' : shortcut
   const [generationTarget, setGenerationTarget] = useState(shortcut && typeof shortcut === 'object' ? shortcut : undefined)
   const [route, setRoute] = useSectionDraft('route', () =>
-    requestedRouteTab === 'model3d' ? '3D' : requestedRouteTab === 'video' ? '视频' :
+    requestedRouteTab === 'audio' ? '音频' : requestedRouteTab === 'model3d' ? '3D' : requestedRouteTab === 'video' ? '视频' :
     requestedRouteTab === 'image' ? '生图' : requestedRouteTab === 'plugins' ? '插件' :
     requestedRouteTab === 'auxiliary' ? '辅助模型' : requestedRouteTab === 'voice' || requestedRouteTab === '语音'
       ? '语音'
@@ -651,7 +651,9 @@ export function usePrototypeAgentRouting(
   )
   const auxiliaryText = useAuxiliaryText()
   useEffect(() => {
-    if (requestedRouteTab === 'model3d' || requestedRouteTab === '3d') {
+    if (requestedRouteTab === 'audio' || requestedRouteTab === '音频') {
+      setRoute('音频')
+    } else if (requestedRouteTab === 'model3d' || requestedRouteTab === '3d') {
       setRoute('3D')
     } else if (requestedRouteTab === 'video' || requestedRouteTab === '视频') {
       setRoute('视频')
@@ -726,7 +728,7 @@ export function usePrototypeAgentRouting(
         void window.workbench.discoverModalityCatalog({ force: true })
           .then(async catalog => {
             setDiscoveredModalityCatalog(catalog)
-            if ((route === '视频' || route === '3D') && window.workbench.getModalitySettings) {
+            if ((route === '视频' || route === '音频' || route === '3D') && window.workbench.getModalitySettings) {
               setModalitySettings(await modalityCache.read('modality', () => window.workbench.getModalitySettings(), true))
             }
           })
@@ -742,7 +744,7 @@ export function usePrototypeAgentRouting(
     })
   }
   useEffect(() => { setModalityPicker(null) }, [owner.profile?.id])
-  const routing: PrototypeFormBlockInput[] = [{ isSeg: true, segs: segList(['联网搜索', '语音', '生图', '交互界面', '视频', '3D', '插件', '辅助模型'], route, (next) => { setPopup(null); setModalityPicker(null); setRoute(next) }, auxiliaryText) }]
+  const routing: PrototypeFormBlockInput[] = [{ isSeg: true, segs: segList(['联网搜索', '语音', '生图', '交互界面', '视频', '音频', '3D', '插件', '辅助模型'], route, (next) => { setPopup(null); setModalityPicker(null); setRoute(next) }, auxiliaryText) }]
   if (route === '辅助模型' || route === '插件') {
     const channelLabels = new Map(discoveredModalityCatalog?.channels.map(channel =>
       [channel.channelId, { label: channel.displayName, models: new Map(channel.models.map(model => [model.id, model.label])) }]))
@@ -792,7 +794,7 @@ export function usePrototypeAgentRouting(
       return { on, click: () => openSearch(provider.providerId), noIco: true, hasIco: false, mark: provider.displayName.slice(0, 1), mbg: 'var(--surface-2)', mfg: 'var(--text-secondary)', name: labelNode, meta: searchStatus(provider), ...(reuseTip ? { tooltip: reuseTip } : {}), font: MONO, dim: provider.hasApiKey ? 1 : 0.62, bg: on ? 'var(--selected)' : 'transparent', tags: activeSearchId === provider.providerId ? [{ t: uiText('当前使用'), c: 'var(--success)' }] : [] }
     }) }] })
     routing.push({ title: uiText("联网搜索"), isCard: true, rows: [{ label: uiText("通道不提供原生搜索时，使用"), isSelect: true, value: webSearch.settings?.activeProviderId === 'disabled' ? uiText('不使用外部搜索') : webSearch.settings?.providers.find((provider) => provider.providerId === webSearch.settings?.activeProviderId)?.displayName ?? uiText('不使用外部搜索'), ddClose: () => setPopup(null), ddOpen: popup === 'search-provider', click: () => setPopup(popup === 'search-provider' ? null : 'search-provider'), ddOptions: webSearch.settings?.providers.filter(provider => provider.providerId === 'disabled' || isStandardWebSearchProvider(provider.providerId) && provider.runtimeAvailable !== false && provider.hasApiKey).map((provider) => ({ name: provider.providerId === 'disabled' ? uiText('不使用外部搜索') : provider.displayName + (provider.status === 'enabled' || provider.reusesChannelApiKey ? '' : uiText('（已停用，选择后启用）')), active: webSearch.settings?.activeProviderId === provider.providerId, click: () => { setPopup(null); void run(async () => { const settings = await window.workbench.setWebSearchSettings({ activeProviderId: provider.providerId, ...(provider.providerId === 'disabled' ? {} : { providers: [{ providerId: provider.providerId, status: 'enabled', maxResults: provider.maxResults }] }) }); applySearchSettings(settings) }) } })) }] })
-  } else if (route === '语音' || route === '生图' || route === '视频' || route === '3D') {
+  } else if (route === '语音' || route === '生图' || route === '视频' || route === '音频' || route === '3D') {
     routing.push(...buildModalityRoutingBlocks({
       route,
       modalitySettings,

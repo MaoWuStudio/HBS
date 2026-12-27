@@ -11,6 +11,7 @@ const LOCAL_TOOL_SESSION_BUILTIN_CAPABILITY_NAMES = new Set([
   'extract_keyframes',
   'generate_image',
   'generate_video',
+  'generate_audio',
   'generate_3d',
   'transcribe_media',
   'search_files',

@@ -129,6 +129,19 @@ const DEDICATED_RUNTIME_TOOL_SCHEMA_DEFINITIONS = [
     },
     additionalProperties: false,
   })),
+  defineDedicatedRuntimeToolSchema('generate_audio', () => ({
+    type: 'object', required: ['kind', 'prompt'], additionalProperties: false,
+    properties: {
+      kind: { type: 'string', enum: ['sfx', 'ambience', 'instrumental'], description: 'Use a kind supported by the selected audio model.' },
+      prompt: { type: 'string', minLength: 1 },
+      durationSec: { type: 'number', description: 'Positive target seconds. Check the model duration range and timing mode in @models.' },
+      steps: { type: 'integer', minimum: 1, description: 'Local sampling steps when supported. Omit for model defaults.' },
+      seed: { type: 'integer', minimum: 0, maximum: 2147483647, description: 'Local generation when supported.' },
+      modelRef: modelReference(), channelId: { type: 'string' }, model: { type: 'string' },
+      title: { type: 'string' }, saveToPath: { type: 'string', description: 'Workspace-relative .wav file.' },
+      delivery: deliveryPreference(),
+    },
+  })),
   defineDedicatedRuntimeToolSchema('generate_3d', () => ({
     type: 'object', additionalProperties: false,
     properties: {

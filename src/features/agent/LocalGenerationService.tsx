@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useRef, useState } from 'react'
-import { Box, ChevronDown, Film, Image, Lock, LockOpen, Play, Plus, RefreshCw, Settings2, Square } from 'lucide-react'
+import { AudioLines, Download, X, Box, ChevronDown, Film, Image, Lock, LockOpen, Play, Plus, RefreshCw, Settings2, Square } from 'lucide-react'
+import { audioKinds, packageById, type AudioKind } from '@shared/contracts/localModelCatalog'
+import { DEFAULT_MODEL_IDLE_MINUTES } from '@shared/contracts/localRuntime'
 import type { LocalGenerationModel, LocalRuntimeSnapshot } from '@shared/contracts/localRuntime'
 import type { RendererApiProviderConfig } from '@shared/contracts/providerConfig'
 import { refreshAvailableModels } from '@/app/workbenchBridge'
@@ -13,13 +15,17 @@ import type { useAgentChannelCatalog } from './prototypeAgentModels'
 
 interface Selection { id: string; options: LocalGenerationModel }
 
-function ModelDialog({ initial, service, close, save }: {
+function ModelDialog({ initial, service, packageId, close, save }: {
+  packageId: string | undefined
   initial: Selection; service: string; close: () => void; save: (selection: Selection) => Promise<void>
 }) {
   const text = usePrototypeText()
   const [id, setId] = useState(initial.id)
   const [name, setName] = useState(initial.options.name ?? '')
   const [kind, setKind] = useState(initial.options.kind)
+  const [kinds, setKinds] = useState<AudioKind[]>(initial.options.audioKinds ?? ['sfx', 'ambience'])
+  const canSetKinds = kind === 'audio' && !packageId
+  const visual = packageById(packageId)?.visual
   const [seed, setSeed] = useState(initial.options.seed?.toString() ?? '')
   const [locked, setLocked] = useState(initial.options.locked ?? false)
   const [size, setSize] = useState(initial.options.size ?? '')
@@ -27,16 +33,20 @@ function ModelDialog({ initial, service, close, save }: {
   const [mode, setMode] = useState(initial.options.mode ?? '')
   const video = kind === 'video'
   const scene = kind === 'model3d'
-  const parameter = scene ? mode : video ? resolution : size
+  const parameter = kind === 'audio' ? '' : scene ? mode : video ? resolution : size
   const label = text(scene ? '表面' : video ? '分辨率' : '画面尺寸')
-  const presets = scene ? ['geometry','textured'] : video ? ['480p','720p','1080p'] : ['1024x1024','896x1152','1152x896']
+  const presets: readonly string[] = scene ? visual?.modes ?? ['geometry','textured']
+    : video ? visual?.resolution ? [visual.resolution] : ['480p','720p','1080p']
+      : visual?.sizes ?? ['1024x1024','896x1152','1152x896']
   const submit = async () => {
     if (!id.trim()) throw new Error(text('请输入模型名称'))
     if (!scene && seed && !Number.isSafeInteger(Number(seed))) throw new Error(text('请检查推理参数'))
+    if (canSetKinds && !kinds.length) throw new Error(text('请检查推理参数'))
     await save({ id: id.trim(), options: {
+      ...(canSetKinds && (initial.options.audioKinds || kinds.length !== 2 || kinds.includes('instrumental')) && { audioKinds: kinds }),
       kind, enabled: initial.options.enabled, ...(name.trim() && { name: name.trim() }),
       ...(!scene && seed && { seed: Number(seed) }), ...(locked && parameter && { locked: true }),
-      ...(scene ? (mode === 'geometry' || mode === 'textured' ? { mode } : {}) : video
+      ...(kind === 'audio' ? {} : scene ? (mode === 'geometry' || mode === 'textured' ? { mode } : {}) : video
         ? resolution ? { resolution } : {} : size ? { size } : {}),
     } })
   }
@@ -48,7 +58,14 @@ function ModelDialog({ initial, service, close, save }: {
     <Field label={text('显示名称')}><input aria-label={text('显示名称')} value={name} placeholder={id}
       onChange={event => setName(event.target.value)} /></Field>
     <Field label={text('用途')}><GenerationKind kind={kind} label={text('用途')} change={setKind} /></Field>
-    <div className="hbs-channel__field">
+    {canSetKinds && <div className="hbs-local__actions">
+      {audioKinds.map(value => <label key={value} className="hbs-local-check">
+        <input type="checkbox" checked={kinds.includes(value)}
+          onChange={event => setKinds(event.target.checked ? [...kinds, value] : kinds.filter(item => item !== value))} />
+        {text(value === 'sfx' ? '音效' : value === 'ambience' ? '环境声' : '纯器乐')}
+      </label>)}
+    </div>}
+    {kind !== 'audio' && <div className="hbs-channel__field">
       <span>{label}</span>
       <ThemedSelect aria-label={label} value={parameter} onChange={event => {
         const value = event.target.value
@@ -64,7 +81,7 @@ function ModelDialog({ initial, service, close, save }: {
         data-hbs-tooltip={text('固定后智能体不能更改此参数')} onClick={() => setLocked(!locked)}>
         {locked && parameter ? <><Lock size={14} />{text('固定')}</> : <><LockOpen size={14} />{text('可调')}</>}
       </button>
-    </div>
+    </div>}
     {!scene && <Field label={text('种子')}><input type="number" aria-label={text('种子')} placeholder={text('跟随服务')}
       step="1" value={seed} onChange={event => setSeed(event.target.value)} /></Field>}
   </LocalDialog>
@@ -79,6 +96,8 @@ export function LocalGenerationService({ id, config, catalog, configure, openCre
   const baseUrl = config.baseUrl!
   const name = catalog.providerLabel(id)
   const registered = settings.generationModels ?? {}
+  const audio = settings.generationProtocol === 'audio'
+  const descriptor = packageById(settings.managedPackage)
   const scene = settings.generationProtocol === 'model3d'
   const disabled = config.modelPolicy?.disabled === true
   const [found, setFound] = useState<Record<string, LocalGenerationModel>>({})
@@ -90,8 +109,12 @@ export function LocalGenerationService({ id, config, catalog, configure, openCre
   const confirm = useScopedConfirmation(state.owned)
   const models = Object.entries({ ...registered, ...Object.fromEntries(Object.entries(found)
     .filter(([model]) => !Object.hasOwn(registered, model)).map(([model, value]) => [model, { ...value, enabled: false }])) })
+  const managed = !!settings.managedPackage
+  const phase = state.modelPackage?.phase
+  const installing = phase === 'environment' || phase === 'code' || phase === 'weights' || phase === 'verifying'
   const polling = state.status === 'unknown' && state.owned
-  const inspect = async (action: 'read' | 'refresh' | 'start' | 'stop') => {
+  const idle = settings.idleMinutes ?? DEFAULT_MODEL_IDLE_MINUTES
+  const inspect = async (action: 'read' | 'refresh' | 'start' | 'stop' | 'installPackage' | 'importPackage' | 'cancelPackage') => {
     const ticket = ++revision.current
     setError('')
     setBusy(true)
@@ -99,8 +122,8 @@ export function LocalGenerationService({ id, config, catalog, configure, openCre
       const next = await window.workbench.localRuntime({ action, provider: id, baseUrl })
       if (ticket !== revision.current) return
       setState(next)
-      if (action === 'refresh') {
-        const fresh = await readGenerationCatalog(id, baseUrl, scene, true)
+      if (action === 'refresh' && !managed) {
+        const fresh = await readGenerationCatalog(id, baseUrl, scene, true, audio)
         if (ticket === revision.current) setFound(fresh)
       }
     } catch (failure) {
@@ -112,10 +135,10 @@ export function LocalGenerationService({ id, config, catalog, configure, openCre
     return () => { revision.current++ }
   }, [disabled, id, baseUrl])
   useEffect(() => {
-    if (!polling || busy || error) return
-    const handle = setTimeout(() => void inspect('read'), 500)
+    if ((!polling && !managed) || disabled || busy || error) return
+    const handle = setTimeout(() => void inspect('read'), installing || polling ? 650 : 3000)
     return () => clearTimeout(handle)
-  }, [polling, busy, error])
+  }, [polling, managed, installing, disabled, busy, error, state])
   const store = async ({ id: model, options }: Selection) => {
     const next = await window.workbench.localRuntime({ action: 'saveGenerationModel', provider: id, baseUrl, model, options })
     if (next.status === 'disabled') throw new Error(text('已停用'))
@@ -134,36 +157,61 @@ export function LocalGenerationService({ id, config, catalog, configure, openCre
     if (await confirm('stop', { title: text('停止服务') + ' · ' + name,
       body: text('停止后会中断正在生成的任务。'), label: text('停止') }, owned => owned)) await inspect('stop')
   }
-  const stateLabel = disabled ? '已停用' : polling ? '启动中…' : state.status === 'online'
+  const stateLabel = disabled ? '已停用' : managed
+    ? state.maintenance ? '正在处理…' : installing ? '安装中…' : state.activeRequests ? '正在生成…' : state.queuedRequests ? '等待显存' : state.owned ? '已加载' : phase === 'ready' ? '按需启动' : '未安装'
+    : polling ? '启动中…' : state.status === 'online'
     ? state.owned ? '运行中' : '外部运行' : state.status === 'stopped' ? '未启动' : state.status === 'offline' ? '未连接' : '未检查'
+  const stopLabel = text(managed ? '释放显存' : '停止服务')
   const edit = () => configure(state.status === 'online' && !state.owned)
   return <section className="hbs-local__service" aria-label={name}>
     <div className="hbs-local__header">
-      <span className="hbs-channel__mark">{scene ? <Box size={17} /> : models[0]?.[1].kind === 'video' ? <Film size={17} /> : <Image size={17} />}</span>
+      <span className="hbs-channel__mark">{audio ? <AudioLines size={17} /> : scene ? <Box size={17} /> : models[0]?.[1].kind === 'video' ? <Film size={17} /> : <Image size={17} />}</span>
       <div className="hbs-local__identity">
         <button className="hbs-local__name" type="button" onClick={openCredentials} data-hbs-tooltip={text('管理渠道')}>{name}</button>
         <span className="hbs-local__status" data-state={state.status} role="status">{text(stateLabel)}</span>
-        <div className="hbs-channel__caption"><span>{baseUrl}</span>
+        <div className="hbs-channel__caption"><span>{descriptor ? text('鸿宝书托管') + ' · ' + descriptor.engine : baseUrl}</span>
           <button type="button" className="hbs-local__mode" onClick={edit} aria-label={text('启动方式') + ' · ' + name}>
-            {text(startupLabels[settings.startup])}<ChevronDown size={12} />
+            {managed ? idle ? text('空闲 {{count}} 分钟后释放', { count: idle }) : text('生成后立即释放') : text(startupLabels[settings.startup])}<ChevronDown size={12} />
           </button>
         </div>
       </div>
       <div className="hbs-local__actions">
-        {state.owned ? <button type="button" className="hbs-channel__icon" disabled={busy} aria-label={text('停止服务') + ' · ' + name}
-          data-hbs-tooltip={text('停止服务')} onClick={() => void stop()}><Square size={14} /></button>
-          : !disabled && state.status === 'stopped' && <button type="button" className="hbs-channel__icon" disabled={busy}
+        {state.owned ? <button type="button" className="hbs-channel__icon" disabled={busy} aria-label={stopLabel + ' · ' + name}
+          data-hbs-tooltip={stopLabel} onClick={() => void stop()}><Square size={14} /></button>
+          : !managed && !disabled && state.status === 'stopped' && <button type="button" className="hbs-channel__icon" disabled={busy}
             aria-label={text('启动') + ' · ' + name} data-hbs-tooltip={text('启动')} onClick={() => void inspect('start')}><Play size={15} /></button>}
-        <button type="button" className="hbs-channel__icon" disabled={busy || disabled} aria-label={text('添加模型') + ' · ' + name}
-          data-hbs-tooltip={text('添加模型')} onClick={() => setEditing({ id: '', options: { kind: scene ? 'model3d' : models[0]?.[1].kind ?? 'image', enabled: true } })}>
+        {!managed && <button type="button" className="hbs-channel__icon" disabled={busy || disabled} aria-label={text('添加模型') + ' · ' + name}
+          data-hbs-tooltip={text('添加模型')} onClick={() => setEditing({ id: '', options: { kind: audio ? 'audio' : scene ? 'model3d' : models[0]?.[1].kind ?? 'image', enabled: true } })}>
           <Plus size={15} />
-        </button>
+        </button>}
         <button type="button" className="hbs-channel__icon" disabled={busy || disabled} aria-label={text('刷新模型目录') + ' · ' + name}
           data-hbs-tooltip={text('刷新模型目录')} onClick={() => void inspect('refresh')}><RefreshCw size={14} /></button>
         <button type="button" className="hbs-channel__icon" disabled={busy} aria-label={text('服务设置') + ' · ' + name}
           data-hbs-tooltip={text('服务设置')} onClick={edit}><Settings2 size={15} /></button>
       </div>
     </div>
+    {managed && !disabled && installing && <div className="hbs-local__download">
+      <div role="status">
+        <span>{text(({ environment: '配置 Python 和推理环境…', code: '下载推理代码…', weights: '下载模型权重…', verifying: '校验文件和运行环境…' })[phase])}</span>
+        {state.modelPackage?.dependency && <span>{packageById(state.modelPackage.dependency)?.model}</span>}
+        {!!state.modelPackage?.total && <span>{Math.floor(100 * (state.modelPackage.completed ?? 0) / state.modelPackage.total)}%</span>}
+        <progress aria-label={text('安装进度')} max={state.modelPackage?.total || 1} value={state.modelPackage?.completed} />
+      </div>
+      <button type="button" disabled={busy} aria-label={text('取消安装')} className="hbs-channel__icon"
+        onClick={() => void inspect('cancelPackage')}><X size={15} /></button>
+    </div>}
+    {managed && !state.maintenance && !disabled && !installing && phase !== 'ready' && <div className="hbs-local__actions">
+      {settings.packageSource !== 'local' && settings.packageSource !== 'file' && <button type="button"
+        className="hbs-channel__link" disabled={busy} onClick={() => void inspect('installPackage')}>
+        <Download size={14} />{text('下载并配置')} · {descriptor?.sizeGB} GB</button>}
+      {(!settings.packageSource || settings.packageSource === 'local' || settings.packageSource === 'file') && <button type="button"
+        className="hbs-channel__link" disabled={busy} onClick={() => void inspect('importPackage')}>{text('导入已有权重')}</button>}
+    </div>}
+    {managed && phase === 'cancelled' && <div role="status" className="hbs-channel__caption">{text('已取消安装')}</div>}
+    {managed && phase === 'ready' && !state.owned && <div role="status" className="hbs-channel__caption">
+      {text(state.modelPackage?.imported ? '已引用本地权重' : '环境已就绪')}
+    </div>}
+    {state.modelPackage?.error && <div role="alert" className="hbs-local-error">{runtimeError(state.modelPackage.error, text)}</div>}
     {(error || state.error) && <div role="alert" className="hbs-local-error">{error || runtimeError(state.error, text)}</div>}
     {models.length ? <div className="hbs-local__list hbs-local__list--generation">
       <div className="hbs-local__model hbs-channel__caption"><span>{text('模型')}</span><span>{text('用途')}</span><span>{text('启用')}</span></div>
@@ -175,7 +223,7 @@ export function LocalGenerationService({ id, config, catalog, configure, openCre
           aria-label={text('启用模型') + ' · ' + model} onClick={() => void toggle(model, options)} />
       </div>)}
     </div> : <div className="hbs-local__empty">{text('暂无模型')}</div>}
-    {editing && <ModelDialog initial={editing} service={name} close={() => setEditing(undefined)} save={selection => {
+    {editing && <ModelDialog initial={editing} packageId={settings.managedPackage} service={name} close={() => setEditing(undefined)} save={selection => {
       if (!editing.id && Object.hasOwn(registered, selection.id)) throw new Error(text('模型已在名单中'))
       return store(selection)
     }} />}

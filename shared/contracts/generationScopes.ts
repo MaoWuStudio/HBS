@@ -3,11 +3,11 @@ import { META_IMAGE } from '../providers/capabilities/meta'
 import { readGenerationParameters, type GenerationParameters, type ParameterKind } from './generationParameters'
 import {
   DEFAULT_GOOGLE_IMAGE_MODEL, DEFAULT_OPENAI_IMAGE_MODEL, isHunyuan3dModel, isRetiredOpenAIImageModel,
-  normalizeImageGenerationExecutionPreference, normalizeModel3dExecution, normalizeModalityModelId,
+  normalizeImageGenerationExecutionPreference, normalizeAudioExecution, normalizeModel3dExecution, SEED_AUDIO_MODEL, normalizeModalityModelId,
   videoExecutionForChannel, type ModalitySettingsSnapshotDto, type ModalitySettingsUpdatePayload,
 } from './modalityRouting'
 
-export const generationKinds = ['image', 'video', 'model3d'] as const
+export const generationKinds = ['image', 'video', 'model3d', 'audio'] as const
 export type GenerationKind = typeof generationKinds[number]
 export type GenerationChoice = 'auto' | 'off' | { channelId: string; model: string }
 export type GenerationDefaults = Partial<Record<GenerationKind, GenerationChoice>> & {
@@ -15,7 +15,7 @@ export type GenerationDefaults = Partial<Record<GenerationKind, GenerationChoice
 }
 type RouteKey = `${GenerationKind}GenerationRoute`
 type GenerationSource = Partial<Record<RouteKey | 'imageGenerationExecution', unknown>>
-type Global = Pick<ModalitySettingsSnapshotDto, 'imageGeneration' | 'videoGeneration' | 'model3dGeneration'>
+type Global = Pick<ModalitySettingsSnapshotDto, 'imageGeneration' | 'videoGeneration' | 'model3dGeneration' | 'audioGeneration'>
 
 const keyOf = (kind: GenerationKind): RouteKey => `${kind}GenerationRoute`
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -31,7 +31,8 @@ export function parseGenerationChoice(kind: GenerationKind, value: unknown): Gen
     if (identifier(channelId) && identifier(model) && channelId !== 'auto' && channelId !== 'off' &&
       channelId.length <= 128 && model.length <= 256 &&
       (kind === 'image' ? !isRetiredOpenAIImageModel(model)
-        : kind === 'video' || (normalizeModel3dExecution(channelId) &&
+        : kind === 'audio' ? normalizeAudioExecution(channelId) && (channelId !== 'volcengine' || model === SEED_AUDIO_MODEL)
+          : kind === 'video' || (normalizeModel3dExecution(channelId) &&
           (channelId !== 'tencent_hunyuan' || isHunyuan3dModel(channelId, model))))) return { channelId, model }
   }
   throw new TypeError('generation_route_invalid')
@@ -43,7 +44,7 @@ export function generationOverride(kind: GenerationKind, value: GenerationChoice
 
 export function validateGenerationOverrides(value: Readonly<Record<string, unknown>>): void {
   for (const kind of generationKinds) {
-    if (kind !== 'model3d') readGenerationParameters(kind, value[kind + 'GenerationParameters'], true)
+    if (kind === 'image' || kind === 'video') readGenerationParameters(kind, value[kind + 'GenerationParameters'], true)
     const raw = value[keyOf(kind)]
     if (raw != null) parseGenerationChoice(kind, raw)
   }
@@ -55,6 +56,7 @@ export function generationUpdate(kind: GenerationKind, value: GenerationChoice):
   if (typeof choice === 'string') return { [kind + 'Generation']: { execution: choice, channelId: null } }
   const { channelId, model } = choice
   if (kind === 'video') return { videoGeneration: { execution: videoExecutionForChannel(channelId), channelId, model } }
+  if (kind === 'audio') return { audioGeneration: { execution: normalizeAudioExecution(channelId)!, channelId, model } }
   if (kind === 'model3d') return { model3dGeneration: { execution: normalizeModel3dExecution(channelId)!, channelId, model } }
   return { imageGeneration: { execution: normalizeImageGenerationExecutionPreference(channelId) ?? 'openai', channelId,
     ...(channelId === 'meta_muse' ? { metaModel: model } : channelId === 'google' ? { googleModel: model } : { openaiModel: model }) } }
@@ -76,10 +78,10 @@ function imageChoice(global: Global | null, raw: unknown): GenerationChoice {
 
 function globalChoice(kind: GenerationKind, global: Global | null): GenerationChoice {
   if (kind === 'image') return imageChoice(global, global?.imageGeneration.execution)
-  const setting = kind === 'video' ? global?.videoGeneration : global?.model3dGeneration
+  const setting = kind === 'audio' ? global?.audioGeneration : kind === 'video' ? global?.videoGeneration : global?.model3dGeneration
   if (!setting) return 'auto'
   if (setting.execution === 'off') return 'off'
-  if (kind === 'model3d' && setting.execution === 'auto') return 'auto'
+  if (kind !== 'video' && setting.execution === 'auto') return 'auto'
   const channelId = setting.channelId || setting.execution
   if (channelId === 'auto') return 'auto'
   // An old fixed service may pick its own model. Do not turn that choice into cross-channel auto.

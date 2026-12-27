@@ -2,8 +2,10 @@
 import { META_IMAGE } from '@shared/providers/capabilities/meta'
 import { sessionModalityChannel } from '@shared/runtime/sessionExecutionRoute'
 import { automaticProviderModel, decideProviderModel } from '../../providers/catalog/model-admission'
+import { packageById } from '@shared/contracts/localModelCatalog'
 import { generationValue, registeredGenerationTarget } from '../../providers/local/generation-models'
-import { ensureGenerationService } from '../../providers/local/generation-service'
+import { reservationError } from '../../providers/local/model-scheduler'
+import { ensureGenerationService, requestManagedGeneration } from '../../providers/local/generation-service'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import { callModalityProvider, pluginModalityIssue } from '../../extensions/extension-modality-provider'
@@ -1293,6 +1295,18 @@ export async function runRuntimeImageGeneration(
   try { size = generationValue(local?.options?.size, size, local?.options?.locked) }
   catch (error) { return fail('blocked', 'image_size_locked', String(error)) }
 
+  const visual = packageById(channel?.providerConfig.localRuntime?.managedPackage)?.visual
+  if (visual?.sizes) {
+    if (!size || size === 'auto') size = visual.sizes[0]
+    outputFormat ??= 'png'
+    if (!size || !/^[1-9]\d*x[1-9]\d*$/u.test(size) || size.split('x').some(n => !Number.isSafeInteger(Number(n)) || Number(n) % 8)) {
+      return fail('blocked', 'image_size_invalid', '本地模型要求图像宽高为 8 的倍数。')
+    }
+    if (quality && quality !== 'auto' || background === 'transparent' || imageSize || aspectRatio
+      || !['png', 'jpeg', 'webp'].includes(outputFormat)) {
+      return fail('blocked', 'image_local_parameters', '当前模型支持指定像素尺寸和 PNG、JPEG、WebP，请移除不支持的生成选项。')
+    }
+  }
   if (channel) {
     const policy = decideProviderModel(channel.channelId, channel.providerConfig, resolvedModel, purpose)
     if (policy.reason === 'unsupported_capability') {
@@ -1650,8 +1664,9 @@ export async function runRuntimeImageGeneration(
       managedLease?.release()
     }
   }
-  if (pluginId) {
-    const model = pluginModel
+  const managed = local && channel?.providerConfig.localRuntime?.managedPackage
+  if (pluginId || managed) {
+    const model = pluginId ? pluginModel : resolvedModel
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'hbs-image-inputs-'))
     try {
       const files: Record<string,string> = {}
@@ -1661,6 +1676,16 @@ export async function runRuntimeImageGeneration(
         await fs.writeFile(filename, file.bytes, { flag: 'wx', mode: 0o600 })
         files[key] = filename
       }
+      if (!pluginId) {
+        const runtime = channel?.providerConfig.localRuntime
+        if (!channel || !runtime?.managedPackage || typeof channel.providerConfig.baseUrl !== 'string') throw new Error('local_endpoint_changed')
+        const submit = await prepareTransfer(channel.channelId, resolvedModel, channel.providerConfig.baseUrl, 'loopback')
+        submit?.()
+        const bytes = await requestManagedGeneration(channel.channelId, channel.providerConfig.baseUrl, runtime,
+          { model: resolvedModel, prompt, files, outputFormat, size, seed, quality, aspectRatio, background, inputFidelity, frameCount, frameDurationMs },
+          input.signal ?? new AbortController().signal)
+        return await finish({ bytes: Buffer.from(bytes) }, channel.endpoint.protocol)
+      }
       const submit = await prepareTransfer(pluginId, model ?? '')
       return await callModalityProvider({ channelId: pluginId, kind: 'image', files, signal: input.signal ?? new AbortController().signal,
         beforeSubmit: 'referenceMedia' in input ? input.beforePluginSubmit : submit,
@@ -1668,7 +1693,10 @@ export async function runRuntimeImageGeneration(
         if (!file) throw new Error('缺少生图结果。')
         return finish({ bytes: await fs.readFile(file.path), ...(typeof meta.revisedPrompt === 'string' && { revisedPrompt: meta.revisedPrompt }) }, 'plugin')
       })
-    } catch (error) { return interrupted() ?? fail('failed', 'image_generation_failed', String(error)) }
+    } catch (error) {
+      const issue = reservationError(error)
+      return interrupted() ?? fail('failed', issue?.code ?? 'image_generation_failed', issue?.message ?? String(error))
+    }
     finally { await fs.rm(directory, { recursive: true, force: true }) }
   }
   if (!channel) return fail('blocked', 'image_generation_provider_unconfigured', '生图渠道不可用。')

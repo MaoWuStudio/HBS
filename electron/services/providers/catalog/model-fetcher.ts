@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { realtimeEndpoint, realtimeModels } from '@shared/providers/capabilities/realtimeVoice'
+import { SEED_AUDIO_MODEL } from '@shared/contracts/modalityRouting'
 /**
  * ModelFetcher — 从 API 和 CLI 本地缓存获取可用模型列表
  *
@@ -123,6 +124,8 @@ export interface ApiModelConfig {
   messagesCatalog?: true
   googleCatalog?: true
   ollamaCatalog?: true
+  /** Desktop managed channels have no HTTP listener. Project registrations without probing loopback. */
+  managedInventory?: ModelEntry[]
   /** Host discovery lifetime; never part of the credential/catalog cache identity. */
   request?: ModelCatalogRequestOptions
   apiKey?: string
@@ -147,6 +150,7 @@ function fingerprintApiModelConfig(config: ApiModelConfig): string {
     .update(JSON.stringify([config.adapterIdentity, config.capabilityRoute]))
     .update(config.messagesCatalog ? 'anthropic-messages\0' : '')
     .update(config.googleCatalog ? 'google-generate-content\0' : '')
+    .update(config.managedInventory ? JSON.stringify(config.managedInventory) : '')
     .update(config.ollamaCatalog ? 'ollama-tags\0' : '')
     .update(config.apiKey ?? '')
     .update('\0')
@@ -1501,6 +1505,7 @@ export class ModelFetcher {
 
   private async fetchApiModels(provider: string, config: ApiModelConfig, signal?: AbortSignal): Promise<ModelEntry[]> {
     let models: ModelEntry[]
+    if (config.managedInventory) return config.managedInventory
     if (config.ollamaCatalog && config.baseUrl) {
       // /v1/models omits the cloud origin of user-named aliases. The native
       // inventory uses the same IDs as the desktop panel and does not run a model.
@@ -1733,6 +1738,10 @@ export class ModelFetcher {
           id: modelId, provider: providerHint, displayName: media.label, supportsThinking: false,
           capabilities: media.kind === 'image' ? ['image', 'image-edit'] : [media.kind],
         })
+        continue
+      }
+      if (officialArk && id === SEED_AUDIO_MODEL) {
+        if (includeModalities) models.push({ id, displayName: 'Seed Audio 1.5', provider: providerHint, supportsThinking: false, capabilities: ['audio'] })
         continue
       }
       const hy3d = officialHy && HUNYUAN_3D_MODELS.find(entry => entry.id === id)

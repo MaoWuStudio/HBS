@@ -11,7 +11,7 @@ import type { VideoResponse } from './video-request'
 
 export interface VideoJob {
   /** Older rows without a discriminator are videos. */
-  readonly kind?: 'model3d'
+  readonly kind?: 'model3d' | 'audio'
   readonly id: string
   readonly sessionId: string
   readonly instance: string
@@ -36,7 +36,7 @@ export interface VideoJob {
   readonly usageGeneration?: number
   readonly durationSec?: number | undefined
   readonly usage?: VideoResponse['usage']
-  readonly staged?: { folder: string; mime: 'video/mp4' | 'video/webm' | 'model/gltf-binary'; digest: string }
+  readonly staged?: { folder: string; mime: 'audio/wav' | 'video/mp4' | 'video/webm' | 'model/gltf-binary'; digest: string }
   readonly phase: 'submitting' | 'accepted' | 'staged' | 'delivered' | 'failed' | 'expired' | 'cancelled'
   readonly receipt?: ChatArtifactDeliveryResult
 }
@@ -52,7 +52,7 @@ function readJob(raw: unknown): VideoJob | undefined {
     if (!job || typeof job !== 'object' || ![job.sessionId, job.instance, job.turnId, job.callId, job.channelId,
       job.workspaceRoot, job.target, job.workspaceId].every(v => typeof v === 'string' && v.length)
       || !Number.isSafeInteger(job.modelTurn) || job.modelTurn < 1
-      || job.kind !== undefined && job.kind !== 'model3d'
+      || job.kind !== undefined && job.kind !== 'model3d' && job.kind !== 'audio'
       || job.id !== videoOperationId(job.sessionId, job.instance, job.turnId, job.callId, job.modelTurn, job.kind)
       || typeof job.fileOnly !== 'boolean' || typeof job.managed !== 'boolean' || typeof job.explicit !== 'boolean'
       || !path.isAbsolute(job.workspaceRoot) || path.isAbsolute(job.target) || job.target.split(/[\\/]/).includes('..')
@@ -60,9 +60,11 @@ function readJob(raw: unknown): VideoJob | undefined {
       || job.title !== undefined && typeof job.title !== 'string'
       || job.acceptedAt !== undefined && (!Number.isSafeInteger(job.acceptedAt) || job.acceptedAt < 0)
       || job.upstream !== undefined && (typeof job.upstream !== 'string' || !job.upstream || typeof job.identity !== 'string')
+      || job.kind === 'audio' && !job.target.toLowerCase().endsWith('.wav')
       || job.kind === 'model3d' && !job.target.toLowerCase().endsWith('.glb')
       || job.staged !== undefined && (!/^[a-f0-9]{64}$/.test(job.staged.digest) || typeof job.staged.folder !== 'string'
-        || (job.kind === 'model3d'
+        || (job.kind === 'audio' ? !/^hbs-audio-[a-zA-Z0-9]+$/.test(job.staged.folder) || job.staged.mime !== 'audio/wav'
+          : job.kind === 'model3d'
           ? !/^hbs-model3d-[a-zA-Z0-9]+$/.test(job.staged.folder) || job.staged.mime !== 'model/gltf-binary'
           : !/^hbs-video-[a-zA-Z0-9]+$/.test(job.staged.folder) || !['video/mp4', 'video/webm'].includes(job.staged.mime)))) return
     return job.generation ? { ...job, generation: readGenerationRecord(job.generation) } : job
@@ -117,7 +119,7 @@ export function originalVideoMessages(db: Database.Database, job: VideoJob): str
     if (!row.calls) return false
     try {
       const calls: unknown = JSON.parse(row.calls)
-      const tool = job.kind === 'model3d' ? 'generate_3d' : 'generate_video'
+      const tool = job.kind === 'audio' ? 'generate_audio' : job.kind === 'model3d' ? 'generate_3d' : 'generate_video'
       return Array.isArray(calls) && calls.some(call => call?.id === job.callId && call.name === tool)
     } catch { return false }
   })
@@ -134,7 +136,7 @@ export function videoReceipts(db: Database.Database, sessionId: string): Recover
     const job = readJob(row)
     if (!job || job.sessionId !== sessionId || job.fileOnly || !job.receipt) continue
     const delivery = readChatArtifactDeliveryResult(job.receipt)
-    if (delivery?.artifact.kind !== (job.kind === 'model3d' ? 'scene' : 'video')
+    if (delivery?.artifact.kind !== (job.kind === 'audio' ? 'audio' : job.kind === 'model3d' ? 'scene' : 'video')
       || delivery.artifact.path !== path.resolve(job.workspaceRoot, job.target)) continue
     const messageIds = originalVideoMessages(db, job)
     if (messageIds.length) receipts.push({ messageIds, callId: job.callId, delivery })

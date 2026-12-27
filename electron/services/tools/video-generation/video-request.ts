@@ -21,7 +21,7 @@ export interface VideoRequest {
 export interface VideoResponse {
   response: Response
   durationSec?: number | undefined
-  usage?: { totalTokens?: number; completionTokens?: number; credits?: number; creditDetails?: Record<string, number> }
+  usage?: { durationMs?: number; totalTokens?: number; completionTokens?: number; credits?: number; creditDetails?: Record<string, number> }
 }
 
 type Credential = { credentialId: string; apiKey: string; effectiveBaseUrl?: string | undefined }
@@ -52,7 +52,7 @@ export function bindVideoCredential<T extends object>(
   classify: (url: string | undefined) => T | null,
 ) {
   const providerConfig = Object.hasOwn(config.providers, channelId) && config.providers[channelId]
-  const unavailable = protocol === 'hy3d' ? '3D 生成渠道不可用。' : '视频生成渠道不可用。'
+  const unavailable = protocol === 'audio' ? '音频生成渠道不可用。' : protocol === 'hy3d' ? '3D 生成渠道不可用。' : '视频生成渠道不可用。'
   if (!providerConfig || providerConfig.modelPolicy?.disabled || providerConfig.authType === 'oauth' || providerConfig.protocolAdapterId
     || (config.providerApiKeyStoreUnavailable && !isLocalModalityEndpoint(providerConfig.baseUrl))) {
     throw new Error(unavailable)

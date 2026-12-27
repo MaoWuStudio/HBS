@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import { MANAGE_PLUGINS_TOOL_NAME, MANAGE_PLUGINS_DESCRIPTION, pluginManagementToolParameters } from '@shared/contracts/pluginManagement'
 import { CONFIGURE_PROVIDER_TOOL_NAME, CONFIGURE_PROVIDER_DESCRIPTION, providerManagementToolParameters } from '@shared/contracts/providerManagement'
+import { MODEL_LIBRARY_TOOL, MODEL_LIBRARY_DESCRIPTION, modelLibraryToolParameters } from '@shared/contracts/modelLibraryManagement'
+import { hostObjectSchemaValidation } from './mcp-tools'
+import { EngineReview } from '../../extensions/inference-engine-review'
+import { manageModelLibrary } from '../../providers/local/library-management'
 import { MANAGE_LOCAL_MODELS_TOOL_NAME, MANAGE_LOCAL_MODELS_DESCRIPTION, localModelManagementToolParameters } from '@shared/contracts/localModelManagement'
 import { resolveBuiltinToolLogicalName } from '@shared/tools/builtinToolWireNames'
 import { currentProviderManagementService } from '../../config/provider-management'
@@ -45,6 +49,7 @@ export interface HbsHarnessSettingsToolOptions extends McpConnectionObservationC
   readonly pluginManagementEnabled?: boolean
   readonly providerManagementEnabled?: boolean
   readonly agentManagementEnabled?: boolean
+  readonly modelLibraryEnabled?: boolean
   readonly localModelsEnabled?: boolean
   readonly workspacePath?: string | null
   readonly getExecutionContext?: () => Readonly<ToolExecutionContext> | undefined
@@ -56,6 +61,7 @@ export interface HbsHarnessSettingsToolOptions extends McpConnectionObservationC
 const managementTools = [
   [CONFIGURE_AGENT_TOOL_NAME, 'agentManagementEnabled', currentAgentManagementService, () => CONFIGURE_AGENT_DESCRIPTION, agentManagementToolParameters],
   [CONFIGURE_PROVIDER_TOOL_NAME, 'providerManagementEnabled', currentProviderManagementService, () => CONFIGURE_PROVIDER_DESCRIPTION, providerManagementToolParameters],
+  [MODEL_LIBRARY_TOOL, 'modelLibraryEnabled', currentProviderManagementService, () => MODEL_LIBRARY_DESCRIPTION, modelLibraryToolParameters],
   [MANAGE_LOCAL_MODELS_TOOL_NAME, 'localModelsEnabled', currentProviderManagementService, () => MANAGE_LOCAL_MODELS_DESCRIPTION, localModelManagementToolParameters],
   [UPDATE_SETTINGS_TOOL_NAME, 'settingsEnabled', currentAppSettingsService, settingsToolDescription, createSettingsToolParameters],
   [CONFIGURE_SERVICE_TOOL_NAME, 'servicesEnabled', currentServiceConfigurationService, () => CONFIGURE_SERVICE_DESCRIPTION, serviceConfigurationToolParameters],
@@ -89,9 +95,11 @@ export function createHbsHarnessSettingsToolRegistrations(input: Pick<HbsHarness
   for (const [name, flag, , description, parameters] of managementTools) {
     if (flag === 'settingsEnabled' ? input[flag] === false : !input[flag]) continue
     const entry = getCanonicalToolRegistryEntry(name)!
+    const inputSchema = parameters()
     registrations.push({
       capabilityId: entry.capabilityId,
-      definition: { name: entry.wireName, description: description(), inputSchema: parameters() },
+      definition: { name: entry.wireName, description: description(), inputSchema },
+      ...((name === MODEL_LIBRARY_TOOL || name === MANAGE_PLUGINS_TOOL_NAME) && hostObjectSchemaValidation(inputSchema)),
       concurrency: 'serial',
       ...(name === MANAGE_LOCAL_MODELS_TOOL_NAME ? { executionKind: 'orchestration' as const } : {}),
     })
@@ -100,6 +108,7 @@ export function createHbsHarnessSettingsToolRegistrations(input: Pick<HbsHarness
 }
 
 export function createHbsHarnessSettingsToolResolver(input: HbsHarnessSettingsToolOptions): HarnessToolResolver {
+  const engineReview = input.modelLibraryEnabled ? new EngineReview() : undefined
   return createHbsHarnessToolResolver({
     sessionId: input.sessionId, turnId: input.turnId,
     registrations: createHbsHarnessSettingsToolRegistrations(input),
@@ -126,6 +135,7 @@ export function createHbsHarnessSettingsToolResolver(input: HbsHarnessSettingsTo
           const state = input.permissionState()
           if (!state || state.sessionId !== input.sessionId || !revalidateHbsTurnPermissionStateAuthority(state)) return { approved: false, status: 'unavailable', message: 'settings_permission_state_unavailable' }
           const intent: SettingsApprovalInput = { permissionState: state, providerToolCallIdentity: request.invocationId, changes, forceUser, signal,
+            ...(toolName === MODEL_LIBRARY_TOOL && (request.arguments.action === 'install' || request.arguments.action === 'adapt' || request.arguments.action === 'trial') && forceUser && { requireDecision: true }),
             ...(request.waitForUser ? { waitForUser: request.waitForUser } : {}), ...(input.model ? { model: input.model } : {}) }
           const result: SettingsApprovalResult = input.requestApproval ? await input.requestApproval(intent) : currentSettingsApprovalHost()
             ? await currentSettingsApprovalHost()!.request(intent) : { approved: false, status: 'unavailable', message: 'settings_approval_owner_unavailable' }
@@ -143,7 +153,7 @@ export function createHbsHarnessSettingsToolResolver(input: HbsHarnessSettingsTo
           if (decision.reasonCode === 'hbs_permission_profile_no_matching_path_rule' && approvedState !== undefined) return
           throw new Error(decision.reasonCode)
         }
-        const context = { sessionId: input.sessionId, invocationId: request.invocationId, signal, assertCurrent, approve, workspacePath: input.workspacePath,
+        const context = { engineReview, sessionId: input.sessionId, invocationId: request.invocationId, signal, assertCurrent, approve, workspacePath: input.workspacePath,
           assertWorkspaceStdioInspection: () => {
             assertCurrent()
             const state = input.permissionState()
@@ -154,6 +164,37 @@ export function createHbsHarnessSettingsToolResolver(input: HbsHarnessSettingsTo
         const jsonOutcome = (value: unknown) => {
           const text = JSON.stringify(value)
           return { content: [{ type: 'text' as const, text }], programData: JSON.parse(text) as JsonValue }
+        }
+        if (toolName === MODEL_LIBRARY_TOOL) {
+          const owner = currentProviderManagementService()
+          if (!owner) throw new Error('provider_management_owner_unavailable')
+          const plugins = input.pluginManagementEnabled && currentPluginManagementService()
+          const outcome = await manageModelLibrary(request.arguments, { ...context, changed: () => owner.notifyLibraryChange(),
+            ...(plugins && { plugin: async operation => {
+              const check = () => {
+                assertCurrent()
+                input.assertToolGranted?.(MANAGE_PLUGINS_TOOL_NAME)
+                if (currentPluginManagementService() !== plugins) throw new Error('plugin_management_required')
+              }
+              check()
+              const result = await plugins.execute(operation, {
+                ...context, assertCurrent: check, assertLocalRead: assertApprovedOrAllowedLocalRead,
+                grantAuthoringLease: canonicalDirectory => {
+                  check()
+                  grantPluginAuthoringDirectoryLease({ sessionId: input.sessionId,
+                    runtimeAuthorityGeneration: input.runtimeAuthorityGeneration, canonicalDirectory })
+                },
+              })
+              check()
+              return result
+            } }),
+          })
+          const { content, programData } = jsonOutcome(outcome)
+          if (outcome.status === 'completion_unknown') return { status: 'post_execution_unknown', content, programData, reasonCode: 'provider_operation_unknown' }
+          if (outcome.status === 'failed' || outcome.status === 'blocked') return { status: 'failed', content, programData,
+            retryable: false, reasonCode: outcome.status === 'blocked' ? 'model_library_operation_blocked' : 'model_library_operation_failed' }
+          if (outcome.status === 'cancelled') return { status: 'cancelled', content, programData }
+          return { status: 'completed', content, programData }
         }
         if (toolName === CONFIGURE_AGENT_TOOL_NAME) {
           const owner = currentAgentManagementService()
@@ -201,6 +242,7 @@ export function createHbsHarnessSettingsToolResolver(input: HbsHarnessSettingsTo
           const { content, programData } = jsonOutcome(outcome)
           return outcome.status === 'completion_unknown' ? { status: 'post_execution_unknown', content, programData, reasonCode: 'package_management_completion_unknown' }
             : outcome.status === 'failed' ? { status: 'failed', content, programData, retryable: false, reasonCode: 'package_management_failed' }
+              : outcome.status === 'blocked' ? { status: 'failed', content, programData, retryable: false, reasonCode: 'package_management_blocked' }
               : outcome.status === 'cancelled' ? { status: 'cancelled', content, programData, reasonCode: 'package_management_cancelled' } : { status: 'completed', content, programData }
         }
         if (toolName === CONFIGURE_SERVICE_TOOL_NAME) {

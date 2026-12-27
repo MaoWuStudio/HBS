@@ -30,7 +30,7 @@ export function prepareGeneration(
         : scope.sessionSource !== 'agent' ? 'session' : scope.agentInherited ? 'global' : 'agent'
   const sources: Record<string, GenerationParameterSource> = {}
   const defaults: Record<string, string | number | boolean> = {}
-  if (kind !== 'model3d' && model) {
+  if ((kind === 'image' || kind === 'video') && model) {
     const state = generationParameterState(kind, { channelId, model }, settings, context?.profile, context?.metadata,
       context ? 'session' : 'global')
     for (const [key, value] of Object.entries(state.values)) {

@@ -43,6 +43,7 @@ const enManualToolDescriptions: Readonly<Record<string, string>> = {
   configure_agent: 'Manage personas, prompt modules, lifecycle hooks, regex rules, prediction policy, personal commands, capability/auxiliary routing, and context settings.',
   configure_service: 'Configure web search, manage local or remote MCP servers, remove connections, and inspect dependencies and authentication.',
   configure_provider: 'Manage API channels, model selection, local generation registrations, and subscription sign-in; credentials stay in the Host vault.',
+  manage_model_library: 'Inspect hardware, discover compatible public models, install or import weights, verify inference, configure generation routes and maintain managed storage.',
   manage_local_models: 'Start Ollama, pull or inspect models, and wire or verify local endpoints under existing command permissions and approvals.',
   manage_plugins: 'Browse and search the marketplace, install/update/enable/disable/remove extensions, prepare authoring folders, export themes, generate language packs, verify manifests, and manage public settings.',
   skills_read: 'Read a skill body or bundled reference file; reading Office/PDF skills also prepares or reuses the shared HBS document runtime without expanding execution authority.',

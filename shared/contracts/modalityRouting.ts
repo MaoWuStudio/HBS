@@ -464,10 +464,11 @@ export interface ImageGenerationSettingsDto {
   readonly googleModel: string
 }
 
-export type ModalityCapabilityKind = 'image' | 'stt' | 'tts' | 'live' | 'video' | 'model3d'
+export type ModalityCapabilityKind = 'image' | 'stt' | 'tts' | 'live' | 'video' | 'model3d' | 'audio'
 
 export interface DiscoveredModalityModelDto {
   readonly localGeneration?: import('./localRuntime').LocalGenerationModel
+  readonly managedPackage?: string
   readonly id: string
   readonly label: string
   readonly note?: string | undefined
@@ -563,6 +564,13 @@ export const HUNYUAN_3D_MODELS = [
 export function isHunyuan3dModel(provider: string, id: string) {
   return provider === 'tencent_hunyuan' && HUNYUAN_3D_MODELS.some(row => row.id === id)
 }
+export const SEED_AUDIO_MODEL = 'doubao-seed-audio-1-5-261128'
+
+export type AudioExecutionPreference = 'auto' | 'off' | 'volcengine' | CustomModalityChannelId | `local-${string}`
+export function normalizeAudioExecution(value: unknown): AudioExecutionPreference | undefined {
+  if (value === 'auto' || value === 'off' || value === 'volcengine' || isGenerationChannelId(value)) return value
+}
+
 export type Model3dExecutionPreference = 'auto' | 'off' | 'tencent_hunyuan' | CustomModalityChannelId | `local-${string}`
 export function normalizeModel3dExecution(value: unknown): Model3dExecutionPreference | undefined {
   if (value === 'auto' || value === 'off' || value === 'tencent_hunyuan') return value
@@ -582,6 +590,7 @@ export type AutomaticModalityModels = Partial<Record<PreviewSlot, { channelId: s
 }
 
 export interface ModalitySettingsSnapshotDto {
+  readonly audioGeneration?: { readonly execution: AudioExecutionPreference; readonly channelId?: string; readonly model?: string }
   readonly model3dRoute?: { readonly channelId?: string; readonly model?: string; readonly reason?: string }
   readonly model3dGeneration?: Model3dGenerationSettingsDto
   readonly videoRoute?: { readonly channelId?: string; readonly model?: string; readonly reason?: string }
@@ -592,6 +601,7 @@ export interface ModalitySettingsSnapshotDto {
 }
 
 export interface ModalitySettingsUpdatePayload {
+  readonly audioGeneration?: { readonly execution?: AudioExecutionPreference; readonly channelId?: string | null; readonly model?: string }
   readonly model3dGeneration?: { readonly execution?: Model3dExecutionPreference; readonly channelId?: string | null; readonly model?: string }
   readonly videoGeneration?: { readonly parameters?: import('./generationParameters').GenerationParameters; readonly execution?: VideoGenerationExecutionPreference; readonly channelId?: string | null; readonly model?: string }
   readonly imageGeneration?: {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isEnginePackage, packageById } from '@shared/contracts/localModelCatalog'
 import { readLocalGenerationModels, type LocalRuntimeSettings, type LocalRuntimeSnapshot } from '@shared/contracts/localRuntime'
 import type { ProviderConfigUpdate } from '@shared/contracts/providerConfig'
 import { resolveProviderModelCatalogSelectionMode } from '@shared/providers/providerModelCatalog'
@@ -9,6 +10,9 @@ import { buildProviderModelSources } from '../catalog/provider-model-catalog-sou
 import { generationProgram, localEndpoint, ollamaRoot, readLocalRequest } from './runtime-options'
 import { desktopOllama } from './desktop-ollama'
 import { verifyLocalModel } from './ollama-management'
+import { discoverModels } from './model-discovery'
+import { resolveRecipe } from './model-engines'
+import { controlModelLibrary, managedModel } from './managed-models'
 import { controlGenerationService, generationBusy } from './generation-service'
 
 const external: LocalRuntimeSettings = { engine: 'ollama', startup: 'connect' }
@@ -68,7 +72,8 @@ export function startConfiguredRuntimes() {
 
 export function checkRuntimeChange(input: ProviderConfigUpdate, prior?: ApiProviderConfig) {
   if (prior?.localRuntime?.engine === 'generation' && generationBusy(input.provider)
-    && (input.localRuntime && input.localRuntime.engine !== 'generation'
+    && (input.localRuntime && (input.localRuntime.engine !== 'generation' || input.localRuntime.managedPackage !== prior.localRuntime.managedPackage
+      || input.localRuntime.packageSource !== prior.localRuntime.packageSource)
       || input.baseUrl !== undefined && input.baseUrl !== prior.baseUrl
       || input.modelPolicy?.disabled || input.protocolAdapterId || input.authType === 'oauth')) throw new Error('local_generation_busy')
   if (prior?.localRuntime?.engine !== 'ollama') return
@@ -81,6 +86,17 @@ export function checkRuntimeChange(input: ProviderConfigUpdate, prior?: ApiProvi
 
 export async function controlLocalRuntime(raw: unknown, changed: () => void): Promise<LocalRuntimeSnapshot> {
   const request = readLocalRequest(raw)
+  if (request.action === 'discover') {
+    return { status: 'unknown', owned: false, models: [], discovery: await discoverModels(request, new AbortController().signal) }
+  }
+  if (request.action === 'library') {
+    const configured = request.op === 'schedule' ? [] : Object.values(loadConfig().providers).flatMap(channel => {
+      const settings = channel.localRuntime
+      if (isEnginePackage(settings?.managedPackage) && !packageById(settings.managedPackage)) return []
+      return settings?.managedPackage ? [resolveRecipe(settings.managedPackage, settings)] : []
+    })
+    return controlModelLibrary(request, configured, changed)
+  }
   if (request.action === 'chooseGenerationProgram') {
     const { dialog } = await import('electron')
     const selected = await dialog.showOpenDialog({
@@ -94,18 +110,31 @@ export async function controlLocalRuntime(raw: unknown, changed: () => void): Pr
   const config = loadConfig()
   const { provider, baseUrl } = request
   const channel = checkBinding(config.providers[provider], baseUrl)
-  if (channel.modelPolicy?.disabled && request.action !== 'stop' && request.action !== 'cancel') {
+  if (channel.modelPolicy?.disabled && request.action !== 'stop' && request.action !== 'cancelPackage' && request.action !== 'cancel') {
     return { status: 'disabled', owned: false, models: [] }
   }
   const settings = channel.localRuntime ?? { engine: 'compatible', startup: 'connect' }
   if (settings.engine === 'generation') {
+    if (isEnginePackage(settings.managedPackage) && !packageById(settings.managedPackage)) {
+      return { status: 'disabled', models: [], owned: false, error: 'model_engine_unavailable' }
+    }
     if (request.action === 'saveGenerationModel' && settings.generationProtocol) {
       const update = readLocalGenerationModels({ [request.model]: request.options }, settings.generationProtocol)
+      if (settings.managedPackage && (!Object.hasOwn(settings.generationModels ?? {}, request.model) || request.options.audioKinds)) {
+        throw new Error('local_model_options_invalid')
+      }
       const generationModels = { ...settings.generationModels, ...update }
       channel.localRuntime = { ...settings, generationModels }
       saveConfigOrThrow(config, { id: provider, persistApiKeys: false })
       changed()
       return { status: 'unknown', owned: false, models: Object.keys(generationModels).map(name => ({ name })) }
+    }
+    if (settings.managedPackage) {
+      return managedModel(settings.managedPackage, settings).control(request.action, provider, settings, () => {
+        const current = checkBinding(loadConfig().providers[provider], baseUrl)
+        if (current.modelPolicy?.disabled || current.localRuntime?.managedPackage !== settings.managedPackage
+          || current.localRuntime?.packageSource !== settings.packageSource) throw new Error('local_endpoint_changed')
+      }, changed)
     }
     if (request.action === 'read' || request.action === 'refresh' || request.action === 'start' || request.action === 'stop') {
       return controlGenerationService(provider, baseUrl, request.action)
@@ -113,6 +142,7 @@ export async function controlLocalRuntime(raw: unknown, changed: () => void): Pr
     throw new Error('local_runtime_invalid_request')
   }
   if (request.action === 'saveGenerationModel') throw new Error('local_endpoint_changed')
+  if (request.action === 'installPackage' || request.action === 'importPackage' || request.action === 'cancelPackage') throw new Error('local_runtime_invalid_request')
   if (request.action === 'saveOptions') {
     const { model, options } = request
     if (settings.engine !== 'ollama' && Object.keys(options).some(k => k !== 'temperature' && k !== 'topP')) {

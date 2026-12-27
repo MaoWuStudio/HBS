@@ -1,0 +1,176 @@
+{
+  "weights": [
+    {
+      "file": "model_index.json",
+      "size": 504,
+      "sha256": "28ed3d19217bf774394bd5992d1a6dfd1ffab2863117423c3fe4945dadabb3be"
+    },
+    {
+      "file": "scheduler/scheduler_config.json",
+      "size": 134,
+      "sha256": "060d9ee9ea73310ff1a47e589a5e37d3e03d99711a6277646b3f679030606977"
+    },
+    {
+      "file": "text_encoder/config.json",
+      "size": 726,
+      "sha256": "1ddb5b89ebc90dcb417a45c213d818577e65976454d29385c8f6140771d95197"
+    },
+    {
+      "file": "text_encoder/generation_config.json",
+      "size": 239,
+      "sha256": "2325da0f15bb848e018c5ae071b7943332e9f871d6b60e2ed22ca97d4cb993d2"
+    },
+    {
+      "file": "text_encoder/model-00001-of-00002.safetensors",
+      "size": 3441185608,
+      "sha256": "169ad53ec313c3a34b06c0809216e4fc072cce444a5d4ff2b59690d064130ed5"
+    },
+    {
+      "file": "text_encoder/model-00002-of-00002.safetensors",
+      "size": 622329984,
+      "sha256": "912becff8d60672aa8628ef08c05898d9adf17c2ad4ae3caf99b065622fdeff9"
+    },
+    {
+      "file": "text_encoder/model.safetensors.index.json",
+      "size": 25605,
+      "sha256": "0d660e94b165eb912669a5249dff44b83188c4777a07ddb9611fb78d91b0578d"
+    },
+    {
+      "file": "tokenizer/merges.txt",
+      "size": 1671853,
+      "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"
+    },
+    {
+      "file": "tokenizer/tokenizer.json",
+      "size": 11422654,
+      "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+    },
+    {
+      "file": "tokenizer/tokenizer_config.json",
+      "size": 9732,
+      "sha256": "d5d09f07b48c3086c508b30d1c9114bd1189145b74e982a265350c923acd8101"
+    },
+    {
+      "file": "tokenizer/vocab.json",
+      "size": 2776833,
+      "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+    },
+    {
+      "file": "transformer/config.json",
+      "size": 311,
+      "sha256": "168ed701ba50c85d15a4a052a29038b81a8dbde0590cda3c5672b3cb1a263906"
+    },
+    {
+      "file": "transformer/diffusion_pytorch_model.safetensors",
+      "size": 5664274560,
+      "sha256": "bda86e4d6730ff47cea47851d219880191e9d21d4d264b21a6ffe7cb2db9dfb0"
+    },
+    {
+      "file": "vae/config.json",
+      "size": 169,
+      "sha256": "92cdfc4c26b7f88efc15316e70faa6c53695f933ebaf1300c636b040d8e69d04"
+    },
+    {
+      "file": "vae/vae_128d_48k.pth",
+      "size": 1486465965,
+      "sha256": "07e6139ff33bd21ba8a7a7f40ed24aab13ac0d100cd686f8a9f3e03dc5251cb1"
+    }
+  ],
+  "code": [
+    {
+      "file": "LICENSE",
+      "size": 11375,
+      "sha256": "e83b87b4c86fc39a3e3278705e02f3599d63b0a9fd006a6ec7aa721d38d4086d"
+    },
+    {
+      "file": "moss_soundeffect_v2/__init__.py",
+      "size": 190,
+      "sha256": "9f0fe704a13fd1a95e33bdcdec109d441b44f1d652e6bebe987639f0a2d2796c"
+    },
+    {
+      "file": "moss_soundeffect_v2/diffsynth/__init__.py",
+      "size": 42,
+      "sha256": "1898957e711f84dd4680828d9ee8623b140d2150c8ef4c5d0c23394a9bdd57be"
+    },
+    {
+      "file": "moss_soundeffect_v2/diffsynth/models/__init__.py",
+      "size": 35,
+      "sha256": "66d5d9a61e757dd2050518f40b38fd3327730c671de81ab69557c023018248ba"
+    },
+    {
+      "file": "moss_soundeffect_v2/diffsynth/models/dac_vae.py",
+      "size": 34498,
+      "sha256": "2daf0150fd60d06b4f18c54148dcc831674fe551306482c96a746b410a9382dd"
+    },
+    {
+      "file": "moss_soundeffect_v2/diffsynth/models/qwen3_text_encoder.py",
+      "size": 1338,
+      "sha256": "59fda414aeaa2a8d57ef1576508f823040bdeec9c9bb0793a196efaa9579ad8f"
+    },
+    {
+      "file": "moss_soundeffect_v2/diffsynth/models/utils.py",
+      "size": 7306,
+      "sha256": "cd2bfeacc129f0cefef88040cf6c32eefc8c89c5c0e112f0ec8e688bd741522f"
+    },
+    {
+      "file": "moss_soundeffect_v2/diffsynth/models/wan_audio_dit.py",
+      "size": 23136,
+      "sha256": "50bcf69de26619d3526b6069be8c5b0495e0d15049e6a327bef6631fd7665fbe"
+    },
+    {
+      "file": "moss_soundeffect_v2/diffsynth/models/wan_video_camera_controller.py",
+      "size": 7442,
+      "sha256": "4982d23f6874a39da0d663bb64ffc555bc34f62fe88339c88cbe234ddf0bc617"
+    },
+    {
+      "file": "moss_soundeffect_v2/diffsynth/models/wan_video_dit.py",
+      "size": 29893,
+      "sha256": "7cadd1cdef05078167f5845f033ecac018b4d850be35e4e320c83cd2e93a7dc1"
+    },
+    {
+      "file": "moss_soundeffect_v2/diffsynth/pipelines/__init__.py",
+      "size": 40,
+      "sha256": "c2043828856a85f8e0402ca3f27ae9a04d887275aa295318af49038b75b97de8"
+    },
+    {
+      "file": "moss_soundeffect_v2/diffsynth/pipelines/wan_audio.py",
+      "size": 39140,
+      "sha256": "e06743849afd875a59e6c26fd9137236bdca4777030b9b9a6b258708ec7f95eb"
+    },
+    {
+      "file": "moss_soundeffect_v2/diffsynth/prompters/__init__.py",
+      "size": 38,
+      "sha256": "f9279b45306949746d3134dc889e9440b635bee91ec76f9f76c630dd5797915a"
+    },
+    {
+      "file": "moss_soundeffect_v2/diffsynth/prompters/base_prompter.py",
+      "size": 2195,
+      "sha256": "1ce4da511d1e519884089d82345203c19f3c6af791ebd6110ffec0496085d8f7"
+    },
+    {
+      "file": "moss_soundeffect_v2/diffsynth/prompters/wan_prompter.py",
+      "size": 3558,
+      "sha256": "a792b255a21b2d27bd5dad851dd91219c645e4bd39d1ffa466922a36f1b30a6f"
+    },
+    {
+      "file": "moss_soundeffect_v2/diffsynth/schedulers/__init__.py",
+      "size": 43,
+      "sha256": "269bdb5d0a20c1507459f786c2a3b894faee5e048cb51716df1ad0c8844e709f"
+    },
+    {
+      "file": "moss_soundeffect_v2/diffsynth/schedulers/flow_match.py",
+      "size": 5646,
+      "sha256": "3c3dd794c2fdbf88923601249a7249313969cbdbbb1b37791c818526cd43636c"
+    },
+    {
+      "file": "moss_soundeffect_v2/diffsynth/utils/__init__.py",
+      "size": 9606,
+      "sha256": "d9bb956bc7698d4382e4de2e9e19e64b88cbfce6161c5a0b9672fc9fd0d67e7e"
+    },
+    {
+      "file": "moss_soundeffect_v2/pipeline_moss_soundeffect.py",
+      "size": 8802,
+      "sha256": "31561ecae33e32f06ab0125d1507ee589e188edaf861f05e06a63c8d5884d678"
+    }
+  ]
+}

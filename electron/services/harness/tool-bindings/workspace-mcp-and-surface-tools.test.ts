@@ -541,6 +541,40 @@ describe('HBS Harness Core workspace MCP, catalog, and binding surface tools', (
       expect(sampled).toBe(true)
     })
 
+    it('protects managed routing against ambiguous names, stale validation and denied inference', async () => {
+      const config = await import('../../config/config-store')
+      const managed = await import('../../providers/local/managed-models')
+      const agents = await import('../../config/agent-management')
+      const { manageModelLibrary, verifyMedia } = await import('../../providers/local/library-management')
+      const model = 'owner/example'
+      const settings = { engine: 'generation', startup: 'on-demand', generationProtocol: 'openai', managedPackage: 'sd15',
+        packageSource: 'https://huggingface.co/' + model, generationModels: { [model]: { kind: 'image', enabled: true } } } as const
+      const entry = { baseUrl: 'http://127.0.0.1/hbs-managed/test', localRuntime: settings }
+      const before = config.loadConfig()
+      const read = vi.spyOn(config, 'loadConfig').mockReturnValue({ ...before, providers: { first: entry, second: entry } })
+      const runtime = { recipe: { model }, ready: true, verified: false, generation: 1, request: vi.fn() }
+      const runtimeOwner = vi.spyOn(managed, 'managedModel').mockReturnValue(runtime as unknown as InstanceType<typeof managed.ManagedModel>)
+      const route = vi.fn(async () => ({ status: 'completed', configurationSaved: true }))
+      const agent = vi.spyOn(agents, 'currentAgentManagementService').mockReturnValue({ execute: route } as unknown as InstanceType<typeof agents.AgentManagementService>)
+      const context = { sessionId: harness.sessionId, invocationId: 'test', assertCurrent: vi.fn(), changed: vi.fn(),
+        approve: vi.fn(async () => ({ approved: false, status: 'unavailable', message: 'settings_approval_required' } as const)) }
+      try {
+        expect(await manageModelLibrary({ action: 'route', provider: model }, context)).toMatchObject({
+          message: 'model_provider_ambiguous', candidates: ['first', 'second'],
+        })
+        expect(await manageModelLibrary({ action: 'verify', provider: 'first' }, context)).toMatchObject({ status: 'blocked' })
+        expect(runtime.request).not.toHaveBeenCalled()
+        read.mockReturnValue({ ...before, providers: { first: entry } })
+        expect(await manageModelLibrary({ action: 'route', provider: model }, context)).toMatchObject({ message: 'model_verification_required' })
+        expect(route).not.toHaveBeenCalled()
+        runtime.verified = true
+        expect(await manageModelLibrary({ action: 'route', provider: model }, context)).toMatchObject({ configurationSaved: true })
+        expect(route).toHaveBeenCalledWith({ target: 'routing', action: 'save', scope: 'session',
+          generation: { kind: 'image', mode: 'model', channelId: 'first', model } }, expect.anything())
+        expect(() => verifyMedia('image', new Uint8Array(65))).toThrow('model_worker_response_invalid')
+      } finally { read.mockRestore(); runtimeOwner.mockRestore(); agent.mockRestore() }
+    })
+
     it('routes the advertised manage_ollama call to the Ollama owner', async () => {
       const providers = await import('../../config/provider-management')
       const { ollamaManagement } = await import('../../providers/local/ollama-management')
@@ -804,6 +838,7 @@ describe('HBS Harness Core workspace MCP, catalog, and binding surface tools', (
         servicesEnabled: true,
         agentManagementEnabled: true,
         providerManagementEnabled: true,
+        modelLibraryEnabled: true,
         localModelsEnabled: true,
         skillManagementEnabled: true,
         pluginManagementEnabled: true,
@@ -813,10 +848,11 @@ describe('HBS Harness Core workspace MCP, catalog, and binding surface tools', (
         resolveTools: binding.resolveTools,
         model: { async *stream(request) {
           const names = request.tools.map(tool => tool.name)
-          for (const name of ['configure_agent', 'configure_provider', 'manage_settings', 'configure_service', 'manage_skills', 'manage_plugins', 'manage_ollama']) {
+          for (const name of ['configure_agent', 'configure_provider', 'manage_settings', 'configure_service', 'manage_skills', 'manage_plugins', 'manage_ollama', 'manage_model_library']) {
             expect(names).not.toContain(name)
             expect(request.tools.find(tool => tool.name === 'access_tool_catalog')?.description).toContain(name)
           }
+          expect(request.tools.find(tool => tool.name === 'access_tool_catalog')?.description).not.toMatch(/sourceRepository|engineJson|hbs_local_model_step/u)
           expect(names).toContain('read')
           expect(names.includes('read_tool_result')).toBe(runCodeEnabled)
           expect(names.includes('run_tool_script')).toBe(runCodeEnabled)

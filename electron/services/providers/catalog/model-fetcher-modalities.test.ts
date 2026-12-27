@@ -10,6 +10,7 @@ import {
 import { googleVertexBaseUrl } from '@shared/providers/googleVertex'
 import type { AppConfig } from '../../config/config-store'
 import { discoverModalityCatalog } from './modality-model-discovery'
+import { buildProviderModelSources } from './provider-model-catalog-sources'
 import { ModelFetcher } from './model-fetcher'
 import { describeSource } from './directory-projection'
 import { ProviderModelCatalogService, installProviderModelCatalogService } from './provider-model-catalog'
@@ -46,6 +47,20 @@ describe('modality model classification and discovery', () => {
     uninstall?.()
     uninstall = undefined
     vi.unstubAllGlobals()
+  })
+
+  it('reads managed engine metadata without probing a synthetic loopback URL', async () => {
+    const send = vi.fn<typeof fetch>()
+    vi.stubGlobal('fetch', send)
+    const channel = 'local-studio'
+    const [source] = buildProviderModelSources(channel, {
+      baseUrl: 'http://127.0.0.1/hbs-managed/test',
+      localRuntime: { engine: 'generation', generationProtocol: 'audio', managedPackage: 'audioldm-s-full-v2',
+        startup: 'on-demand', generationModels: { 'audioldm-s-full-v2': { kind: 'audio', enabled: true } } },
+    })
+    const rows = await createOfflineModelFetcher().fetchProviderCatalog(channel, source.config)
+    expect(rows).toMatchObject([{ id: 'audioldm-s-full-v2', capabilities: ['audio'] }])
+    expect(send).not.toHaveBeenCalled()
   })
 
   function install(mock: typeof fetch) {

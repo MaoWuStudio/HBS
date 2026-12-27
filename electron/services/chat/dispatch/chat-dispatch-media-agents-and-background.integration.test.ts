@@ -223,7 +223,7 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
     const sessionId = chiefSession()
     const {resolveMainSessionExecutionDirectory}=await import('../../tools/permissions/session-execution-directory')
     fs.writeFileSync(path.join(resolveMainSessionExecutionDirectory(sessionId).canonicalPath,'summary.md'),'# Summary')
-    const deferredTools = ['live_watch', 'configure_provider', 'manage_ollama', 'manage_settings', 'configure_service', 'manage_skills', 'manage_plugins']
+    const deferredTools = ['live_watch', 'configure_provider', 'manage_model_library', 'manage_ollama', 'manage_settings', 'configure_service', 'manage_skills', 'manage_plugins']
     const requests: HarnessModelRequest[] = []
     harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream(request): AsyncGenerator<HarnessModelEvent> {
       requests.push(request)
@@ -231,6 +231,7 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
         yield { type: 'tool_call', call: { id: 'discover', name: 'access_tool_catalog', arguments: {}, argumentsJson: '{}' } }
         const argsForRead = { name: 'manage_settings' }
         yield { type: 'tool_call', call: { id: 'definition', name: 'access_tool_catalog', arguments: argsForRead, argumentsJson: JSON.stringify(argsForRead) } }
+        yield catalogCall('managed-list', 'manage_model_library', { action: 'list' })
         yield catalogCall('read-policy', 'manage_settings', { read: ['secretary.dreamPrompt'] })
         const args = { action: 'save', id: 'color', topic: 'preferences', text: '喜欢蓝色' }
         yield { type: 'tool_call', call: { id: 'remember-color', name: 'secretary_memory', arguments: args, argumentsJson: JSON.stringify(args) } }
@@ -276,6 +277,7 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
       return JSON.parse(content.text)
     }
     expect(response('discover')).toEqual([...deferredTools].sort())
+    expect(response('managed-list')).toMatchObject({ status: 'completed', library: { items: expect.any(Array) } })
     expect(response('definition')).toMatchObject({ name: 'manage_settings', inputSchema: { type: 'object' } })
     const { resolveSessionRuntimeAssemblyForDispatch } = await import('../../harness/agents/agent-runtime-assembly')
     const { projectHbsHarnessCoreRequestToolDefinitions } = await import('../../harness/prompts/harness-request-tool-definitions')
@@ -552,6 +554,33 @@ describe('chat dispatch media_read, attachments, plugin agents, secretary, and b
     const reply = requests[1]?.messages.find(message => message.toolResult?.callId === 'local-speech')
     expect(JSON.stringify(reply?.content)).toContain('local caption')
     expect(paths).toEqual(['/api_local/v1/audio/transcriptions'])
+  })
+
+  it.each(['allowed', 'off', 'no-library'])('checks a first-turn image tool before any channel exists (%s)', async variant => {
+    harness.providerName = 'openai-compatible-deepseek'
+    harness.imageChannelEnabled = false
+    harness.agentProfiles = [{ id: 'master', kind: 'coordinator', active: true, tools: { generate_image: true, manage_model_library: true } }]
+    const sessionId = 'first-install-' + variant
+    createCoreProfileSession(sessionId, 'First managed image')
+    const workspace = registerCoreToolWorkspace(sessionId, sessionId)
+    updateSessionMeta(sessionId, { metadata: { preferredWorkspacePath: workspace, preferredProjectPath: workspace,
+      imageGenerationExecution: variant === 'off' ? 'off' : 'auto' } })
+    selectWorkspacePermissionProfile(sessionId)
+    const requests: HarnessModelRequest[] = []
+    harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream(request) {
+      requests.push(request)
+      yield { type: 'text_delta', delta: 'OK' }
+      yield { type: 'done', finishReason: 'stop' }
+    } }
+    const content = '适配本地模型并出图'
+    const admission = admittedUserTurn({ messageId: sessionId + '-user', displayContent: content })
+    const allowedTools = variant === 'no-library' ? ['generate_image'] : ['generate_image', 'manage_model_library']
+    const result = await dispatchChatToSession({ sessionId, content, rawUserContent: content, backendType: 'native_agent',
+      apiProvider: 'deepseek', model: 'deepseek-v4-flash', userMessageId: admission.messageId, userTurnAdmission: admission,
+      rendererUserTurnClaim: 'new', allowedTools, emitResponses: false })
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, completed: true })
+    const tools = requests[0].tools
+    expect(tools.some(t => t.name === 'generate_image' || t.name === 'access_tool_catalog' && t.description?.includes('generate_image'))).toBe(variant === 'allowed')
   })
 
   it('keeps a local image step reachable through the real tool catalog after generation is turned off', async () => {

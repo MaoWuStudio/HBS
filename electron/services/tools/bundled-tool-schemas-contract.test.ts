@@ -2,7 +2,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
-import { assertObjectJsonSchema, createHarnessToolLoop, validateToolArguments } from '@hongbaoshu/harness-core'
+import { assertObjectJsonSchema, createHarnessToolLoop, validateToolArguments, type JsonObject } from '@hongbaoshu/harness-core'
 import { createEmptyAgentProfile } from '@shared/agents/agentProfiles'
 import { createDefaultRuntimeContextPolicy } from '@shared/runtime/runtimeContextPolicy'
 import { createBuiltinCapability } from '@shared/runtime/runtimeCapabilityRegistry'
@@ -84,15 +84,31 @@ it('validates every admitted workspace tool and the chat preview with both bundl
   }
 })
 
-it('validates optional settings, async task, workflow and secretary tools', () => {
+it('validates optional settings, async task, workflow and secretary tools', async () => {
   const tools = createSecretaryTools('schema-contract', null, 0)
   expect(tools.map(tool => tool.name)).toContain('secretary_profile')
   for (const tool of tools) validate(tool.name, tool.inputSchema)
   for (const name of AGENT_TASK_TOOL_NAMES) validate(name, createAgentTaskToolParameters(name))
   for (const name of STAGE_WORKFLOW_TOOL_NAMES) validate(name, stageWorkflowToolParameters(name))
   for (const [name, spec] of Object.entries(ASYNC_TASK_V2_TOOL_SPECS)) validate(name, spec.createInputSchema())
-  for (const { definition } of createHbsHarnessSettingsToolRegistrations({ agentManagementEnabled: true, providerManagementEnabled: true,
-    localModelsEnabled: true, settingsEnabled: true, servicesEnabled: true, skillManagementEnabled: true, pluginManagementEnabled: true })) validate(definition.name, definition.inputSchema)
+  const registrations = createHbsHarnessSettingsToolRegistrations({
+    agentManagementEnabled: true, providerManagementEnabled: true, modelLibraryEnabled: true,
+    localModelsEnabled: true, settingsEnabled: true, servicesEnabled: true, skillManagementEnabled: true, pluginManagementEnabled: true,
+  })
+  const hostTools = registrations.filter(tool => tool.schemaValidation === 'host')
+  expect(hostTools.map(tool => tool.definition.name).sort()).toEqual(['manage_model_library', 'manage_plugins'])
+  for (const registration of registrations) {
+    const { name, inputSchema } = registration.definition
+    if (registration.schemaValidation !== 'host') {
+      validate(name, inputSchema)
+      continue
+    }
+    const args = (data: JsonObject | boolean[]): JsonObject => name === 'manage_plugins'
+      ? { action: 'capability', request: { action: 'call', id: 'example', data } }
+      : { action: 'trial', engine: data }
+    expect((await registration.validate!(args({ enabled: true }))).valid, name).toBe(true)
+    expect((await registration.validate!(args([]))).valid, name).toBe(false)
+  }
 })
 
 it('validates goals, skills, scheduling, orchestrator phases and read-only approval tools', () => {

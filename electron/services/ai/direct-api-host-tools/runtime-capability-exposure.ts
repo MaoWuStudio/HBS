@@ -17,6 +17,7 @@ const DIRECT_API_HOST_IMPLEMENTED_RUNTIME_CAPABILITY_NAMES = new Set<string>([
   'deliver_artifact',
   'generate_image',
   'generate_video',
+  'generate_audio',
   'generate_3d',
   'transcribe_media',
   'run_command',
@@ -74,6 +75,7 @@ export function isDirectApiHostContextBoundRuntimeCapabilityName(name: string): 
     || trimmed === 'present_browser'
     || isComputerUseToolName(trimmed)
     || trimmed === 'generate_video'
+    || trimmed === 'generate_audio'
     || trimmed === 'generate_3d'
     || trimmed === 'generate_image'
     || trimmed === 'transcribe_media'

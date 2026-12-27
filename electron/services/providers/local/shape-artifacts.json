@@ -1,0 +1,69 @@
+{
+  "revision": "7bd337afdea1c17842e1c3cc45c4e268356dba40",
+  "tensor": {
+    "file": "prior/diffusion_pytorch_model.fp16.safetensors",
+    "shapes": "682060dc29732ef002b39f1b302c661b64c6c23b59c2e460da07a8a60a3813b0"
+  },
+  "weights": [
+    {
+      "file": "model_index.json",
+      "size": 458,
+      "sha256": "a039954b51ec9df6ae850f6cd4569e766514a218673739f50a73226a236fd2d1"
+    },
+    {
+      "file": "prior/config.json",
+      "size": 489,
+      "sha256": "adc182bfcce5b1f1b311c06c5f8bbc6d4bbbdf29f474460cc7a25815c40ab13f"
+    },
+    {
+      "file": "prior/diffusion_pytorch_model.fp16.safetensors",
+      "size": 631435880,
+      "sha256": "04ad95e7374796a817f5b5a32b885be457b013ffdadf5da2f99883886f417aac"
+    },
+    {
+      "file": "scheduler/scheduler_config.json",
+      "size": 276,
+      "sha256": "dfbcacfd3b975b08c85c433a17a3d59101733a09ef21deb0d4718d27d6a6564c"
+    },
+    {
+      "file": "shap_e_renderer/config.json",
+      "size": 551,
+      "sha256": "a54045639b11b7bc650a9cd12dd228a14fa4f325896913fade7ed581cad25915"
+    },
+    {
+      "file": "shap_e_renderer/diffusion_pytorch_model.bin",
+      "size": 905233202,
+      "sha256": "2b63c2b52fbff7cc2c0b88b196f169e8adbcc2c298cadab30afe63c8a7241a05"
+    },
+    {
+      "file": "text_encoder/config.json",
+      "size": 626,
+      "sha256": "2aae30af8293e549e2b0f842c6f4bed27e370921d971882e90c0f1a32cef6e53"
+    },
+    {
+      "file": "text_encoder/model.fp16.safetensors",
+      "size": 247324608,
+      "sha256": "fc42badf529dd83f2f7c3d20fe6bda1e22036162f37c4c668b9e130884e20561"
+    },
+    {
+      "file": "tokenizer/merges.txt",
+      "size": 524619,
+      "sha256": "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a"
+    },
+    {
+      "file": "tokenizer/special_tokens_map.json",
+      "size": 472,
+      "sha256": "c4864a9376a8401918425bed71fc14fc0e81f9b59ec45c1cf96cccb2df508eac"
+    },
+    {
+      "file": "tokenizer/tokenizer_config.json",
+      "size": 737,
+      "sha256": "19d7b034cb0cc3ce9766c2231373ab8aa8991fc72e2c8f76558bfaae3de0d563"
+    },
+    {
+      "file": "tokenizer/vocab.json",
+      "size": 1059962,
+      "sha256": "e089ad92ba36837a0d31433e555c8f45fe601ab5c221d4f607ded32d9f7a4349"
+    }
+  ]
+}

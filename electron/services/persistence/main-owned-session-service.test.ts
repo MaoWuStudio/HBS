@@ -178,7 +178,7 @@ describe('Main-owned session creation', () => {
       model3dGenerationSettings: { execution: scene.channelId, ...scene },
     }
     const seed = creationGenerationDefaults(config, initialMetadata)
-    expect(seed).toEqual({ image, video, model3d: scene,
+    expect(seed).toEqual({ image, video, model3d: scene, audio: 'auto',
       parameters: { image: [{ ...image, values: {} }], video: [{ ...video, values: {} }] } })
     const created = createMainOwnedSession({ title: 'Studio', initialMetadata, provisional: false }, { generationDefaults: seed })
     const read = () => getSessionById(created.id)!.metadata as Record<string, unknown>
@@ -196,7 +196,7 @@ describe('Main-owned session creation', () => {
         video: [{ channelId: 'volcengine', model: 'old', values: {} }],
       },
       image: { channelId: 'google', model: 'gemini-image' },
-      video: { channelId: 'volcengine', model: 'old' }, model3d: 'auto',
+      video: { channelId: 'volcengine', model: 'old' }, model3d: 'auto', audio: 'auto',
     })
     patch({ ...generationOverride('video', 'auto'), ...generationOverride('model3d', 'off'),
       ...generationOverride('image', { channelId: 'custom-relay', model: 'manual' }) })

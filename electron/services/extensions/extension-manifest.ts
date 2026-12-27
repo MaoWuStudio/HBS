@@ -342,6 +342,14 @@ function parseWidget(entry: Record<string, unknown>): ExtensionWidgetContributio
   }
 }
 
+function parseInferenceEngine(entry: Record<string, unknown>) {
+  const manifest = manifestResourcePath(entry.manifest)
+  const sha256 = text(entry.sha256, 'sha256')
+  if (!manifest.endsWith('.json') || !/^[a-f0-9]{64}$/u.test(sha256)
+    || Object.keys(entry).some(key => !['id', 'manifest', 'sha256'].includes(key))) invalid('Invalid inference engine reference.')
+  return { id: surfaceId(entry.id), manifest, sha256 }
+}
+
 function parseModalityProvider(entry: Record<string, unknown>): HbsPluginModalityProvider {
   const kinds = (raw: unknown) => {
     if (!Array.isArray(raw) || !raw.length || !raw.every((v): v is 'tts' | 'stt' | 'image' | 'video' | 'model3d' => ['tts','stt','image','video','model3d'].includes(v))) invalid('Invalid provider modalities.')
@@ -1042,7 +1050,7 @@ function parseManifest(value: unknown, diagnostics?: ExtensionDiagnostic[], cont
   }
   const contributes = value.contributes ?? {}
   if (!isExtensionRecord(contributes)) invalid('Extension contributes must be an object.')
-  const supported = new Set(['actions', 'surfaceSlots', 'surfaceViews', 'assistantExtensions', 'consumesCapabilities', 'capabilityProviders', 'backgroundTasks', 'modalityProviders', 'slashCommands', 'agents', 'hooks', 'widgets', 'providerAdapters', 'settingsPage', 'settings', 'apps', 'themes', 'styles', 'shellLayout', 'skills', 'skillSlots', 'agentSurfaces', 'capabilityManagement', 'workspaceSlots', 'sessionProfiles', 'promptModules', 'regexRulePacks', 'docs', 'hostRuntime', 'controls', 'tools', 'controlOverlays', 'languagePacks'])
+  const supported = new Set(['actions', 'surfaceSlots', 'surfaceViews', 'assistantExtensions', 'consumesCapabilities', 'capabilityProviders', 'backgroundTasks', 'inferenceEngines', 'modalityProviders', 'slashCommands', 'agents', 'hooks', 'widgets', 'providerAdapters', 'settingsPage', 'settings', 'apps', 'themes', 'styles', 'shellLayout', 'skills', 'skillSlots', 'agentSurfaces', 'capabilityManagement', 'workspaceSlots', 'sessionProfiles', 'promptModules', 'regexRulePacks', 'docs', 'hostRuntime', 'controls', 'tools', 'controlOverlays', 'languagePacks'])
   if (Object.keys(contributes).some((key) => !supported.has(key))) {
     throw new ExtensionOperationError('unsupported_contribution', 'This bundle requests a contribution category that this HBS version does not support.')
   }
@@ -1094,6 +1102,7 @@ function parseManifest(value: unknown, diagnostics?: ExtensionDiagnostic[], cont
       ...(contributes.capabilityProviders === undefined ? {} : { capabilityProviders: entries(contributes.capabilityProviders, 'capabilityProviders', parseCapabilityProvider, contributionDiagnostics) }),
       ...(contributes.consumesCapabilities === undefined ? {} : { consumesCapabilities: entries(contributes.consumesCapabilities, 'consumesCapabilities', parseCapabilityRequirement, contributionDiagnostics) }),
       ...(contributes.backgroundTasks === undefined ? {} : { backgroundTasks: entries(contributes.backgroundTasks, 'backgroundTasks', backgroundTaskParser(), contributionDiagnostics) }),
+      ...(contributes.inferenceEngines === undefined ? {} : { inferenceEngines: entries(contributes.inferenceEngines, 'inferenceEngines', parseInferenceEngine) }),
       ...(contributes.modalityProviders === undefined ? {} : { modalityProviders: entries(contributes.modalityProviders, 'modalityProviders', parseModalityProvider, contributionDiagnostics) }),
       ...(contributes.providerAdapters === undefined ? {} : { providerAdapters: entries(contributes.providerAdapters, 'providerAdapters', parseProviderAdapter, contributionDiagnostics) }),
       ...(contributes.hooks === undefined ? {} : { hooks: entries(contributes.hooks, 'hooks', parseExtensionHook, contributionDiagnostics) }),
@@ -1161,6 +1170,7 @@ export function projectExtensionContributions(value: unknown, diagnostics: Exten
     ...(source.capabilityProviders === undefined ? {} : { capabilityProviders: read('capabilityProviders', parseCapabilityProvider) }),
     ...(source.consumesCapabilities === undefined ? {} : { consumesCapabilities: read('consumesCapabilities', parseCapabilityRequirement) }),
     ...(source.backgroundTasks === undefined ? {} : { backgroundTasks: read('backgroundTasks', backgroundTaskParser()) }),
+    ...(source.inferenceEngines === undefined ? {} : { inferenceEngines: read('inferenceEngines', parseInferenceEngine) }),
     ...(source.modalityProviders === undefined ? {} : { modalityProviders: read('modalityProviders', parseModalityProvider) }),
     ...(source.providerAdapters === undefined ? {} : { providerAdapters: read('providerAdapters', parseProviderAdapter) }),
     ...(source.hooks === undefined ? {} : { hooks: read('hooks', parseExtensionHook) }),
@@ -1178,7 +1188,7 @@ export function projectExtensionContributions(value: unknown, diagnostics: Exten
   if (source.hostRuntime !== undefined) {
     report('hostRuntime', new ExtensionOperationError('unsupported_contribution', 'Package code cannot run in Main. Use a supported Host tool contribution and standard MCP declaration.'))
   }
-  for (const key of Object.keys(source)) if (!['apps', 'actions', 'surfaceSlots', 'surfaceViews', 'assistantExtensions', 'consumesCapabilities', 'capabilityProviders', 'backgroundTasks', 'modalityProviders', 'slashCommands', 'agents', 'hooks', 'widgets', 'providerAdapters', 'settingsPage', 'settings', 'themes', 'styles', 'shellLayout', 'skills', 'skillSlots', 'agentSurfaces', 'capabilityManagement', 'workspaceSlots', 'sessionProfiles', 'promptModules', 'regexRulePacks', 'docs', 'skillPresentation', 'controls', 'hostRuntime', 'tools', 'controlOverlays', 'languagePacks'].includes(key)) {
+  for (const key of Object.keys(source)) if (!['apps', 'actions', 'surfaceSlots', 'surfaceViews', 'assistantExtensions', 'consumesCapabilities', 'capabilityProviders', 'backgroundTasks', 'inferenceEngines', 'modalityProviders', 'slashCommands', 'agents', 'hooks', 'widgets', 'providerAdapters', 'settingsPage', 'settings', 'themes', 'styles', 'shellLayout', 'skills', 'skillSlots', 'agentSurfaces', 'capabilityManagement', 'workspaceSlots', 'sessionProfiles', 'promptModules', 'regexRulePacks', 'docs', 'skillPresentation', 'controls', 'hostRuntime', 'tools', 'controlOverlays', 'languagePacks'].includes(key)) {
     report(key, new Error(`Unsupported contribution: ${key}.`))
   }
   return result

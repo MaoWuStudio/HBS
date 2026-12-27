@@ -44,6 +44,31 @@ export function linuxCommandSandboxBackend(): Readonly<CommandSandboxBackendCapa
   })
 }
 
+/** Private filesystem for managed inference. The same guard and transport marker as command execution. */
+export function linuxInferenceCommand(input: {
+  root: string; python: string; script: string; interpreters: string; args: string[]
+}) {
+  if (!linuxCommandSandboxBackend().available) throw new Error('model_sandbox_unavailable')
+  const root = input.root
+  const mounts = [path.join(root, 'env'), path.join(root, 'weights'), path.join(root, 'engine.json'),
+    input.interpreters, input.script, path.join(path.dirname(input.script), 'visual_worker.py')]
+  const checks = mounts.flatMap(name => ['read', name, identity(name)])
+  const devices = fs.readdirSync('/dev').filter(name => /^nvidia(?:\d+|ctl|-uvm|-uvm-tools)$/u.test(name))
+  return { executable: bubblewrap, args: [
+    '--die-with-parent', '--new-session', '--unshare-user', '--disable-userns', '--unshare-pid',
+    '--unshare-ipc', '--unshare-uts', '--unshare-net', '--cap-drop', 'ALL',
+    '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/run',
+    ...devices.flatMap(d => ['--dev-bind', '/dev/' + d, '/dev/' + d]),
+    '--ro-bind', '/usr', '/usr',
+    ...['/bin', '/lib', '/lib64', '/etc/ld.so.cache', '/etc/alternatives', '/sys/bus/pci', '/sys/devices']
+      .flatMap(name => ['--ro-bind-try', name, name]),
+    ...mounts.flatMap(name => ['--ro-bind', name, name]),
+    '--ro-bind', guardPath(), guardMount, '--chdir', '/tmp', '--remount-ro', '/',
+    '--', guardMount, '0', '0', 'restricted', 'read', '/', 'private-tmpfs', ...checks,
+    '--', input.python, ...input.args,
+  ] }
+}
+
 interface LinuxSandboxInput {
   policy: Readonly<CommandSandboxPolicy>
   workspaceRoots: readonly string[]

@@ -3,11 +3,11 @@ import { capabilityPlan, type AuxiliarySettings, type AuxiliaryTarget } from '@s
 
 export const modelOperations = {
   chat: 'text.generate', image: 'image.generate', 'image-edit': 'image.edit', video: 'video.generate',
-  model3d: 'model3d.generate', stt: 'speech.transcribe', tts: 'speech.synthesize', live: 'speech.live',
+  audio: 'audio.generate', model3d: 'model3d.generate', stt: 'speech.transcribe', tts: 'speech.synthesize', live: 'speech.live',
 } as const
 export type ModelPurpose = keyof typeof modelOperations
 export const mediaTools = {
-  image: 'generate_image', 'image-edit': 'generate_image', video: 'generate_video', model3d: 'generate_3d', stt: 'transcribe_media',
+  image: 'generate_image', 'image-edit': 'generate_image', video: 'generate_video', audio: 'generate_audio', model3d: 'generate_3d', stt: 'transcribe_media',
 } as const
 export type MediaPurpose = keyof typeof mediaTools
 export function media(purpose: ModelPurpose): purpose is MediaPurpose { return Object.hasOwn(mediaTools, purpose) }

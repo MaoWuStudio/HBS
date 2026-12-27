@@ -3,7 +3,7 @@ import { resolveBuiltinToolLogicalName } from '@shared/tools/builtinToolWireName
 import { sceneAllowsBuiltin } from '@shared/workspace/workspaceCollections'
 import type { SessionRuntimeAssemblyResult } from '../harness/agents/agent-runtime-assembly'
 
-const catalogTools = ['manage_skills', 'manage_plugins', 'configure_service', 'manage_local_models', 'update_settings', 'configure_provider'] as const
+const catalogTools = ['manage_skills', 'manage_plugins', 'configure_service', 'manage_model_library', 'manage_local_models', 'update_settings', 'configure_provider'] as const
 export const secretaryGovernanceTools = ['secretary_profile', ...catalogTools] as const
 const deferred = new Set<string>([...catalogTools, 'live_watch'])
 

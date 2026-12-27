@@ -407,10 +407,25 @@ export function writeAgentUsageFact(db: Database.Database, generation: number, f
 
 /** A terminal provider receipt is a single request even after retries of the
  * download or local delivery. Only the host's opaque job key joins updates. */
-export function recordModel3dUsage(db: Database.Database, generation: number, receipt: {
+type MediaUsageReceipt = {
   id: string; sessionId: string; turnId: string; model: string; acceptedAt: number
-  credits?: number; status: 'completed' | 'failed' | 'cancelled'
-}) {
+  status: 'completed' | 'failed' | 'cancelled'
+}
+export function recordModel3dUsage(db: Database.Database, generation: number, receipt: MediaUsageReceipt & { credits?: number }) {
+  return recordMediaUsage(db, generation, receipt, 'generate_3d', {
+    capability: 'model3d.generate', provider: 'tencent_hunyuan', providerCredits: receipt.credits,
+  })
+}
+
+export function recordAudioUsage(db: Database.Database, generation: number, receipt: MediaUsageReceipt & { provider: string; durationMs?: number }) {
+  return recordMediaUsage(db, generation, receipt, 'generate_audio', {
+    capability: 'audio.generate', provider: receipt.provider,
+    output: { items: receipt.status === 'completed' ? 1 : 0, durationMs: receipt.durationMs },
+  })
+}
+
+function recordMediaUsage(db: Database.Database, generation: number, receipt: MediaUsageReceipt, tool: string,
+  details: Pick<AgentUsageFact, 'capability' | 'provider' | 'output' | 'providerCredits'>) {
   try {
     const raw: unknown = db.prepare('SELECT metadata FROM sessions WHERE id=?').pluck().get(receipt.sessionId)
     if (raw === undefined) return
@@ -423,14 +438,13 @@ export function recordModel3dUsage(db: Database.Database, generation: number, re
       FROM agent_usage_facts WHERE runId=? AND sessionId=? AND kind='answer' AND evidence='observed' LIMIT 1`)
       .get(hash(parentRunId), receipt.sessionId) as Pick<AgentUsageFact, 'executor' | 'origin' | 'trigger'
         | 'mode' | 'packageId' | 'installationId' | 'appId'> | undefined
-    const runId = JSON.stringify(['generate_3d', receipt.id])
+    const runId = JSON.stringify([tool, receipt.id])
     return writeAgentUsageFact(db, generation, {
       id: runId, runId, parentRunId, rootRunId: parentRunId, sessionId: receipt.sessionId,
       workspacePath: nav.workspacePath ?? null,
       executor: 'chat', origin: 'chat', trigger: 'unknown', mode: 'unknown', ...parent,
-      kind: 'modality', capability: 'model3d.generate', provider: 'tencent_hunyuan', model: receipt.model,
+      kind: 'modality', ...details, model: receipt.model,
       startedAt: receipt.acceptedAt, finishedAt: Date.now(), status: receipt.status, evidence: 'observed',
-      providerCredits: receipt.credits,
     })
   } catch {
     // A damaged or unavailable accounting store must not interrupt file delivery.

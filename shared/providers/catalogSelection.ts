@@ -35,7 +35,7 @@ export function primaryCatalog(provider: string, endpoint?: string | null, adapt
   return !endpoint || endpoint.replace(/\/+$/u, '') === preset.defaultEndpoint.replace(/\/+$/u, '')
 }
 
-const operations = ['chat', 'live', 'stt-stream', 'stt', 'tts', 'image', 'image-edit', 'video', 'model3d'] as const
+const operations = ['chat', 'live', 'stt-stream', 'stt', 'tts', 'image', 'image-edit', 'video', 'model3d', 'audio'] as const
 
 // A generic family can contain several parallel products. Only a scoped, canonical
 // identity can describe the release behind an opaque deployment ID.
@@ -53,7 +53,7 @@ function productName(provider: string, row: Model, id: string) {
 export function catalogProduct(provider: string, row: Model, operation?: typeof operations[number]) {
   const id = row.id.toLowerCase().replace(provider === 'google-vertex' ? /^google\//u : /^models\//u, '')
   const chat = isChatCatalogModel(row)
-  const purpose = operation ?? (chat ? 'chat' : (['live', 'stt-stream', 'stt', 'tts', 'image', 'video', 'model3d'] as const)
+  const purpose = operation ?? (chat ? 'chat' : (['live', 'stt-stream', 'stt', 'tts', 'image', 'video', 'model3d', 'audio'] as const)
     .find(kind => row.capabilities?.includes(kind)))
   const name = productName(provider, row, id)
   const dated = id.match(snapshotDate) ?? name.match(snapshotDate)

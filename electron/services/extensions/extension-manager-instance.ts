@@ -4,6 +4,8 @@ import * as electron from 'electron'
 import type { McpServerAsset } from '@shared/assets/assetContracts'
 import { resolveAppStorageBaseDir } from '../persistence/app-storage-paths'
 import { hasHostMcpOAuthGrantsForServer, removeHostMcpOAuthGrantsForServer } from '../persistence/mcp-oauth-store'
+import { updateInferenceEngines } from '../providers/local/model-engines'
+import { revokeManagedModel } from '../providers/local/managed-models'
 import { ExtensionManager } from './extension-manager'
 import {
   hasMcpAuthenticationConfiguration,
@@ -88,6 +90,11 @@ export function getExtensionManager(): ExtensionManager {
       cleanupRemovedMcpServerReferences(ids)
     })
     current = { root, owner }
+    const refreshEngines = () => {
+      if (current?.owner === owner) updateInferenceEngines(owner.readInferenceEngines(), revokeManagedModel)
+    }
+    owner.onInstallationsChanged(refreshEngines)
+    refreshEngines()
   }
   return current.owner
 }

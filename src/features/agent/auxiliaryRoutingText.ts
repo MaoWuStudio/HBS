@@ -53,6 +53,7 @@ const english: Record<string, string> = {
   '能力路由中的模型按用途分配，插件未单独指定时跟随这里。': 'Model assignments by capability apply unless overridden by a plugin.',
   '已关闭此能力': 'Capability disabled', '仅本机处理受上级限制': 'Local-only processing is required by a parent setting',
   '添加用途': 'Add capability', '未指定档位模型': 'No model assigned to this tier',
+  '默认音频模型': 'Default audio model', '音频生成': 'Audio generation',
   '默认 3D 模型': 'Default 3D model', '3D 生成': '3D generation',
   '3D 渠道不可用，请检查渠道或重新选择': '3D channel unavailable. Check the channel or select another.',
   '3D 模型不可用，请重新选择': '3D model unavailable. Select another.',

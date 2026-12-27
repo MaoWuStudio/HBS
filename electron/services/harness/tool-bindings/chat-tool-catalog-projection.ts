@@ -2,6 +2,7 @@
 import { createHbsHarnessInteractionTools } from './interaction-tools'
 import { CONFIGURE_PROVIDER_TOOL_NAME } from '@shared/contracts/providerManagement'
 import { CONFIGURE_AGENT_TOOL_NAME } from '@shared/contracts/agentManagement'
+import { MODEL_LIBRARY_TOOL } from '@shared/contracts/modelLibraryManagement'
 import { MANAGE_LOCAL_MODELS_TOOL_NAME } from '@shared/contracts/localModelManagement'
 import { MANAGE_PLUGINS_TOOL_NAME } from '@shared/contracts/pluginManagement'
 import type { RuntimeToolCatalogProjection } from '@shared/runtime/runtimeToolCatalog'
@@ -22,7 +23,7 @@ import { computerUsePluginStatus, computerUseUnavailableReason, isComputerUsePlu
 
 import { HBS_HARNESS_WORKSPACE_RUNTIME_TOOL_NAMES } from './workspace-runtime-tool-contract'
 
-const SESSION_TOOL_NAMES = new Set<string>(['get_goal', 'create_goal', 'update_goal', ...AGENT_TASK_TOOL_NAMES, ...STAGE_WORKFLOW_TOOL_NAMES, UPDATE_SETTINGS_TOOL_NAME, CONFIGURE_SERVICE_TOOL_NAME, MANAGE_SKILLS_TOOL_NAME, MANAGE_PLUGINS_TOOL_NAME, CONFIGURE_PROVIDER_TOOL_NAME, CONFIGURE_AGENT_TOOL_NAME, MANAGE_LOCAL_MODELS_TOOL_NAME, PUBLISH_UI_TOOL_NAME, 'inspect_runtime', 'control_runtime', ...SKILL_TOOL_NAMES])
+const SESSION_TOOL_NAMES = new Set<string>(['get_goal', 'create_goal', 'update_goal', ...AGENT_TASK_TOOL_NAMES, ...STAGE_WORKFLOW_TOOL_NAMES, UPDATE_SETTINGS_TOOL_NAME, CONFIGURE_SERVICE_TOOL_NAME, MANAGE_SKILLS_TOOL_NAME, MANAGE_PLUGINS_TOOL_NAME, CONFIGURE_PROVIDER_TOOL_NAME, CONFIGURE_AGENT_TOOL_NAME, MODEL_LIBRARY_TOOL, MANAGE_LOCAL_MODELS_TOOL_NAME, PUBLISH_UI_TOOL_NAME, 'inspect_runtime', 'control_runtime', ...SKILL_TOOL_NAMES])
 const HBS_CORE_CHAT_ADAPTED_TOOL_NAMES = new Set<string>([
   ...HBS_HARNESS_WORKSPACE_RUNTIME_TOOL_NAMES, ...SESSION_TOOL_NAMES,
 ])

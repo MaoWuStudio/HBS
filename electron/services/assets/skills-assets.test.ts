@@ -895,6 +895,8 @@ describe('skill presentation store and inventory extension discovery', () => {
     ['image-generation', 'hbs-image-generation'],
     ['video-generation', 'hbs-video-generation'],
     ['model3d-generation', 'hbs-3d-generation'],
+    ['audio-generation', 'hbs-audio-generation'],
+    ['local-model-author', 'hbs-local-model-author'],
   ])('reads the bundled %s guide on demand and honors per-surface disclosure', async (domain, id) => {
     const raw = (await fs.readFile(path.resolve('plugins', domain, 'skills', id, 'SKILL.md'), 'utf8')).replace(/\r\n/gu, '\n')
     const inventory = await includeSkillPresentation(baseInventory())

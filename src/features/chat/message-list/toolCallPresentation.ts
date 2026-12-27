@@ -113,6 +113,12 @@ export function model3dRecoveryPending(call: ToolCallType): boolean {
 }
 
 export function runningGenerationTitle(call: ToolCallType, t: Translator): string {
+  if (call.name === 'generate_audio' || resolveBuiltinToolLogicalName(call.name) === 'generate_audio') {
+    const current = readToolCallDisplayProgress(call.displayJson)
+    if (current?.kind === 'audio_generation' && current.phase === 'receiving') return t('messageList.toolActivity.receivingAudio')
+    if (current?.kind === 'audio_generation' && current.phase === 'saving') return t('messageList.toolActivity.savingAudio')
+    return t('messageList.toolActivity.runningAudioGeneration')
+  }
   const model = call.name === 'generate_3d' || resolveBuiltinToolLogicalName(call.name) === 'generate_3d'
   const preparing = model ? 'messageList.toolActivity.preparingModel3d' : 'messageList.toolActivity.preparingVideo'
   if (call.status === 'pending') return t(preparing)
@@ -135,9 +141,10 @@ export function describeToolProgress(
 ): string | undefined {
   const progress = isRunningToolCall(toolCall) ? readToolCallDisplayProgress(toolCall.displayJson) : undefined
   if (!progress) return undefined
-  if (progress.kind === 'video_generation' || progress.kind === 'model3d_generation') {
+  if (progress.kind === 'audio_generation' || progress.kind === 'video_generation' || progress.kind === 'model3d_generation') {
     const name = resolveBuiltinToolLogicalName(toolCall.name)
-    if (name === 'generate_3d' && progress.kind !== 'model3d_generation'
+    if (name === 'generate_audio' && progress.kind !== 'audio_generation'
+      || name === 'generate_3d' && progress.kind !== 'model3d_generation'
       || name === 'generate_video' && progress.kind !== 'video_generation') return undefined
     return progress.percent !== undefined ? `${progress.percent}%` : undefined
   }
@@ -637,6 +644,13 @@ export function describeToolActivity(toolCall: ToolCallType, t: Translator): Too
       failedLabel: shortUi
         ? `${t('messageList.toolActivity.failedDelivery')} · ${shortUi}`
         : t('messageList.toolActivity.failedDelivery'),
+    }
+  }
+  if (name === 'generate_audio' || resolveBuiltinToolLogicalName(name) === 'generate_audio') {
+    return {
+      kind: 'media', target: displayName, runningLabel: runningGenerationTitle(toolCall, t),
+      completedLabel: t('messageList.toolActivity.completedAudioGeneration'),
+      failedLabel: t('messageList.toolActivity.failedAudioGeneration'),
     }
   }
   if (name === 'generate_3d' || resolveBuiltinToolLogicalName(name) === 'generate_3d') {

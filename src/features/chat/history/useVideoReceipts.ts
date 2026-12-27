@@ -6,7 +6,7 @@ import { readChatArtifactDeliveryResult } from '@shared/chat/chatArtifactDeliver
 
 function expectedKind(call: ToolCall) {
   if (call.status === 'completed' || call.arguments?.delivery === 'file_only') return
-  return call.name === 'generate_video' ? 'video' : call.name === 'generate_3d' ? 'scene' : undefined
+  return call.name === 'generate_audio' ? 'audio' : call.name === 'generate_video' ? 'video' : call.name === 'generate_3d' ? 'scene' : undefined
 }
 
 /** Restore only the local presentation. Never append to or replay the model transcript. */

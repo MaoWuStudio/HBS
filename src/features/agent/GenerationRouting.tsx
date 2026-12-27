@@ -29,7 +29,7 @@ type Props = {
  * depends on the request, so include saved targets beyond today's preview. */
 function sessionParameterPatch(kind: GenerationKind, input: ModalityRoutingBlocksInput,
   choice: GenerationChoice, adopt: boolean, createdChoice?: GenerationChoice, preview?: Target) {
-  if (kind === 'model3d' || choice === 'off') return {}
+  if (kind === 'audio' || kind === 'model3d' || choice === 'off') return {}
   const { modalitySettings, profile, sessionProfile = profile, session } = input
   const key = kind === 'image' ? 'imageGenerationParameters' : 'videoGenerationParameters'
   const stored = readGenerationParameters(kind, session?.metadata?.[key])
@@ -67,15 +67,15 @@ export function GenerationRouting({ kind, input, channels, autoImage }: Props) {
   const current = profile === sessionProfile ? state : generationScope(kind, modalitySettings, sessionProfile, session?.metadata)
   const image = kind === 'image'
   const video = kind === 'video'
-  const title = t(image ? '图像生成' : video ? '视频生成' : '3D 生成')
-  const globalLabel = t(image ? '默认生图模型' : video ? '默认生视频模型' : '默认 3D 模型')
+  const title = t(kind === 'audio' ? '音频生成' : image ? '图像生成' : video ? '视频生成' : '3D 生成')
+  const globalLabel = t(kind === 'audio' ? '默认音频模型' : image ? '默认生图模型' : video ? '默认生视频模型' : '默认 3D 模型')
   const labels = { global: globalLabel, agent: t('Agent 默认'), session: t('当前会话') }
   const refs = { global: globalButton, agent: agentButton, session: sessionButton }
   const choices = { global: state.global, agent: state.agent, session: current.session }
   const inherited = { global: false, agent: state.agentInherited, session: current.sessionSource === 'agent' }
   const blocked = { global: false, agent: state.agentBlocked, session: current.sessionBlocked }
   const parameterTarget = (choice: GenerationChoice): Target | undefined => {
-    if (!modalitySettings || choice === 'off' || kind === 'model3d') return
+    if (!modalitySettings || choice === 'off' || kind === 'audio' || kind === 'model3d') return
     if (typeof choice === 'object' && choice.model) return choice
     if (image && choice === 'auto' && autoImage?.selectedChannelId && autoImage.selectedModelId) {
       return { channelId: autoImage.selectedChannelId, model: autoImage.selectedModelId }
@@ -87,7 +87,7 @@ export function GenerationRouting({ kind, input, channels, autoImage }: Props) {
     }
   }
   const titleHint = image ? t('同一模型按请求处理生图或编辑。新会话保留创建时的选择。') : t('新会话保留创建时的选择，可单独修改。')
-  const target = image ? undefined : video ? input.videoTarget : input.model3dTarget
+  const target = image || kind === 'audio' ? undefined : video ? input.videoTarget : input.model3dTarget
   const candidate = target && channels.find(item => item.channelId === target.channelId && item.ready
     && item.models.some(model => model.id === target.modelId))
   const preview = candidate && target && (typeof state.global === 'string'
@@ -168,7 +168,7 @@ export function GenerationRouting({ kind, input, channels, autoImage }: Props) {
       <div className="aux-actions">
         {override && !blocked[level] && <button type="button" className="aux-icon" disabled={busy} data-hbs-tooltip={resetText(level)}
           aria-label={label + ' · ' + resetText(level)} onClick={() => submit(level, null)}><RotateCcw size={14} /></button>}
-        {target && kind !== 'model3d' && generationParameterFields(kind, target).length > 0 &&
+        {target && kind !== 'audio' && kind !== 'model3d' && generationParameterFields(kind, target).length > 0 &&
           <button type="button" className="aux-icon gen-adjust" disabled={busy} aria-label={adjust} data-hbs-tooltip={adjust}
             aria-haspopup="dialog" aria-expanded={editor?.level === level}
             onClick={() => setEditor({ level, target })}><SlidersHorizontal size={15} /></button>}
@@ -200,7 +200,7 @@ export function GenerationRouting({ kind, input, channels, autoImage }: Props) {
       </div>}
     </fieldset>
     {invalid && <p role="alert" className="aux-error">{t('模型不适用于此渠道')}</p>}
-    {editor && kind !== 'model3d' && <GenerationParametersDialog kind={kind} level={editor.level} input={input}
+    {editor && kind !== 'audio' && kind !== 'model3d' && <GenerationParametersDialog kind={kind} level={editor.level} input={input}
       title={labels[editor.level]} modelName={describe(editor.target).label} target={editor.target}
       stale={blocked[editor.level] || activeTarget?.channelId !== editor.target.channelId || activeTarget.model !== editor.target.model}
       close={() => setEditor(undefined)} />}
@@ -216,7 +216,7 @@ export function GenerationRouting({ kind, input, channels, autoImage }: Props) {
       </div>
     </AnchoredPopup>}
     {open && !open.history && selected && !blocked[open.level] && <ModalityModelPicker channels={channels} video={video}
-      model3d={kind === 'model3d'} generation title={labels[open.level]} anchor={open.anchor} scopeItems={reset}
+      model3d={kind === 'model3d' || kind === 'audio'} generation title={labels[open.level]} anchor={open.anchor} scopeItems={reset}
       execution={typeof selected === 'string' ? selected : 'model'} busy={busy}
       selectedChannelId={typeof selected === 'object' ? selected.channelId : pickerTarget?.selectedChannelId}
       selectedModelId={typeof selected === 'object' ? selected.model : pickerTarget?.selectedModelId}

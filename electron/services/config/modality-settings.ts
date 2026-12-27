@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isSpeechChannel, speechServices } from '@shared/providers/capabilities/speech'
 import { isRealtimeChannel, realtimeModel, supportsRealtimeEndpoint } from '@shared/providers/capabilities/realtimeVoice'
+import { parseGenerationChoice } from '@shared/contracts/generationScopes'
 import { classifyModalityModelCapabilities, inferModalityModelFamily, supportsLiveVideoInput } from '@shared/contracts/modalityRouting'
 import { readGenerationParameters } from '@shared/contracts/generationParameters'
 import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
@@ -38,7 +39,7 @@ import {
   MODALITY_PROVIDER_IDS,
   normalizeImageGenerationExecutionPreference,
   normalizeVideoGenerationExecutionPreference,
-  normalizeModel3dExecution,
+  normalizeAudioExecution, normalizeModel3dExecution,
   HUNYUAN_3D_MODELS,
   normalizeLiveInteractionReasoningMode,
   normalizeLiveVideoSharePolicy,
@@ -149,6 +150,7 @@ export interface PersistedVoiceSettings {
 
 export interface PersistedModalitySettings {
   videoGenerationSettings?: { execution?: unknown; channelId?: string; model?: string; [key: string]: unknown }
+  audioGenerationSettings?: { execution?: unknown; channelId?: string; model?: string; [key: string]: unknown }
   model3dGenerationSettings?: { execution?: unknown; channelId?: string; model?: string; [key: string]: unknown }
   imageGenerationSettings?: PersistedImageGenerationSettings
   voiceSettings?: PersistedVoiceSettings
@@ -532,12 +534,18 @@ export function toVoiceSettingsSnapshotDto(
 
 /** Generation-only read used while assembling a turn. Never inspect credentials or voice settings. */
 export function generationSettingsSnapshot(config: Readonly<PersistedModalitySettings>):
-Pick<ModalitySettingsSnapshotDto, 'imageGeneration' | 'videoGeneration' | 'model3dGeneration'> {
+Pick<ModalitySettingsSnapshotDto, 'imageGeneration' | 'videoGeneration' | 'model3dGeneration' | 'audioGeneration'> {
   const video = config.videoGenerationSettings
+  const audio = config.audioGenerationSettings
   const scene = config.model3dGenerationSettings
   const storedImageExec = config.imageGenerationSettings?.execution
   const imageChannelId = normalizeOptionalModalityChannelId(config.imageGenerationSettings?.channelId)
   return {
+    audioGeneration: {
+      execution: normalizeAudioExecution(audio?.execution ?? audio?.channelId ?? 'auto') ?? 'off',
+      ...(typeof audio?.channelId === 'string' && { channelId: audio.channelId }),
+      ...(typeof audio?.model === 'string' && { model: audio.model }),
+    },
     model3dGeneration: {
       execution: normalizeModel3dExecution(scene?.execution ?? scene?.channelId ?? 'auto') ?? 'off',
       ...(typeof scene?.channelId === 'string' && { channelId: scene.channelId }),
@@ -820,6 +828,19 @@ export function prepareModalitySettingsUpdate(
   stored: Readonly<Record<string, unknown>>,
 ): PersistedModalitySettings {
   const patch: PersistedModalitySettings = {}
+  if (updates.audioGeneration !== undefined) {
+    const input = settingsInput(updates.audioGeneration, 'audio_generation', ['execution', 'channelId', 'model'])
+    const execution = normalizeAudioExecution(input.execution ?? input.channelId)
+    if (!execution) throw new TypeError('audio_generation_execution_invalid')
+    if (execution === 'auto' || execution === 'off') {
+      if (input.channelId != null || input.model !== undefined) throw new TypeError('audio_generation_conflict')
+      patch.audioGenerationSettings = { execution }
+    } else {
+      if (input.channelId !== undefined && input.channelId !== execution) throw new TypeError('audio_generation_conflict')
+      const choice = parseGenerationChoice('audio', { channelId: execution, model: input.model })
+      if (typeof choice !== 'string') patch.audioGenerationSettings = { execution, ...choice }
+    }
+  }
   if (updates.model3dGeneration !== undefined) {
     const input = settingsInput(updates.model3dGeneration, 'model3d_generation', ['execution', 'channelId', 'model'])
     const prior = current.model3dGenerationSettings

@@ -9,7 +9,7 @@ export const SELECT_DELIVERED_FILE_CHANNEL = 'chat:files:open-selected-delivery'
 export const ARTIFACT_DELIVERY_RESULT_TYPE = 'hbs.artifact_delivery' as const
 
 export function isArtifactDeliveringToolName(name: unknown): boolean {
-  return name === DELIVER_ARTIFACT_TOOL_NAME || name === GENERATE_IMAGE_TOOL_NAME || name === 'generate_video' || name === 'generate_3d'
+  return name === DELIVER_ARTIFACT_TOOL_NAME || name === GENERATE_IMAGE_TOOL_NAME || name === 'generate_video' || name === 'generate_audio' || name === 'generate_3d'
 }
 
 export interface ChatDeliveredArtifact {

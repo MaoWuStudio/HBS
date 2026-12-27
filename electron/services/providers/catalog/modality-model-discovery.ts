@@ -62,7 +62,7 @@ export async function discoverModalityCatalog(options: {
           metaResponsesModels.push({ id: item.model, label: item.label })
         }
         const capabilities = item.capabilities.filter((kind): kind is ModalityCapabilityKind =>
-          kind === 'stt' || kind === 'tts' || kind === 'live' || kind === 'image' || kind === 'video' || kind === 'model3d')
+          kind === 'stt' || kind === 'tts' || kind === 'live' || kind === 'image' || kind === 'video' || kind === 'model3d' || kind === 'audio')
         if (capabilities.length) models.push({ id: item.model, label: item.label, capabilities })
       }
     }
@@ -76,7 +76,8 @@ export async function discoverModalityCatalog(options: {
         hasEnabledApiKey: local && !disabled, supportsImageGeneration: has('image'), supportsModel3dGeneration: has('model3d'),
         supportsVideoGeneration: has('video'), acceptsVideoModelId: has('video'), models: local ? models.map(item => {
           const localGeneration = registered && Object.hasOwn(registered, item.id) ? registered[item.id] : undefined
-          return localGeneration ? { ...item, localGeneration } : item
+          return localGeneration ? { ...item, localGeneration,
+            ...(settings.localRuntime?.managedPackage && { managedPackage: settings.localRuntime.managedPackage }) } : item
         }) : [],
         supportsSpeechToText: false, supportsStreamingStt: false, supportsTextToSpeech: false, supportsLiveVoice: false,
       }

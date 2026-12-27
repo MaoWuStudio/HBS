@@ -1,0 +1,14 @@
+{
+  "revision": "027c893eec01df7330f5d4b733bc9485ee02e8b2",
+  "tensor": {
+    "file": "animatediff_lightning_8step_diffusers.safetensors",
+    "shapes": "4b04973e2921fad74af0f5ae3266d30480be673b941853133892e8fd19b442d8"
+  },
+  "weights": [
+    {
+      "file": "animatediff_lightning_8step_diffusers.safetensors",
+      "size": 907702248,
+      "sha256": "849e93641e2ae7dde37fb312747a5e8671920bddf5a8d27757ac7b1699571a96"
+    }
+  ]
+}

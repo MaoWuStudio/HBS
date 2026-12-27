@@ -39,6 +39,7 @@ export function resolveSessionToolSurfacePolicy(
   return {
     ...(disabledMediaRoutes.length ? { disabledMediaRoutes } : {}),
     generativeUiPolicy: resolveGenerativeUiPolicy(metadata.generativeUiPolicy ?? profile?.generativeUiPolicy),
+    generateAudio: generation.audioGenerationSettings?.execution !== 'off',
     generateModel3d: generation.model3dGenerationSettings?.execution !== 'off',
     generateVideo: generation.videoGenerationSettings?.execution !== 'off',
     generateImage: generation.imageGenerationSettings?.execution !== 'off',

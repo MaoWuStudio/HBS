@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { packageById, type PackageDescriptor } from '@shared/contracts/localModelCatalog'
 import { useRef, useState } from 'react'
 import { Lock, RotateCcw, X } from 'lucide-react'
 import {
@@ -25,17 +26,18 @@ type Props = {
   close: () => void
 }
 
-function optionsFor(key: string, { kind, target }: Props, t: PrototypeText): [string, string][] {
+function optionsFor(key: string, { kind, target }: Props, t: PrototypeText, visual: PackageDescriptor['visual']): [string, string][] {
   const google = googleVideoProtocol(target.channelId, target.model)
   const local = target.channelId.startsWith('local-')
   const items = (values: readonly string[]): [string, string][] =>
     values.map(value => [value, value.replace(/(\d)x(\d)/u, '$1 × $2')])
   switch (key) {
-    case 'size': return items(local ? ['1024x1024', '896x1152', '1152x896'] : ['1024x1024', '1024x1536', '1536x1024'])
+    case 'size': return visual?.sizes ? items(visual.sizes) : items(local ? ['1024x1024', '896x1152', '1152x896'] : ['1024x1024', '1024x1536', '1536x1024'])
     case 'quality': return [['low', t('低')], ['medium', t('中')], ['high', t('高')], ['xhigh', t('极高')], ['max', t('最大')]]
     case 'background': return [['transparent', t('透明')], ['opaque', t('不透明')]]
     case 'outputFormat': return [['png', 'PNG'], ['jpeg', 'JPEG'], ['webp', 'WebP']]
     case 'aspectRatio': {
+      if (visual?.ratios) return items(visual.ratios)
       if (kind === 'image') return items(GEMINI_IMAGE_ASPECT_RATIO_VALUES)
       if (google) return items(['16:9', '9:16'])
       const options = items(['16:9', '9:16', '1:1', '4:3', '3:4', '21:9'])
@@ -44,7 +46,7 @@ function optionsFor(key: string, { kind, target }: Props, t: PrototypeText): [st
     }
     case 'imageSize': return items(supportedGeminiImageSizes(target.model))
     case 'generateAudio': return [['true', t('开启')], ['false', t('关闭')]]
-    case 'resolution': return target.channelId === 'meta_muse' ? items(['720p']) : target.channelId === 'openai'
+    case 'resolution': return visual?.resolution ? items([visual.resolution]) : target.channelId === 'meta_muse' ? items(['720p']) : target.channelId === 'openai'
       ? items(['1280x720', '720x1280'])
       : items(google === 'veo' ? ['720p', '1080p', '4k'] : ['360p', '480p', '720p', '1080p', '4k'])
     default: return []
@@ -56,9 +58,12 @@ export function GenerationParametersDialog(props: Props) {
   const t = useAuxiliaryText()
   const { profile, sessionProfile = profile, session, modalitySettings } = input
   const owner = level === 'session' ? sessionProfile : profile
-  const local = input.discoveredCatalog?.channels.find(channel => channel.channelId === target.channelId && channel.generationOnly)
-    ?.models.find(row => row.id === target.model)?.localGeneration
+  const registered = input.discoveredCatalog?.channels.find(channel => channel.channelId === target.channelId && channel.generationOnly)
+    ?.models.find(row => row.id === target.model)
+  const local = registered?.localGeneration
+  const visual = packageById(registered?.managedPackage)?.visual
   const fields = generationParameterFields(kind, target)
+    .filter(key => !visual || key !== 'quality' && key !== 'background' && !(key === 'generateAudio' && visual.audio === false))
     .filter(key => key !== 'seed' || kind === 'video' || local)
   const key = kind === 'image' ? 'imageGenerationParameters' : 'videoGenerationParameters'
   const state = generationParameterState(kind, target, modalitySettings, owner, session?.metadata, level)
@@ -74,7 +79,9 @@ export function GenerationParametersDialog(props: Props) {
   const stale = props.stale || opened !== revision
   const busy = saving || input.busy
   const dirty = fields.some(field => state.own[field] !== draft[field])
-  const issue = generationParameterIssue(kind, target, draft)
+  const frames = typeof draft.durationSec === 'number' && visual?.fps ? draft.durationSec * visual.fps : undefined
+  const issue = frames !== undefined && (!Number.isInteger(frames) || frames < 2 || visual?.maxFrames && frames > visual.maxFrames)
+    ? 'durationSec' : generationParameterIssue(kind, target, draft)
   const dialog = useRef<HTMLDialogElement>(null)
   const first = useRef<HTMLSelectElement>(null)
   useNativeDialog(dialog, { onDismiss: close, canDismiss: () => !busy, initialFocus: first })
@@ -122,7 +129,7 @@ export function GenerationParametersDialog(props: Props) {
       setDraft(result); setFailed(false)
     }
     const attrs = { 'aria-label': label, 'aria-description': source, 'aria-invalid': issue === field, disabled: !!locked || busy || stale }
-    const options = optionsFor(field, props, t).filter(([item]) =>
+    const options = optionsFor(field, props, t, visual).filter(([item]) =>
       !generationParameterIssue(kind, target, { [field]: field === 'generateAudio' ? item === 'true' : item }))
     if (selected && !options.some(([item]) => item === selected)) options.push([selected, selected])
     const reset = label + ' · ' + resetLabel

@@ -9,7 +9,8 @@ import { inferPreviewMimeTypeFromPath } from '@shared/workspace/mediaPreview'
 import { isExtensionRecord } from '../../extensions/extension-validation'
 import { createGoogleVertexFetch } from '../../providers/auth/google-vertex-auth'
 import { resolveGoogleGenerateContentEndpoint } from '../../providers/google-generate-content/endpoint'
-import { ensureGenerationService } from '../../providers/local/generation-service'
+import { reservationError } from '../../providers/local/model-scheduler'
+import { ensureGenerationService, requestManagedGeneration } from '../../providers/local/generation-service'
 import { restrictLoopbackFetch } from '../../providers/protocol/host-fetch'
 import { isLocalModalityEndpoint } from '../modality-provider-credentials'
 import { VideoGenerationError } from './video-lifecycle'
@@ -168,6 +169,29 @@ export async function requestCompatibleMedia(input: VideoRequest, kind: 'video' 
   const local = isLocalModalityEndpoint(config.providers[channelId]?.baseUrl)
   const scene = kind === 'model3d'
   if (scene && !local) throw new Error('本地 3D 模型需要本机端点。')
+  const runtime = config.providers[channelId]?.localRuntime
+  if (local && runtime?.managedPackage) {
+    const endpoint = config.providers[channelId]?.baseUrl
+    if (lifecycle?.resume || typeof endpoint !== 'string') throw new Error('local_endpoint_changed')
+    signal.throwIfAborted()
+    await lifecycle?.authorizeSubmission?.(endpoint, 'loopback')
+    signal.throwIfAborted()
+    lifecycle?.submitting(runtime.managedPackage)
+    lifecycle?.progress('generating')
+    const bytes = await requestManagedGeneration(channelId, endpoint, runtime, { ...params, files }, signal).catch(error => {
+      lifecycle?.settled(signal.aborted ? 'cancelled' : 'failed')
+      signal.throwIfAborted()
+      const issue = reservationError(error)
+      if (issue) throw new VideoGenerationError(issue.code, issue.message)
+      if (error instanceof Error && error.message === 'local_generation_busy') {
+        throw new VideoGenerationError('local_generation_busy', '本地模型正在执行其他任务。')
+      }
+      throw new VideoGenerationError(kind + '_worker_failed', '本地推理进程未返回成品，请检查模型文件、运行环境和显存。')
+    })
+    lifecycle?.progress('receiving')
+    return { response: new Response(bytes, { headers: { 'Content-Type': scene ? 'model/gltf-binary' : 'video/mp4' } }),
+      ...(!scene && typeof params.durationSec === 'number' && { durationSec: params.durationSec }) }
+  }
   const meta = channelId === 'meta_muse' && !scene
   const key = bindVideoCredential(input, scene ? 'local-model3d' : meta ? 'meta-videos' : 'openai-videos', url => {
     const endpoint = classifyModalityEndpoint(channelId, url)

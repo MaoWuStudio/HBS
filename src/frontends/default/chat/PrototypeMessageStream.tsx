@@ -743,13 +743,13 @@ const ReplyGroup = memo(function ReplyGroup({ members, sessionId, workspace, bou
   const projectPlacement = useMemo(createArtifactPlacementProjector, [])
   const placement = useMemo(() => projectPlacement(inline, deliveries), [projectPlacement, inline, deliveries])
   const generatedMedia = useMemo(() => deliveries.flatMap(delivery =>
-    delivery.generatedVideo || delivery.generatedScene ? delivery.artifacts : []), [deliveries])
+    delivery.generatedAudio || delivery.generatedVideo || delivery.generatedScene ? delivery.artifacts : []), [deliveries])
   const interruptedScenes = useMemo(() => toolMembers.flatMap(member => (member.toolCalls ?? []).flatMap(call =>
     model3dRecoveryPending(call) && call.arguments?.delivery !== 'file_only' ? [{ messageId: member.id, call }] : [])), [toolMembers])
   const { placedArtifactsByEntry, compactDeliveriesByEntry, unplacedArtifacts } = useMemo(() => {
     const { byEntryKey, unplaced } = placement
     const retainNonImageDelivery = (delivery: TurnArtifactDelivery): TurnArtifactDelivery | null => {
-      if (delivery.generatedVideo || delivery.generatedScene) return null
+      if (delivery.generatedAudio || delivery.generatedVideo || delivery.generatedScene) return null
       if (
         imageGenCallIds.has(delivery.toolCallId)
         && delivery.artifacts.length === 1

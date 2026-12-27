@@ -155,6 +155,7 @@ describe('media generation tools', () => {
   it.each([
     ['generate_image', 'hbs-image-generation'],
     ['generate_video', 'hbs-video-generation'],
+    ['generate_audio', 'hbs-audio-generation'],
     ['generate_3d', 'hbs-3d-generation'],
   ])('links %s to its on-demand guide in the tool definition', (name, guide) => {
     expect(getCanonicalToolRegistryEntry(name)?.description).toContain(guide)

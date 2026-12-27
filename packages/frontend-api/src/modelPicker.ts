@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 /** A purpose can narrow the Host's choices. It never grants inference or access to a channel. */
-export type HbsModelCapability = 'chat' | 'vision' | 'image' | 'image-edit' | 'video' | 'model3d' | 'tts' | 'stt' | 'stt-stream' | 'live' | 'tools' | 'structured' | 'reasoning' | 'stream'
+export type HbsModelCapability = 'chat' | 'vision' | 'image' | 'image-edit' | 'video' | 'audio' | 'model3d' | 'tts' | 'stt' | 'stt-stream' | 'live' | 'tools' | 'structured' | 'reasoning' | 'stream'
 export interface HbsModelPurpose {
   readonly id: string
   readonly label: string

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, Download, Monitor, Play, RefreshCw, Server, Settings2, Square, X } from 'lucide-react'
+import { ChevronDown, Database, Download, Monitor, Play, RefreshCw, Server, Settings2, Square, X } from 'lucide-react'
+import { isEnginePackage, publishEngineDescriptors } from '@shared/contracts/localModelCatalog'
 import type { LocalDownload, LocalRuntimeModel, LocalRuntimeRequest, LocalRuntimeSnapshot } from '@shared/contracts/localRuntime'
 import type { RendererApiProviderConfig } from '@shared/contracts/providerConfig'
 import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
@@ -12,7 +13,8 @@ import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { useI18n } from '@/i18n/I18nProvider'
 import type { ChannelManagerTab } from '@/frontends/default/templates/ChannelManagerTemplate'
 import type { useAgentChannelCatalog } from './prototypeAgentModels'
-import { DownloadDialog, LocalModelDialog, LocalServiceDialog, localEndpoint, runtimeError, type LocalServiceDraft } from './LocalRuntimeDialogs'
+import { AcquireModelDialog, DownloadDialog, LocalModelDialog, LocalServiceDialog, localEndpoint, runtimeError, type LocalServiceDraft } from './LocalRuntimeDialogs'
+import { LocalModelLibrary } from './LocalModelLibrary'
 import { LocalGenerationService } from './LocalGenerationService'
 import '@/frontends/default/templates/ChannelManagerTemplate.css'
 import './LocalRuntimePanel.css'
@@ -29,9 +31,24 @@ export function LocalRuntimePanel({ catalog, openProvider }: PanelProps) {
   const text = usePrototypeText()
   const { t } = useI18n()
   const [editor, setEditor] = useState<{ id?: string; draft: LocalServiceDraft; detected?: number; external: boolean }>()
+  const [library, setLibrary] = useState(false)
+  const [acquiring, setAcquiring] = useState(false)
   const [detecting, setDetecting] = useState(false)
   const [error, setError] = useState('')
   const services = Object.entries(catalog.providers).filter(([, config]) => config.authType !== 'oauth' && isLoopbackProviderEndpoint(config.baseUrl))
+  const [, setEngineCatalog] = useState<LocalRuntimeSnapshot>()
+  const plugins = services.map(([, c]) => c.localRuntime?.managedPackage).filter(isEnginePackage).join(',')
+  useEffect(() => {
+    if (!plugins) return
+    let disposed = false
+    void window.workbench.localRuntime({ action: 'discover' }).then(snapshot => {
+      if (!disposed && snapshot.discovery) {
+        publishEngineDescriptors(snapshot.discovery.items.flatMap(row => row.descriptor ?? []))
+        setEngineCatalog(snapshot)
+      }
+    }).catch(reason => { if (!disposed) setError(runtimeError(reason, text)) })
+    return () => { disposed = true }
+  }, [plugins, text])
   const detect = async () => {
     setDetecting(true)
     setError('')
@@ -45,6 +62,11 @@ export function LocalRuntimePanel({ catalog, openProvider }: PanelProps) {
   }
   const save = async (draft: LocalServiceDraft, skipCheck: boolean) => {
     const { baseUrl, localRuntime } = draft
+    if (!editor?.id && localRuntime.managedPackage && services.some(([, item]) =>
+      item.localRuntime && item.localRuntime.managedPackage === localRuntime.managedPackage && item.localRuntime.packageSource === localRuntime.packageSource
+      && Object.keys(item.localRuntime.generationModels ?? {})[0] === Object.keys(localRuntime.generationModels ?? {})[0])) {
+      throw new Error(text('模型已在名单中'))
+    }
     const existing = Object.entries(catalog.providers).find(([id, config]) =>
       id !== editor?.id && config.authType !== 'oauth' && localEndpoint(config.baseUrl) === baseUrl)
     if (existing) {
@@ -55,7 +77,7 @@ export function LocalRuntimePanel({ catalog, openProvider }: PanelProps) {
     }
     const addr = new URL(baseUrl)
     const local = isLoopbackProviderEndpoint(baseUrl)
-    const provider = editor?.id ?? catalog.customProviderId(local ? 'local-' + (addr.port || 'default') : addr.host)
+    const provider = editor?.id ?? catalog.customProviderId(local ? 'local-' + (localRuntime.managedPackage || addr.port || 'default') : addr.host)
     if (!editor?.id && !skipCheck) {
       if (localRuntime.engine === 'compatible') {
         const result = await window.workbench.readProviderModelCatalog({ provider, draft: { baseUrl }, force: true })
@@ -70,7 +92,12 @@ export function LocalRuntimePanel({ catalog, openProvider }: PanelProps) {
       ...(!editor?.id && { authType: 'api_key' }), ...(local && { localRuntime }),
     })
     catalog.saveProvider(provider, saved)
+    setAcquiring(false)
     setEditor(undefined); setError('')
+    if (draft.install) {
+      try { await window.workbench.localRuntime({ provider, baseUrl, action: draft.install }) }
+      catch (failure) { setError(runtimeError(failure, text)) }
+    }
     if (!editor?.id && localRuntime.engine === 'compatible') openProvider(provider, skipCheck ? 'credentials' : 'catalog')
     await refreshAvailableModels(false)
   }
@@ -78,12 +105,19 @@ export function LocalRuntimePanel({ catalog, openProvider }: PanelProps) {
   return <div className="hbs-local">
     <div className="hbs-local__title">
       <strong>{text('本地模型')}</strong>
-      <button type="button" className="hbs-channel__link" disabled={!catalog.loaded || detecting}
-        onClick={() => setEditor({ external: false, draft: { displayName: text('本地模型'),
-          baseUrl: 'http://localhost:11434/v1', localRuntime: { engine: 'compatible', startup: 'connect' } } })}>
-        {text('＋ 添加本地服务')}
-      </button>
+      <div className="hbs-local__actions">
+        <button type="button" className="hbs-channel__link" aria-expanded={library} disabled={!catalog.loaded}
+          onClick={() => setLibrary(!library)}><Database size={14} />{text('模型资源库')}</button>
+        <button type="button" className="hbs-channel__link" disabled={!catalog.loaded || detecting}
+          onClick={() => setAcquiring(true)}><Download size={14} />{text('获取模型')}</button>
+        <button type="button" className="hbs-channel__link" disabled={!catalog.loaded || detecting}
+          onClick={() => setEditor({ external: false, draft: { displayName: text('本地模型'),
+            baseUrl: 'http://localhost:11434/v1', localRuntime: { engine: 'compatible', startup: 'connect' } } })}>
+          {text('＋ 添加本地服务')}
+        </button>
+      </div>
     </div>
+    {library && <LocalModelLibrary />}
     {!services.length && catalog.loaded && <div className="hbs-local__empty">
       <button type="button" className="hbs-channel__button hbs-channel__button--primary" disabled={detecting} onClick={() => void detect()}>
         {text(detecting ? '正在连接…' : '检测 Ollama')}
@@ -91,7 +125,7 @@ export function LocalRuntimePanel({ catalog, openProvider }: PanelProps) {
     </div>}
     {error && <div className="hbs-local-error" role="alert">{error}</div>}
     {services.map(([id, config]) => config.localRuntime?.engine === 'generation'
-      ? <LocalGenerationService key={JSON.stringify([id, config.baseUrl, config.localRuntime.startup, config.modelPolicy?.disabled])}
+      ? <LocalGenerationService key={JSON.stringify([id, config.baseUrl, config.localRuntime.startup, config.localRuntime.managedPackage, config.localRuntime.idleMinutes, config.modelPolicy?.disabled])}
         catalog={catalog} id={id} config={config} openCredentials={() => openProvider(id, 'credentials')} configure={external => setEditor({
           id, external, draft: { baseUrl: config.baseUrl!, displayName: catalog.providerLabel(id), localRuntime: config.localRuntime! },
         })} />
@@ -99,6 +133,7 @@ export function LocalRuntimePanel({ catalog, openProvider }: PanelProps) {
       catalog={catalog} id={id} config={config} openProvider={openProvider} configure={external => setEditor({
         id, external, draft: { baseUrl: config.baseUrl!, displayName: catalog.providerLabel(id), localRuntime: config.localRuntime ?? { engine: 'compatible', startup: 'connect' } },
       })} />)}
+    {acquiring && <AcquireModelDialog close={() => setAcquiring(false)} save={draft => save(draft, false)} />}
     {editor && <LocalServiceDialog initial={editor.draft} editing={!!editor.id} external={editor.external} draftProvider={catalog.customProviderId('local-generation-draft')}
       {...(editor.detected !== undefined && { detected: editor.detected })} close={() => setEditor(undefined)} save={save} />}
   </div>

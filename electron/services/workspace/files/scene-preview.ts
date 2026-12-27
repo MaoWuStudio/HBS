@@ -29,6 +29,7 @@ export async function readWorkspaceScene(context: ToolExecutionContext, relative
   const resources: ScenePacket['resources'] = []
   if (format === 'glb' || format === 'gltf') {
     for (const uri of sceneResourceUris(bytes, format === 'glb')) {
+      if (context.workspaceId?.startsWith('session-directory:')) throw new Error('scene_external_resource')
       const child = await load(path.join(path.dirname(relativePath), decodeURIComponent(uri)))
       resources.push({ uri, bytes: child.bytes })
     }

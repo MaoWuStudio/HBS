@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { LocalRuntimeSettings, LocalRuntimeSnapshot } from '@shared/contracts/localRuntime'
 import { loadConfig } from '../../config/config-store'
 import { materializeHbsTargetShellEnvironment } from '../../sandbox/shell-environment-policy'
+import { disposeManagedModels, managedModel, managedModelBusy } from './managed-models'
 import { generationProgram, localEndpoint } from './runtime-options'
 
 // A transport probe needs neither an inference request nor a /models implementation.
@@ -155,7 +156,7 @@ function runtime(provider: string, endpoint: string) {
   return next
 }
 
-export function generationBusy(provider: string) { return runtimes.get(provider)?.busy === true }
+export function generationBusy(provider: string) { return managedModelBusy(provider) || runtimes.get(provider)?.busy === true }
 
 export async function controlGenerationService(provider: string, baseUrl: string, action: 'start' | 'stop' | 'refresh' | 'read') {
   const endpoint = localEndpoint(baseUrl)
@@ -176,7 +177,25 @@ export async function ensureGenerationService(provider: string, signal: AbortSig
   binding(provider, endpoint)
 }
 
+export async function requestManagedGeneration(provider: string, expectedBaseUrl: unknown, expected: LocalRuntimeSettings,
+  input: object, signal: AbortSignal) {
+  const settings = binding(provider, localEndpoint(expectedBaseUrl))
+  const packageId = expected.managedPackage
+  if (!packageId || settings.managedPackage !== packageId || settings.packageSource !== expected.packageSource
+    || settings.startup !== 'on-demand' || settings.generationProtocol !== expected.generationProtocol) throw new Error('local_endpoint_changed')
+  const runtime = managedModel(packageId, settings)
+  if (!('model' in input) || input.model !== runtime.recipe.model || !settings.generationModels?.[runtime.recipe.model]?.enabled) {
+    throw new Error('local_endpoint_changed')
+  }
+  return runtime.request(provider, settings, input, signal, () => {
+    const current = binding(provider, localEndpoint(expectedBaseUrl))
+    if (current.managedPackage !== packageId || current.packageSource !== settings.packageSource
+      || !current.generationModels?.[runtime.recipe.model]?.enabled) throw new Error('local_endpoint_changed')
+  })
+}
+
 export function disposeGenerationServices() {
+  disposeManagedModels()
   for (const service of runtimes.values()) service.dispose()
   runtimes.clear()
 }

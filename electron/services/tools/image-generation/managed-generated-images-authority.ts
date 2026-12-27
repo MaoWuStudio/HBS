@@ -78,7 +78,7 @@ export interface ManagedGeneratedImageWriteLease {
 }
 
 export function issueManagedGeneratedImageWriteLease(input: {
-  readonly mediaDirectory?: 'generated-images' | 'generated-videos' | 'generated-3d'
+  readonly mediaDirectory?: 'generated-images' | 'generated-videos' | 'generated-3d' | 'generated-audio'
   readonly relativeOutputPath: string
   readonly sessionId?: string | undefined
   readonly config?: AppConfig | null | undefined
@@ -147,7 +147,7 @@ function isGeneratedMediaRelativeRequest(rawPath: string, directory: string): bo
  * and `read-only` sessions without opening access to arbitrary external directories.
  */
 export function tryIssueManagedGeneratedImageReadLease(input: {
-  readonly mediaDirectory?: 'generated-images' | 'generated-videos' | 'generated-3d'
+  readonly mediaDirectory?: 'generated-images' | 'generated-videos' | 'generated-3d' | 'generated-audio'
   readonly requestedPath: string
   readonly sessionId?: string | undefined
   readonly config?: AppConfig | null | undefined

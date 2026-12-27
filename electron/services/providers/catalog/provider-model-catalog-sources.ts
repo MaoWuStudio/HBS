@@ -16,6 +16,7 @@ import { createXaiOAuthFetch } from '../auth/xai-oauth-fetch'
 import { catalogScope } from './model-admission'
 import type { ProviderModelCatalogSource } from './provider-model-catalog'
 import { providerAdapterCatalogIdentity } from '../adapters/provider-adapter-registry'
+import { generationCapabilities } from '../local/generation-models'
 import { localEndpoint, matchesGenerationService } from '../local/runtime-options'
 
 interface ModelAuthResolver {
@@ -68,7 +69,13 @@ export function buildProviderModelSources(
   const adapterIdentity = config.protocolAdapterId ? providerAdapterCatalogIdentity(config.protocolAdapterId) : undefined
   if (config.protocolAdapterId && !adapterIdentity) return unavailableSource('provider_adapter_unavailable')
   const routeForBaseUrl = (resolvedBaseUrl: string | undefined) => {
-    if (generation) return { baseUrl: localEndpoint(config.baseUrl), includeModalities: true }
+    if (generation) {
+      const runtime = config.localRuntime
+      const managedInventory = runtime?.managedPackage ? Object.entries(runtime.generationModels ?? {}).map(([id, options]) => ({
+        id, displayName: options.name ?? id, provider, supportsThinking: false, capabilities: generationCapabilities(options),
+      })) : undefined
+      return { baseUrl: localEndpoint(config.baseUrl), includeModalities: true, ...(managedInventory && { managedInventory }) }
+    }
     const contextWindowOverrides = resolveEndpointScopedContextWindowOverrides(config, resolvedBaseUrl)
     if (config.localRuntime?.engine === 'ollama' && !config.protocolAdapterId && config.authType !== 'oauth'
       && isLoopbackProviderEndpoint(resolvedBaseUrl) && resolvedBaseUrl === config.baseUrl) {

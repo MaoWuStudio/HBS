@@ -2695,6 +2695,7 @@ async function executeAuthorizedWorkspaceCapability(
         const lease = tryIssueManagedGeneratedImageReadLease({ requestedPath: args.path, sessionId: context.sessionId })
           ?? tryIssueManagedGeneratedImageReadLease({ requestedPath: args.path, sessionId: context.sessionId, mediaDirectory: 'generated-videos' })
           ?? tryIssueManagedGeneratedImageReadLease({ requestedPath: args.path, sessionId: context.sessionId, mediaDirectory: 'generated-3d' })
+          ?? tryIssueManagedGeneratedImageReadLease({ requestedPath: args.path, sessionId: context.sessionId, mediaDirectory: 'generated-audio' })
         if (!lease) throw error
         try {
           const data = deliverArtifact({ args, context: lease.context, authority, signal: options.signal })

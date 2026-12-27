@@ -942,6 +942,7 @@ function PrototypeToolStepPreview({
     || logical === 'deliver_artifact'
     || logical === 'generate_image'
     || logical === 'generate_video'
+    || logical === 'generate_audio'
     || logical === 'generate_3d'
   ) {
     const delivered = readChatArtifactDeliveryResult(parseToolResultRecord(call))?.artifact

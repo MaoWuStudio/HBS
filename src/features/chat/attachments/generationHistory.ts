@@ -17,7 +17,7 @@ export interface GenerationEntry extends GenerationFile {
 function readEntry(call: ToolCall, messageId: string): GenerationEntry | undefined {
   if (call.status !== 'completed') return
   const name = resolveBuiltinToolLogicalName(call.name)
-  const kind = name === 'generate_image' ? 'image' : name === 'generate_video' ? 'video' : name === 'generate_3d' ? 'model3d' : undefined
+  const kind = name === 'generate_image' ? 'image' : name === 'generate_video' ? 'video' : name === 'generate_audio' ? 'audio' : name === 'generate_3d' ? 'model3d' : undefined
   if (!kind) return
   const artifact = readChatArtifactDeliveryResult(parseToolResultRecord(call))?.artifact
   const file = artifact ?? readCompletedToolData(call)?.data

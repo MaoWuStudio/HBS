@@ -751,11 +751,23 @@ async function dispatchAdmittedChatToSession(
     && !capabilityEntries.some(entry => entry.name === 'todo_write')) {
     capabilityEntries.push(createBuiltinCapability('todo_write'))
   }
+  const routeProvider = executionRoute.kind === 'direct_model' ? executionRoute.providerId : params.apiProvider ?? apiProviderConfig?.provider
+  const routeModel = executionRoute.kind === 'direct_model'
+    ? executionRoute.modelId ?? params.model ?? apiProviderConfig?.model
+    : params.model ?? apiProviderConfig?.model
+  const callerToolNames = effectiveAllowedToolsSource === 'explicit-caller' || params.agentTaskWork
+    ? new Set((params.allowedTools ?? []).map(name => resolveBuiltinToolLogicalName(secretary ? secretaryModelToolName(name) : name))) : undefined
+  const sessionAllows = (name: string) => (!isolated || runtimeAssembly?.permittedTools.includes(name) === true) && isSessionToolSelected(name, runtimeAssembly?.toolPreferences, { provider: routeProvider, model: routeModel })
+    && (!callerToolNames || callerToolNames.has(resolveBuiltinToolLogicalName(name)))
+  const canManageLibrary = toolsSourceEnabled && hasRawHarnessCoreToolModel && executionRoute.kind === 'direct_model'
+    && !orchestratorReadOnlyPlanning && !params.agentTaskWork && sessionAllows('manage_model_library')
+    && policyAllows('manage_model_library') && sceneAllowsBuiltin(runtimeAssembly?.builtinTools, 'manage_model_library')
   const {
     backgroundTaskAvailable, webSearchAvailable, imageGenerationAvailable,
     providerVisionCapability, providerImageMediaTypes, providerImageTokenUpperBound, planningInputTokenEstimator,
     capabilityEntries: supportedCapabilities,
   } = resolveChatTurnCapabilities({
+    canManageLibrary,
     sessionId: params.sessionId, sessionMetadata,
     model: params.model,
     direct: executionRoute.kind === 'direct_model',
@@ -1203,14 +1215,7 @@ async function dispatchAdmittedChatToSession(
   effectiveAllowedTools = effectiveAllowedTools.filter(selectedTool)
   capabilityEntries = capabilityEntries.filter(entry => selectedTool(entry.name))
   compiledRuntimeToolSurface = filterCompiledTools(compiledRuntimeToolSurface, selectedTool, { capabilityEntries })
-  const routeProvider = executionRoute.kind === 'direct_model' ? executionRoute.providerId : params.apiProvider ?? apiProviderConfig?.provider
-  const routeModel = executionRoute.kind === 'direct_model'
-    ? executionRoute.modelId ?? params.model ?? apiProviderConfig?.model
-    : params.model ?? apiProviderConfig?.model
-  const callerToolNames = effectiveAllowedToolsSource === 'explicit-caller' || params.agentTaskWork
-    ? new Set((params.allowedTools ?? []).map(name => resolveBuiltinToolLogicalName(secretary ? secretaryModelToolName(name) : name))) : undefined
-  const selectedSessionTool = (name: string) => sceneToolAllowed(name) && (!isolated || runtimeAssembly?.permittedTools.includes(name) === true) && isSessionToolSelected(name, runtimeAssembly?.toolPreferences, { provider: routeProvider, model: routeModel })
-    && (!callerToolNames || callerToolNames.has(resolveBuiltinToolLogicalName(name)))
+  const selectedSessionTool = (name: string) => sceneToolAllowed(name) && sessionAllows(name)
   const spawnEnabled = toolsSourceEnabled && !orchestratorReadOnlyPlanning && selectedSessionTool('spawn_agent')
   const workflowStartEnabled = toolsSourceEnabled && !orchestratorReadOnlyPlanning && selectedSessionTool('start_workflow')
   const hasCoreToolCatalog = !cliBackend && hasRawHarnessCoreToolModel && executionRoute.kind === 'direct_model'

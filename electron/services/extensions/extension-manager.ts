@@ -32,6 +32,7 @@ import { interpolateMarkdown, readAgentMarkdownBody, resolveSlashCommandTemplate
 import { findPromptHookSourceFiles, hookCommandDigest } from './extension-hook-contributions'
 import { collectPackagePromptModules, pluginPromptModuleId, validatePackagePromptModules, type PluginPromptInventory, type SelectPluginPrompt } from './extension-prompt-modules'
 import type { WorkspaceSlotSelection } from '@shared/workspace/workspaceCollections'
+import { readEngine } from '../providers/local/engine-manifest'
 import { isManagedAuthoringPluginSourcePath } from './plugin-authoring-directory'
 import { deriveFallbackPluginNameFromSource } from './plugin-package-source'
 import { hasUnrecoveredPackageUpdate, recoverExtensionPackageUpdate, recoverExtensionPackageUpdates, switchExtensionPackage, type PackageRecoveryIssue } from './extension-package-update'
@@ -339,6 +340,11 @@ export class ExtensionManager {
   }
 
   private readonly installationListeners = new Set<() => void>()
+  private notifyInstallationsChanged() {
+    for (const listener of this.installationListeners) {
+      try { listener() } catch (error) { console.error('[Extensions] Installation observer failed:', error) }
+    }
+  }
   onInstallationsChanged(listener: () => void): () => void { this.installationListeners.add(listener); return () => this.installationListeners.delete(listener) }
   private readonly backgroundListeners = new Set<() => void>()
   onBackgroundChanged(listener: () => void) { this.backgroundListeners.add(listener); return () => this.backgroundListeners.delete(listener) }
@@ -577,6 +583,21 @@ export class ExtensionManager {
         return []
       }
     })
+  }
+
+  readInferenceEngines() {
+    return this.readWorkbenchInstallations().flatMap(item => !item.installed || !item.enabled ? []
+      : (item.manifest.contributes.inferenceEngines ?? []).flatMap(ref => {
+        try {
+          const engine = readEngine(item.manifest.id, item.manifest.version, ref, file => readExtensionTextSync(this.packageRoot(item.id), file))
+          const current = () => this.readWorkbenchInstallations().some(next => next.installed && next.enabled
+            && next.id === item.id && next.contentDigest === item.contentDigest && next.generation === item.generation)
+          return [{ ...engine, current }]
+        } catch (error) {
+          console.warn('[Extensions] Unavailable inference engine', item.id, ref.id, error)
+          return []
+        }
+      }))
   }
 
   private blockedByMarketplace(record: StoredInstallation, installed = true): boolean {
@@ -986,7 +1007,7 @@ export class ExtensionManager {
     const identity = (value: InstallationRegistry) => JSON.stringify(value.installations.filter((entry) => entry.installed && parseExtensionManifest(entry.manifest).contributes.tools?.length).map((entry) => ({ id: entry.id, enabled: entry.enabled, manifest: entry.manifest, generation: entry.generation, contentDigest: entry.contentDigest })))
     const changed = identity(previousRegistry) !== identity(registry)
     await this.registry.write(registry, options?.assertCurrent)
-    for (const listener of this.installationListeners) { try { listener() } catch (error) { console.error('[Extensions] Installation observer failed:', error) } }
+    this.notifyInstallationsChanged()
     for (const record of options?.hookTrustOnly ? [] : registry.installations) {
       const previous = previousRegistry.installations.find(item => item.id === record.id)
       if (JSON.stringify(previous) !== JSON.stringify(record)) {
@@ -2315,6 +2336,9 @@ export class ExtensionManager {
             }
           }
         }
+        for (const engine of manifest.contributes.inferenceEngines ?? []) {
+          readEngine(manifest.id, manifest.version, engine, file => readExtensionTextSync(candidate, file))
+        }
         for (const provider of manifest.contributes.modalityProviders ?? []) {
           if (!mcp?.declarations[provider.mcpServer]) diagnostics.push({ component: 'modalityProviders:' + provider.id, severity: 'error', code: 'not_found', message: 'The referenced package MCP component is unavailable.' })
         }
@@ -2497,6 +2521,7 @@ export class ExtensionManager {
           // The committed candidate can now run; activation failure never restores old code over new data.
           this.closingExtensions.delete(updateId)
           await this.recoverPackageUpdate(updateId)
+          this.notifyInstallationsChanged()
           await this.publishRuntimeSnapshot(await this.exclusive(() => this.registry.read()), updateId)
           return this.project(record)
         }

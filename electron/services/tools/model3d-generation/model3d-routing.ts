@@ -5,6 +5,7 @@ import type { AppConfig } from '../../config/config-store'
 import { modalityProviderCandidates, pluginModalityIssue } from '../../extensions/extension-modality-provider'
 import { decideProviderModel } from '../../providers/catalog/model-admission'
 import { executableSources, readModelDirectory } from '../../providers/catalog/model-directory'
+import { packageById } from '@shared/contracts/localModelCatalog'
 import { registeredGenerationTarget } from '../../providers/local/generation-models'
 import { buildProviderModelSources } from '../../providers/catalog/provider-model-catalog-sources'
 
@@ -59,6 +60,10 @@ export function resolveModel3dRoute(
     const local = registeredGenerationTarget(provider, 'model3d', requested)
     if (!local) continue
     if (local.model) {
+      if (files.length && packageById(provider.localRuntime?.managedPackage)?.visual?.input === 'text') {
+        if (channel) return { channelId: id, reason: 'unsupported_input' }
+        continue
+      }
       const manual = recovery || authority === 'binding' || fixed === id && local.model === saved?.model
       if (manual || decideProviderModel(id, provider, local.model).automatic) return { channelId: id, model: local.model }
       if (channel) return { channelId: id, reason: 'manual_only' }

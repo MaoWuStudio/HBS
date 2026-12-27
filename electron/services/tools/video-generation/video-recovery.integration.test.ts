@@ -12,6 +12,12 @@ import * as pool from '../../providers/auth/provider-credential-pool-service'
 import { encodeFixture } from '../../providers/assets/test-support/image-fixtures.mts'
 import * as database from '../../persistence/database/app-database'
 import { CORE_TURN_ID, useWorkspaceRuntimeToolsHarness } from '../../harness/tool-bindings/test-support/workspace-runtime-tools-harness'
+import { SEED_AUDIO_MODEL } from '@shared/contracts/modalityRouting'
+import * as mediaNetwork from '../mcp/mcp-remote-http'
+import { queryAgentModels } from '../../providers/catalog/agent-model-query'
+import { generateAudioArtifact } from '../audio-generation/runtime-audio-generation-service'
+import { resolveAudioRoute } from '../audio-generation/audio-routing'
+import { wrapPcm16AsWav } from '../../voice/runtime-voice-service'
 import { generateVideoArtifact } from './runtime-video-generation-service'
 import { generateModel3dArtifact, withGeneratedModel3d } from '../model3d-generation/runtime-model3d-generation-service'
 import { markVideoStopRequested } from './video-lifecycle'
@@ -85,6 +91,289 @@ describe('Harness video delivery and recovery', () => {
     vi.unstubAllEnvs()
     vi.restoreAllMocks()
     if (db.open) db.close()
+  })
+
+  describe('standalone audio', () => {
+    const channelId = 'local-sound'
+    const baseUrl = 'http://127.0.0.1:17865/v1'
+    const model = 'MOSS-SoundEffect-v2.0'
+    const local: store.AppConfig = {
+      activeMode: 'api',
+      providers: { [channelId]: { baseUrl, localRuntime: { engine: 'generation', generationProtocol: 'audio', startup: 'connect',
+        generationModels: { [model]: { kind: 'audio', enabled: true } } } } },
+      audioGenerationSettings: { execution: channelId, channelId, model },
+    }
+    const prompt = '林间小溪，近处清澈的流水不断冲过碎石，远处偶尔传来鸟鸣。'
+    const args = { kind: 'ambience', prompt, durationSec: 8, steps: 60, seed: 224 }
+    beforeEach(() => {
+      db.prepare('UPDATE messages SET tool_calls=?').run(JSON.stringify([{ id: 'vid', name: 'generate_audio' }]))
+      vi.mocked(store.loadConfig).mockReturnValue(local)
+    })
+
+    async function invoke(request: Record<string, string | number> = args) {
+      const { binding } = harness.createBinding(['generate_audio'], undefined, { profileId: ':workspace' })
+      const tool = await harness.resolveTool(binding, 'generate_audio')
+      return tool.execute(harness.toolExecutionContext(request, { callId: 'vid' }))
+    }
+
+    it.skipIf(!process.env.HBS_MOSS_TEST_HOME || !process.env.HBS_MOSS_TEST_WEIGHTS)(
+      'provisions and runs managed MOSS without an HTTP server, then unloads it on idle', async () => {
+        vi.unstubAllGlobals()
+        vi.stubGlobal('fetch', vi.fn(globalThis.fetch))
+        const { modelRecipes } = await import('../../providers/local/model-engines')
+        const { packagePaths, obtainArtifact } = await import('../../providers/local/model-package-install')
+        const managed = await import('../../providers/local/managed-models')
+        const { controlLocalRuntime } = await import('../../providers/local/runtime-control')
+        const recipe = modelRecipes['moss-sfx-v2']
+        const home = path.resolve(process.env.HBS_MOSS_TEST_HOME!)
+        const paths = packagePaths(home, path.resolve('examples'), recipe)
+        const runtime = new managed.ManagedModel(recipe, paths)
+        vi.spyOn(managed, 'managedModel').mockReturnValue(runtime)
+        const options = { ...local.providers[channelId]!.localRuntime!, managedPackage: recipe.id, startup: 'on-demand' as const, idleMinutes: 5 }
+        vi.mocked(store.loadConfig).mockReturnValue({ ...local, providers: { [channelId]: { baseUrl, localRuntime: options } } })
+        const read = () => controlLocalRuntime({ action: 'read', provider: channelId, baseUrl }, vi.fn())
+        try {
+          // Exercise the real download path on a small file, then import the large verified shards.
+          const manifest = recipe.weights.files.find(item => item.file === 'model_index.json')!
+          await obtainArtifact(path.join(home, 'network-check'), recipe.weights.origin, manifest, new AbortController().signal, vi.fn(), fetch)
+          await runtime.install(channelId, path.resolve(process.env.HBS_MOSS_TEST_WEIGHTS!))
+          const state = await read()
+          expect(state.modelPackage, JSON.stringify(state)).toMatchObject({ phase: 'ready', imported: true })
+          expect(state.owned).toBe(false)
+          const result = await invoke()
+          const first = readChatArtifactDeliveryResult(result)
+          expect(first, JSON.stringify(result)).toMatchObject({ artifact: { kind: 'audio', durationSec: 8, mimeType: 'audio/wav' } })
+          expect(await read()).toMatchObject({ owned: true, activeRequests: 0, releaseAt: expect.any(Number) })
+          writeFileSync(path.join(home, 'managed-stream.wav'), readFileSync(first!.artifact.path))
+          const second = await generateAudioArtifact({ ...args, prompt: '细雨轻轻落在树叶上，雨滴清晰，稳定的自然环境声。',
+            durationSec: 5, steps: 45 }, harness.sessionId, harness.executionContext('workspace-write'),
+          harness.installedFilesystemAuthority!, new AbortController().signal, false)
+          expect(second.artifact).toMatchObject({ kind: 'audio', durationSec: 5 })
+          writeFileSync(path.join(home, 'managed-rain.wav'), readFileSync(second.artifact.path))
+          options.idleMinutes = 0
+          await read()
+          await vi.waitFor(() => expect(runtime.busy).toBe(false), { timeout: 30000 })
+          expect((await read()).owned).toBe(false)
+          expect(vi.mocked(fetch).mock.calls.every(([url]) => !String(url).includes('/audio/generations'))).toBe(true)
+        } finally {
+          runtime.dispose()
+        }
+      }, 900000,
+    )
+
+    it.skipIf(!process.env.HBS_AUDIOLDM_TEST_HOME)(
+      'downloads and runs the AudioLDM adapter through the same local tool and releases its worker', async () => {
+        vi.unstubAllGlobals()
+        vi.stubGlobal('fetch', vi.fn(globalThis.fetch))
+        const { modelRecipes } = await import('../../providers/local/model-engines')
+        const { packagePaths } = await import('../../providers/local/model-package-install')
+        const managed = await import('../../providers/local/managed-models')
+        const { controlLocalRuntime } = await import('../../providers/local/runtime-control')
+        const recipe = modelRecipes['audioldm-s-full-v2']
+        const baseUrl = 'http://127.0.0.1/hbs-managed/' + recipe.id
+        const home = path.resolve(process.env.HBS_AUDIOLDM_TEST_HOME!)
+        const runtime = new managed.ManagedModel(recipe, packagePaths(home, path.resolve('examples'), recipe))
+        vi.spyOn(managed, 'managedModel').mockReturnValue(runtime)
+        const options = { engine: 'generation', generationProtocol: 'audio', managedPackage: recipe.id,
+          startup: 'on-demand', idleMinutes: 0, generationModels: { [recipe.model]: { kind: 'audio', enabled: true } } } as const
+        vi.mocked(store.loadConfig).mockReturnValue({ ...local, providers: { [channelId]: { baseUrl, localRuntime: options } },
+          audioGenerationSettings: { execution: channelId, channelId, model: recipe.model } })
+        const read = () => controlLocalRuntime({ action: 'read', provider: channelId, baseUrl }, vi.fn())
+        try {
+          await controlLocalRuntime({ action: 'installPackage', provider: channelId, baseUrl }, vi.fn())
+          await vi.waitFor(() => expect(runtime.busy).toBe(false), { timeout: 850000, interval: 500 })
+          const state = await read()
+          expect(state.modelPackage, JSON.stringify(state)).toMatchObject({ phase: 'ready', imported: false })
+          expect(state.owned).toBe(false)
+          const directory = queryAgentModels(harness.sessionId, new Set(['generate_audio']), { purpose: 'audio', details: true })
+          expect(directory).toMatchObject({ items: [expect.objectContaining({ model: recipe.model, sampleRate: 16000, maxSeconds: 10 })] })
+          const result = await invoke({ kind: 'sfx', prompt: 'A dog barking loudly several times outdoors, high quality recording.',
+            durationSec: 5, steps: 30, seed: 224 })
+          const delivery = readChatArtifactDeliveryResult(result)
+          expect(delivery, JSON.stringify(result)).toMatchObject({ artifact: { kind: 'audio', durationSec: 5, mimeType: 'audio/wav',
+            generation: { model: recipe.model, channelId, parameters: { steps: 30 }, result: { sampleRate: 16000, channels: 1 } } } })
+          writeFileSync(path.join(home, 'managed-audioldm.wav'), readFileSync(delivery!.artifact.path))
+          await vi.waitFor(() => expect(runtime.busy).toBe(false), { timeout: 30000 })
+          expect((await read()).owned).toBe(false)
+          expect(vi.mocked(fetch).mock.calls.every(([url]) => !String(url).includes('/audio/generations'))).toBe(true)
+        } finally { runtime.dispose() }
+      }, 900000,
+    )
+
+    it.skipIf(!process.env.HBS_AUDIO_VARIANT_HOME)(
+      'imports an existing compatible folder under an independent ID, checks tensors and executes via the registered route', async () => {
+        vi.unstubAllGlobals()
+        vi.stubGlobal('fetch', vi.fn(globalThis.fetch))
+        const { resolveRecipe } = await import('../../providers/local/model-engines')
+        const { packagePaths } = await import('../../providers/local/model-package-install')
+        const { storedLocalRuntime } = await import('../../providers/local/runtime-options')
+        const managed = await import('../../providers/local/managed-models')
+        const home = path.resolve(process.env.HBS_AUDIO_VARIANT_HOME!)
+        const variant = 'custom-lab-effects'
+        const id = 'audioldm-s-full-v2'
+        const baseUrl = 'http://127.0.0.1/hbs-managed/' + id + '/' + variant
+        const settings = storedLocalRuntime({ engine: 'generation', generationProtocol: 'audio', managedPackage: id,
+          packageSource: 'local', startup: 'on-demand', idleMinutes: 0, generationModels: { [variant]: { kind: 'audio', enabled: true } } }, baseUrl).localRuntime!
+        const recipe = resolveRecipe(id, settings)
+        const runtime = new managed.ManagedModel(recipe, packagePaths(home, path.resolve('examples'), recipe))
+        vi.spyOn(managed, 'managedModel').mockImplementation((packageId, selected) => {
+          expect(resolveRecipe(packageId, selected).id).toBe(recipe.id)
+          return runtime
+        })
+        vi.mocked(store.loadConfig).mockReturnValue({ ...local, providers: { [channelId]: { baseUrl, localRuntime: settings } },
+          audioGenerationSettings: { execution: channelId, channelId, model: variant } })
+        try {
+          const official = packagePaths(home, path.resolve('examples'), resolveRecipe(id))
+          await runtime.install(channelId, official.weights)
+          const state = runtime.snapshot(channelId, settings)
+          expect(state.modelPackage, JSON.stringify(state)).toMatchObject({ phase: 'ready', imported: true })
+          const result = await invoke({ kind: 'ambience', prompt: 'Heavy rain falling on a tin roof, high quality field recording',
+            durationSec: 6, steps: 25, seed: 13 })
+          const delivery = readChatArtifactDeliveryResult(result)
+          expect(delivery, JSON.stringify(result)).toMatchObject({ artifact: { kind: 'audio', durationSec: 6,
+            generation: { model: variant, channelId, parameters: { steps: 25 }, result: { sampleRate: 16000 } } } })
+          writeFileSync(path.join(home, 'managed-variant.wav'), readFileSync(delivery!.artifact.path))
+          await vi.waitFor(() => expect(runtime.busy).toBe(false), { timeout: 30000 })
+        } finally { runtime.dispose() }
+      }, 900000,
+    )
+
+    it.skipIf(process.env.HBS_LIVE_MOSS !== '1')('generates a WAV through a live loopback MOSS server and the actual workspace tool', async () => {
+      vi.unstubAllGlobals()
+      vi.stubGlobal('fetch', vi.fn(globalThis.fetch))
+      const result = await invoke()
+      const delivery = readChatArtifactDeliveryResult(result)
+      expect(delivery, JSON.stringify(result)).not.toBeNull()
+      const artifact = delivery!.artifact
+      expect(artifact).toMatchObject({ kind: 'audio', mimeType: 'audio/wav', durationSec: 8, generation: {
+        model, channelId, parameters: { kind: 'ambience', steps: 60, seed: 224 }, result: { channels: 1, sampleRate: 48000 },
+      } })
+      expect(videoReceipts(db, harness.sessionId)).toHaveLength(1)
+      expect(readFileSync(artifact.path).length).toBe(768044)
+      mkdirSync('.tmp/audio-proof', { recursive: true })
+      writeFileSync('.tmp/audio-proof/stream.wav', readFileSync(artifact.path))
+      writeFileSync('.tmp/audio-proof/receipt.json', JSON.stringify(artifact, null, 2))
+    }, 180000)
+
+    it('routes arbitrary IDs by capability and delivers service-specific step counts without a built-in recipe', async () => {
+      const custom: store.AppConfig = { activeMode: 'api', audioGenerationSettings: { execution: 'auto' },
+        providers: { [channelId]: { baseUrl, localRuntime: { engine: 'generation', startup: 'connect', generationProtocol: 'audio',
+          generationModels: {
+            first: { kind: 'audio', enabled: true, audioKinds: ['sfx'] },
+            'custom/ambient': { kind: 'audio', enabled: true, audioKinds: ['ambience'] },
+          } } } } }
+      const selected = { channelId, model: 'custom/ambient' }
+      expect(resolveAudioRoute(custom, args)).toEqual(selected)
+      expect(resolveAudioRoute(custom, { kind: 'sfx' })).toEqual({ channelId, model: 'first' })
+      expect(resolveAudioRoute(custom, { kind: 'instrumental' })).toEqual({ reason: 'unsupported_input' })
+      expect(resolveAudioRoute(custom, { kind: 'sfx', ...selected })).toEqual({ reason: 'unsupported_input' })
+      vi.mocked(store.loadConfig).mockReturnValue(custom)
+      send.mockResolvedValueOnce(new Response(Uint8Array.from(wrapPcm16AsWav(Buffer.alloc(32000), 16000))))
+      const result = await invoke({ ...args, steps: 14, durationSec: 36 })
+      expect(readChatArtifactDeliveryResult(result)).toMatchObject({ artifact: { generation: { ...selected,
+        parameters: { steps: 14, durationSec: 36 }, result: { sampleRate: 16000 } } } })
+      expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body))).toMatchObject({ kind: 'ambience', model: selected.model, steps: 14 })
+    })
+
+    it('selects a compatible local profile for duration or steps while keeping fixed choices intact', () => {
+      const service: store.AppConfig = { activeMode: 'api', providers: { [channelId]: { baseUrl,
+        localRuntime: { engine: 'generation', startup: 'connect', generationProtocol: 'audio', generationModels: {
+          'audioldm-s-full-v2': { enabled: true, kind: 'audio' }, [model]: { enabled: true, kind: 'audio' },
+        } } } } }
+      expect(resolveAudioRoute(service, { durationSec: 15 })).toEqual({ channelId, model })
+      expect(resolveAudioRoute(service, { durationSec: 5, steps: 25 })).toEqual({ channelId, model: 'audioldm-s-full-v2' })
+      expect(resolveAudioRoute(service, { durationSec: 15, model: 'audioldm-s-full-v2' })).toEqual({ channelId, model: 'audioldm-s-full-v2' })
+    })
+
+    it('skips an uninstalled package during local selection without changing a fixed route', async () => {
+      const managed = await import('../../providers/local/managed-models')
+      vi.spyOn(managed, 'managedModel').mockReturnValue({ ready: false } as InstanceType<typeof managed.ManagedModel>)
+      const config: store.AppConfig = { activeMode: 'api', providers: {
+        [channelId]: { baseUrl, localRuntime: { ...local.providers[channelId]!.localRuntime!, managedPackage: 'moss-sfx-v2' } },
+        'local-other': { baseUrl: 'http://127.0.0.1:9913/v1', localRuntime: { engine: 'generation', generationProtocol: 'audio',
+          startup: 'connect', generationModels: { custom: { kind: 'audio', enabled: true } } } },
+      } }
+      expect(resolveAudioRoute(config, args)).toEqual({ channelId: 'local-other', model: 'custom' })
+      expect(resolveAudioRoute({ ...config, audioGenerationSettings: local.audioGenerationSettings }, args))
+        .toEqual({ reason: 'model_not_installed' })
+      expect(send).not.toHaveBeenCalled()
+    })
+
+    it('runs MOSS through the host, saves an audio receipt and never resubmits a duplicate', async () => {
+      const { clearAgentUsageInDatabase } = await import('../../persistence/agent-usage-ledger')
+      clearAgentUsageInDatabase(db)
+      send.mockResolvedValueOnce(new Response(Uint8Array.from(wrapPcm16AsWav(Buffer.alloc(96000), 48000))))
+      const result = await invoke()
+      const delivery = readChatArtifactDeliveryResult(result)
+      expect(delivery, JSON.stringify(result)).not.toBeNull()
+      expect(delivery?.artifact).toMatchObject({ kind: 'audio', durationSec: 1, mimeType: 'audio/wav',
+        generation: { kind: 'audio', channelId, model, parameters: { seed: 224, steps: 60, durationSec: 8 }, result: { sampleRate: 48000, channels: 1 } } })
+      expect(send.mock.calls[0]?.[0]).toBe(baseUrl + '/audio/generations')
+      expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body))).toEqual({ prompt, kind: 'ambience', seconds: 8, model, steps: 60, seed: 224 })
+      expect(videoReceipts(db, harness.sessionId)).toHaveLength(1)
+      expect(jobData()).not.toContain(prompt)
+      await expect(generateAudioArtifact(args, harness.sessionId, harness.executionContext('workspace-write'),
+        harness.installedFilesystemAuthority!, new AbortController().signal, false, { invocation })).rejects.toMatchObject({ code: 'audio_submission_conflict' })
+      expect(attempts()).toBe(1)
+      expect(db.prepare("SELECT durationMs, requests FROM agent_usage_facts WHERE capability='audio.generate'").all())
+        .toEqual([{ durationMs: 1000, requests: 1 }])
+    })
+
+    it('respects disabled routes, scope choices, output boundaries and local duration limits before posting', async () => {
+      const audio = (patch: Record<string, unknown>) => generateAudioArtifact({ ...args, ...patch }, harness.sessionId,
+        harness.executionContext('workspace-write'), harness.installedFilesystemAuthority!, new AbortController().signal, false, { invocation })
+      expect(resolveAudioRoute({ ...local, audioGenerationSettings: { execution: 'off' } }).reason).toBe('disabled')
+      expect(resolveAudioRoute(local, { kind: 'instrumental' }).reason).toBe('unsupported_input')
+      expect(resolveAudioRoute({ ...local, providers: { [channelId]: { ...local.providers[channelId], baseUrl: 'https://example.org/v1' } } }).reason).toBeTruthy()
+      await expect(audio({ durationSec: 31 })).rejects.toMatchObject({ code: 'audio_invalid_parameters' })
+      await expect(audio({ saveToPath: 'audio.mp4' })).rejects.toMatchObject({ code: 'audio_invalid_parameters' })
+      await expect(audio({ saveToPath: '../other.wav' })).rejects.toThrow()
+      expect(attempts()).toBe(0)
+    })
+
+    it('routes the official Seed Audio model and separates credentials from the download', async () => {
+      const cloud: store.AppConfig = { ...config,
+        providers: { volcengine: { ...config.providers.volcengine, modelAllowlistMode: 'explicit', modelAllowlist: [SEED_AUDIO_MODEL] } },
+        audioGenerationSettings: { execution: 'volcengine', channelId: 'volcengine', model: SEED_AUDIO_MODEL } }
+      expect(resolveAudioRoute(cloud)).toEqual({ channelId: 'volcengine', model: SEED_AUDIO_MODEL })
+      const download = vi.fn(async (_url: URL, _options?: RequestInit) => new Response(Uint8Array.from(wrapPcm16AsWav(Buffer.alloc(4800), 48000))))
+      vi.mocked(store.loadConfig).mockReturnValue(cloud)
+      vi.spyOn(mediaNetwork, 'createPinnedHttpFetch').mockReturnValue(download)
+      send.mockResolvedValueOnce(Response.json({ content: { audios: [{ url }] }, usage: { duration_ms: 500 } }))
+      const result = await invoke({ kind: 'sfx', prompt, durationSec: 2 })
+      const receipt = readChatArtifactDeliveryResult(result)
+      expect(receipt, JSON.stringify(result)).toMatchObject({ artifact: { kind: 'audio', durationSec: 0.05,
+        generation: { model: SEED_AUDIO_MODEL, parameters: { durationSec: 2 }, result: { billableMs: 500, durationSec: 0.05 } } } })
+      expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body))).toMatchObject({ model: SEED_AUDIO_MODEL,
+        content: [{ type: 'text', text: expect.stringContaining(prompt) }], output_format: 'wav', audio_config: { sample_rate: 48000 } })
+      expect(jobData()).not.toContain(apiKey)
+      expect(jobData()).not.toContain('private-signed-url')
+      expect(send.mock.calls[0]?.[0]).toBe('https://ark.cn-beijing.volces.com/api/v3/contents/generations')
+      expect(send.mock.calls[0]?.[1]?.headers).toMatchObject({ Authorization: 'Bearer ' + apiKey })
+      expect(download).toHaveBeenCalledOnce()
+      expect(download.mock.calls[0]?.[1]?.headers).toBeUndefined()
+      expect(download.mock.calls[0]?.[1]?.redirect).toBe('error')
+      expect(resolveAudioRoute({ ...cloud, providers: { volcengine: { ...cloud.providers.volcengine, baseUrl: 'https://example.org/api/v3' } } }).reason).toBeTruthy()
+    })
+
+    it('discovers the local route and projects file-only output without an automatic card', async () => {
+      const directory = queryAgentModels(harness.sessionId, new Set(['generate_audio']), { purpose: 'audio', details: true })
+      expect(directory).toMatchObject({ items: [expect.objectContaining({ model, channelId, kinds: ['sfx', 'ambience'], maxSeconds: 30 })] })
+      expect(send).not.toHaveBeenCalled()
+      send.mockResolvedValueOnce(new Response(Uint8Array.from(wrapPcm16AsWav(Buffer.alloc(9600), 48000))))
+      const result = await invoke({ ...args, delivery: 'file_only' })
+      expect(result.status).toBe('completed')
+      expect(readChatArtifactDeliveryResult(result)).toBeNull()
+      expect(videoReceipts(db, harness.sessionId)).toEqual([])
+      expect(JSON.stringify(result)).toContain('file_only')
+    })
+
+    it('does not accept a corrupt WAV as a completed file', async () => {
+      send.mockResolvedValueOnce(new Response('RIFF....WAVE'))
+      await expect(generateAudioArtifact(args, harness.sessionId, harness.executionContext('workspace-write'),
+        harness.installedFilesystemAuthority!, new AbortController().signal, false, { invocation })).rejects.toThrow()
+      expect(videoReceipts(db, harness.sessionId)).toEqual([])
+    })
   })
 
   function allowTransfer() {
@@ -226,6 +515,33 @@ describe('Harness video delivery and recovery', () => {
     send.mockClear()
     return { image, absolute, relative: 'generated-images/' + path.basename(absolute) }
   }
+
+  it('checks managed motion limits before launch and records defaults without a cloud credential', async () => {
+    const managed = await import('../../providers/local/managed-models')
+    const service = await import('../../providers/local/generation-service')
+    const runtime = { ready: false }
+    vi.spyOn(managed, 'managedModel').mockReturnValue(runtime as InstanceType<typeof managed.ManagedModel>)
+    const run = vi.spyOn(service, 'requestManagedGeneration').mockResolvedValue(bytes)
+    const channelId = 'local-motion'
+    const model = 'my-motion'
+    const baseUrl = 'http://127.0.0.1/hbs-managed/test'
+    vi.mocked(store.loadConfig).mockReturnValue({ activeMode: 'api', providers: {
+      [channelId]: { baseUrl, localRuntime: { engine: 'generation', generationProtocol: 'openai', managedPackage: 'animatediff-lightning',
+        startup: 'on-demand', generationModels: { [model]: { kind: 'video', enabled: true } } } },
+    }, videoGenerationSettings: { execution: channelId, channelId, model } })
+    await expect(generate({ durationSec: 2 })).rejects.toThrow()
+    runtime.ready = true
+    for (const patch of [{ durationSec: 8 }, { generateAudio: true }, { resolution: '720p' }, { aspectRatio: '4:3' }]) {
+      await expect(generate({ durationSec: 2, ...patch })).rejects.toThrow()
+    }
+    expect(run).not.toHaveBeenCalled()
+    const { artifact } = await generate({ durationSec: undefined })
+    expect(artifact).toMatchObject({ durationSec: 2, generation: { channelId, model, parameters: {
+      fps: 8, durationSec: 2, resolution: '288p', aspectRatio: '16:9',
+    } } })
+    expect(run).toHaveBeenCalledOnce()
+    expect(send).not.toHaveBeenCalled()
+  })
 
   it('applies local video defaults, preserves an explicit zero seed and rejects undeclared targets', async () => {
     const local: store.AppConfig = { activeMode: 'api', providers: {

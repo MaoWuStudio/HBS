@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { JsonObject } from '@hongbaoshu/harness-core'
 import type { ToolExecutionContext } from '@shared/tools/toolExecutionContext'
+import { packageById } from '@shared/contracts/localModelCatalog'
 import { loadConfig, type AppConfig } from '../../config/config-store'
 import { callModalityProvider } from '../../extensions/extension-modality-provider'
 import { ExtensionOperationError } from '../../extensions/extension-validation'
@@ -70,6 +71,23 @@ export async function withGeneratedVideo<T>(args: VideoArgs, files: Record<strin
     const resolution = generationValue(local.resolution, typeof params.resolution === 'string' ? params.resolution : undefined, local.locked)
     if (resolution) params.resolution = resolution
     if (local.seed !== undefined && params.seed === undefined) params.seed = local.seed
+  }
+  const visual = packageById(provider?.localRuntime?.managedPackage)?.visual
+  if (visual) {
+    if (Object.keys(files).length || params.generateAudio && !visual.audio || params.negativePrompt && !visual.negativePrompt) {
+      throw new VideoGenerationError('video_unsupported_input', '当前本机视频模型仅支持文字生成无声视频，请移除参考素材和不支持的参数。')
+    }
+    const fps = Number(params.fps ?? visual.fps)
+    const seconds = Number(params.durationSec ?? visual.durationSec)
+    const frames = fps * seconds
+    if (!Number.isSafeInteger(frames) || frames < 2 || visual.maxFrames !== undefined && frames > visual.maxFrames) {
+      throw new VideoGenerationError('video_invalid_parameters', '请调整时长或帧率，总帧数须为 2 至 ' + visual.maxFrames + ' 的整数。')
+    }
+    const aspect = String(params.aspectRatio ?? visual.ratios?.[0])
+    if (!visual.ratios?.includes(aspect) || params.resolution && params.resolution !== visual.resolution) {
+      throw new VideoGenerationError('video_invalid_parameters', '当前模型支持 ' + visual.resolution + '，画幅可选 ' + visual.ratios?.join('、') + '。')
+    }
+    Object.assign(params, { fps, durationSec: seconds, aspectRatio: aspect, resolution: visual.resolution })
   }
   const google = googleVideoProtocol(channelId, model ?? '')
   const recorded = { ...params }

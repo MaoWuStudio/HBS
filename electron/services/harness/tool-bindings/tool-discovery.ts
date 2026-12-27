@@ -4,6 +4,7 @@ import type { PluginMarketplaceCatalogEntry } from '@shared/extensions/pluginMar
 import type { PluginDiscoveryPreferences } from '@shared/extensions/pluginDiscovery'
 import { resolveBuiltinToolLogicalName } from '@shared/tools/builtinToolWireNames'
 import { createLocalSearch, normalizeDiscoveryText } from '@shared/tools/localDiscovery'
+import { toolCatalogSearchText } from '@shared/tools/toolUserPresentation'
 import { toolDiscoveryTerms } from '@shared/tools/toolDiscoveryTerms'
 
 interface PublicHint {
@@ -42,6 +43,12 @@ function includesPhrase(text: string, raw: string): boolean {
   const phrase = normalizeDiscoveryText(raw)
   if (!phrase || !text.includes(phrase)) return false
   if (/[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u.test(phrase)) return true
+  // A domain alias refers to the URL host, never a query string, userinfo or lookalike suffix.
+  if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/u.test(phrase)) {
+    return [...text.matchAll(/https?:\/\/[^\s<>"']+/gu)].some(([url]) => {
+      try { return new URL(url).hostname === phrase } catch { return false }
+    }) || text.split(/\s+/u).includes(phrase)
+  }
   const word = /[a-z0-9_]/u
   for (let i = text.indexOf(phrase); i >= 0; i = text.indexOf(phrase, i + phrase.length)) {
     if (!word.test(text[i - 1] ?? '') && !word.test(text[i + phrase.length] ?? '')) return true
@@ -127,16 +134,17 @@ export function discoverTurnTools(input: {
   // Only pre-admitted Host operations with an explicit task intent may change visibility.
   // Third-party schemas and settings mutations always stay behind their existing gates.
   const preference = (status === 'direct' || status === 'deferred')
-    && ['transcribe_media', 'generate_image', 'generate_video', 'generate_3d'].includes(id) ? input.modelPreference?.(id) : undefined
+    && ['transcribe_media', 'generate_image', 'generate_video', 'generate_audio', 'generate_3d'].includes(id) ? input.modelPreference?.(id) : undefined
   const promote = mode === 'dynamic' && !input.isolated && status === 'deferred'
-    && ['transcribe_media', 'view_image', 'generate_image', 'generate_video', 'generate_3d'].includes(id)
+    && ['transcribe_media', 'view_image', 'generate_image', 'generate_video', 'generate_audio', 'generate_3d'].includes(id)
   const base: TurnDiscovery = promote ? { context: [], promotedTool: id } : none
   if ((promote || status === 'direct') && !preference) return base
   const reason = query !== text && id === 'transcribe_media' ? 'attachment'
     : includesPhrase(text, id) || !!candidate.name && includesPhrase(text, candidate.name) ? 'name' : 'alias'
   const key = JSON.stringify([input.surface, id, status, ...preference ? [preference.revision] : []])
   if (preferences.reduceRepeats && key === input.previous && !alternatives) return base
-  const hint = promote || status === 'direct' ? id : status === 'deferred' ? '按需工具 ' + id + '，可用 access_tool_catalog 查询。'
+  const hint = promote || status === 'direct' ? id : status === 'deferred' ? '按需工具 ' + id + ' ' + toolCatalogSearchText(id)
+    + ' 用 access_tool_catalog 传 ' + JSON.stringify({ name: id }) + ' 查参数，执行时保留 name 并加 arguments 对象。'
     : status === 'marketplace' ? '本地市场候选 ' + id + '，可用 manage_plugins 搜索核对。尚未验证，不代表已安装或获准。'
       : status === 'installed' ? '本地市场条目 ' + id + ' 已安装，尚未挂载。可用 manage_plugins 核对配置和授权。'
         : '公开能力 ' + id + '（' + ({ available: '可查询', needs_auth: '待授权', needs_config: '待配置' } as const)[status as PublicHint['status']] + '），可用 manage_plugins 查询。'

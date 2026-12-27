@@ -241,7 +241,7 @@ export async function registerDbHandlers(
 
   handleSessionMutation(SESSION_CREATE_CHANNEL, (event, request: CreateSessionCommandRequest) => {
     return loadConfigAsync([
-      'agentProfiles', 'webSearchSettings', 'imageGenerationSettings', 'videoGenerationSettings', 'model3dGenerationSettings',
+      'agentProfiles', 'webSearchSettings', 'imageGenerationSettings', 'videoGenerationSettings', 'model3dGenerationSettings', 'audioGenerationSettings',
       'voiceSettings', 'workspaces', 'workspaceCollections', 'workspacePermissionDefaults',
       ...SCOPED_PERMISSION_DEFAULT_KEYS,
     ]).then(config => {

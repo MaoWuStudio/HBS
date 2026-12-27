@@ -383,6 +383,18 @@ export function buildModalityPickerChannels(
     return project()
   }
 
+  if (slot === 'audio') {
+    for (const channel of discoveredByChannel.values()) {
+      if (channel.disabled || !channel.local && channel.channelId !== 'volcengine') continue
+      const models = mergeModels([], channel.models, 'audio')
+      if (!models.length) continue
+      result.push({ channelId: channel.channelId, displayName: channel.displayName, providerFamily: channel.providerFamily,
+        kind: channel.local ? 'custom-api' : 'builtin', isLocal: !!channel.local, isRelay: false, directoryOnly: true,
+        ready: channel.configured && channel.hasEnabledApiKey, statusHint: '', models })
+    }
+    return result
+  }
+
   if (slot === 'model3d') {
     const channelId = 'tencent_hunyuan'
     const channel = discoveredByChannel.get(channelId)
@@ -744,7 +756,7 @@ function createInfoTipButton(ariaLabel: string, tooltip: string): ReactNode {
 }
 
 export interface ModalityRoutingBlocksInput {
-  readonly route: '语音' | '生图' | '视频' | '3D'
+  readonly route: '语音' | '生图' | '视频' | '3D' | '音频'
   readonly videoTarget?: { channelId: string; modelId: string } | undefined
   readonly model3dTarget?: { channelId: string; modelId: string } | undefined
   readonly modalitySettings: ModalitySettingsSnapshotDto | null
@@ -1535,7 +1547,7 @@ export function buildModalityRoutingBlocks(input: ModalityRoutingBlocksInput): P
   if (input.route === '语音') {
     return buildVoiceRoutingBlocks(input)
   }
-  const kind = input.route === '3D' ? 'model3d' : input.route === '视频' ? 'video' : 'image'
+  const kind = input.route === '音频' ? 'audio' : input.route === '3D' ? 'model3d' : input.route === '视频' ? 'video' : 'image'
   const channels = buildModalityPickerChannels(kind, input.modalitySettings, input.discoveredCatalog ?? null, input.uiText)
   const key = JSON.stringify([kind, input.profile?.id, input.session?.id])
   // An Agent or conversation may follow its channel even when the global choice is fixed.

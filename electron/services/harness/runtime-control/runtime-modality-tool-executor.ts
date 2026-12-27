@@ -25,6 +25,7 @@ import { generationSettingsSnapshot } from '../../config/modality-settings'
 import { scopedGenerationConfig, sessionVideoArguments } from '../../persistence/session-generation'
 import { sessionModalityChannel } from '@shared/runtime/sessionExecutionRoute'
 import { isCurrentMainWorkspaceToolExecutionContext } from '../../sandbox/execution-context/tool-execution-context'
+import { generateAudioArtifact } from '../../tools/audio-generation/runtime-audio-generation-service'
 import { generateModel3dArtifact } from '../../tools/model3d-generation/runtime-model3d-generation-service'
 import { validateModel3dArgs } from '@shared/tools/model3dGeneration'
 import { generateVideoArtifact, VideoGenerationError } from '../../tools/video-generation/runtime-video-generation-service'
@@ -141,6 +142,7 @@ export async function executeHostModalityTool(
   const name = request.capability.name
   if (
     name !== GENERATE_IMAGE_TOOL_NAME
+    && name !== 'generate_audio'
     && name !== 'generate_3d'
     && name !== 'generate_video'
     && name !== TRANSCRIBE_MEDIA_TOOL_NAME
@@ -242,9 +244,9 @@ export async function executeHostModalityTool(
         && (!selector || !!request.sessionId && !!selector.resolveAgentModelReference(request.sessionId, name,
           request.args ?? {}, loadConfig(), getSessionById(request.sessionId)?.metadata ?? {}, activeChatProvider)),
     })
-    if (name === 'generate_video' || name === 'generate_3d') {
-      const generate = name === 'generate_3d' ? generateModel3dArtifact : generateVideoArtifact
-      const selected = name === 'generate_3d' ? configSnapshot.model3dGenerationSettings : configSnapshot.videoGenerationSettings
+    if (name === 'generate_video' || name === 'generate_audio' || name === 'generate_3d') {
+      const generate = name === 'generate_audio' ? generateAudioArtifact : name === 'generate_3d' ? generateModel3dArtifact : generateVideoArtifact
+      const selected = name === 'generate_audio' ? configSnapshot.audioGenerationSettings : name === 'generate_3d' ? configSnapshot.model3dGenerationSettings : configSnapshot.videoGenerationSettings
       if (selected?.execution === 'off') return reject(name + '_disabled')
       if (name === 'generate_video') args = sessionVideoArguments(configSnapshot, activeChatProvider, args)
       const delivery = await generate(
@@ -319,7 +321,7 @@ export async function executeHostModalityTool(
     return settle(outcome.status, outcome.data, outcome.reasonCode, outcome.message, outcome.retryable)
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('image_transfer_')) return reject(error.message, '素材未发送，请核对权限、来源与接收方。')
-    if ((name === 'generate_video' || name === 'generate_3d') && !options.signal?.aborted && error instanceof VideoGenerationError) {
+    if ((name === 'generate_video' || name === 'generate_audio' || name === 'generate_3d') && !options.signal?.aborted && error instanceof VideoGenerationError) {
       return settle('failed', { status: 'failed', reasonCode: error.code, message: error.message }, error.code, error.message, false)
     }
     const reasonCode = options.signal?.aborted ? 'host_modality_tool_cancelled' : 'host_modality_tool_failed'

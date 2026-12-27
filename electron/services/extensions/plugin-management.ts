@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { ToolObjectInputError } from '@shared/tools/toolObjectInput'
 import { marketplaceModeration } from './marketplace-moderation'
 import {
   catalogMcpOverrideUrl,
@@ -115,6 +116,7 @@ const summary = (item: InstalledExtension): PluginInstallationSummary => ({
 })
 
 export type PluginManagementContext = SkillManagementContext & ServiceConfigurationContext & {
+  engineReview?: import('./inference-engine-review').EngineReview
   readonly grantAuthoringLease?: (canonicalDirectory: string) => void
   readonly dependencyPackageId?: string
   /** Host provenance of a catalog installation initiated in the desktop UI. */
@@ -186,6 +188,7 @@ function collectPermissionSignature(manifest: ExtensionManifestV1, mcpServerSign
     capabilities.add('provider:' + JSON.stringify([item.id,item.capability,item.contractVersion,item.effects,item.mediaTypes,item.target,item.input,item.output]))
   }
   for (const item of manifest.contributes.consumesCapabilities ?? []) capabilities.add('consumer:' + JSON.stringify(item))
+  for (const engine of manifest.contributes.inferenceEngines ?? []) capabilities.add('inference-engine:' + JSON.stringify(engine))
   for (const adapter of manifest.contributes.providerAdapters ?? []) {
     capabilities.add('provider-adapter:' + JSON.stringify(adapter))
   }
@@ -1003,6 +1006,31 @@ export class PluginManagementService {
             catalogInstall,
           }
         }
+        if (input.action === 'author_engine') {
+          const { engineDiagnostic } = await import('../providers/local/model-adaptation')
+          const { draftEngine, writeEngineDraft } = await import('./inference-engine-author')
+          const signal = context.signal ?? new AbortController().signal
+          let draft
+          try {
+            const spec = input.engine
+            draft = await draftEngine(input.slug, context.engineReview ? context.engineReview.prepare(spec) : spec, signal)
+          }
+          catch (error) {
+            signal.throwIfAborted()
+            const message = error instanceof SyntaxError ? 'model_engine_json_invalid'
+              : error instanceof Error && /^model_\w+$/u.test(error.message) ? error.message : 'model_engine_invalid'
+            return { status: 'failed', message, diagnostic: engineDiagnostic(message, error, raw) }
+          }
+          context.assertCurrent()
+          const engine = { packageId: draft.descriptor.id, model: draft.descriptor.model, digest: draft.digest }
+          const answer = await context.approve([{ key: 'plugins', label: '创建推理引擎插件 · ' + engine.model, before: null,
+            after: { ...engine, slug: input.slug, files: [...draft.documents.keys()] } }], false)
+          if (!answer.approved) return { status: answer.status === 'cancelled' ? 'cancelled' : 'blocked', message: answer.message }
+          context.assertCurrent()
+          const authoring = await writeEngineDraft(input.slug, draft, signal)
+          context.grantAuthoringLease?.(authoring.sourcePath)
+          return { status: 'completed', authoring, engine, saved: true }
+        }
         if (input.action === 'prepare_authoring') {
           if (input.installationId) {
             const target = installed.find(item => item.id === input.installationId && !item.skillOrigin)
@@ -1282,6 +1310,10 @@ export class PluginManagementService {
           ...checked,
         }
       } catch (error) {
+        if (error instanceof ToolObjectInputError && !started && !saved) {
+          return { status: 'failed', message: error.path === '/engineJson' ? 'model_engine_json_invalid' : 'plugin_management_invalid',
+            diagnostic: error.diagnostic }
+        }
         if (clearingData && !saved) return { status: 'completion_unknown', message: `数据清理未完成，请先 list 核对保留状态。${error instanceof Error ? error.message : String(error)}` }
         if (started && !saved) {
           try {

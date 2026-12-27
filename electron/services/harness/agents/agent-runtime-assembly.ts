@@ -669,6 +669,7 @@ export function resolveSessionRuntimeAssembly(
     const imageEnabled = toolPolicy.generateImage || hasImageSteps(sessionId)
     const isModalityToolEnabled = (toolName: string) =>
       (toolName !== 'generate_image' || imageEnabled)
+      && (toolName !== 'generate_audio' || toolPolicy.generateAudio)
       && (toolName !== 'generate_3d' || toolPolicy.generateModel3d)
       && (toolName !== 'generate_video' || toolPolicy.generateVideo)
       && (toolName !== 'transcribe_media' || toolPolicy.transcribeMedia)

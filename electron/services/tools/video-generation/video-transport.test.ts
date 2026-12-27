@@ -8,7 +8,7 @@ import * as pool from '../../providers/auth/provider-credential-pool-service'
 import { hasArkVideoCredentials } from './ark-video'
 import type { VideoLifecycle } from './video-lifecycle'
 import { bindVideoCredential, type VideoRequest } from './video-request'
-import { requestVideo } from './video-transport'
+import { requestCompatibleMedia, requestVideo } from './video-transport'
 import { requestHunyuanModel3d } from '../model3d-generation/hunyuan-3d'
 
 vi.mock('electron', async () => (
@@ -50,6 +50,35 @@ beforeEach(() => {
   vi.spyOn(pool, 'selectProviderCredential').mockReturnValue({ credentialId: key.id, reason: 'fixed' })
 })
 afterEach(() => { vi.restoreAllMocks() })
+
+it.each(['video', 'model3d'] as const)('routes managed %s bytes directly through the worker after authorization', async kind => {
+  const service = await import('../../providers/local/generation-service')
+  const run = vi.spyOn(service, 'requestManagedGeneration').mockResolvedValue(Uint8Array.of(8, 6))
+  const baseUrl = 'http://127.0.0.1/hbs-managed/example'
+  const { input, fetchImpl, lifecycle } = fixture('local-example', 'studio', { baseUrl, localRuntime: {
+    engine: 'generation', startup: 'on-demand', managedPackage: 'fixture', generationProtocol: kind === 'video' ? 'openai' : 'model3d',
+  } })
+  const authorizeSubmission = vi.fn(async () => { expect(run).not.toHaveBeenCalled() })
+  const result = await requestCompatibleMedia({ ...input, lifecycle: { ...lifecycle, authorizeSubmission } }, kind)
+  expect(authorizeSubmission).toHaveBeenCalledWith(baseUrl, 'loopback')
+  expect(run).toHaveBeenCalledWith(input.channelId, baseUrl, expect.objectContaining({ managedPackage: 'fixture' }),
+    { ...input.params, files: {} }, input.signal)
+  expect(result.response.headers.get('content-type')).toBe(kind === 'video' ? 'video/mp4' : 'model/gltf-binary')
+  expect(fetchImpl).not.toHaveBeenCalled()
+})
+
+it('records a failed managed worker as a local failure with a known outcome', async () => {
+  const service = await import('../../providers/local/generation-service')
+  vi.spyOn(service, 'requestManagedGeneration').mockRejectedValue(new Error('model_worker_failed'))
+  const { input, fetchImpl, lifecycle } = fixture('local-mesh', 'studio', {
+    baseUrl: 'http://127.0.0.1/hbs-managed/test', localRuntime: {
+      engine: 'generation', startup: 'on-demand', managedPackage: 'fixture', generationProtocol: 'model3d',
+    },
+  })
+  await expect(requestCompatibleMedia(input, 'model3d')).rejects.toMatchObject({ code: 'model3d_worker_failed' })
+  expect(lifecycle.settled).toHaveBeenCalledWith('failed')
+  expect(fetchImpl).not.toHaveBeenCalled()
+})
 
 describe('Muse Video 2', () => {
   it('sends JSON references, polls a pinned task and resumes without a second submission', async () => {

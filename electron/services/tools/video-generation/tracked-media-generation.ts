@@ -27,7 +27,7 @@ export interface GenerationHooks {
 }
 type Args = Readonly<Record<string, unknown>>
 interface Generation {
-  kind: 'video' | 'model3d'
+  kind: 'video' | 'model3d' | 'audio'
   output: unknown
   inputs: Args
   resolve(config: AppConfig, args: Args, files: string[]): {
@@ -86,14 +86,15 @@ export async function generateTrackedMedia(
 ) {
   signal.throwIfAborted()
   const { kind, output } = spec
+  const audio = kind === 'audio'
   const scene = kind === 'model3d'
-  options.progress?.({ kind: scene ? 'model3d_generation' : 'video_generation', phase: 'preparing' })
+  options.progress?.({ kind: audio ? 'audio_generation' : scene ? 'model3d_generation' : 'video_generation', phase: 'preparing' })
   const stored = loadConfig()
-  const field = scene ? 'model3dGenerationSettings' : 'videoGenerationSettings'
+  const field = audio ? 'audioGenerationSettings' : scene ? 'model3dGenerationSettings' : 'videoGenerationSettings'
   const config = options.generationSettings && stored[field]?.execution !== 'off'
     ? { ...stored, [field]: options.generationSettings } : stored
   if (output !== undefined && (readOnly || typeof output !== 'string' || !output.trim())) {
-    throw new VideoGenerationError(kind + '_invalid_output', scene ? '3D 模型保存位置不可写。' : '视频保存位置不可写。')
+    throw new VideoGenerationError(kind + '_invalid_output', audio ? '音频保存位置不可写。' : scene ? '3D 模型保存位置不可写。' : '视频保存位置不可写。')
   }
   const explicit = typeof output === 'string'
   const managed = !explicit && shouldRouteDefaultGeneratedImageToManagedStore({ readOnlySandbox: readOnly, executionContext: context })
@@ -101,11 +102,11 @@ export async function generateTrackedMedia(
   const instance = invocation && getSessionSecurityInstanceId(sessionId)
   if (invocation && !instance) throw new VideoGenerationError(kind + '_session_unavailable', '会话已变更，请重新打开。')
   const id = invocation && instance
-    ? videoOperationId(sessionId, instance, invocation.turnId, invocation.callId, invocation.modelTurn, scene ? kind : undefined)
+    ? videoOperationId(sessionId, instance, invocation.turnId, invocation.callId, invocation.modelTurn, kind === 'video' ? undefined : kind)
     : randomUUID()
   const stamp = new Date().toISOString().slice(0, 19).replace(/[T:]/gu, '-')
-  const mediaDirectory = scene ? 'generated-3d' : 'generated-videos'
-  const relativeOutputPath = explicit ? output.trim() : mediaDirectory + '/' + stamp + '-' + id.slice(0, 12) + (scene ? '.glb' : '.mp4')
+  const mediaDirectory = audio ? 'generated-audio' : scene ? 'generated-3d' : 'generated-videos'
+  const relativeOutputPath = explicit ? output.trim() : mediaDirectory + '/' + stamp + '-' + id.slice(0, 12) + (audio ? '.wav' : scene ? '.glb' : '.mp4')
   const lease = managed ? issueManagedGeneratedImageWriteLease({ mediaDirectory, relativeOutputPath, sessionId, config }) : null
   const destination = lease?.context ?? context
   const snapshots = []
@@ -121,7 +122,7 @@ export async function generateTrackedMedia(
       files[key] = snapshot.absolutePath
     }
     const route = spec.resolve(config, args, Object.keys(files))
-    if (route.reason || !route.channelId) throw new VideoGenerationError(kind + '_unavailable', scene
+    if (route.reason || !route.channelId) throw new VideoGenerationError(kind + '_unavailable', audio ? '请检查音频生成渠道和模型。' : scene
       ? route.reason === 'unsupported_input' ? '当前 3D 渠道不支持所选素材。' : '请检查 3D 生成渠道和模型。'
       : route.reason === 'unsupported_input' ? '当前视频渠道不支持所选素材。' : '请检查视频生成渠道和模型。')
     const transfer = Object.keys(files).length ? options.imageTransfer?.() : undefined
@@ -134,7 +135,7 @@ export async function generateTrackedMedia(
     const channelId = route.channelId
     let check: (() => void) | undefined
     const authorize = async (endpoint?: string, credentialId?: string) => {
-      if (!transfer) return
+      if (!transfer || kind === 'audio') return
       const approval = await transfer.authorize({ channelId, model: route.model ?? '', purpose: kind, endpoint, credentialId },
         await describe(false), () => describe(true))
       check = approval.check
@@ -142,7 +143,7 @@ export async function generateTrackedMedia(
     }
     if (channelId.startsWith('plugin:')) await authorize()
     const job: VideoJob = {
-      ...(scene && { kind }), id, sessionId, instance: instance ?? '', turnId: invocation?.turnId ?? '',
+      ...(kind !== 'video' && { kind }), id, sessionId, instance: instance ?? '', turnId: invocation?.turnId ?? '',
       callId: invocation?.callId ?? '', modelTurn: invocation?.modelTurn ?? 1,
       workspaceId: destination.workspaceId ?? '', workspaceRoot: destination.workspaceRoot ?? '',
       managed, explicit, channelId: route.channelId, model: route.model, fileOnly: args.delivery === 'file_only',

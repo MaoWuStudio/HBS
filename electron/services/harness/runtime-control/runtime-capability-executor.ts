@@ -147,7 +147,7 @@ export async function executeCapability(
     return executeHostWebTool(request, options)
   }
   if (
-    request.capability.name === 'generate_3d' || request.capability.name === 'generate_video' || request.capability.name === 'generate_image'
+    request.capability.name === 'generate_audio' || request.capability.name === 'generate_3d' || request.capability.name === 'generate_video' || request.capability.name === 'generate_image'
     || request.capability.name === 'transcribe_media'
   ) {
     return executeHostModalityTool(request, options)

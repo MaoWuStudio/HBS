@@ -91,6 +91,7 @@ export interface AgentProfile {
   imageGenerationRoute?: unknown
   videoGenerationRoute?: unknown
   model3dGenerationRoute?: unknown
+  audioGenerationRoute?: unknown
   /** Creation-time speech-to-text default. Unknown future values are retained and resolved separately. */
   speechToTextExecution?: unknown
   /** Creation-time text-to-speech default. Unknown future values are retained and resolved separately. */
@@ -127,6 +128,7 @@ const AGENT_TOOL_CAPABILITY_MAP: Record<AgentToolName, string[]> = {
     'deliver_artifact',
     'generate_image',
     'generate_video',
+    'generate_audio',
     'generate_3d',
     'transcribe_media',
     'web_fetch',

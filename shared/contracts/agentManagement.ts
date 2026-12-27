@@ -25,7 +25,7 @@ export const AGENT_MANAGEMENT_CHANGED_CHANNEL = 'agent:configuration:changed'
 export const CONFIGURE_AGENT_DESCRIPTION = [
   'command: list/read personal commands; inspect for an example or validate commandJson offline. To create, save the declaration as commandJson. To edit/delete, supply id and expectedRevision from read. Store profile (default) or workspace. Does not run or grant commands.',
   'Manage persona presets, prompt modules, lifecycle hooks, capability routing and context settings.',
-  'routing: read generationRoutes or save generation={kind: image|video|model3d, mode: model, channelId, model}. Use mode auto or off without a target, or inherit to restore profile/session defaults. A single generation can instead name its channelId and model in the generation tool.',
+  'routing: read generationRoutes or save generation={kind: image|video|audio|model3d, mode: model, channelId, model}. Use mode auto or off without a target, or inherit to restore profile/session defaults. A single generation can instead name its channelId and model in the generation tool.',
   'prediction: read the effective input suggestion policy and editable prompts. Use store workspace for this project, omit store for global. Save a prediction patch, or delete this override. Use expectedRevision from read.',
   'list/read observe a target; save creates a profile/module/hook when id is omitted or patches that item; delete removes it; inspect validates profile prompt assembly or hook configuration.',
   'select applies a profile to scope=session (next turn) or scope=global (new-chat default). promptModuleIds order the prompt chain; disabledPromptModuleIds disable selected modules.',

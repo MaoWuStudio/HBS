@@ -87,7 +87,7 @@ export function PrototypeRunStatus({ sessionId, messages, running, compacting = 
     retryLabel: retrying && turn.latestIsSettledFailure
       ? t(pendingRetry?.phase === 'requesting' ? 'prototype.chat.searchRetryPending' : 'messageList.action.preparing') : undefined })
   // The media activity already names the live step. Keep the usual turn counters.
-  const generationInTimeline = turn.latest?.toolCalls?.some(call => (call.name === 'generate_video' || call.name === 'generate_3d')
+  const generationInTimeline = turn.latest?.toolCalls?.some(call => (call.name === 'generate_audio' || call.name === 'generate_video' || call.name === 'generate_3d')
     && (call.status === 'running' || call.status === 'pending') && phase.label === runningGenerationTitle(call, t))
   const effectiveCompacting = phase.compacting
   // 轮次本身在进行（含等确认、重试请求中）才计时、报 token 和状态；轮次结束后只剩后台任务时，交给任务按钮表达。

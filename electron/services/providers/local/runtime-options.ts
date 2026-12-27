@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import path from 'node:path'
-import { readLocalGenerationModels, type LocalModelOptions, type LocalRuntimeRequest, type LocalRuntimeSettings } from '@shared/contracts/localRuntime'
+import { isEnginePackage, modelRepository, packageById } from '@shared/contracts/localModelCatalog'
+import { DEFAULT_MODEL_IDLE_MINUTES, readLocalGenerationModels, type LocalModelOptions, type LocalRuntimeRequest, type LocalRuntimeSettings } from '@shared/contracts/localRuntime'
 import type { ProviderConfigUpdate } from '@shared/contracts/providerConfig'
 import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
 import type { ApiProviderConfig } from '../../config/provider-api-key-config'
@@ -91,11 +92,35 @@ function runtimeSettings(value: unknown, baseUrl: unknown): LocalRuntimeSettings
   }
   const result: LocalRuntimeSettings = { engine, startup }
   if (engine === 'generation') {
-    const protocol = value.generationProtocol
-    if (protocol !== 'openai' && protocol !== 'model3d') throw new Error('local_settings_invalid')
+    if (value.packageSource !== undefined && value.managedPackage === undefined) throw new Error('local_settings_invalid')
+    const protocol = value.generationProtocol === 'moss' ? 'audio' : value.generationProtocol
+    if (protocol !== 'openai' && protocol !== 'audio' && protocol !== 'model3d') throw new Error('local_settings_invalid')
     result.generationProtocol = protocol
     if (value.generationModels !== undefined) result.generationModels = readLocalGenerationModels(value.generationModels, protocol)
-    if (startup !== 'connect') result.executable = generationProgram(value.executable)
+    if (value.managedPackage !== undefined) {
+      const idle = value.idleMinutes ?? DEFAULT_MODEL_IDLE_MINUTES
+      const known = packageById(value.managedPackage)
+      // A disabled or removed engine must not cause loss of its saved channel on an unrelated edit.
+      const saved = Object.entries(result.generationModels ?? {})
+      const descriptor = known ?? (isEnginePackage(value.managedPackage) && saved.length === 1
+        ? { id: value.managedPackage, model: saved[0][0], kind: saved[0][1].kind, protocol } : undefined)
+      if (isEnginePackage(value.managedPackage) && value.packageSource !== undefined) throw new Error('local_settings_invalid')
+      if (!descriptor || protocol !== descriptor.protocol || startup !== 'on-demand' || value.executable !== undefined
+        || typeof idle !== 'number' || !Number.isInteger(idle) || idle < 0 || idle > 1440) throw new Error('local_settings_invalid')
+      result.managedPackage = descriptor.id
+      result.idleMinutes = idle
+      if (value.packageSource !== undefined) {
+        if (typeof value.packageSource !== 'string' || value.packageSource !== 'local' && value.packageSource !== 'file' && !modelRepository(value.packageSource)) {
+          throw new Error('local_settings_invalid')
+        }
+        result.packageSource = value.packageSource
+      }
+      result.generationModels ??= { [descriptor.model]: { kind: descriptor.kind, enabled: true } }
+      const entries = Object.entries(result.generationModels)
+      if (entries.length !== 1 || entries[0][1].kind !== descriptor.kind || entries[0][1].audioKinds
+        || !result.packageSource && entries[0][0] !== descriptor.model
+        || result.packageSource && (entries[0][0].includes('..') || /[:\\\s]/u.test(entries[0][0]) || entries[0][0].startsWith('/'))) throw new Error('local_settings_invalid')
+    } else if (startup !== 'connect') result.executable = generationProgram(value.executable)
     return result
   }
   if (engine === 'ollama') {
@@ -134,7 +159,8 @@ export function applyLocalRuntimeUpdate(next: ApiProviderConfig, previous: ApiPr
   // Model edits have their own operation so an older service dialog cannot roll them back.
   const prior = !moved && previous?.localRuntime
   if (prior && prior.engine === 'generation' && settings.engine === 'generation'
-    && prior.generationProtocol === settings.generationProtocol && prior.generationModels && !settings.generationModels) {
+    && prior.managedPackage === settings.managedPackage && prior.packageSource === settings.packageSource
+    && prior.generationProtocol === settings.generationProtocol && prior.generationModels && !update.localRuntime.generationModels) {
     settings.generationModels = prior.generationModels
   }
   if (prior && prior.engine === settings.engine && prior.models) settings.models = prior.models
@@ -145,15 +171,35 @@ export function applyLocalRuntimeUpdate(next: ApiProviderConfig, previous: ApiPr
 
 export function readLocalRequest(value: unknown): LocalRuntimeRequest {
   if (!record(value)) throw new Error('local_runtime_invalid_request')
+  if (value.action === 'discover') {
+    if (value.hub !== undefined && value.hub !== 'huggingface.co' && value.hub !== 'modelscope.cn') throw new Error('model_repository_invalid')
+    return { action: 'discover', ...(value.hub && { hub: value.hub }),
+      ...(value.kind !== undefined && { kind: identifier(value.kind) }),
+      ...(value.repository !== undefined && { repository: identifier(value.repository) }),
+      ...(value.query !== undefined && { query: identifier(value.query) }) }
+  }
+  if (value.action === 'library') {
+    const { op, budgetMiB } = value
+    if (op === 'inspect' || op === 'schedule' || op === 'migrate' || op === 'cleanCache' || op === 'releaseIdle') {
+      return { action: 'library', op }
+    }
+    if (op === 'setBudget' && typeof budgetMiB === 'number' && Number.isSafeInteger(budgetMiB) && budgetMiB >= 0) {
+      return { action: 'library', op, budgetMiB }
+    }
+    if (op === 'uninstall') return { action: 'library', op, id: identifier(value.id) }
+    throw new Error('local_runtime_invalid_request')
+  }
   if (value.action === 'chooseGenerationProgram') return { action: value.action }
   const baseUrl = localEndpoint(value.baseUrl)
   const action = value.action
   if (action === 'detect') return { action, baseUrl }
   const provider = identifier(value.provider)
+  if (action === 'installPackage' || action === 'importPackage' || action === 'cancelPackage') return { action, provider, baseUrl }
   if (action === 'read' || action === 'refresh' || action === 'start' || action === 'stop') return { provider, baseUrl, action }
   const model = identifier(value.model)
   if (action === 'saveGenerationModel') {
-    const protocol = record(value.options) && value.options.kind === 'model3d' ? 'model3d' : 'openai'
+    const kind = record(value.options) && value.options.kind
+    const protocol = kind === 'audio' ? 'audio' : kind === 'model3d' ? 'model3d' : 'openai'
     const options = readLocalGenerationModels({ [model]: value.options }, protocol)[model]!
     return { provider, baseUrl, action, model, options }
   }

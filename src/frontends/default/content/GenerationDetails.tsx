@@ -63,7 +63,7 @@ function sourceName(from: GenerationParameterSource, t: PrototypeText) {
 
 function fieldLabels(t: PrototypeText): Record<string, string> {
   return {
-    operation: t('操作'), layerCount: t('图层数'), deliveredFiles: t('交付文件数'),
+    kind: t('用途'), steps: t('采样步数'), operation: t('操作'), layerCount: t('图层数'), deliveredFiles: t('交付文件数'),
     size: t('尺寸'), quality: t('质量'), outputFormat: t('文件格式'), background: t('背景模式'),
     imageSize: t('分辨率'), aspectRatio: t('画幅'), thinkingLevel: t('思考强度'),
     frameCount: t('帧数'), frameDurationMs: t('每帧时长'), seed: t('种子'), resolution: t('分辨率'),
@@ -73,6 +73,7 @@ function fieldLabels(t: PrototypeText): Record<string, string> {
 }
 
 function fieldValue(field: string, value: string | boolean | number, t: PrototypeText) {
+  if (field === 'kind') return value === 'sfx' ? t('音效') : value === 'ambience' ? t('环境声') : t('纯配乐')
   if (field === 'operation') return value === 'upscale' ? t('原生放大') : value === 'svg_layering' ? t('分层 SVG') : t('栅格拆层')
   if (typeof value === 'boolean') return value ? t('是') : t('否')
   if (field === 'durationSec') return value === -1 ? t('自动') : t('{{seconds}} 秒', { seconds: value })
@@ -122,7 +123,7 @@ function Details({ entry, entries, select, target, close }: {
     result?.recovered && t('已从本地恢复'), result?.partial && t('部分交付'),
     result?.upstreamError && t('服务返回错误'),
   ].filter(Boolean).join(' · ')
-  const kind = (item: GenerationEntry) => item.record.kind === 'video' ? t('视频') : item.record.kind === 'image' ? t('图片') : '3D'
+  const kind = (item: GenerationEntry) => item.record.kind === 'audio' ? t('音频') : item.record.kind === 'video' ? t('视频') : item.record.kind === 'image' ? t('图片') : '3D'
   const settings = reusableSettings(record)
   const insert = () => {
     if (!target || !settings) return
@@ -135,6 +136,7 @@ function Details({ entry, entries, select, target, close }: {
   </div>
   const file = [
     result?.mimeType ?? entry.mimeType,
+    result?.sampleRate && result.sampleRate + ' Hz', result?.channels && result.channels + ' ch',
     result?.width && result.height ? result.width + ' × ' + result.height : '',
     entry.byteLength !== undefined ? entry.byteLength.toLocaleString() + ' B' : '',
   ].filter(Boolean).join(' · ')
@@ -167,7 +169,8 @@ function Details({ entry, entries, select, target, close }: {
         })}
         {result?.missing?.length ? row(t('缺少文件'), result.missing.join(' · ')) : null}
         {result?.stepId && row(t('步骤编号'), result.stepId)}
-        {result?.durationSec !== undefined && row(t('服务返回时长'), fieldValue('durationSec', result.durationSec, t))}
+        {result?.billableMs !== undefined && row(t('计费时长'), fieldValue('durationSec', result.billableMs / 1000, t))}
+        {result?.durationSec !== undefined && row(record.kind === 'audio' ? t('时长') : t('服务返回时长'), fieldValue('durationSec', result.durationSec, t))}
         {row(t('交付方式'), entry.fileOnly ? t('仅保存文件') : t('自动交付'))}
       </dl>
     </section>

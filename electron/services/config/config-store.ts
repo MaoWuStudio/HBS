@@ -532,6 +532,7 @@ const APP_CONFIG_KEYS = [
   'imageGenerationSettings',
   'videoGenerationSettings',
   'model3dGenerationSettings',
+  'audioGenerationSettings',
   'voiceSettings',
 ] as const satisfies readonly (keyof AppConfig)[]
 
@@ -1747,6 +1748,8 @@ function loadConfigWithStateUncached(configPath: string): ConfigStoreLoadResult 
       ? { videoGenerationSettings: { ...parsed.videoGenerationSettings } } : {}),
     ...(parsed.model3dGenerationSettings && typeof parsed.model3dGenerationSettings === 'object' && !Array.isArray(parsed.model3dGenerationSettings)
       ? { model3dGenerationSettings: { ...parsed.model3dGenerationSettings } } : {}),
+    ...(parsed.audioGenerationSettings && typeof parsed.audioGenerationSettings === 'object' && !Array.isArray(parsed.audioGenerationSettings)
+      ? { audioGenerationSettings: { ...parsed.audioGenerationSettings } } : {}),
     ...(parsed.imageGenerationSettings !== undefined
       ? { imageGenerationSettings: normalizePersistedImageGenerationSettings(parsed.imageGenerationSettings) }
       : {}),
@@ -1941,6 +1944,7 @@ function runtimeConfigurationSignature(value: AppConfig | Readonly<Record<string
     ),
     value.videoGenerationSettings,
     value.model3dGenerationSettings,
+    value.audioGenerationSettings,
     value.imageGenerationSettings !== undefined
       ? normalizePersistedImageGenerationSettings(value.imageGenerationSettings)
       : undefined,
@@ -2659,7 +2663,7 @@ export function saveModalitySettings(rawUpdates: unknown): ModalitySettingsSnaps
     throw new TypeError('modality_settings_update_invalid')
   }
   const updates = rawUpdates as Record<string, unknown>
-  if (Object.keys(updates).some((key) => key !== 'videoGeneration' && key !== 'model3dGeneration' && key !== 'imageGeneration' && key !== 'voice')) {
+  if (Object.keys(updates).some((key) => key !== 'videoGeneration' && key !== 'audioGeneration' && key !== 'model3dGeneration' && key !== 'imageGeneration' && key !== 'voice')) {
     throw new TypeError('modality_settings_update_invalid')
   }
   const current = loadConfig()

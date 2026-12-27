@@ -39,6 +39,84 @@ describe('PrototypeAgentPage — providers, billing, quotas, and section caching
       return { localRuntime, updateConfig }
     }
 
+    it.each([['download', '下载并配置', 'installPackage'], ['import', '选择权重并配置', 'importPackage']])(
+      'prepares a managed MOSS model from %s without supplying an executable',
+      async (source, title, action) => {
+        const { updateConfig, localRuntime } = await open(null, () => ({
+          status: 'stopped', owned: false, models: [], modelPackage: { phase: 'environment' },
+        }))
+        await click('获取模型')
+        expect(localRuntime).toHaveBeenCalledWith({ action: 'discover' })
+        expect(h.container.querySelector('.hbs-local-dialog p')).toBeNull()
+        expect(h.container.querySelector('.hbs-model-hint[tabindex="0"]')?.getAttribute('data-hbs-tooltip')).toBeTruthy()
+        expect(input('服务地址')).toBeNull()
+        await select('模型来源', source)
+        await select('空闲释放显存', '15')
+        await click(title)
+        expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+          provider: 'local-moss-sfx-v2',
+          localRuntime: { engine: 'generation', generationProtocol: 'audio', managedPackage: 'moss-sfx-v2', idleMinutes: 15,
+            startup: 'on-demand', generationModels: { 'MOSS-SoundEffect-v2.0': { kind: 'audio', enabled: true } } },
+        }))
+        expect(localRuntime).toHaveBeenCalledWith({ action, provider: 'local-moss-sfx-v2', baseUrl: 'http://127.0.0.1/hbs-managed/moss-sfx-v2' })
+        expect(h.container.textContent).toContain('配置 Python 和推理环境')
+        await click('取消安装')
+        expect(localRuntime).toHaveBeenCalledWith(expect.objectContaining({ action: 'cancelPackage' }))
+      },
+    )
+
+    it('keeps the model library lazy and labels a base still used by a video worker', async () => {
+      const { localRuntime } = await open(null, () => ({
+        ...online, library: { root: '/profile/model-runtimes', weights: 123, dependencies: 222, cache: 0,
+          items: [{ id: 'sd15', model: 'base', installed: false, usedBy: ['video'], imported: false, weightBytes: 123, estimateMiB: 4500 }] },
+        schedule: { budgetMiB: 0, active: 1, queued: 1, loaded: ['renderer'], waiting: ['video'], reservedMiB: 5120, releases: 0, busy: true },
+      }))
+      expect(localRuntime).not.toHaveBeenCalled()
+      await click('模型资源库')
+      expect(localRuntime).toHaveBeenCalledWith({ action: 'library', op: 'inspect' })
+      expect(h.container.textContent).toContain('共享给 video')
+      expect(h.container.textContent).toContain('等待显存')
+      expect(byName('卸载 · base')?.disabled).toBe(true)
+      expect(byName('迁移资源库')?.disabled).toBe(true)
+      expect(byName('清理缓存')?.disabled).toBe(true)
+    })
+
+    it('chooses a different engine and license from the same catalog', async () => {
+      const { updateConfig, localRuntime } = await open(null, () => online)
+      await click('获取模型')
+      await select('模型', 'audioldm-s-full-v2')
+      expect(h.container.textContent).toContain('Diffusers · AudioLDM')
+      expect(h.container.textContent).toContain('仅限非商用')
+      expect(h.container.textContent).not.toContain('BF16')
+      await click('下载并配置')
+      expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({ provider: 'local-audioldm-s-full-v2',
+        localRuntime: expect.objectContaining({ managedPackage: 'audioldm-s-full-v2', generationProtocol: 'audio',
+          generationModels: { 'audioldm-s-full-v2': { kind: 'audio', enabled: true } } }) }))
+      expect(localRuntime).toHaveBeenCalledWith(expect.objectContaining({ action: 'installPackage' }))
+    })
+
+    it('registers independent audio models from discovery and manual entry without inference', async () => {
+      const { updateConfig, localRuntime } = await open(null, () => online)
+      Object.assign(window.workbench, { readProviderModelCatalog: async () => ({ status: 'ready', models: [
+        { id: 'sound-1', outputModalities: ['audio'] }, { id: 'other', outputModalities: ['text'] },
+      ] }) })
+      await click('＋ 添加本地服务')
+      await select('服务类型', 'generation')
+      await select('服务协议', 'audio')
+      await click('读取目录')
+      await click('手动添加')
+      await h.type(input('模型 ID'), 'my-ambient-2')
+      await click('加入名单')
+      await click('添加')
+      expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+        provider: 'local-9090', baseUrl: 'http://127.0.0.1:9090/v1',
+        localRuntime: { engine: 'generation', generationProtocol: 'audio', startup: 'connect', generationModels: {
+          'sound-1': { kind: 'audio', enabled: true }, 'my-ambient-2': { kind: 'audio', enabled: true },
+        } },
+      }))
+      expect(localRuntime.mock.calls.map(([request]) => request.action)).toEqual(['read'])
+    })
+
     it('reads a generation catalog only on demand and registers the checked purposes without a chat test', async () => {
       const { updateConfig, localRuntime } = await open(null, () => online)
       const read = vi.fn(async () => ({ status: 'ready', models: [

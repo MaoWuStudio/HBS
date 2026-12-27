@@ -1,4 +1,20 @@
 // SPDX-License-Identifier: MPL-2.0
+import { audioKinds, type AudioKind } from './localModelCatalog'
+export const DEFAULT_MODEL_IDLE_MINUTES = 5
+export type ModelPackageId = string
+export type GenerationProtocol = 'openai' | 'model3d' | 'audio'
+export type ModelPackagePhase = 'missing' | 'environment' | 'code' | 'weights' | 'verifying' | 'ready' | 'failed' | 'cancelled'
+export interface ModelPackageState {
+  phase: ModelPackagePhase
+  completed?: number
+  total?: number
+  error?: string
+  imported?: boolean
+  dependency?: string
+  reusedBytes?: number
+  sandbox?: string
+}
+
 /** Desktop control plane. Model identifiers are scoped to a saved loopback endpoint. */
 export interface LocalModelOptions {
   preload?: boolean
@@ -17,8 +33,9 @@ export interface LocalModelOptions {
 /** IDs are exact service identifiers. An image-edit endpoint also accepts text prompts. */
 export interface LocalGenerationModel {
   name?: string
-  kind: 'image' | 'image-edit' | 'video' | 'model3d'
+  kind: 'image' | 'image-edit' | 'video' | 'model3d' | 'audio'
   enabled: boolean
+  audioKinds?: AudioKind[]
   size?: string
   resolution?: string
   mode?: 'textured' | 'geometry'
@@ -27,16 +44,21 @@ export interface LocalGenerationModel {
   locked?: boolean
 }
 
-export function readLocalGenerationModels(value: unknown, protocol: 'openai' | 'model3d'): Record<string, LocalGenerationModel> {
+export function readLocalGenerationModels(value: unknown, protocol: GenerationProtocol): Record<string, LocalGenerationModel> {
   const invalid = (): never => { throw new Error('local_model_options_invalid') }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return invalid()
   return Object.fromEntries(Object.entries(value).map(([id, entry]: [string, unknown]) => {
     if (!id.trim() || id !== id.trim() || /[\0\r\n]/u.test(id) || !entry || typeof entry !== 'object' || Array.isArray(entry)) return invalid()
-    const { kind, name, enabled, size, resolution, mode, seed, locked, ...other } = entry as Record<string, unknown>
+    const { kind, name, enabled, size, resolution, mode, seed, locked, audioKinds: kinds, ...other } = entry as Record<string, unknown>
     if (Object.keys(other).length || typeof enabled !== 'boolean'
-      || (kind !== 'image' && kind !== 'image-edit' && kind !== 'video' && kind !== 'model3d')
+      || (kind !== 'image' && kind !== 'image-edit' && kind !== 'video' && kind !== 'audio' && kind !== 'model3d')
+      || (kind === 'audio') !== (protocol === 'audio')
       || (kind === 'model3d') !== (protocol === 'model3d')) return invalid()
     const model: LocalGenerationModel = { kind, enabled }
+    if (kinds !== undefined) {
+      if (kind !== 'audio' || !Array.isArray(kinds) || !kinds.length || kinds.some(k => !audioKinds.includes(k))) return invalid()
+      model.audioKinds = [...new Set<AudioKind>(kinds)]
+    }
     if (name !== undefined) {
       if (typeof name !== 'string' || /[\0\r\n]/u.test(name)) return invalid()
       if (name.trim()) model.name = name.trim()
@@ -54,7 +76,7 @@ export function readLocalGenerationModels(value: unknown, protocol: 'openai' | '
       model.mode = mode
     }
     if (seed !== undefined) {
-      if (kind === 'model3d' || typeof seed !== 'number' || !Number.isSafeInteger(seed)) return invalid()
+      if (kind === 'model3d' || typeof seed !== 'number' || !Number.isSafeInteger(seed) || kind === 'audio' && (seed < 0 || seed > 2147483647)) return invalid()
       model.seed = seed
     }
     if (locked !== undefined) {
@@ -67,8 +89,12 @@ export function readLocalGenerationModels(value: unknown, protocol: 'openai' | '
 
 export interface LocalRuntimeSettings {
   engine: 'ollama' | 'compatible' | 'generation'
-  generationProtocol?: 'openai' | 'model3d'
+  generationProtocol?: GenerationProtocol
   generationModels?: Record<string, LocalGenerationModel>
+  managedPackage?: ModelPackageId
+  /** Optional compatible weight set, bound to this package's engine. */
+  packageSource?: string
+  idleMinutes?: number
   startup: 'connect' | 'manual' | 'on-demand' | 'app'
   executable?: string
   modelDirectory?: string
@@ -95,22 +121,103 @@ export interface LocalDownload {
   error?: string
 }
 
+export interface LibraryItem {
+  id: string
+  model: string
+  installed: boolean
+  imported: boolean
+  weightBytes: number
+  usedBy: string[]
+  sharedWith?: string[]
+  base?: string
+  estimateMiB: number
+}
+export interface ModelLibrary {
+  root: string
+  items: LibraryItem[]
+  weights: number
+  dependencies: number
+  cache: number
+  remainingSource?: string
+}
+export interface ModelSchedule {
+  budgetMiB: number
+  device?: { total: number; free: number }
+  active: number
+  queued: number
+  reservedMiB: number
+  loaded: string[]
+  waiting: string[]
+  releases: number
+  busy: boolean
+}
+export type LibraryAction =
+  | { op: 'inspect' | 'schedule' | 'migrate' | 'cleanCache' | 'releaseIdle' }
+  | { op: 'setBudget'; budgetMiB: number }
+  | { op: 'uninstall'; id: string }
+
+export interface LocalHardware {
+  platform: string
+  arch: string
+  cpu: string
+  ram: number
+  freeDisk: number
+  gpu?: { total: number; free: number; name: string; compute?: number }
+  budgetMiB: number
+}
+export interface ModelCandidate {
+  descriptor?: import('./localModelCatalog').PackageDescriptor
+  repository: string
+  name: string
+  kind?: string
+  license?: string
+  downloads?: number
+  packageId?: string
+  estimateMiB?: number
+  engine?: string
+  promptLanguage?: string
+  basePackage?: string
+  baseWeightBytes?: number
+  weightBytes?: number
+  fit?: 'ready' | 'unknown' | 'limited' | 'unsupported'
+  reason?: string
+  revision?: string
+}
+export interface ModelDiscovery {
+  hardware: LocalHardware
+  items: ModelCandidate[]
+  error?: string
+}
+export type DiscoveryRequest = { action: 'discover'; query?: string; repository?: string; hub?: 'huggingface.co' | 'modelscope.cn'; kind?: string }
+
 export interface LocalRuntimeSnapshot {
+  recovery?: 'sequential_offload'
+  discovery?: ModelDiscovery
+  library?: ModelLibrary
+  schedule?: ModelSchedule
+  maintenance?: boolean
+  queuedRequests?: number
   status: 'online' | 'offline' | 'stopped' | 'disabled' | 'unknown'
   owned: boolean
   models: LocalRuntimeModel[]
   version?: string
   error?: string
   downloads?: LocalDownload[]
+  modelPackage?: ModelPackageState
+  activeRequests?: number
+  releaseAt?: number
   verified?: boolean
   /** Only returned by the desktop program picker. */
   executable?: string
 }
 
 export type LocalRuntimeRequest =
+  | DiscoveryRequest
+  | ({ action: 'library' } & LibraryAction)
   | { action: 'chooseGenerationProgram' }
   | { action: 'detect'; baseUrl: string }
   | ({ provider: string; baseUrl: string } & (
+    | { action: 'installPackage' | 'importPackage' | 'cancelPackage' }
     | { action: 'read' | 'refresh' | 'start' | 'stop' }
     | { action: 'pull'; model: string; showInChat?: boolean }
     | { action: 'cancel' | 'load' | 'release' | 'verify'; model: string }

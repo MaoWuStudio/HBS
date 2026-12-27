@@ -961,6 +961,21 @@ describe('local discovery inside the admitted surface', () => {
     expect(textOf(text)).toEqual('[]')
   })
 
+  it.each(['chat', 'secretary'])('suggests a deferred owner without promoting or granting it on %s', surface => {
+    const options = { ...base, surface, deferred: ['manage_model_library'] }
+    const text = '请安装 https://huggingface.co/team/demo 并验证'
+    const match = discoverTurnTools({ ...options, text })
+    expect(match.promotedTool).toBeUndefined()
+    expect(JSON.stringify(match.context)).toContain('manage_model_library')
+    expect(JSON.stringify(match.context)).not.toContain('team/demo')
+    expect(textOf(text, { ...options, deferred: [] })).toBe('[]')
+    for (const url of ['https://huggingface.co.evil.test/x', 'https://example.org/?source=huggingface.co', 'https://huggingface.co@other.test/a']) {
+      expect(textOf('请安装 ' + url, options)).toBe('[]')
+    }
+    expect(textOf('不要安装 https://huggingface.co/team/demo', options)).toBe('[]')
+    expect(textOf(text, { ...options, preferences: readDiscoveryPreferences({ mode: 'query' }) })).toBe('[]')
+  })
+
   it('puts only matched routing facts in the turn tail and reissues them only for a changed preference', () => {
     const settings = { voiceSettings: { speechToText: { execution: 'openai' } } }
     const preference = vi.fn((id: string) => turnModelPreference(id, settings, {}))

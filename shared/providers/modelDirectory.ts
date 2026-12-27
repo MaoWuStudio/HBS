@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
+import { packageForModel } from '../contracts/localModelCatalog'
 import { isRetiringModel, type ProviderCatalogModel } from './providerModelCatalog'
 
-export const directoryCapabilities = ['chat', 'vision', 'image', 'image-edit', 'video', 'model3d', 'tts', 'stt', 'stt-stream', 'live', 'tools', 'structured', 'reasoning', 'stream'] as const
+export const directoryCapabilities = ['chat', 'vision', 'image', 'image-edit', 'video', 'model3d', 'audio', 'tts', 'stt', 'stt-stream', 'live', 'tools', 'structured', 'reasoning', 'stream'] as const
 export type DirectoryCapability = typeof directoryCapabilities[number]
 export interface DirectoryOrigin {
   scope: string
@@ -111,8 +112,8 @@ export interface ModelSelectionSettings {
 export function isChatCatalogModel(model: Pick<ProviderCatalogModel, 'id' | 'capabilities'>): boolean {
   if (model.capabilities) return model.capabilities.includes('chat')
   const id = model.id.split('/').at(-1) ?? model.id
-  return !/(?:^|[-_.])(?:embeddings?|rerank(?:er)?|moderation)(?:$|[-_.])/iu.test(id)
-    && !/^(?:whisper|tts|deepseek-(?:asr|tts)|gpt-(?:image|realtime|transcribe)|chatgpt-image|dall-e|imagen|veo|sora|gemini-nano-banana)(?:$|[-_.])/iu.test(id)
+  return !packageForModel(id) && !/(?:^|[-_.])(?:embeddings?|rerank(?:er)?|moderation)(?:$|[-_.])/iu.test(id)
+    && !/^(?:whisper|tts|doubao-seed-audio|deepseek-(?:asr|tts)|gpt-(?:image|realtime|transcribe)|chatgpt-image|dall-e|imagen|veo|sora|gemini-nano-banana)(?:$|[-_.])/iu.test(id)
     && !/^(?:speech-[\d.]+-(?:hd|turbo)|mimo-v[\d.]+-(?:asr|tts))(?:$|-)/iu.test(id)
     && !/^(?:grok-voice-|doubao-(?:seeduplex|seed-realtime)-|qwen[\d.]+-omni-.*-realtime|qwen-audio-[\d.]+-realtime-)/iu.test(id)
     && !/^muse-(?:(?:image|video)-2\.0|realtime-voice-1\.0)$/iu.test(id)

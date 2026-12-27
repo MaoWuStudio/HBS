@@ -5,6 +5,8 @@
 #include <errno.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
+#include <linux/magic.h>
+#include <sys/vfs.h>
 #include <linux/seccomp.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -93,6 +95,12 @@ static int verify_path(const char *access, const char *name, const char *id) {
     int canonical = resolved && !strcmp(name, resolved);
     free(resolved);
     if (!canonical || statvfs(name, &mount)) return 0;
+    // Sparse inference namespaces have a fresh tmpfs root, not the host / inode.
+    if (!strcmp(name, "/") && !strcmp(id, "private-tmpfs")) {
+        struct statfs info;
+        return !strcmp(access, "read") && (mount.f_flag & ST_RDONLY)
+            && !statfs(name, &info) && info.f_type == TMPFS_MAGIC;
+    }
     snprintf(identity, sizeof(identity), "%016llx:%032llx",
              (unsigned long long)st.st_dev, (unsigned long long)st.st_ino);
     if (strcmp(id, identity) != 0) return 0;

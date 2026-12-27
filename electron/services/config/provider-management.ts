@@ -59,6 +59,8 @@ export class ProviderManagementService {
   private readonly logins = new Map<string, Login>()
   constructor(private readonly ports: ProviderManagementPorts) {}
 
+  notifyLibraryChange() { this.ports.changed() }
+
   private publicProviders(): Record<string, RendererApiProviderConfig> {
     const providers = projectConfigForRenderer(loadConfig()).providers
     return Object.fromEntries(Object.entries(providers).map(([id, provider]) => {
@@ -147,9 +149,9 @@ export class ProviderManagementService {
       }
       if (input.action === 'register_generation') {
         const endpoint = localEndpoint(input.baseUrl)
-        const generationProtocol = input.generationKind === 'model3d' ? 'model3d' : 'openai'
+        const generationProtocol = input.generationKind === 'audio' ? 'audio' : input.generationKind === 'model3d' ? 'model3d' : 'openai'
         const runtime = before?.localRuntime
-        if (before && (runtime?.engine !== 'generation' || runtime.generationProtocol !== generationProtocol
+        if (before && (runtime?.engine !== 'generation' || runtime.managedPackage || runtime.generationProtocol !== generationProtocol
           || localEndpoint(before.baseUrl) !== endpoint)) throw new Error('provider_generation_conflict')
         if (Object.entries(loadConfig().providers).some(([id, entry]) => id !== provider && typeof entry.baseUrl === 'string'
           && entry.baseUrl.replace(/\/+$/u, '') === endpoint)) throw new Error('provider_endpoint_in_use')

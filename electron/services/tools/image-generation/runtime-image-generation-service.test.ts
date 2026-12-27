@@ -95,6 +95,22 @@ describe('runRuntimeImageGeneration', () => {
     fs.rmSync(userDataRoot, { recursive: true, force: true })
   })
 
+  it('uses the local worker and normal image delivery for a managed engine', async ({ onTestFinished }) => {
+    const channelId = 'local-fixture'
+    const baseUrl = 'http://127.0.0.1/hbs-managed/fixture'
+    const configSnapshot = baseConfig({ [channelId]: { baseUrl, localRuntime: { engine: 'generation', startup: 'on-demand',
+      managedPackage: 'fixture', generationProtocol: 'openai', generationModels: { studio: { kind: 'image', enabled: true } } } } })
+    const service = await import('../../providers/local/generation-service')
+    const run = vi.spyOn(service, 'requestManagedGeneration').mockResolvedValue(Uint8Array.from(pngBytes))
+    onTestFinished(() => run.mockRestore())
+    const fetchImpl = vi.fn<typeof fetch>()
+    const result = await runImage({ channelId, model: 'studio', prompt: 'a lamp' }, { configSnapshot, fetchImpl })
+    expect(result).toMatchObject({ status: 'completed', data: { provider: channelId, model: 'studio' } })
+    expect(run).toHaveBeenCalledWith(channelId, baseUrl, expect.objectContaining({ managedPackage: 'fixture' }),
+      expect.objectContaining({ model: 'studio', prompt: 'a lamp' }), expect.any(AbortSignal))
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
   it('pins a local image service for one call, enforcing the model declaration and fixed size before launch', async ({ onTestFinished }) => {
     const endpoint = 'http://127.0.0.1:8187/v1'
     const channelId = 'local-art'

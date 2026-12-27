@@ -38,7 +38,7 @@ Skill、MCP 与界面组件可单独安装，也可组合成一个包。新建�
 - 包安装、组件启用、用户挂载、当轮准入与执行授权各自维护。已挂载 MCP 进入普通 Core Chat 的规则见 [MCP 准入合同](../electron/services/tools/mcp/README.md#chat-准入与工具可见性)。
 - 市场中的独立 HTTP MCP 使用保存回执确认连接，详见[服务身份与认证](../electron/services/tools/mcp/README.md#7-远程-oauth服务配置与回归入口)。
 - 四个内置写作技能以 [writing/skills](writing/skills) 下的 `SKILL.md` 为源，运行 `npm run generate:writing-skills` 投影到 Shared，`npm run check:writing-skills` 校验一致性。[插件编写](plugin-author/skills/hbs-plugin-author)及其[模板](plugin-author/templates)、[交互视图](generative-ui/skills/hbs-generative-ui)分别由 `plugin-author-examples.test.ts` 与 `gen-ui-store-and-tool.test.ts` 同源校验。
-- [图像](image-generation/skills/hbs-image-generation/SKILL.md)、[视频](video-generation/skills/hbs-video-generation/SKILL.md)、[3D](model3d-generation/skills/hbs-3d-generation/SKILL.md) 生成指南沿用系统技能清单，正文按需通过 `skills_read` 读取。更新指南时同步 [Shared 投影](../shared/assets)，由 [skills-assets.test.ts](../electron/services/assets/skills-assets.test.ts) 校验同源。秘书按获准使用的工具挂载对应指南，技能与快捷入口不授予执行权限。
+- [图像](image-generation/skills/hbs-image-generation/SKILL.md)、[视频](video-generation/skills/hbs-video-generation/SKILL.md)、[音频](audio-generation/skills/hbs-audio-generation/SKILL.md)、[3D](model3d-generation/skills/hbs-3d-generation/SKILL.md) 生成与[本地推理引擎适配](local-model-author/skills/hbs-local-model-author/SKILL.md)指南沿用系统技能清单，正文按需通过 `skills_read` 读取。更新指南时同步 [Shared 投影](../shared/assets)，由 [skills-assets.test.ts](../electron/services/assets/skills-assets.test.ts) 校验同源。秘书按获准使用的工具挂载对应指南，技能与快捷入口不授予执行权限。
 - 智能体自建扩展使用 `manage_plugins` 的 `prepare_authoring`（或 `export_theme`）在 `<appStorage>/authoring/plugins/<slug>/src` 下分配稳定受管源码目录并获取本会话窄作用域读写租约，避免污染用户工作区，已装扩展详情提供「打开源码目录」入口。
 
 ## 清单与公开类型
@@ -109,6 +109,7 @@ Skill、MCP 与界面组件可单独安装，也可组合成一个包。新建�
 | --- | --- |
 | `providerAdapters` | 为显式绑定的渠道转换模型目录、请求、SSE 事件、完整响应或错误，见[渠道协议适配器](#渠道协议适配器) |
 | `modalityProviders` | 声明同包 MCP 驱动的多模态能力提供方（TTS、STT、生图、生视频、3D 生成），详见[多模态提供方](#多模态提供方) |
+| `inferenceEngines` | [托管推理引擎](#托管推理引擎)的本地清单与摘要 |
 | `backgroundTasks` | 声明受宿主调度与单独授权管理的后台任务（声明式推理或同包 MCP 服务），详见[托管后台任务](#托管后台任务) |
 | `capabilityProviders` / `consumesCapabilities` | 提供或消费[共享业务能力](#共享业务能力) |
 | `assistantExtensions` | 向个人秘书提供[跨插件助理贡献](#跨插件助理贡献) |
@@ -578,3 +579,32 @@ await card.update({ progress: job.fraction(), preview: job.thumbnailDataUrl() })
 每个应用文档同一时间可以持有一个活动。首次发布绑定当时的主会话或侧栏会话，后续更新不能改变目标。完成时用 `settled` 收拢卡片，关闭活动时调用 `card.close()`。文档卸载或重新导航会使旧实例和待处理请求失效。此预览只在本次运行期间保留，需要留档的成果另行交付。进度取 0 到 1，预览图仅接受 PNG、JPEG、WebP 的内联数据地址。优先在已有渲染节点取帧。
 
 直接使用协议时发送 `runtime-preview:update`、`runtime-preview:reply` 或 `runtime-preview:close`。可用动作由 `HbsRuntimePresentation.actions` 指定。收到 `HbsRuntimeCommand` 后按其 `id` 回复 JSON 值或错误。动作的执行结果以应用回复为准。插件卡片的操作由用户发起。向草稿插入内容还需要 `conversationDraftsV1`。模型的运行工具仅绑定本会话的离线交互视图。
+
+## 托管推理引擎
+
+在 Agent Plugin 的 `extensions["com.hongbaoshu"].contributes.inferenceEngines` 中声明 `{id, manifest, sha256}`。相对路径指向 UTF-8 JSON 文件，摘要覆盖文件原始字节。可以使用 `manage_plugins.author_engine` 在空的受管源码目录中创建示例包，再用普通安装工具启用。具体参数见 [模型适配 Skill](local-model-author/skills/hbs-local-model-author/SKILL.md)。
+
+### 引擎安装与验证
+
+- 引擎清单版本为 1。`files` 是 `{file, size, sha256}` 数组，`revision` 为 Hugging Face 提交，`dependencies` 是额外的 `{pin, hashes}` 数组。声明式图片管线填 `pipeline`，自定义引擎填 `adapter: {file, digest}`，可选 `modules: [{file, digest, name, symbols, origin}]`。
+- 主对话与秘书共用工具协议和授权。源码索引只提供建议，草稿按提交和摘要核对本轮已读文件。用 [`manage_model_library` 查阅源码和试推理](local-model-author/skills/hbs-local-model-author/SKILL.md#自定义推理)。传入 `engine` 对象，兼容 `arguments_json` 和 `engineJson`，每层只传一种格式。`trial` 取得验证回执后，正式交付仍需调用生成工具。拒绝、取消或结果未确认时停止。
+- 适配代码、依赖和模型快照都参与内容标识。升级时重新安装并验证新标识，再切换路由。模型库按 SHA-256 校验并硬链接复用托管权重，外部导入目录不共享。回退时重新安装原插件版本即可复用保留数据。
+
+### 适配器输入与输出
+
+`build(weights, torch)` 返回 `generate(request, generator)`。直接编写或使用 [`component` 和 `sequential` 模板](local-model-author/skills/hbs-local-model-author/SKILL.md#适配代码)。模板需指定输入维度，`analyze` 可预览而不执行。沙箱按 `checkGlobals` 检查全局符号。插件包不接受启动命令。
+
+- 音频 `audioOutput="samples"` 返回时间维在前的单声道或双声道浮点采样，长度为秒数乘采样率。宿主检查长度、非有限值与恒定输出，编码为 PCM16 WAV。单声道串联模板可用 `normalize=true` 将峰值调至 −3 dBFS。
+- 视频声明 `size`、`seconds` 和 `fps`，宿主从宽高推导画幅与分辨率。可返回 MP4 字节，或用 `videoOutput="frames"` 返回连续 RGB uint8 帧数组，由宿主锁定 PyAV 并在受限进程内编码。
+
+### 引擎运行环境
+
+插件安装只注册静态声明。模型安装时用户需要信任扩展代码和依赖。插件的安装自检和推理在 Windows AppContainer 或 Linux Bubblewrap 与 seccomp 中运行。进程只能读授权的托管模型和环境，临时写入使用独立目录，推理禁止联网。隔离不可用时终止操作。宿主使用网络下载固定版本的文件与依赖。分发前独立核对源码和模型的授权。内置环境为 x64 Windows / Linux、NVIDIA CUDA 和 Python 3.12，仅加载 Safetensors 权重。
+
+## 仓库验证命令
+
+示例、MCP 与页面集成用例可按改动选择。插件构建与 Frontend API 独立包检查的适用范围见[验证指南](../CONTRIBUTING.md#验证)。
+
+```powershell
+npm run test:app -- electron/services/extensions/plugin-author-examples.test.ts electron/services/extensions/plugin-author-mcp.integration.test.ts electron/services/extensions/plugin-author-page.integration.test.ts
+```

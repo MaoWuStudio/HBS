@@ -107,6 +107,17 @@ describe('mounted MCP declarations', () => {
 })
 
 describe('runtime tool surface progress utility', () => {
+  it.each(['generate_image', 'generate_video', 'generate_audio', 'generate_3d'])('projects admitted %s without bypassing profile or caller restrictions', name => {
+    const entry = createBuiltinCapability(name)
+    const both = { requestedAllowedToolsSource: 'profile-default' as const, requestedAllowedTools: [name], capabilityEntries: [entry] }
+    expect(compileRuntimeToolSurface(both).executableToolNames).toContain(name)
+    expect(compileRuntimeToolSurface({ capabilityEntries: [entry] }).executableToolNames).toContain(name)
+    expect(compileRuntimeToolSurface({ ...both, requestedAllowedTools: [] }).executableToolNames).not.toContain(name)
+    expect(compileRuntimeToolSurface({ ...both, requestedAllowedToolsSource: 'explicit-caller', requestedAllowedTools: ['file_read'] })
+      .executableToolNames).not.toContain(name)
+    expect(compileRuntimeToolSurface({ ...both, capabilityEntries: [{ ...entry, mounted: false }] }).visibleToolNames).not.toContain(name)
+  })
+
   it('exposes live_watch only inside the admitted tool surface', () => {
     const watch = createBuiltinCapability('live_watch')
     expect(compileRuntimeToolSurface({ capabilityEntries: [watch] }).executableToolNames).toContain('live_watch')

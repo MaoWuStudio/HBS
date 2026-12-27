@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isSpeechChannel, speechServices } from '@shared/providers/capabilities/speech'
 import { isRealtimeChannel, realtimeModel, supportsRealtimeEndpoint } from '@shared/providers/capabilities/realtimeVoice'
+import { SEED_AUDIO_MODEL } from '@shared/contracts/modalityRouting'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import {
   classifyModalityEndpoint, classifyModalityModelCapabilities, classifyVoiceChannelEndpoint,
@@ -97,6 +98,10 @@ export function describeSource(provider: string, source: ProviderModelCatalogSou
   const direct = !config.oauthConfigured && !config.adapterIdentity && !config.capabilityRoute?.protocolAdapterId
   const openai = direct && provider === 'openai' && resolveOfficialOpenAIEndpoint(config.baseUrl) !== undefined
   const ark = direct && provider === 'volcengine' && isOfficialArkEndpoint(config.baseUrl)
+  if (ark && config.includeModalities && !rows.has(SEED_AUDIO_MODEL)) {
+    rows.set(SEED_AUDIO_MODEL, { provider, id: SEED_AUDIO_MODEL, displayName: 'Seed Audio 1.5', supportsThinking: false,
+      capabilities: ['audio'], catalogSource: 'official_reference' })
+  }
   const hy = direct && provider === 'tencent_hunyuan' && isOfficialHunyuanEndpoint(config.baseUrl)
   const kimi = direct && provider === 'moonshotai' && officialDualProtocolEndpoints(provider, config.baseUrl)
   const meta = provider === 'meta_muse' && isOfficialMetaEndpoint(config.baseUrl)
@@ -180,6 +185,10 @@ export function describeSource(provider: string, source: ProviderModelCatalogSou
     // Endpoint support alone never makes a media-only ID a chat model.
     if (!declared.chat && !outputs?.includes('text') && !explicit?.includes('chat') && (types.has('video') || types.has('live')
       || types.has('tts') || types.has('stt') && /transcribe|whisper|asr/iu.test(id))) types.delete('chat')
+    if (provider === 'volcengine' && id === SEED_AUDIO_MODEL) {
+      types.clear()
+      if (ark) types.add('audio')
+    }
     if (isHunyuan3dModel(provider, id)) {
       types.clear()
       if (hy) types.add('model3d')

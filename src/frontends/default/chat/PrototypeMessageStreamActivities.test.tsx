@@ -462,6 +462,27 @@ describe('PrototypeMessageStream activities, reviews, galleries & long-session U
     expect(details?.textContent).not.toContain('SECRET-DO-NOT-DISPLAY')
   })
 
+  it('shows a generated WAV once, with its original model, measured duration and sample rate', async () => {
+    const artifact = {
+      id: 'sfx', kind: 'audio', name: 'rain.wav', path: 'F:/original/rain.wav', workspacePath: 'F:/original',
+      revision: 'a'.repeat(64), mimeType: 'audio/wav', durationSec: 7.5,
+      generation: { kind: 'audio', channelId: 'local-sound', model: 'MOSS-SoundEffect-v2.0', modelSource: 'global',
+        parameters: { kind: 'ambience', seed: 12, durationSec: 8, steps: 60 },
+        sources: { kind: 'call', seed: 'call', durationSec: 'call', steps: 'protocol' },
+        result: { mimeType: 'audio/wav', durationSec: 7.5, sampleRate: 48000, channels: 1 } },
+    }
+    const call: ToolCall = { id: 'sound', name: 'generate_audio', arguments: { prompt: 'PRIVATE' }, status: 'completed',
+      result: JSON.stringify({ type: ARTIFACT_DELIVERY_RESULT_TYPE, schemaVersion: 1, artifact }) }
+    const messages = [question(0), { ...answer(0), toolCalls: [call], segments: [{ type: 'tool' as const, toolCallId: call.id }] }]
+    await render(<PrototypeMessageStream sessionId="main" messages={messages} />)
+    expect(container.querySelectorAll('.hbs-delivery.is-audio')).toHaveLength(1)
+    await click(container.querySelector('.hbs-delivery-tools [aria-label="更多操作"]'))
+    await click([...document.querySelectorAll('[role="menuitem"]')].find(el => el.textContent === '生成详情') ?? null)
+    const details = document.querySelector('dialog.hbs-generation-details')
+    for (const label of ['MOSS-SoundEffect-v2.0', '48000 Hz', '7.5 秒', '8 秒', '环境声']) expect(details?.textContent).toContain(label)
+    expect(details?.textContent).not.toContain('PRIVATE')
+  })
+
   it('traces a video and file-only input from the media menu and inserts only settings into its own side draft', async () => {
     const clip = {
       id: 'final', kind: 'video', name: 'demo.mp4', path: 'F:/original/demo.mp4', workspacePath: 'F:/original',
