@@ -33,7 +33,7 @@ Open the model picker in the composer and choose **Context**. Only available opt
 
 Automatic voice, image and video routes use enabled models on the current conversation channel. Switching channels updates automatic selections. If a model is missing, enable it in **Models and channels** or choose another channel in **Capability routing**. Pinned models and disabled features keep their settings.
 
-The three voice settings control microphone dictation, real-time calls and reading messages aloud. Calls play audio directly from the call model. OpenAI Realtime calls also use a transcription model to record what you say. DeepSeek supports dictation and read-aloud. You can pick another channel for calls.
+The three voice settings control microphone dictation, real-time calls and reading messages aloud. Calls normally play audio from the call model. To keep using the microphone without hearing spoken replies, select [On-screen](sessions-and-agents.md#groundcrawl) in the call menu. OpenAI Realtime calls also use a transcription model to record what you say. DeepSeek supports dictation and read-aloud. You can pick another channel for calls.
 
 ## Let an agent compare models
 
@@ -78,6 +78,12 @@ When a provider limits requests, HBS uses the suggested wait time when available
 If a compatible gateway explicitly rejects an optional parameter added automatically, HBS can adjust the request and send it again. This adjustment preserves explicit temperature, Top P and reasoning settings. If the gateway rejects those settings, check the model and parameters named in the error.
 
 If an official OpenAI or Claude endpoint rejects an oversized image or request body with `x-should-retry: false`, HBS keeps the original image and shows the error without automatically resizing and resending it.
+
+### Claude resumption
+
+In **Models and channels**, edit a direct Anthropic channel that uses an API key and the official Messages endpoint. **Extra tokens for Claude resumption (Beta)** is off by default. Leave the field blank to disable it. This field is unavailable with OAuth or a custom protocol adapter.
+
+Enter a positive integer to let HBS continue a paused reply when Claude returns a usable resumption token. All continuations of that reply share the extra output budget. Each continuation is a separate request, and previous output can count as input. If the budget runs out or HBS cannot verify progress, check the stop message before requesting more.
 
 ## Channel presets and protocol routing
 

@@ -11,7 +11,7 @@ Under **Settings → Conversation and sending → Conversation preferences**, se
 - **Window and startup**: Configure **Hardware acceleration** (applies on restart and notes when overridden by `HBS_DISABLE_GPU`), **Floating assistant**, **Close button behavior** (hide to tray vs quit), and default integrated terminal shell. Built-in workbench modules (Browser, Diff, Terminal) can be enabled or disabled under **Plugins → Installed**.
 - **Voice and recording**: Under **Settings → Voice**, select a microphone and run a live input level test (**Test input**), choose recognition language, configure Live Voice call defaults and global hotkey, set dictation push-to-talk / double-tap hands-free / click-to-toggle shortcuts and cleanup modes, manage the 20 most recent local clips (play, re-transcribe, copy, or clear) and **Voice dictionary** hotwords, or jump to **Agent → Capability routing → Voice** for STT, TTS (including cache policy), and Live Voice routes. Recording audio defaults (`mediaCapture.defaultAudioScope` and `mediaCapture.muteBrowserOutputWhileRecording`) are also managed in Settings.
 
-- **Screen replies**　Open the call menu in the composer to turn on silent on-screen replies in either mode. Your microphone stays on and HBS remembers the setting on this device. To point out specific items in a continuous view, select Live view and share your screen or a window.
+- **On-screen** — Toggle this in the call menu before choosing a mode. HBS remembers your choice on this device. See [Groundcrawl](sessions-and-agents.md#groundcrawl) for microphone, screen sharing and annotation controls.
 
 ## Instruction prediction, style profiles and composer layout
 
@@ -40,6 +40,8 @@ Under **Settings → Storage**, inspect local storage usage by category, expand 
 To investigate slow model replies, look for `provider_timing` in the bundle’s `events.jsonl`. Each observed response has its own protocol and transport. `firstChunkMs` measures the time from sending to the first nonempty HTTP body chunk or WebSocket response event. `streamMs` measures the interval between the first and last chunks or events, which is zero for a single chunk. The first chunk may contain only metadata. See `first_output` for the first text, reasoning or tool argument delta.
 
 ## Version and updates
+
+When you start HBS from source, the app shows a development label in place of the release version. Use the build date and commit identifier, when available, to identify the build.
 
 Windows installations keep a permanent root launcher (`鸿宝书.exe`) whose `current.json` pointer switches atomically across `versions/<id>/` slots (preserving shortcuts and taskbar pins, retiring older slots only after startup confirmation, and logging installer/switch activity to `%LOCALAPPDATA%\hongbaoshu-workbench-updater\install.log`), and download changed blocks when possible. Open the update icon or **About and updates** to see the transfer size and whether HBS switched to a full download. You can keep working while HBS extracts and checks the new version in a separate folder. Choose **Restart and update** once it is ready. The first upgrade from an older installation prepares the new version after you quit. Leave space for both versions and the temporary extraction files.
 

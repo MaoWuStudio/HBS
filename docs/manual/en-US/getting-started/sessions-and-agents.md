@@ -22,6 +22,14 @@ Choose a mode in voice settings. Faithful dictation adds no generative request. 
 
 Manage recent recordings, personal or project terms and explicit corrections independently. Recordings retain the original transcript. Unaccepted suggestions stay out of prediction history. Assistant and plugin review requires an enabled extension setting and an explicit review model.
 
+## Groundcrawl
+
+Open the call menu in the composer. **Voice control** uses screenshots as needed for desktop actions. **Live view** can follow changes after you choose a screen or window to share. For example, share the window and ask “Circle the Save button” to point it out as you work.
+
+Turn on **On-screen** in either mode to see replies as text without spoken playback. You can still speak into the microphone. The switch does not start screen sharing. To hear spoken replies again, turn off **On-screen** before the next call.
+
+A circle drawn over the screen is temporary. To put a shape in a file, name the application and canvas, for example “In Windows Paint, draw a solid red square on the canvas.” With desktop control available, the assistant can use Paint’s own tools. Save the drawing in Paint to keep the result.
+
 ### Live voice/video calls, read-aloud and dynamic island
 
 - **Multi-channel live calls and read-aloud**: Start a live call from the toolbar, global shortcut (`voice.live-call`), or an agent `request_voice_call` invitation across Google, OpenAI, Meta Muse, Qwen, xAI, and Doubao Voice routes, with optional screen, window, camera, or browser-tab video and target-audio sharing, `card` vs `bubbles` transcript views, and `persistent`, `memory`, or `transcript_only` recording modes. Message toolbars also offer reply read-aloud via configured TTS routes (DeepSeek, MiniMax, Xiaomi MiMo, Google, OpenAI, compatible endpoints, or plugin speech providers).
@@ -66,6 +74,14 @@ Agents can delegate, continue, inspect and interrupt subtasks within the inherit
 Install and manage plugins, browser extensions, and standalone MCP servers under **Plugins** (**HBS Marketplace**, **Browser Extensions**, and **Installed**, plus the **Add** menu and folder/ZIP drag-and-drop; see [Plugins and connections](plugins-and-connections.md)).
 
 **Agent → Tools** groups tools by category and MCP source while keeping technical IDs searchable alongside localized names; changes to a persona’s toggles apply on subsequent turns while active turns keep their original tool set. Each MCP server counts as one top-level entry (opening details loads its sub-tools without starting disabled servers). Subtask creation, workflow creation, management tools, and `run_tool_script` can be toggled per persona, while lifecycle inspection/stop tools and `read_tool_result` stay available for existing work.
+
+When a choice is missing, the agent can use `ask_user_question` to show a question card with up to four questions. Select an option or type an answer, then submit the card. A suggested choice takes effect only after submission.
+
+## Model-specific prompts
+
+Open **Agent → Context → Model-specific prompts**. Select a model family and model to see the applicable instructions. Families are enabled by default. A model can override its family setting. Choose **Use family setting** to clear that override.
+
+To understand the token estimate, check the selected model and scenario in the context preview. Some sections apply only to the main conversation or when the browser tool is available. The preview shows the applicable sections and their estimated token count.
 
 ## Usage and cache activity
 

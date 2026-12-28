@@ -32,6 +32,14 @@ Non-bundled local directory plugins default to **Dev Auto-Reload** enabled and s
 
 Change the interface language under **Settings → Language and region**. Chinese locales use the Simplified Chinese manual. Other interface languages use English. Enabled plugins can add their own guides.
 
+## How can an agent search the manual?
+
+Try asking “Look up On-screen in the installed HBS manual. Can I still use my microphone? Link me to the relevant section.”
+
+With the read tools available, the agent can use `read` on `hongbaoshu://help/en-US/index.md` or `grep` with `path` set to `hongbaoshu://help/en-US/` and `pattern` set to `On-screen`. Open the returned Markdown path with `read` for the surrounding instructions. The root `hongbaoshu://help/` opens the Chinese index when read and searches both languages when used with `grep`.
+
+The manual ships with the app. A listed tool may be unavailable in the current session. Check the enabled plugins, selected model and current permissions before relying on it.
+
 ## What if a feature is not covered in the manual?
 
 Treat the live UI and actual tool results as authoritative. Never assume planned features or capabilities from external reference projects exist in HBS.

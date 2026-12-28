@@ -2,6 +2,10 @@
 
 New to HBS? [Get started](getting-started/getting-started.md) with first-run model setup and a workspace. For missing conversations after an update, see the [FAQ](getting-started/faq.md). To reference an audio/video clip, export a non-destructive media copy, or inspect a 3D model, see [Workspaces and files](getting-started/workspaces-and-files.md).
 
+**Find a feature** · [Groundcrawl, Voice control and Live view](getting-started/sessions-and-agents.md#groundcrawl) · [Model-specific prompts](getting-started/sessions-and-agents.md#model-specific-prompts) · [Claude resumption](getting-started/models-and-channels.md#claude-resumption) · [Browser verification](getting-started/plugins-and-connections.md#manual-browser-verification)
+
+Agents can read this guide at `hongbaoshu://help/en-US/index.md`. See [how to search the installed manual](getting-started/faq.md#how-can-an-agent-search-the-manual).
+
 ## Getting help
 
 - [Getting started](getting-started/getting-started.md)

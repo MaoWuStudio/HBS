@@ -142,6 +142,12 @@ On Windows, Desktop Control runs the manifest- and SHA-256-verified native `hbs-
 
 Windows may ask for confirmation (UAC) when you control a window running as administrator. In Full Access mode, the current session can reuse temporary access until a restart. When HBS prompts you, you can allow just the current action. Only an explicit choice to allow persistent access sets up the hash-bound helper that survives restarts. View, update, or revoke access in **Settings → Extensions → Desktop Control**.
 
+### Manual browser verification
+
+For a specific browser, name it in the task, for example “Open Microsoft Edge and search the store for a desk lamp.” During desktop control, HBS can recognize certain press-and-hold verification pages in external browsers. Complete the verification yourself in the original tab and leave that window open.
+
+When HBS can confirm that the same tab and address are usable again, it can resume the task. Switching windows or tabs, changing the address or stopping the task can end the wait. If the task stays paused, check the active page and tell the assistant where to continue.
+
 ## Linux desktop control
 
 Enable Desktop Control in Plugins. On X11 and Wayland, HBS can use AT-SPI to find controls, click buttons, select checkboxes and enter Unicode text. It can also request an installed app by desktop ID. Observe again when a control changes.
