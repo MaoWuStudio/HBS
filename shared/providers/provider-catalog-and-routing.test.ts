@@ -9,6 +9,7 @@ import {
   resolveAnthropicServiceTierRoute,
 } from './anthropicServiceTier'
 import { chatRouteParameters, resolveCompatibleModelPolicy } from './capabilities/resolve'
+import { recommendedTrack } from './catalogRecommendations'
 import {
   normalizeEndpointScopedContextWindowOverrides,
   resolveModelContextWindow,
@@ -162,6 +163,26 @@ describe('compatible models and endpoint capabilities', () => {
     expect(resolveCompatibleModelPolicy({ provider, protocolAdapterId: 'custom' }, model)).toEqual({})
     expect(resolveCompatibleModelPolicy({ provider: 'byteplus' }, model)).toEqual({})
     expect(resolveCompatibleModelPolicy({ provider }, model + '-preview')).toEqual({})
+  })
+
+  it('keeps Ark subscription names separate from metered Ark and direct Kimi models', () => {
+    const ark = { provider: 'volcengine' }
+    const plan = { ...ark, baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3' }
+    const flash = 'kimi-k3.2-flash'
+    for (const route of [ark, plan, { provider: 'moonshotai' }]) {
+      expect(recommendedTrack(route.provider, { id: flash }, false)).toBeUndefined()
+      expect(resolveCompatibleModelPolicy(route, flash)).toEqual({})
+    }
+    const model = 'kimi-k3-1-pro-261024'
+    const policy = resolveCompatibleModelPolicy(ark, model)
+    expect(policy.reasoning).toMatchObject({ offMode: 'unsupported', supportedTiers: ['low', 'high', 'max'] })
+    expect(policy.responsesReasoning).toEqual(policy.reasoning)
+    expect(policy.kimiImplicitCache).toBeUndefined()
+    expect(resolveCompatibleModelPolicy(ark, 'kimi-k3.1-pro')).toEqual({})
+    expect(resolveCompatibleModelPolicy(ark, 'vendor/' + model)).toEqual({})
+    expect(resolveCompatibleModelPolicy(plan, model)).toEqual({})
+    expect(resolveCompatibleModelPolicy({ ...ark, protocolAdapterId: 'custom' }, model)).toEqual({})
+    expect(chatRouteParameters(plan).promptCacheKey).toBe(false)
   })
 
   it('uses the shared effort mapping only on the applicable Responses routes', () => {

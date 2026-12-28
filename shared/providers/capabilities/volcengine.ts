@@ -48,6 +48,16 @@ export function arkReasoningParts(content: unknown): string[] | undefined {
 
 export function arkPolicy({ provider, id, raw, direct, baseUrl }: PolicyInput): CompatibleModelPolicy {
   const official = direct && provider === 'volcengine' && isOfficialArkEndpoint(baseUrl)
+  // Ark fixes temperature and top_p, and maps medium to low on both protocols.
+  // https://ark.volcengine.com/region:cn-beijing/docs/deep-thinking
+  if (official && raw === 'kimi-k3-1-pro-261024') {
+    const kimi = {
+      ...reasoning('kimi-effort', 'unsupported', THREE_TIERS, true),
+      codexReasoningLevelByTier: { mid: 'low', xhigh: 'max' },
+      omitTemperature: true,
+    } as const
+    return { reasoning: kimi, responsesReasoning: kimi }
+  }
   // Ark lists a 384K output ceiling for both deployments. 128K is the default.
   // https://ark.volcengine.com/region:cn-beijing/docs/model-list
   if (official && arkFlashModels.has(raw)) {

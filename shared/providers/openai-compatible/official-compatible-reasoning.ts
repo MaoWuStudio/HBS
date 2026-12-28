@@ -51,8 +51,9 @@ export function projectCompatibleEffort(contract: OfficialCompatibleReasoning, e
     if (effort === 'low') return 'high'
   }
   if (effort === 'minimal') return 'low'
+  const mapped = contract.codexReasoningLevelByTier?.[effort === 'medium' ? 'mid' : effort]
+  if (mapped) return mapped
   switch (contract.mode) {
-    case 'thinking-effort': return contract.codexReasoningLevelByTier?.[effort === 'medium' ? 'mid' : effort] ?? effort
     case 'qwen4-effort': return effort === 'medium' ? 'high' : effort === 'max' ? 'xhigh' : effort
     case 'qwen-effort': return effort === 'high' || effort === 'max' ? 'xhigh' : effort
     case 'kimi-effort':

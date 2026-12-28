@@ -616,6 +616,77 @@ describe('harness-model-primitives', () => {
   })
 })
 
+describe('Ark model requests', () => {
+  it.each([
+    ['none', 'low'], ['medium', 'low'], ['high', 'high'], ['xhigh', 'max'],
+  ] as const)('uses fixed Kimi sampling and maps %s on both OpenAI protocols', (effort, expected) => {
+    const config = {
+      provider: 'volcengine', model: 'kimi-k3-1-pro-261024', temperature: 0.3, topP: 0.4,
+      kimiChatPromptCacheTtl: '1h', kimiPromptCacheTtl: '1h',
+    } as const
+    const request = createTestHarnessModelRequest({
+      modelId: config.model, messages: [{ role: 'user', content: [textPart('Hello')] }],
+      reasoning: { enabled: effort !== 'none', effort },
+    })
+    const chat = normalizeOpenAICompatibleHarnessCompletionRequest(
+      createOpenAICompatibleHarnessModelRequest(config, request), { providerConfig: config, sessionId: request.sessionId },
+    )
+    const responses = createResponsesHarnessModelRequest(config, request)
+    expect(chat.reasoning_effort).toBe(expected)
+    expect(responses.reasoning?.effort).toBe(expected)
+    expect(chat.prompt_cache_key).toMatch(/^[a-f0-9]{64}$/u)
+    expect(responses.prompt_cache_key).toBe(chat.prompt_cache_key)
+    for (const wire of [chat, responses]) {
+      expect(wire).not.toHaveProperty('thinking')
+      expect(wire).not.toHaveProperty('temperature')
+      expect(wire).not.toHaveProperty('top_p')
+      expect(wire).not.toHaveProperty('prompt_cache_options')
+    }
+  })
+
+  // https://ark.volcengine.com/region:cn-beijing/docs/continuation-mode
+  // Messages ignores assistant prefill for these DeepSeek and GLM deployments.
+  // Core appends a user instruction within the same turn on all three protocols.
+  it.each(['kimi-k3-1-pro-261024', 'deepseek-v4-1-flash-261214', 'glm-5-3-flash-260828'])(
+    'keeps a max_tokens recovery for %s distinct from assistant prefill', async model => {
+      const requests: HarnessModelRequest[] = []
+      const core = createHarnessCore({
+        config: { toolLoop: { maxTruncatedToolCallRecoveries: 1 } },
+        model: {
+          async *stream(request) {
+            requests.push(request)
+            if (requests.length === 1) {
+              yield { type: 'text_delta', delta: 'First fragment' }
+              yield { type: 'done', finishReason: 'length', nextAction: 'incomplete',
+                outcome: { status: 'incomplete', reason: 'max_tokens', message: 'cutoff', retryable: true } }
+            } else {
+              yield { type: 'text_delta', delta: ' and the rest.' }
+              yield { type: 'done', finishReason: 'stop' }
+            }
+          },
+        },
+      })
+      for await (const _event of core.runTurn({ sessionId: 'cutoff', modelId: model, message: [textPart('Write.')] })) { /* drain */ }
+      expect(requests).toHaveLength(2)
+      const retry = requests[1]!
+      expect(retry.trailingUserInstruction).toEqual(expect.any(String))
+      const config = { provider: 'volcengine', model }
+      const chat = createOpenAICompatibleHarnessModelRequest(config, retry)
+      const responses = createResponsesHarnessModelRequest(config, retry)
+      const messages = projectHarnessModelRequestToAnthropicMessages(retry)
+      for (const history of [chat.messages, responses.input, messages]) {
+        if (!Array.isArray(history)) throw new Error('Expected a message array for cutoff recovery.')
+        expect(history.at(-1)).toMatchObject({ role: 'user' })
+        expect(JSON.stringify(history.at(-1))).toContain(retry.trailingUserInstruction)
+        expect(history.at(-2)).toMatchObject({ role: 'assistant' })
+        expect(history.at(-2)).not.toHaveProperty('prefix')
+        expect(history.at(-2)).not.toHaveProperty('partial')
+        expect(JSON.stringify(history).match(/First fragment/gu)).toHaveLength(1)
+      }
+    },
+  )
+})
+
 describe('checkpoint continuation projection', () => {
   const SYSTEM = 'Use the current runtime permissions and actual tool results.'
   const CORRECTION = 'Correction: do not publish. First inspect the still-running task-7.'
