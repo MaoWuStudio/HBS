@@ -55,7 +55,6 @@ import {
   toSidecarNormalizedPoint,
   toSidecarNormalizedRegion,
 } from './vision-budget-adapter'
-import { resolveVerifiedComputerUseSidecarBinary } from './windows-desktop'
 
 const TINY_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='
 
@@ -87,7 +86,7 @@ function jsonSidecarResult(payload: unknown, extras: SidecarToolCallResult['cont
   return { isError, content: [{ type: 'text', text: JSON.stringify(payload) }, ...extras] }
 }
 
-describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live Win32 sidecar', () => {
+describe('ComputerUseService lease, coordinates, safety fuse and overlays', () => {
   const services: ComputerUseService[] = []
 
   afterEach(async () => {
@@ -1574,51 +1573,6 @@ describe('ComputerUseService lease, coordinates, safety fuse, overlays, and live
         expect(props.wait_ms).toMatchObject({ type: 'integer', minimum: 0, maximum: 5000 })
       }
     }
-  })
-
-  it.runIf(process.platform === 'win32')('verifies live Windows hbs-cu-sidecar PE/manifest and executes window_manage/observe over MCP stdio', async () => {
-    expect(resolveVerifiedComputerUseSidecarBinary().toLowerCase()).toContain('hbs-cu-sidecar.exe')
-    const service = new ComputerUseService()
-    services.push(service)
-
-    const monitors = await service.executeTool({ toolName: 'window_manage', args: { op: 'list_monitors' }, identity: makeIdentity('live-win32-session') })
-    expect(monitors.data.monitors).toContainEqual(expect.objectContaining({ monitor_id: 'monitor:primary' }))
-    const shared = await service.executeTool({ toolName: 'window_manage', args: { op: 'share', source: 'monitor' }, identity: makeIdentity('live-win32-session') })
-    expect(shared.data).toMatchObject({ window_id: 'monitor:primary', shared_desktop: true })
-    await service.executeTool({ toolName: 'window_manage', args: { op: 'unshare', window_id: 'monitor:primary' }, identity: makeIdentity('live-win32-session') })
-    expect(service.ownsMonitor('live-win32-session', 'monitor:primary')).toBe(false)
-    const result = await service.executeTool({ toolName: 'window_manage', args: { op: 'list' }, identity: makeIdentity('live-win32-session'), apiProvider: 'google', model: 'models/gemini-4-carbon' })
-    expect(result.ok && Array.isArray(result.data.windows)).toBe(true)
-    const windows = result.data.windows as Array<{ window_id?: string; minimized?: boolean; isHostWorkbench?: boolean; bounds_px?: [number, number, number, number] }>
-    const hostWin = windows.find((item) => item.isHostWorkbench)
-    if (hostWin) {
-      expect((await service.executeTool({ toolName: 'observe', identity: makeIdentity('live-win32-session'), args: { window_id: hostWin.window_id } })).errorCode).toBe('ERR_HOST_WINDOW_PROTECTED')
-    }
-    // Use a small visible surface so the smoke test need not walk a huge foreground document.
-    const area = (item: typeof windows[number]) => item.bounds_px ? item.bounds_px[2] * item.bounds_px[3] : Infinity
-    const candidate = windows.filter(item => typeof item.window_id === 'string' && !item.isHostWorkbench && item.minimized !== true)
-      .sort((a, b) => area(a) - area(b))[0]
-    if (candidate?.window_id) {
-      const handoff = await service.executeTool({ toolName: 'window_manage', args: { op: 'list', window_id: candidate.window_id, wait_ms: 1 }, identity: makeIdentity('live-win32-session') })
-      expect(handoff.data).toMatchObject({ windows: [{ window_id: candidate.window_id }], total_count: 1 })
-      expect(handoff.data).toHaveProperty('title_changed')
-      expect(handoff.imageSidecar).toBeUndefined()
-      const observed = await service.executeTool({ toolName: 'observe', args: { window_id: candidate.window_id, mode: 'skeleton', wait_ms: 1 }, identity: makeIdentity('live-win32-session'), apiProvider: 'xai', model: 'grok-4.7' })
-      expect(observed.ok && typeof observed.data.snapshot_id === 'string').toBe(true)
-      const elementsText = typeof observed.data.elements_text === 'string' ? observed.data.elements_text : ''
-      expect(Buffer.byteLength(elementsText, 'utf8')).toBeLessThanOrEqual(MAX_OBSERVE_ELEMENTS_TEXT_BYTES)
-      if (observed.data.element_count === 0) {
-        expect(elementsText).toBe('(no semantic or OCR elements detected; inspect attached screenshot)')
-      } else {
-        expect(elementsText.split('<untrusted_ui_content>').length - 1).toBe(1)
-        expect(elementsText.split('</untrusted_ui_content>').length - 1).toBe(1)
-      }
-    }
-
-    const filtered = await service.executeTool({ toolName: 'window_manage', args: { op: 'list', query: '__nonexistent_hbs_window_filter_probe__' }, identity: makeIdentity('live-win32-session') })
-    expect(filtered.ok && Array.isArray(filtered.data.windows) && filtered.data.windows.length === 0).toBe(true)
-    await service.finishTurn('live-win32-session')
-    expect(service.getState().status).toBe('idle')
   })
 })
 

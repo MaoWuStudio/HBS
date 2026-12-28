@@ -38,6 +38,8 @@ vi.mock('../../persistence/database/hbs-harness-storage', () => ({
 
 import type { ChatChunk } from '../../ai/types'
 import { paddedPng } from '../../providers/assets/test-support/padded-png'
+import { voiceExecutionRule, voiceProgressRule } from '../../voice/voice-delegation-rules'
+import { bindAnswerProjection, projectRepeatedContext } from './repeated-context'
 import { SessionRegexRuntime } from '../regex/session-regex-runtime'
 import { fingerprintChatDispatchAdmission } from '../../chat/dispatch/chat-dispatch-admission-fingerprint'
 import {
@@ -65,6 +67,116 @@ const ONE_PIXEL_PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
 describe('durable HBS Harness Core external context boundary', () => {
+  it.each(['openai', 'openai-codex', 'google'])('projects only repeated visible context across durable %s turns', async providerId => {
+    const actual = await vi.importActual<typeof import('@hongbaoshu/harness-core')>('@hongbaoshu/harness-core')
+    const storage = actual.createInMemoryHarnessStorage()
+    const samples: HarnessModelRequest[] = []
+    const sessionId = 'repeated-context'
+    const enabled = providerId !== 'google'
+    const originals: string[] = []
+    const trees: string[] = []
+    const finalize = vi.fn(() => [])
+    const regex = new SessionRegexRuntime(sessionId, {}, readRegexRulesSettings({ packs: [{
+      id: 'desktop', name: 'Desktop', rules: [{ id: 'save', name: 'Save', stages: ['prompt_projection'],
+        scope: { tier: 'global', maxDepth: 0 }, pattern: '保存', action: { type: 'hook', effect: 'inject_context', additionalContext: 'Save reminder' } }],
+    }] }).packs)
+    for (const n of [1, 2, 3, 4, 5]) {
+      const guidance = n < 3 ? '在画布上绘图，按画布坐标操作。' : '在当前画面上标注，使用新的画面尺寸。'
+      const input = '任务' + n + '\n\n<live_call_context>' + guidance + voiceExecutionRule
+        + '<live_perception>更正' + n + '</live_perception>\n' + voiceProgressRule + '</live_call_context>\n\n附加上下文'
+      originals.push(input)
+      const tool = n === 2 ? 'window_manage' : n === 3 ? 'act' : 'observe'
+      const snapshot = 'snap_' + n
+      const observation = {
+        window_id: n === 5 ? 'other' : 'paint', mode_used: 'skeleton', snapshot_id: snapshot, element_count: 4,
+        elements_text: ['<untrusted_ui_content>', ...[1, 2, 3, 4].map(id =>
+          '@' + snapshot + ':' + id + ' [button] [1,2,3,4] "保存" ' + (n >= 4 ? '{focused}' : '')), '</untrusted_ui_content>'].join('\n'),
+      }
+      const data = tool === 'observe' ? observation : tool === 'act' ? { post_observation: observation } : { initial_observation: observation }
+      const tree = JSON.stringify({ ok: true, capabilityName: tool, data, warnings: ['keep-' + n] })
+      trees.push(tree)
+      runtimeDependencies.createHarnessCore.mockImplementationOnce(options => actual.createHarnessCore({ ...options, storage }))
+      const binding = await bindDurableHbsHarnessCoreRuntime({
+        authority: 'hbs_core_durable', sessionId, turnId: 'turn-' + n, inputMessageId: 'user-' + n,
+        assistantMessageId: 'assistant-' + n, runtimeAuthorityGeneration: 1, currentUserMessage: { role: 'user', content: input },
+        userMetadata: { hbsVoiceDelegatedTurnV1: { schemaVersion: 1, internal: true, callId: n === 4 ? 'new' : 'first' } },
+        compactionPolicy: { enabled: true, mode: 'sliding_window', keepRecentTurns: 3 },
+        inputTokenEstimator: UTF8_BYTE_UPPER_BOUND_INPUT_TOKEN_ESTIMATOR, planningInputTokenEstimator: CJK_AWARE_APPROXIMATE_INPUT_TOKEN_ESTIMATOR,
+        resolveTools: async () => [{ name: tool, inputSchema: { type: 'object', properties: {} }, execute: () => ({
+          status: 'completed', content: [{ type: 'text', text: tree },
+            { type: 'image', source: { type: 'base64', mediaType: 'image/png', data: ONE_PIXEL_PNG_BASE64 } }],
+        }) }],
+        summaryModel: { async *stream() { yield { type: 'done' } } },
+        ...bindAnswerProjection(providerId, { async *stream(request) {
+          samples.push(request)
+          if (request.messages.at(-1)?.role === 'user') {
+            yield { type: 'tool_call', call: { id: 'call-' + n, name: tool, arguments: {}, argumentsJson: '{}' } }
+            yield { type: 'done', finishReason: 'tool_calls' }
+          } else {
+            yield { type: 'text_delta', delta: 'ok' }
+            yield { type: 'done', finishReason: 'stop' }
+          }
+        } }, regex, { finalizeModelRequest: finalize }),
+      })
+      for await (const event of binding.runtime.runTurn(binding.turnInput)) {
+        expect(event.type, event.type === 'turn_failed' ? event.message : undefined).not.toBe('turn_failed')
+      }
+      const request = samples.at(-1)!
+      expect(JSON.stringify(request.context)).toContain('Save reminder')
+      const before = samples.at(-2)!.messages
+      expect(request.messages.slice(0, before.length)).toEqual(before)
+      const users = request.messages.filter(message => message.role === 'user')
+      const tools = request.messages.filter(message => message.role === 'tool')
+      const first = Math.max(0, n - 3)
+      expect(users[0]?.content[0]).toEqual({ type: 'text', text: originals[first] })
+      expect(tools[0]?.content[0]).toEqual({ type: 'text', text: trees[first] })
+      const latest = users.at(-1)?.content[0]
+      const result = tools.at(-1)?.content[0]
+      expect(tools.at(-1)?.content[1]).toMatchObject({ type: 'image', source: { data: ONE_PIXEL_PNG_BASE64 } })
+      if (enabled && (n === 2 || n === 3)) {
+        if (latest?.type !== 'text' || result?.type !== 'text') throw new Error('missing projected text')
+        expect(latest.text).not.toContain(voiceExecutionRule)
+        expect(latest.text).not.toContain(voiceProgressRule)
+        expect(latest.text).toContain('任务' + n)
+        expect(latest.text).toContain('<live_perception>更正' + n + '</live_perception>')
+        expect(latest.text).toContain('附加上下文')
+        expect(latest.text).toContain('不得代做验证')
+        if (n === 3) expect(latest.text).toContain(guidance)
+        expect(result.text).toContain('控件列表与 snap_1 相同')
+        expect(result.text).toContain('@' + snapshot + ':')
+        expect(result.text).toContain('keep-' + n)
+        expect(result.text).not.toContain('保存')
+      } else {
+        expect(latest).toEqual({ type: 'text', text: input })
+        expect(result).toEqual({ type: 'text', text: tree })
+      }
+    }
+    expect(finalize).toHaveBeenCalledTimes(samples.length)
+    const session = (await storage.load(sessionId))!
+    const stored = session.messages
+    expect(stored.filter(message => message.role === 'user').map(message => message.content[0])).toEqual(originals.map(text => ({ type: 'text', text })))
+    expect(stored.filter(message => message.role === 'tool').map(message => message.content[0])).toEqual(trees.map(text => ({ type: 'text', text })))
+    if (!enabled) return
+    // The checkpoint replaces the original reference targets with a summary.
+    const cut = stored.findIndex(message => message.id === 'user-2')
+    const compacted: HarnessSessionSnapshot = {
+      ...session,
+      contextCheckpoints: [{
+        id: 'summary', createdAt: 1, sourceMessageCount: cut, sourceMessageIds: stored.slice(0, cut).map(message => message.id),
+        summary: [{ type: 'text', text: 'history' }], estimatedTokensBefore: 100, estimatedTokensAfter: 10,
+      }],
+    }
+    const view = projectRepeatedContext({
+      ...samples.at(-1)!, messageTimeline: actual.createModelMessageTimeline(compacted),
+      messages: actual.projectModelMessages(compacted, actual.DEFAULT_HARNESS_CONFIG),
+    }, compacted)
+    const results = view.messages.filter(message => message.role === 'tool')
+    expect(results[0]?.content[0]).toEqual({ type: 'text', text: trees[1] })
+    expect(JSON.stringify(results[1]?.content)).toContain('控件列表与 snap_2 相同')
+    expect(view.messages.find(message => message.role === 'user' && JSON.stringify(message.content).includes('任务2'))?.content[0])
+      .toEqual({ type: 'text', text: originals[1] })
+  })
+
   it('delivers complete long clarification answers to the model and after runtime recovery', async () => {
     const actual = await vi.importActual<typeof import('@hongbaoshu/harness-core')>('@hongbaoshu/harness-core')
     const storage = actual.createInMemoryHarnessStorage()

@@ -41,6 +41,7 @@ import { ComposerTemplate } from '@/frontends/default/templates/ComposerTemplate
 import { SessionActivityIndicator } from '@/frontends/default/shell/SessionActivityIndicator'
 import { initialState, useWorkbenchStore } from '@/store'
 import { LIVE_VOICE_CALL_TURN_METADATA_KEY, type LiveVoiceEventDto } from '@shared/contracts/modalityRouting'
+import type { LiveIslandSnapshot } from '@shared/live/liveIslandState'
 
 describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
   it('keeps the new local recording when earlier Host reads finish and can retry a missing audio read', async () => {
@@ -822,6 +823,7 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
       outputSampleRate: 24_000,
     })
     const controlLiveIsland = vi.fn().mockResolvedValue(true)
+    let updateIsland: ((state: LiveIslandSnapshot) => void) | undefined
     const interruptLiveVoiceCall = vi.fn().mockResolvedValue({ ok: true })
     const stopLiveVoiceCall = vi.fn(async () => {
       eventListener?.({ type: 'status', callId: 'live-ui-1', status: 'ended', endedAt: Date.now() })
@@ -840,6 +842,10 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
       ...((window as unknown as { workbench?: Record<string, unknown> }).workbench ?? {}),
       liveVideoSources: vi.fn().mockResolvedValue([{ kind: 'browser', id: 'tab', name: 'Board' }, { kind: 'window', id: 'window:1', name: 'Robot' }]),
       controlLiveIsland,
+      onLiveIslandStateChanged: (listener: (state: LiveIslandSnapshot) => void) => {
+        updateIsland = listener
+        return () => { updateIsland = undefined }
+      },
       liveVoiceMedia: vi.fn().mockResolvedValue({}),
       startLiveVoiceCall,
       interruptLiveVoiceCall,
@@ -1166,6 +1172,24 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
     expect(workingChip?.textContent).toContain('主会话执行中')
     // Non-urgent interstitial working chip avoids noisy role="status" spam
     expect(workingChip?.getAttribute('role')).toBeNull()
+
+    // Clicking the desktop shows the native island. The conversation stays
+    // visible in the unfocused window, including the original scroll container.
+    const transcript = shell!.querySelector('.hbs-live-dock-transcript')
+    const endCall = shell!.querySelector<HTMLButtonElement>('button[aria-label="结束通话"]')
+    expect(transcript?.textContent).toContain('今天天气怎么样？')
+    expect(endCall).not.toBeNull()
+    expect(updateIsland).toBeDefined()
+    for (const hostVisible of [true, false]) {
+      await act(async () => {
+        updateIsland!({ hostVisible, phase: 'working', expanded: false, call: null, watch: null, desktopControl: null })
+      })
+      expect(shell!.querySelector('.hbs-live-dock-transcript')).toBe(transcript)
+      expect(shell!.querySelector('button[aria-label="结束通话"]')).toBe(endCall)
+      expect(shell!.querySelector('.hbs-live-delegation-chip')).toBe(workingChip)
+      expect(container.querySelector('.hbs-live-island')).toBeNull()
+      expect(stopLiveVoiceCall).not.toHaveBeenCalled()
+    }
 
     await act(async () => {
       eventListener?.({

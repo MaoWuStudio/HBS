@@ -4,6 +4,7 @@ import { livePerception } from '../../voice/live-perception-coordinator'
 import { livePhaseUpdates } from '../../voice/live-task-updates'
 import { isAstra63 } from '@shared/providers/openaiAstra'
 import { SessionRegexRuntime } from '../regex/session-regex-runtime'
+import { bindAnswerProjection } from '../sessions/repeated-context'
 import { preparePredictionPrefix } from '../../prediction/prediction-prefix'
 import { verifiedImageDigest } from '../../providers/assets/verified-image-digest'
 import { createHash } from 'node:crypto'
@@ -846,9 +847,10 @@ async function* streamHarnessCoreTurnWithPinnedProvider(
           durableTurn.allowInterruptedContinuation ? durableTurn.continueFromTurnId : undefined,
           params.disabledMediaRoutes?.includes('openai'))
       : restrictGoogleMedia(pinnedLease.model)
+    const projected = bindAnswerProjection(params.hostExecutionRoute.providerId, answerModel, regex, durableTurn.turnLifecycle)
     const rawAnswerModel = withRefreshedForkPrefixContext(
       withRawAnswerObservation(
-        observeModelRequests(meterModel(regex.model(answerModel), options.usageContext, {
+        observeModelRequests(meterModel(projected.answerModel, options.usageContext, {
           kind: 'answer', provider: params.hostExecutionRoute.providerId, model: providerUsageModel,
           isRetry: id => id !== undefined && id === retryRequestId,
         }), 'answer', durableTurn.turnId, options.observeModelRequest),
@@ -902,7 +904,7 @@ async function* streamHarnessCoreTurnWithPinnedProvider(
           ...(durableTurn.subscribeSteering === undefined ? {} : { subscribeSteering: durableTurn.subscribeSteering }),
           ...(durableTurn.receiveSteering === undefined ? {} : { receiveSteering: durableTurn.receiveSteering }),
           runtimeAuthorityGeneration: durableTurn.runtimeAuthorityGeneration,
-          ...(durableTurn.turnLifecycle === undefined ? {} : { lifecycle: durableTurn.turnLifecycle }),
+          ...(projected.lifecycle === undefined ? {} : { lifecycle: projected.lifecycle }),
           ...(durableTurn.reuseInputMessage === true
             ? { reuseInputMessage: true } : {}),
           ...(durableTurn.retryOf === undefined ? {} : { retryOf: durableTurn.retryOf }),

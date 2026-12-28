@@ -615,9 +615,10 @@ export function LiveVoiceComposerAttachment({
 }) {
   const snapshot = useLiveVoiceSnapshot()
   const normalizedTarget = sessionId ?? null
-  const hostVisible = useHostLiveDynamicIsland()
+  // The native island replaces the floating controls on blur. Keep the
+  // expanded card attached to its visible conversation across focus changes.
   const isDockedHere = Boolean(
-    visible && !hostVisible && !snapshot.secretary
+    visible && !snapshot.secretary
     && snapshot.active
     && !snapshot.collapsed
     && snapshot.sessionId === normalizedTarget,
