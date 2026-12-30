@@ -651,7 +651,7 @@
     "mdast-util-from-markdown": "^2.1.0",
     "mdast-util-math": "^3.0.0",
     "micromark-util-types": "^2.0.3",
-    "minimatch": "11.0.21",
+    "minimatch": "11.0.25",
     "proper-lockfile": "^4.1.2",
     "resedit": "3.1.1",
     "typescript": "^6.0.3",
