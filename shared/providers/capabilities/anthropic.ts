@@ -83,7 +83,55 @@ const ANTHROPIC_DOCUMENTED_WEB_SEARCH_MODELS = new Set([
   'claude-opus-4-1', 'claude-opus-4', 'claude-sonnet-4', 'claude-3-7-sonnet',
 ])
 
-function canonicalAnthropicHostedModel(model: string | undefined): string {
+// The Claude API and Claude on Google Cloud share this Messages beta and model list.
+// https://platform.claude.com/docs/en/build-with-claude/effort-per-message#feature-availability
+const MODELS_WITH_EFFORT_UPDATES = new Set([
+  ...CLAUDE_56_MODELS,
+  'claude-fable-5-1',
+  'claude-fable-5-2',
+  'claude-mythos-5-1',
+  'claude-mythos-5-2',
+  'claude-opus-5-5',
+  'claude-opus-5',
+  'claude-sonnet-5-5',
+  'claude-haiku-5-5',
+])
+
+// Prefix checks and per-message effort have different model lists (e.g. Opus 5).
+// https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
+const MODELS_WITH_THINKING_BLOCK_BINDING = new Set([
+  ...CLAUDE_56_MODELS,
+  'claude-fable-5-1',
+  'claude-fable-5-2',
+  'claude-mythos-5-1',
+  'claude-mythos-5-2',
+  'claude-opus-5-5',
+  'claude-sonnet-5-5',
+  'claude-haiku-5-5',
+])
+
+// These exact current-generation aliases reject a non-default temperature.
+// Omit the field entirely instead of converting the Host preference into a
+// Provider-side 400. Older confirmed models continue to receive it.
+const ANTHROPIC_MODELS_REQUIRING_DEFAULT_TEMPERATURE = new Set([
+  'claude-fable-5',
+  'claude-fable-5-1',
+  'claude-fable-5-2',
+  'claude-mythos-5',
+  'claude-mythos-5-1',
+  'claude-mythos-5-2',
+  'claude-mythos-preview',
+  ...CLAUDE_56_MODELS,
+  'claude-opus-4-7',
+  'claude-opus-4-8',
+  'claude-opus-5',
+  'claude-opus-5-5',
+  'claude-sonnet-5',
+  'claude-sonnet-5-5',
+  'claude-haiku-5-5',
+])
+
+export function canonicalAnthropicModelAlias(model: string | undefined): string {
   if (!model) return ''
   return stripGoogleVertexAnthropicModelPrefix(model)
     .toLowerCase()
@@ -92,5 +140,17 @@ function canonicalAnthropicHostedModel(model: string | undefined): string {
 }
 
 export function supportsAnthropicHostedSearch(model: string | undefined) {
-  return ANTHROPIC_DOCUMENTED_WEB_SEARCH_MODELS.has(canonicalAnthropicHostedModel(model))
+  return ANTHROPIC_DOCUMENTED_WEB_SEARCH_MODELS.has(canonicalAnthropicModelAlias(model))
+}
+
+export function supportsAnthropicEffortUpdateModel(model: string | undefined): boolean {
+  return MODELS_WITH_EFFORT_UPDATES.has(canonicalAnthropicModelAlias(model))
+}
+
+export function supportsAnthropicThinkingBlockBinding(model: string | undefined): boolean {
+  return MODELS_WITH_THINKING_BLOCK_BINDING.has(canonicalAnthropicModelAlias(model))
+}
+
+export function requiresAnthropicDefaultTemperature(model: string | undefined): boolean {
+  return ANTHROPIC_MODELS_REQUIRING_DEFAULT_TEMPERATURE.has(canonicalAnthropicModelAlias(model))
 }

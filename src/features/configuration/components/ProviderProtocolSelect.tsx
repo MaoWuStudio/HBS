@@ -29,7 +29,7 @@ export function ProviderProtocolSelect({ id, provider, baseUrl, value, disabled,
   const { t } = useI18n()
   const google = supportsGoogleProtocolSelection(provider)
   const autoMode = resolveAutoChannelProtocolMode(provider, baseUrl)
-  const resolvedAutoProtocol = autoMode === 'responses'
+  const resolvedAutoProtocol = provider === 'minimax_m_plan' ? 'Anthropic Messages' : autoMode === 'responses'
     ? 'OpenAI Responses'
     : autoMode === 'by_model'
       ? t('prototype.channel.protocolByModel')

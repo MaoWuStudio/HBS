@@ -1,20 +1,48 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
 import { useNativeDialog } from '@/components/ui/useNativeDialog'
 import { useWorkbenchUi } from '@/components/ui/workbenchUi'
 import { chatSurfaces, useDiscoveryText } from '@/features/extensions/PluginScopeSelect'
 import type { DiscoveryMode, PluginDiscoveryPreferences } from '@shared/extensions/pluginDiscovery'
 import type { InstalledExtension } from '@shared/extensions/extensionContracts'
+import type { PluginMarketplaceCatalogEntry } from '@shared/extensions/pluginMarketplaceCatalog'
 
 const split = (text: string) => text.split(/[,，]/u).map(item => item.trim()).filter(Boolean)
 const editRules = (value: PluginDiscoveryPreferences) => value.rules.map(rule => ({
   id: rule.id, aliases: rule.aliases.join(', '), exclude: rule.exclude.join(', '), ignore: rule.ignore,
 }))
-export function PluginDiscoveryDialog({ extensions, onClose }: { extensions: readonly InstalledExtension[]; onClose: () => void }) {
+export function PluginDiscoveryDialog({
+  extensions,
+  catalogEntries = [],
+  onClose,
+}: {
+  extensions: readonly InstalledExtension[]
+  catalogEntries?: readonly PluginMarketplaceCatalogEntry[]
+  onClose: () => void
+}) {
   const t = useDiscoveryText()
   const ui = useWorkbenchUi()
   const dialog = useRef<HTMLDialogElement>(null)
+  const suggestionListId = useId()
+  const idSuggestions = useMemo(() => {
+    const items = new Map<string, string>()
+    for (const ext of extensions) {
+      if (ext.packageId) items.set(ext.packageId, ext.name)
+      for (const tool of ext.contributes.tools ?? []) {
+        if (tool.id && !items.has(tool.id)) items.set(tool.id, `${ext.name} · ${tool.id}`)
+      }
+    }
+    for (const entry of catalogEntries) {
+      if (!items.has(entry.id)) {
+        const suffix = entry.author && entry.author.trim().toLowerCase() !== entry.name.trim().toLowerCase()
+          ? ` (${entry.author})`
+          : ''
+        items.set(entry.id, `${entry.name}${suffix}`)
+      }
+    }
+    return [...items.entries()].map(([id, label]) => ({ id, label }))
+  }, [catalogEntries, extensions])
   const [value, setValue] = useState<PluginDiscoveryPreferences>()
   const [rules, setRules] = useState<ReturnType<typeof editRules>>([])
   const [surface, setSurface] = useState('')
@@ -85,9 +113,12 @@ export function PluginDiscoveryDialog({ extensions, onClose }: { extensions: rea
         <label key={key}>{title}{toggle(title, value[key], next => setValue({ ...value, [key]: next }))}</label>)}
       <p>{t('以上开关适用于所有工作面。关闭同步仍可手动刷新，已安装插件的更新策略独立生效。', 'These switches apply to all surfaces. Manual refresh remains available. Installed plugins keep their own update policies.')}</p>
       <div className="hbs-discovery-rules"><strong>{t('匹配偏好', 'Match preferences')}</strong>
+        <datalist id={suggestionListId}>
+          {idSuggestions.map(item => <option key={item.id} value={item.id} label={item.label} />)}
+        </datalist>
         {rules.map((rule, index) => <div key={index} className="hbs-discovery-rule">
           {([['id', t('工具、能力或市场 ID', 'Tool, capability or catalog ID')], ['aliases', t('别名，逗号分隔', 'Aliases, comma separated')], ['exclude', t('排除词，逗号分隔', 'Exclusions, comma separated')]] as const)
-            .map(([key, title]) => <input key={key} aria-label={title} placeholder={title} value={rule[key]} onChange={event => {
+            .map(([key, title]) => <input key={key} list={key === 'id' ? suggestionListId : undefined} aria-label={title} placeholder={title} value={rule[key]} onChange={event => {
               setRules(rules.map((item, i) => i === index ? { ...item, [key]: event.target.value } : item))
               setDirty(true)
             }} />)}

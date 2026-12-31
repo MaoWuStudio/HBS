@@ -11,6 +11,8 @@ import {
 } from '../capabilities/provider-structured-tools-capability'
 import { GoogleGenerateContentProvider } from '../google-generate-content/provider'
 import { createResponsesHarnessModelRequest } from '../openai-responses/harness-model'
+import { continuationScope } from '../openai-responses/harness-contract'
+import { createProviderContinuation } from '../protocol/provider-continuation'
 import { createTestHarnessModelRequest } from '../test-support'
 import { createMaintainedModelCatalogSnapshot, parseMaintainedModelCatalog } from './maintained-model-catalog'
 import { ModelFetcher, type ModelEntry } from './model-fetcher'
@@ -40,6 +42,65 @@ describe('ModelFetcher core discovery and projection', () => {
     clearProviderStructuredToolsCapabilitiesForTest()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+
+  it('uses the Kimi subscription endpoint and preserves its wire IDs and live context limits', async () => {
+    const transport = vi.fn<typeof fetch>().mockResolvedValue(catalogResponse({ data: [
+      { id: 'k3.2-flash' }, { id: 'k3.1-pro', context_window: 262144 },
+    ] }))
+    vi.stubGlobal('fetch', transport)
+    const models = await createOfflineModelFetcher().fetchProviderCatalog('kimi_code', { apiKey: 'demo-key' })
+    expect(catalogRequestUrl(transport.mock.calls[0][0]).href).toBe('https://api.kimi.com/coding/v1/models')
+    expect(new Headers(transport.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer demo-key')
+    expect(models).toMatchObject([
+      { id: 'k3.2-flash', provider: 'kimi_code', supportsThinking: true, advertisedContextWindow: 1048576,
+        contextWindowStatus: 'known', inputModalities: ['text', 'image', 'video'] },
+      { id: 'k3.1-pro', advertisedContextWindow: 262144, contextWindow: 249036 },
+    ])
+    expect(models[0].catalogSource).not.toBe('official_reference')
+  })
+
+  it('offers only current subscription IDs when Kimi Code has no model inventory', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(catalogResponse({ error: { message: 'Not Found' } }, 404)))
+    const rows = await createOfflineModelFetcher().fetchProviderCatalog('kimi_code', { apiKey: 'fixture' })
+    expect(rows.map(row => row.id)).toEqual(['k3.2-flash', 'k3.1-pro', 'k3.1-pro-highspeed', 'k3', 'k3-256k'])
+    expect(rows.every(row => row.catalogSource === 'official_reference')).toBe(true)
+  })
+
+  it('distinguishes a missing plan inventory from a rejected subscription key', async () => {
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(catalogResponse({ error: { message: 'Not Found' } }, 404))
+      .mockResolvedValueOnce(catalogResponse({ error: { message: 'Invalid Authentication' } }, 401))
+    vi.stubGlobal('fetch', transport)
+    const fetcher = createOfflineModelFetcher()
+    const models = await fetcher.fetchProviderCatalog('qwen_token_plan', { apiKey: 'fixture' })
+    expect(models[0]).toMatchObject({ id: 'qwen4-max', catalogSource: 'official_reference' })
+    expect(catalogRequestUrl(transport.mock.calls[0][0]).hostname).toBe('token-plan.cn-beijing.maas.aliyuncs.com')
+    await expect(fetcher.fetchProviderCatalog('kimi_code', { apiKey: 'fixture' })).rejects.toThrow('401')
+    expect(transport).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses the M Plan reference without probing the metered API', async () => {
+    const transport = vi.fn<typeof fetch>()
+    vi.stubGlobal('fetch', transport)
+    const models = await createOfflineModelFetcher().fetchProviderCatalog('minimax_m_plan', { apiKey: 'fixture', messagesCatalog: true })
+    expect(models[0]).toMatchObject({ id: 'MiniMax-M4', provider: 'minimax_m_plan', catalogSource: 'official_reference' })
+    expect(transport).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['qwen_token_plan', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'qwen4-max'],
+    ['qwen_coding_plan', 'https://coding.dashscope.aliyuncs.com/v1', 'qwen3.7-plus'],
+    ['volcengine_coding_plan', 'https://ark.cn-beijing.volces.com/api/coding/v3', 'doubao-seed-2.2-turbo'],
+    ['tencent_token_plan', 'https://tokenhub.tencentmaas.com/plan/v3', 'hy4'],
+    ['xiaomi_mimo_token_plan', 'https://token-plan-cn.xiaomimimo.com/v1', 'mimo-v2.6-flash'],
+  ])('discovers %s without sending keys to the pay-as-you-go endpoint', async (provider, endpoint, id) => {
+    const transport = vi.fn<typeof fetch>().mockResolvedValue(catalogResponse({ data: [{ id }] }))
+    vi.stubGlobal('fetch', transport)
+    const models = await createOfflineModelFetcher().fetchProviderCatalog(provider, { apiKey: 'subscriber' })
+    expect(transport).toHaveBeenCalledOnce()
+    expect(catalogRequestUrl(transport.mock.calls[0][0]).href).toBe(endpoint + '/models')
+    expect(models).toMatchObject([{ provider, id }])
   })
 
   it('uses the public catalog only to supplement direct evidence and exact gateway capacity', () => {
@@ -826,6 +887,47 @@ describe('ModelFetcher core discovery and projection', () => {
       expect(cleared['api:openai'][0]).toMatchObject({ contextWindowStatus: 'unknown' })
       expect(cleared['api:openai'][0]).not.toHaveProperty('contextWindow')
       expect(cleared['api:openai'][0]).not.toHaveProperty('contextWindowCatalogIdentity')
+    })
+
+    it('honors explicit Codex effort-update support for the same endpoint and model, falling back only when missing', async () => {
+      const fetcher = createOfflineModelFetcher()
+      const provider = 'openai-codex'
+      const authenticatedFetch = async () => catalogResponse({ models: [
+        { slug: 'gpt-6.1-terra', visibility: 'list', context_window: 272000, supports_reasoning_effort_updates: false },
+        { slug: 'future-model', visibility: 'list', supports_reasoning_effort_updates: true },
+        { slug: 'gpt-6-sol', visibility: 'list', supports_reasoning_effort_updates: 'false' },
+        { slug: 'gpt-6-pro', visibility: 'list', supports_reasoning_effort_updates: true },
+        { slug: 'gpt-5.6', visibility: 'list' },
+      ] })
+      const config = { oauthConfigured: true, authenticatedFetch }
+      const rows = await fetcher.fetchProviderCatalog(provider, config)
+      expect(rows.map(m => m.codexReasoningEffortUpdates)).toEqual([false, true, undefined, true, undefined])
+      replaceMainContextCapabilitySnapshot({ 'api:openai-codex': fetcher.projectProviderCatalog(provider, config, rows) })
+      function second(modelId: string, baseUrl?: string) {
+        const route = { provider, model: modelId, baseUrl }
+        const first = createTestHarnessModelRequest({ modelId, reasoning: { enabled: true, effort: 'low' } })
+        const scope = continuationScope(route, modelId)
+        let continuation = createProviderContinuation(scope, {})
+        createResponsesHarnessModelRequest(route, first, state => {
+          if (state) continuation = createProviderContinuation(scope, { reasoningReplay: state })
+        })
+        return createResponsesHarnessModelRequest(route, createTestHarnessModelRequest({
+          modelId, turnId: 'two', reasoning: { enabled: true, effort: 'high' },
+          messages: [...first.messages, { role: 'assistant', content: [{ type: 'text', text: 'Answer' }], providerContinuation: continuation },
+            { role: 'user', content: [{ type: 'text', text: 'Next' }] }],
+        }))
+      }
+      for (const id of ['gpt-6.1-terra', 'gpt-5.6', 'gpt-6-pro']) {
+        expect(second(id).reasoning?.effort).toBe('high')
+        expect(second(id).input).not.toContainEqual(expect.objectContaining({ type: 'configuration_update' }))
+      }
+      for (const wire of [second('future-model'), second('gpt-6-sol'), second('gpt-6.1-terra', 'https://api.openai.com/v1')]) {
+        expect(wire.reasoning?.effort).toBe('low')
+        expect(wire.input).toContainEqual({ type: 'configuration_update', reasoning: { effort: 'high' } })
+      }
+      expect(second('future-model', 'https://api.openai.com/v1').reasoning?.effort).toBe('high')
+      const relay = await fetcher.fetchProviderCatalog(provider, { ...config, baseUrl: 'https://relay.example/v1' })
+      expect(relay.every(m => m.codexReasoningEffortUpdates === undefined)).toBe(true)
     })
 
     it('loads Codex subscription catalogs dynamically, isolates login identities, and bypasses cache on force', async () => {

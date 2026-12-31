@@ -8,6 +8,8 @@ interface VoiceActivation {
   generation: symbol
   token: string
   request: LiveVideoRequest
+  exactSource?: { kind: 'screen' | 'window'; id: string }
+  trustedUserClick?: boolean
   expires: number
 }
 
@@ -27,6 +29,29 @@ export function armVoiceVideo(owner: WebContents, callId: string, request?: Live
   const generation = Symbol()
   activeRequest.set(owner, generation)
   activations.set(owner, { callId, token, generation, request, expires: Date.now() + 10_000 })
+  return token
+}
+
+export function armTrustedInitialVideo(
+  owner: WebContents,
+  callId: string,
+  source: { kind: 'screen' | 'window'; id: string },
+) {
+  activations.delete(owner)
+  activeRequest.delete(owner)
+  pendingVideoGrant.delete(owner)
+  const token = randomUUID()
+  const generation = Symbol()
+  activeRequest.set(owner, generation)
+  activations.set(owner, {
+    callId,
+    token,
+    generation,
+    request: source.kind === 'screen' ? { action: 'share_screen' } : { action: 'share_window' },
+    exactSource: { kind: source.kind, id: source.id },
+    trustedUserClick: true,
+    expires: Date.now() + 20_000,
+  })
   return token
 }
 

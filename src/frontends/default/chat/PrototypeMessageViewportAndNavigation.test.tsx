@@ -525,7 +525,11 @@ describe('usePrototypeMessageViewport', () => {
     const top = scroll.scrollTop, [observer] = observers
     await draw(liveMsgs, 'preserve', false); expect(observers.has(observer)).toBe(true)
     await draw(liveMsgs, 'preserve', true); expect(scroll.scrollTop).toBeCloseTo(top)
+    // Switching to an unvisited session starts at latest, while returning to a visited session restores its scroll & disclosures
     await draw(rows(0, 100), 'other'); expect(scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight).toBeLessThan(1)
+    await draw(liveMsgs, 'preserve')
+    expect(scroll.scrollTop).toBeCloseTo(top)
+    expect(container.querySelector<HTMLButtonElement>('[data-message-id="m-118"] button')?.getAttribute('aria-expanded')).toBe('true')
 
     // Jump-to-bottom hysteresis, short conversation self-heal, streaming below scrolled reader, and long->short reset
     await draw(rows(0, 4), 'short-no-btn'); await scrollTo(0); expect(scrolledUp).toBe(false)

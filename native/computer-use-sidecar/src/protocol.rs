@@ -69,7 +69,7 @@ pub fn excerpt_plain_text(input: &str, max_chars: usize) -> String {
     format!("{head} […omitted {omitted} chars, total_chars={total_chars}] {tail}")
 }
 
-/// Sanitizes untrusted external desktop text (window titles, UIA names/values, OCR text)
+/// Sanitizes untrusted external desktop text (window titles, UIA names/values)
 /// by removing control characters and neutralizing tag breakout sequences before wrapping
 /// in `<untrusted_ui_content>`.
 pub fn sanitize_untrusted_raw(input: &str) -> String {
@@ -488,6 +488,10 @@ pub struct ObserveRequest {
     pub force_vision: Option<bool>,
     #[serde(default)]
     pub skip_ocr: bool,
+    /// Host-only fast metadata anchor without UIA tree walk or pixel capture.
+    #[serde(default)]
+    #[schemars(skip)]
+    pub _metadata_only: bool,
     /// Requested vision resolution tier when an image is attached.
     #[serde(default)]
     pub resolution: Option<VisionTier>,
@@ -507,7 +511,6 @@ pub struct ObserveRequest {
 pub enum PerceptionTier {
     Healthy,
     PartialUnnamed,
-    OcrAugmented,
     EmptyBlackbox,
 }
 
@@ -549,6 +552,8 @@ pub struct ObserveFrameHeader {
     pub popup_summaries: Vec<PopupSurfaceSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_summary: Option<WindowSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -785,6 +790,17 @@ pub struct GuideEdit {
     pub width: Option<f64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExpectedWindowFrame {
+    pub pid: u32,
+    pub exe_name: String,
+    pub class_name: String,
+    pub title: String,
+    pub elevated: bool,
+    pub bounds_px: [i32; 4],
+    pub dpi: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActRequest {
     pub annotation_frame: Option<[u32; 2]>,
@@ -795,6 +811,22 @@ pub struct ActRequest {
     /// Host-managed gestures must never activate a background target or its popup.
     #[serde(default, rename = "_foreground_only", skip_serializing_if = "is_false")]
     pub foreground_only: bool,
+    /// Host-verified foreground window frame identity for atomic pre-act validation.
+    #[serde(default, rename = "_expected_window")]
+    #[schemars(skip)]
+    pub expected_window: Option<ExpectedWindowFrame>,
+    /// Intermediate streaming lines chunk: skip full post_frame and UIA walk, keep anchor + guards.
+    #[serde(default, rename = "_skip_post_frame", skip_serializing_if = "is_false")]
+    #[schemars(skip)]
+    pub skip_post_frame: bool,
+    /// Inline normalized_1000 post-action visual crop region to avoid a second inspect_visual RPC.
+    #[serde(default, rename = "_post_visual_region")]
+    #[schemars(skip)]
+    pub post_visual_region: Option<[f64; 4]>,
+    /// Sizing specification for inline post_visual crop encoding.
+    #[serde(default, rename = "_post_visual_sizing")]
+    #[schemars(skip)]
+    pub post_visual_sizing: Option<TargetSizingSpec>,
     /// Physical click or primary key dwell, 0..=5000 ms (default 40).
     pub hold_ms: Option<u64>,
     /// Signed relative pointer motion, independent of image coordinates.
@@ -1024,6 +1056,11 @@ mod tests {
         let observe: ObserveRequest =
             serde_json::from_value(serde_json::json!({"window_id":"hwnd:0x1"})).unwrap();
         assert!(!observe.allow_protected_host_window);
+        assert!(!observe.skip_ocr);
+        let skip_ocr_req: ObserveRequest =
+            serde_json::from_value(serde_json::json!({"window_id":"hwnd:0x1","skip_ocr":true}))
+                .unwrap();
+        assert!(skip_ocr_req.skip_ocr);
         let granted: ObserveRequest = serde_json::from_value(
             serde_json::json!({"window_id":"hwnd:0x1","allow_protected_host_window":true}),
         )

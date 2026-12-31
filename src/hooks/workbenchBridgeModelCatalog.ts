@@ -164,7 +164,7 @@ function projectApiModels(
   }))
   const channelName = resolveApiChannelName(providerSource.name, providerSource.displayName)
   const provider = resolveApiProviderLabel(providerSource.name, providerSource.displayName)
-  const sourceKind = resolveProviderSourceKind(providerSource.authType, providerSource.endpoint)
+  const sourceKind = resolveProviderSourceKind(providerSource.authType, providerSource.endpoint, providerSource.name)
   const serviceTierRoute = catalogSpeedRoute(providerSource)
 
   for (const model of models) {
@@ -237,7 +237,7 @@ function projectApiDefaultModel(
     providerId: providerSource.name,
     channelName: resolveApiChannelName(providerSource.name, providerSource.displayName),
     channelType: 'api',
-    sourceKind: resolveProviderSourceKind(providerSource.authType, providerSource.endpoint),
+    sourceKind: resolveProviderSourceKind(providerSource.authType, providerSource.endpoint, providerSource.name),
     ...(serviceTierRoute ? { serviceTierRoute } : {}),
     backendType: 'native_agent',
     available: true,

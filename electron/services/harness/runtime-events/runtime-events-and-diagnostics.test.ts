@@ -66,9 +66,9 @@ import {
   type RuntimeDurableExecutionObserverPayload,
   type RuntimeDurableExecutionRecord,
 } from '../runtime-control/runtime-durable-execution-store'
-import { observeChatDiagnostics } from './chat-diagnostics'
+import { createReasoningTierDiagnostics, observeChatDiagnostics } from './chat-diagnostics'
 import { buildDiagnosticArchive, buildStartupArchive } from './diagnostic-archive'
-import { diagnosticKey } from './diagnostic-events'
+import { diagnosticKey, projectDiagnostic } from './diagnostic-events'
 import { createDiagnosticJournal, startDiagnosticJournal } from './diagnostic-journal'
 import {
   buildRuntimeCapabilityExecutionBridgePayload,
@@ -533,6 +533,66 @@ describe('diagnostic journal and archive export', () => {
     return files
   }
 
+  it('exports a redacted before/after cache pair once per matching request using the last usage snapshot', async () => {
+    const journal = createDiagnosticJournal(directory)
+    const sessionId = 'PRIVATE-session', messageId = 'PRIVATE-message', turnId = createHbsHarnessCoreTurnId(messageId)
+    const change = { from: 'mid', to: 'high', previousCacheReadInputTokens: 0, previousCacheMeasuredInputTokens: 200,
+      extra: 'PRIVATE-credentials' } as const
+    const observer = createReasoningTierDiagnostics(sessionId, turnId, journal.record)
+    const first = { requestSequence: 1, providerRequestId: 'PRIVATE-one', inputTokens: 300, cacheMeasuredInputTokens: 200,
+      cacheReadInputTokens: 999, model: 'PRIVATE-model' }
+    observer.begin({ type: 'attempt_started', modelTurn: 1, attempt: 1, requestId: first.providerRequestId })
+    observer.observe(first, change)
+    observer.observe({ ...first, cacheReadInputTokens: 150 }, change)
+    observer.observe({ ...first, providerRequestId: 'PRIVATE-foreign' }, change)
+    const next = { ...first, requestSequence: 2, providerRequestId: 'PRIVATE-two' }
+    observer.begin({ type: 'attempt_started', modelTurn: 1, attempt: 2, requestId: next.providerRequestId })
+    observer.observe({ ...next, cacheReadInputTokens: 10 }, change)
+    observer.observe({ ...next, cacheReadInputTokens: undefined }, { ...change, previousCacheReadInputTokens: 201 })
+    observer.flush()
+    observer.flush()
+    const link = { session: diagnosticKey(sessionId), turn: diagnosticKey(sessionId, turnId), request: diagnosticKey('PRIVATE-three') }
+    journal.record({ kind: 'reasoning_tier_change', ...link, reasoningTierChange: { ...change, to: 'PRIVATE-untrusted' } })
+    journal.record({ kind: 'reasoning_tier_change', ...link, reasoningTierChange: change, inputTokens: 22, cacheInput: 25, cacheRead: 5 })
+    journal.record({ kind: 'usage', ...link, reasoningTierChange: change })
+    const files = unpack(await buildDiagnosticArchive({ kind: 'turn', sessionId, messageId }, build, journal, vi.fn()))
+    const rows = files['events.jsonl'].split('\n').map(line => JSON.parse(line))
+    expect(rows).toMatchObject([
+      { kind: 'reasoning_tier_change', request: 'Q1', attempt: 1, reasoningTierChange: { from: 'mid', to: 'high',
+        previousCacheReadInputTokens: 0, previousCacheMeasuredInputTokens: 200 }, cacheRead: 150, cacheInput: 200 },
+      { kind: 'reasoning_tier_change', request: 'Q2', attempt: 2, reasoningTierChange: { from: 'mid', to: 'high' } },
+      { kind: 'reasoning_tier_change', request: 'Q3' },
+      { kind: 'usage', request: 'Q3' },
+    ])
+    expect(rows[1].reasoningTierChange).toEqual({ from: 'mid', to: 'high' })
+    for (const row of rows.slice(1)) {
+      expect(row).not.toHaveProperty('cacheRead')
+      expect(row).not.toHaveProperty('cacheInput')
+    }
+    expect(rows[3]).not.toHaveProperty('reasoningTierChange')
+    expect(files['summary.txt']).toContain('推理档位 mid → high · 切档前缓存读取 0 / 200（0.00%） · 切档后缓存读取 150 / 200（75.00%）')
+    expect(files['summary.txt']).toContain('切档前缓存读取 未知 · 切档后缓存读取 未知')
+  })
+
+  it('keeps exact Vertex support IDs locally but excludes them from diagnostics exports and other event types', async () => {
+    const journal = createDiagnosticJournal(directory)
+    const vertexSupportId = 'PRIVATE+/🌏/opaque=  '
+    const link = { session: diagnosticKey('s'), turn: diagnosticKey('s', createHbsHarnessCoreTurnId('m')) }
+    journal.record({ kind: 'vertex_request_id', ...link, protocol: 'google-generate-content',
+      vertexSupportId, vertexIdSource: 'responseId', wire: 2 })
+    journal.record({ kind: 'response_receipt', ...link, protocol: 'google-interactions',
+      vertexSupportId: 'unrelated', vertexIdSource: 'responseId' })
+    await journal.flush()
+    const local = await fs.readFile(path.join(directory, 'events-0.jsonl'), 'utf8')
+    expect(JSON.parse(local.split('\n')[0]!).vertexSupportId).toBe(vertexSupportId)
+    expect(local).not.toContain('unrelated')
+    const files = unpack(await buildDiagnosticArchive({ kind: 'turn', sessionId: 's', messageId: 'm' }, build, journal, vi.fn()))
+    expect(JSON.parse(files['events.jsonl'].split('\n')[0]!)).toMatchObject({
+      kind: 'vertex_request_id', vertexIdSource: 'responseId', wire: 2, response: 'R1',
+    })
+    expect(files['events.jsonl']).not.toContain('vertexSupportId')
+  })
+
   it('links steering, interrupted receipts and successors using archive-local aliases only', async () => {
     const journal = createDiagnosticJournal(directory)
     const session = diagnosticKey('s'), turn = diagnosticKey('s', createHbsHarnessCoreTurnId('m'))
@@ -575,7 +635,8 @@ describe('diagnostic journal and archive export', () => {
       for (let i = 0; i < 100; i++) observe({ ...base, type: 'text_delta', delta: 'PRIVATE-body' })
       for (const timestamp of [110, 115]) observe({ ...base, type: 'tool_call_delta', timestamp, callId: call.id, argumentsDelta: 'PRIVATE-position' })
       journal.record({ kind: 'provider_timing', session: diagnosticKey(sessionId), turn: diagnosticKey(sessionId, base.turnId),
-        protocol: 'google-interactions', modelTurn: 1, wire: 2, attempt: 1, transport: 'http', firstChunkMs: 203, streamMs: 0 })
+        protocol: 'google-interactions', modelTurn: 1, wire: 2, attempt: 1, transport: 'http', firstChunkMs: 203, streamMs: 0,
+        requestToSendMs: 812, imageInputMs: 46, projectionMs: 57, manifestMs: 5, socketMode: 'PRIVATE', afterStreamMs: 8 })
       observe({ ...base, type: 'tool_call', call })
       observe({
         ...base,
@@ -601,6 +662,9 @@ describe('diagnostic journal and archive export', () => {
     expect(rows.map(row => row.kind)).toEqual(['model_started', 'first_output', 'provider_timing', 'tool_call', 'tool_result', 'model_started'])
     expect(rows[2]).toMatchObject({ protocol: 'google-interactions', transport: 'http', wire: 2, firstChunkMs: 203, streamMs: 0 })
     expect(files['summary.txt']).toContain('首批响应 203 ms · 流式接收 0 ms')
+    expect(files['summary.txt']).toContain('请求开始至发送 812 ms · 图片准备 46 ms · 请求装配 57 ms · 请求清单 5 ms')
+    expect(rows[2]).toMatchObject({ afterStreamMs: 8 })
+    expect(rows[2]).not.toHaveProperty('socketMode')
     expect(rows[3]).toMatchObject({ first_argument_ms: 10, tool: 'skills_read', call: 'C1', focus: true, selector: 'hbs-computer-use', resource: true })
     expect(rows[4]).toMatchObject({ durationMs: 43, code: 'selector_ambiguous', session: 'S1', turn: 'T1' })
     expect(files['summary.txt']).toContain('多个技能')
@@ -608,6 +672,107 @@ describe('diagnostic journal and archive export', () => {
     const reloaded = createDiagnosticJournal(directory)
     const turn = unpack(await buildDiagnosticArchive({ kind: 'turn', sessionId, messageId: 'b' }, build, reloaded, processes))
     expect(JSON.parse(turn['manifest.json']).eventCount).toBe(6)
+  })
+
+  it('records orthogonal voice, dispatch-prep, reasoning vs output stream, and reasoning-token timing breakdowns while scrubbing invalid values', async () => {
+    const journal = createDiagnosticJournal(directory)
+    const sessionId = 'PRIVATE-timing-session'
+    const turnId = createHbsHarnessCoreTurnId('timing-msg')
+    const observe = observeChatDiagnostics({
+      protocol: 'openai-responses',
+      transcriptKey: 'PRIVATE-timing',
+      readTurnPrepTiming: () => ({
+        voiceDelegated: true,
+        queueWaitMs: 14,
+        dispatchPrepMs: 82,
+        assemblyMs: 21,
+        mcpDiscoveryMs: 9,
+        promptPrepMs: 37,
+        durableTurnMs: 15,
+      }),
+    }, journal.record)
+    const base = { sequence: 1, sessionId, turnId, timestamp: 1000 }
+    observe({ ...base, type: 'turn_started' } as never)
+    observe({ ...base, type: 'model_started', modelTurn: 1, attempt: 1, requestId: 'PRIVATE-req', timestamp: 1010 })
+    observe({ ...base, type: 'reasoning_delta', delta: 'PRIVATE-thought', timestamp: 2210 })
+    observe({ ...base, type: 'tool_call_delta', callId: 'call-1', argumentsDelta: '{"point":[1,2]}', timestamp: 2610 })
+    observe({ ...base, type: 'usage', usage: { inputTokens: 12000, outputTokens: 43, reasoningOutputTokens: 24 }, timestamp: 2800 } as never)
+    journal.record({
+      kind: 'provider_timing',
+      session: diagnosticKey(sessionId),
+      turn: diagnosticKey(sessionId, turnId),
+      protocol: 'openai-responses',
+      modelTurn: 1,
+      attempt: 1,
+      wire: 1,
+      transport: 'websocket',
+      requestToSendMs: 1240,
+      socketWaitMs: 1200,
+      localPrepMs: 40,
+      firstChunkMs: 460,
+      firstReasoningMs: 1200,
+      reasoningStreamMs: 400,
+      firstOutputMs: 1600,
+      preOutputWaitMs: 1140,
+      outputStreamMs: 200,
+      streamMs: 1340,
+      engineTtftMs: 900,
+      engineGenerationMs: 300,
+      networkAndGatewayMs: 600,
+      afterStreamMs: 5,
+    })
+    journal.record({
+      kind: 'voice_delegation',
+      session: diagnosticKey(sessionId),
+      turn: diagnosticKey(sessionId, turnId),
+      voiceStage: 'requested',
+      speechEagerness: 'high',
+      screenReplies: true,
+      speechDurationMs: 1850,
+      micIdleMs: 520,
+      inputLagMs: 180,
+      delegationLagMs: 290,
+      ipcMs: 3,
+      rtcRttMs: 128,
+    })
+    // Invalid / negative / free-text fields must be scrubbed on ingress.
+    journal.record({
+      kind: 'provider_timing',
+      session: diagnosticKey(sessionId),
+      turn: diagnosticKey(sessionId, turnId),
+      localPrepMs: -5,
+      preOutputWaitMs: 'PRIVATE',
+      outputKind: 'PRIVATE',
+      speechEagerness: 'PRIVATE',
+    })
+    observe({ ...base, type: 'turn_completed', timestamp: 2810 } as never)
+    await journal.flush()
+
+    const files = unpack(await buildDiagnosticArchive({ kind: 'turn', sessionId, messageId: 'timing-msg' }, build, journal, vi.fn()))
+    const rows = files['events.jsonl'].split('\n').map(line => JSON.parse(line))
+    expect(rows.find(row => row.kind === 'turn_started')).toMatchObject({
+      voiceDelegated: true, queueWaitMs: 14, dispatchPrepMs: 82, assemblyMs: 21, mcpDiscoveryMs: 9, promptPrepMs: 37, durableTurnMs: 15,
+    })
+    expect(rows.find(row => row.kind === 'first_output')).toMatchObject({ outputKind: 'reasoning', durationMs: 1200 })
+    expect(rows.find(row => row.kind === 'usage')).toMatchObject({ inputTokens: 12000, outputTokens: 43, reasoningTokens: 24 })
+    const timingRows = rows.filter(row => row.kind === 'provider_timing')
+    expect(timingRows[0]).toMatchObject({
+      requestToSendMs: 1240, socketWaitMs: 1200, localPrepMs: 40,
+      firstChunkMs: 460, firstReasoningMs: 1200, reasoningStreamMs: 400,
+      firstOutputMs: 1600, preOutputWaitMs: 1140, outputStreamMs: 200, streamMs: 1340,
+      engineTtftMs: 900, engineGenerationMs: 300, networkAndGatewayMs: 600,
+    })
+    expect(timingRows[1]).not.toHaveProperty('localPrepMs')
+    expect(timingRows[1]).not.toHaveProperty('preOutputWaitMs')
+    expect(timingRows[1]).not.toHaveProperty('outputKind')
+    expect(timingRows[1]).not.toHaveProperty('speechEagerness')
+    expect(rows.find(row => row.kind === 'voice_delegation')).toMatchObject({
+      speechEagerness: 'high', screenReplies: true, speechDurationMs: 1850,
+      micIdleMs: 520, inputLagMs: 180, delegationLagMs: 290, ipcMs: 3, rtcRttMs: 128,
+    })
+    expect(files['summary.txt']).toContain('本地准备 40 ms')
+    expect(files['summary.txt']).toContain('首输出前等待 1140 ms · 思考流 400 ms · 输出流 200 ms')
+    expect(files['summary.txt']).toContain('网络与网关 600 ms · 引擎TTFT 900 ms · 引擎生成 300 ms')
   })
 
   it.each([
@@ -1206,6 +1371,52 @@ describe('runtime capability trace policy and draft builder', () => {
       ],
       attribution: { source: 'runtime-capability', capabilityId: 'capability:file-read', capabilityName: 'file_read', capabilityKind: 'builtin.tool' },
       facts: { status: 'success', executed: true, retryable: false, userActionRequired: false, idempotencyKey: 'idem-1', risk: 'low' },
+    })
+  })
+
+  it('projects per-turn thinkingTier and per-request reasoningEffort diagnostics while dropping unknown values', () => {
+    const turnStarted = projectDiagnostic({
+      time: Date.now(),
+      kind: 'turn_started',
+      session: diagnosticKey('s1'),
+      turn: diagnosticKey('s1', 't1'),
+      voiceDelegated: true,
+      thinkingTier: 'low',
+    })
+    expect(turnStarted).toMatchObject({ kind: 'turn_started', voiceDelegated: true, thinkingTier: 'low' })
+
+    const receipt = projectDiagnostic({
+      time: Date.now(),
+      kind: 'response_receipt',
+      session: diagnosticKey('s1'),
+      turn: diagnosticKey('s1', 't1'),
+      responseMode: 'delta',
+      responseReason: 'matched',
+      reasoningEffort: 'low',
+    })
+    expect(receipt).toMatchObject({ kind: 'response_receipt', responseMode: 'delta', responseReason: 'matched', reasoningEffort: 'low' })
+
+    const rejected = projectDiagnostic({
+      time: Date.now(),
+      kind: 'response_receipt',
+      thinkingTier: 'bogus',
+      reasoningEffort: 'bogus',
+    })
+    expect(rejected?.thinkingTier).toBeUndefined()
+    expect(rejected?.reasoningEffort).toBeUndefined()
+
+    const conversationHandoff = projectDiagnostic({
+      time: Date.now(),
+      kind: 'voice_delegation',
+      voiceStage: 'accepted',
+      voiceDelegated: false,
+      voiceDelivery: 'conversation',
+    })
+    expect(conversationHandoff).toMatchObject({
+      kind: 'voice_delegation',
+      voiceStage: 'accepted',
+      voiceDelegated: false,
+      voiceDelivery: 'conversation',
     })
   })
 })

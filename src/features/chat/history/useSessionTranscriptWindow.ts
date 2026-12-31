@@ -1,13 +1,25 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { RENDERER_MESSAGE_PAGE_SIZE, type RendererMessagePage, type RendererMessagePageRequest } from '@shared/chat/rendererMessagePage'
+import {
+  countTranscriptVisualUnits,
+  extendSliceToTurnBoundaries,
+  readChatMessageCoalescedVoiceCallId,
+  sliceTranscriptByTurnAtomicWindow,
+} from '@shared/chat/transcriptVisualUnits'
 import type { ChatMessage } from '@shared/chat/workbenchMessageProtocol'
 import type { MessageHistoryPageState } from '@/app/workbenchStoreTypes'
 import { loadRendererMessagePageCoalesced } from '@/features/sessions/sessionMessagePageRequests'
 import { useWorkbenchStore } from '@/store'
 import { lastTranscriptUserIndex, useSettledTurnTranscript } from './settledTurnTranscript'
+import {
+  forgetEphemeralSessionViewOnUnmount,
+  peekSessionViewMemory,
+  updateSessionViewMemory,
+} from './sessionViewMemory'
 
 export const RETAINED_TRANSCRIPT_MESSAGE_COUNT = RENDERER_MESSAGE_PAGE_SIZE * 3
+const MIN_RETAINED_TRANSCRIPT_TURNS = 6
 
 interface TranscriptWindow {
   sessionId: string
@@ -23,15 +35,35 @@ function fromPage(sessionId: string, page: RendererMessagePage): TranscriptWindo
   return { sessionId, revision: page.historyRevision, messages: page.messages, hasOlder: page.hasMore, hasNewer: page.hasNewer === true }
 }
 
-function extendWindow(current: TranscriptWindow, page: RendererMessagePage, direction: Direction): TranscriptWindow {
+const CHAT_MESSAGE_TURN_ACCESSORS = {
+  getId: (message: ChatMessage) => message.id,
+  getRole: (message: ChatMessage) => message.role,
+  getCallId: readChatMessageCoalescedVoiceCallId,
+} as const
+
+function extendWindow(
+  current: TranscriptWindow,
+  page: RendererMessagePage,
+  direction: Direction,
+  anchorId?: string | null,
+): TranscriptWindow {
   const concatenated = direction === 'older' ? [...page.messages, ...current.messages] : [...current.messages, ...page.messages]
   const messages = [...new Map(concatenated.map(message => [message.id, message])).values()]
-  const evicted = messages.length > RETAINED_TRANSCRIPT_MESSAGE_COUNT
+  const sliced = sliceTranscriptByTurnAtomicWindow(
+    messages,
+    {
+      maxUnits: RETAINED_TRANSCRIPT_MESSAGE_COUNT,
+      minTurns: MIN_RETAINED_TRANSCRIPT_TURNS,
+      keep: direction === 'older' ? 'head' : 'tail',
+      anchorId,
+    },
+    CHAT_MESSAGE_TURN_ACCESSORS,
+  )
   return {
     ...current,
-    messages: direction === 'older' ? messages.slice(0, RETAINED_TRANSCRIPT_MESSAGE_COUNT) : messages.slice(-RETAINED_TRANSCRIPT_MESSAGE_COUNT),
-    hasOlder: direction === 'older' ? page.hasMore : current.hasOlder || evicted,
-    hasNewer: direction === 'newer' ? page.hasNewer === true : current.hasNewer || evicted,
+    messages: sliced.items,
+    hasOlder: direction === 'older' ? page.hasMore || sliced.evictedHead : current.hasOlder || sliced.evictedHead,
+    hasNewer: direction === 'newer' ? page.hasNewer === true || sliced.evictedTail : current.hasNewer || sliced.evictedTail,
   }
 }
 
@@ -58,9 +90,16 @@ function settledMessage(message: ChatMessage): boolean {
 }
 
 function parkAtAnchor(source: TranscriptWindow, index: number, settledEnd = source.messages.length): TranscriptWindow {
-  const start = Math.max(0, index - RENDERER_MESSAGE_PAGE_SIZE)
-  return { ...source, messages: source.messages.slice(start, Math.min(start + RETAINED_TRANSCRIPT_MESSAGE_COUNT, settledEnd)),
-    hasOlder: source.hasOlder || start > 0, hasNewer: true }
+  const bounded = source.messages.slice(0, settledEnd)
+  const rawStart = Math.max(0, index - RENDERER_MESSAGE_PAGE_SIZE)
+  const rawEnd = Math.min(rawStart + RETAINED_TRANSCRIPT_MESSAGE_COUNT, bounded.length)
+  const aligned = extendSliceToTurnBoundaries(bounded, rawStart, rawEnd, CHAT_MESSAGE_TURN_ACCESSORS)
+  return {
+    ...source,
+    messages: bounded.slice(aligned.startIndex, aligned.endIndex),
+    hasOlder: source.hasOlder || aligned.startIndex > 0,
+    hasNewer: true,
+  }
 }
 
 function hasReadingSelection(): boolean {
@@ -70,16 +109,18 @@ function hasReadingSelection(): boolean {
 /** The renderer keeps its live tail and an independent, discardable reading window. */
 export function useSessionTranscriptWindow(input: {
   sessionId: string | null
+  scope?: string
   visible: boolean
   enabled: boolean
   messages: readonly ChatMessage[]
   history?: MessageHistoryPageState
 }) {
+  const scope = input.scope ?? 'main'
   const loader = typeof window === 'undefined' ? undefined : window.workbench
   const enabled = input.enabled && loader?.supportsBidirectionalMessagePages === true && typeof loader.loadMessagePage === 'function'
   const [windowState, setWindow] = useState<TranscriptWindow | null>(null)
   const handoff = useSettledTurnTranscript(input, enabled && input.visible && !windowState ? loader : undefined, RETAINED_TRANSCRIPT_MESSAGE_COUNT)
-  const live = { ...input, enabled, loader, messages: handoff.messages,
+  const live = { ...input, scope, enabled, loader, messages: handoff.messages,
     history: input.history && handoff.hasOlder !== undefined ? { ...input.history, hasMore: handoff.hasOlder } : input.history }
   const current = useRef(live)
   current.current = live
@@ -88,6 +129,13 @@ export function useSessionTranscriptWindow(input: {
   const [selectionEpoch, setSelectionEpoch] = useState(0)
   const pending = useRef<{ token: object; explicit: boolean } | null>(null)
   const readingAnchor = useRef<string | null>(null)
+  const visitedSessionsRef = useRef(new Set<string>())
+  const previousSessionRef = useRef<{
+    sessionId: string | null
+    enabled: boolean
+    messages: readonly ChatMessage[]
+    history?: MessageHistoryPageState
+  }>({ sessionId: null, enabled: false, messages: [] })
   const publish = useCallback((window: TranscriptWindow | null) => {
     retained.current = window
     setWindow(window)
@@ -98,10 +146,108 @@ export function useSessionTranscriptWindow(input: {
     setLoading(false)
     publish(null)
   }, [publish])
+  const persistWindowMemory = useCallback((
+    sessionId: string | null,
+    wasEnabled: boolean,
+    messages: readonly ChatMessage[],
+    history?: MessageHistoryPageState,
+  ) => {
+    if (!wasEnabled || !sessionId) return
+    const activeWindow = retained.current?.sessionId === sessionId ? retained.current : null
+    updateSessionViewMemory(scope, sessionId, {
+      detachedWindow: activeWindow,
+      readingAnchorMessageId: readingAnchor.current,
+      ...(history?.historyRevision !== undefined ? { historyRevision: history.historyRevision } : {}),
+      expandedTail: !activeWindow && messages.length > 0
+        ? { revision: history?.historyRevision ?? -1, messages, hasOlder: history?.hasMore === true }
+        : null,
+    })
+  }, [scope])
+
   useLayoutEffect(() => {
-    returnToLatest()
+    const prev = previousSessionRef.current
+    if (prev.sessionId && prev.sessionId !== input.sessionId) {
+      persistWindowMemory(prev.sessionId, prev.enabled, prev.messages, prev.history)
+    }
+    previousSessionRef.current = {
+      sessionId: input.sessionId,
+      enabled,
+      messages: current.current.messages,
+      history: current.current.history,
+    }
+    pending.current = null
+    setLoading(false)
+    if (enabled && input.sessionId) {
+      visitedSessionsRef.current.add(`${scope}\0${input.sessionId}`)
+      const saved = peekSessionViewMemory(scope, input.sessionId)
+      if (saved?.detachedWindow && saved.detachedWindow.sessionId === input.sessionId) {
+        readingAnchor.current = saved.readingAnchorMessageId
+        publish(saved.detachedWindow)
+      } else if (
+        saved
+        && !saved.followingLatest
+        && saved.expandedTail
+        && saved.expandedTail.messages.length > current.current.messages.length
+        && (current.current.history?.historyRevision === undefined
+          || saved.expandedTail.revision === current.current.history.historyRevision)
+        && (!saved.readingAnchorMessageId
+          || (!current.current.messages.some(row => row.id === saved.readingAnchorMessageId)
+            && saved.expandedTail.messages.some(row => row.id === saved.readingAnchorMessageId)))
+      ) {
+        readingAnchor.current = saved.readingAnchorMessageId
+        publish({
+          sessionId: input.sessionId,
+          revision: saved.expandedTail.revision,
+          messages: saved.expandedTail.messages,
+          hasOlder: saved.expandedTail.hasOlder,
+          hasNewer: false,
+        })
+      } else {
+        readingAnchor.current = saved?.readingAnchorMessageId ?? null
+        publish(null)
+      }
+    } else {
+      readingAnchor.current = null
+      publish(null)
+    }
     return () => { pending.current = null }
-  }, [enabled, input.sessionId, loader, returnToLatest])
+  }, [enabled, input.sessionId, loader, persistWindowMemory, publish, scope])
+
+  useLayoutEffect(() => {
+    if (previousSessionRef.current.sessionId === input.sessionId) {
+      previousSessionRef.current = {
+        sessionId: input.sessionId,
+        enabled,
+        messages: live.messages,
+        history: live.history,
+      }
+    }
+  }, [enabled, input.sessionId, live.history, live.messages])
+
+  useEffect(() => () => {
+    const latest = current.current
+    if (latest.enabled && latest.sessionId) {
+      const activeWindow = retained.current?.sessionId === latest.sessionId ? retained.current : null
+      updateSessionViewMemory(latest.scope, latest.sessionId, {
+        detachedWindow: activeWindow,
+        readingAnchorMessageId: readingAnchor.current,
+        ...(latest.history?.historyRevision !== undefined ? { historyRevision: latest.history.historyRevision } : {}),
+        expandedTail: !activeWindow && latest.messages.length > 0
+          ? { revision: latest.history?.historyRevision ?? -1, messages: latest.messages, hasOlder: latest.history?.hasMore === true }
+          : null,
+      })
+      visitedSessionsRef.current.add(`${latest.scope}\0${latest.sessionId}`)
+    }
+    const state = useWorkbenchStore.getState()
+    const persistedIds = new Set(state.sessions.map(session => session.id))
+    for (const entry of visitedSessionsRef.current) {
+      const sep = entry.indexOf('\0')
+      const entryScope = sep >= 0 ? entry.slice(0, sep) : latest.scope
+      const sid = sep >= 0 ? entry.slice(sep + 1) : entry
+      forgetEphemeralSessionViewOnUnmount(entryScope, sid, persistedIds.has(sid))
+    }
+    visitedSessionsRef.current.clear()
+  }, [])
 
   const previousHandoff = useRef<TranscriptWindow | null>(null)
   useLayoutEffect(() => {
@@ -175,7 +321,7 @@ export function useSessionTranscriptWindow(input: {
         return
       }
       if (base.revision >= 0 && base.revision !== page.historyRevision) return
-      const next = extendWindow({ ...base, revision: page.historyRevision }, page, direction)
+      const next = extendWindow({ ...base, revision: page.historyRevision }, page, direction, anchor ?? readingAnchor.current)
       if (canCommit && !canCommit(attachLiveTail(next, current.current.messages))) return
       return next
     })
@@ -187,9 +333,19 @@ export function useSessionTranscriptWindow(input: {
   useLayoutEffect(() => {
     const { sessionId, history, messages } = input
     if (!enabled || !input.visible || !sessionId || history?.loading || history?.historyRevision === undefined
-      || messages.length <= RETAINED_TRANSCRIPT_MESSAGE_COUNT + RENDERER_MESSAGE_PAGE_SIZE) return
+      || countTranscriptVisualUnits(messages, readChatMessageCoalescedVoiceCallId) <= RETAINED_TRANSCRIPT_MESSAGE_COUNT + RENDERER_MESSAGE_PAGE_SIZE) return
     if (hasReadingSelection()) return
-    const requestedCut = messages.length - RETAINED_TRANSCRIPT_MESSAGE_COUNT
+    const retainedTail = sliceTranscriptByTurnAtomicWindow(
+      messages,
+      {
+        maxUnits: RETAINED_TRANSCRIPT_MESSAGE_COUNT,
+        minTurns: MIN_RETAINED_TRANSCRIPT_TURNS,
+        keep: 'tail',
+      },
+      CHAT_MESSAGE_TURN_ACCESSORS,
+    )
+    if (!retainedTail.evictedHead) return
+    const requestedCut = messages.length - retainedTail.items.length
     const protectedIndex = messages.findIndex(message => !settledMessage(message))
     const trailingTurn = lastTranscriptUserIndex(messages)
     const cut = Math.min(requestedCut, protectedIndex < 0 ? requestedCut : protectedIndex, trailingTurn < 0 ? requestedCut : trailingTurn)
@@ -207,7 +363,7 @@ export function useSessionTranscriptWindow(input: {
   }, [enabled, input.history, input.messages, input.sessionId, input.visible, publish, selectionEpoch])
 
   const selectionCanBlockWork = enabled && input.visible && (
-    input.messages.length > RETAINED_TRANSCRIPT_MESSAGE_COUNT + RENDERER_MESSAGE_PAGE_SIZE
+    countTranscriptVisualUnits(input.messages, readChatMessageCoalescedVoiceCallId) > RETAINED_TRANSCRIPT_MESSAGE_COUNT + RENDERER_MESSAGE_PAGE_SIZE
     || Boolean(windowState && windowState.revision < (input.history?.historyRevision ?? -1))
   )
   useLayoutEffect(() => {

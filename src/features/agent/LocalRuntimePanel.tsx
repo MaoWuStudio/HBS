@@ -16,6 +16,9 @@ import type { useAgentChannelCatalog } from './prototypeAgentModels'
 import { AcquireModelDialog, DownloadDialog, LocalModelDialog, LocalServiceDialog, localEndpoint, runtimeError, type LocalServiceDraft } from './LocalRuntimeDialogs'
 import { LocalModelLibrary } from './LocalModelLibrary'
 import { LocalGenerationService } from './LocalGenerationService'
+import { LiveModelProfileDialog } from './LiveModelProfileDialog'
+import { localRealtimeUrl } from '@shared/contracts/localLiveVoice'
+import { isLocalLiveChannelId } from '@shared/contracts/voiceRouting'
 import '@/frontends/default/templates/ChannelManagerTemplate.css'
 import './LocalRuntimePanel.css'
 
@@ -169,6 +172,9 @@ function Service({ catalog, id, config, openProvider, configure }: PanelProps & 
   const [busy, setBusy] = useState('')
   const [download, setDownload] = useState(false)
   const [selected, setSelected] = useState<LocalRuntimeModel>()
+  const [liveModel, setLiveModel] = useState<string>()
+  const liveLabel = locale === 'en-US' ? 'Groundcrawl' : '地爬接入'
+  const canRegisterLive = !native && isLocalLiveChannelId(id) && !!localRealtimeUrl(baseUrl)
   const revision = useRef(0)
   const confirm = useScopedConfirmation(snapshot)
   const state = disabled ? 'disabled' : snapshot.status
@@ -278,6 +284,8 @@ function Service({ catalog, id, config, openProvider, configure }: PanelProps & 
       <div>
         <button className="hbs-local__name" type="button" onClick={() => setSelected(model)} aria-haspopup="dialog"
           disabled={!!busy || disabled} data-hbs-tooltip={modelName}>{modelName}<ChevronDown size={13} aria-hidden="true" /></button>
+        {canRegisterLive && policy.visible && <button type="button" className="hbs-channel__link" aria-haspopup="dialog"
+          disabled={!available} aria-label={liveLabel + ' · ' + modelName} onClick={() => setLiveModel(modelName)}>{liveLabel}</button>}
         {spec && <div className="hbs-channel__caption">{spec}</div>}
       </div>
       {canLoad && <><div className="hbs-local__state" data-cloud={model.cloud}
@@ -337,6 +345,7 @@ function Service({ catalog, id, config, openProvider, configure }: PanelProps & 
       if (snapshot.downloads?.some(job => job.status === 'downloading' && tag(job.model) === tag(model))) throw new Error(text('已在下载'))
       await request({ action: 'pull', provider: id, baseUrl, model, showInChat })
     }} />}
+    {liveModel && <LiveModelProfileDialog channelId={id} model={liveModel} localUrl={baseUrl} close={() => setLiveModel(undefined)} />}
     {selectedModel && <LocalModelDialog model={selectedModel} native={native && !selectedModel.cloud} online={online}
       initial={Object.hasOwn(preferences, selectedModel.name) ? preferences[selectedModel.name]
         : modelAlias && Object.hasOwn(preferences, modelAlias) ? preferences[modelAlias] : undefined}

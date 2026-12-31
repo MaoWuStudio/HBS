@@ -2,7 +2,7 @@
 import { isSpeechChannel, speechServices } from '../providers/capabilities/speech'
 import { isRealtimeChannel, realtimeModel } from '../providers/capabilities/realtimeVoice'
 import {
-  isCustomModalityChannelId, isLiveVoiceProviderId, isVoiceProviderId, normalizeLiveVoiceExecutionPreference,
+  isCustomModalityChannelId, isLiveVoiceProviderId, isLocalLiveChannelId, isVoiceProviderId, normalizeLiveVoiceExecutionPreference,
   sessionVoiceChannel, type LiveCallRoute, type VoiceSettingsSnapshotDto,
 } from './voiceRouting'
 
@@ -46,6 +46,34 @@ export function voiceRouteExecution(metadata: Metadata, slot: VoiceSlot) {
   return route.channelId === 'google-vertex' ? 'google' : route.channelId
 }
 
+function resolveLiveCallTargetContext(
+  models: VoiceSettingsSnapshotDto['liveCallModels'],
+  rawExecution: unknown,
+  provider: string | undefined,
+  settings: { channelId?: string | undefined; videoModel?: string | undefined } | undefined,
+  metadata: Metadata,
+) {
+  const route = sessionVoiceRoute(metadata, 'live')
+  if (route === 'off') return { route } as const
+  if (typeof route === 'object') {
+    const primary = models?.find(item => item.channelId === route.channelId && item.model === route.model)
+    return { route, models, primary, auto: false } as const
+  }
+  const execution = normalizeLiveVoiceExecutionPreference(rawExecution)
+  if (!models?.length || !execution || execution === 'off') return { route } as const
+  const auto = execution === 'auto'
+  const google = settings?.channelId === 'google' || settings?.channelId === 'google-vertex' ? settings.channelId : undefined
+  const channel = auto ? provider && sessionVoiceChannel(provider) : execution === 'google' ? google : execution
+  if (auto && provider && !channel) return { route } as const
+  const eligible = models.filter(item => {
+    if (channel) return item.channelId === channel
+    if (execution === 'google') return item.channelId === 'google' || item.channelId === 'google-vertex'
+    return true
+  })
+  const primary = eligible.find(item => auto ? item.automaticVoice : item.fixedVoice)
+  return { route, auto, models, primary, eligible } as const
+}
+
 /** Both the picker and the dialer bind to the same capability slots. */
 export function resolveLiveCallModes(
   models: VoiceSettingsSnapshotDto['liveCallModels'],
@@ -54,25 +82,36 @@ export function resolveLiveCallModes(
   settings: { channelId?: string | undefined; videoModel?: string | undefined } | undefined,
   metadata: Metadata,
 ): { audio: LiveCallRoute; video: LiveCallRoute } | undefined {
-  const execution = normalizeLiveVoiceExecutionPreference(rawExecution)
-  if (!models?.length || !execution || execution === 'off') return
-  const route = sessionVoiceRoute(metadata, 'live')
-  if (route === 'off') return
-  const auto = execution === 'auto'
-  const google = settings?.channelId === 'google' || settings?.channelId === 'google-vertex' ? settings.channelId : undefined
-  const channel = auto ? provider && sessionVoiceChannel(provider) : execution === 'google' ? google : execution
-  if (auto && provider && !channel) return
-  const audio = models.find(item => {
-    if (typeof route === 'object') return item.channelId === route.channelId && item.model === route.model
-    if (channel && channel !== item.channelId) return false
-    if (execution === 'google' && item.channelId === 'openai') return false
-    return auto ? item.automaticVoice : item.fixedVoice
-  })
-  if (!audio) return
-  // Only automatic routing offers explicit video selections across provider families.
+  const ctx = resolveLiveCallTargetContext(models, rawExecution, provider, settings, metadata)
+  const audio = ctx.primary
+  if (!ctx.models || !audio) return
+  // Single-model transports never inherit another route's video preference,
+  // even if a loopback deployment happens to share a cloud model's ID.
+  if (isLocalLiveChannelId(audio.channelId) || isRealtimeChannel(audio.channelId)) {
+    return audio.video ? { audio, video: audio } : undefined
+  }
   const selectedVideo = settings?.videoModel?.trim()
-  const video = models.find(item => item.video && item.channelId === audio.channelId && (!selectedVideo || item.model === selectedVideo))
-    ?? (auto && selectedVideo ? models.find(item => item.video && item.model === selectedVideo) : undefined)
-  if (!video || video.model === audio.model) return
+  const video = ctx.models.find(item => item.video && item.channelId === audio.channelId
+    && (selectedVideo ? item.model === selectedVideo : item.defaultVideo && !audio.video))
+    ?? (ctx.auto && selectedVideo
+      ? ctx.models.find(item => item.video && item.model === selectedVideo && !isLocalLiveChannelId(item.channelId)) : undefined)
+    ?? (audio.video ? audio : undefined)
+  if (!video) return
   return { audio, video }
+}
+
+/** Single-option call model resolution shared by the composer picker and routing logic. */
+export function resolveSingleLiveCallRoute(
+  models: VoiceSettingsSnapshotDto['liveCallModels'],
+  rawExecution: unknown,
+  provider: string | undefined,
+  settings: { channelId?: string | undefined; videoModel?: string | undefined } | undefined,
+  metadata: Metadata,
+): { readonly channelId: string; readonly model: string } | undefined {
+  const ctx = resolveLiveCallTargetContext(models, rawExecution, provider, settings, metadata)
+  if (ctx.route === 'off') return undefined
+  if (typeof ctx.route === 'object') return ctx.route
+  if (ctx.primary) return ctx.primary
+  const selectedVideo = settings?.videoModel?.trim()
+  return ctx.eligible?.find(item => item.video && (selectedVideo ? item.model === selectedVideo : item.defaultVideo))
 }

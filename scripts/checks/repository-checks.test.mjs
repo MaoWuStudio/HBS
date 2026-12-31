@@ -677,6 +677,21 @@ describe.runIf(process.platform === 'win32')('Windows launcher preinstall guard'
   })
 
   const bundledShell = path.resolve('build/powershell', `win32-${process.arch}`, 'pwsh.exe')
+  it.skipIf(!fs.existsSync(bundledShell))('reports Electron memory exhaustion without suggesting a native rebuild', () => {
+    installFixtureDependencies()
+    writeFixtureFile(root, 'scripts/build/prepare-bundled-powershell.cjs',
+      `console.log(${JSON.stringify(path.relative(root, bundledShell))})`)
+    writeFixtureFile(root, 'npm.cmd', [
+      '@echo off',
+      'if "%1"=="--version" (echo 11.0.0 & exit /b 0)',
+      'exit /b -536870904',
+    ].join('\r\n'))
+    const result = launch('--electron-dev')
+    expect(result.status | 0, result.stdout + result.stderr).toBe(-536870904)
+    expect(result.stdout).toContain('ran out of memory (0xE0000008)')
+    expect(result.stdout).not.toContain('rebuild:native')
+  })
+
   it.skipIf(!fs.existsSync(bundledShell))('hands off a cold launch to bundled PowerShell once and preserves the npm mode and exit status', () => {
     installFixtureDependencies()
     const executable = path.relative(root, bundledShell)

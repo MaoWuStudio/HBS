@@ -70,6 +70,8 @@ import {
   readSelectedPromptModules,
   readSelectedPromptModulesInBackground,
   promptModuleResolutionErrors,
+  type SelectedPromptModulesBackgroundReadResult,
+  type SelectedPromptModulesReadResult,
 } from '../../assets/selected-prompt-modules'
 import { availableChatSkills, defaultSkillCatalog, readChatSkill, projectSessionSkills } from '../../assets/skill-discovery'
 import { readPromptModuleEntryContent } from '../../assets/prompt-module-content'
@@ -85,6 +87,7 @@ import type {
 } from '@shared/assets/assetContracts'
 import type { RuntimeCapabilityEntry } from '@shared/runtime/runtimeCapability'
 import { sessionAllowsMcpTool, type SessionMcpToolRestriction } from '../tool-bindings/mcp-tools'
+import { isLiveLeanDisclosurePinned } from '../tool-bindings/live-call-tool'
 import { resolveSessionCompaction, resolveSessionRuntimeContextPolicy, resolveSessionToolSurfacePolicy } from './agent-runtime-context-policy'
 import type { GenerativeUiPolicy } from '@shared/chat/chatUiArtifactDelivery'
 
@@ -136,6 +139,52 @@ function assemblySnapshotFields(metadata: Record<string, unknown>) {
   ]
 }
 
+function isJsonOmittedValue(value: unknown): boolean {
+  return value === undefined || typeof value === 'function' || typeof value === 'symbol'
+}
+
+function unwrapJsonValue(value: unknown, key: string): unknown {
+  if (value !== null && typeof value === 'object' && typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+    return (value as { toJSON: (propertyKey: string) => unknown }).toJSON(key)
+  }
+  return value
+}
+
+/** Compares a JSON-persisted value against a live JS value using JSON serialization
+ * equivalence (omitting undefined object keys and normalizing undefined array slots to null). */
+function equalsPersistedJsonValue(stored: unknown, projected: unknown): boolean {
+  if (projected === null || typeof projected === 'string' || typeof projected === 'boolean') {
+    return stored === projected
+  }
+  if (typeof projected === 'number') {
+    return Number.isFinite(projected)
+      ? Object.is(stored, projected === 0 ? 0 : projected)
+      : stored === null
+  }
+  if (Array.isArray(projected)) {
+    if (!Array.isArray(stored) || stored.length !== projected.length) return false
+    for (let index = 0; index < projected.length; index += 1) {
+      const rawItem = unwrapJsonValue(projected[index], String(index))
+      const item = isJsonOmittedValue(rawItem) ? null : rawItem
+      if (!equalsPersistedJsonValue(stored[index], item)) return false
+    }
+    return true
+  }
+  if (typeof projected !== 'object') return false
+  if (stored === null || typeof stored !== 'object' || Array.isArray(stored)) return false
+  const storedRecord = stored as Record<string, unknown>
+  const projectedRecord = projected as Record<string, unknown>
+  let projectedKeyCount = 0
+  for (const key of Object.keys(projectedRecord)) {
+    const value = unwrapJsonValue(projectedRecord[key], key)
+    if (isJsonOmittedValue(value)) continue
+    projectedKeyCount += 1
+    if (!Object.hasOwn(storedRecord, key)) return false
+    if (!equalsPersistedJsonValue(storedRecord[key], value)) return false
+  }
+  return Object.keys(storedRecord).length === projectedKeyCount
+}
+
 function resolveWorkspacePath(
   metadata: Record<string, unknown>,
   fallbackWorkspacePath: string | null | undefined,
@@ -173,6 +222,7 @@ export interface SessionRuntimeAssemblyResult {
   secretarySession?: boolean
   secretarySettingsCatalog?: boolean
   secretaryToolExclusions?: { name: string; reason: string }[]
+  liveLeanDisclosure?: boolean
   agentKind?: AgentProfileKind
   permittedTools: string[]
   toolPreferences?: Readonly<Record<string, boolean>>
@@ -239,6 +289,71 @@ function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T 
   })
 }
 
+type HydratedPromptModulesResult = {
+  inventory: AssetInventoryResult
+  errors: NonNullable<CompiledAgentPromptSnapshot['promptModuleReadErrors']>
+}
+
+function acquirePromptModuleWorkspaceLease(
+  workspacePath: string | null,
+  sessionId: string | undefined,
+  issuer?: MainOwnedWorkspaceAssetAuthorityIssuer,
+): { lease?: ReturnType<typeof createRuntimeWorkspaceAssetLease>; workspaceError?: unknown } {
+  if (!workspacePath) return {}
+  try {
+    return { lease: createRuntimeWorkspaceAssetLease(workspacePath, sessionId, issuer) }
+  } catch (error) {
+    return { workspaceError: error }
+  }
+}
+
+function applyHydratedPromptModules(
+  inventory: AssetInventoryResult,
+  ids: Set<string>,
+  explicit: SelectedPromptModulesReadResult & { bodiesByManifestPath?: SelectedPromptModulesBackgroundReadResult['bodiesByManifestPath'] },
+  workspaceAuthority: ReturnType<typeof createRuntimeWorkspaceAssetLease>['authority'] | undefined,
+  workspaceError: unknown,
+): HydratedPromptModulesResult {
+  const errors: HydratedPromptModulesResult['errors'] = []
+  const selected = new Map<string, AssetInventoryEntry<PromptModuleAsset>>()
+  for (const entry of explicit.entries) selected.set(entry.asset.id, entry)
+  for (const id of ids) {
+    if (workspaceError) errors.push({ id, scope: 'workspace', message: workspaceError instanceof Error ? workspaceError.message : String(workspaceError) })
+    errors.push(...promptModuleResolutionErrors(id, selected.get(id), explicit.errors).map(error => ({ id, scope: error.scope, message: error.message })))
+  }
+  const bodies = explicit.bodiesByManifestPath
+  const hydrated = new Map<AssetInventoryEntry, AssetInventoryEntry>()
+  for (const entry of selected.values()) {
+    if (entry.asset.enabled === false) continue
+    try {
+      let content: string
+      if (typeof entry.asset.inlineContent === 'string') {
+        content = entry.asset.inlineContent
+      } else if (bodies && entry.scope === 'profile' && entry.asset.contentRef && Object.hasOwn(bodies, entry.manifestPath)) {
+        const workerBody = bodies[entry.manifestPath]!
+        if (workerBody.error !== undefined) throw new Error(workerBody.error)
+        content = workerBody.content ?? ''
+      } else {
+        content = readPromptModuleEntryContent(entry, { profileRoot: inventory.roots.profileRoot, workspaceAuthority })
+      }
+      const asset = { ...entry.asset, inlineContent: content }
+      hydrated.set(entry, { ...entry, asset: { ...asset, contentHash: computePromptModuleContentHash(asset) } })
+    } catch (error) {
+      errors.push({ id: entry.asset.id, scope: entry.scope, message: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  return {
+    inventory: {
+      ...inventory,
+      assets: [
+        ...inventory.assets.filter(entry => entry.kind !== 'prompt-module' || !ids.has(entry.asset.id)),
+        ...[...selected.values()].map(entry => hydrated.get(entry) ?? entry),
+      ],
+    },
+    errors,
+  }
+}
+
 async function hydrateSelectedPromptModulesInBackground(
   inventory: AssetInventoryResult,
   ids: Set<string>,
@@ -246,18 +361,12 @@ async function hydrateSelectedPromptModulesInBackground(
   sessionId: string | undefined,
   issuer?: MainOwnedWorkspaceAssetAuthorityIssuer,
   signal?: AbortSignal,
-): Promise<ReturnType<typeof hydrateSelectedPromptModules> | undefined> {
-  const errors: NonNullable<CompiledAgentPromptSnapshot['promptModuleReadErrors']> = []
-  if (!ids.size) return { inventory, errors }
+): Promise<HydratedPromptModulesResult | undefined> {
+  if (!ids.size) return { inventory, errors: [] }
   if (signal?.aborted) return undefined
-  let lease: ReturnType<typeof createRuntimeWorkspaceAssetLease> | undefined
-  let workspaceError: unknown
+  const { lease, workspaceError } = acquirePromptModuleWorkspaceLease(workspacePath, sessionId, issuer)
   try {
-    if (workspacePath) {
-      try { lease = createRuntimeWorkspaceAssetLease(workspacePath, sessionId, issuer) }
-      catch (error) { workspaceError = error }
-    }
-    let explicit: Awaited<ReturnType<typeof readSelectedPromptModulesInBackground>>
+    let explicit: SelectedPromptModulesBackgroundReadResult
     try {
       explicit = await readSelectedPromptModulesInBackground({
         profileRoot: inventory.roots.profileRoot,
@@ -273,71 +382,26 @@ async function hydrateSelectedPromptModulesInBackground(
       throw error
     }
     if (signal?.aborted) return undefined
-    const selected = new Map<string, AssetInventoryEntry<PromptModuleAsset>>()
-    for (const entry of explicit.entries) selected.set(entry.asset.id, entry)
-    for (const id of ids) {
-      if (workspaceError) errors.push({ id, scope: 'workspace', message: workspaceError instanceof Error ? workspaceError.message : String(workspaceError) })
-      errors.push(...promptModuleResolutionErrors(id, selected.get(id), explicit.errors).map(error => ({ id, scope: error.scope, message: error.message })))
-    }
-    const bodies = explicit.bodiesByManifestPath ?? {}
-    const hydrated = new Map<AssetInventoryEntry, AssetInventoryEntry>()
-    for (const entry of selected.values()) {
-      if (entry.asset.enabled === false) continue
-      try {
-        let content: string
-        if (typeof entry.asset.inlineContent === 'string') {
-          content = entry.asset.inlineContent
-        } else if (entry.scope === 'profile' && entry.asset.contentRef && Object.prototype.hasOwnProperty.call(bodies, entry.manifestPath)) {
-          const workerBody = bodies[entry.manifestPath]!
-          if (workerBody.error !== undefined) throw new Error(workerBody.error)
-          content = workerBody.content ?? ''
-        } else {
-          content = readPromptModuleEntryContent(entry, { profileRoot: inventory.roots.profileRoot, workspaceAuthority: lease?.authority })
-        }
-        const asset = { ...entry.asset, inlineContent: content }
-        hydrated.set(entry, { ...entry, asset: { ...asset, contentHash: computePromptModuleContentHash(asset) } })
-      } catch (error) { errors.push({ id: entry.asset.id, scope: entry.scope, message: error instanceof Error ? error.message : String(error) }) }
-    }
-    return {
-      inventory: {
-        ...inventory,
-        assets: [
-          ...inventory.assets.filter(entry => entry.kind !== 'prompt-module' || !ids.has(entry.asset.id)),
-          ...[...selected.values()].map(entry => hydrated.get(entry) ?? entry),
-        ],
-      },
-      errors,
-    }
+    return applyHydratedPromptModules(inventory, ids, explicit, lease?.authority, workspaceError)
   } finally { lease?.release() }
 }
 
-function hydrateSelectedPromptModules(inventory: AssetInventoryResult, ids: Set<string>, workspacePath: string | null, sessionId: string | undefined, issuer?: MainOwnedWorkspaceAssetAuthorityIssuer) {
-  const errors: NonNullable<CompiledAgentPromptSnapshot['promptModuleReadErrors']> = []
-  if (!ids.size) return { inventory, errors }
-  let lease: ReturnType<typeof createRuntimeWorkspaceAssetLease> | undefined
-  let workspaceError: unknown
+function hydrateSelectedPromptModules(
+  inventory: AssetInventoryResult,
+  ids: Set<string>,
+  workspacePath: string | null,
+  sessionId: string | undefined,
+  issuer?: MainOwnedWorkspaceAssetAuthorityIssuer,
+): HydratedPromptModulesResult {
+  if (!ids.size) return { inventory, errors: [] }
+  const { lease, workspaceError } = acquirePromptModuleWorkspaceLease(workspacePath, sessionId, issuer)
   try {
-    if (workspacePath) {
-      try { lease = createRuntimeWorkspaceAssetLease(workspacePath, sessionId, issuer) }
-      catch (error) { workspaceError = error }
-    }
-    const explicit = readSelectedPromptModules({ profileRoot: inventory.roots.profileRoot, workspaceAuthority: lease?.authority, ids: [...ids] })
-    const selected = new Map<string, AssetInventoryEntry<PromptModuleAsset>>()
-    for (const entry of explicit.entries) selected.set(entry.asset.id, entry)
-    for (const id of ids) {
-      if (workspaceError) errors.push({ id, scope: 'workspace', message: workspaceError instanceof Error ? workspaceError.message : String(workspaceError) })
-      errors.push(...promptModuleResolutionErrors(id, selected.get(id), explicit.errors).map(error => ({ id, scope: error.scope, message: error.message })))
-    }
-    const hydrated = new Map<AssetInventoryEntry, AssetInventoryEntry>()
-    for (const entry of selected.values()) {
-      if (entry.asset.enabled === false) continue
-      try {
-        const content = readPromptModuleEntryContent(entry, { profileRoot: inventory.roots.profileRoot, workspaceAuthority: lease?.authority })
-        const asset = { ...entry.asset, inlineContent: content }
-        hydrated.set(entry, { ...entry, asset: { ...asset, contentHash: computePromptModuleContentHash(asset) } })
-      } catch (error) { errors.push({ id: entry.asset.id, scope: entry.scope, message: error instanceof Error ? error.message : String(error) }) }
-    }
-    return { inventory: { ...inventory, assets: [...inventory.assets.filter(entry => entry.kind !== 'prompt-module' || !ids.has(entry.asset.id)), ...[...selected.values()].map(entry => hydrated.get(entry) ?? entry)] }, errors }
+    const explicit = readSelectedPromptModules({
+      profileRoot: inventory.roots.profileRoot,
+      workspaceAuthority: lease?.authority,
+      ids: [...ids],
+    })
+    return applyHydratedPromptModules(inventory, ids, explicit, lease?.authority, workspaceError)
   } finally { lease?.release() }
 }
 
@@ -671,9 +735,10 @@ export function resolveSessionRuntimeAssembly(
     const mcpToolRestriction = scene?.allowedMcpTools ? { serverIds: scene.ownedMcpServerIds, allowedNames: [scene.allowedMcpTools] } : undefined
     const browserUnavailable = !providerOwnsToolSurface && assembly.snapshot.permittedTools.includes('browser')
       ? browserControlUnavailableReason() : null
+    const liveLean = !scene && options?.inheritedToolNames === undefined && isLiveLeanDisclosurePinned(metadata)
     const mounted = scene && (scene.skills !== undefined || scene.envelopeMode === 'bare' || skipPreset)
       ? mountedSkills(inventory, scene, scene.skills ?? [], capabilityPolicy) : undefined
-    const prompt = assemblePromptSections(compiledPrompt.sections, mounted ?? defaultSkillCatalog(projectSessionSkills(inventory, capabilityPolicy, 'start')),
+    const prompt = assemblePromptSections(compiledPrompt.sections, mounted ?? defaultSkillCatalog(projectSessionSkills(inventory, capabilityPolicy, 'start'), false, liveLean),
       browserUnavailable ? `[当前浏览器控制状态] ${browserUnavailable} 浏览器工作面可手动打开不代表模型控制工具已就绪；本轮无法调用 browser 或通过文字声明启动浏览器。` : '')
     const projectedCapabilityEntries = providerOwnsToolSurface
       ? []
@@ -749,7 +814,7 @@ export function resolveSessionRuntimeAssembly(
     if (sessionId && options?.persistMetadata !== false && typeof updateSessionMeta === 'function' && selectionIsCurrent) {
       const stored = assemblySnapshotFields(currentMetadata)
       // SQLite stores JSON, which omits optional undefined fields in the new projection.
-      if (!stored || !isDeepStrictEqual(stored, JSON.parse(JSON.stringify(assemblySnapshotFields(nextMetadata))))) {
+      if (!stored || !equalsPersistedJsonValue(stored, assemblySnapshotFields(nextMetadata))) {
         updateSessionMeta(sessionId, { metadata: nextMetadata })
       }
     }
@@ -757,6 +822,7 @@ export function resolveSessionRuntimeAssembly(
     return {
       agentID: profile.id,
       ...(scene && { envelopeMode: scene.envelopeMode, builtinTools, ...(mounted && { mountedSkillIds: mounted.ids }) }),
+      ...(liveLean && { liveLeanDisclosure: true }),
       agentKind: profile.kind,
       toolPreferences: toolPreferencesWithExclusions(toolProfile.tools, capabilityPolicy),
       ...(capabilityPolicy && { capabilityPolicy }),

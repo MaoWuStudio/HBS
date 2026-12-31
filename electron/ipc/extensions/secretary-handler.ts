@@ -22,6 +22,7 @@ import { subscribeWorkbenchAttention, onWorkbenchDecisionSettled } from '../../s
 import { shareWithSecretary, secretaryConversationModels, secretaryExtensionRequest, secretaryDecision, bindSecretaryCalls, chiefSession, missedSecretaryCall, secretaryRequest, secretaryStore, subscribeSecretary, subscribeSecretaryBrowserPane, settleSecretaryInvitation } from '../../services/secretary/secretary-runtime'
 import { record, required } from '../../services/secretary/secretary-store'
 import { getMainTranslator } from '../../i18n/main-locale'
+import { acquireBackgroundThrottlingBypass } from '../runtime/window-background-throttling'
 
 export function installSecretaryHandler(window: () => BrowserWindow | null, trayChanged?: () => void) {
   const activeNotifications = new Set<Notification>()
@@ -36,9 +37,8 @@ export function installSecretaryHandler(window: () => BrowserWindow | null, tray
   const keepCallResponsive=()=>{
     const contents=window()?.webContents
     if(!contents || restoreAudioTimers)return
-    const previous=contents.getBackgroundThrottling()
-    contents.setBackgroundThrottling(false)
-    restoreAudioTimers=()=>{if(!contents.isDestroyed())contents.setBackgroundThrottling(previous);restoreAudioTimers=undefined}
+    const release=acquireBackgroundThrottlingBypass(contents)
+    restoreAudioTimers=()=>{release();restoreAudioTimers=undefined}
   }
   const observedHosts=new WeakSet<BrowserWindow>()
   const observeHost=()=>{

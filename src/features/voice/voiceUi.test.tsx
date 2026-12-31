@@ -17,6 +17,7 @@ import {
   refreshLiveVoiceAudioDevices,
   resetGlobalLiveVoiceForTesting,
   startGlobalLiveVoiceCall,
+  toggleLiveScreenReplies,
   toggleLiveVoiceSpeakerMute,
   useLiveVoiceSnapshot,
 } from './liveVoiceController'
@@ -461,6 +462,21 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
         expect(pcm).not.toHaveBeenCalled()
         expect(track.enabled).toBe(true)
         expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ muted: false, speakerMuted: true, entries: [{ text: '在右边' }] })
+        toggleLiveScreenReplies()
+        expect(media).toHaveBeenCalledWith({ type: 'reply-mode', callId, screenReplies: false })
+        emit({ type: 'reply_mode', callId: 'previous', screenReplies: false })
+        expect(play).not.toHaveBeenCalled()
+        emit({ type: 'reply_mode', callId, screenReplies: false })
+        expect(play).toHaveBeenCalledOnce()
+        const audio = play.mock.instances[0] as unknown as HTMLAudioElement
+        expect(audio.muted).toBe(false)
+        toggleLiveVoiceSpeakerMute()
+        emit({ type: 'reply_mode', callId, screenReplies: true })
+        expect(audio.srcObject).toBeNull()
+        emit({ type: 'reply_mode', callId, screenReplies: false })
+        expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ muted: false, speakerMuted: true, screenReplies: false })
+        expect(getUserMedia).toHaveBeenCalledOnce()
+        expect(track.enabled).toBe(true)
         return
       }
       const audio = play.mock.instances[0] as unknown as HTMLAudioElement
@@ -503,46 +519,6 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
       await resetGlobalLiveVoiceForTesting()
       vi.useRealTimers()
     }
-  })
-
-  it('only hints at more WebRTC buffering after jitter concealment and releases stats on hangup', async () => {
-    vi.useFakeTimers()
-    const receiver = { jitterBufferTarget: null as number | null, getStats: vi.fn() }
-    const report = (n: number, concealed: number, lost: number) => [{
-      type: 'inbound-rtp', kind: 'audio', ssrc: 1, jitterBufferEmittedCount: n * 1000,
-      jitterBufferDelay: n * 40, jitter: 0.02, packetsLost: lost, concealedSamples: concealed,
-    }]
-    receiver.getStats.mockResolvedValueOnce(report(1, 0, 0)).mockResolvedValueOnce(report(2, 10, 1))
-      .mockResolvedValueOnce(report(3, 20, 1)).mockResolvedValueOnce(report(4, 20, 1))
-    const events = { onmessage: (_: { data: string }) => {}, close: vi.fn() }
-    vi.stubGlobal('MediaStream', class { getTracks = () => [] })
-    vi.stubGlobal('RTCPeerConnection', class {
-      ontrack = (_: unknown) => {}
-      addTransceiver = () => ({ sender: { replaceTrack: vi.fn(async () => {}) } })
-      createDataChannel = () => events
-      createOffer = async () => ({ sdp: 'offer' })
-      setLocalDescription = async () => {}
-      setRemoteDescription = async () => {
-        this.ontrack({ track: { kind: 'audio' }, receiver })
-        events.onmessage({ data: '{"type":"session.started"}' })
-      }
-      close = vi.fn()
-    })
-    vi.stubGlobal('workbench', { liveVideoSources: vi.fn(async () => []), liveVoiceMedia: vi.fn(async () => ({ sdp: 'answer' })) })
-    const call = new LiveVideoSession({ callId: 'a', provider: 'openai', model: 'gpt-live-1.2',
-      changed: vi.fn(), badge: vi.fn(), playback: vi.fn(), failed: vi.fn() })
-    try {
-      await call.microphone()
-      await vi.advanceTimersByTimeAsync(1000)
-      expect(receiver.jitterBufferTarget).toBeNull()
-      await vi.advanceTimersByTimeAsync(1000)
-      expect(receiver.jitterBufferTarget).toBe(60)
-      await vi.advanceTimersByTimeAsync(1000)
-      expect(receiver.jitterBufferTarget).toBe(50)
-      call.close()
-      await vi.advanceTimersByTimeAsync(2000)
-      expect(receiver.getStats).toHaveBeenCalledTimes(4)
-    } finally { call.close(); vi.useRealTimers() }
   })
 
   it('negotiates a send-only video transceiver, replaces camera tracks and releases late media on hangup', async () => {
@@ -1192,13 +1168,17 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
     }
 
     await act(async () => {
-      eventListener?.({
-        type: 'delegation_status',
-        callId: 'live-ui-1',
-        sessionId: 'sess-live-1',
-        status: 'waiting_approval',
-      })
+      eventListener?.({ type: 'delegation_status', callId: 'live-ui-1', sessionId: 'sess-live-1',
+        status: 'completed', detail: '命中 20 次，误点 1 次。' })
+      eventListener?.({ type: 'delegation_status', callId: 'live-ui-1', sessionId: 'other',
+        status: 'completed', detail: 'wrong conversation' })
     })
+    expect(transcript?.querySelector('[data-role="result"]')?.textContent).toContain('误点 1 次')
+    await act(async () => {
+      eventListener?.({ type: 'transcript', callId: 'live-ui-1', role: 'assistant', text: '命中20次，误点1次', final: true })
+      eventListener?.({ type: 'delegation_status', callId: 'live-ui-1', sessionId: 'sess-live-1', status: 'waiting_approval' })
+    })
+    expect(transcript?.querySelector('[data-role="result"]')).toBeNull()
     expect(container.querySelector('.hbs-live-delegation-chip')?.textContent).toContain('等待审批确认')
     expect(container.querySelector('.hbs-live-delegation-chip')?.getAttribute('role')).toBe('status')
 
@@ -1354,6 +1334,32 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
       root.unmount()
     })
     container.remove()
+  })
+
+  it('displays scoped result summaries once without fabricating speech or replacing a later result', async () => {
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    const callId = 'task-receipts'
+    const result = { requestId: 'r1', status: 'completed', summary: '已找到三项。' }
+    const message = (n: number, content: string, taskResults: readonly unknown[], owner = callId) => ({
+      role: 'assistant' as const, id: 'a-' + n, timestamp: n, content,
+      meta: { [LIVE_VOICE_CALL_TURN_METADATA_KEY]: { callId: owner, schemaVersion: 1, turnIndex: n, taskResults } },
+    })
+    const rows = [message(0, '已找到三项', [result]), message(1, '正在点击', [
+      { ...result, requestId: 'r2', summary: '命中 20 个，误点 1 次' },
+      { ...result, requestId: 'r2', summary: '命中 20 个，误点 1 次' },
+      { ...result, requestId: 'r3', status: 'invalid' }, null,
+    ]), message(2, '', [{ ...result, requestId: 'r4', summary: 'other' }], 'different')]
+    try {
+      await act(async () => root.render(createElement(PrototypeUiProvider, null, createElement(LiveVoiceTranscriptCard, {
+        callId, sessionId: null, callStartedAt: 1, messages: rows,
+        turns: rows.slice(0, 2).map((row, turnIndex) => ({ turnIndex, assistantMessages: [row] })),
+      }))))
+      const receipts = container.querySelectorAll('[data-role="result"]')
+      expect(receipts).toHaveLength(1)
+      expect(receipts[0]?.textContent).toContain('误点 1 次')
+      expect(receipts[0]?.querySelector('button')).toBeNull()
+    } finally { await act(async () => root.unmount()) }
   })
 
   it('shows a compact call route and marks only confirmed model changes in the expanded history', async () => {

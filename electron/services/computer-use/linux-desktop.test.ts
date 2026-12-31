@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { assertObjectJsonSchema } from '@hongbaoshu/harness-core'
+import { assertObjectJsonSchema, validateObjectJsonSchema } from '@hongbaoshu/harness-core'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ComputerUseToolDefinition } from '@shared/computer-use/computerUseTools'
 import { linuxDesktopLaunch, linuxDesktopTool } from './linux-desktop'
@@ -35,10 +35,19 @@ it.each(['x11', 'wayland'] as const)('projects valid single and batched %s actio
       'double_click', 'right_click', 'hover', 'scroll', 'drag', 'hotkey']) },
     batch: { items: { properties: { point: { type: 'array' }, keys: { type: 'array' } } } },
   })
-  expect(fields).not.toHaveProperty('keep_foreground')
-  expect(fields).not.toHaveProperty('post_observe_ref')
+  for (const key of ['keep_foreground', 'post_observe_ref', 'live_frame', 'post_wait', 'annotation_frame']) {
+    expect(fields).not.toHaveProperty(key)
+  }
+  for (const key of ['hold_ms', 'relative_delta']) {
+    expect(fields).not.toHaveProperty(key)
+    expect(fields).not.toHaveProperty('batch.items.properties.' + key)
+  }
+  expect(fields).toHaveProperty('unique_points')
+  expect(act.parameters.required).toContain('window_id')
   expect(original).toEqual(load('act'))
   const observe = linuxDesktopTool(load('observe'), session, devices)!.parameters.properties
+  expect(observe).toHaveProperty('ocr')
+  expect(observe).not.toHaveProperty('skip_ocr')
   expect(observe).not.toHaveProperty('screenshot_resolution')
   expect(observe).not.toHaveProperty('resolution')
   for (const id of ['window-manage', 'observe', 'inspect-visual', 'act']) {
@@ -46,10 +55,30 @@ it.each(['x11', 'wayland'] as const)('projects valid single and batched %s actio
   }
 })
 
+it.each(['x11', 'wayland'] as const)('keeps %s camera commands independent from desktop crop parameters', session => {
+  const original = load('inspect-visual')
+  const schema = linuxDesktopTool(original, session, devices)!.parameters
+  assertObjectJsonSchema(schema)
+  for (const args of [
+    { snapshot_id: 'snap_1', region: [0, 0, 800, 800] },
+    { camera: 'list' },
+    { camera: 'camera-1', action: 'record_clip', audio: 'none' },
+    { camera: 'camera-1', action: 'record_start' },
+    { action: 'record_checkpoint' },
+    { action: 'record_stop' },
+  ]) expect(validateObjectJsonSchema(schema, args).valid).toBe(true)
+  for (const audio of ['process', 'system_exclude_hbs']) {
+    expect(validateObjectJsonSchema(schema, { camera: 'camera-1', action: 'record_clip', audio }).valid).toBe(false)
+  }
+  expect(validateObjectJsonSchema(schema, { snapshot_id: 'snap_1', target_ref: '@snap_1:2' }).valid).toBe(session === 'x11')
+  expect(original).toEqual(load('inspect-visual'))
+})
+
 it('does not offer share in X11 or assume XTEST exists', () => {
   const act = linuxDesktopTool(load('act'), 'x11', noDevices)!
   expect(act.parameters.properties).not.toHaveProperty('point')
   expect(act.parameters.properties).not.toHaveProperty('keys')
+  expect(act.parameters.properties).not.toHaveProperty('unique_points')
   expect(linuxDesktopTool(load('window-manage'), 'x11', devices)?.parameters.properties).toMatchObject({
     op: { enum: ['list', 'focus', 'restore', 'launch'] },
   })
@@ -68,7 +97,10 @@ it('distinguishes accessibility-only, capture-only and control-capable Wayland s
   })
   expect(linuxDesktopTool(load('act'), 'wayland', capture)?.parameters.properties).not.toHaveProperty('point')
   expect(linuxDesktopTool(load('act'), 'wayland', { ...devices, keyboard: false })?.parameters.properties).not.toHaveProperty('keys')
-  expect(linuxDesktopTool(load('inspect-visual'), 'wayland', devices)?.parameters.required).toEqual(['snapshot_id', 'region'])
+  const portal = linuxDesktopTool(load('inspect-visual'), 'wayland', devices)!
+  expect(portal.description).toContain('both snapshot_id and region')
+  expect(portal.parameters.properties).not.toHaveProperty('target_ref')
+  expect(linuxDesktopTool(load('act'), 'wayland', devices)?.parameters.properties).not.toHaveProperty('post_visual_region')
   expect(linuxDesktopTool(load('window-manage'), 'wayland', devices)?.parameters.properties).toMatchObject({
     op: { enum: expect.arrayContaining(['share', 'unshare']) }, access: { enum: ['view', 'control'] },
   })

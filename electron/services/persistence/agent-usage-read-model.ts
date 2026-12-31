@@ -7,7 +7,7 @@ import {
 import { AGENT_TASK_METADATA_KEY } from '@shared/agents/agentTasks'
 import { projectSessionIndexNavigationFields } from '@shared/chat/sessionIndexProjection'
 import { hasSecretaryProfile } from '@shared/secretary/secretarySession'
-import { backgroundUsageFacts, dreamUsageFacts, usageCohort, usageFactsInRange, workspaceKey, type StoredAgentUsageFact } from './agent-usage-ledger'
+import { backgroundUsageFacts, chatUsageDiagnostics, dreamUsageFacts, usageCohort, usageFactsInRange, workspaceKey, type StoredAgentUsageFact } from './agent-usage-ledger'
 import { usageSessionMetadata } from './agent-usage-legacy'
 import { predictionDetail, summarizePrediction } from './prediction-usage-summary'
 import { CACHE_TTLS, inconsistentCacheUsage, normalizeCacheWritesByTtl, ordinaryInputTokens } from '@shared/providers/cacheUsage'
@@ -306,11 +306,13 @@ function summarizeAgentUsage(db: Database.Database, input: AgentUsageReadInput, 
       if (usage.totalTokens !== null) { activity.tokens += usage.totalTokens; activity.measured = true }
       sessions.set(row.sessionKey, activity)
     }
+    const observation = drillDown && row.diagnostics ? chatUsageDiagnostics(row.diagnostics) : undefined
     if (drillDown) snapshot.details.push({
       ...(isPredictionOperation(row.operation) && { prediction: predictionDetail(row) }),
       ...routeDetails(row.routeTrace),
       ...(row.routineKey && { routineKey: row.routineKey }),
-      ...(row.diagnostics && { diagnostics: usageDiagnostics.filter(key => row.diagnostics?.split(',').includes(key)) }),
+      ...(observation?.flags && { diagnostics: usageDiagnostics.filter(key => observation.flags.split(',').includes(key)) }),
+      ...(observation?.reasoningTierChange && { reasoningTierChange: observation.reasoningTierChange }),
       ...usage, rootRunId: row.rootRunId, runId: row.runId, startedAt: timestamp, status: detailStatus(row),
       executor: row.executor, origin: row.origin, mode: row.mode, trigger: row.trigger, kind: row.kind, evidence: row.evidence,
       ...(row.parentRunId && { parentRunId: row.parentRunId }),

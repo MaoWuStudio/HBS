@@ -657,4 +657,17 @@ describe('workbench media protocol', () => {
     expect(newest.status).toBe(200)
     await expect(newest.text()).resolves.toBe('preview')
   })
+
+  it('allows packaged file:// CORS on ordinary workspace preview capabilities while denying foreign origins', async () => {
+    const preview = createPreview('pixel-bytes')
+    const packaged = createWorkbenchMediaProtocolHandler('null', 'file://')
+    const allowed = await packaged(new Request(preview.url, { headers: { origin: 'file://' } }))
+    expect(allowed.status).toBe(200)
+    expect(allowed.headers.get('access-control-allow-origin')).toBe('file://')
+    await allowed.arrayBuffer()
+    const denied = await packaged(new Request(preview.url, { headers: { origin: 'https://foreign.test' } }))
+    expect(denied.status).toBe(200)
+    expect(denied.headers.get('access-control-allow-origin')).toBeNull()
+    await denied.arrayBuffer()
+  })
 })

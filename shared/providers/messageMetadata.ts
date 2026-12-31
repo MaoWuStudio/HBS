@@ -157,6 +157,26 @@ export interface ResponsesWebSocketSample {
   firstResponseEventMs?: number
 }
 
+/** Selected HBS tiers. A change alone does not establish why the provider hit or missed. */
+export interface ReasoningTierChange {
+  from: typeof PROVIDER_REASONING_TIERS[number]
+  to: typeof PROVIDER_REASONING_TIERS[number]
+  previousCacheMeasuredInputTokens?: number
+  previousCacheReadInputTokens?: number
+}
+
+export function normalizeReasoningTierChange(value: unknown): ReasoningTierChange | undefined {
+  if (!isRecord(value)) return undefined
+  const from = readEnum(value.from, PROVIDER_REASONING_TIERS)
+  const to = readEnum(value.to, PROVIDER_REASONING_TIERS)
+  if (!from || !to || from === to) return undefined
+  const measured = value.previousCacheMeasuredInputTokens
+  const cached = value.previousCacheReadInputTokens
+  if (typeof measured !== 'number' || !Number.isSafeInteger(measured)
+    || typeof cached !== 'number' || !Number.isSafeInteger(cached) || cached < 0 || cached > measured) return { from, to }
+  return { from, to, previousCacheMeasuredInputTokens: measured, previousCacheReadInputTokens: cached }
+}
+
 export interface ProviderCacheAttributionMetadata {
   source: 'chat_dispatch_system_prompt' | 'chat_dispatch_provider_payload'
   cacheMissInputTokens?: number
@@ -189,6 +209,7 @@ export interface ProviderCacheAttributionMetadata {
   promptCacheKeyChanged?: boolean
   previousRouteRequestIntervalMs?: number
   previousRouteInputTokens?: number
+  reasoningTierChange?: ReasoningTierChange
   /** Previous measured input less the part covered by this request's cache reads, floored at zero. */
   unreusedPreviousInputTokens?: number
 }
@@ -197,7 +218,7 @@ export interface ProviderCacheAttributionMetadata {
 const cacheDiagnosticWireOptions = new Set([
   'model', 'stream', 'stream_options', 'store', 'previous_response_id', 'previous_interaction_id',
   'continuation_token', 'anthropic_version',
-  'reasoning', 'reasoning_effort', 'thinking', 'enable_thinking', 'thinking_budget', 'extra_body',
+  'reasoning', 'reasoning_effort', 'thinking', 'enable_thinking', 'thinking_budget', 'extra_body', 'image',
   'generationConfig', 'generation_config', 'safetySettings',
   'toolConfig', 'tool_config', 'tool_choice', 'parallel_tool_calls', 'max_output_tokens', 'max_tokens',
   'max_completion_tokens', 'temperature', 'top_p', 'top_k', 'frequency_penalty', 'presence_penalty',
@@ -964,6 +985,8 @@ export function normalizeProviderCacheAttributionMetadata(
   if (typeof value.promptCacheKeyChanged === 'boolean') attribution.promptCacheKeyChanged = value.promptCacheKeyChanged
   if (typeof value.previousWireRequestObserved === 'boolean') attribution.previousWireRequestObserved = value.previousWireRequestObserved
   if (typeof value.wireOptionsChanged === 'boolean') attribution.wireOptionsChanged = value.wireOptionsChanged
+  const tierChange = normalizeReasoningTierChange(value.reasoningTierChange)
+  if (tierChange) attribution.reasoningTierChange = tierChange
   for (const key of ['previousRouteRequestIntervalMs', 'previousRouteInputTokens', 'unreusedPreviousInputTokens'] as const) {
     const count = value[key]
     if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) attribution[key] = count

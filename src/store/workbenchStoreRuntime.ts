@@ -85,6 +85,7 @@ import { workbenchStorePersistence, type StoreWindowWithIdleCallback } from './w
 import { persistRendererSessionMetadataPatch } from './sessionMetadataPatch'
 import { createModelSelectionCoordinator } from './modelSelectionCoordinator'
 import { pruneSessionMessageCache } from '@/features/sessions/sessionMessageCache'
+import { forgetSessionViewMemory, resetSessionViewMemoryForTests } from '@/features/chat/history/sessionViewMemory'
 
 export type WorkbenchStore = WorkbenchState & WorkbenchActions
 export type WorkbenchStoreSet = StoreApi<WorkbenchStore>['setState']
@@ -176,6 +177,22 @@ export function createWorkbenchStoreRuntime(set: WorkbenchStoreSet, get: Workben
       for (const sessionId of options?.forgetSessionIds ?? []) {
         sessionMessageCacheAccessBySession.delete(sessionId)
       }
+      const archivedSessionIds = new Set(
+        state.sessions.filter(isSessionArchived).map((session) => session.id),
+      )
+      const validSessionIds = options?.validSessionIds ? new Set(options.validSessionIds) : undefined
+      const hardForgottenIds = new Set<string>(options?.forgetSessionIds ?? [])
+      for (const sessionId of archivedSessionIds) {
+        if (sessionId !== state.currentSessionId) hardForgottenIds.add(sessionId)
+      }
+      if (validSessionIds) {
+        for (const sessionId of sessionMessageCacheAccessBySession.keys()) {
+          if (!validSessionIds.has(sessionId)) hardForgottenIds.add(sessionId)
+        }
+      }
+      if (hardForgottenIds.size > 0) {
+        forgetSessionViewMemory(hardForgottenIds)
+      }
       for (const candidate of options?.touchSessionIds ?? [options?.touchSessionId]) {
         const touchedSessionId = candidate?.trim()
         if (!touchedSessionId) continue
@@ -206,12 +223,8 @@ export function createWorkbenchStoreRuntime(set: WorkbenchStoreSet, get: Workben
         messagesBySession: state.messagesBySession,
         messageHistoryBySession: state.messageHistoryBySession,
         recentSessionIds,
-        ...(options?.validSessionIds
-          ? { validSessionIds: new Set(options.validSessionIds) }
-          : {}),
-        archivedSessionIds: new Set(
-          state.sessions.filter(isSessionArchived).map((session) => session.id),
-        ),
+        ...(validSessionIds ? { validSessionIds } : {}),
+        archivedSessionIds,
       })
       const retainedSessionIds = new Set(result.retainedSessionIds)
       for (const sessionId of sessionMessageCacheAccessBySession.keys()) {
@@ -233,6 +246,7 @@ export function createWorkbenchStoreRuntime(set: WorkbenchStoreSet, get: Workben
       sessionMessageCacheAccessBySession.clear()
       sessionMessageCacheAccessSequence = 0
       sessionMessagePageRequestEpochs.reset()
+      resetSessionViewMemoryForTests()
     }
 
     const persistSessionMetadataChange = (input: Readonly<{

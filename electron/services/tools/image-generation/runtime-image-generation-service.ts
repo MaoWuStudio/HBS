@@ -6,6 +6,8 @@ import { packageById } from '@shared/contracts/localModelCatalog'
 import { generationValue, registeredGenerationTarget } from '../../providers/local/generation-models'
 import { reservationError } from '../../providers/local/model-scheduler'
 import { ensureGenerationService, requestManagedGeneration } from '../../providers/local/generation-service'
+import { ComfyWorkflowError, requestComfyImages } from '../comfy-workflow'
+import { encodeImageOutput, localImageArchive } from './local-image-output'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import { callModalityProvider, pluginModalityIssue } from '../../extensions/extension-modality-provider'
@@ -22,6 +24,7 @@ import { isChatAttachmentReadAddress } from '@shared/contracts/chatAttachmentRea
 import {
   MAX_SOURCE_IMAGE_COUNT, UPSCALE_IMAGE_SIZES, nativeImageOperations, nativeImageOutput, supportsNativeImageOperations, type NativeImageOperation,
   DEFAULT_GOOGLE_IMAGE_MODEL,
+  QWEN_IMAGE,
   DEFAULT_OPENAI_IMAGE_MODEL,
   GEMINI_IMAGE_ASPECT_RATIO_VALUES,
   GEMINI_IMAGE_SIZE_VALUES,
@@ -157,6 +160,7 @@ interface LoadedReferenceFile {
 }
 
 interface GeneratedImageContent {
+  readonly imageUsage?: { inputImageCount?: number; outputImageCount?: number }
   readonly entries?: string[]
   readonly manifest?: GeneratedImageFile[]
   readonly missing?: string[]
@@ -320,9 +324,10 @@ function resolveTargetChannel(input: {
   preference: ImageGenerationExecutionPreference
   activeChatProvider: string | undefined
   needsImageEdit: boolean
+  files?: readonly string[]
   config: AppConfig
 }): { channel: ResolvedModalityChannel; requireKnownFormat?: boolean } | { reasonCode: string; message: string } {
-  const boundId = input.channelId ?? (input.preference === 'meta_muse' || input.preference.startsWith('api_') || input.preference.startsWith('local-')
+  const boundId = input.channelId ?? (input.preference === 'meta_muse' || input.preference === 'qwen' || input.preference.startsWith('api_') || input.preference.startsWith('local-')
     ? input.preference
     : input.preference === 'auto'
       ? undefined
@@ -351,7 +356,7 @@ function resolveTargetChannel(input: {
   }
   if (active) {
     const channel = inspectConfiguredModalityChannel(active, input.config)
-    if (!channel || (!isModalityProviderId(active) && !registeredGenerationTarget(channel.providerConfig, 'image', undefined, input.needsImageEdit))) {
+    if (!channel || (!isModalityProviderId(active) && !registeredGenerationTarget(channel.providerConfig, 'image', undefined, input.needsImageEdit, input.files))) {
       return { reasonCode: 'image_generation_provider_unconfigured', message: '当前会话渠道没有可用的生图模型，可在能力路由中指定其他渠道。' }
     }
     if (input.needsImageEdit && !channel.endpoint.supportsImageEdit) {
@@ -363,6 +368,10 @@ function resolveTargetChannel(input: {
   const googleChannel = inspectConfiguredModalityChannel('google', input.config)
   const openaiChannel = inspectConfiguredModalityChannel('openai', input.config)
 
+  if (inferredProvider === 'qwen') {
+    const channel = inspectConfiguredModalityChannel('qwen', input.config, endpoint => endpoint.protocol === 'qwen_official')
+    return channel ? { channel } : { reasonCode: 'image_generation_provider_unconfigured', message: '请检查百炼图像渠道的兼容模式地址和密钥。' }
+  }
   if (inferredProvider === 'meta_muse') {
     const channel = inspectConfiguredModalityChannel('meta_muse', input.config, endpoint => endpoint.protocol === 'meta_official')
     return channel ? { channel } : { reasonCode: 'image_generation_provider_unconfigured', message: 'Meta Muse 图像渠道不可用。' }
@@ -401,7 +410,7 @@ function resolveTargetChannel(input: {
   // 'auto' preference
   const local = () => {
     for (const [id, settings] of Object.entries(input.config.providers)) {
-      const target = registeredGenerationTarget(settings, 'image', input.explicitModel, input.needsImageEdit)
+      const target = registeredGenerationTarget(settings, 'image', input.explicitModel, input.needsImageEdit, input.files)
       if (target?.model) {
         const channel = inspectConfiguredModalityChannel(id, input.config)
         if (channel) return channel
@@ -411,6 +420,9 @@ function resolveTargetChannel(input: {
   const meta = inspectConfiguredModalityChannel('meta_muse', input.config, endpoint => endpoint.protocol === 'meta_official')
   const autoMeta = meta && !input.explicitModel && decideProviderModel('meta_muse', meta.providerConfig, META_IMAGE, purpose).automatic
     && imageFormatSupport(meta.endpoint.protocol, META_IMAGE, input.outputFormat) === 'supported' ? meta : undefined
+  const qwen = !input.explicitModel && inspectConfiguredModalityChannel('qwen', input.config)
+  const autoQwen = qwen && decideProviderModel('qwen', qwen.providerConfig, QWEN_IMAGE, purpose).automatic
+    && imageFormatSupport(qwen.endpoint.protocol, QWEN_IMAGE, input.outputFormat) === 'supported' ? qwen : undefined
 
   if (input.needsImageEdit) {
     if (googleChannel?.endpoint.supportsImageEdit) return { channel: googleChannel }
@@ -418,6 +430,7 @@ function resolveTargetChannel(input: {
     if (autoMeta) return { channel: autoMeta }
     const available = local()
     if (available) return { channel: available }
+    if (autoQwen) return { channel: autoQwen }
     if (googleChannel || openaiChannel) {
       return {
         reasonCode: 'image_edit_not_supported_by_relay',
@@ -433,6 +446,7 @@ function resolveTargetChannel(input: {
   if (autoMeta) return { channel: autoMeta }
   const available = local()
   if (available) return { channel: available }
+  if (autoQwen) return { channel: autoQwen }
 
   return {
     reasonCode: 'image_generation_provider_unconfigured',
@@ -673,8 +687,16 @@ async function callOpenAIImagesEndpoint(input: {
   frameDurationMs: number | undefined
   size: string | undefined
   seed?: number | undefined
+  local?: {
+    n: number | undefined
+    steps: number | undefined
+    guidanceScale: number | undefined
+    negativePrompt: string | undefined
+    canArchive: boolean
+  } | undefined
   background: string | undefined
   inputFidelity: string | undefined
+  consistentEdit: boolean
   requestFetch: typeof fetch
   upstream: (id: unknown) => void
   signal: AbortSignal | undefined
@@ -696,22 +718,39 @@ async function callOpenAIImagesEndpoint(input: {
 
   let response: Response
   const meta = input.channel.endpoint.protocol === 'meta_official'
-  if (!isEdit || meta) {
-    const body: Record<string, unknown> = {
-      model: input.model,
-      prompt: input.prompt,
-      n: 1,
+  const qwen = input.channel.endpoint.protocol === 'qwen_official'
+  const { n = 1, steps, guidanceScale, negativePrompt } = input.local ?? {}
+  const fields = {
+    model: input.model,
+    prompt: input.prompt,
+    n,
+    ...(steps !== undefined && { num_inference_steps: steps }),
+    ...(guidanceScale !== undefined && { guidance_scale: guidanceScale }),
+    ...(negativePrompt !== undefined && { negative_prompt: negativePrompt }),
+    ...(input.size ? { size: input.size } : {}),
+    ...(input.seed !== undefined ? { seed: input.seed } : {}),
+    ...(input.quality ? { quality: input.quality } : {}),
+    ...(input.background ? { background: input.background } : {}),
+    ...(input.outputFormat ? { output_format: input.outputFormat } : {}),
+    ...(input.frameCount !== undefined ? { frame_count: input.frameCount } : {}),
+    ...(input.frameDurationMs !== undefined ? { frame_duration_ms: input.frameDurationMs } : {}),
+    ...(useStreaming ? { stream: true, partial_images: OPENAI_DEFAULT_PARTIAL_IMAGE_COUNT } : {}),
+  }
+  if (!isEdit || meta || qwen) {
+    // Qwen sends edits as synchronous JSON on /images/generations. Request inline
+    // bytes so the same approval and local recovery path owns the entire result.
+    const body = qwen ? {
+      model: input.model, prompt: input.prompt, n: 1, response_format: 'b64_json',
+      ...(input.size && { size: input.size }),
+      ...(input.seed !== undefined && { seed: input.seed }),
+      ...(isEdit && { image: input.sourceImages.map(file => 'data:' + file.mimeType + ';base64,' + Buffer.from(file.bytes).toString('base64')) }),
+      ...(input.consistentEdit && { consistent_edit: true }),
+      ...(input.background === 'transparent' && { force_rgba: true }),
+    } : {
+      ...fields,
       ...(isEdit && { images: input.sourceImages.map(file => ({
         image_url: 'data:' + file.mimeType + ';base64,' + Buffer.from(file.bytes).toString('base64'),
       })) }),
-      ...(input.size ? { size: input.size } : {}),
-      ...(input.seed !== undefined ? { seed: input.seed } : {}),
-      ...(input.quality ? { quality: input.quality } : {}),
-      ...(input.background ? { background: input.background } : {}),
-      ...(input.outputFormat ? { output_format: input.outputFormat } : {}),
-      ...(input.frameCount !== undefined ? { frame_count: input.frameCount } : {}),
-      ...(input.frameDurationMs !== undefined ? { frame_duration_ms: input.frameDurationMs } : {}),
-      ...(useStreaming ? { stream: true, partial_images: OPENAI_DEFAULT_PARTIAL_IMAGE_COUNT } : {}),
     }
     response = await input.requestFetch(url, {
       method: 'POST',
@@ -725,9 +764,7 @@ async function callOpenAIImagesEndpoint(input: {
     })
   } else {
     const form = new FormData()
-    form.append('model', input.model)
-    form.append('prompt', input.prompt)
-    form.append('n', '1')
+    for (const [key, value] of Object.entries(fields)) form.append(key, String(value))
     const imageField = input.sourceImages.length === 1 ? 'image' : 'image[]'
     for (const file of input.sourceImages) {
       form.append(imageField, new Blob([new Uint8Array(file.bytes)], { type: file.mimeType }), file.fileName)
@@ -738,20 +775,9 @@ async function callOpenAIImagesEndpoint(input: {
     if (input.markupFile) {
       form.append('markup', new Blob([new Uint8Array(input.markupFile.bytes)], { type: input.markupFile.mimeType }), input.markupFile.fileName)
     }
-    if (input.size) form.append('size', input.size)
-    if (input.seed !== undefined) form.append('seed', String(input.seed))
-    if (input.quality) form.append('quality', input.quality)
-    if (input.background) form.append('background', input.background)
-    if (input.outputFormat) form.append('output_format', input.outputFormat)
-    if (input.frameCount !== undefined) form.append('frame_count', String(input.frameCount))
-    if (input.frameDurationMs !== undefined) form.append('frame_duration_ms', String(input.frameDurationMs))
     // CRITICAL: gpt-image-2.6 rejects input_fidelity on /v1/images/edits.
     if (input.inputFidelity && !omitsOpenAIImageInputFidelity(input.model)) {
       form.append('input_fidelity', input.inputFidelity)
-    }
-    if (useStreaming) {
-      form.append('stream', 'true')
-      form.append('partial_images', String(OPENAI_DEFAULT_PARTIAL_IMAGE_COUNT))
     }
     response = await input.requestFetch(url, {
       method: 'POST',
@@ -766,6 +792,10 @@ async function callOpenAIImagesEndpoint(input: {
 
   const contentType = response.headers.get('content-type')?.toLowerCase() ?? ''
   if (response.ok && contentType.includes('text/event-stream')) {
+    if (n > 1) {
+      await response.body?.cancel().catch(() => {})
+      return { ok: false, status: 502, uncertain: true, detail: '批量图像需要返回 JSON 图片数组，无法确认流式结果。' }
+    }
     return parseOpenAIImageSseStream({
       response,
       secrets: [input.apiKey],
@@ -779,6 +809,15 @@ async function callOpenAIImagesEndpoint(input: {
   const { record } = payload
   input.upstream(record.id)
   const items: unknown[] = Array.isArray(record.data) ? record.data : []
+  if (input.local && (n > 1 || items.length > 1)) {
+    if (!input.local.canArchive) return { ok: false, status: 502, outputObserved: true,
+      detail: '本地服务返回了多张图片，单文件图片目标无法接收，请核对原任务。' }
+    const bytes = items.map(item => imageRecord(item) && typeof item.b64_json === 'string'
+      ? Buffer.from(item.b64_json, 'base64') : undefined)
+    const upstreamError = !response.ok || !!record.error || record.status === 'failed' || items.some(item => imageRecord(item) && !!item.error)
+    const generated = await localImageArchive(bytes, n, input.outputFormat, 'images', input.signal, upstreamError)
+    return generated ? { ok: true, generated } : { ok: false, status: 502, uncertain: true, detail: '本地服务未返回可核验的批量图片。' }
+  }
   const first = items[0]
   if (!first || typeof first !== 'object' || Array.isArray(first)) {
     return { ok: false, status: 502, uncertain: true, detail: 'OpenAI images response did not contain data[0].' }
@@ -796,10 +835,17 @@ async function callOpenAIImagesEndpoint(input: {
   const revisedPrompt = typeof item.revised_prompt === 'string' && item.revised_prompt.trim()
     ? item.revised_prompt.trim()
     : undefined
+  const imageUsage: NonNullable<GeneratedImageContent['imageUsage']> = {}
+  if (qwen && imageRecord(record.usage)) {
+    const { input_image_count: inputs, output_image_count: outputs } = record.usage
+    if (typeof inputs === 'number' && Number.isSafeInteger(inputs) && inputs >= 0) imageUsage.inputImageCount = inputs
+    if (typeof outputs === 'number' && Number.isSafeInteger(outputs) && outputs >= 0) imageUsage.outputImageCount = outputs
+  }
   return {
     ok: true,
     generated: {
       bytes,
+      ...(Object.keys(imageUsage).length && { imageUsage }),
       ...(revisedPrompt ? { revisedPrompt } : {}),
     },
   }
@@ -990,7 +1036,7 @@ interface MediaGenerationInput extends Pick<ImageGenerationToolExecutionInput, '
 }
 type MediaGenerationResult = { status: 'media'; generated: RawGeneratedImagePayload } | Exclude<ImageGenerationServiceOutcome, { status: 'completed' }>
 
-export function resolveImageRoute(config: AppConfig, needsImageEdit = false, activeChatProvider?: string) {
+export function resolveImageRoute(config: AppConfig, needsImageEdit = false, activeChatProvider?: string, files?: readonly string[]) {
   const preference = resolveImageGenerationExecutionPreference(config.imageGenerationSettings?.execution, 'auto')
   if (preference === 'off') return { reason: 'disabled' }
   const bound = preference.startsWith('plugin:')
@@ -1002,18 +1048,21 @@ export function resolveImageRoute(config: AppConfig, needsImageEdit = false, act
     const model = config.imageGenerationSettings?.openaiModel
     return { provider: bound, model, reason: pluginModalityIssue('image', bound, model, needsImageEdit ? ['reference0'] : []) }
   }
-  const result = resolveTargetChannel({ preference, config, explicitProvider: undefined, explicitModel: undefined, activeChatProvider, needsImageEdit })
+  const result = resolveTargetChannel({ preference, config, explicitProvider: undefined, explicitModel: undefined, activeChatProvider,
+    needsImageEdit, ...(files && { files }) })
   if (!('channel' in result)) return { reason: result.reasonCode.startsWith('image_edit') ? 'unsupported_input' : 'missing_channel' }
   const google = result.channel.providerId === 'google'
   const local = registeredGenerationTarget(result.channel.providerConfig, 'image',
-    preference === 'auto' ? undefined : config.imageGenerationSettings?.openaiModel, needsImageEdit)
+    preference === 'auto' ? undefined : config.imageGenerationSettings?.openaiModel, needsImageEdit, files)
   if (local) return { provider: result.channel.channelId, model: local.model, reason: local.reason }
   const meta = result.channel.channelId === 'meta_muse'
-  const preset = meta ? META_IMAGE : google ? DEFAULT_GOOGLE_IMAGE_MODEL : DEFAULT_OPENAI_IMAGE_MODEL
+  const qwen = result.channel.channelId === 'qwen'
+  const preset = qwen ? QWEN_IMAGE : meta ? META_IMAGE : google ? DEFAULT_GOOGLE_IMAGE_MODEL : DEFAULT_OPENAI_IMAGE_MODEL
   const settings = config.imageGenerationSettings
   const purpose = needsImageEdit ? 'image-edit' : 'image'
   const model = preference === 'auto' ? automaticProviderModel(result.channel.channelId, result.channel.providerConfig, purpose, preset)
-    : normalizeModalityModelId(meta ? settings?.metaModel : google ? settings?.googleModel : settings?.openaiModel, preset)
+    : normalizeModalityModelId(qwen ? settings?.qwenModel : meta ? settings?.metaModel : google ? settings?.googleModel : settings?.openaiModel, preset)
+  if (qwen && model !== QWEN_IMAGE) return { reason: 'missing_model' }
   if (result.channel.endpoint.protocol === 'meta_official' && model !== META_IMAGE) return { reason: 'missing_model' }
   const decision = decideProviderModel(result.channel.channelId, result.channel.providerConfig, model, purpose)
   if (!decision.available || (preference === 'auto' && !decision.automatic)) return { reason: decision.reason ?? 'manual_only' }
@@ -1089,7 +1138,7 @@ export async function runRuntimeImageGeneration(
   let explicitProvider: ModalityProviderId | undefined
   if (args.provider != null) {
     if (!isModalityProviderId(args.provider)) {
-      return fail('failed', 'image_generation_provider_invalid', "provider must be 'openai', 'google' or 'meta_muse'.")
+      return fail('failed', 'image_generation_provider_invalid', "provider must be 'openai', 'google', 'qwen' or 'meta_muse'.")
     }
     explicitProvider = args.provider
   }
@@ -1113,6 +1162,19 @@ export async function runRuntimeImageGeneration(
   if (!output.ok) return fail('failed', output.reasonCode, output.message)
   const { requestedOutputPath, frameCount, frameDurationMs } = output
   let { outputFormat } = output
+  const { n, steps, guidanceScale, negativePrompt } = args
+  if ((n !== undefined && (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 1))
+    || (steps !== undefined && (typeof steps !== 'number' || !Number.isSafeInteger(steps) || steps < 1))
+    || (guidanceScale !== undefined && (typeof guidanceScale !== 'number' || !Number.isFinite(guidanceScale)))
+    || (negativePrompt !== undefined && typeof negativePrompt !== 'string')) {
+    return fail('failed', 'image_local_parameters', '请检查本地生图的数量、采样步数、引导强度和负面提示词。')
+  }
+  const count = n ?? 1
+  const canArchive = !('referenceMedia' in input) && (!requestedOutputPath || requestedOutputPath.toLowerCase().endsWith('.zip'))
+  if (count > 1 && !canArchive) return fail('blocked', 'image_batch_output_invalid', '批量生成需要多文件交付，请省略输出路径或使用 .zip。')
+  if (!operation && count === 1 && requestedOutputPath?.toLowerCase().endsWith('.zip')) {
+    return fail('failed', 'image_batch_output_invalid', '普通单张图片不能保存为 ZIP。')
+  }
 
   let quality: OpenAIImageQuality | undefined
   if (args.quality != null) {
@@ -1208,7 +1270,10 @@ export async function runRuntimeImageGeneration(
     )
   }
 
-  const needsImageEdit = ('referenceMedia' in input && input.referenceMedia.length > 0) || rawSourceImages.length > 0 || Boolean(maskPath) || Boolean(markupPath)
+  const fileSlots = ('referenceMedia' in input ? input.referenceMedia : rawSourceImages).map((_, index) => 'reference' + index)
+  if (maskPath) fileSlots.push('mask')
+  if (markupPath) fileSlots.push('markup')
+  const needsImageEdit = fileSlots.length > 0
   const purpose = needsImageEdit ? 'image-edit' : 'image'
   if (args.channelId != null && (typeof args.channelId !== 'string' || !args.channelId.trim() || explicitProvider)) {
     return fail('failed', 'image_generation_provider_invalid', '请选择一个图像渠道。')
@@ -1239,6 +1304,7 @@ export async function runRuntimeImageGeneration(
     preference: selected?.startsWith('api_') ? selected as ImageGenerationExecutionPreference : preference,
     activeChatProvider: input.activeChatProvider,
     needsImageEdit,
+    files: fileSlots,
     config,
   })
   if (targetSelection && !('channel' in targetSelection)) {
@@ -1259,12 +1325,20 @@ export async function runRuntimeImageGeneration(
   const useAutoModelDefaults = preference === 'auto' || switched
   const pluginModel = explicitModel ?? (switched ? undefined : config.imageGenerationSettings?.openaiModel)
   const local = channel && registeredGenerationTarget(channel.providerConfig, 'image',
-    explicitModel ?? (useAutoModelDefaults ? undefined : config.imageGenerationSettings?.openaiModel), needsImageEdit)
-  if (local?.reason) return fail('blocked', local.reason, local.reason === 'unsupported_input' ? '此模型不支持图片编辑。' : '请检查本地生图模型。')
-  if (args.seed != null && (!local || !Number.isSafeInteger(args.seed))) return fail('failed', 'image_seed_invalid', '请为本地生图模型指定整数种子。')
+    explicitModel ?? (useAutoModelDefaults ? undefined : config.imageGenerationSettings?.openaiModel), needsImageEdit, fileSlots)
+  if (local?.reason) return fail('blocked', local.reason, local.reason === 'unsupported_input'
+    ? '当前模型不支持这组输入，请核对参考图数量与遮罩、标记图设置。' : '请检查本地生图模型。')
+  const qwenImage = channel?.endpoint.protocol === 'qwen_official'
+  if (args.seed != null && ((!local && !qwenImage) || !Number.isSafeInteger(args.seed))) return fail('failed', 'image_seed_invalid', '请为支持的生图模型指定整数种子。')
+  const localImages = local && !channel?.providerConfig.localRuntime?.managedPackage
+  if ((!localImages || operation) && [n, steps, guidanceScale, negativePrompt].some(value => value !== undefined)) {
+    return fail('blocked', 'image_local_parameters', '批量与扩散参数仅适用于已登记的本地 Images 服务或明确绑定相应参数的 ComfyUI 工作流。')
+  }
   const metaImage = channel?.endpoint.protocol === 'meta_official'
   const metaChannel = channel?.channelId === 'meta_muse'
-  const resolvedModel = local?.model ?? explicitModel ?? (metaChannel
+  const resolvedModel = local?.model ?? explicitModel ?? (qwenImage
+    ? normalizeModalityModelId(useAutoModelDefaults ? undefined : config.imageGenerationSettings?.qwenModel, QWEN_IMAGE)
+    : metaChannel
     ? normalizeModalityModelId(useAutoModelDefaults ? undefined : config.imageGenerationSettings?.metaModel, META_IMAGE)
     : useAutoModelDefaults
       ? automaticProviderModel(channel?.channelId ?? '', channel?.providerConfig, purpose,
@@ -1312,7 +1386,7 @@ export async function runRuntimeImageGeneration(
     if (policy.reason === 'unsupported_capability') {
       return fail('blocked', policy.reason, needsImageEdit ? '此模型不支持图片编辑，请选择支持参考图的模型。' : '此模型不支持图片生成。')
     }
-    const fixed = !useAutoModelDefaults && (metaChannel ? config.imageGenerationSettings?.metaModel
+    const fixed = !useAutoModelDefaults && (qwenImage ? config.imageGenerationSettings?.qwenModel : metaChannel ? config.imageGenerationSettings?.metaModel
       : channel.providerId === 'google' ? config.imageGenerationSettings?.googleModel : config.imageGenerationSettings?.openaiModel)
     if (!policy.available || (!policy.automatic && fixed !== resolvedModel)) {
       return fail('failed', policy.reason ?? 'manual_only', '当前图像模型不允许此调用，请检查渠道与模型设置。')
@@ -1321,6 +1395,7 @@ export async function runRuntimeImageGeneration(
   const requireKnownFormat = targetSelection?.requireKnownFormat
   const acceptsOutput = (endpoint: ClassifiedModalityEndpoint) => {
     if (metaImage !== (endpoint.protocol === 'meta_official')) return false
+    if (qwenImage !== (endpoint.protocol === 'qwen_official')) return false
     if (operation) return !!endpoint.interactionsUrl && supportsNativeImageOperations(endpoint.protocol, resolvedModel)
     const support = imageFormatSupport(endpoint.protocol, resolvedModel, outputFormat)
     return requireKnownFormat ? support === 'supported' : support !== 'unsupported'
@@ -1337,6 +1412,30 @@ export async function runRuntimeImageGeneration(
       return fail('failed', channel.endpoint.protocol === 'google_native' ? 'gemini_output_format_unsupported' : 'image_output_format_unsupported',
         `The selected image model or endpoint does not support ${outputFormat} output.`)
     }
+  }
+  const consistentEdit = args.consistentEdit === true
+  if (args.consistentEdit !== undefined && (typeof args.consistentEdit !== 'boolean' || !qwenImage)) {
+    return fail('failed', 'image_consistent_edit_invalid', 'consistentEdit 仅适用于千问图像 3.5，请传入布尔值。')
+  }
+  if (qwenImage) {
+    if (resolvedModel !== QWEN_IMAGE || maskPath || markupPath || inputFidelity || quality || imageSize || aspectRatio || thinkingLevel
+      || background && !['auto', 'opaque', 'transparent'].includes(background) || seed !== undefined && (seed < 0 || seed > 2147483647)) {
+      return fail('failed', 'qwen_image_parameters', '千问图像 3.5 支持像素尺寸、参考图、透明背景和 0 到 2147483647 的整数种子。')
+    }
+    if (consistentEdit && (!needsImageEdit || background === 'transparent')) {
+      return fail('failed', 'qwen_image_consistent_edit', '连续编辑需要把上一轮结果放入 sourceImages，且不能同时请求透明背景。')
+    }
+    if (background === 'transparent' && outputFormat === 'jpeg') {
+      return fail('failed', 'qwen_image_alpha_format', '需要透明背景时请选择 PNG 或 WebP。')
+    }
+    if (size && size !== 'auto') {
+      const [width, height] = size.split('x').map(Number)
+      if (!/^[1-9]\d*x[1-9]\d*$/u.test(size) || width * height < 512 ** 2 || width * height > 2048 ** 2
+        || Math.max(width, height) > 8 * Math.min(width, height)) {
+        return fail('failed', 'qwen_image_size', '请使用 auto 或宽x高，总像素在 512² 至 2048² 之间，长短边比例不超过 8:1。')
+      }
+    }
+    if (fileSlots.length > 10) return fail('failed', 'qwen_image_references', '千问图像 3.5 最多接受 10 张参考图。')
   }
   if (metaImage && (resolvedModel !== META_IMAGE || maskPath || markupPath || inputFidelity || quality || background || imageSize || aspectRatio)) {
     return fail('failed', 'meta_image_parameters', 'Muse Image 2 支持 size、outputFormat 和参考图。请用提示描述编辑要求。')
@@ -1397,6 +1496,9 @@ export async function runRuntimeImageGeneration(
     if (issue) return fail('failed', 'invalid_upscale_input', issue)
   }
   const totalReferenceImageCount = sourceImages.length + (markupFile ? 1 : 0)
+  if (qwenImage && sourceImages.some(file => file.bytes.byteLength > 10 * 1024 * 1024)) {
+    return fail('failed', 'qwen_image_reference_size', '千问图像 3.5 每张参考图不能超过 10 MB。')
+  }
   if (metaImage && totalReferenceImageCount > 10) {
     return fail('failed', 'meta_image_references', 'Muse Image 2 最多接受 10 张参考图。')
   }
@@ -1461,12 +1563,14 @@ export async function runRuntimeImageGeneration(
       for (const name of names) current.push(describe(await readLocalImageFile(name, input.executionContext, input.filesystemAuthority, readOptions)))
       return current
     })
-    return () => {
-      approved.check()
+    const begin = () => {
       stepId = tracking.transfer.journal.begin(tracking.invocation, { channelId, model, endpoint: approved.endpoint, localOnly: approved.localOnly },
         { operation: operation ?? (needsImageEdit ? 'edit' : 'generate'), inputs: sources.map(s => s.digest), promptHash: fingerprint(prompt),
-          imageSize, layerCount, aspectRatio, outputFormat, background, size, quality, seed, thinkingLevel, frameCount, frameDurationMs }, submission++)
+          imageSize, layerCount, aspectRatio, outputFormat, background, size, quality, seed, thinkingLevel, frameCount, frameDurationMs,
+          ...(consistentEdit && { consistentEdit }),
+          n, steps, guidanceScale, ...(typeof negativePrompt === 'string' && { negativePromptHash: fingerprint(negativePrompt) }) }, submission++)
     }
+    return { check: approved.check, begin, submit() { approved.check(); begin() } }
   }
   function interrupted(phase: 'unknown' | 'partial_output' | 'accepted' = 'unknown') {
     if (!tracking || !stepId) return
@@ -1477,23 +1581,15 @@ export async function runRuntimeImageGeneration(
       : fail('failed', 'image_generation_outcome_unknown', note + '请先核实，不要自动重发。' + stepId)
   }
   async function finish(
-    content: GeneratedImageContent, protocol: ModalityEndpointProtocol | 'plugin',
+    content: GeneratedImageContent, protocol: ModalityEndpointProtocol | 'plugin' | 'comfyui',
   ): Promise<ImageGenerationServiceOutcome | MediaGenerationResult> {
     let { bytes } = content
-    // Gemini and plugin providers return raster data for the host to encode.
+    // Gemini, ComfyUI and plugin providers return raster data for the host to encode.
     // On other endpoints, a mismatched response must never overwrite the requested file.
-    if ((protocol === 'google_native' || protocol === 'plugin')
-      && (outputFormat === 'png' || outputFormat === 'jpeg' || outputFormat === 'webp')) {
-      const source = checkImageOutput(bytes, undefined)
-      if (source.ok && source.extension !== outputFormat && source.extension !== 'gif' && source.extension !== 'svg') {
-        bytes = await transformImageWithSharp({ buffer: bytes, autoOrient: true,
-          format: outputFormat === 'png' ? { kind: 'png', compressionLevel: 6 }
-            : outputFormat === 'webp' ? { kind: 'webp', lossless: true }
-            : { kind: 'jpeg', quality: 100, chromaSubsampling: '4:4:4' },
-        }, input.signal ?? new AbortController().signal)
-      }
+    if (!content.entries && (protocol === 'google_native' || protocol === 'qwen_official' || protocol === 'plugin' || protocol === 'comfyui')) {
+      bytes = await encodeImageOutput(bytes, outputFormat, input.signal)
     }
-    const checked = content.entries && bundle
+    const checked = content.entries && (bundle || (localImages && canArchive))
       ? { ok: true as const, mimeType: 'application/zip', extension: 'zip' as const }
       : checkImageOutput(bytes, outputFormat)
     if (!checked.ok) return fail('failed', checked.reasonCode, checked.message)
@@ -1545,10 +1641,11 @@ export async function runRuntimeImageGeneration(
           thinkingLevel: operation === 'upscale' ? undefined : operation === 'layer_decomposition' ? thinkingLevel ?? 'high'
             : resolveGeminiImageThinkingLevel(resolvedModel, thinkingLevel), outputFormat }
         : protocol === 'plugin' ? { size, quality, aspectRatio, outputFormat }
-          : { size, quality, background, seed, outputFormat, frameCount, frameDurationMs }
+          : { size, quality, background, seed, outputFormat, frameCount, frameDurationMs, ...(consistentEdit && { consistentEdit }),
+            n, steps, guidanceScale, ...(content.entries && { deliveredFiles: content.entries.length }) }
       const generation = plan.record(submitted,
         [...sourceImages.map(() => 'reference'), ...(maskFile ? ['mask'] : []), ...(markupFile ? ['markup'] : [])],
-        { mimeType: generated.mimeType, ...generatedImageDimensions(generated.bytes),
+        { mimeType: generated.mimeType, ...generatedImageDimensions(generated.bytes), ...content.imageUsage,
           ...(stepId && { stepId }), ...(content.partial && { partial: true }), ...(content.upstreamError && { upstreamError: true }),
           ...(content.manifest && { files: content.manifest }), ...(content.missing?.length && { missing: content.missing }),
           ...(content.expected && { expected: content.expected }) })
@@ -1679,16 +1776,16 @@ export async function runRuntimeImageGeneration(
       if (!pluginId) {
         const runtime = channel?.providerConfig.localRuntime
         if (!channel || !runtime?.managedPackage || typeof channel.providerConfig.baseUrl !== 'string') throw new Error('local_endpoint_changed')
-        const submit = await prepareTransfer(channel.channelId, resolvedModel, channel.providerConfig.baseUrl, 'loopback')
-        submit?.()
+        const transfer = await prepareTransfer(channel.channelId, resolvedModel, channel.providerConfig.baseUrl, 'loopback')
+        transfer?.submit()
         const bytes = await requestManagedGeneration(channel.channelId, channel.providerConfig.baseUrl, runtime,
           { model: resolvedModel, prompt, files, outputFormat, size, seed, quality, aspectRatio, background, inputFidelity, frameCount, frameDurationMs },
           input.signal ?? new AbortController().signal)
         return await finish({ bytes: Buffer.from(bytes) }, channel.endpoint.protocol)
       }
-      const submit = await prepareTransfer(pluginId, model ?? '')
+      const transfer = await prepareTransfer(pluginId, model ?? '')
       return await callModalityProvider({ channelId: pluginId, kind: 'image', files, signal: input.signal ?? new AbortController().signal,
-        beforeSubmit: 'referenceMedia' in input ? input.beforePluginSubmit : submit,
+        beforeSubmit: 'referenceMedia' in input ? input.beforePluginSubmit : transfer?.submit,
         args: { prompt, ...(model && { model }), ...(aspectRatio && { aspectRatio }), ...(size && { size }), ...(quality && { quality }) } }, async (meta, file) => {
         if (!file) throw new Error('缺少生图结果。')
         return finish({ bytes: await fs.readFile(file.path), ...(typeof meta.revisedPrompt === 'string' && { revisedPrompt: meta.revisedPrompt }) }, 'plugin')
@@ -1738,10 +1835,42 @@ export async function runRuntimeImageGeneration(
       credentialId: credential.credentialId,
     })
 
+    let workflowAccepted = false
+    let releaseUpload: (() => void) | undefined
     try {
+      const workflow = local?.options?.media
+      if (workflow?.protocol === 'comfyui') {
+        if (outputFormat === 'svg' || outputFormat === 'gif') {
+          return fail('blocked', 'image_workflow_unsupported', '此 ComfyUI 模板支持输出 PNG、JPEG 或 WebP。')
+        }
+        input.onImageGenerationProgress?.({ kind: 'image_generation', phase: 'generating' })
+        let transfer: Awaited<ReturnType<typeof prepareTransfer>>
+        const images = await requestComfyImages({
+          kind: 'image', workflow, baseUrl: credential.effectiveBaseUrl, apiKey: credential.apiKey,
+          send, signal: input.signal ?? new AbortController().signal,
+          files: Object.fromEntries(originals.map((file, index) =>
+            [fileSlots[index]!, new Blob([new Uint8Array(file.bytes)], { type: file.mimeType })])),
+          params: { prompt, size: size === 'auto' ? undefined : size, seed, n, steps, guidanceScale, negativePrompt, quality: quality === 'auto' ? undefined : quality,
+            imageSize, aspectRatio, background: background === 'auto' ? undefined : background, inputFidelity, frameCount, frameDurationMs },
+          async beforeSubmit() {
+            if (originals.length && tracking) releaseUpload = tracking.transfer.journal.claimUpload(tracking.invocation, submission)
+            transfer = await prepareTransfer(channel.channelId, resolvedModel, credential.effectiveBaseUrl, credential.credentialId)
+            return transfer?.check
+          },
+          beforePrompt: () => transfer?.begin(),
+          accepted(id) {
+            workflowAccepted = true
+            if (stepId && tracking) tracking.transfer.journal.upstream(stepId, id)
+          },
+        }, count)
+        const result = count === 1 ? { bytes: images[0]! } : await localImageArchive(images, count, outputFormat, 'comfyui', input.signal)
+        if (!result) return interrupted('partial_output') ?? fail('failed', 'image_generation_outcome_unknown', '工作流已完成，但未取得可用图片。请核对原任务，不要自动重发。')
+        const outcome = await finish(result, 'comfyui')
+        return outcome.status === 'completed' || outcome.status === 'media' ? outcome : interrupted('partial_output') ?? outcome
+      }
       const requestFetch: typeof fetch = async (url, init) => {
-        const submit = await prepareTransfer(channel.channelId, resolvedModel, credential.effectiveBaseUrl, credential.credentialId)
-        submit?.()
+        const transfer = await prepareTransfer(channel.channelId, resolvedModel, credential.effectiveBaseUrl, credential.credentialId)
+        transfer?.submit()
         const result = await send(url, init)
         if (stepId && tracking) tracking.transfer.journal.upstream(stepId, result.headers.get('x-request-id') ?? result.headers.get('x-goog-request-id'))
         return result
@@ -1779,8 +1908,10 @@ export async function runRuntimeImageGeneration(
             frameDurationMs,
             size,
             seed,
+            local: localImages ? { n, steps, guidanceScale, negativePrompt, canArchive } : undefined,
             background,
             inputFidelity,
+            consistentEdit,
             requestFetch, upstream,
             signal: input.signal,
             onProgress: input.onImageGenerationProgress,
@@ -1810,7 +1941,11 @@ export async function runRuntimeImageGeneration(
       if (stepId && tracking && outcome.status !== 'completed') return interrupted('partial_output') ?? outcome
       return outcome
     } catch (error) {
-      const unknown = interrupted()
+      if (error instanceof ComfyWorkflowError) {
+        if (stepId && tracking) tracking.transfer.journal.finishSubmission(stepId, 'failed')
+        return fail(error.state === 'invalid' ? 'blocked' : 'failed', 'image_workflow_' + error.state, error.message)
+      }
+      const unknown = interrupted(workflowAccepted ? 'accepted' : 'unknown')
       if (unknown) return unknown
       if (error instanceof Error && error.message.startsWith('image_transfer_')) return fail('blocked', error.message, '素材交接未获许可或目标已变化，未发送。')
       if (input.signal?.aborted) {
@@ -1819,6 +1954,8 @@ export async function runRuntimeImageGeneration(
       const rawMsg = error instanceof Error ? error.message : 'Unexpected image generation error.'
       lastErrorDetail = redactModalitySecret(rawMsg, usedSecrets)
       return fail('failed', 'image_generation_failed', lastErrorDetail)
+    } finally {
+      releaseUpload?.()
     }
   }
 }

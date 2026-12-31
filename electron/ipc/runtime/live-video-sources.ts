@@ -2,7 +2,7 @@
 import { matchLiveVideoSource } from '@shared/live/liveIslandState'
 import { loadConfig } from '../../services/config/config-store'
 import { livePerception } from '../../services/voice/live-perception-coordinator'
-import { desktopCapturer, screen, type WebContents } from 'electron'
+import { BrowserWindow, desktopCapturer, screen, type WebContents } from 'electron'
 import type { LiveVideoSource } from '@shared/contracts/voiceRouting'
 import { liveVoiceSessionManager } from '../../services/voice/live-voice-session-service'
 import { pendingVideoGrant as pending, takeVoiceVideo, currentVoiceVideo } from './live-video-grant'
@@ -13,8 +13,11 @@ async function tab(callId: string) {
   return getBrowserWorkbenchHost().liveVideoTab(sessionId)
 }
 
-async function desktopSources() {
-  return desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } })
+async function desktopSources(preview = false) {
+  return desktopCapturer.getSources({
+    types: ['screen', 'window'],
+    thumbnailSize: preview ? { width: 120, height: 68 } : { width: 0, height: 0 },
+  })
 }
 
 function readPrimaryDisplayId(): string | undefined {
@@ -34,33 +37,74 @@ function monitorForDisplay(id: string) {
   return 'monitor:' + point.x + ',' + point.y
 }
 
-async function listLiveSources(callId: string, requireKnownPrimary = false): Promise<LiveVideoSource[]> {
-  const active = await tab(callId).catch(() => undefined)
-  const captured = await desktopSources().catch(() => [])
+async function listLiveSources(options: {
+  callId?: string
+  preview?: boolean
+  excludeMediaSourceIds?: ReadonlySet<string>
+  requireKnownPrimary?: boolean
+}): Promise<LiveVideoSource[]> {
+  const active = options.callId ? await tab(options.callId).catch(() => undefined) : undefined
+  const captured = await desktopSources(options.preview).catch(() => [])
   const primaryDisplayId = readPrimaryDisplayId()
-  const screens = captured
+  const readThumb = (source: Electron.DesktopCapturerSource) => {
+    if (!options.preview || !source.thumbnail || source.thumbnail.isEmpty()) return undefined
+    const dataUrl = source.thumbnail.toDataURL()
+    return dataUrl.startsWith('data:image/') ? dataUrl : undefined
+  }
+  const screens: LiveVideoSource[] = captured
     .filter(source => source.id.startsWith('screen:'))
-    .map(source => ({
-      kind: 'screen' as const,
-      id: source.id,
-      name: source.name,
-      primary: primaryDisplayId !== undefined && source.display_id === primaryDisplayId,
-    }))
-  if (!requireKnownPrimary && screens.length > 0 && !screens.some(item => item.primary)) {
+    .map(source => {
+      const thumbnailDataUrl = readThumb(source)
+      return {
+        kind: 'screen' as const,
+        id: source.id,
+        name: source.name,
+        primary: primaryDisplayId !== undefined && source.display_id === primaryDisplayId,
+        ...(thumbnailDataUrl ? { thumbnailDataUrl } : {}),
+      }
+    })
+  if (!options.requireKnownPrimary && screens.length > 0 && !screens.some(item => item.primary)) {
     screens[0] = { ...screens[0]!, primary: true }
   }
   screens.sort((a, b) => Number(Boolean(b.primary)) - Number(Boolean(a.primary)))
   const list: LiveVideoSource[] = [...screens]
   if (active) list.push({ kind: 'browser', id: active.id, name: active.name })
   for (const source of captured) {
-    if (source.id.startsWith('window:')) list.push({ kind: 'window', id: source.id, name: source.name })
+    if (!source.id.startsWith('window:')) continue
+    if (!source.name.trim()) continue
+    if (options.excludeMediaSourceIds?.has(source.id)) continue
+    const thumbnailDataUrl = readThumb(source)
+    list.push({
+      kind: 'window',
+      id: source.id,
+      name: source.name,
+      ...(thumbnailDataUrl ? { thumbnailDataUrl } : {}),
+    })
   }
   return list
 }
 
 export async function liveSources(owner: WebContents, raw: unknown): Promise<LiveVideoSource[]> {
-  if (!raw || typeof raw !== 'object' || !('callId' in raw) || typeof raw.callId !== 'string') throw new Error('live_sources_invalid')
-  const callId = raw.callId
+  if (!raw || typeof raw !== 'object') throw new Error('live_sources_invalid')
+  const callId = 'callId' in raw && typeof raw.callId === 'string' && raw.callId ? raw.callId : undefined
+  const preview = 'preview' in raw && raw.preview === true
+  if (!('source' in raw) && !callId) {
+    const excludeMediaSourceIds = new Set<string>()
+    try {
+      const ownId = BrowserWindow?.fromWebContents?.(owner)?.getMediaSourceId?.()
+      if (ownId) excludeMediaSourceIds.add(ownId)
+      for (const win of BrowserWindow?.getAllWindows?.() ?? []) {
+        if (!win.isDestroyed()) {
+          const mediaId = win.getMediaSourceId?.()
+          if (mediaId) excludeMediaSourceIds.add(mediaId)
+        }
+      }
+    } catch {
+      // Ignore unavailable BrowserWindow helpers in isolated environments.
+    }
+    return listLiveSources({ preview, excludeMediaSourceIds })
+  }
+  if (!callId) throw new Error('live_sources_invalid')
   const previous = pending.get(owner)
   // The renderer may finish releasing a share after the call was archived.
   // A late release must never revoke the next call's grant.
@@ -73,7 +117,7 @@ export async function liveSources(owner: WebContents, raw: unknown): Promise<Liv
   }
   liveVoiceSessionManager.videoOwner(callId)
   pending.delete(owner)
-  if (!('source' in raw)) return listLiveSources(callId)
+  if (!('source' in raw)) return listLiveSources({ callId, preview })
   const source = raw.source
   if (!source || typeof source !== 'object' || !('kind' in source) || !('id' in source) || typeof source.id !== 'string'
     || !source.id || (source.kind !== 'camera' && source.kind !== 'browser' && source.kind !== 'window' && source.kind !== 'screen')) {
@@ -98,18 +142,25 @@ export async function liveSources(owner: WebContents, raw: unknown): Promise<Liv
   const check = () => {
     liveVoiceSessionManager.videoOwner(callId)
     if (voiceToken !== undefined && (!activation || !currentVoiceVideo(owner, activation.generation) || Date.now() >= activation.expires
-      || livePerception.snapshot().call?.callId !== callId || loadConfig().voiceSettings?.live?.voiceAutoStartVideo !== true)) {
+      || livePerception.snapshot().call?.callId !== callId
+      || (!activation.trustedUserClick && loadConfig().voiceSettings?.live?.voiceAutoStartVideo !== true))) {
       throw new Error('live_source_requires_user_activation')
     }
   }
   if (voiceToken !== undefined) {
     check()
     if (!activation) throw new Error('live_source_requires_user_activation')
-    const target = activation.request.action === 'share_camera'
-      ? { kind: 'camera', id: source.id }
-      : matchLiveVideoSource(activation.request, await listLiveSources(callId, true))
-    if (!target || target.kind !== source.kind || target.id !== source.id) {
-      throw new Error('live_source_invalid')
+    if (activation.trustedUserClick) {
+      if (!activation.exactSource || activation.exactSource.kind !== source.kind || activation.exactSource.id !== source.id) {
+        throw new Error('live_source_invalid')
+      }
+    } else {
+      const target = activation.request.action === 'share_camera'
+        ? { kind: 'camera', id: source.id }
+        : matchLiveVideoSource(activation.request, await listLiveSources({ callId, requireKnownPrimary: true }))
+      if (!target || target.kind !== source.kind || target.id !== source.id) {
+        throw new Error('live_source_invalid')
+      }
     }
   } else {
     const activated: unknown = await owner.executeJavaScript('navigator.userActivation.isActive')

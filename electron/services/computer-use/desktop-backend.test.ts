@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { readFileSync } from 'node:fs'
+import { assertObjectJsonSchema, validateObjectJsonSchema } from '@hongbaoshu/harness-core'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { detectHostEnvironment, type HostEnvironment } from '../host/platform-environment'
 import { selectDesktopPlatform } from './desktop-platform'
@@ -107,6 +108,7 @@ it('retries a failed dependency probe and publishes only the operations of the s
   expect(await Promise.all([ensureComputerUsePlugin(), ensureComputerUsePlugin()])).toEqual([true, true])
   expect(fixture.probe).toHaveBeenCalledTimes(2)
   expect(getComputerUseToolDefinition('act')?.parameters.properties).toHaveProperty('point')
+  expect(getComputerUseToolDefinition('act')?.parameters.properties).not.toHaveProperty('lines')
   expect(getComputerUseToolDefinition('act')?.parameters.properties).toHaveProperty('post_visual_region')
   expect(getComputerUseToolDefinition('window_manage')?.parameters.properties).toMatchObject({
     op: { enum: ['list', 'focus', 'restore', 'launch'] },
@@ -148,4 +150,48 @@ it('retains the full Windows plugin schema without loading Linux dependencies', 
   expect(getComputerUseToolDefinition('act')?.parameters.properties).toHaveProperty('point')
   expect(getComputerUseToolDefinition('act')?.parameters.properties).toHaveProperty('post_visual_region')
   expect(fixture.probe).not.toHaveBeenCalled()
+})
+
+it('advertises only current Windows arguments while accepting legacy scripts and the documented short forms', async () => {
+  fixture.environment = detectHostEnvironment('desktop', 'win32', 'x64', {})
+  const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+  try {
+    expect(await ensureComputerUsePlugin()).toBe(true)
+    const visible = getComputerUseToolDefinition('act')!.parameters
+    const compatibility = getComputerUseToolDefinition('act', 'validation')!.parameters
+    const observe = getComputerUseToolDefinition('observe')!.parameters
+    const legacy = getComputerUseToolDefinition('observe', 'validation')!.parameters
+    const window_id = 'hwnd:0x12'
+    const point = [230, 480]
+    assertObjectJsonSchema(visible)
+    assertObjectJsonSchema(compatibility)
+    assertObjectJsonSchema(observe)
+    assertObjectJsonSchema(legacy)
+    for (const args of [
+      { point }, { action: 'clear_annotations' }, { action: 'click', target_ref: '@2' },
+      { window_id, live_frame: 'current', lines: ['click 25 400', 'drag 50 60 80 90'] },
+      { window_id, live_frame: 'current', batch: [{ action: 'click', point }], unique_points: true },
+      { window_id, action: 'click', point, post_wait: { until: 'appears', query: 'Save', ms: 1000 } },
+    ]) {
+      expect(validateObjectJsonSchema(visible, args).valid).toBe(true)
+      expect(validateObjectJsonSchema(compatibility, args).valid).toBe(true)
+    }
+    for (const schema of [visible, compatibility]) {
+      expect(schema.properties).not.toHaveProperty('repeat_visual')
+      expect(schema.properties).not.toHaveProperty('post_wait.properties.visual')
+    }
+    for (const retired of [{ repeat_visual: {} }, { post_wait: { until: 'stable', ms: 1000, visual: {} } }]) {
+      const args = { window_id, action: 'click', point, ...retired }
+      expect(validateObjectJsonSchema(visible, args).valid).toBe(false)
+      expect(validateObjectJsonSchema(compatibility, args).valid).toBe(false)
+    }
+    expect(validateObjectJsonSchema(observe, { window_id, inspect: true }).valid).toBe(true)
+    expect(JSON.stringify(getComputerUseToolDefinition('inspect_visual'))).not.toContain('force_vision')
+    const legacyRead = { window_id, mode: 'diff', since_snapshot_id: 'snap_1', force_vision: true }
+    expect(validateObjectJsonSchema(observe, legacyRead).valid).toBe(false)
+    expect(validateObjectJsonSchema(legacy, legacyRead).valid).toBe(true)
+    const legacyAct = { window_id, action: 'click', point, auto_observe: 'skeleton', post_observe_ref: '@1' }
+    expect(validateObjectJsonSchema(visible, legacyAct).valid).toBe(false)
+    expect(validateObjectJsonSchema(compatibility, legacyAct).valid).toBe(true)
+  } finally { platform.mockRestore() }
 })

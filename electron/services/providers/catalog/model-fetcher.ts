@@ -39,6 +39,7 @@ import {
   OPENAI_CODEX_FALLBACK_MODELS,
   OPENAI_CODEX_MODEL,
   OPENAI_CODEX_CATALOG_COMPATIBILITY_VERSION,
+  resolveOfficialOpenAICodexEndpoint,
   resolveOfficialOpenAIEndpoint,
   requireProviderRouteBaseUrl,
   resolveProviderRouteBaseUrl,
@@ -48,6 +49,7 @@ import {
 import { gatewayCatalogHint } from '@shared/providers/capabilities/catalog'
 import type { ProviderCatalogModel as ModelEntry } from '@shared/providers/providerModelCatalog'
 export type { ProviderCatalogModel as ModelEntry } from '@shared/providers/providerModelCatalog'
+import { bindOfficialCatalogEndpoint } from '../capabilities/main-context-capability-registry'
 import { officialOpenAIParameterPolicy } from '@shared/providers/capabilities/openai'
 import { isHunyuanChatModel, isOfficialHunyuanEndpoint } from '@shared/providers/capabilities/hunyuan'
 import { isOfficialMetaEndpoint, META_MEDIA } from '@shared/providers/capabilities/meta'
@@ -59,6 +61,8 @@ import { isModernOpenAIGptModel } from '@shared/providers/modelIdentity'
 import { HUNYUAN_3D_MODELS, isGeminiTranscribe1Model, isNonChatGeminiCatalogModelId, supportsVertexTranscribe1 } from '@shared/contracts/modalityRouting'
 import { officialDualProtocolEndpoints } from '@shared/providers/openaiProtocol'
 import { resolveCompatibleModelPolicy } from '@shared/providers/capabilities/resolve'
+import { subscriptionPreset, subscriptionRoute, type SUBSCRIPTION_PRESETS } from '@shared/providers/subscriptionPresets'
+import { isXaiChannel } from '@shared/providers/providerOAuth'
 import type { CompatibleModelPolicy } from '@shared/providers/capabilities/types'
 import { normalizeGoogleGenerateContentBaseUrl } from '../google-generate-content/endpoint'
 import type {
@@ -104,7 +108,7 @@ import {
   lookupGoogleVertexDisplayName,
 } from './google-vertex-models'
 import {
-  fetchBailianModelRecords, fetchXaiModelRecords, isBailianCatalogRoute, officialReferenceModels, parseModelShutdownDate, readClaudeModelMetadata,
+  fetchBailianModelRecords, fetchOpenAIModelRecords, fetchXaiModelRecords, isBailianCatalogRoute, officialReferenceModels, parseModelShutdownDate, readClaudeModelMetadata,
 } from './official-provider-model-catalog'
 
 // ---------------------------------------------------------------------------
@@ -763,7 +767,7 @@ function attachModelRouteIdentity(models: readonly ModelEntry[], input: {
   routeVersion?: string
 }) {
   // Match the endpoint used by Main even when the channel left its official address implicit.
-  const endpoint = input.backendType === 'native_agent' && ['google', 'anthropic', 'xai', 'volcengine', 'tencent_hunyuan', 'xiaomi_mimo', 'meta_muse'].includes(input.provider)
+  const endpoint = input.backendType === 'native_agent' && ['google', 'anthropic', 'xai', 'volcengine', 'tencent_hunyuan', 'xiaomi_mimo', 'meta_muse', 'openai-codex'].includes(input.provider)
     ? resolveProviderRouteBaseUrl(input.provider, input.endpoint) : input.endpoint
   const endpointFingerprint = fingerprintProviderEndpoint(endpoint)
   return models.map((model) => {
@@ -775,6 +779,7 @@ function attachModelRouteIdentity(models: readonly ModelEntry[], input: {
       model: model.id,
       modelVersion: model.modelVersion ?? input.routeVersion ?? model.id,
     })
+    if (contextWindowIdentity && input.backendType === 'native_agent') bindOfficialCatalogEndpoint(contextWindowIdentity, endpoint)
     return {
       ...model,
       contextWindowStatus: model.contextWindow ? 'known' as const : 'unknown' as const,
@@ -949,7 +954,7 @@ function applyProviderStructuredToolsCapabilities(
 ) {
   // Native Responses providers own their tool protocol; the legacy
   // OpenAI-compatible capability projection must not classify them.
-  if (provider === 'openai-codex' || provider === 'xai') return models
+  if (provider === 'openai-codex' || isXaiChannel(provider)) return models
   return models.map((model) => ({
     ...model,
     structuredToolsCapability: readProviderStructuredToolsCapability(
@@ -1462,7 +1467,7 @@ export class ModelFetcher {
     } catch (error) {
       if (cached) return cached.data
       if (provider === 'openai-codex') return CODEX_FALLBACK_MODELS
-      if (provider === 'xai') return XAI_RESPONSES_FALLBACK_MODELS
+      if (isXaiChannel(provider)) return XAI_RESPONSES_FALLBACK_MODELS.map(row => ({ ...row, provider }))
       throw error
     }
     this.cache.set(cacheKey, { data: models, ts: Date.now() })
@@ -1471,6 +1476,7 @@ export class ModelFetcher {
 
   private async requestApiModels(provider: string, config: ApiModelConfig): Promise<ModelEntry[]> {
     const signal = createModelCatalogRequestSignal(config.request)
+    if (subscriptionPreset(provider)) requireProviderRouteBaseUrl(provider, config.baseUrl)
     if (provider === 'doubao_voice') {
       // There is no chat /models route. Discovery never opens a billable socket.
       signal?.throwIfAborted()
@@ -1506,6 +1512,30 @@ export class ModelFetcher {
   private async fetchApiModels(provider: string, config: ApiModelConfig, signal?: AbortSignal): Promise<ModelEntry[]> {
     let models: ModelEntry[]
     if (config.managedInventory) return config.managedInventory
+    const plan = !config.capabilityRoute?.protocolAdapterId && subscriptionRoute(provider, config.baseUrl)
+    if (plan) {
+      if (!config.apiKey) throw new Error('No API key is configured.')
+      const endpoint = requireProviderRouteBaseUrl(provider, config.baseUrl)
+      const reference = officialReferenceModels(provider, endpoint) ?? []
+      // MiniMax publishes a reference list rather than an account inventory.
+      // A missing list route is not evidence of successful authentication.
+      if (plan.protocol !== 'anthropic_messages') {
+        try {
+          const found = await this.fetchOpenAIModels(config, endpoint, plan.id, signal)
+          const hints = new Map(reference.map(model => [model.id, model]))
+          return found.map(model => {
+            const hint = hints.get(model.id)
+            if (!hint) return model
+            const entry = { ...model, inputModalities: model.inputModalities ?? hint.inputModalities }
+            if (entry.contextWindow || !hint.contextWindow) return entry
+            return withContextWindow({ ...entry, contextWindow: hint.contextWindow, contextWindowStatus: 'known' })
+          })
+        } catch (error) {
+          if (!(error && typeof error === 'object' && 'status' in error && (error.status === 404 || error.status === 405))) throw error
+        }
+      }
+      return reference.map(model => withContextWindow(model))
+    }
     if (config.ollamaCatalog && config.baseUrl) {
       // /v1/models omits the cloud origin of user-named aliases. The native
       // inventory uses the same IDs as the desktop panel and does not run a model.
@@ -1590,14 +1620,17 @@ export class ModelFetcher {
         models = await this.fetchOpenAIModels(config, resolveProviderRouteBaseUrl(provider, config.baseUrl), provider, signal)
         break
       }
+      case 'xai_api':
+      case 'grok_subscription':
       case 'xai': {
         if (!config.authenticatedFetch && !config.apiKey) throw new Error('No API key or OAuth credential is configured.')
         models = await this.fetchXaiModels(config.baseUrl?.trim() || XAI_DEFAULT_BASE_URL, config, signal)
+        if (provider !== 'xai') models = models.map(row => ({ ...row, provider }))
         break
       }
       default:
         if (!config.apiKey && !config.keyless) throw new Error('No API key is configured.')
-        models = await this.fetchOpenAIModels(config, requireProviderRouteBaseUrl(provider, config.baseUrl), 'openai', signal)
+        models = await this.fetchOpenAIModels(config, requireProviderRouteBaseUrl(provider, config.baseUrl), 'compatible', signal)
     }
 
     return models
@@ -1626,6 +1659,7 @@ export class ModelFetcher {
     const record = payload as Record<string, unknown>
     const items = Array.isArray(record.models) ? record.models : Array.isArray(record.data) ? record.data : null
     if (!items) throw new Error('Invalid ChatGPT models response.')
+    const official = !config.adapterIdentity && !config.capabilityRoute?.protocolAdapterId && resolveOfficialOpenAICodexEndpoint(baseUrl)
     const models: ModelEntry[] = []
     for (const item of items) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue
@@ -1646,6 +1680,8 @@ export class ModelFetcher {
         displayName,
         supportsThinking: Boolean(reasoningLevels?.length),
         provider: 'openai-codex',
+        ...(official && typeof rawModel.supports_reasoning_effort_updates === 'boolean'
+          && { codexReasoningEffortUpdates: rawModel.supports_reasoning_effort_updates }),
       }, rawModel))
     }
 
@@ -1702,11 +1738,12 @@ export class ModelFetcher {
 
   private async fetchOpenAIModels(
     config: ApiModelConfig,
-    baseUrl?: string,
-    providerHint: 'openai' | 'deepseek' | 'google' | 'qwen' | 'moonshotai' | 'zhipuai' | 'minimax' | 'volcengine' | 'tencent_hunyuan' | 'xiaomi_mimo' | 'meta_muse' = 'openai',
+    baseUrl: string | undefined,
+    route: 'openai' | 'compatible' | 'deepseek' | 'google' | 'qwen' | 'moonshotai' | 'zhipuai' | 'minimax' | 'volcengine' | 'tencent_hunyuan' | 'xiaomi_mimo' | 'meta_muse' | typeof SUBSCRIPTION_PRESETS[number]['id'],
     signal?: AbortSignal,
   ): Promise<ModelEntry[]> {
     const { apiKey, includeModalities } = config
+    const providerHint = route === 'compatible' ? 'openai' : route
     const official = providerHint === 'openai' && resolveOfficialOpenAIEndpoint(baseUrl) !== undefined
     const directKey = usesDirectCatalogKey(config)
     const officialHy = directKey && providerHint === 'tencent_hunyuan' && isOfficialHunyuanEndpoint(baseUrl)
@@ -1721,10 +1758,12 @@ export class ModelFetcher {
       baseURL: endpoint || OPENAI_COMPATIBLE_DEFAULT_BASE_URL,
       fetch: restrictLoopbackFetch(endpoint, resolveProviderHostFetch()),
     })
-    const response = await readOpenAIBufferedInference(client, client.models.list({ signal }), { signal })
+    const entries = route === 'openai' && official && directKey
+      ? await fetchOpenAIModelRecords(client, signal)
+      : (await readOpenAIBufferedInference(client, client.models.list({}, { signal }), { signal })).data
     const models: ModelEntry[] = []
 
-    for (const model of response.data) {
+    for (const model of entries) {
       const item: unknown = model
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue
       const rawModel = item as Record<string, unknown>
@@ -1753,7 +1792,7 @@ export class ModelFetcher {
         })
         continue
       }
-      if (officialHy && (!isHunyuanChatModel(id) || rawModel.status === 'offline')) continue
+      if (officialHy && (rawModel.status === 'offline' || (!isHunyuanChatModel(id) && id !== 'kimi-k3.2-flash'))) continue
       const shutdownDate = official ? parseModelShutdownDate(rawModel.shutdown_date) : undefined
       const lifecycle = shutdownDate === undefined ? {} : { shutdownDate }
       const modalities = rawModel.modalities && typeof rawModel.modalities === 'object' && !Array.isArray(rawModel.modalities)
@@ -1796,7 +1835,7 @@ export class ModelFetcher {
           : providerHint === 'google'
             ? supportsGeminiCatalogThinking(id)
             : providerHint === 'volcengine'
-              ? id.startsWith('doubao-seed-') || id.includes('-thinking-')
+              ? Boolean(policy.reasoning) || id.startsWith('doubao-seed-') || id.includes('-thinking-')
               : Boolean(policy.reasoning) || isModernOpenAIGptModel(id)
                 || (official && Boolean(officialOpenAIParameterPolicy({ model: id, endpoint })?.efforts.length)))
 
@@ -1818,6 +1857,9 @@ export class ModelFetcher {
         provider: providerHint,
       }, rawModel, { ark, limits: directKey ? policy.limits : undefined })
       if (officialHy && id === 'hy3' && entry.inputModalities === undefined) entry.inputModalities = ['text']
+      if (directKey && (providerHint === 'moonshotai' || (providerHint === 'kimi_code' && modelId !== 'k3-256k')) && policy.vision && entry.inputModalities === undefined) {
+        entry.inputModalities = ['text', 'image', 'video']
+      }
       models.push(entry.inputModalities === undefined && policy.vision
         ? { ...entry, inputModalities: ['text', 'image'] } : entry)
     }

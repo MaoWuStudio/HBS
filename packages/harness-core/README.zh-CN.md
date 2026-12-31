@@ -75,6 +75,8 @@ node examples/agent/tool-orchestration.mts
 
 ## 2. 工具注册、校验与编排
 
+直接可见的串行工具可通过 `openCommandStream` 处理独立授权的命令。宿主定义明确的命令结束标记，逐条校验后使用传入的执行入口，不执行残缺字段。未提交的草稿、整批预算或整批审批仍走原调用流程。已有命令提交时，该次模型请求只允许这一项工具调用。宿主逐段记账，冲突时停止，最终返回一份汇总回执。中断时可能已有部分输入生效，恢复前需核对现场。
+
 - `context.reportProgress(json)` 合并并发送临时 `tool_progress` 事件，保留 `parentCallId` 和步骤关系，不改变会话或模型输入。每次请求前可通过 `isAvailable(context)` 判断可用性。即使猜到工具名也不能调用未获准的工具。派生会话可由 `forkToolDeclarations` 复用父会话的可见声明，执行权仍由子会话的解析器与当步许可决定。
 - 默认 `modelVisibility: 'direct'`。设为 `'programmatic'` 的工具只供 `availableToolNames` 和 `invokeTool` 使用，模型声明、令牌估算和压缩提示中都不包含它。模型直接调用时得到可纠正的 `tool_requires_orchestration` 结果。
 - 普通工具使用迭代式 `ObjectJsonSchema` 子集及可选的 `validate` 校验。只有显式配置 `maxDepth` 或 `maxIssues` 才会限制深度或问题数。外部 schema 可设 `schemaValidation: 'host'` 并提供 `validate`，保留 `$schema`、`$ref`、注解及开放对象语义。ID 和名称完整但参数 JSON 损坏时，保留原始 `argumentsJson`，将 `arguments` 设为 `null`，并返回一次可纠正的失败。

@@ -114,11 +114,17 @@ export interface HbsModalityVideoRequest {
   readonly durationSec?: number
   readonly resolution?: string
   readonly fps?: number
+  /** Local vLLM-Omni or a bound ComfyUI workflow. Use instead of durationSec. */
+  readonly numFrames?: number
+  readonly steps?: number
+  readonly guidanceScale?: number
   readonly generateAudio?: boolean
   readonly seed?: number
   readonly firstFrameMediaFile?: string
   readonly lastFrameMediaFile?: string
   readonly referenceMediaFiles?: readonly string[]
+  /** Plugin-owned video clips for a local vLLM-Omni model with video conditioning. */
+  readonly referenceVideoMediaFiles?: readonly string[]
 }
 export interface HbsModalityVideoResult {
   readonly mediaUrl: string

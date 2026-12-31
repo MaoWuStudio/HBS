@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { bindApprovalReviewDisplayScope, bindApprovalReviewToolOwner } from '../../tools/permissions/approval-review-display'
 import { currentChatTurnControlService } from '../sessions/chat-turn-control-service'
+import { livePerception } from '../../voice/live-perception-coordinator'
 import { emitNativeRuntimeObservation } from '../../providers/diagnostics/native-runtime-observer'
 import { observeChatDiagnostics } from '../runtime-events/chat-diagnostics'
 import { diagnosticKey } from '../runtime-events/diagnostic-events'
@@ -366,6 +367,7 @@ export function createHarnessCoreToolCallReferenceScope(input: Readonly<{
 
 export interface StreamBoundHarnessCoreTurnOptions extends HarnessCoreTurnLifecycleObserver {
   readonly readSpeedReceipt?: () => import('../runtime-events/diagnostic-events').SpeedDiagnostics
+  readonly readTurnPrepTiming?: () => import('../runtime-events/diagnostic-events').TurnPrepDiagnostics | undefined
   readonly onModelStarted?: (event: Extract<HarnessEvent, { type: 'model_started' }>) => void
   readonly mcpDisplayByWireName?: ReadonlyMap<string, string>
   readonly binding: Readonly<HarnessCoreRuntimeBinding>
@@ -663,7 +665,7 @@ export async function* streamBoundHarnessCoreTurn(
 ): AsyncGenerator<ChatChunk> {
   let errorEnvelope: ProviderErrorEnvelope = {}
   let observedTurnId = options.binding.turnInput.turnId
-  const observeDiagnostics = observeChatDiagnostics({ ...options.toolCallReferenceScope, readSpeedReceipt: options.readSpeedReceipt, model: options.rawProviderUsageBinding?.model })
+  const observeDiagnostics = observeChatDiagnostics({ ...options.toolCallReferenceScope, readSpeedReceipt: options.readSpeedReceipt, readTurnPrepTiming: options.readTurnPrepTiming, model: options.rawProviderUsageBinding?.model })
   let activeModelTurn: number | undefined
   let requestSequence = 0
   let requestMetadata: Pick<ProviderRequestUsageMetadata, 'providerRequestId' | 'requestKind' | 'afterCompaction' | 'startedAt'> = {}
@@ -684,9 +686,11 @@ export async function* streamBoundHarnessCoreTurn(
         yield { type: 'metadata', content: '', meta: { providerRecovery: null } }
       }
       if (event.type === 'turn_started') {
+        livePerception.desktopInputAccepted(event.sessionId, event.inputMessage.id)
         if (options.toolCallReferenceScope) detachReviewScope = bindApprovalReviewDisplayScope(event.sessionId, event.turnId, options.toolCallReferenceScope)
         await options.onTurnStarted?.(event)
       } else if (event.type === 'input_accepted') {
+        livePerception.desktopInputAccepted(event.sessionId, event.inputMessage.id)
         await options.onInputAccepted?.(event)
       } else if (event.type === 'steering') {
         currentChatTurnControlService()?.observeSteering(event)

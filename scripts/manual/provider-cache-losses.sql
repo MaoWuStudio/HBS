@@ -35,6 +35,11 @@ WITH samples AS (
 ), evidence AS (
 SELECT session_id, turn_id, seq, started_ms, provider, model, request ->> '$.requestKind' AS request_kind,
        request ->> '$.afterCompaction' AS after_compaction, input_tokens, cached_tokens, comparison,
+       attribution ->> '$.reasoningTierChange.from' AS previous_reasoning_tier,
+       attribution ->> '$.reasoningTierChange.to' AS new_reasoning_tier,
+       attribution ->> '$.reasoningTierChange.previousCacheReadInputTokens' AS before_switch_cached_tokens,
+       attribution ->> '$.reasoningTierChange.previousCacheMeasuredInputTokens' AS before_switch_measured_input,
+       coalesce(request ->> '$.cacheMeasuredInputTokens', input_tokens) AS measured_input_tokens,
        CASE comparison WHEN 'wire_route' THEN attribution ->> '$.previousRouteInputTokens'
                        WHEN 'same_turn_provider_model' THEN prev_input END AS previous_input_tokens,
        coalesce(attribution ->> '$.previousRouteRequestIntervalMs',

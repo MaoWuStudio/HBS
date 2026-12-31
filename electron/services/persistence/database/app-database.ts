@@ -16,6 +16,10 @@ import {
 import type { ProvisionalSessionMetadata } from '@shared/chat/provisionalSessionLifecycle'
 import { RENDERER_MESSAGE_PAGE_SIZE } from '@shared/chat/rendererMessagePage'
 import {
+  countTranscriptVisualUnits,
+  readSerializedDbMessageCoalescedVoiceCallId,
+} from '@shared/chat/transcriptVisualUnits'
+import {
   PROVIDER_RUNTIME_STATE_KEY,
   PROVIDER_SESSION_STATE_KEY,
 } from '@shared/providers/providerSessionStateMetadata'
@@ -1340,16 +1344,134 @@ function readAnchoredMessagePage(
     ORDER BY history_sequence DESC LIMIT ?
   `).pluck().all(sessionId, sequence, count).reverse() as number[]
 
+  const readTurnBoundaryProbe = (
+    direction: 'older' | 'newer',
+    boundarySeq: number,
+    batchLimit: number,
+  ) => database.prepare(`
+    SELECT history_sequence AS historySequence, role, metadata, tool_calls AS toolCalls, attachments
+    FROM messages
+    WHERE ${visible} AND history_sequence ${direction === 'older' ? '<' : '>'} ?
+    ORDER BY history_sequence ${direction === 'older' ? 'DESC' : 'ASC'}, rowid ${direction === 'older' ? 'DESC' : 'ASC'}
+    LIMIT ?
+  `).all(sessionId, boundarySeq, batchLimit) as Array<{
+    historySequence: number
+    role: string
+    metadata: string | null
+    toolCalls: string | null
+    attachments: string | null
+  }>
+
+  const extendBoundaryForTurnAndVoiceCall = (
+    positions: number[],
+    after: number | undefined,
+    hasMore: boolean,
+    extendHead: boolean,
+  ): { positions: number[]; after: number | undefined; hasMore: boolean } => {
+    if (limit < RENDERER_MESSAGE_PAGE_SIZE || positions.length === 0) {
+      return { positions, after, hasMore }
+    }
+    let nextPositions = [...positions]
+    let nextAfter = after
+    let nextHasMore = hasMore
+    const edgeRow = (seq: number) => database.prepare(`
+      SELECT history_sequence AS historySequence, role, metadata, tool_calls AS toolCalls, attachments
+      FROM messages WHERE ${visible} AND history_sequence = ? LIMIT 1
+    `).get(sessionId, seq) as {
+      historySequence: number
+      role: string
+      metadata: string | null
+      toolCalls: string | null
+      attachments: string | null
+    } | undefined
+
+    const batchSize = RENDERER_MESSAGE_PAGE_SIZE * 2
+    if (extendHead && nextHasMore) {
+      const headEdge = edgeRow(nextPositions[0]!)
+      let headRole = headEdge?.role
+      let headCallId = readSerializedDbMessageCoalescedVoiceCallId(headEdge ?? {})
+      while (nextHasMore && (headCallId !== null || headRole !== 'user')) {
+        const probe = readTurnBoundaryProbe('older', nextPositions[0]!, batchSize + 1)
+        const moreBefore = probe.length > batchSize
+        const slice = probe.slice(0, batchSize)
+        const extra: number[] = []
+        let stoppedOnBoundary = false
+        for (const row of slice) {
+          const rowCallId = readSerializedDbMessageCoalescedVoiceCallId(row)
+          const continuesHeadCall = headCallId !== null && rowCallId === headCallId
+          const needsOwningUser = headRole !== 'user'
+          if (!continuesHeadCall && !needsOwningUser) {
+            stoppedOnBoundary = true
+            break
+          }
+          extra.push(row.historySequence)
+          headRole = row.role
+          headCallId = rowCallId
+        }
+        if (extra.length > 0) nextPositions = [...extra.reverse(), ...nextPositions]
+        if (stoppedOnBoundary) {
+          nextHasMore = true
+          break
+        }
+        nextHasMore = moreBefore
+        if (!moreBefore) break
+      }
+    }
+
+    if (nextAfter !== undefined) {
+      const tailEdge = edgeRow(nextPositions.at(-1)!)
+      let tailCallId = readSerializedDbMessageCoalescedVoiceCallId(tailEdge ?? {})
+      while (nextAfter !== undefined) {
+        const probe = readTurnBoundaryProbe('newer', nextPositions.at(-1)!, batchSize + 1)
+        const moreAfter = probe.length > batchSize
+        const slice = probe.slice(0, batchSize)
+        const extra: number[] = []
+        let nextBoundary: number | undefined
+        for (const row of slice) {
+          const rowCallId = readSerializedDbMessageCoalescedVoiceCallId(row)
+          const continuesTailCall = tailCallId !== null && rowCallId === tailCallId
+          const continuesTurn = row.role !== 'user'
+          if (continuesTailCall || continuesTurn) {
+            extra.push(row.historySequence)
+            if (!continuesTailCall) tailCallId = rowCallId
+          } else {
+            nextBoundary = row.historySequence
+            break
+          }
+        }
+        if (extra.length > 0) nextPositions = [...nextPositions, ...extra]
+        if (nextBoundary !== undefined) {
+          nextAfter = nextBoundary
+          break
+        } else if (moreAfter) {
+          nextAfter = probe[batchSize]!.historySequence
+        } else {
+          nextAfter = undefined
+          break
+        }
+      }
+    }
+
+    return { positions: nextPositions, after: nextAfter, hasMore: nextHasMore }
+  }
+
   if (!around) {
     const newer = readNewer(anchor, limit + 1)
-    return page(newer.slice(0, limit), newer[limit], true)
+    const extended = extendBoundaryForTurnAndVoiceCall(newer.slice(0, limit), newer[limit], true, false)
+    return page(extended.positions, extended.after, extended.hasMore)
   }
   const earlier = readEarlier(anchor, Math.ceil(limit / 2), true)
   const newer = readNewer(anchor, limit - earlier.length + 1)
   const next = newer.length > limit - earlier.length ? newer.pop() : undefined
   const fill = limit - earlier.length - newer.length
   const before = readEarlier(earlier[0]!, fill + 1, false)
-  return page([...before.slice(before.length > fill ? 1 : 0), ...earlier, ...newer], next, before.length > fill)
+  const extended = extendBoundaryForTurnAndVoiceCall(
+    [...before.slice(before.length > fill ? 1 : 0), ...earlier, ...newer],
+    next,
+    before.length > fill,
+    true,
+  )
+  return page(extended.positions, extended.after, extended.hasMore)
 }
 
 export function getMessagePageReadFromDatabase(database: Database.Database, input: DbMessagePageInput, projection: 'visible' | 'with_hidden', imageOptions?: UnpackSessionImagesOptions): DbMessagePageRead {
@@ -1419,6 +1541,83 @@ export function getMessagePageReadFromDatabase(database: Database.Database, inpu
     hasMore = rows.length > limit
     messages = unpackMessageRows(database, rows.slice(0, limit).reverse(), { degradeCorrupted: true })
     canonicalRange = messages
+  }
+  const shouldCoalesceTurnsAndVoice = input.limit === undefined || Math.trunc(input.limit) >= RENDERER_MESSAGE_PAGE_SIZE
+  if (shouldCoalesceTurnsAndVoice && hasMore && messages.length > 0
+    && (messages[0]!.role !== 'user' || messages.some(row => readSerializedDbMessageCoalescedVoiceCallId(row) !== null))) {
+    const originalFirstSeq = messages[0]!.historySequence!
+    let earliestSeq = originalFirstSeq
+    let currentUnits = countTranscriptVisualUnits(messages, readSerializedDbMessageCoalescedVoiceCallId)
+    let headRole = messages[0]!.role
+    let activeHeadCallId = readSerializedDbMessageCoalescedVoiceCallId(messages[0]!)
+    const extraVisibleSequences: number[] = []
+    const batchSize = RENDERER_MESSAGE_PAGE_SIZE * 2
+    const probeStmt = database.prepare(`
+      SELECT history_sequence AS historySequence, role, metadata, tool_calls AS toolCalls, attachments
+      FROM messages
+      WHERE session_id = ? AND ${PRODUCT_VISIBLE_MESSAGE_SQL_PREDICATE} AND history_sequence < ?
+      ORDER BY history_sequence DESC, rowid DESC
+      LIMIT ?
+    `)
+
+    while (hasMore && (currentUnits < limit || activeHeadCallId !== null || headRole !== 'user')) {
+      const probe = probeStmt.all(input.sessionId, earliestSeq, batchSize + 1) as Array<{
+        historySequence: number
+        role: string
+        metadata: string | null
+        toolCalls: string | null
+        attachments: string | null
+      }>
+      const moreBeforeBatch = probe.length > batchSize
+      const batch = probe.slice(0, batchSize)
+      if (batch.length === 0) {
+        hasMore = false
+        break
+      }
+      let stoppedEarly = false
+      for (const row of batch) {
+        const rowCallId = readSerializedDbMessageCoalescedVoiceCallId(row)
+        const continuesHeadCall = rowCallId !== null && rowCallId === activeHeadCallId
+        const needsOwningUser = headRole !== 'user'
+        if (!continuesHeadCall && !needsOwningUser && currentUnits >= limit) {
+          stoppedEarly = true
+          break
+        }
+        if (!continuesHeadCall) {
+          currentUnits += 1
+          activeHeadCallId = rowCallId
+        }
+        headRole = row.role
+        extraVisibleSequences.push(row.historySequence)
+        earliestSeq = row.historySequence
+      }
+      if (stoppedEarly) {
+        hasMore = true
+        break
+      }
+      hasMore = moreBeforeBatch
+    }
+
+    if (extraVisibleSequences.length > 0) {
+      const extraVisibleSet = new Set(extraVisibleSequences)
+      if (projection === 'with_hidden') {
+        const extraCanonical = unpackMessageRows(database, database.prepare(`
+          SELECT ${DB_MESSAGE_SELECT_COLUMNS} FROM messages
+          WHERE session_id = ? AND history_sequence >= ? AND history_sequence < ?
+          ORDER BY history_sequence ASC, rowid ASC
+        `).all(input.sessionId, earliestSeq, originalFirstSeq) as DbMessage[], { ...imageOptions, degradeCorrupted: true })
+        canonicalRange = [...extraCanonical, ...canonicalRange]
+        messages = [...extraCanonical.filter(row => extraVisibleSet.has(row.historySequence!)), ...messages]
+      } else {
+        const extraRows = unpackMessageRows(database, database.prepare(`
+          SELECT ${DB_MESSAGE_SELECT_COLUMNS} FROM messages
+          WHERE session_id = ? AND ${PRODUCT_VISIBLE_MESSAGE_SQL_PREDICATE} AND history_sequence >= ? AND history_sequence < ?
+          ORDER BY history_sequence ASC, rowid ASC
+        `).all(input.sessionId, earliestSeq, originalFirstSeq) as DbMessage[], { degradeCorrupted: true })
+        messages = [...extraRows, ...messages]
+        canonicalRange = messages
+      }
+    }
   }
   return {
     page: {

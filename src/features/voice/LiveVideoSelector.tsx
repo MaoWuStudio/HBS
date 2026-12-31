@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
 import type { LiveVideoSource } from '@shared/contracts/voiceRouting'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
+import { hasLiveVideoTrack } from './liveVideoSession'
 import {
   dismissLiveVideoRequest,
   listLiveVideoSourceChoices,
@@ -69,10 +70,19 @@ export function LiveVideoSelector({ snapshot, hidePip, autoOpenNonce, renderCont
   const previewVideoRef = useRef<HTMLVideoElement>(null)
   const videoRequest = snapshot.voiceVideoRequest
   const approvedCallIdRef = useRef<string | null>(null)
-  const { videoStream, videoSource } = snapshot
-  const callId = snapshot.videoAvailable === false || snapshot.provider === 'meta_muse' ? null : snapshot.callId
+  const callId = snapshot.videoAvailable === false || snapshot.provider === 'meta_muse'
+    || snapshot.status === 'ended' || snapshot.status === 'error' ? null : snapshot.callId
+  const currentCall = useRef(callId)
+  useLayoutEffect(() => {
+    currentCall.current = callId
+    setErrorState(null)
+    return () => { currentCall.current = null }
+  }, [callId])
+  const videoStream = hasLiveVideoTrack(snapshot.videoStream) ? snapshot.videoStream : null
+  const videoSource = videoStream ? snapshot.videoSource : null
   const dismissRequest = () => { if (callId) dismissLiveVideoRequest(callId, autoOpenNonce) }
-  const showPip = Boolean(videoStream && videoSource?.kind !== 'screen' && preview && !choices && !pendingConsent && !hidePip)
+  const showPip = Boolean(videoStream && (snapshot.videoFrameState !== 'capturing' || videoSource?.kind === 'camera') && videoSource?.kind !== 'screen'
+    && preview && !choices && !pendingConsent && !hidePip)
   useEffect(() => {
     if (!choices && !pendingConsent && !errorState) return
     const outside = (e: Event) => {
@@ -90,9 +100,10 @@ export function LiveVideoSelector({ snapshot, hidePip, autoOpenNonce, renderCont
     if (!callId || !window.workbench?.liveVideoSources) return undefined
     setErrorState(null)
     try {
-      return await listLiveVideoSourceChoices(callId, text)
+      const list = await listLiveVideoSourceChoices(callId, text)
+      return currentCall.current === callId ? list : undefined
     } catch (err) {
-      setErrorState({ message: describeLiveVideoError(err, text) })
+      if (currentCall.current === callId) setErrorState({ message: describeLiveVideoError(err, text) })
       return undefined
     }
   }
@@ -142,6 +153,7 @@ export function LiveVideoSelector({ snapshot, hidePip, autoOpenNonce, renderCont
   }, [showPip, videoStream])
   if (!callId || !window.workbench?.liveVideoSources) return renderControls?.(null, null) ?? null
   const executeSelectSource = (source: LiveVideoSource | null) => {
+    if (currentCall.current !== callId) return
     dismissRequest()
     setChoices(undefined)
     setPendingConsent(null)
@@ -149,12 +161,12 @@ export function LiveVideoSelector({ snapshot, hidePip, autoOpenNonce, renderCont
     setPreview(true)
     setBusy(!!source)
     void selectLiveVideoSource(source)
-      .catch(err => setErrorState({
+      .catch(err => currentCall.current === callId && setErrorState({
         message: describeLiveVideoError(err, text),
         media: source && isPermissionError(err) ? (source.kind === 'camera' ? 'camera' : 'screen') : undefined,
         retrySource: source ?? undefined,
       }))
-      .finally(() => setBusy(false))
+      .finally(() => { if (currentCall.current === callId) setBusy(false) })
   }
   const requestSelectSource = async (source: LiveVideoSource | null) => {
     if (!source) {
@@ -176,6 +188,7 @@ export function LiveVideoSelector({ snapshot, hidePip, autoOpenNonce, renderCont
     setChoices(undefined)
     setErrorState(null)
     const status = await permissionsApi({ action: 'status' }).catch(() => null)
+    if (currentCall.current !== callId) return
     const mediaKind = source.kind === 'camera' ? 'camera' : 'screen'
     const osDenied = Boolean(status && (status[mediaKind] === 'denied' || status[mediaKind] === 'restricted'))
     setPendingConsent({ source, osDenied })
@@ -232,6 +245,8 @@ export function LiveVideoSelector({ snapshot, hidePip, autoOpenNonce, renderCont
     void window.workbench?.voiceMediaPermissions?.({ action: 'open-system-settings', media }).catch(() => {})
   }
   const canShareAudio = videoSource && videoSource.kind !== 'camera'
+  const videoHint = videoSource ? snapshot.videoFrameState === 'capturing' ? text('正在等待首帧')
+    : snapshot.videoFrameState === 'sending' ? text('正在发送画面') : text('已获取画面') : ''
   const noTabAudio = videoSource?.kind === 'browser' && !videoStream?.getAudioTracks?.().some(track => track.readyState !== 'ended')
   const audioEnabled = !!canShareAudio && snapshot.shareAudioEnabled
   const audioHint = !canShareAudio ? text('共享屏幕、窗口或标签页后可开启伴音')
@@ -264,7 +279,8 @@ export function LiveVideoSelector({ snapshot, hidePip, autoOpenNonce, renderCont
     <div className="hbs-live-video-split">
       <button type="button" className="hbs-live-icon-btn" aria-label={text('实时画面源')}
         aria-pressed={!!videoSource} disabled={snapshot.closingByAssistant || busy}
-        data-hbs-tooltip={videoSource ? text('停止共享画面') : text('共享整个桌面')}
+        aria-description={videoHint || undefined}
+        data-hbs-tooltip={videoSource ? videoHint + ' · ' + text('停止共享画面') : text('共享整个桌面')}
         onClick={() => void handlePrimaryClick()}>
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
           <rect x="2" y="5" width="14" height="14" rx="3" /><path d="M16 10l6-4v12l-6-4" />

@@ -135,11 +135,11 @@ function BrowserActivityCard({ item, canHandoff, preview, documentKey, tabStrip 
   const heading = action || title || engine
   const detail = [engine, action && title].filter(value => value && value !== heading).join(' · ')
 
-  const controls = page?.available && <div className="hbs-browser-card-controls hbs-activity-island">
+  const controls = Boolean(page?.available && control) && <div className="hbs-browser-card-controls hbs-activity-island">
     <button type="button" aria-pressed={following} disabled={pending} onClick={() => { void show(!following) }}>
       {t(following ? 'messageList.browser.activityUnfollow' : 'messageList.browser.activityFollow')}
     </button>
-    {control && canHandoff && (human
+    {canHandoff && (human
       ? <button type="button" className="hbs-browser-card-resume" disabled={pending} onClick={() => change('resume')}>{t('messageList.browser.activityResume')}</button>
       : <>
         <button type="button" disabled={pending || phase === 'pausing'} onClick={() => change('pause')}>{t('messageList.browser.activityPause')}</button>

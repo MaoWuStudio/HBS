@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Info, Search, X } from 'lucide-react'
 import { DEFAULT_MODEL_IDLE_MINUTES } from '@shared/contracts/localRuntime'
+import { localRealtimeUrl } from '@shared/contracts/localLiveVoice'
 import { localPackages, publishEngineDescriptors, managedRegistration, modelRepository, packageById } from '@shared/contracts/localModelCatalog'
 import type { ModelCandidate, ModelDiscovery, LocalGenerationModel, LocalModelOptions, LocalRuntimeModel, LocalRuntimeSettings } from '@shared/contracts/localRuntime'
 import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
@@ -308,6 +309,9 @@ export function LocalServiceDialog({ initial, editing, external, detected, close
   const [skipCheck, setSkipCheck] = useState(false)
   const submit = async () => {
     let baseUrl = localEndpoint(url.trim())
+    if (generation && protocol === 'live' && !localRealtimeUrl(url.trim())) {
+      throw new Error(text('请使用本机环回地址，例如 http://127.0.0.1:8000/v1'))
+    }
     if (!baseUrl) throw new Error(t('prototype.channel.localAddress'))
     if (ollama) {
       if (!isLoopbackProviderEndpoint(baseUrl) || !['/', '/v1'].includes(new URL(baseUrl).pathname)) throw new Error(text('请填写本机服务地址'))
@@ -355,14 +359,19 @@ export function LocalServiceDialog({ initial, editing, external, detected, close
       </ThemedSelect>
     </Field>}
     {generation && !automatic && <Field label={text('服务协议')}>
-      {registered ? <span>{protocol === 'audio' ? 'HBS Audio' : protocol === 'openai' ? text('OpenAI 兼容') : 'HBS 3D'}</span>
+      {registered ? <span>{protocol === 'comfyui' ? 'ComfyUI' : protocol === 'live' ? 'Realtime WebSocket' : protocol === 'audio' ? 'HBS Audio' : protocol === 'openai' ? text('OpenAI 兼容') : 'HBS 3D'}</span>
         : <ThemedSelect value={protocol} disabled={pending} onChange={event => {
-          const next = event.target.value === 'audio' ? 'audio' : event.target.value === 'model3d' ? 'model3d' : 'openai'
+          const value = event.target.value
+          const next = value === 'live' || value === 'audio' || value === 'model3d' || value === 'comfyui' ? value : 'openai'
+          if (next === 'comfyui' && url === 'http://127.0.0.1:9090/v1') setUrl('http://127.0.0.1:8188')
+          if (next !== 'comfyui' && protocol === 'comfyui' && url === 'http://127.0.0.1:8188') setUrl('http://127.0.0.1:9090/v1')
           setModels({})
           setProtocol(next)
         }}>
           <option value="openai">{text('OpenAI 兼容')}</option><option value="model3d">HBS 3D</option>
+          <option value="comfyui">ComfyUI</option>
           <option value="audio">HBS Audio</option>
+          <option value="live">{text('实时通话')} · Realtime WebSocket</option>
         </ThemedSelect>}
     </Field>}
     <Field label={text('名称')}><input value={name} onChange={event => setName(event.target.value)} /></Field>
@@ -383,8 +392,12 @@ export function LocalServiceDialog({ initial, editing, external, detected, close
       <Field label={text('模型存储目录')}><input value={directory} placeholder={text('跟随服务')} onChange={event => setDirectory(event.target.value)} /></Field>
       {external && url === initial.baseUrl && <p className="hbs-channel__caption">{text('当前复用外部服务，启动配置下次生效。')}</p>}
     </>}
-    {generation && !registered && !automatic && <GenerationCatalogFields key={protocol} provider={draftProvider}
-      baseUrl={localEndpoint(url) ?? ''} scene={protocol === 'model3d'} audio={protocol === 'audio'} models={models} change={setModels} pending={setPending} />}
+    {generation && !registered && protocol === 'comfyui' && <p className="hbs-channel__caption">
+      {text('添加服务后，点击添加模型，按用途分别登记工作流。')}
+    </p>}
+    {generation && !registered && !automatic && protocol !== 'comfyui' && <GenerationCatalogFields key={protocol} provider={draftProvider}
+      baseUrl={protocol === 'live' ? url.trim() : localEndpoint(url) ?? ''} scene={protocol === 'model3d'} audio={protocol === 'audio'}
+      live={protocol === 'live'} models={models} change={setModels} pending={setPending} />}
     {ollama && detected !== undefined && url === initial.baseUrl && <p className="hbs-channel__caption">{text('已连接')} · {text('{{count}} 个模型', { count: detected })}</p>}
     {allowSave && <label className="hbs-local-check"><input type="checkbox" checked={skipCheck} onChange={event => setSkipCheck(event.target.checked)} />{text('仅保存配置')}</label>}
   </LocalDialog>

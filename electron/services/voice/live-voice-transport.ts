@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 import { LIVE_RTC_SAMPLE_MS, type LiveVoiceProviderId } from '@shared/contracts/voiceRouting'
+import { LiveFrameScheduler } from '@shared/live/liveFrameScheduler'
+import type { LiveVideoProfile } from '@shared/providers/capabilities/liveVideo'
 import type { ConnectVoiceWebSocket, VoiceWebSocketHandle, VoiceWebSocketObserver } from './runtime-voice-service'
+import { isValidSdpAnswer, isValidSdpOffer } from './live-wire-utils'
+import type { LiveVideoDiagnostics, WrittenVideoFrame } from './live-video-diagnostics'
 
-interface PcmPayload { sampleRate: number; bytes: number }
-interface LivePacket { data: string; video: boolean; pcm?: PcmPayload | undefined }
+export const LIVE_SETUP_TIMEOUT_MS = 15_000
+
+interface PcmPayload { sampleRate: number; bytes: number; video?: WrittenVideoFrame }
+interface LivePacket { data: string; video?: LiveVideoProfile; pcm?: PcmPayload | undefined }
 
 /** The call owns the observers, turn buffers and recorder. Only the wire is replaced.
  * Queue new input during handshake; never replay packets sent on the previous wire. */
@@ -12,12 +18,15 @@ export class LiveVoiceTransport implements VoiceWebSocketHandle {
   private generation = 0
   private wireSequence = 0
   private pending: LivePacket[] | undefined
+  private readonly frames = new LiveFrameScheduler()
   private meter?: { at: number; bytes: number; rate: number }
   private timer?: ReturnType<typeof setTimeout>
   private disposed = false
   private observer?: VoiceWebSocketObserver
 
   constructor(private readonly options: {
+    maxVideoFps?: number | undefined
+    videoDiagnostics?: LiveVideoDiagnostics
     audioLog?: { callId: string; channel: LiveVoiceProviderId | 'google-vertex' } | undefined
     connect: ConnectVoiceWebSocket
     url: string
@@ -120,7 +129,8 @@ export class LiveVoiceTransport implements VoiceWebSocketHandle {
   resume(replaceModel = false) {
     if (this.disposed || (this.pending && !replaceModel)) return
     clearTimeout(this.timer)
-    this.pending = this.pending?.filter(packet => !packet.video) ?? []
+    this.clearPendingFrame()
+    this.pending ??= []
     const generation = ++this.generation
     this.wire?.close(1000, 'session_continuation')
     this.timer = setTimeout(() => this.fail('续接握手超时。'), this.options.setupTimeout)
@@ -139,7 +149,10 @@ export class LiveVoiceTransport implements VoiceWebSocketHandle {
     clearTimeout(this.timer)
     try {
       if (seed) this.wire!.send(seed)
-      for (const packet of this.pending) this.write(packet.data, packet.pcm)
+      for (const packet of this.pending) {
+        this.write(packet.data, packet.pcm, packet.video)
+        if (packet.video) this.frames.sent(packet.video)
+      }
       this.pending = undefined
     } catch (error) {
       this.fail(error instanceof Error ? error.message : String(error))
@@ -152,14 +165,40 @@ export class LiveVoiceTransport implements VoiceWebSocketHandle {
     this.observer?.closed(1011, reason)
   }
 
-  send(data: string, video = false, pcm?: PcmPayload) {
+  clearPendingFrame() {
+    if (this.pending) this.pending = this.pending.filter(packet => !packet.video)
+  }
+
+  /** Pace at the socket, not just at capture. No video writes during a handshake:
+   * at most one eligible frame can be flushed, timed from its actual write. */
+  sendFrame(data: string, profile: LiveVideoProfile): { frameRetryMs?: number } {
+    if (this.disposed || (!this.pending && !this.wire)) return {}
+    const wait = this.frames.waitMs()
+    if (wait) return { frameRetryMs: wait }
+    // IPC arrival jitter may bunch frames that were correctly spaced at the
+    // renderer. Enforce the same lower ceiling at the actual socket write.
+    const maxFps = this.options.maxVideoFps
+    const effective = maxFps && maxFps < profile.maxFps ? { ...profile, maxFps } : profile
+    if (this.pending) {
+      this.clearPendingFrame()
+      this.pending.push({ data, video: effective })
+    } else {
+      this.write(data, undefined, effective)
+      this.frames.sent(effective)
+    }
+    return {}
+  }
+
+  send(data: string, pcm?: PcmPayload) {
     if (this.disposed || (!this.pending && !this.wire)) return
-    if (this.pending) this.pending.push({ data, video, pcm })
+    if (this.pending) this.pending.push({ data, pcm })
     else this.write(data, pcm)
   }
 
-  private write(data: string, pcm?: PcmPayload) {
+  private write(data: string, pcm?: PcmPayload, video?: LiveVideoProfile) {
     this.wire!.send(data)
+    if (video) this.options.videoDiagnostics?.written({ wire: 'jpeg', maxFps: video.maxFps })
+    else if (pcm?.video) this.options.videoDiagnostics?.written(pcm.video)
     const log = this.options.audioLog
     if (!log || !pcm || !Number.isSafeInteger(pcm.sampleRate) || pcm.sampleRate <= 0) return
     // Count PCM payload submitted to this wire, excluding base64/JSON and
@@ -232,7 +271,7 @@ export async function exchangeLiveOffer(input: {
   history: readonly { role: string; text: string }[]
   eagerness: 'low' | 'medium' | 'high'
 }) {
-  if (!/^v=0\r?\n/u.test(input.sdp) || !/^m=audio /mu.test(input.sdp)) throw new Error('live_offer_invalid')
+  if (!isValidSdpOffer(input.sdp)) throw new Error('live_offer_invalid')
   const session = {
     model: input.model, instructions: input.instructions, speech_eagerness: input.eagerness,
     audio: { output: { voice: input.voice } }, delegation: { type: 'client' }, store: false,
@@ -254,9 +293,9 @@ export async function exchangeLiveOffer(input: {
   }
   const data: unknown = await result.json().catch(() => null)
   const transport = data && typeof data === 'object' && 'transport' in data ? data.transport : null
-  if (!transport || typeof transport !== 'object' || !('sdp' in transport) || typeof transport.sdp !== 'string'
-    || !/^v=0\r?\n/u.test(transport.sdp) || transport.sdp.includes(input.apiKey)) throw new Error('live_answer_invalid')
-  return transport.sdp
+  const sdp = transport && typeof transport === 'object' && 'sdp' in transport ? transport.sdp : undefined
+  if (!isValidSdpAnswer(sdp, input.apiKey)) throw new Error('live_answer_invalid')
+  return sdp
 }
 
 export function isRealtimeDurationLimit(reason: string) {

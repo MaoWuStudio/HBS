@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-import { isRealtimeChannel, realtimeModel } from '@shared/providers/capabilities/realtimeVoice'
 import { sessionSpeedHint } from '@/features/chat/models/sessionSpeedHint'
-import { hasLiveCallActivity, type LIVE_AUDIO_DEVICE_EVENTS, type LiveVoiceSnapshot } from '@shared/contracts/voiceRouting'
+import { syncAuthoritativeSessionHistory } from '@/features/chat/history/syncAuthoritativeSessionHistory'
+import { hasLiveCallActivity, isLocalLiveChannelId, type LIVE_AUDIO_DEVICE_EVENTS, type LiveVoiceSnapshot } from '@shared/contracts/voiceRouting'
 import { captureStats } from './liveAudioUplink'
-import { LiveVideoSession } from './liveVideoSession'
+import { hasLiveVideoTrack, LiveVideoSession } from './liveVideoSession'
 import { classifyMicrophoneDeviceKind, isPersonalAudioEndpointLabel } from './audioDeviceProfile'
 import { matchLiveVideoSource, type LiveIslandSnapshot, type LiveIslandWatch } from '@shared/live/liveIslandState'
 import type { LiveVideoSource, LiveVoiceProviderId } from '@shared/contracts/voiceRouting'
@@ -11,21 +11,19 @@ import { useSyncExternalStore } from 'react'
 import {
   DEFAULT_LIVE_VOICE_RECORDING_MODE,
   DEFAULT_LIVE_VOICE_RECORDING_SCOPE,
+  resolveLiveTransportCapabilities,
   resolveLiveVoiceRecordingMode,
   resolveLiveVoiceRecordingScope,
   type LiveVoiceDelegatedTaskStatus,
   type LiveVoiceEventDto,
   type LiveVoiceRecordingMode,
   type LiveVoiceRecordingScope,
-  type LiveVoiceRecordingSpanDto,
   type LiveVoiceSessionAgentRouteHint,
   type LiveVoiceStartRequestDto,
   type LiveVoiceStatus,
 } from '@shared/contracts/modalityRouting'
 import { useWorkbenchStore } from '@/store'
 import { selectSessionDraft } from '@/store/sessionIndexSelectors'
-import { mergeAuthoritativeSessionHistoryPageMessages } from '@/hooks/workbenchBridgeSupport'
-import { workbenchStorePersistence } from '@/store/workbenchStorePersistence'
 import {
   GaplessPcmPlayer,
   REMOTE_SPEECH_HOLD_MS,
@@ -33,8 +31,17 @@ import {
   startLivePcmMicStream,
   type AudioDeviceOption,
   type LivePcmMicController,
-  type RecordedAudioSpan,
 } from './liveAudioBridge'
+import {
+  LIVE_DELEGATION_COMPLETE_CLEAR_MS,
+  LIVE_HANGUP_DRAIN_PAD_MS,
+  LIVE_HANGUP_REMAINING_FLOOR_MS,
+  LIVE_METER_DEADBAND,
+  LIVE_METER_TICK_MS,
+  LIVE_SPEECH_ONSET_RMS,
+  LIVE_TRANSCRIPT_MEMORY_LIMIT,
+  LiveCallRecordingTracker,
+} from './liveCallRecordingTracker'
 import {
   claimExclusiveVoicePlayback,
   acknowledgeSavedCallRecording,
@@ -75,6 +82,7 @@ export interface LiveVoiceRuntimeSnapshot extends LiveVoiceSnapshot {
   readonly voiceVideoRequest?: Extract<import('@shared/live/liveIslandState').LiveIslandControlAction, { type: 'request-video' }> | null
   readonly videoSource?: LiveVideoSource | null
   readonly videoStream?: MediaStream | null
+  readonly videoFrameState?: 'capturing' | 'ready' | 'sending' | 'stopped'
   readonly secretaryAttemptId?: string
   readonly secretary?: StartGlobalLiveVoiceInput['secretary']
   readonly active: boolean
@@ -84,6 +92,9 @@ export interface LiveVoiceRuntimeSnapshot extends LiveVoiceSnapshot {
   readonly status: LiveVoiceStatus
   readonly closingByAssistant: boolean
   readonly channelBadge: string
+  readonly localToolsUnavailable?: boolean
+  readonly localConversationOnly?: boolean
+  readonly textOnly?: boolean
   readonly pendingModelSwitch?: string | undefined
   readonly provider?: LiveVoiceProviderId | undefined
   readonly videoAvailable?: boolean | undefined
@@ -101,6 +112,7 @@ export interface LiveVoiceRuntimeSnapshot extends LiveVoiceSnapshot {
   readonly entries: readonly LiveVoiceTranscriptEntry[]
   readonly activeTool: LiveVoiceActiveTool | null
   readonly delegatedTaskStatus: LiveVoiceDelegatedTaskStatus
+  readonly lastTaskSummary?: string | null
   readonly inputDevices: readonly AudioDeviceOption[]
   readonly outputDevices: readonly AudioDeviceOption[]
   readonly selectedInputDeviceId: string
@@ -109,7 +121,9 @@ export interface LiveVoiceRuntimeSnapshot extends LiveVoiceSnapshot {
 
 export interface StartGlobalLiveVoiceInput {
   readonly callChoice?: LiveVoiceStartRequestDto['callChoice']
+  readonly screenReplies?: boolean
   readonly requestedVideo?: import('@shared/live/liveIslandState').LiveVideoRequest
+  readonly initialVideoSource?: LiveVideoSource | undefined
   readonly forceReplace?: boolean
   readonly onConflict?: (callId: string | null, currentSessionId: string | null) => void
   readonly secretary?: {name:string;avatar:string;ringback?:import('@shared/secretary/secretaryCall').SecretaryTone;invitationId?:string;voicemail?:{reason:string;text:string}}
@@ -125,11 +139,21 @@ export interface StartGlobalLiveVoiceInput {
 const DEFAULT_INPUT_DEVICES: readonly AudioDeviceOption[] = [{ deviceId: 'default', label: '默认麦克风' }]
 const DEFAULT_OUTPUT_DEVICES: readonly AudioDeviceOption[] = [{ deviceId: 'default', label: '默认扬声器' }]
 
-const INITIAL_SNAPSHOT: LiveVoiceRuntimeSnapshot = Object.freeze({
-  pendingConflictPrompt: null,
+// updateSnapshot merges patches. The old generation can no longer publish
+// clearSource when a call is replaced or ended, so explicitly retire its grant.
+const EMPTY_SHARE = {
   videoPickerRequestNonce: 0,
   voiceVideoRequest: null,
   shareAudioEnabled: false,
+  shareAudioWindowId: undefined,
+  videoSource: null,
+  videoStream: null,
+  videoFrameState: 'stopped',
+} as const
+
+const INITIAL_SNAPSHOT: LiveVoiceRuntimeSnapshot = Object.freeze({
+  pendingConflictPrompt: null,
+  ...EMPTY_SHARE,
   active: false,
   callId: null,
   sessionId: null,
@@ -137,6 +161,9 @@ const INITIAL_SNAPSHOT: LiveVoiceRuntimeSnapshot = Object.freeze({
   status: 'ended',
   closingByAssistant: false,
   channelBadge: '',
+  localToolsUnavailable: false,
+  localConversationOnly: false,
+  textOnly: false,
   pendingModelSwitch: undefined,
   provider: undefined,
   videoAvailable: undefined,
@@ -153,6 +180,7 @@ const INITIAL_SNAPSHOT: LiveVoiceRuntimeSnapshot = Object.freeze({
   entries: [],
   activeTool: null,
   delegatedTaskStatus: 'idle',
+  lastTaskSummary: null,
   inputDevices: DEFAULT_INPUT_DEVICES,
   outputDevices: DEFAULT_OUTPUT_DEVICES,
   selectedInputDeviceId: 'default',
@@ -171,16 +199,7 @@ let activeRecordingMode: LiveVoiceRecordingMode = DEFAULT_LIVE_VOICE_RECORDING_M
 let activeCallCreatedProvisional = false
 let activeCallProvisionalSessionId: string | null = null
 let activeCallHadMeaningfulActivity = false
-let openUserSpeechSpan: RecordedAudioSpan | null = null
-let lastUserPeakSampleMs = -1_000
-const sealedUserSpeechSpans: RecordedAudioSpan[] = []
-const recordedTurnSpans: LiveVoiceRecordingSpanDto[] = []
-const sealedTurnSpanIndices = new Set<number>()
-type TurnRecording = NonNullable<Extract<LiveVoiceEventDto, { type: 'turn_sealed' }>['recording']>
-const timedTurns = new Map<number, { recording: TurnRecording; userText: string; assistantText: string }>()
-// RMS samples are presentation data only. They never select a transcript's position.
-const timedMicPeaks: number[] = []
-let nextFallbackTurnIndex = 0
+const recordingTracker = new LiveCallRecordingTracker()
 let activeInputSampleRate = 16_000
 let activeMic: LivePcmMicController | null = null
 let bindingMic: LivePcmMicController | undefined
@@ -216,7 +235,7 @@ export async function listLiveVideoSourceChoices(
 }
 
 export async function selectLiveVideoSource(source: LiveVideoSource | null, voiceToken?: string) {
-  if (!activeVideo || currentSnapshot.closingByAssistant) return
+  if (!activeVideo || currentSnapshot.closingByAssistant || currentSnapshot.videoAvailable === false) return
   await activeVideo.select(source, voiceToken)
 }
 let activeEventUnsubscribe: (() => void) | null = null
@@ -231,8 +250,6 @@ interface BackgroundCallPersistFlushState {
 }
 const backgroundFlushByCallId = new Map<string, BackgroundCallPersistFlushState>()
 const settlingSessionByCallId = new Map<string, string>()
-const inFlightSessionSyncs = new Map<string, Promise<void>>()
-const queuedSessionSyncs = new Set<string>()
 let completionReset: ReturnType<typeof setTimeout> | undefined
 let activeMeterTimer: ReturnType<typeof setInterval> | null = null
 let activeHangupDrainTimer: ReturnType<typeof setTimeout> | null = null
@@ -259,14 +276,7 @@ function resetCallRecordingTrackers(): void {
   activeCallCreatedProvisional = false
   activeCallProvisionalSessionId = null
   activeCallHadMeaningfulActivity = false
-  openUserSpeechSpan = null
-  lastUserPeakSampleMs = -1_000
-  sealedUserSpeechSpans.length = 0
-  recordedTurnSpans.length = 0
-  sealedTurnSpanIndices.clear()
-  timedTurns.clear()
-  timedMicPeaks.length = 0
-  nextFallbackTurnIndex = 0
+  recordingTracker.reset()
 }
 
 async function syncAdoptedCallDraft(sessionId: string | null) {
@@ -292,91 +302,6 @@ async function abortEmptyProvisionalCallSession(sessionId: string | null): Promi
   if (messages.length > 0) return false
   await state.abortProvisionalSession(sessionId, owner.ownerToken).catch(() => {})
   return true
-}
-
-function compactSpanPeaks(rawPeaks: readonly number[] | undefined, durationMs: number): readonly number[] | undefined {
-  if (!rawPeaks || rawPeaks.length === 0) return undefined
-  const targetMax = Math.min(240, Math.max(8, Math.round(Math.max(500, durationMs) / 280)))
-  if (rawPeaks.length <= targetMax) {
-    return rawPeaks.map((v) => Math.min(100, Math.max(0, Math.round(v))))
-  }
-  const resampled: number[] = []
-  for (let i = 0; i < targetMax; i += 1) {
-    const startIdx = Math.floor((i * rawPeaks.length) / targetMax)
-    const endIdx = Math.max(startIdx + 1, Math.floor(((i + 1) * rawPeaks.length) / targetMax))
-    let maxVal = 0
-    for (let j = startIdx; j < endIdx && j < rawPeaks.length; j += 1) {
-      if (rawPeaks[j]! > maxVal) maxVal = rawPeaks[j]!
-    }
-    resampled.push(Math.min(100, Math.max(0, Math.round(maxVal))))
-  }
-  return resampled
-}
-
-function captureTurnAudioSpans(
-  rawTurnIndex: number | undefined,
-  userText: string,
-  assistantText: string,
-  recording?: TurnRecording,
-): void {
-  const turnIndex = typeof rawTurnIndex === 'number' && Number.isSafeInteger(rawTurnIndex) && rawTurnIndex >= 0
-    ? rawTurnIndex
-    : nextFallbackTurnIndex++
-  if (turnIndex >= nextFallbackTurnIndex) {
-    nextFallbackTurnIndex = turnIndex + 1
-  }
-  const timed = timedTurns.get(turnIndex)
-  if (recording || timed) {
-    // Wait until playback stops to resolve the actual (possibly cut) audio.
-    // An unmatched item keeps its transcript without consuming the next item.
-    timedTurns.set(turnIndex, {
-      recording: recording ?? timed!.recording,
-      userText: userText || timed?.userText || '',
-      assistantText: assistantText || timed?.assistantText || '',
-    })
-    return
-  }
-  if (sealedTurnSpanIndices.has(turnIndex)) {
-    // A revised transcript belongs to the already captured audio. Never
-    // consume a second span for a correction or for the persistence receipt.
-    for (const [index, span] of recordedTurnSpans.entries()) {
-      if (span.turnIndex !== turnIndex) continue
-      const text = span.role === 'user' ? userText : assistantText
-      if (text.trim() && text !== span.text) recordedTurnSpans[index] = { ...span, text }
-    }
-    return
-  }
-  sealedTurnSpanIndices.add(turnIndex)
-
-  if (userText.trim()) {
-    const userSpan = consumeUserSpeechSpan()
-    if (userSpan && activeRecordingScope === 'both') {
-      const peaks = compactSpanPeaks(userSpan.peaks, userSpan.endMs - userSpan.startMs)
-      recordedTurnSpans.push({
-        role: 'user',
-        turnIndex,
-        startMs: userSpan.startMs,
-        endMs: userSpan.endMs,
-        text: userText,
-        ...(peaks ? { peaks } : {}),
-      })
-    }
-  }
-
-  if (assistantText.trim()) {
-    const assistantSpan = activePlayer?.consumeAssistantSpan(activeVideo?.usesRtc) ?? null
-    if (assistantSpan) {
-      const peaks = compactSpanPeaks(assistantSpan.peaks, assistantSpan.endMs - assistantSpan.startMs)
-      recordedTurnSpans.push({
-        role: 'assistant',
-        turnIndex,
-        startMs: assistantSpan.startMs,
-        endMs: assistantSpan.endMs,
-        text: assistantText,
-        ...(peaks ? { peaks } : {}),
-      })
-    }
-  }
 }
 
 const BACKGROUND_PERSIST_IDLE_FALLBACK_MS = 30_000
@@ -443,30 +368,22 @@ function ensureBackgroundTurnPersistSync(): void {
   })
 }
 
-function sealOpenUserSpeechSpan(): void {
-  if (!openUserSpeechSpan) return
-  if (openUserSpeechSpan.endMs > openUserSpeechSpan.startMs) {
-    sealedUserSpeechSpans.push(openUserSpeechSpan)
-  }
-  openUserSpeechSpan = null
-}
-
-function consumeUserSpeechSpan(): RecordedAudioSpan | null {
-  sealOpenUserSpeechSpan()
-  while (sealedUserSpeechSpans.length > 0) {
-    const span = sealedUserSpeechSpans.shift()!
-    if (span.endMs > span.startMs) return span
-  }
-  return null
+const CHANNEL_BADGE_LABELS: Readonly<Record<string, string>> = {
+  doubao_voice: '豆包语音',
+  qwen: 'Qwen',
+  xai: 'xAI',
+  meta_muse: 'Meta Muse',
+  'google-vertex': 'Google Vertex AI Live',
+  google: 'Google Gemini Live',
 }
 
 function formatChannelBadge(channelId?: string, model?: string, voice?: string): string {
-  const label = channelId === 'doubao_voice' ? '豆包语音' : channelId === 'qwen' ? 'Qwen' : channelId === 'xai' ? 'xAI' : channelId === 'meta_muse' ? 'Meta Muse' : channelId === 'google-vertex'
-    ? 'Google Vertex AI Live'
-    : channelId === 'google'
-      ? 'Google Gemini Live'
-      : channelId === 'openai'
-        ? (model?.startsWith('gpt-live-') ? 'OpenAI Live' : 'OpenAI Realtime')
+  const label = channelId === 'openai'
+    ? (resolveLiveTransportCapabilities({ provider: channelId, model }).directRtc ? 'OpenAI Live' : 'OpenAI Realtime')
+    : channelId && Object.hasOwn(CHANNEL_BADGE_LABELS, channelId)
+      ? CHANNEL_BADGE_LABELS[channelId]!
+      : isLocalLiveChannelId(channelId)
+        ? activeUiText('本地实时通话')
         : channelId ?? ''
   return [label, model, voice].filter(Boolean).join(' · ')
 }
@@ -508,7 +425,7 @@ async function stopActiveMicOnly(): Promise<void> {
   void binding?.stop().catch(() => {})
   removeMicListeners?.()
   removeMicListeners = undefined
-  sealOpenUserSpeechSpan()
+  recordingTracker.sealOpenUserSpeechSpan()
   activePlayer?.attachRecordingMicStream(null)
   const mic = activeMic
   activeMic = null
@@ -569,39 +486,7 @@ async function releaseActiveSessionResources(stopBackend: boolean): Promise<void
   activeEventUnsubscribe = null
 
   const finalizedRecording = player ? await player.stopCallRecording().catch(() => null) : null
-  // Legacy voice providers have no item timings. Only reorder their labels.
-  const spansSnapshot = [...recordedTurnSpans]
-  for (const role of ['user', 'assistant'] as const) {
-    const labels = recordedTurnSpans.filter(span => span.role === role).sort((a, b) => a.turnIndex - b.turnIndex)
-    let next = 0
-    for (const [index, span] of spansSnapshot.entries()) {
-      if (span.role !== role) continue
-      const label = labels[next++]!
-      if (label !== span) spansSnapshot[index] = { ...span, turnIndex: label.turnIndex, text: label.text }
-    }
-  }
-  if (finalizedRecording) {
-    for (const [turnIndex, { recording, userText, assistantText }] of timedTurns) {
-      const { user, playbackId } = recording
-      if (user && finalizedRecording.recordingScope === 'both' && userText.trim()) {
-        const endMs = Math.min(user.endMs, finalizedRecording.durationMs)
-        if (endMs > user.startMs) {
-          const bins = timedMicPeaks.slice(Math.floor(user.startMs / 240), Math.ceil(endMs / 240))
-          const peaks = compactSpanPeaks(Array.from(bins, value => value ?? 0), endMs - user.startMs)
-          spansSnapshot.push({ role: 'user', turnIndex, text: userText, startMs: user.startMs, endMs, ...(peaks && { peaks }) })
-        }
-      }
-      const audio = playbackId !== undefined ? player?.recordedAssistantSpan(playbackId) : undefined
-      if (audio && assistantText.trim()) {
-        const endMs = Math.min(audio.endMs, finalizedRecording.durationMs)
-        if (endMs <= audio.startMs) continue
-        const peaks = compactSpanPeaks(audio.peaks, endMs - audio.startMs)
-        spansSnapshot.push({ role: 'assistant', turnIndex, text: assistantText, startMs: audio.startMs, endMs,
-          ...(peaks && { peaks }) })
-      }
-    }
-    spansSnapshot.sort((a, b) => a.startMs - b.startMs)
-  }
+  const spansSnapshot = recordingTracker.finalizeSpans(player, finalizedRecording)
   const hadActivity = activeCallHadMeaningfulActivity
   const createdProvisional = activeCallCreatedProvisional
   const provisionalSessionId = activeCallProvisionalSessionId
@@ -702,7 +587,7 @@ function startOutputLevelAndClockTicker(gen: number): void {
           : currentSnapshot.status
 
     if (
-      Math.abs(nextOut - currentSnapshot.outputLevel) >= 0.015
+      Math.abs(nextOut - currentSnapshot.outputLevel) >= LIVE_METER_DEADBAND
       || nextElapsed !== currentSnapshot.elapsedSeconds
       || nextStatus !== currentSnapshot.status
     ) {
@@ -712,79 +597,11 @@ function startOutputLevelAndClockTicker(gen: number): void {
         status: nextStatus,
       })
     }
-  }, 80)
-}
-
-async function performSyncPersistedTurnToStore(sessionId: string): Promise<void> {
-  if (!sessionId || typeof window === 'undefined') return
-  if (typeof window.workbench?.loadMessagePage === 'function') {
-    const page = await window.workbench.loadMessagePage({ sessionId })
-    const initial = useWorkbenchStore.getState()
-    const existing = initial.currentSessionId === sessionId ? initial.messages : initial.messagesBySession[sessionId] ?? []
-    const last = existing.reduce((seq, row) => row.isComplete ? Math.max(seq, row.historySequence ?? 0) : seq, 0)
-    let range = page
-    let gap = (page.firstHistorySequence ?? 0) - last - 1
-    // Use the Host's stable message cursor, and validate sequence continuity on every hop.
-    while (last && gap > 0 && gap <= 256 && range.hasMore && range.messages[0]) {
-      const older = await window.workbench.loadMessagePage({ sessionId, beforeMessageId: range.messages[0].id })
-        .catch(() => undefined)
-      if (!older?.firstHistorySequence || !older.messages.length || older.historyRevision !== page.historyRevision
-        || older.lastHistorySequence !== (range.firstHistorySequence ?? 0) - 1
-        || older.firstHistorySequence + older.messages.length - 1 !== older.lastHistorySequence
-        || older.messages.some((row, i) => row.historySequence !== older.firstHistorySequence! + i)) break
-      range = { ...page, messages: [...older.messages, ...range.messages], firstHistorySequence: older.firstHistorySequence, hasMore: older.hasMore }
-      gap = older.firstHistorySequence - last - 1
-    }
-    const latest = useWorkbenchStore.getState()
-    const history = latest.messageHistoryBySession[sessionId]
-    if ((history?.historyRevision ?? -1) <= page.historyRevision) {
-      const current = latest.currentSessionId === sessionId
-        ? latest.messages
-        : latest.messagesBySession[sessionId] ?? []
-      const combined = mergeAuthoritativeSessionHistoryPageMessages(current, range.messages, range)
-      const contiguous = combined.every((row, index) => index === 0 ||
-        row.historySequence === (combined[index - 1]?.historySequence ?? 0) + 1)
-      const authoritative = contiguous && gap <= 0 ? range : page
-      const merged = contiguous && gap <= 0 ? combined : [...page.messages]
-      const retainedPrefix = history && merged.length > authoritative.messages.length && current[0]?.id === merged[0]?.id
-      latest.setMessagesForSession(sessionId, merged, {
-        ...workbenchStorePersistence.createMessageHistoryPageState(
-          merged,
-          retainedPrefix ? history.hasMore : authoritative.hasMore,
-          authoritative,
-        ),
-        firstHistorySequence: merged[0]?.historySequence ?? page.firstHistorySequence,
-      })
-    }
-  }
-  if (typeof window.workbench?.listSessions === 'function') {
-    const sessions = await window.workbench.listSessions()
-    useWorkbenchStore.getState().mergeSessionIndex(sessions)
-  }
+  }, LIVE_METER_TICK_MS)
 }
 
 export async function syncPersistedTurnToStore(sessionId: string): Promise<void> {
-  if (!sessionId || typeof window === 'undefined') return
-  const existing = inFlightSessionSyncs.get(sessionId)
-  if (existing) {
-    queuedSessionSyncs.add(sessionId)
-    return existing
-  }
-  let run: Promise<void> | undefined
-  run = (async () => {
-    try {
-      do {
-        queuedSessionSyncs.delete(sessionId)
-        await performSyncPersistedTurnToStore(sessionId)
-      } while (queuedSessionSyncs.has(sessionId))
-    } finally {
-      if (inFlightSessionSyncs.get(sessionId) === run) {
-        inFlightSessionSyncs.delete(sessionId)
-      }
-    }
-  })()
-  inFlightSessionSyncs.set(sessionId, run)
-  return run
+  return syncAuthoritativeSessionHistory(sessionId)
 }
 
 function scheduleAssistantHangupDrain(gen: number): void {
@@ -795,14 +612,14 @@ function scheduleAssistantHangupDrain(gen: number): void {
     // channels are independent, so check for late audio again after session.closed.
     activeMic?.setMuted(true)
     video.stopSharingForHangup()
-    sealOpenUserSpeechSpan()
+    recordingTracker.sealOpenUserSpeechSpan()
     updateSnapshot({ closingByAssistant: true, micLevel: 0 })
     const waitForQuiet = (closeFinished: boolean) => {
       if (gen !== activeGeneration || activeVideo !== video) return
       activePlayer?.getOutputLevel()
       const remaining = activePlayer?.getRemainingPlaybackMs() ?? 0
       if (remaining > 0) {
-        activeHangupDrainTimer = setTimeout(() => waitForQuiet(closeFinished), Math.max(80, Math.ceil(remaining)))
+        activeHangupDrainTimer = setTimeout(() => waitForQuiet(closeFinished), Math.max(LIVE_METER_TICK_MS, Math.ceil(remaining)))
       } else if (!closeFinished) {
         void video.finishPlayback().then(() => {
           if (gen === activeGeneration && activeVideo === video) {
@@ -816,7 +633,7 @@ function scheduleAssistantHangupDrain(gen: number): void {
   }
   void stopActiveMicOnly()
   const remainingMs = activePlayer ? activePlayer.getRemainingPlaybackMs() : 0
-  if (remainingMs <= 25) {
+  if (remainingMs <= LIVE_HANGUP_REMAINING_FLOOR_MS) {
     void hangupGlobalLiveVoiceCall()
     return
   }
@@ -824,7 +641,7 @@ function scheduleAssistantHangupDrain(gen: number): void {
     closingByAssistant: true,
     micLevel: 0,
   })
-  const waitMs = Math.ceil(remainingMs) + 120
+  const waitMs = Math.ceil(remainingMs) + LIVE_HANGUP_DRAIN_PAD_MS
   activeHangupDrainTimer = setTimeout(() => {
     activeHangupDrainTimer = null
     if (gen !== activeGeneration) return
@@ -855,12 +672,21 @@ function applyLiveEvent(gen: number, event: LiveVoiceEventDto): void {
     }
   }
   if (event.type === 'turn_sealed') {
-    captureTurnAudioSpans(event.turnIndex, event.userText, event.assistantText, event.recording)
+    recordingTracker.captureTurnAudioSpans(event.turnIndex, event.userText, event.assistantText, {
+      recording: event.recording,
+      recordingScope: activeRecordingScope,
+      player: activePlayer,
+      usesRtc: activeVideo?.usesRtc,
+    })
     return
   }
 
   if (event.type === 'turn_persisted') {
-    captureTurnAudioSpans(event.turnIndex, event.userText, event.assistantText)
+    recordingTracker.captureTurnAudioSpans(event.turnIndex, event.userText, event.assistantText, {
+      recordingScope: activeRecordingScope,
+      player: activePlayer,
+      usesRtc: activeVideo?.usesRtc,
+    })
     if (
       !currentSnapshot.active
       && !pendingTeardown
@@ -888,6 +714,11 @@ function applyLiveEvent(gen: number, event: LiveVoiceEventDto): void {
     return
   }
   if (event.type === 'guide_patch') { activeVideo?.applyGuides(event.patch); return }
+  if (event.type === 'refresh_frame') {
+    if (activeVideo) activeVideo.refreshFrame(event.requestId)
+    else window.workbench.pushLiveVideoFrameTap?.({ callId: event.callId, refreshId: event.requestId, unchanged: true })
+    return
+  }
   if (event.type === 'rtc_command') { activeVideo?.command(event.command); return }
   if (event.type === 'remote_hangup_requested') {
     scheduleAssistantHangupDrain(gen)
@@ -908,13 +739,15 @@ function applyLiveEvent(gen: number, event: LiveVoiceEventDto): void {
     if (event.endedAt !== undefined && (event.status === 'error' || event.status === 'ended')) {
       activeGeneration++
       void teardownActiveSessionResources(false)
-      updateSnapshot({ status: event.status, micLevel: 0, outputLevel: 0, ...(event.detail && event.status === 'error' ? { errorMessage: event.detail } : {}) })
+      updateSnapshot({ ...EMPTY_SHARE, status: event.status, micLevel: 0, outputLevel: 0, ...(event.detail && event.status === 'error' ? { errorMessage: event.detail } : {}) })
       return
     }
     updateSnapshot({
       status: event.status,
       ...(event.status === 'error' && event.detail ? { errorMessage: event.detail } : {}),
-      ...(currentSnapshot.provider === 'meta_muse' && event.status === 'listening' && { errorMessage: event.detail ?? null }),
+      ...(resolveLiveTransportCapabilities({ provider: currentSnapshot.provider }).clearsErrorOnListening
+        && event.status === 'listening'
+        && { errorMessage: event.detail ?? null }),
     })
     return
   }
@@ -923,29 +756,7 @@ function applyLiveEvent(gen: number, event: LiveVoiceEventDto): void {
     // An ordered cut from the worklet already stopped playback on the audio clock.
     if (!event.afterAudio) activePlayer?.flushPcm()
     if (activePlayer?.isRecording()) {
-      const cutMs = activePlayer.getLastCutMs()
-      for (let i = recordedTurnSpans.length - 1; i >= 0; i -= 1) {
-        const span = recordedTurnSpans[i]!
-        if (span.role === 'assistant') {
-          if (cutMs <= span.startMs) {
-            recordedTurnSpans.splice(i, 1)
-            continue
-          }
-          if (span.endMs > cutMs) {
-            const prevDuration = Math.max(1, span.endMs - span.startMs)
-            const nextDuration = cutMs - span.startMs
-            const nextPeaks = span.peaks && span.peaks.length > 0
-              ? span.peaks.slice(0, Math.max(1, Math.round((nextDuration / prevDuration) * span.peaks.length)))
-              : undefined
-            recordedTurnSpans[i] = {
-              ...span,
-              endMs: cutMs,
-              ...(nextPeaks ? { peaks: nextPeaks } : {}),
-            }
-          }
-          break
-        }
-      }
+      recordingTracker.truncateAssistantAt(activePlayer.getLastCutMs())
     }
     updateSnapshot({ outputLevel: 0 })
     return
@@ -973,21 +784,21 @@ function applyLiveEvent(gen: number, event: LiveVoiceEventDto): void {
   }
 
   if (event.type === 'delegation_status') {
+    if (event.sessionId !== currentSnapshot.sessionId) return
     clearTimeout(completionReset)
     if (event.status === 'completed') {
       completionReset = setTimeout(() => {
         if (event.callId === activeCallId && currentSnapshot.delegatedTaskStatus === 'completed') {
           updateSnapshot({ delegatedTaskStatus: 'idle' })
         }
-      }, 3500)
+      }, LIVE_DELEGATION_COMPLETE_CLEAR_MS)
     }
+    const terminal = event.status === 'completed' || event.status === 'failed' || event.status === 'cancelled'
     updateSnapshot({
       delegatedTaskStatus: event.status,
+      ...(terminal && event.detail?.trim() && { lastTaskSummary: event.detail.trim() }),
     })
-    if (
-      event.sessionId
-      && (event.status === 'completed' || event.status === 'failed' || event.status === 'cancelled')
-    ) {
+    if (event.sessionId && terminal) {
       void syncPersistedTurnToStore(event.sessionId).catch(() => {})
     }
     return
@@ -996,7 +807,7 @@ function applyLiveEvent(gen: number, event: LiveVoiceEventDto): void {
   if (event.type === 'transcript') {
     if (event.role === 'user' && event.final
       && !(event.itemId && currentSnapshot.entries.some(item => item.role === 'user' && item.id === event.itemId && item.final))) {
-      sealOpenUserSpeechSpan()
+      recordingTracker.sealOpenUserSpeechSpan()
     }
     // The host sends cumulative snapshots. Coalesce only partials of the same item.
     pendingTranscript = event
@@ -1033,7 +844,7 @@ function flushTranscript(): void {
     })
   }
   // Retain up to 40 recent entries in active memory so long calls remain lightweight.
-  const bounded = next.length > 40 ? next.slice(next.length - 40) : next
+  const bounded = next.length > LIVE_TRANSCRIPT_MEMORY_LIMIT ? next.slice(next.length - LIVE_TRANSCRIPT_MEMORY_LIMIT) : next
   updateSnapshot({ entries: bounded, ...(index < 0 && { pendingModelSwitch: undefined }) })
 }
 
@@ -1178,13 +989,14 @@ function resolveKnownDeviceLabel(
   return label
 }
 
-async function openMicForActiveCall(gen: number, deviceId: string, muted: boolean, recovery = false): Promise<void> {
+async function openMicForActiveCall(gen: number, deviceId: string, muted: boolean, recovery = false,
+  initialDevices?: Awaited<ReturnType<typeof listAudioMediaDevices>>): Promise<void> {
   if (gen !== activeGeneration || !currentSnapshot.active) return
   const revision = ++micRevision
   let verifySignal = recovery
-  const inputDeviceLabel = resolveKnownDeviceLabel(currentSnapshot.inputDevices, deviceId, activeUiText('默认麦克风'))
+  const inputDeviceLabel = resolveKnownDeviceLabel(initialDevices?.inputs ?? currentSnapshot.inputDevices, deviceId, activeUiText('默认麦克风'))
   const outputDeviceLabel = resolveKnownDeviceLabel(
-    currentSnapshot.outputDevices,
+    initialDevices?.outputs ?? currentSnapshot.outputDevices,
     currentSnapshot.selectedOutputDeviceId,
     activeUiText('默认扬声器'),
   )
@@ -1193,7 +1005,7 @@ async function openMicForActiveCall(gen: number, deviceId: string, muted: boolea
     targetSampleRate: activeInputSampleRate,
     requireSelectedDevice: true,
     needsPcm: () => !activeVideo?.sendsAudioViaRtc && !currentSnapshot.closingByAssistant,
-    silenceWhileMuted: currentSnapshot.provider === 'meta_muse',
+    silenceWhileMuted: resolveLiveTransportCapabilities({ provider: currentSnapshot.provider }).continuousPcmWhileMuted,
     deviceId,
     inputDeviceLabel,
     outputDeviceLabel,
@@ -1215,50 +1027,22 @@ async function openMicForActiveCall(gen: number, deviceId: string, muted: boolea
         verifySignal = false
         reportAudioDevice('input_signal')
       }
-      if (currentSnapshot.micIssue === 'weak' && rms >= 0.035) updateSnapshot({ micIssue: null })
+      if (currentSnapshot.micIssue === 'weak' && rms >= LIVE_SPEECH_ONSET_RMS) updateSnapshot({ micIssue: null })
       activeVideo?.noteMicLevel(rms)
-      const useLocalSpans = currentSnapshot.provider === 'doubao_voice' || currentSnapshot.provider !== 'openai' && !isRealtimeChannel(currentSnapshot.provider) || activeVideo?.usesRtc
-      if (!useLocalSpans && activePlayer?.isRecording() && activeRecordingScope === 'both') {
-        const bin = Math.floor(activePlayer.getRecordingElapsedMs() / 240)
-        timedMicPeaks[bin] = Math.max(timedMicPeaks[bin] ?? 0, Math.min(100, Math.round(rms * 100)))
-      } else if (useLocalSpans && rms >= 0.035 && activePlayer?.isRecording()) {
-        const elapsedMs = activePlayer.getRecordingElapsedMs()
-        const peakVal = Math.min(100, Math.max(0, Math.round(rms * 100)))
-        if (openUserSpeechSpan) {
-          openUserSpeechSpan.endMs = Math.max(openUserSpeechSpan.endMs, elapsedMs + 160)
-          if (!openUserSpeechSpan.peaks) {
-            openUserSpeechSpan.peaks = []
-          }
-          if (elapsedMs - lastUserPeakSampleMs >= 240 && openUserSpeechSpan.peaks.length < 1_200) {
-            openUserSpeechSpan.peaks.push(peakVal)
-            lastUserPeakSampleMs = elapsedMs
-          } else if (openUserSpeechSpan.peaks.length > 0) {
-            const tail = openUserSpeechSpan.peaks.length - 1
-            if (peakVal > openUserSpeechSpan.peaks[tail]!) {
-              openUserSpeechSpan.peaks[tail] = peakVal
-            }
-          }
-        } else {
-          openUserSpeechSpan = {
-            startMs: Math.max(0, elapsedMs - 220),
-            endMs: elapsedMs + 160,
-            peaks: [peakVal],
-          }
-          lastUserPeakSampleMs = elapsedMs
-        }
-      } else if (openUserSpeechSpan && activePlayer?.isRecording()) {
-        const elapsedMs = activePlayer.getRecordingElapsedMs()
-        if (
-          elapsedMs <= openUserSpeechSpan.endMs + 420
-          && elapsedMs - lastUserPeakSampleMs >= 240
-          && (openUserSpeechSpan.peaks?.length ?? 0) < 1_200
-        ) {
-          openUserSpeechSpan.peaks?.push(Math.min(100, Math.max(4, Math.round(rms * 100))))
-          lastUserPeakSampleMs = elapsedMs
-        }
+      if (activePlayer?.isRecording()) {
+        const useLocalSpans = resolveLiveTransportCapabilities({
+          provider: currentSnapshot.provider,
+          usesRtc: activeVideo?.usesRtc,
+        }).usesLocalRecordingSpans
+        recordingTracker.recordMicLevel(
+          rms,
+          activePlayer.getRecordingElapsedMs(),
+          useLocalSpans,
+          activeRecordingScope,
+        )
       }
       const rounded = Number(rms.toFixed(3))
-      if (Math.abs(rounded - currentSnapshot.micLevel) >= 0.015 || (rounded === 0 && currentSnapshot.micLevel !== 0)) {
+      if (Math.abs(rounded - currentSnapshot.micLevel) >= LIVE_METER_DEADBAND || (rounded === 0 && currentSnapshot.micLevel !== 0)) {
         updateSnapshot({ micLevel: rounded })
       }
     },
@@ -1305,7 +1089,7 @@ async function openMicForActiveCall(gen: number, deviceId: string, muted: boolea
   }
   if (replacingRtc || muted !== currentSnapshot.muted) mic.setMuted(currentSnapshot.muted)
   removeMicListeners?.()
-  sealOpenUserSpeechSpan()
+  recordingTracker.sealOpenUserSpeechSpan()
   installed = activeMic = mic
   inputMissing = false
   updateSnapshot({ micIssue: null, micLevel: 0 })
@@ -1391,6 +1175,7 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
   }
 
   const gen = ++activeGeneration
+  updateSnapshot(EMPTY_SHARE)
   claimExclusiveVoicePlayback()
   await teardownActiveSessionResources(true)
   await hydrateVoicePersonalPreferencesFromHost()
@@ -1403,7 +1188,7 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
   const preservedOutputDevice = currentSnapshot.selectedOutputDeviceId || 'default'
 
   const attempt = input.secretary ? input.secretary.invitationId ?? crypto.randomUUID() : undefined
-  const screenReplies = input.callChoice?.screenReplies === true
+  const screenReplies = (input.callChoice ? input.callChoice.screenReplies : input.screenReplies) === true
   updateSnapshot({
     ...INITIAL_SNAPSHOT,
     screenReplies,
@@ -1427,10 +1212,59 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
   ensureBackgroundTurnPersistSync()
 
   const bufferedEarlyEvents: LiveVoiceEventDto[] = []
+  let speakerWasMuted = false
+  let remoteStream: MediaStream | null = null
+  const preparePlayback = (callId: string) => {
+    player.preparePlayback(callId, () => {
+      if (gen !== activeGeneration || !activeCallId || activeVideo?.usesRtc || currentSnapshot.screenReplies) return
+      if (currentSnapshot.status !== 'speaking') updateSnapshot({ status: 'speaking' })
+    })
+  }
+  let createVideo: (() => LiveVideoSession) | undefined
+  const deliver = (event: LiveVoiceEventDto) => {
+    if (event.type === 'reply_mode' || event.type === 'local_tools_unavailable') {
+      if (gen !== activeGeneration || event.callId !== activeCallId || currentSnapshot.closingByAssistant) return
+      if (event.type === 'local_tools_unavailable') {
+        updateSnapshot({ localToolsUnavailable: true, localConversationOnly: event.conversationOnly === true })
+        return
+      }
+      if (event.screenReplies === currentSnapshot.screenReplies) return
+      if (event.screenReplies) {
+        speakerWasMuted = currentSnapshot.speakerMuted
+        player.setMuted(true)
+        player.flushPcm()
+        player.attachRemoteStream(null)
+      } else {
+        if (remoteStream) player.attachRemoteStream(remoteStream)
+        else if (!activeVideo?.usesRtc) preparePlayback(event.callId)
+        player.setMuted(speakerWasMuted || outputMissing)
+      }
+      updateSnapshot({ screenReplies: event.screenReplies, speakerMuted: event.screenReplies || speakerWasMuted, outputLevel: 0 })
+      return
+    }
+    if (event.type !== 'video_available') return handleIncomingLiveEvent(gen, event)
+    if (
+      gen !== activeGeneration
+      || event.callId !== activeCallId
+      || !resolveLiveTransportCapabilities({ provider: currentSnapshot.provider }).supportsDynamicVideoAvailability
+      || currentSnapshot.closingByAssistant
+      || !createVideo
+    ) return
+    if (event.available !== currentSnapshot.videoAvailable) void hydrateVoicePersonalPreferencesFromHost(true)
+    if (event.available) {
+      activeVideo ??= createVideo()
+      updateSnapshot({ videoAvailable: true })
+    } else {
+      activeVideo?.close()
+      activeVideo = undefined
+      updateSnapshot({ ...EMPTY_SHARE, videoAvailable: false })
+    }
+  }
   const offCommand = typeof window !== 'undefined' && window.workbench?.onLiveIslandCommand?.(action => {
     if (!('callId' in action) || action.callId !== activeCallId) return
     if (action.type === 'toggle-mic') toggleLiveVoiceMicMute()
     if (action.type === 'toggle-speaker') toggleLiveVoiceSpeakerMute()
+    if (action.type === 'toggle-screen-replies') toggleLiveScreenReplies()
     if (action.type === 'hangup') void hangupGlobalLiveVoiceCall()
     if (action.type === 'stop-video') {
       updateSnapshot({ voiceVideoRequest: null, videoPickerRequestNonce: 0 })
@@ -1495,7 +1329,7 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
           bufferedEarlyEvents.push(event)
           return
         }
-        handleIncomingLiveEvent(gen, event)
+        deliver(event)
       })
     : null
 
@@ -1533,8 +1367,16 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
       ?? (input.secretary && boundSessionId ? sessionSpeedHint(boundSessionId) : undefined)
     const dialing = attempt ?? crypto.randomUUID()
     pendingCallAttempt = dialing
+    // Read device labels while the provider connects. Never open the mic until admission succeeds.
+    const devices = typeof navigator === 'undefined' ? undefined : navigator.mediaDevices
+    let deviceListChanged = false
+    const invalidate = () => { deviceListChanged = true }
+    devices?.addEventListener?.('devicechange', invalidate)
+    deviceChangeCleanup = () => devices?.removeEventListener?.('devicechange', invalidate)
+    const initialDevices = listAudioMediaDevices(activeUiText)
     const started = await window.workbench.startLiveVoiceCall({
-      ...(input.callChoice ? { callChoice: input.callChoice } : {}),
+      ...(input.callChoice ? { callChoice: input.callChoice } : screenReplies && { screenReplies }),
+      ...(input.initialVideoSource ? { initialVideoSource: input.initialVideoSource } : {}),
       ...(input.forceReplace ? { forceReplace: true } : {}),
       ...(attempt ? { secretaryAttemptId: attempt } : { callAttemptId: dialing }),
       sessionId: boundSessionId,
@@ -1580,8 +1422,13 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
       })
       return
     }
+    // Local discovery and the handshake can change the next call's available modes, even on rejection.
+    if (started.reasonCode === 'live_voice_route_changed' || isLocalLiveChannelId(started.channelId ?? started.provider)) {
+      void hydrateVoicePersonalPreferencesFromHost(true)
+    }
     if (!started.ok || !started.callId) {
-      if (started.reasonCode === 'live_voice_route_changed') void hydrateVoicePersonalPreferencesFromHost(true)
+      deviceChangeCleanup?.()
+      deviceChangeCleanup = null
       if (createdProvisional && !activeCallHadMeaningfulActivity) {
         activeCallCreatedProvisional = false
         activeCallProvisionalSessionId = null
@@ -1608,20 +1455,22 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
     )
     activeInputSampleRate = started.inputSampleRate ?? 16_000
 
+    const transportCaps = resolveLiveTransportCapabilities({
+      provider: started.provider,
+      model: started.model,
+      duplexRtc: started.duplexRtc,
+    })
     if (activeRecordingMode !== 'transcript_only') {
       player.startCallRecording(activeRecordingScope)
     }
-    if (!screenReplies && !started.model?.startsWith('gpt-live-')) {
-      player.preparePlayback(started.callId, () => {
-        if (gen !== activeGeneration || !activeCallId || activeVideo?.usesRtc) return
-        if (currentSnapshot.status !== 'speaking') updateSnapshot({ status: 'speaking' })
-      })
+    if (!screenReplies && !transportCaps.directRtc) {
+      preparePlayback(started.callId)
     }
 
-    const videoAvailable = started.provider !== 'meta_muse'
-      && (!isRealtimeChannel(started.provider) || !!realtimeModel(started.provider, started.model ?? '')?.video)
+    const videoAvailable = started.videoAvailable ?? transportCaps.defaultVideoAvailable
     updateSnapshot({
       videoAvailable,
+      textOnly: started.textOnly === true,
       callId: started.callId,
       channelBadge: formatChannelBadge(started.channelId, started.model, started.voice),
       provider: started.provider,
@@ -1630,20 +1479,26 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
       elapsedSeconds: 0,
     })
 
-    for (const early of bufferedEarlyEvents.splice(0)) {
-      handleIncomingLiveEvent(gen, early)
-    }
-
-    if (gen !== activeGeneration) return
-    startOutputLevelAndClockTicker(gen)
-    if (started.provider && videoAvailable && started.model && typeof window.workbench.liveVoiceMedia === 'function') {
-      activeVideo = new LiveVideoSession({
+    const { callId, provider, model } = started
+    if (provider && model && typeof window.workbench.liveVoiceMedia === 'function') {
+      createVideo = () => new LiveVideoSession({
         recording: started.recordVideo && boundSessionId && activeRecordingMode !== 'transcript_only'
-          ? { sessionId: boundSessionId, callId: started.callId, startedAt: currentSnapshot.startedAt ?? Date.now(), mode: activeRecordingMode }
+          ? { sessionId: boundSessionId, callId, startedAt: currentSnapshot.startedAt ?? Date.now(), mode: activeRecordingMode }
           : undefined,
-        callId: started.callId, provider: started.provider, model: started.model, duplexRtc: started.duplexRtc,
+        callId, provider, model, duplexRtc: started.duplexRtc,
+        videoLimits: started.videoLimits,
+        localVideoCandidateFps: started.localVideoCandidateFps,
+        localVideoChanges: started.localVideoChanges,
         mixShare: stream => { if (gen === activeGeneration) activeMic?.mixShare?.(stream) },
-        changed: change => { if (gen === activeGeneration) updateSnapshot({ ...change, shareAudioWindowId: undefined }) },
+        changed: change => {
+          if (gen === activeGeneration) updateSnapshot({
+            ...change, shareAudioWindowId: undefined, videoFrameState: change.videoStream ? 'capturing' : 'stopped',
+          })
+        },
+        frameState: (stream, state) => {
+          if (gen !== activeGeneration || currentSnapshot.videoStream !== stream || !hasLiveVideoTrack(stream)) return
+          if (currentSnapshot.videoFrameState !== 'sending') updateSnapshot({ videoFrameState: state })
+        },
         badge: model => {
           if (gen !== activeGeneration || !model.trim()) return
           const channelBadge = formatChannelBadge(started.channelId, model, started.voice)
@@ -1652,7 +1507,11 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
           flushTranscript()
           updateSnapshot({ channelBadge, pendingModelSwitch: model })
         },
-        playback: stream => { if (!screenReplies) player.attachRemoteStream(stream) },
+        playback: stream => {
+          if (gen !== activeGeneration) return
+          remoteStream = stream
+          if (!currentSnapshot.screenReplies) player.attachRemoteStream(stream)
+        },
         inputIssue: issue => {
           if (gen !== activeGeneration || currentSnapshot.closingByAssistant || currentSnapshot.muted || inputMissing) return
           const previous = currentSnapshot.micIssue
@@ -1667,14 +1526,34 @@ export async function startGlobalLiveVoiceCall(input: StartGlobalLiveVoiceInput)
         failed: () => { if (gen === activeGeneration) void hangupGlobalLiveVoiceCall() },
       })
     }
-    await openMicForActiveCall(gen, preservedInputDevice, false)
+    for (const early of bufferedEarlyEvents.splice(0)) deliver(early)
     if (gen !== activeGeneration) return
-    // A video-capable model alone has no image. Offer the source picker before
-    // the first screen task, without selecting or granting any source.
-    const offerSource = input.callChoice?.mode === 'video' && screenReplies && !currentSnapshot.videoStream && !currentSnapshot.videoPickerRequestNonce
-    if ((input.requestedVideo || offerSource) && activeVideo && activeCallId === started.callId && !currentSnapshot.closingByAssistant) {
-      updateSnapshot({ collapsed: false, videoPickerRequestNonce: (currentSnapshot.videoPickerRequestNonce ?? 0) + 1,
-        voiceVideoRequest: input.requestedVideo ? { type: 'request-video', callId: started.callId, request: input.requestedVideo } : null })
+    startOutputLevelAndClockTicker(gen)
+    if ((currentSnapshot.videoAvailable || transportCaps.directRtc) && createVideo) activeVideo ??= createVideo()
+    const deviceList = await initialDevices
+    if (gen !== activeGeneration) return
+    deviceChangeCleanup?.()
+    deviceChangeCleanup = null
+    await openMicForActiveCall(gen, preservedInputDevice, false, false,
+      deviceListChanged || deviceList.unavailable ? undefined : deviceList)
+    if (gen !== activeGeneration) return
+    if (input.initialVideoSource && activeVideo && activeCallId === started.callId && currentSnapshot.videoAvailable !== false && !currentSnapshot.closingByAssistant) {
+      try {
+        await selectLiveVideoSource(input.initialVideoSource, started.initialVideoToken)
+      } catch {
+        if (gen === activeGeneration && activeCallId === started.callId && !currentSnapshot.closingByAssistant) {
+          updateSnapshot({ collapsed: false, videoPickerRequestNonce: (currentSnapshot.videoPickerRequestNonce ?? 0) + 1, voiceVideoRequest: null })
+        }
+      }
+    } else {
+      // A video-capable model alone has no image. Offer the source picker before
+      // the first screen task, without selecting or granting any source.
+      const offerSource = input.callChoice?.mode === 'video'
+        && !hasLiveVideoTrack(currentSnapshot.videoStream) && !currentSnapshot.videoPickerRequestNonce
+      if ((input.requestedVideo || offerSource) && currentSnapshot.videoAvailable && activeVideo && activeCallId === started.callId && !currentSnapshot.closingByAssistant) {
+        updateSnapshot({ collapsed: false, videoPickerRequestNonce: (currentSnapshot.videoPickerRequestNonce ?? 0) + 1,
+          voiceVideoRequest: input.requestedVideo ? { type: 'request-video', callId: started.callId, request: input.requestedVideo } : null })
+      }
     }
 
     await refreshLiveVoiceAudioDevices()
@@ -1765,6 +1644,13 @@ export function toggleLiveVoiceMicMute(): void {
     ...(next && (currentSnapshot.micIssue === 'weak' || currentSnapshot.micIssue === 'stalled') && { micIssue: null }),
     ...(next ? { micLevel: 0 } : {}),
   })
+}
+
+export function toggleLiveScreenReplies(): void {
+  if (!activeCallId || !currentSnapshot.active || currentSnapshot.closingByAssistant || currentSnapshot.textOnly) return
+  void window.workbench?.liveVoiceMedia?.({
+    type: 'reply-mode', callId: activeCallId, screenReplies: !currentSnapshot.screenReplies,
+  })?.catch(() => console.warn('[LiveVoice] Unable to change reply mode'))
 }
 
 export function toggleLiveVoiceSpeakerMute(): void {
@@ -1875,6 +1761,9 @@ function subscribe(listener: () => void): () => void {
 }
 
 let hostVisible = false
+let delayCall: string | undefined
+let startingSession: string | undefined
+let callDelay: LiveIslandSnapshot['delayHint']
 let inPageWatch: LiveIslandWatch | null = null
 let desktopLabel = ''
 let desktopSession: string | null = null
@@ -1889,6 +1778,10 @@ function subscribeHost(listener: () => void) {
       if (disposed) return
       received = true
       const watch = state.hostVisible ? null : state.watch
+      const delay = !state.hostVisible && state.call ? state.delayHint : undefined
+      const owner = delay ? state.call?.callId : undefined
+      const starting = state.delayHint === 'local-starting' && state.call?.status === 'connecting'
+        ? state.call.owner.sessionId : undefined
       const desktop = state.desktopControl
       const label = state.phase === 'paused' ? '已暂停'
         : state.phase === 'compacting' ? '正在压缩上下文'
@@ -1896,7 +1789,11 @@ function subscribeHost(listener: () => void) {
         : desktop?.scrolling ? desktop.activeStepTitle || '正在滚动' : desktop?.waitingForScene ? '等待画面' : ''
       const session = state.phase === 'compacting' ? state.call?.owner.sessionId ?? null : desktop?.rootSessionId ?? null
       if (hostVisible === state.hostVisible && inPageWatch?.watchId === watch?.watchId
-        && desktopLabel === label && desktopSession === session) return
+        && desktopLabel === label && desktopSession === session && callDelay === delay && delayCall === owner
+        && startingSession === starting) return
+      callDelay = delay
+      delayCall = owner
+      startingSession = starting
       desktopLabel = label
       desktopSession = session
       hostVisible = state.hostVisible === true
@@ -1905,7 +1802,12 @@ function subscribeHost(listener: () => void) {
     }
     const off = window.workbench?.onLiveIslandStateChanged?.(update)
     void window.workbench?.getLiveIslandState?.().then(state => { if (!received) update(state) }).catch(() => {})
-    unsubscribeIsland = () => { disposed = true; off?.(); hostVisible = false; inPageWatch = null; desktopLabel = ''; desktopSession = null }
+    unsubscribeIsland = () => {
+      disposed = true; off?.(); hostVisible = false; inPageWatch = null; desktopLabel = ''; desktopSession = null
+      delayCall = undefined
+      callDelay = undefined
+      startingSession = undefined
+    }
   }
   return () => {
     hostListeners.delete(listener)
@@ -1917,6 +1819,14 @@ export function hasHostLiveDynamicIsland() { return hostVisible }
 
 export function useHostLiveDynamicIsland() {
   return useSyncExternalStore(subscribeHost, hasHostLiveDynamicIsland, () => false)
+}
+
+export function useLiveCallDelay({ callId, status, sessionId }: LiveVoiceRuntimeSnapshot) {
+  return useSyncExternalStore(subscribeHost, () => {
+    // During startup the renderer has the bound session, but no call ID until the handshake resolves.
+    if (status === 'connecting' && !callId && startingSession === (sessionId ?? '')) return 'local-starting' as const
+    return callId === delayCall && callDelay !== 'local-starting' ? callDelay : undefined
+  }, () => undefined)
 }
 
 export function useInPageLiveWatch() {

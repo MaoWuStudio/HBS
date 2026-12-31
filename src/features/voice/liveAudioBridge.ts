@@ -82,6 +82,38 @@ export function encodeFloat32ToBase64Pcm16(samples: Float32Array): string {
   return bytes.toBase64()
 }
 
+export class PcmBufferQueue {
+  private next = 0
+  private readonly active = new Set<AudioBufferSourceNode>()
+
+  enqueue(context: AudioContext, target: AudioNode, samples: Float32Array, sampleRate: number): void {
+    if (samples.length === 0) return
+    const buffer = context.createBuffer(1, samples.length, sampleRate)
+    buffer.getChannelData(0).set(samples)
+    const source = context.createBufferSource()
+    source.buffer = buffer
+    source.connect(target)
+    // Re-anchor an accumulated scheduling lead after device sleep or clock drift.
+    if (this.next - context.currentTime > Math.max(0.35, 3 * buffer.duration)) {
+      this.clear()
+    }
+    this.active.add(source)
+    source.onended = () => { this.active.delete(source) }
+    this.next = Math.max(context.currentTime, this.next)
+    source.start(this.next)
+    this.next += buffer.duration
+  }
+
+  clear(): void {
+    for (const node of this.active) {
+      node.onended = null
+      try { node.stop?.() } catch { /* Ignore already-stopped nodes. */ }
+    }
+    this.active.clear()
+    this.next = 0
+  }
+}
+
 
 export class GaplessPcmPlayer {
   private ctx: AudioContext | null = null
@@ -113,7 +145,6 @@ export class GaplessPcmPlayer {
     if (this.disposed || typeof window === 'undefined') return null
     if (!this.ctx) {
       const AudioCtx = window.AudioContext
-        ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
       if (!AudioCtx) return null
       this.ctx = new AudioCtx()
       if (typeof this.ctx.createGain === 'function') {
@@ -167,7 +198,7 @@ export class GaplessPcmPlayer {
       this.recordingScope = scope
       this.recordingMimeType = recorder.mimeType || preferredMime || 'audio/webm'
       this.recordingStartCtxTime = ctx.currentTime
-      this.recordingStartPerfMs = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      this.recordingStartPerfMs = performance.now()
       recorder.ondataavailable = (ev: BlobEvent) => {
         if (ev.data && ev.data.size > 0) {
           this.recordedChunks.push(ev.data)
@@ -330,8 +361,7 @@ export class GaplessPcmPlayer {
       const ctxDeltaMs = Math.round((this.ctx.currentTime - this.recordingStartCtxTime) * 1000)
       if (ctxDeltaMs > 0) return ctxDeltaMs
     }
-    const nowPerf = typeof performance !== 'undefined' ? performance.now() : Date.now()
-    return Math.max(0, Math.round(nowPerf - this.recordingStartPerfMs))
+    return Math.max(0, Math.round(performance.now() - this.recordingStartPerfMs))
   }
 
   recordedAssistantSpan(playbackId: number) {
@@ -826,7 +856,6 @@ export async function startLivePcmMicStream(input: {
     })
   }
   const AudioCtx = window.AudioContext
-    ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
   if (!AudioCtx) {
     for (const track of stream.getTracks()) track.stop()
     throw new Error('当前环境不支持 Web Audio 实时音频流。')

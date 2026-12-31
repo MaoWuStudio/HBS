@@ -9,7 +9,8 @@ import {
 } from '@shared/providers/modelCapabilities'
 import { resolveExecutionRoute } from '@shared/providers/executionRoute'
 import { GOOGLE_VERTEX_PROVIDER_ID, tryReadGoogleVertexEndpoint } from '@shared/providers/googleVertex'
-import { isOfficialAnthropicMessagesBaseUrl, resolveProviderRouteBaseUrl } from '@shared/providers/providerDefaults'
+import { officialDualProtocolEndpoints } from '@shared/providers/openaiProtocol'
+import { isOfficialAnthropicMessagesBaseUrl, resolveOfficialOpenAICodexEndpoint, resolveProviderRouteBaseUrl } from '@shared/providers/providerDefaults'
 import type { ModelReasoningCapability } from '@shared/runtime/reasoningRuntime'
 import type { ModelEntry } from '../catalog/model-fetcher'
 import type { ModelContextWindowOptions } from '@shared/providers/contextWindowOverrides'
@@ -30,11 +31,13 @@ export type MainContextCapabilityRecord =
       contextWindowOptions?: Readonly<ModelContextWindowOptions>
       source: CanonicalContextWindowSource
       identity: Readonly<ContextWindowCapabilityIdentity>
+      officialCatalogFingerprint?: string
       advertisedContextWindow?: number
       catalogIdentity?: string
       compactionCompatibilityId?: string
       reasoningCapability?: Readonly<ModelReasoningCapability>
       arkWebSearch?: boolean
+      codexReasoningEffortUpdates?: boolean
       anthropicTools?: ModelEntry['anthropicTools']
       inputModalities?: readonly string[]
       maxOutputTokens?: number
@@ -47,9 +50,11 @@ export type MainContextCapabilityRecord =
       contextWindowOptions?: Readonly<ModelContextWindowOptions>
       source: 'unknown'
       identity: Readonly<ContextWindowCapabilityIdentity>
+      officialCatalogFingerprint?: string
       compactionCompatibilityId?: string
       reasoningCapability?: Readonly<ModelReasoningCapability>
       arkWebSearch?: boolean
+      codexReasoningEffortUpdates?: boolean
       anthropicTools?: ModelEntry['anthropicTools']
       inputModalities?: readonly string[]
       maxOutputTokens?: number
@@ -152,6 +157,21 @@ function cloneInputModalities(modalities: readonly string[] | undefined) {
   return modalities === undefined ? undefined : Object.freeze([...modalities])
 }
 
+// A projected identity can have a shared first-party catalog without changing
+// the exact URL used for context windows. Keep this association out of IPC and storage.
+const officialCatalogFingerprints = new WeakMap<ContextWindowCapabilityIdentity, string>()
+
+function officialCatalogFingerprint(provider: string, endpoint?: string) {
+  const base = provider === 'openai-codex' ? resolveOfficialOpenAICodexEndpoint(endpoint)
+    : provider === 'moonshotai' ? officialDualProtocolEndpoints(provider, endpoint)?.openai : undefined
+  return base ? fingerprintProviderEndpoint(base) : undefined
+}
+
+export function bindOfficialCatalogEndpoint(identity: ContextWindowCapabilityIdentity, endpoint?: string) {
+  const fingerprint = officialCatalogFingerprint(identity.provider, endpoint)
+  if (fingerprint) officialCatalogFingerprints.set(identity, fingerprint)
+}
+
 function createRecord(
   routeKey: string,
   route: { kind: 'api' | 'cli'; routeId: string },
@@ -162,11 +182,14 @@ function createRecord(
   if (!identityMatchesRoute(model.contextWindowIdentity, route)) return undefined
 
   const identity = Object.freeze({ ...model.contextWindowIdentity })
+  const catalog = officialCatalogFingerprints.get(model.contextWindowIdentity)
   const catalogIdentity = boundedCatalogIdentity(model.contextWindowCatalogIdentity)
   const compactionCompatibilityId = boundedCatalogIdentity(model.compactionCompatibilityId)
   const reasoningCapability = cloneReasoningCapability(model.reasoningCapability)
   const arkWebSearch = model.availability !== 'removed' && typeof model.arkWebSearch === 'boolean'
     ? { arkWebSearch: model.arkWebSearch } : {}
+  const codexUpdates = model.availability !== 'removed' && typeof model.codexReasoningEffortUpdates === 'boolean'
+    ? { codexReasoningEffortUpdates: model.codexReasoningEffortUpdates } : {}
   const anthropicTools = model.anthropicTools && model.availability !== 'removed'
     ? { anthropicTools: Object.freeze({ ...model.anthropicTools }) } : {}
   const inputModalities = cloneInputModalities(model.inputModalities)
@@ -209,7 +232,8 @@ function createRecord(
       ...(compactionCompatibilityId ? { compactionCompatibilityId } : {}),
       ...(reasoningCapability ? { reasoningCapability } : {}),
       ...(inputModalities === undefined ? {} : { inputModalities }),
-      ...anthropicTools, ...arkWebSearch,
+      ...(catalog && { officialCatalogFingerprint: catalog }),
+      ...anthropicTools, ...arkWebSearch, ...codexUpdates,
       ...maxOutputTokens,
     })
   }
@@ -225,7 +249,8 @@ function createRecord(
     ...(compactionCompatibilityId ? { compactionCompatibilityId } : {}),
     ...(reasoningCapability ? { reasoningCapability } : {}),
     ...(inputModalities === undefined ? {} : { inputModalities }),
-    ...anthropicTools, ...arkWebSearch,
+    ...(catalog && { officialCatalogFingerprint: catalog }),
+    ...anthropicTools, ...arkWebSearch, ...codexUpdates,
     ...maxOutputTokens,
   })
 }
@@ -373,7 +398,7 @@ function readDirectModelCapability(input: Readonly<{
   provider?: string | null
   model?: string | null
   endpoint?: string | null
-}>): MainContextCapabilityRecord | undefined {
+}>, matchCatalog = false): MainContextCapabilityRecord | undefined {
   const provider = input.provider?.trim().toLowerCase()
   const model = input.model?.trim()
   if (!provider || !model) return undefined
@@ -381,12 +406,14 @@ function readDirectModelCapability(input: Readonly<{
   const record = currentSnapshot.records.get(registryRecordKey(`api:${provider}`, model))
   const vertexCompatible = provider === GOOGLE_VERTEX_PROVIDER_ID
     && Boolean(tryReadGoogleVertexEndpoint(canonicalEndpoint))
+  const sameCatalog = matchCatalog && record?.officialCatalogFingerprint
+    && record.officialCatalogFingerprint === officialCatalogFingerprint(provider, canonicalEndpoint)
   if (
     !record
     || record.identity.provider !== provider
     || record.identity.backendType !== 'native_agent'
     || record.identity.productRoute !== provider
-    || (record.identity.endpointFingerprint !== fingerprintProviderEndpoint(canonicalEndpoint) && !vertexCompatible)
+    || (record.identity.endpointFingerprint !== fingerprintProviderEndpoint(canonicalEndpoint) && !vertexCompatible && !sameCatalog)
   ) return undefined
   return record
 }
@@ -400,6 +427,10 @@ export function resolveMainArkWebSearch(model?: string | null, endpoint?: string
   return readDirectModelCapability({ provider: 'volcengine', model, endpoint })?.arkWebSearch
 }
 
+export function resolveMainCodexReasoningEffortUpdates(model: string, endpoint?: string): boolean | undefined {
+  return readDirectModelCapability({ provider: 'openai-codex', model, endpoint }, true)?.codexReasoningEffortUpdates
+}
+
 export function resolveMainClaudeCapabilities(model?: string | null, endpoint?: string | null) {
   if (!isOfficialAnthropicMessagesBaseUrl(endpoint)) return undefined
   return readDirectModelCapability({ provider: 'anthropic', model, endpoint })
@@ -409,8 +440,10 @@ export function resolveMainModelVersion(input: Parameters<typeof readDirectModel
   return readDirectModelCapability(input)?.identity.modelVersion
 }
 
-export function resolveMainModelMaxOutputTokens(input: Parameters<typeof readDirectModelCapability>[0]): number | undefined {
-  return readDirectModelCapability(input)?.maxOutputTokens
+export function resolveMainModelMaxOutputTokens(input: Parameters<typeof readDirectModelCapability>[0] & {
+  matchOfficialCatalog?: boolean
+}): number | undefined {
+  return readDirectModelCapability(input, input.matchOfficialCatalog)?.maxOutputTokens
 }
 
 export function clearMainContextCapabilitySnapshotForTest() {

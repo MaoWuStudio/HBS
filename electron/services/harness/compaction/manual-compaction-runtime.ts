@@ -76,6 +76,7 @@ import { meterModel } from '../../persistence/agent-usage-observer'
 import { chatUsageContext } from '../sessions/chat-usage-context'
 import { observeAgentHookModel } from '../hooks/agent-hook-turn'
 import { runAgentLifecycleHooks } from '../hooks/agent-hook-runtime'
+import { yieldToWorkbench } from '../../session-operations/yield-to-workbench'
 
 type ManualCompactionProviderManagerPort = Pick<
   ProviderManager,
@@ -449,6 +450,7 @@ export function createHbsHarnessCoreManualCompaction(
           ...(currentRequestPrefix.projectMemory ? { projectMemory: currentRequestPrefix.projectMemory } : {}),
           ...(handoff && { handoff }),
         })
+        if (process.type === 'browser') await yieldToWorkbench()
         const compacted = await runtime.compactSession({
           ...(handoff && { signal: handoff.signal }),
           ...(input.focusInstruction ? { focusInstruction: input.focusInstruction } : {}),

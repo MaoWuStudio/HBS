@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isOfficialMetaEndpoint } from './capabilities/meta'
 import { parseRuntimeUrl } from '../runtime/runtimeUrl'
+import { subscriptionPreset, subscriptionRoute } from './subscriptionPresets'
+import { isXaiChannel } from './providerOAuth'
 import { normalizeCanonicalModelSlug, supportsNativeApplyPatchModel } from './modelIdentity'
 import {
   DEEPSEEK_DEFAULT_BASE_URL,
@@ -49,19 +51,21 @@ export function isOpenAIProtocolPreference(value: unknown): value is OpenAIProto
 
 /** These channels own a native wire format or a separate credential exchange. */
 export function supportsOpenAIProtocolSelection(provider: string): boolean {
-  return !['anthropic', 'minimax', 'openai-codex', 'xai', 'google', 'google-vertex', 'doubao_voice'].includes(provider.trim().toLowerCase())
+  const id = provider.trim().toLowerCase()
+  return !isXaiChannel(id) && !['anthropic', 'minimax', 'openai-codex', 'google', 'google-vertex', 'doubao_voice'].includes(id)
 }
 
 function isCustomProtocolGateway(provider: string): boolean {
   const id = provider.trim().toLowerCase()
   return supportsOpenAIProtocolSelection(id)
+    && !subscriptionPreset(id)
     && !OFFICIAL_API_PROVIDER_PRESETS.some(preset => preset.id === id)
 }
 
 /** Native Messages is selectable on the dual-protocol presets and user-defined gateways. */
 export function supportsAnthropicMessagesSelection(provider: string): boolean {
   const id = provider.trim().toLowerCase()
-  return id === 'deepseek' || id === 'moonshotai' || isCustomProtocolGateway(id)
+  return id === 'deepseek' || id === 'moonshotai' || id === 'minimax_m_plan' || isCustomProtocolGateway(id)
 }
 
 /** Native Google Gemini generateContent is selectable on user-defined gateways. */
@@ -76,6 +80,8 @@ export function supportsByModelProtocolSelection(provider: string): boolean {
 
 export function allowedExplicitModelProtocols(provider: string): readonly ExplicitModelProtocol[] {
   if (!supportsOpenAIProtocolSelection(provider)) return []
+  const plan = subscriptionPreset(provider.trim().toLowerCase())
+  if (plan) return plan.id === 'kimi_code' ? ['responses', 'chat_completions'] : [plan.protocol]
   const protocols: ExplicitModelProtocol[] = ['chat_completions', 'responses']
   if (supportsAnthropicMessagesSelection(provider)) protocols.push('anthropic_messages')
   if (supportsGoogleGenerateContentSelection(provider)) protocols.push('google_generate_content')
@@ -217,6 +223,8 @@ export function resolveEffectiveChannelProtocolPreference(input: Readonly<{
   if (input.openaiProtocol && input.openaiProtocol !== 'auto' && isAllowedExplicitModelProtocol(provider, input.openaiProtocol)) {
     return input.openaiProtocol
   }
+  const plan = subscriptionPreset(provider)
+  if (plan) return plan.protocol
   // The dedicated search model is a Chat Completions endpoint, unlike Responses web_search.
   if (provider === 'openai' && resolveOfficialOpenAIEndpoint(input.baseUrl)
     && /^gpt-5-search-api(?:-2025-10-14)?$/u.test(input.model?.trim() ?? '')) return 'chat_completions'
@@ -243,7 +251,7 @@ const OPENAI_ONLY_ADAPTER_PROVIDERS = new Set([
 
 export function allowedProtocolAdapterBaseProtocols(provider: string): readonly ProviderAdapterBaseProtocol[] {
   const normalized = provider.trim().toLowerCase()
-  if (normalized === 'openai-codex' || normalized === 'xai' || normalized === 'doubao_voice') return []
+  if (normalized === 'openai-codex' || isXaiChannel(normalized) || normalized === 'doubao_voice') return []
   if (normalized === 'anthropic') return ['anthropic-messages']
   if (OPENAI_ONLY_ADAPTER_PROVIDERS.has(normalized)) return ['openai-compatible']
   return ['openai-compatible', 'anthropic-messages']
@@ -335,6 +343,7 @@ export function selectedProtocolBaseUrl(provider: string, baseUrl: string | unde
  * Chat Completions unless explicitly switched to `responses`.
  */
 export function matchesOfficialAutoResponsesAllowlist(provider: string, baseUrl?: string): boolean {
+  if (provider === 'kimi_code') return !!subscriptionRoute(provider, baseUrl)
   switch (provider) {
     case 'meta_muse':
       return isOfficialMetaEndpoint(baseUrl)
@@ -391,6 +400,7 @@ export function resolveAutoChannelProtocolMode(
   baseUrl?: string,
 ): 'responses' | 'by_model' | 'chat_completions' {
   const normalized = provider.trim().toLowerCase()
+  if (normalized === 'kimi_code') return 'responses'
   // Keep Responses opt-in for the DeepSeek channel, including custom gateway URLs.
   if (normalized === 'deepseek' || !supportsOpenAIProtocolSelection(normalized)) return 'chat_completions'
   if (supportsByModelProtocolSelection(normalized) && isKnownOpenCodeZenEndpoint(baseUrl)) {

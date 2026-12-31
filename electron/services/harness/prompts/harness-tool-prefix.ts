@@ -36,6 +36,7 @@ import { getDb, getSessionMetadata, patchMainSessionMetadataFields } from '../..
 import { HBS_HARNESS_CORE_SESSION_STATE_TABLE, HBS_HARNESS_CORE_TURNS_TABLE } from '../../persistence/database/hbs-harness-storage-schema'
 import { getSessionHistoryLineageHead } from '../../persistence/database/session-history-lineage'
 import { resolveHostMcpToolDeclarationSource } from '../mcp/mcp-host-asset-registry'
+import { isLiveLeanDisclosurePinned } from '../tool-bindings/live-call-tool'
 import { isUsableHbsMcpInputSchema, snapshotHbsMcpTools, type MountedMcpServiceSummary } from '../tool-bindings/mcp-tools'
 import { projectHbsHarnessWorkspaceToolDefinitions } from '../tool-bindings/workspace-runtime-tools'
 import { resolveSessionRuntimeContextPolicy, resolveSessionToolSurfacePolicy } from '../agents/agent-runtime-context-policy'
@@ -100,9 +101,15 @@ interface ToolPrefix {
 }
 interface PreparedToolPrefix {
   readonly forkPrompt?: ForkPromptLayout
+  readonly forkPromptHash: string
+  readonly forkPromptJson: string
+  readonly tools: readonly HarnessToolDefinition[]
   readonly toolsHash: string
+  readonly toolsJson: string
   readonly configurationHash: string
   readonly mcpSources: readonly McpSource[]
+  readonly mcpSourcesHash: string
+  readonly mcpSourcesJson: string
 }
 
 const record = (value: unknown): Record<string, unknown> => (
@@ -148,6 +155,7 @@ export function snapshotHbsToolPrefixDisclosure(
   metadata: Record<string, unknown> | null | undefined, config: AppConfig, phase: OrchestratorPhase | undefined, directSkillsList: boolean,
   mcpServices: readonly MountedMcpServiceSummary[] = [],
   assembly?: SessionRuntimeAssemblyResult | null,
+  liveLeanDisclosure = false,
 ) {
   const selectedIds = (ids: unknown) => Array.isArray(ids) ? [...new Set(ids.filter((id): id is string => typeof id === 'string'))].sort() : []
   return { sessionOrchestrator: readSessionOrchestratorConfig(metadata),
@@ -157,6 +165,7 @@ export function snapshotHbsToolPrefixDisclosure(
       deferred: secretaryCatalogNames(resolveManagementTools(true, name => assembly.permittedTools.includes(name)).names,
         secretaryCatalogEnabled(assembly, true)),
     } }),
+    ...(liveLeanDisclosure && { liveLeanDisclosure: true as const }),
     serviceMcpServerIds: selectedIds(metadata?.serviceMcpServerIds), serviceMcpExcludedServerIds: selectedIds(metadata?.serviceMcpExcludedServerIds),
     mountedMcpServices: mcpServices.map(({ id, name }) => ({ id, name })).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
     toolSurfacePolicy: resolveSessionToolSurfacePolicy(config, metadata ?? {}),
@@ -408,10 +417,34 @@ async function prepareToolPrefix(input: ToolPrefixRecordInput, tools: readonly H
   const config = loadConfig()
   const assembly = input.disclosure ? undefined : await createRequestPrefixAssemblyReader(request.sessionId, metadata)()
   const disclosure = input.disclosure ?? snapshotHbsToolPrefixDisclosure(metadata, config, undefined, tools.some(tool => tool.name === 'skills_list'),
-    assembly?.mcpServerAssets, assembly)
-  return { toolsHash: hash(tools), mcpSources,
-    ...(input.forkSource ? { forkPrompt: forkPromptLayout(input.forkSource, request) } : {}),
-    configurationHash: await configurationHash(request.sessionId, metadata, config, tools.some(tool => resolveBuiltinToolLogicalName(tool.name) === 'spawn_agent'), disclosure) }
+    assembly?.mcpServerAssets, assembly, isLiveLeanDisclosurePinned(metadata))
+  const forkPrompt = input.forkSource ? forkPromptLayout(input.forkSource, request) : undefined
+  return {
+    tools,
+    toolsHash: hash(tools),
+    toolsJson: JSON.stringify(tools),
+    mcpSources,
+    mcpSourcesHash: hash(mcpSources),
+    mcpSourcesJson: JSON.stringify(mcpSources),
+    forkPromptHash: hash(forkPrompt ?? null),
+    forkPromptJson: JSON.stringify(forkPrompt ?? null),
+    ...(forkPrompt ? { forkPrompt } : {}),
+    configurationHash: await configurationHash(request.sessionId, metadata, config, tools.some(tool => resolveBuiltinToolLogicalName(tool.name) === 'spawn_agent'), disclosure),
+  }
+}
+
+function sameFrozenToolElements(
+  left: readonly HarnessToolDefinition[] | undefined,
+  right: readonly HarnessToolDefinition[],
+): boolean {
+  if (!left) return false
+  if (left === right && Object.isFrozen(right)) return true
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i++) {
+    const item = right[i]!
+    if (left[i] !== item || !Object.isFrozen(item) || !Object.isFrozen(item.inputSchema)) return false
+  }
+  return true
 }
 
 /** Main-only cache projection. Never used to resolve, authorize or execute a tool. */
@@ -420,23 +453,14 @@ export async function recordHbsHarnessCoreToolPrefix(input: Readonly<ToolPrefixR
   if (!request.requestId) return { status: 'skipped', reason: 'source_request_missing' }
   if (currentSourceRequestId(request.sessionId) !== request.requestId) return { status: 'skipped', reason: 'source_request_changed' }
   // Copy only declarations, even if a structural caller supplied executable properties.
-  const tools = toolDefinitions(request.tools.map(tool => ({ name: tool.name,
+  const tools = prepared?.tools ?? toolDefinitions(request.tools.map(tool => ({ name: tool.name,
     ...(tool.description === undefined ? {} : { description: tool.description }), inputSchema: tool.inputSchema,
     ...(tool.async === undefined ? {} : { async: tool.async }),
   })))
   const configuration = prepared ?? await prepareToolPrefix(input, tools)
   if (!prepared && currentSourceRequestId(request.sessionId) !== request.requestId) return { status: 'skipped', reason: 'source_request_changed' }
   const previous = getSessionMetadata(request.sessionId)?.[METADATA_KEY]
-  if (previous !== undefined) {
-    const stored = record(previous)
-    if (stored.schemaVersion !== 1 || stored.sessionId !== request.sessionId
-      || typeof stored.sourceRequestId !== 'string' || !stored.sourceRequestId
-      || typeof stored.sourceRolloutId !== 'string' || !stored.sourceRolloutId
-      || typeof stored.configurationHash !== 'string' || !Array.isArray(stored.mcpSources)
-      || typeof record(stored.routeIdentity).provider !== 'string') return { status: 'skipped', reason: 'stored_prefix_unrecognized' }
-    // Unknown or malformed values remain on disk for their owning version.
-    toolDefinitions(stored.tools)
-  }
+  const stored = record(previous)
   const snapshot: ToolPrefix = {
     schemaVersion: 1, disclosurePolicyVersion: DISCLOSURE_POLICY_VERSION, sessionId: request.sessionId, sourceRequestId: request.requestId,
     sourceRolloutId: getSessionHistoryLineageHead(getDb(), request.sessionId).rolloutId,
@@ -444,11 +468,35 @@ export async function recordHbsHarnessCoreToolPrefix(input: Readonly<ToolPrefixR
     mcpSources: configuration.mcpSources, tools,
     ...(configuration.forkPrompt ? { forkPrompt: configuration.forkPrompt } : {}),
   }
-  const stored = record(previous)
-  if (stored.disclosurePolicyVersion === DISCLOSURE_POLICY_VERSION && stored.configurationHash === snapshot.configurationHash && stored.sourceRolloutId === snapshot.sourceRolloutId
-      && hash(stored.forkPrompt ?? null) === hash(snapshot.forkPrompt ?? null)
+  let unchanged = false
+  if (previous !== undefined) {
+    if (stored.schemaVersion !== 1 || stored.sessionId !== request.sessionId
+      || typeof stored.sourceRequestId !== 'string' || !stored.sourceRequestId
+      || typeof stored.sourceRolloutId !== 'string' || !stored.sourceRolloutId
+      || typeof stored.configurationHash !== 'string' || !Array.isArray(stored.mcpSources)
+      || typeof record(stored.routeIdentity).provider !== 'string') return { status: 'skipped', reason: 'stored_prefix_unrecognized' }
+    const metadataHeaderMatches = stored.disclosurePolicyVersion === DISCLOSURE_POLICY_VERSION
+      && stored.configurationHash === snapshot.configurationHash
+      && stored.sourceRolloutId === snapshot.sourceRolloutId
       && contextWindowCapabilityIdentityEquals(stored.routeIdentity as ContextWindowCapabilityIdentity, routeIdentity)
-      && hash(stored.tools) === configuration.toolsHash && hash(stored.mcpSources) === hash(snapshot.mcpSources)) {
+    // Fast-path when the persisted declaration matches our already-validated
+    // prepared JSON byte-for-byte, avoiding repeated deep-cloning & SHA-256 of
+    // 30+ tool schemas on every step of a tool loop.
+    if (metadataHeaderMatches
+      && JSON.stringify(stored.tools) === configuration.toolsJson
+      && JSON.stringify(stored.mcpSources) === configuration.mcpSourcesJson
+      && JSON.stringify(stored.forkPrompt ?? null) === configuration.forkPromptJson) {
+      unchanged = true
+    } else {
+      // Unknown or malformed values remain on disk for their owning version.
+      toolDefinitions(stored.tools)
+      unchanged = metadataHeaderMatches
+        && hash(stored.forkPrompt ?? null) === configuration.forkPromptHash
+        && hash(stored.tools) === configuration.toolsHash
+        && hash(stored.mcpSources) === configuration.mcpSourcesHash
+    }
+  }
+  if (unchanged) {
     // An unchanged accepted request is already durable.
     const active = getDb().prepare(`SELECT source_request_id FROM hbs_tool_prefix_request_bindings
       WHERE session_id=? AND declaration_request_id=?`).pluck().get(request.sessionId, stored.sourceRequestId) ?? stored.sourceRequestId
@@ -475,18 +523,28 @@ export function createHbsHarnessCoreToolPrefixRecorder(input: Readonly<{
   capabilityEntries?: readonly RuntimeCapabilityEntry[]
 }>) {
   let prepared: PreparedToolPrefix | undefined
+  let preparedToolsRef: readonly HarnessToolDefinition[] | undefined
   return async (request: Readonly<HarnessModelRequest>): Promise<(outcome?: 'accepted' | 'rejected' | 'empty') => void | Promise<void>> => {
     const recordInput = { ...input, request }
     try {
-      const toolsHash = hash(request.tools)
-      if (prepared?.toolsHash !== toolsHash) {
-        const next = await prepareToolPrefix(recordInput, request.tools)
-        // A settings change cannot certify an existing binding's old schemas.
-        if (prepared && next.configurationHash !== prepared.configurationHash) {
-          observeHbsHarnessCoreToolPrefixCapture(request, { stage: 'prepare', status: 'skipped', reason: 'configuration_changed_during_turn' })
-          return () => {}
+      if (!(prepared && sameFrozenToolElements(preparedToolsRef, request.tools))) {
+        const cleaned = toolDefinitions(request.tools.map(tool => ({ name: tool.name,
+          ...(tool.description === undefined ? {} : { description: tool.description }), inputSchema: tool.inputSchema,
+          ...(tool.async === undefined ? {} : { async: tool.async }),
+        })))
+        const toolsHash = hash(cleaned)
+        if (prepared?.toolsHash !== toolsHash) {
+          const next = await prepareToolPrefix(recordInput, cleaned)
+          // A settings change cannot certify an existing binding's old schemas.
+          if (prepared && next.configurationHash !== prepared.configurationHash) {
+            observeHbsHarnessCoreToolPrefixCapture(request, { stage: 'prepare', status: 'skipped', reason: 'configuration_changed_during_turn' })
+            return () => {}
+          }
+          prepared = next
         }
-        prepared = next
+        preparedToolsRef = request.tools.every(item => Object.isFrozen(item) && Object.isFrozen(item.inputSchema))
+          ? request.tools
+          : undefined
       }
     } catch (error) {
       observeHbsHarnessCoreToolPrefixCapture(request, { stage: 'prepare', status: 'failed', reason: captureFailureReason(error, 'preparation_failed') })
@@ -549,7 +607,7 @@ export async function readHbsHarnessCoreToolPrefix(input: Readonly<{
       ? readTurnOrchestratorPhaseFromDatabase(getDb(), input.sessionId, undefined) ?? 'planning'
       : input.orchestratorPhase ?? undefined
     const assembly = await readAssembly()
-    const disclosure = snapshotHbsToolPrefixDisclosure(input.metadata, input.appConfig, phase, shouldDeclareSkillsListDirectly(assembly), assembly?.mcpServerAssets, assembly)
+    const disclosure = snapshotHbsToolPrefixDisclosure(input.metadata, input.appConfig, phase, shouldDeclareSkillsListDirectly(assembly), assembly?.mcpServerAssets, assembly, isLiveLeanDisclosurePinned(input.metadata))
     if (value.configurationHash !== await configurationHash(input.sessionId, input.metadata, input.appConfig, tools.some(tool => resolveBuiltinToolLogicalName(tool.name) === 'spawn_agent'), disclosure)) return report('stale', 'configuration_changed')
     // Reading preset versions can yield while history is rewound or another
     // request is accepted. Never attach those declarations to the new lineage.

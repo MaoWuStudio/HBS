@@ -43,7 +43,7 @@ export function assertSecretaryToolGranted(sessionId: string, name: string, rout
 export interface SecretaryToolBindingOptions extends HbsToolDisclosureOptions {
   readonly secretaryMediaReadRoute?: MediaReader
   readonly secretaryTools?: readonly string[]
-  readonly secretaryPermissionState?: () => Readonly<HbsTurnPermissionState> | undefined
+  readonly getHostTurnPermissionState?: () => Readonly<HbsTurnPermissionState> | undefined
   readonly secretaryMcpTools?: ReadonlyMap<string, string>
   readonly secretaryMcpCatalog?: boolean
   readonly secretarySettingsCatalog?: boolean
@@ -68,7 +68,7 @@ export function bindSecretaryTools(sessionId: string, workspace: readonly Harnes
     request.signal.throwIfAborted()
     if (request.sessionId !== sessionId || getMainSessionRuntimeAuthorityGeneration(sessionId) !== generation) throw new Error('秘书工具授权已变更。')
   }
-  const leaves = [...admitted, ...createSecretaryTools(sessionId, [...names], generation, options.secretaryPermissionState)]
+  const leaves = [...admitted, ...createSecretaryTools(sessionId, [...names], generation, options.getHostTurnPermissionState)]
     .map((tool): HarnessTool => ({
       ...tool, modelVisibility: deferred.has(tool.name) ? 'programmatic' : 'direct',
       async execute(request) {
@@ -93,7 +93,8 @@ export function bindSecretaryTools(sessionId: string, workspace: readonly Harnes
   if (!deferred.size) return leaves
   // Intersect the immutable turn grant with the live role on each discovery and call.
   // Direct actions and MCP keep their own paths. No code execution entry point here.
-  const [catalog] = createHbsHarnessProgrammaticTools(leaves.filter(tool => deferred.has(tool.name)), false, false, undefined, options.activeModel)
+  const [catalog] = createHbsHarnessProgrammaticTools(leaves.filter(tool => deferred.has(tool.name)), false, false, undefined,
+    options.activeModel, false, options.getHostTurnPermissionState)
   const liveNames = () => {
     const role = currentRole(sessionId)
     const allowed = new Set(resolveManagementTools(true, name => role.tools.includes(name)).names.map(resolveBuiltinToolWireAlias))

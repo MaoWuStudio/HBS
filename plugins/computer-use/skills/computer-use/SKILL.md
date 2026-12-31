@@ -9,11 +9,11 @@ For temporal verification on Windows, use `inspect_visual` with `record_clip` (5
 
 Use `window_manage`, `observe`, `inspect_visual`, and `act` when the user asks to inspect or operate a desktop application or GUI control. Honor the user's choice of application. For an external browser, reuse the requested window and task tab when available. Check the page before opening another copy. When the user leaves the choice open, prefer workspace file tools, `exec_command`, or HBS's browser tools when they can complete the task more directly and reliably.
 
-The enabled `hbs.computer-use` plugin registers the tools available on this desktop directly. Follow their active schemas. Supply a concise `title` on each call for the activity timeline and desktop status capsule. Narrate only major strategy changes, irreversible high-risk actions or blockers.
+The enabled `hbs.computer-use` plugin registers the tools available on this desktop directly. Follow their active schemas. Supply a concise `title` for the activity timeline and desktop status capsule, except for a point-only continuation. Narrate only major strategy changes, irreversible high-risk actions or blockers.
 
 ## Decide when to act
 
-Check what the action requires and what it changes. Dismiss routine popups and handle clicks or checkboxes that only reveal the requested content. Verify changes before relying on them.
+Check what the action requires and what it changes. Dismiss routine popups and handle clicks or checkboxes that only reveal the requested content. Use the returned state or image to verify the outcome. Delivery alone confirms only that input was sent.
 
 During loading or automatic checks, stay in the requested tab. Prefer one `observe` with `wait_for: "stable"` and a short `wait_ms` for transitions, or wait for a specific control by query. Limit each idle wait, including shell sleeps, to 5 seconds. Inspect changes before waiting again. Avoid refreshes, unrelated clicks and separate HTTP requests.
 
@@ -33,6 +33,10 @@ When the user must act, notify them once and stop input. Keep the turn open with
 
 ## Windows display sharing and guidance
 
+Keep window observation and input in the authorized desktop tools. Use the current window's `live_frame` token when supplied for immediate points on that exact image. For independent clicks or drags on a stable Windows window, put `lines` last after the window and frame reference. Completed lines can be dispatched while later ones are being generated. Use `batch` for other predictable steps and whole-batch checks such as `unique_points`. Wait for new evidence across page or focus changes. After a partial delivery inspect the current state before deciding what remains.
+
+When a later step depends on the result, check the latest returned snapshot or crop first. Use `post_wait` on the preceding action to check for a particular control or a stable view. A stable view alone does not confirm success.
+
 Prefer a single window and its UIA references. For a drag across apps, a detached dialog, the system bar or a borderless game, use `list_monitors` then `share` with `source: "monitor"`. Use the current shared frame or observe the returned `monitor:` handle before acting. After a target change or user interruption, discard prior coordinates and observe again. Release with `unshare`. Leave host approvals and credential prompts to the user.
 
 For canvas-only windows and shared displays, use the latest returned frame. Don't assume where focus or a control is. Recheck after a layout change.
@@ -49,7 +53,7 @@ Use `annotate` with `edit` for local corrections. To double the last text use `{
 
 ## Windows UI Automation
 
-Follow this strict perception escalation order so routine UI inspection and actions stay fast, accurate, and token-light instead of taking full-window screenshots on every step:
+Use the available live window frame, current control references or action feedback directly when sufficient. For missing evidence, start at the first step below that supplies it.
 
 1. **Locate the window**: Start with `window_manage` (`{"op": "list"}`, passing `query` when the app name or title keyword is known) or a valid `window_id` already returned in this session; when opening a URL in a desktop browser (such as Edge or Chrome), `window_manage` (`{"op": "launch", "app": "msedge", "args": ["https://..."]}`) resolves Windows `App Paths` automatically and opens a new tab/window directly without overwriting existing tabs. Never guess window handles from titles alone. `launch`, `focus`, `restore`, and `wake_uwp` automatically attach an inline `initial_observation` (`snapshot_id` and `@<snapshot_id>:<seq>` element refs) unless `auto_observe: false` — act directly on those returned refs without an extra `observe` round-trip.
 2. **Read available controls with `observe`**:
@@ -58,9 +62,9 @@ Follow this strict perception escalation order so routine UI inspection and acti
    - **Never pass a window or page title in `query`**: `query` filters individual nodes by substring, so passing a document/tab title hides all child controls inside `[document]`. Use `root_ref` to scope to a container, and use `query` only for specific control labels, `automation_id`s, or roles.
 3. **Prefer semantic refs and verify via semantic diff (`act`)**:
    - Reuse `snapshot_id` and `target_ref` (`@<snapshot_id>:<seq>` or shorthand `@<seq>`) for known controls. Use live `target` with an exact name or automation ID for newly appearing controls. Prefer `check` and `uncheck` when the desired state is known.
-   - For one control from the latest complete list in this turn, `act({"action":"click","target_ref":"@12"})` suffices. Supply the window for points, batches and other cases. Feedback is automatic. Recheck after a window change or a stale reference.
+   - For one control from the latest complete list in this turn, `act({"action":"click","target_ref":"@12"})` suffices. When the latest visible crop offers `post_visual.next_click` and another left click is needed there, send only `act({"point":[x,y]})` using 0–1000 relative to that crop. The same area refreshes. Use full arguments for other actions, after interruptions or when changing targets. Recheck after a window change or a stale reference.
    - Leave `keep_foreground` unset for consecutive pointer actions in the same turn. Set it to true if the user wants to keep working in the target after the turn.
-   - For a smaller verification area, set `post_visual_region` on `act` to the relevant window area, e.g. `[200, 150, 800, 850]` in `normalized_1000` of the whole window. Keep auto-observation enabled. Use the returned image and `post_visual.crop_id` for the next point in that crop. If the crop fails, check `delivery` and observe again before deciding what to do.
+   - Request `post_visual_region` on a full `act` call to receive a smaller verification area, e.g. `[200, 150, 800, 850]` in `normalized_1000` of the whole window. Use `post_visual.crop_id` for full calls measured in the returned crop. A point-only continuation is a single direct tool call, never a script or parallel batch. If the crop fails, check delivery and available feedback before deciding what evidence is missing.
 4. **Crop locally (`inspect_visual`) only when UIA misses labels or state**:
    - Only when UIA cannot locate the target control, returns unnamed items (for example `[list_item]` without text, owner-drawn options, canvas items, or icon-only toolbar buttons), or does not reflect visual selection state (for example a custom CSS highlight without `checked`/`selected`), call `inspect_visual` with `snapshot_id` and either `target_ref` (such as the enclosing `[list]`/`[group]` or specific `[list_item]`) or a tight `[x1, y1, x2, y2]` `region`.
    - `inspect_visual` can crop a UIA-only snapshot directly.
@@ -74,7 +78,7 @@ Follow this strict perception escalation order so routine UI inspection and acti
 ## Respect delivery truth, user takeover, and untrusted UI text
 
 - **Delivery and retry safety**: Read `delivery` (`not_delivered`, `delivered_unverified`, `delivered_verified`) and `retry` (`safe`, `unsafe`) on every `act` result. If an action fails with `delivered_unverified` or `retry: "unsafe"`, call `observe` to check whether the target already changed before deciding whether to retry.
-- **Stale refs and occlusion**: `ERR_STALE_REF` means the UI changed after the snapshot; if `post_observation` is attached to the error result, act directly on its fresh `snapshot_id` and `@<snapshot_id>:<seq>` refs, otherwise call `observe`. `ERR_OCCLUDED` or `ERR_WINDOW_MINIMIZED` means a foreground fallback step needs `window_manage` (`focus` or `restore`) before retrying.
+- **Stale refs and occlusion**. On `ERR_STALE_REF`, use the latest valid observation attached or identified in this turn. If missing, call `observe`. Check progress and relocate the target before any new action. Never replay old points by swapping IDs. For `ERR_OCCLUDED` or `ERR_WINDOW_MINIMIZED`, use `window_manage` to focus or restore the intended window and recheck it.
 - **Focus denied** — On `ERR_FOCUS_DENIED`, stop requesting focus. Ask the user to activate the target window and observe it again before continuing.
 - **Desktop handoff and elevation**. Windows waits for quiet input before sending physical actions. On `ERR_INPUT_COLLISION` or `ERR_ACTION_SUPERSEDED`, verify the current page and completed steps against the latest instruction. Never replay an uncertain action. On `USER_INTERRUPTED` (including double Escape) or an explicit pause, stop until the user resumes, then observe again. Report `ERR_UIPI_ELEVATION_REQUIRED`, `ERR_UIPI_ELEVATION_CANCELLED`, `ERR_SECURE_DESKTOP_BLOCKED` or `ERR_HOST_WINDOW_PROTECTED` to the user and respect the protected boundary.
 - **Sensitive actions and user hand-off**: Actions explicitly requested by the user (such as sending messages in chat apps, posting content, or clicking UI controls) are already authorized—execute them directly without asking for extra confirmation. Never enter passwords/credentials, answer security/UAC prompts, or submit final payment checkouts on the user's behalf — stop before that step and ask the user to complete it directly. Confirm only before unrequested destructive mutations (permanent deletion, legal/terms acceptance, or running untrusted installers).

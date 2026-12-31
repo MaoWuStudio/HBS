@@ -9,6 +9,7 @@ import { responsesFrameHasActivity, responsesProtocolFailure } from '../protocol
 import { modelRequestFetch, resolveProviderHostFetch } from '../protocol/host-fetch'
 import { observeProviderFetch } from '../protocol/provider-request-manifest-observer'
 import { OpenAIInferenceClient } from '../protocol/openai-inference-client'
+import { inheritProviderImageRequestPreparation } from '../assets/provider-image-request-budget'
 import { createResponsesHarnessModel, type ResponsesHarnessModelTransport } from '../openai-responses/harness-model'
 import { isModernOpenAIGptModel } from '../openai-responses/model-policy'
 import { createSizeFallbackResponsesStream } from '../openai-responses/http-size-fallback'
@@ -16,7 +17,7 @@ import { createCodexResponsesEventNormalizer } from '../openai-responses/codex-t
 import { isInterruptedResponsesSocket, isReplayableSocketRejection, isResponsesSocketSizeRejection, ResponsesWebSocketTransport, unsentResponsesSocketFailure } from '../openai-responses/responses-websocket'
 import type { OpenAIResponsesStreamEvent } from '../openai-responses/types'
 import type { ProviderConfig } from '../../ai/types'
-import type { ConnectResponsesSocket } from '../openai-responses/responses-websocket'
+import type { ConnectResponsesSocket, OpenAIResponsesPrewarmRequest } from '../openai-responses/responses-websocket'
 import {
   OPENAI_CODEX_TURN_STATE_HEADER,
   createOpenAICodexWireSessionHeaders,
@@ -42,6 +43,8 @@ interface CreateOpenAICodexHarnessModelOptions {
 interface OpenAICodexHarnessModel extends HarnessModel {
   readonly capabilities: Readonly<HarnessModelCapabilities>
   readonly hasSession: (sessionId: string) => boolean
+  readonly prepareSessionTransport: (sessionId: string, model: string, signal?: AbortSignal, turnId?: string) => void
+  readonly prewarmSessionTransport: (sessionId: string, request: OpenAIResponsesPrewarmRequest, signal?: AbortSignal) => Promise<void>
   readonly close: () => void
 }
 
@@ -118,6 +121,90 @@ export function createOpenAICodexHarnessModel(
     turnStates.clear()
   }
 
+  const accountHeadersFor = (current: ProviderOAuthCredentials): Record<string, string> => {
+    const accountId = current.accountId || readCodexAccessTokenAccountId(current.access)
+    return accountId ? { 'chatgpt-account-id': accountId } : {}
+  }
+
+  const resolveSessionRoute = (sessionId: string, baseUrl: string, current: ProviderOAuthCredentials) => {
+    const route = JSON.stringify([baseUrl, current.credentialId])
+    const affinitySessionId = options.resolveSessionAffinitySessionId?.(sessionId)?.trim() || sessionId
+    const sessionHeaders = createOpenAICodexWireSessionHeaders({
+      sessionId, affinitySessionId, credentialId: current.credentialId, baseUrl,
+    })
+    const sessionRouteKey = JSON.stringify([sessionId, baseUrl, current.credentialId])
+    return { route, sessionHeaders, sessionRouteKey }
+  }
+
+  const getOrCreateSessionTransport = (sessionId: string, baseUrl: string, current: ProviderOAuthCredentials) => {
+    const { route, sessionHeaders, sessionRouteKey } = resolveSessionRoute(sessionId, baseUrl, current)
+    latestCredentialsByRoute.set(sessionRouteKey, current)
+    let connection = transports.get(sessionRouteKey)
+    if (!connection) {
+      const createdConnection = new ResponsesWebSocketTransport(
+        baseUrl,
+        (sid, turnId) => {
+          const resolved = latestCredentialsByRoute.get(sessionRouteKey) ?? current
+          const turnState = turnId ? turnStates.bind(sid, turnId, route).value : undefined
+          return {
+            Authorization: `Bearer ${resolved.access}`,
+            ...accountHeadersFor(resolved),
+            ...sessionHeaders,
+            ...(turnState ? { [OPENAI_CODEX_TURN_STATE_HEADER]: turnState } : {}),
+            originator: 'hongbaoshu',
+            'OpenAI-Beta': 'responses_websockets=2026-02-06',
+          }
+        },
+        options.connectResponsesSocket,
+        {
+          scope: 'session',
+          onIdleEmpty: () => {
+            if (!hasActiveTurnKeys(sessionRouteKey) && transports.get(sessionRouteKey) === createdConnection) {
+              transports.delete(sessionRouteKey)
+              latestCredentialsByRoute.delete(sessionRouteKey)
+            }
+          },
+        },
+      )
+      connection = createdConnection
+      transports.set(sessionRouteKey, createdConnection)
+    }
+    return { connection, route, sessionRouteKey }
+  }
+
+  const prepareSessionTransport = (sessionId: string, modelId: string, signal?: AbortSignal, turnId?: string): void => {
+    if (signal?.aborted || !sessionId || !modelId) return
+    const config = { ...options.getConfig() }
+    if (config.model !== modelId || !isModernOpenAIGptModel(modelId)
+      || (turnId && httpFallbackTurns.has(JSON.stringify([sessionId, turnId])))) return
+    void (async () => {
+      const credentials = await options.resolveCredentials().catch(() => null)
+      if (signal?.aborted || !credentials?.access || credentials.provider !== 'openai-codex') return
+      const runtimeModel = resolveOpenAICodexRuntimeModel(modelId, config.baseUrl)
+      const baseUrl = resolveOpenAICodexResponsesBaseUrl(runtimeModel.baseUrl)
+      const { connection } = getOrCreateSessionTransport(sessionId, baseUrl, credentials)
+      connection.prepare(sessionId, runtimeModel.id, signal)
+    })()
+  }
+
+  const prewarmSessionTransport = async (
+    sessionId: string,
+    request: OpenAIResponsesPrewarmRequest,
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    if (signal?.aborted || !sessionId || !request.model) return
+    const config = { ...options.getConfig() }
+    if (config.model !== request.model || !isModernOpenAIGptModel(request.model)) return
+    const credentials = await options.resolveCredentials().catch(() => null)
+    if (signal?.aborted || !credentials?.access || credentials.provider !== 'openai-codex') return
+    const runtimeModel = resolveOpenAICodexRuntimeModel(request.model, config.baseUrl)
+    const baseUrl = resolveOpenAICodexResponsesBaseUrl(runtimeModel.baseUrl)
+    const { connection } = getOrCreateSessionTransport(sessionId, baseUrl, credentials)
+    await connection.prewarm(sessionId, { ...request, model: runtimeModel.id }, signal, {
+      normalizeProviderEvent: createCodexResponsesEventNormalizer(),
+    })
+  }
+
   return {
     get capabilities() {
       const { model, finalOutputJsonSchemaCapabilityOverride } = options.getConfig()
@@ -135,6 +222,8 @@ export function createOpenAICodexHarnessModel(
       }
       return false
     },
+    prepareSessionTransport,
+    prewarmSessionTransport,
     releaseTurn: release,
     close,
     async *stream(request: HarnessModelRequest): AsyncIterable<HarnessModelEvent> {
@@ -157,19 +246,8 @@ export function createOpenAICodexHarnessModel(
             let credentials: ProviderOAuthCredentials = initialCredentials
             secrets.add(credentials.access)
             secrets.add(credentials.refresh)
-            const accountHeaders = (current: ProviderOAuthCredentials): Record<string, string> => {
-              const accountId = current.accountId || readCodexAccessTokenAccountId(current.access)
-              return accountId ? { 'chatgpt-account-id': accountId } : {}
-            }
-            const resolveSessionIdentity = (current: ProviderOAuthCredentials) => {
-              const route = JSON.stringify([baseUrl, current.credentialId])
-              const affinitySessionId = options.resolveSessionAffinitySessionId?.(request.sessionId)?.trim() || request.sessionId
-              const sessionHeaders = createOpenAICodexWireSessionHeaders({
-                sessionId: request.sessionId, affinitySessionId, credentialId: current.credentialId, baseUrl,
-              })
-              const sessionRouteKey = JSON.stringify([request.sessionId, baseUrl, current.credentialId])
-              return { route, sessionHeaders, sessionRouteKey }
-            }
+            const accountHeaders = accountHeadersFor
+            const resolveSessionIdentity = (current: ProviderOAuthCredentials) => resolveSessionRoute(request.sessionId, baseUrl, current)
             const sampleHttp = (current: ProviderOAuthCredentials, sizeRejected: boolean) => {
               onSocketIdle = undefined
               const { route, sessionHeaders } = resolveSessionIdentity(current)
@@ -273,44 +351,13 @@ export function createOpenAICodexHarnessModel(
               }
             }
             for (let attempt = 0; attempt < 2; attempt++) {
-              const { route, sessionHeaders, sessionRouteKey } = resolveSessionIdentity(credentials)
+              const { connection, route, sessionRouteKey } = getOrCreateSessionTransport(request.sessionId, baseUrl, credentials)
               const state = turnStates.bind(request.sessionId, request.turnId, route)
-              latestCredentialsByRoute.set(sessionRouteKey, credentials)
               addActiveTurnKey(sessionRouteKey, turnKey)
               const fallback = httpFallbackTurns.get(turnKey)
               if (fallback?.route === route) {
                 yield* sampleHttpWithRefresh(attempt, fallback.sizeRejected)
                 return
-              }
-              let connection = transports.get(sessionRouteKey)
-              if (!connection) {
-                const createdConnection = new ResponsesWebSocketTransport(
-                  baseUrl,
-                  (sessionId, turnId) => {
-                    const current = latestCredentialsByRoute.get(sessionRouteKey) ?? credentials
-                    const turnState = turnStates.bind(sessionId, turnId, route).value
-                    return {
-                      Authorization: `Bearer ${current.access}`,
-                      ...accountHeaders(current),
-                      ...sessionHeaders,
-                      ...(turnState ? { [OPENAI_CODEX_TURN_STATE_HEADER]: turnState } : {}),
-                      originator: 'hongbaoshu',
-                      'OpenAI-Beta': 'responses_websockets=2026-02-06',
-                    }
-                  },
-                  options.connectResponsesSocket,
-                  {
-                    scope: 'session',
-                    onIdleEmpty: () => {
-                      if (!hasActiveTurnKeys(sessionRouteKey) && transports.get(sessionRouteKey) === createdConnection) {
-                        transports.delete(sessionRouteKey)
-                        latestCredentialsByRoute.delete(sessionRouteKey)
-                      }
-                    },
-                  },
-                )
-                connection = createdConnection
-                transports.set(sessionRouteKey, createdConnection)
               }
               let observed = false
               let activity = false
@@ -402,8 +449,14 @@ export function createOpenAICodexHarnessModel(
         onStreamIdleTimeout: () => onSocketIdle?.(),
         registerAbortController: options.registerAbortController,
       })
-      for await (const event of adapter.stream({ ...request, modelId: model.id })) {
-        yield redactCodexResponseError(event, secrets)
+      const bound = request.modelId === model.id ? request : { ...request, modelId: model.id }
+      const releasePreparation = inheritProviderImageRequestPreparation(request, bound)
+      try {
+        for await (const event of adapter.stream(bound)) {
+          yield redactCodexResponseError(event, secrets)
+        }
+      } finally {
+        releasePreparation()
       }
     },
   }

@@ -40,7 +40,7 @@ import {
 import { readPersistedUserTurnQuotes } from './session-history-rewind-state'
 import { packSessionImages, SessionImageWriteBatch } from './session-image-storage'
 import { projectRendererHistoryMessage } from '../renderer-message-page-read-model'
-import { projectAnthropicWebCitations } from '../../providers/protocol/provider-web-citations'
+import { projectAnthropicWebCitations, projectResponsesWebCitations } from '../../providers/protocol/provider-web-citations'
 
 const PIXEL =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
@@ -550,6 +550,26 @@ describe('HBS Harness Core presentation metadata and Renderer projection', () =>
     expect(() => readHbsHarnessCorePresentation({
       [HBS_HARNESS_CORE_PRESENTATION_METADATA_KEY]: { schemaVersion: 1, role: 'user', backendType: 'api' },
     })).toThrowError('Invalid HBS Harness Core user presentation metadata.')
+  })
+
+  it.each(['openai', 'openai-codex'])('corrects saved UTF-16 anchors from native %s annotations without changing search activities', provider => {
+    const content = '🌍查看资料。'
+    const source = { url: 'https://example.com/source', title: 'Source' }
+    const outputItems = [{ type: 'message', content: [{ type: 'output_text', text: content,
+      annotations: [{ type: 'url_citation', start_index: 3, end_index: 5, ...source }],
+    }] }]
+    const old = projectResponsesWebCitations(outputItems, content, 'utf16')
+    const activity = { id: 'search', tool: 'web_search', provider, protocol: 'openai-responses', declared: true, status: 'completed' as const, sources: [source] }
+    const row = encodeHarnessMessageToHbsDbMessage('citations', {
+      id: 'saved', role: 'assistant', createdAt: 1, content: [{ type: 'text', text: content }],
+      providerActivities: [activity],
+      modelMetadata: [{ providerWebCitations: old } as unknown as JsonObject],
+      providerContinuation: { schemaVersion: 1, provider, protocol: 'openai-responses', data: { outputItems } },
+    })
+    const visible = projectRendererHistoryMessage('citations', projectHarnessCoreMessagesForRenderer([row])[0])
+    expect(visible.meta?.providerWebCitations).toMatchObject({ citations: [{ offset: '🌍查看资料'.length }] })
+    expect(visible.meta?.providerActivities).toMatchObject([{ id: 'search', declared: true }])
+    expect(decodeHarnessMessageFromHbsDbMessage(row).modelMetadata).toMatchObject([{ providerWebCitations: { citations: [{ offset: 5 }] } }])
   })
 
   it.each([false, true])('restores canonical observations with legacy duplicate overlay = %s without leaking request usage', (legacy) => {

@@ -79,7 +79,12 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 1024 * 1024 or self.headers.get_content_type() != "application/json":
                 return self.send_error(400)
             request = json.loads(self.rfile.read(size))
-            if (not isinstance(request, dict) or request["model"] != MODEL
+            if not isinstance(request, dict):
+                return self.send_error(400)
+            # This adapter owns the sampler defaults. Other endpoints may reuse the model ID.
+            request.setdefault("seconds", 6)
+            request.setdefault("steps", 60)
+            if (request["model"] != MODEL
                     or not isinstance(request["prompt"], str) or not request["prompt"].strip()
                     or type(request["seconds"]) not in (int, float)
                     or not 0.1 <= request["seconds"] <= 30

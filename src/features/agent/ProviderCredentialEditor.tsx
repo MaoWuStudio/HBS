@@ -9,7 +9,7 @@ import { hasDroppedFiles, useGlobalDragReset } from '@/lib/useGlobalDragReset'
 import type { ProviderConnectionTestResult } from '@shared/providers/providerModelCatalog'
 import { ChannelTestButton, ConnectionFailure } from './ChannelFeedback'
 
-const keySites: Record<string, string> = { doubao_voice: 'https://console.volcengine.com/speech/new/setting/apikeys', openai: 'https://platform.openai.com/api-keys', anthropic: 'https://console.anthropic.com/settings/keys', google: 'https://aistudio.google.com/apikey', 'google-vertex': 'https://console.cloud.google.com/apis/credentials', deepseek: 'https://platform.deepseek.com/api_keys', xai: 'https://console.x.ai' }
+const keySites: Record<string, string> = { kimi_code: 'https://www.kimi.com/code/console', moonshotai: 'https://platform.kimi.com/console/api-keys', doubao_voice: 'https://console.volcengine.com/speech/new/setting/apikeys', openai: 'https://platform.openai.com/api-keys', anthropic: 'https://console.anthropic.com/settings/keys', google: 'https://aistudio.google.com/apikey', 'google-vertex': 'https://console.cloud.google.com/apis/credentials', deepseek: 'https://platform.deepseek.com/api_keys', xai: 'https://console.x.ai' }
 
 /** Transient reveal/import state belongs to the currently edited credential. */
 export function ProviderCredentialEditor({ provider, credential, defaultEndpoint, fresh, busy, testDisabled, connection, tokenPlan, projectChanges, onPatch, onImport, onTest, onSave, onCancel }: {

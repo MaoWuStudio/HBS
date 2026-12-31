@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { HUNYUAN_DEFAULT_BASE_URL } from '../providerDefaults'
+import { KIMI_FLASH_LIMITS, kimiFlashReasoning } from './moonshotai'
 import { reasoning, TOGGLE_TIERS, type CompatibleModelPolicy, type CompatibleRoute, type PolicyInput } from './types'
 
 // https://cloud.tencent.com/document/product/1823/130078
@@ -18,6 +19,8 @@ export function isHunyuanChatModel(id: string): boolean {
 
 export function hunyuanPolicy({ provider, id, exact, baseUrl }: PolicyInput): CompatibleModelPolicy {
   if (!exact || provider !== 'tencent_hunyuan' || !isOfficialHunyuanEndpoint(baseUrl)) return {}
+  // https://cloud.tencent.com/document/product/1823/132232 documents Chat, but no Flash TTL override.
+  if (id === 'kimi-k3.2-flash') return { reasoning: kimiFlashReasoning(), vision: true, limits: KIMI_FLASH_LIMITS }
   if (id !== 'hy3' && id !== 'hy4' && id !== 'hy4-flash') return {}
   const contract = reasoning('hunyuan-effort', 'disabled', id === 'hy3' ? ['low', 'high'] : TOGGLE_TIERS, id === 'hy3')
   // https://cloud.tencent.com/document/product/1823/132252

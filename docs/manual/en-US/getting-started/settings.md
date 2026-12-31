@@ -4,7 +4,7 @@ Open **Settings** from the bottom-left activity bar, `/config`, or **Search** (`
 
 Use **Settings → Personal profile** to change your photo, full name, username and contact email. HBS crops your photo to a centered square and scales it down to 512 × 512 pixels if needed. Smaller photos keep their cropped size. These details stay on this device.
 
-Under **Settings → Conversation and sending → Conversation preferences**, set how the AI addresses you, your occupation, preferred language, and custom instructions, or open **Memory and sharing** to manage personal memory collection grants; the same page also controls model picker channel layout (row vs dockable bar), attachment strip layout, collapsing long pasted text into snippet cards, and the turn edited-files summary bar. The agent needs your confirmation each time it changes conversation preferences (and follows your active approval mode for other supported settings).
+Under **Settings → Conversation and sending → Conversation preferences**, set how the AI addresses you, your occupation, preferred language, and custom instructions, or open **Memory and sharing** to manage personal memory collection grants; the same page also controls model picker channel layout (row vs dockable bar), attachment strip layout, collapsing long pasted text into snippet cards, and the turn edited-files summary bar. See [Permissions and approvals](permissions-and-approvals.md) for when changes require confirmation.
 
 ## Window and startup, voice
 
@@ -19,7 +19,7 @@ Under **Settings → Conversation and sending**, you can also configure:
 
 - **Prediction policy and prompts**: Override settings per scope (Global, Current workspace, Current session, or Plugin), including chat/plugin/learning/local-only toggles, model route, context mode, sources, reasoning, direction, count, single-call input budget, and five customizable prompt modules (next turn, completion, thinking, multiple, profile) with local preview and trial run. When full-context prediction reuses the active conversation’s model, credential, and protocol after a settled pure-text reply (with no hosted tools, mid-turn tool calls, or steering), the Host verifies the wire request signature and appends the settled reply plus prediction prompt so upstream prompt caches can be reused (subject to provider cache receipts).
 - **Input style profile and learning review**: Keeps up to 120 local interaction samples per scope (distilling up to 60 per batch) with manual view, edit, summarize, and clear controls.
-- **Composer layout**: Customize command placement (`bar`, `menu`, `more`, `hidden`), order, and shortcuts per surface, workspace, or plugin scope (storing overrides only); agent edits to `commandLayout` also require manual confirmation every time.
+- **Composer layout**: Customize command placement (`bar`, `menu`, `more`, `hidden`), order, and shortcuts per surface, workspace, or plugin scope (storing overrides only).
 
 Project [Memory](memory.md) is configured per workspace in **Workspace Settings** rather than global settings or agent presets.
 
@@ -27,7 +27,7 @@ Project [Memory](memory.md) is configured per workspace in **Workspace Settings*
 
 Under **Settings → Regex rules**, configure text-processing rules across six pipeline stages (`user_input`, `tool_read`, `prompt_projection`, `output_persist`, `display`, `tts`) with regex or dictionary matching, ReDoS safety checks, Markdown code-block skipping, four scoping tiers (`global`, `scene`, `workspace`, `files`), an interactive sandbox tester, and HBS/SillyTavern rule-pack import/export.
 
-Rule actions support **Replace (`replace`)**, **Bidirectional Privacy Vault (`vault`)**—masking sensitive entities into session-scoped placeholders (`⟦Category#N⟧`) before sending to remote models or external MCP servers and streamingly rehydrating them locally (with `remoteOnly` opt-out for local models)—and **Hooks (`block` / `inject_context`)**. Three built-in packs ship out of the box (TTS cleanup enabled by default; official-document formatting and basic privacy vault opt-in), and plugins can contribute `regexRulePacks`. Weakening or disabling active `vault` or `block` rules via `configure_agent(target='regex')` enforces a one-way human approval ratchet.
+Rule actions support **Replace (`replace`)**, **Bidirectional Privacy Vault (`vault`)**—masking sensitive entities into session-scoped placeholders (`⟦Category#N⟧`) before sending to remote models or external MCP servers and streamingly rehydrating them locally (with `remoteOnly` opt-out for local models)—and **Hooks (`block` / `inject_context`)**. Three built-in packs ship out of the box (TTS cleanup enabled by default; official-document formatting and basic privacy vault opt-in), and plugins can contribute `regexRulePacks`. See [Permissions and approvals](permissions-and-approvals.md) for changes to active `vault` or `block` rules.
 
 ## Browser and translation, accounts and autofill
 
@@ -59,7 +59,7 @@ If a draft fails to save, you can return to the app or retry. Only an ordinary q
 
 HBS validates settings stored in the same file together. If a change spans multiple stores, check which items were saved, which failed and which have an uncertain result. Reread the affected settings before retrying.
 
-Changes made with `manage_settings` can be undone from the change card when a record is available, even after restarting. Undo preserves newer manual edits and reports conflicts. Changes to **Conversation preferences** and **Composer layout** always require your confirmation. Thinking display settings affect only what you see, and display preference changes from a background session apply to that initiating session.
+Changes made with `manage_settings` can be undone from the change card when a record is available, even after restarting. Undo preserves newer manual edits and reports conflicts. Thinking display settings affect only what you see, and display preference changes from a background session apply to that initiating session.
 
 Redacted, rotating logs are stored in `logs/main.log` in the app data directory. See the [FAQ](faq.md) for missing conversations, archived databases and startup recovery.
 

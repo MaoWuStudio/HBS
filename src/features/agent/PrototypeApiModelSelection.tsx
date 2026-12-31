@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { catalogProduct, referenceOnly } from '@shared/providers/catalogSelection'
+import { classifyModalityModelCapabilities, supportsLiveModelForChannel } from '@shared/contracts/modalityRouting'
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
 import { SearchField } from '@/components/ui/SearchField'
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -67,7 +68,7 @@ export function useChannelCatalogView() {
 
 /** The allowlist controls eligibility. Visibility, routing and output preferences never rewrite it. */
 export function PrototypeApiModelSelection({
-  models, explicit, enabled, changes, openRouting, modelProtocolRouting, onChange, onInspect, inspectDisabled, onVideoRoute, onModel3dRoute,
+  models, explicit, enabled, changes, openRouting, modelProtocolRouting, onChange, onInspect, inspectDisabled, onVideoRoute, onModel3dRoute, liveAccess,
   policy, onPolicyChange, projectDefaultIds, onUseDefaults, hasRecommendations, newModelIds, output, view,
 }: {
   view: ReturnType<typeof useChannelCatalogView>
@@ -85,6 +86,7 @@ export function PrototypeApiModelSelection({
   enabled: readonly string[]
   modelProtocolRouting?: ModelProtocolRoutingControl
   onInspect?: (id: string) => void
+  liveAccess?: { custom: boolean; open: (model: string) => void }
   onVideoRoute?: (id: string) => void
   onModel3dRoute?: (id: string) => void
   inspectDisabled?: boolean
@@ -271,6 +273,10 @@ export function PrototypeApiModelSelection({
       policy.manualOnly?.includes(model.id) && label('manualOnly'), newModelIds?.includes(model.id) && label('new'),
       model.availability === 'stale' && label('stale')].filter(Boolean).join(' · ')
     const adjusts = adjusting === model.id
+    const canConfigureLive = liveAccess && model.availability !== 'removed' && !policy.disabled
+      && (liveAccess.custom || supportsLiveModelForChannel(output.provider, model.id)
+        && (model.capabilities ?? classifyModalityModelCapabilities({ id: model.id, providerHint: output.provider })).includes('live'))
+    const liveLabel = locale === 'en-US' ? 'Groundcrawl' : '地爬接入'
     return <div key={model.id} className="prototype-api-models__item">
       <div className={grouped ? 'prototype-api-models__row prototype-api-models__row--grouped' : 'prototype-api-models__row'}>
       <div className="prototype-api-models__choice">
@@ -314,6 +320,10 @@ export function PrototypeApiModelSelection({
           aria-label={label('model3d') + ' · ' + model.id} disabled={inspectDisabled}
           data-hbs-tooltip={inspectDisabled ? (locale === 'en-US' ? 'Save channel changes first' : '请先保存渠道修改') : label('model3d')}
           onClick={() => onModel3dRoute(model.id)}>{label('model3d')}</button>}
+      {canConfigureLive && <button className="hbs-channel__link" type="button" aria-haspopup="dialog"
+        aria-label={liveLabel + ' · ' + model.id} disabled={inspectDisabled}
+        data-hbs-tooltip={inspectDisabled ? (locale === 'en-US' ? 'Save channel changes first' : '请先保存渠道修改') : undefined}
+        onClick={() => liveAccess.open(model.id)}>{liveLabel}</button>}
       {onInspect && !model.capabilities?.includes('model3d') && <button className="hbs-channel__link" type="button"
         aria-label={(locale === 'en-US' ? 'Capabilities' : '模型能力') + ' · ' + model.id} disabled={inspectDisabled}
         data-hbs-tooltip={inspectDisabled ? (locale === 'en-US' ? 'Save channel changes first' : '请先保存渠道修改') : undefined}

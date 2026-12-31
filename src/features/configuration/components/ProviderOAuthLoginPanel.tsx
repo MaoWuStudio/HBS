@@ -6,9 +6,10 @@ import type { useProviderOAuthLogin } from '@/hooks/useProviderOAuthLogin'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
 import './ProviderOAuthLoginPanel.css'
 
-export function ProviderOAuthLoginPanel({ login, onDeviceLogin }: {
+export function ProviderOAuthLoginPanel({ login, onDeviceLogin, cancelInFooter }: {
   login: ReturnType<typeof useProviderOAuthLogin>
   onDeviceLogin: () => void
+  cancelInFooter?: boolean
 }) {
   const text = usePrototypeText()
   const [actionError, setActionError] = useState('')
@@ -35,7 +36,7 @@ export function ProviderOAuthLoginPanel({ login, onDeviceLogin }: {
         {notice.provider === 'openai-codex' && <small>{text('如提示未启用设备码登录，请检查 ChatGPT 安全设置或联系工作区管理员。')}</small>}
       </>}
       {actionError && <p role="alert" className="provider-oauth-login__error">{actionError}</p>}
-      <div><button type="button" onClick={login.cancel}>{text('取消登录')}</button></div>
+      {!cancelInFooter && <div><button type="button" onClick={login.cancel}>{text('取消登录')}</button></div>}
     </>}
     {login.status && <p role="status">{text(login.status === 'expired' ? '设备码已过期，请重新发起登录。' : '已取消登录。')}</p>}
   </section>

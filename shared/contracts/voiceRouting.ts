@@ -3,6 +3,7 @@ import { isSpeechChannel, speechEndpoint, type SpeechChannel } from '../provider
 import { isRealtimeChannel, realtimeEndpoint, type RealtimeChannel } from '../providers/capabilities/realtimeVoice'
 import { isOfficialMetaEndpoint } from '../providers/capabilities/meta'
 import { tryReadGoogleVertexEndpoint } from '../providers/capabilities/google-vertex'
+import { customRealtimeUrl, localRealtimeUrl, type LocalLiveCapabilities, type LocalLiveRoute, type LocalLiveRouteUpdate } from './localLiveVoice'
 import { isLoopbackProviderEndpoint } from '../providers/providerSourceKind'
 import {
   DEEPSEEK_DEFAULT_BASE_URL,
@@ -55,12 +56,16 @@ export const VOICE_PROVIDER_IDS = ['deepseek', 'google', 'openai', 'xiaomi_mimo'
 export type VoiceProviderId = (typeof VOICE_PROVIDER_IDS)[number]
 
 export const LIVE_VOICE_PROVIDER_IDS = ['google', 'openai', 'meta_muse', 'qwen', 'xai', 'doubao_voice'] as const
-export type LiveVoiceProviderId = (typeof LIVE_VOICE_PROVIDER_IDS)[number]
+export type LiveVoiceProviderId = (typeof LIVE_VOICE_PROVIDER_IDS)[number] | LocalLiveChannelId
 
 export const VOICE_CHANNEL_IDS = ['google-vertex', 'google', 'deepseek', 'xiaomi_mimo', 'minimax', 'openai', 'meta_muse', 'qwen', 'xai', 'doubao_voice'] as const
 export type CustomModalityChannelId = `api_${string}` | `plugin:${string}:${string}`
 export function isCustomModalityChannelId(value: unknown): value is CustomModalityChannelId {
   return typeof value === 'string' && /^(?:api_[^\s:]+|plugin:[^\s:]+:[^\s:]+)$/u.test(value)
+}
+export type LocalLiveChannelId = CustomModalityChannelId | `local-${string}`
+export function isLocalLiveChannelId(value: unknown): value is LocalLiveChannelId {
+  return isCustomModalityChannelId(value) || typeof value === 'string' && /^local-[a-z0-9][a-z0-9._-]*$/iu.test(value)
 }
 export type VoiceChannelId = (typeof VOICE_CHANNEL_IDS)[number]
 
@@ -102,7 +107,7 @@ export type TextToSpeechCacheMode = (typeof TEXT_TO_SPEECH_CACHE_MODES)[number]
 export const DEFAULT_TEXT_TO_SPEECH_CACHE_MODE: TextToSpeechCacheMode = 'persistent'
 
 export const LIVE_VOICE_EXECUTION_PREFERENCES = ['auto', ...LIVE_VOICE_PROVIDER_IDS, 'off'] as const
-export type LiveVoiceExecutionPreference = (typeof LIVE_VOICE_EXECUTION_PREFERENCES)[number]
+export type LiveVoiceExecutionPreference = (typeof LIVE_VOICE_EXECUTION_PREFERENCES)[number] | LocalLiveChannelId
 
 export const LIVE_VOICE_TRANSCRIPT_MODES = ['card', 'bubbles'] as const
 export type LiveVoiceTranscriptMode = (typeof LIVE_VOICE_TRANSCRIPT_MODES)[number]
@@ -122,9 +127,11 @@ export const DEFAULT_VOICE_AUTO_START_VIDEO = false
 export const DEFAULT_LIVE_VIDEO_RECORDING_ENABLED = false
 export const DEFAULT_LIVE_VIDEO_SHARE_POLICY: LiveVideoSharePolicy = 'ask_per_call'
 
-export const LIVE_INTERACTION_REASONING_MODES = ['inherit', 'adaptive_high', 'low'] as const
+export const LIVE_INTERACTION_REASONING_MODES = ['inherit', 'strict', 'adaptive_high', 'low'] as const
 export type LiveInteractionReasoningMode = (typeof LIVE_INTERACTION_REASONING_MODES)[number]
 export const DEFAULT_LIVE_INTERACTION_REASONING_MODE: LiveInteractionReasoningMode = 'inherit'
+
+export type LiveDelegationEffortHint = 'low' | 'default'
 
 export const VOICE_DELEGATED_TURN_METADATA_KEY = 'hbsVoiceDelegatedTurnV1' as const
 export const VOICE_HISTORY_RESULT_CHARS = 4096
@@ -393,7 +400,9 @@ export interface ClassifiedVoiceEndpoint {
 }
 
 export interface VoiceChannelStatusDto {
-  readonly channelId: VoiceChannelId
+  readonly channelId: VoiceChannelId | LocalLiveChannelId
+  readonly localLiveModel?: string
+  readonly localLiveCapabilities?: import('./localLiveVoice').LocalLiveCapabilities
   readonly configured: boolean
   readonly hasEnabledApiKey: boolean
   readonly baseUrl?: string | undefined
@@ -437,6 +446,14 @@ export interface TextToSpeechSettingsDto {
 }
 
 export type LiveSpeechEagerness = 'low' | 'medium' | 'high'
+
+export function resolveLiveSpeechEagerness(
+  configured: LiveSpeechEagerness | undefined,
+  screenReplies: boolean,
+): LiveSpeechEagerness {
+  if (configured === 'low' || configured === 'medium' || configured === 'high') return configured
+  return screenReplies ? 'high' : 'medium'
+}
 export type LiveMicrophoneNoiseReduction = 'near_field' | 'far_field' | null
 // Fixed event names only. Device labels, IDs and media never cross the diagnostic boundary.
 export const LIVE_AUDIO_DEVICE_EVENTS = [
@@ -473,6 +490,7 @@ export const LIVE_RTC_SAMPLE_MS = 5_000
 export const LIVE_HANGUP_SETTLE_MS = 2_500
 
 export type LiveMediaRequest = { callId: string } & (
+  | { type: 'reply-mode'; screenReplies: boolean }
   | { type: 'audio-device'; event: typeof LIVE_AUDIO_DEVICE_EVENTS[number] }
   | { type: 'audio-capture'; capture: LiveAudioCaptureStats }
   | { type: 'truncate'; playbackId: number; playedMs: number }
@@ -500,7 +518,7 @@ export type LiveMediaRequest = { callId: string } & (
   }
   | { type: 'rtc-video-stats'; stats: Record<string, number> }
   | { type: 'audio-only' }
-  | { type: 'frame'; data: string }
+  | { type: 'frame'; data: string; changes?: string }
 )
 export interface LiveMediaResponse {
   model?: string
@@ -515,7 +533,13 @@ export interface LiveVoiceSnapshot {
   readonly shareAudioEnabled: boolean
   readonly shareAudioWindowId?: string | undefined
 }
-export type LiveVideoSource = { kind: 'screen' | 'browser' | 'window' | 'camera'; id: string; name: string; primary?: boolean }
+export type LiveVideoSource = {
+  kind: 'screen' | 'browser' | 'window' | 'camera'
+  id: string
+  name: string
+  primary?: boolean
+  thumbnailDataUrl?: string
+}
 
 export type VoiceMediaPermissionKind = 'microphone' | 'camera' | 'screen'
 export type VoiceMediaAccessState = 'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown'
@@ -533,7 +557,17 @@ export interface VoiceMediaPermissionsStatusDto {
   readonly granted?: boolean | undefined
 }
 
+/** One deployment, not a global override for every provider serving this ID. */
+export interface LiveModelProfile extends Pick<LocalLiveRoute, 'model' | 'protocol' | 'video' | 'toolMode'> {
+  channelId: string
+  providerId?: string
+  maxVideoFps?: number
+  maxVideoLongEdge?: number
+}
+
 export interface LiveVoiceSettingsDto {
+  readonly modelProfiles?: readonly LiveModelProfile[]
+  readonly localRoutes?: Readonly<Record<string, LocalLiveRoute>>
   readonly qwenModel?: string
   readonly doubaoVoiceModel?: string
   /** Omission keeps the session agent as the delegation target. */
@@ -559,7 +593,7 @@ export interface LiveVoiceSettingsDto {
 }
 
 export interface LiveCallRoute {
-  readonly channelId: 'openai' | 'google' | 'google-vertex'
+  readonly channelId: LiveVoiceProviderId | 'google-vertex'
   readonly model: string
 }
 
@@ -568,7 +602,11 @@ export interface VoiceSettingsSnapshotDto {
   readonly liveCallModels?: readonly (LiveCallRoute & {
     readonly fixedVoice: boolean
     readonly automaticVoice: boolean
+    /** Can receive live frames on this connection, including when used for audio. */
     readonly video: boolean
+    /** A dedicated, automatically eligible video target when no video model is configured. */
+    readonly defaultVideo?: boolean
+    readonly capabilities?: LocalLiveCapabilities
   })[]
   /** Eligibility of built-in automatic routes, independent of fixed session or plugin choices. */
   readonly automaticAvailability?: Readonly<{ stt: boolean; tts: boolean; live: boolean }>
@@ -578,7 +616,7 @@ export interface VoiceSettingsSnapshotDto {
   readonly speechToText: SpeechToTextSettingsDto
   readonly textToSpeech: TextToSpeechSettingsDto
   readonly live?: LiveVoiceSettingsDto | undefined
-  readonly channels: Readonly<Record<Exclude<VoiceChannelId, 'meta_muse' | RealtimeChannel | SpeechChannel>, VoiceChannelStatusDto> & Partial<Record<'meta_muse' | RealtimeChannel | SpeechChannel, VoiceChannelStatusDto>>>
+  readonly channels: Readonly<Record<Exclude<VoiceChannelId, 'meta_muse' | RealtimeChannel | SpeechChannel>, VoiceChannelStatusDto> & Partial<Record<'meta_muse' | RealtimeChannel | SpeechChannel | LocalLiveChannelId, VoiceChannelStatusDto>>>
 }
 
 export interface VoiceSettingsUpdatePayload {
@@ -610,13 +648,15 @@ export interface VoiceSettingsUpdatePayload {
     readonly openaiVoice?: string | undefined
   } | undefined
   readonly live?: {
+    readonly modelProfile?: LiveModelProfile & { remove?: boolean }
+    readonly localRoutes?: Readonly<Record<string, LocalLiveRouteUpdate>>
     readonly metaResponsesModel?: string | null
     readonly metaResponsesWebSearch?: boolean
     readonly videoModel?: string | null
     readonly voiceAutoStartVideo?: boolean | undefined
     readonly videoSharePolicy?: LiveVideoSharePolicy | undefined
     readonly interactionReasoningMode?: LiveInteractionReasoningMode | undefined
-    readonly speechEagerness?: LiveSpeechEagerness
+    readonly speechEagerness?: LiveSpeechEagerness | null
     readonly execution?: LiveVoiceExecutionPreference | undefined
     readonly qwenModel?: string
     readonly doubaoVoiceModel?: string
@@ -635,6 +675,7 @@ export interface VoiceSettingsUpdatePayload {
 export type LiveVoiceStatus =
   | 'connecting'
   | 'ready'
+  | 'standby'
   | 'listening'
   | 'speaking'
   | 'thinking'
@@ -660,8 +701,12 @@ export interface LiveVoiceSessionAgentRouteHint {
 }
 
 export interface LiveVoiceStartRequestDto {
+  /** Direct calls keep the configured route. The two-mode picker carries this preference in callChoice. */
+  readonly screenReplies?: boolean
   /** The composer shows a resolved target. Check it again against the session at dial time. */
   readonly callChoice?: LiveCallRoute & { readonly mode: 'audio' | 'video'; readonly screenReplies?: boolean }
+  /** Optional screen or window explicitly chosen in LiveCallPicker for direct one-click start. */
+  readonly initialVideoSource?: LiveVideoSource | undefined
   readonly privateInput?: boolean
   /** Cancellation handle for an outbound call until the Host returns its callId. */
   readonly callAttemptId?: string
@@ -679,6 +724,14 @@ export interface LiveVoiceStartRequestDto {
 }
 
 export interface LiveVoiceStartResultDto {
+  readonly videoLimits?: Pick<LiveModelProfile, 'maxVideoFps' | 'maxVideoLongEdge'>
+  readonly textOnly?: boolean
+  readonly videoAvailable?: boolean
+  readonly initialVideoToken?: string
+  /** Capture candidates for an audio-paced local adapter. Does not grant video access. */
+  readonly localVideoCandidateFps?: number
+  /** This local duplex connection accepts a current image plus a historical change sheet. */
+  readonly localVideoChanges?: boolean
   readonly duplexRtc?: boolean
   readonly activeOwner?: import('../live/identity').LivePerceptionOwnerIdentity
   readonly retryAt?: number
@@ -734,6 +787,13 @@ export interface LiveVoiceCallTurnUsageMetadata {
   readonly responses?: readonly LiveVoiceResponseUsageMetadata[] | undefined
 }
 
+/** Host completion summaries, not utterances. They have no recording/audio span. */
+export interface LiveVoiceTaskResult {
+  readonly requestId: string
+  readonly status: 'completed' | 'failed' | 'cancelled'
+  readonly summary: string
+}
+
 export interface LiveVoiceCallTurnMetadata {
   readonly schemaVersion: 1
   readonly callId: string
@@ -744,6 +804,7 @@ export interface LiveVoiceCallTurnMetadata {
   readonly unverifiedInput?: boolean
   readonly syntheticUserPlaceholder?: boolean | undefined
   readonly syntheticAssistantPlaceholder?: boolean | undefined
+  readonly taskResults?: readonly LiveVoiceTaskResult[]
   readonly usage?: LiveVoiceCallTurnUsageMetadata | undefined
 }
 
@@ -875,7 +936,11 @@ export interface LiveGuidePatch {
 }
 
 export type LiveVoiceEventDto = { readonly afterAudio?: number } & (
+  | { readonly type: 'reply_mode'; readonly callId: string; readonly screenReplies: boolean }
+  | { readonly type: 'local_tools_unavailable'; readonly callId: string; readonly conversationOnly?: boolean }
+  | { readonly type: 'video_available'; readonly callId: string; readonly available: boolean }
   | { readonly type: 'guide_patch'; readonly callId: string; readonly patch: LiveGuidePatch }
+  | { readonly type: 'refresh_frame'; readonly callId: string; readonly requestId: string }
   | { readonly type: 'share_audio'; readonly callId: string; readonly enabled: boolean; readonly windowId?: string | undefined }
   | { readonly type: 'watch_audio'; readonly callId: string; readonly pcmBase64: string | null; readonly sampleRate?: number }
   | { readonly type: 'rtc_command'; readonly callId: string; readonly command: Record<string, unknown> }
@@ -1129,7 +1194,7 @@ export function isVoiceProviderId(value: unknown): value is VoiceProviderId {
 }
 
 export function isLiveVoiceProviderId(value: unknown): value is LiveVoiceProviderId {
-  return typeof value === 'string' && (LIVE_VOICE_PROVIDER_IDS as readonly string[]).includes(value)
+  return isLocalLiveChannelId(value) || typeof value === 'string' && (LIVE_VOICE_PROVIDER_IDS as readonly string[]).includes(value)
 }
 
 export function normalizeSpeechToTextExecutionPreference(
@@ -1184,7 +1249,7 @@ export function normalizeLiveVoiceExecutionPreference(
   value: unknown,
 ): LiveVoiceExecutionPreference | undefined {
   return typeof value === 'string'
-    && (LIVE_VOICE_EXECUTION_PREFERENCES as readonly string[]).includes(value)
+    && ((LIVE_VOICE_EXECUTION_PREFERENCES as readonly string[]).includes(value) || isLocalLiveChannelId(value))
     ? (value as LiveVoiceExecutionPreference)
     : undefined
 }
@@ -1535,6 +1600,16 @@ export function readLiveVoiceCallTurnMetadata(
     ? record.channelBadge.trim()
     : undefined
   const usage = readLiveVoiceCallTurnUsageMetadata(record.usage)
+  const taskResults: LiveVoiceTaskResult[] = []
+  if (Array.isArray(record.taskResults)) {
+    for (const raw of record.taskResults) {
+      const item = metadataRecord(raw)
+      if (item && typeof item.requestId === 'string' && item.requestId.trim() && typeof item.summary === 'string'
+        && item.summary.trim() && (item.status === 'completed' || item.status === 'failed' || item.status === 'cancelled')) {
+        taskResults.push({ requestId: item.requestId.trim(), status: item.status, summary: item.summary.trim() })
+      }
+    }
+  }
   return {
     schemaVersion: 1,
     callId: record.callId.trim(),
@@ -1545,6 +1620,7 @@ export function readLiveVoiceCallTurnMetadata(
     ...(record.unverifiedInput === true ? { unverifiedInput: true } : {}),
     ...(record.syntheticUserPlaceholder === true ? { syntheticUserPlaceholder: true } : {}),
     ...(record.syntheticAssistantPlaceholder === true ? { syntheticAssistantPlaceholder: true } : {}),
+    ...(taskResults.length && { taskResults }),
     ...(usage ? { usage } : {}),
   }
 }
@@ -1868,11 +1944,11 @@ export function classifyVoiceChannelEndpoint(
       origin,
       baseUrl: officialOpenAI,
       transcriptionsUrl: `${officialOpenAI}/audio/transcriptions`,
-      realtimeWsUrl: `wss://${host}/v1/realtime`,
+      ...(!isLocalLiveChannelId(channelId) && { realtimeWsUrl: `wss://${host}/v1/realtime` }),
       supportsSpeechToText: true,
       supportsStreamingStt: true,
       supportsTextToSpeech: true,
-      supportsLiveVoice: true,
+      supportsLiveVoice: !isLocalLiveChannelId(channelId),
     }
   }
 
@@ -1886,13 +1962,16 @@ export function classifyVoiceChannelEndpoint(
       supportsLiveVoice: false,
     }
   }
+  const realtimeWsUrl = isLocalLiveChannelId(channelId)
+    ? localRealtimeUrl(rawBaseUrl) ?? customRealtimeUrl(channelId, rawBaseUrl) : undefined
   return {
     protocol: 'openai_compatible_relay',
+    ...(realtimeWsUrl && { realtimeWsUrl }),
     baseUrl: relayBaseUrl,
     transcriptionsUrl: `${relayBaseUrl}/audio/transcriptions`,
     supportsSpeechToText: true,
     supportsStreamingStt: false,
     supportsTextToSpeech: channelId.startsWith('api_') || isLoopbackProviderEndpoint(relayBaseUrl),
-    supportsLiveVoice: false,
+    supportsLiveVoice: !!realtimeWsUrl,
   }
 }

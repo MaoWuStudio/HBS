@@ -29,6 +29,7 @@ export function generationParameterFields(kind: ParameterKind, { channelId, mode
   if (channelId === 'meta_muse') return kind === 'image' ? ['size', 'outputFormat'] : ['aspectRatio', 'durationSec', 'resolution']
   const local = channelId.startsWith('local-')
   if (kind === 'image') {
+    if (channelId === 'qwen') return ['size', 'outputFormat', 'background']
     if (channelId === 'google') return ['aspectRatio', 'imageSize', 'outputFormat', ...(supportsGeminiImageBackground(model) ? ['background'] : [])]
     if (channelId.startsWith('plugin:')) return ['size', 'quality', 'outputFormat']
     return ['size', 'quality', 'outputFormat', 'background', ...(local ? ['seed'] : [])]
@@ -180,7 +181,7 @@ export interface GeneratedImageFile {
 }
 
 export function isImageOutputName(name: unknown): name is string {
-  return typeof name === 'string' && /^(?:layers\.svg|preview\.png|(?:upscale|layer)-\d+\.png)$/u.test(name)
+  return typeof name === 'string' && /^(?:layers\.svg|preview\.png|(?:upscale|layer)-\d+\.png|image-\d+\.(?:png|jpeg|webp|gif|svg))$/u.test(name)
 }
 
 function imageFile(value: unknown): GeneratedImageFile[] {
@@ -204,6 +205,7 @@ export interface GenerationRecord {
   readonly inputs?: readonly string[] | undefined
   readonly result?: {
     sampleRate?: number; channels?: number; billableMs?: number
+    inputImageCount?: number; outputImageCount?: number
     mimeType?: string | undefined; width?: number | undefined; height?: number | undefined; durationSec?: number | undefined
     stepId?: string; recovered?: boolean; partial?: boolean; upstreamError?: boolean
     expected?: number; files?: GeneratedImageFile[]; missing?: string[]
@@ -216,12 +218,13 @@ function isSource(value: unknown): value is GenerationParameterSource {
 }
 function traceValue(key: string, value: unknown): value is Scalar {
   if (key === 'kind') return value === 'sfx' || value === 'ambience' || value === 'instrumental'
-  if (key === 'steps') return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+  if (key === 'steps' || key === 'n' || key === 'numFrames') return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+  if (key === 'guidanceScale') return typeof value === 'number' && Number.isFinite(value)
   if (key === 'operation') return nativeImageOperations.some(op => value === op)
   if (key === 'layerCount') return typeof value === 'number' && Number.isInteger(value) && value >= 3 && value <= 6
   if (key === 'deliveredFiles') return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
   if (key === 'frameCount' || key === 'frameDurationMs' || key === 'fps' || key === 'faceCount') return typeof value === 'number' && Number.isFinite(value)
-  if (key === 'pbr') return typeof value === 'boolean'
+  if (key === 'pbr' || key === 'consistentEdit') return typeof value === 'boolean'
   if (key === 'mode') return value === 'geometry' || value === 'textured'
   if (key === 'textureResolution') return value === '2k' || value === '4k' || value === '8k'
   if (key === 'thinkingLevel') return typeof value === 'string' && ['minimal','low','medium','high'].includes(value)
@@ -244,6 +247,10 @@ export function readGenerationRecord(raw: unknown): GenerationRecord | undefined
   if (record(raw.result)) {
     const { mimeType } = raw.result
     if (raw.kind === 'image') {
+      for (const key of ['inputImageCount', 'outputImageCount'] as const) {
+        const count = raw.result[key]
+        if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) result[key] = count
+      }
       const { stepId, recovered, partial, upstreamError, files, missing, expected } = raw.result
       if (typeof stepId === 'string' && /^[a-f0-9]{64}$/u.test(stepId)) result.stepId = stepId
       if (recovered === true && result.stepId) result.recovered = true

@@ -6,7 +6,6 @@ import { readToolCallDisplayData, readToolCallProjectMemory } from '@shared/runt
 import { classifyToolCallDiagnosticSurface, isNonFaultToolSettlement } from '@shared/diagnostics/toolFaultClassification'
 import { DiagnosticExportButton } from '@/components/common/DiagnosticExportButton'
 import { providerToolCallIdentityKey } from '@shared/providers/providerToolCallReference'
-import { readFileBatchResult } from '@shared/workspace/fileBatchOperations'
 import { ProjectMemoryFileLink } from './ProjectMemoryActivity'
 import { MessagePresentationScope, useMessagePresentationState } from '@/features/chat/activity/messagePresentationState'
 import { lazy, Suspense, useContext, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
@@ -20,7 +19,7 @@ import type { ActivityTimelineItem, ChatRenderPart } from '@/features/chat/activ
 import { mcpActivityIdentity } from '@/features/chat/activity/mcpActivityIdentity'
 import { activityItemIdentity, coalesceCommandPollTimelineItems, consecutiveMcpRailItems, groupActivityRenderSteps, groupCallsBySamplingStep, nextActivityPresentationKey } from '@/features/chat/activity/activityDisplayGrouping'
 import { runtimeActivityKind, describeActivityRun, describeActivityStep, describeCompletedViewImages, describePendingToolTitle, type ActivityRunKind } from '@/features/chat/activity/activityRunSummary'
-import { browserRecordingReceipt, describeToolProgress, isRunningToolCall, parseToolResultRecord, readMcpReissueCount } from '@/features/chat/message-list/toolCallPresentation'
+import { browserRecordingReceipt, describeToolProgress, isRunningToolCall, readMcpReissueCount } from '@/features/chat/message-list/toolCallPresentation'
 import { useI18n } from '@/i18n/I18nProvider'
 import { buildRuntimeTodoToolPreview, pickRuntimeTodoCurrentRow, RUNTIME_TODO_MARKS } from '@/features/chat/activity/runtimeTodoActivityPreview'
 import { getRuntimeCapabilityItemState, summarizeRuntimeCapabilityShortLine } from '@/features/runtime/runtimeCapabilityShortLine'
@@ -59,10 +58,8 @@ const DesktopActivity = lazy(() => import('./DesktopActivity').then(module => ({
 const BrowserActivityLinks = lazy(() => import('./BrowserActivityLinks').then(module => ({ default: module.BrowserActivityLinks })))
 const PrototypeSettingsChangeStep = lazy(() => import('./PrototypeSettingsChange').then((module) => ({ default: module.PrototypeSettingsChangeStep })))
 const NativeWorkflowCard = lazy(() => import('../workbench/NativeWorkflowCard').then(module => ({ default: module.NativeWorkflowCard })))
-const SettingsChangeActions = lazy(() => import('./PrototypeSettingsChange').then((module) => ({ default: module.SettingsChangeActions })))
 const PluginManagementActions = lazy(() => import('./PrototypePluginActions').then((module) => ({ default: module.PluginManagementActions })))
 const PrototypeFileBatchStep = lazy(() => import('./PrototypeFileBatch').then((module) => ({ default: module.PrototypeFileBatchStep })))
-const FileBatchActions = lazy(() => import('./PrototypeFileBatch').then((module) => ({ default: module.FileBatchActions })))
 const ApprovalReviewStep = lazy(() => import('@/features/chat/message-list/ApprovalReviewDetails').then(module => ({ default: module.ApprovalReviewStep })))
 
 export function PrototypeActivityFold({ title, thinking = false, icon = 'tools', defaultOpen = false, children }: { title: ReactNode; thinking?: boolean; icon?: keyof typeof PROTOTYPE_ICONS; defaultOpen?: boolean; children: ReactNode }) {
@@ -161,7 +158,7 @@ function withToolExport(step: ReactNode, call: ToolCall, allCalls: readonly Tool
     : step
 }
 
-function PrototypeToolStep({ call, workspaceRoot, childCalls }: { call: ToolCall; workspaceRoot?: string; childCalls?: readonly ToolCall[] }) {
+function PrototypeToolStep({ call, workspaceRoot, sessionId, childCalls }: { call: ToolCall; workspaceRoot?: string; sessionId?: string; childCalls?: readonly ToolCall[] }) {
   const { t } = useI18n()
   const uiText = usePrototypeText()
   const fileActions = useWorkbenchFileActionsOptional()
@@ -191,7 +188,7 @@ function PrototypeToolStep({ call, workspaceRoot, childCalls }: { call: ToolCall
   const completedMeta = describeCompletedStepMeta(call, t, uiText)
   const editSnapshot = step.kind === 'edit' && call.status === 'completed' ? extractStepEditSnapshot(call) : undefined
   const canHoverEditSnapshot = Boolean(fileActions && editSnapshot?.path && (editSnapshot.frozenDiff || workspaceRoot))
-  if (review) return <Suspense fallback={<PrototypeActivityStep icon={RUN_ICONS[step.kind]} title={title} mono={step.mono} />}><div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}><div style={{ flex: 1, minWidth: 0 }}><ApprovalReviewStep key={review.requestId} review={review} title={isolationFailure ? uiText('运行命令') : review.state === 'allowed' ? title : step.kind === 'command' ? uiText('运行命令') : step.mcp ? step.target : localizeTool(call.name, t).label} mono={step.mono} prefix={isolationLabel} icon={RUN_ICONS[step.kind]}>{review.state === 'allowed' && detail ? <PrototypeToolStepReadback call={call} workspaceRoot={workspaceRoot} /> : null}</ApprovalReviewStep></div>{isPluginCall && <PluginManagementActions call={call} />}</div></Suspense>
+  if (review) return <Suspense fallback={<PrototypeActivityStep icon={RUN_ICONS[step.kind]} title={title} mono={step.mono} />}><div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}><div style={{ flex: 1, minWidth: 0 }}><ApprovalReviewStep key={review.requestId} review={review} title={isolationFailure ? uiText('运行命令') : review.state === 'allowed' ? title : step.kind === 'command' ? uiText('运行命令') : step.mcp ? step.target : localizeTool(call.name, t).label} mono={step.mono} prefix={isolationLabel} icon={RUN_ICONS[step.kind]}>{review.state === 'allowed' && detail ? <PrototypeToolStepReadback call={call} workspaceRoot={workspaceRoot} sessionId={sessionId} /> : null}</ApprovalReviewStep></div>{isPluginCall && <PluginManagementActions call={call} />}</div></Suspense>
   const stepNode = <PrototypeActivityStep
     icon={RUN_ICONS[step.kind]}
     title={isolationFailure ? uiText('运行命令') : title}
@@ -209,7 +206,7 @@ function PrototypeToolStep({ call, workspaceRoot, childCalls }: { call: ToolCall
   >{detail || memory ? <>
     {isolationFailure && <div style={MCP_REISSUE_NOTE_STYLE}>{isolationFailure}</div>}
     {reissued ? <div style={MCP_REISSUE_NOTE_STYLE}>{t('messageList.mcp.reissued', { count: reissued })}</div> : null}
-    {detail && <PrototypeToolStepReadback call={call} workspaceRoot={workspaceRoot} />}
+    {detail && <PrototypeToolStepReadback call={call} workspaceRoot={workspaceRoot} sessionId={sessionId} />}
     {memory && <ProjectMemoryFileLink source={{ workspacePath: memory.workspacePath, relativePath: memory.relativePath }} />}
   </> : undefined}</PrototypeActivityStep>
   if (!isPluginCall) return stepNode
@@ -222,7 +219,7 @@ function PrototypeToolStep({ call, workspaceRoot, childCalls }: { call: ToolCall
 function StageWorkflowActivityStep({ call, sessionId, workspaceRoot }: { call: ToolCall; sessionId?: string; workspaceRoot?: string }) {
   const { t } = useI18n()
   const state = useStageWorkflows(sessionId), workflow = stageWorkflowForCall(call, state.workflows)
-  if (!workflow || call.status === 'failed') return <PrototypeToolStep call={call} workspaceRoot={workspaceRoot} />
+  if (!workflow || call.status === 'failed') return <PrototypeToolStep call={call} workspaceRoot={workspaceRoot} sessionId={sessionId} />
   const icon = PROTOTYPE_ICONS.workflow
   return <ActivityStepTemplate values={{ stepIcon1: icon[0], stepIcon2: icon[1], stepText: `${workflow.definition.title} · ${t(`prototype.workflow.status.${workflow.status}`)}`,
     stepLabelFlex: '1 1 0', stepMonoOn: false, stepSweepOn: isStageWorkflowWorking(workflow), stepExpandable: true, stepOpen: false, stepRot: '0deg',
@@ -233,7 +230,7 @@ function AgentTaskActivityStep({ call, sessionId, workspaceRoot }: { call: ToolC
   const { t } = useI18n()
   const state = useAgentTasks(sessionId)
   const task = agentTaskForCall(call, state.tasks)
-  if (!task || call.status === 'failed') return <PrototypeToolStep call={call} workspaceRoot={workspaceRoot} />
+  if (!task || call.status === 'failed') return <PrototypeToolStep call={call} workspaceRoot={workspaceRoot} sessionId={sessionId} />
   const icon = PROTOTYPE_ICONS.delegate
   const operation = isAsyncTaskActivityTool(call.name) ? describeActivityStep(call, t) : undefined
   const title = operation ? isRunningToolCall(call) ? operation.running : operation.completed : `${task.title} · ${t(agentTaskStatusKey(task))}`
@@ -293,13 +290,13 @@ function ActivityRunItem({ item, quoted, workspaceRoot, sessionId, callKeys, all
       : undefined
     const step = recording && sessionId && !reviewFor(call)
       ? <RecordingStep receipt={recording} sessionId={sessionId} />
-      : reviewFor(call) && !isFileBatchTool(call.name) && resolveBuiltinToolLogicalName(call.name) !== UPDATE_SETTINGS_TOOL_NAME ? <PrototypeToolStep key={call.id} call={call} workspaceRoot={workspaceRoot} childCalls={childCalls} /> : describeActivityStep(call, t).kind === 'todo'
+      : reviewFor(call) && !isFileBatchTool(call.name) && resolveBuiltinToolLogicalName(call.name) !== UPDATE_SETTINGS_TOOL_NAME ? <PrototypeToolStep key={call.id} call={call} workspaceRoot={workspaceRoot} sessionId={sessionId} childCalls={childCalls} /> : describeActivityStep(call, t).kind === 'todo'
       ? <PrototypeTodoStep key={call.id} call={call} />
       : isStageWorkflowTool(call.name) ? <StageWorkflowActivityStep key={call.id} call={call} workspaceRoot={workspaceRoot} sessionId={sessionId} />
         : isAgentTaskTool(call.name) ? <AgentTaskActivityStep key={call.id} call={call} workspaceRoot={workspaceRoot} sessionId={sessionId} />
           : isFileBatchTool(call.name) ? <PrototypeFileBatchStep key={call.id} call={call} review={reviewFor(call)} />
             : resolveBuiltinToolLogicalName(call.name) === UPDATE_SETTINGS_TOOL_NAME ? <PrototypeSettingsChangeStep key={call.id} call={call} sessionId={sessionId} review={reviewFor(call)} />
-              : <PrototypeToolStep key={call.id} call={call} workspaceRoot={workspaceRoot} childCalls={childCalls} />
+              : <PrototypeToolStep key={call.id} call={call} workspaceRoot={workspaceRoot} sessionId={sessionId} childCalls={childCalls} />
     const key = callKeys.get(call)!
     const row = withToolExport(step, call, allCalls, sessionId)
     return <MessagePresentationScope key={key} name={key}>{indentParent && call.parentCallId ? <div data-parent-tool-call-id={call.parentCallId} style={{ paddingInlineStart: 12 }}>{row}</div> : row}</MessagePresentationScope>
@@ -562,11 +559,9 @@ export function PrototypeActivityRun({ items, workspaceRoot, sessionId, thinking
   const workflowCards = surfacedWorkflowNodes.size > 0
     ? <Suspense fallback={null}>{[...surfacedWorkflowNodes.values()]}</Suspense>
     : null
-  const withWorkflowCards = (content: ReactNode) => {
-    const single = foldVisible.length === 1 && foldVisible[0].type === 'tool-call' ? foldVisible[0].toolCall : undefined
-    const row = single ? withToolExport(content, single, allCalls, sessionId) : content
-    return workflowCards ? <>{row}{workflowCards}</> : row
-  }
+  const withWorkflowCards = (content: ReactNode) => (
+    workflowCards ? <>{content}{workflowCards}</> : content
+  )
   const foldVisible: readonly ActivityTimelineItem[] = surfacedWorkflowCallIds.size === 0
     ? visible
     : visible.flatMap<ActivityTimelineItem>((item) => {
@@ -599,7 +594,6 @@ export function PrototypeActivityRun({ items, workspaceRoot, sessionId, thinking
   const foldAgentCalls = allCalls.filter(call => isAgentTaskTool(call.name))
   const foldWorkflowCalls = allCalls.filter(call => isStageWorkflowTool(call.name))
   const foldSettingsCalls = allCalls.filter(call => resolveBuiltinToolLogicalName(call.name) === UPDATE_SETTINGS_TOOL_NAME)
-  const foldPluginCalls = allCalls.filter(call => resolveBuiltinToolLogicalName(call.name) === MANAGE_PLUGINS_TOOL_NAME)
   let summary = describeActivityRun(foldVisible, t, { streaming, expanded: open && !pureViewImageRun, agentTasks: agentState.tasks, workflows: workflowState.workflows })
   const controlledPage = browserPages.find(page => page.control?.owner.sessionId === sessionId && browserCalls.some(call => call.status === 'running' && browserControllerMatchesCall(page.control?.owner, call)))
   if (controlledPage?.control) {
@@ -612,9 +606,9 @@ export function PrototypeActivityRun({ items, workspaceRoot, sessionId, thinking
   if (foldVisible.length === 1 && foldVisible[0].type === 'tool-call' && foldAgentCalls.length === 1) return withWorkflowCards(<><AgentTaskActivityStep call={foldAgentCalls[0]} sessionId={sessionId} workspaceRoot={workspaceRoot} />{browserCards}{desktopCard}</>)
   if (foldVisible.length === 1 && foldVisible[0].type === 'tool-call' && foldWorkflowCalls.length === 1) return withWorkflowCards(<StageWorkflowActivityStep call={foldWorkflowCalls[0]} sessionId={sessionId} workspaceRoot={workspaceRoot} />)
   const fileCalls = allCalls.filter((call) => isFileBatchTool(call.name))
-  if (foldVisible.length === 1 && foldVisible[0].type === 'tool-call' && fileCalls.length === 1) return withWorkflowCards(<Suspense fallback={<PrototypeToolStep call={fileCalls[0]} />}><PrototypeFileBatchStep call={fileCalls[0]} review={foldLastReview} /></Suspense>)
-  if (foldVisible.length === 1 && foldVisible[0].type === 'tool-call' && foldSettingsCalls.length === 1) return withWorkflowCards(<Suspense fallback={<PrototypeToolStep call={foldSettingsCalls[0]} />}><PrototypeSettingsChangeStep call={foldSettingsCalls[0]} sessionId={sessionId} review={foldLastReview} /></Suspense>)
-  if (foldVisible.length === 1 && foldVisible[0].type === 'tool-call' && (foldLastReview || readCommandIsolationFailure(foldVisible[0].toolCall))) return withWorkflowCards(<PrototypeToolStep call={foldVisible[0].toolCall} workspaceRoot={workspaceRoot} />)
+  if (foldVisible.length === 1 && foldVisible[0].type === 'tool-call' && fileCalls.length === 1) return withWorkflowCards(<Suspense fallback={<PrototypeToolStep call={fileCalls[0]} />}><PrototypeFileBatchStep call={fileCalls[0]} review={foldLastReview} showActionsWhenCollapsed={false} /></Suspense>)
+  if (foldVisible.length === 1 && foldVisible[0].type === 'tool-call' && foldSettingsCalls.length === 1) return withWorkflowCards(<Suspense fallback={<PrototypeToolStep call={foldSettingsCalls[0]} />}><PrototypeSettingsChangeStep call={foldSettingsCalls[0]} sessionId={sessionId} review={foldLastReview} showActionsWhenCollapsed={false} /></Suspense>)
+  if (foldVisible.length === 1 && foldVisible[0].type === 'tool-call' && resolveBuiltinToolLogicalName(foldVisible[0].toolCall.name) !== MANAGE_PLUGINS_TOOL_NAME && (foldLastReview || readCommandIsolationFailure(foldVisible[0].toolCall))) return withWorkflowCards(<PrototypeToolStep call={foldVisible[0].toolCall} workspaceRoot={workspaceRoot} sessionId={sessionId} />)
   const toggle = () => setOpen((value) => !value)
   const rotation = open ? '90deg' : '0deg'
   const thinkingOnly = foldVisible.every((item) => item.type === 'thinking')
@@ -628,15 +622,6 @@ export function PrototypeActivityRun({ items, workspaceRoot, sessionId, thinking
       : <ActivityRunDetails items={foldVisible} calls={allCalls} quoted={!thinkingOnly} workspaceRoot={workspaceRoot} sessionId={sessionId} />
   if (thinkingOnly && !streaming) return withWorkflowCards(<ThinkingTemplate values={{ thinkingTitle: summary.title, thinkOpen: open, thinkRot: rotation, toggleThink: toggle }} slots={{ Body: body }} />)
   const icon = PROTOTYPE_ICONS[RUN_ICONS[summary.kind]]
-  const undoableFileCalls = fileCalls.filter((call) => Boolean(readFileBatchResult(parseToolResultRecord(call))?.changeId))
-  const undoableSettingsCalls = foldSettingsCalls.filter((call) => call.status === 'completed')
-  const totalCollapsedUndoCandidates = undoableFileCalls.length + undoableSettingsCalls.length
-  const collapsedSingleFileCall = !open && totalCollapsedUndoCandidates === 1 && undoableFileCalls.length === 1
-    ? undoableFileCalls[0]
-    : undefined
-  const collapsedSingleSettingsCall = !open && totalCollapsedUndoCandidates === 1 && undoableSettingsCalls.length === 1
-    ? undoableSettingsCalls[0]
-    : undefined
   const generationOnly = (summary.kind === 'video' || summary.kind === 'model3d' || summary.kind === 'media')
     && allCalls.length > 0
     && foldVisible.every(item => item.type === 'tool-call' || item.type === 'tool-group' || item.type === 'plan-tool-chain')
@@ -644,23 +629,13 @@ export function PrototypeActivityRun({ items, workspaceRoot, sessionId, thinking
       const name = resolveBuiltinToolLogicalName(call.name)
       return name === 'generate_audio' || name === 'generate_video' || name === 'generate_3d'
     })
-  const failedCall = !open && !generationOnly ? allCalls.filter(call => isHostDefectToolCall(call, allCalls)).at(-1) : undefined
-  const hasCollapsedActionNodes = !open && Boolean(
-    failedCall || collapsedSingleFileCall || collapsedSingleSettingsCall || foldPluginCalls.length > 0,
-  )
-  const trailingNode = hasCollapsedActionNodes || Boolean(sources?.length)
+  const trailingNode = summary.state !== 'running' && sources?.length
     ? (
       <span
         data-hbs-activity-trailing=""
         style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginLeft: 6, flexShrink: 0 }}
       >
-        {failedCall && toolExport(failedCall, sessionId)}
-        <Suspense fallback={null}>
-          {collapsedSingleFileCall && <FileBatchActions key={collapsedSingleFileCall.id} call={collapsedSingleFileCall} />}
-          {collapsedSingleSettingsCall && <SettingsChangeActions key={collapsedSingleSettingsCall.id} call={collapsedSingleSettingsCall} sessionId={sessionId} />}
-          {!open && foldPluginCalls.map((call) => <PluginManagementActions key={call.id} call={call} />)}
-          {sources?.length ? <PrototypeSourceStack sources={sources} sessionId={sessionId} /> : null}
-        </Suspense>
+        <PrototypeSourceStack sources={sources} sessionId={sessionId} />
       </span>
     )
     : undefined
@@ -724,6 +699,7 @@ export function PrototypeActivityRun({ items, workspaceRoot, sessionId, thinking
       activityIcon1: icon[0], activityIcon2: icon[1],
       hideChevron: generationOnly,
       runAggOpen: open, runAggRot: rotation, toggleRunAgg: toggle,
+      defaultScrollBottom: true,
       runAggTitle: open ? uiText('收起这一段的工具记录') : uiText('展开这一段的工具记录'),
     }}
     slots={{

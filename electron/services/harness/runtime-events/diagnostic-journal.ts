@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { setImmediate } from 'node:timers/promises'
-import { projectDiagnostic, type DiagnosticEvent, type DiagnosticInput } from './diagnostic-events'
+import { diagnosticKey, projectDiagnostic, type DiagnosticEvent, type DiagnosticInput } from './diagnostic-events'
 
 const SEGMENT_BYTES = 2 * 1024 * 1024
 const BATCH_BYTES = 64 * 1024
@@ -94,7 +94,13 @@ export function createDiagnosticJournal(directory: string) {
       const event = projectDiagnostic({ ...input, time: Date.now() })
       if (!event) return
       const gap = lost ? JSON.stringify({ kind: 'records_lost', time: event.time, lost }) + '\n' : ''
-      const line = gap + JSON.stringify(event) + '\n'
+      // Keep the opaque support ID only in the local journal. projectDiagnostic
+      // drops it on readback, so snapshots and archives only see the reference.
+      const id = input.vertexSupportId
+      const local = event.kind === 'vertex_request_id' && event.protocol === 'google-generate-content'
+        && event.vertexIdSource && typeof id === 'string' && id
+        ? { ...event, vertexSupportId: id, response: diagnosticKey(id) } : event
+      const line = gap + JSON.stringify(local) + '\n'
       const length = Buffer.byteLength(line)
       // Leave space for the failure itself during bursts while the previous batch is in flight.
       const priority = event.state === 'failed' || event.state === 'incomplete' || event.kind === 'boot'

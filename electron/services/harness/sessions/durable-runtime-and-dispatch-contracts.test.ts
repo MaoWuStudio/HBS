@@ -846,16 +846,40 @@ describe('chat session execution route and Provider session-state metadata', () 
       backendType: 'native_agent', apiProvider: 'openai-codex', model: 'gpt-6.2-sol', thinkingTier: 'high',
     })!
     expect(seeded.preferredThinkingTier).toBe('high')
+    expect(seeded.lastExecutionThinkingTier).toBe('high')
+
+    const voiceLowered = buildSessionExecutionRouteMetadata({
+      existingMetadata: seeded,
+      backendType: 'native_agent',
+      apiProvider: 'openai-codex',
+      model: 'gpt-6.2-sol',
+      thinkingTier: 'low',
+      preservePreferredThinkingTier: true,
+    })!
+    expect(voiceLowered.preferredThinkingTier).toBe('high')
+    expect(voiceLowered.lastExecutionThinkingTier).toBe('low')
+
+    const freshVoiceLowered = buildSessionExecutionRouteMetadata({
+      backendType: 'native_agent',
+      apiProvider: 'openai-codex',
+      model: 'gpt-6.2-sol',
+      thinkingTier: 'low',
+      preservePreferredThinkingTier: true,
+    })!
+    expect(freshVoiceLowered.preferredThinkingTier).toBeUndefined()
+    expect(freshVoiceLowered.lastExecutionThinkingTier).toBe('low')
 
     const switchedOff = buildSessionExecutionRouteMetadata({
-      existingMetadata: seeded, backendType: 'native_agent', apiProvider: 'openai-codex', model: 'gpt-6.2-sol', thinkingTier: 'off',
+      existingMetadata: voiceLowered, backendType: 'native_agent', apiProvider: 'openai-codex', model: 'gpt-6.2-sol', thinkingTier: 'off',
     })!
     expect(switchedOff.preferredThinkingTier).toBe('off')
+    expect(switchedOff.lastExecutionThinkingTier).toBe('off')
 
     const preserved = buildSessionExecutionRouteMetadata({
       existingMetadata: switchedOff, backendType: 'native_agent', apiProvider: 'openai-codex', model: 'gpt-6.2-sol',
     })!
     expect(preserved.preferredThinkingTier).toBe('off')
+    expect(preserved.lastExecutionThinkingTier).toBe('off')
   })
 
   it('round-trips the system prompt fingerprint through runtime and compatibility state', () => {

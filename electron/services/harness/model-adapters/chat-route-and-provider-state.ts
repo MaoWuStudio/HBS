@@ -51,6 +51,7 @@ export function buildSessionExecutionRouteMetadata(params: {
   modelLabel?: string
   providerLabel?: string
   thinkingTier?: string
+  preservePreferredThinkingTier?: boolean
 }): Record<string, unknown> | null {
   const existingRoute = readSessionExecutionRoute(params.existingMetadata)
   const route = resolveSessionExecutionRoute({
@@ -73,7 +74,8 @@ export function buildSessionExecutionRouteMetadata(params: {
     ...(params.providerLabel ? { preferredProviderLabel: params.providerLabel } : {}),
     ...(params.modelLabel ? { lastExecutionModelLabel: params.modelLabel } : {}),
     ...(params.providerLabel ? { lastExecutionProviderLabel: params.providerLabel } : {}),
-    ...(params.thinkingTier ? { preferredThinkingTier: params.thinkingTier } : {}),
+    ...(params.thinkingTier ? { lastExecutionThinkingTier: params.thinkingTier } : {}),
+    ...(params.thinkingTier && !params.preservePreferredThinkingTier ? { preferredThinkingTier: params.thinkingTier } : {}),
   }
 }
 

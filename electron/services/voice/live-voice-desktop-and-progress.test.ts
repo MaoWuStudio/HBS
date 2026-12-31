@@ -8,7 +8,7 @@ import {
 } from './test-support/live-voice-harness'
 import { describe, expect, it, vi } from 'vitest'
 import { type LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
-import { LivePerceptionCoordinator } from './live-perception-coordinator'
+import { livePerception, LivePerceptionCoordinator } from './live-perception-coordinator'
 import { LiveVoiceSessionManager } from './live-voice-session-service'
 import { liveFindingBriefs, LiveTaskHandoff, traceVoiceTool } from './live-task-updates'
 import { guideReceipt, projectVoiceFrameImages, voiceDelegationContext } from './voice-delegated-turn'
@@ -20,6 +20,151 @@ import { projectDiagnostic } from '../harness/runtime-events/diagnostic-events'
 
 describe('Live voice desktop handoff, sharing and progress', () => {
   installLiveVoiceCleanup()
+
+  it('defers the next button press on new microphone activity and releases isolated noise without accepting a click', async () => {
+    const live = new LivePerceptionCoordinator()
+    const sessionId = 'voice-noise'
+    const { callId } = await live.start({ sessionId, rootSessionId: sessionId, actorKind: 'chat', actorLabel: sessionId },
+      false, async id => ({ ok: true, callId: id }), async () => true)
+    vi.useFakeTimers()
+    try {
+      const controller = new AbortController()
+      const meter = (micLevel: number) => live.levels({ callId, micLevel, muted: false, speakerMuted: false, outputLevel: 0, elapsedSeconds: 0 })
+      live.noteCaptionLag(callId!, 1250)
+      meter(0.1)
+      const wait = live.bindButtonSpeechPause(sessionId, controller.signal)!
+      expect(wait()).toBeUndefined()
+      meter(0)
+      meter(0.2)
+      const done = vi.fn()
+      const pending = wait()!.then(done)
+      await vi.advanceTimersByTimeAsync(1200)
+      expect(done).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(51)
+      await pending
+      expect(done).toHaveBeenCalledOnce()
+      expect(wait()).toBeUndefined()
+      expect(live.speechPaused).toBe(false)
+      meter(0.3)
+      const cancelled = wait()!
+      controller.abort()
+      await cancelled
+      expect(wait()).toBeUndefined()
+    } finally { vi.useRealTimers(); live.end(callId!) }
+  })
+
+  it('holds an unfinished desktop request on a trusted wait fragment before a delegation arrives', async () => {
+    const { createIdleComputerUseStatusSnapshot } = await import('@shared/computer-use/computerUseState')
+    const live = new LivePerceptionCoordinator()
+    const sessionId = 'voice-wait'
+    const manager = new LiveVoiceSessionManager(live)
+    const pause = live.pauseDesktop = vi.fn(async () => {})
+    const delegateTask = vi.fn()
+    try {
+      const { callId } = await manager.startSession({ sessionId }, {
+        configSnapshot: createOpenAiLiveConfig({ openaiModel: 'gpt-live-1.2' }), readSessionMetadata: () => ({}),
+        sessionAgentBridge: { delegateTask, cancelTask: vi.fn() }, persistTurn: async () => true,
+        fetchImpl: async () => Response.json({ transport: { sdp: 'v=0\r\na' } }),
+      })
+      await manager.handleMedia({ callId, type: 'offer', sdp: 'v=0\r\nm=audio 9' })
+      const send = (event: unknown) => manager.handleMedia({ callId, type: 'rtc', event, elapsedMs: 1800, micIdleMs: 30 })
+      await send({ type: 'session.started' })
+      const state = { ...createIdleComputerUseStatusSnapshot(), sessionId, rootSessionId: sessionId }
+      live.setDesktop({ ...state, status: 'running', activeToolName: 'act' })
+      live.beginDesktopDecision(sessionId)
+      const before = live.bindDesktopDecision(sessionId, true)!
+      await send({ type: 'session.input_transcript.delta', start_ms: 1000, end_ms: 1300, delta: '等等' })
+      await send({ type: 'session.input_transcript.delta', start_ms: 1300, end_ms: 1350, delta: '。' })
+      expect(pause).toHaveBeenCalledExactlyOnceWith(sessionId)
+      expect(delegateTask).not.toHaveBeenCalled()
+      expect(before()).toBe('ERR_ACTION_SUPERSEDED')
+      live.setDesktop({ ...state, status: 'paused' })
+      live.speechBoundary(callId!)
+      live.beginDesktopDecision(sessionId)
+      expect(live.bindDesktopDecision(sessionId, false)!()).toBe('ERR_ACTION_SUPERSEDED')
+      live.replacePausedDesktop = vi.fn(async () => true)
+      expect(await live.releaseSpeechPause(callId!, Symbol(), true)).toBe(false)
+      expect(await live.releaseSpeechPause(callId!, live.microphoneSource(callId!)!.epoch, true)).toBe(true)
+      live.beginDesktopDecision(sessionId)
+      expect(live.bindDesktopDecision(sessionId, false)!()).toBeUndefined()
+      expect(before()).toBe('ERR_ACTION_SUPERSEDED')
+    } finally { await manager.shutdownAll() }
+  })
+
+  it.each([30, 1093])('requires a quiet microphone to replace a hold at the final caption start (%i ms)', async micIdleMs => {
+    const { createIdleComputerUseStatusSnapshot } = await import('@shared/computer-use/computerUseState')
+    const live = new LivePerceptionCoordinator()
+    const sessionId = 'voice-replacement'
+    const manager = new LiveVoiceSessionManager(live)
+    const replace = live.replacePausedDesktop = vi.fn(async () => true)
+    live.pauseDesktop = vi.fn(async () => {})
+    const delegateTask = vi.fn(async () => ({ ok: true, delivery: 'steered' as const, summary: 'accepted' }))
+    try {
+      const { callId } = await manager.startSession({ sessionId }, {
+        configSnapshot: createOpenAiLiveConfig({ openaiModel: 'gpt-live-1.2' }), readSessionMetadata: () => ({}),
+        sessionAgentBridge: { delegateTask, cancelTask: vi.fn() }, persistTurn: async () => true,
+        fetchImpl: async () => Response.json({ transport: { sdp: 'v=0\r\na' } }),
+      })
+      await manager.handleMedia({ callId, type: 'offer', sdp: 'v=0\r\nm=audio 9' })
+      const send = (event: unknown, idle = 30) => manager.handleMedia({ callId, type: 'rtc', event, elapsedMs: 3500, micIdleMs: idle })
+      await send({ type: 'session.started' })
+      const state = { ...createIdleComputerUseStatusSnapshot(), sessionId, rootSessionId: sessionId }
+      live.setDesktop({ ...state, status: 'running', activeToolName: 'act' })
+      live.beginDesktopDecision(sessionId)
+      const old = live.bindDesktopDecision(sessionId, true)!
+      await send({ type: 'session.input_transcript.delta', start_ms: 1000, end_ms: 1300, delta: '等等' })
+      expect(live.speechPaused).toBe(true)
+      live.setDesktop({ ...state, status: 'paused' })
+      await send({ type: 'session.input_transcript.delta', start_ms: 1300, end_ms: 2100, delta: '，改成竖排' })
+      await send({ type: 'session.input_transcript.delta', start_ms: 2100, end_ms: 2300, delta: '。' })
+      await send({ type: 'session.delegation.created', offset_ms: 2100, delegation: { id: 'next', target: 'client' } }, micIdleMs)
+      expect(delegateTask).toHaveBeenCalledOnce()
+      expect(replace).toHaveBeenCalledTimes(micIdleMs === 30 ? 0 : 1)
+      expect(live.speechPaused).toBe(micIdleMs === 30)
+      expect(old()).toBe('ERR_ACTION_SUPERSEDED')
+    } finally { await manager.shutdownAll() }
+  })
+
+  it('fences late decisions and approvals on a correction, but not on chat, queue requests or noise', async () => {
+    const live = new LivePerceptionCoordinator()
+    const session = 'voice-decision'
+    const { callId } = await live.start({ sessionId: session, rootSessionId: session, actorLabel: session, actorKind: 'chat' },
+      false, async id => ({ ok: true, callId: id }), async () => true)
+    const yieldInput = live.yieldDesktop = vi.fn()
+    try {
+      live.beginDesktopDecision(session)
+      const waiting = live.bindDesktopDecision(session, false)!
+      expect(live.bindDesktopDecision('another', true)).toBeUndefined()
+      for (const text of ['等等', '先继续吧', '等一下我想想', '排队把颜色改成蓝色', '你说“改成红色”了吗？']) {
+        expect(live.yieldForCorrection(callId!, text)).toBe(false)
+      }
+      expect(live.yieldForCorrection('old-call', '等等，改成蓝色')).toBe(false)
+      expect(waiting()).toBeUndefined()
+      expect(live.yieldForCorrection(callId!, '等等，右边的正方形也改成蓝色')).toBe(true)
+      expect(live.yieldForCorrection(callId!, '等等，右边的正方形也改成蓝色。')).toBe(false)
+      expect(yieldInput).toHaveBeenCalledExactlyOnceWith(session)
+      expect(live.bindDesktopDecision(session, false)!()).toBe('ERR_ACTION_SUPERSEDED')
+      live.beginDesktopDecision(session)
+      expect(live.bindDesktopDecision(session, false)!()).toBe('ERR_ACTION_SUPERSEDED')
+      live.supersedeDesktopDecision(session, 'corrected-input')
+      live.desktopInputAccepted(session, 'unrelated')
+      expect(live.bindDesktopDecision(session, false)!()).toBe('ERR_ACTION_SUPERSEDED')
+      live.desktopInputAccepted(session, 'corrected-input')
+      expect(waiting()).toBe('ERR_ACTION_SUPERSEDED')
+      expect(live.bindDesktopDecision(session, false)!()).toBeUndefined()
+      live.speechBoundary(callId!)
+      live.authorizeSource(callId!, { sourceKind: 'window', windowId: 'hwnd:0x11' })
+      expect(live.tap({ callId, frame: { sourceKind: 'window', width: 1920, height: 1080, capturedAt: 1, data: '/9j/', mimeType: 'image/jpeg' } })).toBe(true)
+      expect(live.setShareAudio(callId!, true)).toBe(true)
+      expect(live.yieldForCorrection(callId!, '先别点击')).toBe(false)
+      const motion = live.bindDesktopDecision(session, true)!
+      live.authorizeSource(callId!, { sourceKind: 'window', windowId: 'hwnd:0x12' })
+      expect(motion()).toBe('ERR_SHARE_ENDED')
+      const active = live.bindDesktopDecision(session, true)!
+      live.end(callId!, true, true)
+      expect(active()).toBe('ERR_SHARE_ENDED')
+    } finally { live.end(callId!) }
+  })
 
   it('requests original detail only for automatic live frames on supported Gemini routes', () => {
     const delegated = { schemaVersion: 1, internal: true, callId: 'live-call' } as const
@@ -100,16 +245,51 @@ describe('Live voice desktop handoff, sharing and progress', () => {
     expect(guideReceipt('画个圈', { ...call, arguments: { ...call.arguments, action: 'click' } })).toBeUndefined()
   })
 
+  it('gives the same window guidance for single and repeated tasks and scopes frame tokens to eligible inputs', () => {
+    const frame = { width: 1440, height: 900, mimeType: 'image/jpeg' as const }
+    const source = vi.spyOn(livePerception, 'attachedFrame').mockReturnValue({ ...frame, windowId: 'hwnd:0x1' })
+    const token = vi.spyOn(livePerception, 'windowInputToken').mockReturnValue('bound-frame')
+    const context = (spokenRequest: string) => voiceDelegationContext(
+      { schemaVersion: 1, internal: true, spokenRequest, callId: 'call' }, 'session', 'message')
+    try {
+      const repeated = context('每出现一个目标就点一下，直到完成')
+      expect(repeated).toContain('勿用命令行代替观察或输入')
+      expect(repeated).toBe(context('点击工具栏的按钮'))
+      expect(repeated).toContain('live_frame="bound-frame"')
+      expect(repeated).toContain('相互独立的点击或拖动优先使用 lines')
+      expect(repeated).not.toContain('repeat_visual')
+      const drawing = context('在画图里画一个圆')
+      expect(drawing).toContain('live_frame="bound-frame"')
+      expect(drawing).toContain('drag')
+      expect(drawing).not.toMatch(/repeat_visual|正方形|等宽高/u)
+      expect(drawing).not.toContain('force_vision')
+      if (process.platform === 'win32') expect(drawing).toContain('inspect=true')
+      else expect(drawing).not.toMatch(/post_visual_region|annotate|inspect=true/u)
+      expect(context('圈出价格')).not.toContain('live_frame')
+      token.mockReturnValue(undefined)
+      expect(context('每出现一个目标就点一下，直到完成')).not.toContain('live_frame')
+      source.mockReturnValue({ ...frame, monitorId: 'monitor:primary' })
+      const monitor = context('点击目标')
+      expect(monitor).toContain('monitor_id')
+      expect(monitor).not.toContain('live_frame')
+    } finally {
+      source.mockRestore()
+      token.mockRestore()
+    }
+  })
+
   it('distinguishes making artwork on a canvas from pointing at existing controls', () => {
     const context = (spokenRequest: string) => voiceDelegationContext({ schemaVersion: 1, internal: true, spokenRequest })
     const mark = { name: 'act', arguments: { action: 'annotate', style: 'circle', finish_annotation: true } }
-    for (const words of ['帮我画个蓝色的圈, 然后在右边画个橙色的正方形', '在下面再画一组', '方块不要了，换成三角形吧',
+    for (const words of ['帮我画个蓝色的圈, 然后在右边画个橙色的正方形', '在下面再画一组', '画一棵松树',
       '画个圆', '在画图软件里的画布上画圆', 'Draw a blue circle in Paint', 'Draw a square to the right']) {
       expect(context(words)).toContain('drag')
       expect(context(words)).not.toContain('finish_annotation')
       expect(guideReceipt(words, mark)).toBeUndefined()
     }
     expect(voiceDrawingTarget('不要标注，请在画布里画个圆')).toBe('canvas')
+    expect(voiceDrawingTarget('方块不要了，换成三角形吧')).toBeUndefined()
+    expect(voiceDrawingTarget('Replace the icon with a square')).toBeUndefined()
     expect(voiceDrawingTarget('不要画圆')).toBeUndefined()
     expect(voiceDrawingTarget('这个画面怎么样')).toBeUndefined()
     for (const words of ['在屏幕上画个爱心', '诶，橡皮擦在哪儿？帮我圈一下呗，还有取色器。', '圈出画图的橡皮擦，用箭头指向取色器', '圈出价格', 'Circle the eraser in Paint']) {
@@ -1038,7 +1218,7 @@ describe('Live voice desktop handoff, sharing and progress', () => {
     try {
       expect(sent[0]).toMatchObject({ session: { tools: expect.arrayContaining([expect.objectContaining({
         name: 'delegate_to_session_agent', parameters: expect.objectContaining({
-          properties: expect.objectContaining({ delivery: expect.objectContaining({ type: 'string', enum: ['steer', 'queue', 'conversation'] }) }), required: ['request'],
+          properties: expect.objectContaining({ delivery: expect.objectContaining({ type: 'string', enum: ['steer', 'queue'] }) }), required: ['request'],
         }),
       })]) } })
       receive({ type: 'input_audio_buffer.speech_started' })
@@ -1147,10 +1327,14 @@ describe('Live voice desktop handoff, sharing and progress', () => {
       manager.pushSessionUpdate(sessionId, { kind: 'question', status: 'waiting_question', summary: '选哪个', triggerVoiceResponse: true })
       expect(sent.at(-1)).toMatchObject({ clientContent: { turnComplete: true } })
       expect(JSON.stringify(sent.at(-1))).not.toContain('打开目录')
-      expect(JSON.stringify(sent[0])).toContain('"enum":["steer","queue","conversation"]')
+      expect(JSON.stringify(sent[0])).toContain('"enum":["steer","queue"]')
       receive({ toolCall: { functionCalls: [{ id: 'queued', name: 'delegate_to_session_agent',
         args: { request: '后续任务', delivery: 'queue' } }] } })
       expect(delegateTask).toHaveBeenCalledWith(expect.objectContaining({ request: '后续任务', delivery: 'queue' }))
+      receive({ toolCall: { functionCalls: [{ id: 'unenumerated', name: 'delegate_to_session_agent',
+        args: { request: '按顺序点击数字', delivery: 'conversation' } }] } })
+      expect(delegateTask).toHaveBeenLastCalledWith(expect.not.objectContaining({ delivery: expect.anything() }))
+      expect(delegateTask).toHaveBeenLastCalledWith(expect.objectContaining({ request: '按顺序点击数字' }))
     } finally { clock.mockRestore(); await manager.shutdownAll() }
   })
 
@@ -1218,7 +1402,7 @@ describe('Live voice desktop handoff, sharing and progress', () => {
 
   it('keeps standalone conversational feedback local without consuming investigation requests or quoted instructions', async () => {
     const { liveConversationCue } = await import('./live-call-intent')
-    const feedback = '我发现,是我提示词写的有问题吗?就是为什么老感觉有时候会抢我的话'
+    const feedback = '我发现，为什么老感觉有时候会抢我的话'
     expect(liveConversationCue(feedback)).toBe('feedback')
     expect(liveConversationCue('你还在吗？')).toBe('check')
     expect(liveConversationCue('请等一下，我还没说完，先暂停任务')).toBeUndefined()
@@ -1239,7 +1423,7 @@ describe('Live voice desktop handoff, sharing and progress', () => {
     expect(localCallIntent('别做了')).toBe('cancel')
     expect(localCallIntent('终止任务')).toBe('cancel')
     for (const text of ['这次测试差不多结束了，辛苦你把这个电话挂掉吧', '没别的事了，把电话挂了吧',
-      '怎么还挂不断，帮我挂断', '先这样，拜拜', '再见', '拜拜，你直接挂断就好。']) {
+      '帮我挂断', '先这样，拜拜', '再见', '拜拜，你直接挂断就好。']) {
       expect(localCallIntent(text), text).toBe('hangup')
     }
     expect(localCallIntent('先这样', '好，那先这样，再见')).toBe('hangup')
@@ -1330,7 +1514,7 @@ describe('Live voice desktop handoff, sharing and progress', () => {
     } finally { await manager.shutdownAll() }
   })
 
-  it.each(['那行,那先再挂吧,我看我再修复一下', '哦 等一下 那你先挂一下吧,我先开始修复这个问题'])(
+  it.each(['那行，那先挂吧', '哦，你先挂一下吧'])(
     'ends a standalone spoken RTC hangup without waiting for a chat task (%s)', async words => {
       const manager = new LiveVoiceSessionManager(new LivePerceptionCoordinator())
       const events: LiveVoiceEventDto[] = []

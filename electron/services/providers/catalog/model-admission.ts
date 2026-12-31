@@ -114,7 +114,11 @@ export function providerAdmission(provider: string, channel: ApiProviderConfig) 
     if (video && supportsLiveVideoInput('openai', video) && !decide(DEFAULT_OPENAI_LIVE_MODEL, 'live').available) return video
     return DEFAULT_OPENAI_LIVE_MODEL
   }
-  return { resolve, decide, openAiCall, fixedOpenAiCall }
+  function inputModalities(model: string) {
+    const row = byId.get(model)
+    if (row && !row.incompleteScope && row.availability !== 'removed') return row.inputModalities
+  }
+  return { resolve, decide, openAiCall, fixedOpenAiCall, inputModalities }
 }
 
 export function automaticProviderModel(provider: string, channel: ApiProviderConfig | undefined,

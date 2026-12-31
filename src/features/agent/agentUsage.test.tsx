@@ -173,6 +173,20 @@ describe('agent usage details and prediction outcomes', () => {
       expect(document.querySelector('.hbs-usage-receipt')?.textContent).toContain('输出4')
     })
 
+    it('shows paired reads on each side of a reasoning switch, including a measured zero', async () => {
+      const base = snapshot()
+      base.details = [record({ cachedInputTokens: 0, cacheMeasuredInputTokens: 1000, cacheMeasuredRequests: 1,
+        reasoningTierChange: { from: 'mid', to: 'high', previousCacheMeasuredInputTokens: 2000, previousCacheReadInputTokens: 1800 },
+      })]
+      await drawer(base)
+      const text = document.querySelector('.hbs-usage-receipt')!.textContent
+      expect(text).toContain('推理档位中 → 高')
+      expect(text).toContain('切档前缓存读取1,800')
+      expect(text).toContain('切档前命中率90%')
+      expect(text).toContain('切档后缓存读取0')
+      expect(text).toContain('切档后命中率0%')
+    })
+
     it('preserves the paired denominator when net usage is missing, suppresses repeated unknowns, and retains zeros', async () => {
       const base = snapshot()
       base.details = [record({ measuredRequests: 0, unmeasuredRequests: 1, totalTokens: null, executor: 'unknown',

@@ -2,6 +2,7 @@
 import { isRealtimeChannel } from '@shared/providers/capabilities/realtimeVoice'
 import { withGeneratedModel3d } from '../tools/model3d-generation/runtime-model3d-generation-service'
 import { withGeneratedVideo } from '../tools/video-generation/runtime-video-generation-service'
+import { videoInputKind } from '../tools/video-generation/video-inputs'
 import { routeStamp } from '../providers/auxiliary-models'
 import { registerProviderCredentialOwnerListener } from '../providers/auth/provider-auth-store'
 import { boundModalityConfig, isLocalModalityRoute, modalityRoute } from './background-modality-routing'
@@ -11,8 +12,9 @@ import os from 'node:os'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { HbsModalityLiveEvent, HbsPluginModalityKind } from '@hongbaoshu/frontend-api/plugin'
-import { resolveLiveVoiceExecutionPreference, type LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
+import { isLocalLiveChannelId, resolveLiveVoiceExecutionPreference, type LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
 import { loadConfig, registerRuntimeConfigurationListener } from '../config/config-store'
+import { localLiveTarget } from '../config/local-live-channel'
 import { observeAuxiliaryRun } from '../config/auxiliary-routing-settings'
 import { isLocalModalityEndpoint } from '../tools/modality-provider-credentials'
 import { getDefaultTtsAudioCache } from '../voice/tts-audio-cache'
@@ -109,7 +111,7 @@ export class ExtensionModalityBridge {
     } finally { await handle.close() }
   }
 
-  private async withInputFiles<T>(values: Record<string,unknown>, family: 'audio' | 'image', signal: AbortSignal,
+  private async withInputFiles<T>(values: Record<string,unknown>, family: 'audio' | 'image' | 'video', signal: AbortSignal,
     use: (files: Record<string,string>) => Promise<T>) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'hbs-plugin-media-'))
     try {
@@ -117,7 +119,8 @@ export class ExtensionModalityBridge {
       for (const [key,value] of Object.entries(values)) {
         if (value === undefined) continue
         const name = safeMediaName(value), mime = mediaMime(name)
-        if (!mime?.startsWith(family + '/')) throw new Error('Unexpected plugin media type.')
+        const expected = family === 'video' ? videoInputKind(key) : family
+        if (!mime?.startsWith(expected + '/')) throw new Error('Unexpected plugin media type.')
         const file = await openPluginMedia(this.root, this.installationId, name)
         try {
           const before = await file.handle.stat({ bigint: true })
@@ -147,11 +150,15 @@ export class ExtensionModalityBridge {
       tts: this.grants.includes('tts') && available('speech.synthesize'),
       stt: this.grants.includes('stt') && available('speech.transcribe'),
       liveVoice: this.grants.includes('live-voice') && execution !== 'off' &&
-        (execution === 'meta_muse' || isRealtimeChannel(execution) ? [execution] : [
+        (execution === 'meta_muse' || isRealtimeChannel(execution) || isLocalLiveChannelId(execution) ? [execution] : [
           ...buildOrderedVoiceChannelCandidates({ execution, preferredChannelId: live?.channelId }),
           ...(execution === 'auto' ? ['meta_muse', 'qwen', 'xai', 'doubao_voice'] : []),
         ])
-          .some(id => inspectConfiguredVoiceChannel(id, config)?.endpoint.supportsLiveVoice),
+          .some(id => {
+            const channel = inspectConfiguredVoiceChannel(id, config)
+            return channel?.endpoint.supportsLiveVoice && (!isLocalLiveChannelId(id)
+              || !!localLiveTarget(id, channel.providerConfig, live?.localRoutes?.[id]))
+          }),
       image: this.grants.includes('image') && available('image.generate'),
     }
   }
@@ -279,10 +286,16 @@ export class ExtensionModalityBridge {
         if (selected && input.model !== undefined && input.model !== route.model) throw new Error('Invalid model binding.')
         const refs = input.referenceMediaFiles ?? []
         if (!Array.isArray(refs)) throw new Error('无效的参考图。')
-        const inputs = { firstFrame: input.firstFrameMediaFile, lastFrame: input.lastFrameMediaFile, ...Object.fromEntries(refs.map((v,i) => ['reference' + i,v])) }
-        return await this.withInputFiles(inputs, 'image', signal, async files => {
-          const model = selected ? route.model : input.model
-          return await withGeneratedVideo({ prompt: input.prompt, model, ...pluginGenerationOptions('video', input) }, files, signal, async file => {
+        const clips = input.referenceVideoMediaFiles ?? []
+        if (!Array.isArray(clips) || clips.some(clip => typeof clip !== 'string')) throw new Error('无效的参考视频。')
+        const channelId = clips.length ? route.provider : undefined
+        if (clips.length && (!channelId || !isLocalModalityRoute(config, channelId))) throw new Error('unsupported_input')
+        const inputs = { firstFrame: input.firstFrameMediaFile, lastFrame: input.lastFrameMediaFile,
+          ...Object.fromEntries(refs.map((v,i) => ['reference' + i,v])),
+          ...Object.fromEntries(clips.map((v,i) => ['referenceVideo' + i,v])) }
+        return await this.withInputFiles(inputs, 'video', signal, async files => {
+          const model = selected ? route.model : input.model ?? (clips.length ? route.model : undefined)
+          return await withGeneratedVideo({ prompt: input.prompt, model, channelId, ...pluginGenerationOptions('video', input) }, files, signal, async file => {
             const video = await this.leaseFile(file,signal)
             const poster = file.poster && await this.leaseFile(file.poster,signal)
             return { ...video, durationSec:file.durationSec, width:file.width, height:file.height, revisedPrompt:file.revisedPrompt,
@@ -354,17 +367,17 @@ export class ExtensionModalityBridge {
       const result = await live.startSession(start, {
         owner: { sessionId, rootSessionId: sessionId, actorKind: 'plugin', actorLabel: this.installationId, pluginId: this.installationId },
         ...(provider && config && { configSnapshot: { ...config, providers: { [provider]: config.providers[provider] } } }),
-        disableTools: true, executeTool: async () => ({ ok: false }), persistTurn: async () => false, onEvent,
+        signal, disableTools: true, executeTool: async () => ({ ok: false }), persistTurn: async () => false, onEvent,
         fetchImpl: (url, init) => {
           check(url instanceof Request ? url.url : String(url))
           return resolveProviderHostFetch()(url, { ...init, ...(selection?.localOnly && { redirect: 'error' }),
             signal: init?.signal ? AbortSignal.any([init.signal, signal]) : signal })
         },
-        connectWebSocket: (url, headers, observer) => {
+        connectWebSocket: (url, headers, observer, protocol) => {
           check(String(url))
           const socket = connectElectronVoiceWebSocket(url, headers, { ...observer, closed(code, reason) {
             signal.removeEventListener('abort', stop); observer.closed(code, reason)
-          } })
+          } }, protocol)
           const stop = () => socket.close()
           signal.addEventListener('abort', stop, { once: true })
           return socket

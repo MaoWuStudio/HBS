@@ -35,6 +35,8 @@ export interface ProviderCatalogModel {
   /** Claude uses lifecycle as the authority even when a scheduled retirement is overdue. */
   lifecycle?: 'active' | 'deprecated' | 'retired'
   arkWebSearch?: boolean
+  /** Independent of the selectable effort levels. Omitted on older Codex catalogs. */
+  codexReasoningEffortUpdates?: boolean
   anthropicTools?: Readonly<{ webSearch?: boolean; asyncTools?: boolean }>
   /** ISO calendar date. Null explicitly means no announced shutdown. */
   shutdownDate?: string | null

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { oauthOwner } from '@shared/providers/providerOAuth'
 import type { LocalRuntimeSettings } from '@shared/contracts/localRuntime'
 import { storedLocalRuntime } from '../providers/local/runtime-options'
 import { parseModelPolicy, type ProviderModelPolicy } from '@shared/providers/modelDirectory'
@@ -362,8 +363,9 @@ export function normalizeAndHydrateProviderConfigs(
       ? candidate.oauthExpires
       : undefined
     const activeOAuthCredentialId = explicitKeySelection(candidate.activeOAuthCredentialId)
-    if (isProviderOAuthId(providerId) && activeOAuthCredentialId !== '') try {
-      const credentials = loadProviderOAuthCredentials(providerId, activeOAuthCredentialId)
+    const owner = oauthOwner(providerId)
+    if (owner && candidate.authType !== 'api_key' && activeOAuthCredentialId !== '') try {
+      const credentials = loadProviderOAuthCredentials(owner, activeOAuthCredentialId)
       oauthAccountId = credentials?.accountId ?? oauthAccountId
       oauthExpires = credentials?.expires ?? oauthExpires
     } catch { /* A denied or unreadable OAuth owner does not invalidate configuration. */ }
@@ -560,8 +562,9 @@ export function providerHasApiKey(
   providerConf?: ApiProviderConfig | null,
   providerId?: string,
 ): boolean {
-  if (providerConf?.authType === 'oauth' && isProviderOAuthId(providerId)) {
-    return hasProviderOAuthCredentials(providerId)
+  const owner = oauthOwner(providerId)
+  if (providerConf?.authType === 'oauth' && owner) {
+    return hasProviderOAuthCredentials(owner)
   }
   return Boolean(getActiveProviderApiKeyEntry(providerConf)?.apiKey)
 }

@@ -854,3 +854,118 @@ it('preserves real thoughtSignature when falling back from Interactions to gener
     provider.destroy()
   }
 })
+
+it('routes stateless compaction turns directly to streamGenerateContent on Vertex and AI Studio unless Interactions is explicitly configured', async () => {
+  const vertexPaths: string[] = []
+  const vertexProvider = new GoogleGenerateContentProvider({
+    provider: 'google-vertex',
+    apiKey: 'vertex-cloud-key',
+    baseUrl: googleVertexBaseUrl('compact-proj', 'global'),
+    model: 'google/gemini-helium',
+  }, async url => {
+    vertexPaths.push(new URL(String(url)).pathname)
+    return sse([generate])
+  })
+  const studioPaths: string[] = []
+  const studioProvider = new GoogleGenerateContentProvider({
+    ...config,
+    model: 'gemini-helium',
+  }, async url => {
+    studioPaths.push(new URL(String(url)).pathname)
+    return sse([generate])
+  })
+  const explicitPaths: string[] = []
+  const explicitProvider = new GoogleGenerateContentProvider({
+    provider: 'google-vertex',
+    apiKey: 'vertex-cloud-key',
+    baseUrl: googleVertexBaseUrl('compact-proj', 'global'),
+    model: 'google/gemini-helium',
+    openaiProtocol: 'google_interactions',
+  }, async url => {
+    explicitPaths.push(new URL(String(url)).pathname)
+    return sse([created('i-compact'), ...textOutput('summary'), completed('i-compact', 'completed')])
+  })
+  try {
+    const compactReq = request({
+      sessionId: 'compact-session',
+      turnId: 'compaction:compaction-1',
+      modelId: 'google/gemini-helium',
+      trailingUserInstruction: 'Summarize this conversation.',
+    })
+    const vertexEvents = await collect(vertexProvider.harnessModel.stream(compactReq))
+    expect(vertexEvents.at(-1)).toMatchObject({ type: 'done', finishReason: 'stop' })
+    expect(vertexPaths).toEqual(['/v1beta1/projects/compact-proj/locations/global/publishers/google/models/gemini-helium:streamGenerateContent'])
+
+    const studioEvents = await collect(studioProvider.harnessModel.stream({ ...compactReq, modelId: 'gemini-helium' }))
+    expect(studioEvents.at(-1)).toMatchObject({ type: 'done', finishReason: 'stop' })
+    expect(studioPaths).toEqual(['/v1beta/models/gemini-helium:streamGenerateContent'])
+
+    const explicitEvents = await collect(explicitProvider.harnessModel.stream(compactReq))
+    expect(explicitEvents.at(-1)).toMatchObject({ type: 'done', finishReason: 'stop' })
+    expect(explicitPaths).toEqual(['/v1beta1/projects/compact-proj/locations/global/interactions'])
+  } finally {
+    vertexProvider.destroy()
+    studioProvider.destroy()
+    explicitProvider.destroy()
+  }
+})
+
+it.each([
+  [404, 'Publisher Model `projects/v-proj/locations/global/publishers/google/models/gemini-helium` was not found or your project does not have access to it.'],
+  [400, 'Model gemini-helium is not supported by the Interactions API in this project.'],
+] as const)('falls back to streamGenerateContent and caches Vertex model rejection (%i) without affecting sibling models or parameter errors', async (status, message) => {
+  const paths: string[] = []
+  const sharedFetch: typeof fetch = async (url, init) => {
+    const path = new URL(String(url)).pathname
+    paths.push(path)
+    if (path.endsWith('/interactions')) {
+      const body = await new Response(init?.body).json() as { model?: string }
+      if (body.model === 'gemini-helium') return Response.json({ error: { message } }, { status })
+      return sse([created('h-1'), ...textOutput('hydrogen-ok'), completed('h-1', 'completed')])
+    }
+    return sse([generate])
+  }
+  const baseCfg = {
+    provider: 'google-vertex',
+    apiKey: 'vertex-cloud-key',
+    baseUrl: googleVertexBaseUrl('v-proj', 'global'),
+    model: 'google/gemini-helium',
+  }
+  const heliumProvider = new GoogleGenerateContentProvider(baseCfg, sharedFetch)
+  const heliumNextProvider = new GoogleGenerateContentProvider(baseCfg, sharedFetch)
+  const hydrogenProvider = new GoogleGenerateContentProvider({ ...baseCfg, model: 'google/gemini-4-hydrogen' }, sharedFetch)
+  const paramErrorPaths: string[] = []
+  const paramErrorProvider = new GoogleGenerateContentProvider(baseCfg, async url => {
+    paramErrorPaths.push(new URL(String(url)).pathname)
+    return Response.json({ error: { message: 'Invalid value for generation_config.thinking_level in Interactions' } }, { status: 400 })
+  })
+  try {
+    const first = await collect(heliumProvider.harnessModel.stream(request({ sessionId: 'vh-1', turnId: 't1', modelId: 'google/gemini-helium' })))
+    expect(first.some(e => e.type === 'text_delta' && e.delta === 'fallback')).toBe(true)
+
+    // Second provider sharing the same host fetch reuses the cached unsupported entry for gemini-helium.
+    const second = await collect(heliumNextProvider.harnessModel.stream(request({ sessionId: 'vh-2', turnId: 't2', modelId: 'google/gemini-helium' })))
+    expect(second.some(e => e.type === 'text_delta' && e.delta === 'fallback')).toBe(true)
+
+    // Sibling model on the same Vertex endpoint still uses Interactions.
+    const sibling = await collect(hydrogenProvider.harnessModel.stream(request({ sessionId: 'vh-3', turnId: 't3', modelId: 'google/gemini-4-hydrogen' })))
+    expect(sibling.some(e => e.type === 'text_delta' && e.delta === 'hydrogen-ok')).toBe(true)
+
+    expect(paths).toEqual([
+      '/v1beta1/projects/v-proj/locations/global/interactions',
+      '/v1beta1/projects/v-proj/locations/global/publishers/google/models/gemini-helium:streamGenerateContent',
+      '/v1beta1/projects/v-proj/locations/global/publishers/google/models/gemini-helium:streamGenerateContent',
+      '/v1beta1/projects/v-proj/locations/global/interactions',
+    ])
+
+    // Parameter validation errors on Vertex Interactions still surface directly without falling back.
+    const rejected = await collect(paramErrorProvider.harnessModel.stream(request({ sessionId: 'vh-4', turnId: 't4', modelId: 'google/gemini-helium' })))
+    expect(rejected.at(-1)).toMatchObject({ type: 'error', code: 'google_http_400' })
+    expect(paramErrorPaths).toEqual(['/v1beta1/projects/v-proj/locations/global/interactions'])
+  } finally {
+    heliumProvider.destroy()
+    heliumNextProvider.destroy()
+    hydrogenProvider.destroy()
+    paramErrorProvider.destroy()
+  }
+})

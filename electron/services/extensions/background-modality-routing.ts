@@ -5,11 +5,12 @@ import { resolveModel3dRoute } from '../tools/model3d-generation/model3d-routing
 import { normalizeModel3dExecution, supportsLiveModelForChannel } from '@shared/contracts/modalityRouting'
 import {
   DEFAULT_DEEPSEEK_STT_MODEL, DEFAULT_DEEPSEEK_TTS_MODEL, DEFAULT_GOOGLE_STT_MODEL, DEFAULT_GOOGLE_TTS_MODEL,
-  DEFAULT_OPENAI_STT_MODEL, DEFAULT_OPENAI_TTS_MODEL, resolveSpeechToTextExecutionPreference, resolveTextToSpeechExecutionPreference,
+  DEFAULT_OPENAI_STT_MODEL, DEFAULT_OPENAI_TTS_MODEL, isLocalLiveChannelId, resolveSpeechToTextExecutionPreference, resolveTextToSpeechExecutionPreference,
 } from '@shared/contracts/voiceRouting'
 import { capabilityPlan, type AuxiliaryTarget, type CapabilityScope, type AuxiliarySnapshot } from '@shared/providers/auxiliaryRouting'
 import { storedAuxiliarySettings } from '../config/stored-capability-routes'
 import type { AppConfig } from '../config/config-store'
+import { localLiveTarget } from '../config/local-live-channel'
 import { createHash } from 'node:crypto'
 import type { DirectoryItem, DirectoryCapability } from '@shared/providers/modelDirectory'
 import { providerAdmission } from '../providers/catalog/model-admission'
@@ -60,9 +61,17 @@ export function voiceDestination(config: AppConfig, kind: 'tts' | 'stt', target?
   return failure ?? { reason: 'missing_channel' }
 }
 
-export function modalityDestination(config: AppConfig, capability: string, target?: AuxiliaryTarget, types: string[] = []): Destination {
+export function modalityDestination(config: AppConfig, capability: string, target?: AuxiliaryTarget, mediaTypes?: string[]): Destination {
+  // Discovery has no files yet. Only an explicit empty list describes a text-only invocation.
+  const types = mediaTypes ?? []
   if (capability === 'speech.live') {
     if (config.voiceSettings?.live?.execution === 'off') return { reason: 'disabled' }
+    if (target && isLocalLiveChannelId(target.provider)) {
+      const channel = inspectConfiguredVoiceChannel(target.provider, config)
+      const route = config.voiceSettings?.live?.localRoutes?.[target.provider]
+      const local = channel?.endpoint.supportsLiveVoice && localLiveTarget(target.provider, channel.providerConfig, route, target.modelId)
+      return local ? { provider: local.id, model: local.model } : { reason: 'missing_channel' }
+    }
     if (!target || !supportsLiveModelForChannel(target.provider, target.modelId)
       || !['google', 'google-vertex', 'openai', 'meta_muse'].includes(target.provider) && !isRealtimeChannel(target.provider)) {
       return { reason: 'missing_channel' }
@@ -81,22 +90,28 @@ export function modalityDestination(config: AppConfig, capability: string, targe
     if (types.length && (tts || types.length !== 1 || !types[0].startsWith('audio/'))) return { reason: 'unsupported_input' }
     return voiceDestination(config, tts ? 'tts' : 'stt', target)
   }
+  if (capability === 'video.generate') {
+    if (types.some(t => !t.startsWith('image/') && t !== 'video/mp4' && t !== 'video/quicktime')) return { reason: 'unsupported_input' }
+    const route = resolveVideoRoute(config, { channelId: target?.provider, model: target?.modelId },
+      mediaTypes?.map((type, index) => (type.startsWith('video/') ? 'referenceVideo' : 'reference') + index), false, 'binding')
+    if (types.some(type => type.startsWith('video/')) && (!route.channelId || !isLocalModalityRoute(config, route.channelId))) {
+      return { reason: 'unsupported_input' }
+    }
+    return { provider: route.channelId, model: route.model, reason: route.reason }
+  }
   if (types.some(type => !type.startsWith('image/'))) return { reason: 'unsupported_input' }
   if (capability === 'model3d.generate') {
     if (types.length > 1) return { reason: 'unsupported_input' }
-    const route = resolveModel3dRoute(config, { channelId: target?.provider, model: target?.modelId }, types.length ? ['sourceImage'] : [], false, 'binding')
-    return { provider: route.channelId, model: route.model, reason: route.reason }
-  }
-  if (capability === 'video.generate') {
-    const route = resolveVideoRoute(config, { channelId: target?.provider, model: target?.modelId },
-      types.map((_, index) => 'reference' + index), false, 'binding')
+    const route = resolveModel3dRoute(config, { channelId: target?.provider, model: target?.modelId },
+      mediaTypes?.map(() => 'sourceImage'), false, 'binding')
     return { provider: route.channelId, model: route.model, reason: route.reason }
   }
   if (capability === 'image.generate' || capability === 'image.edit') {
     if (config.imageGenerationSettings?.execution === 'off') return { reason: 'disabled' }
     const edit = capability === 'image.edit'
     if (!edit && types.length) return { reason: 'unsupported_input' }
-    const route = resolveImageRoute(target ? boundModalityConfig(config, capability, target.provider, target.modelId) : config, edit)
+    const route = resolveImageRoute(target ? boundModalityConfig(config, capability, target.provider, target.modelId) : config,
+      edit, undefined, mediaTypes?.map((_, index) => 'reference' + index))
     if (target && route.provider !== target.provider) return { reason: 'missing_channel' }
     return route
   }
@@ -125,7 +140,8 @@ export function boundModalityConfig(config: AppConfig, capability: string, provi
   const selected = { execution, channelId: provider, openaiModel: model, googleModel: model, ...(provider === 'minimax' && { minimaxModel: model }) }
   if (capability.startsWith('image.')) return { ...config, providers, imageGenerationSettings: {
     ...config.imageGenerationSettings, execution, channelId: provider,
-    ...(provider === 'meta_muse' ? { metaModel: model } : provider === 'google' ? { googleModel: model } : { openaiModel: model }),
+    ...(provider === 'qwen' ? { qwenModel: model } : provider === 'meta_muse' ? { metaModel: model }
+      : provider === 'google' ? { googleModel: model } : { openaiModel: model }),
   } }
   if (capability === 'model3d.generate') {
     const mode = normalizeModel3dExecution(provider)

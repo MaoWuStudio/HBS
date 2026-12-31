@@ -146,6 +146,12 @@ export const BUILTIN_SETTINGS = {
     ...window, type: 'boolean', default: true, label: '硬件加速', aliases: ['GPU', '显卡', '独显'],
     description: '使用显卡加速界面渲染和视频播放。更改后需重启工作台。',
   },
+  'windowBehavior.startupSessionBehavior': {
+    ...window, type: 'choice', default: 'new_session', label: '启动时会话',
+    description: '重新打开工作台时默认进入的会话',
+    aliases: ['startup', 'session', 'new chat', 'restore', '启动', '新会话', '恢复上次会话'],
+    options: [{ value: 'new_session', label: '新建会话' }, { value: 'restore_last', label: '恢复上次会话' }],
+  },
   terminalDefaultShell: {
     section: 'window', scope: 'device', agentAccess: 'follow_mode', owner: 'terminal', type: 'string', default: 'auto', label: '默认 Shell', group: '集成终端',
     description: '只影响以后新建的终端。', aliases: ['terminal default shell'],

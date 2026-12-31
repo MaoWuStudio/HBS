@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isSpeechChannel, speechServices } from '@shared/providers/capabilities/speech'
 import { isRealtimeChannel, realtimeModel, supportsRealtimeEndpoint } from '@shared/providers/capabilities/realtimeVoice'
+import { localLiveProfile, localRealtimeUrl } from '@shared/contracts/localLiveVoice'
 import { SEED_AUDIO_MODEL } from '@shared/contracts/modalityRouting'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import {
@@ -8,8 +9,10 @@ import {
   isGeminiTranscribe1Model, isHunyuan3dModel, isNonChatGeminiCatalogModelId, supportsVertexTranscribe1, type ModalityCapabilityKind,
 } from '@shared/contracts/modalityRouting'
 import { isChatCatalogModel, type DirectoryCapability, type DirectoryOrigin } from '@shared/providers/modelDirectory'
+import { isAutomaticModalityPreset } from '@shared/providers/modelDefaults'
 import { isOfficialHunyuanEndpoint } from '@shared/providers/capabilities/hunyuan'
 import { isRetiringKimiModel } from '@shared/providers/capabilities/moonshotai'
+import { isLegacyKimiCodeModel, subscriptionRoute } from '@shared/providers/subscriptionPresets'
 import { officialDualProtocolEndpoints } from '@shared/providers/openaiProtocol'
 import { isOfficialMetaEndpoint, isRetiredMetaModel } from '@shared/providers/capabilities/meta'
 import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
@@ -25,8 +28,16 @@ const tokenHubKimiShutdown = '2027-01-07'
 const tokenHubKimiCutoff = Date.parse(tokenHubKimiShutdown + 'T00:00:00+08:00')
 const tokenHubKimiIds = new Set(['kimi-k2.6', 'kimi-k2.7-code', 'kimi-k2.7-code-highspeed'])
 
-export function tokenHubKimiRetirement(provider: string, { config, error }: ProviderModelCatalogSource, id: string, now: number) {
-  if (!tokenHubKimiIds.has(id) || error || config.oauthConfigured || config.adapterIdentity || config.capabilityRoute?.protocolAdapterId
+// https://www.kimi.com/code/docs/kimi-code/models.html
+const kimiCodeShutdown = '2027-01-12'
+const kimiCodeCutoff = Date.parse(kimiCodeShutdown + 'T20:00:00+08:00')
+
+export function kimiChannelRetirement(provider: string, { config, error }: ProviderModelCatalogSource, id: string, now: number) {
+  if (error || config.oauthConfigured || config.adapterIdentity || config.capabilityRoute?.protocolAdapterId) return
+  if (isLegacyKimiCodeModel(id) && subscriptionRoute(provider, config.baseUrl)?.id === 'kimi_code') {
+    return { shutdownDate: kimiCodeShutdown, lifecycle: now >= kimiCodeCutoff ? 'retired' : 'deprecated' } as const
+  }
+  if (!tokenHubKimiIds.has(id)
     || (!config.baseUrl?.trim() && provider !== 'tencent_hunyuan') || !isOfficialHunyuanEndpoint(config.baseUrl)) return
   return { shutdownDate: tokenHubKimiShutdown, lifecycle: now >= tokenHubKimiCutoff ? 'retired' : 'deprecated' } as const
 }
@@ -88,13 +99,30 @@ export function describeSource(provider: string, source: ProviderModelCatalogSou
     (flags.isRelay || flags.supportsTextToSpeech || flags.supportsLiveVoice || flags.supportsVideoGeneration || flags.supportsModel3dGeneration || provider.startsWith('api_') || ['google', 'google-vertex', 'openai', 'deepseek'].includes(provider))
   const reference = config.includeModalities && canSupplyMedia && (provider !== 'tencent_hunyuan' || !config.adapterIdentity && flags.supportsModel3dGeneration)
     ? buildCuratedBaselineForChannel(provider, flags.isRelay).filter(item =>
-      !isRealtimeChannel(provider) || !config.adapterIdentity && supportsRealtimeEndpoint(provider, item.id, config.baseUrl)) : []
+      !isRealtimeChannel(provider) || !config.adapterIdentity && (item.capabilities.includes('image')
+        ? flags.supportsImageGeneration : supportsRealtimeEndpoint(provider, item.id, config.baseUrl))) : []
   const baseline = new Map(reference.map(item => [item.id, item]))
   const rows = new Map(entries.map(item => [item.id, item]))
-  for (const item of reference) if (!rows.has(item.id)) rows.set(item.id, {
-    provider, id: item.id, displayName: item.label, supportsThinking: false, capabilities: [],
-    catalogSource: 'official_reference',
-  })
+  const retainedIds = new Set([
+    source.defaultModel,
+    ...(source.modelAllowlist ?? []),
+    ...(source.modelPolicy?.selection?.pinned ?? []),
+  ].filter((id): id is string => Boolean(id)))
+  for (const item of reference) {
+    if (rows.has(item.id)) continue
+    if (
+      provider === 'google-vertex'
+      && rows.has(`google/${item.id}`)
+      && !retainedIds.has(item.id)
+      && !isAutomaticModalityPreset(provider, item.id)
+      && !item.capabilities.includes('video')
+      && !item.capabilities.includes('live')
+    ) continue
+    rows.set(item.id, {
+      provider, id: item.id, displayName: item.label, supportsThinking: false, capabilities: [],
+      catalogSource: 'official_reference',
+    })
+  }
   const direct = !config.oauthConfigured && !config.adapterIdentity && !config.capabilityRoute?.protocolAdapterId
   const openai = direct && provider === 'openai' && resolveOfficialOpenAIEndpoint(config.baseUrl) !== undefined
   const ark = direct && provider === 'volcengine' && isOfficialArkEndpoint(config.baseUrl)
@@ -107,7 +135,7 @@ export function describeSource(provider: string, source: ProviderModelCatalogSou
   const meta = provider === 'meta_muse' && isOfficialMetaEndpoint(config.baseUrl)
   // The native catalogs omit Contributor and third-party TokenHub IDs. Keep saved choices visible.
   for (const id of [...(source.modelAllowlist ?? []), ...(source.modelPolicy?.selection?.pinned ?? []), source.defaultModel]) {
-    if (id && !rows.has(id) && (meta && isRetiredMetaModel(id) || tokenHubKimiRetirement(provider, source, id, now))) {
+    if (id && !rows.has(id) && (meta && isRetiredMetaModel(id) || kimiChannelRetirement(provider, source, id, now))) {
       rows.set(id, { id, provider, displayName: id, supportsThinking: false })
     }
   }
@@ -130,6 +158,8 @@ export function describeSource(provider: string, source: ProviderModelCatalogSou
       }
       Object.assign(declared, model.declaredOperations)
     }
+    if (direct && flags.supportsLiveVoice && localRealtimeUrl(config.baseUrl) && !explicit && !model.declaredOperations
+      && !outputs?.length && !supportedGenerationMethods?.length && localLiveProfile(id, undefined, inputModalities).suggested) declared.live ??= true
     if (declared['image-edit']) declared.image ??= true
     const declaredMedia = Object.entries(declared).some(([kind, supported]) => supported && kind !== 'chat')
     const generatesText = supportedGenerationMethods?.includes('generateContent') && outputs?.includes('text')
@@ -143,6 +173,7 @@ export function describeSource(provider: string, source: ProviderModelCatalogSou
     for (const kind of types) if (mediaKind(kind)) { media.add(kind); types.delete(kind) }
     types.delete('image-edit')
     types.delete('stt-stream')
+    if (declared.live && localRealtimeUrl(config.baseUrl)) media.add('live')
     if (canSupplyMedia) {
       for (const kind of filterCapabilitiesForChannel(provider, [...media], id, flags)) types.add(kind)
       if (types.has('image') && declared.image !== false && flags.supportsImageEdit && (declared['image-edit'] || baseline.has(id) || explicit?.includes('image-edit')
@@ -174,10 +205,10 @@ export function describeSource(provider: string, source: ProviderModelCatalogSou
     const protocol = (protocols && Object.hasOwn(protocols, id) ? protocols[id] : undefined)
       ?? config.capabilityRoute?.openaiProtocol ?? config.productRoute ?? provider
     // Re-evaluate cached dates on each read, even when model discovery is offline.
-    const tokenHubKimi = tokenHubKimiRetirement(provider, source, id, now)
-    const lifecycle = tokenHubKimi?.lifecycle ?? (meta && isRetiredMetaModel(id) ? 'retired'
+    const retirement = kimiChannelRetirement(provider, source, id, now)
+    const lifecycle = retirement?.lifecycle ?? (meta && isRetiredMetaModel(id) ? 'retired'
       : kimi && isRetiringKimiModel(id) ? 'deprecated' : claude || hy ? model.lifecycle : undefined)
-    const shutdownDate = tokenHubKimi?.shutdownDate ?? (openai || lifecycle === 'deprecated' || lifecycle === 'retired'
+    const shutdownDate = retirement?.shutdownDate ?? (openai || lifecycle === 'deprecated' || lifecycle === 'retired'
       ? parseModelShutdownDate(model.shutdownDate) : undefined)
     // Claude may revise an overdue retirement. Only its lifecycle confirms retirement.
     const expired = lifecycle === 'retired' || (openai && shutdownDate && Date.parse(shutdownDate) <= now)
@@ -236,6 +267,7 @@ export function mergeDirectoryRows(target: Map<string, ProviderCatalogModel>, ro
     }
     const commonSupport = (a?: boolean, b?: boolean) => a === false || b === false ? false : a && b
     merged.arkWebSearch = commonSupport(previous.arkWebSearch, entry.arkWebSearch)
+    merged.codexReasoningEffortUpdates = commonSupport(previous.codexReasoningEffortUpdates, entry.codexReasoningEffortUpdates)
     if (previous.anthropicTools || entry.anthropicTools) {
       merged.anthropicTools = {
         webSearch: commonSupport(previous.anthropicTools?.webSearch, entry.anthropicTools?.webSearch),

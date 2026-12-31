@@ -191,8 +191,14 @@ export function estimateRuntimePromptImagesTokens(
   )
 }
 
+const cachedImageDataUrls = new WeakMap<RuntimePromptImage, string>()
+
 export function runtimePromptImageDataUrl(image: RuntimePromptImage): string {
-  return `data:${image.mediaType};base64,${image.data}`
+  const cached = cachedImageDataUrls.get(image)
+  if (cached !== undefined) return cached
+  const url = `data:${image.mediaType};base64,${image.data}`
+  if (Object.isFrozen(image)) cachedImageDataUrls.set(image, url)
+  return url
 }
 
 export function cloneRuntimePromptImages(

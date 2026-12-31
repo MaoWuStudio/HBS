@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { LIVE_AUDIO_CODECS, type LiveAudioCaptureStats, type LiveAudioEncodingStats } from '@shared/contracts/voiceRouting'
+import { LIVE_AUDIO_CODECS, LIVE_RTC_SAMPLE_MS, type LiveAudioCaptureStats, type LiveAudioEncodingStats } from '@shared/contracts/voiceRouting'
 
 function audioSettings(track: MediaStreamTrack) {
   try { return track.getSettings?.() } catch { return undefined }
@@ -66,4 +66,148 @@ export class LiveAudioUplink {
     })
     return stats
   }
+}
+
+export interface RtcUplinkMixState {
+  readonly context: AudioContext
+  readonly output: MediaStreamAudioDestinationNode
+}
+
+export interface RtcUplinkMicTiming {
+  readonly lastSample?: number | undefined
+  readonly lastSignal?: number | undefined
+  readonly sinceInput?: number | undefined
+}
+
+export interface RtcUplinkMonitorOptions {
+  readonly callId: string
+  readonly sender: RTCRtpSender
+  readonly isActive: () => boolean
+  readonly getMix: () => RtcUplinkMixState | undefined
+  readonly getMic: () => MediaStreamTrack | undefined
+  readonly consumeMicPeak: () => number
+  readonly getMicTiming: () => RtcUplinkMicTiming
+  readonly clearMicSinceInput: () => void
+  readonly onTick?: (() => void) | undefined
+  readonly onInputIssue?: ((issue: 'weak' | 'stalled' | null) => void) | undefined
+  readonly onRecover: (reason: 'clock_frozen' | 'zero_uplink_energy') => void
+}
+
+export function startRtcUplinkMonitor(options: RtcUplinkMonitorOptions): (() => void) | undefined {
+  const { sender } = options
+  if (!sender.getStats) return
+  let stopped = false
+  let reading = false
+  let previous: {
+    track: MediaStreamTrack
+    mic: MediaStreamTrack
+    at: number
+    contextTime: number
+    packetsSent: number | null
+    energy: number | null
+    weakSince?: number | undefined
+  } | undefined
+  const uplink = new LiveAudioUplink()
+  let stallStrikes = 0
+  let lastQueue: { packets: number; delay: number } | undefined
+  const sample = async () => {
+    if (stopped || reading || !options.isActive()) return
+    options.onTick?.()
+    reading = true
+    try {
+      const track = sender.track
+      const mix = options.getMix()
+      const mic = options.getMic()
+      const level = options.consumeMicPeak()
+      const micPeak = Math.round(level * 100)
+      const report = await sender.getStats()
+      if (stopped || !options.isActive() || sender.track !== track || mix !== options.getMix() || mic !== options.getMic()) {
+        previous = undefined
+        stallStrikes = 0
+        return
+      }
+      let packetsSent: number | null = null
+      let packetsLost: number | null = null
+      let totalAudioEnergy: number | null = null
+      let roundTripMs: number | undefined
+      let sendQueueMs: number | undefined
+      report.forEach(stat => {
+        if (stat.kind !== 'audio') return
+        if (stat.type === 'outbound-rtp') {
+          packetsSent = stat.packetsSent ?? null
+          if (packetsSent !== null && Number.isFinite(stat.totalPacketSendDelay)) {
+            if (lastQueue && packetsSent > lastQueue.packets && stat.totalPacketSendDelay >= lastQueue.delay) {
+              sendQueueMs = Math.round(1000 * (stat.totalPacketSendDelay - lastQueue.delay) / (packetsSent - lastQueue.packets))
+            }
+            lastQueue = { packets: packetsSent, delay: stat.totalPacketSendDelay }
+          }
+        }
+        if (stat.type === 'remote-inbound-rtp') {
+          packetsLost = stat.packetsLost ?? null
+          if (Number.isFinite(stat.roundTripTime)) roundTripMs = Math.round(stat.roundTripTime * 1000)
+        }
+        if (stat.type === 'media-source') totalAudioEnergy = stat.totalAudioEnergy ?? null
+      })
+      const micEnabled = !!mic?.enabled
+      if (!micEnabled || track !== mic) options.clearMicSinceInput()
+      const source = !track ? 'none' : track === mic ? 'mic' : 'mix'
+      const mixRunning = mix ? mix.context.state === 'running' : null
+      let recoveredReason: 'clock_frozen' | 'zero_uplink_energy' | undefined
+      let issue: 'weak' | 'stalled' | null = null
+      if (micEnabled && !mic.muted && track && (track === mic || (mix && mixRunning && track === mix.output.stream.getAudioTracks()[0]))) {
+        const at = Date.now()
+        const contextTime = mix?.context.currentTime ?? 0
+        // Only a sustained low, non-zero level following untranscribed activity
+        // is worth a passive meter hint. Silence never triggers a reconnect.
+        const weakSince = track === mic && micPeak > 0 && level < 0.035 ? options.getMicTiming().sinceInput : undefined
+        if (previous?.track === track && previous.mic === mic && at - previous.at >= 1_000) {
+          const flatEnergy = totalAudioEnergy !== null && previous.energy !== null && totalAudioEnergy - previous.energy < 1e-6
+          const stalledPackets = packetsSent !== null && previous.packetsSent !== null && packetsSent <= previous.packetsSent
+          if (track !== mic && contextTime - previous.contextTime <= 0.01 && (totalAudioEnergy === null || flatEnergy)) {
+            recoveredReason = 'clock_frozen'
+          } else if (micPeak >= 12 && (stalledPackets || flatEnergy)) {
+            if (++stallStrikes >= 2) {
+              if (track === mic) issue = 'stalled'
+              else recoveredReason = 'zero_uplink_energy'
+            }
+          } else stallStrikes = 0
+          if (weakSince !== undefined && previous.weakSince === weakSince && !flatEnergy && !stalledPackets) issue = 'weak'
+        } else stallStrikes = 0
+        previous = { track, mic, at, contextTime, packetsSent, energy: totalAudioEnergy, weakSince }
+      } else {
+        previous = undefined
+        stallStrikes = 0
+      }
+      options.onInputIssue?.(issue)
+      // Recovery and subsequent samples cannot wait for diagnostic IPC.
+      try {
+        const encoding = uplink.sample(track, report)
+        const sampleAt = performance.now()
+        const timing = options.getMicTiming()
+        void window.workbench.liveVoiceMedia({
+          type: 'rtc-audio-stats', callId: options.callId,
+          source, micEnabled, micPeak, mixRunning, packetsSent, packetsLost, totalAudioEnergy,
+          ...(Object.keys(encoding).length && { encoding }),
+          ...(roundTripMs !== undefined && { roundTripMs }),
+          ...(sendQueueMs !== undefined && { sendQueueMs }),
+          ...(timing.lastSample !== undefined && { micSampleAgeMs: Math.round(sampleAt - timing.lastSample) }),
+          ...(timing.lastSignal !== undefined && { micIdleMs: Math.round(sampleAt - timing.lastSignal) }),
+          ...(timing.sinceInput !== undefined && { micWithoutTranscriptMs: Math.round(sampleAt - timing.sinceInput) }),
+          ...(recoveredReason ? { recoveredReason } : {}),
+        }).catch(() => {})
+      } finally {
+        if (recoveredReason) {
+          previous = undefined
+          stallStrikes = 0
+          options.onRecover(recoveredReason)
+        }
+      }
+    } catch {
+      previous = undefined
+      stallStrikes = 0
+    } finally { reading = false }
+  }
+  void sample()
+  const timer = setInterval(() => void sample(), LIVE_RTC_SAMPLE_MS)
+  return () => { stopped = true; clearInterval(timer) }
 }

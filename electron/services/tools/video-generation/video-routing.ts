@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { packageById } from '@shared/contracts/localModelCatalog'
-import { videoInputKind } from './video-inputs'
+import { acceptsVllmReferences, videoInputKind } from './video-inputs'
 import type { DirectoryItem } from '@shared/providers/modelDirectory'
 import { supportsVideoModelForChannel as routable } from '@shared/contracts/modalityRouting'
 import { channelFeatures } from '../../providers/catalog/directory-projection'
@@ -54,22 +54,26 @@ interface VideoRoute {
 export function resolveVideoRoute(
   config: AppConfig,
   args: Readonly<Record<string, unknown>> = {},
-  files: readonly string[] = [],
+  inputNames?: readonly string[],
   recovering = false,
   authority: 'agent' | 'binding' = 'agent',
 ): VideoRoute {
+  // Discovery has no invocation yet. Only an actual empty input list means text-only.
+  const files = inputNames ?? []
   const saved = config.videoGenerationSettings
   const fixed = saved?.channelId ?? (saved?.execution === 'auto' ? undefined : saved?.execution)
   const selected = args.channelId ?? args.provider ?? fixed
   const requested = typeof args.model === 'string' ? args.model.trim() : undefined
   if (saved?.execution === 'off') return { channelId: undefined, model: undefined, reason: 'disabled' }
-  const museInputs = files.some(name => videoInputKind(name) !== 'image')
+  const mixedMedia = files.some(name => videoInputKind(name) !== 'image')
   if (selected !== undefined) {
-    if (museInputs && selected !== 'meta_muse') {
-      return { channelId: typeof selected === 'string' ? selected : undefined, model: requested, reason: 'unsupported_input' }
-    }
     const channelId = typeof selected === 'string' ? selected : undefined
     const model = requested ?? (fixed === channelId ? saved?.model : undefined)
+    const provider = channelId && Object.hasOwn(config.providers, channelId) ? config.providers[channelId] : undefined
+    const local = provider && registeredGenerationTarget(provider, 'video', model, false, recovering ? undefined : inputNames)
+    if (mixedMedia && channelId !== 'meta_muse' && !acceptsVllmReferences(local?.options, files)) {
+      return { channelId, model, reason: 'unsupported_input' }
+    }
     if (channelId?.startsWith('plugin:')) {
       return { channelId, model, reason: pluginModalityIssue('video', channelId, model, files) }
     }
@@ -78,7 +82,6 @@ export function resolveVideoRoute(
     if (files.length && packageById(config.providers[channelId]?.localRuntime?.managedPackage)?.visual?.input === 'text') {
       return { channelId, model, reason: 'unsupported_input' }
     }
-    const local = registeredGenerationTarget(config.providers[channelId]!, 'video', model)
     if (local) {
       const manual = authority === 'binding' || recovering || fixed === channelId && local.model === saved?.model
       const reason = !manual && local.model && !decideProviderModel(channelId, config.providers[channelId]!, local.model).automatic
@@ -101,12 +104,15 @@ export function resolveVideoRoute(
   // Automatic mode binds the model and provider together. Never carry a stale ID
   // into another provider or infer availability from a successful credential check.
   for (const channelId of orderedChannels(config)) {
-    if (museInputs && channelId !== 'meta_muse') continue
+    if (mixedMedia && channelId !== 'meta_muse'
+      && !(requested && acceptsVllmReferences(config.providers[channelId]?.localRuntime?.generationModels?.[requested], files))) continue
     if (files.length && packageById(config.providers[channelId]?.localRuntime?.managedPackage)?.visual?.input === 'text') continue
-    const row = visibleVideos(config, channelId).find(item => item.automatic && (!requested || item.model === requested))
+    const provider = config.providers[channelId]!
+    const row = visibleVideos(config, channelId).find(item => item.automatic && (!requested || item.model === requested)
+      && (provider.localRuntime?.engine !== 'generation' || registeredGenerationTarget(provider, 'video', item.model, false, inputNames)?.model === item.model))
     if (row) return { channelId, model: row.model, reason: undefined }
   }
-  if (museInputs) return { channelId: undefined, model: requested, reason: 'unsupported_input' }
+  if (mixedMedia) return { channelId: undefined, model: requested, reason: 'unsupported_input' }
   for (const { channelId, provider } of modalityProviderCandidates('video')) {
     const candidates = provider.models?.filter(row => !row.modalities || row.modalities.includes('video'))
     if (requested && !candidates?.some(row => row.id === requested)) continue

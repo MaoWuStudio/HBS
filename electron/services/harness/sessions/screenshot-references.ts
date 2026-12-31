@@ -29,10 +29,24 @@ export function desktopScreenshot(
   frames: Map<string, string>, image: HarnessImagePart, snapshot: string, observation: Record<string, unknown>, crop: unknown,
 ): string | undefined {
   const { window_id: window, canvas_rect_px: canvas, sent_image_size_px: size } = observation
-  if (observation.has_image !== true || 'image_reference' in observation || typeof window !== 'string' || !window
-    || !rectangle(canvas) || !Array.isArray(size) || size[0] !== image.width || size[1] !== image.height) return
+  if ('image_reference' in observation || typeof window !== 'string' || !window) return
   if (crop != null && (!record(crop) || crop.status !== 'ok' || crop.window_id !== window
     || crop.snapshot_id !== snapshot || !rectangle(crop.crop_box_px))) return
+  // A semantic post_observation can carry a separate inspect_visual result.
+  // Its raster belongs to the crop, not to the full window or its UIA tree.
+  if (record(crop) && crop.crop_image_size_px !== undefined) {
+    const dimensions = crop.crop_image_size_px
+    const area = observation.canvas_size_px
+    if (!Array.isArray(dimensions) || dimensions.length !== 2 || dimensions[0] !== image.width || dimensions[1] !== image.height
+      || !Array.isArray(area) || area.length !== 2 || !area.every(n => Number.isSafeInteger(n) && n > 0)
+      || !rectangle(crop.crop_box_norm) || typeof crop.crop_id !== 'string' || !crop.crop_id
+      || typeof crop.coordinate_space !== 'string' || !crop.coordinate_space) return
+    return priorFrame(frames, image, [
+      'post_visual', window, observation.monitor_id, observation.exe_name, observation.class_name, observation.surface_used,
+      observation.coordinate_space, canvas, area, observation.scope_ref, crop.coordinate_space, crop.crop_box_px, crop.crop_box_norm,
+    ], snapshot)
+  }
+  if (observation.has_image !== true || !rectangle(canvas) || !Array.isArray(size) || size[0] !== image.width || size[1] !== image.height) return
   return priorFrame(frames, image, [
     'desktop', window, observation.monitor_id, observation.exe_name, observation.class_name, observation.surface_used,
     observation.coordinate_space, canvas, observation.scope_ref, observation.crop_box_px,

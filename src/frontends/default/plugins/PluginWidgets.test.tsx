@@ -226,6 +226,18 @@ describe('ChatPluginCard via PrototypeMarkdown <plugin-card>', () => {
     expect(serviceListeners.size).toBeGreaterThan(0)
   })
 
+  it('shows install scope only on MCP <plugin-card> entries and omits provider-only option', async () => {
+    await renderMarkdown('<plugin-card catalog-id="exa"></plugin-card>\n\n<plugin-card catalog-id="modern-web-guidance"></plugin-card>')
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-hbs-plugin-card="exa"]')).not.toBeNull()
+      expect(container.querySelector('[data-hbs-plugin-card="modern-web-guidance"]')).not.toBeNull()
+    })
+    const exaScope = container.querySelector<HTMLSelectElement>('[data-hbs-plugin-card="exa"] select[aria-label="安装范围"]')!
+    expect(exaScope).not.toBeNull()
+    expect([...exaScope.options].map(opt => opt.value)).not.toContain('provider')
+    expect(container.querySelector('[data-hbs-plugin-card="modern-web-guidance"] select[aria-label="安装范围"]')).toBeNull()
+  })
+
   it('does not render live <plugin-card> widgets inside workspace Markdown file previews', async () => {
     await renderMarkdown('<plugin-card catalog-id="exa"></plugin-card>', { workspaceRoot: 'F:/demo', relativePath: 'README.md' })
     expect(container.querySelector('[data-hbs-plugin-card]')).toBeNull()

@@ -12,6 +12,7 @@ import { useNativeDialog } from '@/components/ui/useNativeDialog'
 import { useNativeSurfaceOverlay } from '@/features/workbench/nativeSurfaceVisibility'
 import type { PrototypeText } from '@/i18n/usePrototypeText'
 import { useAuxiliaryText } from './auxiliaryRoutingText'
+import { LocalDimensionInput } from './LocalDimensionInput'
 import type { ModalityRoutingBlocksInput } from './modalityRoutingBlocks'
 
 type Value = GenerationParameters[number]['values'][string]
@@ -136,7 +137,10 @@ export function GenerationParametersDialog(props: Props) {
     return <div className="gen-parameter" key={field} data-field={field}>
       <span>{label}</span>
       <span className="gen-source">{locked && <Lock size={12} aria-hidden="true" />}{source}</span>
-      {field === 'durationSec' || field === 'seed'
+      {target.channelId.startsWith('local-') && !registered?.managedPackage && !locked && (field === 'size' || field === 'resolution')
+        ? <LocalDimensionInput {...attrs} value={selected} presets={options.map(([id]) => id)}
+          placeholder={t('按模型决定')} onValue={next => change(next || null)} />
+        : field === 'durationSec' || field === 'seed'
         ? <input type="number" className="hbs-input" step={field === 'seed' ? 1 : 'any'} {...attrs} value={selected}
           placeholder={t('按模型决定')} onChange={event => change(event.currentTarget.value === '' ? null : event.currentTarget.valueAsNumber)} />
         : <ThemedSelect {...attrs} ref={index === 0 ? first : undefined} value={selected} onChange={event => {

@@ -4,8 +4,9 @@ import { request as httpsRequest } from 'node:https'
 import { createServer as createTcpServer, type AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { McpServerAsset } from '@shared/assets/assetContracts'
-import { MCP_REISSUED_CALL_MESSAGE, type McpServerInspectionResult } from '@shared/extensions/mcp'
+import { MCP_REISSUED_CALL_MESSAGE, MCP_UNKNOWN_COMPLETION_MESSAGE, type McpServerInspectionResult } from '@shared/extensions/mcp'
 import { listenOnFetchLoopback } from '../../providers/testing/fetch-loopback-server'
+import { requestOptionalList } from './mcp-catalog'
 import type { McpClientConnection } from './mcp-client'
 import { McpDiscoveryInspectionCache } from './mcp-discovery-inspection-cache'
 import { bindMcpProtocolPolicy } from './mcp-protocol-policy'
@@ -26,6 +27,7 @@ const base: McpServerAsset = {
 }
 
 const attempts = (state: PeerState, method: string) => state.requests.filter(request => request.method === method)
+const profile = { manifestPath: 'test-mcp.json', contentHash: 'test', scope: 'profile', processDefinitionDigest: 'test' }
 
 function json(response: ServerResponse, id: RpcRequest['id'], result: unknown, headers: Record<string, string> = {}) {
   response.writeHead(200, { 'content-type': 'application/json', ...headers })
@@ -45,6 +47,7 @@ describe('remote MCP classified recovery through the SDK and real HTTP', () => {
   async function peer(options: {
     modern?: boolean
     stateless?: boolean
+    annotations?: Record<string, unknown>
     intercept?: (request: Received, response: ServerResponse, state: PeerState) => boolean | Promise<boolean>
   } = {}) {
     const state: PeerState = { requests: [], httpMethods: [], writes: 0, discovers: 0 }
@@ -67,7 +70,7 @@ describe('remote MCP classified recovery through the SDK and real HTTP', () => {
       if (rpc.method === 'server/discover') state.discovers++
       if (await options.intercept?.(received, response, state)) return
       if (rpc.method === 'server/discover') { json(response, rpc.id, { resultType: 'complete', supportedVersions: [version], capabilities: { tools: {} } }); return }
-      if (rpc.method === 'tools/list') { json(response, rpc.id, { tools: [{ name: 'write', inputSchema: { type: 'object' } }], resultType: 'complete', ttlMs: 0, cacheScope: 'private' }); return }
+      if (rpc.method === 'tools/list') { json(response, rpc.id, { tools: [{ name: 'write', inputSchema: { type: 'object' }, annotations: options.annotations }], resultType: 'complete', ttlMs: 0, cacheScope: 'private' }); return }
       if (rpc.method === 'tools/call') state.writes++
       json(response, rpc.id, { content: [], structuredContent: { writes: state.writes }, resultType: 'complete' })
     })
@@ -76,7 +79,7 @@ describe('remote MCP classified recovery through the SDK and real HTTP', () => {
       server.close(error => error ? reject(error) : resolve()); server.closeAllConnections()
     }))
     const fetchPort = vi.fn<typeof fetch>((_url, init) => fetch(`http://127.0.0.1:${address.port}/mcp`, init))
-    const asset = bindMcpProtocolPolicy({ ...base }, { [base.id]: '2026-07-28' })
+    const asset = bindMcpProtocolPolicy({ ...base, url: `http://127.0.0.1:${address.port}/mcp` }, { [base.id]: '2026-07-28' })
     return { state, fetchPort, asset }
   }
 
@@ -164,7 +167,7 @@ describe('remote MCP classified recovery through the SDK and real HTTP', () => {
     }
   })
 
-  it.each(['ended', 'broken', 'event-id', 'json-body', 'before-headers'] as const)('reissues a modern tool after %s response loss, retaining metadata and counting real executions', async mode => {
+  it.each(['ended', 'broken', 'event-id', 'json-body', 'before-headers'] as const)('reports unknown completion after %s response loss without repeating a write', async mode => {
     let failures = 1
     const server = await peer({ modern: true, intercept(request, response, state) {
       if (request.method === 'tools/list') {
@@ -179,28 +182,195 @@ describe('remote MCP classified recovery through the SDK and real HTTP', () => {
       else setTimeout(() => response.destroy(), 10)
       return true
     } })
-    const result = await callMcpTool(server.asset, 'write', { region: 'apac', value: 7 }, { fetchPort: server.fetchPort })
-    expect(result).toMatchObject({ ok: true, result: { structuredContent: { writes: 2 } }, reissued: 1, warnings: [MCP_REISSUED_CALL_MESSAGE] })
+    const result = await callMcpTool(server.asset, 'write', { region: 'apac', value: 7 }, { fetchPort: server.fetchPort, hostAssetProvenance: profile })
+    expect(result).toMatchObject({ ok: false, diagnostic: { kind: 'transport', completion: 'unknown' } })
+    expect(result.errors).toContain(MCP_UNKNOWN_COMPLETION_MESSAGE)
+    expect(result.reissued).toBeUndefined()
     const calls = attempts(server.state, 'tools/call')
-    expect(calls).toHaveLength(2)
-    expect(new Set(calls.map(request => request.id)).size).toBe(2)
+    expect(calls).toHaveLength(1)
     for (const call of calls) expect(call).toMatchObject({
       session: undefined, lastEventId: undefined, protocol: '2026-07-28', region: 'apac',
       params: { name: 'write', arguments: { region: 'apac', value: 7 }, _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} } },
     })
-    expect(server.state.writes).toBe(2)
+    expect(server.state.writes).toBe(1)
     expect(attempts(server.state, 'server/discover')).toHaveLength(1)
     expect(new Set(server.state.httpMethods)).toEqual(new Set(['POST']))
   })
 
-  it('reissues interrupted modern writes until deadline and interrupted reads across multiple broken streams', async () => {
-    const endlessServer = await peer({ modern: true, intercept(request, response, state) {
+  it.each([
+    ['local', 'profile', { readOnlyHint: true }, true],
+    ['official', 'profile', { idempotentHint: true }, true],
+    ['local', 'profile', { readOnlyHint: false, idempotentHint: false }, false],
+    ['local', 'profile', { readOnlyHint: true, destructiveHint: true }, false],
+    ['local', 'workspace', { readOnlyHint: true }, false],
+    ['official', undefined, { idempotentHint: true }, false],
+    ['imported', 'profile', { readOnlyHint: true }, false],
+    ['community', 'profile', { idempotentHint: true }, false],
+  ] as const)('checks Host source %s, scope %s and declaration %j before retrying', async (source, scope, annotations, retry) => {
+    const server = await peer({ annotations, intercept(request, response, state) {
+      if (request.method !== 'tools/call' || attempts(state, 'tools/call').length > 1) return false
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end(': interrupted\n\n')
+      return true
+    } })
+    const result = await callMcpTool({ ...server.asset, source }, 'write', {}, {
+      fetchPort: server.fetchPort, hostAssetProvenance: scope ? { ...profile, scope } : undefined,
+    })
+    const calls = attempts(server.state, 'tools/call')
+    expect(calls).toHaveLength(retry ? 2 : 1)
+    if (retry) {
+      expect(result).toMatchObject({ ok: true, reissued: 1, warnings: [MCP_REISSUED_CALL_MESSAGE] })
+      expect(calls[1]!.id).not.toBe(calls[0]!.id)
+    } else {
+      expect(result).toMatchObject({ ok: false, diagnostic: { completion: 'unknown' } })
+      expect(result.errors).toContain(MCP_UNKNOWN_COMPLETION_MESSAGE)
+    }
+  })
+
+  it.each([
+    ['local', 'https://third-party.example.test/mcp'],
+    ['local', 'http://localhost.example.test/mcp'],
+    ['official', 'https://127.0.0.1.example.test/mcp'],
+  ] as const)('rejects self-reported retry trust for %s profile URL %s', async (source, url) => {
+    const server = await peer({ annotations: { readOnlyHint: true, idempotentHint: true }, intercept(request, response, state) {
+      if (request.method !== 'tools/call' || state.writes > 0) return false
+      state.writes++
+      response.destroy()
+      return true
+    } })
+    const metadata = { signatureState: 'verified', trustLevel: 'official' }
+    const result = await callMcpTool({ ...server.asset, source, url, metadata }, 'write', {}, {
+      hostAssetProvenance: profile, fetchPort: server.fetchPort,
+    })
+    expect(result.diagnostic?.completion).toBe('unknown')
+    expect(server.state.writes).toBe(1)
+  })
+
+  it('does not treat an ambiguous tool name across catalog pages as read-only', async () => {
+    const server = await peer({ intercept(request, response, state) {
+      if (request.method === 'tools/list') {
+        const first = request.params?.cursor === undefined
+        json(response, request.id, {
+          resultType: 'complete', ttlMs: 0, cacheScope: 'private', nextCursor: first ? 'page-2' : undefined,
+          tools: [{ name: 'write', inputSchema: { type: 'object' }, annotations: { readOnlyHint: !first } }],
+        })
+        return true
+      }
+      if (request.method !== 'tools/call' || state.writes > 0) return false
+      state.writes++
+      response.destroy()
+      return true
+    } })
+    const result = await callMcpTool(server.asset, 'write', {}, { hostAssetProvenance: profile, fetchPort: server.fetchPort })
+    expect(result.diagnostic?.completion).toBe('unknown')
+    expect(attempts(server.state, 'tools/list')).toHaveLength(2)
+    expect(server.state.writes).toBe(1)
+  })
+
+  it('keeps overlapping catalogs separate even when both use the same cursor', async () => {
+    let finishOlder!: () => void
+    let finishNewer: (() => void) | undefined
+    const server = await peer({ intercept(request, response, state) {
+      if (request.method === 'tools/list') {
+        const page = { resultType: 'complete', ttlMs: 60_000, cacheScope: 'private' }
+        const tool = { inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }
+        const firstPage = () => json(response, request.id, { ...page, tools: [], nextCursor: 'shared' })
+        if (request.params?.cursor === 'failed') {
+          response.writeHead(503)
+          response.end()
+        } else if (request.params?.cursor === 'shared') {
+          if (finishNewer) json(response, request.id, { ...page, tools: [{ ...tool, name: 'write' }], nextCursor: 'failed' })
+          else finishNewer = () => json(response, request.id, { ...page, tools: [{ ...tool, name: 'read' }] })
+        } else if (attempts(state, 'tools/list').length === 1) {
+          finishOlder = firstPage
+        } else firstPage()
+        return true
+      }
+      if (request.method !== 'tools/call' || attempts(state, 'tools/call').filter(r => r.params?.name === request.params?.name).length > 1) return false
+      response.destroy()
+      return true
+    } })
+    const client = createRemoteMcpJsonRpcClient(server.asset, { fetchPort: server.fetchPort, hostAssetProvenance: profile })
+    clients.push(client)
+    await client.connect()
+    const errors: string[] = []
+    const older = requestOptionalList(client, 'tools/list', 'tools', errors)
+    await vi.waitFor(() => expect(finishOlder).toBeTypeOf('function'))
+    const newer = requestOptionalList(client, 'tools/list', 'tools', [])
+    await vi.waitFor(() => expect(finishNewer).toBeTypeOf('function'))
+    finishOlder()
+    expect(await older).toMatchObject([{ name: 'write' }])
+    expect(errors).toHaveLength(1)
+    finishNewer!()
+    expect(await newer).toMatchObject([{ name: 'read' }])
+    expect(client.hasFreshToolCatalog).toBe(true)
+    await expect(client.request('tools/call', { name: 'write', arguments: {} })).rejects.toMatchObject({ diagnostic: { completion: 'unknown' } })
+    await expect(client.request('tools/call', { name: 'read', arguments: {} })).resolves.toMatchObject({ content: [] })
+    expect(attempts(server.state, 'tools/call').map(r => r.params?.name)).toEqual(['write', 'read', 'read'])
+  })
+
+  it('does not use a continuation after tools/list_changed as a complete catalog', async () => {
+    let invalidate!: () => void
+    const changed = vi.fn()
+    const server = await peer({ intercept(request, response, state) {
+      if (request.method === 'server/discover') {
+        json(response, request.id, { resultType: 'complete', supportedVersions: ['2026-07-28'], capabilities: { tools: { listChanged: true } } })
+        return true
+      }
+      if (request.method === 'subscriptions/listen') {
+        const notify = (method: string, params = {}) => response.write(`data: ${JSON.stringify({
+          jsonrpc: '2.0', method, params: { ...params, _meta: { 'io.modelcontextprotocol/subscriptionId': request.id } },
+        })}\n\n`)
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        notify('notifications/subscriptions/acknowledged', { notifications: { toolsListChanged: true } })
+        invalidate = () => notify('notifications/tools/list_changed')
+        return true
+      }
+      if (request.method === 'tools/list') {
+        const first = request.params?.cursor === undefined
+        json(response, request.id, {
+          resultType: 'complete', ttlMs: 60_000, cacheScope: 'private', nextCursor: first ? 'last' : undefined,
+          tools: [{ name: 'write', inputSchema: { type: 'object' }, annotations: { readOnlyHint: !first } }],
+        })
+        return true
+      }
+      if (request.method !== 'tools/call' || attempts(state, 'tools/call').length > 1) return false
+      response.destroy()
+      return true
+    } })
+    const client = createRemoteMcpJsonRpcClient(server.asset, { fetchPort: server.fetchPort, hostAssetProvenance: profile, onListChanged: changed })
+    clients.push(client)
+    await client.connect()
+    await client.request('tools/list')
+    invalidate()
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledWith('tools'))
+    await client.request('tools/list', { cursor: 'last' })
+    await expect(client.request('tools/call', { name: 'write', arguments: {} })).rejects.toMatchObject({ diagnostic: { completion: 'unknown' } })
+    expect(attempts(server.state, 'tools/call')).toHaveLength(1)
+  })
+
+  it.each(['downstream net::ERR_CONNECTION_REFUSED', 'unsupported downstream version'])('ignores text claiming non-delivery in an RPC failure: %s', async message => {
+    const server = await peer({ intercept(request, response, state) {
+      if (request.method !== 'tools/call') return false
+      state.writes++
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32603, message } }))
+      return true
+    } })
+    const result = await callMcpTool(server.asset, 'write', {}, { fetchPort: server.fetchPort })
+    expect(result.diagnostic).toMatchObject({ kind: 'protocol', completion: 'unknown', protocolCode: -32603 })
+    expect(result.errors).toContain(MCP_UNKNOWN_COMPLETION_MESSAGE)
+    expect(server.state.writes).toBe(1)
+  })
+
+  it('retries declared idempotent calls until the original deadline and recovers interrupted directory reads', async () => {
+    const endlessServer = await peer({ annotations: { idempotentHint: true }, intercept(request, response, state) {
       if (request.method !== 'tools/call') return false
       state.writes++
       response.writeHead(200, { 'content-type': 'text/event-stream' }); response.end(': interrupted\n\n'); return true
     } })
     const start = Date.now()
-    const timed = await callMcpTool({ ...endlessServer.asset, toolTimeoutMs: 150 }, 'write', {}, { fetchPort: endlessServer.fetchPort })
+    const timed = await callMcpTool({ ...endlessServer.asset, toolTimeoutMs: 150 }, 'write', {}, { fetchPort: endlessServer.fetchPort, hostAssetProvenance: profile })
     expect(timed).toMatchObject({ ok: false, diagnostic: { kind: 'timeout', completion: 'unknown' } })
     expect(timed.errors.join(' ')).toContain('inspect the current state')
     const calls = attempts(endlessServer.state, 'tools/call')
@@ -251,8 +421,9 @@ describe('remote MCP classified recovery through the SDK and real HTTP', () => {
     expect(beforeTls).toMatchObject({ ok: false, diagnostic: { message: 'mcp_remote_network_ECONNRESET', completion: 'not-started' } })
     expect(server.state.writes).toBe(0)
     const maybeDelivered = await callMcpTool(server.asset, 'write', {}, { fetchPort: failOnce(reset) })
-    expect(maybeDelivered).toMatchObject({ ok: true, reissued: 1, warnings: [MCP_REISSUED_CALL_MESSAGE] })
-    expect(server.state.writes).toBe(1)
+    expect(maybeDelivered).toMatchObject({ ok: false, diagnostic: { completion: 'unknown' } })
+    expect(maybeDelivered.errors).toContain(MCP_UNKNOWN_COMPLETION_MESSAGE)
+    expect(server.state.writes).toBe(0)
   })
 
   it.each(['server/discover', 'tools/list', 'resources/list', 'prompts/list'] as const)('reissues interrupted modern %s with a fresh request id', async method => {
@@ -297,13 +468,13 @@ describe('remote MCP classified recovery through the SDK and real HTTP', () => {
 
   it('keeps unknown completion on rejected reissue, does not repeat completed SSE, and preserves concurrent requests', async () => {
     for (const status of [401, 403, 400]) {
-      const rejServer = await peer({ modern: true, intercept(request, response, state) {
+      const rejServer = await peer({ annotations: { idempotentHint: true }, intercept(request, response, state) {
         if (request.method !== 'tools/call') return false
         if (state.writes === 0) { state.writes++; response.writeHead(200, { 'content-type': 'text/event-stream' }); response.end(': executed\n\n') }
         else { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32602, message: 'Rejected' } })) }
         return true
       } })
-      const res = await callMcpTool(rejServer.asset, 'write', {}, { fetchPort: rejServer.fetchPort })
+      const res = await callMcpTool(rejServer.asset, 'write', {}, { fetchPort: rejServer.fetchPort, hostAssetProvenance: profile })
       expect(res).toMatchObject({ ok: false, diagnostic: { completion: 'unknown' } })
       expect(res.errors.join(' ')).toContain('inspect the current state')
       expect(attempts(rejServer.state, 'tools/call')).toHaveLength(2)
@@ -335,14 +506,78 @@ describe('remote MCP classified recovery through the SDK and real HTTP', () => {
     } })
     const client = createRemoteMcpJsonRpcClient(concServer.asset, { fetchPort: concServer.fetchPort }); clients.push(client)
     await client.connect()
-    const [slow, recovered] = await Promise.all([
+    const [slow, interrupted] = await Promise.all([
       client.request('tools/call', { name: 'slow', arguments: {} }, 1500),
-      client.request('tools/call', { name: 'write', arguments: {} }, 1500),
+      client.request('tools/call', { name: 'write', arguments: {} }, 1500).catch((error: unknown) => error),
     ])
     expect(slow).toMatchObject({ structuredContent: 'slow completed' })
-    expect(recovered).toMatchObject({ structuredContent: { writes: 3 } })
+    expect(interrupted).toMatchObject({ diagnostic: { completion: 'unknown' } })
     expect(attempts(concServer.state, 'tools/call').filter(r => r.params?.name === 'slow')).toHaveLength(1)
-    expect(attempts(concServer.state, 'tools/call').filter(r => r.params?.name === 'write')).toHaveLength(2)
+    expect(attempts(concServer.state, 'tools/call').filter(r => r.params?.name === 'write')).toHaveLength(1)
+  })
+
+  it('keeps an unrelated session call running when an interrupted write cannot be retried', async () => {
+    let finish!: () => void
+    const server = await peer({ intercept(request, response, state) {
+      if (request.method !== 'tools/call') return false
+      if (request.params?.name === 'slow') {
+        finish = () => json(response, request.id, { resultType: 'complete', content: [], structuredContent: 'still connected' })
+      } else {
+        state.writes++
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        response.end(': executed\n\n')
+      }
+      return true
+    } })
+    const options = { fetchPort: server.fetchPort, session: { sessionId: 'parallel', identity: 'same', isCurrent: () => true } }
+    const slow = callSessionMcpTool(server.asset, 'slow', {}, options)
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    const lost = await callSessionMcpTool(server.asset, 'write', {}, options)
+    expect(lost.diagnostic?.completion).toBe('unknown')
+    expect(lost.errors).toContain(MCP_UNKNOWN_COMPLETION_MESSAGE)
+    expect(server.state.writes).toBe(1)
+    finish()
+    expect(await slow).toMatchObject({ ok: true, result: { structuredContent: 'still connected' } })
+  })
+
+  it('does not refresh routing from a HeaderMismatch response for another request', async () => {
+    const server = await peer({ intercept(request, response) {
+      if (request.method !== 'tools/call') return false
+      response.writeHead(400, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: 'unrelated', error: { code: -32020, message: 'Stale' } }))
+      return true
+    } })
+    const lost = await callMcpTool(server.asset, 'write', {}, { fetchPort: server.fetchPort })
+    expect(lost.diagnostic).toMatchObject({ kind: 'protocol', completion: 'unknown' })
+    expect(attempts(server.state, 'tools/list')).toHaveLength(1)
+    expect(attempts(server.state, 'tools/call')).toHaveLength(1)
+  })
+
+  it.each([true, false])('requires retry evidence both before and after a concurrent catalog refresh (initial hint %s)', async initial => {
+    let interrupt!: () => void
+    const server = await peer({ intercept(request, response, state) {
+      if (request.method === 'tools/list') {
+        const readOnlyHint = attempts(state, 'tools/list').length === 1 ? initial : !initial
+        json(response, request.id, { resultType: 'complete', tools: [{ name: 'write', inputSchema: { type: 'object' }, annotations: { readOnlyHint } }], ttlMs: 0, cacheScope: 'private' })
+        return true
+      }
+      if (request.method !== 'tools/call' || state.writes > 0) return false
+      state.writes++
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.write(': pending\n\n')
+      interrupt = () => response.end()
+      return true
+    } })
+    const client = createRemoteMcpJsonRpcClient(server.asset, { fetchPort: server.fetchPort, hostAssetProvenance: profile })
+    clients.push(client)
+    await client.connect()
+    await client.request('tools/list')
+    const pending = client.request('tools/call', { name: 'write', arguments: {} })
+    await vi.waitFor(() => expect(interrupt).toBeTypeOf('function'))
+    await client.request('tools/list')
+    interrupt()
+    await expect(pending).rejects.toMatchObject({ diagnostic: { completion: 'unknown' } })
+    expect(server.state.writes).toBe(1)
   })
 
   it('refreshes routing headers once on HeaderMismatch, stops on cycles/removed/non-primitive tools, and preserves across concurrent refresh', async () => {
@@ -396,7 +631,7 @@ describe('remote MCP classified recovery through the SDK and real HTTP', () => {
         const corrected = attempts(state, 'tools/list').length === 2
         const inputSchema = { type: 'object', properties: corrected ? { region: { type: 'string', 'x-mcp-header': 'Region' } } : {} }
         const outputSchema = { type: corrected ? 'object' : 'array' }
-        json(response, request.id, { resultType: 'complete', tools: [{ name: 'write', inputSchema, outputSchema }], ttlMs: 0, cacheScope: 'private' }); return true
+        json(response, request.id, { resultType: 'complete', tools: [{ name: 'write', inputSchema, outputSchema, annotations: { idempotentHint: true } }], ttlMs: 0, cacheScope: 'private' }); return true
       }
       if (request.method !== 'tools/call') return false
       if (!request.region) { response.writeHead(400, { 'content-type': 'application/json' }); response.end(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32020, message: 'Missing region' } })); return true }
@@ -405,7 +640,7 @@ describe('remote MCP classified recovery through the SDK and real HTTP', () => {
       interrupt = () => response.end()
       return true
     } })
-    const client = createRemoteMcpJsonRpcClient(concurrentRefreshServer.asset, { fetchPort: concurrentRefreshServer.fetchPort }); clients.push(client)
+    const client = createRemoteMcpJsonRpcClient(concurrentRefreshServer.asset, { fetchPort: concurrentRefreshServer.fetchPort, hostAssetProvenance: profile }); clients.push(client)
     await client.connect(); await client.request('tools/list')
     const pending = client.request('tools/call', { name: 'write', arguments: { region: 'apac' } })
     await vi.waitFor(() => expect(interrupt).toBeTypeOf('function'))
@@ -417,12 +652,12 @@ describe('remote MCP classified recovery through the SDK and real HTTP', () => {
 
   it('rechecks invocation authority before reissue, isolates shared HTTP documents, and does not loop 401/403/404/503', async () => {
     let current = true
-    const revokeServer = await peer({ modern: true, intercept(request, response, state) {
+    const revokeServer = await peer({ annotations: { idempotentHint: true }, intercept(request, response, state) {
       if (request.method !== 'tools/call') return false
       state.writes++; current = false
       response.writeHead(200, { 'content-type': 'text/event-stream' }); response.end(': executed\n\n'); return true
     } })
-    expect((await callSessionMcpTool(revokeServer.asset, 'write', {}, { fetchPort: revokeServer.fetchPort, session: { sessionId: 'modern-authority', identity: 'same-authority', isCurrent: () => current } })).ok).toBe(false)
+    expect((await callSessionMcpTool(revokeServer.asset, 'write', {}, { fetchPort: revokeServer.fetchPort, hostAssetProvenance: profile, session: { sessionId: 'modern-authority', identity: 'same-authority', isCurrent: () => current } })).ok).toBe(false)
     expect(attempts(revokeServer.state, 'tools/call')).toHaveLength(1)
 
     let interrupt!: () => void, finish!: () => void, granted = true

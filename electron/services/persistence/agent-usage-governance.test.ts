@@ -131,6 +131,23 @@ describe('agent usage governance policies, notices and budgets', () => {
     expect(state.rules[0]?.current.value).toBeNull()
   })
 
+  it('joins a tier switch only to the observed request, retaining measured zeros and the existing flags after reopening', () => {
+    add('before', now - 1000)
+    add('rejected', now - 900, { providerRequestId: 'after', status: 'failed' })
+    add('after', now - 800, { retry: true })
+    const reasoningTierChange = { from: 'mid', to: 'high', previousCacheReadInputTokens: 0, previousCacheMeasuredInputTokens: 1200 } as const
+    annotateUsage(db, 'run', { providerUsage: {
+      source: 'test', scope: 'request', providerRequestId: 'after', rawInputTokenSemantics: 'includes_cache_read_and_creation',
+      rawOutputTokenSemantics: 'includes_reasoning', totalTokenSemantics: 'input_plus_output',
+    }, providerCacheAttribution: { source: 'chat_dispatch_provider_payload', wireOptionsChanged: true, reasoningTierChange } })
+    restart()
+    const { details } = readAgentUsageInDatabase(db, { date: '2026-12-12' }, now)
+    expect(details.find(item => item.startedAt === now - 900)?.diagnostics).toBeUndefined()
+    expect(details.filter(item => item.reasoningTierChange)).toMatchObject([{
+      startedAt: now - 800, diagnostics: ['options'], reasoningTierChange, cachedInputTokens: 900, cacheMeasuredInputTokens: 1000,
+    }])
+  })
+
   it('does not flag a cold start, known compaction, tool transition or tiny inputs', () => {
     save({ indicator: 'cache', threshold: 20, minSamples: 2, minInput: 1000 })
     const usage = { inputTokens: 2000, cacheReadInputTokens: 0, outputTokens: 10 }

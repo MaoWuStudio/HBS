@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isLocalLiveChannelId, type LocalLiveChannelId } from '@shared/contracts/voiceRouting'
+import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
+import { defaultPersonaVoice, localLiveProfile, localLiveProtocols, type LocalLiveRouteUpdate } from '@shared/contracts/localLiveVoice'
+import { LocalLiveCapabilityCheck } from './LocalLiveCapabilityCheck'
 import { isSpeechChannel, MIMO_ASR, speechPreset, speechVoice, speechVoices, type SpeechChannel } from '@shared/providers/capabilities/speech'
 import { isRealtimeChannel, realtimePreset, realtimeModel } from '@shared/providers/capabilities/realtimeVoice'
 import { voiceRouteExecution } from '@shared/contracts/sessionVoiceRoutes'
@@ -30,6 +34,7 @@ import {
   DEFAULT_DEEPSEEK_TTS_MODEL,
   DEFAULT_DEEPSEEK_TTS_VOICE,
   DEFAULT_GOOGLE_IMAGE_MODEL,
+  QWEN_IMAGE,
   DEFAULT_GOOGLE_LIVE_MODEL,
   DEFAULT_GOOGLE_STT_MODEL,
   DEFAULT_GOOGLE_TTS_MODEL,
@@ -71,6 +76,7 @@ import {
   TEXT_TO_SPEECH_CACHE_MODES,
   type CuratedVoicePersonaOption,
   type DiscoveredModalityCatalogDto,
+  type DiscoveredModalityModelDto,
   type LiveVoiceExecutionPreference,
   type ModalityCapabilityKind,
   type ModalityChannelStatusDto,
@@ -123,7 +129,7 @@ function describeImageChannelStatus(
 
 function mergeModels(
   curated: readonly ModalityPickerModelItem[],
-  discovered: readonly { id: string; label: string; note?: string | undefined; capabilities: readonly ModalityCapabilityKind[] }[],
+  discovered: readonly DiscoveredModalityModelDto[],
   capability: ModalityCapabilityKind,
 ): ModalityPickerModelItem[] {
   const byId = new Map<string, ModalityPickerModelItem>()
@@ -137,6 +143,7 @@ function mergeModels(
       byId.set(key, {
         id: item.id,
         label: item.label,
+        ...(item.inputModalities && { inputModalities: item.inputModalities }),
         ...(item.note ? { note: item.note } : {}),
       })
     }
@@ -328,6 +335,17 @@ export function buildModalityPickerChannels(
     }
 
     if (slot === 'live') {
+      for (const channel of discoveredByChannel.values()) {
+        const id = channel.channelId
+        if (!isLocalLiveChannelId(id) || channel.disabled || !channel.supportsLiveVoice
+          || (isCustomModalityChannelId(id) && !channel.local && !isLoopbackProviderEndpoint(voiceChannels?.[id]?.baseUrl))
+          || !voiceChannels?.[id]?.supportsLiveVoice || !channel.configured) continue
+        const models = mergeModels([], channel.models, 'live')
+        if (!models.length) continue
+        result.push({ channelId: id, displayName: channel.displayName, providerFamily: 'openai',
+          kind: 'custom-api', isLocal: true, isRelay: false, ready: true, automaticAllowed: false,
+          statusHint: '', models, directoryOnly: true })
+      }
       for (const channelId of ['qwen', 'xai', 'doubao_voice'] as const) {
         const channel = discoveredByChannel.get(channelId)
         if (!channel?.supportsLiveVoice || !channel.hasEnabledApiKey || channel.isRelay) continue
@@ -380,7 +398,31 @@ export function buildModalityPickerChannels(
       appendPluginProviders(slot)
     }
 
-    return project()
+    const projected = project()
+    if (slot === 'live') {
+      // An explicit Realtime registration can be absent from a chat catalog.
+      // Keep admission scoped to the exact deployment, even for a provider alias.
+      const profiles = modalitySettings?.voice?.live?.modelProfiles
+      for (const item of modalitySettings?.voice?.liveCallModels ?? []) {
+        const id = item.channelId
+        if (!isLocalLiveChannelId(id) || !voiceChannels?.[id]?.supportsLiveVoice) continue
+        const profile = profiles?.find(p => p.channelId === id && p.model === item.model)
+        if (!profile) continue
+        const channel = discoveredByChannel.get(profile.providerId ?? id)
+        if (channel?.disabled) continue
+        const isLocal = isLoopbackProviderEndpoint(voiceChannels[id]?.baseUrl)
+        const existing = projected.findIndex(entry => entry.channelId === id)
+        const entry = projected[existing]
+        if (entry?.models.some(m => m.id === item.model)) continue
+        const label = channel?.models.find(m => m.id === item.model)?.label ?? item.model
+        const row = { id: item.model, label }
+        if (entry) projected[existing] = { ...entry, models: [...entry.models, row] }
+        else projected.push({ channelId: id, displayName: channel?.displayName || profile.providerId || id, providerFamily: 'openai',
+          kind: 'custom-api', isLocal, isRelay: !isLocal, ready: true, automaticAllowed: false,
+          statusHint: '', models: [row], directoryOnly: true })
+      }
+    }
+    return projected
   }
 
   if (slot === 'audio') {
@@ -513,6 +555,7 @@ export function buildModalityPickerChannels(
       directoryOnly: extra.generationOnly === true,
       statusHint: '',
       ...(extra.channelId === 'meta_muse' && !extra.isRelay && { defaultModelId: META_IMAGE, defaultModelLabel: 'Muse Image 2' }),
+      ...(extra.channelId === 'qwen' && { defaultModelId: QWEN_IMAGE, defaultModelLabel: 'Qwen Image 3.5' }),
       models: imgModels,
     })
   }
@@ -553,7 +596,7 @@ export function resolveModalitySlotSelection(
       if (slot === 'image') return true
       if (channel.automaticAllowed === false) return false
       if (!streaming) return true
-      return doesVoiceChannelSupportStreamingStt(Object.values(voice?.channels ?? {}).find(item => item.channelId === channel.channelId))
+      return doesVoiceChannelSupportStreamingStt(Object.values(voice?.channels ?? {}).find(item => item?.channelId === channel.channelId))
     })
     const channel = provider ? candidates.find(item => item.channelId === preferred)
       : slot === 'image' ? candidates.find(item => !item.isRelay) ?? candidates[0] : candidates[0]
@@ -625,6 +668,10 @@ export function resolveModalitySlotSelection(
   if (slot === 'live') {
     const execution = normalizeLiveVoiceExecutionPreference(voiceExecution) ?? voice?.live?.execution ?? 'auto'
     if (execution === 'auto') return automatic()
+    if (isLocalLiveChannelId(execution)) {
+      const model = voice?.live?.localRoutes?.[execution]?.model ?? voice?.channels[execution]?.localLiveModel
+      return { execution, selectedChannelId: execution, selectedModelId: model, ...pickActive(execution, model) }
+    }
     if (isRealtimeChannel(execution)) {
       const model = realtimePreset(execution, voice?.live)
       return { execution, selectedChannelId: execution, selectedModelId: model, ...pickActive(execution, model) }
@@ -670,6 +717,10 @@ export function resolveModalitySlotSelection(
     const selectedChannelId = modalitySettings?.imageGeneration.channelId ?? execution
     const selectedModelId = modalitySettings?.imageGeneration.openaiModel
     return { execution, selectedChannelId, selectedModelId, ...pickActive(selectedChannelId, selectedModelId) }
+  }
+  if (execution === 'qwen') {
+    const selectedModelId = modalitySettings?.imageGeneration.qwenModel ?? QWEN_IMAGE
+    return { execution, selectedChannelId: execution, selectedModelId, ...pickActive(execution, selectedModelId) }
   }
   if (execution === 'meta_muse') {
     const selectedModelId = modalitySettings?.imageGeneration.metaModel ?? META_IMAGE
@@ -873,7 +924,7 @@ export interface ResolvedLiveVideoModelDisplay {
   readonly off: boolean
   readonly savedId: string
   readonly savedNotEnabled: boolean
-  readonly activeLiveProvider: 'google' | 'openai' | 'xai' | 'qwen' | 'doubao_voice'
+  readonly activeLiveProvider: 'google' | 'openai' | 'xai' | 'qwen' | 'doubao_voice' | LocalLiveChannelId
   readonly chosen: { readonly id: string; readonly label: string }
   readonly options: readonly { readonly id: string; readonly label: string }[]
   readonly enabledCount: number
@@ -903,6 +954,15 @@ export function resolveLiveVideoModelDisplay(
     }
   }
   const callChannel = liveSelection.selectedChannelId
+  if (isLocalLiveChannelId(callChannel)) {
+    const id = liveSelection.selectedModelId ?? ''
+    const video = voice?.liveCallModels?.find(item => item.channelId === callChannel && item.model === id)?.video
+      ?? supportsLiveVideoInput(callChannel, id, voice?.live?.localRoutes?.[callChannel], liveSelection.activeModel?.inputModalities)
+    const chosen = video ? { id, label: liveSelection.activeModel?.label ?? id } : { id: '', label: uiText('仅音频') }
+    const missing = video && !!discoveredCatalog && !liveSelection.activeModel
+    return { off: !video, activeLiveProvider: callChannel, chosen, options: [chosen], savedId: chosen.id,
+      savedNotEnabled: missing, enabledCount: video && !missing ? 1 : 0 }
+  }
   if (isRealtimeChannel(callChannel)) {
     const profile = realtimeModel(callChannel, liveSelection.selectedModelId ?? '')
     const chosen = profile?.video
@@ -916,7 +976,7 @@ export function resolveLiveVideoModelDisplay(
   }
   const activeLiveProvider = resolveEffectiveVoicePersonaProvider(liveSelection) === 'openai' ? 'openai' : 'google'
   const videoOptions = liveChannels
-    .filter(channel => !isRealtimeChannel(channel.channelId) && (liveSelection.execution === 'auto' || channel.providerFamily === activeLiveProvider))
+    .filter(channel => !isRealtimeChannel(channel.channelId) && !isLocalLiveChannelId(channel.channelId) && (liveSelection.execution === 'auto' || channel.providerFamily === activeLiveProvider))
     .flatMap(channel => channel.models.filter(model => supportsLiveVideoInput(channel.channelId, model.id)))
   const dedupedEnabled = [...new Map(videoOptions.map(m => [m.id, { id: m.id, label: m.label }])).values()]
   const autoOption = { id: '', label: uiText('自动') }
@@ -1015,7 +1075,7 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
       }
     }
     if (sttSelection.execution === 'auto' && voice) {
-      const anyReady = Object.values(voice.channels).some((ch) => ch.supportsSpeechToText)
+      const anyReady = Object.values(voice.channels).some((ch) => ch?.supportsSpeechToText)
       const anyStreamingReady =
         doesVoiceChannelSupportStreamingStt(voice.channels['google-vertex']) && voice.channels['google-vertex'].hasEnabledApiKey
         || doesVoiceChannelSupportStreamingStt(voice.channels.google) && voice.channels.google.hasEnabledApiKey
@@ -1239,7 +1299,83 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
       })
     }
     const activeLiveProvider = resolveEffectiveVoicePersonaProvider(liveSelection)
-    const fixedVoice = metaLive || isRealtimeChannel(liveSelection.execution) || isRealtimeChannel(liveSelection.activeChannel?.channelId)
+    const localId = isLocalLiveChannelId(liveSelection.execution) ? liveSelection.execution : undefined
+    if (localId && liveSelection.selectedModelId && (!isCustomModalityChannelId(localId) || isLoopbackProviderEndpoint(voice?.channels[localId]?.baseUrl))) {
+      const model = liveSelection.selectedModelId
+      const route = voice?.live?.localRoutes?.[localId]
+      const profile = localLiveProfile(model, route, liveSelection.activeModel?.inputModalities)
+      const channel = voice?.channels[localId]
+      const known = channel?.localLiveModel === model ? channel.localLiveCapabilities : undefined
+      const map = profile.format === 'map'
+      const videoSetting = !map && (route?.model !== model || route.video === undefined) ? 'auto' : profile.video ? 'video' : 'audio'
+      const update = (patch: Omit<LocalLiveRouteUpdate, 'model'>) => {
+        const next = { ...(route?.model === model ? route : {}), model, ...patch }
+        onUpdateSettings({ voice: { live: { localRoutes: { [localId]: next } } } })
+      }
+      const protocolNames = {
+        duplex: uiText('双工 16k'), server_vad: 'VAD 16k', realtime: 'Realtime 24k', 'map.realtime': 'MAP · MiniCPM',
+        moshi: 'Moshi', personaplex: 'PersonaPlex',
+      }
+      liveRows.push({
+        label: uiText('实时协议'), isSelect: true, locked: busy,
+        value: protocolNames[profile.automaticProtocol && known?.protocol || profile.mode],
+        desc: profile.format === 'moshi' ? uiText('双工对话和标注回复。此协议不接收画面，不提供用户转写或工具调用。') : undefined,
+        click: () => setPopup(popup === 'local-live-protocol' ? null : 'local-live-protocol'),
+        ddOpen: popup === 'local-live-protocol', ddClose: () => setPopup(null),
+        ddOptions: localLiveProtocols.map(protocol => ({
+          name: protocolNames[protocol], active: profile.mode === protocol,
+          click: () => { setPopup(null); update({ protocol }) },
+        })),
+      })
+      if (profile.format !== 'moshi') liveRows.push({
+        label: uiText('画面输入'), isSeg: true,
+        desc: map && profile.video ? uiText('画面模式需要每秒一帧。选择共享来源后开始发送音频，停止共享时一起暂停。')
+          : uiText('仅在通话中选择共享来源后发送画面。'),
+        segs: segList(map ? ['audio', 'video'] : ['auto', 'audio', 'video'], videoSetting,
+          value => update({ video: value === 'auto' ? 'auto' : value === 'video' }),
+          value => uiText(value === 'auto' ? '自动' : value === 'video' ? '支持共享画面' : '仅音频')),
+      }, {
+        label: uiText('通话指令'), isSeg: true,
+        desc: map ? uiText('MAP 直连需要原生工具。使用转写桥接时请选择双工 16k。')
+          : profile.automaticTools ? uiText('根据服务目录和通话握手选择原生工具或用户转写。两者均不可用时仅对话。')
+          : profile.tools ? uiText('服务需支持 Realtime 工具调用') : uiText('服务需返回用户语音的最终转写'),
+        segs: segList(['auto', 'transcript', 'native'], profile.automaticTools ? 'auto' : profile.tools ? 'native' : 'transcript', toolMode => {
+          if (toolMode === 'auto' || toolMode === 'native' || toolMode === 'transcript') update({ toolMode })
+        }, value => uiText(value === 'auto' ? '自动识别' : value === 'native' ? '原生工具' : '用户转写'))
+          .map((item, i) => map && i === 1 ? { ...item, dis: true } : item),
+      })
+      if (channel?.baseUrl && profile.format !== 'moshi') liveRows.push({
+        label: uiText('服务能力'), isRO: true,
+        desc: uiText('仅与本机服务握手，不发送录音、画面或会话，不执行工具。可能触发模型加载。'),
+        roValue: createElement(LocalLiveCapabilityCheck, {
+          key: JSON.stringify([localId, model, channel.baseUrl, profile.mode, profile.video, known]),
+          provider: localId, model, baseUrl: channel.baseUrl, known, disabled: busy,
+        }),
+      })
+      const providerField = (field: 'mapReferenceWav' | 'personaVoice' | 'personaPrompt',
+        label: string, desc: string, placeholder: string) => liveRows.push({
+        label, desc, isRO: true,
+        roValue: createElement('input', {
+          key: JSON.stringify([localId, model, field, profile[field]]),
+          className: 'hbs-configuration-43', 'aria-label': label,
+          defaultValue: profile[field] ?? '', placeholder, autoComplete: 'off',
+          disabled: busy, style: { width: '240px', maxWidth: '32vw', height: '28px', borderRadius: '7px',
+            background: 'var(--surface-2)', color: 'var(--text-primary)', border: '1px solid var(--border-subtle)', padding: '0 10px' },
+          onBlur: (e: React.FocusEvent<HTMLInputElement>) => {
+            const value = e.currentTarget.value.trim() || (field === 'personaVoice' ? defaultPersonaVoice : '')
+            if (value !== (profile[field] ?? '')) update({ [field]: value })
+          },
+          onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => { if (e.key === 'Enter') e.currentTarget.blur() },
+        }),
+      })
+      if (map) providerField('mapReferenceWav', uiText('MAP 参考音频'),
+        uiText('通话时向本机服务发送工作区内的 16 kHz 单声道 WAV。留空时请开启标注回复。'), uiText('WAV 文件绝对路径'))
+      if (profile.mode === 'personaplex') {
+        providerField('personaVoice', uiText('服务端音色'), uiText('填写服务端音色目录中的文件名。'), defaultPersonaVoice)
+        providerField('personaPrompt', uiText('角色提示词'), uiText('可选。内容会写入连接地址，服务端可能记录。请勿填写隐私或密钥。'), '')
+      }
+    }
+    const fixedVoice = !!localId || metaLive || isRealtimeChannel(liveSelection.execution) || isRealtimeChannel(liveSelection.activeChannel?.channelId)
     if (!fixedVoice) {
       const videoDisplay = resolveLiveVideoModelDisplay(
         modalitySettings,
@@ -1284,9 +1420,11 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
     }
     if (!fixedVoice && (activeLiveProvider === 'openai' || liveSelection.execution === 'auto')) liveRows.push({
       label: uiText('接话积极度'), isSeg: true,
-      segs: segList(['low','medium','high'] as const, voice?.live?.speechEagerness ?? 'medium', value => {
-        if (value === 'low' || value === 'medium' || value === 'high') onUpdateSettings({ voice: { live: { speechEagerness: value } } })
-      }, value => value === 'low' ? uiText('低') : value === 'high' ? uiText('高') : uiText('中')),
+      desc: uiText('自动按回复方式区分：语音聊天为中、批注回复为高；手动选择后统一按所选档位生效。'),
+      segs: segList(['auto', 'low', 'medium', 'high'] as const, voice?.live?.speechEagerness ?? 'auto', value => {
+        if (value === 'auto') onUpdateSettings({ voice: { live: { speechEagerness: null } } })
+        else if (value === 'low' || value === 'medium' || value === 'high') onUpdateSettings({ voice: { live: { speechEagerness: value } } })
+      }, value => value === 'auto' ? uiText('自动') : value === 'low' ? uiText('低') : value === 'high' ? uiText('高') : uiText('中')),
     })
     const activeLiveVoiceId = activeLiveProvider === 'openai'
       ? (voice?.live?.openaiVoice ?? voice?.textToSpeech.openaiVoice ?? DEFAULT_OPENAI_TTS_VOICE)
@@ -1435,6 +1573,8 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
         ...sttTtsOptions, { value: 'minimax', label: 'MiniMax' },
       ]
       const liveOptions: readonly { value: LiveVoiceExecutionPreference; label: string }[] = [
+        ...liveChannels.flatMap(channel => isLocalLiveChannelId(channel.channelId) && channel.ready
+          ? [{ value: channel.channelId, label: channel.displayName }] : []),
         { value: 'meta_muse', label: 'Meta Muse' },
         { value: 'qwen', label: 'Qwen' },
         { value: 'xai', label: 'xAI' },

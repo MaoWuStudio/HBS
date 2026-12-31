@@ -19,6 +19,7 @@ import {
 import { isHbsFullAccessTurn, type HbsTurnPermissionState } from '../tools/permissions/turn-permission-state'
 import { autonomousSecretarySession } from '../secretary/secretary-runtime'
 import { desktopPlatform } from '../host/platform-composition'
+import { isRecord } from './computer-use-utils'
 
 const SENSITIVE_EXE_PATTERNS = [
   /(?:^|[./])(?:terminal|console|konsole|xterm|kitty|alacritty|gnome-terminal|xfce4-terminal|kgx|seahorse|keepassxc|bitwarden|1password)\.desktop$/iu,
@@ -29,10 +30,6 @@ const SENSITIVE_EXE_PATTERNS = [
 const SENSITIVE_CLASS_PATTERNS = [
   /^(?:ConsoleWindowClass|CASCADIA_HOSTING_WINDOW_CLASS|Credential Dialog Xaml Host)$/iu,
 ]
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
 
 export function isSensitiveComputerUseExecutable(appOrExe: unknown): boolean {
   if (typeof appOrExe !== 'string') return false
@@ -246,13 +243,13 @@ export async function approveComputerUseAction(
     readonly permissionState: Readonly<HbsTurnPermissionState>
     readonly providerToolCallIdentity: string
     readonly elevationGranted?: boolean
+    readonly portalAccess?: 'view' | 'control' | undefined
     readonly signal?: AbortSignal
     readonly waitForUser?: <T>(wait: () => Promise<T>) => Promise<T>
   },
 ): Promise<void> {
   if (evidence.action === 'act:annotate' || evidence.action === 'act:clear_annotations') return
-  // A Wayland portal stream is independent of the AT-SPI window list and may
-  // expose the entire monitor; keep system portal share decisions explicit.
+  // Selecting a new Wayland source always requires a fresh sharing decision.
   const portalTarget = evidence.action === 'window_manage:share'
     || (isPortalDesktopTarget(evidence.targetWindow)
       && evidence.action !== 'window_manage:list'
@@ -270,10 +267,15 @@ export async function approveComputerUseAction(
     throw new ComputerUseActionApprovalError('denied', '等待人工审批期间禁止操作宿主窗口。')
   }
 
-  if (!portalTarget && isHbsFullAccessTurn(options.permissionState)) return
+  if (isHbsFullAccessTurn(options.permissionState)) {
+    if (!portalTarget) return
+    if (options.portalAccess && (evidence.action === 'observe' || evidence.action === 'inspect_visual')) return
+    if (options.portalAccess === 'control' && evidence.toolName === 'act' && evidence.kind !== 'high_risk') return
+  }
 
   const explicitReadApproval = (evidence.kind === 'observation'
-    || (evidence.toolName === 'act' && (request.args?.post_visual_region != null || request.args?.scroll_mode != null)))
+    || (evidence.toolName === 'act' && (request.args?.post_visual_region != null || request.args?.scroll_mode != null
+      || request.args?.live_frame != null || request.args?.post_wait != null)))
     && options.permissionState.approvalSettings?.autoApproveReads === false
   if (!portalTarget && !computerUseActionNeedsReview(evidence) && !explicitReadApproval) return
 

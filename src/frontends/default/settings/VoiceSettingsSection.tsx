@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isLocalLiveChannelId } from '@shared/contracts/voiceRouting'
 import { isRealtimeChannel, realtimeModel, realtimePreset } from '@shared/providers/capabilities/realtimeVoice'
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
 import {
@@ -52,6 +53,7 @@ import { startWavRecording, type ActiveWavRecording } from '@/features/voice/wav
 import { usePrototypeUi } from '../shell/PrototypeUi'
 import { VoiceDictationSettings } from './VoiceDictationSettings'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
+import { useI18n } from '@/i18n/I18nProvider'
 import './VoiceSettingsSection.css'
 
 function formatDurationClock(durationMs: number): string {
@@ -82,6 +84,7 @@ function splitVocabularyInput(raw: string): string[] {
 
 export function VoiceSettingsSection() {
   const uiText = usePrototypeText()
+  const { t } = useI18n()
   const ui = usePrototypeUi()
   const navigate = useNavigate()
   const commands = useWorkbenchCommands()
@@ -567,6 +570,9 @@ export function VoiceSettingsSection() {
     const execution = live?.execution ?? 'auto'
     if (execution === 'off') {
       return { off: true, label: uiText('已关闭') }
+    }
+    if (isLocalLiveChannelId(execution)) {
+      return { off: false, label: live?.localRoutes?.[execution]?.model ?? voice?.channels[execution]?.localLiveModel ?? execution }
     }
     if (isRealtimeChannel(execution)) {
       const id = realtimePreset(execution, live)
@@ -1126,6 +1132,7 @@ export function VoiceSettingsSection() {
                 }}
               >
                 <option value="inherit">{uiText('跟随会话（默认，保缓存）')}</option>
+                <option value="strict">{t('prototype.voice.interactionReasoningStrict')}</option>
                 <option value="adaptive_high">{uiText('自动限高（仅高推理降档）')}</option>
                 <option value="low">{uiText('固定低推理（低延迟优先）')}</option>
               </ThemedSelect>

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { BoundedLruMap } from '@shared/runtime/boundedLruMap'
 import { geminiImageDetail } from '@shared/runtime/context/providerImagePolicy'
 import type { ProviderToolDeclarationSnapshot } from '@shared/runtime/runtimeContextLedgerContract'
 import { resolveBuiltinToolLogicalName } from '@shared/tools/builtinToolWireNames'
@@ -645,8 +646,44 @@ export function buildProviderRequestManifest(input: ManifestInput): ProviderRequ
   return buildManifest(input, summarizeWireMessages(input.messages))
 }
 
+const cachedToolTokenEstimates = new BoundedLruMap<string, number>(128)
+const cachedSystemTokenEstimates = new BoundedLruMap<string, number>(128)
+
+function estimateSingleMessageComponent(
+  message: unknown,
+  input: Pick<ManifestInput, 'imageTokenEstimator' | 'audioSeconds'>,
+  family: TextTokenFamily,
+): { isSystem: boolean; tokens: number; unpricedMedia: boolean; evidence: ProviderRequestImageTokenEvidence[] } {
+  const split = splitEmbeddedSystemMessages([message])
+  const result = estimatePromptComponents({
+    messages: [message],
+    imageTokenEstimator: input.imageTokenEstimator,
+    audioSeconds: input.audioSeconds,
+  }, family)
+  const isSystem = split.system.length > 0
+  return {
+    isSystem,
+    tokens: isSystem ? result.systemTokens : result.messageTokens - Math.ceil((input.audioSeconds ?? 0) * 10),
+    unpricedMedia: result.unpricedMedia,
+    evidence: result.imageTokenEvidence,
+  }
+}
+
 type MessageSummary = ReturnType<typeof summarizeWireMessages>
-type PrefixState = { key: string; hash: ReturnType<typeof createHash>; chars: number; signature: MessageSummary['messageSignatures'][number] }
+type PrefixTokenCache = {
+  readonly scopeKey: string
+  readonly isSystem: boolean
+  readonly tokens: number
+  readonly unpricedMedia: boolean
+  readonly evidence: readonly ProviderRequestImageTokenEvidence[]
+}
+type PrefixState = {
+  key: string
+  hash: ReturnType<typeof createHash>
+  chars: number
+  signature: MessageSummary['messageSignatures'][number]
+  tokenCache?: PrefixTokenCache
+}
 
 /** An exact SHA-256 state can be resumed at a matching wire prefix. Lengths and
  * ordered leaf positions bind each verified inline image to its serialized slot. */
@@ -660,6 +697,16 @@ export function createIncrementalProviderManifest(readImageKey: (node: object) =
     let chars = 2
     let matching = true
     let sinceYield = 0
+    const wireRequest = isRecord(input.wireRequest) ? input.wireRequest : undefined
+    const modelName = input.model ?? (typeof wireRequest?.model === 'string' ? wireRequest.model : undefined)
+    const family = resolveTextTokenFamily(modelName)
+    const canReuseMessageTokens = !input.continuationHistory && !input.audioSeconds
+    const scopeKey = canReuseMessageTokens ? `${family}\0${modelName ?? ''}\0${input.imageTokenEstimator ? '1' : '0'}` : ''
+    let embeddedSystemTokens = 0
+    let conversationTokens = 0
+    let anyUnpricedMedia = false
+    const allEvidence: ProviderRequestImageTokenEvidence[] = []
+    let tokensValid = canReuseMessageTokens
     for (const [index, message] of input.messages.entries()) {
       const leaves: [number, string][] = []
       let skeletonUnits = 0
@@ -684,6 +731,18 @@ export function createIncrementalProviderManifest(readImageKey: (node: object) =
         signatures.push(cached.signature)
         chars = cached.chars
         hash = cached.hash.copy()
+        if (tokensValid) {
+          let tc = cached.tokenCache
+          if (!tc || tc.scopeKey !== scopeKey) {
+            const est = estimateSingleMessageComponent(message, input, family)
+            tc = { scopeKey, ...est }
+            cached.tokenCache = tc
+          }
+          if (tc.isSystem) embeddedSystemTokens += tc.tokens
+          else conversationTokens += tc.tokens
+          anyUnpricedMedia ||= tc.unpricedMedia
+          allEvidence.push(...tc.evidence)
+        }
         continue
       }
       matching = false
@@ -702,10 +761,23 @@ export function createIncrementalProviderManifest(readImageKey: (node: object) =
       }
       const signature = { index, role: readProviderWireMessageRole(message), hash: `sha256:${item.digest('hex')}` }
       signatures.push(signature)
-      if (key && next.length === index) next.push({ key, signature, chars, hash: hash.copy() })
+      let tokenCache: PrefixTokenCache | undefined
+      if (tokensValid) {
+        const est = estimateSingleMessageComponent(message, input, family)
+        tokenCache = { scopeKey, ...est }
+        if (est.isSystem) embeddedSystemTokens += est.tokens
+        else conversationTokens += est.tokens
+        anyUnpricedMedia ||= est.unpricedMedia
+        allEvidence.push(...est.evidence)
+      }
+      if (key && next.length === index) next.push({ key, signature, chars, hash: hash.copy(), tokenCache })
     }
     previous = next
-    return buildManifest(input, { messageSignatures: signatures, serializedMessageChars: chars, messagesHash: `sha256:${hash.update(']').digest('hex')}` })
+    return buildManifest(
+      input,
+      { messageSignatures: signatures, serializedMessageChars: chars, messagesHash: `sha256:${hash.update(']').digest('hex')}` },
+      tokensValid ? { embeddedSystemTokens, conversationTokens, unpricedMedia: anyUnpricedMedia, imageTokenEvidence: distinctImageTokenEvidence(allEvidence) } : undefined,
+    )
   }
 }
 
@@ -776,15 +848,56 @@ function projectToolDeclaration(protocol: ProviderRequestProtocol, wireTools: un
   return { protocol, tools }
 }
 
-function buildManifest(input: ManifestInput, messages: MessageSummary): ProviderRequestManifest {
+function buildManifest(
+  input: ManifestInput,
+  messages: MessageSummary,
+  incrementalTokens?: { embeddedSystemTokens: number; conversationTokens: number; unpricedMedia: boolean; imageTokenEvidence: ProviderRequestImageTokenEvidence[] },
+): ProviderRequestManifest {
   const splitMessages = splitEmbeddedSystemMessages(input.messages)
   const systemComponents = hasValues(input.system)
     ? [...splitMessages.system, input.system]
     : splitMessages.system
+  const systemHash = hashProviderWireValue(systemComponents)
+  const toolsHash = hashProviderWireValue(input.tools)
   const wireRequest = isRecord(input.wireRequest) ? input.wireRequest : undefined
   const family = resolveTextTokenFamily(input.model ?? (typeof wireRequest?.model === 'string' ? wireRequest.model : undefined))
-  const { systemTokens, messageTokens, toolsTokens, unpricedMedia, imageTokenEvidence } = estimatePromptComponents(
-    { ...input, messages: input.continuationHistory ?? input.messages }, family, requestOutputSchema(wireRequest, family))
+  const outputSchema = requestOutputSchema(wireRequest, family)
+  const toolCacheKey = `${toolsHash}\0${family}`
+  let cachedToolsTokens = cachedToolTokenEstimates.get(toolCacheKey)
+  if (cachedToolsTokens === undefined) {
+    cachedToolsTokens = estimateProviderToolDefinitionTokens(input.tools, family)
+    cachedToolTokenEstimates.set(toolCacheKey, cachedToolsTokens)
+  }
+  let systemTokens: number
+  let messageTokens: number
+  let unpricedMedia: boolean
+  let imageTokenEvidence: ProviderRequestImageTokenEvidence[]
+  if (incrementalTokens) {
+    const sysCacheKey = !splitMessages.system.length && !outputSchema && typeof input.system === 'string'
+      ? `${systemHash}\0${family}` : undefined
+    let baseSystemTokens = sysCacheKey ? cachedSystemTokenEstimates.get(sysCacheKey) : undefined
+    if (baseSystemTokens === undefined) {
+      const sysOnly = estimatePromptComponents({
+        messages: [],
+        system: input.system,
+        imageTokenEstimator: input.imageTokenEstimator,
+      }, family, outputSchema)
+      baseSystemTokens = sysOnly.systemTokens
+      if (sysCacheKey && !sysOnly.imageTokenEvidence.length) cachedSystemTokenEstimates.set(sysCacheKey, baseSystemTokens)
+    }
+    systemTokens = baseSystemTokens + incrementalTokens.embeddedSystemTokens
+    messageTokens = incrementalTokens.conversationTokens + Math.ceil((input.audioSeconds ?? 0) * 10)
+    unpricedMedia = incrementalTokens.unpricedMedia
+    imageTokenEvidence = incrementalTokens.imageTokenEvidence
+  } else {
+    const est = estimatePromptComponents(
+      { ...input, messages: input.continuationHistory ?? input.messages, tools: undefined }, family, outputSchema)
+    systemTokens = est.systemTokens
+    messageTokens = est.messageTokens
+    unpricedMedia = est.unpricedMedia
+    imageTokenEvidence = est.imageTokenEvidence
+  }
+  const toolsTokens = cachedToolsTokens
   const localPromptTokens = systemTokens + messageTokens + toolsTokens
   const suppliedPromptTokens = input.promptTokenCount?.promptTokens
   const hasValidSuppliedCount = Number.isSafeInteger(suppliedPromptTokens)
@@ -806,8 +919,8 @@ function buildManifest(input: ManifestInput, messages: MessageSummary): Provider
     toolCallCount: countProviderToolCalls(input.protocol, input.messages),
     hostedItemCount: countHostedRequestItems(input.protocol, input.messages),
     declaredHostedToolCount: countDeclaredHostedTools(input.protocol, input.tools),
-    systemHash: hashProviderWireValue(systemComponents),
-    toolsHash: hashProviderWireValue(input.tools),
+    systemHash,
+    toolsHash,
     ...(wireRequest ? wireCacheHashes(wireRequest, input.protocol) : {}),
     ...(wireRequest ? wireOutputLimit(wireRequest) : {}),
     promptTokenEstimate: {

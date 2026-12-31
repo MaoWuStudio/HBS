@@ -43,6 +43,13 @@ export function registerLiveIsland(main: () => BrowserWindow | null, location: H
   live.onRelease = owner => { void desktop.stop(owner.sessionId) }
   live.interruptDesktop = owner => desktop.interrupt(owner.rootSessionId)
   live.yieldDesktop = sessionId => desktop.yieldToSteering(sessionId)
+  live.windowPreparation.prepareWindow = id => desktop.prepareVoiceWindow(id)
+  live.pauseDesktop = sessionId => desktop.pause(sessionId, true)
+  live.replacePausedDesktop = async sessionId => {
+    // The new instruction supplies its own turn. Do not also start a continuation.
+    const result = await desktop.resume(sessionId)
+    return result.requiresContinuationTurn || result.snapshot.status === 'running'
+  }
   live.stopScroll = sessionId => desktop.controlScroll(sessionId, 'stop')
   live.controlDesktop = async (sessionId, action) => {
     const holder = live.snapshot().desktopControl
@@ -250,9 +257,10 @@ export function registerLiveIsland(main: () => BrowserWindow | null, location: H
         }
         return live.setShareAudio(call.callId, raw.enabled, windowId)
       }
-      case 'toggle-mic': case 'toggle-speaker': case 'hangup': case 'stop-video': case 'open-video-picker': {
+      case 'toggle-mic': case 'toggle-speaker': case 'toggle-screen-replies': case 'hangup': case 'stop-video': case 'open-video-picker': {
         if (!call || raw.callId !== call.callId) return false
         if (raw.type === 'open-video-picker') {
+          if (call.videoAvailable === false) return false
           focus()
           main()?.webContents.send(WORKBENCH_NOTIFICATION_OPEN_CHANNEL, {
             sessionId: call.owner.sessionId,
@@ -316,6 +324,9 @@ export function registerLiveIsland(main: () => BrowserWindow | null, location: H
     live.stopScroll = undefined
     live.controlDesktop = undefined
     live.yieldDesktop = undefined
+    live.windowPreparation.prepareWindow = undefined
+    live.pauseDesktop = undefined
+    live.replacePausedDesktop = undefined
     detachAudio()
     unsubscribe()
     bindMain(null)

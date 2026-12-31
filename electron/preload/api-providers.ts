@@ -109,7 +109,7 @@ export function createProvidersPreloadApi({ ipcRenderer, clearCachedInvokes }: P
     ipcRenderer.invoke(VOICE_IPC_CHANNELS.synthesize, payload),
     liveVoiceMedia: (payload: LiveMediaRequest): Promise<LiveMediaResponse> =>
       ipcRenderer.invoke(VOICE_IPC_CHANNELS.liveMedia, payload),
-    liveVideoSources: (payload: { callId: string; source?: LiveVideoSource | null; voiceToken?: string; desktopFallback?: boolean }): Promise<LiveVideoSource[]> =>
+    liveVideoSources: (payload: { callId?: string; preview?: boolean; source?: LiveVideoSource | null; voiceToken?: string; desktopFallback?: boolean }): Promise<LiveVideoSource[]> =>
       ipcRenderer.invoke(VOICE_IPC_CHANNELS.liveSources, payload),
     voiceMediaPermissions: (payload: VoiceMediaPermissionsRequestDto): Promise<VoiceMediaPermissionsStatusDto> =>
       ipcRenderer.invoke(VOICE_IPC_CHANNELS.mediaPermissions, payload),
@@ -175,7 +175,7 @@ export function createProvidersPreloadApi({ ipcRenderer, clearCachedInvokes }: P
           const voiceToken = 'voiceToken' in raw ? raw.voiceToken : undefined
           if (query !== undefined && typeof query !== 'string' || voiceToken !== undefined && typeof voiceToken !== 'string') return
           callback({ type, callId, request: { action, ...(query ? { query } : {}) }, ...(voiceToken ? { voiceToken } : {}) })
-        } else if (type === 'toggle-mic' || type === 'toggle-speaker' || type === 'hangup'
+        } else if (type === 'toggle-mic' || type === 'toggle-speaker' || type === 'toggle-screen-replies' || type === 'hangup'
           || type === 'open-video-picker' || type === 'stop-video') callback({ type, callId })
       }
       ipcRenderer.on(LIVE_ISLAND_IPC.command, handler)

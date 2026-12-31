@@ -76,10 +76,10 @@ export function scopedGenerationConfig(
     }
     const patch = generationUpdate(kind, choice)
     if (patch.imageGeneration) {
-      const { channelId, execution, googleModel, openaiModel, metaModel } = patch.imageGeneration
+      const { channelId, execution, googleModel, openaiModel, metaModel, qwenModel } = patch.imageGeneration
       scoped.imageGenerationSettings = {
         ...config.imageGenerationSettings, execution,
-        ...(metaModel && { metaModel }), ...(openaiModel && { openaiModel }), ...(googleModel && { googleModel }),
+        ...(qwenModel && { qwenModel }), ...(metaModel && { metaModel }), ...(openaiModel && { openaiModel }), ...(googleModel && { googleModel }),
       }
       if (channelId) scoped.imageGenerationSettings.channelId = channelId
       else delete scoped.imageGenerationSettings.channelId

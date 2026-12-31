@@ -15,7 +15,7 @@ import type { ChatAttachmentPreviewSource } from '@shared/workspace/officeFilePr
 import { buildWorkspaceTextDiff } from '@shared/workspace/workspaceTextDiff'
 import type { ProviderIncompletePresentation } from '@/features/chat/activity/providerActivityPresentation'
 import { collectTurnEditedFiles, createTurnEditedFilesSelector } from '@/features/chat/attachments/editedFilesProjection'
-import { TimelineImage } from '@/features/chat/attachments/TimelineImage'
+import { resetTimelineThumbnailCacheForTests, TimelineImage } from '@/features/chat/attachments/TimelineImage'
 import { createConversationContext } from '@/features/chat/context/conversationContext'
 import { ApprovalReviewProvider, useApprovalReviewLookup } from '@/features/chat/message-list/ApprovalReviewContext'
 import { ApprovalReviewStep } from '@/features/chat/message-list/ApprovalReviewDetails'
@@ -52,6 +52,7 @@ describe('ChatAttachmentFilePreview and TimelineImage', () => {
   let root: Root
 
   beforeEach(() => {
+    resetTimelineThumbnailCacheForTests()
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     container = document.createElement('div')
     document.body.append(container)
@@ -61,6 +62,7 @@ describe('ChatAttachmentFilePreview and TimelineImage', () => {
   afterEach(async () => {
     await act(async () => root.unmount())
     container.remove()
+    resetTimelineThumbnailCacheForTests()
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
   })
@@ -164,17 +166,22 @@ describe('ChatAttachmentFilePreview and TimelineImage', () => {
     expect(fetchImage).toHaveBeenCalledOnce()
     expect(resize).toHaveBeenCalledExactlyOnceWith(expect.any(Blob), { resizeWidth: 640, resizeHeight: 320, resizeQuality: 'high' })
     expect(closeBitmap).toHaveBeenCalledOnce()
-    expect([...container.querySelectorAll('img')].map(node => node.getAttribute('src'))).toEqual(['blob:preview-2', 'blob:preview-3'])
+    expect([...container.querySelectorAll('img')].map(node => node.getAttribute('src'))).toEqual(['blob:preview-2', 'blob:preview-2'])
     // Streaming may rebuild the ToolCall without changing its image or crop.
     await draw({ ...owner })
-    expect([...container.querySelectorAll('img')].map(node => node.getAttribute('src'))).toEqual(['blob:preview-2', 'blob:preview-3'])
+    expect([...container.querySelectorAll('img')].map(node => node.getAttribute('src'))).toEqual(['blob:preview-2', 'blob:preview-2'])
     expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
     expect(fetchImage).toHaveBeenCalledOnce()
     await act(async () => root.render(null))
-    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(3)
+    // Shared warm LRU keeps the ref-counted object URL alive across unmounts until eviction/reset.
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(1)
     await draw()
+    expect([...container.querySelectorAll('img')].map(node => node.getAttribute('src'))).toEqual(['blob:preview-2', 'blob:preview-2'])
     expect(fetchImage).toHaveBeenCalledOnce()
     expect(resize).toHaveBeenCalledOnce()
+    await act(async () => root.render(null))
+    resetTimelineThumbnailCacheForTests()
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2)
 
     animated = true
     resize.mockClear()
@@ -182,6 +189,62 @@ describe('ChatAttachmentFilePreview and TimelineImage', () => {
     await act(async () => root.render(<TimelineImage owner={{}} src={gifSrc} />))
     expect(container.querySelector('img')?.getAttribute('src')).toBe(gifSrc)
     expect(resize).not.toHaveBeenCalled()
+  })
+
+  it('retains decoded TimelineImage thumbnails in shared LRU across new owners and suppresses alt while pending', async () => {
+    let resolveBlob!: (blob: Blob) => void
+    const pendingBlob = new Promise<Blob>(resolve => { resolveBlob = resolve })
+    const closeBitmap = vi.fn()
+    const resize = vi.fn().mockResolvedValue({ width: 640, height: 320, close: closeBitmap })
+    const fetchImage = vi.fn().mockResolvedValue({ ok: true, blob: () => pendingBlob })
+    vi.stubGlobal('IntersectionObserver', undefined)
+    vi.stubGlobal('ImageDecoder', class {
+      static async isTypeSupported() { return true }
+      tracks = { ready: Promise.resolve(), selectedTrack: { animated: false } }
+      close() {}
+    })
+    vi.stubGlobal('Image', class {
+      naturalWidth = 2400
+      naturalHeight = 1200
+      onload?: () => void
+      set src(_url: string) { queueMicrotask(() => this.onload?.()) }
+      removeAttribute() {}
+    })
+    vi.stubGlobal('OffscreenCanvas', class {
+      getContext() { return { drawImage() {} } }
+      async convertToBlob() { return new Blob(['thumb-bytes'], { type: 'image/png' }) }
+    })
+    vi.stubGlobal('createImageBitmap', resize)
+    vi.stubGlobal('fetch', fetchImage)
+    let issued = 0
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:lru-${++issued}`)
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+
+    const src = 'hbs-media://preview/22222222-2222-4222-8222-222222222222'
+    await act(async () => root.render(<TimelineImage owner={{ id: 'first' }} src={src} alt="cal_feet_ruler.png" />))
+    const pendingImg = container.querySelector('img')
+    expect(pendingImg?.getAttribute('data-hbs-thumbnail-pending')).toBe('1')
+    expect(pendingImg?.getAttribute('alt')).toBe('')
+    expect(pendingImg?.style.opacity).toBe('0')
+
+    await act(async () => {
+      const sourceBlob = new Blob(['source-bytes'], { type: 'image/png' })
+      Object.defineProperty(sourceBlob, 'stream', { value: () => new ReadableStream() })
+      resolveBlob(sourceBlob)
+      await Promise.resolve()
+    })
+    await vi.waitFor(() => expect(container.querySelector('img')?.getAttribute('data-hbs-thumbnail-pending')).toBeNull())
+    expect(container.querySelector('img')?.getAttribute('alt')).toBe('cal_feet_ruler.png')
+    expect(fetchImage).toHaveBeenCalledTimes(1)
+    expect(resize).toHaveBeenCalledTimes(1)
+
+    // Unmount and remount with a brand-new owner identity: must hit shared LRU without re-fetching or resizing.
+    await act(async () => root.render(null))
+    await act(async () => root.render(<TimelineImage owner={{ id: 'brand-new-owner' }} src={src} alt="cal_feet_ruler.png" />))
+    expect(fetchImage).toHaveBeenCalledTimes(1)
+    expect(resize).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('img')?.getAttribute('data-hbs-thumbnail-pending')).toBeNull()
+    expect(container.querySelector('img')?.getAttribute('src')).toMatch(/^blob:lru-/)
   })
 })
 

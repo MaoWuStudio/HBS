@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
+import { subscriptionPreset, subscriptionRoute } from '@shared/providers/subscriptionPresets'
+import { oauthOwner } from '@shared/providers/providerOAuth'
 import type { ProviderModelCatalogRequest } from '@shared/providers/providerModelCatalog'
+import { localLiveCatalogBaseUrl } from '@shared/contracts/localLiveVoice'
 import {
   selectedProtocolBaseUrl,
   supportsAnthropicMessagesSelection,
@@ -45,10 +48,16 @@ export function buildProviderModelSources(
   auth: ModelAuthResolver = defaultAuth,
 ): ProviderModelCatalogSource[] {
   const savedEndpointUnreadable = isUnreadableProviderRouteEndpoint(config.baseUrl)
+  if (subscriptionPreset(provider) && draft?.baseUrl !== undefined && !subscriptionRoute(provider, draft.baseUrl)) {
+    return unavailableSource('provider_endpoint_invalid')
+  }
   if (savedEndpointUnreadable && draft?.baseUrl !== undefined && !draft.baseUrl.trim()) return unavailableSource('provider_endpoint_invalid')
   const keys = getProviderApiKeyEntries(config)
   const targetSavedKey = draft?.keyId !== undefined ? keys.find((item) => item.id === draft.keyId) : undefined
   const generation = config.localRuntime?.engine === 'generation'
+  const live = generation && config.localRuntime?.generationProtocol === 'live'
+  const liveCatalog = live ? localLiveCatalogBaseUrl(config.baseUrl) : undefined
+  if (live && !liveCatalog) return unavailableSource('provider_endpoint_invalid')
   const sameService = (endpoint: unknown) => matchesGenerationService(config, endpoint)
   // A generation credential belongs to the registered loopback path, even during
   // an explicit directory refresh or a test of a draft endpoint.
@@ -74,7 +83,7 @@ export function buildProviderModelSources(
       const managedInventory = runtime?.managedPackage ? Object.entries(runtime.generationModels ?? {}).map(([id, options]) => ({
         id, displayName: options.name ?? id, provider, supportsThinking: false, capabilities: generationCapabilities(options),
       })) : undefined
-      return { baseUrl: localEndpoint(config.baseUrl), includeModalities: true, ...(managedInventory && { managedInventory }) }
+      return { baseUrl: liveCatalog ?? localEndpoint(config.baseUrl), includeModalities: true, ...(managedInventory && { managedInventory }) }
     }
     const contextWindowOverrides = resolveEndpointScopedContextWindowOverrides(config, resolvedBaseUrl)
     if (config.localRuntime?.engine === 'ollama' && !config.protocolAdapterId && config.authType !== 'oauth'
@@ -108,8 +117,9 @@ export function buildProviderModelSources(
     modelAllowlist: config.modelAllowlist, modelAllowlistMode: config.modelAllowlistMode, defaultModel: config.defaultModel,
   }
   const explicitApiKey = draft?.apiKey !== undefined || draft?.keyId !== undefined
+  const owner = oauthOwner(provider)
   if (!explicitApiKey && (draft?.oauthCredentialId !== undefined || config.authType === 'oauth')
-    && (provider === 'openai-codex' || provider === 'xai')) {
+    && owner) {
     let baseUrl: string | undefined
     try { baseUrl = resolveProviderRouteBaseUrl(provider, draft?.baseUrl ?? config.baseUrl) }
     catch { return unavailableSource('provider_endpoint_invalid') }
@@ -117,8 +127,8 @@ export function buildProviderModelSources(
     let stored: ReturnType<typeof auth.listCredentials>
     try {
       stored = draft?.oauthCredentialId !== undefined
-        ? [auth.getCredentials(provider, draft.oauthCredentialId)].filter((item) => item !== null)
-        : auth.listCredentials(provider)
+        ? [auth.getCredentials(owner, draft.oauthCredentialId)].filter((item) => item !== null)
+        : auth.listCredentials(owner)
     } catch { return unavailableSource('provider_credential_store_unavailable') }
     const identities = draft?.oauthCredentialId !== undefined
       ? [{ id: draft.oauthCredentialId }]

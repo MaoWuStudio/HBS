@@ -16,6 +16,7 @@ import { resolveMainModelReasoningCapability } from '../../providers/capabilitie
 import { projectHbsHarnessReasoningOptions } from '../model-adapters/harness-reasoning'
 import { conversationRouting, inspectAuxiliaryTarget, routeStamp } from '../../providers/auxiliary-models'
 import { guardAuxiliaryProvider } from '../../providers/auxiliary-admission'
+import { summaryImageCompressionHint } from '../../providers/openai-responses/image-context-compression'
 
 /** A selection names a channel and model. The existing answer lease owns its actual credential and transport. */
 export function resolveHbsCompactionModelOverride(
@@ -83,6 +84,8 @@ export function withHbsCompactionReasoning(
         ...selection, tier, modelCapability: resolveMainModelReasoningCapability(selection),
       }))
       yield* model.stream({ ...summaryRequest, ...(language && { systemPrompt: language }), messages, turnStartMessageIndex: messages.length, context: [], tools: [],
+        ...(selection.apiProvider === sessionRoute.apiProvider && selection.model === sessionRoute.model
+          ? summaryImageCompressionHint(request, selection.apiProvider, selection.model) : {}),
         cacheHint: createModelCacheHint({ cacheIdentity: `${request.sessionId}:compaction`, systemPrompt: language, messages, tools: [] }),
         ...(reasoning === undefined ? {} : { reasoning }) })
     },
@@ -131,6 +134,39 @@ export class HbsHarnessCoreCompactionModelError extends Error {
   constructor(readonly code: string, message: string) {
     super(message)
     this.name = 'HbsHarnessCoreCompactionModelError'
+  }
+}
+
+function isGoogleSummaryProvider(provider: string | undefined): boolean {
+  const normalized = provider?.trim().toLowerCase()
+  return normalized === 'google' || normalized === 'google-vertex'
+}
+
+/** One-shot summary sessions never chain `previous_interaction_id`; prefer stateless GenerateContent unless Interactions was explicitly selected. */
+function withStatelessGoogleSummaryProtocol(config: ProviderConfig): ProviderConfig {
+  if (!isGoogleSummaryProvider(config.provider) || config.openaiProtocol === 'google_interactions') return config
+  const applyProtocol = (target: ProviderConfig): ProviderConfig => (
+    !isGoogleSummaryProvider(target.provider) || target.openaiProtocol === 'google_interactions'
+      ? target
+      : { ...target, openaiProtocol: 'google_generate_content' }
+  )
+  const routing = config.credentialRouting
+  if (!routing) return applyProtocol(config)
+  const wrapSelection = (selection: ReturnType<typeof routing.select>) => (
+    selection ? { ...selection, config: applyProtocol(selection.config) } : selection
+  )
+  return {
+    ...applyProtocol(config),
+    credentialRouting: {
+      get staticSingleCredential() { return routing.staticSingleCredential },
+      ...(routing.onSampling ? { onSampling: () => routing.onSampling?.() } : {}),
+      ...(routing.onFailure ? { onFailure: (failedConfig, event) => routing.onFailure?.(failedConfig, event) } : {}),
+      ...(routing.unavailable ? { unavailable: () => routing.unavailable!() } : {}),
+      select: (exclude) => wrapSelection(routing.select(exclude)),
+      ...(routing.selectForLegacyContinuation
+        ? { selectForLegacyContinuation: (exclude) => wrapSelection(routing.selectForLegacyContinuation!(exclude)) }
+        : {}),
+    },
   }
 }
 
@@ -195,6 +231,7 @@ export function createHbsHarnessCoreCompactionModel(
         providerConfig.credentialRouting.onSampling = () => { sampled = true }
       }
     }
+    providerConfig = withStatelessGoogleSummaryProtocol(providerConfig)
     regex = input.regex?.withContext({ modelId: selection.model, backendType: route.backendType,
       apiProvider: route.providerId, isRemoteProvider: isRemoteModelEndpoint({ provider: route.providerId, baseUrl: providerConfig.baseUrl }) })
     manager ??= dependencies.createProviderManager()

@@ -17,6 +17,7 @@ import { setImmediate as yieldToMain } from 'node:timers/promises'
 import type { ProviderConfig } from '../../ai/types'
 import { createGoogleVertexFetch } from '../auth/google-vertex-auth'
 import { getProviderResponseRecordingFetch, type ProviderResponseRecordingContext } from '../diagnostics/provider-response-recording'
+import { observeVertexGenerateContent, type VertexRequestContext } from './vertex-support'
 import type { ProviderRequestPromptTokenCount } from '../protocol/provider-request-manifest'
 import {
   isGoogleVertexRoute,
@@ -314,9 +315,8 @@ export interface GeminiGenerateContentResponse {
   readonly responseId?: string
 }
 
-interface GoogleInferenceOptions {
+interface GoogleInferenceOptions extends VertexRequestContext {
   readonly signal: AbortSignal
-  readonly recording?: ProviderResponseRecordingContext
   readonly vertexSharedRequestType?: 'priority' | 'flex'
   readonly onTransportProgress?: ProviderTransportProgress
 }
@@ -524,12 +524,14 @@ export function createGoogleGenerateContentTransport(
         body: await encodeGeminiBody(request, options.signal),
         signal: options.signal,
       })
+      const observeId = observeVertexGenerateContent(endpoint, response, false, options)
       if (!response.ok) throw await buildGoogleHttpError(response)
       const data: unknown = await response.json()
       if (!isRecord(data)) {
         throw new TypeError('Google Gemini generateContent response must be a JSON object.')
       }
       if (isRecord(data.error)) throw googleProtocolError(data.error)
+      observeId?.(data)
       if (isRecord(data.usageMetadata)) call.usage(data.usageMetadata.promptTokenCount)
       return data as GeminiGenerateContentResponse
     },
@@ -544,12 +546,14 @@ export function createGoogleGenerateContentTransport(
         body: await encodeGeminiBody(request, options.signal),
         signal: options.signal,
       })
+      const observeId = observeVertexGenerateContent(endpoint, response, true, options)
       if (!response.ok) throw await buildGoogleHttpError(response)
       if (!response.body) {
         throw new Error('Google Gemini streaming response did not include a readable body.')
       }
       for await (const frame of parseSseJsonFrames(response.body, options.signal)) {
         if (isRecord(frame.error)) throw googleProtocolError(frame.error)
+        observeId?.(frame)
         if (isRecord(frame.usageMetadata)) call.usage(frame.usageMetadata.promptTokenCount)
         yield frame as GeminiGenerateContentResponse
       }

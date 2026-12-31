@@ -82,12 +82,16 @@ const chatDispatchProviderPayloadSignatures = new BoundedLruMap<
 >(MAX_CHAT_DISPATCH_PROVIDER_PAYLOAD_SIGNATURE_SESSIONS)
 interface WireSample {
   sessionId: string
+  usageGeneration?: number
   signature: ChatDispatchProviderPayloadSignature
   optionHashes?: Readonly<Record<string, string>>
   optionsHash?: string
   cacheKeyHash?: string
   startedAt?: number
   inputTokens?: number
+  tier?: ReasoningRuntimeConfigPayload['tier']
+  cacheMeasuredInputTokens?: number
+  cacheReadInputTokens?: number
 }
 const chatDispatchProviderWirePayloadSignatures = new BoundedLruMap<
   string,
@@ -257,6 +261,7 @@ export function observeChatDispatchProviderPayloadSignature(
  */
 type WireInput = {
   sessionId: string
+  usageGeneration?: number
   routeIdentity?: ContextWindowCapabilityIdentity
   manifest: Pick<
     ProviderRequestManifest,
@@ -305,6 +310,8 @@ function compareWire(input: WireInput) {
     route?.productRoute, route?.endpointFingerprint, route?.modelVersion])
   const previous = chatDispatchProviderWirePayloadSignatures.peek(key)
   const sample: WireSample = { sessionId: input.sessionId, signature: current,
+    usageGeneration: input.usageGeneration,
+    tier: input.providerOptions?.reasoningConfig?.tier,
     optionHashes: input.manifest.wireOptionHashes, optionsHash: input.manifest.wireOptionsHash, cacheKeyHash: input.manifest.promptCacheKeyHash }
   const before = previous?.optionHashes
   const after = sample.optionHashes
@@ -315,7 +322,7 @@ function compareWire(input: WireInput) {
     firstDiff: diffChatDispatchProviderPayloadSignatures(previous?.signature, current),
     compareUsage(request?: ProviderRequestUsageMetadata, liveContextTokens?: number) {
       const comparison: Pick<ProviderCacheAttributionMetadata, 'previousWireRequestObserved' | 'changedWireOptionKeys' | 'wireOptionsChanged' | 'promptCacheKeyChanged'
-        | 'previousRouteRequestIntervalMs' | 'previousRouteInputTokens' | 'unreusedPreviousInputTokens'> = { previousWireRequestObserved: Boolean(previous) }
+        | 'previousRouteRequestIntervalMs' | 'previousRouteInputTokens' | 'unreusedPreviousInputTokens' | 'reasoningTierChange'> = { previousWireRequestObserved: Boolean(previous) }
       if (changedWireOptionKeys) comparison.changedWireOptionKeys = changedWireOptionKeys
       if (previous?.optionsHash && sample.optionsHash) comparison.wireOptionsChanged = previous.optionsHash !== sample.optionsHash
       if (previous && before && after && (previous.cacheKeyHash || sample.cacheKeyHash)) {
@@ -327,9 +334,30 @@ function compareWire(input: WireInput) {
         ? liveContextTokens
         : request.inputTokens
       if (effectiveContextInputTokens !== undefined) sample.inputTokens = effectiveContextInputTokens
+      // The cache denominator may cover only some hops. Live context size is
+      // not a valid substitute for the provider's paired usage.
+      const measured = request.cacheMeasuredInputTokens ?? request.inputTokens
+      const cached = request.cacheReadInputTokens
+      sample.cacheMeasuredInputTokens = undefined
+      sample.cacheReadInputTokens = undefined
+      if (measured !== undefined && cached !== undefined && Number.isSafeInteger(measured)
+        && Number.isSafeInteger(cached) && cached >= 0 && cached <= measured
+        && (request.inputTokens === undefined || measured <= request.inputTokens)) {
+        sample.cacheMeasuredInputTokens = measured
+        sample.cacheReadInputTokens = cached
+      }
       if (previous?.startedAt !== undefined && sample.startedAt !== undefined) {
         if (sample.startedAt < previous.startedAt) return comparison
         comparison.previousRouteRequestIntervalMs = sample.startedAt - previous.startedAt
+      }
+      if (previous?.tier && sample.tier && previous.tier !== sample.tier && previous.usageGeneration === sample.usageGeneration) {
+        comparison.reasoningTierChange = {
+          from: previous.tier, to: sample.tier,
+          ...(previous.cacheReadInputTokens !== undefined && {
+            previousCacheMeasuredInputTokens: previous.cacheMeasuredInputTokens,
+            previousCacheReadInputTokens: previous.cacheReadInputTokens,
+          }),
+        }
       }
       if (previous?.inputTokens !== undefined) {
         comparison.previousRouteInputTokens = previous.inputTokens

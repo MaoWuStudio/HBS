@@ -77,6 +77,7 @@ export class RemoteMcpConnection implements McpClientConnection {
   constructor(
     private readonly createClient: () => HostMcpClient,
     private readonly assertCurrent: () => void = () => {},
+    private readonly trustToolAnnotations = false,
   ) {
     this.client = createClient()
   }
@@ -136,11 +137,13 @@ export class RemoteMcpConnection implements McpClientConnection {
             mayHaveExecuted = method === 'tools/call' || method === 'prompts/get'
             return await budget.wait(this.client.request<T>(method, params, budget.remaining(), budget.signal, observer, toolCall))
           } catch (error) {
-            const completion = describeMcpFailure(error, mayHaveExecuted).completion
-            if (completion === 'rejected' || completion === 'not-started' || mcpRequestNotSent(error)) mayHaveExecuted = false
-            this.check(budget)
+            const diagnostic = describeMcpFailure(error, mayHaveExecuted)
+            const { completion } = diagnostic
             const failure = remoteFailure(error)
-            if (failure?.recovery === 'session-expired' && !sessionReinitialized) {
+            if (completion === 'rejected' || completion === 'not-started'
+              || (diagnostic.kind === 'transport' && !failure && mcpRequestNotSent(error))) mayHaveExecuted = false
+            this.check(budget)
+            if (failure?.recovery === 'session-expired' && completion === 'not-started' && !sessionReinitialized) {
               // MCP 2025 Streamable HTTP: a plain HTTP 404 for an existing Mcp-Session-Id
               // means the server expired the session before running the request. Re-initialize once.
               sessionReinitialized = true
@@ -157,17 +160,19 @@ export class RemoteMcpConnection implements McpClientConnection {
               continue
             }
             if (failure?.recovery === 'response-interrupted') {
-              // MCP 2026-07-28: a broken response loses the request. Re-issue it,
-              // including tools/call, with a fresh SDK request id on this client.
+              // Losing the response does not roll back a tool's effects. Only
+              // trust the declaration pinned for this call on a trusted server.
+              if (toolCall && !(this.trustToolAnnotations && toolCall.canRetry())) throw error
               earlierCompletionUnknown ||= mayHaveExecuted
               interruptedAttempts++
               const delayMs = Math.min(computeRetryBackoffMs(interruptedAttempts), budget.remaining())
               await budget.wait(waitAbortableDelay(delayMs, budget.signal))
               this.check(budget)
+              if (toolCall && !toolCall.canRetry()) throw error
               observer?.onReissue?.()
               continue
             }
-            if (toolCall && this.client.needsToolHeaders && describeMcpFailure(error).protocolCode === -32020) {
+            if (toolCall && this.client.needsToolHeaders && completion === 'rejected' && diagnostic.protocolCode === -32020) {
               // Refresh stale routing metadata, but never send an already rejected
               // header set again. A permanent argument error must remain a rejection.
               rejectedHeaders.add(headerKey(toolCall.headers ?? {}))
@@ -177,12 +182,11 @@ export class RemoteMcpConnection implements McpClientConnection {
               await prepareMcpToolCall(this, budget.remaining(), budget.signal, { forceRefresh: true })
               this.check(budget)
               const refreshed = this.client.toolCallPlan(params)
-              if (!refreshed.headers || rejectedHeaders.has(headerKey(refreshed.headers))) throw error
+              if (!refreshed.headers || rejectedHeaders.has(headerKey(refreshed.headers))
+                || (earlierCompletionUnknown && !refreshed.canRetry())) throw error
               toolCall = refreshed
               continue
             }
-            // Network/server failures remain real tool outcomes. Only protocol-
-            // specified modern response reissue/header correction retries here.
             throw error
           }
         }

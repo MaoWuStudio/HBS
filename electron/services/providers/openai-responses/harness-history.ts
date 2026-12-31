@@ -93,6 +93,30 @@ function projectSystemInstructions(request: Readonly<HarnessModelRequest>): stri
 }
 
 const validatedImages = new WeakMap<Extract<HarnessContentPart, { type: 'image' }>, RuntimePromptImage>()
+const responsesInlineImageKeys = new WeakMap<object, string>()
+const cachedWireImageBlocks = new WeakMap<RuntimePromptImage, Map<string, Readonly<Extract<ResponsesUserInputPart, { type: 'input_image' }>>>>()
+let nextResponsesInlineImageIdentity = 0
+
+export function responsesInlineImageKey(node: object): string | undefined {
+  return responsesInlineImageKeys.get(node)
+}
+
+function wireInputImageBlock(image: RuntimePromptImage, detail: 'auto' | 'low' | 'high' | 'original'): Readonly<Extract<ResponsesUserInputPart, { type: 'input_image' }>> {
+  let byDetail = cachedWireImageBlocks.get(image)
+  const cached = byDetail?.get(detail)
+  if (cached) return cached
+  const block = withWireImageDimensions(Object.freeze({
+    type: 'input_image' as const,
+    image_url: runtimePromptImageDataUrl(image),
+    detail,
+  }), image)
+  if (Object.isFrozen(image)) {
+    responsesInlineImageKeys.set(block, `${image.mediaType}:${detail}:${image.sha256 ?? `inline:${++nextResponsesInlineImageIdentity}`}`)
+    if (!byDetail) { byDetail = new Map(); cachedWireImageBlocks.set(image, byDetail) }
+    byDetail.set(detail, block)
+  }
+  return block
+}
 
 function projectHarnessImage(
   part: Extract<HarnessContentPart, { type: 'image' }>,
@@ -366,11 +390,8 @@ function projectPortableContent(
     }
     const image = projectHarnessImage(part, `${path}[${index}]`, budget.provider)
     images.push(image)
-    inputContent.push(withWireImageDimensions(Object.freeze({
-      type: 'input_image' as const,
-      image_url: runtimePromptImageDataUrl(image),
-      detail: original ? 'original' : budget.legacyCodex ? 'auto' : compatibleImageDetail(image.detail, usesOpenAIResponsesFormat(budget.provider)),
-    }), image))
+    const detail = original ? 'original' : budget.legacyCodex ? 'auto' : compatibleImageDetail(image.detail, usesOpenAIResponsesFormat(budget.provider))
+    inputContent.push(wireInputImageBlock(image, detail))
   }
   budget.images.push(...images)
   return Object.freeze({

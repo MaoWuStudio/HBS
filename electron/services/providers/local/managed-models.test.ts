@@ -54,6 +54,15 @@ describe('managed model packages', () => {
     expect(readLocalRequest({ ...request, command: 'untrusted', url: 'https://example.org/', folder: '..' })).toEqual(request)
   })
 
+  it('enforces worker seed width only for managed audio, even with the same model ID', () => {
+    const baseUrl = 'http://127.0.0.1:17865/v1'
+    const service = { engine: 'generation', startup: 'connect', generationProtocol: 'audio',
+      generationModels: { [recipe.model]: { kind: 'audio', enabled: true, seed: 4294967295 } } }
+    expect(storedLocalRuntime(service, baseUrl).localRuntime?.generationModels).toEqual(service.generationModels)
+    expect(storedLocalRuntime({ ...service, startup: 'on-demand', managedPackage: recipe.id }, baseUrl))
+      .toEqual({ localRuntimeUnavailable: true })
+  })
+
   it('binds engine, model, protocol and source independently of user-provided display names', () => {
     const baseUrl = 'http://127.0.0.1/hbs-managed/test'
     for (const descriptor of localPackages) {

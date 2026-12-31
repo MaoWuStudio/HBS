@@ -3,6 +3,7 @@ import type { HarnessContentPart, HarnessImagePart, HarnessModel, HarnessModelEv
 import { readToolSizedImageHint } from '@hongbaoshu/harness-core'
 import { modelInputIssue } from '../providers/capabilities/model-execution-policy'
 import { providerWireJsonSize } from '../providers/protocol/provider-wire-json'
+import { providerPreparationTiming } from '../providers/protocol/provider-request-manifest-observer'
 import { imagePreparationIdentity } from '../providers/assets/verified-image-digest'
 import { createHash } from 'node:crypto'
 import { BoundedLruMap } from '@shared/runtime/boundedLruMap'
@@ -14,7 +15,7 @@ import type { ProviderConfig } from './types'
 import type { HarnessCoreModelDispatchLease } from './provider-manager-harness-core-model'
 import { normalizeProviderImageTrailer, prepareProviderImage, ProviderImagePreparationUnavailable, type PreparedProviderImage, type ProviderImageLimits } from '../providers/assets/provider-image-preparation'
 import { inheritProviderRequestFailure, readProviderRequestFailure } from '../providers/protocol/provider-request-failure'
-import { bindProviderImageRequestPreparation, providerWireImageBytes } from '../providers/assets/provider-image-request-budget'
+import { bindProviderImageRequestPreparation, hasVoiceFrameRequest, providerWireImageBytes, wireContainsBase64Image } from '../providers/assets/provider-image-request-budget'
 
 const SCRIPT_CU_VISUAL_RE = /(?:\[["'](?:observe|inspect_visual|act|window_manage)["']\]|\.(?:observe|inspect_visual|act|window_manage)\s*\()/u
 const SCRIPT_NON_CU_IMAGE_RE = /(?:\[["'](?:read|file_read|view_image|browser|browser_take_screenshot)["']\]|\.(?:read|file_read|view_image|browser|browser_take_screenshot)\s*\()/u
@@ -139,12 +140,26 @@ function sameImageSource(left: Readonly<HarnessImagePart>, right: Readonly<Harne
     : left.source.type === 'url' && right.source.type === 'url' && left.source.url === right.source.url
 }
 
+const cachedPreparedCopyKeys = new WeakMap<HarnessImagePart, Map<string, string>>()
+
 function preparedCopyCacheKey(part: Readonly<HarnessImagePart>, limits: Readonly<ProviderImageLimits>): string {
+  const limitsJson = JSON.stringify(limits)
+  const immutable = Object.isFrozen(part) && Object.isFrozen(part.source)
+  if (immutable) {
+    const existing = cachedPreparedCopyKeys.get(part)?.get(limitsJson)
+    if (existing !== undefined) return existing
+  }
   const hash = createHash('sha256')
-  hash.update(JSON.stringify(limits))
+  hash.update(limitsJson)
   hash.update(`\0${part.detail ?? 'auto'}\0${part.width ?? ''}\0${part.height ?? ''}\0${part.source.mediaType}\0`)
   hash.update(imagePreparationIdentity(part))
-  return hash.digest('hex')
+  const key = hash.digest('hex')
+  if (immutable) {
+    let byLimits = cachedPreparedCopyKeys.get(part)
+    if (!byLimits) { byLimits = new Map(); cachedPreparedCopyKeys.set(part, byLimits) }
+    byLimits.set(limitsJson, key)
+  }
+  return key
 }
 
 function reusePreparedImage(part: Readonly<HarnessImagePart>, result: PreparedProviderImage): PreparedProviderImage {
@@ -303,6 +318,8 @@ export function projectHistoricalToolImages(request: HarnessModelRequest): Harne
   return changed ? { ...request, messages } : request
 }
 
+type PrepareTransport = (session: string, model: string, signal: AbortSignal, turn: string) => void
+
 /** The dispatch retains endpoint evidence across its sampling steps and credential leases. */
 export function createProviderImagePreparation() {
   const endpoints = new Map<string, EndpointImageLimits>()
@@ -310,13 +327,13 @@ export function createProviderImagePreparation() {
   const sessionTargets = new BoundedLruMap<string, readonly SettledImageTarget[]>(64)
   return {
     wrap: (lease: HarnessCoreModelDispatchLease, config: Readonly<ProviderConfig> | undefined,
-      boundary: Readonly<{ sessionId: string; modelIdentity?: string }>, owner = lease.model) => {
+      boundary: Readonly<{ sessionId: string; modelIdentity?: string }>, owner = lease.model, prepareTransport?: PrepareTransport) => {
       let targets = sessionTargets
       if (owner && config && !config.protocolAdapterId && usesOfficialGoogleGenerateContent(config)) {
         targets = googleImageTargets.get(owner) ?? new BoundedLruMap(64)
         googleImageTargets.set(owner, targets)
       }
-      return prepareHarnessModelLeaseImages(lease, config, boundary, endpoints, preparedCopies, targets)
+      return prepareHarnessModelLeaseImages(lease, config, boundary, endpoints, preparedCopies, targets, prepareTransport)
     },
     dispose: () => {
       endpoints.clear()
@@ -334,6 +351,7 @@ function prepareHarnessModelLeaseImages(
   endpoints: Map<string, EndpointImageLimits>,
   preparedCopies: PreparedImageCache,
   sessionTargets: BoundedLruMap<string, readonly SettledImageTarget[]>,
+  prepareTransport?: PrepareTransport,
 ): HarnessCoreModelDispatchLease {
   if (!lease.model || !config) return lease
   const model = lease.model
@@ -348,11 +366,18 @@ function prepareHarnessModelLeaseImages(
     ...(model.capabilities === undefined ? {} : { capabilities: model.capabilities }),
     ...(model.releaseTurn === undefined ? {} : { releaseTurn: (sessionId: string, turnId: string) => model.releaseTurn!(sessionId, turnId) }),
     async *stream(original) {
+      const timing = providerPreparationTiming(original.cacheHint)
+      const started = timing ? performance.now() : 0
       let request = projectHistoricalToolImages(original)
       if (released || request.sessionId !== boundary.sessionId
           || (request.modelId !== undefined && request.modelId !== boundary.modelIdentity)) {
         yield* model.stream(request)
         return
+      }
+      // The policy and the selected credential are already pinned here. Start the
+      // handshake alongside image normalization, even on a new voice session.
+      if (prepareTransport && modelId && !config.verificationProbe && hasVoiceFrameRequest(request)) {
+        prepareTransport(boundary.sessionId, modelId, request.signal, request.turnId)
       }
       try {
         request = await normalizeImageTrailers(request)
@@ -389,6 +414,7 @@ function prepareHarnessModelLeaseImages(
         yield { type: 'error', code: 'provider_image_preparation_failed', message: error instanceof Error ? error.message : 'Image preparation failed. Originals are retained.', retryable: false }
         return
       }
+      if (timing) timing.imageInputMs = Math.round(performance.now() - started)
       const pending: HarnessModelEvent[] = []
       let outputObserved = false
       let settledTargets: readonly (number | undefined)[] | undefined = initialTargets
@@ -400,6 +426,10 @@ function prepareHarnessModelLeaseImages(
       }
       const initialPreparedRequest = preparedRequest
       const candidate = { ...request, messages: initialPreparedRequest.messages, context: initialPreparedRequest.context }
+      const latest = candidate.messages.at(-1)
+      const crop = latest?.toolResult?.toolName === 'act' && latest.content[0]?.type === 'text'
+        && latest.content[0].text.includes('"next_click"') ? latest.content[1] : undefined
+      let observeClick: ((event: HarnessModelEvent) => void) | undefined
       let correctWireBudget: ((limit: number) => Promise<boolean>) | undefined
       const unbind = bindProviderImageRequestPreparation(candidate, async (project, initialWire, sentImages) => {
         // Each projection (including a protocol fallback or file retry) starts
@@ -489,11 +519,22 @@ function prepareHarnessModelLeaseImages(
           preparedRequest = initialPreparedRequest
           throw new Error('provider_image_request_limit_exceeded')
         }
+        // Bind only if the exact crop is still present after the final image
+        // projection. A missing image or a text-only reference cannot authorize input.
+        if (crop?.type === 'image' && crop.source.type === 'base64') {
+          const encoded = crop.source.data
+          observeClick = undefined
+          if ((!sentImages || sentImages.has(crop)) && wireContainsBase64Image(wire, encoded)) {
+            const { observeDesktopPointInput } = await import('../computer-use/computer-use-service')
+            observeClick = observeDesktopPointInput(candidate)
+          }
+        }
         return wire
       })
       try {
         for await (const event of model.stream(candidate)) {
           request.signal.throwIfAborted()
+          observeClick?.(event)
           if (event.type === 'usage') { yield event; continue }
           if (event.type === 'metadata') {
             if (outputObserved) yield event

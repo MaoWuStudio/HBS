@@ -19,6 +19,7 @@ import { listRuntimeTaskNotifications } from '../../tools/runtime-command/runtim
 import { projectHbsHarnessReasoningOptions } from '../model-adapters/harness-reasoning'
 import { projectRuntimeTaskNotificationsToHarnessExternalContext } from '../tool-bindings/runtime-task-notification-context'
 import { previewMediaReadRoute, projectHbsHarnessCoreRequestToolDefinitions } from './harness-request-tool-definitions'
+import { isLiveLeanDisclosurePinned, liveCallDisclosure } from '../tool-bindings/live-call-tool'
 import { refreshSessionRuntimeAssetInventory, resolveSessionRuntimeAssemblyForDispatch } from '../agents/agent-runtime-assembly'
 import { currentAgentTaskService } from '../agents/agent-task-service'
 import { projectAgentTaskIdentityContext, projectAncestorTaskContext, readSampledAgentTaskContext, restoreSampledAgentTaskContext } from '../agents/agent-task-result-context'
@@ -126,12 +127,16 @@ export async function rebuildHbsHarnessCoreRequestPrefix(
       : undefined
     if (inherited && tasks && child && !ancestors.length) ancestors = projectAncestorTaskContext(tasks, child, identity,
       readSampledAgentTaskContext(tasks, child.parentSessionId, child.parentTurnId), 'parent')
+    const live = !child ? liveCallDisclosure(input.sessionId) : {}
+    const liveLeanDisclosure = !child && isLiveLeanDisclosurePinned(input.metadata)
     tools = inherited ?? projectHbsHarnessCoreRequestToolDefinitions({ sessionId: input.sessionId, activeTools, assembly,
       provider: route.providerId, model, orchestratorPhase: orchestrator?.phase,
       providerMediaReadRoute: activeTools.includes('media_read') ? previewMediaReadRoute(loadConfig(), route.providerId, model) : undefined,
       workspaceAvailable: binding !== undefined,
       sessionReadAvailable: currentChatTurnControlService() !== undefined || hasHbsSessionFileAttachments(input.sessionId),
       asyncToolSurfaceVersion: readAsyncTaskSurfaceVersion(input.metadata),
+      ...(live.liveCallId ? { liveCallId: live.liveCallId, promotedTools: live.promotedTools } : {}),
+      ...(liveLeanDisclosure ? { liveLeanDisclosure: true } : {}),
     })
   }
   const primaryWorkspaceEligible = Boolean(binding && !isMainSessionExecutionDirectory(binding) && isPrimaryProjectMemorySession(input.sessionId))

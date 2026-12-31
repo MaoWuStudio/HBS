@@ -99,6 +99,38 @@ describe('browser action approval policy', () => {
     clearSessionOutOfBoundsGrants()
   })
 
+  it('distinguishes the companion target from its sensitive siblings and still reviews submission', async () => {
+    policyMocks.requestBuiltinTool.mockResolvedValue({ approved: true })
+    const form = { action: 'https://example.test/send', elements: [{ type: 'password' }] }
+    const field = (name: string) => readBrowserActionObservation({ ...page(), element: observeBrowserActionElement({
+      tagName: 'INPUT', type: 'text', form, closest: () => form, textContent: '', hasAttribute: () => false,
+      getAttribute: (key: string) => key === 'name' ? name : null,
+    }) })
+    const ordinary = field('nickname')
+    const full = { sessionId: 'chat', sandboxMode: 'danger-full-access', approvalPolicy: 'never' } as HbsTurnPermissionState
+    const run = (target: BrowserActionObservation, action = 'type', args = {}, permissionState = full) =>
+      approveEmbeddedBrowserAction({ capability: createBuiltinCapability('browser'), args: { action, ...args } },
+        browserActionEvidence('companion', action, args, target), { permissionState, providerToolCallIdentity: action })
+    expect(ordinary.element?.sensitiveForm).toBe(true)
+    await run(ordinary)
+    await run(ordinary, 'click')
+    expect(policyMocks.requestBuiltinTool).not.toHaveBeenCalled()
+    await run(field('passportNumber'))
+    await run(page({ inputType: 'password' }))
+    await run(page({ autocomplete: 'one-time-code' }))
+    await run(page({ autocomplete: 'cc-number' }))
+    await run(ordinary, 'send_keys', { keys: 'Enter' })
+    await run(ordinary, 'type', { submit: true })
+    await run(page({ inputType: 'submit', formAction: form.action, sensitiveForm: true }), 'click')
+    await run(page({ inputType: 'submit', formAction: 'https://other.test/send' }), 'click')
+    expect(policyMocks.requestBuiltinTool).toHaveBeenCalledTimes(8)
+    for (const reviewer of ['user', 'reviewer'] as const) {
+      await run(ordinary, 'type', {}, { ...full, sandboxMode: 'workspace-write', approvalPolicy: 'on-request', reviewer })
+      expect(policyMocks.requestBuiltinTool).toHaveBeenLastCalledWith(expect.objectContaining({ forceUser: true, requireDecision: true }))
+    }
+    expect(policyMocks.requestBuiltinTool).toHaveBeenCalledTimes(10)
+  })
+
   it('reviews an interaction and the requested postSnapshot together when reads require approval', async () => {
     policyMocks.requestBuiltinTool.mockResolvedValue({ approved: true })
     const request = { capability: createBuiltinCapability('browser'), args: { action: 'hover', postSnapshot: { selector: '#panel' } } }

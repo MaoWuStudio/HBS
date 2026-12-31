@@ -20,6 +20,8 @@ export interface VideoRequest {
 
 export interface VideoResponse {
   response: Response
+  /** For encoded workflow audio only. Never use an upstream path as a local filename. */
+  audioFormat?: string
   durationSec?: number | undefined
   usage?: { durationMs?: number; totalTokens?: number; completionTokens?: number; credits?: number; creditDetails?: Record<string, number> }
 }
@@ -52,7 +54,9 @@ export function bindVideoCredential<T extends object>(
   classify: (url: string | undefined) => T | null,
 ) {
   const providerConfig = Object.hasOwn(config.providers, channelId) && config.providers[channelId]
-  const unavailable = protocol === 'audio' ? '音频生成渠道不可用。' : protocol === 'hy3d' ? '3D 生成渠道不可用。' : '视频生成渠道不可用。'
+  const local = providerConfig && typeof params.model === 'string' && providerConfig.localRuntime?.generationModels?.[params.model]?.kind
+  const media = protocol === 'audio' || local === 'audio' ? '音频' : protocol === 'hy3d' || local === 'model3d' ? ' 3D ' : '视频'
+  const unavailable = media.trimStart() + '生成渠道不可用。'
   if (!providerConfig || providerConfig.modelPolicy?.disabled || providerConfig.authType === 'oauth' || providerConfig.protocolAdapterId
     || (config.providerApiKeyStoreUnavailable && !isLocalModalityEndpoint(providerConfig.baseUrl))) {
     throw new Error(unavailable)
@@ -66,7 +70,7 @@ export function bindVideoCredential<T extends object>(
       const endpoint = classify(key.effectiveBaseUrl)
       if (endpoint) return { ...key, endpoint, identity: lifecycle.resume.identity }
     }
-    throw new Error(protocol === 'hy3d' ? '原 3D 任务的渠道或凭据已变更，请恢复原配置后再查询。' : '原视频任务的渠道或凭据已变更，请恢复原配置后再查询。')
+    throw new Error('原' + media + '任务的渠道或凭据已变更，请恢复原配置后再查询。')
   }
 
   const recovery: ModalityCredentialRecovery = {}

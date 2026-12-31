@@ -30,7 +30,10 @@ import { readAgentUsageInDatabase } from '../../persistence/agent-usage-read-mod
 import { meterModel } from '../../persistence/agent-usage-observer'
 import { buildProviderRequestManifest } from '../../providers/protocol/provider-request-manifest'
 import { publishProviderRequestManifest } from '../../providers/protocol/provider-request-manifest-observer'
-import { createTestHarnessModelRequest, createTestProviderConfig } from '../../providers/test-support'
+import { withProviderRequestFailure } from '../../providers/protocol/provider-request-failure'
+import { base64ImagePart, createTestHarnessModelRequest, createTestProviderConfig } from '../../providers/test-support'
+import { createProviderContinuation } from '../../providers/protocol/provider-continuation'
+import { createResponsesHarnessModelRequest } from '../../providers/openai-responses/harness-request'
 import type { AppConfig } from '../../config/config-store'
 import type { ChatChunk, ProviderConfig } from '../../ai/types'
 import { getCapabilityBroker } from '../../ai/capability-broker'
@@ -48,6 +51,7 @@ import {
   withHbsCompactionReasoning,
 } from './compaction-model'
 import { withHbsCompactionDiagnostics } from './compaction-diagnostics'
+import { withCompactionSource } from './compaction-source'
 
 const metadata = Object.freeze({
   sessionExecutionRouteV1: Object.freeze({
@@ -1090,6 +1094,47 @@ describe('configured Harness Core summary model', () => {
     expect(budgeted.reasoning.budgetTokens).toBe(32000)
   })
 
+  it('retains only the scoped image setting for an independent summary lease on the same model', async () => {
+    const { requests, manager } = createSummaryModelFixture()
+    const selection = { backendType: 'native_agent', apiProvider: 'openai', model: 'gpt-6.1-terra' }
+    const config = createTestProviderConfig({ provider: 'openai', model: selection.model, baseUrl: 'https://api.openai.com/v1' })
+    const wrapped = withHbsCompactionReasoning(manager.acquireHarnessCoreSessionModelLease().model,
+      { enabled: true, summaryModel: { ...selection, auxiliary: true } }, selection)
+    const image = base64ImagePart()
+    const providerContinuation = createProviderContinuation({
+      provider: 'openai', protocol: 'openai-responses', modelId: selection.model, endpoint: config.baseUrl!,
+    }, { imageContextCompression: 'disabled', outputItems: [{ type: 'reasoning', encrypted_content: 'PRIVATE' }] })
+    await drainAsyncIterable(wrapped.stream({ ...summaryModelRequest, modelId: selection.model, messages: [
+      { role: 'user', content: [image] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Result' }], providerContinuation },
+    ], trailingUserInstruction: 'Summarize.' }))
+    const request = { ...requests[0]!, sessionId: 'independent-lease' }
+    expect(request.messages.every(m => !m.providerContinuation)).toBe(true)
+    const wire = createResponsesHarnessModelRequest(config, request)
+    expect(wire.image).toEqual({ context_compression: 'disabled' })
+    expect(JSON.stringify(wire.input)).toContain(image.source.data)
+    expect(JSON.stringify(wire)).not.toContain('PRIVATE')
+    expect(createResponsesHarnessModelRequest({ ...config, baseUrl: 'https://eu.api.openai.com/v1' }, request).image).toBeUndefined()
+    expect(createResponsesHarnessModelRequest({ ...config, model: 'gpt-5.5' }, { ...request, modelId: 'gpt-5.5' }).image).toBeUndefined()
+
+    const codexSelection = { backendType: 'native_agent', apiProvider: 'openai-codex', model: 'gpt-6.2-sol' }
+    const codexConfig = createTestProviderConfig({
+      provider: 'openai-codex', model: codexSelection.model, baseUrl: 'https://chatgpt.com/backend-api',
+    })
+    const codexWrapped = withHbsCompactionReasoning(manager.acquireHarnessCoreSessionModelLease().model,
+      { enabled: true, summaryModel: { ...codexSelection, auxiliary: true } }, codexSelection)
+    const codexContinuation = createProviderContinuation({
+      provider: 'openai-codex', protocol: 'openai-responses', modelId: codexSelection.model, endpoint: codexConfig.baseUrl!,
+    }, { imageContextCompression: 'enabled', outputItems: [] })
+    await drainAsyncIterable(codexWrapped.stream({ ...summaryModelRequest, modelId: codexSelection.model, messages: [
+      { role: 'user', content: [image] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Result' }], providerContinuation: codexContinuation },
+    ], trailingUserInstruction: 'Summarize.' }))
+    const codexWire = createResponsesHarnessModelRequest(codexConfig, { ...requests[1]!, sessionId: 'codex-lease' })
+    expect(codexWire.image).toBeUndefined()
+    expect(JSON.stringify(codexWire.input)).toContain(image.source.data)
+  })
+
   it('uses the summary route for expression and converts tool history to text without exposing tools or persona', async () => {
     const { requests, manager } = createSummaryModelFixture()
     const summary = withHbsCompactionReasoning(manager.acquireHarnessCoreSessionModelLease().model,
@@ -1220,6 +1265,59 @@ describe('configured Harness Core summary model', () => {
     ])
     expect(seen[0]!.turnStartMessageIndex).toBe(2)
   })
+
+  it('defaults Google and Vertex summary leases (including pooled credentials) to stateless google_generate_content unless Interactions is explicit', async () => {
+    const { dependencies, manager } = createSummaryModelFixture()
+    const configured: ProviderConfig[] = []
+    manager.configureForExecutionRoute.mockImplementation((_, input) => {
+      configured.push(input.providerConfig)
+    })
+    const vertexSummary = { backendType: 'native_agent', apiProvider: 'google-vertex', model: 'google/gemini-helium' }
+    const poolSelectionConfig = createTestProviderConfig({
+      provider: 'google-vertex',
+      model: 'google/gemini-helium',
+      apiKey: 'vertex-key',
+      maxTokens: undefined,
+    })
+    const binding = createHbsHarnessCoreCompactionModel({ sessionId: 'session-vertex', summaryModel: vertexSummary }, {
+      ...dependencies,
+      resolveApiProviderConfig: () => createTestProviderConfig({
+        provider: 'google-vertex',
+        model: 'google/gemini-helium',
+        apiKey: 'vertex-key',
+        maxTokens: undefined,
+        credentialRouting: {
+          select: () => ({ credentialId: 'cred-1', reason: 'round_robin', config: poolSelectionConfig }),
+          selectForLegacyContinuation: () => ({ credentialId: 'cred-1', reason: 'fixed', config: poolSelectionConfig }),
+        },
+      }),
+    })
+    try {
+      await drainAsyncIterable(binding.model.stream({ ...summaryModelRequest, sessionId: 'session-vertex' }))
+      expect(configured[0]?.openaiProtocol).toBe('google_generate_content')
+      expect(configured[0]?.credentialRouting?.select([])?.config.openaiProtocol).toBe('google_generate_content')
+      expect(configured[0]?.credentialRouting?.selectForLegacyContinuation?.([])?.config.openaiProtocol).toBe('google_generate_content')
+    } finally {
+      binding.release()
+    }
+
+    const explicitBinding = createHbsHarnessCoreCompactionModel({ sessionId: 'session-vertex-explicit', summaryModel: vertexSummary }, {
+      ...dependencies,
+      resolveApiProviderConfig: () => createTestProviderConfig({
+        provider: 'google-vertex',
+        model: 'google/gemini-helium',
+        apiKey: 'vertex-key',
+        openaiProtocol: 'google_interactions',
+        maxTokens: undefined,
+      }),
+    })
+    try {
+      await drainAsyncIterable(explicitBinding.model.stream({ ...summaryModelRequest, sessionId: 'session-vertex-explicit' }))
+      expect(configured[1]?.openaiProtocol).toBe('google_interactions')
+    } finally {
+      explicitBinding.release()
+    }
+  })
 })
 
 function createDiagnosticRequest(): HarnessModelRequest {
@@ -1284,5 +1382,114 @@ describe('summary request diagnostics', () => {
     } }, { observe })
     await drainAsyncIterable(model.stream(input))
     expect(observe.mock.calls.at(-1)?.[1]).toMatchObject({ status: 'stream_incomplete', endedAt: expect.any(Number), wire: manifest })
+  })
+
+  it('strips historical tool result images in withCompactionSource before downstream compaction while keeping user uploads', async () => {
+    const receivedMessages: Array<readonly import('@hongbaoshu/harness-core').HarnessModelMessage[]> = []
+    const compactor = withCompactionSource({
+      async compact(request) {
+        receivedMessages.push(request.messages)
+        return { summary: [{ type: 'text', text: 'Compacted cleanly' }] }
+      },
+    })
+    const userImg = base64ImagePart()
+    const toolImg = base64ImagePart()
+    const result = await compactor.compact({
+      sessionId: 'sess-img-compact',
+      turnId: 'compaction:1',
+      inputCapacityTokens: 100_000,
+      previousSummaryMessageCount: 0,
+      sourceMessageCount: 3,
+      tokenAccounting: { approximateCharactersPerToken: 4, messageOverheadTokens: 4, imageTokenEstimate: 1000 },
+      inputTokenEstimator: UTF8_BYTE_UPPER_BOUND_INPUT_TOKEN_ESTIMATOR,
+      planningInputTokenEstimator: UTF8_BYTE_UPPER_BOUND_INPUT_TOKEN_ESTIMATOR,
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'Look at this' }, userImg] },
+        { role: 'assistant', content: [], toolCalls: [{ id: 'tc-view', name: 'view_image', arguments: { path: 'a.png' }, argumentsJson: '{"path":"a.png"}' }] },
+        { role: 'tool', toolResult: { callId: 'tc-view', toolName: 'view_image', status: 'completed', isError: false }, content: [{ type: 'text', text: 'ok' }, toolImg] },
+      ],
+      context: [],
+      tools: [],
+      targetTokens: 2000,
+      signal: new AbortController().signal,
+    })
+    expect(result.summary[0]).toEqual({ type: 'text', text: 'Compacted cleanly' })
+    expect(receivedMessages).toHaveLength(1)
+    expect(receivedMessages[0]![0]!.content.some(part => part.type === 'image')).toBe(true)
+    expect(receivedMessages[0]![2]!.content.some(part => part.type === 'image')).toBe(false)
+    expect(receivedMessages[0]![2]!.content.some(part => part.type === 'text' && part.text.includes('Historical image withheld'))).toBe(true)
+  })
+
+  it('records body-free error codes, HTTP status, and finish outcomes while preserving hbsHarnessCoreLastFailedCompactionRequest across later successes', async () => {
+    const input = createDiagnosticRequest()
+    const observed: JsonObject[] = []
+    const failedEvent = withProviderRequestFailure({
+      type: 'error' as const,
+      code: 'google_http_404',
+      message: 'SECRET upstream error payload',
+      retryable: false,
+    }, Object.assign(new Error('SECRET upstream error payload'), { status: 404 }))
+    const errorModel = withHbsCompactionDiagnostics({
+      async *stream() { yield failedEvent },
+    }, { observe: (_, diag) => observed.push(diag) })
+    await drainAsyncIterable(errorModel.stream(input))
+    expect(observed.at(-1)).toMatchObject({
+      status: 'provider_error',
+      errorCode: 'google_http_404',
+      httpStatus: 404,
+      retryable: false,
+    })
+    expect(JSON.stringify(observed)).not.toContain('SECRET')
+
+    const doneObserved: JsonObject[] = []
+    const incompleteDoneModel = withHbsCompactionDiagnostics({
+      async *stream() {
+        yield {
+          type: 'done' as const,
+          finishReason: 'length',
+          nextAction: 'incomplete' as const,
+          outcome: { status: 'incomplete' as const, reason: 'max_tokens', retryable: false, message: 'SECRET partial output note' },
+        }
+      },
+    }, { observe: (_, diag) => doneObserved.push(diag) })
+    await drainAsyncIterable(incompleteDoneModel.stream(input))
+    expect(doneObserved.at(-1)).toMatchObject({
+      status: 'provider_done',
+      finishReason: 'length',
+      outcomeStatus: 'incomplete',
+      outcomeReason: 'max_tokens',
+    })
+    expect(JSON.stringify(doneObserved)).not.toContain('SECRET')
+
+    const patchSpy = vi.spyOn(database, 'patchMainSessionMetadataFields').mockImplementation(() => ({
+      updatedAt: Date.now(),
+      metadata: null,
+    }))
+    try {
+      await drainAsyncIterable(withHbsCompactionDiagnostics({
+        async *stream() { yield failedEvent },
+      }, { modelId: 'google/gemini-helium' }).stream(input))
+      const failedPatch = patchSpy.mock.calls.at(-1)?.[1]?.set as Record<string, JsonObject>
+      expect(failedPatch.hbsHarnessCoreCompactionRequest).toMatchObject({
+        status: 'provider_error',
+        requestedModelId: 'google/gemini-helium',
+        errorCode: 'google_http_404',
+        httpStatus: 404,
+      })
+      expect(failedPatch.hbsHarnessCoreLastFailedCompactionRequest).toEqual(failedPatch.hbsHarnessCoreCompactionRequest)
+
+      await drainAsyncIterable(withHbsCompactionDiagnostics({
+        async *stream() { yield { type: 'done' as const, finishReason: 'stop' } },
+      }, { modelId: 'google/gemini-4-hydrogen' }).stream(input))
+      const successPatch = patchSpy.mock.calls.at(-1)?.[1]?.set as Record<string, JsonObject>
+      expect(successPatch.hbsHarnessCoreCompactionRequest).toMatchObject({
+        status: 'provider_done',
+        requestedModelId: 'google/gemini-4-hydrogen',
+        finishReason: 'stop',
+      })
+      expect(successPatch).not.toHaveProperty('hbsHarnessCoreLastFailedCompactionRequest')
+    } finally {
+      patchSpy.mockRestore()
+    }
   })
 })

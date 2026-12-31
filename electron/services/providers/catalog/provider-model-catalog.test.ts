@@ -18,6 +18,7 @@ import {
   clearMainContextCapabilitySnapshotForTest,
   replaceMainContextCapabilitySnapshot,
   resolveMainArkWebSearch,
+  resolveMainCodexReasoningEffortUpdates,
 } from '../capabilities/main-context-capability-registry'
 import { resolveMainDispatchContextWindowCapability } from '../capabilities/main-context-capability-resolution'
 import { clearContextWindowOverflowObservationsForTest } from '../capabilities/context-window-overflow-observation-store'
@@ -124,6 +125,32 @@ describe('saved provider catalog owner', () => {
     expect(snapshot.models.every(row => !row.shutdownDate)).toBe(true)
     const relay = await owner.read('moonshotai', [source()], { draft: true })
     expect(relay.models.some(row => row.lifecycle === 'deprecated')).toBe(false)
+  })
+
+  it('keeps saved Kimi Code IDs until the Beijing 20:00 cutoff even if the cached catalog omits them', async () => {
+    const old = ['kimi-for-coding', 'kimi-for-coding-highspeed']
+    let now = Date.parse('2027-01-12T11:59:59.999Z')
+    const owner = new ProviderModelCatalogService({
+      storage: storage().storage, now: () => now,
+      fetchModels: async provider => [old[0]!, 'k3.2-flash'].map(id => ({ ...model(id), provider })),
+    })
+    const saved = { config: { apiKey: 'fixture' }, defaultModel: old[0], modelAllowlist: [old[1]!] }
+    const before = await owner.read('kimi_code', [saved], { force: true })
+    for (const id of old) expect(before.models.find(m => m.id === id)).toMatchObject({
+      lifecycle: 'deprecated', shutdownDate: '2027-01-12', availability: 'current',
+    })
+    now++
+    const after = owner.snapshot('kimi_code', [saved])
+    for (const id of old) expect(after.models.find(m => m.id === id)).toMatchObject({
+      lifecycle: 'retired', availability: 'removed', capabilities: [],
+    })
+    expect(owner.sourceModel('kimi_code', saved, old[0]!)).toBeUndefined()
+    expect(after.models.find(m => m.id === 'k3.2-flash')?.availability).toBe('current')
+    expect(saved.defaultModel).toBe('kimi-for-coding')
+    for (const other of [await owner.read('kimi_code', [source()], { draft: true }),
+      await owner.read('moonshotai', [saved], { draft: true })]) {
+      expect(other.models.some(m => m.shutdownDate)).toBe(false)
+    }
   })
 
   it('retires only the three direct TokenHub IDs at Beijing midnight, including cached and manually saved models', async () => {
@@ -481,6 +508,32 @@ describe('saved provider catalog owner', () => {
     expect(actual.enabledModelIds).toContain('default-model')
   })
 
+  it('does not report verified credentials when M Plan only has a published reference catalog', async () => {
+    const fetcher = new ModelFetcher({ maintainedCatalog: null })
+    const service = new ProviderModelCatalogService({
+      storage: storage().storage,
+      fetchModels: (provider, config) => fetcher.fetchProviderCatalog(provider, config),
+    })
+    const sources = buildProviderModelSources('minimax_m_plan', {}, { apiKey: 'test-plan-key' })
+    expect(sources[0].config.baseUrl).toBe('https://api.minimax.cn/anthropic')
+    expect(await service.testConnection('minimax_m_plan', sources)).toMatchObject({ success: false, status: 'not_verified' })
+    const snapshot = await service.read('minimax_m_plan', sources, { draft: true })
+    expect(snapshot.models.some(row => row.id === 'MiniMax-M4')).toBe(true)
+    const settings = { modelPolicy: { selection: { preset: 'current' as const } } }
+    const initial = await service.read('minimax_m_plan', buildProviderModelSources('minimax_m_plan', settings, { apiKey: 'test-plan-key' }), { draft: true })
+    expect(initial.enabledModelIds).toEqual(['MiniMax-M4'])
+    expect(initial.source).toBe('official_reference')
+    expect(electronNetFetch).not.toHaveBeenCalled()
+  })
+
+  it('refuses pay-as-you-go overrides in subscription connection tests before network I/O', () => {
+    for (const draft of [{ apiKey: 'fixture' }, { keyId: 'saved' }]) {
+      const sources = buildProviderModelSources('qwen_token_plan', {}, { ...draft, baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1' })
+      expect(sources[0].error).toBe('provider_endpoint_invalid')
+      expect(sources[0].config.apiKey).toBeUndefined()
+    }
+  })
+
   it('persists official references without claiming that loading them verified a credential', async () => {
     const disk = storage()
     const models = [{
@@ -669,6 +722,35 @@ describe('saved provider catalog owner', () => {
     expect(restored.models[0].contextWindowOptions?.selection).toBeUndefined()
     expect(restored.models[0]).toMatchObject({ contextWindow: 258_400, contextWindowOptions: { maximumTokens: 1_050_000 } })
     expect(fetchModels).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps Codex effort updates scoped to the active login pool after reopening the catalog', async () => {
+    const disk = storage()
+    const provider = 'openai-codex'
+    const fetcher = new ModelFetcher({ maintainedCatalog: null })
+    const create = () => new ProviderModelCatalogService({
+      storage: disk.storage,
+      projectModels: (name, config, models) => fetcher.projectProviderCatalog(name, config, models),
+      fetchModels: async (_, { credentialIdentity: id }) => id === 'absent' ? [] : [{
+        ...model('gpt-6-luna'), provider, ...(id !== 'unknown' && { codexReasoningEffortUpdates: id === 'yes' }),
+      }],
+    })
+    const read = async (...accounts: string[]) => {
+      const sources = accounts.map(credentialIdentity => ({ config: { credentialIdentity, oauthConfigured: true } }))
+      const initial = await create().read(provider, sources, { force: true })
+      const restored = create().snapshot(provider, sources)
+      for (const snapshot of [initial, restored]) {
+        replaceMainContextCapabilitySnapshot({ 'api:openai-codex': snapshot.models })
+        expect(resolveMainCodexReasoningEffortUpdates('gpt-6-luna', 'https://chatgpt.com/backend-api/codex'))
+          .toBe(initial.models[0]!.codexReasoningEffortUpdates)
+      }
+      return restored.models[0]!.codexReasoningEffortUpdates
+    }
+    expect(await read('yes')).toBe(true)
+    expect(await read('yes', 'no')).toBe(false)
+    expect(await read('no', 'absent')).toBe(false)
+    expect(await read('yes', 'unknown')).toBeUndefined()
+    expect(await read('yes', 'absent')).toBeUndefined()
   })
 
   it('keeps subscription window metadata through storage, selection, dispatch and restoration without extra discovery', async () => {

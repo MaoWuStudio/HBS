@@ -65,6 +65,7 @@ export function projectHbsHarnessCoreRequestToolDefinitions(input: Readonly<{
   promotedTool?: string
   promotedTools?: ReadonlySet<string> | readonly string[]
   liveCallId?: string
+  liveLeanDisclosure?: boolean
   allowCallInvite?: boolean
   onDeferredTools?: (tools: readonly HarnessToolDefinition[]) => void
   sessionReadAvailable?: boolean
@@ -195,6 +196,7 @@ export function projectHbsHarnessCoreRequestToolDefinitions(input: Readonly<{
     capabilityPolicy: assembly?.capabilityPolicy,
     promotedTool: input.promotedTool,
     promotedTools: input.promotedTools,
+    liveLeanDisclosure: input.liveLeanDisclosure,
     directSkillsList: shouldDeclareSkillsListDirectly(assembly),
   }
   // The dispatch pins this capability. Execution still checks the exact live lease.
@@ -217,8 +219,10 @@ export function projectHbsHarnessCoreRequestToolDefinitions(input: Readonly<{
   const deferred = new Set(programmatic)
   const direct = leaves.filter(tool => !deferred.has(tool))
     .map(tool => asyncToolsEnabled ? { ...tool, ...projectAsyncMediaReview(tool) } : tool)
+  const directFileEditing = !input.liveLeanDisclosure
+    || (direct.some(tool => tool.name === 'read') && direct.some(tool => tool.name === 'edit'))
   const orchestration: HarnessToolDefinition[] = [
-    ...createHbsFileEditingTools(leaves),
+    ...(directFileEditing ? createHbsFileEditingTools(leaves) : []),
     ...createHbsHarnessInteractionTools({
       asyncToolsEnabled,
       userMessageModel: !isChildTask && input.userMessagesEnabled !== false && selected('send_user_message')

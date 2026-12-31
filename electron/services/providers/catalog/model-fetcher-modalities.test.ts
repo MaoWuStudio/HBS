@@ -10,6 +10,7 @@ import {
 import { googleVertexBaseUrl } from '@shared/providers/googleVertex'
 import type { AppConfig } from '../../config/config-store'
 import { discoverModalityCatalog } from './modality-model-discovery'
+import { localLiveTarget } from '../../config/local-live-channel'
 import { buildProviderModelSources } from './provider-model-catalog-sources'
 import { ModelFetcher } from './model-fetcher'
 import { describeSource } from './directory-projection'
@@ -70,6 +71,34 @@ describe('modality model classification and discovery', () => {
       fetchModels: (provider, config) => fetcher.fetchProviderCatalog(provider, config),
     }))
   }
+
+  it('projects live input declarations from /models for arbitrary loopback IDs and honors explicit overrides', async () => {
+    const model = 'my-custom-voice-v1'
+    const inputs = ['audio', 'image']
+    const calls: string[] = []
+    install(async request => {
+      calls.push(catalogRequestUrl(request).href)
+      return catalogResponse({ data: [{ id: model, input_modalities: inputs, output_modalities: ['audio'],
+        supported_endpoints: ['/v1/realtime'] }] })
+    })
+    const live = 'local-voice'
+    const config: AppConfig = { activeMode: 'api', providers: {
+      [live]: { baseUrl: 'http://localhost:9099/v1/realtime', localRuntime: {
+        engine: 'generation', startup: 'connect', generationProtocol: 'live',
+        generationModels: { [model]: { kind: 'live', enabled: true, inputModalities: ['audio'] } },
+      } },
+      api_voice: { baseUrl: 'http://127.0.0.1:9100/v1', defaultModel: model, modelAllowlist: [model] },
+    } }
+    const catalog = await discoverModalityCatalog({ force: true, configSnapshot: config })
+    expect(calls.sort()).toEqual(['http://127.0.0.1:9100/v1/models', 'http://localhost:9099/v1/models'])
+    for (const id of [live, 'api_voice']) {
+      const row = catalog.channels.find(channel => channel.channelId === id)?.models.find(item => item.id === model)
+      expect(row).toMatchObject({ inputModalities: inputs, capabilities: ['live'] })
+      const channel = config.providers[id]!
+      expect(localLiveTarget(id, channel, { model })?.video).toBe(true)
+      expect(localLiveTarget(id, channel, { model, video: false })?.video).toBe(false)
+    }
+  })
 
   it('keeps media-only Responses models out of chat while retaining actual mixed text output', async () => {
     const endpoints = ['/v1/responses', '/v1/images/generations']
@@ -493,5 +522,29 @@ describe('modality model classification and discovery', () => {
       { id: 'kling-2.0', caps: ['video'] },
       { id: 'sora-2', caps: ['video'] },
     ])
+  })
+
+  it('omits duplicate bare official_reference chat/STT rows on google-vertex when google/-prefixed models are present while keeping live, video, and automatic voice presets', () => {
+    const baseUrl = googleVertexBaseUrl('hbs-test', 'global')
+    const discovered = [
+      { id: 'google/gemini-helium', displayName: 'Gemini Helium', provider: 'google', supportsThinking: true },
+      { id: 'google/gemini-4-carbon', displayName: 'Gemini 4 Carbon', provider: 'google', supportsThinking: true },
+      { id: 'google/gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', provider: 'google', supportsThinking: true },
+      { id: 'google/gemini-3.5-transcribe', displayName: 'Gemini 3.5 Transcribe', provider: 'google', supportsThinking: false },
+    ]
+    const rows = describeSource('google-vertex', { config: { apiKey: 'AQ.vertex', baseUrl, includeModalities: true } }, discovered, 1, false)
+    const ids = rows.map(row => row.id)
+    expect(ids).toEqual(expect.arrayContaining(['google/gemini-helium', 'google/gemini-4-carbon', 'google/gemini-4-hydrogen']))
+    expect(ids).not.toContain('gemini-4-carbon')
+    expect(ids).not.toContain('gemini-4-hydrogen')
+    expect(ids).not.toContain('gemini-3.5-transcribe')
+    expect(ids).toEqual(expect.arrayContaining(['gemini-4-live', 'gemini-3.8-flash-tts', 'gemini-omni-1.2-flash', 'veo-3.1-generate-001']))
+
+    // Explicitly retained bare IDs in modelAllowlist remain visible.
+    const retained = describeSource('google-vertex', {
+      config: { apiKey: 'AQ.vertex', baseUrl, includeModalities: true },
+      modelAllowlist: ['gemini-4-carbon'],
+    }, discovered, 1, false)
+    expect(retained.map(row => row.id)).toContain('gemini-4-carbon')
   })
 })

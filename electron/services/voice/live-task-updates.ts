@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { VOICE_HISTORY_RESULT_CHARS } from '@shared/contracts/voiceRouting'
 import { diagnosticKey } from '../harness/runtime-events/diagnostic-events'
 import { recordDiagnostic } from '../harness/runtime-events/diagnostic-journal'
+import { LIVE_EVENT_TEXT_MAX_BYTES } from './live-wire-utils'
 
 /** Correlate admission and completion without retaining speech, arguments or provider errors. */
 export function traceVoiceTool(execute: LiveVoiceToolExecutor): LiveVoiceToolExecutor {
@@ -18,7 +19,7 @@ export function traceVoiceTool(execute: LiveVoiceToolExecutor): LiveVoiceToolExe
     const start = Date.now()
     const event = { kind: 'voice_delegation' as const, call: diagnosticKey(context.callId),
       session: diagnosticKey(context.sessionId), attempt: ++sequence, modelTurn: context.modelTurn }
-    recordDiagnostic({ ...event, voiceStage: cancel ? 'cancel_requested' : 'requested' })
+    recordDiagnostic({ ...event, ...context.delegationTiming, voiceStage: cancel ? 'cancel_requested' : 'requested' })
     try {
       const result = await execute(name, args, context)
       recordDiagnostic({ ...event, durationMs: Date.now() - start,
@@ -487,11 +488,11 @@ export function* liveFindingBriefs(findings: ReadonlyMap<string, Pick<LiveVoiceS
     if (report.canReadFinding?.() === false) continue
     const timing = liveReportTiming(report.reportedAt ?? now, report.lastObservationAt, now)
     const next = JSON.stringify({ ...timing, text })
-    if (rows.length && Buffer.byteLength(label + '[' + [...rows, next].join(',') + ']') > 500) {
+    if (rows.length && Buffer.byteLength(label + '[' + [...rows, next].join(',') + ']') > LIVE_EVENT_TEXT_MAX_BYTES) {
       yield label + '[' + rows.join(',') + ']'
       rows = []
     }
-    if (Buffer.byteLength(label + '[' + next + ']') > 500) {
+    if (Buffer.byteLength(label + '[' + next + ']') > LIVE_EVENT_TEXT_MAX_BYTES) {
       const clocks = Object.entries(timing).map(([name, value]) => name + '=' + value).join(' ')
       yield* quotedParts(text, label + clocks + ' ')
     } else rows.push(next)
@@ -504,11 +505,14 @@ export function* liveHandoffParts(text: string) {
 }
 
 function* quotedParts(text: string, label: string) {
-  const budget = 500 - Buffer.byteLength(label) - 2
+  if (!text) return
+  const budget = LIVE_EVENT_TEXT_MAX_BYTES - Buffer.byteLength(label) - 2
+  if (budget <= 0) return
   let part = '', bytes = 0
   for (const char of text) {
     const size = Buffer.byteLength(JSON.stringify(char)) - 2
-    if (bytes + size > budget) {
+    if (size > budget) continue
+    if (part && bytes + size > budget) {
       yield label + JSON.stringify(part)
       part = ''
       bytes = 0

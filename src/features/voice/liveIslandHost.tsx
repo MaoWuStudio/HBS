@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
   Eye,
+  MessageSquareText,
   Mic,
   MicOff,
   Monitor,
@@ -25,6 +26,7 @@ import type {
 } from '@shared/live/liveIslandState'
 import { I18nProvider } from '@/i18n/I18nProvider'
 import { GroundcrawlMark } from '@/features/computer-use/GroundcrawlIcon'
+import { LiveDelayHint } from './LiveDelayHint'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
 import './LiveDynamicIsland.css'
 
@@ -74,6 +76,8 @@ function resolvePhaseLabel(
       return call?.owner.actorKind === 'secretary' ? t('正在呼叫…') : t('正在连接…')
     case 'listening':
       return t('倾听中')
+    case 'standby':
+      return t('待机中')
     case 'speaking':
       return t('回应中')
     case 'thinking':
@@ -238,7 +242,7 @@ export function LiveDynamicIslandView({
     const observer = new ResizeObserver(report)
     observer.observe(node)
     return () => observer.disconnect()
-  }, [snapshot?.phase === 'idle', snapshot?.expanded, snapshot?.islandArea?.width, snapshot?.islandArea?.height, !!snapshot, preview])
+  }, [snapshot?.phase === 'idle', snapshot?.expanded, snapshot?.delayHint, snapshot?.islandArea?.width, snapshot?.islandArea?.height, !!snapshot, preview])
 
   if (!snapshot || snapshot.phase === 'idle') return null
 
@@ -247,7 +251,7 @@ export function LiveDynamicIslandView({
   const stageStyle = {
     zoom: scale,
     // Reserve a pixel for fractional zoom rounding, then subtract the pill, gap and insets.
-    '--island-drawer-limit': islandArea ? Math.floor((islandArea.height - 1) / scale - 64) + 'px' : undefined,
+    '--island-drawer-limit': islandArea ? Math.floor((islandArea.height - 1) / scale - 64 - (snapshot.delayHint ? 34 : 0)) + 'px' : undefined,
   } as CSSProperties
   const primarySessionId = resolvePrimarySessionId(snapshot)
   const visiblePhase = displayPhase(snapshot, desktopResult)
@@ -413,6 +417,7 @@ export function LiveDynamicIslandView({
           </div>
         </div>
 
+        {snapshot.delayHint && <LiveDelayHint hint={snapshot.delayHint} />}
         {expanded && (
           <div className="hbs-top-island-drawer hbs-island-glass" role="region" aria-label={t('实时详情面板')}>
             {(call?.videoActive || watch) && (
@@ -501,6 +506,15 @@ export function LiveDynamicIslandView({
                 </div>
                 <div className="hbs-top-island-row__actions">
                   <button
+                    type="button" className="hbs-top-island-btn"
+                    title={call.textOnly ? t('当前连接仅支持文字回复') : t('标注回复')}
+                    aria-label={t('标注回复')} aria-pressed={call.screenReply !== undefined}
+                    disabled={call.textOnly || call.status === 'connecting' || call.status === 'error'}
+                    onClick={() => dispatch({ type: 'toggle-screen-replies', callId: call.callId })}
+                  >
+                    <MessageSquareText size={13} aria-hidden />
+                  </button>
+                  <button
                     type="button"
                     className="hbs-top-island-btn"
                     aria-label={t('扬声器静音')}
@@ -510,7 +524,7 @@ export function LiveDynamicIslandView({
                   >
                     {call.speakerMuted ? <VolumeX size={13} /> : <Volume2 size={13} />}
                   </button>
-                  {!call.videoActive && (
+                  {!call.videoActive && call.videoAvailable !== false && (
                     <button
                       type="button"
                       className="hbs-top-island-btn"

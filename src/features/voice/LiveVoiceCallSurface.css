@@ -632,6 +632,13 @@
 .hbs-live-island[data-above-composer="true"] {
   inset-block-end: 86px;
 }
+.hbs-live-island[data-delay]:not([data-custom-pos]):not([data-above-composer]) { inset-block-end: 42px; }
+.hbs-live-island > .hbs-live-delay {
+  position: absolute;
+  inset-block-start: calc(100% + 7px);
+  left: 50%;
+  transform: translateX(-50%);
+}
 
 .hbs-live-island :is(.hbs-live-island__grip, .hbs-live-timer, .hbs-live-island__jump, .hbs-live-video-chevron, .hbs-live-icon-btn:not([aria-pressed="true"])) {
   color: var(--island-ink);

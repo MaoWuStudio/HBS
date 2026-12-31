@@ -18,7 +18,7 @@ import {
 export type { PluginMarketplaceShelfId } from './pluginMarketplaceFilters'
 export type PluginMarketplaceCategoryId = Exclude<PluginMarketplaceShelfId, 'featured'>
 
-export type PluginMarketplaceCapabilityTag = 'MCP' | 'Skill' | '应用' | '主题' | '皮肤' | '语言包' | '提示词' | '渠道适配'
+export type PluginMarketplaceCapabilityTag = 'MCP' | 'Skill' | '工具' | '应用' | '主题' | '皮肤' | '语言包' | '提示词' | '渠道适配' | '钩子'
 
 export interface PluginMarketplaceMcpOverride {
   /** Optional server key suffix match; when omitted, applies to HTTP MCP servers in the package. */
@@ -110,6 +110,7 @@ export type PluginMarketplaceBrandGlyph =
 
 export interface PluginMarketplaceCatalogEntry {
   readonly hotRank?: number
+  readonly updatedAt?: string
   readonly aliases?: readonly string[]
   readonly contracts?: readonly MarketplaceContractSummary[]
   readonly id: string
@@ -278,11 +279,40 @@ export function findCatalogEntryForConnection(
 const CAPABILITY_TAG_BY_FILTER: Readonly<Record<PluginMarketplaceCapabilityFilter, PluginMarketplaceCapabilityTag>> = {
   mcp: 'MCP',
   skill: 'Skill',
+  tool: '工具',
   app: '应用',
   theme: '主题',
   language: '语言包',
   prompt: '提示词',
   provider: '渠道适配',
+  hook: '钩子',
+}
+
+export function catalogEntryHasMcp(
+  entry: Pick<PluginMarketplaceCatalogEntry, 'capabilities' | 'source' | 'companionMcp'>,
+): boolean {
+  return (
+    entry.capabilities.includes('MCP')
+    || entry.source.kind === 'mcp-http'
+    || entry.source.kind === 'mcp-stdio'
+    || Boolean(entry.companionMcp?.length)
+  )
+}
+
+export function catalogEntryMatchesCapability(
+  entry: Pick<PluginMarketplaceCatalogEntry, 'capabilities'>,
+  filter: PluginMarketplaceCapabilityFilter,
+): boolean {
+  const capabilityTag = CAPABILITY_TAG_BY_FILTER[filter]
+  return entry.capabilities.includes(capabilityTag) || (capabilityTag === '主题' && entry.capabilities.includes('皮肤'))
+}
+
+export function parseCatalogEntryUpdatedAtMs(updatedAt: string | undefined): number | undefined {
+  if (typeof updatedAt !== 'string') return undefined
+  const trimmed = updatedAt.trim()
+  if (!trimmed) return undefined
+  const ms = Date.parse(trimmed)
+  return Number.isFinite(ms) && ms > 0 ? ms : undefined
 }
 
 const rankCatalogEntries = createLocalSearch<PluginMarketplaceCatalogEntry>(entry => {
@@ -310,10 +340,16 @@ const rankCatalogEntries = createLocalSearch<PluginMarketplaceCatalogEntry>(entr
     ...(entry.highlightedTools ?? []).map(item => `${item.name} ${item.summary} ${item.example ?? ''}`),
     ...(entry.examplePrompts ?? []),
   ]
+  const repoOwner = entry.source.kind === 'github' ? entry.source.repository.split('/')[0]?.trim() : undefined
   const hints = entry.contracts ?? []
   return {
     id: entry.id, name: entry.name, summary: entry.summary,
-    aliases: [...entry.aliases ?? [], ...hints.flatMap(contract => [contract.id, ...contract.aliases ?? []])],
+    aliases: [
+      ...entry.aliases ?? [],
+      entry.author,
+      ...(repoOwner ? [repoOwner] : []),
+      ...hints.flatMap(contract => [contract.id, ...contract.aliases ?? []]),
+    ],
     body: [...extras, ...hints.flatMap(contract => Object.values(contract).flat())].join(' '),
   }
 }, { rejectWeakMatches: true })
@@ -335,13 +371,12 @@ export function searchPluginMarketplaceCatalog(
   readonly entries: readonly PluginMarketplaceCatalogEntry[]
 } {
   const catalog = options.catalog ?? PLUGIN_MARKETPLACE_CATALOG
-  const capabilityTag = options.capability ? CAPABILITY_TAG_BY_FILTER[options.capability] : undefined
   const filtered = catalog.filter(entry => {
     if (options.shelf) {
       const inShelf = options.shelf === 'featured' ? Boolean(entry.featured) : entry.category === options.shelf
       if (!inShelf) return false
     }
-    if (capabilityTag && !entry.capabilities.includes(capabilityTag) && !(capabilityTag === '主题' && entry.capabilities.includes('皮肤'))) return false
+    if (options.capability && !catalogEntryMatchesCapability(entry, options.capability)) return false
     return true
   })
 

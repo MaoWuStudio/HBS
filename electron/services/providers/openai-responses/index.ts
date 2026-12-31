@@ -10,9 +10,7 @@ export {
   type FinalizeOpenAIResponsesTurnOptions,
 } from './stream-aggregator'
 export {
-  consumeOpenAIResponsesTurn,
   streamOpenAIResponsesTurn,
-  type ConsumeOpenAIResponsesTurnOptions,
   type CreateOpenAIResponsesStream,
   type StreamOpenAIResponsesTurnOptions,
 } from './wire-client'

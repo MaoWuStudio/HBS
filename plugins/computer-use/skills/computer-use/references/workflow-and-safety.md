@@ -22,8 +22,9 @@ For example, check a preview while an export runs. Use only tools and fields in 
 ## Coordinate spaces
 
 - Every `observe` header reports `coordinate_space` (either `normalized_1000` in `[0, 1000]` or sent image pixels matching `sent_image_size_px`).
-- Every `inspect_visual` header reports `crop_id`, `coordinate_space`, and `crop_image_size_px`.
-- When calling `act` with `point` / `to_point`:
+- Successful `inspect_visual` crops report `crop_id`, `coordinate_space`, and `crop_image_size_px`.
+- On Windows, use a supplied `live_frame` with its `window_id` and 0–1000 window coordinates for a clear first action. For the immediate next left click only, a visible crop offering `post_visual.next_click` accepts a direct `act` call with just `point` in normalized crop coordinates.
+- For ordinary calls using `point` or `to_point`, follow the current observation.
   - Pass `crop_id` when the point was measured inside an `inspect_visual` or `post_visual` crop.
   - Otherwise pass `snapshot_id` so the Host maps your coordinates back to the exact captured window canvas (`R_canvas`), including any owned popup union bounds.
   - Never mix coordinates from an older `snapshot_id` with a newer window layout.
@@ -33,7 +34,7 @@ For example, check a preview while an export runs. Use only tools and fields in 
 
 | `error_code` | Meaning | Recommended recovery |
 | --- | --- | --- |
-| `ERR_STALE_REF` | Target control closed, re-rendered, or moved significantly since `snapshot_id`. | Use the fresh `snapshot_id` and `@<snapshot_id>:<seq>` refs in `post_observation` when attached; otherwise call `observe` on `window_id`. |
+| `ERR_STALE_REF` | Observation or target no longer valid. | Use the valid same-turn evidence identified by the receipt, or observe again if missing. Check progress and relocate the target before continuing. |
 | `ERR_WINDOW_MINIMIZED` | Target window is iconic and cannot be captured or clicked via pointer fallback. | Call `window_manage` with `{"op": "restore", "window_id": "..."}`, then `observe`. |
 | `ERR_OCCLUDED` | Target click point is covered by another window during `SendInput` fallback. | Prefer a UIA `target_ref` if available; otherwise call `window_manage` with `{"op": "focus", "window_id": "..."}`, re-observe, and retry if `retry === "safe"`. |
 | `ERR_WINDOW_NOT_FOUND` | Window handle closed or belongs to a terminated dialog. | Call `window_manage` with `{"op": "list"}` to inspect currently open windows. |

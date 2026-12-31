@@ -11,10 +11,10 @@ import { RUNTIME_CONTEXT_HYDRATION_AUTHORITY_INSTRUCTION } from '../context/runt
 import { buildNarrationGuidance, buildAgentPresetSystemPrompt } from './runtime-instruction-guidance'
 
 type PromptAssembly = (Pick<SessionRuntimeAssemblyResult, 'promptParts' | 'runtimeContextPolicy' | 'modelTuning' | 'envelopeMode' | 'capabilityPolicy'>
-  & Partial<Pick<SessionRuntimeAssemblyResult, 'secretarySession' | 'extensionAgent' | 'builtinTools' | 'toolPreferences' | 'route'>>) | null | undefined
+  & Partial<Pick<SessionRuntimeAssemblyResult, 'secretarySession' | 'extensionAgent' | 'builtinTools' | 'toolPreferences' | 'route' | 'liveLeanDisclosure'>>) | null | undefined
 
 function shouldIncludeAboutYouSettingsPolicy(assembly: PromptAssembly, childTask = false): boolean {
-  if (childTask || assembly?.secretarySession || assembly?.extensionAgent) return false
+  if (childTask || assembly?.secretarySession || assembly?.extensionAgent || assembly?.liveLeanDisclosure) return false
   if (!isRuntimeContextSourceActive(assembly?.runtimeContextPolicy, 'tools')) return false
   if (!sceneAllowsBuiltin(assembly?.builtinTools, UPDATE_SETTINGS_TOOL_NAME)) return false
   const catalogAllowed = sceneAllowsBuiltin(assembly?.builtinTools, 'access_tool_catalog')

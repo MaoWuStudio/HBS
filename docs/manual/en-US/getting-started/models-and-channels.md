@@ -47,9 +47,11 @@ On a supported native Google channel, explicitly request Nano Banana 3 upscaling
 
 Open **Generation details** to check the step ID, file list, actual pixel dimensions and any missing files. The requested size is a target tier. A service error can leave usable files. Local recovery restores those files without generating the missing ones. Extract a raster image from a ZIP before reusing it.
 
-Check the files, recipient and use before sending local images, video or audio to an external channel or sharing them with another model for processing or inspection. Allow once, for the task (current user turn), or persistently in this chat for the same revision and use. Local-only restrictions still apply. Use `file_only` to keep intermediate images out of the gallery and automatic visual feedback.
+With **Full access**, the current model can view any image the tool can read, including files outside the workspace, chat attachments and images generated on another channel. Image, video and 3D generation tools can also receive reference media without a separate sharing prompt. Cloud providers receive the media used for their requests. Local-only restrictions and disabled routes still apply.
 
-After selecting **Always allow in this chat**, open the chat actions menu by the title or right-click the chat in the sidebar. Choose **Media sharing permissions** to inspect the files, recipient, use and grant date. This item appears only when the chat has saved permissions. Revoke a rule to require a new decision for future transfers. Previously sent files cannot be recalled. Historical tool results retain text and file references. To inspect the pixels again, the agent can use `view_image` under current permissions.
+In **Ask for approval** and **Approve for me**, check the files, recipient and purpose on the approval card when sending local media to an external channel or sharing media across channels. Allow once, for the task (current user turn), or persistently in this chat for the same revision and use. Use `file_only` to keep intermediate images out of the gallery and automatic visual feedback.
+
+After selecting **Always allow in this chat**, open the chat actions menu by the title or right-click the chat in the sidebar. Choose **Media sharing permissions** to inspect the files, recipient, use and grant date. This item appears only when the chat has saved permissions. Revoking a rule restores prompts in modes that require approval. Previously sent files cannot be recalled. Historical tool results retain text and file references. To inspect the pixels again, the agent can use `view_image` under current permissions.
 
 Ask the agent to use `generate_image` with `recoverStep` set to a step ID or `latest`. Use `pending` to list unresolved steps and `latest_pending` to restore the newest staged file awaiting delivery. Local recovery still checks tool and file permissions and works when generation is switched off. For accepted, incomplete or uncertain submissions, check the service before paying for another request.
 
@@ -68,6 +70,14 @@ Choose the default under **Connection → Cache writes** and save the channel. T
 - **Tencent Hunyuan** automatically receives a hashed session identifier on official Chat requests. Forks can share a context cache key while keeping distinct session identifiers. Error [410001](https://cloud.tencent.com/document/product/1823/131595) means the service assigned to this session has gone offline. Fork the conversation or start a new one. If you set `X-Session-ID` manually, also change or remove its value.
 
 HBS uses the cache during normal requests and sends no keepalive requests. Turning caching off leaves existing entries in place. Check provider usage reports for reads and writes and the provider’s bill for charges.
+
+### Changing reasoning effort during a conversation
+
+On supported OpenAI Responses models and Claude models with [per-message effort](https://platform.claude.com/docs/en/build-with-claude/effort-per-message), including Claude on Vertex AI, HBS appends the change to the new turn to preserve the existing prefix. Codex subscriptions use the model catalog’s capability flag when available. Cache hits still depend on the model, endpoint, tools, history and expiration time.
+
+For long conversations, keep effort stable on [Gemini 4](https://aistudio.google.com/docs/caching), [Volcengine Ark](https://docs.volcengine.com/docs/ark/agent-model-invocation-practice?lang=en) and the [direct Kimi K3 Messages API](https://platform.kimi.ai/docs/api/messages.md). A change can invalidate the entire prefix. The direct Kimi API offers five effort levels for `kimi-k3.2-flash`. Check your account’s model catalog for access.
+
+When HBS observes an effort change on the same model route in a session, the request details in Usage show the effort levels, cached input tokens and hit rates before and after the switch. Missing counts stay unknown. Changes to tools or history compaction can also affect these measurements.
 
 ## Request progress and retries
 
@@ -222,6 +232,15 @@ For `configure_provider`, use `inspect` to read the target and revision, then `s
 - **Gemini continuation** can reuse unchanged text and historical images. HBS rechecks the current content when context is removed or permissions change. Continuation does not guarantee a cache hit. If a Vertex organization policy explicitly rejects storage before processing a default request, HBS uses stateless `generateContent` in the same region.
 - **Conversation history, reasoning & caching**: HBS keeps conversation history and compaction checkpoints on this device; transient retries report waiting, reconnecting, request-sent, and connection-waiting phases. Gemini continuation requires a matching local prefix and connection identity, and Gemini 4 on AI Studio/Vertex uses upstream automatic implicit caching (no manual `cachedContents`). UI reasoning tiers map automatically to native parameters (OpenAI/xAI `effort`, Claude 4.6+ adaptive / 5.x / 4.5 `budget_tokens`, Gemini 4 `thinking_level`, DeepSeek/Qwen/Kimi/GLM/MiniMax/Doubao fields) without sending unsupported parameters.
 - **Service tiers** include `standard`, `fast`/`priority`, `ultrafast` (eligible OpenAI routes), and `flex` (OpenAI), plus Vertex AI Priority PayGo (`global`, `us`, `eu` multi-regions) and Anthropic/Vertex Claude Fast Mode (`standard`/`fast` on eligible Claude 5.x models).
+
+### Qwen live calls and image editing
+
+In Models & Channels, enter your Model Studio workspace key and compatible endpoint, such as `https://<WorkspaceId>.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`. Refresh the catalog and select your call and image models in capability routing. Check that your account has access to each service.
+
+- **Live calls** use `qwen-audio-4-live` with a Beijing or Singapore workspace endpoint. When a session agent is connected, you can ask it to work, change instructions, check progress or cancel work during the call. The agent uses the current session's permissions. Choose a video-capable Omni model for screen sharing.
+- **Standby** is requested after 10 idle seconds. The service confirms when standby starts. The microphone continues sending audio so speech can wake the call. Unmute before speaking. Standby remains billable until you hang up.
+- **Image generation and editing** use `qwen-image-3.5` with up to 10 reference images. To preserve other areas across edits, specify the previous image and describe the change. Each resubmitted image counts as an input. Generation details show input and output counts when the service reports them.
+- **Transparent backgrounds** work with PNG. To combine iterative editing and transparency, finish the edits first, then use the result as a reference in a separate request for a transparent background.
 
 ### Meta Muse calls and media generation
 

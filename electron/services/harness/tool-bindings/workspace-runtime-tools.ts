@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { openDesktopCommands } from './desktop-command-stream'
 import { readToolObject, ToolObjectInputError } from '@shared/tools/toolObjectInput'
 import { inviteCallTool, liveCallTools } from './live-call-tool'
 import { regexToolExecution } from '../regex/session-regex-runtime'
@@ -285,9 +286,13 @@ export function createHbsHarnessProgrammaticToolBinding(workspaceBinding: Readon
       }))
       const userMessageModel = !options?.delegatedTask && leaves.some(tool => tool.name === CLARIFICATION_TOOL_NAME && tool.modelVisibility === 'direct')
         ? options?.userMessageModel : undefined
-      const additional = [...createHbsFileEditingTools(leaves), ...createHbsHarnessInteractionTools({ asyncToolsEnabled, userMessageModel })]
+      const directFileEditing = !options?.liveLeanDisclosure
+        || (leaves.some(tool => tool.name === 'read' && tool.modelVisibility !== 'programmatic')
+          && leaves.some(tool => tool.name === 'edit' && tool.modelVisibility !== 'programmatic'))
+      const additional = [...(directFileEditing ? createHbsFileEditingTools(leaves) : []), ...createHbsHarnessInteractionTools({ asyncToolsEnabled, userMessageModel })]
         .filter(tool => !(ADDITIONAL_SESSION_TOOL_NAMES as readonly string[]).includes(resolveBuiltinToolLogicalName(tool.name)) || selectedSessionTool(resolveBuiltinToolLogicalName(tool.name)))
-      const entryPoints = options?.catalogEnabled === false ? [] : createHbsHarnessProgrammaticTools(leaves, runCodeEnabled, options?.delegatedTask, options?.discoveryRules, options?.activeModel, Boolean(options?.asyncToolsEnabled))
+      const entryPoints = options?.catalogEnabled === false ? [] : createHbsHarnessProgrammaticTools(leaves, runCodeEnabled,
+        options?.delegatedTask, options?.discoveryRules, options?.activeModel, Boolean(options?.asyncToolsEnabled), options?.getHostTurnPermissionState)
       const scheduled = options?.asyncToolsEnabled ? leaves.map(tool => bindAsyncMediaReview(tool)) : leaves
       return orderHbsToolDeclarations([...scheduled, ...additional, ...entryPoints].filter(tool => !options?.sceneToolAllowed || options.sceneToolAllowed(tool.name)))
     },
@@ -397,12 +402,18 @@ export function createHbsHarnessWorkspaceRuntimeToolBinding(
       request: Parameters<HbsHarnessToolExecutionPort['execute']>[0],
     ) => executeWorkspaceRuntimeTool(snapshot, request),
   })
-  const resolveTools = createHbsHarnessToolResolver({
+  const resolveRegistered = createHbsHarnessToolResolver({
     sessionId,
     turnId,
     registrations: tools.map((tool) => tool.registration),
     executionPort,
   })
+  const resolveTools: HarnessToolResolver = async context => {
+    const registered = await resolveRegistered(context)
+    if (process.platform !== 'win32') return registered
+    return Object.freeze(registered.map(tool => tool.name === 'act'
+      ? Object.freeze({ ...tool, openCommandStream: openDesktopCommands(snapshot.permissionState) }) : tool))
+  }
   const pendingMcp = input.pendingMcp
   const resolveWithPendingMcp: HarnessToolResolver = async context => {
     const ready = await resolveTools(context)

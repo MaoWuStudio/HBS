@@ -7,7 +7,6 @@ import { ActivityPreview, usePreviewVisible } from '@/features/chat/activity/Act
 import { useComputerUseState } from '@/features/computer-use/computerUseState'
 import { browserControllerMatchesCall } from '@/features/browser/browserToolPresentation'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
-import { ActiveComputerUseStatusCapsule } from '../shell/ComputerUseStatusCapsule'
 import './DesktopActivity.css'
 
 /** A projection of the last verified observation. This UI never requests a new desktop capture. */
@@ -59,7 +58,7 @@ export function DesktopActivity({ calls, childSessions, sessionId, activeRun = f
       header={<header><GroundcrawlIcon /><strong title={title}>{title}</strong>
         {id && <button type="button" aria-expanded={!collapsed} aria-label={t(collapsed ? '展开' : '收起')}
           onClick={() => setCollapsed(!collapsed)}>{collapsed ? <ChevronDown size={15} /> : <ChevronUp size={15} />}</button>}
-      </header>} toolbar={<div className="hbs-activity-island"><ActiveComputerUseStatusCapsule snapshot={snapshot} /></div>}>
+      </header>}>
       {src && <img src={src} alt={title} draggable={false} />}
     </ActivityPreview>
   </div>

@@ -3,6 +3,8 @@ import { isSpeechChannel, speechEndpoint } from './capabilities/speech'
 import { isRealtimeChannel, realtimeEndpoint } from './capabilities/realtimeVoice'
 import { isOfficialMetaEndpoint } from './capabilities/meta'
 import { officialDualProtocolEndpoints } from './openaiProtocol'
+import { subscriptionPreset, subscriptionRoute } from './subscriptionPresets'
+import { isXaiChannel } from './providerOAuth'
 import { isChatCatalogModel, matchesModelRule, type ProviderModelPolicy } from './modelDirectory'
 import { isOfficialAnthropicMessagesBaseUrl, isOfficialGoogleGenerateContentBaseUrl, isOfficialGoogleVertexOpenApiBaseUrl,
   OFFICIAL_API_PROVIDER_PRESETS, resolveOfficialOpenAICodexEndpoint, resolveOfficialOpenAIEndpoint } from './providerDefaults'
@@ -20,6 +22,7 @@ const compactVariant = /-(?:mini|lite|nano)$/u
 
 export function primaryCatalog(provider: string, endpoint?: string | null, adapter?: string | null): boolean {
   if (adapter) return false
+  if (subscriptionRoute(provider, endpoint ?? undefined)) return true
   if (isSpeechChannel(provider)) return !!speechEndpoint(provider, endpoint ?? undefined)
   if (isRealtimeChannel(provider) && realtimeEndpoint(provider, endpoint ?? undefined)) return true
   if (provider === 'meta_muse') return isOfficialMetaEndpoint(endpoint ?? undefined)
@@ -30,7 +33,7 @@ export function primaryCatalog(provider: string, endpoint?: string | null, adapt
   if (provider === 'google-vertex') return !endpoint || isOfficialGoogleVertexOpenApiBaseUrl(endpoint)
   if (provider === 'anthropic') return isOfficialAnthropicMessagesBaseUrl(endpoint)
   if (provider === 'openai-codex') return !!resolveOfficialOpenAICodexEndpoint(endpoint)
-  const preset = OFFICIAL_API_PROVIDER_PRESETS.find(item => item.id === provider)
+  const preset = OFFICIAL_API_PROVIDER_PRESETS.find(item => item.id === (isXaiChannel(provider) ? 'xai' : provider))
   if (!preset) return false
   return !endpoint || endpoint.replace(/\/+$/u, '') === preset.defaultEndpoint.replace(/\/+$/u, '')
 }
@@ -196,6 +199,13 @@ export function projectCatalogSelection(provider: string, models: readonly Model
       : selection.preset === 'recommended' ? recommendedIds(provider, models, omitted) : currentIds(provider, models, omitted)
     if (policy.autoInclude) for (const row of models) {
       if (!omitted.has(row.id) && eligible(row) && matchesModelRule(row, policy.autoInclude)) ids.add(row.id)
+    }
+    // Some plans publish only a reference directory. Offer the documented starter
+    // model without manufacturing evidence of access or undoing explicit exclusions.
+    if (direct && selection.preset === 'current' && !ids.size && !defaultModel && !selection.pinned?.length
+      && !policy.autoInclude && models.length && models.every(referenceOnly)) {
+      const starter = subscriptionPreset(provider)?.models[0]
+      if (starter && !omitted.has(starter) && models.some(row => row.id === starter && selectable(row))) ids.add(starter)
     }
     return ids
   }

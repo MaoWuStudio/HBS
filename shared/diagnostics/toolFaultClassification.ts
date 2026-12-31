@@ -126,6 +126,26 @@ function extractStructuredFaultCode(record: Record<string, unknown>): string | u
   return undefined
 }
 
+function isUserStoppedToolResult(result: string | undefined, parsed?: Record<string, unknown>): boolean {
+  const candidates: string[] = []
+  if (typeof result === 'string' && result.trim()) candidates.push(result)
+  if (parsed) {
+    for (const value of [
+      parsed.message,
+      parsed.error,
+      isRecord(parsed.error) ? parsed.error.message : undefined,
+      isRecord(parsed.data) ? parsed.data.message : undefined,
+    ]) {
+      if (typeof value === 'string' && value.trim()) candidates.push(value)
+    }
+  }
+  return candidates.some((text) => (
+    /Chat generation was stopped by the user\b/iu.test(text)
+    || /\bstopped by the user\b/iu.test(text)
+    || /\bcancelled by (?:the )?user\b/iu.test(text)
+  ))
+}
+
 export function isNonFaultToolSettlement(settlement: string | undefined): boolean {
   return settlement === 'cancelled'
     || settlement === 'cancelled_before_execution'
@@ -148,6 +168,10 @@ export function classifyToolCallDiagnosticSurface(
   if (display?.settlement === 'approval_denied') {
     return { severity: 'none', faultOrigin: 'policy' }
   }
+  const parsed = parseResultRecord(call.result)
+  if (isUserStoppedToolResult(call.result, parsed)) {
+    return { severity: 'none', faultOrigin: 'lifecycle' }
+  }
   if (display?.settlement === 'indeterminate') {
     return { severity: 'host_defect', faultOrigin: 'host' }
   }
@@ -155,7 +179,6 @@ export function classifyToolCallDiagnosticSurface(
     return { severity: 'host_defect', faultOrigin: 'host' }
   }
 
-  const parsed = parseResultRecord(call.result)
   if (parsed) {
     if (parsed.sideEffectUnknown === true || parsed.outcomeUnknown === true || parsed.internal === true) {
       return { severity: 'host_defect', faultOrigin: 'host' }

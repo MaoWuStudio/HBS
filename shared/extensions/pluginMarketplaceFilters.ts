@@ -6,7 +6,7 @@ export const PLUGIN_MARKETPLACE_SHELF_IDS = [
 ] as const
 export type PluginMarketplaceShelfId = typeof PLUGIN_MARKETPLACE_SHELF_IDS[number]
 
-export const PLUGIN_MARKETPLACE_CAPABILITY_FILTERS = ['mcp', 'skill', 'app', 'theme', 'language', 'prompt', 'provider'] as const
+export const PLUGIN_MARKETPLACE_CAPABILITY_FILTERS = ['mcp', 'skill', 'tool', 'app', 'theme', 'language', 'prompt', 'provider', 'hook'] as const
 export type PluginMarketplaceCapabilityFilter = typeof PLUGIN_MARKETPLACE_CAPABILITY_FILTERS[number]
 
 export type PluginMarketplaceAuthMode = 'none' | 'oauth' | 'local-app' | 'api-key'
@@ -55,10 +55,12 @@ export function normalizePluginMarketplaceCapabilityFilter(
   if (typeof value !== 'string') return undefined
   const normalized = value.trim().toLowerCase()
   if (normalized === 'skills') return 'skill'
+  if (normalized === 'tools' || normalized === '工具') return 'tool'
   if (normalized === 'apps' || normalized === '应用') return 'app'
   if (['language-pack', 'languages', '语言包'].includes(normalized)) return 'language'
   if (['prompts', 'personas', '提示词'].includes(normalized)) return 'prompt'
   if (['providers', '渠道适配'].includes(normalized)) return 'provider'
+  if (['hooks', '钩子'].includes(normalized)) return 'hook'
   if (['themes', '主题', 'skin', 'skins', '皮肤'].includes(normalized)) return 'theme'
   return PLUGIN_MARKETPLACE_CAPABILITY_FILTERS.find(filter => filter === normalized)
 }

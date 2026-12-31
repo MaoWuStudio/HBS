@@ -22,19 +22,22 @@ function identity(scope: Scope, connection?: string) {
 // A receipt describes the provider's raw counters, never an extra usage event.
 // Absent counters stay absent. A successor may have no outgoing request at all.
 export function recordResponseReceipt(scope: Scope, socket: ResponsesWebSocketSample | undefined,
-  status: string, usage: JsonObject, diagnostics?: JsonObject, subscription = false) {
+  status: string, usage: JsonObject, diagnostics?: JsonObject, subscription = false, reasoningEffort?: unknown) {
   try {
     const detail = isJsonObject(usage.input_tokens_details) ? usage.input_tokens_details : undefined
+    const outputDetail = isJsonObject(usage.output_tokens_details) ? usage.output_tokens_details : undefined
     const writes = isJsonObject(detail?.cache_write_tokens_details) ? detail.cache_write_tokens_details : undefined
     recordDiagnostic({
       kind: 'response_receipt', ...identity(scope, socket?.connectionId),
       protocol: subscription ? 'openai-codex-responses' : 'openai-responses',
-      transport: socket ? 'websocket' : 'http', responseMode: socket?.mode,
+      transport: socket ? 'websocket' : 'http', responseMode: socket?.mode, responseReason: socket?.reason,
       response: reference(scope, usage.responseId), parentResponse: reference(scope, usage.previousResponseId),
       comparisonResponse: reference(scope, usage.comparisonResponseId),
       responseStatus: status, incompleteReason: isJsonObject(usage.incomplete_details) ? usage.incomplete_details.reason : undefined,
       wireServiceTier: usage.requestedServiceTier, observedServiceTier: usage.service_tier,
+      reasoningEffort,
       receiptInput: usage.input_tokens, receiptOutput: usage.output_tokens,
+      reasoningTokens: outputDetail?.reasoning_tokens,
       cacheRead: detail?.cached_tokens, cacheWrite: detail?.cache_write_tokens,
       cacheWrite30m: writes?.ttl_30m_tokens, cacheWrite12h: writes?.ttl_12h_tokens,
       cacheStatus: diagnostics?.status, cacheReason: diagnostics?.reason,

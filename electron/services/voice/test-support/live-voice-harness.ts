@@ -2,7 +2,9 @@
 import { mkdirSync, mkdtempSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import path from 'node:path'
-import { afterEach, expect, vi } from 'vitest'
+import { afterEach, expect, onTestFinished, vi } from 'vitest'
+import * as search from '../../tools/web-search/runtime-web-search-provider-settings'
+import * as config from '../../config/config-store'
 import type { LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
 import type { AppConfig } from '../../config/config-store'
 
@@ -31,6 +33,7 @@ export type WsCallbacks = Parameters<ConnectVoiceWebSocket>[2]
 
 export interface MockSocketRecord {
   url: string
+  protocol?: string
   headers: Record<string, string>
   sent: Array<Record<string, unknown>>
   closed: boolean
@@ -40,15 +43,18 @@ export interface MockSocketRecord {
 
 export function createMockWebSocketHarness(
   onClientPayload?: (socket: MockSocketRecord, payload: Record<string, unknown>) => void,
+  onOpened?: (socket: MockSocketRecord) => void,
 ) {
   const sockets: MockSocketRecord[] = []
   const connectWebSocket: ConnectVoiceWebSocket = (
     url: string,
     headers: Record<string, string>,
     callbacks: WsCallbacks,
+    protocol,
   ): VoiceWebSocketHandle => {
     const record: MockSocketRecord = {
       url,
+      ...(protocol && { protocol }),
       headers,
       sent: [],
       closed: false,
@@ -59,7 +65,9 @@ export function createMockWebSocketHarness(
     }
     sockets.push(record)
     queueMicrotask(() => {
-      if (!record.closed) callbacks.opened()
+      if (record.closed) return
+      callbacks.opened()
+      if (!record.closed) onOpened?.(record)
     })
     return {
       send: (data: string) => {
@@ -193,6 +201,17 @@ export async function withIsolatedVoiceDatabase<T>(
     isolatedStorage.baseDir = ''
     await rm(cleanupTarget, { recursive: true, force: true })
   }
+}
+
+/** Only for fixtures with an injected, isolated web_search executor. */
+export function enableMockVoiceSearch() {
+  const load = vi.spyOn(config, 'loadRuntimeWebSearchProviderSettingsFromConfig')
+    .mockImplementation(search.createDefaultRuntimeWebSearchProviderSettings)
+  const enabled = vi.spyOn(search, 'isRuntimeWebSearchProviderEnabled').mockReturnValue(true)
+  onTestFinished(() => {
+    enabled.mockRestore()
+    load.mockRestore()
+  })
 }
 
 export function installLiveVoiceCleanup(): void {

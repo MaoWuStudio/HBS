@@ -134,7 +134,7 @@ export function officialOpenAIParameterPolicy(input: Readonly<{
   if (!official) return undefined
   const model = normalizeOpenAIReasoningModelSlug(input.model)
   if (MANDATORY_REASONING_MODELS.has(model)) return { efforts: ['low', 'medium', 'high', 'xhigh', 'max'], temperature: 'never' }
-  // These models default to medium. Omitting effort is different from explicitly selecting none.
+  // Defaults depend on the model and protocol. Only explicit "none" authorizes custom sampling here.
   if (OPTIONAL_REASONING_MODELS.has(model) || GPT_56_MODELS.has(model)) {
     return { efforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'], temperature: 'explicit_none' }
   }

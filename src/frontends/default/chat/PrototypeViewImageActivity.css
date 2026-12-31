@@ -78,6 +78,7 @@ button.hbs-view-image-tile:focus-visible {
   cursor: default;
 }
 
+.hbs-view-image-tile:has([data-hbs-thumbnail-pending='1']),
 .hbs-view-image-tile--loading {
   background: linear-gradient(
     90deg,
@@ -87,6 +88,20 @@ button.hbs-view-image-tile:focus-visible {
   );
   background-size: 200% 100%;
   animation: hbs-view-image-shimmer 1.5s ease-in-out infinite;
+}
+
+.hbs-view-image-tile--unavailable {
+  border-style: dashed;
+  color: var(--text-faint, var(--text-tertiary));
+}
+
+.hbs-view-image-tile__status {
+  flex: none;
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--hover, rgba(0, 0, 0, 0.05));
+  color: var(--text-tertiary);
 }
 
 .hbs-view-image-tile__name {

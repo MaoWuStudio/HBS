@@ -22,7 +22,7 @@ export { VideoGenerationError, resolveVideoRoute }
 export { videoChannelCandidates } from './video-routing'
 
 type VideoArgs = Readonly<Record<string, unknown>>
-function videoParameters(args: VideoArgs, model?: string): JsonObject {
+function videoParameters(args: VideoArgs, model: string | undefined, localSampling: boolean): JsonObject {
   if (typeof args.prompt !== 'string' || !args.prompt.trim()) throw new Error('请输入视频描述。')
   const params: Record<string,string | number | boolean> = { prompt: args.prompt }
   if (model) params.model = model
@@ -35,6 +35,19 @@ function videoParameters(args: VideoArgs, model?: string): JsonObject {
     if (value === undefined) continue
     if (typeof value !== 'number' || !Number.isFinite(value) || (key !== 'seed' && value <= 0 && !(key === 'durationSec' && value === -1))) throw new Error('视频参数无效。')
     params[key] = value
+  }
+  for (const key of ['numFrames', 'steps', 'guidanceScale'] as const) {
+    const value = args[key]
+    if (value === undefined) continue
+    if (!localSampling) throw new VideoGenerationError('video_unsupported_input', '当前视频协议不支持参数 ' + key + '。')
+    if (typeof value !== 'number' || !Number.isFinite(value)
+      || key !== 'guidanceScale' && (!Number.isSafeInteger(value) || value <= 0)) {
+      throw new VideoGenerationError('video_invalid_parameters', '视频参数无效，请检查 ' + key + '。')
+    }
+    params[key] = value
+  }
+  if (params.numFrames !== undefined && params.durationSec !== undefined) {
+    throw new VideoGenerationError('video_invalid_parameters', '请在 numFrames 和 durationSec 中选择一项。')
   }
   if (args.generateAudio !== undefined) {
     if (typeof args.generateAudio !== 'boolean') throw new Error('视频音频选项无效。')
@@ -56,12 +69,16 @@ export async function withGeneratedVideo<T>(args: VideoArgs, files: Record<strin
   const merged = { ...args }
   for (const [key, value] of Object.entries(plan.defaults)) {
     if (merged[key] !== undefined) continue
+    // An explicit frame count replaces an inherited duration, never an explicit one.
+    if (key === 'durationSec' && args.numFrames !== undefined) continue
     // Here the input frame determines the ratio. Preserve explicit arguments for Ark's own conflict check.
     if (key === 'aspectRatio' && files.firstFrame && channelId === 'volcengine'
       && /^(?:doubao-)?seedance-2[-.]5(?:-|$)/iu.test(model ?? '') && value !== 'adaptive') continue
     merged[key] = value
   }
-  const params = { ...videoParameters(merged, model) }
+  const sampling = !provider?.localRuntime?.managedPackage
+    && (local?.media?.protocol === 'vllm-videos' || local?.media?.protocol === 'comfyui')
+  const params = { ...videoParameters(merged, model, sampling) }
   if (channelId === 'meta_muse') {
     params.durationSec ??= 10
     params.aspectRatio ??= '16:9'

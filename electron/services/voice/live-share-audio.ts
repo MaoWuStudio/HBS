@@ -12,6 +12,8 @@ export function watchSampleRate(value: unknown) {
 
 type AudioTarget = { audio: 'process'; window_id: string } | { audio: 'system_exclude_hbs' }
 
+const LIVE_SHARE_AUDIO_POLL_MS = 100
+
 async function sample(target: AudioTarget, signal: AbortSignal, send: (pcm: string, sampleRate?: number) => void) {
   if (process.platform !== 'win32' || !await ensureComputerUsePlugin('observe')) throw new Error('live_share_audio_unavailable')
   signal.throwIfAborted()
@@ -26,7 +28,7 @@ async function sample(target: AudioTarget, signal: AbortSignal, send: (pcm: stri
       if (result.isError || !liveRecord(data) || typeof data.audio !== 'string') throw new Error('live_share_audio_unavailable')
       signal.throwIfAborted()
       if (data.audio) send(data.audio, watchSampleRate(data.sample_rate))
-      await delay(100, undefined, { signal })
+      await delay(LIVE_SHARE_AUDIO_POLL_MS, undefined, { signal })
     }
   } finally {
     signal.removeEventListener('abort', stop)
@@ -36,7 +38,7 @@ async function sample(target: AudioTarget, signal: AbortSignal, send: (pcm: stri
 
 export function bindLiveShareAudio(live: LivePerceptionCoordinator, send: (id: string, pcm: string | null, sampleRate?: number) => void,
   capture = sample) {
-  let active: { id: string; key: string; abort: AbortController } | undefined
+  let active: { id: string; windowId?: string; monitorId?: string; abort: AbortController } | undefined
   const stop = () => {
     if (!active) return
     const previous = active
@@ -50,12 +52,12 @@ export function bindLiveShareAudio(live: LivePerceptionCoordinator, send: (id: s
     if (!call || !source || (source.sourceKind !== 'window' && source.sourceKind !== 'screen')) return stop()
     const id = call.callId
     const windowId = source.windowId ?? call.shareAudioWindowId
-    if (!windowId && !source.monitorId) return stop()
-    const key = JSON.stringify([id, windowId, source.monitorId])
-    if (active?.key === key) return
+    const monitorId = source.monitorId
+    if (!windowId && !monitorId) return stop()
+    if (active?.id === id && active.windowId === windowId && active.monitorId === monitorId) return
     stop()
     const abort = new AbortController()
-    active = { id, key, abort }
+    active = { id, windowId, monitorId, abort }
     const target: AudioTarget = windowId ? { audio: 'process', window_id: windowId } : { audio: 'system_exclude_hbs' }
     void capture(target, abort.signal, (pcm, sampleRate) => {
       if (!abort.signal.aborted) send(id, pcm, sampleRate)

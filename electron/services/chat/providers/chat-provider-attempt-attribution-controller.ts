@@ -48,6 +48,7 @@ export function createChatProviderAttemptAttributionController(input: Readonly<{
   emit: (metadata: ProviderMessageMetadata) => void
 }>) {
   let currentAttempt = input.initialAttempt
+  let usageGeneration: number | undefined
   let coreAnswerAttemptPrepared = false
   let wireSample: ReturnType<typeof observeChatDispatchProviderWirePayloadSignature> | undefined
   let providerWireCacheHashes: ProviderWireCacheHashes | undefined
@@ -77,6 +78,7 @@ export function createChatProviderAttemptAttributionController(input: Readonly<{
         readWebSocket: manifestInput.readWebSocket,
         sample: observeChatDispatchProviderWirePayloadSignature({
           sessionId: input.params.sessionId,
+          usageGeneration,
           routeIdentity: input.contextWindowCapability.identity,
           manifest: manifestInput.manifest,
           providerOptions: input.providerOptions,
@@ -95,8 +97,9 @@ export function createChatProviderAttemptAttributionController(input: Readonly<{
   })
 
   return Object.freeze({
-    beginCoreAnswerAttempt(attempt: ChatProviderAttemptAttribution): void {
+    beginCoreAnswerAttempt(attempt: ChatProviderAttemptAttribution, generation?: number): void {
       currentAttempt = attempt
+      usageGeneration = generation
       coreAnswerAttemptPrepared = true
       wireSample = undefined
       providerWireCacheHashes = undefined
@@ -155,7 +158,7 @@ export function projectHarnessCoreAnswerAttribution(input: Readonly<{
     readonly maxOutputTokens: number | undefined
   }
 }>) {
-  const runtimeMessages = input.messages.map((message) => ({ ...message }))
+  const runtimeMessages = [...input.messages]
   const systemPrompt = input.systemPrompt ?? ''
   const dispatchContextBudget = input.resolveDispatchContextBudget(
     runtimeMessages,

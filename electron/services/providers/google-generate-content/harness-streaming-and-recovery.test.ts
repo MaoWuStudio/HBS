@@ -368,6 +368,80 @@ describe('Google GenerateContent streaming, usage, and progress', () => {
   })
 })
 
+describe('Vertex GenerateContent support identifiers', () => {
+  function observeIds() {
+    const report = vi.spyOn(journal, 'recordDiagnostic').mockImplementation(() => {})
+    return () => report.mock.calls.flatMap(([event]) => event.kind === 'vertex_request_id' ? [event] : [])
+  }
+  const answer = { candidates: [{ finishReason: 'STOP', content: { role: 'model', parts: [{ text: 'ok' }] } }] }
+
+  it('preserves opaque header and body IDs per unary request, without falling back to unrelated headers', async () => {
+    const ids = observeIds()
+    const headers = { 'X-Goog-Request-ID': 'opaque/+/==:a', 'x-request-id': 'other' }
+    const replies = [
+      Response.json(answer, { headers }),
+      Response.json({ ...answer, responseId: '  id:🌏  ' }),
+      Response.json(answer, { headers: { 'x-request-id': 'another' } }),
+    ]
+    const provider = generateContentFixture(vertexConfig('ids', { requestMode: 'non_streaming' }), async () => replies.shift()!)
+    for (const id of ['opaque/+/==:a', '  id:🌏  ', undefined]) {
+      const events = await collectModelEvents(provider.harnessModel.stream(geminiPrompt()))
+      expect(events.at(-1)?.type).toBe('done')
+      expect(events.find(event => event.type === 'metadata')?.metadata.providerRequestId).toBe(id)
+    }
+    expect(ids()).toMatchObject([
+      { vertexIdSource: 'x-goog-request-id', vertexSupportId: 'opaque/+/==:a', wire: 1 },
+      { vertexIdSource: 'responseId', vertexSupportId: '  id:🌏  ', wire: 1 },
+    ])
+    const studio = generateContentFixture(googleConfig({ requestMode: 'non_streaming' }),
+      async () => Response.json({ ...answer, responseId: 'studio' }, { headers }))
+    await collectModelEvents(studio.harnessModel.stream(geminiPrompt()))
+    expect(ids()).toHaveLength(2)
+  })
+
+  it.each(['streaming', 'non_streaming'] as const)('records a %s backend rejection before reading the body', async requestMode => {
+    const ids = observeIds()
+    const provider = generateContentFixture(vertexConfig('ids', { requestMode }), async () => Response.json(
+      { error: { code: 503, message: 'Unavailable' } }, { status: 503, headers: { 'x-goog-request-id': 'failed-id' } },
+    ))
+    const events = await collectModelEvents(provider.harnessModel.stream(geminiPrompt()))
+    expect(events.at(-1)).toMatchObject({ type: 'error', code: 'google_http_503' })
+    expect(ids()).toMatchObject([{ httpStatus: 503, vertexIdSource: 'x-goog-request-id', vertexSupportId: 'failed-id' }])
+  })
+
+  it('records the first streamed ID once, even when the next frame fails', async () => {
+    const ids = observeIds()
+    const provider = generateContentFixture(vertexConfig('ids'), async () => createSseResponse([
+      { responseId: 'stream-id', candidates: [{ content: { role: 'model', parts: [{ text: 'started' }] } }] },
+      { responseId: 'stream-id' },
+      { error: { code: 503, message: 'Unavailable' } },
+    ]))
+    const events = await collectModelEvents(provider.harnessModel.stream(geminiPrompt()))
+    expect(events.at(-1)?.type).toBe('error')
+    expect(ids()).toMatchObject([{ vertexIdSource: 'responseId', vertexSupportId: 'stream-id' }])
+  })
+
+  it('separates a recovered HTTP 400, streaming success and an ID-less continuation', async () => {
+    const ids = observeIds()
+    const replies = [
+      new Response('unknown field stream_function_call_arguments', { status: 400, headers: { 'x-goog-request-id': 'invalid' } }),
+      createSseResponse([{ responseId: 'first', candidates: [{ ...answer.candidates[0], finishReason: 'CONTINUATION', continuationToken: 'more' }] }]),
+      createSseResponse([answer]),
+    ]
+    const provider = generateContentFixture(vertexConfig('ids', { model: 'gemini-4-argon' }), async () => replies.shift()!)
+    const events = await collectModelEvents(provider.harnessModel.stream(geminiPrompt({
+      tools: [{ name: 'tool', inputSchema: { type: 'object', properties: {} } }],
+    })))
+    expect(events.at(-1)?.type).toBe('done')
+    expect(events.find(event => event.type === 'metadata')?.metadata).not.toHaveProperty('providerRequestId')
+    expect(replies).toHaveLength(0)
+    expect(ids()).toMatchObject([
+      { wire: 1, vertexIdSource: 'x-goog-request-id', vertexSupportId: 'invalid' },
+      { wire: 2, vertexIdSource: 'responseId', vertexSupportId: 'first' },
+    ])
+  })
+})
+
 describe('Vertex streamed function-call arguments and fallback', () => {
   it.each(['STOP', 'MAX_TOKENS'])('withholds unfinished Vertex strings and sibling calls on %s', async (finishReason) => {
     const req = geminiPrompt({ tools: [{ name: 'edit', inputSchema: { type: 'object', properties: {} } }] })

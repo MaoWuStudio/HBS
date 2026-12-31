@@ -33,6 +33,7 @@ export function createTimedTools(
     const execute = tool.execute.bind(tool)
     return Object.freeze({
       name: tool.name,
+      ...(tool.openCommandStream && { openCommandStream: tool.openCommandStream.bind(tool) }),
       ...(tool.resultMetadata === undefined ? {} : { resultMetadata: cloneFrozenJsonValue(tool.resultMetadata) }),
       ...(tool.modelVisibility === undefined ? {} : { modelVisibility: tool.modelVisibility }),
       ...(tool.async === undefined ? {} : { async: tool.async }),

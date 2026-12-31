@@ -4,6 +4,7 @@ import { Check, ChevronDown, Eye, EyeOff, Upload, X } from 'lucide-react'
 import { ProviderIcon } from '@/components/brand/ProviderIcon'
 import { CredentialStorageNotice } from '@/features/agent/CredentialStorageNotice'
 import { OFFICIAL_API_PROVIDER_PRESETS, UNREADABLE_PROVIDER_ROUTE_ENDPOINT } from '@shared/providers/providerDefaults'
+import { xaiChannels } from '@shared/providers/providerOAuth'
 import { allowedChannelProtocolPreferences, selectedProtocolBaseUrl, supportsGoogleProtocolSelection, type OpenAIProtocolPreference } from '@shared/providers/openaiProtocol'
 import { resolveCredentialRequestMode, type ProviderRequestMode } from '@shared/providers/providerRequestMode'
 import {
@@ -27,6 +28,7 @@ const KEY_SITES: Record<string, string> = {
   'google-vertex': 'https://console.cloud.google.com/apis/credentials',
   deepseek: 'https://platform.deepseek.com/api_keys',
   xai: 'https://console.x.ai',
+  xai_api: 'https://console.x.ai',
   tencent_hunyuan: 'https://console.cloud.tencent.com/tokenhub/apikey',
   meta_muse: 'https://dev.meta.ai/',
   xiaomi_mimo: 'https://mimo.mi.com/platform/console/api-keys',
@@ -95,7 +97,8 @@ export function FirstRunChannel({ draft, onChange, onBack, onSkip, onSaved, onCu
     setTestResult(null)
   }
 
-  const options = new Map<string, string>(OFFICIAL_API_PROVIDER_PRESETS.map(preset => [preset.id, preset.name]))
+  const xai = xaiChannels(configs ?? {})
+  const options = new Map<string, string>(OFFICIAL_API_PROVIDER_PRESETS.map(preset => [preset.id === 'xai' ? xai.api : preset.id, preset.name]))
   for (const [id, config] of Object.entries(configs ?? {})) {
     if (id === 'openai-codex' || config.authType === 'oauth') options.delete(id)
     else options.set(id, config.displayName || options.get(id) || id)
@@ -128,7 +131,7 @@ export function FirstRunChannel({ draft, onChange, onBack, onSkip, onSaved, onCu
   const savedKey = config?.apiKeys.find(entry => entry.enabled && entry.id === config.activeApiKeyId)
     ?? config?.apiKeys.find(entry => entry.enabled)
   const usingSaved = !apiKey.trim() && !!savedKey
-  const preset = OFFICIAL_API_PROVIDER_PRESETS.find(item => item.id === id)
+  const preset = OFFICIAL_API_PROVIDER_PRESETS.find(item => item.id === (id === 'xai_api' ? 'xai' : id))
   const savedBaseUrl = config?.baseUrlUnavailable ? '' : config?.baseUrl?.trim() ?? ''
   const presetEndpoint = preset?.defaultEndpoint ?? ''
   const channelDefaultEndpoint = savedBaseUrl || presetEndpoint

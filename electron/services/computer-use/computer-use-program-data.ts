@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isRecord } from './computer-use-utils'
+
 export interface ComputerUseStructuredElement {
   readonly ref: string
   readonly seq: number
@@ -15,10 +17,6 @@ const OUTER_OPEN = '<untrusted_ui_content>'
 const OUTER_CLOSE = '</untrusted_ui_content>'
 const LINE_HEAD_RE = /^(\+\s+)?(@[^\s:]+:(\d+))\s+\[([^\]]+)\]\s+\[([-\d.]+),([-\d.]+),([-\d.]+),([-\d.]+)\]([\s\S]*)$/u
 const LINE_TRUNCATED_MARKER_RE = /\s*…\[line_truncated total_bytes=\d+\](?:<\/untrusted_ui_content>)?$/u
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
 
 function unescapeUiEntities(raw: string): string {
   return raw

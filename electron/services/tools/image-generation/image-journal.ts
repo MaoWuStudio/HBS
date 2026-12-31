@@ -39,6 +39,7 @@ function permission(raw: unknown) {
 }
 
 const initialized = new WeakSet<Database.Database>()
+const uploading = new WeakMap<Database.Database, Set<string>>()
 
 // One row per paid invocation. Only keep bytes while local delivery is pending.
 export function imageJournal(db: Database.Database, sessionId: string, instance: string) {
@@ -60,6 +61,8 @@ export function imageJournal(db: Database.Database, sessionId: string, instance:
     initialized.add(db)
   }
   const scope = [sessionId, instance]
+  const operationId = (op: Operation, attempt: number) =>
+    fingerprint(JSON.stringify([...scope, op.turnId, op.modelTurn, op.callId, attempt]))
   const update = (id: string, phase: Phase, set: string, args: unknown[]) => {
     if (!db.prepare('UPDATE generated_image_steps SET phase=?, ' + set + ' WHERE id=? AND session_id=? AND instance=?')
       .run(phase, ...args, id, ...scope).changes) throw new Error('image_step_session_changed')
@@ -103,8 +106,19 @@ export function imageJournal(db: Database.Database, sessionId: string, instance:
       }
       if (row !== undefined) throw new Error('image_origin_invalid')
     },
+    // Uploads precede submission. Guard parallel attempts without recording a failed upload as a paid request.
+    claimUpload(invocation: Operation, attempt: number) {
+      const id = operationId(invocation, attempt)
+      const active = uploading.get(db) ?? new Set<string>()
+      if (active.has(id) || db.prepare('SELECT 1 FROM generated_image_steps WHERE id=?').get(id)) {
+        throw new Error('image_step_already_submitted: ' + id)
+      }
+      uploading.set(db, active)
+      active.add(id)
+      return () => { active.delete(id) }
+    },
     begin(invocation: Operation, target: Target, request: object, attempt = 0) {
-      const id = fingerprint(JSON.stringify([...scope, invocation.turnId, invocation.modelTurn, invocation.callId, attempt]))
+      const id = operationId(invocation, attempt)
       const inserted = db.prepare(`INSERT OR IGNORE INTO generated_image_steps
         (id,session_id,instance,phase,created,channel,endpoint,local_only,request) VALUES(?,?,?,'submitting',?,?,?,?,?)`)
         .run(id, ...scope, Date.now(), target.channelId, target.endpoint, Number(target.localOnly),

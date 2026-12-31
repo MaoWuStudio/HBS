@@ -14,7 +14,7 @@ export function ChannelCacheSettings({ state }: { state: ChannelState }) {
   const mixedOpenAI = cacheControls.some(item => item.route.field === 'openaiPromptCacheTtl')
     && cacheControls.some(item => item.route.field === 'openaiChatPromptCacheTtl')
   return <div className="hbs-cache-protocols" role="group" aria-label={label}
-    data-extended-labels={mixedOpenAI || provider === 'google' || provider === 'moonshotai' || provider === 'qwen' || undefined}>
+    data-extended-labels={mixedOpenAI || provider === 'google' || provider === 'moonshotai' || provider === 'volcengine' || provider === 'qwen' || undefined}>
     {cacheControls.map(({ route, model, mixedProtocol }) => {
       const { field, protocol } = route
       if (field === 'geminiCacheWritesEnabled') {
@@ -34,7 +34,7 @@ export function ChannelCacheSettings({ state }: { state: ChannelState }) {
       else if (field === 'qwenPromptCacheTtl') name = t('prototype.channel.qwenCache')
       else if (field === 'qwenKimiPromptCacheTtl') name = t('prototype.channel.bailianKimi')
       else if (provider === 'google-vertex') name = t('prototype.channel.cacheClaudeVertex')
-      else if (provider === 'moonshotai' || mixedOpenAI) name += ' · ' + (protocol === 'openai-responses'
+      else if (provider === 'moonshotai' || provider === 'volcengine' || mixedOpenAI) name += ' · ' + (protocol === 'openai-responses'
         ? 'Responses' : protocol === 'anthropic-messages' ? 'Messages' : 'Chat')
       return <PromptCacheField key={field} provider={provider} model={model} channelLabel={name}
         hostedKimi={field === 'qwenKimiPromptCacheTtl'}

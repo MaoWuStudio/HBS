@@ -18,6 +18,7 @@ import { beginManualContextCompactionActivity, finishManualContextCompactionActi
 import { receiveComposerInsertions, type ComposerInsertion } from '@/features/chat/composer/composerInsertion'
 import { adoptPendingUserTurnSession, buildOptimisticUserTurnMessage, readPendingUserTurn, resetAllPendingUserTurns, setPendingUserTurn } from '@/features/chat/composer/pendingUserTurnProjection'
 import { registerChatMessageEditComposer, writeChatMessageEdit } from '@/features/chat/history/chatMessageEditing'
+import { resetSessionViewMemoryForTests } from '@/features/chat/history/sessionViewMemory'
 import { cancelSideSessionInheritance } from '@/features/chat/history/sideSessionInheritance'
 import { resetAllPendingRetries } from '@/features/chat/turn-control/pendingRetryProjection'
 import { rehypeMarkdownSection } from '@/features/content/markdownSections'
@@ -111,7 +112,7 @@ describe('PrototypeMessageStream core conversation & UI flows', () => {
     HTMLElement.prototype.scrollIntoView = vi.fn()
     container = document.createElement('div'); document.body.append(container); root = createRoot(container)
   })
-  afterEach(async () => { resetAllPendingUserTurns(); resetAllPendingRetries(); await act(async () => root.unmount()); container.remove(); useWorkbenchStore.setState(initialActions); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+  afterEach(async () => { resetAllPendingUserTurns(); resetAllPendingRetries(); resetSessionViewMemoryForTests(); await act(async () => root.unmount()); container.remove(); useWorkbenchStore.setState(initialActions); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
   const render = async (node: ReactNode) => { await act(async () => root.render(<MemoryRouter><PrototypeUiProvider><WorkbenchFileActionsProvider>{node}</WorkbenchFileActionsProvider></PrototypeUiProvider></MemoryRouter>)); await act(async () => vi.dynamicImportSettled()) }
   const click = async (element: Element | null) => { expect(element).not.toBeNull(); await act(async () => (element as HTMLElement).click()); await act(async () => vi.dynamicImportSettled()) }
@@ -289,7 +290,14 @@ describe('PrototypeMessageStream core conversation & UI flows', () => {
     expect(container.querySelector('[data-goal-history="active-goal"]')).not.toBeNull()
     await act(async () => useWorkbenchStore.setState({ chatMessageFocus: { messageId: 'u-5', source: 'chat', updatedAt: Date.now() } }))
     await vi.waitFor(() => expect(container.querySelector('[data-hbs-transcript-page="newer"]')).not.toBeNull())
+    expect(container.querySelector('[data-hbs-transcript-page="newer"] button')).toBeNull()
+    expect(container.querySelector('[data-hbs-transcript-page="newer"]')?.textContent).toBe('')
     expect(container.querySelector('[data-goal-history="active-goal"]')).toBeNull()
+    await act(async () => useWorkbenchStore.setState((prev) => ({
+      messageHistoryBySession: { ...prev.messageHistoryBySession, main: { ...prev.messageHistoryBySession.main!, loading: true } },
+    })))
+    expect(container.querySelector('[data-hbs-transcript-page="newer"][role="status"]')).not.toBeNull()
+    expect(container.querySelector('[data-hbs-transcript-page="newer"] .hbs-transcript-edge-dots')).not.toBeNull()
   })
 
   it('tracks live conversation marks, copies visible reply prose without raw tool JSON, and gates reply toolbars on active work', async () => {
@@ -638,9 +646,22 @@ describe('PrototypeMessageStream core conversation & UI flows', () => {
     expect(container.querySelector('[data-hbs-reply]')).toBeNull()
 
     const activity = beginManualContextCompactionActivity('main')
-    await render(<>{column('main', [question(0), answer(0)])}{column('side', [question(0), answer(0)], true)}</>)
+    const deliveredReply: ChatMessage = {
+      ...answer(0),
+      toolCalls: [{
+        id: 'edit-call-1',
+        name: 'file_edit',
+        arguments: { path: 'src/app.ts' },
+        status: 'completed',
+        result: JSON.stringify({ ok: true, data: { path: 'src/app.ts', addedLines: 3, removedLines: 1 } }),
+      }],
+    }
+    await render(<>{column('main', [question(0), deliveredReply])}{column('side', [question(0), answer(0)], true)}</>)
     expect(container.querySelector('[data-hbs-msgscroll="main"] [data-hbs-compacting]')?.textContent).toContain('正在压缩上下文')
     expect(container.querySelector('[data-hbs-msgscroll="side"] [data-hbs-compacting]')).toBeNull()
+    // Settled reply toolbar and edited-files summary stay mounted during manual compaction
+    expect(container.querySelector('[data-hbs-msgscroll="main"] [data-hbs-reply] [data-hbs-bar]')).not.toBeNull()
+    expect(container.querySelector('[data-hbs-msgscroll="main"] [data-hbs-edited-files]')).not.toBeNull()
     await act(async () => finishManualContextCompactionActivity(activity))
     expect(container.querySelector('[data-hbs-compacting]')).toBeNull()
 
@@ -667,5 +688,45 @@ describe('PrototypeMessageStream core conversation & UI flows', () => {
     expect(chatCol.style.getPropertyValue('--hbs-chat-width')).toBe('662.5px'); expect(chatCol.hasAttribute('inert')).toBe(true)
     await drawSurface(true)
     expect(container.querySelector('[data-surface="chat"]')).toBe(chatCol); expect(chatCol.style.width).toBe('')
+  })
+
+  it('auto-loads older history when an underfilled scroller shows only a collapsed voice call while staying attached', async () => {
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-hbs-msgscroll') ? 680 : 132
+    })
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-hbs-msgscroll') ? 180 : 132
+    })
+    const voiceTail: ChatMessage[] = Array.from({ length: 6 }, (_, i) => ({
+      id: `v-${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: `Voice line ${i}`,
+      timestamp: 100 + i,
+      historySequence: 50 + i,
+      isComplete: true,
+      meta: {
+        hbsLiveVoiceCallTurnV1: {
+          schemaVersion: 1,
+          callId: 'live-call-underfill',
+          turnIndex: Math.floor(i / 2),
+          startedAt: 100,
+        },
+      },
+    }))
+    const originalLoadOlder = useWorkbenchStore.getState().loadOlderMessagesForSession
+    const loadOlderMessagesForSession = vi.fn().mockResolvedValue(undefined)
+    useWorkbenchStore.setState({
+      messages: voiceTail,
+      messagesBySession: { main: voiceTail },
+      messageHistoryBySession: { main: { hasMore: true, loading: false, historyRevision: 1, oldestMessageId: 'v-0', firstHistorySequence: 50 } },
+      loadOlderMessagesForSession,
+    })
+    try {
+      await render(<div data-hbs-msgscroll="main"><div><PrototypeMessageStream sessionId="main" /></div></div>)
+      await vi.waitFor(() => expect(loadOlderMessagesForSession).toHaveBeenCalledWith('main'))
+      expect(container.querySelector('[data-hbs-transcript-page="newer"]')).toBeNull()
+    } finally {
+      useWorkbenchStore.setState({ loadOlderMessagesForSession: originalLoadOlder })
+    }
   })
 })

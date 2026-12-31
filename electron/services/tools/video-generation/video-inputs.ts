@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { inferPreviewMimeTypeFromPath } from '@shared/workspace/mediaPreview'
+import type { LocalGenerationModel } from '@shared/contracts/localRuntime'
 import { VideoGenerationError } from './video-lifecycle'
 
 function invalid(message: string): never {
@@ -11,6 +12,12 @@ export function videoInputKind(name: string) {
   if (name === 'previousVideo' || /^referenceVideo\d+$/u.test(name)) return 'video'
   if (/^referenceAudio\d+$/u.test(name)) return 'audio'
   return 'image'
+}
+
+/** vLLM-Omni takes one conditioning clip or ordered reference uploads, not a Muse continuation. */
+export function acceptsVllmReferences(model: LocalGenerationModel | undefined, names: readonly string[]) {
+  return model?.enabled && model.kind === 'video' && model.media?.protocol === 'vllm-videos'
+    && names.every(name => /^reference(?:Video)?\d+$/u.test(name))
 }
 
 export function videoInputMime(name: string, path: string) {
@@ -44,7 +51,8 @@ export function videoInputs(args: Readonly<Record<string, unknown>>) {
     const paths = args[field]
     if (paths === undefined || (field === 'referenceImagePaths' && paths === null)) continue
     if (!Array.isArray(paths)) invalid('参考素材需要使用路径列表。')
-    if (prefix !== 'reference' && paths.length > 5) invalid('Muse Video 2 的参考视频和参考音频各最多 5 段。')
+    // Reference clip counts are provider-specific. Muse validates them before encoding.
+    if (prefix === 'referenceAudio' && paths.length > 5) invalid('Muse Video 2 的参考音频最多 5 段。')
     for (const [index, path] of paths.entries()) add(prefix + index, path)
   }
   if (args.previousVideoPath !== undefined) add('previousVideo', args.previousVideoPath)

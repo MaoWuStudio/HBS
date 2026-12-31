@@ -9,19 +9,26 @@ import { HIDDEN_DELEGATION_SQL, STORED_CALL_ID_SQL } from './stored-voice-metada
 type TranscriptEvent = Extract<LiveVoiceEventDto, { type: 'turn_sealed' | 'turn_persisted' }>
 interface Excerpt { at: number; role: 'user' | 'assistant'; text: string }
 const EXCERPT_CHARS = 400
+const RECALL_QUERY_LOOKBACK_CHARS = 40
 // Even the shortest serialized excerpt needs more than 32 characters.
 const MAX_ROWS_IN_BUDGET = Math.ceil(RESULT_CHARS / 32)
-const placeholders = "('', '（实时语音播报）', '（已接收语音）', '（无语音回复）')"
+const PLACEHOLDER_TEXTS = ['', '（实时语音播报）', '（已接收语音）', '（无语音回复）'] as const
+const IGNORED_PLACEHOLDERS = new Set<string>(PLACEHOLDER_TEXTS)
+const PLACEHOLDERS_SQL = `(${PLACEHOLDER_TEXTS.map(text => `'${text.replaceAll("'", "''")}'`).join(', ')})`
+const initializedHistoryDbs = new WeakSet<object>()
 
 // A chat turn may own the canonical transcript lease for the entire call.
 // Checkpoint spoken text separately and retire it when the canonical turn lands.
 export function checkpointVoiceTranscript(sessionId: string, event: TranscriptEvent) {
   const db = getDb()
   if (event.turnIndex === undefined) return
-  db.exec(`CREATE TABLE IF NOT EXISTS voice_pending_transcript (
-    session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, call TEXT NOT NULL, turn INTEGER NOT NULL,
-    at INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(session,call,turn,role));
-    CREATE INDEX IF NOT EXISTS voice_pending_transcript_time ON voice_pending_transcript(session,at)`)
+  if (!initializedHistoryDbs.has(db)) {
+    db.exec(`CREATE TABLE IF NOT EXISTS voice_pending_transcript (
+      session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, call TEXT NOT NULL, turn INTEGER NOT NULL,
+      at INTEGER NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(session,call,turn,role));
+      CREATE INDEX IF NOT EXISTS voice_pending_transcript_time ON voice_pending_transcript(session,at)`)
+    initializedHistoryDbs.add(db)
+  }
   if (event.type === 'turn_persisted') {
     db.prepare('DELETE FROM voice_pending_transcript WHERE session=? AND call=? AND turn=?').run(sessionId, event.callId, event.turnIndex)
     return
@@ -68,22 +75,21 @@ export function recallVoiceHistory(sessionId: string, args: Record<string, unkno
           OR r.kind='call' AND json_valid(r.payload) AND (messages.id='secretary-report:' || r.id
           OR json_extract(r.payload,'$.liveId')=(${STORED_CALL_ID_SQL}) AND
              (json_array_length(r.payload,'$.transcript')>0 OR EXISTS (SELECT 1 FROM secretary_message_flags WHERE session=r.session AND id=r.id AND hidden=1)))))` : ''}
-      ORDER BY timestamp DESC, history_sequence DESC`).all(params) as Array<{
+      ORDER BY timestamp DESC, history_sequence DESC`).iterate(params) as IterableIterator<{
       id: string; at: number; role: string; body: string; metadata: string | null; seq: number
     }>
     const queryLower = params.query.toLowerCase()
-    const ignoredPlaceholders = new Set(['', '（实时语音播报）', '（已接收语音）', '（无语音回复）'])
     let matchedMessages = 0
     for (const row of messageRows) {
       if (row.role !== 'user' && row.role !== 'assistant') continue
       if (readStoredLiveVoiceTurnMetadata(row.metadata)?.unverifiedInput) continue
       const body = resolveStoredMessageContent(db, [sessionId, row.id], row.body, row.metadata)
-      if (ignoredPlaceholders.has(body.trim())) continue
+      if (IGNORED_PLACEHOLDERS.has(body.trim())) continue
       let startIndex = 0
       if (queryLower) {
         const hit = body.toLowerCase().indexOf(queryLower)
         if (hit < 0) continue
-        startIndex = Math.max(0, hit - 40)
+        startIndex = Math.max(0, hit - RECALL_QUERY_LOOKBACK_CHARS)
       }
       found.push({ at: row.at, role: row.role, text: body.slice(startIndex, startIndex + EXCERPT_CHARS) })
       matchedMessages += 1
@@ -101,8 +107,8 @@ export function recallVoiceHistory(sessionId: string, args: Record<string, unkno
     }
   }
   for (const source of queries) {
-    const rows = db.prepare(`SELECT at,role,substr(body, max(1, instr(lower(body),lower(@query))-40), @chars) AS text
-      FROM (${source}) WHERE typeof(body)='text' AND trim(body) NOT IN ${placeholders}
+    const rows = db.prepare(`SELECT at,role,substr(body, max(1, instr(lower(body),lower(@query))-${RECALL_QUERY_LOOKBACK_CHARS}), @chars) AS text
+      FROM (${source}) WHERE typeof(body)='text' AND trim(body) NOT IN ${PLACEHOLDERS_SQL}
       AND (@query='' OR instr(lower(body),lower(@query))>0) ORDER BY at DESC,seq DESC LIMIT @limit`).all(params)
     for (const row of rows) {
       if (!row || typeof row !== 'object' || !('at' in row) || typeof row.at !== 'number' ||

@@ -56,16 +56,21 @@ describe('session switch admission and startup hydration', () => {
   const listSessions = vi.fn()
   const getSessionMetadata = vi.fn()
   const getLastSessionId = vi.fn()
+  const getProductBootstrap = vi.fn()
   const activateWorkspace = vi.fn()
 
   beforeEach(() => {
     vi.clearAllMocks()
+    getProductBootstrap.mockResolvedValue({
+      windowBehavior: { startupSessionBehavior: 'restore_last' },
+    })
     vi.stubGlobal('window', {
       workbench: {
         loadMessagePage,
         listSessions,
         getSessionMetadata,
         getLastSessionId,
+        getProductBootstrap,
         activateWorkspace,
         setLastSessionId: vi.fn(),
       },
@@ -583,6 +588,59 @@ describe('session switch admission and startup hydration', () => {
     expect(Object.keys(state.messagesBySession)).toEqual(['many-95', 'many-96', 'many-97', 'many-98', 'many-99'])
     expect(Object.keys(state.messageHistoryBySession)).toEqual(Object.keys(state.messagesBySession))
     expect(state.sessions.filter((candidate) => Object.prototype.hasOwnProperty.call(candidate, 'metadata'))).toHaveLength(1)
+  })
+
+  it('defaults cold startup to a new session while preserving the session list and auto-archive', async () => {
+    const changeSessionArchives = vi.fn().mockResolvedValue({
+      changedAt: Date.now(),
+      changedIds: ['stale'],
+      restoredSessions: [],
+      failures: [],
+    })
+    const listSessionPage = vi.fn().mockResolvedValue({
+      sessions: [session('recent'), session('stale')],
+      included: [],
+      nextCursor: null,
+    })
+    getProductBootstrap.mockResolvedValue({
+      windowBehavior: { startupSessionBehavior: 'new_session' },
+    })
+    getLastSessionId.mockResolvedValue('recent')
+    Object.assign(window.workbench, {
+      listSessionPage,
+      getArchiveSettings: async () => ({ autoArchiveDays: 1 }),
+      changeSessionArchives,
+    })
+    useWorkbenchStore.setState({ sessions: [], currentSessionId: null, messages: [], messagesBySession: {} })
+
+    await useWorkbenchStore.getState().hydrateSessionIndex()
+
+    expect(listSessionPage).toHaveBeenCalledExactlyOnceWith({ includeSessionIds: [] })
+    expect(useWorkbenchStore.getState().currentSessionId).toBeNull()
+    expect(useWorkbenchStore.getState().messages).toEqual([])
+    expect(useWorkbenchStore.getState().sessions.map((item) => item.id)).toEqual(['recent', 'stale'])
+    expect(getSessionMetadata).not.toHaveBeenCalled()
+    expect(loadMessagePage).not.toHaveBeenCalled()
+    expect(window.workbench.setLastSessionId).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(changeSessionArchives).toHaveBeenCalledExactlyOnceWith({
+      operation: 'auto',
+      entries: [{ sessionId: 'stale' }],
+    }))
+
+    // When getProductBootstrap is absent, cold startup still defaults to a new session.
+    Object.assign(window.workbench, { getProductBootstrap: undefined, listSessionPage: undefined })
+    listSessions.mockResolvedValue([session('recent'), session('other')])
+    useWorkbenchStore.setState({ sessions: [], currentSessionId: null, messages: [], messagesBySession: {} })
+    await useWorkbenchStore.getState().hydrateSessionIndex()
+    expect(useWorkbenchStore.getState().currentSessionId).toBeNull()
+    expect(loadMessagePage).not.toHaveBeenCalled()
+
+    // Re-hydrating while a session is already active retains that active session.
+    loadMessagePage.mockResolvedValueOnce(page('other'))
+    useWorkbenchStore.setState({ sessions: [session('recent'), session('other')], currentSessionId: 'other' })
+    await useWorkbenchStore.getState().hydrateSessionIndex({ preserveActiveView: true })
+    expect(useWorkbenchStore.getState().currentSessionId).toBe('other')
+    expect(loadMessagePage).toHaveBeenCalledOnce()
   })
 })
 

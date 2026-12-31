@@ -46,16 +46,16 @@ const windows: DesktopBackend = {
       if (visible.force_vision) visible.inspect ??= { type: 'boolean', description: 'Read one fresh detailed image of this target.' }
       delete visible.force_vision
       visible.mode = { type: 'string', enum: ['skeleton', 'full'], description: 'Omit for automatic feedback. Use skeleton to refresh the list, full for expanded detail.' }
-      return { ...definition, description: 'Observe a window. Repeat for changes, use root_ref to expand a container, or inspect=true to read fine detail once.',
+      return { ...definition, description: 'Observe missing or changed window state. Reuse current action feedback. Expand via root_ref or use inspect=true for detail.',
         parameters: { ...definition.parameters, properties: visible } }
     }
     delete visible.ttl_ms
     delete visible.auto_observe
     delete visible.post_observe_ref
-    if (visible.window_id) visible.window_id = { type: 'string', description: 'Omit for clear_annotations or a single control reference from the current full observation.' }
+    if (visible.window_id) visible.window_id = { type: 'string', description: 'Omit for clear_annotations, a single current control reference, or the exact point-only call specified by post_visual.next_click or post_observation.next_click.' }
     const required = Array.isArray(definition.parameters.required)
       ? definition.parameters.required.filter(key => key !== 'window_id') : []
-    return { ...definition, description: 'Act on a window. For a single control from the latest complete list, action + target_ref suffice. Batch predictable steps. Check delivery and returned changes.',
+    return { ...definition, description: 'Act on a window. Use lines for independent clicks or drags, batch for other predictable steps. When the latest image offers next_click, send only {"point":[x,y]} for one left click. Otherwise use full arguments or action + target_ref from the current complete list. Check returned state.',
       parameters: { ...definition.parameters, required, properties: visible } }
   },
   launch: windowsDesktopLaunch,

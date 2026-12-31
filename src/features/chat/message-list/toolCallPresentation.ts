@@ -980,7 +980,7 @@ export function getToolSummary(name: string, args: Record<string, unknown>, t: T
   return ''
 }
 
-/** MCP 调用在响应中断后被按协议重发的次数；模型所见结果把调用包在 data.data 里，原始输出只包一层。 */
+/** MCP 调用在响应中断后重发的次数。模型所见结果把调用包在 data.data 里，原始输出只包一层。 */
 export function readMcpReissueCount(result: string | undefined): number {
   if (!result?.includes('"reissued"')) return 0
   try {

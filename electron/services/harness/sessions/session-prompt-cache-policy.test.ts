@@ -310,6 +310,17 @@ describe('native session prompt caching', () => {
     }
   })
 
+  it('limits hosted Flash TTL controls to the metered Ark model and its selected protocol', () => {
+    const model = 'kimi-k3-2-flash-261221'
+    expect(sessionCacheRoute('volcengine', model, {})).toMatchObject({ field: 'kimiChatPromptCacheTtl', channelDefault: '5m' })
+    expect(sessionCacheRoute('volcengine', model, { openaiProtocol: 'responses', kimiPromptCacheTtl: '1h' }))
+      .toMatchObject({ field: 'kimiPromptCacheTtl', channelDefault: '1h' })
+    expect(sessionCacheRoute('volcengine', model, { baseUrl: 'https://relay.example/v1' })).toBeUndefined()
+    expect(sessionCacheRoute('volcengine', model, { protocolAdapterId: 'custom' })).toBeUndefined()
+    expect(sessionCacheRoute('volcengine', 'kimi-k3-1-pro-261024', {})).toBeUndefined()
+    expect(sessionCacheRoute('tencent_hunyuan', 'kimi-k3.2-flash', {})).toBeUndefined()
+  })
+
   it('isolates Kimi session overrides and channel defaults across all three protocols', () => {
     const target = { ...create(), provider: 'moonshotai', model: 'kimi-k3' }
     const defaults = { apiKey: 'synthetic', baseUrl: KIMI_DEFAULT_BASE_URL, kimiMessagesPromptCacheTtl: '1h' } as const

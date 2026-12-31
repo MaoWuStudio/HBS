@@ -74,7 +74,7 @@ impl ComputerUseMcpServer {
 
     #[tool(
         name = "observe",
-        description = "Observe a target desktop window using UI Automation semantics, on-demand native Windows OCR, and bounded union popup canvas WebP capture."
+        description = "Observe a target desktop window using UI Automation semantics and bounded union popup canvas WebP capture."
     )]
     pub async fn observe(
         &self,

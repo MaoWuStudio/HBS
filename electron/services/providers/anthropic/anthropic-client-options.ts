@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { isMiniMaxMessagesProvider } from './minimax-messages-policy'
 import type { ClientOptions } from '@anthropic-ai/sdk'
 import { GOOGLE_VERTEX_PROVIDER_ID } from '@shared/providers/googleVertex'
 import { isOfficialAnthropicMessagesBaseUrl } from '@shared/providers/providerDefaults'
@@ -59,7 +60,7 @@ function anthropicRelayAuthFallbackKey(provider: string, baseUrl?: string): stri
   const normalizedProvider = provider.trim().toLowerCase()
   if (
     normalizedProvider === GOOGLE_VERTEX_PROVIDER_ID
-    || normalizedProvider === 'minimax'
+    || isMiniMaxMessagesProvider(normalizedProvider)
     || normalizedProvider === 'moonshotai'
     || usesAnthropicApiVersion20261021({ provider: normalizedProvider, baseUrl })
   ) {
@@ -88,7 +89,7 @@ export function anthropicClientWireOptions(
       defaultHeaders: { Authorization: null, 'x-api-key': null, 'anthropic-version': null },
     }
   }
-  if (normalizedProvider === 'minimax') {
+  if (isMiniMaxMessagesProvider(normalizedProvider)) {
     return {
       apiKey: null,
       authToken: apiKey,

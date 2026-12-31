@@ -132,8 +132,16 @@ function markSharedEndpointUnsupported(transport: GoogleGenerateContentTransport
   map.set(key, Date.now() + UNSUPPORTED_INTERACTIONS_ENDPOINT_TTL_MS)
 }
 
+function isVertexInteractionsModelRejection(status: number | undefined, detail: string): boolean {
+  if (!status || /api.?key|billing|safety|blocked/iu.test(detail)) return false
+  if (status === 404) return true
+  if (status !== 400) return false
+  return /\b(?:publisher\s+)?model\b[^.\n]{0,120}\b(?:is\s+)?(?:not\s+(?:found|supported|available|enabled)|unsupported|unknown|unrecognized)\b/iu.test(detail)
+    || /\b(?:unsupported|unknown|unrecognized)\s+(?:publisher\s+)?model\b/iu.test(detail)
+}
+
 // A rejected parameter isn't evidence that a second generation protocol will work.
-function canFallbackToGenerateContent(status: number | undefined, detail: string, hasParent: boolean) {
+function canFallbackToGenerateContent(status: number | undefined, detail: string, hasParent: boolean, isVertex = false) {
   if (!status || ![400, 404, 501].includes(status) || /api.?key|billing|safety|blocked/iu.test(detail)) return false
   if (hasParent && (
     /\b(?:unknown|invalid|expired)\s+(?:value for\s+)?['"\x60]?previous_interaction_id\b/iu.test(detail)
@@ -143,6 +151,7 @@ function canFallbackToGenerateContent(status: number | undefined, detail: string
   if (status === 501 && /^not implemented\.?$/iu.test(detail.trim())) return true
   if (/\binteractions(?: API| endpoint| method)? (?:is |are )?(?:unavailable in this region|not (?:found|supported|implemented)|unsupported)\b/iu.test(detail)
     || /\b(?:unsupported|unknown) (?:endpoint |method )?interactions(?: API| endpoint| method)?[.!]?$/iu.test(detail)) return true
+  if (isVertex && !hasParent && isVertexInteractionsModelRejection(status, detail)) return true
   return status === 400 && (
     /\bmissing (?:a )?thought[_ ]?signature\b|\bthought[_ ]?signature (?:is )?(?:missing|invalid)\b/iu.test(detail)
     || /\bmissing text in content of type text\b/iu.test(detail)
@@ -212,6 +221,9 @@ export class GoogleInteractions {
       ? existing
       : undefined
     if (existing?.turnId === request.turnId) this.sessions.delete(request.sessionId)
+    if (!explicit && !previous && (request.internalCompactionInstruction === true || request.turnId.startsWith('compaction:'))) {
+      return fallback('stateless_compaction')
+    }
     const normalizedProvider = config.provider.trim().toLowerCase()
     const principal = config.credentialIdentity || wireHash(config.authToken || config.apiKey)
     const endpointKey = JSON.stringify([endpoint.interactionsUrl, endpoint.model, principal])
@@ -552,8 +564,8 @@ export class GoogleInteractions {
           return fallback('storage_policy')
         }
         if (!explicit && !isProviderContextWindowExceeded(error, 'google-generate-content')
-          && canFallbackToGenerateContent(status, String(error.message), Boolean(delta))) {
-          if (!delta && (status === 404 || status === 501)) {
+          && canFallbackToGenerateContent(status, String(error.message), Boolean(delta), endpoint.isVertex)) {
+          if (!delta && (status === 404 || status === 501 || (endpoint.isVertex && isVertexInteractionsModelRejection(status, String(error.message))))) {
             this.unsupportedEndpoints.add(endpointKey)
             markSharedEndpointUnsupported(transport, endpointKey)
           }

@@ -617,6 +617,33 @@ describe('harness-model-primitives', () => {
 })
 
 describe('Ark model requests', () => {
+  it.each(['low', 'medium', 'high', 'xhigh', 'max'] as const)('projects Flash %s and keeps paid caching specific to Ark', effort => {
+    const config = { provider: 'volcengine', model: 'kimi-k3-2-flash-261221', temperature: 0.3, topP: 0.4,
+      kimiChatPromptCacheTtl: '1h', kimiPromptCacheTtl: '5m' } as const
+    const request = createTestHarnessModelRequest({
+      modelId: config.model, messages: [{ role: 'user', content: [textPart('Hello')] }], reasoning: { enabled: true, effort },
+    })
+    const chatFor = (provider: string, model: string, baseUrl?: string) => {
+      const route = { ...config, provider, model, baseUrl }
+      return normalizeOpenAICompatibleHarnessCompletionRequest(
+        createOpenAICompatibleHarnessModelRequest(route, { ...request, modelId: model }), { providerConfig: route, sessionId: request.sessionId },
+      )
+    }
+    const chat = chatFor('volcengine', config.model)
+    const responses = createResponsesHarnessModelRequest(config, request)
+    const hub = chatFor('tencent_hunyuan', 'kimi-k3.2-flash')
+    expect(chat).toMatchObject({ reasoning_effort: effort, prompt_cache_options: { mode: 'implicit', ttl: '1h' } })
+    expect(responses).toMatchObject({ reasoning: { effort }, prompt_cache_options: { mode: 'implicit', ttl: '5m' } })
+    expect(hub).toMatchObject({ model: 'kimi-k3.2-flash', reasoning_effort: effort })
+    for (const wire of [chat, responses, hub]) {
+      expect(wire).not.toHaveProperty('thinking')
+      expect(wire).not.toHaveProperty('temperature')
+      expect(wire).not.toHaveProperty('top_p')
+    }
+    expect(hub).not.toHaveProperty('prompt_cache_options')
+    expect(chatFor('volcengine', config.model, 'https://relay.example/v1')).not.toHaveProperty('prompt_cache_options')
+  })
+
   it.each([
     ['none', 'low'], ['medium', 'low'], ['high', 'high'], ['xhigh', 'max'],
   ] as const)('uses fixed Kimi sampling and maps %s on both OpenAI protocols', (effort, expected) => {

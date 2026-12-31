@@ -117,6 +117,7 @@ export interface ComposeAdmittedChatSessionToolsInput {
     capabilityPolicy?: NonNullable<RuntimeAssembly>['capabilityPolicy']
     promotedTools?: ReadonlySet<string> | readonly string[]
     liveCallId?: string
+    liveLeanDisclosure?: boolean
     allowCallInvite?: boolean
     secretarySettingsCatalog?: boolean
     directSkillsList: boolean
@@ -453,6 +454,7 @@ export function composeAdmittedChatSessionTools(input: ComposeAdmittedChatSessio
     const guardedBase = combined && hasRawHarnessCoreToolModel && executionRoute.kind === 'direct_model'
       ? createHbsHarnessProgrammaticToolBinding(combined, runCodeEnabled, name => additionalSessionToolNames.has(name), {
           activeModel: { provider: executionRoute.providerId, model: executionRoute.modelId ?? params.model ?? undefined },
+          getHostTurnPermissionState,
           asyncToolsEnabled: asyncToolModeForRoute(executionRoute.providerId, executionRoute.modelId ?? params.model,
             canonicalProviderBaseUrl ?? apiProviderConfig?.baseUrl, apiProviderConfig?.protocolAdapterId),
           userMessageModel: win && params.emitResponses !== false && selectedSessionTool('send_user_message')
@@ -474,7 +476,6 @@ export function composeAdmittedChatSessionTools(input: ComposeAdmittedChatSessio
           } : {}),
           ...(secretary ? {
             secretaryMediaReadRoute: input.providerMediaReadRoute,
-            secretaryPermissionState: getHostTurnPermissionState,
             secretaryTools: toolsSourceEnabled ? runtimeAssembly?.permittedTools.filter(selectedSessionTool) ?? [] : [],
             secretaryMcpTools: new Map((toolsSourceEnabled ? capabilityEntries : [])
               .filter(entry => entry.kind === 'mcp.tool' && runtimeAssembly?.selectedMcpServerIds?.includes(entry.sourceRef.id))

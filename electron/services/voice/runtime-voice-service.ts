@@ -9,17 +9,22 @@ import { Readable } from 'node:stream'
 import path from 'node:path'
 import os from 'node:os'
 import { callModalityProvider } from '../extensions/extension-modality-provider'
-import { parseTranscription } from './transcription-contract'
+import { fingerprintProviderEndpoint } from '@shared/providers/modelCapabilities'
+import {
+  decodeSpeechEnvelope, decodeTranscription, speechBody, transcriptionDetails, transcriptionForm, type TranscriptionProtocol,
+} from './speech-http-wire'
 import { createReadStream, openAsBlob, promises as fs } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { createGoogleGenerateContentTransport } from '../providers/google-generate-content/wire-client'
+import { voiceEndpoint } from '../config/local-live-channel'
+import { localRealtimeUrl, publicRealtimeHost } from '@shared/contracts/localLiveVoice'
+import { isMoshiEndpoint } from '../providers/local/moshi'
 import { isCustomModalityChannelId, sessionVoiceChannel } from '@shared/contracts/voiceRouting'
 import { readCallVoice, secretaryVoiceChoice } from '@shared/secretary/secretaryVoice'
 import { hasSecretaryProfile } from '@shared/secretary/secretarySession'
 import { secretaryRoleVoice } from '../secretary/secretary-runtime'
 import { net } from 'electron'
 import {
-  classifyVoiceChannelEndpoint,
   DEFAULT_DEEPSEEK_STT_MODEL,
   DEFAULT_DEEPSEEK_TTS_MODEL,
   DEFAULT_DEEPSEEK_TTS_VOICE,
@@ -54,7 +59,7 @@ import {
   type VoiceTranscribeRequestDto,
   type VoiceTranscribeResultDto,
 } from '@shared/contracts/voiceRouting'
-import { isGeminiTranscribe1Model, normalizeModalityModelId, supportsVertexTranscribe1 } from '@shared/contracts/modalityRouting'
+import { isGeminiTranscribe1Model, normalizeModalityModelId, openAiSpeechProfile, supportsVertexTranscribe1 } from '@shared/contracts/modalityRouting'
 import { shouldOmitGoogleTemperature } from '@shared/providers/capabilities/google'
 import {
   GOOGLE_VERTEX_PROVIDER_ID,
@@ -81,6 +86,7 @@ import {
   stripGoogleModelPrefix,
 } from '../providers/google-generate-content/endpoint'
 import { googleProtocolError } from '../providers/google-generate-content/protocol-error'
+import { observeVertexGenerateContent } from '../providers/google-generate-content/vertex-support'
 import { resolveProviderHostFetch, restrictLoopbackFetch } from '../providers/protocol/host-fetch'
 import {
   allowsModalityKeyFailover,
@@ -99,6 +105,7 @@ const OPENAI_REALTIME_SAMPLE_RATE = 24_000
 const GOOGLE_DEFAULT_PCM_SAMPLE_RATE = 24_000
 
 export interface VoiceWebSocketObserver {
+  readonly buffered?: (bytes: number) => void
   readonly opened: () => void
   readonly message: (data: unknown) => void
   readonly closed: (code: number, reason: string) => void
@@ -107,6 +114,7 @@ export interface VoiceWebSocketObserver {
 
 export interface VoiceWebSocketHandle {
   readonly send: (data: string) => void
+  readonly sendBinary?: (data: Uint8Array) => void
   readonly close: (code?: number, reason?: string) => void
 }
 
@@ -114,6 +122,7 @@ export type ConnectVoiceWebSocket = (
   url: string,
   headers: Readonly<Record<string, string>>,
   observer: VoiceWebSocketObserver,
+  protocol?: 'map.realtime' | 'moshi' | 'custom.realtime',
 ) => VoiceWebSocketHandle
 
 export interface ResolvedVoiceChannel {
@@ -166,16 +175,67 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-export const connectElectronVoiceWebSocket: ConnectVoiceWebSocket = (url, headers, observer) => {
-  const socket = new net.WebSocket(url, { headers: { ...headers } })
+export const connectElectronVoiceWebSocket: ConnectVoiceWebSocket = (url, headers, observer, protocol) => {
+  // Check every connection (including reconnects) through the same Chromium
+  // resolver as the socket. The WebSocket handshake never follows HTTP redirects.
+  if (protocol === 'custom.realtime') {
+    const target = new URL(url)
+    if (target.protocol !== 'wss:' || target.username || target.password || target.hash || !publicRealtimeHost(target.hostname)) {
+      throw new Error('live_voice_endpoint_invalid')
+    }
+    let closed = false
+    let socket: VoiceWebSocketHandle | undefined
+    void net.resolveHost(target.hostname.replace(/^\[|\]$/gu, '')).then(({ endpoints }) => {
+      if (closed) return
+      if (!endpoints.length || !endpoints.every(item => publicRealtimeHost(item.address))) throw new Error('live_voice_endpoint_invalid')
+      socket = connectElectronVoiceWebSocket(url, headers, observer)
+    }).catch(() => {
+      if (!closed) observer.error(new Error('live_voice_endpoint_invalid'))
+    })
+    return {
+      send(data) {
+        if (!socket || closed) throw new Error('live_voice_not_connected')
+        socket.send(data)
+      },
+      close(code, reason) {
+        closed = true
+        socket?.close(code, reason)
+      },
+    }
+  }
+  // Only the host-built Realtime route can use cleartext. Never accept a renderer's WebSocket URL.
+  const binary = protocol === 'moshi'
+  if (binary) {
+    if (!isMoshiEndpoint(url)) throw new Error('live_voice_endpoint_invalid')
+  } else if (protocol === 'map.realtime') {
+    const [address, query, extra] = url.split('?')
+    if (extra !== undefined || localRealtimeUrl(address.replace(/^ws(s?):/u, 'http$1:')) !== address
+      || !/^model=[^&#?]+&mode=(?:audio|omni)$/u.test(query ?? '')) throw new Error('live_voice_endpoint_invalid')
+  } else if (!url.startsWith('wss://')) {
+    const [address, query, extra] = url.split('?')
+    if (!url.startsWith('ws://') || localRealtimeUrl(address.replace(/^ws:/u, 'http:')) !== address
+      || extra !== undefined || query !== undefined && query !== 'duplex=1' && !/^model=[^&#]+$/u.test(query)) {
+      throw new Error('live_voice_endpoint_invalid')
+    }
+  }
+  const subprotocol = protocol === 'map.realtime' ? protocol : undefined
+  const socket = new net.WebSocket(url, { headers: { ...headers }, ...(subprotocol && { protocols: [subprotocol] }) })
+  if (binary) socket.binaryType = 'arraybuffer'
   let settledClose = false
   let lastSocketError: Error | undefined
-  socket.addEventListener('open', () => observer.opened(), { once: true })
+  socket.addEventListener('open', () => {
+    if (subprotocol && socket.protocol !== subprotocol) {
+      observer.error(new Error('服务未协商所选的 WebSocket 子协议。'))
+      socket.close()
+      return
+    }
+    observer.opened()
+  }, { once: true })
   socket.addEventListener('message', (event) => {
     observer.message((event as MessageEvent<unknown>).data)
   })
   socket.addEventListener('error', (event) => {
-    const rawMsg = (event as { message?: unknown }).message
+    const rawMsg = binary ? undefined : (event as { message?: unknown }).message
     lastSocketError = new Error(
       typeof rawMsg === 'string' && rawMsg.trim()
         ? rawMsg.trim()
@@ -189,10 +249,17 @@ export const connectElectronVoiceWebSocket: ConnectVoiceWebSocket = (url, header
     const closeEvent = event as CloseEvent
     const code = closeEvent.code ?? 1006
     const reason = closeEvent.reason || (code !== 1000 && code !== 1005 ? lastSocketError?.message ?? '' : '')
-    observer.closed(code, reason)
+    observer.closed(code, binary ? '' : reason)
   }, { once: true })
   return {
-    send: (data: string) => socket.send(data),
+    ...(binary && { sendBinary: (data: Uint8Array) => {
+      observer.buffered?.(socket.bufferedAmount)
+      socket.send(data)
+    } }),
+    send: (data: string) => {
+      observer.buffered?.(socket.bufferedAmount)
+      socket.send(data)
+    },
     close: (code?: number, reason?: string) => {
       try {
         socket.close(code, reason)
@@ -346,7 +413,8 @@ export function inspectConfiguredVoiceChannel(
   const entries = getProviderApiKeyEntries(providerConfig)
     .filter((entry) => entry.enabled !== false && Boolean(entry.apiKey.trim()))
   if (!entries.length && isLocalModalityEndpoint(providerConfig.baseUrl)) {
-    const endpoint = classifyVoiceChannelEndpoint(channelId, providerConfig.baseUrl)
+    if (providerConfig.activeApiKeyId) return null
+    const endpoint = voiceEndpoint(channelId, providerConfig, providerConfig.baseUrl)
     if (endpoint.protocol === 'invalid' || endpoint.protocol === 'unconfigured') return null
     return { channelId, providerId: mapChannelToVoiceProvider(channelId), providerConfig, endpoint }
   }
@@ -354,7 +422,8 @@ export function inspectConfiguredVoiceChannel(
   const fixed = !allowsModalityKeyFailover(providerConfig) && providerConfig.activeApiKeyId
   let fallback: ResolvedVoiceChannel | undefined
   for (const entry of entries) {
-    if ((channelId === 'meta_muse' || isRealtimeChannel(channelId) || isSpeechChannel(channelId)) && fixed && fixed !== entry.id) continue
+    if ((channelId === 'openai' || channelId === 'meta_muse' || isRealtimeChannel(channelId) || isSpeechChannel(channelId))
+      && fixed && fixed !== entry.id) continue
     let effectiveBaseUrl: string | undefined
     try {
       effectiveBaseUrl = resolveProviderCredentialRouteBaseUrl({
@@ -366,7 +435,7 @@ export function inspectConfiguredVoiceChannel(
     } catch {
       continue
     }
-    const endpoint = classifyVoiceChannelEndpoint(channelId, effectiveBaseUrl ?? providerConfig.baseUrl)
+    const endpoint = voiceEndpoint(channelId, providerConfig, effectiveBaseUrl ?? providerConfig.baseUrl)
     if (endpoint.protocol === 'invalid' || endpoint.protocol === 'unconfigured') continue
     const candidate = { channelId, providerId: mapChannelToVoiceProvider(channelId), providerConfig, endpoint }
     if (channelId !== 'meta_muse' || endpoint.protocol === 'meta_official') return candidate
@@ -380,6 +449,13 @@ export function inspectConfiguredVoiceChannel(
 export function canResumeVoiceCredential(channelId: string, provider: ApiProviderConfig, previous: VoiceCredentialAttempt) {
   if (provider.protocolAdapterId || provider.authType === 'oauth' || provider.modelPolicy?.disabled) return false
   const entries = getProviderApiKeyEntries(provider).filter(entry => entry.enabled !== false && entry.apiKey.trim())
+  if (previous.credentialId === 'loopback' && !previous.apiKey) {
+    if (entries.length || provider.activeApiKeyId || !isLocalModalityEndpoint(provider.baseUrl)
+      || provider.baseUrl !== previous.effectiveBaseUrl) return false
+    const endpoint = voiceEndpoint(channelId, provider, provider.baseUrl)
+    return endpoint.supportsLiveVoice && previous.endpoint.supportsLiveVoice && endpoint.protocol === previous.endpoint.protocol
+      && endpoint.realtimeWsUrl === previous.endpoint.realtimeWsUrl
+  }
   const fixed = !allowsModalityKeyFailover(provider) && provider.activeApiKeyId
   if (fixed && fixed !== previous.credentialId) return false
   const credential = entries.find(entry => entry.id === previous.credentialId && entry.apiKey.trim() === previous.apiKey)
@@ -387,7 +463,8 @@ export function canResumeVoiceCredential(channelId: string, provider: ApiProvide
   const baseUrl = resolveProviderCredentialRouteBaseUrl({
     provider: channelId, channelBaseUrl: provider.baseUrl, credential, credentialCount: entries.length,
   })
-  return classifyVoiceChannelEndpoint(channelId, baseUrl ?? provider.baseUrl).realtimeWsUrl === previous.endpoint.realtimeWsUrl
+  const endpoint = voiceEndpoint(channelId, provider, baseUrl ?? provider.baseUrl)
+  return endpoint.supportsLiveVoice && !!endpoint.realtimeWsUrl && endpoint.realtimeWsUrl === previous.endpoint.realtimeWsUrl
 }
 
 export function collectVoiceChannelSecrets(channel: ResolvedVoiceChannel): string[] {
@@ -451,7 +528,7 @@ export function selectNextVoiceCredential(
   acceptEndpoint?: (endpoint: ClassifiedVoiceEndpoint) => boolean,
 ): VoiceCredentialAttempt | null {
   return selectModalityCredential(channel, sessionId, excludedCredentialIds, url => {
-    const endpoint = classifyVoiceChannelEndpoint(channel.channelId, url ?? channel.providerConfig.baseUrl)
+    const endpoint = voiceEndpoint(channel.channelId, channel.providerConfig, url ?? channel.providerConfig.baseUrl)
     if (endpoint.protocol === 'invalid' || endpoint.protocol === 'unconfigured') return null
     return !acceptEndpoint || acceptEndpoint(endpoint) ? endpoint : null
   }, recovery)
@@ -898,7 +975,9 @@ async function transcribeViaGoogleGenerateContent(input: {
     body: streamed ?? body,
     ...(streamed ? { duplex: 'half' } : {}),
   })
+  const observeId = observeVertexGenerateContent(resolvedEndpoint, response, false)
   const payload = await readJsonSafe(response)
+  observeId?.(payload)
   if (!response.ok) {
     throw new VoiceUpstreamHttpError(
       response.status,
@@ -1025,81 +1104,19 @@ async function transcribeViaGoogleChannel(input: {
   })
 }
 
-async function transcribeViaDeepSeekChannel(input: {
-  beforeTranscribe: (model: string) => void
-  credential: VoiceCredentialAttempt
-  audioBytes: Buffer
-  mimeType: string
-  fileName: string
-  rawFetch: typeof fetch
-  signal?: AbortSignal | undefined
-}): Promise<{ text: string; model: string; durationMs?: number }> {
-  const asrUrl = input.credential.endpoint.asrUrl
-  if (!asrUrl) {
-    throw new VoiceUpstreamHttpError(400, 'deepseek_asr_endpoint_unavailable', 'DeepSeek ASR requires official api.deepseek.com endpoint.')
-  }
-  const form = new FormData()
-  form.append('file', new Blob([Uint8Array.from(input.audioBytes)], { type: input.mimeType }), input.fileName)
-  input.beforeTranscribe(DEFAULT_DEEPSEEK_STT_MODEL)
-  const response = await input.rawFetch(asrUrl, {
-    method: 'POST',
-    headers: {
-...(input.credential.apiKey && { Authorization: 'Bearer ' + input.credential.apiKey }),
-    },
-    body: form,
-    signal: input.signal,
-  })
-  const payload = await readJsonSafe(response)
-  if (!response.ok) {
-    throw new VoiceUpstreamHttpError(
-      response.status,
-      'voice_stt_upstream_http_error',
-      extractUpstreamErrorMessage(payload, `DeepSeek ASR failed with HTTP ${response.status}.`),
-    )
-  }
-  const text = isRecord(payload) && typeof payload.text === 'string' ? payload.text.trim() : ''
-  const durationMs = isRecord(payload) && typeof payload.duration_ms === 'number' && Number.isFinite(payload.duration_ms)
-    ? Math.max(0, Math.round(payload.duration_ms))
-    : undefined
-  return {
-    text,
-    model: DEFAULT_DEEPSEEK_STT_MODEL,
-    ...(durationMs !== undefined ? { durationMs } : {}),
-  }
+// A model may run on several engines. Resolve this after credential selection, never from its name.
+function compatibleSpeechProtocol(config: ApiProviderConfig, credential: VoiceCredentialAttempt, model: string) {
+  const url = credential.effectiveBaseUrl
+  if (!isLocalModalityEndpoint(url) || !config.capabilityOverridesByEndpoint) return 'compatible'
+  const models = config.capabilityOverridesByEndpoint[fingerprintProviderEndpoint(url)]
+  const profile = isRecord(models) && Object.hasOwn(models, model) ? models[model] : undefined
+  if (!isRecord(profile) || profile.speechProtocol === undefined) return 'compatible'
+  if (profile.speechProtocol === 'audio.cpp') return 'audio.cpp'
+  throw new VoiceUpstreamHttpError(400, 'voice_speech_protocol_invalid', '当前本地型号的语音协议配置无法识别。')
 }
 
-function transcriptionDetails(payload: unknown, text: string, timestamps?: unknown) {
-  const required = timestamps === 'word' || timestamps === 'segment'
-  const ms = (milliseconds: unknown, seconds: unknown) => {
-    if (milliseconds !== undefined) return typeof milliseconds === 'number' ? milliseconds : NaN
-    return typeof seconds === 'number' && seconds >= 0 ? Math.round(seconds * 1000) : NaN
-  }
-  const entries = (value: unknown) => Array.isArray(value) ? value.flatMap(item => {
-    if (!isRecord(item)) return []
-    const startMs = ms(item.startMs, item.start), endMs = ms(item.endMs, item.end)
-    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || endMs < startMs ||
-      (item.speaker !== undefined && typeof item.speaker !== 'string')) return []
-    return [{ item, startMs, endMs, ...(typeof item.speaker === 'string' && { speaker: item.speaker }) }]
-  }) : []
-  const words = entries(isRecord(payload) && payload.words).flatMap(({ item, ...time }) => typeof item.word === 'string' ? [{ word: item.word, ...time }] : [])
-  const segments = entries(isRecord(payload) && payload.segments).flatMap(({ item, ...time }) => typeof item.text === 'string' ? [{ text: item.text, ...time }] : [])
-  const reported = isRecord(payload) && Array.isArray(payload.acousticEvents) ? payload.acousticEvents.flatMap(item =>
-    isRecord(item) && typeof item.kind === 'string' ? [{ kind: item.kind,
-      ...(typeof item.startMs === 'number' && item.startMs >= 0 && { startMs: item.startMs }),
-      ...(typeof item.endMs === 'number' && item.endMs >= 0 && { endMs: item.endMs }) }] : []) : []
-  const acousticEvents = reported.length ? reported : [...text.matchAll(/<\|(LAUGHTER|APPLAUSE|MUSIC)\|>/gu)].map(match => ({ kind: match[1]! }))
-  const details = { ...(words.length && { words }), ...(segments.length && { segments }), ...(acousticEvents.length && { acousticEvents }) }
-  if (required) {
-    // Reject a partial timeline even if some entries survived decoding.
-    const list = isRecord(payload) && (timestamps === 'segment' ? payload.segments : payload.words)
-    if (Array.isArray(list) && list.length !== (timestamps === 'segment' ? segments : words).length)
-      throw new Error('invalid_transcription_time')
-    parseTranscription({ text, ...details }, timestamps)
-  }
-  return details
-}
-
-async function transcribeViaOpenAIChannel(input: {
+async function transcribeMultipart(input: {
+  protocol: TranscriptionProtocol
   beforeTranscribe: (model: string) => void
   credential: VoiceCredentialAttempt
   model: string
@@ -1108,54 +1125,33 @@ async function transcribeViaOpenAIChannel(input: {
   audioBytes: Buffer
   mimeType: string
   fileName: string
-  language?: string | undefined
-  prompt?: string | undefined
+  language?: string
+  prompt?: string
   rawFetch: typeof fetch
-  signal?: AbortSignal | undefined
+  signal?: AbortSignal
 }) {
-  const transcriptionsUrl = input.credential.endpoint.transcriptionsUrl
-  if (!transcriptionsUrl) {
+  const { endpoint, apiKey } = input.credential
+  const deepseek = input.protocol === 'deepseek'
+  const url = deepseek ? endpoint.asrUrl : endpoint.transcriptionsUrl
+  if (!url) {
+    if (deepseek) throw new VoiceUpstreamHttpError(400, 'deepseek_asr_endpoint_unavailable', 'DeepSeek ASR requires official api.deepseek.com endpoint.')
     throw new VoiceUpstreamHttpError(400, 'openai_stt_endpoint_unavailable', 'OpenAI transcriptions endpoint is unavailable.')
   }
-  const form = new FormData()
-  form.append('file', input.mediaFile ? await openAsBlob(input.mediaFile.absolutePath, { type: input.mimeType }) : new Blob([Uint8Array.from(input.audioBytes)], { type: input.mimeType }), input.fileName)
-  form.append('model', input.model)
-  const timestamps = input.timestamps === 'word' || input.timestamps === 'segment' ? input.timestamps : undefined
-  form.append('response_format', timestamps ? 'verbose_json' : 'json')
-  if (timestamps) form.append('timestamp_granularities[]', timestamps)
-  if (input.language?.trim()) {
-    form.append('language', input.language.trim())
-  }
-  if (input.prompt?.trim()) {
-    form.append('prompt', input.prompt.trim())
-  }
+  const file = input.mediaFile
+    ? await openAsBlob(input.mediaFile.absolutePath, { type: input.mimeType })
+    : new Blob([Uint8Array.from(input.audioBytes)], { type: input.mimeType })
+  const { body, suffix } = transcriptionForm(file, input)
   input.beforeTranscribe(input.model)
-  const response = await input.rawFetch(transcriptionsUrl, {
-    method: 'POST',
-    headers: {
-...(input.credential.apiKey && { Authorization: 'Bearer ' + input.credential.apiKey }),
-    },
-    body: form,
-    signal: input.signal,
+  const response = await input.rawFetch(url + suffix, {
+    method: 'POST', headers: { ...(apiKey && { Authorization: 'Bearer ' + apiKey }) }, body, signal: input.signal,
   })
   const payload = await readJsonSafe(response)
   if (!response.ok) {
-    throw new VoiceUpstreamHttpError(
-      response.status,
-      'voice_stt_upstream_http_error',
-      extractUpstreamErrorMessage(payload, `OpenAI STT failed with HTTP ${response.status}.`),
-    )
+    const label = deepseek ? 'DeepSeek ASR' : 'OpenAI STT'
+    throw new VoiceUpstreamHttpError(response.status, 'voice_stt_upstream_http_error',
+      extractUpstreamErrorMessage(payload, `${label} failed with HTTP ${response.status}.`))
   }
-  const text = isRecord(payload) && typeof payload.text === 'string'
-    ? payload.text.trim()
-    : typeof payload === 'string'
-      ? payload.trim()
-      : ''
-  return {
-    ...transcriptionDetails(payload, text, input.timestamps),
-    text,
-    model: input.model,
-  }
+  return decodeTranscription(payload, input.protocol, input.timestamps)
 }
 
 async function synthesizeViaGoogleGenerateContent(input: {
@@ -1215,7 +1211,9 @@ async function synthesizeViaGoogleGenerateContent(input: {
       },
     }),
   })
+  const observeId = observeVertexGenerateContent(resolvedEndpoint, response, false)
   const payload = await readJsonSafe(response)
+  observeId?.(payload)
   if (!response.ok) {
     throw new VoiceUpstreamHttpError(
       response.status,
@@ -1374,7 +1372,7 @@ async function synthesizeViaDeepSeekChannel(input: {
   }
 }
 
-function decodeWebSocketMessageText(data: unknown): string {
+export function decodeWebSocketMessageText(data: unknown): string {
   if (typeof data === 'string') return data
   if (Buffer.isBuffer(data)) return data.toString('utf8')
   if (data instanceof ArrayBuffer) return Buffer.from(data).toString('utf8')
@@ -1387,6 +1385,30 @@ function parseHandshakeHttpStatus(reason: string): number | undefined {
   if (match) return Number(match[1])
   if (reason.startsWith('HTTP Authentication failed;')) return 401
   return undefined
+}
+
+async function requestSpeechHttp(input: {
+  credential: VoiceCredentialAttempt
+  model: string
+  text: string
+  speed?: number
+  rawFetch: typeof fetch
+  signal?: AbortSignal
+}, options: Parameters<typeof speechBody>[1]) {
+  const { endpoint, apiKey } = input.credential
+  const official = options.protocol === 'official'
+  if (!endpoint.baseUrl || official && endpoint.protocol !== 'openai_official') throw new Error('openai_speech_endpoint_unavailable')
+  const response = await input.rawFetch(endpoint.baseUrl + '/audio/speech', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(apiKey && { Authorization: 'Bearer ' + apiKey }) },
+    ...(official && { redirect: 'error' }), signal: input.signal,
+    body: JSON.stringify(speechBody(input, options)),
+  })
+  if (!response.ok) {
+    const message = official ? extractUpstreamErrorMessage(await readJsonSafe(response), `OpenAI TTS failed with HTTP ${response.status}.`)
+      : 'HTTP ' + response.status
+    throw new VoiceUpstreamHttpError(response.status, 'voice_tts_upstream_http_error', message)
+  }
+  return response
 }
 
 async function synthesizeViaOpenAIRealtimeChannel(input: {
@@ -1845,51 +1867,19 @@ export async function transcribeSpeech(
           finish?.('completed')
           return { ok: true, text: message.content.trim(), provider: 'xiaomi_mimo', channelId: 'xiaomi_mimo', model: channelModel }
         }
-        if (channel.channelId === 'deepseek') {
-          if (deps.mediaFile) {
-            if (deps.mediaFile.byteLength > DEEPSEEK_ASR_MAX_BYTES) throw new VoiceUpstreamHttpError(413, 'deepseek_asr_size_limit', 'DeepSeek ASR 单文件上限为 8 MiB。')
-            audioBytes = await fs.readFile(deps.mediaFile.absolutePath)
-          }
-          const outcome = await transcribeViaDeepSeekChannel({
-            beforeTranscribe,
-            credential,
-            audioBytes,
-            mimeType,
-            fileName,
-            rawFetch,
-            signal: deps.signal,
-          })
-          finish?.('completed')
-          return {
-            ok: true,
-            text: outcome.text,
-            provider: 'deepseek',
-            channelId: 'deepseek',
-            model: outcome.model,
-            ...(outcome.durationMs !== undefined ? { durationMs: outcome.durationMs } : {}),
-          }
+        const deepseek = channel.channelId === 'deepseek'
+        if (deepseek && deps.mediaFile && deps.mediaFile.byteLength > DEEPSEEK_ASR_MAX_BYTES) {
+          throw new VoiceUpstreamHttpError(413, 'deepseek_asr_size_limit', 'DeepSeek ASR 单文件上限为 8 MiB。')
         }
-        const outcome = await transcribeViaOpenAIChannel({
-          beforeTranscribe,
-          mediaFile: deps.mediaFile, timestamps: request.timestamps,
-          credential,
-          model: channelModel,
-          audioBytes,
-          mimeType,
-          fileName,
-          language: openaiLanguage,
-          prompt: effectivePrompt,
-          rawFetch,
-          signal: deps.signal,
+        const model = deepseek ? DEFAULT_DEEPSEEK_STT_MODEL : channelModel
+        const outcome = await transcribeMultipart({
+          protocol: deepseek ? 'deepseek' : compatibleSpeechProtocol(channel.providerConfig, credential, model),
+          beforeTranscribe, mediaFile: deps.mediaFile, timestamps: request.timestamps,
+          credential, model, audioBytes, mimeType, fileName, language: openaiLanguage, prompt: effectivePrompt,
+          rawFetch, signal: deps.signal,
         })
         finish?.('completed')
-        return {
-          ok: true,
-          ...outcome,
-          provider: 'openai',
-          channelId: channel.channelId,
-          model: outcome.model,
-        }
+        return { ok: true, ...outcome, provider: deepseek ? 'deepseek' : 'openai', channelId: channel.channelId, model }
       } catch (err) {
         finish?.(deps.signal?.aborted ? 'cancelled' : 'failed')
         if (err instanceof Error && err.message === 'usage_budget') {
@@ -1948,6 +1938,10 @@ export async function synthesizeSpeech(
     }
   }
   const request = rawRequest as Partial<VoiceSynthesizeRequestDto>
+  const requestedSpeed = Number.isFinite(request.speed) ? request.speed : undefined
+  const hints = deps.speechHints
+  const hintSpeed = Number.isFinite(hints?.speed) ? hints?.speed : undefined
+  const speed = requestedSpeed ?? hintSpeed
   const rawText = typeof request.text === 'string' ? request.text : ''
   if (!rawText.trim()) {
     return {
@@ -1972,7 +1966,7 @@ export async function synthesizeSpeech(
     ? request.model.trim()
     : undefined
   if (!explicitProvider && explicitModel && !request.channelId) {
-    explicitProvider = inferVoiceProviderFromModel(explicitModel)
+    explicitProvider = inferVoiceProviderFromModel(openAiSpeechProfile(explicitModel)?.model ?? explicitModel)
   }
 
   const sessionId = typeof request.sessionId === 'string' && request.sessionId.trim()
@@ -2032,7 +2026,7 @@ export async function synthesizeSpeech(
       return await callModalityProvider({ kind: 'tts', channelId: pluginId, files: referenceAudio ? { referenceAudio } : {},
         beforeSubmit: deps.beforePluginSubmit,
         signal: deps.signal ?? new AbortController().signal, args: { text: spokenText, ...(model && { model }),
-          ...(request.voice && { voice: request.voice }), ...(request.speed && { speed: request.speed }),
+          ...(request.voice && { voice: request.voice }), ...(requestedSpeed && { speed: requestedSpeed }),
           ...(request.referenceText && { referenceText: request.referenceText }), ...(request.voiceProfileId && { voiceProfileId: request.voiceProfileId }) } }, async (metadata, media) => {
         if (!media) throw new Error('缺少语音。')
         const wordTimings = transcriptionDetails({ words: metadata.wordTimings }, '').words
@@ -2074,7 +2068,6 @@ export async function synthesizeSpeech(
 
   const deepseekVoice = voiceChoice.forProvider('deepseek') ?? normalizeVoiceOptionId(config.voiceSettings?.textToSpeech?.deepseekVoice, DEFAULT_DEEPSEEK_TTS_VOICE)
   const googleVoice = voiceChoice.forProvider('google') ?? normalizeVoiceOptionId(config.voiceSettings?.textToSpeech?.googleVoice, DEFAULT_GOOGLE_TTS_VOICE)
-  const openaiVoice = voiceChoice.forProvider('openai') ?? normalizeVoiceOptionId(config.voiceSettings?.textToSpeech?.openaiVoice, DEFAULT_OPENAI_TTS_VOICE)
 
   const cacheMode = resolveTextToSpeechCacheMode(
     config.voiceSettings?.textToSpeech?.cacheMode,
@@ -2100,62 +2093,81 @@ export async function synthesizeSpeech(
     if (batch && !speechServices[batch].some(row => row.kind === 'tts' && row.id === channelModel)) continue
     const decision = admission.decide(channelModel, 'tts')
     if (!decision.available || (useAutoTtsDefaults && !explicitModel && !decision.automatic)) continue
-    const spoken = projectSpeech(channel.channelId, channelModel, !isLocalModalityEndpoint(channel.endpoint.baseUrl))
-    if (!spoken.ok) return spoken
-    const spokenText = spoken.text
-    const hints = deps.speechHints
-    const speed = request.speed ?? hints?.speed
-    const directions = [hints?.language && 'Language: ' + hints.language, hints?.styleHint, hints?.speed && 'Speaking speed: ' + hints.speed + 'x'].filter(Boolean).join('\n')
-    const voiceKey = batch ? {
-      provider: batch, model: channelModel, text: spokenText,
-      voice: voiceChoice.forProvider(batch) ?? speechVoice(batch, config.voiceSettings?.textToSpeech),
-    } : channel.channelId === GOOGLE_VERTEX_PROVIDER_ID || channel.channelId === 'google'
-      ? {
-          provider: 'google' as const,
-          model: stripGoogleModelPrefix(channelModel),
-          voice: googleVoice,
-          text: spokenText,
-        }
-      : channel.channelId === 'deepseek'
+    // A rotating OpenAI pool may mix a local /audio/speech service with
+    // official credentials. Apply projection, cache and protocol to the
+    // actual destination. Keep cache hits rotation-free for uniform pools.
+    const mixedTargets = channel.channelId === 'openai' && allowsModalityKeyFailover(channel.providerConfig)
+      && getProviderApiKeyEntries(channel.providerConfig).some(entry => entry.enabled !== false
+        && isLocalModalityEndpoint(entry.baseUrl || channel.providerConfig.baseUrl) !== isLocalModalityEndpoint(channel.endpoint.baseUrl))
+    const excludedCredentialIds: string[] = []
+    const nextCredential = () => selectNextVoiceCredential(channel, sessionId, excludedCredentialIds, recovery)
+    while (true) {
+      const selected = mixedTargets ? nextCredential() : undefined
+      if (selected === null) break
+      const endpoint = selected?.endpoint ?? channel.endpoint
+      const spoken = projectSpeech(channel.channelId, channelModel, !isLocalModalityEndpoint(endpoint.baseUrl))
+      if (!spoken.ok) return spoken
+      const spokenText = spoken.text
+      // Policy, cache and receipts use the selected catalog ID. Custom services own their IDs verbatim.
+      const official = channel.channelId === 'openai' && endpoint.protocol === 'openai_official'
+      const profile = official ? openAiSpeechProfile(channelModel) : undefined
+      const wireModel = profile?.model ?? channelModel
+      const httpSpeech = profile?.protocol === 'speech'
+      const legacyTts = profile?.legacy
+      const openaiVoice = voiceChoice.forProvider('openai') ?? normalizeVoiceOptionId(
+        config.voiceSettings?.textToSpeech?.openaiVoice, legacyTts ? 'alloy' : DEFAULT_OPENAI_TTS_VOICE,
+      )
+      const directions = legacyTts ? '' : [hints?.language && 'Language: ' + hints.language, hints?.styleHint,
+        !httpSpeech && hintSpeed && 'Speaking speed: ' + hintSpeed + 'x'].filter(Boolean).join('\n')
+      const voiceKey = batch ? {
+        provider: batch, model: channelModel, text: spokenText,
+        voice: voiceChoice.forProvider(batch) ?? speechVoice(batch, config.voiceSettings?.textToSpeech),
+      } : channel.channelId === GOOGLE_VERTEX_PROVIDER_ID || channel.channelId === 'google'
         ? {
-            provider: 'deepseek' as const,
-            model: DEFAULT_DEEPSEEK_TTS_MODEL,
-            voice: deepseekVoice,
+            provider: 'google' as const,
+            model: stripGoogleModelPrefix(channelModel),
+            voice: googleVoice,
             text: spokenText,
           }
-        : {
-            provider: 'openai' as const,
-            model: channelModel,
-            voice: openaiVoice,
-            text: spokenText,
-          }
+        : channel.channelId === 'deepseek'
+          ? {
+              provider: 'deepseek' as const,
+              model: DEFAULT_DEEPSEEK_TTS_MODEL,
+              voice: deepseekVoice,
+              text: spokenText,
+            }
+          : {
+              provider: 'openai' as const,
+              model: channelModel,
+              voice: openaiVoice,
+              text: spokenText,
+            }
 
-    const cacheKey = batch && speed !== undefined ? { ...voiceKey, directions: JSON.stringify([directions, speed]) } : directions ? { ...voiceKey, directions } : voiceKey
-    if (ttsCache) {
-      const cached = await ttsCache.read(cacheMode, cacheKey)
-      if (cached) {
-        return {
-          ok: true,
-          audioBase64: cached.bytes.toString('base64'),
-          mimeType: cached.mimeType,
-          provider: cached.provider,
-          channelId: channel.channelId,
-          model: cached.model,
-          voice: cached.voice,
-          cached: true,
+      const cacheKey = (batch || httpSpeech) && speed !== undefined ? { ...voiceKey, directions: JSON.stringify([directions, speed]) } : directions ? { ...voiceKey, directions } : voiceKey
+      if (ttsCache && !isLocalModalityEndpoint(endpoint.baseUrl)) {
+        const cached = await ttsCache.read(cacheMode, cacheKey)
+        if (cached) {
+          return {
+            ok: true,
+            audioBase64: cached.bytes.toString('base64'),
+            mimeType: cached.mimeType,
+            provider: cached.provider,
+            channelId: channel.channelId,
+            model: cached.model,
+            voice: cached.voice,
+            cached: true,
+          }
         }
       }
-    }
 
-    const excludedCredentialIds: string[] = []
-    while (true) {
-      const credential = selectNextVoiceCredential(channel, sessionId, excludedCredentialIds, recovery)
+      const credential = selected ?? nextCredential()
       if (!credential) break
       excludedCredentialIds.push(credential.credentialId)
       const rawFetch = restrictLoopbackFetch(credential.effectiveBaseUrl, transport)
       try {
-        if (channel.channelId.startsWith('api_') || credential.endpoint.protocol === 'openai_compatible_relay' && isLocalModalityEndpoint(credential.effectiveBaseUrl)) {
-          const isLocalTarget = isLocalModalityEndpoint(credential.effectiveBaseUrl)
+        if (httpSpeech || channel.channelId.startsWith('api_') || credential.endpoint.protocol === 'openai_compatible_relay' && isLocalModalityEndpoint(credential.effectiveBaseUrl)) {
+          const protocol = httpSpeech ? 'official' : compatibleSpeechProtocol(channel.providerConfig, credential, channelModel)
+          const isLocalTarget = !httpSpeech && isLocalModalityEndpoint(credential.effectiveBaseUrl)
           let localReference: { absolutePath: string; dispose(): void | Promise<void> } | undefined
           try {
             if (isLocalTarget && !deps.referenceAudioFile && typeof request.referenceAudioPath === 'string') {
@@ -2165,22 +2177,28 @@ export async function synthesizeSpeech(
             const localReferenceAudioPath = isLocalTarget
               ? (deps.referenceAudioFile ?? localReference?.absolutePath)
               : undefined
-            const response = await rawFetch(credential.endpoint.baseUrl + '/audio/speech', {
-              method: 'POST', headers: { 'Content-Type': 'application/json', ...(credential.apiKey && { Authorization: 'Bearer ' + credential.apiKey }) },
-              body: JSON.stringify({ model: channelModel, input: spokenText, voice: request.voice || openaiVoice,
-                speed: request.speed ?? deps.speechHints?.speed, voiceProfileId: request.voiceProfileId, referenceText: request.referenceText,
-                ...(localReferenceAudioPath ? { referenceAudioPath: localReferenceAudioPath } : {}) }), signal: deps.signal,
-            })
-            if (!response.ok) throw new VoiceUpstreamHttpError(response.status, 'voice_tts_upstream_http_error', 'HTTP ' + response.status)
-            if (response.headers.get('content-type')?.includes('application/json')) {
-              const data: unknown = await response.json()
-              if (!isRecord(data) || typeof data.audioBase64 !== 'string' || typeof data.mimeType !== 'string') throw new Error('语音响应无效。')
-              return { ok: true, provider:'openai',channelId:channel.channelId,model:channelModel,voice:request.voice || openaiVoice,
-                audioBase64:data.audioBase64, mimeType:data.mimeType,wordTimings:transcriptionDetails({words:data.wordTimings},'').words }
+            const options: Parameters<typeof speechBody>[1] = protocol === 'official'
+              ? { protocol, voice: openaiVoice, directions }
+              : protocol === 'audio.cpp'
+                ? { protocol, voice: localReferenceAudioPath ? undefined : request.voice || request.voiceProfileId,
+                  referenceAudioPath: localReferenceAudioPath, referenceText: request.referenceText,
+                  language: hints?.language, styleHint: hints?.styleHint }
+                : { protocol, voice: request.voice || openaiVoice, voiceProfileId: request.voiceProfileId,
+                  referenceText: request.referenceText, referenceAudioPath: localReferenceAudioPath }
+            const response = await requestSpeechHttp({ credential, model: wireModel, text: spokenText, speed, rawFetch, signal: deps.signal }, options)
+            const result = { ok: true, provider: 'openai' as const, channelId: channel.channelId, model: channelModel, voice: options.voice }
+            const mimeType = response.headers.get('content-type') ?? 'audio/mpeg'
+            if (protocol === 'compatible' && mimeType.includes('application/json')) {
+              return { ...result, ...decodeSpeechEnvelope(await response.json()) }
             }
-            return { ok: true, audioBase64: Buffer.from(await response.arrayBuffer()).toString('base64'),
-              mimeType: response.headers.get('content-type') ?? 'audio/mpeg', provider: 'openai', channelId: channel.channelId,
-              model: channelModel, voice: request.voice || openaiVoice }
+            const bytes = Buffer.from(await response.arrayBuffer())
+            if (!bytes.length || protocol === 'audio.cpp' && !isWavBuffer(bytes)
+              || protocol === 'official' && !isContainerizedAudioBuffer(bytes)) throw new Error('voice_invalid_audio')
+            const audio = protocol === 'compatible' ? { bytes, mimeType } : ensurePlayableAudioBytes(bytes, mimeType)
+            if (protocol === 'official') {
+              await ttsCache?.write(cacheMode, cacheKey, { ...audio, provider: 'openai', model: channelModel, voice: openaiVoice })
+            }
+            return { ...result, audioBase64: audio.bytes.toString('base64'), mimeType: audio.mimeType }
           } finally {
             await localReference?.dispose()
           }
@@ -2245,20 +2263,13 @@ export async function synthesizeSpeech(
             voice: outcome.voice,
           }
         }
-        const outcome = await synthesizeViaOpenAIRealtimeChannel({
-          credential,
-          model: channelModel,
-          voice: openaiVoice,
-          text: spokenText,
-          directions,
-          connectWebSocket,
-          signal: deps.signal,
-        })
+        const speech = { credential, model: wireModel, voice: openaiVoice, text: spokenText, directions, signal: deps.signal }
+        const outcome = await synthesizeViaOpenAIRealtimeChannel({ ...speech, connectWebSocket })
         await ttsCache?.write(cacheMode, cacheKey, {
           bytes: outcome.bytes,
           mimeType: outcome.mimeType,
           provider: 'openai',
-          model: outcome.model,
+          model: channelModel,
           voice: outcome.voice,
         })
         return {
@@ -2267,7 +2278,7 @@ export async function synthesizeSpeech(
           mimeType: outcome.mimeType,
           provider: 'openai',
           channelId: 'openai',
-          model: outcome.model,
+          model: channelModel,
           voice: outcome.voice,
         }
       } catch (err) {

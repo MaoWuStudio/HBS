@@ -12,12 +12,17 @@ import { normalizeProviderActivities, normalizeProviderTurnOutcome } from '@shar
 import { readWebCitationsForContent } from '@shared/providers/providerWebCitations'
 import { mergeProviderMessageMetadata } from '@shared/providers/messageMetadataMerge'
 import { RENDERER_MESSAGE_PAGE_SIZE } from '@shared/chat/rendererMessagePage'
+import {
+  extendSliceToTurnBoundaries,
+  readSerializedDbMessageCoalescedVoiceCallId,
+  sliceTranscriptByVisualUnits,
+} from '@shared/chat/transcriptVisualUnits'
 import { CHAT_USER_TURN_QUOTES_METADATA_KEY } from '@shared/chat/chatUserTurnDraft'
 import {
   LIVE_VOICE_CALL_TURN_METADATA_KEY,
   readLiveVoiceCallTurnMetadata, VOICE_DELEGATED_TURN_METADATA_KEY, readVoiceDelegatedTurnMetadata,
 } from '@shared/contracts/voiceRouting'
-import { projectLegacyResponsesActivityMetadata } from '../../providers/protocol/provider-hosted-activity-projection'
+import { projectStoredResponsesMetadata } from '../../providers/protocol/provider-hosted-activity-projection'
 
 import {
   createHarnessCoreContextCompactionFoldFromCheckpoint,
@@ -144,9 +149,9 @@ function readAssistantProviderMetadata(message: DbMessage, parsed: Record<string
     const outcome = normalizeProviderTurnOutcome(native.outcome)
     if (activities) metadata.providerActivities = activities
     if (outcome) metadata.turnOutcome = outcome
-    if (native.schemaVersion === 1 && native.providerActivities === undefined) {
-      const legacy = projectLegacyResponsesActivityMetadata(native.providerContinuation, message.id, message.content)
-      if (legacy) Object.assign(metadata, legacy)
+    if (native.schemaVersion === 1) {
+      const projected = projectStoredResponsesMetadata(native.providerContinuation, message.id, message.content, native.providerActivities !== undefined)
+      if (projected) Object.assign(metadata, projected)
     }
   }
   return Object.keys(metadata).length ? metadata : undefined
@@ -383,10 +388,25 @@ export function paginateRendererMessages(input: Readonly<{
     }
   }
   const preceding = input.messages.slice(0, cursorIndex)
-  const messages = preceding.slice(-limit)
+  const coalesceTurnsAndVoice = input.limit === undefined || Math.trunc(input.limit) >= RENDERER_MESSAGE_PAGE_SIZE
+  let messages: readonly DbMessage[]
+  let hasMore: boolean
+  if (coalesceTurnsAndVoice) {
+    const sliced = sliceTranscriptByVisualUnits(preceding, limit, 'tail', readSerializedDbMessageCoalescedVoiceCallId)
+    const initialStart = preceding.length - sliced.items.length
+    const extended = extendSliceToTurnBoundaries(preceding, initialStart, preceding.length, {
+      getRole: (row) => row.role,
+      getCallId: readSerializedDbMessageCoalescedVoiceCallId,
+    })
+    messages = preceding.slice(extended.startIndex, extended.endIndex)
+    hasMore = extended.startIndex > 0
+  } else {
+    messages = preceding.slice(-limit)
+    hasMore = preceding.length > limit
+  }
   return {
     messages: [...messages],
-    hasMore: preceding.length > limit,
+    hasMore,
     historyRevision: input.historyRevision,
     firstHistorySequence: messages[0]?.historySequence ?? null,
     lastHistorySequence: messages.at(-1)?.historySequence ?? null,

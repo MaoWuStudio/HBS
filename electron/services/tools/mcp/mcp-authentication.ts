@@ -370,6 +370,7 @@ export class McpAuthenticationService {
       const registered = await registerClient(discovery.issuer, {
         metadata: discovery.metadata,
         clientMetadata: {
+          application_type: 'native',
           redirect_uris: [redirectUri],
           token_endpoint_auth_method: 'none',
           grant_types: ['authorization_code', 'refresh_token'],

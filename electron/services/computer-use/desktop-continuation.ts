@@ -12,6 +12,22 @@ const vertical = (x: unknown) => Array.isArray(x) && x.length === 2 && x[0] === 
 export type ScrollControl = 'faster' | 'slower' | 'reverse' | 'up' | 'down' | 'stop' | 'step-up' | 'step-down' | 'step-back'
 const rates = ['slow', 'normal', 'fast'] as const
 
+// Supported desktop browser executables eligible for human-verification handoff detection.
+const SUPPORTED_BROWSER_EXE_PATTERN = /^(?:msedge|chrome|firefox|brave|vivaldi|opera)(?:\.exe)?$/iu
+// Known browser chrome UIA automation IDs for the URL address bar (Chromium/Edge view_1017, Firefox urlbar-input, Edge addressEditBox).
+const BROWSER_ADDRESS_BAR_AUTOMATION_ID_PATTERN = /^(?:view_1017|urlbar-input|addressEditBox)$/iu
+// Only HTTP(S) web documents participate in browser human-verification tracking.
+const HTTP_URL_SCHEME_PATTERN = /^https?:\/\//iu
+// Sensitive credential or OTP field labels that disqualify a page from automated handoff continuation.
+const BROWSER_SECRET_FIELD_NAME_PATTERN = /^(?:password|one-time (?:code|password)|密码|短信验证码|动态口令)$/iu
+// Document titles indicating an active human-verification challenge frame.
+const HUMAN_VERIFICATION_CHALLENGE_TITLE_PATTERN = /^(?:human verification|verify (?:you are|you're) human|人机验证|人工验证挑战|真人验证)$/iu
+// Challenge prompts or instructions shown in verification widgets or child documents.
+const HUMAN_VERIFICATION_INSTRUCTION_PATTERN = /(?:press\s*(?:&|and)\s*hold|verify (?:you are|you're) (?:a )?human|确认您是人类|长按.{0,12}验证)/iu
+// UIA control roles and multilingual hints that identify an interactive search field on a usable page.
+const USABLE_SEARCH_INPUT_ROLE_PATTERN = /^(?:edit|combobox|searchbox)$/u
+const USABLE_SEARCH_INPUT_HINT_PATTERN = /search|搜索|搜尋|查找|探す|検索|buscar|suchen|recherch/iu
+
 /** Only a repeatable, unmodified wheel gesture is admitted. Never replay a batch or a dynamic target. */
 export function validScroll(args: Args) {
   return args.action === 'scroll' && (args.scroll_mode === 'continuous' || args.scroll_mode === 'to_edge')
@@ -31,6 +47,11 @@ export function foregroundWindow(data: Args) {
 
 export function windowKey(win: Args) {
   return JSON.stringify([win.window_id, win.pid, win.exe_name, win.class_name, win.title, !!win.elevated])
+}
+
+// Include the physical placement in approvals for actions measured on an image.
+export function windowFrameKey(win: Args) {
+  return JSON.stringify([windowKey(win), win.bounds_px, win.dpi])
 }
 
 function evidence(data: Args, image?: string) {
@@ -62,6 +83,7 @@ export async function waitForDesktop(name: 'observe' | 'window_manage', args: Ar
       previous = sample
       const remaining = deadline - performance.now()
       if (matched || remaining <= 0) {
+        signal.throwIfAborted()
         data.wait_result = matched ? 'matched' : 'unconfirmed'
         return result
       }
@@ -78,27 +100,27 @@ export async function waitForDesktop(name: 'observe' | 'window_manage', args: Ar
 // may stay identical throughout. Never use a page's prose alone as a signal.
 export function browserPage(data: Args) {
   if (data.is_host_workbench || data.surface_used === 'popup' || !data.snapshot_id
-    || typeof data.exe_name !== 'string' || !/^(?:msedge|chrome|firefox|brave|vivaldi|opera)(?:\.exe)?$/iu.test(data.exe_name)) return
+    || typeof data.exe_name !== 'string' || !SUPPORTED_BROWSER_EXE_PATTERN.test(data.exe_name)) return
   const items = parseCompactObserveElements(data.elements_text)
   const root = items.findIndex(item => item.role === 'document')
   if (root < 0) return
   const chrome = items.slice(0, root)
   const address = chrome.find(item => item.role === 'edit'
-    && /^(?:view_1017|urlbar-input|addressEditBox)$/iu.test(item.automation_id ?? ''))
-  if (!address?.value || !/^https?:\/\//iu.test(address.value)) return
+    && BROWSER_ADDRESS_BAR_AUTOMATION_ID_PATTERN.test(item.automation_id ?? ''))
+  if (!address?.value || !HTTP_URL_SCHEME_PATTERN.test(address.value)) return
   const tabs = items.filter(item => item.role === 'tab_item')
   const tab = tabs.findIndex(item => item.flags?.includes('selected'))
   const end = items.findIndex((item, index) => index > root && (item.role === 'tab_list' || item.role === 'tab_item'))
   const page = items.slice(root, end < 0 ? undefined : end)
   const secret = page.some(item => item.flags?.includes('password') || item.flags?.includes('secure')
-    || /^(?:password|one-time (?:code|password)|密码|短信验证码|动态口令)$/iu.test(item.name))
+    || BROWSER_SECRET_FIELD_NAME_PATTERN.test(item.name))
   if (secret) return
   const challenge = page.some(item => item.role === 'document' &&
-    /^(?:human verification|verify (?:you are|you're) human|人机验证|人工验证挑战|真人验证)$/iu.test(item.name.trim()))
-  const instruction = page.some(item => /(?:press\s*(?:&|and)\s*hold|verify (?:you are|you're) (?:a )?human|确认您是人类|长按.{0,12}验证)/iu.test(
+    HUMAN_VERIFICATION_CHALLENGE_TITLE_PATTERN.test(item.name.trim()))
+  const instruction = page.some(item => HUMAN_VERIFICATION_INSTRUCTION_PATTERN.test(
     item.role === 'document' ? item.value ?? '' : item.name))
-  const usable = page.some(item => /^(?:edit|combobox|searchbox)$/u.test(item.role)
-    && /search|搜索|搜尋|查找|探す|検索|buscar|suchen|recherch/iu.test((item.automation_id ?? '') + ' ' + item.name))
+  const usable = page.some(item => USABLE_SEARCH_INPUT_ROLE_PATTERN.test(item.role)
+    && USABLE_SEARCH_INPUT_HINT_PATTERN.test((item.automation_id ?? '') + ' ' + item.name))
     || page.some(item => item.role === 'link') && page.some(item => item.role === 'button')
   const loading = page.length === 1 || page.some(item => item.role === 'progressbar')
   return { address: address.value, tab, exe: data.exe_name.toLowerCase(), challenge, instruction, usable, loading }

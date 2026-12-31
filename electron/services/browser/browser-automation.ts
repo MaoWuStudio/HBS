@@ -18,7 +18,7 @@ function sameActionTarget(a: BrowserActionElement | null, b: BrowserActionElemen
   if (!a || !b) return a === b
   const countdownSuffix = /\s+\(\d+ seconds?\)$/iu
   return a.text.replace(countdownSuffix, '') === b.text.replace(countdownSuffix, '')
-    && (['tag', 'role', 'inputType', 'href', 'formAction', 'formMethod', 'download', 'autocomplete', 'sensitiveForm', 'editable'] as const)
+    && (['tag', 'role', 'inputType', 'href', 'formAction', 'formMethod', 'download', 'autocomplete', 'identityField', 'sensitiveForm', 'editable'] as const)
       .every(key => a[key] === b[key])
 }
 

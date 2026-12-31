@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ProviderConfig } from '../../ai/types'
 import { readProviderRequestFailure } from '../protocol/provider-request-failure'
+import { projectStoredResponsesMetadata } from '../protocol/provider-hosted-activity-projection'
 import { defineHarnessModelContractTests } from '../test-support'
 import {
   createResponsesHarnessModelRequest,
@@ -334,6 +335,63 @@ describe('Responses streaming deltas, usage, metadata, and capabilities', () => 
     expect(switched.input).toContainEqual({ role: 'assistant', content: 'Checking.' })
     expect(JSON.stringify(events.filter((event) => event.type === 'reasoning_delta' || event.type === 'text_delta')))
       .not.toContain('opaque-encrypted-state')
+  })
+
+  it.each(['openai', 'openai-codex'])('converts %s part-relative code points in live and restored URL citations', async provider => {
+    const model = 'gpt-6.1-terra'
+    const config = createTestProviderConfig({ provider, model })
+    const output = [{
+      type: 'message', id: 'msg-cited', role: 'assistant', status: 'completed',
+      content: [
+        { type: 'output_text', text: '🖼图', annotations: [] },
+        { type: 'output_text', text: '🌏资料。', annotations: [
+          { type: 'url_citation', start_index: 1, end_index: 3, title: '来源', url: 'https://cite.example/' },
+          { type: 'url_citation', start_index: 3, end_index: 5, title: '越界', url: 'https://bad.example/' },
+        ] },
+      ],
+    }]
+    const fixture = createModelWithTransport({ stream: async () => immediateStream([completedEvent(output, { model })]) }, () => config)
+    const events = await collectModelEvents(fixture.model.stream(modelRequest({ modelId: model })))
+    const citations = { contentLength: '🖼图🌏资料。'.length, citations: [{ offset: '🖼图🌏资料'.length, source: { url: 'https://cite.example/' } }] }
+    expect(events.find(event => event.type === 'metadata' && event.metadata.providerWebCitations))
+      .toMatchObject({ metadata: { providerWebCitations: citations } })
+    const receipt = events.find(event => event.type === 'provider_continuation')
+    expect(projectStoredResponsesMetadata(receipt?.continuation, 'msg-cited', '🖼图🌏资料。', false))
+      .toMatchObject({ providerWebCitations: citations })
+  })
+
+  it.each(['openai', 'openai-codex'])('uses only reported image compression on the original %s route', async provider => {
+    const model = 'gpt-6.1-terra'
+    const config = createTestProviderConfig({ provider, model })
+    const initial = modelRequest({ modelId: model, messages: [userTextMessage('a')] })
+    for (const value of ['enabled', 'disabled', 'auto', undefined]) {
+      const fixture = createModelWithTransport({
+        stream: async () => immediateStream([completedEvent([assistantMessageOutput('OK')], {
+          model, ...(value && { image: { context_compression: value } }),
+        })]),
+      }, () => config)
+      const events = await collectModelEvents(fixture.model.stream(initial))
+      const receipt = events.find(event => event.type === 'provider_continuation')
+      expect(receipt).toBeDefined()
+      if (provider === 'openai-codex') {
+        expect(receipt!.continuation.data).not.toHaveProperty('imageContextCompression')
+      }
+      const replay = modelRequest({ modelId: model, messages: [
+        ...initial.messages, { role: 'assistant', content: [text('OK')], providerContinuation: receipt!.continuation }, userTextMessage('b'),
+      ] })
+      expect(createResponsesHarnessModelRequest(config, replay).image).toEqual(
+        provider === 'openai' && (value === 'enabled' || value === 'disabled') ? { context_compression: value } : undefined)
+      expect(createResponsesHarnessModelRequest({ ...config, baseUrl: 'https://gateway.example/v1' }, replay).image).toBeUndefined()
+      expect(createResponsesHarnessModelRequest({ ...config, model: 'gpt-5.5' }, { ...replay, modelId: 'gpt-5.5' }).image).toBeUndefined()
+    }
+  })
+
+  it('does not fill top_p for reasoning models even when the configured value is 1', () => {
+    const model = 'gpt-6.1-terra'
+    const config = createTestProviderConfig({ provider: 'openai', model, topP: 1 })
+    const wire = createResponsesHarnessModelRequest(config, modelRequest({ modelId: model, reasoning: { enabled: true, effort: 'high' } }))
+    expect(wire.reasoning?.effort).toBe('high')
+    expect(wire).not.toHaveProperty('top_p')
   })
 
   it('emits actual Responses URL annotations as native citation metadata', async () => {

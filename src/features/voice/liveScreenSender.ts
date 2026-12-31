@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// 地爬的 OpenAI WebRTC 屏幕上行只缩小编码副本。4K 桌面按 16:9 发 1056×594，
-// 降低持续编码和上行开销。预览、录制与高清取帧仍读原始轨道，小窗口不放大。
-// 1/3/5/8 FPS 是本地按画面变化选择的发送上限，不等于模型实际采样率。
-export const SCREEN_LONG_EDGE = 1056
-export const MAX_SCREEN_FPS = 8
-const PROBE_INTERVAL_MS = 1000 / MAX_SCREEN_FPS
+import { liveVideoProfiles, type LiveVideoProfile } from '@shared/providers/capabilities/liveVideo'
+
+// Probe locally even when the provider's upload rate is lower.
+const PROBE_INTERVAL_MS = 125
 const MOTION_HOLD_MS = 1500
+type Motion = 'idle' | 'small' | 'local' | 'large'
 
 // Probe the original preview, not the encoded track. A single new frame can
 // raise the limit even when the network sender is currently capped at 1 fps.
 export class ScreenMotion {
-  private fps = MAX_SCREEN_FPS
+  private level: Motion = 'large'
   private disabled = false
   private context?: CanvasRenderingContext2D
   private previous?: Uint8ClampedArray
@@ -20,21 +19,21 @@ export class ScreenMotion {
   private local = -Infinity
   private small = -Infinity
 
-  sample(source: HTMLVideoElement, now: number): number {
-    if (this.disabled || now - this.lastProbe < PROBE_INTERVAL_MS) return this.fps
+  sample(source: HTMLVideoElement, now: number): Motion {
+    if (this.disabled || now - this.lastProbe < PROBE_INTERVAL_MS) return this.level
     this.lastProbe = now
     try {
-      this.fps = this.read(source, now)
+      this.level = this.read(source, now)
     } catch {
       // A preview readback failure must not disable the call or the HD tap.
       this.disabled = true
-      this.fps = MAX_SCREEN_FPS
+      this.level = 'large'
       console.warn('[LiveVoice] Screen motion sampling unavailable')
     }
-    return this.fps
+    return this.level
   }
 
-  private read(source: HTMLVideoElement, now: number) {
+  private read(source: HTMLVideoElement, now: number): Motion {
     const width = 160, height = 90
     if (!this.context) {
       const canvas = document.createElement('canvas')
@@ -61,12 +60,16 @@ export class ScreenMotion {
     if (!previous || changed >= width * height * 0.05) this.large = now
     else if (changed >= width * height * 0.003) this.local = now
     else if (changed > 0) this.small = now
-    if (now - this.large < MOTION_HOLD_MS) return MAX_SCREEN_FPS
-    if (now - this.local < MOTION_HOLD_MS) return 5
-    if (now - this.small < MOTION_HOLD_MS) return 3
-    return 1
+    if (now - this.large < MOTION_HOLD_MS) return 'large'
+    if (now - this.local < MOTION_HOLD_MS) return 'local'
+    if (now - this.small < MOTION_HOLD_MS) return 'small'
+    return 'idle'
   }
 }
+
+// A track replacement can keep its RTP counters; a new sender may restart
+// above the previous baseline. Share an anonymous sequence, never the SSRC.
+let nextVideoSeries = 0
 
 export class LiveScreenSender {
   private pending = Promise.resolve()
@@ -76,10 +79,11 @@ export class LiveScreenSender {
   private targetFps?: number
   private originalFps?: number
   private fpsControlled = false
-  private measured?: { ssrc: number; time: number; bytes: number; encoded: number; encodeSeconds: number }
+  private measured?: { ssrc: number; time: number; bytes: number; encoded: number; encodeSeconds: number; sent: number }
   private sampling = false
+  private series?: { id: number; ssrc: number }
 
-  constructor(private readonly sender: RTCRtpSender, private readonly maxFps = MAX_SCREEN_FPS) {}
+  constructor(private readonly sender: RTCRtpSender, private readonly profile: LiveVideoProfile = liveVideoProfiles.openai) {}
 
   unbind() {
     this.track = undefined
@@ -92,20 +96,22 @@ export class LiveScreenSender {
   bind(track?: MediaStreamTrack) {
     this.unbind()
     this.track = track
-    if (track) this.motion = new ScreenMotion()
+    if (track && this.profile.motion) this.motion = new ScreenMotion()
     const settings = track?.getSettings?.()
     this.resize(settings?.width, settings?.height)
   }
 
   observeFrame(source: HTMLVideoElement, now: number, output?: HTMLCanvasElement) {
     if (!this.track || !source.videoWidth || !source.videoHeight) return
-    this.resize(output?.width ?? source.videoWidth, output?.height ?? source.videoHeight, this.motion?.sample(source, now))
+    const level = this.motion?.sample(source, now)
+    const fps = level && level !== 'large' ? this.profile.motion?.[level] : this.profile.maxFps
+    this.resize(output?.width ?? source.videoWidth, output?.height ?? source.videoHeight, fps)
   }
 
-  resize(width?: number, height?: number, fps = MAX_SCREEN_FPS) {
+  resize(width?: number, height?: number, fps = this.profile.maxFps) {
     const track = this.track
-    const scale = track && width && height ? Math.max(1, Math.max(width, height) / SCREEN_LONG_EDGE) : 1
-    const target = track ? Math.min(this.maxFps, fps) : undefined
+    const scale = track && width && height ? Math.max(1, Math.max(width, height) / this.profile.longEdge) : 1
+    const target = track ? Math.min(this.profile.maxFps, fps) : undefined
     if ((this.scale === scale && this.targetFps === target) || !this.sender.getParameters || !this.sender.setParameters) return
     this.targetFps = target
     this.scale = scale
@@ -119,7 +125,7 @@ export class LiveScreenSender {
       if (scale !== 1 || encoding.scaleResolutionDownBy !== undefined) encoding.scaleResolutionDownBy = scale
       if (target !== undefined) {
         if (!this.fpsControlled) this.originalFps = encoding.maxFramerate
-        encoding.maxFramerate = Math.min(target, this.originalFps ?? MAX_SCREEN_FPS)
+        encoding.maxFramerate = Math.min(target, this.originalFps ?? this.profile.maxFps)
       } else if (this.fpsControlled) {
         // The same transceiver may be reused for a camera.
         if (this.originalFps === undefined) delete encoding.maxFramerate
@@ -145,6 +151,7 @@ export class LiveScreenSender {
       if (this.track !== track || track.readyState === 'ended') return
       const settings = track.getSettings?.()
       const stats: Record<string, number> = {}
+      let sentFrame = false
       if (this.targetFps !== undefined) stats.targetFps = this.targetFps
       const limit = this.sender.getParameters?.().encodings[0]?.maxFramerate
       if (limit !== undefined && Number.isFinite(limit)) stats.limitFps = limit
@@ -164,15 +171,21 @@ export class LiveScreenSender {
           stats.encodedHeight = stat.frameHeight
         }
         if (Number.isFinite(stat.framesPerSecond)) stats.encodedFps = stat.framesPerSecond
-        if (Number.isFinite(stat.framesSent)) stats.framesSent = stat.framesSent
+        if (Number.isSafeInteger(stat.framesSent) && stat.framesSent >= 0) {
+          if (!this.series || this.series.ssrc !== stat.ssrc) this.series = { id: ++nextVideoSeries, ssrc: stat.ssrc }
+          stats.senderSequence = this.series.id
+          stats.framesSent = stat.framesSent
+        }
         if (stat.qualityLimitationReason) {
           stats.cpuLimited = Number(stat.qualityLimitationReason === 'cpu')
           stats.bandwidthLimited = Number(stat.qualityLimitationReason === 'bandwidth')
         }
         const prev = this.measured
         const { ssrc, timestamp: time, bytesSent: bytes, framesEncoded: encoded, totalEncodeTime: encodeSeconds } = stat
-        this.measured = { ssrc, time, bytes, encoded, encodeSeconds }
+        this.measured = { ssrc, time, bytes, encoded, encodeSeconds, sent: stat.framesSent }
         if (prev && prev.ssrc === ssrc && time > prev.time && bytes >= prev.bytes) {
+          // A sender can outlive the previous source. Its cumulative counter alone is not evidence.
+          if (stat.framesSent > prev.sent) sentFrame = true
           stats.kbps = Math.round(8 * (bytes - prev.bytes) / (time - prev.time))
           if (encoded > prev.encoded && encodeSeconds >= prev.encodeSeconds) {
             stats.encodeMs = Math.round(10000 * (encodeSeconds - prev.encodeSeconds) / (encoded - prev.encoded)) / 10
@@ -180,6 +193,7 @@ export class LiveScreenSender {
         }
       })
       if (Object.keys(stats).length) await window.workbench.liveVoiceMedia({ type: 'rtc-video-stats', callId, stats })
+      return sentFrame && this.track === track
     } catch {
       // Stats are optional during renegotiation.
     } finally { this.sampling = false }

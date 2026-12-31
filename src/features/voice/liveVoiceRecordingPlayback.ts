@@ -493,7 +493,6 @@ export async function hydrateCallRecordingSpanPeaks(
   if (initial?.peaksPromise) return initial.peaksPromise
 
   const AudioCtx = window.AudioContext
-    ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
   if (!AudioCtx || typeof AudioCtx.prototype?.decodeAudioData !== 'function') {
     return
   }

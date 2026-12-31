@@ -7,7 +7,15 @@ import { readVoiceDelegatedTurnMetadata } from '@shared/contracts/voiceRouting'
 import type { ResponsesWebSocketSample } from '@shared/providers/messageMetadata'
 import { isDeepStrictEqual } from 'node:util'
 import type { HarnessExternalContext, HarnessModelRequest, HarnessSteeringInput } from '@hongbaoshu/harness-core'
-import { isResponsesBufferingFrame, isResponsesRemoteExecutionFrame, type OpenAIResponsesInputItem, type OpenAIResponsesRequestBody, type OpenAIResponsesStreamEvent } from './types'
+import {
+  isResponsesBufferingFrame,
+  isResponsesRemoteExecutionFrame,
+  type OpenAIResponsesInputItem,
+  type OpenAIResponsesReasoningEffort,
+  type OpenAIResponsesRequestBody,
+  type OpenAIResponsesStreamEvent,
+} from './types'
+import { isModernOpenAIGptModel } from './model-policy'
 import { resolveOpenAIResponsesEndpoint } from './request'
 import { appendResponsesInputText, responsesOutputAsInput, type ResponsesUserInputPart } from './input-history'
 import { markResponsesLocalControlEvent } from './local-control-event'
@@ -26,10 +34,15 @@ interface StreamOptions {
   readonly onWebSocketSubmission?: (submitted: boolean) => void
   readonly onTransportProgress?: ProviderTransportProgress
   readonly onWebSocketSample?: (sample: ResponsesWebSocketSample, previousResponseId?: string) => void
+  readonly allowEffortConfigUpdate?: boolean
   readonly hostOwnsReconnect?: boolean
   readonly getClientMetadata?: () => Readonly<Record<string, string>> | undefined
   readonly onMetadataEvent?: (event: Readonly<Record<string, unknown>>) => void
   readonly normalizeProviderEvent?: (event: Record<string, unknown>) => Record<string, unknown>
+}
+
+export type OpenAIResponsesPrewarmRequest = Omit<OpenAIResponsesRequestBody, 'input' | 'stream' | 'background'> & {
+  readonly input?: readonly OpenAIResponsesInputItem[] | undefined
 }
 
 export interface ResponsesWebSocketTransportOptions {
@@ -56,6 +69,16 @@ export type ConnectResponsesSocket = (
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+/** Diagnostics do not affect generation or invalidate a connection-local prefix. */
+function stripComparisonResponseId(requestConfig: Record<string, unknown>): void {
+  const promptCache = record(requestConfig.prompt_cache_options)
+  if (promptCache?.comparison_response_id) {
+    const { comparison_response_id: _comparison, ...cache } = promptCache
+    if (Object.keys(cache).length) requestConfig.prompt_cache_options = cache
+    else delete requestConfig.prompt_cache_options
+  }
 }
 
 function connectionError(message: string): Error {
@@ -154,10 +177,79 @@ function delegatedVoice(entry: HarnessSteeringInput): boolean {
 }
 
 function sameInput(a: unknown, b: unknown): boolean {
+  if (a === b) return true
   // The request builder can add type:message and output status fields on replay.
   const left = record(a), right = record(b)
   if (left?.role === 'user' && right?.role === 'user') return isDeepStrictEqual(left.content, right.content)
   return isDeepStrictEqual(a, b)
+}
+
+function isToolCallOutputItem(item: unknown): boolean {
+  const type = record(item)?.type
+  return type === 'function_call_output' || type === 'custom_tool_call_output'
+}
+
+function readRequestTargetEffort(
+  full: readonly unknown[],
+  requestConfig: Record<string, unknown>,
+): string | undefined {
+  for (let index = full.length - 1; index >= 0; index -= 1) {
+    const item = record(full[index])
+    if (item?.type !== 'configuration_update') continue
+    const effort = record(item.reasoning)?.effort
+    if (typeof effort === 'string' && effort) return effort
+  }
+  const effort = record(requestConfig.reasoning)?.effort
+  return typeof effort === 'string' && effort ? effort : undefined
+}
+
+function canBridgeReasoningEffortWithConfigUpdate(
+  previousConfig: Record<string, unknown>,
+  nextConfig: Record<string, unknown>,
+): { baselineEffort: string; targetEffort: string } | undefined {
+  const model = typeof nextConfig.model === 'string' ? nextConfig.model : ''
+  if (!model || !isModernOpenAIGptModel(model) || /(?:^|-)pro(?:-|$)/iu.test(model)) return undefined
+  const prevReasoning = record(previousConfig.reasoning)
+  const nextReasoning = record(nextConfig.reasoning)
+  if (
+    !prevReasoning || !nextReasoning
+    || typeof prevReasoning.effort !== 'string' || !prevReasoning.effort
+    || typeof nextReasoning.effort !== 'string' || !nextReasoning.effort
+    || prevReasoning.effort === nextReasoning.effort
+  ) {
+    return undefined
+  }
+  const normalizedNextConfig = {
+    ...nextConfig,
+    reasoning: { ...nextReasoning, effort: prevReasoning.effort },
+  }
+  if (!isDeepStrictEqual(previousConfig, normalizedNextConfig)) return undefined
+  return { baselineEffort: prevReasoning.effort, targetEffort: nextReasoning.effort }
+}
+
+function parseResponsesEngineTiming(event: Record<string, unknown>): {
+  responseId: string
+  timing: NonNullable<ProviderReceiveTiming['engine']>
+} | undefined {
+  const responseId = typeof event.response_id === 'string' && event.response_id ? event.response_id : undefined
+  if (!responseId) return undefined
+  const out: NonNullable<ProviderReceiveTiming['engine']> = {}
+  const path = record(event.critical_path)
+  if (path?.scope === 'response' && path.num_engine_calls === 1
+    && typeof path.engine_iapi_total_ms === 'number' && Number.isFinite(path.engine_iapi_total_ms)
+    && typeof path.sampling_and_stream_total_ms === 'number' && Number.isFinite(path.sampling_and_stream_total_ms)
+    && path.sampling_and_stream_total_ms >= 0 && path.sampling_and_stream_total_ms <= path.engine_iapi_total_ms) {
+    out.engineTtftMs = Math.round(path.engine_iapi_total_ms - path.sampling_and_stream_total_ms)
+    out.engineGenerationMs = Math.round(path.sampling_and_stream_total_ms)
+  }
+  const preVisible = record(event.pre_visible_inference)
+  if (preVisible?.version === 1) {
+    const ttft = preVisible.engine_service_ttft_ms
+    const sampling = preVisible.engine_service_sampling_ms
+    if (typeof ttft === 'number' && Number.isFinite(ttft) && ttft >= 0) out.engineServiceTtftMs = Math.round(ttft)
+    if (typeof sampling === 'number' && Number.isFinite(sampling) && sampling >= 0) out.engineServiceSamplingMs = Math.round(sampling)
+  }
+  return Object.keys(out).length ? { responseId, timing: out } : undefined
 }
 
 interface ContextPlacement {
@@ -183,6 +275,8 @@ function locatePrefixContext(
 class ResponsesWebSocketSession {
   private readonly socket: ReturnType<ConnectResponsesSocket>
   private readonly opened: Promise<void>
+  private socketOpenMs?: number
+  private sampled = false
   private rejectOpening!: (error: Error) => void
   private readonly queue: Record<string, unknown>[] = []
   private wake: (() => void) | undefined
@@ -207,6 +301,15 @@ class ResponsesWebSocketSession {
   private terminal = false
   private boundaryVoiceModel?: string
   private metadataObserver: ((event: Readonly<Record<string, unknown>>) => void) | undefined
+  private activeTiming: ProviderReceiveTiming | undefined
+  private activeResponseId: string | undefined
+  private pendingEngineTiming: { responseId: string; timing: NonNullable<ProviderReceiveTiming['engine']> } | undefined
+  private prewarming: Promise<void> | undefined
+  private warmupClaimed = false
+  private prewarmedEmptyPrefix = false
+  private prewarmedPrefixInput: readonly OpenAIResponsesInputItem[] = []
+  private wireBaselineEffort: string | undefined
+  private wireActiveEffort: string | undefined
 
   constructor(
     url: string,
@@ -220,8 +323,10 @@ class ResponsesWebSocketSession {
     this.opened = new Promise<void>((resolve, reject) => { opened = resolve; failed = reject })
     this.rejectOpening = failed
     void this.opened.catch(() => {})
+    const opening = performance.now()
     this.socket = connect(url, headers, {
       opened: headers => {
+        this.socketOpenMs = Math.round(performance.now() - opening)
         if (headers) initialObserver?.({ type: 'response.metadata', headers })
         opened()
       },
@@ -248,6 +353,19 @@ class ResponsesWebSocketSession {
         this.queue.push({ type: 'safety_buffering' }); this.wake?.()
         return
       }
+      if (event.type === 'responsesapi.websocket_timing') {
+        const parsed = parseResponsesEngineTiming(event)
+        if (parsed && this.activeTiming) {
+          if (this.activeResponseId) {
+            if (parsed.responseId === this.activeResponseId) {
+              this.activeTiming.engine = { ...this.activeTiming.engine, ...parsed.timing }
+            }
+          } else {
+            this.pendingEngineTiming = parsed
+          }
+        }
+        return
+      }
       // Unrecognized traffic is not model output, but after submission it
       // prevents a later close from proving the create was never processed.
       this.receivedFrame = true
@@ -259,8 +377,14 @@ class ResponsesWebSocketSession {
     }
   }
 
+  private takePendingEngineTiming(responseId: string): NonNullable<ProviderReceiveTiming['engine']> | undefined {
+    const pending = this.pendingEngineTiming
+    this.pendingEngineTiming = undefined
+    return pending?.responseId === responseId ? pending.timing : undefined
+  }
+
   private fail(error: Error): void { this.failure ??= error; this.wake?.() }
-  get active(): boolean { return this.sampling }
+  get active(): boolean { return this.sampling || Boolean(this.prewarming) }
   get failedOrClosed(): boolean { return Boolean(this.failure) || this.socket.readyState === 2 || this.socket.readyState === 3 }
   get hasPendingTurnState(): boolean {
     return this.automaticContinuation
@@ -292,15 +416,21 @@ class ResponsesWebSocketSession {
     return this.queue.shift()!
   }
 
-  private send(value: unknown): string {
+  private send(value: unknown, timing?: ProviderReceiveTiming['connection']): string {
     if (this.failure) throw this.failure
     if (this.socket.readyState !== 1) {
       const error = connectionError('Responses WebSocket is not open.')
       this.fail(error)
       throw error
     }
+    const started = timing ? performance.now() : 0
     const frame = JSON.stringify(value)
+    const encoded = timing ? performance.now() : 0
     this.socket.send(frame)
+    if (timing) {
+      timing.serializeMs = Math.round(encoded - started)
+      timing.socketSendMs = Math.round(performance.now() - encoded)
+    }
     return frame
   }
 
@@ -318,8 +448,120 @@ class ResponsesWebSocketSession {
     return history.filter(item => !omitted.has(item))
   }
 
+  /** Codex-style generate:false KV-cache prewarm with atomic claim against real stream() starts. */
+  prewarm(
+    request: OpenAIResponsesPrewarmRequest,
+    signal?: AbortSignal,
+    options?: Readonly<{ normalizeProviderEvent?: StreamOptions['normalizeProviderEvent'] }>,
+  ): Promise<void> {
+    if (this.sampling || this.sampled || this.warmupClaimed || this.currentId || this.failedOrClosed
+      || this.prewarming || signal?.aborted) {
+      return this.prewarming ?? Promise.resolve()
+    }
+    const {
+      input: rawPrewarmInput,
+      previous_response_id: _previousResponseId,
+      ...requestConfig
+    } = request as Record<string, unknown>
+    const prewarmInput: readonly OpenAIResponsesInputItem[] = Array.isArray(rawPrewarmInput)
+      ? [...(rawPrewarmInput as readonly OpenAIResponsesInputItem[])]
+      : []
+    stripComparisonResponseId(requestConfig)
+    let run!: Promise<void>
+    run = (async () => {
+      const abortController = new AbortController()
+      const onAbort = () => { abortController.abort(); this.wake?.() }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      let sentPrewarm = false
+      try {
+        await new Promise<void>((resolve, reject) => {
+          if (abortController.signal.aborted) { reject(new DOMException('Responses prewarm cancelled.', 'AbortError')); return }
+          const onOpenAbort = () => reject(new DOMException('Responses prewarm cancelled.', 'AbortError'))
+          abortController.signal.addEventListener('abort', onOpenAbort, { once: true })
+          this.opened.then(
+            () => { abortController.signal.removeEventListener('abort', onOpenAbort); resolve() },
+            error => { abortController.signal.removeEventListener('abort', onOpenAbort); reject(error) },
+          )
+        })
+        // Atomic claim: if a real stream() claimed this socket while opening, skip prewarm.
+        if (this.warmupClaimed || this.sampling || this.sampled || this.currentId
+          || this.failedOrClosed || abortController.signal.aborted) return
+        this.receivedFrame = this.queue.length > 0
+        sentPrewarm = true
+        this.send({
+          ...requestConfig,
+          type: 'response.create',
+          generate: false,
+          previous_response_id: null,
+          input: prewarmInput,
+        })
+        while (true) {
+          const received = await this.next(abortController.signal)
+          const event = options?.normalizeProviderEvent?.(received) ?? received
+          if (event.type === 'response.completed') {
+            const response = record(event.response)
+            const id = typeof response?.id === 'string' && response.id.trim() ? response.id : undefined
+            if (id && response?.status === 'completed') {
+              this.currentId = id
+              this.requestConfig = requestConfig
+              this.prefix = []
+              this.context = []
+              this.prewarmedPrefixInput = prewarmInput
+              this.prewarmedEmptyPrefix = true
+              this.wireBaselineEffort = undefined
+              const prewarmEffort = record(requestConfig.reasoning)?.effort
+              this.wireActiveEffort = typeof prewarmEffort === 'string' && prewarmEffort ? prewarmEffort : undefined
+              this.terminal = true
+              const compression = record(response.image)?.context_compression
+              this.effectiveCompression = compression === 'enabled' || compression === 'disabled' ? compression : undefined
+            }
+            return
+          }
+          if (event.type === 'response.failed' || event.type === 'response.incomplete' || event.type === 'error') {
+            // Best-effort prewarm: never poison the socket for real sampling if generate:false is rejected.
+            this.currentId = undefined
+            this.requestConfig = undefined
+            this.prefix = []
+            this.context = []
+            this.prewarmedPrefixInput = []
+            this.prewarmedEmptyPrefix = false
+            this.wireBaselineEffort = undefined
+            this.wireActiveEffort = undefined
+            this.terminal = true
+            return
+          }
+        }
+      } catch {
+        // If aborted/failed after putting generate:false on the wire, close so orphaned frames never desync stream().
+        if (sentPrewarm) this.close()
+      } finally {
+        signal?.removeEventListener('abort', onAbort)
+        if (this.prewarming === run) this.prewarming = undefined
+      }
+    })()
+    this.prewarming = run
+    return run
+  }
+
+  async claimWarmup(signal: AbortSignal): Promise<void> {
+    this.warmupClaimed = true
+    if (!this.prewarming) return
+    const waitPrewarm = this.prewarming
+    if (signal.aborted) throw new DOMException('Responses request cancelled.', 'AbortError')
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => reject(new DOMException('Responses request cancelled.', 'AbortError'))
+      signal.addEventListener('abort', onAbort, { once: true })
+      void waitPrewarm.finally(() => {
+        signal.removeEventListener('abort', onAbort)
+        resolve()
+      })
+    })
+  }
+
   async *stream(request: OpenAIResponsesRequestBody, options: StreamOptions,
-    recoveringVoice?: readonly string[]): AsyncGenerator<OpenAIResponsesStreamEvent> {
+    recoveringVoice?: readonly string[], prepared = false, waitStartedAt?: number): AsyncGenerator<OpenAIResponsesStreamEvent> {
+    const waiting = waitStartedAt ?? performance.now()
+    await this.claimWarmup(options.signal)
     if (this.sampling) throw new Error('Responses WebSocket already has an active sample.')
     this.sampling = true
     this.terminal = false
@@ -336,6 +578,9 @@ class ResponsesWebSocketSession {
     let sentAt: number | undefined
     let sample: ResponsesWebSocketSample | undefined
     const timing = options.onTransportProgress && new ProviderReceiveTiming('websocket')
+    this.activeTiming = timing
+    this.activeResponseId = undefined
+    this.pendingEngineTiming = undefined
     let created = false
     let attemptResponseId: string | undefined
     let responseObserved = false
@@ -385,6 +630,12 @@ class ResponsesWebSocketSession {
     try {
       if (options.signal.aborted) throw new DOMException('Responses request cancelled.', 'AbortError')
       await this.opened
+      if (timing) timing.connection = {
+        socketMode: this.sampled ? 'reused' : prepared ? 'prepared' : 'new',
+        socketWaitMs: Math.round(performance.now() - waiting),
+        ...(!this.sampled && { socketOpenMs: this.socketOpenMs }),
+      }
+      this.sampled = true
       const full = Array.isArray(request.input) ? request.input : []
       let history = options.historyInput
       // Actual projection uses references from this final input. This distinguishes
@@ -402,11 +653,17 @@ class ResponsesWebSocketSession {
         prefix: this.prefix,
         context: this.context,
         requestConfig: this.requestConfig,
+        prewarmedEmptyPrefix: this.prewarmedEmptyPrefix,
+        prewarmedPrefixInput: this.prewarmedPrefixInput,
+        wireBaselineEffort: this.wireBaselineEffort,
+        wireActiveEffort: this.wireActiveEffort,
         acknowledgedUsers: [...this.acknowledgedUsers],
         steeredInputIds: new Set(this.steeredInputIds),
       }
       let nextContext = this.context
       let nextRequestConfig = this.requestConfig
+      let nextWireBaselineEffort = this.wireBaselineEffort
+      let nextWireActiveEffort = this.wireActiveEffort
       const pendingSteerIds = new Set<string>()
       let steerContinuationPending = false
       const allAcceptedSteersPending = () => (
@@ -425,25 +682,48 @@ class ResponsesWebSocketSession {
           previous_response_id: _previousResponseId,
           ...requestConfig
         } = parameters
-        // Diagnostics do not affect generation or invalidate a connection-local prefix.
-        if (requestConfig.prompt_cache_options?.comparison_response_id) {
-          const { comparison_response_id: _comparison, ...cache } = requestConfig.prompt_cache_options
-          if (Object.keys(cache).length) requestConfig.prompt_cache_options = cache
-          else delete requestConfig.prompt_cache_options
-        }
+        stripComparisonResponseId(requestConfig)
         const comparable = this.continuationHistory(history, options.turnContext)
         const previousConfig = this.requestConfig && !this.requestConfig.image && this.effectiveCompression && requestConfig.image
           ? { ...this.requestConfig, image: { context_compression: this.effectiveCompression } } : this.requestConfig
+        const prewarmPrefix = this.prewarmedEmptyPrefix && this.prefix.length === 0 && this.context.length === 0
+          ? this.prewarmedPrefixInput
+          : undefined
+        const requestTargetEffort = readRequestTargetEffort(full, requestConfig)
+        const candidateDelta = prewarmPrefix !== undefined
+          ? full.slice(prewarmPrefix.length)
+          : comparable.slice(this.prefix.length)
+        const atTurnBoundary = prewarmPrefix !== undefined
+          || (candidateDelta.length > 0 && !isToolCallOutputItem(candidateDelta[0]))
+        const allowEffortBridge = options.allowEffortConfigUpdate !== false
+        let wireReasoning: Record<string, unknown> | undefined
+        let effectiveRequestConfig: Record<string, unknown> = requestConfig
+        const currentReasoning = record(requestConfig.reasoning)
+        if (allowEffortBridge && this.wireBaselineEffort !== undefined && typeof currentReasoning?.effort === 'string') {
+          wireReasoning = { ...currentReasoning, effort: this.wireBaselineEffort }
+          effectiveRequestConfig = { ...requestConfig, reasoning: wireReasoning }
+        } else if (allowEffortBridge && previousConfig !== undefined && atTurnBoundary) {
+          const bridged = canBridgeReasoningEffortWithConfigUpdate(previousConfig, requestConfig)
+          if (bridged && currentReasoning) {
+            wireReasoning = { ...currentReasoning, effort: bridged.baselineEffort }
+            effectiveRequestConfig = { ...requestConfig, reasoning: wireReasoning }
+          }
+        }
         const reason = !this.currentId ? 'no_previous_response'
-          : previousConfig === undefined || !isDeepStrictEqual(previousConfig, requestConfig) ? 'options_changed'
-          : comparable.length < this.prefix.length || !this.prefix.every((item, index) => sameInput(item, comparable[index])) ? 'history_changed'
-          : !isDeepStrictEqual(this.context, context) ? 'context_changed' : 'matched'
+          : previousConfig === undefined || (previousConfig !== effectiveRequestConfig && !isDeepStrictEqual(previousConfig, effectiveRequestConfig)) ? 'options_changed'
+          : prewarmPrefix !== undefined
+            ? (full.length < prewarmPrefix.length || !prewarmPrefix.every((item, index) => sameInput(item, full[index])) ? 'history_changed' : 'matched')
+            : (comparable.length < this.prefix.length || !this.prefix.every((item, index) => sameInput(item, comparable[index]))) ? 'history_changed'
+            : (this.context !== context && !isDeepStrictEqual(this.context, context)) ? 'context_changed' : 'matched'
         const matches = reason === 'matched'
         if (this.currentId && !matches && (this.accepted.size || this.sent)) throw new Error('Responses history changed while steering is pending; delivery must be reconciled before continuing.')
         const continuation = Boolean(this.currentId && matches)
         if (!continuation) this.steeredInputIds.clear()
         // The server already owns unchanged context; resend only new history.
-        let delta = continuation ? comparable.slice(this.prefix.length) : full
+        // After a generate:false prewarm, send only Turn 1 items beyond the warmed static prefix.
+        let delta = continuation
+          ? (prewarmPrefix !== undefined ? full.slice(prewarmPrefix.length) : comparable.slice(this.prefix.length))
+          : full
         if (continuation) {
           const users = [...this.acknowledgedUsers]
           delta = delta.filter(item => {
@@ -451,14 +731,51 @@ class ResponsesWebSocketSession {
             if (index < 0) return true
             users.splice(index, 1); return false
           })
+          const bridgedBaseline = this.wireBaselineEffort
+            ?? (typeof wireReasoning?.effort === 'string' ? wireReasoning.effort : undefined)
+          if (bridgedBaseline !== undefined) {
+            const prevEffortRaw = record(previousConfig?.reasoning)?.effort
+            const activeBefore = this.wireActiveEffort
+              ?? (typeof prevEffortRaw === 'string' && prevEffortRaw ? prevEffortRaw : undefined)
+            const deltaHasEffortUpdate = delta.some(item => {
+              const entry = record(item)
+              return entry?.type === 'configuration_update' && typeof record(entry.reasoning)?.effort === 'string'
+            })
+            const emittedEffortUpdate = !deltaHasEffortUpdate
+              && Boolean(requestTargetEffort)
+              && Boolean(activeBefore)
+              && requestTargetEffort !== activeBefore
+              && !isToolCallOutputItem(delta[0])
+            if (emittedEffortUpdate && requestTargetEffort) {
+              delta = [
+                { type: 'configuration_update', reasoning: { effort: requestTargetEffort as OpenAIResponsesReasoningEffort } },
+                ...delta,
+              ]
+            }
+            nextWireBaselineEffort = bridgedBaseline
+            nextWireActiveEffort = emittedEffortUpdate || deltaHasEffortUpdate
+              ? (requestTargetEffort ?? activeBefore)
+              : (activeBefore ?? requestTargetEffort)
+          } else {
+            nextWireBaselineEffort = undefined
+            nextWireActiveEffort = requestTargetEffort
+          }
+        } else {
+          nextWireBaselineEffort = undefined
+          nextWireActiveEffort = requestTargetEffort
         }
         this.acknowledgedUsers.length = 0
         this.receivedFrame = this.queue.length > 0
         sentAt = performance.now()
         const clientMetadata = options.getClientMetadata?.()
-        this.send({ ...parameters, type: 'response.create', previous_response_id: continuation ? this.currentId : null, input: delta,
+        this.send({
+          ...parameters,
+          ...(continuation && wireReasoning ? { reasoning: wireReasoning } : {}),
+          type: 'response.create',
+          previous_response_id: continuation ? this.currentId : null,
+          input: delta,
           ...(clientMetadata ? { client_metadata: { ...record(record(parameters)?.client_metadata), ...clientMetadata } } : {}),
-        })
+        }, timing?.connection)
         sample = { connectionId: this.connectionId, mode: continuation ? 'delta' : 'full', reason, fullInputItems: full.length, sentInputItems: delta.length }
         createSent = true
         options.onTransportProgress?.('sent')
@@ -466,7 +783,7 @@ class ResponsesWebSocketSession {
         submitted = true
         options.onWebSocketSubmission?.(true)
         nextContext = context
-        nextRequestConfig = requestConfig
+        nextRequestConfig = continuation ? effectiveRequestConfig : requestConfig
       }
       this.automaticContinuation = false
       while (true) {
@@ -482,6 +799,20 @@ class ResponsesWebSocketSession {
         remoteExecution ||= isResponsesRemoteExecutionFrame(event)
         if (typeof event.type === 'string' && event.type.startsWith('response.') && !event.type.startsWith('response.steer')) {
           timing?.receive()
+          if (timing) {
+            const itemType = event.type === 'response.output_item.added' || event.type === 'response.output_item.done'
+              ? record(event.item)?.type : undefined
+            if (event.type === 'response.output_item.added' && itemType === 'reasoning') timing.noteReasoning('start')
+            else if (event.type === 'response.reasoning_summary_text.delta'
+              || event.type === 'response.reasoning_text.delta'
+              || event.type === 'response.reasoning_summary.delta') timing.noteReasoning('delta')
+            else if (event.type === 'response.output_item.done' && itemType === 'reasoning') timing.noteReasoning('done')
+            else if ((event.type === 'response.output_item.added'
+              && (itemType === 'function_call' || itemType === 'custom_tool_call' || itemType === 'message'))
+              || event.type === 'response.output_text.delta'
+              || event.type === 'response.function_call_arguments.delta'
+              || event.type === 'response.custom_tool_call_input.delta') timing.noteActionable()
+          }
           if (sample) {
             // Capture the parent before response.created replaces currentId. Keep it out of the public sample.
             options.onWebSocketSample?.(
@@ -565,7 +896,12 @@ class ResponsesWebSocketSession {
           const response = record(event.response)
           if (typeof response?.id !== 'string' || !response.id.trim()) throw new Error('Responses created event is missing its response ID.')
           attemptResponseId = response.id
+          this.activeResponseId = response.id
           this.currentId = response.id
+          const pendingTiming = this.takePendingEngineTiming(response.id)
+          if (pendingTiming && timing) {
+            timing.engine = { ...timing.engine, ...pendingTiming }
+          }
           completedOutput.clear()
           created = true
           if (createSent) options.onTransportProgress?.('connected', timing)
@@ -630,6 +966,10 @@ class ResponsesWebSocketSession {
             this.currentId = terminalResponseId
             this.context = nextContext
             this.requestConfig = nextRequestConfig
+            this.prewarmedEmptyPrefix = false
+            this.prewarmedPrefixInput = []
+            this.wireBaselineEffort = nextWireBaselineEffort
+            this.wireActiveEffort = nextWireActiveEffort
             const compression = record(response?.image)?.context_compression
             this.effectiveCompression = compression === 'enabled' || compression === 'disabled' ? compression : undefined
             this.prefix = [...history, ...output.flatMap(item => record(item) ? responsesOutputAsInput(item as OpenAIResponsesInputItem) ?? [] : [])]
@@ -638,12 +978,20 @@ class ResponsesWebSocketSession {
             this.prefix = []
             this.context = []
             this.requestConfig = undefined
+            this.prewarmedEmptyPrefix = false
+            this.prewarmedPrefixInput = []
+            this.wireBaselineEffort = undefined
+            this.wireActiveEffort = undefined
             this.steeredInputIds.clear()
           } else {
             this.currentId = priorState.currentId
             this.prefix = priorState.prefix
             this.context = priorState.context
             this.requestConfig = priorState.requestConfig
+            this.prewarmedEmptyPrefix = priorState.prewarmedEmptyPrefix
+            this.prewarmedPrefixInput = priorState.prewarmedPrefixInput
+            this.wireBaselineEffort = priorState.wireBaselineEffort
+            this.wireActiveEffort = priorState.wireActiveEffort
             this.acknowledgedUsers.splice(0, this.acknowledgedUsers.length, ...priorState.acknowledgedUsers)
             this.steeredInputIds.clear()
             for (const id of priorState.steeredInputIds) this.steeredInputIds.add(id)
@@ -693,6 +1041,9 @@ class ResponsesWebSocketSession {
       unsubscribe?.()
       options.signal.removeEventListener('abort', abort)
       this.sampling = false
+      this.activeTiming = undefined
+      this.activeResponseId = undefined
+      this.pendingEngineTiming = undefined
       if (!finished) this.close()
     }
   }
@@ -703,6 +1054,8 @@ interface ResponsesWebSocketSessionEntry {
   readonly authorization: string | undefined
   readonly createdAt: number
   ownerTurnId?: string
+  preparedModel?: string
+  detachPreparation?: () => void
   idleTimer?: ReturnType<typeof setTimeout>
 }
 
@@ -739,6 +1092,7 @@ export class ResponsesWebSocketTransport {
     const entry = this.sessions.get(key)
     if (!entry) return
     this.clearEntryTimer(entry)
+    entry.detachPreparation?.()
     entry.session.close()
     this.sessions.delete(key)
   }
@@ -762,6 +1116,49 @@ export class ResponsesWebSocketTransport {
     entry.idleTimer = timer
   }
 
+  /** Open only the existing session route. No create, turn claim or history. */
+  prepare(sessionId: string, model: string, signal?: AbortSignal): void {
+    if (signal?.aborted || this.scope !== 'session' || !sessionId || !model) return
+    const key = JSON.stringify([sessionId])
+    if (this.sessions.has(key)) return
+    try {
+      const headers = typeof this.headers === 'function' ? this.headers(sessionId, '') : this.headers
+      const entry = this.openSession(key, headers, headers.Authorization ?? headers.authorization, undefined)
+      entry.preparedModel = model
+      if (signal) {
+        const cancel = () => {
+          if (entry.preparedModel !== undefined && this.sessions.get(key) === entry) this.evictKey(key)
+        }
+        entry.detachPreparation = () => signal.removeEventListener('abort', cancel)
+        signal.addEventListener('abort', cancel, { once: true })
+      }
+      this.scheduleIdleEviction(key, entry)
+    } catch {
+      // A speculative connection has no request to fail. Actual sampling owns all fallback decisions.
+    }
+  }
+
+  /** Open and optionally run a Codex-style generate:false KV-cache prewarm on the session route. */
+  prewarm(
+    sessionId: string,
+    request: OpenAIResponsesPrewarmRequest,
+    signal?: AbortSignal,
+    options?: Readonly<{ normalizeProviderEvent?: StreamOptions['normalizeProviderEvent'] }>,
+  ): Promise<void> {
+    if (signal?.aborted || this.scope !== 'session' || !sessionId || !request.model) {
+      return Promise.resolve()
+    }
+    this.prepare(sessionId, request.model, signal)
+    const key = JSON.stringify([sessionId])
+    const entry = this.sessions.get(key)
+    if (!entry || entry.session.failedOrClosed || entry.ownerTurnId !== undefined) return Promise.resolve()
+    return entry.session.prewarm(request, signal, options).finally(() => {
+      if (this.sessions.get(key) === entry && !entry.session.active) {
+        this.scheduleIdleEviction(key, entry)
+      }
+    })
+  }
+
   async *stream(request: OpenAIResponsesRequestBody, options: StreamOptions): AsyncGenerator<OpenAIResponsesStreamEvent> {
     const turnKey = JSON.stringify([options.sessionId, options.turnId])
     const sessionKey = JSON.stringify([options.sessionId])
@@ -772,7 +1169,7 @@ export class ResponsesWebSocketTransport {
     if (this.scope === 'session') {
       const existing = this.sessions.get(sessionKey)
       const retained = this.sessions.get(turnKey)
-      if (retained || existing?.session.active
+      if (retained || (existing?.session.active && existing.preparedModel === undefined)
         || (existing?.session.hasPendingTurnState && existing.ownerTurnId !== options.turnId)) {
         // An acknowledged steer or queued successor still belongs to the
         // originating turn while Core is between samples (e.g. running a tool).
@@ -787,6 +1184,7 @@ export class ResponsesWebSocketTransport {
             (!sameTurnPending && (
               existing.session.failedOrClosed
               || existing.authorization !== authorization
+              || (existing.preparedModel !== undefined && existing.preparedModel !== request.model)
               || (this.maxAgeMs > 0 && Date.now() - existing.createdAt >= this.maxAgeMs)
               || (existing.ownerTurnId !== undefined && existing.ownerTurnId !== options.turnId && !existing.session.reusableAcrossTurns)
             ))
@@ -800,7 +1198,11 @@ export class ResponsesWebSocketTransport {
     let recovered = false
     try {
       for (;;) {
+        const waitStartedAt = performance.now()
         let entry = this.sessions.get(key)
+        if (entry && entry.preparedModel !== undefined) {
+          await entry.session.claimWarmup(options.signal)
+        }
         if (entry && (
           entry.session.reconnectable
           || (!(entry.ownerTurnId === options.turnId && entry.session.hasPendingTurnState) && entry.session.failedOrClosed)
@@ -809,6 +1211,10 @@ export class ResponsesWebSocketTransport {
           entry = undefined
         }
         entry ??= this.openSession(key, headers, authorization, options.onMetadataEvent)
+        const prepared = entry.preparedModel !== undefined
+        entry.detachPreparation?.()
+        entry.detachPreparation = undefined
+        entry.preparedModel = undefined
         entry.ownerTurnId = options.turnId
         const session = entry.session
         const recovery = this.voiceRecovery
@@ -817,7 +1223,7 @@ export class ResponsesWebSocketTransport {
         if (recovery?.turnKey === turnKey) this.voiceRecovery = undefined
         let observed = false
         try {
-          for await (const event of session.stream(request, options, recoveringVoice)) {
+          for await (const event of session.stream(request, options, recoveringVoice, prepared, waitStartedAt)) {
             observed = true
             if (this.scope === 'session' && !isolatedTurnSocket && options.subscription && request.model
               && event.type === 'hbs.steering' && event.status === 'deferred' && event.inputs.every(delegatedVoice)) {
@@ -915,6 +1321,7 @@ export class ResponsesWebSocketTransport {
     this.voiceRecovery = undefined
     for (const entry of this.sessions.values()) {
       this.clearEntryTimer(entry)
+      entry.detachPreparation?.()
       entry.session.close()
     }
     this.sessions.clear()

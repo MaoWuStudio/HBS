@@ -273,8 +273,11 @@ describe('useSessionTranscriptWindow', () => {
       useWorkbenchStore.setState({ currentSessionId: 'chat', messages: live, messagesBySession: { chat: live }, messageHistoryBySession: { chat: { hasMore: false, loading: false, historyRevision: 1 } } })
       root.render(<StoreHarness />)
     })
-    expect(useWorkbenchStore.getState().messages).toHaveLength(RETAINED_TRANSCRIPT_MESSAGE_COUNT)
-    expect(useWorkbenchStore.getState().messages.at(-1)?.id).toBe('pending')
+    const compactedLive = useWorkbenchStore.getState().messages
+    expect(compactedLive.length).toBeGreaterThanOrEqual(RETAINED_TRANSCRIPT_MESSAGE_COUNT)
+    expect(compactedLive.length).toBeLessThanOrEqual(RETAINED_TRANSCRIPT_MESSAGE_COUNT + 2)
+    expect(compactedLive[0]?.role).toBe('user')
+    expect(compactedLive.at(-1)?.id).toBe('pending')
     expect(useWorkbenchStore.getState().messageHistoryBySession.chat?.hasMore).toBe(true)
   })
 
@@ -326,6 +329,9 @@ describe('useSessionTranscriptWindow', () => {
     pause = false
     const streaming: ChatMessage = { id: 'streaming', role: 'assistant', content: 'chunk-1', timestamp: 2000, isComplete: false }
     await act(async () => root.render(<Harness messages={[...recent, streaming]} />))
+    expect(controller.detached).toBe(true)
+    expect(controller.messages.some(message => message.id === 'm-300')).toBe(true)
+    await act(async () => controller.returnToLatest())
     await act(async () => { expect(await controller.loadEdge('older')).toBe(true) })
     expect(controller.messages.at(-1)).toMatchObject({ id: 'streaming', content: 'chunk-1' })
     const updated: ChatMessage = { ...streaming, content: 'chunk-1 chunk-2' }
@@ -336,6 +342,45 @@ describe('useSessionTranscriptWindow', () => {
     expect(controller.messages.some(message => message.id === 'streaming')).toBe(false)
     await act(async () => { expect(await controller.loadEdge('newer')).toBe(true) })
     expect(controller.messages.at(-1)).toMatchObject({ id: 'streaming', content: 'chunk-1 chunk-2' })
+  })
+
+  it('counts contiguous same-callId live voice turns as one visual unit without premature live-tail compaction', async () => {
+    const normal = Array.from({ length: 100 }, (_, i): ChatMessage => ({
+      id: `n-${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: `Normal ${i}`,
+      timestamp: i + 1,
+      historySequence: i + 1,
+      isComplete: true,
+    }))
+    const voice = Array.from({ length: 132 }, (_, i): ChatMessage => ({
+      id: `v-${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: `Voice ${i}`,
+      timestamp: 200 + i,
+      historySequence: 101 + i,
+      isComplete: true,
+      meta: {
+        hbsLiveVoiceCallTurnV1: {
+          schemaVersion: 1,
+          callId: 'live-call-retention',
+          turnIndex: Math.floor(i / 2),
+          startedAt: 200,
+        },
+      },
+    }))
+    const combined = [...normal, ...voice]
+    useWorkbenchStore.setState({
+      currentSessionId: 'chat',
+      messages: combined,
+      messagesBySession: { chat: combined },
+      messageHistoryBySession: { chat: { hasMore: false, loading: false, historyRevision: 1, oldestMessageId: 'n-0', firstHistorySequence: 1 } },
+    })
+    await act(async () => root.render(<StoreHarness />))
+    // 100 normal + 1 coalesced voice call = 101 visual units (< 192), so all 232 raw rows remain intact.
+    expect(useWorkbenchStore.getState().messages).toHaveLength(232)
+    expect(controller.messages).toHaveLength(232)
+    expect(controller.messages[0]?.id).toBe('n-0')
   })
 })
 

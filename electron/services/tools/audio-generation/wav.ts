@@ -1,5 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
 import { VideoGenerationError } from '../video-generation/video-lifecycle'
+import { decodeLocalMedia } from '../../workspace/media/media-read-source'
+
+/** Decode only the selected audio stream from a host-owned download. No URL or provider path reaches FFmpeg. */
+export async function decodeGeneratedAudio(input: string, output: string, format: string, signal: AbortSignal) {
+  const demuxer = format === 'opus' ? 'ogg' : format === 'm4a' ? 'mov' : format
+  try {
+    await decodeLocalMedia('ffmpeg', ['-xerror', '-f', demuxer, '-i', input, '-map', '0:a:0',
+      '-map_metadata', '-1', '-c:a', 'pcm_s16le', '-f', 'wav', output], signal, true)
+  } catch (error) {
+    signal.throwIfAborted()
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      throw new VideoGenerationError('audio_decoder_unavailable', '需要 FFmpeg 才能解码此音频，请检查安装和 PATH。原任务未重新提交。')
+    }
+    throw new VideoGenerationError('audio_invalid_result', '无法解码生成的音频，请检查工作流输出格式和 FFmpeg。')
+  }
+}
 
 /** Read the actual PCM duration. A model's target or billable length may differ. */
 export function wavInfo(bytes: Buffer) {
@@ -13,7 +29,14 @@ export function wavInfo(bytes: Buffer) {
     i += 8
     if (i + size > bytes.length) throw invalid()
     if (id === 'fmt ') {
-      if (size < 16 || ![1, 3].includes(bytes.readUInt16LE(i))) throw invalid()
+      if (size < 16) throw invalid()
+      let format = bytes.readUInt16LE(i)
+      // FFmpeg emits WAVE_FORMAT_EXTENSIBLE for high sample rates and multichannel PCM.
+      if (format === 0xfffe) {
+        if (size < 40 || bytes.readUInt16LE(i + 16) < 22 || bytes.toString('hex', i + 28, i + 40) !== '00001000800000aa00389b71') throw invalid()
+        format = bytes.readUInt32LE(i + 24)
+      }
+      if (format !== 1 && format !== 3) throw invalid()
       channels = bytes.readUInt16LE(i + 2)
       sampleRate = bytes.readUInt32LE(i + 4)
       frame = bytes.readUInt16LE(i + 12)

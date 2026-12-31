@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use std::collections::HashSet;
 use std::f32::consts::TAU;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
@@ -19,24 +18,23 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV, GWL_EXSTYLE,
-    GetForegroundWindow, GetWindow, GetWindowLongW, HMENU, HTCLIENT, HWND_NOTOPMOST, HWND_TOP,
-    HWND_TOPMOST, IDC_ARROW, IsWindowVisible, IsZoomed, LoadCursorW, MA_NOACTIVATEANDEAT, MSG,
-    PM_REMOVE, PeekMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SetCursor, SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos,
-    ShowWindow, TranslateMessage, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect,
-    WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEACTIVATE,
-    WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_SETCURSOR,
-    WM_XBUTTONDOWN, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindow, GetWindowLongW, HMENU, HTCLIENT, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IDC_ARROW,
+    IsWindowVisible, IsZoomed, LoadCursorW, MA_NOACTIVATEANDEAT, MSG, PM_REMOVE, PeekMessageW,
+    RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetCursor,
+    SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, ShowWindow, TranslateMessage,
+    ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindowIndirect, WDA_EXCLUDEFROMCAPTURE,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEHWHEEL,
+    WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_SETCURSOR, WM_XBUTTONDOWN,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
 use windows::core::PCWSTR;
 
 use crate::protocol::OverlayConfigWire;
 
 use super::{
-    RectPx, discover_owned_popups, get_extended_frame_bounds, get_window_dpi_and_scale,
-    get_window_pid, hwnd_from_isize, hwnd_to_isize, is_window_cloaked, is_window_minimized,
-    window_exists,
+    RectPx, get_extended_frame_bounds, get_window_dpi_and_scale, get_window_pid, hwnd_from_isize,
+    hwnd_to_isize, is_window_cloaked, is_window_minimized, window_exists,
 };
 
 const OVERLAY_CLASS_NAME: &[u16] = &[
@@ -72,6 +70,14 @@ const SHIELD_HINT_DURATION_MS: u64 = 2_400;
 const MAX_TRAIL_LENGTH_PX: f32 = 360.0;
 const CURSOR_PADDING_PX: i32 = 30;
 const CURSOR_ARROW_EXTENT_PX: i32 = 34;
+
+const POINTER_GLIDE_MIN_DIST_PX: f32 = 16.0;
+const POINTER_GLIDE_COMPACT_MS: u64 = 3;
+const POINTER_GLIDE_NORMAL_MS: u64 = 4;
+const POINTER_GLIDE_TRAIL_OPACITY: f32 = 0.45;
+const POINTER_RIPPLE_NORMAL_MS: u64 = 3;
+const POINTER_RIPPLE_PROGRESS: f32 = 0.5;
+const POINTER_RIPPLE_TILT_DEG: f32 = -6.0 + 8.5 * ((POINTER_RIPPLE_PROGRESS - 0.45) / 0.35);
 
 static SHIELD_BORDER_HWND: AtomicIsize = AtomicIsize::new(0);
 static SHIELD_INTERCEPT_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -1163,21 +1169,15 @@ fn rasterize_cursor_premultiplied_bgra(spec: CursorFrameSpec, out_bgra: &mut [u8
     }
 }
 
-/// Anchors `overlay_hwnd` directly above `target_hwnd` (and its owned popups) in Z-order.
+/// Anchors `overlay_hwnd` directly above `target_hwnd` in Z-order.
 fn sync_overlay_z_order(overlay_hwnd: isize, target_hwnd: isize, force_topmost: bool) {
     if overlay_hwnd == 0 || target_hwnd == 0 || !window_exists(target_hwnd) {
         return;
     }
-    let self_pid = std::process::id();
-    let owned_popups: HashSet<isize> = discover_owned_popups(target_hwnd)
-        .into_iter()
-        .map(|p| p.hwnd)
-        .collect();
 
     unsafe {
         let h_overlay = hwnd_from_isize(overlay_hwnd);
         let h_target = hwnd_from_isize(target_hwnd);
-        let fg = hwnd_to_isize(GetForegroundWindow());
         let target_ex = GetWindowLongW(h_target, GWL_EXSTYLE) as u32;
         let target_is_topmost = (target_ex & WS_EX_TOPMOST.0) != 0;
 
@@ -1194,7 +1194,7 @@ fn sync_overlay_z_order(overlay_hwnd: isize, target_hwnd: isize, force_topmost: 
             return;
         }
 
-        let _ = (fg, &owned_popups);
+        let self_pid = std::process::id();
         let mut cursor = h_target;
         let mut nearest_occluder: Option<HWND> = None;
         for _ in 0..256 {
@@ -1256,16 +1256,15 @@ pub enum PointerSpeedTier {
 /// dispatches physical L3 `SendInput` mouse/wheel events or checks `WindowFromPoint` occlusion.
 pub struct ScopedPassThroughGuard {
     border_hwnd: isize,
-    restore_shield: bool,
 }
 
 impl Drop for ScopedPassThroughGuard {
     fn drop(&mut self) {
         let prev = PASSTHROUGH_DEPTH.fetch_sub(1, Ordering::SeqCst);
-        if prev == 1 && self.restore_shield && SHIELD_INTERCEPT_ACTIVE.load(Ordering::Relaxed) {
+        if prev == 1 && SHIELD_INTERCEPT_ACTIVE.load(Ordering::Relaxed) {
             // Brief kernel hit-test drain window so queued async WM_CONTEXTMENU / WM_MOUSEWHEEL
             // messages reach the target HWND before the shield window removes WS_EX_TRANSPARENT.
-            std::thread::sleep(Duration::from_millis(16));
+            std::thread::sleep(Duration::from_millis(8));
             if PASSTHROUGH_DEPTH.load(Ordering::SeqCst) == 0
                 && SHIELD_INTERCEPT_ACTIVE.load(Ordering::Relaxed)
             {
@@ -1436,7 +1435,6 @@ impl OverlayBorder {
         }
         ScopedPassThroughGuard {
             border_hwnd: self.border_hwnd,
-            restore_shield: shield_now,
         }
     }
 
@@ -1447,8 +1445,8 @@ impl OverlayBorder {
         set_window_click_through_style(self.border_hwnd, passthrough);
     }
 
-    fn current_hint_capsule_opacity(&self) -> f32 {
-        if !self.is_shield_active() {
+    fn hint_capsule_opacity(shield_active: bool) -> f32 {
+        if !shield_active {
             return 0.0;
         }
         let hit_ms = LAST_SHIELD_HIT_MS.load(Ordering::Relaxed);
@@ -1466,6 +1464,10 @@ impl OverlayBorder {
         } else {
             1.0
         }
+    }
+
+    fn current_hint_capsule_opacity(&self) -> f32 {
+        Self::hint_capsule_opacity(self.is_shield_active())
     }
 
     fn paint_window_frame(&mut self, root_hwnd: isize, raw_bounds: RectPx, active_l3: bool) {
@@ -1498,25 +1500,7 @@ impl OverlayBorder {
             && !self.user_wait
             && !self.esc_thawed_for_target;
         let warm_veil = self.config.shield_style != "transparent";
-        let hint_opacity = if shield_locked {
-            let hit_ms = LAST_SHIELD_HIT_MS.load(Ordering::Relaxed);
-            if hit_ms == 0 {
-                0.0
-            } else {
-                let age = monotonic_ms().saturating_sub(hit_ms);
-                if age >= SHIELD_HINT_DURATION_MS {
-                    0.0
-                } else if age < 110 {
-                    (age as f32) / 110.0
-                } else if age > SHIELD_HINT_DURATION_MS - 480 {
-                    ((SHIELD_HINT_DURATION_MS - age) as f32) / 480.0
-                } else {
-                    1.0
-                }
-            }
-        } else {
-            0.0
-        };
+        let hint_opacity = Self::hint_capsule_opacity(shield_locked);
 
         let glyph_mask = if hint_opacity > 0.01 {
             Some(cached_shield_hint_glyph_mask())
@@ -1622,11 +1606,10 @@ impl OverlayBorder {
         }
     }
 
-    /// Periodic `~30fps` tick while `is_active()` is true:
-    /// - Immediately releases overlay/shield if target window closed or minimized.
-    /// - Detects physical `Esc` press to unfreeze target window input immediately between tool calls.
-    /// - Advances breathing micro-glow, circulating perimeter shimmer, Z-order, and hint capsule fade.
-    pub fn tick(&mut self) {
+    /// Runs Escape detection, target-window liveness check, and guide expiration
+    /// without synchronously re-rasterizing the full layered border surface.
+    /// Returns `true` when the border remains active and eligible for repainting.
+    pub fn poll_housekeeping(&mut self) -> bool {
         // A double Escape also dismisses passive guides after the input lease has ended.
         if (!self.marks.is_empty() || !self.guides.is_empty()) && crate::win32::raw_input::escape()
         {
@@ -1635,12 +1618,12 @@ impl OverlayBorder {
             self.tick_guides();
         }
         if !self.is_active() {
-            return;
+            return false;
         }
         let hwnd = self.target_hwnd;
         if !window_exists(hwnd) || is_window_minimized(hwnd) {
             self.hide();
-            return;
+            return false;
         }
 
         let esc_down = unsafe { (GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000) != 0 };
@@ -1650,9 +1633,52 @@ impl OverlayBorder {
             self.sync_shield_interception();
         }
         self.was_esc_down = esc_down;
+        true
+    }
 
-        let _ = self.current_hint_capsule_opacity();
+    /// Periodic `~30fps` tick while `is_active()` is true:
+    /// - Immediately releases overlay/shield if target window closed or minimized.
+    /// - Detects physical `Esc` press to unfreeze target window input immediately between tool calls.
+    /// - Advances breathing micro-glow, circulating perimeter shimmer, Z-order, and hint capsule fade.
+    pub fn tick(&mut self) {
+        if !self.poll_housekeeping() {
+            return;
+        }
         self.repaint_current_frame();
+    }
+
+    /// Keeps the passive border & shield bound to `root_hwnd` without blocking an
+    /// active `act` hot path on a full-window layered DIB blit when the border is
+    /// already visible on the same unmoved window; the worker's 30fps idle `tick()`
+    /// paints any active→passive glow transition right after the tool reply is sent.
+    pub fn ensure_passive_for_window(&mut self, root_hwnd: isize) {
+        if !self.should_render_surface() {
+            return;
+        }
+        if let Some(raw_bounds) = get_extended_frame_bounds(root_hwnd) {
+            let (visible_bounds, _, _) = resolve_overlay_surface_geometry(root_hwnd, raw_bounds);
+            let shield_locked = self.hw_available
+                && self.config.lock_input
+                && !self.user_wait
+                && !self.esc_thawed_for_target;
+            if self.border_visible
+                && self.target_hwnd == root_hwnd
+                && self.last_painted_bounds == Some(visible_bounds)
+                && self.last_painted_shield_locked == shield_locked
+                && self.current_hint_capsule_opacity() <= 0.01
+            {
+                if self.active_l3 {
+                    self.active_l3 = false;
+                    sync_overlay_z_order(self.border_hwnd, root_hwnd, false);
+                    if self.cursor_visible {
+                        sync_overlay_z_order(self.cursor_hwnd, root_hwnd, false);
+                    }
+                }
+                self.sync_shield_interception();
+                return;
+            }
+            self.paint_window_frame(root_hwnd, raw_bounds, false);
+        }
     }
 
     /// Breathing border + circulating shimmer for background UIA observation & actions.
@@ -1692,6 +1718,25 @@ impl OverlayBorder {
             return;
         }
         if !self.should_render_surface() {
+            return;
+        }
+        let (visible_bounds, _, _) = resolve_overlay_surface_geometry(root_hwnd, bounds);
+        let shield_locked = self.hw_available
+            && self.config.lock_input
+            && !self.user_wait
+            && !self.esc_thawed_for_target;
+        let recently_painted = self
+            .last_painted_at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(28));
+        if self.border_visible
+            && self.target_hwnd == root_hwnd
+            && self.active_l3
+            && recently_painted
+            && self.last_painted_bounds == Some(visible_bounds)
+            && self.last_painted_shield_locked == shield_locked
+            && self.current_hint_capsule_opacity() <= 0.01
+        {
+            self.sync_shield_interception();
             return;
         }
         self.paint_window_frame(root_hwnd, bounds, true);
@@ -1833,28 +1878,23 @@ impl OverlayBorder {
         });
 
         let dist = ((target_x - start.0) as f32).hypot((target_y - start.1) as f32);
-        let (glide_frames, glide_ms, ripple_frames, ripple_ms): (usize, u64, usize, u64) =
-            match speed_tier {
-                PointerSpeedTier::RapidCombo => (if dist < 16.0 { 0 } else { 1 }, 3, 0, 0),
-                PointerSpeedTier::Compact => (if dist < 16.0 { 0 } else { 1 }, 4, 1, 4),
-                PointerSpeedTier::Normal => (if dist < 16.0 { 0 } else { 2 }, 5, 1, 4),
-            };
+        let (glide_ms, ripple_ms) = match speed_tier {
+            PointerSpeedTier::RapidCombo | PointerSpeedTier::Compact => {
+                (POINTER_GLIDE_COMPACT_MS, None)
+            }
+            PointerSpeedTier::Normal => (POINTER_GLIDE_NORMAL_MS, Some(POINTER_RIPPLE_NORMAL_MS)),
+        };
 
-        for step in 1..=glide_frames {
+        if dist >= POINTER_GLIDE_MIN_DIST_PX {
             if ct.is_cancelled() || crate::win32::raw_input::collision() {
                 return anim_started.elapsed().as_millis() as u64;
             }
-            let t = (step as f32) / (glide_frames as f32);
-            let eased = 1.0 - (1.0 - t).powi(3);
-            let cx = start.0 + (((target_x - start.0) as f32) * eased).round() as i32;
-            let cy = start.1 + (((target_y - start.1) as f32) * eased).round() as i32;
-            let trail_opacity = (1.0 - t * 0.55).clamp(0.15, 1.0);
             self.render_cursor_at(
                 root_hwnd,
-                cx,
-                cy,
+                target_x,
+                target_y,
                 Some(start),
-                trail_opacity,
+                POINTER_GLIDE_TRAIL_OPACITY,
                 None,
                 0.0,
                 force_topmost,
@@ -1863,32 +1903,23 @@ impl OverlayBorder {
             std::thread::sleep(Duration::from_millis(glide_ms));
         }
 
-        if pulse_click && !ct.is_cancelled() {
-            for step in 0..ripple_frames {
-                if ct.is_cancelled() || crate::win32::raw_input::collision() {
-                    break;
-                }
-                let p = (step as f32 + 0.5) / (ripple_frames as f32);
-                let tilt_deg = if p < 0.45 {
-                    -6.0 * (p / 0.45)
-                } else if p < 0.80 {
-                    -6.0 + 8.5 * ((p - 0.45) / 0.35)
-                } else {
-                    2.5 * (1.0 - (p - 0.80) / 0.20)
-                };
-                self.render_cursor_at(
-                    root_hwnd,
-                    target_x,
-                    target_y,
-                    None,
-                    0.0,
-                    Some(p),
-                    tilt_deg.to_radians(),
-                    force_topmost,
-                );
-                pump_thread_messages_briefly();
-                std::thread::sleep(Duration::from_millis(ripple_ms));
-            }
+        if pulse_click
+            && let Some(ripple_ms) = ripple_ms
+            && !ct.is_cancelled()
+            && !crate::win32::raw_input::collision()
+        {
+            self.render_cursor_at(
+                root_hwnd,
+                target_x,
+                target_y,
+                None,
+                0.0,
+                Some(POINTER_RIPPLE_PROGRESS),
+                POINTER_RIPPLE_TILT_DEG.to_radians(),
+                force_topmost,
+            );
+            pump_thread_messages_briefly();
+            std::thread::sleep(Duration::from_millis(ripple_ms));
         }
 
         self.render_cursor_at(

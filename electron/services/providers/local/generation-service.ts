@@ -113,15 +113,24 @@ class GenerationService {
     await this.launching
   }
 
-  async ready(settings: LocalRuntimeSettings, signal: AbortSignal) {
+  async ready(settings: LocalRuntimeSettings, signal: AbortSignal, onStarting?: () => void) {
     signal.throwIfAborted()
+    const previous = this.handle
     if (settings.startup === 'on-demand') await this.start(settings)
     else if (this.launching) await this.launching
     else if (!this.handle) return // Connection-only and manual modes never implicitly launch.
+    // A successful probe on a warm process must not flash a startup indicator.
+    let notified = false
+    const starting = () => {
+      if (!notified && !signal.aborted) onStarting?.()
+      notified = true
+    }
+    if (this.handle && this.handle !== previous) starting()
     while (!this.closed && !this.stopping) {
       signal.throwIfAborted()
       if (await listening(this.endpoint)) return
       if (!this.handle) break
+      starting()
       await sleep(150, undefined, { signal })
     }
     throw new Error('local_generation_start_failed')
@@ -169,10 +178,11 @@ export async function controlGenerationService(provider: string, baseUrl: string
   return snapshot
 }
 
-export async function ensureGenerationService(provider: string, signal: AbortSignal, expectedBaseUrl: unknown) {
+export async function ensureGenerationService(provider: string, signal: AbortSignal, expectedBaseUrl: unknown,
+  onStarting?: () => void) {
   const endpoint = localEndpoint(expectedBaseUrl ?? loadConfig().providers[provider]?.baseUrl)
   const settings = binding(provider, endpoint)
-  await runtime(provider, endpoint).ready(settings, signal)
+  await runtime(provider, endpoint).ready(settings, signal, onStarting)
   signal.throwIfAborted()
   binding(provider, endpoint)
 }

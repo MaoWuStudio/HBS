@@ -84,6 +84,16 @@ function ensureTable(db: Database.Database) {
   initialized.add(db)
 }
 
+function submissionConflict(job: VideoJob): never {
+  throw new VideoGenerationError((job.kind ?? 'video') + '_submission_conflict', '原任务已存在或会话已失效，未重新提交。')
+}
+
+/** Multi-step services may upload references before submitting. Keep the atomic insert as the final fence. */
+export function checkVideoJobNotSubmitted(db: Database.Database, job: VideoJob) {
+  ensureTable(db)
+  if (db.prepare('SELECT 1 FROM generated_video_tasks WHERE id=?').get(job.id)) submissionConflict(job)
+}
+
 export function recordVideoJob(db: Database.Database, job: VideoJob, create = false) {
   ensureTable(db)
   const ownerMessageId = create ? originalVideoMessages(db, job).at(-1) : job.ownerMessageId
@@ -91,7 +101,7 @@ export function recordVideoJob(db: Database.Database, job: VideoJob, create = fa
     ? db.prepare('INSERT OR IGNORE INTO generated_video_tasks (phase,record,id,session_id) VALUES(?,?,?,?)')
     : db.prepare('UPDATE generated_video_tasks SET phase=?, record=? WHERE id=? AND session_id=?')
   if (!changed.run(job.phase, JSON.stringify({ ...job, ownerMessageId }), job.id, job.sessionId).changes) {
-    throw new VideoGenerationError((job.kind ?? 'video') + '_submission_conflict', '原任务已存在或会话已失效，未重新提交。')
+    submissionConflict(job)
   }
   return ownerMessageId
 }

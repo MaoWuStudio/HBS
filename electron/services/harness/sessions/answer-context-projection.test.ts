@@ -48,6 +48,130 @@ function body(message: Pick<HarnessMessage, 'content'>) {
 }
 
 describe('visible desktop observations', () => {
+  it('only shortens repeated click guidance while keeping current pixels, IDs and delivery', () => {
+    const hint = 'Only when the next click is inside this exact observed crop, send the next point relative to the image.'
+    const item = (n: number) => {
+      const m = desktop(n, {}, n)
+      const p = m.content[0]!
+      if (p.type !== 'text') throw new Error()
+      const result = JSON.parse(p.text)
+      Object.assign(result.data, { status: 'ok', completed_steps: 1, total_steps: 1, delivery: 'delivered_unverified',
+        retry: 'unsafe', observation_required: false })
+      Object.assign(result.data.post_visual, { next_click: hint, coordinate_space: 'normalized_1000' })
+      return { ...m, content: [textPart(JSON.stringify(result)), png] }
+    }
+    const a = item(1), b = item(2)
+    const next = view([a, b])[1]!
+    expect(JSON.stringify(next)).not.toContain(hint)
+    expect(JSON.stringify(next)).toContain('next_click')
+    expect(JSON.stringify(next)).toContain('crop_2')
+    expect(JSON.stringify(next)).toContain('delivered_unverified')
+    expect(next.content[1]).toEqual(png)
+    expect(JSON.stringify(view([b])[0])).toContain(hint)
+    expect(JSON.stringify(b)).toContain(hint)
+  })
+
+  it('shortens repeated full-window post_observation next_click hints and drops them on deduplicated screenshots', () => {
+    const hint = 'Only when the next click is inside this exact observed full window, send the next point relative to the image.'
+    const fullAct = (n: number, data = png.source.data) => {
+      const result = {
+        ok: true,
+        capabilityName: 'act',
+        data: {
+          status: 'ok', completed_steps: 1, total_steps: 1, delivery: 'delivered_unverified',
+          retry: 'unsafe', observation_required: false,
+          post_observation: {
+            window_id: 'paint', snapshot_id: 'snap_' + n, coordinate_space: 'normalized_1000',
+            has_image: true, canvas_rect_px: [0, 0, 100, 100], sent_image_size_px: [1, 1],
+            next_click: hint,
+          },
+        },
+      }
+      const image = { ...png, source: { ...png.source, data } }
+      return { role: 'tool' as const, id: 'ft' + n, createdAt: n, content: [textPart(JSON.stringify(result)), image],
+        toolResult: { toolName: 'act', callId: 'fc' + n, status: 'completed' as const, isError: false } }
+    }
+    const otherPng = png.source.data.slice(0, -4) + 'AAAA'
+    const a = fullAct(1), b = fullAct(2, otherPng), dup = fullAct(3, otherPng)
+    const projected = view([a, b, dup])
+    expect(JSON.stringify(projected[0])).toContain(hint)
+    expect(JSON.stringify(projected[1])).not.toContain(hint)
+    expect(body(projected[1]!).next_click).toContain('本画面内继续单击只传 act({"point":[x,y]})')
+    expect(projected[1]!.content[1]).toMatchObject({ type: 'image' })
+    expect(projected[2]!.content).toHaveLength(1)
+    expect(JSON.stringify(projected[2])).not.toContain('next_click')
+    expect(body(projected[2]!).image_reference).toContain('snap_2')
+  })
+
+  it('states identical batch delivery qualifications once and preserves mixed, incomplete and original receipts', () => {
+    const shared = { status: 'ok', delivery: 'delivered_unverified', retry: 'unsafe', channel_used: 'send_input' }
+    const batch = (second: Record<string, string> = {}, completed_steps = 2) => {
+      const steps = [0, 1].map(index => ({ ...shared, index, action: 'click', detail: String(index), ...(index === 1 && second) }))
+      return { ...desktop(1), content: [textPart(JSON.stringify({ ok: true, capabilityName: 'act',
+        data: { ...shared, steps, completed_steps, total_steps: 2, post_observation: { snapshot_id: 'snap_1', elements_text: '' } } }))] }
+    }
+    const original = batch()
+    const receipt = (message: Pick<HarnessMessage, 'content'>) => {
+      const part = message.content[0]
+      if (part?.type !== 'text') throw new Error('Missing receipt')
+      return JSON.parse(part.text).data
+    }
+    const result = receipt(view([original])[0]!)
+    expect(result).toMatchObject({ ...shared, step_fields_from_batch: Object.keys(shared) })
+    expect(result.steps).toEqual([0, 1].map(index => ({ index, action: 'click', detail: String(index) })))
+    expect(receipt(original).steps[1]).toMatchObject(shared)
+    for (const mixed of [batch({ delivery: 'not_delivered' }), batch({ retry: 'safe' }), batch({}, 1)]) {
+      expect(receipt(view([mixed])[0]!)).toEqual(receipt(mixed))
+    }
+  })
+
+  it('uses only an identical visible window description and never replaces current progress or coordinates', () => {
+    const details = { canvas_size_px: [3000, 1800], class_name: 'WindowClass', exe_name: 'editor.exe',
+      window_title: '<untrusted_ui_content>Drawing workspace with a long document name</untrusted_ui_content>' }
+    const originals = [desktop(1, details), desktop(2, { ...details, focused: true, progress: 2 }), desktop(3, details)]
+    const projected = view(originals)
+    expect(body(projected[0]!)).toMatchObject(details)
+    expect(body(projected[1]!)).toMatchObject({ snapshot_id: 'snap_2', window_id: 'paint', canvas_size_px: [3000, 1800],
+      focused: true, progress: 2, window_fields_from: { snapshot_id: 'snap_1', fields: ['window_title', 'class_name', 'exe_name'] } })
+    expect(body(projected[1]!)).not.toHaveProperty('window_title')
+    expect(body(projected[2]!).window_fields_from.snapshot_id).toBe('snap_1')
+    expect(view(originals.slice(0, 2))).toEqual(projected.slice(0, 2))
+    expect(body(view(originals.slice(1))[0]!)).toMatchObject(details)
+    expect(body(originals[1]!)).toMatchObject(details)
+    for (const changes of [{ window_id: 'other' }, { canvas_size_px: [4000, 2000] }, { window_title: 'Updated' },
+      { coordinate_space: 'sent_image_px' }, { class_name: 'Other' }, { exe_name: 'other.exe' }]) {
+      expect(body(view([originals[0]!, desktop(2, { ...details, ...changes })])[1]!)).toMatchObject({ ...details, ...changes })
+    }
+  })
+
+  it('deduplicates identical action crops without hiding new semantic progress, geometry or fresh crop IDs', () => {
+    function crop(n: number, changes: Record<string, unknown> = {}): HarnessMessage {
+      const snapshot = 'snap_' + n
+      const info = { window_id: 'paint', snapshot_id: snapshot, coordinate_space: 'normalized_1000' }
+      const result = { ok: true, capabilityName: 'act', data: {
+        post_observation: { ...info, canvas_size_px: [120, 60], mode_used: 'diff', progress: n },
+        post_visual: { ...info, status: 'ok', crop_id: 'crop_' + n, crop_box_px: [1, 2, 10, 20],
+          crop_box_norm: [8, 33, 92, 367], crop_image_size_px: [1, 1], ...changes },
+      } }
+      return { ...desktop(n), content: [textPart(JSON.stringify(result)), png] }
+    }
+    const first = crop(1), second = crop(2, { next_click: 'point only' })
+    const projected = view([first, second, crop(3)])
+    expect(projected[0]?.content[1]).toBe(png)
+    expect(projected[1]?.content).toHaveLength(1)
+    expect(body(projected[1]!)).toMatchObject({ snapshot_id: 'snap_2', progress: 2, image_reference: expect.stringContaining('snap_1') })
+    expect(JSON.stringify(projected[1])).toContain('crop_2')
+    expect(JSON.stringify(projected[1])).not.toContain('next_click')
+    expect(JSON.stringify(view([second])[0])).toContain('next_click')
+    expect(body(projected[2]!).image_reference).toContain('snap_1')
+    expect(view([first, second])).toEqual(projected.slice(0, 2))
+    expect(view([second])[0]?.content[1]).toBe(png)
+    for (const changes of [{ crop_box_norm: [0, 0, 10, 10] }, { crop_image_size_px: [2, 2] },
+      { crop_box_px: [2, 2, 10, 20] }, { window_id: 'other' }, { snapshot_id: 'snap_1' }, { status: 'error' }]) {
+      expect(view([first, crop(2, changes)])[1]?.content[1]).toBe(png)
+    }
+  })
+
   it('shortens only current line references and points later frames directly at the first retained copy', () => {
     const originals = [desktop(1), desktop(2), desktop(3)]
     const messages = view(originals)

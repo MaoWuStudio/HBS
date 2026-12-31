@@ -17,6 +17,8 @@ import type {
 } from '@shared/extensions/extensionContracts'
 import {
   PLUGIN_MARKETPLACE_SHELVES,
+  catalogEntryHasMcp,
+  catalogEntryMatchesCapability,
   findCatalogEntryById,
   findCatalogEntryForConnection,
   findCatalogEntryForInstalled,
@@ -24,10 +26,15 @@ import {
   findConnectionForCatalogEntry,
   findInstalledForCatalogEntry,
   getCatalogEntriesForShelf,
-  searchPluginMarketplaceCatalog,
+  parseCatalogEntryUpdatedAtMs,
   type PluginMarketplaceCatalogEntry,
   type PluginMarketplaceShelfId,
 } from '@shared/extensions/pluginMarketplaceCatalog'
+import {
+  PLUGIN_MARKETPLACE_CAPABILITY_FILTERS,
+  normalizePluginMarketplaceCapabilityFilter,
+  type PluginMarketplaceCapabilityFilter,
+} from '@shared/extensions/pluginMarketplaceFilters'
 import { usePluginMarketplaceCatalog } from '@/features/extensions/usePluginMarketplaceCatalog'
 import { Settings2 } from 'lucide-react'
 import { PluginScopeSelect, useDiscoveryText } from '@/features/extensions/PluginScopeSelect'
@@ -58,9 +65,24 @@ import {
 } from './PluginDetailDialog'
 import { PluginUpdateProgress } from './PluginUpdateProgress'
 import { PluginGlyphIcon, resolveExtensionCategoryGlyph } from './PluginGlyphIcon'
+import {
+  distinctContributorLabel,
+  excerptAroundMatch,
+  installedDistinctContributor,
+  matchesInstalledExtensionQuery,
+  matchesStandaloneMcpQuery,
+  parsePluginSearchQuery,
+  renderHighlightedText,
+  resolveCatalogCardDescription,
+  searchAndTierCatalog,
+} from './pluginSearchAndIdentity'
 import './prototypePlugins.css'
 
-type InstalledKindFilter = 'all' | 'app' | 'mcp' | 'skill' | 'theme' | 'language'
+type InstalledKindFilter = 'all' | 'app' | 'tool' | 'mcp' | 'skill' | 'prompt' | 'provider' | 'hook' | 'theme' | 'language'
+
+const INSTALLED_KIND_ORDER: readonly Exclude<InstalledKindFilter, 'all'>[] = [
+  'app', 'tool', 'mcp', 'skill', 'prompt', 'provider', 'hook', 'theme', 'language',
+]
 
 const MARKETPLACE_SHELF_COLLAPSED_LIMIT = 6
 
@@ -125,6 +147,7 @@ function extensionKindLabels(
   item: InstalledExtension,
   appLabel: string,
   uiText: (key: string) => string,
+  hookLabel: string,
 ): string[] {
   const kinds: string[] = []
   if (item.contributes.apps.length) kinds.push(appLabel)
@@ -135,6 +158,7 @@ function extensionKindLabels(
   if (hasSkin(item)) kinds.push(uiText('皮肤'))
   if (item.contributes.promptModules?.length || item.contributes.sessionProfiles?.length || item.contributes.agents?.length) kinds.push(uiText('提示词'))
   if (item.contributes.providerAdapters?.length) kinds.push(uiText('渠道适配'))
+  if (item.contributes.hooks?.length) kinds.push(hookLabel)
   if (item.contributes.languagePacks?.length) kinds.push(uiText('语言包'))
   return kinds
 }
@@ -179,13 +203,12 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
   const isBrowser = tab === 'browser-extensions'
   const browser = useBrowserExtensions(isBrowser)
   const [browserQuery, setBrowserQuery] = useState('')
-  const [installedKind, setInstalledKind] = useState<InstalledKindFilter>(() =>
-    requestedKind === 'mcp' || requestedTab === 'mcp'
-      ? 'mcp'
-      : requestedKind === 'language'
-        ? 'language'
-        : 'all',
-  )
+  const [installedKind, setInstalledKind] = useState<InstalledKindFilter>(() => {
+    const normalizedKind = normalizePluginMarketplaceCapabilityFilter(requestedKind)
+    if (normalizedKind) return normalizedKind
+    if (requestedTab === 'mcp') return 'mcp'
+    return 'all'
+  })
   const [query, setQuery] = useState('')
   const [addMenuOpen, setAddMenuOpen] = useState(false)
   const [sourceDialogOpen, setSourceDialogOpen] = useState(false)
@@ -199,14 +222,20 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
     }).catch(() => undefined)
     return () => { current = false }
   }, [discoveryOpen])
-  const [scope, setScope] = useState<PluginInstallScope>(() => resolvePluginInstallScope('marketplace'))
+  const [detailScope, setDetailScope] = useState<PluginInstallScope>(() => resolvePluginInstallScope('marketplace'))
   const text = useDiscoveryText()
   const [connectionEditor, setConnectionEditor] = useState<{ serverId?: string } | null>(null)
   const [detailTarget, setDetailTarget] = useState<PluginDetailTarget | null>(null)
   const [installingId, setInstallingId] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [errorBanner, setErrorBanner] = useState<string | null>(null)
-  const [marketView, setMarketView] = useState('all')
+  const [marketView, setMarketView] = useState<'all' | 'hot' | 'recent' | 'favorites'>('all')
+  const [marketCapability, setMarketCapability] = useState<'all' | PluginMarketplaceCapabilityFilter>('all')
+  const [marketStatus, setMarketStatus] = useState<'all' | 'not-installed' | 'installed' | 'no-auth'>('all')
+  const detailCatalogId = detailTarget?.kind === 'catalog' ? detailTarget.entry.id : null
+  useEffect(() => {
+    setDetailScope(resolvePluginInstallScope('marketplace'))
+  }, [detailCatalogId])
   const favorites = useMarketplaceFavorites(useCallback(() => {
     setErrorBanner(text('无法读写本机收藏，已有记录未清除。', 'Could not read or save local favorites. Existing data was kept.'))
   }, [text]))
@@ -455,7 +484,10 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
     }
   }
 
-  const handleInstallCatalog = async (entry: PluginMarketplaceCatalogEntry) => {
+  const handleInstallCatalog = async (
+    entry: PluginMarketplaceCatalogEntry,
+    explicitScope?: PluginInstallScope,
+  ) => {
     if (installingId) return
     setInstallingId(entry.id)
     setErrorBanner(null)
@@ -464,7 +496,7 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
       const outcome = await installAndAssembleCatalogEntry({
         entry,
         currentSessionId,
-        scope,
+        scope: explicitScope ?? resolvePluginInstallScope('marketplace'),
       })
       if (!outcome.ok) {
         setErrorBanner(outcome.message)
@@ -683,65 +715,142 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
     [catalogEntries, connections, runExtensionOp, services],
   )
 
-  const normalizedQuery = query.normalize('NFKC').trim().toLowerCase()
+  const parsedQuery = useMemo(() => parsePluginSearchQuery(query), [query])
 
-  const matches = useMemo(() => {
-    if (!normalizedQuery) return catalogEntries
-    const ranked = searchPluginMarketplaceCatalog({ queries: [normalizedQuery], catalog: catalogEntries, limit: catalogEntries.length, rules })
-    const seen = new Set(ranked.entries)
-    return [...ranked.entries, ...catalogEntries.filter(entry => !seen.has(entry)
-      && [entry.summary, entry.description, ...entry.capabilities].some(part => uiText(part).normalize('NFKC').toLowerCase().includes(normalizedQuery)))]
-  }, [catalogEntries, normalizedQuery, rules, uiText])
+  const tieredMatches = useMemo(
+    () => searchAndTierCatalog(catalogEntries, parsedQuery, rules, uiText),
+    [catalogEntries, parsedQuery, rules, uiText],
+  )
+
+  const isCatalogEntryAdded = useCallback(
+    (entry: PluginMarketplaceCatalogEntry) =>
+      Boolean(
+        findInstalledForCatalogEntry(entry, installed.extensions)
+        || findConnectionForCatalogEntry(entry, connections),
+      ),
+    [connections, installed.extensions],
+  )
+
+  const hasUpdatedAtEntries = useMemo(
+    () => catalogEntries.some(item => parseCatalogEntryUpdatedAtMs(item.updatedAt) !== undefined),
+    [catalogEntries],
+  )
+  const effectiveMarketView = marketView === 'recent' && !hasUpdatedAtEntries ? 'all' : marketView
+  const availableCapabilities = useMemo(
+    () =>
+      PLUGIN_MARKETPLACE_CAPABILITY_FILTERS.filter(
+        cap =>
+          cap === 'mcp'
+          || cap === 'skill'
+          || cap === marketCapability
+          || catalogEntries.some(entry => catalogEntryMatchesCapability(entry, cap)),
+      ),
+    [catalogEntries, marketCapability],
+  )
+
+  const matchesCatalogFilters = useCallback(
+    (item: PluginMarketplaceCatalogEntry) => {
+      if (marketCapability !== 'all' && !catalogEntryMatchesCapability(item, marketCapability)) return false
+      if (marketStatus === 'not-installed' && isCatalogEntryAdded(item)) return false
+      if (marketStatus === 'installed' && !isCatalogEntryAdded(item)) return false
+      if (marketStatus === 'no-auth' && item.authMode !== 'none') return false
+      return true
+    },
+    [isCatalogEntryAdded, marketCapability, marketStatus],
+  )
+
+  const filteredPrimaryCatalog = useMemo(
+    () => tieredMatches.primary.filter(matchesCatalogFilters),
+    [matchesCatalogFilters, tieredMatches.primary],
+  )
+  const filteredRelatedCatalog = useMemo(
+    () => tieredMatches.related.filter(matchesCatalogFilters),
+    [matchesCatalogFilters, tieredMatches.related],
+  )
 
   const filteredCatalog = useMemo(() => {
-    if (marketView === 'hot') return matches.filter(item => item.hotRank).sort((a, b) => a.hotRank! - b.hotRank!)
-    if (marketView !== 'favorites') return matches
-    const byId = new Map(matches.map(item => [item.id, item]))
+    const scoped = [...filteredPrimaryCatalog, ...filteredRelatedCatalog]
+    if (effectiveMarketView === 'hot') return scoped.filter(item => item.hotRank).sort((a, b) => a.hotRank! - b.hotRank!)
+    if (effectiveMarketView === 'recent') {
+      return [...scoped].sort((a, b) => {
+        const diff = (parseCatalogEntryUpdatedAtMs(b.updatedAt) ?? -Infinity) - (parseCatalogEntryUpdatedAtMs(a.updatedAt) ?? -Infinity)
+        return diff !== 0 ? diff : a.name.localeCompare(b.name, locale)
+      })
+    }
+    if (effectiveMarketView !== 'favorites') return scoped
+    const byId = new Map(scoped.map(item => [item.id, item]))
     return favorites.items.flatMap(({ id }) => byId.get(id) ?? [])
-  }, [favorites.items, marketView, matches])
+  }, [effectiveMarketView, favorites.items, filteredPrimaryCatalog, filteredRelatedCatalog, locale])
   const missingFavorites = useMemo(() => {
-    if (marketView !== 'favorites' || !marketplace.snapshot && window.workbench?.extensionsMarketplaceRead) return []
+    if (
+      effectiveMarketView !== 'favorites'
+      || marketCapability !== 'all'
+      || (marketStatus !== 'all' && marketStatus !== 'not-installed')
+      || parsedQuery.hasStructuredFilters
+      || (!marketplace.snapshot && window.workbench?.extensionsMarketplaceRead)
+    ) return []
     const ids = new Set(catalogEntries.map(entry => entry.id))
-    return favorites.items.filter(item => !ids.has(item.id) && item.name.normalize('NFKC').toLowerCase().includes(normalizedQuery))
-  }, [catalogEntries, marketplace.snapshot, favorites.items, marketView, normalizedQuery])
+    return favorites.items.filter(item => !ids.has(item.id) && item.name.normalize('NFKC').toLowerCase().includes(parsedQuery.normalizedFreeText))
+  }, [catalogEntries, effectiveMarketView, favorites.items, marketCapability, marketStatus, marketplace.snapshot, parsedQuery])
+
+  const installedExtensionMatchesKind = useCallback(
+    (item: InstalledExtension, kind: Exclude<InstalledKindFilter, 'all'>): boolean => {
+      if (kind === 'app') return item.contributes.apps.length > 0
+      if (kind === 'tool') return Boolean(item.contributes.tools?.length)
+      if (kind === 'mcp') {
+        return Boolean(
+          item.bundledCapabilities.mcp
+          || findCompanionConnectionsForCatalogEntry(findCatalogEntryForInstalled(item, catalogEntries), connections).length,
+        )
+      }
+      if (kind === 'skill') return Boolean(item.bundledCapabilities.skills || item.contributes.skills?.length)
+      if (kind === 'prompt') {
+        return Boolean(item.contributes.promptModules?.length || item.contributes.sessionProfiles?.length || item.contributes.agents?.length)
+      }
+      if (kind === 'provider') return Boolean(item.contributes.providerAdapters?.length)
+      if (kind === 'hook') return Boolean(item.contributes.hooks?.length)
+      if (kind === 'theme') return Boolean(item.contributes.themes.length || hasSkin(item))
+      if (kind === 'language') return Boolean(item.contributes.languagePacks?.length)
+      return true
+    },
+    [catalogEntries, connections],
+  )
+
+  const availableInstalledKinds = useMemo(
+    () =>
+      INSTALLED_KIND_ORDER.filter(
+        kind =>
+          kind === installedKind
+          || (kind === 'mcp' && standaloneMcpConnections.length > 0)
+          || installed.extensions.some(item => installedExtensionMatchesKind(item, kind)),
+      ),
+    [installed.extensions, installedExtensionMatchesKind, installedKind, standaloneMcpConnections.length],
+  )
 
   const filteredInstalledExtensions = useMemo(() => {
     return installed.extensions
       .filter(item => {
-        if (installedKind === 'app' && item.contributes.apps.length === 0) return false
-        if (installedKind === 'mcp' && !item.bundledCapabilities.mcp
-          && !findCompanionConnectionsForCatalogEntry(findCatalogEntryForInstalled(item, catalogEntries), connections).length) return false
-        if (installedKind === 'skill' && !item.bundledCapabilities.skills && !item.contributes.skills?.length) return false
-        if (installedKind === 'theme' && !item.contributes.themes.length && !hasSkin(item)) return false
-        if (installedKind === 'language' && !item.contributes.languagePacks?.length) return false
-        if (!normalizedQuery) return true
-        const extra = item.i18n
-          ? Object.values(item.i18n)
-              .flatMap(bundle => [bundle.displayName ?? '', bundle.description ?? ''])
-              .join(' ')
-          : ''
-        const haystack = `${item.name} ${item.packageId} ${item.description ?? ''} ${extra}`
-          .normalize('NFKC')
-          .toLowerCase()
-        return haystack.includes(normalizedQuery)
+        if (installedKind !== 'all' && !installedExtensionMatchesKind(item, installedKind)) return false
+        const catalogMatch = findCatalogEntryForInstalled(item, catalogEntries)
+        return matchesInstalledExtensionQuery(item, catalogMatch, parsedQuery)
       })
       .sort((left, right) => left.name.localeCompare(right.name, locale))
-  }, [catalogEntries, connections, installed.extensions, installedKind, locale, normalizedQuery])
+  }, [catalogEntries, installed.extensions, installedExtensionMatchesKind, installedKind, locale, parsedQuery])
 
   const filteredStandaloneMcp = useMemo(() => {
     if (installedKind !== 'all' && installedKind !== 'mcp') return []
     return standaloneMcpConnections.filter(item => {
-      if (!normalizedQuery) return true
-      return `${item.name} ${item.url}`.normalize('NFKC').toLowerCase().includes(normalizedQuery)
+      const catalogMatch = findCatalogEntryForConnection(item, catalogEntries)
+      return matchesStandaloneMcpQuery(item, catalogMatch, parsedQuery)
     })
-  }, [installedKind, normalizedQuery, standaloneMcpConnections])
+  }, [catalogEntries, installedKind, parsedQuery, standaloneMcpConnections])
 
   const totalInstalledCount = installed.extensions.length + standaloneMcpConnections.length
   const enabledInstalledCount =
     installed.extensions.filter(item => item.enabled).length
     + standaloneMcpConnections.filter(item => item.enabled).length
 
-  const scopeControl = <PluginScopeSelect scope={scope} onChange={setScope} sessionId={currentSessionId}
+  const detailScopeControl = <PluginScopeSelect scope={detailScope} onChange={setDetailScope} sessionId={currentSessionId}
     extensions={installed.extensions} disabled={Boolean(installingId)} />
   const modalOpen = Boolean(sourceDialogOpen || connectionEditor || detailTarget || discoveryOpen)
   const clearDropActive = useCallback(() => setDropActive(false), [])
@@ -777,6 +886,12 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
           : { kind: 'catalog', entry, ...(initialTab ? { initialTab } : {}) }
 
     const pendingAuthLabel = pendingAuthMcp ? uiText(pendingAuthPillLabelKey(pendingAuthMcp, entry)) : null
+    const distinctAuthor = distinctContributorLabel(entry.name, entry.author)
+    const captionLabels = {
+      tool: text('工具 ·', 'Tool ·'),
+      source: text('来源 ·', 'Source ·'),
+      alias: text('别名 ·', 'Alias ·'),
+    }
 
     return (
       <div key={entry.id} className="hbs-plugins-row">
@@ -794,7 +909,10 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
           />
           <div className="hbs-plugins-row-body">
             <div className="hbs-plugins-row-top">
-              <span className="hbs-plugins-row-name">{entry.name}</span>
+              <span className="hbs-plugins-row-name">{renderHighlightedText(entry.name, parsedQuery.highlightTerms)}</span>
+              {distinctAuthor && (
+                <span className="hbs-plugins-row-author">{renderHighlightedText(distinctAuthor, parsedQuery.highlightTerms)}</span>
+              )}
               <span className="hbs-plugins-badge">{entry.capabilities.map(cap => uiText(cap)).join(' · ')}</span>
               {!isAdded && entry.authMode === 'oauth' && (
                 <span className="hbs-plugins-badge hbs-plugins-badge-accent">{uiText('需登录')}</span>
@@ -806,7 +924,9 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
                 <span className="hbs-plugins-badge">{uiText('桌面端')}</span>
               )}
             </div>
-            <span className="hbs-plugins-row-desc">{uiText(entry.summary)}</span>
+            <span className="hbs-plugins-row-desc" title={uiText(entry.summary)}>
+              {resolveCatalogCardDescription(entry, parsedQuery.highlightTerms, uiText, captionLabels)}
+            </span>
           </div>
         </button>
 
@@ -1086,36 +1206,79 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
             {browser.actions.slice(0, 2).map(({ label, icon: Glyph, click }) => <button key={label} type="button"
               className="hbs-plugin-btn" disabled={!!browser.busy} onClick={click}><Glyph aria-hidden="true" size={14} />{label}</button>)}
           </div>}
-          {tab === 'marketplace' && <label className="hbs-discovery-scope">
-            <ThemedSelect aria-label={text('市场筛选', 'Marketplace filter')} value={marketView} onChange={event => setMarketView(event.target.value)}>
-              <option value="all">{text('全部插件', 'All plugins')}</option>
-              <option value="hot">{text('热门', 'Popular')}</option>
-              <option value="favorites">{text('收藏', 'Favorites')} ({favorites.items.length})</option>
-            </ThemedSelect>
-          </label>}
-          {tab === 'marketplace' && <label className="hbs-discovery-scope">{text('安装范围', 'Install scope')}{scopeControl}</label>}
+          {tab === 'marketplace' && (
+            <div className="hbs-discovery-controls">
+              <ThemedSelect
+                aria-label={text('市场筛选', 'Marketplace filter')}
+                data-active-filter={effectiveMarketView !== 'all' ? 'true' : undefined}
+                value={effectiveMarketView}
+                onChange={event => setMarketView(event.target.value as 'all' | 'hot' | 'recent' | 'favorites')}
+              >
+                <option value="all">{text('全部推荐', 'Featured & categories')}</option>
+                <option value="hot">{text('热门排行', 'Popular')}</option>
+                {hasUpdatedAtEntries && <option value="recent">{text('最近更新', 'Recently updated')}</option>}
+                <option value="favorites">{text('我的收藏', 'Favorites')} ({favorites.items.length})</option>
+              </ThemedSelect>
+              <ThemedSelect
+                aria-label={text('类型筛选', 'Type filter')}
+                data-active-filter={marketCapability !== 'all' ? 'true' : undefined}
+                value={marketCapability}
+                onChange={event => setMarketCapability(event.target.value as 'all' | PluginMarketplaceCapabilityFilter)}
+              >
+                <option value="all">{text('全部类型', 'All types')}</option>
+                {availableCapabilities.map(cap => (
+                  <option key={cap} value={cap}>
+                    {cap === 'mcp' ? 'MCP'
+                      : cap === 'skill' ? 'Skill'
+                        : cap === 'tool' ? uiText('工具')
+                          : cap === 'app' ? t('tools.extensionKind.app')
+                            : cap === 'theme' ? uiText('主题')
+                              : cap === 'language' ? uiText('语言包')
+                                : cap === 'prompt' ? text('提示词', 'Prompts')
+                                  : cap === 'hook' ? text('钩子', 'Hooks')
+                                    : text('渠道适配', 'Providers')}
+                  </option>
+                ))}
+              </ThemedSelect>
+              <ThemedSelect
+                aria-label={text('状态筛选', 'Status filter')}
+                data-active-filter={marketStatus !== 'all' ? 'true' : undefined}
+                value={marketStatus}
+                onChange={event => setMarketStatus(event.target.value as 'all' | 'not-installed' | 'installed' | 'no-auth')}
+              >
+                <option value="all">{text('全部状态', 'All statuses')}</option>
+                <option value="not-installed">{text('未安装', 'Not installed')}</option>
+                <option value="installed">{text('已安装', 'Installed')}</option>
+                <option value="no-auth">{text('免登录', 'No sign-in')}</option>
+              </ThemedSelect>
+            </div>
+          )}
           {tab === 'installed' && (
             <div className="hbs-plugins-pills">
-              {(
-                [
-                  ['all', uiText('全部')],
-                  ['app', t('tools.extensionKind.app')],
-                  ['mcp', 'MCP'],
-                  ['skill', 'Skill'],
-                  ['theme', uiText('主题')],
-                  ['language', uiText('语言包')],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  className="hbs-plugins-pill"
-                  aria-pressed={installedKind === id}
-                  onClick={() => setInstalledKind(id)}
-                >
-                  {label}
-                </button>
-              ))}
+              {(['all', ...availableInstalledKinds] as const).map(id => {
+                const label =
+                  id === 'all' ? uiText('全部')
+                    : id === 'app' ? t('tools.extensionKind.app')
+                      : id === 'tool' ? uiText('工具')
+                        : id === 'mcp' ? 'MCP'
+                          : id === 'skill' ? 'Skill'
+                            : id === 'prompt' ? text('提示词', 'Prompts')
+                              : id === 'provider' ? text('渠道适配', 'Providers')
+                                : id === 'hook' ? text('钩子', 'Hooks')
+                                  : id === 'theme' ? uiText('主题')
+                                    : uiText('语言包')
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    className="hbs-plugins-pill"
+                    aria-pressed={installedKind === id}
+                    onClick={() => setInstalledKind(id)}
+                  >
+                    {label}
+                  </button>
+                )
+              })}
               <span style={{ fontSize: 12, color: 'var(--text-tertiary)', marginLeft: 4 }}>
                 {uiText('{{active}} / {{total}} 已启用', {
                   active: enabledInstalledCount,
@@ -1155,11 +1318,50 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
               ))}
               {filteredCatalog.length === 0 ? (
                 missingFavorites.length === 0 && <div className="hbs-plugins-empty">
-                  {marketView === 'favorites' ? text('没有匹配的收藏。点击插件旁的书签即可收藏。', 'No matching favorites. Select a bookmark to save a plugin.')
-                    : marketView === 'hot' ? text('暂无匹配的热门插件。', 'No matching ranked plugins.')
+                  {effectiveMarketView === 'favorites' ? text('没有匹配的收藏。点击插件旁的书签即可收藏。', 'No matching favorites. Select a bookmark to save a plugin.')
+                    : effectiveMarketView === 'hot' ? text('暂无匹配的热门插件。', 'No matching ranked plugins.')
                       : uiText('没有匹配的市场插件，也可点击右上角「添加」直接输入 GitHub 仓库或本地目录安装。')}
                 </div>
-              ) : normalizedQuery || marketView !== 'all' ? (
+              ) : parsedQuery.hasQuery && effectiveMarketView === 'all' ? (
+                filteredPrimaryCatalog.length > 0 && filteredRelatedCatalog.length > 0 ? (
+                  <>
+                    <section className="hbs-plugins-shelf" data-search-tier="primary">
+                      <div className="hbs-plugins-shelf-head">
+                        <h2 className="hbs-plugins-shelf-title">{text('最佳匹配', 'Best matches')}</h2>
+                        <span className="hbs-plugins-shelf-sub">{filteredPrimaryCatalog.length}</span>
+                      </div>
+                      <PluginGrid count={filteredPrimaryCatalog.length} findActive={findActive} modalOpen={modalOpen}>
+                        {index => renderMarketplaceCard(filteredPrimaryCatalog[index]!)}
+                      </PluginGrid>
+                    </section>
+                    <section className="hbs-plugins-shelf" data-search-tier="related">
+                      <div className="hbs-plugins-shelf-head">
+                        <h2 className="hbs-plugins-shelf-title">{text('相关能力与工具', 'Related capabilities & tools')}</h2>
+                        <span className="hbs-plugins-shelf-sub">{filteredRelatedCatalog.length}</span>
+                      </div>
+                      <PluginGrid count={filteredRelatedCatalog.length} findActive={findActive} modalOpen={modalOpen}>
+                        {index => renderMarketplaceCard(filteredRelatedCatalog[index]!)}
+                      </PluginGrid>
+                    </section>
+                  </>
+                ) : filteredPrimaryCatalog.length === 0 && filteredRelatedCatalog.length > 0 ? (
+                  <section className="hbs-plugins-shelf" data-search-tier="related">
+                    <div className="hbs-plugins-shelf-head">
+                      <h2 className="hbs-plugins-shelf-title">{text('相关能力与工具', 'Related capabilities & tools')}</h2>
+                      <span className="hbs-plugins-shelf-sub">{filteredRelatedCatalog.length}</span>
+                    </div>
+                    <PluginGrid count={filteredRelatedCatalog.length} findActive={findActive} modalOpen={modalOpen}>
+                      {index => renderMarketplaceCard(filteredRelatedCatalog[index]!)}
+                    </PluginGrid>
+                  </section>
+                ) : (
+                  <section className="hbs-plugins-shelf" data-search-tier="primary">
+                    <PluginGrid count={filteredPrimaryCatalog.length} findActive={findActive} modalOpen={modalOpen}>
+                      {index => renderMarketplaceCard(filteredPrimaryCatalog[index]!)}
+                    </PluginGrid>
+                  </section>
+                )
+              ) : parsedQuery.hasQuery || effectiveMarketView !== 'all' || marketCapability !== 'all' || marketStatus !== 'all' ? (
                 <section className="hbs-plugins-shelf">
                   <PluginGrid count={filteredCatalog.length} findActive={findActive} modalOpen={modalOpen}>
                     {index => renderMarketplaceCard(filteredCatalog[index]!)}
@@ -1245,8 +1447,10 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
                         const phase = updatePhases.get(item.id)
                         const cachedUpdate = remoteUpdates.updatesById[item.id]
                         const companionMcp = findCompanionConnectionsForCatalogEntry(catalogMatch, connections)
-                        const kinds = extensionKindLabels(item, t('tools.extensionKind.app'), uiText)
+                        const kinds = extensionKindLabels(item, t('tools.extensionKind.app'), uiText, text('钩子', 'Hook'))
                         if (companionMcp.length > 0 && !kinds.includes('MCP')) kinds.push('MCP')
+                        const installedAuthor = installedDistinctContributor(item, catalogMatch)
+                        const installedSummary = item.description?.split('。')[0] || item.packageId
                         const ownedMcp = [
                           ...(connectionsByInstallation.get(item.id) ?? []),
                           ...companionMcp,
@@ -1280,7 +1484,10 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
                               />
                               <div className="hbs-plugins-row-body">
                                 <div className="hbs-plugins-row-top">
-                                  <span className="hbs-plugins-row-name">{item.name}</span>
+                                  <span className="hbs-plugins-row-name">{renderHighlightedText(item.name, parsedQuery.highlightTerms)}</span>
+                                  {installedAuthor && (
+                                    <span className="hbs-plugins-row-author">{renderHighlightedText(installedAuthor, parsedQuery.highlightTerms)}</span>
+                                  )}
                                   <span className="hbs-plugins-badge">
                                     {kinds.join(' · ') || uiText('扩展')}
                                   </span>
@@ -1305,8 +1512,8 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
                                   )}
                                 </div>
                                 {phase ? <PluginUpdateProgress phase={phase} compact /> : (
-                                  <span className="hbs-plugins-row-desc">
-                                    {item.description?.split('。')[0] || item.packageId}
+                                  <span className="hbs-plugins-row-desc" title={installedSummary}>
+                                    {renderHighlightedText(excerptAroundMatch(installedSummary, parsedQuery.highlightTerms), parsedQuery.highlightTerms)}
                                   </span>
                                 )}
                               </div>
@@ -1375,7 +1582,12 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
                             />
                             <div className="hbs-plugins-row-body">
                               <div className="hbs-plugins-row-top">
-                                <span className="hbs-plugins-row-name">{conn.name}</span>
+                                <span className="hbs-plugins-row-name">{renderHighlightedText(conn.name, parsedQuery.highlightTerms)}</span>
+                                {distinctContributorLabel(conn.name, catalogMatch?.author) && (
+                                  <span className="hbs-plugins-row-author">
+                                    {renderHighlightedText(distinctContributorLabel(conn.name, catalogMatch?.author)!, parsedQuery.highlightTerms)}
+                                  </span>
+                                )}
                                 <span className="hbs-plugins-badge">MCP</span>
                                 {failure && !needsAuth && (
                                   <span className="hbs-plugins-badge hbs-plugins-badge-warn">
@@ -1384,7 +1596,13 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
                                 )}
                               </div>
                               <span className="hbs-plugins-row-desc">
-                                {catalogMatch ? uiText(catalogMatch.summary) : conn.transport === 'stdio' ? t('tools.localMcp') : conn.url}
+                                {renderHighlightedText(
+                                  excerptAroundMatch(
+                                    catalogMatch ? uiText(catalogMatch.summary) : conn.transport === 'stdio' ? t('tools.localMcp') : conn.url,
+                                    parsedQuery.highlightTerms,
+                                  ),
+                                  parsedQuery.highlightTerms,
+                                )}
                               </span>
                             </div>
                           </button>
@@ -1527,8 +1745,8 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
           isServerBusy={services.isServerBusy}
           installingCatalogId={installingId}
           onClose={() => setDetailTarget(null)}
-          onInstallCatalog={handleInstallCatalog}
-          installScopeControl={scopeControl}
+          onInstallCatalog={entry => handleInstallCatalog(entry, catalogEntryHasMcp(entry) ? detailScope : undefined)}
+          installScopeControl={detailScopeControl}
           onToggleExtension={handleToggleExtension}
           onSetHookTrust={async input => {
             const result = await window.workbench.extensionsSetHookTrust(input)
@@ -1566,7 +1784,13 @@ export function PrototypePluginsPage({ findActive = false }: { findActive?: bool
         />
       )}
 
-      {discoveryOpen && <PluginDiscoveryDialog extensions={installed.extensions} onClose={() => setDiscoveryOpen(false)} />}
+      {discoveryOpen && (
+        <PluginDiscoveryDialog
+          extensions={installed.extensions}
+          catalogEntries={catalogEntries}
+          onClose={() => setDiscoveryOpen(false)}
+        />
+      )}
       {sourceDialogOpen && (
         <ExtensionSourceDialog
           onClose={() => setSourceDialogOpen(false)}

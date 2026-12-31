@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import path from 'node:path'
+import { readFile } from 'node:fs/promises'
 import { isChatAttachmentReadAddress } from '@shared/contracts/chatAttachmentRead'
 import type { AppConfig } from '../config/config-store'
 import { openChatStoredFile } from '../persistence/chat-stored-file'
@@ -34,4 +35,22 @@ export async function prepareVoiceReferenceAudio(filename: string, sessionId: st
     } catch { signal?.throwIfAborted() } finally { releaseMainWorkspaceToolExecutionContext(context) }
   }
   throw new Error('参考音频不可用。')
+}
+
+/** Resolve only the user's saved workspace reference, never a path from a tool or a remote session. */
+export async function readLiveVoiceReference(
+  filename: string | undefined, sessionId: string | undefined, config: AppConfig,
+  metadata: Record<string, unknown> | null, signal: AbortSignal,
+) {
+  if (!filename) return
+  if (!path.isAbsolute(filename)) throw new Error('MAP 参考音频需要当前工作区内 WAV 文件的绝对路径。')
+  const file = await prepareVoiceReferenceAudio(filename, sessionId, config, metadata, signal)
+  try {
+    const wav = await readFile(file.absolutePath, { signal })
+    if (wav.length < 44 || wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE'
+      || wav.toString('ascii', 12, 16) !== 'fmt ' || wav.readUInt16LE(22) !== 1 || wav.readUInt32LE(24) !== 16000) {
+      throw new Error('请使用 16 kHz 单声道 WAV 参考音频。')
+    }
+    return wav.toString('base64')
+  } finally { await file.dispose() }
 }

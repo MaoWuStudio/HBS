@@ -36,7 +36,7 @@ function rateHint(t: Translator, provider: string, model: string | undefined, pr
     }
   } else if (provider === 'google-vertex') {
     text = t(choice === 'off' ? 'prototype.channel.cacheNoMarkers' : 'prototype.channel.cacheVertexHint')
-  } else if (provider === 'moonshotai') {
+  } else if (provider === 'moonshotai' || provider === 'volcengine') {
     text = t(model === 'kimi-k3.1-pro' ? 'prototype.channel.kimiProHint' : 'prototype.channel.kimiPromptCacheTtlHint')
   } else if (provider === 'qwen') {
     text = t(hostedKimi ? 'prototype.channel.bailianKimiHint' : 'prototype.channel.qwenCacheHint')

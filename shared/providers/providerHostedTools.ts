@@ -246,7 +246,7 @@ export function resolveProviderHostedToolCandidate(
         : { support: 'unknown', source: 'No recorded model and endpoint evidence for DeepSeek Responses search' },
     }
   }
-  if (provider === 'xai') {
+  if (provider === 'xai' || provider === 'xai_api') {
     return { profile: XAI_WEB_SEARCH_PROFILE, evidence: xaiWebSearchEvidence(endpoint, model, Boolean(input.oauth || input.protocolAdapterId)) }
   }
   if (provider === 'openai') {

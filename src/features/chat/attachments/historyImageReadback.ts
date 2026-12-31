@@ -9,6 +9,7 @@ export interface ToolCallImageOwnerEntry {
   readonly messageId: string
   readonly imageCallOrdinal: number
   readonly hasMultipleRevisionsForTarget?: boolean
+  readonly liveUnpersisted?: boolean
 }
 
 export const ToolCallImageOwnerContext = createContext<ReadonlyMap<string, ToolCallImageOwnerEntry> | null>(null)
@@ -71,9 +72,34 @@ function messageReadbackKey(sessionId: string, messageId: string): string {
   return JSON.stringify([sessionId, messageId])
 }
 
+function toolCallReadbackKey(sessionId: string, toolCallId: string): string {
+  return JSON.stringify([sessionId, 'tool-call', toolCallId])
+}
+
+function readToolCallPreviews(sessionId: string, messageId: string, toolCallId: string) {
+  const bridge = ensurePreviewBridge()
+  const key = toolCallReadbackKey(sessionId, toolCallId)
+  const existing = pending.get(key)
+  if (existing) return existing.request
+  const cached = previews.get(key)
+  if (cached) return Promise.resolve(cached)
+  if (!bridge?.readHistoryImagePreviews) return Promise.reject(new Error('历史图片读取不可用'))
+  const request = bridge.readHistoryImagePreviews({ sessionId, messageId, toolCallId }).then(items => {
+    if (bridge === previewBridge && pending.get(key)?.request === request) {
+      previews.delete(key)
+      if (items.length) previews.set(key, items)
+    }
+    return items
+  }).finally(() => { if (pending.get(key)?.request === request) pending.delete(key) })
+  pending.set(key, { request })
+  return request
+}
+
 interface ToolImageRequest {
   readonly sessionId?: string | undefined
   readonly messageId?: string | undefined
+  readonly toolCallId?: string | undefined
+  readonly liveUnpersisted?: boolean | undefined
   readonly expectedRevision?: string | undefined
   readonly expectedByteLength?: number | undefined
   readonly fallbackIndex?: number | undefined
@@ -94,16 +120,43 @@ function selectMatchingImage(items: readonly SessionImagePreview[], request: Too
 export function getCachedAssistantToolImagePreview(input: ToolImageRequest): CachedAssistantToolImagePreview | undefined {
   ensurePreviewBridge()
   if (!input.sessionId || !input.messageId) return undefined
-  const items = previews.get(messageReadbackKey(input.sessionId, input.messageId))
-  return items && selectMatchingImage(items, input)
+  if (!input.liveUnpersisted) {
+    const items = previews.get(messageReadbackKey(input.sessionId, input.messageId))
+    const matched = items && selectMatchingImage(items, input)
+    if (matched) return matched
+  }
+  if (input.toolCallId) {
+    const toolItems = previews.get(toolCallReadbackKey(input.sessionId, input.toolCallId))
+    if (toolItems) return selectMatchingImage(toolItems, { ...input, fallbackIndex: 0 })
+  }
+  return undefined
 }
 
 export async function readAssistantToolImagePreview(input: ToolImageRequest): Promise<CachedAssistantToolImagePreview | null> {
   if (!input.sessionId || !input.messageId) return null
   try {
-    const items = await readPreviews(input.sessionId, input.messageId)
-    return selectMatchingImage(items, input) ?? null
+    if (!input.liveUnpersisted) {
+      const items = await readPreviews(input.sessionId, input.messageId)
+      const matched = selectMatchingImage(items, input)
+      if (matched) return matched
+    }
+    if (input.toolCallId) {
+      const toolItems = await readToolCallPreviews(input.sessionId, input.messageId, input.toolCallId)
+      return selectMatchingImage(toolItems, { ...input, fallbackIndex: 0 }) ?? null
+    }
+    return null
   } catch { return null }
+}
+
+export async function readToolCallHistoryImagePreviews(input: {
+  readonly sessionId?: string | undefined
+  readonly messageId?: string | undefined
+  readonly toolCallId?: string | undefined
+}): Promise<SessionImagePreview[]> {
+  if (!input.sessionId || !input.messageId || !input.toolCallId) return []
+  try {
+    return await readToolCallPreviews(input.sessionId, input.messageId, input.toolCallId)
+  } catch { return [] }
 }
 
 export function resetHistoryImageReadbackCacheForTests(): void {

@@ -1180,7 +1180,7 @@ export const ZH_CN_FOUNDATION_MESSAGES: Readonly<Record<string, string>> = {
   'messageList.toolActivity.failedTranscribeMedia': '音视频语音转写失败',
   'messageList.toolActivity.failedGeneric': '{{name}} 失败',
   'messageList.mcp.completionUnknown': '结果未知：操作可能已生效，请先检查实际状态',
-  'messageList.mcp.reissued': '响应中断后已按协议重发 {{count}} 次，操作可能执行了不止一次',
+  'messageList.mcp.reissued': '响应中断后已重发 {{count}} 次，操作可能执行了不止一次',
   'messageList.mcp.protocolUnsupported': 'MCP 协议版本不支持',
   'messageList.mcp.needsAuth': 'MCP 需要认证',
   'messageList.mcp.forbidden': 'MCP 权限不足',

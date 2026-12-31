@@ -5,10 +5,14 @@ import { livePerception } from '../voice/live-perception-coordinator'
 import { voiceDrawingTarget } from '../voice/live-call-intent'
 import { voiceDelegationForInput } from '../voice/voice-delegated-turn'
 import { getActiveMainSessionInputId } from '../session-operations/main-session-operation-admission'
-import { DesktopRecording, invalidRecording } from './desktop-recording'
-import { desktopTimingKeys } from './desktop-controller-identity'
+import { DesktopRecording, invalidRecording, startsWindowRecording } from './desktop-recording'
+import { desktopPlatform } from '../host/platform-composition'
+import { desktopClickInvocation, desktopTimingKeys } from './desktop-controller-identity'
+import { expandDesktopLines, isIntermediateDesktopLineStream } from './desktop-lines'
+import { DesktopPointInput } from './desktop-point-input'
 import type { startWindowListTiming } from './window-list-timing'
-import { browserPage, DesktopScroll, validScroll, waitForBrowserPage, waitForDesktop, windowKey, type ScrollControl } from './desktop-continuation'
+import { browserPage, DesktopScroll, foregroundWindow, validScroll, waitForBrowserPage, waitForDesktop, windowFrameKey, windowKey, type ScrollControl } from './desktop-continuation'
+import { stableLiveClicks } from './desktop-live-evidence'
 import { createHash } from 'node:crypto'
 import { registerMainSessionRuntimeAuthorityRevoker } from '../persistence/session-runtime-authority-lifecycle'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -45,6 +49,11 @@ import {
   type ComputerUseStructuredElement,
   parseCompactObserveElements,
 } from './computer-use-program-data'
+import {
+  isRecord,
+  SNAPSHOT_ELEMENT_REF_NO_AT_PATTERN,
+  SNAPSHOT_ID_PATTERN,
+} from './computer-use-utils'
 import { desktopBackendUnavailableReason, type ComputerUseSidecarPathOptions } from './desktop-backend'
 import {
   probeWindowsPersistentElevationStatus,
@@ -125,6 +134,9 @@ export interface ExecuteComputerUseToolInput {
   readonly assertCurrent?: () => void
   readonly assertObservation?: () => void
   readonly approvedHostWindowId?: string
+  readonly allowLiveFeedback?: boolean
+  readonly approvedFrameKey?: string
+  readonly pointFrameKey?: string
   readonly useTransientElevation?: boolean
   readonly toolName: ComputerUseToolName
   readonly args: Readonly<Record<string, unknown>>
@@ -149,22 +161,26 @@ interface PauseWaiter {
 }
 
 interface VoiceInputReservation {
+  geometry?: string
   sessionId: string
   turnId: string
   window?: string
   cancel: () => void
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
-
 function normalizeElementRef(ref: string): string {
   const trimmed = ref.trim()
-  return /^snap_[0-9a-f]+:\d+$/u.test(trimmed) ? `@${trimmed}` : trimmed
+  return SNAPSHOT_ELEMENT_REF_NO_AT_PATTERN.test(trimmed) ? `@${trimmed}` : trimmed
 }
 
 function normalizeDesktopArguments(record: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  if (record.lines !== undefined) {
+    throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'Independent commands require a single authorized window and frame.', true, false)
+  }
+  // Never replay a retired visual rule as a plain action, including inside a batch.
+  if (record.repeat_visual !== undefined || isRecord(record.post_wait) && record.post_wait.visual !== undefined) {
+    throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'Unsupported visual action or wait condition. Check the current act arguments.', true, false)
+  }
   const normalized: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(record)) {
     if (key === '_foreground_only') continue
@@ -200,6 +216,40 @@ function prepareDesktopReadWait(tool: ComputerUseToolName, args: Record<string, 
     if (ms > 0) args.query = id
   }
   return ms
+}
+
+function takePostWait(args: Record<string, unknown>) {
+  const wait = args.post_wait
+  if (wait === undefined) return
+  delete args.post_wait
+  if (process.platform !== 'win32' || !isRecord(wait) || typeof args.window_id !== 'string'
+    || !args.window_id.startsWith('hwnd:') || args.action === 'annotate' || args.action === 'clear_annotations'
+    || args.scroll_mode || args.post_observe_ref || !Number.isInteger(wait.ms) || Number(wait.ms) <= 0
+    || (wait.until !== 'stable' && wait.until !== 'appears' && wait.until !== 'disappears')
+    || (wait.until === 'stable' ? wait.query !== undefined : typeof wait.query !== 'string' || !wait.query.trim())) {
+    throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'post_wait requires a window and ms. Use query for appears/disappears. For stable, omit query.', true, false)
+  }
+  return { until: wait.until, query: wait.query, ms: prepareDesktopReadWait('observe', { wait_ms: wait.ms }) }
+}
+
+function checkUniquePoints(args: Record<string, unknown>) {
+  if (args.unique_points === undefined) return
+  const enabled = args.unique_points
+  delete args.unique_points
+  if (enabled === false) return
+  if (enabled !== true || !Array.isArray(args.batch) || !args.batch.length) {
+    throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'unique_points requires a click batch.', true, false)
+  }
+  const seen = new Set<string>()
+  for (const step of args.batch) {
+    if (!isRecord(step) || step.action !== 'click' || !Array.isArray(step.point)
+      || step.target_ref || step.target || step.crop_id !== args.crop_id) {
+      throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'Use unique_points for clicks in the same coordinate space.', true, false)
+    }
+    const key = JSON.stringify(step.point)
+    if (seen.has(key)) throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'Duplicate click point in unique_points batch. Check the mapping before acting.', true, false)
+    seen.add(key)
+  }
 }
 
 async function transcodeSidecarWebpImagesToPng(
@@ -435,6 +485,46 @@ export function boundObserveElementsText(
   }
 }
 
+function parseExpectedWindowFrameKey(frameKey: string, windowId: string): Record<string, unknown> | undefined {
+  try {
+    const outer: unknown = JSON.parse(frameKey)
+    if (!Array.isArray(outer) || outer.length !== 3) return undefined
+    const [keyJson, boundsPx, dpi] = outer
+    if (typeof keyJson !== 'string' || !Array.isArray(boundsPx) || boundsPx.length !== 4
+      || !boundsPx.every(v => typeof v === 'number' && Number.isInteger(v))
+      || typeof dpi !== 'number' || !Number.isInteger(dpi) || dpi <= 0) return undefined
+    const inner: unknown = JSON.parse(keyJson)
+    if (!Array.isArray(inner) || inner.length !== 6) return undefined
+    const [wid, pid, exeName, className, title, elevated] = inner
+    if (wid !== windowId || typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0
+      || typeof exeName !== 'string' || typeof className !== 'string' || typeof title !== 'string'
+      || typeof elevated !== 'boolean') return undefined
+    return { pid, exe_name: exeName, class_name: className, title, elevated, bounds_px: boundsPx, dpi }
+  } catch {
+    return undefined
+  }
+}
+
+function resolveInspectVisualSizing(
+  budget: ReturnType<typeof resolveComputerUseVisionBudget>,
+  upscaleLongEdge = true,
+) {
+  const detailHint: RuntimePromptImageDetail = budget.targetSizing.detail_hint === 'auto'
+    ? 'auto'
+    : (budget.targetSizing.detail_hint === 'low' ? 'high' : budget.targetSizing.detail_hint)
+  const maxLongEdge = !upscaleLongEdge || budget.preferredCoordinateMode === 'sent_image_px'
+    ? budget.targetSizing.max_long_edge
+    : Math.max(budget.targetSizing.max_long_edge, 1_600)
+  return {
+    detailHint,
+    sizing: {
+      ...budget.targetSizing,
+      max_long_edge: maxLongEdge,
+      detail_hint: detailHint,
+    },
+  }
+}
+
 function readCoordinatePair(value: unknown, label: string): readonly [number, number] {
   if (
     !Array.isArray(value)
@@ -492,11 +582,19 @@ export function toSidecarOverlayWire(
   }
 }
 
+export interface ComputerUseServiceOptions {
+  readonly sidecarClient?: ComputerUseSidecarClient
+  readonly elevatedSidecarClient?: ComputerUseSidecarClient
+  readonly pathOptions?: ComputerUseSidecarPathOptions
+  readonly windowsFastProtocol?: boolean
+}
+
 export class ComputerUseService {
   readonly #recording = new DesktopRecording(() => this.#emitStateChanged())
   #scroll?: DesktopScroll
   #waitingForScene = false
-  #delivered?: { owner: DesktopControllerIdentity; window: string; snapshot: string; epoch: number; canDiff: boolean }
+  #delivered?: { owner: DesktopControllerIdentity; window: string; snapshot: string; crop?: string; epoch: number; canDiff: boolean; pointInput?: DesktopPointInput }
+  readonly #postClicks = new WeakMap<ExecuteComputerUseToolOutput, DesktopPointInput>()
   #voiceInput?: VoiceInputReservation
 
   /** Reserve an idle queue only. Any competing turn supersedes this voice gesture. */
@@ -505,7 +603,10 @@ export class ComputerUseService {
     const owner: VoiceInputReservation = { sessionId, turnId, cancel }
     this.#voiceInput = owner
     return {
-      bind: (window: Record<string, unknown>) => { owner.window = windowKey(window) },
+      bind: (window: Record<string, unknown>, geometry?: string) => {
+        owner.window = windowKey(window)
+        if (geometry) owner.geometry = geometry
+      },
       release: () => { if (this.#voiceInput === owner) this.#voiceInput = undefined },
     }
   }
@@ -533,6 +634,7 @@ export class ComputerUseService {
   readonly #pathOptions: ComputerUseSidecarPathOptions | undefined
   readonly #injectedElevatedClient: ComputerUseSidecarClient | undefined
   readonly #hasInjectedClients: boolean
+  readonly #supportsWindowsFastProtocol: boolean
   #elevatedClient: ComputerUseSidecarClient | null = null
   #persistentElevationGranted = false
   #persistentElevationInstalled = false
@@ -542,6 +644,7 @@ export class ComputerUseService {
   #transientElevationDepth = 0
   readonly #anchorStore = new ComputerUseCoordinateAnchorStore()
   readonly #windowsById = new BoundedLruMap<string, ComputerUseTargetWindowObservation>(MAX_CACHED_WINDOWS)
+  readonly #windowFrameKeys = new WeakMap<ComputerUseTargetWindowObservation, string>()
   readonly #elementsBySnapshotKey = new BoundedLruMap<string, readonly ComputerUseStructuredElement[]>(MAX_CACHED_ELEMENT_SNAPSHOTS)
   readonly #latestSnapshotByRootSession = new BoundedLruMap<string, string>(MAX_TRACKED_ROOT_SESSIONS)
   readonly #executionQueues = new Map<string, Promise<void>>()
@@ -560,6 +663,7 @@ export class ComputerUseService {
   readonly #resumedTargets = new Map<string, string | null>()
   #linkedMonitor: string | undefined
   #monitorRoot: string | undefined
+  #portalShare: { windowId: string; access: 'view' | 'control' } | undefined
   #cursorOnly = livePerception.visualActive
   #warmKey = ''
   #warmLease: { client: ComputerUseSidecarClient; id: string; root: string; result: ReturnType<ComputerUseSidecarClient['callTool']> } | undefined
@@ -693,14 +797,12 @@ export class ComputerUseService {
   #unsubscribePluginInvalidation: (() => void) | null = null
   #unsubscribeOverlaySettings: (() => void) | null = null
 
-  constructor(options?: {
-    readonly sidecarClient?: ComputerUseSidecarClient
-    readonly elevatedSidecarClient?: ComputerUseSidecarClient
-    readonly pathOptions?: ComputerUseSidecarPathOptions
-  }) {
+  constructor(options?: ComputerUseServiceOptions) {
     this.#pathOptions = options?.pathOptions
     this.#injectedElevatedClient = options?.elevatedSidecarClient
     this.#hasInjectedClients = Boolean(options?.sidecarClient || options?.elevatedSidecarClient)
+    this.#supportsWindowsFastProtocol = process.platform === 'win32'
+      && (options?.windowsFastProtocol ?? !this.#hasInjectedClients)
     this.#client = options?.sidecarClient ?? new ComputerUseSidecarClient({
       ...options?.pathOptions,
       onDisconnected: () => {
@@ -738,13 +840,14 @@ export class ComputerUseService {
       await this.#persistentProbePromise
       return
     }
-    const now = Date.now()
-    if (!force && this.#lastPersistentProbeAt > 0 && now - this.#lastPersistentProbeAt < 3_000) {
+    if (!force && this.#lastPersistentProbeAt > 0) {
       return
     }
     const probe = (async () => {
       const status = await probeWindowsPersistentElevationStatus(this.#pathOptions)
-      this.#lastPersistentProbeAt = Date.now()
+      if (!status.probeFailed) {
+        this.#lastPersistentProbeAt = Date.now()
+      }
       const installed = status.installed || status.running
       const active = status.running && status.elevated && status.hashMatches
       if (this.#persistentElevationInstalled !== installed || this.#persistentElevationGranted !== active) {
@@ -769,6 +872,7 @@ export class ComputerUseService {
         persistentElevation: persistent,
         onDisconnected: () => {
           this.#elevatedSessions.clear()
+          this.#lastPersistentProbeAt = 0
           if (!this.#injectedElevatedClient) {
             this.#elevatedClient = null
           }
@@ -934,6 +1038,7 @@ export class ComputerUseService {
       try {
         await uninstallWindowsPersistentElevation(this.#pathOptions)
       } catch (error) {
+        this.#lastPersistentProbeAt = 0
         const message = error instanceof Error ? error.message : String(error)
         if (message.includes('computer_use_uac_cancelled')) {
           throw new ComputerUseServiceError(
@@ -1117,7 +1222,7 @@ export class ComputerUseService {
     return this.#windowsById.get(canonical) ?? null
   }
 
-  async resolveWatchWindow(windowId: string, signal?: AbortSignal) {
+  async #lookupSharedWindow(windowId: string, signal?: AbortSignal) {
     if (process.platform !== 'win32' || !isComputerUsePluginReady('window_manage')) return null
     const id = canonicalizeWindowId(windowId)
     if (!id.startsWith('hwnd:')) return null
@@ -1127,8 +1232,21 @@ export class ComputerUseService {
     if (result.isError || !block) return null
     const data: unknown = JSON.parse(block.text)
     if (!isRecord(data) || !Array.isArray(data.windows)) return null
-    const match = data.windows.find((item: unknown) => isRecord(item) && canonicalizeWindowId(item.window_id) === id)
-    return this.#recordWindowSummary(match)
+    const match: unknown = data.windows.find((item: unknown) => isRecord(item) && canonicalizeWindowId(item.window_id) === id)
+    return isRecord(match) ? match : null
+  }
+
+  async resolveWatchWindow(windowId: string, signal?: AbortSignal) {
+    const match = await this.#lookupSharedWindow(windowId, signal)
+    return match && this.#recordWindowSummary(match)
+  }
+
+  async prepareVoiceWindow(windowId: string) {
+    // Keep speculative reads out of the observation and approval caches.
+    if (this.#holder || this.#reserved || this.#releasing || this.#executionQueues.size) return
+    const win = await this.#lookupSharedWindow(windowId)
+    if (win?.foreground && win.pid && win.dpi && Array.isArray(win.bounds_px)
+      && !win.hung && !win.minimized && !win.cloaked) return windowFrameKey(win)
   }
 
   #stopDisplayWatch(root: string) {
@@ -1141,6 +1259,7 @@ export class ComputerUseService {
   #forgetSharedDesktop(): void {
     this.#linkedMonitor = undefined
     this.#monitorRoot = undefined
+    this.#portalShare = undefined
     this.#monitorClient = undefined
     this.#warmLease = undefined
     if (this.#targetWindowId && this.#windowsById.get(this.#targetWindowId)?.sharedDesktop) {
@@ -1212,6 +1331,15 @@ export class ComputerUseService {
       || (this.#monitorRoot === root && this.#windowsById.get(id)?.sharedDesktop === true))
   }
 
+  portalShareAccess(root: string, id: string) {
+    // Listing a portal surface never grants access. Only the successful share
+    // response binds the native handle to the controller that opened it.
+    if (this.#monitorRoot === root && this.#portalShare?.windowId === id && this.#windowsById.get(id)?.sharedDesktop) {
+      return this.#portalShare.access
+    }
+    return undefined
+  }
+
   controlEpochFor(root: string) {
     return this.#holder?.rootSessionId === root ? this.#controlEpoch : undefined
   }
@@ -1219,18 +1347,22 @@ export class ComputerUseService {
   // Fence the remaining native steps but keep the request open for the
   // partial delivery receipt. An explicit stop still aborts immediately.
   yieldToSteering(sessionId: string) {
-    if (this.#holder?.sessionId === sessionId || this.#holder?.rootSessionId === sessionId) {
+    const owns = this.#holder?.sessionId === sessionId || this.#holder?.rootSessionId === sessionId
+    // A command can be waiting behind a read, another lease or a native
+    // operation. Retire its queue generation before inspecting the active tool.
+    const plan = this.#plans.get(owns ? this.#holder!.rootSessionId : sessionId)
+    if (plan) plan.steeringGeneration = ++plan.generation
+    for (const item of [...this.#waiting]) {
+      if (item.identity.sessionId === sessionId || item.identity.rootSessionId === sessionId) {
+        item.settle(new ComputerUseServiceError('ERR_ACTION_SUPERSEDED', '指令已更新，未执行排队中的操作。', false, false))
+      }
+    }
+    if (owns) {
       this.#scroll?.control('stop')
       if (this.#waitingForScene) this.#inFlightAbortController?.abort(new Error('USER_INTERRUPTED'))
     }
-    if (process.platform !== 'win32' || !this.#holder
-      || (this.#holder.sessionId !== sessionId && this.#holder.rootSessionId !== sessionId)
+    if (process.platform !== 'win32' || !owns
       || this.#status !== 'running' || this.#activeToolName !== 'act') return
-    const plan = this.#plans.get(this.#holder.rootSessionId)
-    if (plan) {
-      plan.generation++
-      plan.steeringGeneration = plan.generation
-    }
     const yield_before_epoch = ++this.#controlEpoch
     void this.#client.configureOverlay?.({ yield_before_epoch })
     void this.#elevatedClient?.configureOverlay?.({ yield_before_epoch })
@@ -1283,6 +1415,60 @@ export class ComputerUseService {
     })
   }
 
+  observePointInput(request: Parameters<DesktopPointInput['observe']>[0]) {
+    return this.#delivered?.pointInput?.observe(request, livePerception.bindDesktopDecision(request.sessionId, true))
+  }
+
+  // Expand before approval. A second call, even from the same model output,
+  // cannot silently bind to whatever crop happens to be current at execution.
+  bindPointInput(identity: DesktopControllerIdentity, args: Readonly<Record<string, unknown>>) {
+    const prior = this.#delivered
+    const input = prior?.pointInput
+    const stale = () => new ComputerUseServiceError('ERR_STALE_REF',
+      '本次单击缺少对应的有效裁图。请核对最新画面并用完整的窗口和定位参数继续。', true, false)
+    if (!prior || !input) throw stale()
+    const assertObservation = () => {
+      if (this.#delivered !== prior || this.#holder !== prior.owner || this.#status !== 'running'
+        || this.#controlEpoch !== prior.epoch || this.#resumedTargets.has(identity.rootSessionId) || !input.current()
+        || !input.matchesAnchor(this.#anchorStore, identity.rootSessionId)) throw stale()
+    }
+    assertObservation()
+    const bound = input.take(identity, args)
+    if (!bound) throw stale()
+    return { args: bound, assertObservation, pointFrameKey: input.frameKey }
+  }
+
+  // Each continuation is pinned to the preceding native snapshot and the
+  // same foreground window, including across approval and queue waits.
+  bindLineInput(identity: DesktopControllerIdentity, raw: Readonly<Record<string, unknown>>) {
+    const args = process.platform === 'win32' && expandDesktopLines(raw)
+    if (!args) throw new ComputerUseServiceError('ERR_INVALID_ARGS',
+      'Use lines with window_id and either live_frame or snapshot_id. Use batch for other options.', true, false)
+    const intermediate = this.#supportsWindowsFastProtocol
+      && isIntermediateDesktopLineStream(identity.sessionId, identity.turnId, desktopClickInvocation(identity)?.callId)
+    const expanded = {
+      ...args,
+      auto_observe: intermediate ? 'none' : 'skeleton',
+      ...(intermediate ? { _skip_post_frame: true } : {}),
+    }
+    if ('live_frame' in args) return { args: expanded }
+    const prior = this.#delivered
+    const win = this.getCachedWindow(args.window_id)
+    const pointFrameKey = win && this.#windowFrameKeys.get(win)
+    const stale = () => new ComputerUseServiceError('ERR_STALE_REF',
+      '连续动作的窗口或快照已变化。请核对当前画面，不要重复已发送的动作。', false, false)
+    if (!prior || !pointFrameKey || prior.window !== args.window_id || prior.snapshot !== args.snapshot_id
+      || prior.owner.sessionId !== identity.sessionId || prior.owner.turnId !== identity.turnId
+      || prior.owner.executionId !== identity.executionId || prior.owner.rootSessionId !== identity.rootSessionId
+      || prior.owner.actor !== identity.actor) throw stale()
+    const assertObservation = () => {
+      if (prior !== this.#delivered || this.#holder !== prior.owner || this.#controlEpoch !== prior.epoch
+        || this.#status !== 'running' || this.#resumedTargets.has(identity.rootSessionId)) throw stale()
+    }
+    assertObservation()
+    return { args: expanded, assertObservation, pointFrameKey }
+  }
+
   // Only a reference from a complete observation actually returned to this turn
   // can omit the window. Bind before approval; never infer from foreground focus.
   bindObservedControl(identity: DesktopControllerIdentity, args: Readonly<Record<string, unknown>>) {
@@ -1304,6 +1490,7 @@ export class ComputerUseService {
   }
 
   async executeTool(input: ExecuteComputerUseToolInput): Promise<ExecuteComputerUseToolOutput> {
+    const toolEnteredAt = performance.now()
     if (input.toolName === 'act' && input.args.window_id == null && input.args.target_ref != null) {
       input = { ...input, ...this.bindObservedControl(input.identity, input.args) }
     }
@@ -1316,8 +1503,13 @@ export class ComputerUseService {
     }
     if (input.toolName === 'inspect_visual') {
       if (invalidRecording(input.args)) throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'Invalid inspect_visual recording options.', true, false)
-      if (input.args.action && input.args.action !== 'crop' && !input.args.camera && process.platform !== 'win32') {
+      if (process.platform !== 'win32' && startsWindowRecording(input.args)) {
         return { ok: false, errorCode: 'desktop_recording_unavailable', data: { status: 'error', error_code: 'desktop_recording_unavailable' } }
+      }
+      if (desktopPlatform.kind === 'wayland' && !input.args.camera
+        && (input.args.action === undefined || input.args.action === 'crop')
+        && (typeof input.args.snapshot_id !== 'string' || !input.args.snapshot_id.trim() || !Array.isArray(input.args.region))) {
+        throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'Wayland crops require a shared snapshot_id and region.', true, false)
       }
     }
     if (!isComputerUsePlatformSupported()) {
@@ -1400,7 +1592,14 @@ export class ComputerUseService {
         && typeof read.snapshot_id === 'string' && prior.snapshot !== read.snapshot_id
         && [read, read.edit, ...Array.isArray(read.batch) ? read.batch : [], ...Array.isArray(read.annotations) ? read.annotations : []]
           .some(step => isRecord(step) && (step.point || step.to_point || step.path || step.region))) {
-        throw new ComputerUseServiceError('ERR_STALE_REF', '已有更新画面，请用最新快照重新定位。', true, false)
+        const sameTurn = prior.owner === this.#holder && prior.epoch === this.#controlEpoch && this.#status === 'running'
+          && prior.owner.sessionId === input.identity.sessionId && prior.owner.turnId === input.identity.turnId
+          && prior.owner.actor === input.identity.actor && prior.owner.executionId === input.identity.executionId
+          && !this.#resumedTargets.has(queueKey)
+        const hint = sameTurn && SNAPSHOT_ID_PATTERN.test(prior.snapshot)
+          ? `请按上一步的 snapshot_id=${prior.snapshot}${prior.crop ? '、crop_id=' + prior.crop : ''} 核对进度并重新定位，不要只换 ID 重放旧坐标。`
+          : '请重新观察并核对当前进度。'
+        throw new ComputerUseServiceError('ERR_STALE_REF', '已有更新画面，本次未发送输入。' + hint, true, false)
       }
       this.#delivered = undefined
       const whole = input.toolName === 'observe' && !read.root_ref && !read.query && !read.surface
@@ -1410,7 +1609,7 @@ export class ComputerUseService {
         && prior.owner.executionId === input.identity.executionId
         && this.#holder?.turnId === prior.owner.turnId && this.#status === 'running' && !this.#resumedTargets.has(queueKey)
       const result = await this.#executeToolSerialized(incremental
-        ? { ...normalizedInput, args: { ...read, mode: 'diff', since_snapshot_id: prior.snapshot } } : normalizedInput)
+        ? { ...normalizedInput, args: { ...read, mode: 'diff', since_snapshot_id: prior.snapshot } } : normalizedInput, toolEnteredAt)
       const observation = input.toolName === 'window_manage' ? result.data.initial_observation
         : input.toolName === 'observe' ? result.data : input.toolName === 'act' && !read.scroll_mode
           ? result.data.post_observation : undefined
@@ -1418,10 +1617,16 @@ export class ComputerUseService {
         && generation === plan.generation && this.#holder === input.identity) {
         const window = canonicalizeWindowId(observation.window_id)
         const canDiff = (input.toolName !== 'observe' || whole || read.mode === 'skeleton' && !read.query && !read.root_ref && !read.surface)
-          && !read.post_observe_ref && !read.post_visual_region && !result.imageSidecar && !observation.scope_ref
+          && !read.post_observe_ref && !read.post_wait && !read.post_visual_region && !read._skip_post_frame && !result.imageSidecar && !observation.scope_ref
           && observation.mode_used === 'skeleton' && !observation.truncated && !observation.elements_text_truncated
+        const crop = result.data.post_visual
+        const cropId = result.imageSidecar && isRecord(crop) && crop.snapshot_id === observation.snapshot_id
+          && crop.window_id === window && typeof crop.crop_id === 'string' && /^crop_\d+$/u.test(crop.crop_id) ? crop.crop_id : undefined
+        const pointInput = result.imageSidecar ? this.#postClicks.get(result) : undefined
         if (window && (!target || window === target)) this.#delivered = {
           owner: input.identity, window, snapshot: observation.snapshot_id, epoch: this.#controlEpoch, canDiff,
+          ...(cropId && { crop: cropId }),
+          ...(pointInput && { pointInput }),
         }
       }
       if (result.ok && this.#resumedTargets.has(queueKey) && generation === plan.generation) {
@@ -1489,7 +1694,7 @@ export class ComputerUseService {
     return input.waitForUser ? input.waitForUser(wait) : wait()
   }
 
-  async #executeToolSerialized(input: ExecuteComputerUseToolInput): Promise<ExecuteComputerUseToolOutput> {
+  async #executeToolSerialized(input: ExecuteComputerUseToolInput, toolEnteredAt = performance.now()): Promise<ExecuteComputerUseToolOutput> {
     input.signal?.throwIfAborted()
 
     if (this.#status === 'paused') {
@@ -1514,14 +1719,40 @@ export class ComputerUseService {
       const session = input.identity.sessionId
       const origin = voiceDelegationForInput(session, getActiveMainSessionInputId(session))
       const target = voiceDrawingTarget(origin?.spokenRequest)
-      const window = this.getCachedWindow(guideTarget)
-      if (target === 'canvas' || target === 'drawing' &&
-        (guideTarget.startsWith('monitor:') || /^mspaint(?:\.exe)?$/iu.test(window?.exeName ?? ''))) {
+      if (target === 'canvas' || (target === 'drawing' && guideTarget.startsWith('monitor:'))) {
         throw new ComputerUseServiceError('ERR_INVALID_ARGS',
           '当前绘图请求需要修改画布。屏幕标注不会写入应用。请使用绘图工具和 drag，在画布上绘制并检查结果。', true, false)
       }
     }
     const guideSource = drawing ? livePerception.guideSource(input.identity.sessionId, guideTarget) : undefined
+    const liveWindow = input.args.live_frame !== undefined && input.toolName === 'act'
+      && process.platform === 'win32' && input.identity.actor === 'main-agent'
+      ? livePerception.bindWindowInput(input.identity.sessionId, getActiveMainSessionInputId(input.identity.sessionId),
+        guideTarget, input.args.live_frame) : undefined
+    const staleWindow = () => {
+      recordDiagnostic({ kind: 'voice_delegation', session: diagnosticKey(input.identity.sessionId), voiceStage: 'window_stale' })
+      return new ComputerUseServiceError('ERR_STALE_REF', '共享窗口或画面已变化，未发送输入。请重新 observe 并使用最新快照。', true, false)
+    }
+    if (input.args.live_frame !== undefined) {
+      if (!liveWindow) throw staleWindow()
+      if (input.args.batch !== undefined) {
+        if (!Array.isArray(input.args.batch) || input.args.batch.length === 0) {
+          throw new ComputerUseServiceError('ERR_INVALID_ARGS', '`batch` array must not be empty.', true, false)
+        }
+        if (input.args.batch.some(step => !isRecord(step) || typeof step.action !== 'string' || !step.action.trim())) {
+          throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'Each `batch` step must specify `action`.', true, false)
+        }
+      } else if (typeof input.args.action !== 'string' || !input.args.action.trim()) {
+        throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'Provide either `action` or `batch`.', true, false)
+      }
+      const steps = [input.args, ...Array.isArray(input.args.batch) ? input.args.batch : []]
+      if (!steps.some(step => isRecord(step) && step.point != null) ||
+        steps.some(step => !isRecord(step) || step.snapshot_id != null || step.crop_id != null || step.target_ref != null
+          || step.to_ref != null || step.target != null || step.action === 'annotate' || step.annotations != null
+          || step.scroll_mode != null || step !== input.args && step.live_frame !== undefined)) {
+        throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'live_frame 仅适用于共享窗口上的归一化点位，不可混用其他定位依据。', true, false)
+      }
+    }
     const preparedArgs = this.#prepareSidecarArguments(
       input.toolName,
       input.args,
@@ -1530,6 +1761,8 @@ export class ComputerUseService {
       overlayState?.wire,
     )
     if (process.platform === 'win32' && input.toolName !== 'inspect_visual') preparedArgs.control_epoch = this.#controlEpoch
+    const postWait = input.toolName === 'act' ? takePostWait(preparedArgs) : undefined
+    if (input.toolName === 'act') checkUniquePoints(preparedArgs)
     const scrolling = preparedArgs.scroll_mode !== undefined || preparedArgs.scroll_speed !== undefined
     if (scrolling && (input.toolName !== 'act' || !validScroll(preparedArgs))) {
       throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'Use a single vertical scroll in a foreground window without a batch, modifiers, crops or selectors.', true, false)
@@ -1588,6 +1821,18 @@ export class ComputerUseService {
       : null
 
     const requestedWindowId = canonicalizeWindowId(input.args.window_id)
+    const clickEligible = input.toolName === 'act' && process.platform === 'win32'
+      && requestedWindowId.startsWith('hwnd:') && preparedArgs.action === 'click'
+      && !preparedArgs.batch && !preparedArgs.modifiers && !preparedArgs.hold_ms
+      && !postWait && desktopClickInvocation(input.identity)
+    const resolvePointFrameKey = () => {
+      if (!clickEligible) return undefined
+      const origin = this.getCachedWindow(requestedWindowId)
+      return origin && !origin.isHostWorkbench && !origin.elevated
+        ? this.#windowFrameKeys.get(origin) : undefined
+    }
+    let pointFrameKey = resolvePointFrameKey()
+    let pointDecision = pointFrameKey ? livePerception.bindDesktopDecision(input.identity.sessionId, true) : undefined
     const handoffId = input.toolName === 'window_manage' && readWaitMs > 0 ? requestedWindowId : undefined
     const observedWindow = input.toolName === 'observe' ? this.getCachedWindow(requestedWindowId) : null
     if (requestedWindowId) {
@@ -1658,10 +1903,11 @@ export class ComputerUseService {
         if (approvedLanding) preparedArgs.approved_host_window_id = input.approvedHostWindowId
         else preparedArgs.allow_protected_host_window = true
       }
-      if (!(activeClient instanceof ComputerUseSidecarClient)) {
+      if (!liveWindow && !input.pointFrameKey && !(activeClient instanceof ComputerUseSidecarClient)) {
         sidecarRequestDispatched = true
       }
       let imageKey: string | undefined
+      let follow: ReturnType<typeof livePerception.followWindowAction>
       const dispatch = async (name: ComputerUseToolName, args: Record<string, unknown>, step?: AbortSignal) => {
         const signal = step ? AbortSignal.any([callAbort.signal, step]) : callAbort.signal
         signal.throwIfAborted()
@@ -1682,7 +1928,11 @@ export class ComputerUseService {
           signal.throwIfAborted()
         }
         const guide = name === 'act' && args.action === 'annotate'
-        if (scrolling || condition || this.#voiceInput || guide) input.assertCurrent?.()
+        if (scrolling || condition || postWait || this.#voiceInput || input.pointFrameKey || guide) input.assertCurrent?.()
+        if (postWait && (this.#status !== 'running' || this.#holder !== input.identity
+          || preparedArgs.control_epoch !== this.#controlEpoch)) {
+          throw new ComputerUseServiceError('ERR_ACTION_SUPERSEDED', '控制状态已更新，请先观察当前画面。', false, false)
+        }
         if (guide && (args.control_epoch !== undefined && args.control_epoch !== this.#controlEpoch
           || guideSource?.grant !== livePerception.guideSource(input.identity.sessionId, guideTarget)?.grant
           || args.edit && this.#annotationOwner?.target !== guideTarget)) {
@@ -1692,7 +1942,7 @@ export class ComputerUseService {
           showTargetBorder: settings.showTargetBorder,
           signal,
           onRequestDispatched: () => {
-            sidecarRequestDispatched = true
+            if (!liveWindow && !input.pointFrameKey || name === 'act') sidecarRequestDispatched = true
             input.listTiming?.enter('sidecar_response_ms')
           },
           onInputWait: name === 'act' && process.platform === 'win32' ? waiting => {
@@ -1710,6 +1960,17 @@ export class ComputerUseService {
           throw new ComputerUseServiceError('ERR_SHARE_ENDED', '共享显示器已切换。', true, false)
         }
         callAbort.signal.throwIfAborted()
+        if (name === 'act') {
+          input.assertCurrent?.()
+          if (liveWindow && (args.control_epoch !== this.#controlEpoch || !liveWindow.consume())) throw staleWindow()
+          if ((liveWindow || input.pointFrameKey) && !(activeClient instanceof ComputerUseSidecarClient)) sidecarRequestDispatched = true
+          if (input.allowLiveFeedback && !postRegion && !postWait && !scrolling && !guide
+            && args.auto_observe !== 'none' && input.identity.actor === 'main-agent'
+            && input.identity.sessionId === input.identity.rootSessionId && !this.#voiceInput) {
+            follow = livePerception.followWindowAction(input.identity.sessionId,
+              getActiveMainSessionInputId(input.identity.sessionId), requestedWindowId)
+          }
+        }
         const sentAt = performance.now()
         input.listTiming?.enter('sidecar_dispatch_ms')
         const raw = warmed && !warmed.isError && warm === this.#warmLease
@@ -1719,7 +1980,7 @@ export class ComputerUseService {
         if (recordingBoundary ? !ownsCapture() : this.#holder !== input.identity) {
           throw new ComputerUseServiceError('USER_INTERRUPTED', '控制权已移交。', false, false)
         }
-        if (condition || scrolling) {
+        if (condition || scrolling || postWait) {
           const frame = raw.content.find(block => block.type === 'image')
           imageKey = frame?.type === 'image' ? createHash('sha256').update(frame.data).digest('hex') : undefined
         }
@@ -1753,11 +2014,14 @@ export class ComputerUseService {
             timing.capture_readback_ms,
             timing.resize_encode_ms,
           ].reduce<number>((sum, value) => sum + (typeof value === 'number' && Number.isFinite(value) ? value : 0), 0)
+          const finishedAt = performance.now()
           recordDiagnostic({ kind: 'desktop_timing', tool: 'act', ...desktopTimingKeys(input.identity),
+            desktop_host_ms: Math.max(0, Math.round(sentAt - toolEnteredAt)),
             guide_present_ms: timing.guide_present_ms, declared_wait_ms: timing.declared_wait_ms, pointer_anim_ms: timing.pointer_anim_ms,
             input_dwell_ms: timing.input_dwell_ms, post_settle_ms: timing.post_settle_ms,
             capture_readback_ms: timing.capture_readback_ms, resize_encode_ms: timing.resize_encode_ms,
-            host_ipc_and_persist_ms: Math.max(0, Math.round(performance.now() - sentAt - nativeMs)) })
+            host_ipc_and_persist_ms: Math.max(0, Math.round(finishedAt - sentAt - nativeMs)),
+            durationMs: Math.max(0, Math.round(finishedAt - toolEnteredAt)) })
         }
         // A provider can activate its target during UIA Invoke without SendInput.
         // Keep the native ownership signal out of model and script results.
@@ -1803,10 +2067,96 @@ export class ComputerUseService {
         const list = await dispatch('window_manage', { op: 'list', query: requestedWindowId })
         const win = list.ok && Array.isArray(list.data.windows)
           && list.data.windows.find(item => isRecord(item) && windowKey(item) === binding)
-        if (!isRecord(win) || input.toolName === 'act' && !win.foreground) {
+        if (!isRecord(win) || input.toolName === 'act' && !win.foreground
+          || voice?.geometry && windowFrameKey(win) !== voice.geometry) {
           throw new ComputerUseServiceError('ERR_STALE_REF', '操作目标已变化。', false, false)
         }
         if (input.toolName === 'act' && process.platform === 'win32') preparedArgs._foreground_only = true
+      }
+      if (liveWindow) {
+        // Resolve geometry on the approved native client in this queue slot.
+        // A call frame isn't a sidecar snapshot, and must never reuse a prior crop.
+        if (!liveWindow.valid()) throw staleWindow()
+        const started = performance.now()
+        const before = this.getCachedWindow(requestedWindowId)
+        const nativeFastMeta = this.#supportsWindowsFastProtocol
+        const anchor = await dispatch('observe', {
+          window_id: requestedWindowId, mode: 'skeleton', control_epoch: this.#controlEpoch,
+          ...(nativeFastMeta ? { _metadata_only: true } : {}),
+          ...(preparedArgs.allow_protected_host_window === true && { allow_protected_host_window: true }),
+        })
+        anchor.imageSidecar?.dispose()
+        const { snapshot_id, canvas_size_px, window_id } = anchor.data
+        // The native observation header has no process identity unless _metadata_only returned window_summary.
+        let win: Record<string, unknown> | undefined
+        if (nativeFastMeta && isRecord(anchor.data.window_summary) && anchor.data.window_summary.window_id === requestedWindowId) {
+          this.#recordWindowSummary(anchor.data.window_summary)
+          win = anchor.data.window_summary
+        } else {
+          const list = await dispatch('window_manage', { op: 'list', query: requestedWindowId })
+          win = list.ok && Array.isArray(list.data.windows)
+            ? list.data.windows.find(item => isRecord(item) && item.window_id === requestedWindowId) as Record<string, unknown> | undefined
+            : undefined
+        }
+        const current = this.getCachedWindow(requestedWindowId)
+        if (!anchor.ok || !liveWindow.valid() || !before || !current
+          || !isRecord(win) || win.minimized || win.hung || win.cloaked || !before.pid || before.pid !== win.pid
+          || input.approvedFrameKey && input.approvedFrameKey !== windowFrameKey(win)
+          || !Array.isArray(win.bounds_px) || JSON.stringify(win.bounds_px) !== JSON.stringify(anchor.data.canvas_rect_px)
+          || Number(anchor.data.popups_included) > 0
+          || before.className !== current.className || before.exeName !== current.exeName || before.elevated !== current.elevated
+          || canonicalizeWindowId(window_id) !== requestedWindowId || typeof snapshot_id !== 'string' || !snapshot_id
+          || !Array.isArray(canvas_size_px) || canvas_size_px.length !== 2
+          || !canvas_size_px.every(n => Number.isSafeInteger(n) && n > 0)
+          || Math.abs(canvas_size_px[0] * liveWindow.height - canvas_size_px[1] * liveWindow.width)
+            > canvas_size_px[0] + canvas_size_px[1]) throw staleWindow()
+        if (liveWindow.repaint) {
+          if (!win.foreground || !input.approvedFrameKey) throw staleWindow()
+          const args = this.#prepareSidecarArguments('inspect_visual', { snapshot_id, window_id: requestedWindowId },
+            input.identity.rootSessionId, budget)
+          const crop = await dispatch('inspect_visual', { ...args, region: [0, 0, 1000, 1000] })
+          try {
+            const image = crop.imageSidecar
+            const data = image?.takeBase64()
+            if (!crop.ok || !image || !data || crop.data.window_id !== requestedWindowId || crop.data.snapshot_id !== snapshot_id
+              || JSON.stringify(crop.data.crop_box_norm) !== '[0,0,1000,1000]'
+              || !await stableLiveClicks(liveWindow.repaint.original, liveWindow.repaint.latest,
+                { data, width: image.width, height: image.height }, preparedArgs).catch(() => false)) throw staleWindow()
+          } finally { crop.imageSidecar?.dispose() }
+          const check = await dispatch('window_manage', { op: 'list', query: requestedWindowId })
+          const focused = check.ok && foregroundWindow(check.data)
+          if (!focused || windowFrameKey(focused) !== input.approvedFrameKey || !liveWindow.valid()) throw staleWindow()
+          liveWindow.repaint.confirm()
+          preparedArgs._foreground_only = true
+        }
+        preparedArgs.snapshot_id = snapshot_id
+        if (!pointFrameKey && clickEligible) {
+          pointFrameKey = resolvePointFrameKey()
+          pointDecision = pointFrameKey ? livePerception.bindDesktopDecision(input.identity.sessionId, true) : undefined
+        }
+        recordDiagnostic({ kind: 'voice_delegation', session: diagnosticKey(input.identity.sessionId), call: diagnosticKey(liveWindow.callId),
+          voiceStage: 'window_ready', durationMs: Math.round(performance.now() - started) })
+      }
+      if (input.pointFrameKey) {
+        const expectedWindow = this.#supportsWindowsFastProtocol
+          ? parseExpectedWindowFrameKey(input.pointFrameKey, requestedWindowId)
+          : undefined
+        if (expectedWindow) {
+          if (preparedArgs.control_epoch !== this.#controlEpoch) {
+            throw new ComputerUseServiceError('ERR_STALE_REF', '窗口焦点、位置或缩放已变化，请重新观察。', true, false)
+          }
+          preparedArgs._expected_window = expectedWindow
+          preparedArgs._foreground_only = true
+        } else {
+          // Check in this queue slot. A separate list call through executeTool
+          // would replace the model's observation while its approval is pending.
+          const list = await dispatch('window_manage', { op: 'list', query: requestedWindowId })
+          const win = list.ok && foregroundWindow(list.data)
+          if (!win || windowFrameKey(win) !== input.pointFrameKey || preparedArgs.control_epoch !== this.#controlEpoch) {
+            throw new ComputerUseServiceError('ERR_STALE_REF', '窗口焦点、位置或缩放已变化，请重新观察。', true, false)
+          }
+          preparedArgs._foreground_only = true
+        }
       }
       const waitForVerification = (read: ExecuteComputerUseToolOutput) =>
         input.toolName === 'observe' && !observedWindow?.elevated && !observedWindow?.isHostWorkbench
@@ -1837,6 +2187,15 @@ export class ComputerUseService {
           return result
         } finally {
           if (this.#scroll === job) this.#scroll = undefined
+        }
+      }
+      if (input.toolName === 'act' && postRegion && this.#supportsWindowsFastProtocol && !recording && !postWait) {
+        preparedArgs._post_visual_region = [...postRegion]
+        preparedArgs._post_visual_sizing = resolveInspectVisualSizing(budget, false).sizing
+        if (input.pointFrameKey) {
+          // Continuous point-only visual clicks consume the cropped post_visual image;
+          // skip redundant UIA tree walking while keeping post_frame settle and title/popup safety checks.
+          preparedArgs.auto_observe = 'none'
         }
       }
       let processed = recording ? await this.#recording.execute(input, preparedArgs, callAbort.signal, dispatch,
@@ -1876,6 +2235,75 @@ export class ComputerUseService {
         })
       }
       this.#lastError = processed.ok ? null : (processed.errorCode ?? processed.errorMessage ?? null)
+      if (processed.ok && postWait) {
+        // The input has already been delivered. An interrupted or inconclusive
+        // observation must not turn it into an automatically retryable action.
+        this.#waitingForScene = true
+        this.#emitStateChanged()
+        processed.data.wait_result = 'unconfirmed'
+        processed.data.retry = 'unsafe'
+        try {
+          const args = this.#prepareSidecarArguments('observe', {
+            window_id: requestedWindowId, mode: 'skeleton', query: postWait.query,
+          }, input.identity.rootSessionId, budget)
+          if (preparedArgs.allow_protected_host_window) args.allow_protected_host_window = true
+          const read = await waitForDesktop('observe', args, postWait.until, postWait.ms, dispatch, callAbort.signal, () => imageKey)
+          if (!read.ok || read.data.window_id !== requestedWindowId || !read.data.snapshot_id) {
+            read.imageSidecar?.dispose()
+            processed.data.observation_required = true
+            return processed
+          }
+          const { imageSidecar, ...receipt } = processed
+          imageSidecar?.dispose()
+          processed = { ...receipt, ...(read.imageSidecar && { imageSidecar: read.imageSidecar }),
+            data: { ...processed.data, post_observation: read.data, wait_result: read.data.wait_result,
+              observation_required: read.data.wait_result !== 'matched' } }
+        } catch {
+          processed.data.observation_required = true
+          return processed
+        }
+      }
+      if (follow && processed.ok && !processed.imageSidecar && !callAbort.signal.aborted
+        && this.#holder === input.identity && preparedArgs.control_epoch === this.#controlEpoch) {
+        const post = processed.data.post_observation
+        const frame = follow()
+        if (frame && isRecord(post) && post.window_id === requestedWindowId && post.snapshot_id && !post.has_image) {
+          try {
+            const image = createProviderImageSidecar(Buffer.from(frame.data, 'base64'))
+            if (image.width === frame.width && image.height === frame.height) {
+              return { ...processed, imageSidecar: image, data: { ...processed.data,
+                live_preview: { captured_at: frame.capturedAt, phase: 'during_action', coordinate_anchor: false,
+                  final_state_confirmed: false } } }
+            }
+            image.dispose()
+          } catch { /* An optional preview never invalidates delivered input. */ }
+        }
+      }
+      if (processed.ok && !postRegion && processed.imageSidecar && clickEligible && !callAbort.signal.aborted) {
+        const post = processed.data.post_observation
+        const preview = this.#preview
+        if (pointFrameKey && isRecord(post) && post.has_image === true && typeof post.snapshot_id === 'string'
+          && post.snapshot_id && post.window_id === requestedWindowId && post.coordinate_space === 'normalized_1000'
+          && preview?.windowId === requestedWindowId && !pointDecision?.()
+          && !processed.data.observation_required && !post.scope_ref && !(Number(post.popups_included) > 0)) {
+          const snapshotAnchor = this.#anchorStore.getSnapshot(input.identity.rootSessionId, post.snapshot_id, {
+            preferVisual: true,
+            windowId: requestedWindowId,
+          })
+          if (snapshotAnchor?.effectiveCoordinateMode === 'normalized_1000'
+            && snapshotAnchor.windowId === requestedWindowId && snapshotAnchor.sentImageSizePx) {
+            const pointInput = DesktopPointInput.forSnapshot(
+              input.identity,
+              snapshotAnchor,
+              pointFrameKey,
+              createHash('sha256').update(preview.data).digest('hex'),
+              () => !pointDecision?.(),
+            )
+            this.#postClicks.set(processed, pointInput)
+            post.next_click = '若下一步仍需在本画面内单击，调用 act 时只传 {"point":[x,y]} 这一个字段。按画面两轴 0..1000 定位。省略 action、title、窗口和截图 ID，宿主已绑定并自动回传新图。'
+          }
+        }
+      }
       if (!processed.ok || !postRegion || callAbort.signal.aborted) return processed
 
       // Stay in this action's queue slot. A failed crop cannot undo or replay the action.
@@ -1884,18 +2312,39 @@ export class ComputerUseService {
         processed.data.post_visual = { status: 'error', message: 'No fresh post_observation for this window. Observe before continuing.' }
         return processed
       }
+      const bindPostVisualPointInput = (
+        output: ExecuteComputerUseToolOutput,
+        cropData: Record<string, unknown>,
+      ): ExecuteComputerUseToolOutput => {
+        const anchor = pointFrameKey && typeof cropData.crop_id === 'string'
+          ? this.#anchorStore.getCrop(input.identity.rootSessionId, cropData.crop_id) : undefined
+        const preview = this.#preview
+        if (pointFrameKey && anchor?.effectiveCoordinateMode === 'normalized_1000' && anchor.windowId === requestedWindowId
+          && anchor.snapshotId === post.snapshot_id && preview?.windowId === requestedWindowId
+          && cropData.coordinate_space === 'normalized_1000' && !pointDecision?.()
+          && !output.data.observation_required && !post.scope_ref && !(Number(post.popups_included) > 0)) {
+          const pointInput = new DesktopPointInput(input.identity, anchor, postRegion, pointFrameKey,
+            createHash('sha256').update(preview.data).digest('hex'), () => !pointDecision?.())
+          this.#postClicks.set(output, pointInput)
+          cropData.next_click = '若下一步仍需在本裁图内单击，调用 act 时只传 {"point":[x,y]} 这一个字段。按裁图两轴 0..1000 定位。省略 action、title、窗口和截图 ID，宿主已绑定并自动回传同一区域的新图。'
+        }
+        return output
+      }
+      if (isRecord(processed.data.post_visual) && processed.data.post_visual.status === 'ok' && processed.imageSidecar) {
+        return bindPostVisualPointInput(processed, processed.data.post_visual)
+      }
       try {
-        const cropArgs = this.#prepareSidecarArguments('inspect_visual', {
-          snapshot_id: post.snapshot_id, window_id: post.window_id,
-        }, input.identity.rootSessionId, budget)
+        const cropArgs = this.#prepareSidecarArguments('inspect_visual', { snapshot_id: post.snapshot_id, window_id: requestedWindowId },
+          input.identity.rootSessionId, budget)
+        if (preparedArgs.allow_protected_host_window) cropArgs.allow_protected_host_window = true
         // post_visual_region is always normalized, even for a pixel-based model.
         cropArgs.region = postRegion
-        if (preparedArgs.allow_protected_host_window) cropArgs.allow_protected_host_window = true
         const crop = await dispatch('inspect_visual', cropArgs)
         processed.data.post_visual = crop.data
         if (!crop.imageSidecar) return processed
         processed.imageSidecar?.dispose()
-        return { ...processed, imageSidecar: crop.imageSidecar }
+        const output = { ...processed, imageSidecar: crop.imageSidecar }
+        return crop.ok ? bindPostVisualPointInput(output, crop.data) : output
       } catch (error) {
         processed.data.post_visual = { status: 'error', message: error instanceof Error ? error.message : String(error) }
         return processed
@@ -2002,7 +2451,7 @@ export class ComputerUseService {
     await stopped
   }
 
-  async pause(sessionId?: string | null): Promise<ComputerUseControlResult> {
+  async pause(sessionId?: string | null, voiceHold = false): Promise<ComputerUseControlResult> {
     if (this.#status !== 'running' || !this.#holder) {
       await this.#endRetainedRecording(sessionId)
       return Object.freeze({
@@ -2020,7 +2469,9 @@ export class ComputerUseService {
         requiresContinuationTurn: false,
       })
     }
-    if (this.#scroll) {
+    const drain = voiceHold && !this.#scroll && process.platform === 'win32' && this.#activeToolName === 'act'
+    if (drain) this.yieldToSteering(this.#holder.rootSessionId)
+    else if (this.#scroll) {
       this.#scroll.pause()
       const control_epoch = ++this.#controlEpoch
       void this.#client.configureOverlay?.({ control_epoch })
@@ -2034,7 +2485,7 @@ export class ComputerUseService {
     this.#forgetSharedDesktop()
     this.#activeToolName = null
     this.#activeStepTitle = null
-    if (!this.#scroll) {
+    if (!this.#scroll && !drain) {
       const inFlight = this.#inFlightAbortController
       this.#inFlightAbortController = null
       inFlight?.abort(new Error('computer_use_paused_by_user'))
@@ -2283,6 +2734,7 @@ export class ComputerUseService {
     this.#forgetGuides()
     this.#recording.camera.revoke()
     this.#lastSyncedOverlayKey = null
+    this.#lastPersistentProbeAt = 0
     if (this.#status !== 'idle' || this.#recording.goal) {
       await this.stop()
     }
@@ -2383,7 +2835,7 @@ export class ComputerUseService {
       : (existing?.elevated ?? false)
 
     if (title || exeName || className || elevated) {
-      this.#windowsById.set(canonical, Object.freeze({
+      const updated = Object.freeze({
         windowId: canonical,
         isHostWorkbench: rawHeader.is_host_workbench === true || rawHeader.pid === process.pid || existing?.isHostWorkbench,
         ...(rawHeader.shared_desktop === true || existing?.sharedDesktop ? { sharedDesktop: true } : {}),
@@ -2391,7 +2843,11 @@ export class ComputerUseService {
         exeName,
         className,
         elevated,
-      }))
+      })
+      this.#windowsById.set(canonical, updated)
+      const frameKey = existing && this.#windowFrameKeys.get(existing)
+      if (frameKey && existing.title === title && existing.exeName === exeName && existing.className === className
+        && existing.elevated === elevated) this.#windowFrameKeys.set(updated, frameKey)
     }
   }
 
@@ -2526,22 +2982,13 @@ export class ComputerUseService {
           )
         }
       }
-      const detailHint: RuntimePromptImageDetail = budget.targetSizing.detail_hint === 'auto'
-        ? 'auto'
-        : (budget.targetSizing.detail_hint === 'low' ? 'high' : budget.targetSizing.detail_hint)
-      const inspectMaxLongEdge = budget.preferredCoordinateMode === 'sent_image_px'
-        ? budget.targetSizing.max_long_edge
-        : Math.max(budget.targetSizing.max_long_edge, 1_600)
+      const { sizing } = resolveInspectVisualSizing(budget)
       return {
         ...args,
         ...(windowId ? { window_id: windowId } : {}),
         ...(!snapshotId && snapshotAnchor ? { snapshot_id: snapshotAnchor.snapshotId } : {}),
         ...(normalizedRegion ? { region: [...normalizedRegion] } : {}),
-        _target_sizing: {
-          ...budget.targetSizing,
-          max_long_edge: inspectMaxLongEdge,
-          detail_hint: detailHint,
-        },
+        _target_sizing: sizing,
       }
     }
 
@@ -2603,7 +3050,10 @@ export class ComputerUseService {
           }
           return [1000 * pair[0] / pixels[0], 1000 * pair[1] / pixels[1]]
         }
-        if (!effectiveCropId && !snapshotId && windowId && livePerception.hasMonitor(rootSessionId, windowId)) {
+        if (!effectiveCropId && !snapshotId && windowId && (args.live_frame !== undefined || livePerception.hasMonitor(rootSessionId, windowId))) {
+          if (pair.some(v => !Number.isFinite(v) || v < 0 || v > 1000)) {
+            throw new ComputerUseServiceError('ERR_INVALID_ARGS', '共享画面点位须按两轴 0..1000 归一化。', true, false)
+          }
           return [pair[0], pair[1]]
         }
         if (!lastAnchor || lastCropId !== effectiveCropId) {
@@ -2652,6 +3102,7 @@ export class ComputerUseService {
       }
       delete nextArgs.ttl_ms
       delete nextArgs.finish_annotation
+      delete nextArgs.live_frame
       if (isRecord(args.edit) && Array.isArray(args.edit.path)) {
         nextArgs.edit = { ...args.edit, path: args.edit.path.map(p => convertPoint(p, 'edit.path', topCropId)) }
       }
@@ -2799,6 +3250,10 @@ export class ComputerUseService {
       elevated: rawWindow.elevated === true,
     })
     this.#windowsById.set(windowId, observation)
+    if (observation.pid && Array.isArray(rawWindow.bounds_px) && rawWindow.bounds_px.length === 4
+      && rawWindow.bounds_px.every(Number.isFinite) && typeof rawWindow.dpi === 'number' && rawWindow.dpi > 0) {
+      this.#windowFrameKeys.set(observation, windowFrameKey(rawWindow))
+    }
     return observation
   }
 
@@ -2891,8 +3346,11 @@ export class ComputerUseService {
       }
       const targetObs = this.#recordWindowSummary(headerObj.target_window)
       if (targetObs) {
-        if (targetObs.sharedDesktop && preparedArgs.op === 'share') {
+        if (ok && targetObs.sharedDesktop && preparedArgs.op === 'share') {
           this.#monitorRoot = rootSessionId
+          if (targetObs.windowId.startsWith('portal:')) {
+            this.#portalShare = { windowId: targetObs.windowId, access: preparedArgs.access === 'control' ? 'control' : 'view' }
+          }
           if (livePerception.hasMonitor(rootSessionId, targetObs.windowId)) this.#linkedMonitor = targetObs.windowId
         }
         this.#targetWindowId = targetObs.windowId
@@ -2972,22 +3430,27 @@ export class ComputerUseService {
       if (elementsText) {
         // A first pass may already have appended a footer outside the untrusted
         // block. Re-budget only if coordinate rewriting actually grew past the cap.
-        const postRewriteBounded = boundObserveElementsText(elementsText, MAX_OBSERVE_ELEMENTS_TEXT_BYTES)
-        const effectiveBounded = postRewriteBounded.truncated ? postRewriteBounded : boundedElements
+        const currentBytes = Buffer.byteLength(elementsText, 'utf8')
+        const postRewriteBounded = currentBytes > MAX_OBSERVE_ELEMENTS_TEXT_BYTES
+          ? boundObserveElementsText(elementsText, MAX_OBSERVE_ELEMENTS_TEXT_BYTES)
+          : undefined
+        const effectiveBounded = postRewriteBounded?.truncated ? postRewriteBounded : boundedElements
         if (effectiveBounded?.truncated) {
-          elementsText = postRewriteBounded.truncated ? postRewriteBounded.text : elementsText
+          elementsText = postRewriteBounded?.truncated ? postRewriteBounded.text : elementsText
           headerObj.truncated = true
           headerObj.elements_text_truncated = true
           headerObj.elements_text_original_bytes = rawElementsBytes
-          headerObj.elements_text_retained_bytes = postRewriteBounded.retainedBytes
+          headerObj.elements_text_retained_bytes = postRewriteBounded?.truncated
+            ? postRewriteBounded.retainedBytes
+            : currentBytes
           headerObj.elements_text_omitted_lines = Math.max(
             boundedElements?.omittedLineCount ?? 0,
-            postRewriteBounded.omittedLineCount,
+            postRewriteBounded?.omittedLineCount ?? 0,
           )
           headerObj.continuation_hint = snapshotId
             ? `Pass root_ref="@${snapshotId}:<seq>" with mode="full" to inspect omitted subtrees, or call inspect_visual on the target region.`
             : 'Pass root_ref="@<snapshot_id>:<seq>" with mode="full" to inspect omitted subtrees, or call inspect_visual on the target region.'
-          const warningText = boundedElements?.warning ?? postRewriteBounded.warning
+          const warningText = boundedElements?.warning ?? postRewriteBounded?.warning
           if (warningText) {
             const existingWarnings = Array.isArray(headerObj.warnings)
               ? headerObj.warnings.filter((item): item is string => typeof item === 'string')
@@ -3010,6 +3473,7 @@ export class ComputerUseService {
         imageSidecar = createProviderImageSidecar(
           Buffer.from(imageBlock.data, 'base64'),
           detailHint,
+          imageBlock.data,
         )
       }
 
@@ -3079,6 +3543,7 @@ export class ComputerUseService {
         imageSidecar = createProviderImageSidecar(
           Buffer.from(imageBlock.data, 'base64'),
           detailHint,
+          imageBlock.data,
         )
       }
 
@@ -3100,7 +3565,14 @@ export class ComputerUseService {
         }
       }
       if (ok && imageBlock) {
-        imageSidecar = createProviderImageSidecar(Buffer.from(imageBlock.data, 'base64'), budget.targetSizing.detail_hint)
+        const imageDetail = isRecord(headerObj.post_visual) && headerObj.post_visual.status === 'ok'
+          ? resolveInspectVisualSizing(budget, false).detailHint
+          : budget.targetSizing.detail_hint
+        imageSidecar = createProviderImageSidecar(
+          Buffer.from(imageBlock.data, 'base64'),
+          imageDetail,
+          imageBlock.data,
+        )
       }
       if (headerObj.post_observation !== undefined) {
         const normalizedPost = this.#normalizeInlineObservation(
@@ -3110,6 +3582,27 @@ export class ComputerUseService {
         )
         if (normalizedPost) {
           headerObj.post_observation = normalizedPost
+        }
+      }
+      if (ok && isRecord(headerObj.post_visual) && headerObj.post_visual.status === 'ok') {
+        const pv = headerObj.post_visual
+        const cropId = typeof pv.crop_id === 'string' ? pv.crop_id : ''
+        const snapshotId = typeof pv.snapshot_id === 'string' ? pv.snapshot_id : ''
+        const windowId = canonicalizeWindowId(pv.window_id)
+        if (windowId) pv.window_id = windowId
+        if (cropId && snapshotId && windowId
+          && Array.isArray(pv.crop_box_norm) && pv.crop_box_norm.length === 4
+          && Array.isArray(pv.crop_image_size_px) && pv.crop_image_size_px.length === 2) {
+          const cropAnchor = createCropCoordinateAnchor({
+            cropId, snapshotId, windowId,
+            cropBoxNorm1000: [Number(pv.crop_box_norm[0]), Number(pv.crop_box_norm[1]), Number(pv.crop_box_norm[2]), Number(pv.crop_box_norm[3])],
+            cropImageSizePx: [Number(pv.crop_image_size_px[0]), Number(pv.crop_image_size_px[1])],
+            preferredCoordinateMode: budget.preferredCoordinateMode,
+          })
+          this.#anchorStore.recordCrop(rootSessionId, cropAnchor)
+          if (cropAnchor.effectiveCoordinateMode === 'sent_image_px') {
+            pv.coordinate_space = `sent_image_px (${cropAnchor.cropImageSizePx[0]}x${cropAnchor.cropImageSizePx[1]})`
+          }
         }
       }
       return {
@@ -3144,6 +3637,11 @@ export class ComputerUseService {
 }
 
 let sharedComputerUseService: ComputerUseService | undefined
+
+/** A provider sample must never initialize desktop control on its own. */
+export function observeDesktopPointInput(request: Parameters<DesktopPointInput['observe']>[0]) {
+  return sharedComputerUseService?.observePointInput(request)
+}
 
 export function getComputerUseService(): ComputerUseService {
   sharedComputerUseService ??= new ComputerUseService()

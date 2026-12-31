@@ -30,7 +30,7 @@ function isModel(value: unknown): value is ModelEntry {
     'autoCompactTriggerTokens', 'contextWindowSource', 'contextWindowStatus', 'productLine', 'baseModelId', 'modelVersion',
     'releaseDate', 'shutdownDate', 'lifecycle', 'arkWebSearch', 'anthropicTools', 'compactionCompatibilityId', 'reasoningCapability', 'inputModalities', 'contextWindowOptions',
     'outputModalities', 'supportedGenerationMethods', 'aliases', 'capabilities', 'declaredOperations',
-    'catalogSource', 'catalogSourceUrl', 'catalogReviewedAt', 'maxOutputTokens', 'ollamaCloud',
+    'catalogSource', 'catalogSourceUrl', 'catalogReviewedAt', 'maxOutputTokens', 'ollamaCloud', 'codexReasoningEffortUpdates',
   ])) return false
   if (typeof value.id !== 'string' || !value.id || typeof value.displayName !== 'string'
     || typeof value.provider !== 'string' || typeof value.supportsThinking !== 'boolean') return false
@@ -50,6 +50,7 @@ function isModel(value: unknown): value is ModelEntry {
       directoryCapabilities.some(kind => kind === key) && typeof flag === 'boolean'))) return false
   if (value.lifecycle !== undefined && !['active', 'deprecated', 'retired'].some(stage => stage === value.lifecycle)) return false
   if (value.arkWebSearch !== undefined && typeof value.arkWebSearch !== 'boolean') return false
+  if (value.codexReasoningEffortUpdates !== undefined && typeof value.codexReasoningEffortUpdates !== 'boolean') return false
   if (value.ollamaCloud !== undefined && typeof value.ollamaCloud !== 'boolean') return false
   if (value.anthropicTools !== undefined && (!record(value.anthropicTools)
     || !knownKeys(value.anthropicTools, ['webSearch', 'asyncTools'])

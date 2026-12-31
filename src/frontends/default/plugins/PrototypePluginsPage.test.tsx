@@ -201,16 +201,208 @@ describe('PrototypePluginsPage', () => {
     })
   }
 
-  const selectSession = async () => {
-    const scope = container.querySelector<HTMLSelectElement>('select[aria-label="安装范围"]')!
-    expect(scope.value).toBe('install')
-    await act(async () => { scope.value = 'session'; scope.dispatchEvent(new Event('change', { bubbles: true })) })
-  }
-
   const click = async (element: Element | null | undefined) => {
     expect(element).not.toBeNull()
     await act(async () => { ;(element as HTMLElement).click() })
   }
+
+  it('renders three compact marketplace filters without install scope in the subbar and filters by capability, status, and updatedAt', async () => {
+    const baseEntries = PLUGIN_MARKETPLACE_CATALOG.slice(0, 4)
+    const themeEntry = {
+      ...baseEntries[0],
+      id: 'demo-theme',
+      name: 'Demo Theme',
+      capabilities: ['主题'] as const,
+      authMode: 'none' as const,
+      featured: false,
+      packageIds: ['demo-theme'],
+    }
+    const skillEntry = PLUGIN_MARKETPLACE_CATALOG.find(item => item.id === 'modern-web-guidance')!
+    const oauthMcpEntry = PLUGIN_MARKETPLACE_CATALOG.find(item => item.id === 'context7')!
+    const freeMcpEntry = PLUGIN_MARKETPLACE_CATALOG.find(item => item.id === 'exa')!
+    const catalog = [
+      { ...oauthMcpEntry, updatedAt: '2026-10-01T00:00:00Z' },
+      { ...skillEntry, updatedAt: '2026-12-20T00:00:00Z' },
+      { ...freeMcpEntry, updatedAt: '2026-11-15T00:00:00Z' },
+      themeEntry,
+    ]
+    extensionsState.extensions = [makeExtension({ id: 'ext-skill', packageId: skillEntry.packageIds[0], name: skillEntry.name, bundledCapabilities: { skills: true, mcp: false } })]
+    Object.assign(window.workbench, { extensionsMarketplaceRead: vi.fn(async () => ({ ok: true, value: { entries: catalog } })) })
+
+    await renderPage()
+    const subbar = container.querySelector('nav.hbs-plugins-subbar')!
+    const directChildren = [...subbar.children]
+    expect(directChildren).toHaveLength(2)
+    expect(directChildren[0].classList.contains('hbs-plugins-seg')).toBe(true)
+    expect(directChildren[1].classList.contains('hbs-discovery-controls')).toBe(true)
+    expect(subbar.querySelector('select[aria-label="安装范围"]')).toBeNull()
+
+    const controls = directChildren[1]
+    const viewSelect = controls.querySelector<HTMLSelectElement>('select[aria-label="市场筛选"]')!
+    const typeSelect = controls.querySelector<HTMLSelectElement>('select[aria-label="类型筛选"]')!
+    const statusSelect = controls.querySelector<HTMLSelectElement>('select[aria-label="状态筛选"]')!
+    expect([...viewSelect.options].map(opt => opt.value)).toEqual(['all', 'hot', 'recent', 'favorites'])
+    expect([...typeSelect.options].map(opt => opt.value)).toEqual(['all', 'mcp', 'skill', 'theme'])
+    expect([...statusSelect.options].map(opt => opt.value)).toEqual(['all', 'not-installed', 'installed', 'no-auth'])
+
+    await act(async () => { viewSelect.value = 'recent'; viewSelect.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(viewSelect.getAttribute('data-active-filter')).toBe('true')
+    expect([...container.querySelectorAll('.hbs-plugins-row-name')].map(el => el.textContent))
+      .toEqual([skillEntry.name, freeMcpEntry.name, oauthMcpEntry.name, themeEntry.name])
+
+    await act(async () => { typeSelect.value = 'mcp'; typeSelect.dispatchEvent(new Event('change', { bubbles: true })) })
+    await act(async () => { statusSelect.value = 'no-auth'; statusSelect.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect([...container.querySelectorAll('.hbs-plugins-row-name')].map(el => el.textContent)).toEqual([freeMcpEntry.name])
+
+    await act(async () => { typeSelect.value = 'all'; typeSelect.dispatchEvent(new Event('change', { bubbles: true })) })
+    await act(async () => { statusSelect.value = 'installed'; statusSelect.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect([...container.querySelectorAll('.hbs-plugins-row-name')].map(el => el.textContent)).toEqual([skillEntry.name])
+  })
+
+  it('hides recent sort when entries have no updatedAt, shows install scope only on MCP detail dialogs, hides provider-only option, and deduplicates surface names', async () => {
+    extensionsState.extensions = [
+      makeExtension({
+        id: 'notes',
+        packageId: 'example.notes',
+        name: '笔记',
+        contributes: { actions: [], apps: [], settings: [], themes: [], workspaceSlots: [{ id: 'authoring', name: '笔记 · 编辑器' }] },
+      }),
+      makeExtension({
+        id: 'calendar',
+        packageId: 'example.calendar',
+        name: 'Calendar',
+        contributes: { actions: [], apps: [], settings: [], themes: [], workspaceSlots: [{ id: 'schedule', name: 'Calendar' }] },
+      }),
+    ]
+    await renderPage()
+    const viewSelect = container.querySelector<HTMLSelectElement>('select[aria-label="市场筛选"]')!
+    expect([...viewSelect.options].map(opt => opt.value)).toEqual(['all', 'hot', 'favorites'])
+
+    await click([...container.querySelectorAll('.hbs-plugins-row-trigger')].find(btn => btn.textContent?.includes('Context7')))
+    const mcpDialog = container.querySelector('dialog.hbs-plugin-dialog[open]')!
+    const detailScope = mcpDialog.querySelector<HTMLSelectElement>('select[aria-label="安装范围"]')!
+    expect(detailScope).not.toBeNull()
+    expect([...detailScope.options].map(opt => opt.value)).not.toContain('provider')
+    expect([...detailScope.options].map(opt => opt.textContent)).toContain('工作面 · 笔记 · 编辑器')
+    expect([...detailScope.options].map(opt => opt.textContent)).toContain('工作面 · Calendar')
+    expect([...detailScope.options].map(opt => opt.textContent)).not.toContain('工作面 · 笔记 · 笔记 · 编辑器')
+    await click(mcpDialog.querySelector('button[aria-label="关闭"]'))
+
+    await click([...container.querySelectorAll('.hbs-plugins-row-trigger')].find(btn => btn.textContent?.includes('Modern Web Guidance')))
+    const skillDialog = container.querySelector('dialog.hbs-plugin-dialog[open]')!
+    expect(skillDialog.querySelector('select[aria-label="安装范围"]')).toBeNull()
+  })
+
+  it('renders adaptive installed kind pills (including tool and prompt), deduplicates contributor labels, supports structured identity search, tiers and highlights search results, and provides discovery ID suggestions', async () => {
+    extensionsState.extensions = [
+      makeExtension({
+        id: 'desktop',
+        packageId: 'hbs.computer-use',
+        name: '地爬 · 桌面控制',
+        bundledPackage: true,
+        bundledCapabilities: { skills: true, mcp: false },
+        contributes: {
+          actions: [],
+          apps: [],
+          settings: [],
+          themes: [],
+          tools: [{ id: 'desktop_click', capability: 'desktopAutomationV1', definition: 'tool.json' }],
+        },
+      }),
+      makeExtension({
+        id: 'reader',
+        packageId: 'example.reader',
+        name: '阅读',
+        bundledCapabilities: { skills: false, mcp: true },
+        contributes: {
+          actions: [],
+          apps: [{ id: 'library', title: '阅读', entry: 'ui/index.html', placement: 'workspace' }],
+          settings: [],
+          themes: [],
+          promptModules: [{ id: 'pm-reader', name: '阅读契约', description: '阅读工作面提示词契约', path: 'prompts/reader.md' }],
+        },
+      }),
+      makeExtension({
+        id: 'ctx',
+        packageId: 'context7',
+        name: 'Context7',
+        source: 'github',
+        pluginOrigin: { source: { kind: 'github', repository: 'upstash/context7' }, identity: 'upstash/context7', catalogId: 'context7' },
+        bundledCapabilities: { skills: true, mcp: true },
+      }),
+    ]
+    Object.assign(window.workbench, {
+      extensionsMarketplacePreferences: vi.fn(async () => ({
+        ok: true,
+        value: { mode: 'suggest', surfaces: {}, marketplace: true, reduceRepeats: true, autoSync: true, rules: [] },
+      })),
+    })
+
+    await renderPage('/plugins')
+
+    // Distinct contributor label shown on Context7 (Upstash), omitted when author matches name (Figma)
+    const context7Row = [...container.querySelectorAll('.hbs-plugins-row')].find(row => row.querySelector('.hbs-plugins-row-name')?.textContent === 'Context7')!
+    expect(context7Row.querySelector('.hbs-plugins-row-author')?.textContent).toBe('Upstash')
+    const figmaRow = [...container.querySelectorAll('.hbs-plugins-row')].find(row => row.querySelector('.hbs-plugins-row-name')?.textContent === 'Figma')!
+    expect(figmaRow.querySelector('.hbs-plugins-row-author')).toBeNull()
+
+    // Search 'code': tiers CodeGraph under Best matches and secondary matches under Related capabilities & tools with visible highlights
+    const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="搜索插件"]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(searchInput, 'code')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const primaryTier = container.querySelector('section[data-search-tier="primary"]')!
+    const relatedTier = container.querySelector('section[data-search-tier="related"]')!
+    expect(primaryTier.querySelector('.hbs-plugins-shelf-title')?.textContent).toBe('最佳匹配')
+    expect([...primaryTier.querySelectorAll('.hbs-plugins-row-name')].map(el => el.textContent)).toContain('CodeGraph')
+    expect(primaryTier.querySelector('mark.hbs-plugins-highlight')?.textContent?.toLowerCase()).toBe('code')
+    expect(relatedTier.querySelector('.hbs-plugins-shelf-title')?.textContent).toBe('相关能力与工具')
+    const relatedRows = [...relatedTier.querySelectorAll('.hbs-plugins-row')]
+    expect(relatedRows.length).toBeGreaterThan(0)
+    const figmaRelated = relatedRows.find(row => row.querySelector('.hbs-plugins-row-name')?.textContent === 'Figma')!
+    expect(figmaRelated.querySelector('.hbs-plugins-row-desc mark.hbs-plugins-highlight')?.textContent?.toLowerCase()).toBe('code')
+    for (const row of relatedRows) {
+      expect(row.querySelector('mark.hbs-plugins-highlight')).not.toBeNull()
+    }
+
+    // Structured prefix search '@upstash' and 'source:mcp-http'
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(searchInput, '@upstash')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect([...container.querySelectorAll('.hbs-plugins-row-name')].map(el => el.textContent)).toEqual(['Context7'])
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(searchInput, '')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+
+    // Discovery dialog binds a datalist with installed tools/extensions and marketplace catalog entries
+    await click(container.querySelector('button[aria-label="能力发现"]'))
+    const discoveryDialog = container.querySelector('dialog.hbs-discovery-dialog[open]')!
+    await click([...discoveryDialog.querySelectorAll<HTMLButtonElement>('button')].find(btn => btn.textContent?.trim() === '添加匹配规则'))
+    const ruleIdInput = discoveryDialog.querySelector<HTMLInputElement>('input[aria-label="工具、能力或市场 ID"]')!
+    const listId = ruleIdInput.getAttribute('list')
+    expect(listId).toBeTruthy()
+    const optionValues = [...discoveryDialog.querySelectorAll<HTMLOptionElement>(`datalist#${CSS.escape(listId!)} option`)].map(opt => opt.value)
+    expect(optionValues).toEqual(expect.arrayContaining(['hbs.computer-use', 'desktop_click', 'context7']))
+    await click(discoveryDialog.querySelector('button[aria-label="关闭"]'))
+
+    // Installed tab adapts pills to installed capabilities (includes 工具 & 提示词, omits empty 主题 & 语言包) and searches by contributor/repo
+    await click([...container.querySelectorAll<HTMLButtonElement>('.hbs-plugins-seg-btn')].find(btn => btn.textContent?.includes('已安装')))
+    const pillLabels = [...container.querySelectorAll('.hbs-plugins-pill')].map(el => el.textContent?.trim())
+    expect(pillLabels).toEqual(['全部', '应用', '工具', 'MCP', 'Skill', '提示词'])
+    await click([...container.querySelectorAll('.hbs-plugins-pill')].find(el => el.textContent?.trim() === '工具'))
+    expect([...container.querySelectorAll('.hbs-plugins-row-name')].map(el => el.textContent)).toEqual(['地爬 · 桌面控制'])
+    await click([...container.querySelectorAll('.hbs-plugins-pill')].find(el => el.textContent?.trim() === '全部'))
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(searchInput, '@upstash')
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect([...container.querySelectorAll('.hbs-plugins-row-name')].map(el => el.textContent)).toEqual(['Context7'])
+  })
 
   it('uses the published popularity order, skips unranked entries and never reorders the full catalog', async () => {
     const entries = PLUGIN_MARKETPLACE_CATALOG.slice(0, 3).map((entry, i) => ({ ...entry, hotRank: [2, 1, undefined][i] }))
@@ -435,13 +627,13 @@ describe('PrototypePluginsPage', () => {
     Object.assign(window.workbench, { extensionsInstallFromSource: installFromSource, configureService, saveAgentProfiles: saveProfiles })
 
     await renderPage('/plugins')
-    await selectSession()
     await click(container.querySelector('button[aria-label="安装 Context7"]'))
     expect(installFromSource).toHaveBeenCalledExactlyOnceWith(
       { kind: 'github', repository: 'upstash/context7', subdirectory: 'plugins/agent-plugins/context7', ref: 'c2b859dde4cb3b207dd6bfda261bddc07e279226' },
       { catalogId: 'context7' },
     )
-    expect(configureService).toHaveBeenCalledWith({ action: 'mount', serverId: 'ext-mcp:context7', mount: true }, { sessionId: 'session-live' })
+    expect(configureService).toHaveBeenCalledWith({ action: 'list' })
+    expect(configureService).not.toHaveBeenCalledWith({ action: 'mount', serverId: 'ext-mcp:context7', mount: true }, { sessionId: 'session-live' })
     expect(saveProfiles).not.toHaveBeenCalled()
     expect(container.querySelector('[role="dialog"][aria-label="MCP 连接"]')).toBeNull()
 
@@ -520,7 +712,6 @@ describe('PrototypePluginsPage', () => {
     Object.assign(window.workbench, { extensionsInstallFromSource: installFromSource, extensionsInstallCatalogMcp: installCatalogMcp, configureService })
 
     await renderPage('/plugins')
-    await selectSession()
 
     // 1. GitHub + catalogMcpUrlOverride (Supabase)
     await click(container.querySelector('button[aria-label="安装 Supabase"]'))
@@ -528,24 +719,29 @@ describe('PrototypePluginsPage', () => {
       { kind: 'github', repository: 'supabase/agent-skills', ref: 'c9be0e931b7930f7d02126d04774d904c381e7d7' },
       { plugin: 'supabase', catalogId: 'supabase' },
     )
-    expect(configureService).toHaveBeenCalledWith(
-      { action: 'mcp', serverId: 'ext-mcp:supabase', url: 'https://mcp.supabase.com/mcp', enabled: true, mount: true },
-      { sessionId: 'session-live' },
-    )
+    expect(configureService).toHaveBeenCalledWith({
+      action: 'mcp', serverId: 'ext-mcp:supabase', url: 'https://mcp.supabase.com/mcp', enabled: true,
+    })
 
     // 2. Direct remote HTTP MCP zero-auth (Exa)
     await click(container.querySelector('button[aria-label="安装 Exa"]'))
-    expect(configureService).toHaveBeenCalledWith(
-      { action: 'mcp', name: 'Exa', url: 'https://mcp.exa.ai/mcp', enabled: true, mount: true },
-      { sessionId: 'session-live' },
-    )
+    expect(configureService).toHaveBeenCalledWith({
+      action: 'mcp', name: 'Exa', url: 'https://mcp.exa.ai/mcp', enabled: true,
+    })
 
-    // 3. Direct remote HTTP MCP OAuth installed from inside detail dialog switches to Accounts in place + Installed tab pill
+    // 3. Direct remote HTTP MCP OAuth installed from inside detail dialog with session scope switches to Accounts in place
     await click([...container.querySelectorAll('.hbs-plugins-row-trigger')].find((btn) => btn.textContent?.includes('Linear')))
     const linearDialog = container.querySelector('dialog.hbs-plugin-dialog[open]')!
     expect(linearDialog.querySelector('a.hbs-plugin-ext-link[href="https://linear.app/docs/mcp"]')).not.toBeNull()
     expect(linearDialog.querySelector('.hbs-plugin-detail-disclaimer')?.textContent).toContain('第三方插件与标准 MCP 服务')
+    const linearScope = linearDialog.querySelector<HTMLSelectElement>('select[aria-label="安装范围"]')!
+    expect(linearScope.value).toBe('install')
+    await act(async () => { linearScope.value = 'session'; linearScope.dispatchEvent(new Event('change', { bubbles: true })) })
     await click([...linearDialog.querySelectorAll<HTMLButtonElement>('button')].find((btn) => btn.textContent?.trim() === '+ 添加'))
+    expect(configureService).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'mcp', name: 'Linear', url: 'https://mcp.linear.app/mcp', enabled: true, mount: true }),
+      { sessionId: 'session-live' },
+    )
     expect(container.querySelector('[role="dialog"][aria-label="MCP 连接"]')).toBeNull()
     expect(linearDialog.querySelector('[id$="-tab-accounts"]')?.getAttribute('aria-selected')).toBe('true')
     await click([...linearDialog.querySelectorAll('[role="tab"]')].find((btn) => btn.textContent?.trim() === '权限与来源'))
@@ -553,7 +749,7 @@ describe('PrototypePluginsPage', () => {
     expect(linearDialog.textContent).toContain('https://mcp.linear.app/mcp')
     await click(linearDialog.querySelector('button[aria-label="关闭"]'))
 
-    // 4. Host-verified stdio MCP (CodeGraph)
+    // 4. Host-verified stdio MCP (CodeGraph) does not inherit detail dialog's session scope
     await click([...container.querySelectorAll('.hbs-plugins-row-trigger')].find((btn) => btn.textContent?.includes('CodeGraph')))
     const cgDialog = container.querySelector('dialog.hbs-plugin-dialog[open]')!
     expect(cgDialog.textContent).toContain('codegraph_explore')
@@ -562,24 +758,20 @@ describe('PrototypePluginsPage', () => {
     await click(cgDialog.querySelector('button[aria-label="关闭"]'))
     await click(container.querySelector('button[aria-label="安装 CodeGraph"]'))
     expect(installCatalogMcp).toHaveBeenCalledExactlyOnceWith('codegraph')
-    expect(configureService).toHaveBeenCalledWith({ action: 'mount', serverId: 'ext-mcp:codegraph', mount: true }, { sessionId: 'session-live' })
+    expect(configureService).not.toHaveBeenCalledWith({ action: 'mount', serverId: 'ext-mcp:codegraph', mount: true }, { sessionId: 'session-live' })
 
     // 5. Expand Coding shelf: GitHub PAT Bearer header auth + Gemini API skills + companion remote MCP
     const expandCodingBtn = [...container.querySelectorAll<HTMLButtonElement>('.hbs-plugins-shelf-toggle')].find((btn) => btn.textContent?.includes('展开全部'))
     await click(expandCodingBtn)
 
     await click(container.querySelector('button[aria-label="安装 GitHub"]'))
-    expect(configureService).toHaveBeenCalledWith(
-      {
-        action: 'mcp',
-        name: 'GitHub',
-        url: 'https://api.githubcopilot.com/mcp/',
-        authentication: { type: 'header', headerName: 'Authorization', prefix: 'Bearer ' },
-        enabled: true,
-        mount: true,
-      },
-      { sessionId: 'session-live' },
-    )
+    expect(configureService).toHaveBeenCalledWith({
+      action: 'mcp',
+      name: 'GitHub',
+      url: 'https://api.githubcopilot.com/mcp/',
+      authentication: { type: 'header', headerName: 'Authorization', prefix: 'Bearer ' },
+      enabled: true,
+    })
     const githubAuthBtn = container.querySelector<HTMLButtonElement>('button[aria-label="需要密钥 GitHub"]')!
     expect(githubAuthBtn.textContent?.trim()).toBe('需要密钥')
     await click(githubAuthBtn)
@@ -596,10 +788,9 @@ describe('PrototypePluginsPage', () => {
       { kind: 'github', repository: 'google-gemini/gemini-skills', ref: 'bbd8ac6900c05d8abd9f83627a1b9b31b2248ec9' },
       { catalogId: 'gemini-api' },
     )
-    expect(configureService).toHaveBeenCalledWith(
-      { action: 'mcp', name: 'Gemini API Docs', url: 'https://gemini-api-docs-mcp.dev', enabled: true, mount: true },
-      { sessionId: 'session-live' },
-    )
+    expect(configureService).toHaveBeenCalledWith({
+      action: 'mcp', name: 'Gemini API Docs', url: 'https://gemini-api-docs-mcp.dev', enabled: true,
+    })
 
     // Installed tab shows clickable 需要登录 pill for Linear
     await click([...container.querySelectorAll<HTMLButtonElement>('.hbs-plugins-seg-btn')].find((btn) => btn.textContent?.includes('已安装')))

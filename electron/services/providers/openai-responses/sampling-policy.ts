@@ -7,7 +7,7 @@ import {
 } from '@hongbaoshu/harness-core'
 import { grokReasoningPolicy, isOfficialXaiEndpoint } from '@shared/providers/capabilities/xai'
 import { resolveEffectiveReasoningTier } from '@shared/runtime/reasoningRuntime'
-import { resolveMainModelReasoningCapability } from '../capabilities/main-context-capability-registry'
+import { resolveMainCodexReasoningEffortUpdates, resolveMainModelReasoningCapability } from '../capabilities/main-context-capability-registry'
 import type { CompatibleModelPolicy } from '@shared/providers/capabilities/types'
 import { projectCompatibleEffort } from '@shared/providers/openai-compatible/official-compatible-reasoning'
 import {
@@ -17,7 +17,6 @@ import {
   projectOpenAIModelEffort,
   resolveOfficialOpenAIReasoningSupport,
 } from '@shared/providers/capabilities/openai'
-import { OPENAI_CODEX_DEFAULT_BASE_URL } from '@shared/providers/providerDefaults'
 import type { ProviderConfig } from '../../ai/types'
 import type { ProviderContinuationScope } from '../protocol/provider-continuation'
 import { planProviderReasoningReplay, type ProviderReasoningReplay } from '../protocol/provider-reasoning-replay'
@@ -30,16 +29,16 @@ import {
 } from './model-policy'
 import type { OpenAIResponsesReasoningEffort, OpenAIResponsesReasoningSummary } from './types'
 
+export function supportsOpenAIReasoningUpdates(config: Readonly<ProviderConfig>, model: string): boolean {
+  return supportsReasoningUpdates(config, model)
+}
+
 function supportsReasoningUpdates(config: Readonly<ProviderConfig>, model: string): boolean {
-  if (config.provider === 'xai' || !isModernOpenAIGptModel(model) || /(?:^|-)pro(?:-|$)/iu.test(model)) return false
-  if (isOfficialOpenAIAPIRoute(config)) return true
-  if (config.provider !== 'openai-codex') return false
-  try {
-    const endpoint = new URL(config.baseUrl?.trim() || OPENAI_CODEX_DEFAULT_BASE_URL)
-    return !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash
-      && (endpoint.origin === 'https://api.openai.com' && endpoint.pathname.replace(/\/+$/u, '') === '/v1'
-        || endpoint.origin === 'https://chatgpt.com' && ['/backend-api', '/backend-api/codex', '/backend-api/codex/responses'].includes(endpoint.pathname.replace(/\/+$/u, '')))
-  } catch { return false }
+  if (/(?:^|-)pro(?:-|$)/iu.test(model)) return false
+  if (isOfficialOpenAIAPIRoute(config)) return isModernOpenAIGptModel(model)
+  if (config.protocolAdapterId || !isOfficialOpenAICodexRoute(config)) return false
+  // Explicit support (including false) wins over the model-name fallback.
+  return resolveMainCodexReasoningEffortUpdates(model, config.baseUrl) ?? isModernOpenAIGptModel(model)
 }
 
 function grokEffort(

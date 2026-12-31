@@ -8,7 +8,7 @@ import { emitNativeRuntimeObservation } from '../diagnostics/native-runtime-obse
 import { observeProviderFetch } from '../protocol/provider-request-manifest-observer'
 import type OpenAI from 'openai'
 import { OpenAIInferenceClient, readOpenAIBufferedInference } from '../protocol/openai-inference-client'
-import { isReplayableSocketRejection, isResponsesSocketSizeRejection, ResponsesWebSocketTransport, unsentResponsesSocketFailure, type ConnectResponsesSocket } from './responses-websocket'
+import { isReplayableSocketRejection, isResponsesSocketSizeRejection, ResponsesWebSocketTransport, unsentResponsesSocketFailure, type ConnectResponsesSocket, type OpenAIResponsesPrewarmRequest } from './responses-websocket'
 import { createSizeFallbackResponsesStream } from './http-size-fallback'
 import type { HarnessModel } from '@hongbaoshu/harness-core'
 
@@ -44,6 +44,8 @@ async function* readOpenAIHttpResponse(stream: AsyncIterable<OpenAIResponsesStre
   }
 }
 
+const WEBSOCKET_UNSUPPORTED_COOLDOWN_MS = 5 * 60_000
+
 /** Raw Responses transport owner for official OpenAI and xAI channels. Harness Core owns every ordinary chat/tool loop. */
 export class OpenAIResponsesProvider implements AIProvider {
   readonly name: string
@@ -53,7 +55,7 @@ export class OpenAIResponsesProvider implements AIProvider {
   private client: OpenAI | null
   private websocket: ResponsesWebSocketTransport | undefined
   private websocketIdentity: string | undefined
-  private websocketUnsupported = false
+  private websocketUnsupportedUntil = 0
   private readonly httpFallbackTurns = new Map<string, 'size-rejected' | 'unsent'>()
   private readonly dependencies: Readonly<OpenAIResponsesProviderDependencies>
   private readonly abortControllersBySession = new Map<string, Set<AbortController>>()
@@ -106,7 +108,7 @@ export class OpenAIResponsesProvider implements AIProvider {
       this.websocket?.close()
       this.websocket = undefined
       this.websocketIdentity = identity
-      this.websocketUnsupported = false
+      this.websocketUnsupportedUntil = 0
       this.httpFallbackTurns.clear()
     }
     if (client && identity && !this.websocket) this.websocket = new ResponsesWebSocketTransport(
@@ -114,6 +116,8 @@ export class OpenAIResponsesProvider implements AIProvider {
       {
         Authorization: `Bearer ${apiKey}`,
         'OpenAI-Beta': 'responses_websockets=2026-02-06',
+        ...(process.env.HBS_RESPONSES_INCLUDE_TIMING_METRICS === '1'
+          ? { 'x-responsesapi-include-timing-metrics': 'true' } : {}),
         ...(client.organization ? { 'OpenAI-Organization': client.organization } : {}),
         ...(client.project ? { 'OpenAI-Project': client.project } : {}),
       },
@@ -135,6 +139,29 @@ export class OpenAIResponsesProvider implements AIProvider {
       controllers.delete(controller)
       if (controllers.size === 0) this.abortControllersBySession.delete(sessionKey)
     }
+  }
+
+  private isWebSocketUnsupported(): boolean {
+    return this.websocketUnsupportedUntil > Date.now()
+  }
+
+  /** Only the already configured official route may open a socket before its first create. */
+  prepareSessionTransport(sessionId: string, model: string, signal?: AbortSignal, turnId?: string): void {
+    if (!this.websocket || this.isWebSocketUnsupported() || this.config.model !== model || !isModernOpenAIGptModel(model)
+      || (turnId && this.httpFallbackTurns.has(JSON.stringify([sessionId, turnId])))) return
+    this.websocket.prepare(sessionId, model, signal)
+  }
+
+  /** Codex-style generate:false KV-cache prewarm on the already configured official Responses WebSocket. */
+  prewarmSessionTransport(
+    sessionId: string,
+    request: OpenAIResponsesPrewarmRequest,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!this.websocket || this.isWebSocketUnsupported() || this.config.model !== request.model || !isModernOpenAIGptModel(request.model)) {
+      return Promise.resolve()
+    }
+    return this.websocket.prewarm(sessionId, request, signal)
   }
 
   private async createStream(
@@ -226,7 +253,7 @@ export class OpenAIResponsesProvider implements AIProvider {
         }
         if (!websocket || !isModernOpenAIGptModel(request.model)
           || httpFallback
-          || (this.websocketUnsupported && !websocket.hasSession(options.sessionId, options.turnId))) {
+          || (this.isWebSocketUnsupported() && !websocket.hasSession(options.sessionId, options.turnId))) {
           emitNativeRuntimeObservation(options.sessionId, { kind: 'provider_transport', transport: 'http', turnId: options.turnId })
           return sampleHttp(httpFallback === 'size-rejected')
         }
@@ -235,7 +262,9 @@ export class OpenAIResponsesProvider implements AIProvider {
           if (this.websocket === websocket) {
             this.httpFallbackTurns.set(turnKey, sizeRejected ? 'size-rejected' : 'unsent')
             const status = (error as { status?: unknown } | undefined)?.status
-            if (typeof status === 'number' && [404, 405, 426, 501].includes(status)) this.websocketUnsupported = true
+            if (typeof status === 'number' && [404, 405, 426, 501].includes(status)) {
+              this.websocketUnsupportedUntil = Date.now() + WEBSOCKET_UNSUPPORTED_COOLDOWN_MS
+            }
           }
         }
         const observe = webSocketRateObserver(scope)

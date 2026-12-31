@@ -50,6 +50,7 @@ export const MAIN_RESERVED_SESSION_METADATA_KEYS = Object.freeze([
   'secretaryBackground',
   'hbsHarnessCoreToolPrefixV1',
   'hbsHarnessCoreToolPrefixCaptureV1',
+  'hbsLiveLeanToolDisclosureV1',
   'capabilityBrokerState',
   'permissionWorkspaceRootIds',
   PROVIDER_RUNTIME_STATE_KEY,

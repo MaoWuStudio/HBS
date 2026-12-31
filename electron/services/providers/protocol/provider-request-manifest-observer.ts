@@ -6,21 +6,49 @@ import type { ResponsesWebSocketSample } from '@shared/providers/messageMetadata
 export type ProviderRequestManifestObserver = (manifest: ProviderRequestManifest, readWebSocket?: () => ResponsesWebSocketSample | undefined) => void
 export type ProviderTransportProgress = (phase: 'sent' | 'connected', timing?: ProviderReceiveTiming) => void
 
+type PreparationTiming = { imageInputMs?: number; projectionMs?: number; manifestMs?: number }
+
 /** One per response. A chunk only updates local timestamps, never UI progress. */
 export class ProviderReceiveTiming {
+  preparation?: PreparationTiming
+  connection?: {
+    socketMode: 'new' | 'prepared' | 'reused'
+    socketOpenMs?: number
+    socketWaitMs: number
+    serializeMs?: number
+    socketSendMs?: number
+  }
   media?: { filePreparationMs: number; imagePrepareMs: number; imageResolveMs: number; imageToSendMs: number; inlineImages: number; fileImages: number }
   socket?: { closeCode?: number; steerBytes?: number; steerState?: 'sent' | 'accepted' | 'applied' | 'failed' }
+  engine?: { engineTtftMs?: number; engineGenerationMs?: number; engineServiceTtftMs?: number; engineServiceSamplingMs?: number }
   first?: number
   last?: number
+  firstReasoning?: number
+  reasoningEnd?: number
+  firstActionable?: number
   constructor(readonly transport: 'http' | 'websocket') {}
   receive() {
     this.last = performance.now()
     this.first ??= this.last
   }
+  noteReasoning(phase: 'start' | 'delta' | 'done') {
+    const now = performance.now()
+    this.firstReasoning ??= now
+    if (phase !== 'start') this.reasoningEnd = now
+  }
+  noteActionable() {
+    if (this.firstActionable !== undefined) return
+    const now = performance.now()
+    this.firstActionable = now
+    if (this.firstReasoning !== undefined && this.reasoningEnd === undefined) {
+      this.reasoningEnd = now
+    }
+  }
 }
 
 interface Registration {
   readonly observe: ProviderRequestManifestObserver
+  readonly preparation?: PreparationTiming
   readonly progress?: ProviderTransportProgress
   readonly tier?: (phase: 'wire' | 'receipt', value: string | undefined) => void
   readonly thinkingTitle?: (title: string) => void
@@ -40,11 +68,15 @@ export function observeProviderRequestManifests(
   tier?: Registration['tier'],
   thinkingTitle?: Registration['thinkingTitle'],
 ): () => void {
-  const registration = Object.freeze({ observe, progress, tier, thinkingTitle })
+  const registration = Object.freeze({ observe, progress, tier, thinkingTitle, preparation: progress ? {} : undefined })
   observers.set(cacheHint, registration)
   return () => {
     if (observers.get(cacheHint) === registration) observers.delete(cacheHint)
   }
+}
+
+export function providerPreparationTiming(hint: object) {
+  return observers.get(hint)?.preparation
 }
 
 export function reportThinkingTitle(hint: object, title: string) {
@@ -79,7 +111,7 @@ export function hasProviderRequestManifestObserver(
 export function observeProjectedProviderRequestManifests(original: object, projected: object): (() => void) | undefined {
   const parent = observers.get(original)
   if (!parent) return
-  const child = { ...parent }
+  const child = { ...parent, preparation: parent.progress ? {} : undefined }
   observers.set(projected, child)
   return () => {
     if (observers.get(projected) !== child) return
@@ -94,6 +126,7 @@ export function providerTransportProgress(cacheHint: object): ProviderTransportP
   if (!registration?.progress) return
   return (...args) => {
     if (observers.get(cacheHint) !== registration) return
+    if (args[1] && registration.preparation) args[1].preparation = { ...registration.preparation }
     try { registration.progress?.(...args) } catch { /* Presentation cannot interrupt transport. */ }
   }
 }

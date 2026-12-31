@@ -908,6 +908,12 @@ describe('ensureWindowsMarkdownOpenWithAssociation', () => {
     })
 
     // open-video-picker focuses main window, opens owner session, and forwards picker command.
+    livePerception.event({ type: 'video_available', callId, available: false })
+    focus.mockClear()
+    expect(await controlHandler(trustedEvent, { type: 'open-video-picker', callId })).toBe(false)
+    expect(focus).not.toHaveBeenCalled()
+    expect(mainWin.webContents.send).not.toHaveBeenCalledWith(LIVE_ISLAND_IPC.command, { type: 'open-video-picker', callId })
+    livePerception.event({ type: 'video_available', callId, available: true })
     expect(await controlHandler(trustedEvent, { type: 'open-video-picker', callId })).toBe(true)
     expect(focus).toHaveBeenCalled()
     expect(mainWin.webContents.send).toHaveBeenCalledWith(WORKBENCH_NOTIFICATION_OPEN_CHANNEL, {

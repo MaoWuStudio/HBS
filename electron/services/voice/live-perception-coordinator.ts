@@ -2,6 +2,11 @@
 import { registerMainSessionRuntimeAuthorityRevoker } from '../persistence/session-runtime-authority-lifecycle'
 import type { LiveVoiceSessionUpdate } from './live-voice-session-service'
 import { randomUUID } from 'node:crypto'
+import { LiveDelayMonitor } from './live-delay-monitor'
+import { LIVE_SPEECH_PAUSE_MS } from './live-rtc-timeline'
+import { LiveWindowPreparation } from './live-window-controls'
+import { LIVE_EVENT_TEXT_MAX_BYTES } from './live-wire-utils'
+import type { ProviderRequestProgress } from '@shared/providers/providerRecovery'
 import type { LiveVoiceEventDto, LiveVoiceStartResultDto } from '@shared/contracts/voiceRouting'
 import type { ComputerUseStatusSnapshot, ComputerUseTargetWindowObservation } from '@shared/computer-use/computerUseState'
 import type {
@@ -24,6 +29,13 @@ function resolveErrorSettings(reasonCode?: string): { settingsRoute: string; set
 }
 
 export const LIVE_PROGRESS_BATCH_MS = 2_500
+export const LIVE_SUSTAINED_SPEECH_PREWARM_MS = 500
+export const LIVE_SPEECH_GAP_TOLERANCE_MS = 250
+
+const LIVE_SPEECH_ONSET_RMS = 0.035
+const LIVE_FRAME_REFRESH_TIMEOUT_MS = 150
+const LIVE_FRAME_TOKEN_CHARS = 12
+const LIVE_PROGRESS_MAX_STEPS = 3
 
 export function liveRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
@@ -31,10 +43,11 @@ export function liveRecord(value: unknown): value is Record<string, unknown> {
 export function compactLiveText(text: string): string {
   // Every UTF-8 byte is at most one token, including for mixed scripts and emoji.
   const clean = text.replace(/```[\s\S]*?```/gu, '[代码]').replace(/\s+/gu, ' ').trim()
-  if (Buffer.byteLength(clean) <= 500) return clean
+  if (Buffer.byteLength(clean) <= LIVE_EVENT_TEXT_MAX_BYTES) return clean
+  const maxLeadBytes = LIVE_EVENT_TEXT_MAX_BYTES - Buffer.byteLength('…')
   let lead = ''
   for (const char of clean) {
-    if (Buffer.byteLength(lead + char) > 497) break
+    if (Buffer.byteLength(lead + char) > maxLeadBytes) break
     lead += char
   }
   return lead.replace(/([。！？.!?])[^。！？.!?]{1,40}$/u, '$1') + '…'
@@ -161,6 +174,17 @@ export class LivePerceptionCoordinator {
   private grant: LiveVideoTarget | undefined
   private guideKey?: string
   guideDelivery?: (event: Extract<LiveVoiceEventDto, {type: 'guide_patch'}>) => void
+  frameRefreshDelivery?: (event: Extract<LiveVoiceEventDto, {type: 'refresh_frame'}>) => void
+  private readonly pendingFrameRefreshes = new Map<string, { callId: string; resolve: () => void }>()
+
+  private resolveFrameRefreshes(callId?: string) {
+    for (const [requestId, entry] of this.pendingFrameRefreshes) {
+      if (callId === undefined || entry.callId === callId) {
+        this.pendingFrameRefreshes.delete(requestId)
+        entry.resolve()
+      }
+    }
+  }
 
   guideSource(session: string, windowId: string) {
     const frame = this.latest(session)
@@ -170,9 +194,109 @@ export class LivePerceptionCoordinator {
     return { grant: this.grant, callId: this.call.callId, key: this.guideKey, width: frame.width, height: frame.height }
   }
   private desktop: LiveIslandSnapshot['desktopControl'] = null
+  private readonly delays = new LiveDelayMonitor(() => this.publish())
+  private startingLocalCall?: string
   private expanded = false
   private tabAudio = false
   private microphoneEpoch = Symbol()
+  private speechWarmup?: { callId: string; run: () => void }
+  private sustainedSpeechWarmup?: { callId: string; durationMs: number; run: () => void }
+  private sustainedSpeech?: {
+    epoch: symbol
+    startedAt: number
+    lastActiveAt: number
+    timer?: ReturnType<typeof setTimeout>
+  }
+
+  warmOnMicrophone(callId: string, run: () => void) {
+    if (this.call?.callId === callId) this.speechWarmup = { callId, run }
+  }
+
+  warmOnSustainedSpeech(callId: string, run: () => void, durationMs = LIVE_SUSTAINED_SPEECH_PREWARM_MS) {
+    if (this.call?.callId === callId) {
+      this.sustainedSpeechWarmup = { callId, durationMs: Math.max(0, durationMs), run }
+    }
+  }
+
+  private clearSustainedSpeech() {
+    if (this.sustainedSpeech?.timer) clearTimeout(this.sustainedSpeech.timer)
+    this.sustainedSpeech = undefined
+  }
+
+  private tryFireSustainedSpeechWarmup() {
+    const warmup = this.sustainedSpeechWarmup
+    const span = this.sustainedSpeech
+    if (!warmup || !span || !this.call || this.call.callId !== warmup.callId) {
+      this.clearSustainedSpeech()
+      return
+    }
+    const mic = this.microphoneSource(this.call.callId)
+    if (!mic || mic.epoch !== span.epoch) {
+      this.clearSustainedSpeech()
+      return
+    }
+    const now = performance.now()
+    if (now - span.lastActiveAt >= LIVE_SPEECH_GAP_TOLERANCE_MS) {
+      this.clearSustainedSpeech()
+      return
+    }
+    if (now - span.startedAt < warmup.durationMs) return
+    this.sustainedSpeechWarmup = undefined
+    this.clearSustainedSpeech()
+    warmup.run()
+  }
+  private micActivity?: { epoch: symbol; at: number }
+  private captionLag?: number
+
+  noteCaptionLag(callId: string, lag: number | undefined) {
+    if (this.microphoneSource(callId) && lag !== undefined) this.captionLag = lag
+  }
+
+  // Only a new signal within this run can defer the next button click. Meter events can
+  // never authorize input. Use the measured caption lag so isolated noise
+  // without a transcript cannot strand the queue.
+  bindButtonSpeechPause(session: string, signal: AbortSignal) {
+    const id = this.call?.callId
+    const mic = id && this.microphoneSource(id)
+    if (!id || !mic || this.call?.owner.sessionId !== session || this.captionLag === undefined) return
+    let seen = this.micActivity
+    return () => {
+      const remaining = () => {
+        const sample = this.micActivity
+        if (!sample || sample === seen || sample.epoch !== mic.epoch || this.microphoneSource(id)?.epoch !== mic.epoch
+          || this.voiceHold || this.pendingCorrection || signal.aborted) return 0
+        return sample.at + Math.max(LIVE_SPEECH_PAUSE_MS, this.captionLag ?? 0) - performance.now()
+      }
+      if (remaining() <= 0) return
+      return new Promise<void>(resolve => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const check = () => {
+          clearTimeout(timer)
+          const ms = remaining()
+          if (ms > 0) {
+            timer = setTimeout(check, ms)
+            return
+          }
+          seen = this.micActivity
+          unsubscribe()
+          signal.removeEventListener('abort', check)
+          resolve()
+        }
+        const unsubscribe = this.subscribe(check)
+        signal.addEventListener('abort', check)
+        check()
+      })
+    }
+  }
+  readonly windowPreparation = new LiveWindowPreparation(() => {
+    const call = this.call
+    const frame = this.frame
+    const mic = call && this.microphoneSource(call.callId)
+    if (!call || !mic || mic.pausedSessionId || !mic.grant || frame?.sourceKind !== 'window' || !frame.windowId
+      || call.owner.actorKind !== 'chat' || call.owner.rootSessionId !== call.owner.sessionId
+      || this.voiceHold || this.pendingCorrection) return
+    return { session: call.owner.sessionId, callId: call.callId, epoch: mic.epoch, grant: mic.grant, frame }
+  })
 
   // A transition through mixed audio or mute invalidates even a late command
   // received after the microphone has become the only input again.
@@ -183,6 +307,103 @@ export class LivePerceptionCoordinator {
     return { epoch: this.microphoneEpoch, grant: this.grant, pausedSessionId: holder?.status === 'paused' ? holder.sessionId : null }
   }
   private readonly attachedInputs = new Map<string, Pick<LiveVideoFrame, 'width' | 'height' | 'mimeType' | 'windowId' | 'monitorId'>>()
+  // A frame reference belongs to a single accepted input. Do not retain another
+  // copy of the image, or use a wall-clock expiry for an unchanged window.
+  private actionInput?: string
+  private windowInput?: { id: string; token: string; frame: LiveVideoFrame; repainted?: symbol }
+  private desktopDecision?: { superseded: boolean }
+  private correctionRaised = false
+  private pendingCorrection?: { input?: string }
+  private voiceHold?: { epoch: symbol }
+  get speechPaused() { return !!this.voiceHold }
+
+  // A new request may use the correction. A request already sampling or waiting
+  // for approval cannot be relabelled as a decision made after the correction.
+  beginDesktopDecision(session: string) {
+    if (this.call?.owner.sessionId === session) this.desktopDecision = { superseded: !!this.pendingCorrection || !!this.voiceHold }
+  }
+
+  bindDesktopDecision(session: string, continuous: boolean) {
+    if (this.call?.owner.sessionId !== session) return
+    const callId = this.call.callId
+    const grant = this.grant
+    const decision = this.desktopDecision ??= { superseded: !!this.voiceHold || !!this.pendingCorrection }
+    return () => decision.superseded ? 'ERR_ACTION_SUPERSEDED'
+      : continuous && (this.call?.callId !== callId || this.ending || this.grant !== grant)
+        ? 'ERR_SHARE_ENDED' : undefined
+  }
+
+  speechBoundary(callId: string) {
+    if (this.call?.callId !== callId) return
+    this.windowPreparation.reset()
+    this.correctionRaised = false
+    this.finishCorrectionSpeech(callId)
+  }
+
+  finishCorrectionSpeech(callId: string) {
+    if (this.call?.callId === callId && !this.pendingCorrection?.input) this.pendingCorrection = undefined
+  }
+
+  desktopInputAccepted(session: string, id: string) {
+    if (this.call?.owner.sessionId === session && this.pendingCorrection?.input === id) {
+      this.pendingCorrection = undefined
+      // Keep a pending approval's old object superseded even after acceptance.
+      this.desktopDecision = { superseded: false }
+    }
+  }
+
+  // Pause is distinct from cancelling the task. Keep the old decision fenced
+  // even if a resume arrives before its approval or the native reply.
+  pauseForSpeech(callId: string, words: string) {
+    const mic = this.microphoneSource(callId)
+    const desktop = this.desktopForCall(callId)
+    if (!mic || !this.call || this.voiceHold || mic.pausedSessionId || this.correctionRaised
+      || !/^(?:请|先)?(?:等等|等一下|停一下|先别动|暂停一下|wait|pause|hold on)[，,。.!！]*$/iu.test(words.trim())
+      || !desktop && !this.desktopDecision && this.call.delegatedTaskStatus !== 'working') return false
+    const session = this.call.owner.sessionId
+    this.voiceHold = { epoch: mic.epoch }
+    this.supersedeDesktopDecision(session)
+    if (desktop?.sessionId && this.pauseDesktop) {
+      void this.pauseDesktop(desktop.sessionId).catch(() => {})
+    } else this.yieldDesktop?.(session)
+    return true
+  }
+
+  async releaseSpeechPause(callId: string, epoch: symbol, replacement: boolean) {
+    const hold = this.voiceHold
+    if (!hold || this.microphoneSource(callId)?.epoch !== epoch || hold.epoch !== epoch) return false
+    const desktop = this.desktopForCall(callId)
+    if (desktop?.status === 'paused' && desktop.sessionId) {
+      const ok = replacement ? await this.replacePausedDesktop?.(desktop.sessionId)
+        : await this.controlDesktop?.(desktop.sessionId, 'resume')
+      if (!ok) return false
+    }
+    if (this.voiceHold === hold) this.voiceHold = undefined
+    return true
+  }
+
+  yieldForCorrection(callId: string, text: string) {
+    const call = this.call
+    if (!call || call.callId !== callId || this.correctionRaised || !this.microphoneSource(callId)
+      || !this.desktopDecision && this.desktopForCall(callId)?.status !== 'running') return false
+    // A partial utterance can fence existing work, never initiate input. A bare
+    // hesitation, a question, a quote, or a request to queue work is insufficient.
+    if (!/^(?:(?:等等|等一下|不对|纠正一下)[，,。\s]*(?:把|将|左边|右边|改成|改为|换成|先别|不要)|(?:先别|别再|不要再)(?:点|画|按|输|拖|提交|发送)|(?:wait|no)[, ]+(?:instead|change|don't)\b)/iu.test(text.trim())
+      || /[“”「」"？?]/u.test(text)) return false
+    this.correctionRaised = true
+    this.supersedeDesktopDecision(call.owner.sessionId)
+    this.pendingCorrection = {}
+    this.yieldDesktop?.(call.owner.sessionId)
+    return true
+  }
+
+  supersedeDesktopDecision(session: string, input?: string) {
+    if (this.call?.owner.sessionId !== session) return
+    if (this.desktopDecision) this.desktopDecision.superseded = true
+    if (input && this.pendingCorrection) this.pendingCorrection = { input }
+    this.actionInput = undefined
+    this.windowInput = undefined
+  }
   private progressEpoch = 0
   private compaction?: symbol
   private progressTimer?: ReturnType<typeof setTimeout>
@@ -192,11 +413,50 @@ export class LivePerceptionCoordinator {
   controlVideo?: (id: string, command: import('@shared/live/liveIslandState').LiveVideoCommand, explicit: boolean) => string | undefined
   audioChanged?: (id: string, enabled: boolean, windowId?: string) => void
 
-  markAttachedInput(session: string, id: string, frame: LiveVideoFrame) {
+  markAttachedInput(session: string, id: string, frame: LiveVideoFrame, direct = false) {
     if (this.latest(session) === frame) {
       const { width, height, mimeType, windowId, monitorId } = frame
+      this.actionInput = direct && frame.sourceKind === 'window' ? id : undefined
+      this.windowInput = direct && frame.sourceKind === 'window' && windowId && this.grant && !this.ending
+        ? { id, token: randomUUID().slice(0, LIVE_FRAME_TOKEN_CHARS), frame } : undefined
       this.attachedInputs.set(id, { width, height, mimeType, ...(monitorId && { monitorId }), ...(windowId && { windowId }) })
     }
+  }
+  // Only frames which arrived during this authorized action can supplement its
+  // receipt. There is no capture request, wait, or new coordinate authority.
+  followWindowAction(session: string, id: string | undefined, windowId: string) {
+    const original = this.latest(session)
+    const grant = this.grant
+    if (!id || id !== this.actionInput || this.attachedInputs.get(id)?.windowId !== windowId || !grant
+      || original?.sourceKind !== 'window' || original.windowId !== windowId || this.ending) return
+    const started = Date.now()
+    return () => {
+      const frame = this.latest(session)
+      if (this.grant !== grant || this.ending || id !== this.actionInput || frame?.sourceKind !== 'window'
+        || frame.windowId !== windowId || frame.width !== original.width || frame.height !== original.height
+        || frame.capturedAt <= started || frame.capturedAt <= original.capturedAt || frame.data === original.data) return
+      return frame
+    }
+  }
+
+  windowInputToken(session: string, id: string, callId: string) {
+    if (this.windowInput?.id === id && !this.ending && this.latest(session, callId)?.sourceKind === 'window') return this.windowInput.token
+  }
+  bindWindowInput(session: string, id: string | undefined, windowId: string, token: unknown) {
+    const origin = this.windowInput
+    const source = this.guideSource(session, windowId)
+    if (!source || !origin || origin.id !== id || origin.token !== token || this.ending) return
+    const latest = this.frame, revision = origin.repainted
+    const valid = () => revision === origin.repainted && !this.ending && this.windowInput === origin && this.grant === source.grant && this.call?.callId === source.callId
+      && latest?.data === this.frame?.data
+    let verified = !origin.repainted
+    return { ...source, valid, repaint: origin.repainted && latest ? {
+      original: origin.frame, latest, confirm: () => { verified = valid() },
+    } : undefined, consume: () => {
+      if (!valid() || !verified) return false
+      this.windowInput = undefined
+      return true
+    } }
   }
   attachedFrame(session: string, id: string, callId: string) {
     const attached = this.attachedInputs.get(id)
@@ -226,6 +486,8 @@ export class LivePerceptionCoordinator {
   onRelease?: (owner: Owner) => void
   interruptDesktop?: (owner: Owner) => void
   yieldDesktop?: (sessionId: string) => void
+  pauseDesktop?: (sessionId: string) => Promise<unknown>
+  replacePausedDesktop?: (sessionId: string) => Promise<boolean>
   stopScroll?: (sessionId: string) => boolean
   controlDesktop?: (sessionId: string, action: 'pause' | 'resume') => Promise<boolean>
 
@@ -259,6 +521,7 @@ export class LivePerceptionCoordinator {
   }
 
   private clearProgress() {
+    this.delays.clearRequest()
     this.compaction = undefined
     this.progressEpoch++
     clearTimeout(this.progressTimer)
@@ -269,6 +532,7 @@ export class LivePerceptionCoordinator {
 
   startCompaction(sessionId: string) {
     if (!this.call || this.call.owner.sessionId !== sessionId || this.call.status === 'error') return
+    this.delays.clearRequest()
     const { callId } = this.call
     const attempt = this.compaction = Symbol()
     clearTimeout(this.progressTimer)
@@ -311,8 +575,8 @@ export class LivePerceptionCoordinator {
     }
     const target = event.targetTitle?.trim() ?? ''
     const title = [event.stepTitle?.trim() || event.toolName, event.result].filter(Boolean).join(' ').replace(/\s+/gu, ' ')
-    this.steps = this.steps.filter(step => step.target !== target || step.title !== title).slice(-2)
-    this.steps.push({ target, title })
+    this.steps = [...this.steps.filter(step => step.target !== target || step.title !== title), { target, title }]
+      .slice(-LIVE_PROGRESS_MAX_STEPS)
     if (this.progressTimer) return
     this.progressTimer = setTimeout(() => {
       this.progressTimer = undefined
@@ -335,6 +599,35 @@ export class LivePerceptionCoordinator {
       try { listener() } catch (error) { console.warn('[Live] 状态投递失败', error) }
     }
   }
+  bindModelProgress(sessionId: string) {
+    const callId = this.call?.callId
+    if (callId && this.call?.owner.sessionId !== sessionId) return
+    return (progress: ProviderRequestProgress) => {
+      if (callId !== this.call?.callId || this.compaction || (callId && this.ending) || this.call?.status === 'error') return
+      if (!callId && this.desktop?.sessionId !== sessionId && this.desktop?.rootSessionId !== sessionId) return
+      this.delays.progress(progress)
+    }
+  }
+
+  sampleCallNetwork(callId: string, sample: Record<string, unknown>) {
+    if (this.call?.callId === callId && this.call.status !== 'error') this.delays.sampleRtc(sample)
+  }
+
+  bindCallSocket(callId: string) {
+    if (this.call?.callId === callId) return this.delays.bindSocket()
+  }
+
+  voiceResponse(callId: string, waiting: boolean) {
+    if (this.call?.callId === callId && this.call.status !== 'error') this.delays.voiceResponse(waiting)
+  }
+
+  localModelStarting(callId: string, starting: boolean) {
+    if (this.call?.callId !== callId || starting && this.call.status !== 'connecting') return
+    if ((this.startingLocalCall === callId) === starting) return
+    this.startingLocalCall = starting ? callId : undefined
+    this.publish()
+  }
+
   snapshot(): LiveIslandSnapshot {
     const call = this.call, watch = this.watch?.projection ?? null, desktop = this.desktop
     const task = call?.delegatedTaskStatus
@@ -344,12 +637,24 @@ export class LivePerceptionCoordinator {
         : desktop || task === 'working' ? 'working'
           : call ? call.status === 'ready' || call.status === 'ended' ? 'listening' : call.status
             : watch ? 'watching' : 'idle'
-    return { phase, hostVisible: false, call, watch, desktopControl: desktop, expanded: this.expanded }
+    const hint = this.delays.hint
+    const eligible = (!call || !this.ending) && call?.status !== 'error' && call?.owner.actorKind !== 'secretary'
+      && (!call || !desktop || !!this.desktopForCall(call.callId))
+      && (phase === 'working' || phase === 'thinking' || phase === 'listening' || phase === 'speaking')
+    const modelWaiting = desktop
+      ? desktop.betweenSteps && !desktop.waitingForScene && !desktop.waitingForInput && !desktop.scrolling
+      : this.delays.waitingForVoice || task === 'working' || phase === 'thinking'
+    return { phase, hostVisible: false, call, watch, desktopControl: desktop, expanded: this.expanded,
+      ...(phase === 'connecting' && call && this.startingLocalCall === call.callId && !this.ending
+        && call.owner.actorKind !== 'secretary' && { delayHint: 'local-starting' as const }),
+      ...(eligible && hint && (hint === 'network' || modelWaiting) && { delayHint: hint }) }
   }
   setExpanded(value: boolean) { this.expanded = value; this.publish() }
   setDesktop(state: ComputerUseStatusSnapshot) {
     const { sessionId, rootSessionId, status, targetScope, controllerLabel, targetWindowTitle, activeStepTitle, queuedControllers } = state
     const previous = this.desktop?.sessionId === sessionId ? this.desktop : null
+    if (this.desktop?.status === 'paused' && (status !== 'paused' || !previous)) this.voiceHold = undefined
+    if (!this.call && (!previous || status === 'idle')) this.delays.clearRequest()
     this.desktop = status === 'idle' ? null : { sessionId, rootSessionId, status, controllerLabel, targetWindowTitle, activeStepTitle,
       ...((state.activeToolName === 'observe' || state.activeToolName === 'inspect_visual') && { observing: true }),
       ...(state.activeToolName === null && status === 'running' && !state.lastError && { betweenSteps: true }),
@@ -363,7 +668,8 @@ export class LivePerceptionCoordinator {
       const resumed = status === 'running' && previous?.status === 'paused'
       const busy = state.waitingForInput
       const wasBusy = previous?.waitingForInput
-      const summary = paused ? '桌面已暂停，用户正在接管。'
+      const summary = paused && this.voiceHold ? '桌面已临时暂停，等待你继续或更正。'
+        : paused ? '桌面已暂停，用户正在接管。'
         : resumed ? '桌面已恢复，等待核对当前画面。'
         : busy && !wasBusy ? '正在等待用户用完键鼠，当前动作尚未发送。'
         : state.scrolling && (!previous?.scrolling || previous.activeStepTitle !== activeStepTitle)
@@ -400,6 +706,8 @@ export class LivePerceptionCoordinator {
       }
       if (attempt.cancelled || signal?.aborted) return { ok: false, reasonCode: 'call_cancelled' }
       id = 'live-' + randomUUID()
+      this.delays.reset()
+      this.startingLocalCall = undefined
       this.ending = false
       this.lastHangup = undefined
       this.microphoneEpoch = Symbol()
@@ -422,18 +730,31 @@ export class LivePerceptionCoordinator {
     } finally { this.attempts.delete(attempt); done() }
   }
 
-  showScreenReply(callId: string, text: string) {
+  requireTextReplies(callId: string) {
+    if (this.call?.callId !== callId) return
+    this.call = { ...this.call, textOnly: true, speakerMuted: true }
+    this.publish()
+  }
+
+  showScreenReply(callId: string, text: string | undefined) {
     if (this.call?.callId !== callId || this.call.status === 'error' || this.call.screenReply === text) return
-    this.call = { ...this.call, screenReply: text, speakerMuted: true }
+    const { screenReply: _previous, ...call } = this.call
+    this.call = text === undefined ? call : { ...call, screenReply: text, speakerMuted: true }
     this.publish()
   }
 
   event(event: LiveVoiceEventDto) {
     if (event.callId !== this.call?.callId) return
+    if (event.type === 'interrupted' || event.type === 'turn_sealed' || event.type === 'tool_call'
+      || event.type === 'transcript' && event.role === 'assistant' && event.text.trim()
+      || event.type === 'status' && (event.status === 'listening' || event.status === 'speaking')) {
+      this.delays.voiceResponse(false)
+    }
     if (event.type === 'remote_hangup_requested') this.ending = true
     if (event.type === 'status') {
       if (event.status === 'ended' || event.endedAt !== undefined) return this.end(event.callId, true, event.status === 'ended')
       if (event.status === 'error') {
+        this.delays.reset()
         this.releaseObservations(event.callId)
         if (this.watch?.projection.reusedCallId === event.callId) this.stopWatch('closed', '共享连接已断开')
         if (this.desktopForCall(event.callId)?.scrolling) this.interruptDesktop?.(this.call.owner)
@@ -449,6 +770,9 @@ export class LivePerceptionCoordinator {
       } else {
         this.call = { ...this.call, status: event.status }
       }
+    } else if (event.type === 'video_available') {
+      if (this.call.videoAvailable === event.available) return
+      this.call = { ...this.call, videoAvailable: event.available }
     } else if (event.type === 'delegation_status') {
       if (event.sessionId !== this.call.owner.sessionId) return
       if (['completed', 'failed', 'cancelled', 'idle'].includes(event.status)) this.clearProgress()
@@ -463,14 +787,60 @@ export class LivePerceptionCoordinator {
       || typeof outputLevel !== 'number' || typeof elapsedSeconds !== 'number'
       || ![micLevel, outputLevel, elapsedSeconds].every(Number.isFinite)) return
     if (muted && !this.call.muted) this.microphoneEpoch = Symbol()
+    const prevMicLevel = this.call.micLevel
     this.call = { ...this.call, muted, speakerMuted: this.call.screenReply !== undefined || speakerMuted, micLevel, outputLevel, elapsedSeconds,
       ...(typeof secretaryName === 'string' ? { secretaryName } : {}),
       ...(typeof secretaryAvatar === 'string' ? { secretaryAvatar } : {}) }
+    // Match liveVideoSession.noteMicLevel. Never treat mixed media as speech.
+    const micSourceActive = !muted && !this.call.shareAudioEnabled && Boolean(this.microphoneSource(this.call.callId))
+    if (micSourceActive && micLevel >= LIVE_SPEECH_ONSET_RMS) {
+      const now = performance.now()
+      if (micLevel !== prevMicLevel) {
+        this.micActivity = { epoch: this.microphoneEpoch, at: now }
+        if (this.speechWarmup?.callId === this.call.callId) {
+          const warmup = this.speechWarmup
+          this.speechWarmup = undefined
+          warmup.run()
+        }
+      }
+      if (this.sustainedSpeechWarmup?.callId === this.call.callId) {
+        if (!this.sustainedSpeech
+          || this.sustainedSpeech.epoch !== this.microphoneEpoch
+          || now - this.sustainedSpeech.lastActiveAt >= LIVE_SPEECH_GAP_TOLERANCE_MS) {
+          this.clearSustainedSpeech()
+          const durationMs = this.sustainedSpeechWarmup.durationMs
+          const span = {
+            epoch: this.microphoneEpoch,
+            startedAt: now,
+            lastActiveAt: now,
+            timer: undefined as ReturnType<typeof setTimeout> | undefined,
+          }
+          this.sustainedSpeech = span
+          if (durationMs === 0) {
+            this.tryFireSustainedSpeechWarmup()
+          } else {
+            span.timer = setTimeout(() => this.tryFireSustainedSpeechWarmup(), durationMs)
+            span.timer.unref?.()
+          }
+        } else {
+          this.sustainedSpeech.lastActiveAt = now
+          if (now - this.sustainedSpeech.startedAt >= this.sustainedSpeechWarmup.durationMs) {
+            this.tryFireSustainedSpeechWarmup()
+          }
+        }
+      }
+    } else if (!micSourceActive) {
+      this.clearSustainedSpeech()
+    } else if (this.sustainedSpeech && performance.now() - this.sustainedSpeech.lastActiveAt >= LIVE_SPEECH_GAP_TOLERANCE_MS) {
+      this.clearSustainedSpeech()
+    }
     this.publish()
   }
   end(id: string, release = true, normalHangup = false) {
     if (id !== this.call?.callId) return
     this.clearProgress()
+    this.delays.reset()
+    this.startingLocalCall = undefined
     const owner = this.call.owner
     const hungUp = normalHangup && this.call.status !== 'error'
     if (hungUp) this.lastHangup = { sessionId: owner.sessionId, callId: id }
@@ -481,8 +851,20 @@ export class LivePerceptionCoordinator {
     this.releaseObservations(id)
     this.connectedModel = undefined
     this.call = null
+    this.speechWarmup = undefined
+    this.sustainedSpeechWarmup = undefined
+    this.clearSustainedSpeech()
+    this.captionLag = this.micActivity = undefined
+    this.voiceHold = undefined
+    this.windowPreparation.reset()
+    this.desktopDecision = undefined
+    this.pendingCorrection = undefined
+    this.correctionRaised = false
     this.attachedInputs.clear()
+    this.actionInput = undefined
+    this.windowInput = undefined
     this.frame = this.grant = this.guideKey = undefined
+    this.resolveFrameRefreshes(id)
     if (release) {
       if (this.watch?.projection.owner.sessionId === owner.sessionId || this.watch?.projection.reusedCallId === id) this.stopWatch()
       if (stopDesktop) this.onRelease?.(owner)
@@ -509,6 +891,7 @@ export class LivePerceptionCoordinator {
   }
   authorizeSource(id: string, target: LiveVideoTarget) {
     if (this.call?.callId !== id) return
+    this.windowPreparation.reset()
     if (this.frame) this.tap({ callId: id, frame: null })
     this.grant = target
   }
@@ -518,6 +901,31 @@ export class LivePerceptionCoordinator {
   get visualActive() { return !!(this.call?.videoActive || this.watch) }
   latest(session: string, id?: string) {
     return this.call?.owner.sessionId === session && (!id || id === this.call.callId) ? this.frame : undefined
+  }
+  async requestFreshFrame(session: string, id?: string, timeoutMs = LIVE_FRAME_REFRESH_TIMEOUT_MS): Promise<LiveVideoFrame | undefined> {
+    const current = this.latest(session, id)
+    const call = this.call
+    if (!current || !call || this.ending || !this.frameRefreshDelivery) return current
+    const callId = call.callId
+    const requestId = randomUUID()
+    await new Promise<void>(resolve => {
+      let settled = false
+      const finish = () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        this.pendingFrameRefreshes.delete(requestId)
+        resolve()
+      }
+      const timer = setTimeout(finish, timeoutMs)
+      this.pendingFrameRefreshes.set(requestId, { callId, resolve: finish })
+      try {
+        this.frameRefreshDelivery?.({ type: 'refresh_frame', callId, requestId })
+      } catch {
+        finish()
+      }
+    })
+    return this.latest(session, id)
   }
   preview(): LiveIslandPreviewFrame | null {
     const active = (this.call?.videoActive && this.frame) ? this.frame : this.watch?.frame
@@ -534,11 +942,26 @@ export class LivePerceptionCoordinator {
   }
   tap(raw: unknown) {
     if (!this.call || !liveRecord(raw) || raw.callId !== this.call.callId) return false
+    const refreshId = typeof raw.refreshId === 'string' && raw.refreshId ? raw.refreshId : undefined
+    if (raw.unchanged === true) {
+      if (refreshId) {
+        const entry = this.pendingFrameRefreshes.get(refreshId)
+        if (entry?.callId === this.call.callId) {
+          this.pendingFrameRefreshes.delete(refreshId)
+          entry.resolve()
+        }
+      }
+      return true
+    }
     const f = raw.frame
     const endingWindow = this.ending && f === null && this.frame?.sourceKind === 'window'
     if (f === null) {
+      this.resolveFrameRefreshes(this.call.callId)
+      this.windowPreparation.reset()
       this.releaseObservations(this.call.callId)
       this.attachedInputs.clear()
+      this.actionInput = undefined
+      this.windowInput = undefined
       this.grant = this.guideKey = undefined
       if (!this.frame) return true
       if (this.watch?.projection.reusedCallId === this.call.callId) this.stopWatch('closed', '共享已关闭')
@@ -554,7 +977,21 @@ export class LivePerceptionCoordinator {
       if (same && this.guideKey && raw.guideKey !== this.guideKey) return false
       if (!same) this.guideKey = typeof raw.guideKey === 'string' ? raw.guideKey : undefined
       if (same && this.frame && this.frame.capturedAt > f.capturedAt) return false
+      if (this.windowInput) {
+        if (!same || this.frame?.width !== f.width || this.frame.height !== f.height || this.frame.mimeType !== f.mimeType) {
+          this.windowInput = undefined
+        } else if (this.frame.data !== f.data) {
+          this.windowInput.repainted = Symbol()
+        }
+      }
       this.frame = { ...source, width: f.width, height: f.height, capturedAt: f.capturedAt, data: f.data, mimeType: f.mimeType }
+      if (refreshId) {
+        const entry = this.pendingFrameRefreshes.get(refreshId)
+        if (entry?.callId === this.call.callId) {
+          this.pendingFrameRefreshes.delete(refreshId)
+          entry.resolve()
+        }
+      }
       const watch = this.watch
       if (watch && !watch.routed && watch.exactShare && watch.projection.reusedCallId === this.call.callId) {
         this.watchFrame(watch.projection.watchId, this.frame)

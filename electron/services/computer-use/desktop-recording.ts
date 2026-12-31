@@ -16,6 +16,12 @@ type Options = Readonly<Record<string, unknown>>
 const NATIVE_CLIP_FILE_RE = /^(?:clip|clip-\d+)\.mp4$/u
 const NATIVE_TEMP_FILE_RE = /^(?:video|clip(?:-\d+)?)\.mp4$/u
 
+// Checkpoint and stop resolve the recording already owned by this turn.
+// A camera is specified at creation time, not on subsequent checkpoints.
+export function startsWindowRecording(args?: Options) {
+  return !!args && !args.camera && (args.action === 'record_start' || args.action === 'record_clip')
+}
+
 export function invalidRecording(args: Options) {
   const { action, durationMs, maxDurationMs, quality, audio, camera } = args
   return (durationMs !== undefined && (action !== 'record_clip' || !Number.isInteger(durationMs) || Number(durationMs) < 1000 || Number(durationMs) > 60000))

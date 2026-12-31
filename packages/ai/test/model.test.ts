@@ -210,6 +210,24 @@ describe('unified sampling', () => {
     expect(googleUsage({ promptTokenCount: 2 }, true)?.usage.cachedInputTokens).toBe(0)
   })
 
+  it('normalizes Ark cache reads and writes once across Chat, Responses and Messages', async () => {
+    const details = { cached_tokens: 200, cache_write_tokens: 500, input_cache_write_5m_tokens: 0, input_cache_write_1h_tokens: 500 }
+    const completion = await stream('chat_completions', [chat('ok', 'stop'), { choices: [], usage: {
+      prompt_tokens: 1000, completion_tokens: 3, prompt_tokens_details: details,
+    } }]).complete(input)
+    const responses = mapResponsesUsage({ input_tokens: 1000, input_tokens_details: details })
+    const messages = await stream('anthropic_messages', [
+      { type: 'message_start', message: { usage: { input_tokens: 300, cache_read_input_tokens: 200, cache_creation_input_tokens: 500,
+        cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 500 } } } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 3 } },
+      { type: 'message_stop' },
+    ]).complete(input)
+    for (const usage of [completion.usage, responses, messages.usage]) {
+      expect(usage).toMatchObject({ inputTokens: 1000, cachedInputTokens: 200,
+        cacheWriteInputTokens: 500, cacheWriteTokensByTtl: { '5m': 0, '1h': 500 } })
+    }
+  })
+
   it('settles at the Responses terminal frame and closes a persistent transport', async () => {
     let closed = false
     const model = createModel({ protocol: 'responses', model: 'm', async *send() {

@@ -9,6 +9,7 @@ import {
 import { isMetaResponsesModel, isOfficialMetaEndpoint } from '@shared/providers/capabilities/meta'
 import { automaticModalityModels } from '@shared/providers/modelDefaults'
 import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
+import { localRealtimeUrl } from '@shared/contracts/localLiveVoice'
 import { loadConfig, type AppConfig } from '../../config/config-store'
 import { channelFeatures } from './directory-projection'
 import { buildProviderModelSources } from './provider-model-catalog-sources'
@@ -63,7 +64,9 @@ export async function discoverModalityCatalog(options: {
         }
         const capabilities = item.capabilities.filter((kind): kind is ModalityCapabilityKind =>
           kind === 'stt' || kind === 'tts' || kind === 'live' || kind === 'image' || kind === 'video' || kind === 'model3d' || kind === 'audio')
-        if (capabilities.length) models.push({ id: item.model, label: item.label, capabilities })
+        const inputs = capabilities.includes('live') && localRealtimeUrl(settings.baseUrl)
+          ? admission?.inputModalities(item.model) ?? settings.localRuntime?.generationModels?.[item.model]?.inputModalities : undefined
+        if (capabilities.length) models.push({ id: item.model, label: item.label, capabilities, ...(inputs && { inputModalities: inputs }) })
       }
     }
     const local = !!settings?.localRuntime && valid.length > 0 && valid.every(source => isLoopbackProviderEndpoint(source.config.baseUrl))
@@ -73,13 +76,14 @@ export async function discoverModalityCatalog(options: {
       return {
         channelId, local, displayName: settings.displayName?.trim() || channelId, providerFamily: 'openai',
         isRelay: false, generationOnly: true, governed: true, disabled, configured: local && !disabled,
-        hasEnabledApiKey: local && !disabled, supportsImageGeneration: has('image'), supportsModel3dGeneration: has('model3d'),
+        hasEnabledApiKey: local && !disabled && (!has('live') || valid.some(s => !s.config.keyless)),
+        supportsImageGeneration: has('image'), supportsModel3dGeneration: has('model3d'),
         supportsVideoGeneration: has('video'), acceptsVideoModelId: has('video'), models: local ? models.map(item => {
           const localGeneration = registered && Object.hasOwn(registered, item.id) ? registered[item.id] : undefined
           return localGeneration ? { ...item, localGeneration,
             ...(settings.localRuntime?.managedPackage && { managedPackage: settings.localRuntime.managedPackage }) } : item
         }) : [],
-        supportsSpeechToText: false, supportsStreamingStt: false, supportsTextToSpeech: false, supportsLiveVoice: false,
+        supportsSpeechToText: false, supportsStreamingStt: false, supportsTextToSpeech: false, supportsLiveVoice: has('live'),
       }
     }
     const providerFamily = isSpeechChannel(channelId) || isRealtimeChannel(channelId) ? channelId : channelId === 'meta_muse' ? 'meta_muse' : channelId === 'volcengine' ? 'volcengine' : channelId === 'google' || channelId === 'google-vertex' ? 'google'

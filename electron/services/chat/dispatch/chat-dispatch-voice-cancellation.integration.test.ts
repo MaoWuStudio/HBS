@@ -19,6 +19,38 @@ function gate() {
 describe('voice requests during independent work', () => {
   installChatDispatchHarnessLifecycle('voice-cancellation-')
 
+  it.runIf(process.platform === 'win32')('binds the live window token to the first active input without a routing request', async () => {
+    const { getActiveMainSessionInputId } = await import('../../session-operations/main-session-operation-admission')
+    const sessionId = 'live-window-input'
+    const windowId = 'hwnd:0x12'
+    harness.providerName = 'openai-responses'
+    harness.requestedModel = 'gpt-6.1-terra'
+    createCoreProfileSession(sessionId, 'Live window')
+    const bridge = createHostLiveVoiceSessionAgentBridge()
+    const { callId } = await livePerception.start({ sessionId, rootSessionId: sessionId, actorKind: 'chat', actorLabel: 'chat' },
+      false, async id => ({ ok: true, callId: id }), async () => true)
+    const observed: unknown[] = []
+    harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream(request) {
+      const parts = request.messages.at(-1)!.content
+      const body = parts.map(part => part.type === 'text' ? part.text : '').join('')
+      const token = /live_frame="([^"]+)"/u.exec(body)?.[1]
+      const input = getActiveMainSessionInputId(sessionId)
+      observed.push({ frame: parts.some(part => part.type === 'image'), window: body.includes(windowId),
+        active: livePerception.bindWindowInput(sessionId, input, windowId, token)?.valid() })
+      yield { type: 'text_delta', delta: 'Done.' }
+      yield { type: 'done', finishReason: 'stop' }
+    } }
+    try {
+      livePerception.authorizeSource(callId!, { sourceKind: 'window', windowId })
+      expect(livePerception.tap({ callId, frame: { sourceKind: 'window', width: 1, height: 1,
+        capturedAt: Date.now(), mimeType: 'image/png', data: ONE_PIXEL_PNG_BASE64 } })).toBe(true)
+      expect(await bridge.delegateTask({ sessionId, callId, request: '按顺序点击数字', delivery: 'steer',
+        routeHint: { apiProvider: 'openai', model: 'gpt-6.1-terra' } })).toMatchObject({ delivery: 'started' })
+      await vi.waitFor(() => expect(currentChatTurnControlService()!.read(sessionId).active).toBe(false), { timeout: 3000 })
+      expect(observed).toEqual([{ frame: true, window: true, active: true }])
+    } finally { livePerception.end(callId!) }
+  })
+
   it.each([
     ['google', 'gemini-helium', 'original'],
     ['openai', 'gpt-6.1-terra', 'auto'],

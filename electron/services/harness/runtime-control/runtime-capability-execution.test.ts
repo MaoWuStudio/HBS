@@ -835,8 +835,9 @@ describe('Host browser and desktop tool interruption recovery', () => {
   function createAuthorizedCall(
     args: Record<string, unknown>,
     callId: string,
-    tool: 'browser' | 'act' | 'window_manage' = 'browser',
+    tool: 'browser' | 'act' | 'observe' | 'window_manage' = 'browser',
     profileId: HbsBuiltInPermissionProfileId = ':workspace',
+    modelTurn?: number,
   ) {
     const capability = createBuiltinCapability(tool)
     const state = createTurnPermission({
@@ -846,8 +847,8 @@ describe('Host browser and desktop tool interruption recovery', () => {
       profileId,
       approvalReviewer: 'user',
     })
-    const providerToolCallIdentity = tool === 'window_manage'
-      ? 'hbs-harness-tool-invocation:v1:' + JSON.stringify([SESSION_ID, state.turnId, 1, callId, capability.id])
+    const providerToolCallIdentity = tool === 'window_manage' || modelTurn !== undefined
+      ? 'hbs-harness-tool-invocation:v1:' + JSON.stringify([SESSION_ID, state.turnId, modelTurn ?? 1, callId, capability.id])
       : JSON.stringify(['msg-1', callId])
     const baselineGrant = issueHbsBaselineToolExecutionGrant({
       permissionState: state,
@@ -940,6 +941,80 @@ describe('Host browser and desktop tool interruption recovery', () => {
     }
   })
 
+  it.each(['openai', 'kimi_code'])('approves a %s point-only output against its immediately preceding visible crop', async provider => {
+    const { createProviderImagePreparation } = await import('../../ai/provider-manager-image-preparation')
+    const { prepareProviderImageWireRequest } = await import('../../providers/assets/provider-image-request-budget')
+    const { createTestHarnessModelRequest, base64ImagePart, textPart, createTestToolCall, ONE_PIXEL_PNG_BASE64 } =
+      await import('../../providers/test-support/harness-request-builder')
+    const { desktopControllerIdentity } = await import('../../computer-use/desktop-controller-identity')
+    const client = new ComputerUseSidecarClient()
+    const service = desktop.installComputerUseService(new desktop.ComputerUseService({ sidecarClient: client }))
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    vi.spyOn(desktopPlugin, 'isComputerUsePlatformSupported').mockReturnValue(true)
+    vi.spyOn(desktopPlugin, 'ensureComputerUsePlugin').mockResolvedValue(true)
+    const approve = vi.spyOn(desktopApproval, 'approveComputerUseAction').mockResolvedValue(undefined)
+    const window_id = 'hwnd:0x55'
+    const win = { window_id, pid: 12345, foreground: true, title: 'Fixture', bounds_px: [0, 0, 900, 600], dpi: 144 }
+    const region = [120, 100, 880, 900]
+    let seq = 0
+    const send = vi.spyOn(client, 'callTool').mockImplementation(async name => {
+      const payload = name === 'window_manage' ? { status: 'ok', windows: [win] }
+        : name === 'act' ? { status: 'ok', completed_steps: 1,
+          post_observation: { snapshot_id: 'snap_' + ++seq, window_id, window_title: 'Fixture' } }
+        : { status: 'ok', window_id, snapshot_id: 'snap_' + seq, crop_id: 'crop_' + seq, coordinate_space: 'normalized_1000',
+          crop_box_norm: region, crop_image_size_px: [1, 1] }
+      return { isError: false, content: [{ type: 'text', text: JSON.stringify(payload) },
+        ...(name === 'inspect_visual' ? [{ type: 'image' as const, data: ONE_PIXEL_PNG_BASE64, mimeType: 'image/png' }] : [])] }
+    })
+    const scope = createProviderImagePreparation()
+    const modelId = provider === 'openai' ? 'gpt-6.1-terra' : 'k3.2-flash'
+    const args = { point: [520, 340] }
+    const body = { type: 'input_image', image_url: 'data:image/png;base64,' + ONE_PIXEL_PNG_BASE64 }
+    let show = false
+    const lease = scope.wrap({ release() {}, model: { async *stream(request) {
+      await prepareProviderImageWireRequest(request, () => ({ input: show ? [body] : [] }))
+      yield { type: 'tool_call', call: createTestToolCall('next', 'act', args) }
+      yield { type: 'done', finishReason: 'tool_calls' }
+    } } }, { provider, model: modelId, apiKey: 'test' }, { sessionId: SESSION_ID, modelIdentity: modelId })
+    try {
+      const base = createAuthorizedCall({}, 'first', 'act', ':workspace', 1)
+      const identity = desktopControllerIdentity(SESSION_ID, 'turn-1', base.options.providerToolCallIdentity)
+      await service.executeTool({ toolName: 'window_manage', args: { op: 'list' }, identity })
+      const first = await service.executeTool({ toolName: 'act', identity,
+        args: { window_id, action: 'click', point: [200, 200], post_visual_region: region } })
+      expect(first.data.post_visual).toMatchObject({ next_click: expect.any(String) })
+      first.imageSidecar?.dispose()
+      const request = createTestHarnessModelRequest({ sessionId: SESSION_ID, turnId: 'turn-1', modelId,
+        messages: [{ role: 'tool', toolResult: { callId: 'first', toolName: 'act', status: 'completed', isError: false },
+          content: [textPart(JSON.stringify({ ok: true, capabilityName: 'act', data: first.data })), base64ImagePart({ width: 1, height: 1 })] }] })
+      const sample = async () => {
+        for await (const event of lease.model!.stream(request)) expect(event.type).not.toBe('error')
+      }
+      const act = () => {
+        const task = createAuthorizedCall(args, 'next', 'act', ':workspace', 2)
+        return executeCapability(task.request, task.options)
+      }
+      await sample()
+      expect((await act()).ok).toBe(false)
+      expect(approve).not.toHaveBeenCalled()
+      show = true
+      await sample()
+      const result = await act()
+      expect(result.output).toMatchObject({ data: { post_visual: { crop_id: 'crop_2', next_click: expect.any(String) } } })
+      expect(approve.mock.calls[0]?.[0].args).toEqual({ window_id, snapshot_id: 'snap_1', crop_id: 'crop_1', action: 'click',
+        ...args, post_visual_region: region })
+      expect(send.mock.calls.filter(([name]) => name === 'act').at(-1)?.[1]).toMatchObject({
+        window_id, snapshot_id: 'snap_1', crop_id: 'crop_1', action: 'click', point: args.point, _foreground_only: true })
+      expect((await act()).ok).toBe(false)
+      expect(approve).toHaveBeenCalledOnce()
+    } finally {
+      lease.release()
+      scope.dispose()
+      await desktop.resetComputerUseServiceForTesting()
+      vi.restoreAllMocks()
+    }
+  })
+
   it('resolves a short control reference before approval and refuses to retarget it after a fresh observation', async () => {
     const client = new ComputerUseSidecarClient()
     const service = new desktop.ComputerUseService({ sidecarClient: client })
@@ -976,6 +1051,44 @@ describe('Host browser and desktop tool interruption recovery', () => {
       expect(expired.output).toMatchObject({ data: { reasonCode: 'ERR_STALE_REF' } })
       expect(send.mock.calls.filter(([name]) => name === 'act')).toHaveLength(1)
     } finally {
+      await service.shutdown()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('never sends superseded clicks after approval or suggests replaying an interrupted sequence', async () => {
+    const { livePerception } = await import('../../voice/live-perception-coordinator')
+    const client = new ComputerUseSidecarClient()
+    const service = new desktop.ComputerUseService({ sidecarClient: client })
+    const { callId } = await livePerception.start({ sessionId: SESSION_ID, rootSessionId: SESSION_ID, actorKind: 'chat', actorLabel: 'test' },
+      false, async id => ({ ok: true, callId: id }), async () => true)
+    vi.spyOn(desktop, 'getComputerUseService').mockReturnValue(service)
+    vi.spyOn(desktopPlugin, 'isComputerUsePlatformSupported').mockReturnValue(true)
+    vi.spyOn(desktopPlugin, 'ensureComputerUsePlugin').mockResolvedValue(true)
+    const approve = vi.spyOn(desktopApproval, 'approveComputerUseAction').mockResolvedValue(undefined)
+    const send = vi.spyOn(client, 'callTool').mockImplementation(async name => {
+      const payload = name === 'window_manage' ? { windows: [] } : { status: 'error', error_code: 'ERR_STALE_REF',
+        completed_steps: 1, delivery: 'not_delivered', retry: 'unsafe', targetStarted: true }
+      return { content: [{ type: 'text', text: JSON.stringify(payload) }], isError: name === 'act' }
+    })
+    const run = (id: string) => {
+      const { request, options } = createAuthorizedCall({ window_id: 'hwnd:0x11',
+        batch: [{ action: 'click', point: [20, 30] }, { action: 'click', point: [50, 60] }] }, id, 'act')
+      return executeCapability(request, options)
+    }
+    try {
+      livePerception.beginDesktopDecision(SESSION_ID)
+      approve.mockImplementationOnce(async () => {
+        livePerception.supersedeDesktopDecision(SESSION_ID)
+        livePerception.beginDesktopDecision(SESSION_ID)
+      })
+      expect((await run('old')).output).toMatchObject({ data: { error_code: 'ERR_ACTION_SUPERSEDED', targetStarted: false } })
+      expect(send.mock.calls.map(c => c[0])).toEqual(['window_manage'])
+      const partial = await run('new')
+      expect(partial.recoveryPolicy).toMatchObject({ retryable: false, modelInstruction: expect.stringContaining('completed_steps') })
+      expect(send.mock.calls.filter(c => c[0] === 'act')).toHaveLength(1)
+    } finally {
+      livePerception.end(callId!)
       await service.shutdown()
       vi.restoreAllMocks()
     }
@@ -1049,6 +1162,44 @@ describe('Host browser and desktop tool interruption recovery', () => {
       }
     },
   )
+
+  it('asks once for a Wayland control share and reuses it for observations and clicks in full access', async () => {
+    const client = new ComputerUseSidecarClient()
+    const service = new desktop.ComputerUseService({ sidecarClient: client })
+    const requestBuiltinTool = vi.fn().mockResolvedValue({ approved: true })
+    vi.spyOn(desktop, 'getComputerUseService').mockReturnValue(service)
+    vi.spyOn(desktopPlugin, 'isComputerUsePlatformSupported').mockReturnValue(true)
+    vi.spyOn(desktopPlugin, 'ensureComputerUsePlugin').mockResolvedValue(true)
+    vi.spyOn(settingsApprovalHost, 'currentSettingsApprovalHost').mockReturnValue({
+      requestBuiltinTool, hasPendingUserApproval: () => false,
+    } as unknown as settingsApprovalHost.SettingsApprovalHost)
+    const window_id = 'portal:abcd'
+    const send = vi.spyOn(client, 'callTool').mockImplementation(async name => ({
+      content: [{ type: 'text', text: JSON.stringify(name === 'window_manage'
+        ? { status: 'ok', target_window: { window_id, shared_desktop: true, pointer: true } }
+        : { status: 'ok', window_id, shared_desktop: true, delivery: 'delivered_verified' }) }],
+      isError: false,
+    }))
+    const run = async (tool: 'window_manage' | 'observe' | 'act', args: Record<string, unknown>) => {
+      const { request, options } = createAuthorizedCall(args, 'portal-' + send.mock.calls.length, tool, ':danger-full-access')
+      const result = await executeCapability(request, options)
+      expect(result.ok, JSON.stringify(result.output)).toBe(true)
+    }
+    try {
+      await run('window_manage', { op: 'share', source: 'window', access: 'control' })
+      for (let i = 0; i < 2; i++) {
+        await run('observe', { window_id })
+        await run('act', { window_id, action: 'click', point: [50, 50] })
+      }
+      expect(requestBuiltinTool).toHaveBeenCalledOnce()
+      expect(requestBuiltinTool.mock.calls[0]?.[0]).toMatchObject({ tool: 'window_manage', requireDecision: true })
+      expect(send.mock.calls.map(([name]) => name)).toEqual(['window_manage', 'observe', 'act', 'observe', 'act'])
+      for (const [, args] of send.mock.calls.slice(1)) expect(args).toMatchObject({ window_id, allow_protected_host_window: true })
+    } finally {
+      await service.shutdown()
+      vi.restoreAllMocks()
+    }
+  })
 
   it('controls a regular Windows window on first use with full access and no approval or UAC request', async () => {
     const client = new ComputerUseSidecarClient()

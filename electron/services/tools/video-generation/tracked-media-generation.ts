@@ -140,6 +140,7 @@ export async function generateTrackedMedia(
         await describe(false), () => describe(true))
       check = approval.check
       check()
+      return check
     }
     if (channelId.startsWith('plugin:')) await authorize()
     const job: VideoJob = {

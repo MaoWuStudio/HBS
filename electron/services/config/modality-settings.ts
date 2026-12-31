@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isSpeechChannel, speechServices } from '@shared/providers/capabilities/speech'
-import { isRealtimeChannel, realtimeModel, supportsRealtimeEndpoint } from '@shared/providers/capabilities/realtimeVoice'
+import { isRealtimeChannel, liveVideoProfile, realtimeModel, realtimeModels, realtimePreset, supportsRealtimeEndpoint } from '@shared/providers/capabilities/realtimeVoice'
 import { parseGenerationChoice } from '@shared/contracts/generationScopes'
-import { classifyModalityModelCapabilities, inferModalityModelFamily, supportsLiveVideoInput } from '@shared/contracts/modalityRouting'
+import { classifyModalityModelCapabilities, inferModalityModelFamily, openAiSpeechProfile, supportsLiveModelForChannel, supportsLiveVideoInput } from '@shared/contracts/modalityRouting'
 import { readGenerationParameters } from '@shared/contracts/generationParameters'
 import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
 import { isMetaResponsesModel, isOfficialMetaEndpoint, META_IMAGE } from '@shared/providers/capabilities/meta'
 import { automaticModalityModels } from '@shared/providers/modelDefaults'
-import { DEFAULT_GEMINI_API_LIVE_MODEL } from '@shared/contracts/voiceRouting'
+import { localLiveTarget, voiceEndpoint } from './local-live-channel'
+import { liveRouteForModel, readLiveProfiles, syncLiveRoute, updateLiveProfile, withLiveModelProviders } from './live-model-profiles'
+import { knownLiveCapabilities, supportsLocalLiveVideo } from '../voice/local-live-discovery'
+import { readLocalLiveRoute, type LocalLiveRoute } from '@shared/contracts/localLiveVoice'
+import { isLiveVoiceProviderId, isLocalLiveChannelId, type LocalLiveChannelId } from '@shared/contracts/voiceRouting'
 import { providerAdmission } from '../providers/catalog/model-admission'
 import { parseDictationPolicy, resolveDictationPolicy, type DictationPolicy } from '@shared/contracts/dictationPolicy'
 import { resolveProviderCredentialRouteBaseUrl } from '@shared/providers/googleVertex'
@@ -37,6 +41,7 @@ import {
   DEFAULT_VOICE_RECOGNITION_LANGUAGE,
   isRetiredOpenAIImageModel,
   MODALITY_PROVIDER_IDS,
+  QWEN_IMAGE,
   normalizeImageGenerationExecutionPreference,
   normalizeVideoGenerationExecutionPreference,
   normalizeAudioExecution, normalizeModel3dExecution,
@@ -81,6 +86,7 @@ import { getProviderApiKeyEntries, type ApiProviderConfig } from './provider-api
 
 interface PersistedImageGenerationSettings {
   metaModel?: string
+  qwenModel?: string
   execution?: unknown
   channelId?: string
   openaiModel?: string
@@ -117,6 +123,8 @@ interface PersistedTextToSpeechSettings {
 }
 
 interface PersistedLiveVoiceSettings {
+  modelProfiles?: unknown[]
+  localRoutes?: Record<string, LocalLiveRoute>
   qwenModel?: string
   doubaoVoiceModel?: string
   metaResponsesModel?: string
@@ -176,7 +184,7 @@ function trimStoredFields(raw: Record<string, unknown>, fields: readonly string[
 }
 
 export function normalizePersistedImageGenerationSettings(raw: unknown): PersistedImageGenerationSettings | undefined {
-  return isSettingsRecord(raw) ? trimStoredFields(raw, ['openaiModel', 'googleModel', 'metaModel']) : undefined
+  return isSettingsRecord(raw) ? trimStoredFields(raw, ['openaiModel', 'googleModel', 'metaModel', 'qwenModel']) : undefined
 }
 
 export function normalizePersistedVoiceSettings(raw: unknown): PersistedVoiceSettings | undefined {
@@ -254,7 +262,7 @@ function toModalityChannelStatusDto(
 }
 
 function toVoiceChannelStatusDto(
-  channelId: VoiceChannelId,
+  channelId: VoiceChannelId | LocalLiveChannelId,
   config: ChannelConfig,
 ): VoiceChannelStatusDto {
   const provider = Object.hasOwn(config.providers, channelId) ? config.providers[channelId] : undefined
@@ -292,7 +300,10 @@ function toVoiceChannelStatusDto(
       baseUrlUnavailable = true
     }
   }
-  const classified = classifyVoiceChannelEndpoint(channelId, resolvedBaseUrl ?? endpoint)
+  const classified = provider ? voiceEndpoint(channelId, provider, resolvedBaseUrl ?? endpoint)
+    : classifyVoiceChannelEndpoint(channelId, resolvedBaseUrl ?? endpoint)
+  const keyless = isLocalLiveChannelId(channelId) && !provider?.activeApiKeyId && !enabledEntries.length
+    && typeof provider?.baseUrl === 'string' && isLoopbackProviderEndpoint(provider.baseUrl)
   const displayBaseUrl = !baseUrlUnavailable
     ? (resolvedBaseUrl ?? (typeof endpoint === 'string' ? endpoint.trim() || undefined : undefined))
     : undefined
@@ -307,7 +318,7 @@ function toVoiceChannelStatusDto(
     supportsStreamingStt: hasEnabledApiKey && classified.supportsStreamingStt,
     supportsTextToSpeech: (hasEnabledApiKey || isLoopbackProviderEndpoint(displayBaseUrl)) && classified.supportsTextToSpeech
       && (!isSpeechChannel(channelId) || !provider?.protocolAdapterId && provider?.authType !== 'oauth'),
-    supportsLiveVoice: hasEnabledApiKey && classified.supportsLiveVoice
+    supportsLiveVoice: !baseUrlUnavailable && (hasEnabledApiKey || keyless) && classified.supportsLiveVoice
       && (!isRealtimeChannel(channelId) || !provider?.protocolAdapterId && provider?.authType !== 'oauth')
       && (!meta || classified.protocol === 'meta_official' && !meta.protocolAdapterId && meta.authType !== 'oauth'),
   }
@@ -345,12 +356,46 @@ function canCustomChannelStreamStt(
 export function toVoiceSettingsSnapshotDto(
   config: ChannelConfig & Readonly<PersistedModalitySettings>,
 ): VoiceSettingsSnapshotDto {
+  config = withLiveModelProviders(config)
+  const live = config.voiceSettings?.live
+  const modelProfiles = readLiveProfiles(live)
   const storedSttExec = config.voiceSettings?.speechToText?.execution
   const storedTtsExec = config.voiceSettings?.textToSpeech?.execution
   const storedLiveExec = config.voiceSettings?.live?.execution
   const channels = Object.fromEntries(
     VOICE_CHANNEL_IDS.map((channelId) => [channelId, toVoiceChannelStatusDto(channelId, config)]),
-  ) as Record<VoiceChannelId, VoiceChannelStatusDto>
+  ) as Record<VoiceChannelId, VoiceChannelStatusDto> & Partial<Record<LocalLiveChannelId, VoiceChannelStatusDto>>
+  const localRoutes: Record<string, LocalLiveRoute> = {}
+  const localCalls: NonNullable<VoiceSettingsSnapshotDto['liveCallModels']>[number][] = []
+  for (const [id, provider] of Object.entries(config.providers)) {
+    if (!isLocalLiveChannelId(id) || typeof provider.baseUrl !== 'string') continue
+    const profiles = modelProfiles.filter(p => p.channelId === id)
+    if (!isLoopbackProviderEndpoint(provider.baseUrl) && !profiles.length) continue
+    const raw = liveRouteForModel(live, id)
+    const route = readLocalLiveRoute(raw)
+    if (route) localRoutes[id] = route
+    const status = toVoiceChannelStatusDto(id, config)
+    if (!status.supportsLiveVoice) continue
+    const initial = localLiveTarget(id, provider, raw)
+    const target = initial && !route && profiles.length
+      ? localLiveTarget(id, provider, liveRouteForModel(live, id, initial.model), initial.model) : initial
+    const capabilities = target && knownLiveCapabilities(target, provider)
+    channels[id] = { ...status, ...(target && { localLiveModel: target.model }), ...(capabilities && { localLiveCapabilities: capabilities }) }
+    // Local runtimes are opt-in, including per-session pins to other registered models.
+    const registered = provider.localRuntime?.engine === 'generation' ? provider.localRuntime.generationModels : undefined
+    const names = Object.entries(registered ?? {}).filter(([, item]) => item.enabled && item.kind === 'live').map(([name]) => name)
+    for (const model of new Set([target?.model, ...names, ...profiles.map(p => p.model)])) {
+      if (!model) continue
+      const selected = model === target?.model ? target : localLiveTarget(id, provider, liveRouteForModel(live, id, model), model)
+      if (!selected?.decision.visible) continue
+      const evidence = selected === target ? capabilities : knownLiveCapabilities(selected, provider)
+      localCalls.push({
+        channelId: id, model, fixedVoice: selected === target, automaticVoice: false,
+        video: supportsLocalLiveVideo(selected, evidence),
+        ...(evidence && { capabilities: evidence }),
+      })
+    }
+  }
 
   const sttExecution = resolveSpeechToTextExecutionPreference(storedSttExec, 'auto')
   const sttChannelId = normalizeOptionalModalityChannelId(config.voiceSettings?.speechToText?.channelId)
@@ -377,6 +422,9 @@ export function toVoiceSettingsSnapshotDto(
   })()
 
   const ttsChannelId = normalizeOptionalModalityChannelId(config.voiceSettings?.textToSpeech?.channelId)
+  const openaiTtsModel = normalizeModalityModelId(config.voiceSettings?.textToSpeech?.openaiModel, DEFAULT_OPENAI_TTS_MODEL)
+  const legacyOpenAiSpeech = (!ttsChannelId || ttsChannelId === 'openai') && channels.openai.protocol === 'openai_official'
+    && openAiSpeechProfile(openaiTtsModel)?.legacy
   const liveChannelId = normalizeOptionalModalityChannelId(config.voiceSettings?.live?.channelId)
   const admissions = new Map<string, ReturnType<typeof providerAdmission>>()
   const admissionFor = (id: VoiceChannelId) => {
@@ -406,35 +454,49 @@ export function toVoiceSettingsSnapshotDto(
     stt: automatic(id, 'stt') || sttStreaming && automatic(id, 'stt-stream'), live: automatic(id, 'live'),
   }]))
   automaticByChannel.volcengine = { stt: false, live: automaticByChannel.doubao_voice?.live === true }
-  const live = config.voiceSettings?.live
   const liveCallModels: NonNullable<VoiceSettingsSnapshotDto['liveCallModels']>[number][] = []
-  for (const channelId of ['google-vertex', 'google', 'openai'] as const) {
+  for (const channelId of VOICE_CHANNEL_IDS) {
+    if (channelId !== 'google-vertex' && !isLiveVoiceProviderId(channelId)) continue
     const channel = channels[channelId]
     if (!channel?.supportsLiveVoice || channel.baseUrlUnavailable) continue
+    const preset = automaticModalityModels.get(channelId)?.find(([purpose]) => purpose === 'live')?.[1]
+    if (!preset) continue
     const admission = admissionFor(channelId)
     if (!admission) continue
     const openai = channelId === 'openai'
-    const preset = openai ? DEFAULT_OPENAI_LIVE_MODEL : channelId === 'google' ? DEFAULT_GEMINI_API_LIVE_MODEL : DEFAULT_GOOGLE_LIVE_MODEL
+    const google = channelId === 'google' || channelId === 'google-vertex'
     const automaticVoice = admission.resolve('live', preset)
-    const fixedVoice = openai ? admission.fixedOpenAiCall(live?.openaiModel, live?.videoModel)
-      : live?.googleModel?.trim() || DEFAULT_GOOGLE_LIVE_MODEL
-    const video = live?.videoModel?.trim() || (openai ? admission.resolve('live', DEFAULT_OPENAI_VIDEO_LIVE_MODEL) : undefined)
+    const fixedVoice = isRealtimeChannel(channelId) ? realtimePreset(channelId, live)
+      : openai ? admission.fixedOpenAiCall(live?.openaiModel, live?.videoModel)
+      : google ? live?.googleModel?.trim() || DEFAULT_GOOGLE_LIVE_MODEL : preset
+    const defaultVideo = openai && !live?.videoModel ? admission.resolve('live', DEFAULT_OPENAI_VIDEO_LIVE_MODEL) : undefined
+    const video = live?.videoModel?.trim() || defaultVideo
     // Extra enabled IDs are only used to validate an explicit session override.
     const provider = config.providers[channelId]
     const candidates = new Set([fixedVoice, video, automaticVoice,
+      ...(isRealtimeChannel(channelId) ? realtimeModels[channelId].map(profile => profile.id) : []),
       ...(provider?.modelAllowlist ?? []), ...(provider?.modelPolicy?.selection?.pinned ?? [])])
     for (const model of candidates) {
       if (typeof model !== 'string' || !model) continue
-      if (inferModalityModelFamily(model) !== (openai ? 'openai' : 'google')) continue
-      if (!classifyModalityModelCapabilities({ id: model, providerHint: channelId }).includes('live')) continue
+      if (!supportsLiveModelForChannel(channelId, model)) continue
+      if (isRealtimeChannel(channelId) && !supportsRealtimeEndpoint(channelId, model, channel.baseUrl)) continue
+      if ((openai || google) && (inferModalityModelFamily(model) !== (openai ? 'openai' : 'google')
+        || !classifyModalityModelCapabilities({ id: model, providerHint: channelId }).includes('live'))) continue
       const policy = admission.decide(model, 'live')
       if (!policy.visible || (openai && !admission.openAiCall(model, config.voiceSettings?.speechToText?.openaiModel).ready)) continue
+      const videoInput = supportsLiveVideoInput(channelId, model)
+      const limits = liveVideoProfile(channelId, model)
+      const settings = modelProfiles.find(p => p.channelId === channelId && p.model === model)
       liveCallModels.push({
         channelId, model, fixedVoice: model === fixedVoice, automaticVoice: model === automaticVoice && policy.automatic,
-        video: model === video && supportsLiveVideoInput(channelId, model) && (!!live?.videoModel || policy.automatic),
+        video: videoInput && settings?.video !== false,
+        capabilities: { source: 'protocol', video: videoInput, audio: true,
+          ...(videoInput && { maxVideoFps: limits.maxFps, maxVideoLongEdge: limits.longEdge }) },
+        ...(model === defaultVideo && policy.automatic && { defaultVideo: true }),
       })
     }
   }
+  liveCallModels.push(...localCalls)
   const automaticStreaming = sttStreaming && VOICE_CHANNEL_IDS.some(id => automatic(id, 'stt-stream'))
 
   return {
@@ -474,16 +536,18 @@ export function toVoiceSettingsSnapshotDto(
       ...(ttsChannelId ? { channelId: ttsChannelId } : {}),
       cacheMode: resolveTextToSpeechCacheMode(config.voiceSettings?.textToSpeech?.cacheMode, DEFAULT_TEXT_TO_SPEECH_CACHE_MODE),
       googleModel: normalizeModalityModelId(config.voiceSettings?.textToSpeech?.googleModel, DEFAULT_GOOGLE_TTS_MODEL),
-      openaiModel: normalizeModalityModelId(config.voiceSettings?.textToSpeech?.openaiModel, DEFAULT_OPENAI_TTS_MODEL),
+      openaiModel: openaiTtsModel,
       ...(config.voiceSettings?.textToSpeech?.minimaxModel && { minimaxModel: config.voiceSettings.textToSpeech.minimaxModel }),
       ...(config.voiceSettings?.textToSpeech?.minimaxVoice && { minimaxVoice: config.voiceSettings.textToSpeech.minimaxVoice }),
       ...(config.voiceSettings?.textToSpeech?.mimoVoice && { mimoVoice: config.voiceSettings.textToSpeech.mimoVoice }),
       deepseekVoice: normalizeVoiceOptionId(config.voiceSettings?.textToSpeech?.deepseekVoice, DEFAULT_DEEPSEEK_TTS_VOICE),
       googleVoice: normalizeVoiceOptionId(config.voiceSettings?.textToSpeech?.googleVoice, DEFAULT_GOOGLE_TTS_VOICE),
-      openaiVoice: normalizeVoiceOptionId(config.voiceSettings?.textToSpeech?.openaiVoice, DEFAULT_OPENAI_TTS_VOICE),
+      openaiVoice: normalizeVoiceOptionId(config.voiceSettings?.textToSpeech?.openaiVoice, legacyOpenAiSpeech ? 'alloy' : DEFAULT_OPENAI_TTS_VOICE),
     },
     live: {
       execution: resolveLiveVoiceExecutionPreference(storedLiveExec, 'auto'),
+      ...(Object.keys(localRoutes).length && { localRoutes }),
+      ...(modelProfiles.length && { modelProfiles }),
       ...(isMetaResponsesModel(config.voiceSettings?.live?.metaResponsesModel) && {
         metaResponsesModel: config.voiceSettings.live.metaResponsesModel,
         metaResponsesWebSearch: config.voiceSettings.live.metaResponsesWebSearch === true,
@@ -514,7 +578,7 @@ export function toVoiceSettingsSnapshotDto(
         config.voiceSettings?.live?.interactionReasoningMode,
         DEFAULT_LIVE_INTERACTION_REASONING_MODE,
       ),
-      speechEagerness: config.voiceSettings?.live?.speechEagerness ?? 'medium',
+      ...(config.voiceSettings?.live?.speechEagerness ? { speechEagerness: config.voiceSettings.live.speechEagerness } : {}),
       ...(config.voiceSettings?.live?.doubaoVoiceModel && { doubaoVoiceModel: config.voiceSettings.live.doubaoVoiceModel }),
       ...(config.voiceSettings?.live?.qwenModel && { qwenModel: config.voiceSettings.live.qwenModel }),
       googleModel: normalizeModalityModelId(config.voiceSettings?.live?.googleModel, DEFAULT_GOOGLE_LIVE_MODEL),
@@ -560,6 +624,7 @@ Pick<ModalitySettingsSnapshotDto, 'imageGeneration' | 'videoGeneration' | 'model
       preferenceRecognized: storedImageExec === undefined || normalizeImageGenerationExecutionPreference(storedImageExec) !== undefined,
       ...(imageChannelId ? { channelId: imageChannelId } : {}),
       metaModel: normalizeModalityModelId(config.imageGenerationSettings?.metaModel, META_IMAGE),
+      qwenModel: normalizeModalityModelId(config.imageGenerationSettings?.qwenModel, QWEN_IMAGE),
       openaiModel: normalizeModalityModelId(config.imageGenerationSettings?.openaiModel, DEFAULT_OPENAI_IMAGE_MODEL),
       googleModel: normalizeModalityModelId(config.imageGenerationSettings?.googleModel, DEFAULT_GOOGLE_IMAGE_MODEL),
     },
@@ -748,11 +813,35 @@ function updateVoiceSettings(
   if (input.live !== undefined) {
     const live = settingsInput(input.live, 'live_voice', [
       'execution', 'channelId', 'transcriptMode', 'recordingScope', 'recordingMode', 'recordVideo', 'voiceAutoStartVideo', 'videoModel', 'videoSharePolicy', 'interactionReasoningMode', 'speechEagerness',
-      'metaResponsesModel', 'metaResponsesWebSearch', 'qwenModel', 'doubaoVoiceModel',
+      'metaResponsesModel', 'metaResponsesWebSearch', 'qwenModel', 'doubaoVoiceModel', 'localRoutes', 'modelProfile',
       'googleModel', 'openaiModel', 'googleVoice', 'openaiVoice',
     ])
     const next: PersistedLiveVoiceSettings = { ...(isSettingsRecord(voice.live) ? voice.live : current?.live) }
     applyRoute(next, live, normalizeLiveVoiceExecutionPreference, 'live_voice', 'live')
+    if (live.modelProfile !== undefined) updateLiveProfile(next, live.modelProfile)
+    if (live.localRoutes !== undefined) {
+      const routes = settingsInput(live.localRoutes, 'local_live')
+      const stored = isSettingsRecord(next.localRoutes) ? next.localRoutes : {}
+      const merged = { ...stored }
+      for (const [id, raw] of Object.entries(routes)) {
+        const autoVideo = isSettingsRecord(raw) && raw.video === 'auto'
+        const route = readLocalLiveRoute(autoVideo ? { ...raw, video: undefined } : raw)
+        if (!isLocalLiveChannelId(id) || !route) throw new TypeError('local_live_route_invalid')
+        syncLiveRoute(next, id, route, autoVideo)
+        const previous = isSettingsRecord(stored[id]) ? { ...stored[id] } : undefined
+        if (previous && previous.model !== route.model) {
+          delete previous.protocol
+          delete previous.video
+          delete previous.toolMode
+          delete previous.mapReferenceWav
+          delete previous.personaVoice
+          delete previous.personaPrompt
+        }
+        if (autoVideo && previous) delete previous.video
+        merged[id] = { ...previous, ...route }
+      }
+      next.localRoutes = merged
+    }
     if (live.doubaoVoiceModel !== undefined) {
       if (typeof live.doubaoVoiceModel !== 'string' || !realtimeModel('doubao_voice', live.doubaoVoiceModel)) throw new TypeError('invalid_doubao_live_model')
       next.doubaoVoiceModel = live.doubaoVoiceModel
@@ -810,7 +899,9 @@ function updateVoiceSettings(
       if (!mode) throw new TypeError('live_interaction_reasoning_mode_invalid')
       next.interactionReasoningMode = mode
     }
-    if (live.speechEagerness !== undefined) {
+    if (live.speechEagerness === null) {
+      delete next.speechEagerness
+    } else if (live.speechEagerness !== undefined) {
       const value = live.speechEagerness
       if (value !== 'low' && value !== 'medium' && value !== 'high') throw new TypeError('invalid_speech_eagerness')
       next.speechEagerness = value
@@ -876,7 +967,7 @@ export function prepareModalitySettingsUpdate(
     patch.videoGenerationSettings = next
   }
   if (updates.imageGeneration !== undefined) {
-    const input = settingsInput(updates.imageGeneration, 'image_generation', ['execution', 'channelId', 'openaiModel', 'googleModel', 'metaModel', 'parameters'])
+    const input = settingsInput(updates.imageGeneration, 'image_generation', ['execution', 'channelId', 'openaiModel', 'googleModel', 'metaModel', 'qwenModel', 'parameters'])
     const existing = stored.imageGenerationSettings
     const next: PersistedImageGenerationSettings = { ...(isSettingsRecord(existing) ? existing : current.imageGenerationSettings) }
     if (input.parameters !== undefined) next.parameters = readGenerationParameters('image', input.parameters, true)
@@ -887,6 +978,7 @@ export function prepareModalitySettingsUpdate(
       next.openaiModel = model
     }
     if (input.metaModel !== undefined) next.metaModel = validateModalityModelUpdate(input.metaModel, 'meta_image_model')
+    if (input.qwenModel !== undefined) next.qwenModel = validateModalityModelUpdate(input.qwenModel, 'qwen_image_model')
     if (input.googleModel !== undefined) next.googleModel = validateModalityModelUpdate(input.googleModel, 'google_image_model')
     patch.imageGenerationSettings = next
   }

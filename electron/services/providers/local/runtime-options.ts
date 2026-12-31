@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import path from 'node:path'
+import { localRealtimeUrl } from '@shared/contracts/localLiveVoice'
 import { isEnginePackage, modelRepository, packageById } from '@shared/contracts/localModelCatalog'
 import { DEFAULT_MODEL_IDLE_MINUTES, readLocalGenerationModels, type LocalModelOptions, type LocalRuntimeRequest, type LocalRuntimeSettings } from '@shared/contracts/localRuntime'
 import type { ProviderConfigUpdate } from '@shared/contracts/providerConfig'
@@ -94,9 +95,10 @@ function runtimeSettings(value: unknown, baseUrl: unknown): LocalRuntimeSettings
   if (engine === 'generation') {
     if (value.packageSource !== undefined && value.managedPackage === undefined) throw new Error('local_settings_invalid')
     const protocol = value.generationProtocol === 'moss' ? 'audio' : value.generationProtocol
-    if (protocol !== 'openai' && protocol !== 'audio' && protocol !== 'model3d') throw new Error('local_settings_invalid')
+    if (protocol === 'live' && !localRealtimeUrl(baseUrl)) throw new Error('local_endpoint_invalid')
+    if (protocol !== 'openai' && protocol !== 'audio' && protocol !== 'model3d' && protocol !== 'live' && protocol !== 'comfyui') throw new Error('local_settings_invalid')
     result.generationProtocol = protocol
-    if (value.generationModels !== undefined) result.generationModels = readLocalGenerationModels(value.generationModels, protocol)
+    if (value.generationModels !== undefined) result.generationModels = readLocalGenerationModels(value.generationModels, protocol, value.managedPackage !== undefined)
     if (value.managedPackage !== undefined) {
       const idle = value.idleMinutes ?? DEFAULT_MODEL_IDLE_MINUTES
       const known = packageById(value.managedPackage)
@@ -104,6 +106,7 @@ function runtimeSettings(value: unknown, baseUrl: unknown): LocalRuntimeSettings
       const saved = Object.entries(result.generationModels ?? {})
       const descriptor = known ?? (isEnginePackage(value.managedPackage) && saved.length === 1
         ? { id: value.managedPackage, model: saved[0][0], kind: saved[0][1].kind, protocol } : undefined)
+      if (protocol === 'live' || protocol === 'comfyui') throw new Error('local_settings_invalid')
       if (isEnginePackage(value.managedPackage) && value.packageSource !== undefined) throw new Error('local_settings_invalid')
       if (!descriptor || protocol !== descriptor.protocol || startup !== 'on-demand' || value.executable !== undefined
         || typeof idle !== 'number' || !Number.isInteger(idle) || idle < 0 || idle > 1440) throw new Error('local_settings_invalid')
@@ -117,7 +120,7 @@ function runtimeSettings(value: unknown, baseUrl: unknown): LocalRuntimeSettings
       }
       result.generationModels ??= { [descriptor.model]: { kind: descriptor.kind, enabled: true } }
       const entries = Object.entries(result.generationModels)
-      if (entries.length !== 1 || entries[0][1].kind !== descriptor.kind || entries[0][1].audioKinds
+      if (entries.length !== 1 || entries[0][1].kind !== descriptor.kind || entries[0][1].audioKinds || entries[0][1].media
         || !result.packageSource && entries[0][0] !== descriptor.model
         || result.packageSource && (entries[0][0].includes('..') || /[:\\\s]/u.test(entries[0][0]) || entries[0][0].startsWith('/'))) throw new Error('local_settings_invalid')
     } else if (startup !== 'connect') result.executable = generationProgram(value.executable)
@@ -197,9 +200,10 @@ export function readLocalRequest(value: unknown): LocalRuntimeRequest {
   if (action === 'installPackage' || action === 'importPackage' || action === 'cancelPackage') return { action, provider, baseUrl }
   if (action === 'read' || action === 'refresh' || action === 'start' || action === 'stop') return { provider, baseUrl, action }
   const model = identifier(value.model)
+  if (action === 'probeLive') return { action, provider, baseUrl, model }
   if (action === 'saveGenerationModel') {
     const kind = record(value.options) && value.options.kind
-    const protocol = kind === 'audio' ? 'audio' : kind === 'model3d' ? 'model3d' : 'openai'
+    const protocol = kind === 'live' ? 'live' : kind === 'audio' ? 'audio' : kind === 'model3d' ? 'model3d' : 'openai'
     const options = readLocalGenerationModels({ [model]: value.options }, protocol)[model]!
     return { provider, baseUrl, action, model, options }
   }

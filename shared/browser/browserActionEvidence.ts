@@ -21,6 +21,7 @@ export interface BrowserActionElement {
   href: string | null
   download: boolean
   formAction: string | null
+  identityField?: boolean
   sensitiveForm?: boolean
   formMethod: string | null
   editable: boolean
@@ -59,6 +60,7 @@ export function readBrowserActionObservation(value: unknown): BrowserActionObser
     element = { tag: item.tag as string, role: item.role as string, text: item.text as string,
       inputType: item.inputType as string, autocomplete: item.autocomplete as string,
       href: item.href as string | null, download: item.download, formAction: item.formAction as string | null,
+      ...(item.identityField === true && { identityField: true }),
       ...(typeof item.sensitiveForm === 'boolean' ? { sensitiveForm: item.sensitiveForm } : {}),
       formMethod: item.formMethod as string | null, editable: item.editable }
   }
@@ -172,7 +174,7 @@ export function observeBrowserActionElement(element: ObservedElement): BrowserAc
     download: hasAttr(element, 'download'),
     formAction: form && hasAttr(element, 'formaction') ? String(readPrototypeValue(element, 'formAction') ?? readAttr(element, 'formaction'))
       : form ? readFormString(form, 'action') : null,
-    ...(identityField(element) ? { sensitiveForm: true } : controls && Number.isSafeInteger(controls.length) && { sensitiveForm: Array.from(controls).some(field =>
+    ...(identityField(element) ? { identityField: true, sensitiveForm: true } : controls && Number.isSafeInteger(controls.length) && { sensitiveForm: Array.from(controls).some(field =>
       field.type === 'password' || identityField(field) || /password|one-time-code|\bcc-/iu.test(readAttr(field, 'autocomplete') ?? '')) }),
     formMethod: form ? readFormString(form, 'method') : null,
     editable: element.isContentEditable === true,

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 import { localAudioProfile, packageById } from '@shared/contracts/localModelCatalog'
+import type { LocalRuntimeSettings } from '@shared/contracts/localRuntime'
 import { createHmac, randomBytes } from 'node:crypto'
 import {
-  IMAGE_OUTPUT_FORMAT_VALUES, MAX_SOURCE_IMAGE_COUNT, UPSCALE_IMAGE_SIZES, nativeImageOperations, nativeImageOutput,
+  IMAGE_OUTPUT_FORMAT_VALUES, MAX_SOURCE_IMAGE_COUNT, QWEN_IMAGE, UPSCALE_IMAGE_SIZES, nativeImageOperations, nativeImageOutput,
   supportsNativeImageOperations, type ImageOutputFormat, type NativeImageOperation,
 } from '@shared/contracts/modalityRouting'
 import { imageFormatSupport } from '../../tools/image-generation/image-output'
+import { isHbsFullAccessTurn, type HbsTurnPermissionState } from '../../tools/permissions/turn-permission-state'
 import { inspectConfiguredModalityChannel } from '../../tools/modality-provider-credentials'
 import { directoryCapabilities, type DirectoryCapability, type DirectoryItem } from '@shared/providers/modelDirectory'
 import { catalogProduct } from '@shared/providers/catalogSelection'
@@ -57,6 +59,37 @@ function parse(value: unknown, index: number): Request | undefined {
 
 function channelSafe(id: string) {
   return !!id && !/[\u0000-\u001f]|:\/\/|[?&](?:token|key|api_key)=/iu.test(id)
+}
+
+/** Describe the registered adapter, not the capabilities of every engine serving this ID.
+ * Keep graph internals, filenames, prompts and arbitrary custom slot names out of the result. */
+function localGeneration(settings: LocalRuntimeSettings, model: string) {
+  const entry = settings.generationModels?.[model]
+  if (!entry || entry.kind === 'live') return
+  const { media, size, resolution, mode, locked, seed } = entry
+  const configured = size ? { size } : resolution ? { resolution } : mode ? { mode } : undefined
+  const defaults = { ...(!locked && configured), ...(seed !== undefined && { seed }) }
+  const preferences = {
+    ...(Object.keys(defaults).length && { configuredDefaults: defaults }),
+    ...(locked && configured && { fixed: configured }),
+  }
+  if (settings.managedPackage) return { ...preferences, protocol: 'managed', limitsSource: 'managed_package' }
+  const external = { ...preferences, limitsSource: 'unknown' }
+  if (media?.protocol === 'comfyui') {
+    const fields = entry.kind === 'audio' ? ['prompt', 'kind', 'seed', 'steps', 'durationSec']
+      : entry.kind === 'model3d' ? ['prompt', 'mode', 'faceCount', 'pbr', 'textureResolution']
+        : entry.kind === 'video'
+          ? ['prompt', 'negativePrompt', 'aspectRatio', 'resolution', 'seed', 'fps', 'durationSec', 'numFrames', 'steps', 'guidanceScale', 'generateAudio']
+          : ['prompt', 'negativePrompt', 'size', 'seed', 'n', 'steps', 'guidanceScale', 'quality', 'imageSize', 'aspectRatio', 'background', 'inputFidelity', 'frameCount', 'frameDurationMs']
+    const bound = (key: string) => Object.hasOwn(media.bindings, key)
+    const dimension = entry.kind === 'video' ? 'resolution' : 'size'
+    return { ...external, protocol: media.protocol, requiredFiles: Object.keys(media.files ?? {}),
+      boundParameters: fields.filter(key => bound(key) || key === dimension && bound('width') && bound('height')) }
+  }
+  if (media?.protocol === 'vllm-videos') return { ...external, protocol: media.protocol, mode: media.mode,
+    optionalExtensions: ['numFrames', 'steps', 'guidanceScale', 'referenceVideoPaths'] }
+  return { ...external, protocol: settings.generationProtocol ?? 'openai',
+    ...((entry.kind === 'image' || entry.kind === 'image-edit') && { optionalExtensions: ['n', 'steps', 'guidanceScale', 'negativePrompt'] }) }
 }
 
 type Session = { sessionId: string; instance: string; config: AppConfig; metadata: Readonly<Record<string, unknown>>; active?: ChatTarget | undefined }
@@ -115,14 +148,24 @@ function directory(session: Session) {
   }
   function describe(row: DirectoryItem, purpose: ModelPurpose) {
     const product = catalogProduct(row.provider, { id: row.model, capabilities: row.capabilities }, purpose)
-    const visual = packageById(config.providers[row.provider]?.localRuntime?.managedPackage)?.visual
+    const runtime = config.providers[row.provider]?.localRuntime
+    const local = runtime?.engine === 'generation' && localGeneration(runtime, row.model)
+    const visual = packageById(runtime?.managedPackage)?.visual
     return { ...((purpose === 'image' || purpose === 'image-edit') && native(row) && {
         operations: purpose === 'image-edit' ? nativeImageOperations : ['svg_layering'], upscaleSizes: UPSCALE_IMAGE_SIZES, maxSourceImages: MAX_SOURCE_IMAGE_COUNT,
         upscaleInput: '发送时逐张检查尺寸与比例。8K 要求源图超过 2048 个 32×32 图块，或长边至少 4096 像素。' }),
+      ...(row.provider === 'qwen' && row.model === QWEN_IMAGE && (purpose === 'image' || purpose === 'image-edit') && {
+        maxSourceImages: 10, transparentBackground: true, consistentEdit: purpose === 'image-edit',
+      }),
       ...(purpose === 'audio' && { format: 'wav', ...(row.source === 'local'
-        ? { durationMode: 'parameter', ...localAudioProfile(config.providers[row.provider]?.localRuntime, row.model) }
+        ? { durationMode: local && 'boundParameters' in local && !local.boundParameters.includes('durationSec') ? 'workflow' : 'parameter',
+          kindsSource: runtime?.managedPackage ? 'managed_package' : runtime?.generationModels?.[row.model]?.audioKinds ? 'configured' : 'default',
+          ...localAudioProfile(runtime, row.model) }
         : { kinds: ['sfx', 'ambience', 'instrumental'], minSeconds: 0.1, maxSeconds: 360, durationMode: 'prompt' }) }),
-      ...(visual && { visual }),
+      ...(local && { localGeneration: local }),
+      ...(visual && { visual: { ...visual,
+        ...(visual.sizes && { sizesAreSuggestions: true, dimensionMultiple: 8 }),
+        ...(visual.maxFrames !== undefined && { fpsAndDurationAreDefaults: true }) } }),
       branch: product.branchId, preview: product.preview, variant: product.variantKind,
       contextWindow: row.contextWindow, maxOutputTokens: row.maxOutputTokens, thinkingTiers: row.thinkingTiers,
       parameters: parameters(row, purpose), cost: 'unknown', evidence: 'local_snapshot' }
@@ -134,7 +177,8 @@ function sameTarget(row: DirectoryItem, provider?: string, model?: string) {
   return (!provider || row.provider === provider) && (!model || row.model === model)
 }
 
-export function queryAgentModels(sessionId: string, grants: ReadonlySet<string>, input: unknown, active?: ChatTarget) {
+export function queryAgentModels(sessionId: string, grants: ReadonlySet<string>, input: unknown, active?: ChatTarget,
+  permissionState?: Readonly<HbsTurnPermissionState>) {
   const management = grants.has('configure_provider')
   const purposes = (Object.keys(modelOperations) as ModelPurpose[]).filter(p => management || media(p) && grants.has(mediaTools[p]))
   if (!purposes.length) return { reason: 'tool_unavailable' }
@@ -149,6 +193,7 @@ export function queryAgentModels(sessionId: string, grants: ReadonlySet<string>,
   if (!session || !instance) return { reason: 'session_unavailable' }
   const config = loadConfig()
   const view = directory({ config, sessionId, instance, metadata: session.metadata ?? {}, active })
+  const fullAccess = permissionState?.sessionId === sessionId && isHbsFullAccessTurn(permissionState)
   const targets: Array<{ row: DirectoryItem; output: string | undefined; localOnly: boolean } | undefined> = []
   const results = steps.map((value: unknown, index: number) => {
     const request = parse(value, index)
@@ -173,13 +218,15 @@ export function queryAgentModels(sessionId: string, grants: ReadonlySet<string>,
           : previous.output === 'zip' ? 'extract_image_required' : undefined
     const reason = route.mode === 'off' ? 'disabled' : !filtered.length ? modelRef ? 'stale_or_unavailable_reference'
       : route.localOnly ? 'local_only' : 'no_eligible_model' : transfer
-    const confirm = !!(!reason && previous && choice && previous.row.provider !== choice.row.provider && choice.row.source !== 'local')
+    const needsConfirmation = (row: DirectoryItem) => !fullAccess && !reason && previous
+      && previous.row.provider !== row.provider && row.source !== 'local'
+    const confirm = choice && needsConfirmation(choice.row)
     if (!reason && choice) targets[index] = { row: choice.row, output, localOnly: route.localOnly }
     const items = filtered.slice(offset, offset + limit).map(({ row, ref, preferred }) => ({
       channelId: row.provider, model: row.model, source: row.source, capabilities: row.capabilities,
       preferred, favorite: config.providers[row.provider]?.modelPolicy?.favorites?.includes(row.model) ?? false,
       ...(tool && !transfer && !(previous?.localOnly && row.source !== 'local') && { modelRef: ref }),
-      ...(previous && previous.row.provider !== row.provider && row.source !== 'local' && !reason && { requiresConfirmation: true }),
+      ...(needsConfirmation(row) && { requiresConfirmation: true }),
       ...(request.details || modelRef ? view.describe(row, purpose) : {}),
     }))
     return { purpose, tool, operation, ...(output && { output }), reason, ready: !reason && !confirm && !!choice,

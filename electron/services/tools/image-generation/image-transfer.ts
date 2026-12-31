@@ -7,7 +7,7 @@ import { getDb, getSessionById, getSessionSecurityInstanceId } from '../../persi
 import { modelAccessPlan, type ModelPurpose } from '../../providers/catalog/agent-model-access'
 import { readModelDirectory } from '../../providers/catalog/model-directory'
 import { currentHumanToolApprovalHost } from '../permissions/human-tool-approval-host'
-import { revalidateHbsTurnPermissionStateFilesystem, type HbsTurnPermissionState } from '../permissions/turn-permission-state'
+import { isHbsFullAccessTurn, revalidateHbsTurnPermissionStateFilesystem, type HbsTurnPermissionState } from '../permissions/turn-permission-state'
 import { fingerprint, imageJournal } from './image-journal'
 
 type TransferSource = { name: string; digest: string }
@@ -63,7 +63,9 @@ export function createImageTransfer(config: AppConfig, metadata: Record<string, 
     if (!files.length) return { check, endpoint, localOnly }
     const origins = files.map(file => journal.origin(file.digest))
     if (!local && origins.some(origin => origin?.localOnly)) throw new Error('image_transfer_local_only')
-    const confirm = !local && files.some((_, index) => origins[index]?.channel !== channelId || origins[index]?.endpoint !== endpoint)
+    // Full access skips the decision. Source, destination and local-only checks still apply.
+    const confirm = !local && !isHbsFullAccessTurn(permissionState)
+      && origins.some(origin => origin?.channel !== channelId || origin?.endpoint !== endpoint)
     const key = fingerprint(JSON.stringify([instance, sessionSecurityInstanceDigest, permissionState.profileDigest,
       permissionState.workspaceId, target.credentialId, files, origins, endpoint, channelId, model, purpose, operation, initial.get(channelId)]))
     let task = false, persistent = false

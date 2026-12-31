@@ -68,6 +68,7 @@ export function readCacheWriteTokensByTtl(raw: unknown): ProviderTurnUsage['cach
   const writes: Partial<Record<'5m' | '30m' | '1h' | '12h', number>> = {}
   for (const ttl of ['5m', '30m', '1h', '12h'] as const) {
     const count = raw[`ttl_${ttl}_tokens`] ?? raw[`ephemeral_${ttl}_input_tokens`]
+      ?? raw[`input_cache_write_${ttl}_tokens`]
     if (isNonNegativeSafeInteger(count)) writes[ttl] = count
   }
   return Object.keys(writes).length ? Object.freeze(writes) : undefined
@@ -1103,7 +1104,7 @@ export class OpenAICompatibleProviderTurnAssembler {
         }
         acceptedCacheWriteTokens = ingestNumber(rawUsage.prompt_tokens_details.cache_write_tokens, 'cache_write_tokens', 'cacheWriteInputTokens')
         const writes = readCacheWriteTokensByTtl(rawUsage.prompt_tokens_details.cache_write_tokens_details
-          ?? rawUsage.prompt_tokens_details.cache_creation)
+          ?? rawUsage.prompt_tokens_details.cache_creation ?? rawUsage.prompt_tokens_details)
         if (writes) nextUsage.cacheWriteTokensByTtl = writes
         if (!acceptedCacheWriteTokens) {
           acceptedCacheWriteTokens = ingestNumber(rawUsage.prompt_tokens_details.cache_creation_input_tokens, 'cache_creation_input_tokens', 'cacheWriteInputTokens')

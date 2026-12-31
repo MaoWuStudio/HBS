@@ -130,7 +130,9 @@ export function useWindowSettings(form: SettingsSectionForm): SettingsSectionMod
   const { value: terminal } = useSettingsRead(terminalShellsRead, setError, managedRefreshEpoch)
   const managed = useConfigManagedSettings('window', managedRefreshEpoch, terminal?.shells)
   const accelerationKey = 'windowBehavior.hardwareAccelerationEnabled'
+  const startupSessionKey = 'windowBehavior.startupSessionBehavior'
   const enabled = bootstrap?.windowBehavior.hardwareAccelerationEnabled ?? BUILTIN_SETTINGS[accelerationKey].default
+  const startupSessionBehavior = bootstrap?.windowBehavior.startupSessionBehavior ?? BUILTIN_SETTINGS[startupSessionKey].default
   const startup = bootstrap?.hardwareAccelerationAtStartup
   const acceleration = settingToggle(accelerationKey, enabled, () => {
     void run(() => saveBootstrap(host => host.updateProductBootstrap({ windowBehavior: { hardwareAccelerationEnabled: !enabled } })))
@@ -143,6 +145,8 @@ export function useWindowSettings(form: SettingsSectionForm): SettingsSectionMod
       : startup !== undefined && startup !== enabled
         ? uiText('已保存。完全退出并重新打开工作台后生效。')
         : acceleration.desc },
+  ] }, { title: uiText("启动"), isCard: true, rows: [
+    { ...settingRow(startupSessionKey), isSeg: true, segs: settingSegments(BUILTIN_SETTINGS[startupSessionKey].options, startupSessionBehavior, (nextBehavior) => { void run(() => saveBootstrap(host => host.updateProductBootstrap({ windowBehavior: { startupSessionBehavior: nextBehavior } }))) }) },
   ] }] : []
   return { blocks: [...blocks, ...managed], reset: async () => {
     await saveBootstrap(host => host.updateProductBootstrap({
@@ -150,6 +154,7 @@ export function useWindowSettings(form: SettingsSectionForm): SettingsSectionMod
         ...windowClosePreferences(BUILTIN_SETTINGS['windowBehavior.closeAction'].default),
         floatingDockEnabled: BUILTIN_SETTINGS['windowBehavior.floatingDockEnabled'].default,
         hardwareAccelerationEnabled: BUILTIN_SETTINGS[accelerationKey].default,
+        startupSessionBehavior: BUILTIN_SETTINGS[startupSessionKey].default,
       },
     }))
     if (typeof window.workbench?.terminalWorkbenchSetDefaultShell === 'function') {

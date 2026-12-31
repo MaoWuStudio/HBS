@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc as std_mpsc;
 use std::task::{Context, Poll};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -617,12 +616,18 @@ fn build_user_dir_dacl_sddl(user_sid: &str) -> String {
     format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;{user_sid})")
 }
 
+/// Reads a single newline-delimited UTF-8 line from a one-request-per-connection byte pipe.
+/// Reads in 256-byte chunks instead of 1-byte `ReadFile` syscalls; any bytes after `\n` in the
+/// same chunk are discarded because every caller immediately closes or disconnects the pipe.
 fn read_pipe_line(pipe: HANDLE, max_bytes: usize) -> io::Result<String> {
     let mut buf = Vec::with_capacity(128);
-    let mut byte = [0u8; 1];
-    while buf.len() < max_bytes {
+    let mut chunk = [0u8; 256];
+    let mut total_read = 0usize;
+    let max_raw = max_bytes.saturating_add(16);
+    while buf.len() < max_bytes && total_read < max_raw {
+        let to_read = chunk.len().min(max_raw - total_read);
         let mut read = 0u32;
-        let res = unsafe { ReadFile(pipe, Some(&mut byte), Some(&mut read), None) };
+        let res = unsafe { ReadFile(pipe, Some(&mut chunk[..to_read]), Some(&mut read), None) };
         if let Err(err) = res {
             if !buf.is_empty() {
                 break;
@@ -632,11 +637,23 @@ fn read_pipe_line(pipe: HANDLE, max_bytes: usize) -> io::Result<String> {
         if read == 0 {
             break;
         }
-        if byte[0] == b'\n' {
-            break;
+        total_read += read as usize;
+        let mut done = false;
+        for &b in &chunk[..read as usize] {
+            if b == b'\n' {
+                done = true;
+                break;
+            }
+            if b != b'\r' {
+                buf.push(b);
+                if buf.len() >= max_bytes {
+                    done = true;
+                    break;
+                }
+            }
         }
-        if byte[0] != b'\r' {
-            buf.push(byte[0]);
+        if done {
+            break;
         }
     }
     String::from_utf8(buf).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-UTF8 pipe"))
@@ -1332,7 +1349,7 @@ pub fn query_daemon_status() -> io::Result<DaemonStatusPayload> {
                 let elevated = parts[2] == "1";
                 let hash_matches = parts[3].eq_ignore_ascii_case(&self_sha256);
                 return Ok(DaemonStatusPayload {
-                    installed: installed || true,
+                    installed: true,
                     running: true,
                     elevated,
                     hash_matches,
@@ -1867,7 +1884,7 @@ impl AsyncRead for PipeAsyncReader {
 }
 
 pub struct PipeAsyncWriter {
-    tx: Option<std_mpsc::SyncSender<Option<Vec<u8>>>>,
+    tx: Option<tokio_mpsc::UnboundedSender<Vec<u8>>>,
 }
 
 impl AsyncWrite for PipeAsyncWriter {
@@ -1885,10 +1902,11 @@ impl AsyncWrite for PipeAsyncWriter {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        tx.send(Some(buf.to_vec()))
-            .map(|()| buf.len())
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "elevated pipe closed"))
-            .into()
+        Poll::Ready(
+            tx.send(buf.to_vec())
+                .map(|()| buf.len())
+                .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "elevated pipe closed")),
+        )
     }
 
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -1896,9 +1914,7 @@ impl AsyncWrite for PipeAsyncWriter {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if let Some(tx) = self.tx.take() {
-            let _ = tx.send(None);
-        }
+        self.tx.take();
         Poll::Ready(Ok(()))
     }
 }
@@ -2022,12 +2038,12 @@ pub fn connect_elevated_pipes(
             }
         });
 
-    let (write_tx, write_rx) = std_mpsc::sync_channel::<Option<Vec<u8>>>(64);
+    let (write_tx, mut write_rx) = tokio_mpsc::unbounded_channel::<Vec<u8>>();
     let writer_cancel = host_exit_token.clone();
     let _ = thread::Builder::new()
         .name("hbs-cu-pipe-write".to_string())
         .spawn(move || {
-            while let Ok(Some(chunk)) = write_rx.recv() {
+            while let Some(chunk) = write_rx.blocking_recv() {
                 if out_file.write_all(&chunk).is_err() || out_file.flush().is_err() {
                     writer_cancel.cancel();
                     break;

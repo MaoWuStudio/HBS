@@ -26,10 +26,11 @@ import { compileStatelessMcpValidator } from './mcp-schema-validator'
 export { MCP_REISSUED_CALL_MESSAGE, MCP_UNKNOWN_COMPLETION_MESSAGE } from '@shared/extensions/mcp'
 
 type JsonRecord = Record<string, unknown>
-type ToolDeclaration = { headers?: McpToolHeader[]; outputSchema?: JsonObject } | 'invalid-header' | 'task-required'
+type ToolDeclaration = { headers?: McpToolHeader[]; outputSchema?: JsonObject; retryHint: boolean } | 'invalid-header' | 'task-required'
 interface ToolCallPlan {
   headers?: Record<string, string>
   outputSchema?: JsonObject
+  canRetry: () => boolean
 }
 
 function validateToolOutput(schema: JsonObject, result: unknown): void {
@@ -63,9 +64,11 @@ export interface HostMcpClientOptions {
 
 /** How one request was delivered; only remote modern HTTP recovery reports it. */
 export interface McpRequestObserver {
+  /** Host-only identity shared by all pages of one tools/list traversal. */
+  toolCatalogLoad?: symbol
   /** Host-only payloads are delivered normally, without raw transport diagnostic copies. */
   privateDiagnostics?: boolean
-  /** A broken response was re-issued as a new request (MCP 2026-07-28). */
+  /** The Host retried a request after losing its response. */
   onReissue?: () => void
 }
 
@@ -91,6 +94,7 @@ export class HostMcpClient {
   private catalogRevision = 0
   private readonly toolDeclarations = new Map<string, ToolDeclaration>()
   private toolCatalogLoaded = false
+  private toolCatalogLoad?: { owner?: symbol; cursor?: unknown }
   private readonly probe: { maxRetries: number; timeoutMs?: number } = { maxRetries: 0 }
 
   constructor(private readonly transport: Transport & { readonly pid?: number; readonly stdout?: string; readonly stderr?: string; protectPrivateDiagnostics?: () => void; allowFrameRecovery?: () => void }, clientName: string, private readonly options: HostMcpClientOptions = {}) {
@@ -100,10 +104,7 @@ export class HostMcpClient {
       onChanged: () => {
         this.catalogRevision += 1
         this.catalogExpiries.set(`${kind}/list`, 0)
-        if (kind === 'tools') {
-          this.toolDeclarations.clear()
-          this.toolCatalogLoaded = false
-        }
+        if (kind === 'tools') this.resetToolCatalog()
         options.onListChanged?.(kind)
       },
     })
@@ -220,16 +221,30 @@ export class HostMcpClient {
 
   /** Pin the declaration at dispatch, even if the catalog changes while the request is in flight. */
   toolCallPlan(params?: JsonRecord): ToolCallPlan {
-    const tool = typeof params?.name === 'string' ? this.toolDeclarations.get(params.name) : undefined
+    const name = typeof params?.name === 'string' ? params.name : undefined
+    const tool = name !== undefined ? this.toolDeclarations.get(name) : undefined
     if (tool === 'task-required') throw new McpOperationError({ kind: 'unsupported-interaction', message: 'mcp_task_required_unsupported', completion: 'not-started' })
     if (tool === 'invalid-header') throw new McpOperationError({ kind: 'protocol', message: 'mcp_tool_header_declaration_invalid', completion: 'not-started' })
+    const retryHint = this.toolCatalogLoaded && tool?.retryHint === true
     return {
       headers: tool?.headers && mcpToolRequestHeaders(tool.headers, params?.arguments),
       outputSchema: tool?.outputSchema,
+      // A concurrent refresh may revoke a hint, never grant it retroactively.
+      canRetry: () => {
+        if (!retryHint || !this.toolCatalogLoaded || name === undefined || name !== params?.name) return false
+        const current = this.toolDeclarations.get(name)
+        return typeof current === 'object' && current.retryHint
+      },
     }
   }
 
-  private recordTools(items: unknown[]): unknown[] {
+  private resetToolCatalog(): void {
+    this.toolCatalogLoad = undefined
+    this.toolDeclarations.clear()
+    this.toolCatalogLoaded = false
+  }
+
+  private recordTools(items: unknown[], declarations: Map<string, ToolDeclaration>): unknown[] {
     const tasks: unknown = this.client.getServerCapabilities()?.tasks
     const requests = isJsonObject(tasks) && tasks.requests
     const tools = isJsonObject(requests) && requests.tools
@@ -238,17 +253,21 @@ export class HostMcpClient {
       if (!item || typeof item !== 'object' || !('name' in item) || typeof item.name !== 'string') return true
       const tool: JsonRecord = item
       if (legacyTasks && isJsonObject(tool.execution) && tool.execution.taskSupport === 'required') {
-        this.toolDeclarations.set(item.name, 'task-required')
+        declarations.set(item.name, 'task-required')
         return 'unsupported'
       }
       try {
-        this.toolDeclarations.set(item.name, {
+        const hints = isJsonObject(tool.annotations) ? tool.annotations : undefined
+        declarations.set(item.name, {
           headers: this.needsToolHeaders ? readMcpToolHeaders(tool.inputSchema) : undefined,
           outputSchema: isJsonObject(tool.outputSchema) ? tool.outputSchema : undefined,
+          // Duplicate names (including across pages) are ambiguous for retries.
+          retryHint: !declarations.has(item.name)
+            && (hints?.readOnlyHint === true ? hints.destructiveHint !== true : hints?.idempotentHint === true),
         })
         return true
       } catch {
-        this.toolDeclarations.set(item.name, 'invalid-header')
+        declarations.set(item.name, 'invalid-header')
         console.warn(`[MCP] Excluded tool ${JSON.stringify(item.name)}: mcp_tool_header_declaration_invalid`)
         return false
       }
@@ -295,8 +314,7 @@ export class HostMcpClient {
             this.catalogExpiries.set(method, 0)
           }
         }
-        this.toolDeclarations.clear()
-        this.toolCatalogLoaded = false
+        this.resetToolCatalog()
         for (const kind of ['tools', 'resources', 'prompts'] as const) {
           if (caps?.[kind]) this.options.onListChanged?.(kind)
         }
@@ -326,9 +344,10 @@ export class HostMcpClient {
     const requestSignal = frame ? signal ? AbortSignal.any([signal, frame.signal]) : frame.signal : signal
     try {
       if (method === 'tools/list' && params?.cursor === undefined) {
-        this.toolDeclarations.clear()
-        this.toolCatalogLoaded = false
+        this.resetToolCatalog()
+        this.toolCatalogLoad = { owner: observer?.toolCatalogLoad }
       }
+      const load = this.toolCatalogLoad
       const revision = this.catalogRevision
       const call = method === 'tools/call' ? pinnedToolCall ?? this.toolCallPlan(params) : undefined
       const result = await this.client.request({ method, ...(params ? { params } : {}) }, rawResultSchema, {
@@ -336,10 +355,17 @@ export class HostMcpClient {
       })
       if (call?.outputSchema) validateToolOutput(call.outputSchema, result)
       if (method === 'tools/list' && result && typeof result === 'object' && 'tools' in result && Array.isArray(result.tools)) {
-        result.tools = this.recordTools(result.tools)
-        if (!('nextCursor' in result) || result.nextCursor === undefined || result.nextCursor === null) {
-          this.toolCatalogLoaded = revision === this.catalogRevision
+        // A stale page still belongs to its caller, but can neither add hints
+        // to a different listing nor mark an invalidated catalog complete.
+        if (!load || load !== this.toolCatalogLoad || load.owner !== observer?.toolCatalogLoad || load.cursor !== params?.cursor) {
+          result.tools = this.recordTools(result.tools, new Map())
+          return result as T
         }
+        result.tools = this.recordTools(result.tools, this.toolDeclarations)
+        if (!('nextCursor' in result) || result.nextCursor === undefined || result.nextCursor === null) {
+          this.toolCatalogLoad = undefined
+          this.toolCatalogLoaded = revision === this.catalogRevision
+        } else load.cursor = result.nextCursor
       }
       if (['tools/list', 'resources/list', 'prompts/list'].includes(method)) {
         const ttl = result && typeof result === 'object' ? (result as JsonRecord).ttlMs : undefined

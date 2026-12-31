@@ -11,7 +11,7 @@ import {
   type JsonObject,
 } from '@hongbaoshu/harness-core'
 import { isKnownEncryptedReasoningGatewayEndpoint } from '@shared/providers/openaiProtocol'
-import { normalizeCanonicalModelSlug } from '@shared/providers/modelIdentity'
+import { isNonOpenAIModelFamily, normalizeCanonicalModelSlug } from '@shared/providers/modelIdentity'
 import { resolveCompatibleModelPolicy } from '@shared/providers/capabilities/resolve'
 import type { ProviderConfig } from '../../ai/types'
 import { buildOpenAIResponsesRequest, type OpenAIResponsesReasoningEffort } from './index'
@@ -22,6 +22,7 @@ import { isOfficialHunyuanEndpoint } from '@shared/providers/capabilities/hunyua
 import { isGrokMultiAgentApi, isOfficialXaiEndpoint } from '@shared/providers/capabilities/xai'
 import { projectXaiResponsesInputItems } from '../xai/xai-responses-input-projection'
 import type { ProviderReasoningReplay } from '../protocol/provider-reasoning-replay'
+import { replayImageCompression } from './image-context-compression'
 import { resolveResponsesSampling } from './sampling-policy'
 import {
   isModernOpenAIGptModel,
@@ -52,9 +53,7 @@ import { projectHarnessModelRequestToResponses, projectXaiToolInputSchema } from
 
 const XAI_FINAL_OUTPUT_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/u
 
-const NON_ENCRYPTED_REASONING_RESPONSES_PROVIDERS = new Set(['deepseek', 'qwen', 'moonshotai', 'zhipuai', 'volcengine'])
-
-const NON_OPENAI_RESPONSES_MODEL_RE = /^(?:claude(?:[.-]|$)|gemini(?:[.-]|$)|gemma(?:[.-]|$)|deepseek(?:[.-]|$)|qwen|qwq(?:[.-]|$)|kimi(?:[.-]|$)|glm(?:[.-]|$)|minimax(?:[.-]|$)|llama|mistral|mixtral|pixtral|command-r|nova-|ernie|doubao|step-|hunyuan|yi-)/u
+const NON_ENCRYPTED_REASONING_RESPONSES_PROVIDERS = new Set(['deepseek', 'qwen', 'moonshotai', 'kimi_code', 'zhipuai', 'volcengine'])
 
 const MAX_UNSUPPORTED_ENCRYPTED_REASONING_CACHE_SIZE = 128
 
@@ -124,8 +123,7 @@ export function clearUnsupportedEncryptedReasoningCacheForTests(): void {
 function supportsResponsesEncryptedReasoning(config: Readonly<ProviderConfig>, model: string): boolean {
   if (NON_ENCRYPTED_REASONING_RESPONSES_PROVIDERS.has(config.provider) || isOfficialMimoRoute(config)) return false
   if (isConfirmedEncryptedReasoningRoute(config)) return true
-  const canonical = normalizeCanonicalModelSlug(model)
-  if (canonical && NON_OPENAI_RESPONSES_MODEL_RE.test(canonical)) return false
+  if (isNonOpenAIModelFamily(model)) return false
   return !unsupportedEncryptedReasoningEndpoints.has(encryptedReasoningEndpointKey(config, model))
 }
 
@@ -297,8 +295,11 @@ export function prepareResponsesHarnessModelRequest(
       return item
     })
   } else if (!usesOpenAIResponsesFormat(config.provider)) input = projectXaiResponsesInputItems(input)
+  const compression = !config.protocolAdapterId && officialOpenAIRoute && !config.oauthCredentials
+    ? replayImageCompression(request, scope) : undefined
   const wire: ResponsesHarnessWireRequest = {
     ...wireRequest,
+    ...(compression && !wireRequest.image ? { image: { context_compression: compression } } : {}),
     ...(legacyCodex ? { tool_choice: 'auto' as const, parallel_tool_calls: true } : {}),
     ...(serviceTier === undefined ? {} : { service_tier: serviceTier }),
     model,

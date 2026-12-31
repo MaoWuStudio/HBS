@@ -105,6 +105,54 @@ describe('HBS programmatic tool admission and data projection', () => {
     } finally { livePerception.end(callId!); end.mockRestore() }
   })
 
+  it('defers coding/browser/subagent tools under pinned liveLeanDisclosure while keeping desktop tools, catalog entrypoints and explicit start overrides direct', async () => {
+    const {
+      LIVE_LEAN_DISCLOSURE_METADATA_KEY,
+      isLiveLeanDisclosurePinned,
+      liveCallDisclosure,
+    } = await import('./live-call-tool')
+    const { livePerception } = await import('../../voice/live-perception-coordinator')
+    const { discoverTurnTools } = await import('./tool-discovery')
+    const sessionId = 'lean-live'
+    const pinnedMeta = { [LIVE_LEAN_DISCLOSURE_METADATA_KEY]: true }
+    expect(isLiveLeanDisclosurePinned({})).toBe(false)
+    expect(isLiveLeanDisclosurePinned(pinnedMeta)).toBe(true)
+    const { callId } = await livePerception.start({ actorKind: 'secretary', actorLabel: '助手', sessionId, rootSessionId: sessionId },
+      false, async id => ({ ok: true, callId: id }), async () => true)
+    try {
+      const capabilityPolicy = resolveCapabilityPolicy([
+        { id: 'file_read', kind: 'tool', surface: 'chat', timing: 'start' },
+        { id: 'observe', kind: 'tool', surface: 'chat', timing: 'lookup' },
+      ], [], 'chat')
+      const options = { ...liveCallDisclosure(sessionId), liveLeanDisclosure: true as const }
+      for (const name of ['window_manage', 'observe', 'act', 'inspect_visual', 'live_watch', 'end_voice_call',
+        'ask_user_question', 'skills_read', 'access_tool_catalog', 'run_tool_script', 'read_tool_result', 'wait_for_tools']) {
+        expect(isProgrammaticToolCandidate({ name }, options), name).toBe(false)
+      }
+      for (const name of ['read', 'write', 'edit', 'glob', 'grep', 'exec_command', 'control_command',
+        'web_search', 'web_fetch', 'browser', 'todo_write', 'dispatch_agent_task', 'wait_for_activity', 'read_task_result']) {
+        expect(isProgrammaticToolCandidate({ name }, options), name).toBe(true)
+      }
+      expect(isProgrammaticToolCandidate({ name: 'read' }, { ...options, capabilityPolicy })).toBe(false)
+      expect(isProgrammaticToolCandidate({ name: 'observe' }, { ...options, capabilityPolicy })).toBe(true)
+
+      const noPromote = discoverTurnTools({
+        text: '请帮我生成图片',
+        surface: 'chat',
+        preferences: { mode: 'dynamic', surfaces: {}, rules: [], reduceRepeats: false, marketplace: false, autoSync: false },
+        deferred: ['generate_image'],
+        direct: ['act', 'observe'],
+        allowDynamicPromotion: false,
+        publicHints: () => [],
+        market: () => [],
+        platform: 'win32',
+      })
+      expect(noPromote.promotedTool).toBeUndefined()
+      expect(noPromote.context[0]?.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('access_tool_catalog') })
+    } finally { livePerception.end(callId!) }
+    expect(isLiveLeanDisclosurePinned(pinnedMeta)).toBe(true)
+  })
+
   const browserLookup = { capabilityPolicy: resolveCapabilityPolicy([
     { id: 'browser', kind: 'tool', surface: 'chat', timing: 'lookup' },
   ], [], 'chat') }

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import type { ChatDeliveredArtifact } from '@shared/chat/chatArtifactDelivery'
+import type { SessionImagePreview } from '@shared/chat/rendererMessagePage'
 import type { ToolCall } from '@shared/chat/workbenchMessageProtocol'
 import { DELIVER_ARTIFACT_TOOL_NAME, readChatArtifactDeliveryResult } from '@shared/chat/chatArtifactDelivery'
 import { GENERATE_IMAGE_TOOL_NAME } from '@shared/contracts/modalityRouting'
@@ -13,15 +15,34 @@ import { resolveWorkspaceReference } from '@/features/chat/activity/chatRichCont
 import { useMessagePresentationState } from '@/features/chat/activity/messagePresentationState'
 import { isToolResultRecord, parseToolResultRecord, readCompletedToolData } from '@/features/chat/activity/toolResultReadback'
 import { parseFrozenWorkspaceDiff } from '@/features/chat/attachments/editedFilesProjection'
-import { isRunningToolCall, type Translator } from '@/features/chat/message-list/toolCallPresentation'
+import {
+  historyImageCrossOrigin,
+  readToolCallHistoryImagePreviews,
+  useToolCallImageOwners,
+} from '@/features/chat/attachments/historyImageReadback'
+import { TimelineImage } from '@/features/chat/attachments/TimelineImage'
+import type { WorkbenchMediaLightboxItem } from '@/features/chat/attachments/WorkbenchMediaLightbox'
+import { buildWorkspaceImageLightboxItem } from '@/features/chat/attachments/workspaceImageLightboxBridge'
+import { extractRecordingAttachmentId, isRunningToolCall, type Translator } from '@/features/chat/message-list/toolCallPresentation'
 import { useBuiltinModuleEnabled } from '@/features/extensions/BuiltinModuleRegistry'
 import { FileTypeIcon } from '@/features/files/components/FileTypeIcon'
+import { resolveInlinePreviewSource } from '@/features/files/components/fileViewerFormatting'
+import { resolveRegisteredWorkspaceSystemPathRequest } from '@/features/workspace/workspaceSystemPathRequest'
 import { usePrototypeText, type PrototypeText } from '@/i18n/usePrototypeText'
+import { buildWorkspaceFileOperationContext } from '@/lib/workspaceFileOperationContext'
 import { useWorkbenchStore } from '@/store'
 import { PrototypeInlineDiffView } from './PrototypeInlineDiffView'
 import { GenerationDetailsButton, useGenerationAction } from '../content/GenerationDetails'
+import { ArtifactTurnContext } from '../content/PrototypeArtifacts'
 import './PrototypeEditedFiles.css'
+import './PrototypeViewImageActivity.css'
 import './PrototypeToolStepReadback.css'
+
+const WorkbenchMediaLightbox = lazy(() =>
+  import('@/features/chat/attachments/WorkbenchMediaLightbox').then((module) => ({
+    default: module.WorkbenchMediaLightbox,
+  })),
+)
 
 const PROTOCOL_ENVELOPE_KEYS = new Set([
   'ok',
@@ -387,7 +408,456 @@ export function describeCompletedStepMeta(
     }
   }
 
+  if (logical === 'media_read' || lower === 'media_read') {
+    const completed = readCompletedToolData(call)
+    if (!completed) return undefined
+    const range = readMediaSliceRange(completed.data, call.arguments)
+    if (range) return range.label
+    if (typeof completed.data.durationSec === 'number' && Number.isFinite(completed.data.durationSec) && completed.data.durationSec > 0) {
+      return formatMediaTimestamp(completed.data.durationSec)
+    }
+    return undefined
+  }
+
+  if (logical === 'extract_keyframes' || lower === 'extract_keyframes') {
+    const completed = readCompletedToolData(call)
+    if (!completed) return undefined
+    const count = Array.isArray(completed.data.frames)
+      ? completed.data.frames.length
+      : typeof completed.data.frameCount === 'number' && Number.isSafeInteger(completed.data.frameCount) && completed.data.frameCount > 0
+        ? completed.data.frameCount
+        : 0
+    if (count > 0) return uiText('{{count}} 帧', { count })
+    return undefined
+  }
+
   return undefined
+}
+
+function formatMediaTimestamp(seconds: number, fractional = false): string {
+  const safe = Math.max(0, seconds)
+  const totalSeconds = Math.floor(safe)
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const secs = totalSeconds % 60
+  const frac = fractional ? `.${Math.floor((safe - totalSeconds) * 10)}` : ''
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')}${frac}`
+  }
+  return `${minutes}:${String(secs).padStart(2, '0')}${frac}`
+}
+
+function readMediaSliceRange(
+  data: Record<string, unknown> | null,
+  args: Record<string, unknown> | null | undefined,
+): { readonly startSec: number; readonly endSec?: number; readonly label: string } | null {
+  const slice = isToolResultRecord(data?.slice) ? data.slice : null
+  const track = isToolResultRecord(slice?.audio)
+    ? slice.audio
+    : isToolResultRecord(slice?.video)
+      ? slice.video
+      : slice
+  const rawStart = typeof track?.startOffsetSeconds === 'number' && Number.isFinite(track.startOffsetSeconds)
+    ? track.startOffsetSeconds
+    : typeof args?.start_sec === 'number' && Number.isFinite(args.start_sec)
+      ? args.start_sec
+      : typeof args?.start_offset_seconds === 'number' && Number.isFinite(args.start_offset_seconds)
+        ? args.start_offset_seconds
+        : undefined
+  const rawEnd = typeof track?.endOffsetSeconds === 'number' && Number.isFinite(track.endOffsetSeconds)
+    ? track.endOffsetSeconds
+    : typeof args?.end_sec === 'number' && Number.isFinite(args.end_sec)
+      ? args.end_sec
+      : typeof args?.end_offset_seconds === 'number' && Number.isFinite(args.end_offset_seconds)
+        ? args.end_offset_seconds
+        : undefined
+  if (rawStart === undefined && rawEnd === undefined) return null
+  const startSec = Math.max(0, rawStart ?? 0)
+  const endSec = rawEnd !== undefined && rawEnd > startSec ? rawEnd : undefined
+  const label = endSec !== undefined
+    ? `${formatMediaTimestamp(startSec)}–${formatMediaTimestamp(endSec)}`
+    : `${formatMediaTimestamp(startSec)}+`
+  return { startSec, ...(endSec !== undefined ? { endSec } : {}), label }
+}
+
+function formatCompactByteSize(byteLength: unknown): string {
+  if (typeof byteLength !== 'number' || !Number.isFinite(byteLength) || byteLength < 0) return ''
+  if (byteLength < 1024) return `${byteLength} B`
+  if (byteLength < 1024 * 1024) return `${(byteLength / 1024).toFixed(1)} KB`
+  return `${(byteLength / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function readMediaReviewSummary(review: unknown): string | null {
+  if (typeof review === 'string' && review.trim()) return review.trim()
+  if (!isToolResultRecord(review)) return null
+  for (const key of ['answer', 'summary', 'text', 'output', 'response']) {
+    const value = review[key]
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return null
+}
+
+function MediaReadStepPreview({
+  call,
+  data,
+  workspaceRoot,
+  sessionId,
+  rawToggle,
+}: {
+  readonly call: ToolCall
+  readonly data: Record<string, unknown>
+  readonly workspaceRoot?: string
+  readonly sessionId?: string
+  readonly rawToggle: ReactNode
+}) {
+  const uiText = usePrototypeText()
+  const workspaces = useWorkbenchStore((state) => state.workspaces)
+  const worktrees = useWorkbenchStore((state) => state.sessionWorktrees)
+  const rawPath = (typeof data.path === 'string' && data.path.trim() ? data.path.trim() : undefined)
+    ?? readArgString(call.arguments, ['path', 'file_path', 'filePath', 'uri', 'attachmentUri'])
+    ?? ''
+  const displayName = (typeof data.name === 'string' && data.name.trim() ? data.name.trim() : undefined)
+    ?? (rawPath ? rawPath.split(/[/\\]/u).filter(Boolean).pop() ?? rawPath : formatToolDisplayName(call.name))
+  const category = data.category === 'audio' ? 'audio' : 'video'
+  const transfer = typeof data.transfer === 'string' ? data.transfer : ''
+  const isRemoteUrl = /^https?:\/\//iu.test(rawPath)
+  const isMetadataOnly = transfer === 'metadata_only'
+  const attachmentId = rawPath ? extractRecordingAttachmentId(rawPath) : undefined
+  const sliceRange = readMediaSliceRange(data, call.arguments)
+  const durationLabel = typeof data.durationSec === 'number' && Number.isFinite(data.durationSec) && data.durationSec > 0
+    ? formatMediaTimestamp(data.durationSec)
+    : ''
+  const sizeLabel = formatCompactByteSize(data.byteLength)
+  const reviewText = readMediaReviewSummary(data.review)
+  const canJump = Boolean(rawPath && !isRemoteUrl && !attachmentId && workspaceRoot && resolveWorkspaceReference(rawPath).ok)
+
+  const resolvedWorkspaceSource = useMemo(() => {
+    if (!rawPath || isRemoteUrl || attachmentId) return null
+    const roots = [
+      ...(workspaceRoot ? [{ path: workspaceRoot }] : []),
+      ...workspaces,
+      ...Object.values(worktrees),
+    ]
+    const matched = resolveRegisteredWorkspaceSystemPathRequest(roots, rawPath)
+    if (matched) return { workspacePath: matched.folderPath, relativePath: matched.relativePath }
+    const cleaned = rawPath.replace(/^(?:\.[\\/])+/u, '').replace(/^[\\/]+/u, '')
+    if (workspaceRoot && cleaned && !/^[a-zA-Z]:[\\/]/u.test(rawPath) && !cleaned.split(/[/\\]/u).includes('..')) {
+      return { workspacePath: workspaceRoot, relativePath: cleaned }
+    }
+    return null
+  }, [attachmentId, isRemoteUrl, rawPath, workspaceRoot, workspaces, worktrees])
+
+  const shouldLoadPlayer = !isMetadataOnly && !isRemoteUrl && Boolean(resolvedWorkspaceSource || (attachmentId && sessionId))
+  const [playerState, setPlayerState] = useState<{ status: 'idle' | 'loading' | 'ready' | 'unavailable'; url?: string }>(() => ({
+    status: shouldLoadPlayer ? 'loading' : 'idle',
+  }))
+
+  useEffect(() => {
+    if (!shouldLoadPlayer) {
+      setPlayerState({ status: 'idle' })
+      return
+    }
+    let active = true
+    setPlayerState({ status: 'loading' })
+    void (async () => {
+      try {
+        if (attachmentId && sessionId && typeof window !== 'undefined' && typeof window.workbench?.readChatStoredAttachmentPreview === 'function') {
+          const preview = await window.workbench.readChatStoredAttachmentPreview({
+            sessionId,
+            messageId: attachmentId,
+            attachmentIndex: 0,
+          })
+          if (!active) return
+          if (preview && 'url' in preview && typeof preview.url === 'string' && preview.url) {
+            setPlayerState({ status: 'ready', url: preview.url })
+            return
+          }
+        }
+        if (resolvedWorkspaceSource && typeof window !== 'undefined' && typeof window.workbench?.readWorkspaceFile === 'function') {
+          const state = useWorkbenchStore.getState()
+          const session = state.sessions.find((item) => item.id === sessionId)
+          const workspace = [...workspaces, ...Object.values(worktrees)].find(
+            (ws) => ws.path.replace(/\\/gu, '/').toLowerCase() === resolvedWorkspaceSource.workspacePath.replace(/\\/gu, '/').toLowerCase(),
+          )
+          const context = buildWorkspaceFileOperationContext({
+            session,
+            sessionId,
+            workspace,
+            workspaceRoot: resolvedWorkspaceSource.workspacePath,
+            source: 'chat',
+            actor: 'user',
+          })
+          const file = await window.workbench.readWorkspaceFile(
+            resolvedWorkspaceSource.workspacePath,
+            resolvedWorkspaceSource.relativePath,
+            context,
+          )
+          if (!active) return
+          const url = resolveInlinePreviewSource(file)
+          if (url) {
+            setPlayerState({ status: 'ready', url })
+            return
+          }
+        }
+      } catch {
+        // Degrade gracefully when the source file was moved or deleted.
+      }
+      if (active) setPlayerState({ status: 'unavailable' })
+    })()
+    return () => { active = false }
+  }, [attachmentId, resolvedWorkspaceSource, sessionId, shouldLoadPlayer, workspaces, worktrees])
+
+  const metaParts = [
+    sliceRange ? sliceRange.label : durationLabel,
+    sliceRange && durationLabel ? `/ ${durationLabel}` : '',
+    isMetadataOnly ? uiText('仅元数据') : '',
+    sizeLabel,
+  ].filter(Boolean)
+
+  return (
+    <div className="hbs-tool-readback" data-hbs-tool-readback="media-read">
+      <div className="hbs-tool-readback__bar">
+        <div className="hbs-tool-readback__summary">
+          {!isRemoteUrl && <FileTypeIcon path={rawPath || displayName} size={13} />}
+          {canJump ? (
+            <button
+              type="button"
+              className="hbs-tool-readback__link"
+              onClick={() => openWorkspacePath(workspaceRoot, rawPath)}
+            >
+              <span className="hbs-tool-readback__truncate">{displayName}</span>
+            </button>
+          ) : isRemoteUrl ? (
+            <a href={rawPath} target="_blank" rel="noreferrer noopener" className="hbs-tool-readback__link">
+              <span className="hbs-tool-readback__truncate">{displayName}</span>
+            </a>
+          ) : (
+            <span className="hbs-tool-readback__truncate">{displayName}</span>
+          )}
+          {metaParts.length > 0 && <span className="hbs-tool-readback__meta">· {metaParts.join(' · ')}</span>}
+        </div>
+        {rawToggle}
+      </div>
+      {(shouldLoadPlayer || reviewText) && (
+        <div className="hbs-tool-readback__media-body">
+          {playerState.status === 'loading' && (
+            <div className="hbs-tool-readback__media-skeleton" role="status" aria-label={uiText('正在加载媒体预览…')} />
+          )}
+          {playerState.status === 'ready' && playerState.url && (
+            category === 'audio' ? (
+              <audio
+                className="hbs-tool-readback__media-player hbs-tool-readback__media-player--audio"
+                controls
+                preload="metadata"
+                src={playerState.url}
+                onLoadedMetadata={(event) => {
+                  if (sliceRange && sliceRange.startSec > 0 && Number.isFinite(event.currentTarget.duration)) {
+                    event.currentTarget.currentTime = Math.min(sliceRange.startSec, event.currentTarget.duration)
+                  }
+                }}
+                onError={() => setPlayerState({ status: 'unavailable' })}
+              />
+            ) : (
+              <video
+                className="hbs-tool-readback__media-player hbs-tool-readback__media-player--video"
+                controls
+                preload="metadata"
+                playsInline
+                src={playerState.url}
+                onLoadedMetadata={(event) => {
+                  if (sliceRange && sliceRange.startSec > 0 && Number.isFinite(event.currentTarget.duration)) {
+                    event.currentTarget.currentTime = Math.min(sliceRange.startSec, event.currentTarget.duration)
+                  }
+                }}
+                onError={() => setPlayerState({ status: 'unavailable' })}
+              />
+            )
+          )}
+          {playerState.status === 'unavailable' && (
+            <div className="hbs-tool-readback__meta">{uiText('原媒体文件已移动或不可用')}</div>
+          )}
+          {reviewText && <p className="hbs-tool-readback__media-review">{reviewText}</p>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ExtractKeyframesStepPreview({
+  call,
+  data,
+  workspaceRoot,
+  sessionId,
+  rawToggle,
+}: {
+  readonly call: ToolCall
+  readonly data: Record<string, unknown>
+  readonly workspaceRoot?: string
+  readonly sessionId?: string
+  readonly rawToggle: ReactNode
+}) {
+  const uiText = usePrototypeText()
+  const toolCallOwners = useToolCallImageOwners()
+  const owner = toolCallOwners?.get(call.id)
+  const rawPath = (typeof data.path === 'string' && data.path.trim() ? data.path.trim() : undefined)
+    ?? readArgString(call.arguments, ['path', 'file_path', 'filePath', 'uri', 'attachmentUri'])
+    ?? ''
+  const displayName = (typeof data.name === 'string' && data.name.trim() ? data.name.trim() : undefined)
+    ?? (rawPath ? rawPath.split(/[/\\]/u).filter(Boolean).pop() ?? rawPath : formatToolDisplayName(call.name))
+  const modeLabel = data.mode === 'scene' ? uiText('场景变化') : uiText('定长采样')
+  const timesOnly = data.timesOnly === true
+  const frames = useMemo(
+    () => (Array.isArray(data.frames) ? data.frames : [])
+      .filter(isToolResultRecord)
+      .map((frame, index) => ({
+        index: typeof frame.index === 'number' && Number.isSafeInteger(frame.index) ? frame.index : index + 1,
+        timestampSec: typeof frame.timestampSec === 'number' && Number.isFinite(frame.timestampSec) ? frame.timestampSec : 0,
+      })),
+    [data.frames],
+  )
+  const canJump = Boolean(rawPath && !extractRecordingAttachmentId(rawPath) && workspaceRoot && resolveWorkspaceReference(rawPath).ok)
+  const canReadHistory = !timesOnly && frames.length > 0 && Boolean(sessionId)
+    && typeof window !== 'undefined' && typeof window.workbench?.readHistoryImagePreviews === 'function'
+  const [previews, setPreviews] = useState<readonly SessionImagePreview[] | null>(null)
+  const [loading, setLoading] = useState(canReadHistory)
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (!canReadHistory || !sessionId) {
+      setLoading(false)
+      setPreviews(null)
+      return
+    }
+    let active = true
+    setLoading(true)
+    void readToolCallHistoryImagePreviews({
+      sessionId,
+      messageId: owner?.messageId ?? sessionId,
+      toolCallId: call.id,
+    }).then((items) => {
+      if (!active) return
+      setPreviews(items.length > 0 ? items : [])
+      setLoading(false)
+    }).catch(() => {
+      if (!active) return
+      setPreviews([])
+      setLoading(false)
+    })
+    return () => { active = false }
+  }, [call.id, canReadHistory, owner?.messageId, sessionId])
+
+  const lightboxItems = useMemo<readonly WorkbenchMediaLightboxItem[]>(() => {
+    if (!previews?.length) return []
+    return previews.map((image, idx) => {
+      const frame = frames[idx]
+      const timeSuffix = frame ? ` · ${formatMediaTimestamp(frame.timestampSec, true)}` : ''
+      const artifact: ChatDeliveredArtifact = {
+        id: `keyframe:${call.id}:${idx}`,
+        kind: 'image',
+        name: `${displayName}${timeSuffix}`,
+        path: rawPath || displayName,
+        ...(workspaceRoot ? { workspacePath: workspaceRoot } : {}),
+        byteLength: image.byteLength,
+      }
+      return buildWorkspaceImageLightboxItem({
+        id: `${call.id}:frame:${idx}`,
+        artifact,
+        source: null,
+        previewUrl: image.src,
+        callId: call.id,
+      })
+    })
+  }, [call.id, displayName, frames, previews, rawPath, workspaceRoot])
+
+  return (
+    <>
+      <div className="hbs-tool-readback" data-hbs-tool-readback="keyframes">
+        <div className="hbs-tool-readback__bar">
+          <div className="hbs-tool-readback__summary">
+            <FileTypeIcon path={rawPath || displayName} size={13} />
+            {canJump ? (
+              <button
+                type="button"
+                className="hbs-tool-readback__link"
+                onClick={() => openWorkspacePath(workspaceRoot, rawPath)}
+              >
+                <span className="hbs-tool-readback__truncate">{displayName}</span>
+              </button>
+            ) : (
+              <span className="hbs-tool-readback__truncate">{displayName}</span>
+            )}
+            <span className="hbs-tool-readback__meta">
+              · {modeLabel}{frames.length > 0 ? ` · ${uiText('{{count}} 帧', { count: frames.length })}` : ''}
+            </span>
+          </div>
+          {rawToggle}
+        </div>
+        <div className="hbs-tool-readback__keyframes-body">
+          {loading ? (
+            <div className="hbs-view-image-strip" role="list">
+              {frames.slice(0, 6).map((frame) => (
+                <div key={frame.index} role="listitem" className="hbs-view-image-tile hbs-view-image-tile--placeholder hbs-view-image-tile--loading">
+                  <span className="hbs-view-image-tile__name">{formatMediaTimestamp(frame.timestampSec, true)}</span>
+                </div>
+              ))}
+            </div>
+          ) : previews && previews.length > 0 ? (
+            <div className="hbs-view-image-strip" role="list" data-hbs-keyframe-strip={previews.length}>
+              {previews.map((image, idx) => {
+                const frame = frames[idx]
+                const timeLabel = frame ? formatMediaTimestamp(frame.timestampSec, true) : `#${idx + 1}`
+                const src = image.thumbnailSrc ?? image.src
+                return (
+                  <button
+                    key={`${image.digest}-${idx}`}
+                    type="button"
+                    role="listitem"
+                    className="hbs-view-image-tile hbs-tool-readback__keyframe-tile"
+                    title={`${displayName} · ${timeLabel}`}
+                    aria-label={`${uiText('查看关键帧')} ${timeLabel}`}
+                    onClick={() => setLightboxIndex(idx)}
+                  >
+                    <TimelineImage
+                      owner={call}
+                      className="hbs-view-image-tile__img"
+                      src={src}
+                      crossOrigin={historyImageCrossOrigin(src)}
+                      alt={`${displayName} ${timeLabel}`}
+                      width={image.width}
+                      height={image.height}
+                      decoding="async"
+                      draggable={false}
+                    />
+                    <span className="hbs-tool-readback__keyframe-time">{timeLabel}</span>
+                  </button>
+                )
+              })}
+            </div>
+          ) : frames.length > 0 ? (
+            <div className="hbs-tool-readback__time-chips">
+              {frames.map((frame) => (
+                <span key={frame.index} className="hbs-tool-readback__time-chip">
+                  #{frame.index} · {formatMediaTimestamp(frame.timestampSec, true)}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <div className="hbs-tool-readback__meta">{uiText('未提取到关键帧')}</div>
+          )}
+        </div>
+      </div>
+      {lightboxIndex !== null && lightboxItems.length > 0 && (
+        <Suspense fallback={null}>
+          <WorkbenchMediaLightbox
+            items={lightboxItems}
+            initialIndex={Math.min(lightboxIndex, lightboxItems.length - 1)}
+            screenLabel={uiText('关键帧预览')}
+            onClose={() => setLightboxIndex(null)}
+          />
+        </Suspense>
+      )}
+    </>
+  )
 }
 
 function openWorkspacePath(workspaceRoot: string | undefined, relativePath: string, startLine?: number) {
@@ -446,6 +916,7 @@ function RetainedToolResult({ locator }: { locator: RendererToolResultLocator })
 export function PrototypeToolStepReadback(props: {
   readonly call: ToolCall
   readonly workspaceRoot?: string
+  readonly sessionId?: string
 }) {
   return <>
     <PrototypeToolStepPreview {...props} />
@@ -458,11 +929,15 @@ export function PrototypeToolStepReadback(props: {
 function PrototypeToolStepPreview({
   call,
   workspaceRoot,
+  sessionId,
 }: {
   readonly call: ToolCall
   readonly workspaceRoot?: string
+  readonly sessionId?: string
 }) {
   const uiText = usePrototypeText()
+  const turnContext = useContext(ArtifactTurnContext)
+  const effectiveSessionId = sessionId ?? turnContext?.sessionId
   const diffEnabled = useBuiltinModuleEnabled('diff')
   const generation = useGenerationAction()
   const [showRaw, setShowRaw] = useMessagePresentationState('raw-tool-output', false)
@@ -1000,6 +1475,31 @@ function PrototypeToolStepPreview({
         </div>
       </div>
     }
+  }
+
+  // 6.7 Media Read & Keyframe Extraction
+  if ((logical === 'media_read' || lower === 'media_read') && data) {
+    return (
+      <MediaReadStepPreview
+        call={call}
+        data={data}
+        workspaceRoot={workspaceRoot}
+        sessionId={effectiveSessionId}
+        rawToggle={rawToggle}
+      />
+    )
+  }
+
+  if ((logical === 'extract_keyframes' || lower === 'extract_keyframes') && data) {
+    return (
+      <ExtractKeyframesStepPreview
+        call={call}
+        data={data}
+        workspaceRoot={workspaceRoot}
+        sessionId={effectiveSessionId}
+        rawToggle={rawToggle}
+      />
+    )
   }
 
   // 7. Clean Generic / MCP Fallback (stripped of protocol keys)

@@ -98,6 +98,48 @@ describe('provider management through shared Host owners', () => {
     await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
 
+  it('preserves the metered xAI configuration through Grok login, editing and logout', () => {
+    const key = { action: 'replace' as const, id: 'paid', enabled: true, name: 'API', apiKey: 'test-key' }
+    applyProviderConfiguration({ provider: 'xai', displayName: 'Paid', authType: 'api_key', baseUrl: 'https://relay.example/v1', apiKeyMutations: [key] })
+    const original = loadConfig().providers.xai
+    const login: ProviderOAuthCredentials = { provider: 'xai', credentialId: 'grok-account', access: 'access', refresh: 'refresh', expires: Date.now() + 60000 }
+    saveProviderOAuthCredentials(login)
+    providerStore.applyProviderOAuthLogin('xai', login)
+    expect(loadConfig().providers.xai).toEqual(original)
+    const projected = providerStore.projectConfigForRenderer(loadConfig()).providers
+    expect(projected.xai.oauthAccounts).toBeUndefined()
+    expect(projected.grok_subscription).toMatchObject({ authType: 'oauth', baseUrl: 'https://api.x.ai/v1',
+      apiKeys: [], oauthAccounts: [{ id: 'grok-account' }] })
+    applyProviderConfiguration({ provider: 'grok_subscription', activeOAuthCredentialId: 'grok-account', displayName: 'Subscription' })
+    providerStore.removeProviderOAuthAccount('xai', 'grok-account')
+    expect(loadConfig().providers.xai).toEqual(original)
+    expect(getProviderApiKeyEntries(loadConfig().providers.xai)[0].apiKey).toBe('test-key')
+    expect(listProviderOAuthCredentials('xai')).toEqual([])
+  })
+
+  it('does not accept a metered endpoint on either a subscription or its individual key', () => {
+    const provider = 'volcengine_coding_plan'
+    const baseUrl = 'https://ark.cn-beijing.volces.com/api/v3'
+    const key = { action: 'replace' as const, id: 'ark', enabled: true, name: 'Plan', apiKey: 'plan-fixture' }
+    expect(() => applyProviderConfiguration({ provider, baseUrl, apiKeyMutations: [key] })).toThrow('provider_endpoint_invalid')
+    expect(() => applyProviderConfiguration({ provider, apiKeyMutations: [{ ...key, baseUrl }] })).toThrow('provider_endpoint_invalid')
+    expect(loadConfig().providers[provider]).toBeUndefined()
+  })
+
+  it('keeps an existing Grok account when an xAI API key is added afterwards', () => {
+    const login: ProviderOAuthCredentials = { provider: 'xai', credentialId: 'earlier', access: 'access', refresh: 'refresh', expires: Date.now() + 60000 }
+    saveProviderOAuthCredentials(login)
+    providerStore.applyProviderOAuthLogin('xai', login)
+    const key = { action: 'replace' as const, id: 'new-key', enabled: true, name: 'API', apiKey: 'paid-secret-fixture' }
+    applyProviderConfiguration({ provider: 'xai_api', displayName: 'Paid', authType: 'api_key', apiKeyMutations: [key] })
+    const config = loadConfig()
+    const renderer = providerStore.projectConfigForRenderer(config).providers
+    expect(renderer.xai).toMatchObject({ authType: 'oauth', oauthConfigured: true, apiKeys: [] })
+    expect(renderer.xai_api).toMatchObject({ authType: 'api_key', apiKeys: [{ id: key.id }] })
+    expect(getProviderApiKeyEntries(config.providers.xai_api)[0].apiKey).toBe(key.apiKey)
+    expect(renderer.xai_api.oauthAccounts).toBeUndefined()
+  })
+
   it('stores Doubao Voice credentials independently and rejects channel or credential URL changes', () => {
     const provider = 'doubao_voice'
     const mode = loadConfig().activeMode

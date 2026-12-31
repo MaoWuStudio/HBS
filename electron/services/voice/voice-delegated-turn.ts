@@ -11,6 +11,22 @@ import { voiceDrawingTarget } from './live-call-intent'
 import { perceptionHeader, voiceExecutionRule, voiceProgressRule } from './voice-delegation-rules'
 import { STORED_CALL_ID_SQL, storedVoiceFieldSql } from './stored-voice-metadata-sql'
 
+const initializedDelegationDbs = new WeakSet<object>()
+
+function ensureVoiceDelegatedInputsTable(db: ReturnType<typeof getDb>): void {
+  if (initializedDelegationDbs.has(db)) return
+  db.exec(`CREATE TABLE IF NOT EXISTS voice_delegated_inputs (
+    session TEXT REFERENCES sessions(id) ON DELETE CASCADE, id TEXT, metadata TEXT NOT NULL, PRIMARY KEY(session,id))`)
+  initializedDelegationDbs.add(db)
+}
+
+function hasVoiceDelegatedInputsTable(db: ReturnType<typeof getDb>): boolean {
+  if (initializedDelegationDbs.has(db)) return true
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='voice_delegated_inputs'").get()) return false
+  initializedDelegationDbs.add(db)
+  return true
+}
+
 // Use the actual Core input history, not a high-water mark set when preparing
 // a send. Queued, rejected or abandoned inputs cannot consume transcript rows.
 function includedTranscript(boundary: HarnessSteeringBoundary | undefined, sessionId: string, callId: string) {
@@ -25,7 +41,7 @@ function includedTranscript(boundary: HarnessSteeringBoundary | undefined, sessi
   // Compacted prefixes may be deferred in the active snapshot. Use only
   // branch-local input identities, then verify each actual retained envelope.
   const ids = (!session || session.contextCheckpoints.length)
-    && db.prepare("SELECT 1 FROM sqlite_master WHERE name='voice_delegated_inputs'").get()
+    && hasVoiceDelegatedInputsTable(db)
     ? db.prepare(`SELECT id FROM voice_delegated_inputs WHERE session=?
         AND json_valid(metadata) AND json_extract(metadata,'$.hbsVoiceDelegatedTurnV1.callId')=?`)
       .pluck().all(sessionId, callId).filter((id): id is string => typeof id === 'string' && (!session || inputs.has(id)))
@@ -80,21 +96,36 @@ function pendingContext(sessionId?: string, callId?: string, boundary?: HarnessS
   return [perception, (perception || callId || messageId) && voiceProgressRule].filter(Boolean).join('\n')
 }
 
+const delegatedAtByInput = new Map<string, number>()
+
 // Queues also survive restart. Bind the hidden origin to the Host-issued input identity,
 // independently of the public renderer send payload and its editable display text.
 export function registerVoiceDelegation(session: string, id: string, request: string, callId?: string, deliverToChat = false, requestId?: string) {
   const db = getDb()
-  db.exec(`CREATE TABLE IF NOT EXISTS voice_delegated_inputs (
-    session TEXT REFERENCES sessions(id) ON DELETE CASCADE, id TEXT, metadata TEXT NOT NULL, PRIMARY KEY(session,id))`)
+  ensureVoiceDelegatedInputsTable(db)
   db.prepare('INSERT INTO voice_delegated_inputs VALUES(?,?,?)').run(session,id,JSON.stringify({
     [VOICE_DELEGATED_TURN_METADATA_KEY]: {schemaVersion:1,internal:true,spokenRequest:request,callId,deliverToChat,requestId},
   }))
+  const key = `${session}\0${id}`
+  delegatedAtByInput.set(key, performance.now())
+  if (delegatedAtByInput.size > 64) {
+    const oldest = delegatedAtByInput.keys().next().value
+    if (oldest !== undefined) delegatedAtByInput.delete(oldest)
+  }
+}
+
+export function takeVoiceDelegatedAt(session: string | undefined, id: string | undefined): number | undefined {
+  if (!session || !id) return undefined
+  const key = `${session}\0${id}`
+  const value = delegatedAtByInput.get(key)
+  if (value !== undefined) delegatedAtByInput.delete(key)
+  return value
 }
 
 export function voiceDelegationForInput(session: string | undefined, id: string | undefined) {
   if (!session || !(id?.startsWith('voice-user-') || id?.startsWith('agent-input:'))) return undefined
-  const db=getDb()
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='voice_delegated_inputs'").get()) return undefined
+  const db = getDb()
+  if (!hasVoiceDelegatedInputsTable(db)) return undefined
   return readVoiceDelegatedTurnMetadata(db.prepare('SELECT metadata FROM voice_delegated_inputs WHERE session=? AND id=?').pluck().get(session,id))
 }
 
@@ -111,6 +142,9 @@ export function projectVoiceFrameImages(
     : image)
 }
 
+const GUIDE_ACTION_RE = /画|绘制|写|标注|标记|圈出|标出|放大|缩小|擦除|清除|清空|删除|移动|撤销|\b(?:draw|annotate|highlight|circle|clear|erase|undo|recolor)\b/iu
+const GUIDE_DISQUALIFIER_RE = /[?？;；\n]|[。!！.].|然后|接着|之后|还要|同时|如果|确认|检查|核对|看一下|观察|解释|说明|告诉|回复|回答|读出来|点击|打开|滚动|翻页|切换|关闭|挂断|不要|别|\b(?:then|verify|check|click|explain|answer|read)\b/iu
+
 export function guideReceipt(request: string | undefined, call: { name: string; arguments: Record<string, unknown> | null }) {
   const args = call.arguments
   if (call.name !== 'act' || !args || args.finish_annotation !== true || args.batch != null
@@ -120,12 +154,16 @@ export function guideReceipt(request: string | undefined, call: { name: string; 
   const target = voiceDrawingTarget(request)
   if (!request || target === 'canvas' || target === 'drawing') return
   const text = request.normalize('NFKC').trim()
-  if (!/^(?:请|麻烦你|你|帮我|先|直接|给我|现在|只|把|在(?:当前)?(?:页面|屏幕|画面)(?:上|中)?(?:的)?|用(?:红|黄|蓝|绿|白|黑)色)*(?:画|绘制|写|标注|圈出|标出|放大|缩小|擦除|清除|清空|删除|移动|撤销|draw\b|annotate\b)/iu.test(text)
-    || /[?？;；,，、\n]|[。!！.].|然后|接着|之后|并|再|继续|还要|同时|如果|确认|检查|核对|看一下|观察|解释|说明|告诉|回复|回答|读出来|点击|打开|滚动|翻页|切换|关闭|挂断|不要|别|\b(?:then|and|verify|check|click|explain|answer|read)\b/iu.test(text)) return
+  if (!text || (target !== 'guide' && !GUIDE_ACTION_RE.test(text)) || GUIDE_DISQUALIFIER_RE.test(text)) return
   if (args.action === 'clear_annotations') return /^(?:请)?(?:清除|清空)(?:所有|全部)?标注[。.!！]?$/u.test(text) ? '已清除屏幕标注。' : undefined
   if (args.edit != null && (typeof args.edit !== 'object' || !('op' in args.edit) || !['scale', 'move', 'delete', 'erase', 'undo', 'recolor'].includes(String(args.edit.op)))) return
   if (args.edit == null && !(Array.isArray(args.annotations) && args.annotations.length) && !args.style) return
   return '已执行屏幕标注，尚未复看画面。'
+}
+
+function windowActionGuidance(token: string) {
+  return '窗口操作在已授权的桌面工具内完成，勿用命令行代替观察或输入。'
+    + `点击或拖动的目标明确时用 act，带 window_id 和 live_frame="${token}"（单步须写明 action 如 "click" 或 "drag"），按全窗两轴 0..1000 定位。稳定布局上相互独立的点击或拖动优先使用 lines，先写窗口和画面引用，最后写命令数组。每条完整命令都可能立即执行。整批预检或混合操作用 batch。依赖新页面、焦点或前一步结果时先等反馈，再按新画面继续。`
 }
 
 export function voiceDelegationContext(
@@ -137,21 +175,27 @@ export function voiceDelegationContext(
   const pending = pendingContext(sessionId, delegation?.callId, boundary, messageId)
   if (!delegation) return pending || undefined
   const frame = sessionId && messageId && delegation.callId && livePerception.attachedFrame(sessionId, messageId, delegation.callId)
+  const drawing = voiceDrawingTarget(delegation.spokenRequest)
+  const windowToken = drawing !== 'guide' && frame && frame.windowId && sessionId && messageId && delegation.callId
+    && livePerception.windowInputToken(sessionId, messageId, delegation.callId)
   const guidance = frame
     ? '本轮随附的 ' + (frame.mimeType === 'image/jpeg' ? 'live.jpg' : 'live.png')
       + ' 是共享实况。优先直接调用已列出的桌面、内置浏览器和 end_voice_call 工具，无需先读技能或查目录。'
-      + (frame.monitorId ? '整屏图与共享显示器一一对应。目标清晰时首步直接用 act，window_id 取 monitor_id，坐标按两轴 0..1000 归一化，无需 snapshot_id 或先截图。' : '')
+      + (frame.monitorId ? '整屏图与共享显示器一一对应。目标清晰时首步直接用 act，window_id 取 monitor_id，坐标按两轴 0..1000 归一化，无需 snapshot_id 或先截图。'
+        : windowToken ? windowActionGuidance(windowToken) : '')
       + '优先使用当前回执和观察信息，足以确认状态时无需重复截图。'
     : '若附有画面，仅作委托时的观察记录。操作前核对当前目标与界面状态。'
-  const drawing = voiceDrawingTarget(delegation.spokenRequest)
   const guide = drawing === 'guide' && process.platform === 'win32'
     ? (frame && (frame.monitorId || frame.windowId) ? `标注用 act 的 annotate，annotation_frame 填 [${frame.width},${frame.height}]，按此图像素定位，不改变点击坐标规则。` : '先确认标注目标，用 act 的 annotate 在观察图上标注。')
       + '先定比例、轮廓和留白，相关笔画一次提交。短文字放在目标旁并避开控件，可用字号、换行和 emoji。普通回复用黑底白字气泡，省略 color；用户指定颜色时按要求设置。只改局部用 edit，放大刚才的字用 scale 配合 last_text。滚动后重新核对位置。用户要求静默时只在画面作答。全部标注一次完成、不需要复看或后续操作时设置 finish_annotation。'
     : drawing === 'canvas' || drawing === 'drawing'
       ? '若用户要创作或修改图形，按原话和当前界面确认绘图应用。使用已打开的画布，保留已有内容。'
-        + (frame && frame.monitorId ? '' : '复用已确认的窗口和观察结果。缺少画布图像时，可用 observe 的 force_vision 直接看绘图窗口。')
-        + '在画图中用应用自己的颜色和形状工具，以 act 的 drag 从起点拖到终点，逐个画出图形。圆和正方形用等宽高边界。可预测的选色、选形状和拖绘可合入 batch。'
-        + '用返回的画布画面确认结果，窗口操作可随 act 请求 post_visual_region。annotate 只会覆盖屏幕，不能修改画布。目标不明时先确认。'
+        + (frame && frame.monitorId ? '' : process.platform === 'win32'
+          ? '复用已确认的窗口和观察结果。缺少画布图像时，用 observe 的 inspect=true 查看绘图窗口。'
+          : '复用已确认的窗口和观察结果。缺少图像时，按本轮工具声明观察已授权的绘图窗口或共享画面。')
+        + '用应用自身的工具编辑画布，需要拖动时使用 act 的 drag。根据画布反馈确认结果。'
+        + (process.platform === 'win32' ? '窗口操作可随 act 请求 post_visual_region。annotate 只会覆盖屏幕，不能修改画布。' : '')
+        + '目标不明时先确认。'
       : ''
   const detailRule = delegation.deliverToChat
     ? '用户要求将完整结果发到聊天窗。首段简述结论，空行后给出完整交付正文。'

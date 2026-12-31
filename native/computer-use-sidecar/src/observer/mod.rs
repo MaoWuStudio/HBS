@@ -2,7 +2,6 @@
 
 pub mod capture;
 mod mp4;
-pub mod ocr;
 pub mod post_frame;
 pub mod recording;
 pub mod uia;
@@ -25,17 +24,19 @@ use crate::protocol::{
 };
 use crate::win32::overlay::OverlayBorder;
 use crate::win32::{
-    OwnedPopupWindow, RectPx, discover_owned_popups, format_hwnd_id, get_extended_frame_bounds,
-    get_window_class_name, get_window_title_raw, is_protected_host_window,
-    is_secure_desktop_active, is_window_cloaked, is_window_minimized, parse_hwnd_id,
-    query_process_identity, resolve_window_pids, wake_uwp_by_aumid, window_exists,
+    OwnedPopupWindow, RectPx, UWP_WAKEUP_SETTLE_MS, build_window_summary, discover_owned_popups,
+    format_hwnd_id, get_extended_frame_bounds, get_window_class_name, get_window_title_raw,
+    hwnd_to_isize, is_protected_host_window, is_secure_desktop_active, is_window_cloaked,
+    is_window_minimized, parse_hwnd_id, query_process_identity, resolve_window_pids,
+    wake_uwp_by_aumid, window_exists,
 };
 use capture::{
-    BgraFrame, PersistentWgcCapture, SharedD3dDevice, capture_composited_canvas_with_pool,
-    crop_bgra_subrect, encode_bgra_to_webp_base64, render_som_badged_copy,
+    BgraFrame, CaptureTarget, PersistentWgcCapture, SharedD3dDevice,
+    capture_composited_canvas_with_pool, crop_bgra_subrect, encode_bgra_to_webp_base64,
+    render_som_badged_copy,
 };
-use ocr::{OcrWindowCache, run_windows_ocr_cached};
 use uia::walk_window_and_popups;
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 const MAX_SNAPSHOT_RING: usize = 16;
 const MAX_SNAPSHOT_VISUAL_FRAMES: usize = 3;
@@ -215,6 +216,7 @@ impl CachedElementAnchor {
 #[derive(Clone)]
 pub struct CachedSnapshot {
     pub perception_tier: PerceptionTier,
+    pub semantic_walked: bool,
     pub input_baseline: crate::win32::raw_input::Baseline,
     // A scoped snapshot is a valid anchor, never a whole-window diff baseline.
     scoped: bool,
@@ -223,6 +225,7 @@ pub struct CachedSnapshot {
     pub root_hwnd: isize,
     pub canvas_rect: RectPx,
     pub master_bgra: Option<BgraFrame>,
+    pub post_input_qpc: Option<i64>,
     pub elements: HashMap<String, CachedElementAnchor>,
 }
 
@@ -363,12 +366,10 @@ fn build_image_meta(
     meta
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn execute_observe(
     req: ObserveRequest,
     d3d_slot: &mut Option<SharedD3dDevice>,
     wgc_slot: &mut Option<PersistentWgcCapture>,
-    ocr_cache: &mut OcrWindowCache,
     ring: &mut SnapshotRingBuffer,
     overlay: &mut OverlayBorder,
     observation_required: &mut bool,
@@ -428,12 +429,14 @@ pub fn execute_observe(
         ring.insert_snapshot(CachedSnapshot {
             input_baseline: crate::win32::raw_input::Baseline::capture(0, Some(rect)),
             perception_tier: PerceptionTier::EmptyBlackbox,
+            semantic_walked: true,
             scoped: false,
             snapshot_id: id,
             window_id: req.window_id,
             root_hwnd: 0,
             canvas_rect: rect,
             master_bgra: Some(frame),
+            post_input_qpc: None,
             elements: HashMap::new(),
         });
         *observation_required = false;
@@ -468,7 +471,7 @@ pub fn execute_observe(
         if let Some(aumid) = query_process_identity(eff_pid).aumid {
             match wake_uwp_by_aumid(&aumid) {
                 Ok(_) => {
-                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    std::thread::sleep(std::time::Duration::from_millis(UWP_WAKEUP_SETTLE_MS));
                     warnings.push(format!("Woke suspended UWP window ({aumid}) focuslessly."));
                 }
                 Err(e) => warnings.push(format!("UWP wakeup attempt warning: {e}")),
@@ -512,6 +515,69 @@ pub fn execute_observe(
             SidecarErrorCode::ErrWindowMinimized,
             "Target window has empty visible bounds.",
         );
+    }
+
+    if req._metadata_only && req.root_ref.is_none() && req.query.is_none() && !force_vision {
+        let snapshot_id = ring.allocate_snapshot_id();
+        let window_id_norm = format_hwnd_id(root_hwnd);
+        let raw_win_title = get_window_title_raw(root_hwnd);
+        let (_obs_hpid, obs_eff_pid) = resolve_window_pids(root_hwnd);
+        let obs_identity = query_process_identity(obs_eff_pid);
+        let obs_class = get_window_class_name(root_hwnd);
+        let fg_hwnd = unsafe { hwnd_to_isize(GetForegroundWindow()) };
+        let window_summary = build_window_summary(root_hwnd, fg_hwnd);
+        let popup_summaries = popups.iter().map(|p| p.to_summary()).collect();
+        let (perception_tier, semantic_walked) = ring
+            .latest_for_hwnd(root_hwnd)
+            .map(|s| (s.perception_tier, s.semantic_walked))
+            .unwrap_or((PerceptionTier::EmptyBlackbox, false));
+        let header = ObserveFrameHeader {
+            status: "ok",
+            snapshot_id: snapshot_id.clone(),
+            window_id: window_id_norm.clone(),
+            is_host_workbench: is_protected_host_window(root_hwnd),
+            window_title: wrap_untrusted_ui_content(&raw_win_title),
+            exe_name: Some(obs_identity.exe_name),
+            class_name: if obs_class.is_empty() {
+                None
+            } else {
+                Some(obs_class)
+            },
+            elevated: obs_identity.is_elevated,
+            perception_tier,
+            mode_used: requested_mode,
+            surface_used: surface,
+            has_image: false,
+            coordinate_space: "normalized_1000",
+            canvas_rect_px: prelim_canvas.to_xywh(),
+            canvas_size_px: [prelim_canvas.width() as u32, prelim_canvas.height() as u32],
+            sent_image_size_px: None,
+            element_count: 0,
+            popups_included: popups.len(),
+            popup_summaries,
+            warnings,
+            window_summary,
+        };
+        ring.insert_snapshot(CachedSnapshot {
+            input_baseline: crate::win32::raw_input::Baseline::capture(
+                root_hwnd,
+                get_extended_frame_bounds(root_hwnd),
+            ),
+            perception_tier,
+            semantic_walked,
+            scoped: false,
+            snapshot_id,
+            window_id: window_id_norm,
+            root_hwnd,
+            canvas_rect: prelim_canvas,
+            master_bgra: None,
+            post_input_qpc: None,
+            elements: HashMap::new(),
+        });
+        *observation_required = false;
+        overlay.show_passive_for_window(root_hwnd);
+        let header_json = serde_json::to_string(&header).unwrap_or_else(|_| "{}".to_string());
+        return CallToolResult::success(vec![ContentBlock::text(header_json)]);
     }
 
     let walk_outcome = match walk_window_and_popups(
@@ -568,7 +634,7 @@ pub fn execute_observe(
 
     // Determine perception tier before pixel capture so `PartialUnnamed` stays UIA-first unless
     // `force_vision` is requested (`inspect_visual` captures window pixels on demand for local crops).
-    let mut perception_tier = if uia_is_healthy {
+    let perception_tier = if uia_is_healthy {
         PerceptionTier::Healthy
     } else if has_semantic_uia && interactive_total >= 2 && unnamed_interactive >= 2 {
         PerceptionTier::PartialUnnamed
@@ -680,17 +746,13 @@ pub fn execute_observe(
     let should_attach_image = master_bgra.is_some()
         && (force_vision
             || surface == ObserveSurface::Popup
-            || matches!(
-                perception_tier,
-                PerceptionTier::EmptyBlackbox | PerceptionTier::OcrAugmented
-            ));
+            || perception_tier == PerceptionTier::EmptyBlackbox);
     let mut image_block: Option<ContentBlock> = None;
     let mut sent_image_size_px: Option<[u32; 2]> = None;
 
     if should_attach_image {
         if let Some(ref bgra) = master_bgra {
             let default_tier = match perception_tier {
-                PerceptionTier::OcrAugmented => req.resolution.unwrap_or(VisionTier::Medium),
                 PerceptionTier::EmptyBlackbox => req.resolution.unwrap_or(VisionTier::High),
                 PerceptionTier::PartialUnnamed | PerceptionTier::Healthy => {
                     req.resolution.unwrap_or(VisionTier::Medium)
@@ -734,70 +796,6 @@ pub fn execute_observe(
                     ));
                 }
                 Err(e) => warnings.push(format!("WebP encoding warning: {e}")),
-            }
-        }
-    }
-
-    // Run on-demand native Windows.Media.Ocr (with dirty-rect incremental cache) when UIA semantics are sparse/blackbox
-    if !req.skip_ocr && image_block.is_none() && perception_tier == PerceptionTier::EmptyBlackbox {
-        if let Some(ref bgra) = master_bgra {
-            if !ct.is_cancelled() {
-                match run_windows_ocr_cached(
-                    ocr_cache,
-                    root_hwnd,
-                    surface == ObserveSurface::Popup,
-                    bgra,
-                    (canvas_rect.left, canvas_rect.top),
-                ) {
-                    Ok(phrases) if !phrases.is_empty() => {
-                        let mut added_ocr = 0usize;
-                        for ph in phrases {
-                            let Some(bbox_norm) = canvas_rect.normalize_child_bbox(ph.bounds_abs)
-                            else {
-                                continue;
-                            };
-                            // Skip OCR phrases already covered by a named UIA element
-                            let overlaps_named_uia = element_map.values().any(|existing| {
-                                existing.source == ElementSource::Uia
-                                    && !existing.clean_name.is_empty()
-                                    && rect_overlap_ratio(ph.bounds_abs, existing.bounds_abs) > 0.70
-                            });
-                            if overlaps_named_uia {
-                                continue;
-                            }
-                            let ref_id = format!("@{snapshot_id}:{seq_counter}");
-                            seq_counter += 1;
-                            let anchor = CachedElementAnchor {
-                                ref_id: ref_id.clone(),
-                                source: ElementSource::Ocr,
-                                role: "ocr_text",
-                                clean_name: sanitize_untrusted_bounded(&ph.text, MAX_UI_NAME_CHARS),
-                                clean_automation_id: None,
-                                clean_value: None,
-                                bounds_abs: ph.bounds_abs,
-                                bbox_norm,
-                                enabled: true,
-                                focused: false,
-                                secure: false,
-                                checked_state: None,
-                                expanded_state: None,
-                                patterns: Vec::new(),
-                                som_badge: None,
-                                from_popup: false,
-                                folded_child_items: 0,
-                                live_uia: None,
-                            };
-                            ordered_refs.push(ref_id.clone());
-                            element_map.insert(ref_id, anchor);
-                            added_ocr += 1;
-                        }
-                        if added_ocr > 0 {
-                            perception_tier = PerceptionTier::OcrAugmented;
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(e) => warnings.push(format!("Windows.Media.Ocr warning: {e}")),
-                }
             }
         }
     }
@@ -922,6 +920,7 @@ pub fn execute_observe(
         popups_included: included_popups.len(),
         popup_summaries,
         warnings,
+        window_summary: None,
     };
 
     ring.insert_snapshot(CachedSnapshot {
@@ -930,12 +929,14 @@ pub fn execute_observe(
             get_extended_frame_bounds(root_hwnd),
         ),
         perception_tier,
+        semantic_walked: true,
         scoped: drilldown_element.is_some(),
         snapshot_id,
         window_id: window_id_norm,
         root_hwnd,
         canvas_rect,
         master_bgra,
+        post_input_qpc: None,
         elements: element_map,
     });
 
@@ -1163,16 +1164,303 @@ pub fn capture_inline_semantic_observation(
             get_extended_frame_bounds(root_hwnd),
         ),
         perception_tier,
+        semantic_walked: true,
         scoped: obs.scope_ref.is_some(),
         snapshot_id,
         window_id: window_id_norm,
         root_hwnd,
         canvas_rect,
         master_bgra: None,
+        post_input_qpc: None,
         elements: element_map,
     });
 
     Some(obs)
+}
+
+/// Fast anchor allocation for intermediate streaming `act.lines` chunks (no UIA walk, no WGC capture).
+pub fn insert_lightweight_anchor(
+    root_hwnd: isize,
+    ring: &mut SnapshotRingBuffer,
+    observation_required: &mut bool,
+) -> Option<InlineSemanticObservation> {
+    let bounds = get_extended_frame_bounds(root_hwnd)?;
+    let vdesk = crate::win32::VirtualDesktopMetrics::query().rect();
+    let canvas_rect = bounds.intersect(vdesk);
+    if canvas_rect.is_empty() {
+        return None;
+    }
+    let snapshot_id = ring.allocate_snapshot_id();
+    let window_id_norm = format_hwnd_id(root_hwnd);
+    let raw_win_title = get_window_title_raw(root_hwnd);
+    let (_hpid, eff_pid) = resolve_window_pids(root_hwnd);
+    let identity = query_process_identity(eff_pid);
+    let class = get_window_class_name(root_hwnd);
+    let (perception_tier, semantic_walked) = ring
+        .latest_for_hwnd(root_hwnd)
+        .map(|s| (s.perception_tier, s.semantic_walked))
+        .unwrap_or((PerceptionTier::EmptyBlackbox, false));
+    *observation_required = false;
+    let obs = InlineSemanticObservation {
+        scope_ref: None,
+        snapshot_id: snapshot_id.clone(),
+        window_id: window_id_norm.clone(),
+        is_host_workbench: is_protected_host_window(root_hwnd),
+        window_title: wrap_untrusted_ui_content(&raw_win_title),
+        exe_name: Some(identity.exe_name),
+        class_name: if class.is_empty() { None } else { Some(class) },
+        elevated: identity.is_elevated,
+        perception_tier,
+        mode_used: ObserveMode::Skeleton,
+        coordinate_space: "normalized_1000",
+        canvas_size_px: [canvas_rect.width() as u32, canvas_rect.height() as u32],
+        element_count: 0,
+        popups_included: 0,
+        popup_summaries: Vec::new(),
+        warnings: Vec::new(),
+        elements_text: String::new(),
+    };
+    ring.insert_snapshot(CachedSnapshot {
+        input_baseline: crate::win32::raw_input::Baseline::capture(root_hwnd, Some(bounds)),
+        perception_tier,
+        semantic_walked,
+        scoped: false,
+        snapshot_id,
+        window_id: window_id_norm,
+        root_hwnd,
+        canvas_rect,
+        master_bgra: None,
+        post_input_qpc: None,
+        elements: HashMap::new(),
+    });
+    Some(obs)
+}
+
+fn ensure_snapshot_master_bgra(
+    snapshot_id: &str,
+    root_hwnd: isize,
+    orig_canvas_rect: RectPx,
+    post_input_qpc: Option<i64>,
+    d3d_slot: &mut Option<SharedD3dDevice>,
+    wgc_slot: &mut Option<PersistentWgcCapture>,
+    ring: &mut SnapshotRingBuffer,
+) -> Result<(), (SidecarErrorCode, String)> {
+    let popups = discover_owned_popups(root_hwnd);
+    if popups.is_empty() {
+        if d3d_slot.as_ref().is_none_or(|d| !d.is_healthy()) {
+            *wgc_slot = None;
+            *d3d_slot = SharedD3dDevice::create().ok();
+        }
+        if let (Some(d3d), Some(warm)) = (
+            d3d_slot.as_ref(),
+            wgc_slot
+                .as_mut()
+                .filter(|s| s.target == CaptureTarget::Window(root_hwnd)),
+        ) {
+            if let Some(bounds) = get_extended_frame_bounds(root_hwnd) {
+                let vdesk = crate::win32::VirtualDesktopMetrics::query().rect();
+                let canvas = bounds.intersect(vdesk);
+                let drifted = (canvas.left - orig_canvas_rect.left).abs() > 8
+                    || (canvas.top - orig_canvas_rect.top).abs() > 8
+                    || (canvas.width() - orig_canvas_rect.width()).abs() > 8
+                    || (canvas.height() - orig_canvas_rect.height()).abs() > 8;
+                if drifted {
+                    return Err((
+                        SidecarErrorCode::ErrStaleRef,
+                        format!(
+                            "Window or popup layout shifted since snapshot {snapshot_id}; call observe first."
+                        ),
+                    ));
+                }
+                let frame = if let Some(earliest) = post_input_qpc {
+                    // poll_post_frame already discards pre-action frames (< earliest) and immediately
+                    // returns any fresh frame rendered during post-action settle without cold teardown.
+                    let mut post = None;
+                    let mut discarded = false;
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(80);
+                    loop {
+                        match warm.poll_post_frame(d3d, earliest) {
+                            Ok(capture::PostFramePoll::Fresh(f)) => {
+                                warm.record_last_frame(&f);
+                                post = Some(f);
+                                break;
+                            }
+                            Ok(capture::PostFramePoll::Discarded) => {
+                                discarded = true;
+                                if std::time::Instant::now() < deadline {
+                                    std::thread::sleep(std::time::Duration::from_millis(4));
+                                } else {
+                                    break;
+                                }
+                            }
+                            Ok(capture::PostFramePoll::Empty)
+                                if std::time::Instant::now() < deadline =>
+                            {
+                                std::thread::sleep(std::time::Duration::from_millis(4));
+                            }
+                            Err(_) => {
+                                discarded = true;
+                                break;
+                            }
+                            _ => break,
+                        }
+                    }
+                    post.or_else(|| {
+                        (!discarded)
+                            .then(|| warm.capture_or_refresh(d3d).ok())
+                            .flatten()
+                    })
+                } else {
+                    warm.capture_or_refresh(d3d).ok()
+                };
+                if let Some(bgra) = frame {
+                    if let Some(snap_mut) = ring.get_snapshot_mut(snapshot_id) {
+                        snap_mut.master_bgra = Some(bgra);
+                    }
+                    ring.enforce_visual_frame_cap();
+                    return Ok(());
+                }
+            }
+        }
+    }
+    *wgc_slot = None;
+    match capture_composited_canvas_with_pool(
+        d3d_slot,
+        wgc_slot,
+        root_hwnd,
+        ObserveSurface::Main,
+        &popups,
+    ) {
+        Ok(cap) => {
+            let drifted = (cap.canvas_rect.left - orig_canvas_rect.left).abs() > 8
+                || (cap.canvas_rect.top - orig_canvas_rect.top).abs() > 8
+                || (cap.canvas_rect.width() - orig_canvas_rect.width()).abs() > 8
+                || (cap.canvas_rect.height() - orig_canvas_rect.height()).abs() > 8;
+            if drifted {
+                return Err((
+                    SidecarErrorCode::ErrStaleRef,
+                    format!(
+                        "Window or popup layout shifted since snapshot {snapshot_id}; call observe first."
+                    ),
+                ));
+            }
+            if let Some(snap_mut) = ring.get_snapshot_mut(snapshot_id) {
+                snap_mut.master_bgra = Some(cap.master_bgra);
+            }
+            ring.enforce_visual_frame_cap();
+            Ok(())
+        }
+        Err(e) => Err((
+            SidecarErrorCode::ErrInternal,
+            format!("Failed to capture visual buffer for inspect_visual: {e}"),
+        )),
+    }
+}
+
+pub fn capture_inline_post_visual(
+    snapshot_id: &str,
+    region: [f64; 4],
+    target_sizing: Option<&crate::protocol::TargetSizingSpec>,
+    allow_protected_host_window: bool,
+    overlay: &OverlayBorder,
+    d3d_slot: &mut Option<SharedD3dDevice>,
+    wgc_slot: &mut Option<PersistentWgcCapture>,
+    ring: &mut SnapshotRingBuffer,
+) -> Option<(InspectVisualHeader, ContentBlock)> {
+    if is_secure_desktop_active() {
+        return None;
+    }
+    let (root_hwnd, window_id, orig_canvas_rect, need_lazy_capture, post_input_qpc) = {
+        let s = ring.get_snapshot(snapshot_id)?;
+        (
+            s.root_hwnd,
+            s.window_id.clone(),
+            s.canvas_rect,
+            s.master_bgra.is_none(),
+            s.post_input_qpc,
+        )
+    };
+    if root_hwnd == 0
+        || !window_exists(root_hwnd)
+        || (is_protected_host_window(root_hwnd) && !allow_protected_host_window)
+        || (need_lazy_capture && is_window_minimized(root_hwnd))
+    {
+        return None;
+    }
+    if need_lazy_capture {
+        let _timer = crate::timing::measure(crate::timing::Phase::Readback);
+        if ensure_snapshot_master_bgra(
+            snapshot_id,
+            root_hwnd,
+            orig_canvas_rect,
+            post_input_qpc,
+            d3d_slot,
+            wgc_slot,
+            ring,
+        )
+        .is_err()
+        {
+            return None;
+        }
+    }
+    let snap = ring.get_snapshot(snapshot_id)?;
+    let canvas_rect = snap.canvas_rect;
+    let master_bgra = snap.master_bgra.as_ref()?;
+    let (x1, y1) = canvas_rect.denormalize_point(region[0], region[1]);
+    let (x2, y2) = canvas_rect.denormalize_point(region[2], region[3]);
+    let crop_abs = RectPx {
+        left: x1.min(x2),
+        top: y1.min(y2),
+        right: (x1.max(x2) + 1).min(canvas_rect.right),
+        bottom: (y1.max(y2) + 1).min(canvas_rect.bottom),
+    }
+    .intersect(canvas_rect);
+    if crop_abs.is_empty() {
+        return None;
+    }
+    let crop_box_norm = canvas_rect.normalize_child_bbox(crop_abs)?;
+    let local_x = (crop_abs.left - canvas_rect.left).max(0) as u32;
+    let local_y = (crop_abs.top - canvas_rect.top).max(0) as u32;
+    let local_w = crop_abs.width() as u32;
+    let local_h = crop_abs.height() as u32;
+    let _timer = crate::timing::measure(crate::timing::Phase::Encode);
+    let sub_frame = crop_bgra_subrect(master_bgra, local_x, local_y, local_w, local_h).ok()?;
+    let detail_hint = target_sizing
+        .and_then(|s| s.detail_hint.as_deref())
+        .unwrap_or("high");
+    let (b64, out_w, out_h) = encode_bgra_to_webp_base64(
+        overlay
+            .composite(root_hwnd, crop_abs, &sub_frame)
+            .as_ref()
+            .unwrap_or(&sub_frame),
+        1600,
+        target_sizing,
+        84.0,
+    )
+    .ok()?;
+    let crop_id = ring.allocate_crop_id();
+    ring.insert_crop(CachedCropAnchor {
+        crop_id: crop_id.clone(),
+        root_hwnd,
+        crop_rect_abs: crop_abs,
+    });
+    let header = InspectVisualHeader {
+        status: "ok",
+        crop_id: crop_id.clone(),
+        snapshot_id: snapshot_id.to_string(),
+        window_id,
+        coordinate_space: "normalized_1000",
+        crop_box_norm,
+        crop_box_px: [local_x, local_y, local_w, local_h],
+        crop_image_size_px: [out_w, out_h],
+    };
+    let mut meta = build_image_meta(detail_hint, out_w, out_h, &crop_id, local_w, local_h);
+    meta.insert("parent_snapshot_id".to_string(), json!(snapshot_id));
+    meta.insert("crop_box_norm".to_string(), json!(crop_box_norm));
+    Some((
+        header,
+        ContentBlock::Image(ImageContent::new(b64, "image/webp").with_meta(meta)),
+    ))
 }
 
 pub fn execute_inspect_visual(
@@ -1189,13 +1477,14 @@ pub fn execute_inspect_visual(
         );
     }
     // Ensure snapshot exists; if its 1:1 master_bgra was deferred (Healthy/PartialUnnamed text-only snapshot), capture once now.
-    let (root_hwnd, window_id, orig_canvas_rect, need_lazy_capture) =
+    let (root_hwnd, window_id, orig_canvas_rect, need_lazy_capture, post_input_qpc) =
         match ring.get_snapshot(&req.snapshot_id) {
             Some(s) => (
                 s.root_hwnd,
                 s.window_id.clone(),
                 s.canvas_rect,
                 s.master_bgra.is_none(),
+                s.post_input_qpc,
             ),
             None => {
                 return error_tool_result(
@@ -1232,43 +1521,16 @@ pub fn execute_inspect_visual(
     }
 
     if need_lazy_capture {
-        let popups = discover_owned_popups(root_hwnd);
-        // A semantic-only snapshot can follow an action immediately. The live
-        // pool may still hold pre-action frames. Start this snapshot from a
-        // new capture, then reuse its master pixels for subsequent crops.
-        *wgc_slot = None;
-        match capture_composited_canvas_with_pool(
+        if let Err((code, msg)) = ensure_snapshot_master_bgra(
+            &req.snapshot_id,
+            root_hwnd,
+            orig_canvas_rect,
+            post_input_qpc,
             d3d_slot,
             wgc_slot,
-            root_hwnd,
-            ObserveSurface::Main,
-            &popups,
+            ring,
         ) {
-            Ok(cap) => {
-                let drifted = (cap.canvas_rect.left - orig_canvas_rect.left).abs() > 8
-                    || (cap.canvas_rect.top - orig_canvas_rect.top).abs() > 8
-                    || (cap.canvas_rect.width() - orig_canvas_rect.width()).abs() > 8
-                    || (cap.canvas_rect.height() - orig_canvas_rect.height()).abs() > 8;
-                if drifted {
-                    return error_tool_result(
-                        SidecarErrorCode::ErrStaleRef,
-                        format!(
-                            "Window or popup layout shifted since snapshot {}; call observe first.",
-                            req.snapshot_id
-                        ),
-                    );
-                }
-                if let Some(snap_mut) = ring.get_snapshot_mut(&req.snapshot_id) {
-                    snap_mut.master_bgra = Some(cap.master_bgra);
-                }
-                ring.enforce_visual_frame_cap();
-            }
-            Err(e) => {
-                return error_tool_result(
-                    SidecarErrorCode::ErrInternal,
-                    format!("Failed to capture visual buffer for inspect_visual: {e}"),
-                );
-            }
+            return error_tool_result(code, msg);
         }
     }
 
@@ -1422,16 +1684,6 @@ fn compute_preliminary_canvas_rect(
     if canvas.is_empty() { root } else { canvas }
 }
 
-fn rect_overlap_ratio(small: RectPx, other: RectPx) -> f64 {
-    let inter = small.intersect(other);
-    if inter.is_empty() || small.is_empty() {
-        return 0.0;
-    }
-    let inter_area = (inter.width() as f64) * (inter.height() as f64);
-    let small_area = (small.width() as f64) * (small.height() as f64);
-    inter_area / small_area
-}
-
 fn format_full_elements_body(
     ordered_refs: &[String],
     elements: &HashMap<String, CachedElementAnchor>,
@@ -1441,7 +1693,7 @@ fn format_full_elements_body(
         if is_query_filtered {
             return "(no elements matched query)".to_string();
         }
-        return "(no semantic or OCR elements detected; inspect attached screenshot)".to_string();
+        return "(no semantic elements detected; inspect attached screenshot)".to_string();
     }
     let mut lines = Vec::with_capacity(ordered_refs.len());
     for r in ordered_refs {
@@ -1584,6 +1836,7 @@ mod tests {
             ring.insert_snapshot(CachedSnapshot {
                 input_baseline: Default::default(),
                 perception_tier: PerceptionTier::EmptyBlackbox,
+                semantic_walked: true,
                 scoped: false,
                 snapshot_id: sid,
                 window_id: "hwnd:0x99".to_string(),
@@ -1595,6 +1848,7 @@ mod tests {
                     bottom: 300,
                 },
                 master_bgra: pixels,
+                post_input_qpc: None,
                 elements,
             });
         }

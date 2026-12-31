@@ -382,6 +382,7 @@ describe('ComputerUseStatusCapsule and PrototypeNavigationSync', () => {
     await updateCu({ revision: 2, callId: 'else' }); await updateCu({ revision: 3, sessionId: 'other' })
     expect(readPreview).not.toHaveBeenCalled()
     await updateCu({ revision: 4 }); expect(readPreview).toHaveBeenCalledWith('f1')
+    expect(container.querySelector('.hbs-desktop-activity .hbs-cu-capsule')).toBeNull()
     await updateCu({ revision: 5, status: 'paused' }); expect(container.querySelector('.hbs-activity-preview')?.getAttribute('data-phase')).toBe('paused')
     await updateCu({ revision: 6, status: 'idle' }); expect(container.querySelector('.hbs-desktop-activity')).toBeNull()
 

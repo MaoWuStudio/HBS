@@ -42,6 +42,7 @@ export interface ResponsesHarnessModelTransport {
       turnId: string
       requestId?: string
       subscription?: boolean
+      allowEffortConfigUpdate?: boolean
       historyInput: readonly unknown[]
       turnContext?: ReadonlyMap<OpenAIResponsesInputItem, HarnessExternalContext>
       steering?: HarnessModelRequest['steering']

@@ -32,7 +32,9 @@ vi.mock('../shell/WorkspaceCollections', () => ({
 }))
 
 import type { ActivityTimelineItem } from '@/features/chat/activity/chatRenderParts'
+import { MessagePresentationScope } from '@/features/chat/activity/messagePresentationState'
 import { resetHistoryImageReadbackCacheForTests, ToolCallImageOwnerContext } from '@/features/chat/attachments/historyImageReadback'
+import { resetTimelineThumbnailCacheForTests, TimelineImage } from '@/features/chat/attachments/TimelineImage'
 import { resetWorkspaceImagePreviewCacheForTests } from '@/features/chat/attachments/workspaceImagePreviewCache'
 import { ExtensionRegistryProvider } from '@/features/extensions/ExtensionRegistry'
 import { resetImageCanvasStateForTests } from '@/features/image-canvas/imageCanvasState'
@@ -42,7 +44,7 @@ import { ProjectMemoryActivity, ProjectMemoryFileLink } from './ProjectMemoryAct
 import { PrototypeActivityPart, PrototypeActivityRun } from './PrototypeActivity'
 import { PluginManagementActions } from './PrototypePluginActions'
 import { sessionImagePreview } from './test-support/session-image-preview.fixture'
-import { MeasuredTranscriptRegion, TranscriptRegionWindowContext } from './TranscriptRegionWindow'
+import { MeasuredTranscriptRegion, TranscriptRegionWindowContext, TranscriptSurfaceVisibleContext } from './TranscriptRegionWindow'
 
 const TINY_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 
@@ -75,7 +77,7 @@ describe('PrototypeActivity timeline, diagnostics, and turn errors', () => {
   })
   afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-  it('exports tool and turn failure diagnostics without toggling folds or sending private arguments', async () => {
+  it('exports tool and turn failure diagnostics inside expanded host-defect rows without exposing collapsed capsules or private arguments', async () => {
     const save = vi.fn().mockResolvedValue('cancelled')
     vi.stubGlobal('workbench', { getLocalePreference: async () => 'zh-CN', exportDiagnostics: save })
     const call: ToolCall = {
@@ -86,13 +88,15 @@ describe('PrototypeActivity timeline, diagnostics, and turn errors', () => {
     await draw(call)
     const button = () => container.querySelector<HTMLButtonElement>('.hbs-diagnostic-export')
     const fold = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!
+    // Collapsed activity summary stays clean without a warning export capsule
+    expect(fold.getAttribute('aria-expanded')).toBe('false')
+    expect(button()).toBeNull()
+    await act(async () => fold.click())
+    expect(fold.getAttribute('aria-expanded')).toBe('true')
     expect(button()).toBeTruthy()
     await act(async () => button()!.click())
     expect(save).toHaveBeenCalledWith({ kind: 'tool', tool: 'skills_read', sessionId: 'session', callId: 'call', transcriptKey: 'key', modelTurn: 2 })
-    expect(fold.getAttribute('aria-expanded')).toBe('false')
-    await act(async () => fold.click())
-    await act(async () => button()!.click())
-    expect(save).toHaveBeenCalledTimes(2)
+    expect(save).toHaveBeenCalledTimes(1)
     await draw({ ...call, displayJson: '{"settlement":"cancelled_before_execution"}' })
     expect(button()).toBeNull()
     await draw({ ...call, status: 'completed' })
@@ -128,10 +132,13 @@ describe('PrototypeActivity timeline, diagnostics, and turn errors', () => {
 
   it('windows a 120-step expanded run, restores all steps when unwindowed, and preserves inner rail scroll position', async () => {
     const tracked = new Set<Element>()
-    let intersect: (entries: Array<{ target: Element; isIntersecting: boolean }>) => void = () => {}
+    const observers: Array<(entries: Array<{ target: Element; isIntersecting: boolean; rootBounds?: DOMRectReadOnly | null }>) => void> = []
+    const intersect = (entries: Array<{ target: Element; isIntersecting: boolean; rootBounds?: DOMRectReadOnly | null }>) => {
+      for (const callback of observers) callback(entries)
+    }
     let measure: (entries: Array<{ target: Element; borderBoxSize: Array<{ blockSize: number }> }>) => void = () => {}
     vi.stubGlobal('IntersectionObserver', class {
-      constructor(callback: typeof intersect) { intersect = callback }
+      constructor(callback: (entries: Array<{ target: Element; isIntersecting: boolean; rootBounds?: DOMRectReadOnly | null }>) => void) { observers.push(callback) }
       observe(target: Element) { tracked.add(target) }
       unobserve(target: Element) { tracked.delete(target) }
       disconnect() { tracked.clear() }
@@ -163,11 +170,12 @@ describe('PrototypeActivity timeline, diagnostics, and turn errors', () => {
 
     // MeasuredTranscriptRegion restores inner activity rail scrollTop on re-entry
     tracked.clear()
-    await act(async () => root.render(
-      <I18nProvider><div data-hbs-msgscroll=""><TranscriptRegionWindowContext.Provider value>
+    const drawRegion = (surfaceVisible: boolean) => act(async () => root.render(
+      <I18nProvider><div data-hbs-msgscroll=""><TranscriptSurfaceVisibleContext.Provider value={surfaceVisible}><TranscriptRegionWindowContext.Provider value>
         <MeasuredTranscriptRegion name="settled-part" estimate={300}>{() => <div data-hbs-activity-scroll="">Steps</div>}</MeasuredTranscriptRegion>
-      </TranscriptRegionWindowContext.Provider></div></I18nProvider>,
+      </TranscriptRegionWindowContext.Provider></TranscriptSurfaceVisibleContext.Provider></div></I18nProvider>,
     ))
+    await drawRegion(true)
     const regionTarget = [...tracked][0]!
     const rail = () => container.querySelector<HTMLElement>('[data-hbs-activity-scroll]')
     await act(async () => intersect([{ target: regionTarget, isIntersecting: true }]))
@@ -176,6 +184,14 @@ describe('PrototypeActivity timeline, diagnostics, and turn errors', () => {
     expect(rail()).toBeNull()
     await act(async () => intersect([{ target: regionTarget, isIntersecting: true }]))
     expect(rail()!.scrollTop).toBe(520)
+
+    // Hidden surface or zero-rect rootBounds must park the mounted region without unmounting it
+    await drawRegion(false)
+    await act(async () => intersect([{ target: regionTarget, isIntersecting: false }]))
+    expect(rail()).not.toBeNull()
+    await drawRegion(true)
+    await act(async () => intersect([{ target: regionTarget, isIntersecting: false, rootBounds: { width: 0, height: 0, top: 0, left: 0, bottom: 0, right: 0, x: 0, y: 0, toJSON: () => ({}) } }]))
+    expect(rail()).not.toBeNull()
   })
 
   it('expands consecutive completed MCP calls, animates live icon transitions, and keeps program children with parent markers', async () => {
@@ -390,6 +406,7 @@ describe('PrototypeActivity timeline, diagnostics, and turn errors', () => {
     await draw('completed')
     expect(card()?.getAttribute('data-hbs-browser-card')).toBe('settled')
     expect(card()?.textContent).toContain('Example'); expect(card()?.querySelector('img')).toBeNull()
+    expect(card()?.querySelector('.hbs-browser-card-controls')).toBeNull()
 
     // Multi-tab convergence into one card with tab pills + flicker-free same-document call handoff
     const tab2 = { ...tab, id: 'tab-2', title: 'Bilibili Video', documentRevision: 2 }
@@ -460,7 +477,7 @@ describe('PrototypeActivity timeline, diagnostics, and turn errors', () => {
     await act(async () => subStep.click())
     expect(container.textContent).toContain('three.ts')
 
-    // Multi file_move hides collapsed undo; single file_move exposes 1 trailing undo
+    // Collapsed and streaming activity headers hide undo buttons; expanded details retain per-step undo
     const batchResult = (changeId: string) => ({ schemaVersion: 1, kind: 'file-operations', action: 'move', status: 'completed', changeId, sessionId: 'root', items: [{ operation: 'move', path: `${changeId}.md`, destinationPath: `moved-${changeId}.md`, state: 'completed' }] })
     vi.stubGlobal('workbench', { getLocalePreference: async () => 'zh-CN', readFileBatch: vi.fn(async ({ changeId }: { changeId: string }) => batchResult(changeId)), onFileBatchChanged: () => () => {}, undoFileBatch: vi.fn() })
     const moveCall = (id: string, changeId: string): ToolCall => ({ id, name: 'file_move', arguments: {}, status: 'completed', result: JSON.stringify(batchResult(changeId)) })
@@ -472,8 +489,24 @@ describe('PrototypeActivity timeline, diagnostics, and turn errors', () => {
     expect([...container.querySelectorAll('button')].filter((b) => b.textContent === '撤销')).toHaveLength(3)
     await act(async () => root.render(<I18nProvider><PrototypeActivityRun key="single-move" items={[{ type: 'tool-group', key: 'single', toolCalls: [makeRead('r-1', 'README.md'), moveCall('m-only', 'chg-only')] }]} /></I18nProvider>))
     await act(async () => { await vi.dynamicImportSettled() })
-    expect(container.querySelector('[data-hbs-activity-trailing]')).not.toBeNull()
+    expect(container.querySelector('[data-hbs-activity-trailing]')).toBeNull()
+    expect([...container.querySelectorAll('button')].filter((b) => b.textContent === '撤销')).toHaveLength(0)
+    await act(async () => (container.querySelector('button[aria-expanded="false"][data-hbs-tooltip="展开这一段的工具记录"]') as HTMLElement).click())
+    await act(async () => { await vi.dynamicImportSettled() })
     expect([...container.querySelectorAll('button')].filter((b) => b.textContent === '撤销')).toHaveLength(1)
+    // Standalone single file_move keeps undo hidden while collapsed and reveals it on expand
+    await act(async () => root.render(<I18nProvider><PrototypeActivityRun key="solo-move" items={[{ type: 'tool-call', key: 'solo', toolCall: moveCall('m-solo', 'chg-solo') }]} /></I18nProvider>))
+    await act(async () => { await vi.dynamicImportSettled() })
+    expect([...container.querySelectorAll('button')].filter((b) => b.textContent === '撤销')).toHaveLength(0)
+    await act(async () => (container.querySelector('[role="button"][aria-expanded="false"]') as HTMLElement).click())
+    await act(async () => { await vi.dynamicImportSettled() })
+    expect([...container.querySelectorAll('button')].filter((b) => b.textContent === '撤销')).toHaveLength(1)
+    // Streaming live activity header never displays trailing undo buttons
+    const runningRead: ToolCall = { id: 'r-live', name: 'read_file', arguments: { path: 'live.ts' }, status: 'running' }
+    await act(async () => root.render(<I18nProvider><PrototypeActivityRun key="streaming-move" streaming items={[{ type: 'tool-group', key: 'stream', toolCalls: [moveCall('m-prev', 'chg-prev'), runningRead] }]} /></I18nProvider>))
+    await act(async () => { await vi.dynamicImportSettled() })
+    expect(container.querySelector('[data-hbs-activity-trailing]')).toBeNull()
+    expect([...container.querySelectorAll('button')].filter((b) => b.textContent === '撤销')).toHaveLength(0)
   })
 })
 
@@ -862,18 +895,27 @@ describe('PrototypeArtifactActivity & PrototypeViewImageActivity', () => {
     expect(container.querySelector('button.hbs-activity-1')?.textContent).toContain('已思考 · Framing shot · 已生成视频')
   })
 
-  it('filters diagnostic export buttons to host defects while suppressing non-fault, PTC, and recovered tool failures', async () => {
+  it('filters diagnostic export buttons to expanded host defects while suppressing collapsed capsules, user stops, PTC, and recovered failures', async () => {
     const save = vi.fn().mockResolvedValue('cancelled')
     vi.stubGlobal('workbench', { getLocalePreference: async () => 'zh-CN', exportDiagnostics: save })
-    const drawRun = (key: string, toolCalls: ToolCall[]) => act(async () => root.render(
-      <I18nProvider><PrototypeActivityRun key={key} sessionId="session" items={[{ type: 'tool-group', key, toolCalls }]} /></I18nProvider>,
-    ))
+    const drawRun = async (key: string, toolCalls: ToolCall[], expand = true) => {
+      await act(async () => root.render(
+        <I18nProvider><PrototypeActivityRun key={key} sessionId="session" items={[{ type: 'tool-group', key, toolCalls }]} /></I18nProvider>,
+      ))
+      if (expand) {
+        const fold = container.querySelector<HTMLButtonElement>('button.hbs-activity-1')
+        if (fold?.getAttribute('aria-expanded') === 'false') {
+          await act(async () => fold.click())
+        }
+      }
+    }
     const exportBtn = () => container.querySelector<HTMLButtonElement>('.hbs-diagnostic-export')
 
-    // Non-fault settlements: not_started & approval_denied
+    // Non-fault settlements: not_started, approval_denied, and user-stopped indeterminate results
     await drawRun('non-fault', [
       { id: 'c-ns', name: 'browser', arguments: {}, status: 'failed', displayJson: JSON.stringify({ settlement: 'not_started' }) },
       { id: 'c-ad', name: 'run_command', arguments: {}, status: 'failed', displayJson: JSON.stringify({ settlement: 'approval_denied' }) },
+      { id: 'c-stop', name: 'skills_read', arguments: {}, status: 'failed', result: 'Chat generation was stopped by the user. Its final outcome is unknown.', displayJson: JSON.stringify({ settlement: 'indeterminate' }) },
     ])
     expect(exportBtn()).toBeNull()
 
@@ -893,20 +935,22 @@ describe('PrototypeArtifactActivity & PrototypeViewImageActivity', () => {
     ])
     expect(exportBtn()).toBeNull()
 
-    // Indeterminate settlement still surfaces export
+    // Genuine indeterminate settlement stays hidden while collapsed and surfaces export when expanded
     await drawRun('indeterminate', [
       { id: 'c-indet', name: 'browser', arguments: {}, status: 'failed', displayJson: JSON.stringify({ settlement: 'indeterminate' }) },
       { id: 'c-later', name: 'browser', arguments: {}, status: 'completed', result: JSON.stringify({ ok: true }) },
-    ])
+    ], false)
+    expect(exportBtn()).toBeNull()
+    await act(async () => container.querySelector<HTMLButtonElement>('button.hbs-activity-1')!.click())
     expect(exportBtn()).not.toBeNull()
 
-    // Explicit host fault code still surfaces export even inside JSON
+    // Explicit host fault code surfaces export inside expanded rail
     await drawRun('host-code', [
       { id: 'c-host', name: 'browser', arguments: {}, status: 'failed', result: JSON.stringify({ code: 'tool_execution_outcome_unknown' }) },
     ])
     expect(exportBtn()).not.toBeNull()
 
-    // Command isolation setup failure still surfaces export
+    // Command isolation setup failure surfaces export inside expanded rail
     await drawRun('cmd-iso', [
       {
         id: 'c-iso',
@@ -919,5 +963,191 @@ describe('PrototypeArtifactActivity & PrototypeViewImageActivity', () => {
       },
     ])
     expect(exportBtn()).not.toBeNull()
+  })
+
+  it('recovers live unpersisted view_image via toolCallId, renders clean unavailable fallbacks on terminal errors, and previews media_read & extract_keyframes', async () => {
+    resetHistoryImageReadbackCacheForTests()
+    resetWorkspaceImagePreviewCacheForTests()
+    const livePreview = sessionImagePreview(1, 'cal_feet_ruler.png', 1024)
+    const readHistoryImagePreviews = vi.fn().mockResolvedValue([livePreview])
+    const readWorkspaceFile = vi.fn().mockRejectedValue(new Error('ENOENT'))
+    vi.stubGlobal('workbench', { getLocalePreference: async () => 'zh-CN', readWorkspaceFile, readHistoryImagePreviews })
+
+    const liveOwners = new Map([
+      ['live-call-1', { messageId: 'live-unpersisted-msg', imageCallOrdinal: 0, hasMultipleRevisionsForTarget: false, liveUnpersisted: true }],
+    ])
+    await act(async () => root.render(
+      <I18nProvider><ToolCallImageOwnerContext.Provider value={liveOwners}>
+        <PrototypeActivityRun
+          key="live-fallback"
+          items={[{ type: 'tool-call', key: 'live-1', toolCall: makeViewImageCall('live-call-1', 'tmp/cal_feet_ruler.png') }]}
+          workspaceRoot="E:/凡人修仙传"
+          sessionId="sess-live"
+        />
+      </ToolCallImageOwnerContext.Provider></I18nProvider>,
+    ))
+    await waitForCondition(() => Boolean(container.querySelector('.hbs-view-image-tile__img')))
+    expect(readHistoryImagePreviews).toHaveBeenCalledWith({ sessionId: 'sess-live', messageId: 'live-unpersisted-msg', toolCallId: 'live-call-1' })
+    expect(container.querySelector<HTMLImageElement>('.hbs-view-image-tile__img')?.getAttribute('src')).toContain(livePreview.thumbnailSrc)
+
+    // Terminal decode errors on both normal <img> and cropped <svg><image> clear dead DOM and show unavailable fallback
+    resetHistoryImageReadbackCacheForTests()
+    resetWorkspaceImagePreviewCacheForTests()
+    let failReads = false
+    const failingWorkspaceRead = vi.fn().mockImplementation(async () => {
+      if (failReads) throw new Error('ENOENT')
+      return { previewUrl: 'hbs-media://preview/33333333-3333-4333-8333-333333333333', mimeType: 'image/png', byteLength: 500 }
+    })
+    vi.stubGlobal('workbench', {
+      getLocalePreference: async () => 'zh-CN',
+      readWorkspaceFile: failingWorkspaceRead,
+      readHistoryImagePreviews: vi.fn().mockResolvedValue([]),
+    })
+    const cropCall: ToolCall = {
+      id: 'err-crop', name: 'view_image', arguments: { path: 'tmp/gone.png', crop: { x: 0, y: 0, width: 100, height: 100, unit: 'px' } }, status: 'completed',
+      result: JSON.stringify({ ok: true, data: { byteLength: 500, width: 100, height: 100, sourceWidth: 400, sourceHeight: 400, crop: { x: 0, y: 0, width: 100, height: 100, unit: 'px' }, imageAvailable: true, mediaType: 'image/png' } }),
+    }
+    await act(async () => root.render(
+      <I18nProvider>
+        <PrototypeActivityRun
+          key="terminal-error"
+          items={[{ type: 'tool-group', key: 'tg-err', toolCalls: [makeViewImageCall('err-full', 'tmp/gone.png'), cropCall] }]}
+          workspaceRoot="E:/凡人修仙传"
+          sessionId="sess-err"
+        />
+      </I18nProvider>,
+    ))
+    await waitForCondition(() => Boolean(container.querySelector('.hbs-view-image-tile__img')) && Boolean(container.querySelector('.hbs-view-image-tile__crop-svg')))
+    failReads = true
+    await act(async () => {
+      container.querySelector<HTMLImageElement>('.hbs-view-image-tile__img')?.dispatchEvent(new Event('error'))
+      container.querySelector('.hbs-view-image-tile__crop-svg image')?.dispatchEvent(new Event('error'))
+    })
+    await waitForCondition(() => container.querySelectorAll('[data-hbs-view-image-unavailable="1"]').length === 2)
+    expect(container.querySelector('.hbs-view-image-tile__img')).toBeNull()
+    expect(container.querySelector('.hbs-view-image-tile__crop-svg')).toBeNull()
+
+    // media_read (audio slice) & extract_keyframes structured readback
+    resetHistoryImageReadbackCacheForTests()
+    resetWorkspaceImagePreviewCacheForTests()
+    const audioUrl = 'hbs-media://preview/44444444-4444-4444-8444-444444444444'
+    const frame0 = sessionImagePreview(1, 'frame-0.png', 1024, 0)
+    const frame1 = sessionImagePreview(2, 'frame-1.png', 1024, 1)
+    vi.stubGlobal('workbench', {
+      getLocalePreference: async () => 'zh-CN',
+      readWorkspaceFile: vi.fn().mockResolvedValue({ previewUrl: audioUrl, mimeType: 'audio/mpeg', byteLength: 4096 }),
+      readHistoryImagePreviews: vi.fn().mockResolvedValue([frame0, frame1]),
+    })
+    const mediaCall: ToolCall = {
+      id: 'mr-1', name: 'media_read', status: 'completed',
+      arguments: { path: 'audio/voice_note.mp3', start_sec: 12, end_sec: 45 },
+      result: JSON.stringify({ ok: true, data: { path: 'audio/voice_note.mp3', category: 'audio', durationSec: 120, slice: { audio: { startOffsetSeconds: 12, endOffsetSeconds: 45 } } } }),
+    }
+    const keyframesCall: ToolCall = {
+      id: 'kf-1', name: 'extract_keyframes', status: 'completed',
+      arguments: { path: 'videos/demo.mp4' },
+      result: JSON.stringify({ ok: true, data: { path: 'videos/demo.mp4', frameCount: 2, frames: [{ timestampSeconds: 1.5, width: 640, height: 360 }, { timestampSeconds: 4.2, width: 640, height: 360 }] } }),
+    }
+    const kfOwners = new Map([['kf-1', { messageId: 'msg-kf', imageCallOrdinal: 0, hasMultipleRevisionsForTarget: false }]])
+    await act(async () => root.render(
+      <I18nProvider><MemoryRouter><ToolCallImageOwnerContext.Provider value={kfOwners}>
+        <PrototypeActivityRun
+          key="media-readback"
+          items={[{ type: 'tool-group', key: 'tg-media-rb', toolCalls: [mediaCall, keyframesCall] }]}
+          workspaceRoot="E:/凡人修仙传"
+          sessionId="sess-rb"
+        />
+      </ToolCallImageOwnerContext.Provider></MemoryRouter></I18nProvider>,
+    ))
+    await act(async () => container.querySelector<HTMLButtonElement>('button.hbs-activity-1')!.click())
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('.hbs-activity-step'))
+    const mediaRow = rows.find((el) => el.textContent?.includes('voice_note.mp3'))!
+    const kfRow = rows.find((el) => el.textContent?.includes('demo.mp4'))!
+    expect(mediaRow.textContent).toContain('0:12–0:45')
+    expect(kfRow.textContent).toContain('2 帧')
+    await act(async () => mediaRow.click())
+    await waitForCondition(() => container.querySelector<HTMLAudioElement>('[data-hbs-tool-readback="media-read"] audio')?.getAttribute('src') === audioUrl)
+    await act(async () => kfRow.click())
+    await waitForCondition(() => container.querySelectorAll('[data-hbs-tool-readback="keyframes"] .hbs-view-image-tile__img').length === 2)
+  })
+
+  it('defaults expanded activity rails to bottom, remembers manual scrollTop across fold toggles, and mounts warm TimelineImage synchronously', async () => {
+    const presentation = new Map<string, unknown>()
+    const items: ActivityTimelineItem[] = Array.from({ length: 6 }, (_, index) => ({
+      type: 'tool-call',
+      key: `scroll-step-${index}`,
+      toolCall: { id: `scroll-step-${index}`, name: 'exec_command', status: 'completed', arguments: { command: `echo ${index}` }, result: 'ok' },
+    }))
+    vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-hbs-activity-scroll') ? 1200 : 0
+    })
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.hasAttribute('data-hbs-activity-scroll') ? 380 : 0
+    })
+    await act(async () => root.render(
+      <I18nProvider><MessagePresentationScope values={presentation} name="run-scroll">
+        <PrototypeActivityRun items={items} />
+      </MessagePresentationScope></I18nProvider>,
+    ))
+    const toggleBtn = () => container.querySelector<HTMLButtonElement>('button.hbs-activity-1')!
+    const rail = () => container.querySelector<HTMLElement>('[data-hbs-activity-scroll]')!
+
+    // First expand pins to bottom
+    await act(async () => toggleBtn().click())
+    expect(rail().dataset.hbsPinnedBottom).toBe('1')
+    expect(rail().scrollTop).toBe(820)
+
+    // Manual upward scroll disengages pin and persists scrollTop across collapse/reopen
+    await act(async () => {
+      rail().scrollTop = 240
+      rail().dispatchEvent(new Event('scroll'))
+    })
+    expect(rail().dataset.hbsPinnedBottom).toBeUndefined()
+    await act(async () => toggleBtn().click())
+    expect(container.querySelector('[data-hbs-activity-scroll]')).toBeNull()
+    await act(async () => toggleBtn().click())
+    expect(rail().scrollTop).toBe(240)
+    expect(rail().dataset.hbsPinnedBottom).toBeUndefined()
+
+    // TimelineImage warm cache renders synchronously without pending opacity flash on remount
+    resetTimelineThumbnailCacheForTests()
+    vi.stubGlobal('IntersectionObserver', undefined)
+    const blob = new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'image/png' })
+    Object.defineProperty(blob, 'stream', { value: () => new ReadableStream() })
+    const createdUrls: string[] = []
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, blob: async () => blob }))
+    vi.stubGlobal('ImageDecoder', class {
+      static async isTypeSupported() { return true }
+      tracks = { ready: Promise.resolve(), selectedTrack: { animated: false } }
+      close() {}
+    })
+    vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue({ width: 320, height: 180, close: vi.fn() }))
+    vi.stubGlobal('OffscreenCanvas', class {
+      getContext() { return { drawImage: vi.fn() } }
+      async convertToBlob() { return blob }
+    })
+    vi.stubGlobal('Image', class {
+      naturalWidth = 1200
+      naturalHeight = 675
+      onload: (() => void) | null = null
+      removeAttribute() {}
+      set src(_value: string) { queueMicrotask(() => this.onload?.()) }
+    })
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      const next = `blob:warm-${createdUrls.length + 1}`
+      createdUrls.push(next)
+      return next
+    })
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const source = 'hbs-media://preview/55555555-5555-4555-8555-555555555555'
+    await act(async () => root.render(<TimelineImage owner={{ id: 'first' }} src={source} alt="preview" />))
+    await waitForCondition(() => container.querySelector<HTMLImageElement>('img')?.getAttribute('src')?.startsWith('blob:warm-') === true)
+    await act(async () => root.render(null))
+    // Remount with a fresh owner object: warm shared cache must hit synchronously with zero pending attribute
+    await act(async () => root.render(<TimelineImage owner={{ id: 'second' }} src={source} alt="preview" />))
+    const remounted = container.querySelector<HTMLImageElement>('img')!
+    expect(remounted.dataset.hbsThumbnailPending).toBeUndefined()
+    expect(remounted.getAttribute('src')).toBe(createdUrls[createdUrls.length - 1])
+    resetTimelineThumbnailCacheForTests()
   })
 })

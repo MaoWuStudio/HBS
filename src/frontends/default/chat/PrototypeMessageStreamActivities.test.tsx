@@ -139,8 +139,9 @@ describe('PrototypeMessageStream activities, reviews, galleries & long-session U
     ]
     for (const [idx, [name, result, expected]] of cases.entries()) {
       await render(column('main', [question(1), { ...answer(1), id: `a-allow-${idx}`, content: '', toolCalls: [{ id: `rev-${idx}`, name, arguments: {}, status: 'completed', result: JSON.stringify(result), displayJson: JSON.stringify({ approvalReview: allowedReview }) }] }]))
-      expect(container.textContent).toContain('批准代理已放行')
+      expect(container.textContent).not.toContain('批准代理已放行')
       await click(container.querySelector('[role="button"][aria-expanded="false"]'))
+      expect(container.textContent).toContain('批准代理已放行')
       expect(container.textContent).toContain('Approved reason.'); expect(container.textContent).toContain(expected)
     }
 
@@ -222,7 +223,7 @@ describe('PrototypeMessageStream activities, reviews, galleries & long-session U
     // MCP reissue note stays inside expanded step
     const reissued = JSON.stringify({ ok: true, status: 'completed', data: { ok: true, toolName: 'write', data: { toolName: 'write', ok: true, status: 'ok', errors: [], reissued: 1, warnings: [MCP_REISSUED_CALL_MESSAGE] } } })
     await render(column('main', [question(0), { ...answer(0), id: 'a-reissue', content: '', toolCalls: [{ id: 'mcp-r', name: 'write', status: 'completed', result: reissued, arguments: { value: 7 } }], segments: [{ type: 'tool', toolCallId: 'mcp-r' }] }]))
-    const note = '响应中断后已按协议重发 1 次，操作可能执行了不止一次'
+    const note = '响应中断后已重发 1 次，操作可能执行了不止一次'
     expect(container.textContent).not.toContain(note)
     const line = container.querySelector('button.hbs-activity-1'); if (line) await click(line)
     await click(container.querySelector('.hbs-activity-step'))

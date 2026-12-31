@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-import { isModelSpeedTier } from '@shared/providers/modelSpeedTier'
+import { isModelSpeedTier, type ModelSpeedTier } from '@shared/providers/modelSpeedTier'
 import { normalizeProviderRecoveryState } from '@shared/providers/providerRecovery'
 import { syncSecretaryWorkAfterResume } from '../../secretary/secretary-work-service'
+import { loadConfig } from '../../config/config-store'
+import { hasExtensionAgentProfile } from '@shared/extensions/extensionAgentSession'
+import { resolveSessionCacheAffinityId } from '../../harness/agents/agent-task-session'
+import { resolveApiProviderConfig } from '../../routing/api-provider-config'
+import { withSessionPromptCache } from '../../routing/session-prompt-cache'
+import { resolveModelTuning } from '@shared/prompts/modelTuning'
 import { liveFrameAttachments, livePerception } from '../../voice/live-perception-coordinator'
 import { publishLiveWorkChange } from '../../voice/live-background-work'
 import { isAppShutdownCommitted, registerAppShutdownActivity } from '../../config/app-shutdown-activity'
@@ -18,6 +24,7 @@ import { contextCompactionCommandService } from '../../harness/compaction/contex
  */
 import { HarnessTurnInterruptedError } from '@hongbaoshu/harness-core'
 import { AGENT_TASK_CHANGED_CHANNEL } from '@shared/agents/agentTasks'
+import { readSessionOrchestratorConfig } from '@shared/agents/orchestratorSettings'
 import type { ChatSessionHistoryCommitSource } from '@shared/chat/chatSessionHistoryCommit'
 import type { RendererChatStopResult } from '@shared/chat/chatTurnCommand'
 import { CHAT_STEERING_ACCEPTED_CHANNEL, CHAT_TURN_CONTROL_CHANGED_CHANNEL } from '@shared/chat/chatTurnControl'
@@ -25,11 +32,12 @@ import type { RespondHbsToolApprovalResult } from '@shared/permissions/toolAppro
 import { readConversationInputBudgetPolicy } from '@shared/chat/conversationContextPolicy'
 import type { RendererRuntimeContextLedgerRequest } from '@shared/runtime/runtimeContextLedger'
 import { STAGE_WORKFLOW_CHANGED_CHANNEL } from '@shared/workflows/stageWorkflows'
-import { readReasoningTier } from '@shared/runtime/reasoningRuntime'
+import { readReasoningTier, type ReasoningTier } from '@shared/runtime/reasoningRuntime'
 import {
   readPreferredSessionExecutionRoute,
   readSessionExecutionRoute,
 } from '@shared/runtime/sessionExecutionRoute'
+import { sceneAllowsBuiltin } from '@shared/workspace/workspaceCollections'
 import {
   createToolSurfaceEntryContext,
   normalizeToolSurfaceEntryContext
@@ -44,8 +52,13 @@ import type {
 import { resolveAgentTaskWork, type AgentTaskWork } from '../../harness/agents/agent-task-authority'
 import {
   drainSessionRuntimeAssetInventory,
+  resolveSessionRuntimeAssemblyForDispatch,
   warmRuntimeAssetInventory,
 } from '../../harness/agents/agent-runtime-assembly'
+import { isLiveLeanDisclosurePinned, LIVE_LEAN_DISCLOSURE_METADATA_KEY, liveCallDisclosure } from '../../harness/tool-bindings/live-call-tool'
+import { toolPolicyAllows } from '../../harness/tool-bindings/programmatic-catalog'
+import { createResponsesHarnessModelRequest } from '../../providers/openai-responses/harness-request'
+import { isMainSessionExecutionDirectory } from '../../tools/permissions/session-execution-directory'
 import { createNativeAgentTaskAdapter } from '../../harness/agents/agent-task-native-adapter'
 import { currentAgentTaskService, installAgentTaskService, shutdownAgentTaskService } from '../../harness/agents/agent-task-service'
 import { bindExtensionAgentDispatch } from '../../extensions/extension-agent-runtime'
@@ -78,6 +91,7 @@ import { AgentTaskStore } from '../../persistence/database/agent-task-store'
 import {
   clearLegacyProviderTranscriptRowsForSession,
   getDb,
+  getMessagePage,
   getMessagesByIds,
   getSessionMetadata,
   patchMainSessionMetadataFields,
@@ -87,7 +101,11 @@ import { CanonicalUserTurnAdmissionError } from '../../persistence/database/cano
 import { ChatTurnControlStore } from '../../persistence/database/chat-turn-control-store'
 import { resolveHarnessSessionTranscriptOwnerInDatabase } from '../../persistence/database/harness-session-transcript-owner'
 import { createHbsHarnessCoreUserMetadata } from '../../persistence/database/hbs-harness-core-presentation'
-import { readHbsHarnessCoreInterruptedContinuation, readHbsHarnessCoreSamplingRetry } from '../../persistence/database/hbs-harness-core-session-history-read'
+import {
+  readHbsHarnessCoreInterruptedContinuation,
+  readHbsHarnessCoreSamplingRetry,
+  readHbsHarnessCoreSessionMessagePageInDatabase,
+} from '../../persistence/database/hbs-harness-core-session-history-read'
 import { readCoreWakeStateInDatabase } from '../../persistence/database/hbs-harness-storage'
 import { buildHbsUserTurnAttachmentManifest } from '../../persistence/database/hbs-user-file-attachments'
 import { inspectOrdinaryChatSessionAdmissibilityInDatabase } from '../../persistence/database/ordinary-chat-session-admissibility'
@@ -166,6 +184,10 @@ import {
   readAdmittedCoreTurnHistory,
 } from './chat-dispatch-transcript-commit'
 import { createAdmittedChatDispatcher } from './chat-dispatch-execution'
+import {
+  buildOpenAIVoiceTurn1PrewarmRequest,
+  persistLiveLeanDisclosurePin,
+} from './chat-dispatch-live-lean'
 import type {
   ChatContinueParams,
   ChatDispatchAdmissionErrorCode,
@@ -285,6 +307,250 @@ async function revokeChatSessionRuntimeAuthority(
 
 export function warmChatRuntimeAssets(): void {
   warmRuntimeAssetInventory()
+}
+
+function admitOpenAIVoiceProviderConfig(
+  providerId: 'openai' | 'openai-codex',
+  sessionId: string,
+  modelId: string,
+  appConfig: ReturnType<typeof loadConfig>,
+  sessionMetadata: Record<string, unknown> | null | undefined,
+  samplingParameters?: ReturnType<typeof resolveModelTuning>['samplingParameters'],
+) {
+  const config = resolveApiProviderConfig(
+    providerId,
+    modelId,
+    withSessionPromptCache(appConfig, providerId, modelId, sessionMetadata),
+    resolveSessionCacheAffinityId(sessionId),
+    samplingParameters,
+  )
+  const isValidCodexOAuth = (value: typeof config) => Boolean(
+    value?.oauthCredentials
+    && value.oauthCredentials.provider === 'openai-codex'
+    && value.oauthCredentials.credentialId?.trim()
+    && value.oauthCredentials.access?.trim(),
+  )
+  const staticCredential = !config?.credentialRouting || config.credentialRouting.staticSingleCredential === true
+  if (
+    !config
+    || config.provider !== providerId
+    || config.model !== modelId
+    || config.verificationProbe
+    || config.modelPolicyIssue?.()
+    || (providerId === 'openai'
+      ? !staticCredential || Boolean(config.oauthCredentials)
+      : !isValidCodexOAuth(config))
+  ) {
+    return null
+  }
+  return config
+}
+
+export function warmVoiceSessionTransport(
+  sessionId: string,
+  modelId: string,
+  signal?: AbortSignal,
+  apiProvider: 'openai' | 'openai-codex' = 'openai',
+): void {
+  if (!chatRuntimeInitialized || signal?.aborted || !sessionId || !modelId) return
+  if (!providerManager.hasSessionHarnessCoreModel(sessionId)
+    && !chatDispatchCoordinators.get(sessionId)?.active
+    && getActiveMainSessionOperationOwner(sessionId) === null) {
+    try {
+      const sessionMetadata = getSessionMetadata(sessionId)
+      if (!hasExtensionAgentProfile(sessionMetadata ?? undefined)) {
+        const appConfig = loadConfig()
+        const modelTuning = resolveModelTuning(appConfig.modelTuning, {
+          backendType: 'native_agent',
+          apiProvider,
+          model: modelId,
+        })
+        const admitted = admitOpenAIVoiceProviderConfig(
+          apiProvider,
+          sessionId,
+          modelId,
+          appConfig,
+          sessionMetadata,
+          modelTuning.samplingParameters,
+        )
+        if (admitted) {
+          providerManager.configureForExecutionRoute(Object.freeze({
+            kind: 'direct_model',
+            backendType: 'native_agent',
+            providerId: apiProvider,
+            modelId,
+            authOwner: 'host',
+          }), {
+            providerConfig: admitted,
+            sessionId,
+            persistedState: normalizeProviderSessionStateFromMetadata(sessionMetadata),
+          })
+        }
+      }
+    } catch (error) {
+      console.warn(
+        '[ChatRuntime] Speculative voice transport warm failed:',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+  }
+  providerManager.warmVoiceSessionTransport(sessionId, modelId, signal)
+}
+
+/**
+ * Two-tier sustained-speech prewarm (triggered after >= 500ms of voice activity):
+ * 1) Universal 0-cost prewarm across all 14 providers: pin fresh live-lean
+ *    metadata (when eligible) and warm runtime asset inventory + prompt/plugin
+ *    assembly in memory so Turn 1 skips cold dispatch preparation.
+ * 2) OpenAI Responses WS exclusive (when visual sharing or screen-reply mode is
+ *    active on a fresh idle session): run Codex-style generate:false KV-cache
+ *    prewarm on the frozen Turn-1 configuration.
+ */
+export async function prewarmVoiceSession(
+  sessionId: string,
+  input: Readonly<{
+    apiProvider: string
+    model: string
+    thinkingTier: ReasoningTier
+    speedTier?: ModelSpeedTier | undefined
+    screenReplies: boolean
+    visualActive: boolean
+  }>,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (!chatRuntimeInitialized || signal?.aborted || !sessionId || !input.model) return
+  if (chatDispatchCoordinators.get(sessionId)?.active || getActiveMainSessionOperationOwner(sessionId) !== null) return
+  try {
+    let sessionMetadata = getSessionMetadata(sessionId) ?? {}
+    if (hasExtensionAgentProfile(sessionMetadata) || hasSecretaryProfile(sessionMetadata)) return
+    let hasNoPriorHistory = false
+    try {
+      const db = getDb()
+      const owner = resolveHarnessSessionTranscriptOwnerInDatabase(db, sessionId)
+      const priorMessages = owner === 'core_v1'
+        ? readHbsHarnessCoreSessionMessagePageInDatabase(db, { sessionId, limit: 1, beforeMessageId: null }).messages.length
+        : owner === 'unassigned_v1'
+          ? 0
+          : getMessagePage({ sessionId, limit: 1 }).messages.length
+      hasNoPriorHistory = priorMessages === 0
+        && sessionMetadata.hbsHarnessCoreToolPrefixV1 === undefined
+    } catch (error) {
+      console.warn(
+        '[ChatRuntime] Failed to inspect prior history during voice prewarm:',
+        error instanceof Error ? error.message : String(error),
+      )
+      hasNoPriorHistory = false
+    }
+    const orchestratorEnabled = Boolean(readSessionOrchestratorConfig(sessionMetadata)?.enabled)
+    const binding = resolveHostBoundWorkspaceBinding(sessionId, undefined, sessionMetadata)
+    const projectWorkspacePath = isMainSessionExecutionDirectory(binding) ? undefined : binding?.canonicalPath
+    const live = liveCallDisclosure(sessionId)
+    let speculativelyPinnedLean = false
+    if (
+      hasNoPriorHistory
+      && live.liveCallId
+      && !orchestratorEnabled
+      && sessionMetadata[LIVE_LEAN_DISCLOSURE_METADATA_KEY] === undefined
+    ) {
+      speculativelyPinnedLean = true
+      sessionMetadata = { ...sessionMetadata, [LIVE_LEAN_DISCLOSURE_METADATA_KEY]: true }
+      persistLiveLeanDisclosurePin(sessionId, 'pin', 'ChatRuntime')
+    }
+    const promptRoute = {
+      backendType: 'native_agent' as const,
+      apiProvider: input.apiProvider,
+      model: input.model,
+    }
+    const assembly = await resolveSessionRuntimeAssemblyForDispatch(sessionId, {
+      metadata: sessionMetadata,
+      workspacePath: projectWorkspacePath ?? null,
+      route: promptRoute,
+      persistMetadata: false,
+      signal,
+    })
+    if (!assembly || signal?.aborted) return
+    const catalogAllowed = sceneAllowsBuiltin(assembly.builtinTools, 'access_tool_catalog')
+      && toolPolicyAllows(assembly.capabilityPolicy, 'access_tool_catalog')
+    const rolledBackSpeculativeLean = speculativelyPinnedLean && (!catalogAllowed || Boolean(assembly.scene))
+    if (rolledBackSpeculativeLean) {
+      const { [LIVE_LEAN_DISCLOSURE_METADATA_KEY]: _removed, ...rest } = sessionMetadata
+      sessionMetadata = rest
+      persistLiveLeanDisclosurePin(sessionId, 'remove', 'ChatRuntime')
+    }
+    const responsesProviderId = input.apiProvider === 'openai' || input.apiProvider === 'openai-codex'
+      ? input.apiProvider
+      : undefined
+    if (
+      !responsesProviderId
+      || (!input.visualActive && !input.screenReplies)
+      || !hasNoPriorHistory
+      || orchestratorEnabled
+      || rolledBackSpeculativeLean
+      || signal?.aborted
+      || chatDispatchCoordinators.get(sessionId)?.active
+      || getActiveMainSessionOperationOwner(sessionId) !== null
+    ) {
+      return
+    }
+    const appConfig = loadConfig()
+    const admittedProviderConfig = admitOpenAIVoiceProviderConfig(
+      responsesProviderId,
+      sessionId,
+      input.model,
+      appConfig,
+      sessionMetadata,
+      assembly.samplingParameters ?? resolveModelTuning(appConfig.modelTuning, promptRoute).samplingParameters,
+    )
+    if (
+      !admittedProviderConfig
+      || signal?.aborted
+      || chatDispatchCoordinators.get(sessionId)?.active
+      || getActiveMainSessionOperationOwner(sessionId) !== null
+    ) {
+      return
+    }
+    providerManager.configureForExecutionRoute(Object.freeze({
+      kind: 'direct_model',
+      backendType: 'native_agent',
+      providerId: responsesProviderId,
+      modelId: input.model,
+      authOwner: 'host',
+    }), {
+      providerConfig: admittedProviderConfig,
+      sessionId,
+      persistedState: normalizeProviderSessionStateFromMetadata(sessionMetadata),
+    })
+    warmVoiceSessionTransport(sessionId, input.model, signal, responsesProviderId)
+    const liveLean = Boolean(live.liveCallId && catalogAllowed && isLiveLeanDisclosurePinned(sessionMetadata))
+    const prewarmRequest = await buildOpenAIVoiceTurn1PrewarmRequest({
+      sessionId,
+      model: input.model,
+      thinkingTier: input.thinkingTier,
+      speedTier: input.speedTier,
+      appConfig,
+      apiProviderConfig: admittedProviderConfig,
+      sessionMetadata,
+      assembly,
+      binding,
+      projectWorkspacePath,
+      live,
+      liveLean,
+      catalogAllowed,
+      userMessagesEnabled: Boolean(getMainWindow()),
+      signal,
+    })
+    if (!prewarmRequest || signal?.aborted) return
+    await providerManager.prewarmOpenAIVoiceSession(sessionId, input.model, (config) => {
+      const wire = createResponsesHarnessModelRequest(config, prewarmRequest, undefined, { allowEmptyHistory: true })
+      const { stream: _stream, background: _background, ...requestConfig } = wire
+      return requestConfig
+    }, signal)
+  } catch (error) {
+    console.warn(
+      '[ChatRuntime] Speculative voice prewarm failed:',
+      error instanceof Error ? error.message : String(error),
+    )
+  }
 }
 
 export function initializeChatRuntime(

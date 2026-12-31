@@ -168,6 +168,7 @@ export async function requestOptionalList(
 ): Promise<McpDiscoveredItem[]> {
   const collected: McpDiscoveredItem[] = []
   const seenCursors = new Set<string>()
+  const observer = method === 'tools/list' ? { toolCatalogLoad: Symbol() } : undefined
   let cursor: string | undefined
   let pageCount = 0
   try {
@@ -189,6 +190,7 @@ export async function requestOptionalList(
             cursor === undefined ? undefined : { cursor },
             timeoutMs,
             signal,
+            observer,
           ),
           cancelled,
         ])

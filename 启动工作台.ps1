@@ -187,6 +187,8 @@ try {
         if ($exitCode -in -1073741510, 3221225786) {
             Write-Host '[INFO] Workbench stopped by user.'
             $exitCode = 0
+        } elseif ($exitCode -in -536870904, 3758096392) {
+            throw "Workbench ran out of memory (0xE0000008). Check the Electron and V8 diagnostics above."
         } elseif ($exitCode -ne 0) {
             throw "Workbench exited with code $exitCode. Check Rust and VS Build Tools, or run npm run rebuild:native for an Electron SQLite mismatch."
         }

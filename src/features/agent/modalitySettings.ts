@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { ModalitySettingsSnapshotDto, ModalitySettingsUpdatePayload } from '@shared/contracts/modalityRouting'
-import { isCustomModalityChannelId, type VoiceSettingsUpdatePayload } from '@shared/contracts/voiceRouting'
+import { isLocalLiveChannelId, isCustomModalityChannelId, type VoiceSettingsUpdatePayload } from '@shared/contracts/voiceRouting'
 import { createConfigurationReadCache } from '@/features/configuration/configurationReadCache'
 import { publishLiveVoiceTranscriptMode } from '@/features/voice/liveVoiceTranscriptPreferences'
 import { publishVoicePersonalPreferences } from '@/features/voice/voicePersonalPreferences'
@@ -29,6 +29,9 @@ export function voiceModelUpdate(slot: VoiceSlot, choice: VoiceChoice): Modality
   if (choice.kind !== 'model') return { voice: { [field]: { execution: choice.kind, channelId: null } } }
   const { channelId, providerFamily, modelId } = choice
   if (slot === 'live') {
+    if (isLocalLiveChannelId(channelId)) return { voice: { live: {
+      execution: channelId, channelId, localRoutes: { [channelId]: { model: modelId } },
+    } } }
     if (channelId === 'doubao_voice') return { voice: { live: { execution: channelId, channelId, doubaoVoiceModel: modelId } } }
     if (channelId === 'qwen') return { voice: { live: { execution: channelId, channelId, qwenModel: modelId } } }
     if (channelId === 'xai') return { voice: { live: { execution: channelId, channelId } } }

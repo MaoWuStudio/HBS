@@ -22,6 +22,8 @@ export interface ProviderCredentialSelection {
 
 /** Main-only port. The pool service alone owns policy, assignments and health. */
 export interface ProviderCredentialRouting {
+  /** True only when the admitted API-key route is pinned to one static key (no rotation/failover). */
+  readonly staticSingleCredential?: boolean
   onSampling?(): void
   /** Request-local observation, including credentials exhausted inside this sampling. */
   onFailure?(config: ProviderConfig, event: Extract<HarnessModelEvent, { type: 'error' }>): void

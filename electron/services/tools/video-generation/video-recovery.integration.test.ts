@@ -275,14 +275,36 @@ describe('Harness video delivery and recovery', () => {
       expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body))).toMatchObject({ kind: 'ambience', model: selected.model, steps: 14 })
     })
 
-    it('selects a compatible local profile for duration or steps while keeping fixed choices intact', () => {
-      const service: store.AppConfig = { activeMode: 'api', providers: { [channelId]: { baseUrl,
-        localRuntime: { engine: 'generation', startup: 'connect', generationProtocol: 'audio', generationModels: {
-          'audioldm-s-full-v2': { enabled: true, kind: 'audio' }, [model]: { enabled: true, kind: 'audio' },
-        } } } } }
+    it('selects by worker limits even for renamed weights and keeps explicit choices intact', async () => {
+      const managed = await import('../../providers/local/managed-models')
+      vi.spyOn(managed, 'managedModel').mockReturnValue({ ready: true } as InstanceType<typeof managed.ManagedModel>)
+      const service: store.AppConfig = { activeMode: 'api', providers: {
+        'local-ldm': { baseUrl, localRuntime: { engine: 'generation', startup: 'on-demand', generationProtocol: 'audio',
+          managedPackage: 'audioldm-s-full-v2', packageSource: 'local', generationModels: { renamed: { enabled: true, kind: 'audio' } } } },
+        [channelId]: { baseUrl, localRuntime: { ...local.providers[channelId]!.localRuntime!, startup: 'on-demand', managedPackage: 'moss-sfx-v2' } },
+      } }
       expect(resolveAudioRoute(service, { durationSec: 15 })).toEqual({ channelId, model })
-      expect(resolveAudioRoute(service, { durationSec: 5, steps: 25 })).toEqual({ channelId, model: 'audioldm-s-full-v2' })
-      expect(resolveAudioRoute(service, { durationSec: 15, model: 'audioldm-s-full-v2' })).toEqual({ channelId, model: 'audioldm-s-full-v2' })
+      expect(resolveAudioRoute(service, { durationSec: 5, steps: 25 })).toEqual({ channelId: 'local-ldm', model: 'renamed' })
+      expect(resolveAudioRoute(service, { durationSec: 15, model: 'renamed' })).toEqual({ channelId: 'local-ldm', model: 'renamed' })
+      vi.mocked(store.loadConfig).mockReturnValue(service)
+      const query = queryAgentModels(harness.sessionId, new Set(['generate_audio']), { purpose: 'audio', model: 'renamed', details: true })
+      expect(query).toMatchObject({ items: [{ model: 'renamed', maxSeconds: 10, maxSeed: 2147483647, kindsSource: 'managed_package' }] })
+    })
+
+    it('preserves external durations, sampler steps and safe integer seeds even for a built-in model ID', async () => {
+      send.mockResolvedValueOnce(new Response(Uint8Array.from(wrapPcm16AsWav(Buffer.alloc(32000), 16000))))
+      const result = await invoke({ ...args, durationSec: 31.25, steps: 12, seed: 4294967295 })
+      expect(readChatArtifactDeliveryResult(result)).toMatchObject({ artifact: { generation: {
+        parameters: { durationSec: 31.25, steps: 12, seed: 4294967295 },
+      } } })
+      expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body))).toEqual({ model, prompt, kind: 'ambience', seconds: 31.25, steps: 12, seed: 4294967295 })
+    })
+
+    it('leaves unrequested duration and steps to the external audio server', async () => {
+      send.mockResolvedValueOnce(new Response(Uint8Array.from(wrapPcm16AsWav(Buffer.alloc(32000), 16000))))
+      const result = await invoke({ prompt, kind: 'sfx', seed: 0 })
+      expect(readChatArtifactDeliveryResult(result)?.artifact.generation?.parameters).toEqual({ kind: 'sfx', seed: 0 })
+      expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body))).toEqual({ model, prompt, kind: 'sfx', seed: 0 })
     })
 
     it('skips an uninstalled package during local selection without changing a fixed route', async () => {
@@ -325,9 +347,16 @@ describe('Harness video delivery and recovery', () => {
       expect(resolveAudioRoute({ ...local, audioGenerationSettings: { execution: 'off' } }).reason).toBe('disabled')
       expect(resolveAudioRoute(local, { kind: 'instrumental' }).reason).toBe('unsupported_input')
       expect(resolveAudioRoute({ ...local, providers: { [channelId]: { ...local.providers[channelId], baseUrl: 'https://example.org/v1' } } }).reason).toBeTruthy()
-      await expect(audio({ durationSec: 31 })).rejects.toMatchObject({ code: 'audio_invalid_parameters' })
+      await expect(audio({ seed: Number.MAX_SAFE_INTEGER + 1 })).rejects.toMatchObject({ code: 'audio_invalid_parameters' })
       await expect(audio({ saveToPath: 'audio.mp4' })).rejects.toMatchObject({ code: 'audio_invalid_parameters' })
       await expect(audio({ saveToPath: '../other.wav' })).rejects.toThrow()
+      const managed = await import('../../providers/local/managed-models')
+      vi.spyOn(managed, 'managedModel').mockReturnValue({ ready: true } as InstanceType<typeof managed.ManagedModel>)
+      vi.mocked(store.loadConfig).mockReturnValue({ ...local, providers: { [channelId]: { baseUrl,
+        localRuntime: { ...local.providers[channelId]!.localRuntime!, startup: 'on-demand', managedPackage: 'moss-sfx-v2' } } } })
+      for (const patch of [{ durationSec: 31 }, { steps: 12 }, { seed: 2147483648 }]) {
+        await expect(audio(patch)).rejects.toMatchObject({ code: 'audio_invalid_parameters' })
+      }
       expect(attempts()).toBe(0)
     })
 
@@ -358,7 +387,9 @@ describe('Harness video delivery and recovery', () => {
 
     it('discovers the local route and projects file-only output without an automatic card', async () => {
       const directory = queryAgentModels(harness.sessionId, new Set(['generate_audio']), { purpose: 'audio', details: true })
-      expect(directory).toMatchObject({ items: [expect.objectContaining({ model, channelId, kinds: ['sfx', 'ambience'], maxSeconds: 30 })] })
+      expect(directory).toMatchObject({ items: [{ model, channelId, kinds: ['sfx', 'ambience'], kindsSource: 'default',
+        localGeneration: { protocol: 'audio', limitsSource: 'unknown' } }] })
+      expect(JSON.stringify(directory)).not.toMatch(/maxSeconds|defaultSteps|maxSeed/u)
       expect(send).not.toHaveBeenCalled()
       send.mockResolvedValueOnce(new Response(Uint8Array.from(wrapPcm16AsWav(Buffer.alloc(9600), 48000))))
       const result = await invoke({ ...args, delivery: 'file_only' })
@@ -388,6 +419,33 @@ describe('Harness video delivery and recovery', () => {
       videoGenerationSettings: { execution: 'meta_muse', channelId: 'meta_muse', model: 'muse-video-2.0' },
     })
   }
+
+  it('sends a pinned clip to a selected local vLLM model and preserves its sampling receipt', async () => {
+    const channelId = 'local-vllm'
+    const modelId = 'clip-editor'
+    const service = await import('../../providers/local/generation-service')
+    vi.spyOn(service, 'ensureGenerationService').mockResolvedValue()
+    vi.mocked(store.loadConfig).mockReturnValue({ activeMode: 'api', providers: {
+      [channelId]: { baseUrl: 'http://127.0.0.1:17865/v1', localRuntime: { engine: 'generation', startup: 'connect',
+        generationProtocol: 'openai', generationModels: {
+          [modelId]: { kind: 'video', enabled: true, media: { protocol: 'vllm-videos', mode: 'sync' } },
+        } } },
+    }, videoGenerationSettings: { execution: 'auto', channelId, model: modelId } })
+    writeFileSync(path.join(harness.workspaceRoot, 'sample.mp4'), bytes)
+    send.mockResolvedValueOnce(response())
+    const tool = await harness.resolveTool(harness.createBinding(['generate_video']).binding, 'generate_video')
+    const result = await tool.execute(harness.toolExecutionContext({ prompt: 'test', referenceVideoPaths: ['sample.mp4'],
+      numFrames: 129, steps: 25, guidanceScale: 1.5, fps: 24 }, { callId: 'vid' }))
+    expect(send, JSON.stringify(result.content)).toHaveBeenCalledOnce()
+    expect(String(send.mock.calls[0]![0])).toBe('http://127.0.0.1:17865/v1/videos/sync')
+    const form = send.mock.calls[0]![1]!.body as FormData
+    expect(form.get('input_reference')).toMatchObject({ type: 'video/mp4', size: bytes.length })
+    expect(form.has('input_references')).toBe(false)
+    expect(form.get('num_frames')).toBe('129')
+    expect(videoReceipts(db, harness.sessionId)[0]?.delivery.artifact.generation).toMatchObject({
+      inputs: ['referenceVideo0'], parameters: { numFrames: 129, steps: 25, guidanceScale: 1.5, fps: 24 },
+    })
+  })
 
   it('pins and approves all Muse sources, preserving separate numbering and continuation', async () => {
     configureMuse()
@@ -774,16 +832,17 @@ describe('Harness video delivery and recovery', () => {
       expect(submissions()).toBe(1)
     })
 
-    it('accepts the file-only image path as a 3D source in a read-only Git session', async () => {
+    it.each([':read-only', ':danger-full-access'] as const)('accepts a file-only image as a 3D source in a %s Git session', async profileId => {
       const approval = allowTransfer()
       const { image, absolute } = await generateManagedFrame()
       send.mockResolvedValueOnce(created()).mockResolvedValueOnce(complete()).mockResolvedValueOnce(download())
-      const { binding } = harness.createBinding(['generate_3d'])
+      const { binding } = harness.createBinding(['generate_3d'], undefined, { profileId })
       const tool = await harness.resolveTool(binding, 'generate_3d')
       const result = await tool.execute(harness.toolExecutionContext({ sourceImage: absolute }, { callId: 'vid' }))
       expect(result.status, JSON.stringify(result)).toBe('completed')
       expect(readChatArtifactDeliveryResult(result)?.artifact.kind).toBe('scene')
-      expect(approval.mock.calls[0]?.[0].event).toMatchObject({ requestKind: 'image_transfer', source: expect.stringContaining('openai'), purpose: 'model3d' })
+      if (profileId === ':danger-full-access') expect(approval).not.toHaveBeenCalled()
+      else expect(approval.mock.calls[0]?.[0].event).toMatchObject({ requestKind: 'image_transfer', source: expect.stringContaining('openai'), purpose: 'model3d' })
       expect(JSON.parse(String(send.mock.calls[0]![1]?.body)).image_base64).toBe(image.toString('base64'))
       expect(submissions()).toBe(1)
       expect(videoReceipts(db, harness.sessionId)).toHaveLength(1)
@@ -815,7 +874,7 @@ describe('Harness video delivery and recovery', () => {
     })
   })
 
-  it('uses absolute and relative managed frame paths in order and releases the read leases and snapshots', async () => {
+  it.each([':read-only', ':danger-full-access'] as const)('rechecks absolute and relative managed video frames and releases snapshots in %s', async profileId => {
     const approval = allowTransfer()
     const { image, absolute, relative } = await generateManagedFrame()
     const current = store.loadConfig()
@@ -825,7 +884,7 @@ describe('Harness video delivery and recovery', () => {
     const authority = harness.installedFilesystemAuthority!
     const snapshots = vi.spyOn(authority, 'createHostReadableFileSnapshot')
     send.mockResolvedValueOnce(created()).mockResolvedValueOnce(ready()).mockResolvedValueOnce(response())
-    const { binding } = harness.createBinding(['generate_video'])
+    const { binding } = harness.createBinding(['generate_video'], undefined, { profileId })
     const tool = await harness.resolveTool(binding, 'generate_video')
     const result = await tool.execute(harness.toolExecutionContext({
       prompt: 'loop', firstFramePath: absolute, lastFramePath: relative,
@@ -840,8 +899,8 @@ describe('Harness video delivery and recovery', () => {
       ['first_frame', 'last_frame'].map(role => ({ type: 'image_url', role, image_url: { url: 'data:image/png;base64,' + image.toString('base64') } })))
     expect(attempts()).toBe(1)
     expect(videoReceipts(db, harness.sessionId)).toHaveLength(1)
-    expect(approval).toHaveBeenCalledOnce()
-    expect(snapshots).toHaveBeenCalledTimes(4) // Each source is checked again after the decision.
+    expect(approval).toHaveBeenCalledTimes(profileId === ':danger-full-access' ? 0 : 1)
+    expect(snapshots).toHaveBeenCalledTimes(4) // Recheck each source even without a prompt.
     for (const [input] of snapshots.mock.calls) expect(authority.isCurrentContext(input.context)).toBe(false)
     for (const result of snapshots.mock.results) expect(existsSync((await result.value).absolutePath)).toBe(false)
     expect(existsSync(path.join(harness.workspaceRoot, 'generated-images'))).toBe(false)

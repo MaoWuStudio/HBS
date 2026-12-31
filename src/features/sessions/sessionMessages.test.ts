@@ -152,6 +152,36 @@ describe('Renderer session message cache', () => {
     expect(Object.keys(result.messageHistoryBySession)).toEqual(['current', 'recent'])
     expect(result.removedSessionIds).toEqual(['archived', 'deleted'])
   })
+
+  it('keeps an inactive session trailing multi-assistant turn complete without tearing off its user prompt', () => {
+    const current = [message('current', 1)]
+    const inactive: ChatMessage[] = [
+      { id: 'early-u', role: 'user', content: 'early', timestamp: 1, historySequence: 1, isComplete: true },
+      { id: 'early-a', role: 'assistant', content: 'early reply', timestamp: 2, historySequence: 2, isComplete: true },
+      { id: 'turn-u', role: 'user', content: 'big task', timestamp: 3, historySequence: 3, isComplete: true },
+      ...Array.from({ length: 90 }, (_, index): ChatMessage => ({
+        id: `turn-a-${index}`,
+        role: 'assistant',
+        content: `step ${index}`,
+        timestamp: 4 + index,
+        historySequence: 4 + index,
+        isComplete: true,
+      })),
+    ]
+    const result = pruneSessionMessageCache({
+      currentSessionId: 'current',
+      messagesBySession: { current, inactive },
+      messageHistoryBySession: { current: history(current), inactive: history(inactive) },
+      recentSessionIds: ['inactive', 'current'],
+    })
+    expect(result.messagesBySession.inactive?.[0]?.id).toBe('turn-u')
+    expect(result.messagesBySession.inactive).toHaveLength(91)
+    expect(result.messageHistoryBySession.inactive).toMatchObject({
+      hasMore: true,
+      oldestMessageId: 'turn-u',
+      firstHistorySequence: 3,
+    })
+  })
 })
 
 describe('session message page request coalescing', () => {

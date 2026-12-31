@@ -17,12 +17,26 @@ function desktopInvocation(sessionId: string, callId: string) {
         && typeof identity[1] === 'string'
         && identity[1]
       ) {
-        return { turnId: identity[1], callId: typeof identity[3] === 'string' && identity[3] ? identity[3] : callId }
+        return {
+          turnId: identity[1],
+          callId: typeof identity[3] === 'string' && identity[3] ? identity[3] : callId,
+          modelTurn: identity[2],
+          capability: identity[4],
+        }
       }
     } catch {
       // Non-prefixed or legacy callers retain their captured turn identity.
     }
   }
+}
+
+/** Only a direct, numbered act can be the origin or consumer of a crop. */
+export function desktopClickInvocation(identity: DesktopControllerIdentity) {
+  const invocation = desktopInvocation(identity.sessionId, identity.callId)
+  if (invocation?.turnId !== identity.turnId || invocation.capability !== 'builtin:profile-tools:act'
+    || invocation.callId === identity.callId || typeof invocation.modelTurn !== 'number'
+    || !Number.isSafeInteger(invocation.modelTurn) || invocation.modelTurn < 1) return
+  return invocation
 }
 
 /** Match tool_call and tool_result without changing the invocation used for execution. */

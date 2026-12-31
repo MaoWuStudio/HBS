@@ -4,7 +4,10 @@ import { createBuiltinCapability } from '@shared/runtime/runtimeCapabilityRegist
 import { resolveHostBoundWorkspaceBinding } from '../harness/sessions/host-workspace-binding'
 import { issueChatHostWorkspaceExecutionContext } from '../chat/dispatch/chat-workspace-execution-context'
 import { resolveMainChatEnvironmentSelection } from '../chat/permissions/chat-turn-permission-state'
-import { foregroundWindow } from '../computer-use/desktop-continuation'
+import { foregroundWindow, windowFrameKey } from '../computer-use/desktop-continuation'
+import { diagnosticKey } from '../harness/runtime-events/diagnostic-events'
+import { recordDiagnostic } from '../harness/runtime-events/diagnostic-journal'
+import { clickNamedButtons, type WindowGesture } from './live-window-controls'
 import { ensureComputerUsePlugin, isComputerUsePluginReady } from '../computer-use/computer-use-plugin'
 import { desktopPlatform } from '../host/platform-composition'
 import { getComputerUseService } from '../computer-use/computer-use-service'
@@ -30,6 +33,8 @@ import { livePerception, liveRecord } from './live-perception-coordinator'
 
 type Command = Exclude<VoiceDesktopIntent, { kind: 'control' | 'guide' }>
 type Args = Record<string, unknown>
+const DESKTOP_SCROLL_WHEEL_STEPS = 3
+const NON_WINDOWS_DEFAULT_SCROLL_POINT = [500, 500] as const
 const browsers = new Set(['msedge', 'chrome', 'firefox', 'brave', 'opera', 'vivaldi', 'chromium'])
 const exe = (w: Args) => typeof w.exe_name === 'string' ? w.exe_name.toLowerCase().replace(/\.exe$/u, '') : ''
 
@@ -38,8 +43,18 @@ export function selectDesktopAction(intent: Command, list: Args) {
   let window = foregroundWindow(list)
   if (intent.kind === 'focus') {
     const aliases: Record<string, string> = { edge: 'msedge', 谷歌浏览器: 'chrome', 火狐: 'firefox', 记事本: 'notepad' }
-    const app = Object.hasOwn(aliases, intent.app) ? aliases[intent.app] : intent.app
-    const candidates = Array.isArray(list.windows) ? list.windows.filter(liveRecord).filter(w => exe(w) === app) : []
+    const rawApp = intent.app.trim().toLowerCase()
+    const app = Object.hasOwn(aliases, rawApp) ? aliases[rawApp]! : rawApp
+    const windows = Array.isArray(list.windows) ? list.windows.filter(liveRecord) : []
+    const exeMatches = app ? windows.filter(w => exe(w) === app) : []
+    const candidates = exeMatches.length > 0
+      ? exeMatches
+      : rawApp
+        ? windows.filter(w => {
+          const title = typeof w.title === 'string' ? w.title.toLowerCase() : ''
+          return !!title && (title.includes(rawApp) || title.includes(app))
+        })
+        : []
     if (list.next_cursor || candidates.length !== 1) return
     window = candidates[0]
   }
@@ -51,7 +66,7 @@ export function selectDesktopAction(intent: Command, list: Args) {
   const args: Args = { window_id, auto_observe: 'none' }
   if (intent.kind === 'scroll') {
     args.action = 'scroll'
-    args.scroll_delta = [0, intent.direction === 'up' ? 3 : -3]
+    args.scroll_delta = [0, intent.direction === 'up' ? DESKTOP_SCROLL_WHEEL_STEPS : -DESKTOP_SCROLL_WHEEL_STEPS]
     args.title = '正在滚动'
     if (intent.mode !== 'once') {
       args.scroll_mode = intent.mode
@@ -59,7 +74,11 @@ export function selectDesktopAction(intent: Command, list: Args) {
     }
   } else {
     args.action = 'hotkey'
-    args.keys = intent.kind === 'page' ? [intent.key] : ['Alt', intent.key]
+    args.keys = intent.kind === 'page'
+      ? [intent.key]
+      : process.platform === 'darwin'
+        ? ['Meta', intent.key === 'Left' ? '[' : ']']
+        : ['Alt', intent.key]
     args.title = intent.kind === 'page' ? '正在翻页' : '切换浏览记录'
   }
   return { window, tool: 'act' as const, args }
@@ -114,14 +133,15 @@ function openVoiceTransaction(sessionId: string, turnId: string, signal: AbortSi
       const { result } = execution
       const audit = recordRuntimeCapabilityExecution({ source: 'chat-provider-runtime-capability-chunk', request: admission.request, result })
       if (audit.append.state !== 'accepted' && audit.append.state !== 'duplicate') throw new Error('voice_desktop_audit_failed')
-      if (!result.ok || !liveRecord(result.output) || !liveRecord(result.output.data)) throw new Error(result.error || 'desktop_action_failed')
+      if (!liveRecord(result.output) || !liveRecord(result.output.data)) throw new Error(result.error || 'desktop_action_failed')
+      if (!result.ok) throw new Error(result.error || 'desktop_action_failed')
       return result.output.data
     },
   }
 }
 
 export interface VoiceDesktopRequest {
-  intent: VoiceDesktopIntent | VoiceGuideIntent
+  intent: VoiceDesktopIntent | VoiceGuideIntent | WindowGesture
   signal?: AbortSignal
   sessionId: string
   callId: string
@@ -135,8 +155,11 @@ const pending = new Map<string, AbortController>()
 export async function runVoiceDesktopAction({ intent, sessionId, callId, source, signal: parent }: VoiceDesktopRequest) {
   const desktop = getComputerUseService()
   const call = livePerception.snapshot().call
+  let dispatched = false
   const live = () => {
     const mic = livePerception.microphoneSource(callId)
+    if ('current' in intent) return process.platform === 'win32' && mic?.epoch === source
+      && (!mic.pausedSessionId || dispatched && livePerception.speechPaused) && mic.grant?.windowId === intent.window
     return mic?.epoch === source && (intent.kind !== 'annotate' || (!mic.pausedSessionId && mic.grant === intent.grant))
   }
   if (!live() || call?.owner.sessionId !== sessionId || call.owner.actorKind !== 'chat' || call.owner.rootSessionId !== sessionId) return
@@ -179,11 +202,10 @@ export async function runVoiceDesktopAction({ intent, sessionId, callId, source,
   })
   let transaction: ReturnType<typeof openVoiceTransaction>
   let owned = true
-  let dispatched = false
   async function release() {
     try {
       const state = desktop.getState()
-      if (state.turnId === turnId && state.status === 'paused') await desktop.stop(sessionId)
+      if (state.turnId === turnId && state.status === 'paused' && !('current' in intent)) await desktop.stop(sessionId)
       else await desktop.finishTurn(sessionId, turnId, false)
     }
     finally {
@@ -198,6 +220,29 @@ export async function runVoiceDesktopAction({ intent, sessionId, callId, source,
     if (!current() || busy()) return receipt('操作已取消。', false)
     transaction = openVoiceTransaction(sessionId, turnId, signal, current)
     if (!transaction) return
+    if ('current' in intent) {
+      if (!intent.current()) return receipt('语音指令已变化，本次未执行。', false)
+      const list = await transaction.execute('window_manage', { op: 'list', query: intent.window })
+      if (!current() || !intent.current() || busy()) return receipt('操作已取消。', false)
+      const win = foregroundWindow(list)
+      if (!win || win.window_id !== intent.window || win.pid === process.pid || win.is_host_workbench
+        || win.isHostWorkbench || win.elevated || !win.dpi || !Array.isArray(win.bounds_px)
+        || intent.geometry && windowFrameKey(win) !== intent.geometry) return
+      reservation.bind(win, windowFrameKey(win))
+      livePerception.beginDesktopDecision(sessionId)
+      const decision = livePerception.bindDesktopDecision(sessionId, true)
+      const active = () => current() && !busy() && !decision?.() && (dispatched || intent.current())
+      const result = await clickNamedButtons(intent.buttons, intent.window, {
+        execute: transaction.execute, current: active,
+        waitForSpeech: livePerception.bindButtonSpeechPause(sessionId, signal),
+        beforeInput: () => { dispatched = true },
+      })
+      if (!result) return
+      recordDiagnostic({ kind: 'voice_delegation', session: diagnosticKey(sessionId), call: diagnosticKey(callId),
+        voiceStage: 'named_buttons' })
+      return result.complete ? receipt('已按顺序发出 ' + result.sent + ' 次按钮点击，请以界面结果为准。')
+        : receipt('已停止，已发出 ' + result.sent + ' 次点击。请核对当前界面，勿重复执行。', false)
+    }
     if (intent.kind === 'annotate') {
       if (process.platform !== 'win32') return
       let target = intent.target
@@ -245,7 +290,7 @@ export async function runVoiceDesktopAction({ intent, sessionId, callId, source,
       const anchor = await transaction.execute('observe', { window_id: command.window.window_id, mode: 'skeleton' })
       if (!anchor.snapshot_id || !current()) return receipt('未能确认当前窗口。', false)
       command.args.snapshot_id = anchor.snapshot_id
-      if (intent.kind === 'scroll') command.args.point = [500, 500]
+      if (intent.kind === 'scroll') command.args.point = [...NON_WINDOWS_DEFAULT_SCROLL_POINT]
     }
     const execution = transaction.execute(command.tool, command.args)
     if (intent.kind === 'scroll' && intent.mode !== 'once') {
@@ -259,7 +304,8 @@ export async function runVoiceDesktopAction({ intent, sessionId, callId, source,
     }
     await execution
     return receipt('操作已发出。请根据实际画面确认结果。')
-  } catch {
+  } catch (error) {
+    console.warn('[LiveDesktopAction] Pre-dispatch check failed:', error)
     if (dispatched || signal.aborted) return receipt('桌面请求未能确认完成，请勿重复执行。', false)
     return
   } finally {

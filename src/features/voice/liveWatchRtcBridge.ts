@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { LiveWatchPacket } from '@shared/live/liveIslandState'
+import { liveFrameSize } from '@shared/live/liveFrameScheduler'
+import { LIVE_WATCH_FPS, liveVideoProfiles } from '@shared/providers/capabilities/liveVideo'
+import { decodeBase64Pcm16ToFloat32, PcmBufferQueue } from './liveAudioBridge'
 
 type WatchBridge = Pick<typeof window.workbench, 'onLiveWatchPacket' | 'sendLiveWatchMedia'>
 
@@ -10,7 +13,7 @@ class WatchPeer {
   private audio?: AudioContext
   private resuming = false
   private output?: MediaStreamAudioDestinationNode
-  private next = 0
+  private readonly audioQueue = new PcmBufferQueue()
   private closed = false
   private stream?: MediaStream
   private revision = 0
@@ -39,7 +42,7 @@ class WatchPeer {
     this.canvas.width = 640
     this.canvas.height = 360
     this.canvas.getContext('2d')
-    this.stream = this.canvas.captureStream(1)
+    this.stream = this.canvas.captureStream(Math.min(LIVE_WATCH_FPS, liveVideoProfiles.openai.maxFps))
     peer.addTransceiver(this.output.stream.getAudioTracks()[0]!, { direction: 'sendonly' })
     peer.addTransceiver(this.stream.getVideoTracks()[0]!, { direction: 'sendonly' })
     const offer = await peer.createOffer()
@@ -60,13 +63,14 @@ class WatchPeer {
     img.src = 'data:image/jpeg;base64,' + data
     await img.decode()
     if (this.closed || revision !== this.revision) return
-    if (this.canvas.width !== img.width || this.canvas.height !== img.height) {
-      this.canvas.width = img.width
-      this.canvas.height = img.height
+    const { width, height } = liveFrameSize(liveVideoProfiles.openai, img.width, img.height)
+    if (this.canvas.width !== width || this.canvas.height !== height) {
+      this.canvas.width = width
+      this.canvas.height = height
     }
     const context = this.canvas.getContext('2d')
     if (!context) throw new Error('live_watch_canvas_unavailable')
-    context.drawImage(img, 0, 0)
+    context.drawImage(img, 0, 0, width, height)
     const track = this.stream?.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack | undefined
     track?.requestFrame?.()
     if (!pcm || !this.audio || !this.output) return
@@ -78,18 +82,8 @@ class WatchPeer {
       try { await this.audio.resume() } finally { this.resuming = false }
       if (this.closed || revision !== this.revision || (this.audio.state as AudioContextState) !== 'running') return
     }
-    const samples = new Int16Array(Uint8Array.from(atob(pcm), c => c.charCodeAt(0)).buffer)
-    const source = this.audio.createBufferSource()
-    const buffer = this.audio.createBuffer(1, samples.length, sampleRate)
-    buffer.getChannelData(0).set(Float32Array.from(samples, x => x / 32768))
-    source.buffer = buffer
-    source.connect(this.output)
-    if (this.next - this.audio.currentTime > Math.max(0.5, 3 * buffer.duration)) {
-      this.next = this.audio.currentTime
-    }
-    this.next = Math.max(this.next, this.audio.currentTime)
-    source.start(this.next)
-    this.next += buffer.duration
+    const samples = decodeBase64Pcm16ToFloat32(pcm)
+    this.audioQueue.enqueue(this.audio, this.output, samples, sampleRate)
   }
 
   fail() {
@@ -101,6 +95,7 @@ class WatchPeer {
   close() {
     if (this.closed) return
     this.closed = true
+    this.audioQueue.clear()
     this.stream?.getTracks().forEach(track => track.stop())
     this.output?.stream.getTracks().forEach(track => track.stop())
     this.peer.close()

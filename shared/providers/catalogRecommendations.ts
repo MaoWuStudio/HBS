@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { speechServices } from './capabilities/speech'
 import { realtimeModels } from './capabilities/realtimeVoice'
+import { QWEN_IMAGE } from '../contracts/modalityRouting'
 import type { OFFICIAL_API_PROVIDER_PRESETS } from './providerDefaults'
 import { isChatCatalogModel } from './modelDirectory'
 import type { ProviderCatalogModel } from './providerModelCatalog'
@@ -34,7 +35,8 @@ const recommendations: Record<Provider, Tracks> = {
   xai: { chat: ['grok-#', 'grok-#-fast'], live: ['grok-voice-#'] },
   qwen: {
     chat: ['qwen#-max', 'qwen#-plus', 'qwen#-flash'],
-    live: ['qwen-audio-#-realtime-plus', 'qwen-audio-#-realtime-flash', 'qwen#-omni-flash-realtime'],
+    live: ['qwen-audio-#-live', 'qwen-audio-#-realtime-plus', 'qwen-audio-#-realtime-flash', 'qwen#-omni-flash-realtime'],
+    image: ['qwen-image-#'],
   },
   moonshotai: { chat: ['kimi-k#', 'kimi-k#-pro', 'kimi-k#-pro-highspeed'] },
   zhipuai: { chat: ['glm-#', 'glm-#-flash', 'glm-#-flashx'] },
@@ -55,7 +57,7 @@ const recommendations: Record<Provider, Tracks> = {
 // These channels expose dedicated services separately from their chat listing.
 // Only the named built-in services may use the host's scoped reference rows.
 const separateServices: Partial<Record<Provider, readonly string[]>> = {
-  qwen: realtimeModels.qwen.map(item => item.id),
+  qwen: [QWEN_IMAGE, ...realtimeModels.qwen.map(item => item.id)],
   doubao_voice: realtimeModels.doubao_voice.map(item => item.id),
   xai: realtimeModels.xai.map(item => item.id),
   minimax: speechServices.minimax.map(row => row.id),

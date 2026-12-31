@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { tryReadGoogleVertexEndpoint } from './capabilities/google-vertex'
 import { parseRuntimeUrl } from '../runtime/runtimeUrl'
+import { subscriptionPreset, subscriptionRoute } from './subscriptionPresets'
 
 export const OPENAI_COMPATIBLE_DEFAULT_BASE_URL = 'https://api.openai.com/v1' as const
 export const OPENAI_COMPATIBLE_LEGACY_FALLBACK_MODEL = 'gpt-6.2-sol' as const
@@ -170,7 +171,8 @@ export function resolveProviderRouteBaseUrl(
   const id = provider?.trim().toLowerCase()
   if (id === 'doubao_voice') return DOUBAO_VOICE_ENDPOINT
   if (id === 'openai-codex') return OPENAI_CODEX_DEFAULT_BASE_URL
-  return OFFICIAL_API_PROVIDER_PRESETS.find(preset => preset.id === id)?.defaultEndpoint || undefined
+  if (id === 'grok_subscription' || id === 'xai_api') return XAI_DEFAULT_BASE_URL
+  return subscriptionPreset(id)?.defaultEndpoint || OFFICIAL_API_PROVIDER_PRESETS.find(preset => preset.id === id)?.defaultEndpoint || undefined
 }
 
 /** Credentialed requests must have a channel-owned destination before reaching an SDK. */
@@ -180,6 +182,8 @@ export function requireProviderRouteBaseUrl(
 ): string {
   const endpoint = resolveProviderRouteBaseUrl(provider, configuredBaseUrl)
   if (!endpoint) throw new Error('provider_endpoint_invalid')
+  const plan = subscriptionPreset(provider?.trim().toLowerCase())
+  if (plan && !subscriptionRoute(plan.id, endpoint)) throw new Error('provider_endpoint_invalid')
   return endpoint
 }
 

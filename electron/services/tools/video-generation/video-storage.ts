@@ -14,7 +14,7 @@ import { issueMainWorkspaceToolExecutionContext, releaseMainWorkspaceToolExecuti
 import { hostReadableFileRevision } from '../../sandbox/filesystem/host-authorized-file-mutation'
 import type { WorkspaceFilesystemAuthorityPort } from '../../workspace/files/workspace-filesystem-authority-port'
 import { deliverArtifact } from '../workspace-files/deliver-artifact'
-import { wavInfo } from '../audio-generation/wav'
+import { decodeGeneratedAudio, wavInfo } from '../audio-generation/wav'
 import { VideoGenerationError } from './video-lifecycle'
 import type { VideoJob } from './video-journal'
 import type { VideoResponse } from './video-request'
@@ -38,7 +38,7 @@ export async function digestFile(filename: string, signal: AbortSignal) {
 }
 
 export async function receiveGeneratedFile<T>(
-  { response, durationSec, usage }: VideoResponse, signal: AbortSignal, consume: (file: VideoMedia) => Promise<T>,
+  { response, durationSec, usage, audioFormat }: VideoResponse, signal: AbortSignal, consume: (file: VideoMedia) => Promise<T>,
   kind: 'video' | 'model3d' | 'audio',
   stage?: (staged: Staged, duration: number | undefined, usage: VideoResponse['usage']) => void,
 ) {
@@ -49,10 +49,15 @@ export async function receiveGeneratedFile<T>(
   let retain = false
   try {
     const filename = path.join(dir, audio ? 'audio.wav' : scene ? 'model.glb' : 'video')
+    const encoded = audio && audioFormat && audioFormat !== 'wav' ? path.join(dir, 'encoded') : undefined
     const hash = createHash('sha256')
     const stream = Readable.from(response.body as unknown as AsyncIterable<Uint8Array>)
-    stream.on('data', chunk => hash.update(chunk))
-    await pipeline(stream, createWriteStream(filename, { flags: 'wx', mode: 0o600 }), { signal })
+    if (!encoded) stream.on('data', chunk => hash.update(chunk))
+    await pipeline(stream, createWriteStream(encoded ?? filename, { flags: 'wx', mode: 0o600 }), { signal })
+    if (encoded && audioFormat) {
+      await decodeGeneratedAudio(encoded, filename, audioFormat, signal)
+      await fs.unlink(encoded)
+    }
     const handle = await fs.open(filename, 'r')
     const prefix = Buffer.alloc(16)
     let byteLength: number
@@ -65,8 +70,13 @@ export async function receiveGeneratedFile<T>(
       const bytes = await fs.readFile(filename, { signal })
       try { validateGeneratedGlb(bytes) }
       catch { throw new VideoGenerationError('model3d_invalid_result', '3D 模型格式错误或引用了外部资源。') }
-    } else validateKnownMediaBytes(prefix, mimeType)
-    const audioInfo = audio ? wavInfo(await fs.readFile(filename, { signal })) : undefined
+    } else if (!audio) {
+      try { validateKnownMediaBytes(prefix, mimeType) }
+      catch { throw new VideoGenerationError('video_invalid_result', '视频格式与返回的文件内容不符。') }
+    }
+    const wav = audio ? await fs.readFile(filename, { signal }) : undefined
+    const audioInfo = wav && wavInfo(wav)
+    if (encoded && wav) hash.update(wav)
     if (audioInfo) durationSec = audioInfo.durationSec
     if (stage) {
       stage({ folder: path.basename(dir), mime: mimeType, digest: hash.digest('hex') }, durationSec, usage)

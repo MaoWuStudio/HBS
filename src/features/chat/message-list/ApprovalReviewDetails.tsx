@@ -15,6 +15,11 @@ export function approvalReviewLabel(review: HbsApprovalReviewDisplay, uiText: Pr
   return uiText(({ judging: '批准代理正在判断', allowed: '批准代理已放行', denied: '批准代理没有放行 · 未执行', incomplete: '批准代理没能完成判断 · 未执行' } as const)[review.state])
 }
 
+export function approvalReviewSummaryLabel(review: HbsApprovalReviewDisplay, uiText: PrototypeText, expanded = false): string | undefined {
+  if (review.state === 'allowed' && !expanded) return undefined
+  return approvalReviewLabel(review, uiText)
+}
+
 export function ApprovalReviewDetails({ review }: { review: HbsApprovalReviewDisplay }) {
   return <Suspense fallback={null}><ReviewBody review={review} /></Suspense>
 }
@@ -23,7 +28,8 @@ export function ApprovalReviewStep({ review, title, mono, prefix, icon = 'comman
   const uiText = usePrototypeText()
   const [open, setOpen] = useMessagePresentationState(`review:${review.requestId}`, false)
   const judging = review.state === 'judging'
-  return <ActivityStepTemplate values={{ stepText: title, stepMono: mono, stepMonoOn: Boolean(mono), stepLabelFlex: mono ? 'none' : '1 1 0', stepMeta: [prefix, approvalReviewLabel(review, uiText)].filter(Boolean).join(' · '), stepIcon1: PROTOTYPE_ICONS[icon][0], stepIcon2: PROTOTYPE_ICONS[icon][1], stepSweepOn: judging, stepExpandable: !judging, stepOpen: open && !judging, stepRot: open ? '90deg' : '0deg', stepClick: () => setOpen(value => !value) }} slots={{ Body: !judging && <><ApprovalReviewDetails key={review.requestId} review={review} />{children}</> }} />
+  const metaText = [prefix, approvalReviewSummaryLabel(review, uiText, open)].filter(Boolean).join(' · ') || undefined
+  return <ActivityStepTemplate values={{ stepText: title, stepMono: mono, stepMonoOn: Boolean(mono), stepLabelFlex: mono ? 'none' : '1 1 0', stepMeta: metaText, stepIcon1: PROTOTYPE_ICONS[icon][0], stepIcon2: PROTOTYPE_ICONS[icon][1], stepSweepOn: judging, stepExpandable: !judging, stepOpen: open && !judging, stepRot: open ? '90deg' : '0deg', stepClick: () => setOpen(value => !value) }} slots={{ Body: !judging && <><ApprovalReviewDetails key={review.requestId} review={review} />{children}</> }} />
 }
 
 export function ApprovalReviewStop({ messages }: { messages: readonly ChatMessage[] }) {

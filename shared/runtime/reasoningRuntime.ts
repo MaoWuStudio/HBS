@@ -17,6 +17,7 @@ import {
 } from '../providers/capabilities/openai'
 import { grokReasoningPolicy, isOfficialXaiEndpoint } from '../providers/capabilities/xai'
 import { resolveCompatibleModelPolicy } from '../providers/capabilities/resolve'
+import { isXaiChannel } from '../providers/providerOAuth'
 import { DEEPSEEK_REASONING_EFFORTS } from '../providers/capabilities/deepseek'
 import { THREE_TIERS } from '../providers/capabilities/types'
 
@@ -331,8 +332,8 @@ export function resolveReasoningCapability(input: {
     }, ALL_CONFIGURABLE_REASONING_TIERS, input.modelCapability)
   }
 
-  if (provider === 'xai' || providerOrModel.includes('grok')) {
-    const official = provider === 'xai' && backendType !== 'grok_build' && isOfficialXaiEndpoint(input.endpoint, input.endpointFingerprint)
+  if (isXaiChannel(provider) || providerOrModel.includes('grok')) {
+    const official = isXaiChannel(provider) && backendType !== 'grok_build' && isOfficialXaiEndpoint(input.endpoint, input.endpointFingerprint)
     const metadata = !official && input.modelCapability?.xaiAllowsOff !== undefined ? undefined : input.modelCapability
     const grok = grokReasoningPolicy(canonicalModel, official, metadata)
     const xaiSupportedTiers = grok.nonReasoning ? []

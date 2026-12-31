@@ -319,6 +319,19 @@ describe('modalityRoutingBlocks', () => {
     const personaRow = ttsCard?.rows?.find((row) => String(row.label).includes('朗读音色'))
     expect(personaRow?.label).toBe('朗读音色 · 本地影音插件')
     expect(personaRow?.ddOptions?.map((opt) => opt.name)).toEqual(['主播女声 (zh_anchor)', '温柔旁白 (zh_warm)'])
+
+    const liveCard = voiceBlocks.find((block) => block.title === '实时语音通话（Live）')
+    const eagernessRow = liveCard?.rows?.find((row) => row.label === '接话积极度')
+    expect(eagernessRow?.segs?.map((seg) => ({ name: seg.name, on: seg.on }))).toEqual([
+      { name: '自动', on: true },
+      { name: '低', on: false },
+      { name: '中', on: false },
+      { name: '高', on: false },
+    ])
+    eagernessRow?.segs?.[3]?.click?.({} as never)
+    expect(commonProps.onUpdateSettings).toHaveBeenLastCalledWith({ voice: { live: { speechEagerness: 'high' } } })
+    eagernessRow?.segs?.[0]?.click?.({} as never)
+    expect(commonProps.onUpdateSettings).toHaveBeenLastCalledWith({ voice: { live: { speechEagerness: null } } })
   })
 
   it('previews the session channel and its automatic default independently of stored manual models', () => {

@@ -4,6 +4,7 @@
 import type { MessageHistoryPageState } from '@/app/workbenchStoreTypes'
 import type { ChatMessage } from '@shared/chat/workbenchMessageProtocol'
 import { RENDERER_MESSAGE_CACHE_SESSION_LIMIT, RENDERER_MESSAGE_PAGE_SIZE } from '@shared/chat/rendererMessagePage'
+import { readChatMessageCoalescedVoiceCallId } from '@shared/chat/transcriptVisualUnits'
 
 export { RENDERER_MESSAGE_CACHE_SESSION_LIMIT }
 
@@ -78,12 +79,27 @@ function compactInactiveMessageWindow(
       hasReconstructablePreviews ||= message.attachments?.some(attachment => attachment.preview !== undefined) === true
     }
   })
-  const trimmedDurableRows = dormantDurableIndexes.length > windowSize
+  let cutPos = Math.max(0, dormantDurableIndexes.length - windowSize)
+  while (cutPos > 0) {
+    const headMsg = messages[dormantDurableIndexes[cutPos]!]!
+    const prevMsg = messages[dormantDurableIndexes[cutPos - 1]!]!
+    const headCallId = readChatMessageCoalescedVoiceCallId(headMsg)
+    if (headCallId !== null && readChatMessageCoalescedVoiceCallId(prevMsg) === headCallId) {
+      cutPos -= 1
+      continue
+    }
+    if (headMsg.role !== 'user') {
+      cutPos -= 1
+      continue
+    }
+    break
+  }
+  const trimmedDurableRows = cutPos > 0
   if (!trimmedDurableRows && !hasReconstructablePreviews) {
     return { messages, trimmedDurableRows: false, changed: false }
   }
   const retainedDormantDurableIndexes = new Set(
-    dormantDurableIndexes.slice(-windowSize),
+    dormantDurableIndexes.slice(cutPos),
   )
   let changed = trimmedDurableRows
   const compacted = messages.flatMap((message, index) => {

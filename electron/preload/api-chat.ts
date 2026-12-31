@@ -35,8 +35,24 @@ export function createChatPreloadApi({ ipcRenderer, cachedInvoke }: PreloadBridg
   // A React commit can mount many messages at once. Flush once per session at the
   // microtask boundary, retaining the single-message API for all consumers.
   const previewBatches = new Map<string, { positions: Map<string, number>; result: Promise<unknown> }>()
-  async function readHistoryImagePreviews({ sessionId, messageId }: { sessionId: string; messageId: string }): Promise<SessionImagePreview[]> {
+  const toolPreviewInflight = new Map<string, Promise<SessionImagePreview[]>>()
+  async function readHistoryImagePreviews({ sessionId, messageId, toolCallId }: { sessionId: string; messageId: string; toolCallId?: string }): Promise<SessionImagePreview[]> {
     if (typeof sessionId !== 'string' || !sessionId.trim() || typeof messageId !== 'string' || !messageId.trim()) throw new TypeError('invalid_session_image_request')
+    if (toolCallId !== undefined) {
+      if (typeof toolCallId !== 'string' || !toolCallId.trim()) throw new TypeError('invalid_session_image_request')
+      const normalizedCallId = toolCallId.trim()
+      const inflightKey = JSON.stringify([sessionId, messageId, normalizedCallId])
+      const existing = toolPreviewInflight.get(inflightKey)
+      if (existing) return existing
+      const request = ipcRenderer.invoke(SESSION_IMAGE_PREVIEWS_CHANNEL, { sessionId, messageId, toolCallId: normalizedCallId }).then((response: unknown) => {
+        if (!Array.isArray(response)) throw new Error('session_image_descriptor_unavailable')
+        return response as SessionImagePreview[]
+      }).finally(() => {
+        if (toolPreviewInflight.get(inflightKey) === request) toolPreviewInflight.delete(inflightKey)
+      })
+      toolPreviewInflight.set(inflightKey, request)
+      return request
+    }
     let batch = previewBatches.get(sessionId)
     if (!batch) {
       const positions = new Map<string, number>()

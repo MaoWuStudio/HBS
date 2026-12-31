@@ -2,20 +2,24 @@
 import { useRef, useState } from 'react'
 import { Check, FolderOpen, Plus, RefreshCw, X } from 'lucide-react'
 import type { LocalGenerationModel } from '@shared/contracts/localRuntime'
+import { localLiveCatalogBaseUrl, localLiveProfile } from '@shared/contracts/localLiveVoice'
 import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
 
-export const generationLabels = { image: '生图', 'image-edit': '生图与编辑', video: '视频', audio: '音频', model3d: '3D' }
+export const generationLabels = { live: '实时通话', image: '生图', 'image-edit': '生图与编辑', video: '视频', audio: '音频', model3d: '3D' }
 type Models = Record<string, LocalGenerationModel>
 type Kind = LocalGenerationModel['kind']
 
-export function GenerationKind({ kind, label, change }: { kind: Kind; label: string; change: (kind: Kind) => void }) {
+export function GenerationKind({ kind, label, change, workflows }: { kind: Kind; label: string; change: (kind: Kind) => void; workflows?: boolean }) {
   const text = usePrototypeText()
-  if (kind === 'audio') return <span>{text('音频')}</span>
-  if (kind === 'model3d') return <span>3D</span>
+  if (kind === 'live') return <span>{text('实时通话')}</span>
+  if (!workflows && kind === 'audio') return <span>{text('音频')}</span>
+  if (!workflows && kind === 'model3d') return <span>3D</span>
   return <ThemedSelect aria-label={label} value={kind} onChange={event => change(event.currentTarget.value as Kind)}>
     {(['image', 'image-edit', 'video'] as const).map(value => <option key={value} value={value}>{text(generationLabels[value])}</option>)}
+    {workflows && <option value="audio">{text('音频')}</option>}
+    {workflows && <option value="model3d">3D</option>}
   </ThemedSelect>
 }
 
@@ -39,34 +43,39 @@ export function GenerationProgram({ value, set }: { value: string; set: (path: s
   </>
 }
 
-export async function readGenerationCatalog(provider: string, baseUrl: string, scene: boolean, saved: boolean, audio = false) {
-  if (!isLoopbackProviderEndpoint(baseUrl)) throw new Error('local_endpoint_invalid')
+export async function readGenerationCatalog(provider: string, baseUrl: string, scene: boolean, saved: boolean, audio = false, live = false) {
+  const endpoint = live ? localLiveCatalogBaseUrl(baseUrl) : baseUrl
+  if (!endpoint || !isLoopbackProviderEndpoint(endpoint)) throw new Error('local_endpoint_invalid')
   const result = await window.workbench.readProviderModelCatalog({
-    provider, force: true, ...(!saved && { draft: { baseUrl } }),
+    provider, force: true, ...(!saved && { draft: { baseUrl: endpoint } }),
   })
   if (result.status !== 'ready' && result.status !== 'empty') throw new Error('local_generation_catalog_error')
   const items: Models = Object.create(null)
   for (const row of result.models) {
     if (row.catalogSource === 'official_reference' || row.availability === 'removed' || row.ollamaCloud
-      || row.outputModalities?.length && (audio ? !row.outputModalities.some(kind => kind.toLowerCase() === 'audio')
+      || !live && row.outputModalities?.length && (audio ? !row.outputModalities.some(kind => kind.toLowerCase() === 'audio')
         : row.outputModalities.every(kind => /^(?:text|audio)$/iu.test(kind)))
       || audio && row.capabilities?.length && !row.capabilities.includes('audio') && !row.outputModalities?.includes('audio')
       || !row.id.trim() || /[\r\n\0]/u.test(row.id)) continue
-    const kind = audio ? 'audio' : scene ? 'model3d' : row.capabilities?.includes('video') || row.outputModalities?.some(type => type.toLowerCase() === 'video') ? 'video'
+    const kind = live ? 'live' : audio ? 'audio' : scene ? 'model3d' : row.capabilities?.includes('video') || row.outputModalities?.some(type => type.toLowerCase() === 'video') ? 'video'
       : row.capabilities?.includes('image-edit') ? 'image-edit' : 'image'
-    items[row.id] = { kind, enabled: true, ...(row.displayName && row.displayName !== row.id && { name: row.displayName }) }
+    // A shared /models catalog can include ordinary chat, transcription and synthesis models.
+    const enabled = !live || row.capabilities?.includes('live') || !row.outputModalities && !row.declaredOperations
+      && localLiveProfile(row.id, undefined, row.inputModalities).suggested
+    items[row.id] = { kind, enabled, ...(live && row.inputModalities && { inputModalities: row.inputModalities }),
+      ...(row.displayName && row.displayName !== row.id && { name: row.displayName }) }
   }
   return items
 }
 
 /** Discovery can propose entries. Only the checked IDs become generation models on save. */
-export function GenerationCatalogFields({ provider, baseUrl, scene, audio = false, models, change, pending }: {
-  provider: string; baseUrl: string; scene: boolean; audio?: boolean; models: Models; change: (values: Models) => void; pending: (value: boolean) => void
+export function GenerationCatalogFields({ provider, baseUrl, scene, audio = false, live = false, models, change, pending }: {
+  provider: string; baseUrl: string; scene: boolean; audio?: boolean; live?: boolean; models: Models; change: (values: Models) => void; pending: (value: boolean) => void
 }) {
   const text = usePrototypeText()
   const [manual, setManual] = useState(false)
   const [id, setId] = useState('')
-  const [kind, setKind] = useState<Kind>(audio ? 'audio' : scene ? 'model3d' : 'image')
+  const [kind, setKind] = useState<Kind>(live ? 'live' : audio ? 'audio' : scene ? 'model3d' : 'image')
   const [reading, setReading] = useState(false)
   const [error, setError] = useState('')
   const read = useRef(0)
@@ -76,7 +85,7 @@ export function GenerationCatalogFields({ provider, baseUrl, scene, audio = fals
     const current = ++read.current
     setReading(true); pending(true); setError('')
     try {
-      const found = await readGenerationCatalog(provider, baseUrl, scene, false, audio)
+      const found = await readGenerationCatalog(provider, baseUrl, scene, false, audio, live)
       const next = revision.current
       if (current !== read.current || next.baseUrl !== baseUrl || next.provider !== provider || next.scene !== scene) return
       if (!Object.keys(found).length) setError(text('暂无模型'))

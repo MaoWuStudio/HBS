@@ -2,7 +2,7 @@
 import type { BrowserActionEvidence, BrowserActionObservation, BrowserActionApprovalFailure } from '@shared/browser/browserActionEvidence'
 import { projectHbsCommandApprovalReviewerFailure } from '@shared/commands/commandApprovalFailure'
 import type { RuntimeCapabilityExecutionRequest } from '@shared/runtime/runtimeCapabilityExecution'
-import type { HbsTurnPermissionState } from '../tools/permissions/turn-permission-state'
+import { isHbsFullAccessTurn, type HbsTurnPermissionState } from '../tools/permissions/turn-permission-state'
 import {
   extractBrowserOrigin,
   isSessionBrowserOriginApproved,
@@ -117,9 +117,11 @@ export async function approveEmbeddedBrowserAction(request: RuntimeCapabilityExe
   const explicitReadApproval = (evidence.kind === 'observation' || request.args?.postSnapshot != null)
     && options.permissionState.approvalSettings?.autoApproveReads === false
   const element = evidence.page?.element
+  const ordinaryInteraction = evidence.kind === 'interaction' && isHbsFullAccessTurn(options.permissionState)
   const protectedCompanionInput = evidence.engine === 'companion' && browserActionNeedsReview(evidence) && Boolean(element && (
     element.inputType === 'password' || /password|one-time-code|cc-|passport|national-id|identity/iu.test(element.autocomplete)
-    || element.sensitiveForm || element.formAction && extractBrowserOrigin(element.formAction) !== extractBrowserOrigin(evidence.page?.url ?? '')
+    || element.identityField || (element.sensitiveForm && !ordinaryInteraction)
+    || element.formAction && extractBrowserOrigin(element.formAction) !== extractBrowserOrigin(evidence.page?.url ?? '')
   ))
   if (!browserActionNeedsReview(evidence) && !explicitReadApproval) return
   if (options.permissionState.approvalPolicy === 'never') {

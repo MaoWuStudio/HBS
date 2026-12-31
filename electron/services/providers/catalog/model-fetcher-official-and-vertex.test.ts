@@ -56,6 +56,83 @@ describe('official provider model discovery', () => {
     expect((await read('https://relay.example/v1')).every(m => m.shutdownDate === undefined)).toBe(true)
   })
 
+  it('paginates only official OpenAI lists, using the raw cursor before filtering and sorting', async () => {
+    const cursor = 'text-embedding-+/=&'
+    const transport = vi.fn<typeof fetch>(async (input, init) => {
+      const url = catalogRequestUrl(input)
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture')
+      expect(url.pathname).toBe('/v1/models')
+      if (!url.search) return catalogResponse({ data: [{ id: 'gpt-b' }, { id: cursor }], has_more: true, last_id: cursor })
+      expect([...url.searchParams]).toEqual([['after', cursor]])
+      return catalogResponse({ data: [{ id: 'gpt-b' }, { id: 'gpt-c', shutdown_date: '2028-12-10' }], has_more: false })
+    })
+    vi.stubGlobal('fetch', transport)
+    const fetcher = createOfflineModelFetcher()
+    const read = (provider: string, baseUrl: string) => fetcher.fetchProviderCatalog(provider, { apiKey: 'fixture', baseUrl })
+    expect(await read('openai', 'https://eu.api.openai.com/v1')).toMatchObject([
+      { id: 'gpt-c', shutdownDate: '2028-12-10' }, { id: 'gpt-b' },
+    ])
+    expect(await read('openai', 'https://relay.example/v1')).toMatchObject([{ id: 'gpt-b' }])
+    expect(await read('custom', 'https://api.openai.com/v1')).toMatchObject([{ id: 'gpt-b' }])
+    expect(transport).toHaveBeenCalledTimes(4)
+  })
+
+  it('restarts OpenAI discovery without carrying stale models over after a cursor loses visibility', async () => {
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(catalogResponse({ data: [{ id: 'old' }], has_more: true, last_id: 'old' }))
+      .mockResolvedValueOnce(catalogResponse({ error: { param: 'after', message: 'Not visible' } }, 400))
+      .mockResolvedValueOnce(catalogResponse({ data: [{ id: 'new' }], has_more: true, last_id: 'new' }))
+      .mockResolvedValueOnce(catalogResponse({ data: [{ id: 'last' }], has_more: false }))
+    vi.stubGlobal('fetch', transport)
+    expect(await createOfflineModelFetcher().fetchProviderCatalog('openai', { apiKey: 'fixture' }))
+      .toMatchObject([{ id: 'new' }, { id: 'last' }])
+    expect(transport.mock.calls.map(([url]) => catalogRequestUrl(url).searchParams.get('after'))).toEqual([null, 'old', null, 'new'])
+  })
+
+  it.each([
+    ['repeated cursor', () => catalogResponse({ data: [{ id: 'first' }], has_more: true, last_id: 'first' }), 2],
+    ['missing cursor', () => catalogResponse({ data: [{ id: 'second' }], has_more: true }), 2],
+    ['invalid page', () => catalogResponse({ data: null }), 2],
+    ['failed restart', () => catalogResponse({ error: { message: 'Not visible' } }, 400), 4],
+    ['unrelated error', () => catalogResponse({ error: { param: 'order', message: 'Bad order' } }, 400), 2],
+  ] as const)('keeps the last complete OpenAI catalog on %s', async (_name, laterPage, calls) => {
+    const transport = vi.fn<typeof fetch>(async input => catalogRequestUrl(input).searchParams.has('after')
+      ? laterPage() : catalogResponse({ data: [{ id: 'first' }], has_more: true, last_id: 'first' }))
+    vi.stubGlobal('fetch', transport)
+    const write = vi.fn()
+    const fetcher = createOfflineModelFetcher()
+    const service = new ProviderModelCatalogService({
+      fetchModels: fetcher.fetchProviderCatalog.bind(fetcher),
+      storage: { read: () => ({ models: [{ id: 'saved', displayName: 'saved', provider: 'openai', supportsThinking: true }], updatedAt: 1 }), write },
+    })
+    const snapshot = await service.read('openai', [{ config: { apiKey: 'fixture' } }], { force: true })
+    expect(snapshot).toMatchObject({ status: 'stale', models: [{ id: 'saved' }] })
+    expect(write).not.toHaveBeenCalled()
+    expect(transport).toHaveBeenCalledTimes(calls)
+  })
+
+  it.each([
+    ['tencent_hunyuan', 'kimi-k3.2-flash'], ['volcengine', 'kimi-k3-2-flash-261221'],
+  ])('recognizes the account-visible Kimi Flash ID on %s', async (provider, id) => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(catalogResponse({ data: [{ id }] })))
+    const rows = await createOfflineModelFetcher().fetchProviderCatalog(provider, { apiKey: 'fixture' })
+    expect(rows).toMatchObject([{ id, provider, supportsThinking: true, maxOutputTokens: 1_048_576 }])
+  })
+
+  it('enriches only account-visible Kimi Flash entries and preserves account limits and input modalities', async () => {
+    const id = 'kimi-k3.2-flash'
+    const transport = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(catalogResponse({ data: [{ id: 'kimi-k3' }] }))
+      .mockResolvedValueOnce(catalogResponse({ data: [{ id }] }))
+      .mockResolvedValueOnce(catalogResponse({ data: [{ id, input_modalities: ['text'], context_window: 8192, max_output_tokens: 1024 }] }))
+    vi.stubGlobal('fetch', transport)
+    const read = () => createOfflineModelFetcher().fetchProviderCatalog('moonshotai', { apiKey: 'fixture' })
+    expect((await read()).map(m => m.id)).toEqual(['kimi-k3'])
+    expect(await read()).toMatchObject([{ id, supportsThinking: true, inputModalities: ['text', 'image', 'video'],
+      advertisedContextWindow: 1_048_576, maxOutputTokens: 1_048_576 }])
+    expect(await read()).toMatchObject([{ id, inputModalities: ['text'], advertisedContextWindow: 8192, maxOutputTokens: 1024 }])
+  })
+
   it('reads the first-party Qwen catalog across pages with native metadata and excludes third-party inference', async () => {
     const transport = vi.fn<typeof fetch>(async (input) => {
       const page = catalogRequestUrl(input).searchParams.get('page_no')

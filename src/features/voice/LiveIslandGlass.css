@@ -1,4 +1,21 @@
 /* SPDX-License-Identifier: MPL-2.0 */
+.hbs-live-delay {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  pointer-events: none;
+  border-radius: 999px;
+  padding: 4px 11px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.hbs-live-delay > svg { color: light-dark(#97510b, #ffd082); }
+.hbs-live-delay:is([data-delay="model"], [data-delay="local-starting"]) > svg { color: light-dark(#3b55a1, #aacaff); }
+
 /* Both the desktop window and the in-app bar need a readable base tint even
    when the compositor cannot blur content outside the current web surface. */
 .hbs-island-glass {

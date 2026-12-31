@@ -76,18 +76,27 @@ export function prepareHarnessCoreChatDispatchContext(input: Readonly<{
       ? input.configuredMaxOutputTokens
       : undefined,
   })
+  let lastProjectedSystemPrompt = input.systemPrompt
+  let lastProjectedSystemPromptTokenEstimate = systemPromptTokenEstimate
   const resolveDispatchContextBudget = (
     historyMessages: readonly RuntimePromptMessage[],
     contextAccountingMessages?: readonly AccountingChatMessage[],
     projectedSystemPrompt = input.systemPrompt,
   ) => {
-    const projectedSystemPromptTokenEstimate = projectedSystemPrompt === input.systemPrompt
-      ? systemPromptTokenEstimate
-      : chatDispatchSupport.estimateRuntimePromptTokensWithVcr(
-          projectedSystemPrompt,
-          'chat_system_prompt',
-          model,
-        )
+    let projectedSystemPromptTokenEstimate: number
+    if (projectedSystemPrompt === input.systemPrompt) {
+      projectedSystemPromptTokenEstimate = systemPromptTokenEstimate
+    } else if (projectedSystemPrompt === lastProjectedSystemPrompt) {
+      projectedSystemPromptTokenEstimate = lastProjectedSystemPromptTokenEstimate
+    } else {
+      projectedSystemPromptTokenEstimate = chatDispatchSupport.estimateRuntimePromptTokensWithVcr(
+        projectedSystemPrompt,
+        'chat_system_prompt',
+        model,
+      )
+      lastProjectedSystemPrompt = projectedSystemPrompt
+      lastProjectedSystemPromptTokenEstimate = projectedSystemPromptTokenEstimate
+    }
     return {
       ...resolveChatDispatchContextBudget({
         historyMessages,

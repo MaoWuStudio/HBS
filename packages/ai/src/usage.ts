@@ -47,7 +47,7 @@ export function mapResponsesUsage(usage: unknown): OpenAIResponsesUsage | undefi
   const cachedInputTokens = tokenCount(details.cached_tokens)
   const audioInputTokens = nonNegativeNumber(details.audio_tokens)
   const cacheWriteInputTokens = tokenCount(details.cache_write_tokens)
-  const writes = readCacheWriteTokensByTtl(details.cache_write_tokens_details)
+  const writes = readCacheWriteTokensByTtl(details.cache_write_tokens_details ?? details)
   const reasoningTokens = isRecord(usage.output_tokens_details)
     ? nonNegativeNumber(usage.output_tokens_details.reasoning_tokens)
     : undefined

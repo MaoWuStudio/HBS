@@ -86,7 +86,7 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
       addTransceiver = add
       close = close
     })
-    vi.stubGlobal('Image', class { width = 640; height = 360; decode = async () => {} })
+    vi.stubGlobal('Image', class { width = 3840; height = 2160; decode = async () => {} })
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: draw } as unknown as CanvasRenderingContext2D)
     const original = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'captureStream')
     Object.defineProperty(HTMLCanvasElement.prototype, 'captureStream', { configurable: true,
@@ -106,6 +106,7 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
       emit({ type: 'frame', id: 'old', data: 'stale' })
       emit({ type: 'frame', id: 'one', data: '/9j/', pcm: 'AAA=', sampleRate: 24000 })
       await vi.waitFor(() => expect(draw).toHaveBeenCalledOnce())
+      expect(draw).toHaveBeenCalledWith(expect.anything(), 0, 0, 1056, 594)
       expect(requestFrame).toHaveBeenCalledOnce()
       expect(createBuffer).toHaveBeenCalledWith(1, 1, 24000)
       expect(connect.mock.calls).toEqual([[output]])
@@ -819,7 +820,7 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
     }
   })
 
-  it('disables redundant AEC and noise suppression on headsets and dedicated studio mics while preserving speaker AEC on open-air outputs', async () => {
+  it('disables redundant AEC and noise suppression on headsets and virtual devices while keeping browser defaults on standard mics', async () => {
     const { classifyLiveAudioCaptureProfile } = await import('./audioDeviceProfile')
     const { startLivePcmMicStream } = await import('./liveAudioBridge')
 
@@ -851,21 +852,21 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
       inputLabel: '麦克风 (Blue Yeti)',
       outputLabel: '耳机 (Xbox Controller)',
     })).toMatchObject({
-      micKind: 'dedicated',
+      micKind: 'standard',
       personalOutput: true,
       echoCancellation: false,
-      noiseSuppression: false,
+      noiseSuppression: true,
       serverNoiseReduction: null,
     })
     expect(classifyLiveAudioCaptureProfile({
       inputLabel: 'Microphone (Focusrite Scarlett 2i2 USB)',
       outputLabel: '扬声器 (花再 Halo 2.0 SE)',
     })).toMatchObject({
-      micKind: 'dedicated',
+      micKind: 'standard',
       personalOutput: false,
       echoCancellation: true,
       systemEchoCancellation: true,
-      noiseSuppression: false,
+      noiseSuppression: true,
       serverNoiseReduction: null,
     })
 
@@ -1025,6 +1026,25 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
 
       expect(host.textContent).toContain('倾听中')
       expect(host.textContent).toContain('秘书 · 02:04')
+      expect(host.querySelector('.hbs-live-delay')).toBeNull()
+      await act(async () => pushState?.({ hostVisible: true, phase: 'connecting', watch: null, desktopControl: null,
+        expanded: false, delayHint: 'local-starting', call: { callId: 'cold', owner: { ...owner, actorKind: 'chat' },
+          status: 'connecting', muted: false, speakerMuted: false, micLevel: 0, outputLevel: 0, elapsedSeconds: 0,
+          shareAudioEnabled: false, videoActive: false, videoSourceKind: null, delegatedTaskStatus: 'idle' } }))
+      expect(host.querySelector('.hbs-top-island-pill + .hbs-live-delay[role="status"]')?.textContent).toBe('本地模型正在启动')
+      for (const [delayHint, label] of [['network', '网络延迟较高'], ['model', '模型响应较慢'], ['waiting', '仍在等待响应']] as const) {
+        await act(async () => pushState?.({ hostVisible: true, phase: 'working', call: null, watch: null, expanded: false,
+          delayHint, desktopControl: { status: 'running', sessionId: 'chief', rootSessionId: 'chief', controllerLabel: '工作区',
+            targetWindowTitle: null, activeStepTitle: null, betweenSteps: true } }))
+        expect(host.querySelector('.hbs-top-island-pill + .hbs-live-delay[role="status"]')?.textContent).toBe(label)
+      }
+      await act(async () => pushState?.({ hostVisible: true, phase: 'working', call: null, watch: null, expanded: false,
+        desktopControl: { status: 'running', sessionId: 'chief', rootSessionId: 'chief', controllerLabel: '工作区',
+          targetWindowTitle: null, activeStepTitle: null, betweenSteps: true } }))
+      expect(host.querySelector('.hbs-live-delay')).toBeNull()
+      await act(async () => pushState?.({ hostVisible: true, phase: 'listening', watch: null, desktopControl: null, expanded: false,
+        call: { callId: 'call-1', owner, status: 'listening', muted: false, speakerMuted: false, micLevel: 0, outputLevel: 0,
+          elapsedSeconds: 124, shareAudioEnabled: true, videoActive: true, videoSourceKind: 'screen', delegatedTaskStatus: 'idle' } }))
       expect(host.querySelector('.hbs-island-groundcrawl[data-phase="listening"] .groundcrawl-feelers')).not.toBeNull()
       const screenCall = { callId: 'screen', owner, status: 'speaking' as const, muted: false, speakerMuted: true, micLevel: 0,
         outputLevel: 0, elapsedSeconds: 2, shareAudioEnabled: false, videoActive: false, videoSourceKind: null,
@@ -1034,6 +1054,13 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
           desktopControl: null, expanded }))
         expect(host.textContent).not.toContain('在工具栏右侧')
         if (expanded) expect(host.querySelector('[aria-label="扬声器静音"]')?.hasAttribute('disabled')).toBe(true)
+      }
+      expect(host.textContent).toContain('共享画面')
+      for (const videoAvailable of [false, true]) {
+        await act(async () => pushState?.({ hostVisible: true, phase: 'speaking',
+          call: { ...screenCall, videoAvailable }, watch: null, desktopControl: null, expanded: true }))
+        expect(host.textContent?.includes('共享画面')).toBe(videoAvailable)
+        expect(host.querySelector('[aria-label="标注回复"]')).not.toBeNull()
       }
       await act(async () => {
         pushState?.({ hostVisible: true, phase: 'compacting', call: null, watch: null, desktopControl: null, expanded: false })

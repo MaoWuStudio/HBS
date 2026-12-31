@@ -205,7 +205,7 @@ export function applyOpenAIResponsesPromptCachePolicy(
     const retention = openAICacheRetentionParameters(config, request.model ?? '')
     return retention ? { ...request, ...retention } : request
   }
-  if (config.provider === 'moonshotai' && !config.oauthCredentials
+  if ((config.provider === 'moonshotai' || config.provider === 'volcengine') && !config.oauthCredentials
     && resolveCompatibleModelPolicy(config, request.model ?? '').kimiImplicitCache) {
     if ('prompt_cache_options' in request) return request
     // Kimi uses implicit prefix matching with a stable session key. Its two

@@ -513,7 +513,7 @@ export function useComposerHarness(): ComposerHarness {
     let listener: ((event: LiveVoiceEventDto) => void) | undefined
     let processor!: { onaudioprocess: ((event: { inputBuffer: { getChannelData(): Float32Array } }) => void) | null }
     const mockTrack = { enabled: true, stop: vi.fn() }
-    const getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [mockTrack] })
+    const getUserMedia = vi.fn().mockResolvedValue({ getTracks: () => [mockTrack], getAudioTracks: () => [mockTrack] })
     vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { mediaDevices: { getUserMedia } }))
     if (!Uint8Array.prototype.toBase64) {
       vi.stubGlobal('Uint8Array', class extends Uint8Array {

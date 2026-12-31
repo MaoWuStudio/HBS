@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isEnginePackage, packageById } from '@shared/contracts/localModelCatalog'
+import { matchesComfyFiles } from '@shared/contracts/localMedia'
 import { managedModel } from './managed-models'
-import type { LocalGenerationModel } from '@shared/contracts/localRuntime'
+import { acceptsGenerationModel, type LocalGenerationModel } from '@shared/contracts/localRuntime'
 import { decideModel, type DirectoryCapability } from '@shared/providers/modelDirectory'
 import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
 import type { ApiProviderConfig } from '../../config/provider-api-key-config'
@@ -14,7 +15,7 @@ export function generationCapabilities(model: LocalGenerationModel): DirectoryCa
 
 /** Service registration is authoritative even when GET /models is absent or stale. */
 export function registeredGenerationTarget(
-  channel: ApiProviderConfig, kind: MediaKind, id?: string, edit = false,
+  channel: ApiProviderConfig, kind: MediaKind, id?: string, edit = false, files?: readonly string[],
 ): { model?: string; options?: LocalGenerationModel; reason?: string } | undefined {
   const runtime = channel.localRuntime
   if (runtime?.engine !== 'generation') return undefined
@@ -25,9 +26,10 @@ export function registeredGenerationTarget(
     if (id && model !== id) continue
     const policy = decideModel(channel, model)
     if (!options.enabled || !policy.available || (!id && (!policy.visible || !policy.automatic))) continue
-    if (!generationCapabilities(options).includes(kind) || (runtime.generationProtocol === 'model3d') !== (kind === 'model3d')) continue
-    if ((runtime.generationProtocol === 'audio') !== (kind === 'audio')) continue
-    if (edit && options.kind !== 'image-edit') {
+    if (!generationCapabilities(options).includes(kind) || !acceptsGenerationModel(runtime.generationProtocol ?? 'openai', options)) continue
+    if (edit && options.kind !== 'image-edit' || options.media?.protocol === 'comfyui' && (
+      !edit && options.kind === 'image-edit' || files && !matchesComfyFiles(options.media, files)
+    )) {
       if (id) return { reason: 'unsupported_input' }
       continue
     }

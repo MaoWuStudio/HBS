@@ -1,6 +1,6 @@
 {
   "name": "inspect_visual",
-  "description": "Crop (default) or record a window or camera for media_read. For a camera pass camera=\"list\" to enumerate, then camera=deviceId with record_clip or record_start. Never request microphone input. Use record_checkpoint after record_start to seal an intermediate segment while keeping capture active, and record_stop to finish. Capture and crop a local region around a target_ref or [x1, y1, x2, y2] box in snapshot_id (works directly on UIA-only snapshots without force_vision). Use this when UIA cannot locate a control or read its visual label/checked state.",
+  "description": "Crop a snapshot, including a UIA-only snapshot, using target_ref or region. For recording use record_clip or record_start. List cameras with camera=\"list\" and no action. Start a video-only camera recording with its deviceId. Use record_checkpoint to seal a segment or record_stop to finish the active recording, without a new target or camera.",
   "parameters": {
     "type": "object",
     "additionalProperties": false,

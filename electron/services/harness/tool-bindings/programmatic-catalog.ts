@@ -10,6 +10,7 @@ import { resolveBuiltinToolLogicalName, resolveBuiltinToolWireAlias } from '@sha
 import { getCanonicalToolRegistryEntryByWireName } from '@shared/tools/canonicalToolRegistry'
 import type { EffectiveCapabilityPolicy } from '@shared/workspace/capabilityPolicy'
 import { canChooseToolTiming, isDefaultDirectTool } from '@shared/workspace/toolDisclosure'
+import { isLiveLeanDirectTool } from './live-call-tool'
 
 export interface HbsToolDisclosureOptions {
   readonly capabilityPolicy?: EffectiveCapabilityPolicy
@@ -17,6 +18,7 @@ export interface HbsToolDisclosureOptions {
   readonly promotedTool?: string
   readonly promotedTools?: ReadonlySet<string> | readonly string[]
   readonly liveCallId?: string
+  readonly liveLeanDisclosure?: boolean
   readonly activeModel?: { provider: string; model?: string | undefined }
   readonly discoveryRules?: readonly DiscoveryRule[]
 }
@@ -49,7 +51,8 @@ export function isProgrammaticToolCandidate(
     const contains = (key: string) => 'has' in promoted ? promoted.has(key) : promoted.includes(key)
     if (contains(name) || contains(tool.name)) return false
   }
-  return !isDefaultDirectTool(name) && options.promotedTool !== tool.name
+  const direct = options.liveLeanDisclosure ? isLiveLeanDirectTool(name) : isDefaultDirectTool(name)
+  return !direct && options.promotedTool !== tool.name
     && !(name === 'skills_list' && options.directSkillsList)
 }
 

@@ -16,9 +16,112 @@ import type { LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
 import { LivePerceptionCoordinator } from './live-perception-coordinator'
 import type { AppConfig } from '../config/config-store'
 import { LiveVoiceSessionManager } from './live-voice-session-service'
+import { LiveDelayMonitor } from './live-delay-monitor'
 
 describe('Live voice connection, admission and cancellation', () => {
   installLiveVoiceCleanup()
+
+  it('keeps normal calls quiet, prioritizes measured network delay and drops stale call samples', async () => {
+    vi.useFakeTimers()
+    const live = new LivePerceptionCoordinator()
+    const sessionId = 'test'
+    const start = async () => {
+      const result = await live.start({ sessionId, rootSessionId: sessionId, actorLabel: sessionId, actorKind: 'chat' },
+        false, async callId => ({ ok: true, callId }), async () => true)
+      const id = result.callId!
+      live.event({ type: 'status', callId: id, status: 'listening' })
+      return id
+    }
+    const id = await start()
+    const sample = (packetsSent: number, roundTripMs: number) =>
+      live.sampleCallNetwork(id, { packetsSent, packetsLost: 0, roundTripMs })
+    const hint = () => live.snapshot().delayHint
+    const request = { requestId: 'req', wire: 1, attempt: 1, turnSequence: 1 }
+    try {
+      vi.advanceTimersByTime(60_000)
+      expect(hint()).toBeUndefined()
+      live.voiceResponse(id, true)
+      vi.advanceTimersByTime(6_000)
+      expect(hint()).toBe('model')
+      live.event({ type: 'transcript', callId: id, role: 'assistant', final: false, text: '收到' })
+      expect(hint()).toBeUndefined()
+      expect(live.bindModelProgress('different')).toBeUndefined()
+      live.event({ type: 'delegation_status', callId: id, sessionId, status: 'working' })
+      const push = live.bindModelProgress(sessionId)!
+      push({ ...request, status: 'sent' })
+      vi.advanceTimersByTime(6_000)
+      expect(hint()).toBe('waiting')
+      push({ ...request, status: 'connected' })
+      expect(hint()).toBeUndefined()
+      vi.advanceTimersByTime(6_000)
+      expect(hint()).toBe('model')
+      sample(50, 600)
+      expect(hint()).toBe('model')
+      vi.advanceTimersByTime(5_000)
+      sample(100, 500)
+      expect(hint()).toBe('network')
+      push({ ...request, status: 'responding' })
+      expect(hint()).toBe('network')
+      vi.advanceTimersByTime(5_000)
+      sample(150, 80)
+      expect(hint()).toBeUndefined()
+      for (const status of ['failed', 'completed', 'cancelled', 'responding'] as const) {
+        push({ ...request, status: 'sent' })
+        vi.advanceTimersByTime(5_999)
+        push({ ...request, status })
+        vi.advanceTimersByTime(10_000)
+        expect(hint()).toBeUndefined()
+      }
+      push({ ...request, status: 'sent' })
+      live.event({ type: 'delegation_status', callId: id, sessionId, status: 'waiting_approval' })
+      vi.advanceTimersByTime(10_000)
+      expect(hint()).toBeUndefined()
+      const oldSocket = live.bindCallSocket(id)!
+      live.end(id)
+      const next = await start()
+      live.event({ type: 'delegation_status', callId: next, sessionId, status: 'working' })
+      push({ ...request, status: 'sent' })
+      for (let i = 0; i < 4; i++) {
+        oldSocket(100000)
+        sample(500 + i, 500)
+        vi.advanceTimersByTime(2_000)
+      }
+      expect(hint()).toBeUndefined()
+      live.end(next)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('measures interval loss and sustained socket backlog, not cumulative loss or one large send', () => {
+    vi.useFakeTimers()
+    const delays = new LiveDelayMonitor(vi.fn())
+    try {
+      const sample = (packetsSent: number, packetsLost: number) => {
+        vi.advanceTimersByTime(5_000)
+        delays.sampleRtc({ packetsLost, packetsSent })
+      }
+      sample(1000, 400)
+      sample(1200, 400)
+      sample(1400, 412)
+      expect(delays.hint).toBeUndefined()
+      sample(1600, 427)
+      expect(delays.hint).toBe('network')
+      vi.advanceTimersByTime(15_000)
+      expect(delays.hint).toBeUndefined()
+      const buffer = delays.bindSocket()
+      buffer(200000)
+      vi.advanceTimersByTime(1500)
+      buffer(0)
+      expect(delays.hint).toBeUndefined()
+      for (let i = 0; i < 3; i++) {
+        buffer(100000)
+        vi.advanceTimersByTime(1000)
+      }
+      expect(delays.hint).toBe('network')
+      buffer(0)
+      expect(delays.hint).toBeUndefined()
+    } finally { delays.reset(); vi.useRealTimers() }
+  })
 
   it('serializes concurrent call admission, refuses cross-session replacement until explicitly forced', async () => {
     const ws = createAutoHandshakeWebSocketHarness()
@@ -214,6 +317,38 @@ describe('Live voice connection, admission and cancellation', () => {
         expect.objectContaining({ userText: 'look here please' }),
       ])
     } finally { await manager.shutdownAll() }
+  })
+
+  it('flushes only the latest Gemini picture on model handoff and paces subsequent frames from the actual write', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const configSnapshot = createGoogleLiveConfig({ googleModel: 'gemini-3.8-live' })
+    configSnapshot.voiceSettings!.live!.videoModel = 'gemini-4-live'
+    const ws = createMockWebSocketHarness((socket, payload) => {
+      if (payload.setup && ws.sockets.length === 1) queueMicrotask(() => socket.serverSendJson({ setupComplete: {} }))
+    })
+    const { callId } = await manager.startSession({ sessionId: 'paced-gemini' }, {
+      configSnapshot, connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({}),
+    })
+    const frame = (data: string) => manager.handleMedia({ callId, type: 'frame', data })
+    vi.useFakeTimers()
+    try {
+      await frame('/9j/AA==')
+      await vi.advanceTimersByTimeAsync(1100)
+      await frame('/9j/AQ==')
+      await vi.advanceTimersByTimeAsync(1200)
+      const peer = ws.sockets[1]!
+      peer.serverSendJson({ setupComplete: {} })
+      const images = () => peer.sent.filter(m => m.realtimeInput)
+      expect(images()).toEqual([{ realtimeInput: { video: { data: '/9j/AQ==', mimeType: 'image/jpeg' } } }])
+      expect(await frame('/9j/Ag==')).toMatchObject({ frameRetryMs: 1000 })
+      await vi.advanceTimersByTimeAsync(1000)
+      await frame('/9j/Aw==')
+      expect(images()).toHaveLength(2)
+      expect(images().at(-1)).toMatchObject({ realtimeInput: { video: { data: '/9j/Aw==' } } })
+    } finally {
+      vi.useRealTimers()
+      await manager.shutdownAll()
+    }
   })
 
   it('re-seeds the explicitly selected Gemini video slot without replaying frames into the voice slot', async () => {

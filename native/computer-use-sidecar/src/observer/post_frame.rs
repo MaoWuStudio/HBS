@@ -1,15 +1,44 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::capture::CaptureTarget;
+use super::capture::{CaptureTarget, PostFramePoll};
 use super::*;
 use crate::actuator::{current_epoch, wait_in_phase};
 use crate::protocol::{ActKind, ActRequest, ActResponse};
 use crate::timing::{Phase, measure};
 use crate::win32::{monitor, raw_input};
 
+fn point_hit_unlabeled_surface(req: &ActRequest, snap: &CachedSnapshot) -> bool {
+    if req.batch.is_some()
+        || req.target_ref.is_some()
+        || req.target.is_some()
+        || req.crop_id.is_some()
+        || !matches!(
+            req.action,
+            Some(ActKind::Click | ActKind::DoubleClick | ActKind::RightClick)
+        )
+    {
+        return false;
+    }
+    let Some([nx, ny]) = req.point else {
+        return false;
+    };
+    !snap.elements.values().any(|el| {
+        !el.clean_name.is_empty()
+            && !matches!(
+                el.role,
+                "document" | "window" | "pane" | "group" | "custom" | "image"
+            )
+            && el.bbox_norm[0] <= nx
+            && nx <= el.bbox_norm[2]
+            && el.bbox_norm[1] <= ny
+            && ny <= el.bbox_norm[3]
+    })
+}
+
 pub fn eligible(req: &ActRequest, ring: &SnapshotRingBuffer) -> bool {
     // The foreground gesture controller verifies progress locally. An ordinary
-    // visual act still returns its screenshot even if semantic feedback is off.
-    if req.foreground_only {
+    // visual act (including atomic expected_window point-only clicks) still returns
+    // its screenshot even if semantic feedback is off.
+    if req.skip_post_frame || (req.foreground_only && req.expected_window.is_none()) {
         return false;
     }
     if matches!(
@@ -21,12 +50,18 @@ pub fn eligible(req: &ActRequest, ring: &SnapshotRingBuffer) -> bool {
     req.window_id.starts_with("monitor:")
         || parse_hwnd_id(&req.window_id)
             .and_then(|hwnd| ring.latest_for_hwnd(hwnd))
-            .is_some_and(|s| !s.scoped && s.perception_tier == PerceptionTier::EmptyBlackbox)
+            .is_some_and(|s| {
+                !s.scoped
+                    && s.semantic_walked
+                    && (s.perception_tier == PerceptionTier::EmptyBlackbox
+                        || (req.post_visual_region.is_none()
+                            && point_hit_unlabeled_surface(req, s)))
+            })
 }
 
 pub struct PostFrame {
     snapshot: CachedSnapshot,
-    image: ContentBlock,
+    image: Option<ContentBlock>,
     size: [u32; 2],
 }
 
@@ -37,6 +72,7 @@ pub fn capture(
     pool: &mut Option<PersistentWgcCapture>,
     ct: &CancellationToken,
     overlay: &OverlayBorder,
+    post_input_qpc: Option<i64>,
 ) -> Option<PostFrame> {
     if !current_epoch(req.control_epoch) || is_secure_desktop_active() {
         return None;
@@ -75,26 +111,52 @@ pub fn capture(
         .filter(|s| s.window_id == req.window_id)
         .and_then(|s| s.master_bgra.as_ref());
     let warm = pool.as_mut().filter(|session| session.target == target);
-    let fresh = settle(warm, d3d.as_ref()?, baseline_pixels, ct)?;
+    let settled = settle(warm, d3d.as_ref()?, baseline_pixels, post_input_qpc, ct)?;
     if !current_epoch(req.control_epoch) || is_secure_desktop_active() {
         return None;
     }
-    let frame = if let Some(frame) = fresh {
-        frame
-    } else {
-        // A static surface can stop delivering altogether. A fresh session proves
-        // the capture is post-input instead of returning the old cached surface.
-        *pool = None;
-        let _timer = measure(Phase::Readback);
-        match target {
-            CaptureTarget::Monitor(_) => capture::capture_monitor(
-                d3d.as_ref()?,
-                pool,
-                monitor::active(&req.window_id)?.handle,
-            )
-            .ok()?,
-            CaptureTarget::Window(hwnd) => {
-                capture::capture_single_window_bgra_with_pool(d3d, pool, hwnd, true).ok()?
+    let frame = match settled {
+        SettleOutcome::Fresh(frame) => frame,
+        SettleOutcome::UnchangedPool => {
+            if let Some(refreshed) = pool
+                .as_mut()
+                .filter(|session| session.target == target)
+                .and_then(|session| {
+                    let _timer = measure(Phase::Readback);
+                    session.capture_or_refresh(d3d.as_ref()?).ok()
+                })
+            {
+                // Static surface emitted no frames during settle; warm last_frame is current.
+                refreshed
+            } else {
+                *pool = None;
+                let _timer = measure(Phase::Readback);
+                match target {
+                    CaptureTarget::Monitor(_) => capture::capture_monitor(
+                        d3d.as_ref()?,
+                        pool,
+                        monitor::active(&req.window_id)?.handle,
+                    )
+                    .ok()?,
+                    CaptureTarget::Window(hwnd) => {
+                        capture::capture_single_window_bgra_with_pool(d3d, pool, hwnd, true).ok()?
+                    }
+                }
+            }
+        }
+        SettleOutcome::ColdRefresh => {
+            *pool = None;
+            let _timer = measure(Phase::Readback);
+            match target {
+                CaptureTarget::Monitor(_) => capture::capture_monitor(
+                    d3d.as_ref()?,
+                    pool,
+                    monitor::active(&req.window_id)?.handle,
+                )
+                .ok()?,
+                CaptureTarget::Window(hwnd) => {
+                    capture::capture_single_window_bgra_with_pool(d3d, pool, hwnd, true).ok()?
+                }
             }
         }
     };
@@ -106,11 +168,40 @@ pub fn capture(
     if root != 0 && get_extended_frame_bounds(root) != Some(bounds) || is_secure_desktop_active() {
         return None;
     }
+    let perception_tier = if root == 0 {
+        PerceptionTier::EmptyBlackbox
+    } else {
+        ring.latest_for_hwnd(root)
+            .map(|s| s.perception_tier)
+            .unwrap_or(PerceptionTier::EmptyBlackbox)
+    };
+    if req.post_visual_region.is_some() {
+        // Inline post_visual will crop & encode directly from master_bgra; avoid
+        // paying a redundant full-frame WebP encode that would be discarded.
+        return Some(PostFrame {
+            snapshot: CachedSnapshot {
+                perception_tier,
+                semantic_walked: true,
+                input_baseline: baseline,
+                scoped: false,
+                snapshot_id: ring.allocate_snapshot_id(),
+                window_id: req.window_id.clone(),
+                root_hwnd: root,
+                canvas_rect: bounds,
+                master_bgra: Some(frame),
+                post_input_qpc: post_input_qpc.or_else(capture_clock),
+                elements: HashMap::new(),
+            },
+            image: None,
+            size: [0, 0],
+        });
+    }
     let _timer = measure(Phase::Encode);
     encode(
         req,
         ring.allocate_snapshot_id(),
         root,
+        perception_tier,
         bounds,
         baseline,
         frame,
@@ -120,6 +211,7 @@ pub fn capture(
 
 const MIN_SETTLE_MS: u64 = 60;
 const FULL_SETTLE_MS: u64 = 140;
+const MAX_CHANGED_SETTLE_MS: u64 = 36;
 
 fn different(a: &BgraFrame, b: &BgraFrame) -> bool {
     if (a.width, a.height) != (b.width, b.height) {
@@ -136,7 +228,7 @@ fn different(a: &BgraFrame, b: &BgraFrame) -> bool {
 }
 
 // WGC SystemRelativeTime is the QPC clock in 100 ns intervals.
-fn capture_clock() -> Option<i64> {
+pub(crate) fn capture_clock() -> Option<i64> {
     use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
     let (mut ticks, mut freq) = (0, 0);
     unsafe {
@@ -146,57 +238,112 @@ fn capture_clock() -> Option<i64> {
     (freq > 0).then(|| (i128::from(ticks) * 10_000_000 / i128::from(freq)) as i64)
 }
 
-// Outer None means interrupted. Inner None requests a cold post-settle capture.
+enum SettleOutcome {
+    Fresh(BgraFrame),
+    UnchangedPool,
+    ColdRefresh,
+}
+
+// Outer None means interrupted.
 fn settle(
     pool: Option<&mut PersistentWgcCapture>,
     device: &SharedD3dDevice,
     before: Option<&BgraFrame>,
+    post_input_qpc: Option<i64>,
     ct: &CancellationToken,
-) -> Option<Option<BgraFrame>> {
+) -> Option<SettleOutcome> {
     let start = std::time::Instant::now();
     let Some(pool) = pool else {
-        wait_in_phase(FULL_SETTLE_MS, ct, Phase::Settle).ok()?;
-        return Some(None);
+        wait_in_phase(MIN_SETTLE_MS, ct, Phase::Settle).ok()?;
+        return Some(SettleOutcome::ColdRefresh);
     };
-    wait_in_phase(MIN_SETTLE_MS, ct, Phase::Settle).ok()?;
-    let earliest = capture_clock().unwrap_or(i64::MAX);
-    pool.flush_pending();
-    let mut latest = None;
+    // Anchor on the QPC recorded right at input delivery so instant canvas/UI
+    // repaints that already landed during press hold are picked up on the
+    // very first poll instead of discarded by a post-sleep flush.
+    let mut pool_stale = post_input_qpc.is_none();
+    let earliest = post_input_qpc.unwrap_or_else(|| {
+        pool.flush_pending();
+        capture_clock().unwrap_or(i64::MAX)
+    });
+    let mut latest: Option<BgraFrame> = None;
+    let mut first_changed_at: Option<std::time::Instant> = None;
+    let mut changed_at: Option<std::time::Instant> = None;
     loop {
-        let remain = FULL_SETTLE_MS.saturating_sub(start.elapsed().as_millis() as u64);
-        wait_in_phase(remain.min(18), ct, Phase::Settle).ok()?;
         let polled = {
             let _timer = measure(Phase::Readback);
             pool.poll_post_frame(device, earliest)
         };
         match polled {
-            Ok(Some(next)) => {
-                let stable = before.is_some_and(|old| different(old, &next))
-                    && latest.as_ref().is_some_and(|last| !different(last, &next));
-                latest = Some(next);
-                if stable {
+            Ok(PostFramePoll::Fresh(next)) => {
+                let changed_from_before = before.is_none_or(|old| different(old, &next));
+                let stable_from_last = latest.as_ref().is_some_and(|last| !different(last, &next));
+                if changed_from_before {
+                    if stable_from_last {
+                        latest = Some(next);
+                        break;
+                    }
+                    let now = std::time::Instant::now();
+                    let first = *first_changed_at.get_or_insert(now);
+                    changed_at = Some(now);
+                    latest = Some(next);
+                    if first.elapsed().as_millis() as u64 >= MAX_CHANGED_SETTLE_MS {
+                        break;
+                    }
+                } else {
+                    latest = Some(next);
+                }
+            }
+            Ok(PostFramePoll::Discarded) => {
+                pool_stale = true;
+                let quiet_ms = if before.is_some() { 18 } else { 24 };
+                if changed_at.is_some_and(|t| t.elapsed().as_millis() >= quiet_ms) {
                     break;
                 }
             }
-            Ok(None) => (),
+            Ok(PostFramePoll::Empty) => {
+                // Once a genuine post-input frame with visible changes stayed
+                // quiescent for one vblank (~18ms), redraw is settled.
+                let quiet_ms = if before.is_some() { 18 } else { 24 };
+                if changed_at.is_some_and(|t| t.elapsed().as_millis() >= quiet_ms) {
+                    break;
+                }
+            }
             Err(_) => {
                 latest = None;
+                pool_stale = true;
                 break;
             }
         }
-        if start.elapsed().as_millis() >= u128::from(FULL_SETTLE_MS) {
+        let elapsed = start.elapsed().as_millis() as u64;
+        if elapsed >= FULL_SETTLE_MS {
             break;
         }
+        let remain = FULL_SETTLE_MS - elapsed;
+        let step = if let Some(first) = first_changed_at {
+            let anim_remain =
+                MAX_CHANGED_SETTLE_MS.saturating_sub(first.elapsed().as_millis() as u64);
+            if anim_remain == 0 {
+                break;
+            }
+            remain.min(anim_remain).min(18)
+        } else {
+            remain.min(8)
+        };
+        if wait_in_phase(step, ct, Phase::Settle).is_err() {
+            if let Some(ref frame) = latest {
+                pool.record_last_frame(frame);
+            }
+            return None;
+        }
     }
-    if latest.is_none() {
-        wait_in_phase(
-            FULL_SETTLE_MS.saturating_sub(start.elapsed().as_millis() as u64),
-            ct,
-            Phase::Settle,
-        )
-        .ok()?;
+    if let Some(frame) = latest {
+        pool.record_last_frame(&frame);
+        Some(SettleOutcome::Fresh(frame))
+    } else if pool_stale {
+        Some(SettleOutcome::ColdRefresh)
+    } else {
+        Some(SettleOutcome::UnchangedPool)
     }
-    Some(latest)
 }
 
 #[test]
@@ -226,10 +373,73 @@ fn targets_are_typed_and_settle_is_independent_of_pre_wait() {
     assert!(different(&a, &b));
 }
 
+#[test]
+fn healthy_window_visual_point_click_returns_post_frame_only_on_unlabeled_surface() {
+    let mut ring = SnapshotRingBuffer::new();
+    let mut elements = HashMap::new();
+    elements.insert(
+        "@snap_1:1".to_string(),
+        CachedElementAnchor {
+            ref_id: "@snap_1:1".to_string(),
+            source: ElementSource::Uia,
+            role: "button",
+            clean_name: "Start".to_string(),
+            clean_automation_id: None,
+            clean_value: None,
+            bounds_abs: RectPx {
+                left: 0,
+                top: 0,
+                right: 100,
+                bottom: 50,
+            },
+            bbox_norm: [0.0, 0.0, 200.0, 100.0],
+            enabled: true,
+            focused: false,
+            secure: false,
+            checked_state: None,
+            expanded_state: None,
+            patterns: Vec::new(),
+            som_badge: None,
+            from_popup: false,
+            folded_child_items: 0,
+            live_uia: None,
+        },
+    );
+    ring.insert_snapshot(CachedSnapshot {
+        perception_tier: PerceptionTier::Healthy,
+        semantic_walked: true,
+        input_baseline: Default::default(),
+        scoped: false,
+        snapshot_id: "snap_1".to_string(),
+        window_id: "hwnd:0x17".to_string(),
+        root_hwnd: 0x17,
+        canvas_rect: RectPx {
+            left: 0,
+            top: 0,
+            right: 1000,
+            bottom: 1000,
+        },
+        master_bgra: None,
+        post_input_qpc: None,
+        elements,
+    });
+    let on_button: ActRequest = serde_json::from_value(serde_json::json!({
+        "window_id": "hwnd:0x17", "action": "click", "point": [100.0, 50.0]
+    }))
+    .unwrap();
+    let on_canvas: ActRequest = serde_json::from_value(serde_json::json!({
+        "window_id": "hwnd:0x17", "action": "click", "point": [500.0, 500.0]
+    }))
+    .unwrap();
+    assert!(!eligible(&on_button, &ring));
+    assert!(eligible(&on_canvas, &ring));
+}
+
 fn encode(
     req: &ActRequest,
     id: String,
     root: isize,
+    perception_tier: PerceptionTier,
     bounds: RectPx,
     baseline: raw_input::Baseline,
     frame: BgraFrame,
@@ -258,7 +468,8 @@ fn encode(
     );
     Some(PostFrame {
         snapshot: CachedSnapshot {
-            perception_tier: PerceptionTier::EmptyBlackbox,
+            perception_tier,
+            semantic_walked: true,
             input_baseline: baseline,
             scoped: false,
             snapshot_id: id,
@@ -266,36 +477,71 @@ fn encode(
             root_hwnd: root,
             canvas_rect: bounds,
             master_bgra: Some(frame),
+            post_input_qpc: capture_clock(),
             elements: HashMap::new(),
         },
-        image: ContentBlock::Image(ImageContent::new(data, "image/webp").with_meta(meta)),
+        image: Some(ContentBlock::Image(
+            ImageContent::new(data, "image/webp").with_meta(meta),
+        )),
         size: [w, h],
     })
 }
 
-pub fn result(
+pub fn result<F>(
     resp: ActResponse,
     post: Option<PostFrame>,
     ring: &mut SnapshotRingBuffer,
-) -> CallToolResult {
+    crop_post_visual: F,
+) -> CallToolResult
+where
+    F: FnOnce(
+        &str,
+        &mut SnapshotRingBuffer,
+    ) -> Option<(crate::protocol::InspectVisualHeader, ContentBlock)>,
+{
     let mut data = json!(resp);
-    data["_timings"] = crate::timing::snapshot();
     if resp.status != "ok" {
+        data["_timings"] = crate::timing::snapshot();
         return CallToolResult::error(vec![ContentBlock::text(data.to_string())]);
     }
-    let Some(post) = post else {
-        return CallToolResult::success(vec![ContentBlock::text(data.to_string())]);
-    };
-    let snap = post.snapshot;
-    data["observation_required"] = json!(false);
-    data["has_post_image"] = json!(true);
-    data["post_observation"] = json!({
-        "snapshot_id":snap.snapshot_id, "window_id":snap.window_id,
-        "has_image":true, "sent_image_size_px":post.size, "coordinate_space":"normalized_1000",
-        "canvas_rect_px":snap.canvas_rect.to_xywh()
-    });
-    ring.insert_snapshot(snap);
-    CallToolResult::success(vec![ContentBlock::text(data.to_string()), post.image])
+    let mut image = None;
+    let mut crop_snap_id: Option<String> = None;
+    if let Some(post) = post {
+        let snap = post.snapshot;
+        crop_snap_id = Some(snap.snapshot_id.clone());
+        let has_post_image = post.image.is_some();
+        data["observation_required"] = json!(false);
+        data["has_post_image"] = json!(has_post_image);
+        let mut post_obs = json!({
+            "snapshot_id":snap.snapshot_id, "window_id":snap.window_id,
+            "has_image":has_post_image,
+            "coordinate_space":"normalized_1000",
+            "canvas_rect_px":snap.canvas_rect.to_xywh()
+        });
+        if has_post_image {
+            post_obs["sent_image_size_px"] = json!(post.size);
+        }
+        data["post_observation"] = post_obs;
+        ring.insert_snapshot(snap);
+        image = post.image;
+    } else if !resp.observation_required {
+        crop_snap_id = resp
+            .post_observation
+            .as_ref()
+            .map(|obs| obs.snapshot_id.clone());
+    }
+    if let Some(ref snap_id) = crop_snap_id {
+        if let Some((crop_header, crop_image)) = crop_post_visual(snap_id, ring) {
+            data["post_visual"] = json!(crop_header);
+            image = Some(crop_image);
+        }
+    }
+    data["_timings"] = crate::timing::snapshot();
+    if let Some(img) = image {
+        CallToolResult::success(vec![ContentBlock::text(data.to_string()), img])
+    } else {
+        CallToolResult::success(vec![ContentBlock::text(data.to_string())])
+    }
 }
 
 #[test]
@@ -321,6 +567,7 @@ fn monitor_and_blackbox_return_one_sized_frame_and_a_fresh_anchor() {
             &req,
             ring.allocate_snapshot_id(),
             root,
+            PerceptionTier::EmptyBlackbox,
             bounds,
             Default::default(),
             frame,
@@ -342,7 +589,7 @@ fn monitor_and_blackbox_return_one_sized_frame_and_a_fresh_anchor() {
             feedback: None,
             post_observation: None,
         };
-        let out = result(response, Some(post), &mut ring);
+        let out = result(response, Some(post), &mut ring, |_, _| None);
         assert!(eligible(&req, &ring));
         assert_eq!(out.content.len(), 2);
         let ContentBlock::Text(header) = &out.content[0] else {

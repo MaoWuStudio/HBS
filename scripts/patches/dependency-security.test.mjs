@@ -109,6 +109,16 @@ function writeFixture(root, relative, content) {
 }
 
 describe('security dependency compatibility', () => {
+  it('round-trips update metadata with the patched YAML parsers resolved by builder and updater', () => {
+    const builder = createRequire(require.resolve('app-builder-lib'))
+    const updater = createRequire(require.resolve('electron-updater'))
+    for (const consumer of [builder, updater]) {
+      expect(consumer('semver').satisfies(consumer('js-yaml/package.json').version, '^4.3.3')).toBe(true)
+    }
+    const metadata = { version: '1.2.3', files: [{ url: 'app-x64.exe', size: 4096, sha512: 'fixture' }] }
+    expect(updater('js-yaml').load(builder('js-yaml').dump(metadata))).toEqual(metadata)
+  })
+
   it('uses patched range parsers for update channels and packaging', () => {
     const builder = createRequire(require.resolve('app-builder-lib'))
     const updater = createRequire(require.resolve('electron-updater'))
@@ -540,6 +550,21 @@ describe('installed ASAR packaging consumers', () => {
     const listed = asar.listPackage(archive).map((file) => file.replaceAll('\\', '/'))
     expect(listed.indexOf('/z.txt')).toBeLessThan(listed.indexOf('/package.json'))
     expect(listed).toContain('/.hidden.json')
+  })
+
+  it('honors absolute glob exclusions in ASAR while retaining public siblings and dotfiles', async () => {
+    const source = path.join(directory, 'source')
+    const archive = path.join(directory, 'filtered.archive')
+    writeFixture(source, 'public/.metadata.json', '{}')
+    writeFixture(source, 'private/hidden.json', '{}')
+    writeFixture(source, 'private/.local', 'private')
+    writeFixture(source, 'private-copy/visible.json', '{}')
+    const ignore = path.join(source, 'private').replaceAll('\\', '/') + '/**'
+    await asar.createPackageWithOptions(source, archive, { globOptions: { ignore: [ignore] } })
+    const files = asar.listPackage(archive).map(file => file.replaceAll('\\', '/'))
+    expect(files).toContain('/public/.metadata.json')
+    expect(files).toContain('/private-copy/visible.json')
+    expect(files.some(file => file.startsWith('/private/'))).toBe(false)
   })
 
   it('packs real builder streams, transformed bytes and native resources with valid integrity', async () => {

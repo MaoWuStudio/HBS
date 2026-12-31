@@ -13,7 +13,8 @@ fn error(code: SidecarErrorCode) -> ActResponse {
         true,
     )
 }
-pub(super) fn success(count: usize, physical: bool) -> ActResponse {
+fn success_with_channel(count: usize, channel: Option<DeliveryChannel>) -> ActResponse {
+    let physical = channel.is_some();
     ActResponse {
         status: "ok",
         error_code: None,
@@ -28,7 +29,7 @@ pub(super) fn success(count: usize, physical: bool) -> ActResponse {
         } else {
             RetrySafety::Safe
         },
-        channel_used: physical.then_some(DeliveryChannel::SendInput),
+        channel_used: channel,
         completed_steps: count,
         total_steps: count,
         observation_required: physical,
@@ -36,6 +37,10 @@ pub(super) fn success(count: usize, physical: bool) -> ActResponse {
         feedback: None,
         post_observation: None,
     }
+}
+
+pub(super) fn success(count: usize, physical: bool) -> ActResponse {
+    success_with_channel(count, physical.then_some(DeliveryChannel::SendInput))
 }
 
 fn point(
@@ -413,23 +418,17 @@ fn guard(
     Ok(root)
 }
 
-#[derive(Default)]
-struct ButtonGuard(Option<(i32, i32)>);
-impl Drop for ButtonGuard {
-    fn drop(&mut self) {
-        if let Some((x, y)) = self.0.take() {
-            send_mouse_virtualdesk(x, y, MOUSEEVENTF_LEFTUP, 0);
-        }
-    }
-}
-
+#[allow(clippy::too_many_arguments)]
 fn perform(
     req: &ActRequest,
     step: &ActStep,
     ring: &SnapshotRingBuffer,
+    clipboard: &ClipboardHelper,
     overlay: &mut OverlayBorder,
     state: &mut ActiveTurnState,
-    button: &mut ButtonGuard,
+    button: &mut LeftButtonGuard,
+    post_input_qpc: &mut Option<i64>,
+    channel: &mut DeliveryChannel,
     ct: &CancellationToken,
 ) -> Result<(), SidecarErrorCode> {
     use SidecarErrorCode::*;
@@ -443,41 +442,52 @@ fn perform(
     if step.action == ActKind::MoveRelative {
         let root = guard(req, ct, None)?;
         let mods = parse_modifier_list(step.modifiers.as_deref()).map_err(|e| e.0)?;
-        let _held = PressedModifiersGuard::press(state, &mods);
-        if guard(req, ct, None)? != root {
-            return Err(ErrStaleRef);
-        }
-        raw_input::inject(relative_input(step.relative_delta.unwrap()), None);
-        return Ok(());
+        return deliver_l3_move_relative(
+            step.relative_delta.unwrap(),
+            &mods,
+            state,
+            post_input_qpc,
+            || {
+                if guard(req, ct, None)? != root {
+                    return Err(ErrStaleRef);
+                }
+                Ok(())
+            },
+        );
     }
     if step.action == ActKind::Hotkey {
-        let keys = step
-            .keys
-            .as_ref()
-            .filter(|k| !k.is_empty())
-            .ok_or(ErrInvalidArgs)?;
-        let keys = keys
-            .iter()
-            .map(|s| parse_key_token(s).map(|v| v.0).ok_or(ErrInvalidArgs))
-            .collect::<Result<Vec<_>, _>>()?;
+        let extra_mods = parse_modifier_list(step.modifiers.as_deref()).map_err(|e| e.0)?;
+        let (mods, primary_vks) =
+            parse_hotkey_vks(step.keys.as_deref(), &extra_mods).map_err(|_| ErrInvalidArgs)?;
         let root = guard(req, ct, None)?;
-        let _ime = ImeGuard::suspend(root, ring);
-        let _mods = PressedModifiersGuard::press(state, &keys[..keys.len() - 1]);
-        if guard(req, ct, None)? != root {
-            return Err(ErrStaleRef);
-        }
-        let key = keys[keys.len() - 1];
-        return press_key(key, step.hold_ms, ct);
+        return deliver_l3_hotkey(
+            root,
+            &mods,
+            &primary_vks,
+            step.hold_ms,
+            ring,
+            state,
+            post_input_qpc,
+            ct,
+            || {
+                if guard(req, ct, None)? != root {
+                    return Err(ErrStaleRef);
+                }
+                Ok(())
+            },
+        );
     }
     if step.action == ActKind::TypeText {
+        let text = step.text.as_deref().ok_or(ErrInvalidArgs)?;
         let root = guard(req, ct, None)?;
-        for ch in step.text.as_ref().ok_or(ErrInvalidArgs)?.encode_utf16() {
+        *post_input_qpc = crate::observer::post_frame::capture_clock();
+        *channel = deliver_l3_text(text, clipboard, state, ct, || {
             if guard(req, ct, None)? != root {
                 return Err(ErrStaleRef);
             }
-            send_unicode_unit(ch, false);
-            send_unicode_unit(ch, true);
-        }
+            Ok(())
+        })
+        .map_err(|e| e.0)?;
         return Ok(());
     }
     let resolve = |p| point(req, ring, 0, display.rect, step.crop_id.as_deref(), p);
@@ -523,13 +533,13 @@ fn perform(
     let mods = parse_modifier_list(step.modifiers.as_deref()).map_err(|e| e.0)?;
     let _mods = PressedModifiersGuard::press(state, &mods);
     move_cursor_verified_or_occluded(x, y).map_err(|e| e.0)?;
+    if step.action == ActKind::Hover {
+        *post_input_qpc = crate::observer::post_frame::capture_clock();
+    }
     wait_with_human_guard(CLICK_SETTLE_MS, ct)?;
     let check = || {
         if guard(req, ct, Some(start))? != root
-            || read_cursor_pos().is_none_or(|(cx, cy)| {
-                ((i64::from(cx) - i64::from(x)).pow(2) + (i64::from(cy) - i64::from(y)).pow(2))
-                    >= 36 * 36
-            })
+            || cursor_drifted_beyond(x, y, CURSOR_SETTLE_DRIFT_RADIUS_PX)
         {
             return Err(ErrStaleRef);
         }
@@ -538,59 +548,29 @@ fn perform(
     match step.action {
         ActKind::MouseDown => {
             check()?;
-            send_mouse_virtualdesk(x, y, MOUSEEVENTF_LEFTDOWN, 0);
-            button.0 = Some(start);
+            *post_input_qpc = crate::observer::post_frame::capture_clock();
+            button.press(start);
         }
         ActKind::MouseUp => {
             check()?;
-            send_mouse_virtualdesk(x, y, MOUSEEVENTF_LEFTUP, 0);
-            button.0 = None;
+            *post_input_qpc = crate::observer::post_frame::capture_clock();
+            button.release(start);
         }
         ActKind::Hover => check()?,
         ActKind::Scroll => {
-            let [dx, dy] = step.scroll_delta.ok_or(ErrInvalidArgs)?;
-            for (n, flag) in [(dx, MOUSEEVENTF_HWHEEL), (dy, MOUSEEVENTF_WHEEL)] {
-                if n != 0 {
-                    check()?;
-                    send_mouse_virtualdesk(x, y, flag, n.saturating_mul(120));
-                }
-            }
+            let delta = step.scroll_delta.ok_or(ErrInvalidArgs)?;
+            deliver_l3_scroll(x, y, delta, post_input_qpc, check)?;
         }
         ActKind::Click | ActKind::DoubleClick | ActKind::RightClick => {
-            for i in 0..if step.action == ActKind::DoubleClick {
-                2
-            } else {
-                1
-            } {
-                if i == 1 {
-                    wait_with_human_guard(35, ct)?;
-                }
-                check()?;
-                press_button(x, y, step.action, step.hold_ms, ct)?;
-            }
+            deliver_l3_button_clicks(x, y, step.action, step.hold_ms, post_input_qpc, ct, check)?;
         }
         ActKind::Drag => {
             let end = resolve(step.to_point)?;
             guard(req, ct, Some(end))?;
             check()?;
-            send_mouse_virtualdesk(x, y, MOUSEEVENTF_LEFTDOWN, 0);
-            button.0 = Some(start);
-            let mut last = start;
-            let drag = (|| {
-                for i in 1..=24 {
-                    let next = (x + (end.0 - x) * i / 24, y + (end.1 - y) * i / 24);
-                    wait_with_human_guard(8, ct)?;
-                    guard(req, ct, Some(next))?;
-                    send_mouse_virtualdesk(next.0, next.1, MOUSE_EVENT_FLAGS(0), 0);
-                    last = next;
-                    button.0 = Some(last);
-                }
-                guard(req, ct, Some(last))?;
-                Ok(())
-            })();
-            drag?;
-            send_mouse_virtualdesk(last.0, last.1, MOUSEEVENTF_LEFTUP, 0);
-            button.0 = None;
+            deliver_l3_drag(start, end, post_input_qpc, ct, |pt| {
+                guard(req, ct, Some(pt)).map(|_| ())
+            })?;
         }
         _ => return Err(ErrInvalidArgs),
     }
@@ -631,6 +611,7 @@ pub(super) fn execute(
     req: &ActRequest,
     steps: &[ActStep],
     ring: &SnapshotRingBuffer,
+    clipboard: &ClipboardHelper,
     overlay: &mut OverlayBorder,
     state: &mut ActiveTurnState,
     ct: &CancellationToken,
@@ -665,9 +646,27 @@ pub(super) fn execute(
     {
         return error(code);
     }
-    let mut button = ButtonGuard::default();
+    let mut button = LeftButtonGuard::default();
+    let mut last_channel = DeliveryChannel::SendInput;
     for (i, step) in steps.iter().enumerate() {
-        if let Err(code) = perform(req, step, ring, overlay, state, &mut button, ct) {
+        let mut step_qpc = None;
+        let mut step_channel = DeliveryChannel::SendInput;
+        let res = perform(
+            req,
+            step,
+            ring,
+            clipboard,
+            overlay,
+            state,
+            &mut button,
+            &mut step_qpc,
+            &mut step_channel,
+            ct,
+        );
+        if let Some(qpc) = step_qpc {
+            state.last_post_input_qpc = Some(qpc);
+        }
+        if let Err(code) = res {
             overlay.hide();
             return ActResponse {
                 completed_steps: i,
@@ -690,9 +689,10 @@ pub(super) fn execute(
                 ..error(code)
             };
         }
+        last_channel = step_channel;
     }
     overlay.hide();
-    success(steps.len(), true)
+    success_with_channel(steps.len(), Some(last_channel))
 }
 
 #[test]

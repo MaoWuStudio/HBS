@@ -182,9 +182,13 @@ describe('application settings through the Host service', () => {
   it('uses registered close preferences on dock edits and keeps model tool bindings in sync', () => {
     const defaults = { activeMode: 'cli', providers: {} } as const
     expect(prepareConfigSettingsPatch(defaults, { 'windowBehavior.floatingDockEnabled': false }).windowBehavior)
-      .toMatchObject({ closeAction: 'hide', minimizeToTray: true, reopenEntryPoint: 'system_tray', floatingDockEnabled: false, hardwareAccelerationEnabled: true })
+      .toMatchObject({ closeAction: 'hide', minimizeToTray: true, reopenEntryPoint: 'system_tray', floatingDockEnabled: false, hardwareAccelerationEnabled: true, startupSessionBehavior: 'new_session' })
     expect(prepareConfigSettingsPatch(defaults, { 'windowBehavior.hardwareAccelerationEnabled': false }).windowBehavior)
       .toMatchObject({ hardwareAccelerationEnabled: false, floatingDockEnabled: true })
+    expect(prepareConfigSettingsPatch(defaults, { 'windowBehavior.startupSessionBehavior': 'restore_last' }).windowBehavior)
+      .toMatchObject({ startupSessionBehavior: 'restore_last', floatingDockEnabled: true })
+    expect(() => prepareConfigSettingsPatch(defaults, { 'windowBehavior.startupSessionBehavior': 'invalid' }))
+      .toThrow('settings_window_startup_session_invalid')
 
     const list = (enabled: boolean, selected = true) => {
       const tools = resolveManagementTools(enabled, name => selected && name === 'update_settings')

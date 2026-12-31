@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isSpeechChannel, MINIMAX_TURBO, MIMO_ASR, MIMO_TTS, speechServices } from './capabilities/speech'
-import { GROK_VOICE, isRealtimeChannel, QWEN_OMNI_PUBLIC, realtimeModels, SEEDUPLEX } from './capabilities/realtimeVoice'
+import { isRealtimeChannel, realtimeModels, realtimePreset } from './capabilities/realtimeVoice'
 import {
   DEFAULT_DEEPSEEK_STT_MODEL, DEFAULT_DEEPSEEK_TTS_MODEL,
   DEFAULT_GOOGLE_IMAGE_MODEL, DEFAULT_GOOGLE_LIVE_MODEL, DEFAULT_GOOGLE_STT_MODEL, DEFAULT_GOOGLE_TTS_MODEL,
   DEFAULT_OPENAI_IMAGE_MODEL, DEFAULT_OPENAI_LIVE_MODEL, DEFAULT_OPENAI_STT_MODEL, DEFAULT_OPENAI_TTS_MODEL,
-  DEFAULT_OPENAI_VIDEO_LIVE_MODEL, classifyModalityModelCapabilities, supportsLiveVideoInput, type ModalityCapabilityKind,
+  DEFAULT_OPENAI_VIDEO_LIVE_MODEL, QWEN_IMAGE, classifyModalityModelCapabilities, supportsLiveVideoInput, type ModalityCapabilityKind,
 } from '../contracts/modalityRouting'
 import { META_MEDIA } from './capabilities/meta'
 import { DEFAULT_GEMINI_API_LIVE_MODEL, toGoogleLiveTranscribeModel } from '../contracts/voiceRouting'
@@ -27,9 +27,9 @@ const googleVoice: AutomaticModel[] = [
 export const automaticModalityModels: ReadonlyMap<string, readonly AutomaticModel[]> = new Map<string, AutomaticModel[]>([
   ['minimax', [['tts', MINIMAX_TURBO]]],
   ['xiaomi_mimo', [['stt', MIMO_ASR], ['tts', MIMO_TTS]]],
-  ['qwen', [['live', QWEN_OMNI_PUBLIC]]],
-  ['xai', [['live', GROK_VOICE]]],
-  ['doubao_voice', [['live', SEEDUPLEX]]],
+  ['qwen', [['live', realtimePreset('qwen')], ['image', QWEN_IMAGE], ['image-edit', QWEN_IMAGE]]],
+  ['xai', [['live', realtimePreset('xai')]]],
+  ['doubao_voice', [['live', realtimePreset('doubao_voice')]]],
   ['meta_muse', META_MEDIA.map(({ kind, id }) => [kind, id] as const)],
   ['google-vertex', [...googleVoice, ['live', DEFAULT_GOOGLE_LIVE_MODEL]]],
   ['google', [...googleVoice, ['live', DEFAULT_GEMINI_API_LIVE_MODEL], ['image', DEFAULT_GOOGLE_IMAGE_MODEL]]],

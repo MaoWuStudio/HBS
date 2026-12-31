@@ -169,10 +169,18 @@ describe('compatible models and endpoint capabilities', () => {
     const ark = { provider: 'volcengine' }
     const plan = { ...ark, baseUrl: 'https://ark.cn-beijing.volces.com/api/coding/v3' }
     const flash = 'kimi-k3.2-flash'
-    for (const route of [ark, plan, { provider: 'moonshotai' }]) {
+    for (const route of [ark, plan, { provider: 'moonshotai', baseUrl: 'https://relay.example/v1' }, { provider: 'qwen' }]) {
       expect(recommendedTrack(route.provider, { id: flash }, false)).toBeUndefined()
       expect(resolveCompatibleModelPolicy(route, flash)).toEqual({})
     }
+    const direct = resolveCompatibleModelPolicy({ provider: 'moonshotai' }, flash)
+    expect(direct).toMatchObject({
+      reasoning: { offMode: 'unsupported', supportedTiers: ['low', 'mid', 'high', 'xhigh', 'max'] },
+      kimiImplicitCache: true, vision: true,
+    })
+    expect(direct.responsesReasoning).toEqual(direct.reasoning)
+    expect(resolveCompatibleModelPolicy({ provider: 'moonshotai', protocolAdapterId: 'custom' }, flash)).toEqual({})
+    expect(resolveCompatibleModelPolicy({ provider: 'moonshotai' }, 'relay/' + flash)).toEqual({})
     const model = 'kimi-k3-1-pro-261024'
     const policy = resolveCompatibleModelPolicy(ark, model)
     expect(policy.reasoning).toMatchObject({ offMode: 'unsupported', supportedTiers: ['low', 'high', 'max'] })

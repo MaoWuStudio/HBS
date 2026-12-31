@@ -5,7 +5,7 @@ import type { HbsAssistantConversationModels, HbsAssistantHubSnapshot, HbsAssist
 import { resolveAuxiliaryPlan, resolveConversationChoice, setConversationChoice,
   type AuxiliaryChoice, type AuxiliaryTarget, type ConversationTask } from '@shared/providers/auxiliaryRouting'
 import { secretaryVoiceChoice } from '@shared/secretary/secretaryVoice'
-import { DEEPSEEK_TTS_VOICES, GOOGLE_TTS_VOICES, OPENAI_TTS_VOICES } from '@shared/contracts/voiceRouting'
+import { isLocalLiveChannelId, DEEPSEEK_TTS_VOICES, GOOGLE_TTS_VOICES, OPENAI_TTS_VOICES } from '@shared/contracts/voiceRouting'
 import { originalPluginTarget } from '../providers/auxiliary-models'
 import { readModelDirectory } from '../providers/catalog/model-directory'
 import { createSessionExecutionRoute } from '@shared/runtime/sessionExecutionRoute'
@@ -99,7 +99,7 @@ export function secretaryVoices() {
   if (!voice) return []
   const options = new Map<string, string>()
   for (const channel of Object.values(voice.channels)) {
-    if (channel.channelId === 'meta_muse' || isRealtimeChannel(channel.channelId)) continue
+    if (!channel || isLocalLiveChannelId(channel.channelId) || channel.channelId === 'meta_muse' || isRealtimeChannel(channel.channelId)) continue
     if (!channel.configured || (!channel.supportsLiveVoice && !channel.supportsTextToSpeech)) continue
     const family = channel.channelId === 'google-vertex' ? 'google' : channel.channelId
     if (isSpeechChannel(family)) {

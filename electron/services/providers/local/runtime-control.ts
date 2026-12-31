@@ -114,13 +114,18 @@ export async function controlLocalRuntime(raw: unknown, changed: () => void): Pr
     return { status: 'disabled', owned: false, models: [] }
   }
   const settings = channel.localRuntime ?? { engine: 'compatible', startup: 'connect' }
+  if (request.action === 'probeLive') {
+    const { probeLocalLive } = await import('../../voice/local-live-probe')
+    const liveCapabilities = await probeLocalLive(provider, request.model, loadConfig)
+    return { status: 'unknown', owned: false, models: [], liveCapabilities }
+  }
   if (settings.engine === 'generation') {
     if (isEnginePackage(settings.managedPackage) && !packageById(settings.managedPackage)) {
       return { status: 'disabled', models: [], owned: false, error: 'model_engine_unavailable' }
     }
     if (request.action === 'saveGenerationModel' && settings.generationProtocol) {
-      const update = readLocalGenerationModels({ [request.model]: request.options }, settings.generationProtocol)
-      if (settings.managedPackage && (!Object.hasOwn(settings.generationModels ?? {}, request.model) || request.options.audioKinds)) {
+      const update = readLocalGenerationModels({ [request.model]: request.options }, settings.generationProtocol, !!settings.managedPackage)
+      if (settings.managedPackage && (!Object.hasOwn(settings.generationModels ?? {}, request.model) || request.options.audioKinds || request.options.media)) {
         throw new Error('local_model_options_invalid')
       }
       const generationModels = { ...settings.generationModels, ...update }

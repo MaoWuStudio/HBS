@@ -167,7 +167,7 @@ export function metadataForTurn(
     provider,
     protocol: 'openai-responses',
     providerWebCitations: projectResponsesWebCitations(turn.outputItems, turn.content,
-      provider === 'xai' || provider === 'deepseek' ? 'unicode_code_points' : 'utf16') as unknown as JsonObject,
+      ['openai', 'openai-codex', 'xai', 'deepseek'].includes(provider) ? 'unicode_code_points' : 'utf16') as unknown as JsonObject,
     ...(turn.visitedSources.length > 0 ? { providerVisitedSources: turn.visitedSources as unknown as JsonObject[] } : {}),
     ...(turn.hostedActivities.length > 0 ? {
       providerHostedActivityCounts: summarizeProviderHostedActivityCounts(turn.hostedActivities),

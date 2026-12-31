@@ -63,6 +63,12 @@ use crate::protocol::{
     WindowManageResponse, WindowSummary, wrap_untrusted_ui_content,
 };
 
+const UWP_CLOAKED_FOCUS_WAKE_SETTLE_MS: u64 = 80;
+const WINDOW_RESTORE_SETTLE_MS: u64 = 60;
+const FOREGROUND_RETRY_SETTLE_MS: u64 = 25;
+pub const UWP_WAKEUP_SETTLE_MS: u64 = 120;
+const UWP_LAUNCH_SETTLE_MS: u64 = 180;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RectPx {
     pub left: i32,
@@ -1153,14 +1159,16 @@ pub fn focus_and_restore_window(
     if is_window_cloaked(hwnd) {
         if let Some(ref aumid) = identity.aumid {
             let _ = wake_uwp_by_aumid(aumid);
-            std::thread::sleep(std::time::Duration::from_millis(80));
+            std::thread::sleep(std::time::Duration::from_millis(
+                UWP_CLOAKED_FOCUS_WAKE_SETTLE_MS,
+            ));
         }
     }
     unsafe {
         let h = hwnd_from_isize(hwnd);
         if IsIconic(h).as_bool() {
             let _ = ShowWindow(h, SW_RESTORE);
-            std::thread::sleep(std::time::Duration::from_millis(60));
+            std::thread::sleep(std::time::Duration::from_millis(WINDOW_RESTORE_SETTLE_MS));
         } else if restore_only {
             let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
         }
@@ -1174,7 +1182,9 @@ pub fn focus_and_restore_window(
                         acquired = true;
                         break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(25));
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        FOREGROUND_RETRY_SETTLE_MS,
+                    ));
                     let cur_fg = hwnd_to_isize(GetForegroundWindow());
                     if cur_fg == hwnd || window_belongs_to_target(cur_fg, hwnd) {
                         acquired = true;
@@ -1213,7 +1223,9 @@ pub fn focus_and_restore_window(
                             );
                         }
                         if !confirm_foreground(hwnd, accepted) {
-                            std::thread::sleep(std::time::Duration::from_millis(25));
+                            std::thread::sleep(std::time::Duration::from_millis(
+                                FOREGROUND_RETRY_SETTLE_MS,
+                            ));
                         }
                         let cur_fg = hwnd_to_isize(GetForegroundWindow());
                         if cur_fg == hwnd || window_belongs_to_target(cur_fg, hwnd) {
@@ -1681,7 +1693,7 @@ pub fn handle_window_manage(req: WindowManageRequest) -> WindowManageResponse {
             };
             match wake_uwp_by_aumid(&aumid_str) {
                 Ok(_pid) => {
-                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    std::thread::sleep(std::time::Duration::from_millis(UWP_WAKEUP_SETTLE_MS));
                     let target_window =
                         req.window_id
                             .as_deref()
@@ -1732,7 +1744,7 @@ pub fn handle_window_manage(req: WindowManageRequest) -> WindowManageResponse {
             if app.contains('!') && !app.contains('\\') && !app.contains('/') {
                 return match wake_uwp_by_aumid(app) {
                     Ok(pid) => {
-                        std::thread::sleep(std::time::Duration::from_millis(180));
+                        std::thread::sleep(std::time::Duration::from_millis(UWP_LAUNCH_SETTLE_MS));
                         let found = enumerate_top_level_windows()
                             .into_iter()
                             .find(|w| w.pid == pid || w.aumid.as_deref() == Some(app));

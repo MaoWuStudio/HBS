@@ -88,6 +88,7 @@ import { createXaiOAuthFetch } from '../providers/auth/xai-oauth-fetch'
 import { listenOnFetchLoopback } from '../providers/testing/fetch-loopback-server'
 import { createTestHarnessModelRequest, createTestProviderConfig, textPart, userTextMessage } from '../providers/test-support'
 import { ProviderManager } from './provider-manager'
+import { OpenAIResponsesProvider } from '../providers/openai-responses/provider'
 import { resolveProviderRuntimeConfigIdentity } from '../providers/auth/provider-config-identity'
 
 async function collect<T>(source: AsyncIterable<T>) {
@@ -642,6 +643,59 @@ describe('ProviderManager configuration identity and Core session lease reuse', 
   afterEach(() => {
     harness.useMockFetch = false
     manager.destroyAll()
+  })
+
+  it('warms only the already bound voice model and does not retain a cleared route', () => {
+    const modelId = 'gpt-6.1-sol'
+    const prepare = vi.spyOn(OpenAIResponsesProvider.prototype, 'prepareSessionTransport').mockImplementation(() => {})
+    try {
+      manager.warmVoiceSessionTransport('session-a', modelId)
+      manager.configureForExecutionRoute({ ...route, providerId: 'openai', modelId }, {
+        sessionId: 'session-a', providerConfig: createTestProviderConfig({ provider: 'openai', apiKey: 'fixture', model: modelId }),
+      })
+      const identity = manager.getSessionHarnessCoreModelOwnerIdentity('session-a')
+      const controller = new AbortController()
+      manager.warmVoiceSessionTransport('session-b', modelId)
+      manager.warmVoiceSessionTransport('session-a', modelId, AbortSignal.abort())
+      manager.warmVoiceSessionTransport('session-a', 'different')
+      expect(prepare).not.toHaveBeenCalled()
+      manager.warmVoiceSessionTransport('session-a', modelId, controller.signal)
+      expect(prepare).toHaveBeenCalledWith('session-a', modelId, controller.signal)
+      expect(manager.getSessionHarnessCoreModelOwnerIdentity('session-a')).toBe(identity)
+      manager.clearSession('session-a')
+      manager.warmVoiceSessionTransport('session-a', modelId)
+      expect(prepare).toHaveBeenCalledOnce()
+    } finally { prepare.mockRestore() }
+  })
+
+  it('warms static single-key credentialRouting routes while keeping failover pools un-warmed', () => {
+    const modelId = 'gpt-6.1-terra'
+    const prepare = vi.spyOn(OpenAIResponsesProvider.prototype, 'prepareSessionTransport').mockImplementation(() => {})
+    const dummyRouting = (staticSingleCredential?: boolean) => ({
+      staticSingleCredential,
+      select: () => null,
+    })
+    try {
+      manager.configureForExecutionRoute({ ...route, providerId: 'openai', modelId }, {
+        sessionId: 'session-single',
+        providerConfig: createTestProviderConfig({
+          provider: 'openai', apiKey: 'fixture', model: modelId,
+          credentialRouting: dummyRouting(true),
+        }),
+      })
+      manager.configureForExecutionRoute({ ...route, providerId: 'openai', modelId }, {
+        sessionId: 'session-pool',
+        providerConfig: createTestProviderConfig({
+          provider: 'openai', apiKey: 'fixture', model: modelId,
+          credentialRouting: dummyRouting(false),
+        }),
+      })
+      manager.warmVoiceSessionTransport('session-pool', modelId)
+      expect(prepare).not.toHaveBeenCalled()
+      manager.warmVoiceSessionTransport('session-single', modelId)
+      expect(prepare).toHaveBeenCalledOnce()
+      expect(prepare).toHaveBeenCalledWith('session-single', modelId, undefined)
+    } finally { prepare.mockRestore() }
   })
 
   it('separates extended Kimi cache lifetimes from default without changing principals', () => {

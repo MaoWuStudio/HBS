@@ -58,6 +58,7 @@ import {
   resolveGoogleGenerateContentEndpoint,
 } from '../providers/google-generate-content/endpoint'
 import { XaiResponsesProvider } from '../providers/xai/xai-responses-provider'
+import { isXaiChannel } from '@shared/providers/providerOAuth'
 import { OpenAICodexOAuthProvider } from '../providers/openai-codex/openai-codex-oauth-provider'
 import { ClaudeCodeCliProvider } from '../providers/cli/claude-code'
 import { ClaudeCodePersistentCliProvider } from '../providers/cli/claude-code-persistent'
@@ -455,7 +456,7 @@ export class ProviderManager {
       return true
     }
 
-    if (providerName === 'xai') {
+    if (isXaiChannel(providerName)) {
       const credential = config.apiKey || config.authToken
       if (!credential) {
         this.deconfigureDirectApiProvider(providerName, sessionId)
@@ -480,7 +481,7 @@ export class ProviderManager {
           console.warn('[ProviderManager] xAI provider config changed while its session owner is active.')
           return false
         }
-        provider = new XaiResponsesProvider(config)
+        provider = new XaiResponsesProvider(providerName === 'xai' ? config : { ...config, provider: 'xai' })
         this.providers.set(providerKey, provider)
         this.nativeExecutionProviders.add(provider)
       }
@@ -701,7 +702,11 @@ export class ProviderManager {
     })
     if (!admission.ok || !imagePreparation) return lease
     const config = this.directApiProviderConfigs.get(admission.owner.provider)?.policyConfig
-    return config ? governModelExecution(imagePreparation.wrap(lease, config, admission.boundary, admission.owner.harnessModel), config) : lease
+    if (!config) return lease
+    const provider = admission.owner.provider
+    return governModelExecution(imagePreparation.wrap(lease, config, admission.boundary, admission.owner.harnessModel,
+      provider instanceof OpenAIResponsesProvider || provider instanceof OpenAICodexOAuthProvider
+        ? provider.prepareSessionTransport.bind(provider) : undefined), config)
   }
 
   acquireHarnessCoreModelDispatchLease(
@@ -848,6 +853,45 @@ export class ProviderManager {
 
   getSessionProviderName(sessionId: string): string | undefined {
     return (this.sessionProviders.get(sessionId) ?? this.inFlightProviders.get(sessionId))?.name
+  }
+
+  /** Speculation must never select a provider, rotate credentials, or reserve a model lease. */
+  warmVoiceSessionTransport(sessionId: string, modelId: string, signal?: AbortSignal): void {
+    const route = this.sessionExecutionRoutes.get(sessionId)
+    const provider = this.sessionProviders.get(sessionId)
+    const routing = provider ? this.directApiProviderCredentialRouting.get(provider) : undefined
+    if (signal?.aborted || route?.kind !== 'direct_model' || route.modelId !== modelId) return
+    const isOpenAI = route.providerId === 'openai' && provider instanceof OpenAIResponsesProvider
+      && (!routing || routing.staticSingleCredential === true)
+    const isCodex = route.providerId === 'openai-codex' && provider instanceof OpenAICodexOAuthProvider
+    if (!isOpenAI && !isCodex) return
+    const config = this.directApiProviderConfigs.get(provider)?.policyConfig
+    if (config?.provider !== route.providerId || config.model !== modelId || config.verificationProbe || config.modelPolicyIssue?.()) return
+    provider.prepareSessionTransport(sessionId, modelId, signal)
+  }
+
+  /** Run a Codex-style generate:false prewarm on an already admitted OpenAI or ChatGPT subscription session socket. */
+  prewarmOpenAIVoiceSession(
+    sessionId: string,
+    modelId: string,
+    buildRequest: (config: Readonly<ProviderConfig>) => import('../providers/openai-responses/responses-websocket').OpenAIResponsesPrewarmRequest | undefined,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const route = this.sessionExecutionRoutes.get(sessionId)
+    const provider = this.sessionProviders.get(sessionId)
+    const routing = provider ? this.directApiProviderCredentialRouting.get(provider) : undefined
+    if (signal?.aborted || route?.kind !== 'direct_model' || route.modelId !== modelId) return Promise.resolve()
+    const isOpenAI = route.providerId === 'openai' && provider instanceof OpenAIResponsesProvider
+      && (!routing || routing.staticSingleCredential === true)
+    const isCodex = route.providerId === 'openai-codex' && provider instanceof OpenAICodexOAuthProvider
+    if (!isOpenAI && !isCodex) return Promise.resolve()
+    const config = this.directApiProviderConfigs.get(provider)?.policyConfig
+    if (config?.provider !== route.providerId || config.model !== modelId || config.verificationProbe || config.modelPolicyIssue?.()) {
+      return Promise.resolve()
+    }
+    const request = buildRequest(config)
+    if (!request) return Promise.resolve()
+    return provider.prewarmSessionTransport(sessionId, request, signal)
   }
 
   hasSessionHarnessCoreModel(sessionId: string): boolean {

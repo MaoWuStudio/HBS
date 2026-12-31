@@ -119,6 +119,8 @@ Complete any required sign-in and mount the intended connection (`mount` overrid
 
 Remote MCP connections use Streamable HTTP and the application proxy. HBS negotiates `2026-07-28` first and supports earlier 2025 and 2024 revisions. Unauthenticated remote MCP servers automatically enter sign-in state on `401` challenges; OAuth supports RFC 7591 dynamic client registration, client metadata URLs (CIMD), and pre-registered clients. Built-in search providers include Brave, Exa (API key separate from Exa MCP), Serper, and Tavily with read-only fixed endpoints (Bing and Mock are retired from the normal list while retaining existing config/keys). See [Models and channels](models-and-channels.md) for search routing.
 
+If a remote MCP tool disconnects and reports an unknown outcome, the action may already have taken effect. Check the destination file, submission history or service state before retrying. HBS only resends a tool call after reconnecting when it has reliable evidence that a retry is safe.
+
 | Configuration task | Tool |
 | --- | --- |
 | Personas, prompts, hooks, regex rules, prediction policy, personal command declarations, and search/image/video/3D/voice/interactive-view/decision capability routing | `configure_agent` |

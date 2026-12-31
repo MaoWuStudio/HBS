@@ -57,13 +57,14 @@ HBS 固定使用 `@modelcontextprotocol/client` `2.6.0`，默认采用 **AUTO �
 ## 6. 恢复重发与取消
 
 - **无通用瞬态循环**：连接建立、`discovery`、`tools/list` 及普通 HTTP `503`/`404`/`401`/`403` 直接返回真实诊断（不含 2025 过期会话 `404` 单次重建与 OAuth 单次 `401` 刷新重发），不自动循环重试，也不在已建连后切换协议版本。stdio 异常退出使当前连接与未完成请求失效（报未知），下次获授权调用时按需重启。
-- **新版 HTTP 响应中断重发**：仅在已协商 `2026-07-28` 的 Streamable HTTP 上，若请求可能已送达（HTTPS `secureConnect` / HTTP `connect` / `reusedSocket` 已建立）而在收到最终 JSON-RPC 响应前发生 EOF、SSE/JSON 断流，客户端在**原请求 deadline 内按有界指数退避分配新请求 ID 重发**（每次复验取消与当前调用权，不影响同连接其他并发请求）。
+- **新版 HTTP 响应中断**。按 [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#calling-tools)，关闭响应流会取消请求，工具此前可能已经生效。`tools/call` 在收到最终 JSON-RPC 响应前断流时，默认返回完成未知并提示核对目标状态。安全重发和目录读取沿用原期限、退避和新请求 ID，每次复验取消与调用权，同连接其他请求独立运行。
+- **工具重发依据**。Host 须确认服务来自个人配置（`profile`），且为本地或官方来源的回环端点（`localhost`、`127.0.0.1`、`[::1]`），或为清单与实际地址已通过官方签名验证的 HTTPS 服务。仅手工添加外部地址、工作区清单或自报官方身份不足以信任工具注解。调用时必须有完整目录中唯一的同名声明，明确只读（`readOnlyHint` 且无冲突的破坏性标记）或幂等（`idempotentHint`）。并发刷新可以撤销重发依据，不能追溯授予。
 - **参数头纠正**：新版 HTTP `tools/call` 断流重发沿用本次调用的参数头，不受其他调用刷新目录的影响。收到 `-32020`（`HeaderMismatch`）时，在同一请求期限内按退避策略刷新 `tools/list`。只有刷新后仍能找到目标工具，且生成的参数头组合尚未被本次调用拒绝，才使用新 ID 重发。组合不变或回到已被拒绝的组合时，保留协议错误。
 - **重发副作用提示**：wire 重发不提供业务去重；重发后收到响应时附带 `reissued` 计数与 `MCP_REISSUED_CALL_MESSAGE` 警告交给模型。SDK 请求 signal 与 Host 退出/取消 signal 合并传递，取消立即关闭对应响应流；discovery 重建客户端时使用 UUID 映射 wire probe ID 避免碰撞。
 
 ## 7. 远程 OAuth、服务配置与回归入口
 
-保存配置和选择 [CIMD 客户端标识](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-03#section-3) 时检查原始 HTTPS 地址。路径必须存在且不能只有 `/`，不能包含 `.` 或 `..` 路径段（含百分号编码）、用户信息或片段。授权和换取令牌使用原始字符串，保留显式端口、大小写和查询参数。服务器未声明支持 CIMD 时，仍可使用预注册客户端或动态注册。
+保存配置和选择 [CIMD 客户端标识](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-03#section-3) 时检查原始 HTTPS 地址。路径必须存在且不能只有 `/`，不能包含 `.` 或 `..` 路径段（含百分号编码）、用户信息或片段。授权和换取令牌使用原始字符串，保留显式端口、大小写和查询参数。服务器未声明支持 CIMD 时，仍可使用预注册客户端或动态注册。桌面端动态注册时明确发送 `application_type: "native"`。
 
 市场安装独立 HTTP MCP 时，桌面端和 Host 共用[请求装配与保存结果核对](../../../../shared/extensions/pluginMcpAssembly.ts)。个人安装只匹配个人配置中的独立 HTTP 连接，重新启用时保留已有名称和原始地址。聊天安装在审批前记录主服务与伴随服务的目标，写入前复核来源、标识和配置，遇到变化时跳过该连接并提示核对。配置服务在保存回执中返回 `configuredMcpServerId`。仅当回执标识与个人连接清单中的独立 HTTP 服务一致，且符合请求指定的已有服务标识时，才继续关联角色或提示该服务登录。并发新增的连接即使地址相同也不能代替目标。配置已保存但无法核对身份时，保留配置并提示核对，跳过自动绑定。
 

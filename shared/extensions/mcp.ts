@@ -23,8 +23,12 @@ export interface McpDiagnostic {
 }
 
 export const MCP_UNKNOWN_COMPLETION_MESSAGE = 'MCP call completion is unknown; the operation may already have taken effect. Please inspect the current state before repeating an action.'
-export const MCP_REISSUED_CALL_MESSAGE = 'The MCP response stream was interrupted, so the Host re-sent this call as MCP 2026-07-28 requires; the tool may have run more than once. Check for duplicate effects before repeating an action.'
+export const MCP_REISSUED_CALL_MESSAGE = 'The Host retried this call after a response stream interruption. It may have run more than once. Check the current state before repeating an action.'
 export type McpDiagnosticState = Pick<McpDiagnostic, 'kind' | 'completion'>
+
+export function isTrustedMcpSource(asset: Readonly<Pick<McpServerAsset, 'source'>>): boolean {
+  return asset.source === 'local' || asset.source === 'official'
+}
 
 /** Safe display/model state only; server messages and metadata are not projected. */
 export function readMcpDiagnosticState(value: unknown): McpDiagnosticState | undefined {

@@ -16,6 +16,7 @@ import { generateTrackedMedia } from '../video-generation/tracked-media-generati
 import type { VideoInvocationOptions } from '../video-generation/video-execution'
 import { VideoGenerationError } from '../video-generation/video-lifecycle'
 import { bindVideoCredential, type VideoRequest } from '../video-generation/video-request'
+import { requestComfyGeneration } from '../video-generation/video-transport'
 import { receiveGeneratedFile } from '../video-generation/video-storage'
 import { resolveAudioRoute, supportsDuration } from './audio-routing'
 
@@ -130,18 +131,28 @@ export async function generateAudioArtifact(
         const profile = localAudioProfile(settings, model)
         const seconds = durationSec ?? profile.defaultSeconds
         const steps = args.steps === undefined ? profile.defaultSteps : args.steps
-        const seed = args.seed === undefined ? local?.seed ?? randomInt(0x80000000) : args.seed
+        const workflow = local?.media?.protocol === 'comfyui' ? local.media : undefined
+        const seed = args.seed === undefined ? local?.seed ?? (!workflow || Object.hasOwn(workflow.bindings, 'seed')
+          ? randomInt(0x80000000) : undefined) : args.seed
         if (seconds !== undefined && !supportsDuration(profile, seconds)) {
           return invalid('请按当前音频模型支持的时长范围和精度设置秒数。')
         }
         if (steps !== undefined && (typeof steps !== 'number' || !Number.isSafeInteger(steps) || steps < 1
           || profile.steps && !profile.steps.includes(steps))) return invalid('请按当前音频模型支持的采样步数设置，或留空。')
-        if (typeof seed !== 'number' || !Number.isInteger(seed) || seed < 0 || seed > 2147483647) {
-          return invalid('种子应为 0–2147483647 的整数。')
+        if (seed !== undefined && (typeof seed !== 'number' || !Number.isSafeInteger(seed) || seed < 0
+          || profile.maxSeed !== undefined && seed > profile.maxSeed)) {
+          return invalid('种子应为 0–' + (profile.maxSeed ?? Number.MAX_SAFE_INTEGER) + ' 的整数。')
         }
         hooks.lifecycle.prepared?.(plan.record({ kind, durationSec: seconds, steps, seed }, []))
-        result = await submit({ model, kind, prompt, seed, ...(seconds !== undefined && { seconds }),
-          ...(steps !== undefined && { steps }) })
+        const sampling = { ...(seed !== undefined && { seed }), ...(steps !== undefined && { steps }) }
+        if (workflow) {
+          // Audio kind selects the registered model. A graph can additionally expose it as a scalar.
+          const params = { model, prompt, ...sampling, ...(seconds !== undefined && { durationSec: seconds }),
+            ...(Object.hasOwn(workflow.bindings, 'kind') && { kind }) }
+          result = await requestComfyGeneration({ config, channelId, params, files, fetchImpl, signal, lifecycle: hooks.lifecycle }, 'audio')
+        } else {
+          result = await submit({ model, kind, prompt, ...sampling, ...(seconds !== undefined && { seconds }) })
+        }
       }
       return receiveGeneratedFile(result, signal, consume, 'audio', hooks.stage)
     },

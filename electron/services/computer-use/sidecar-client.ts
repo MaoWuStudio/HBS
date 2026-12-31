@@ -8,6 +8,7 @@ import {
 } from '@modelcontextprotocol/client'
 import { MCP_PROTOCOL_VERSION } from '@shared/extensions/mcp'
 import { describeMcpFailure, McpOperationError } from '../tools/mcp/mcp-diagnostics'
+import { isRecord } from './computer-use-utils'
 import { currentDesktopBackend, type ComputerUseSidecarPathOptions } from './desktop-backend'
 
 // Use the SDK stdio codec with the native worker's existing decoded line
@@ -40,10 +41,6 @@ export type SidecarContentBlock =
 export interface SidecarToolCallResult {
   readonly content: readonly SidecarContentBlock[]
   readonly isError: boolean
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
 interface PendingRpcRequest {

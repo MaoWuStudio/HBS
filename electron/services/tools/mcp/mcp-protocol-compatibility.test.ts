@@ -411,6 +411,29 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     expect(server.requests.filter(r => r.body?.method === 'tools/call')).toHaveLength(1)
   })
 
+  it.each(['wrong-id', 'unexpected-result', 'truncated', 'sse', 'sse-as-text'] as const)('does not treat a %s JSON-RPC body on HTTP 404 as a legacy session expiry', async mode => {
+    const server = httpPeer('2025-11-25', req => {
+      if (req.method === 'initialize') return Response.json({ jsonrpc: '2.0', id: req.id, result: {
+        protocolVersion: '2025-11-25', serverInfo: { name: 'stateful', version: '1' }, capabilities: { tools: {} },
+      } }, { headers: { 'Mcp-Session-Id': 'session-1' } })
+      if (req.method !== 'tools/call') return
+      if (mode === 'truncated') return new Response('{"jsonrpc":', { status: 404, headers: { 'Content-Type': 'application/json' } })
+      if (mode === 'sse' || mode === 'sse-as-text') {
+        const payload = JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { content: [] } })
+        return new Response(`event: message\ndata: ${payload}\n\n`, {
+          status: 404, headers: { 'Content-Type': mode === 'sse' ? 'Text/Event-Stream; charset=utf-8' : 'text/plain' },
+        })
+      }
+      return Response.json(mode === 'wrong-id'
+        ? { jsonrpc: '2.0', id: 'unrelated', error: { code: -32601, message: 'Rejected' } }
+        : { jsonrpc: '2.0', id: req.id, result: { content: [] } }, { status: 404 })
+    })
+    const result = await callMcpTool(baseAsset, 'write', {}, { fetchPort: server.fetchPort })
+    expect(result.diagnostic).toMatchObject({ kind: 'protocol', completion: 'unknown' })
+    expect(server.requests.filter(r => r.body?.method === 'initialize')).toHaveLength(1)
+    expect(server.requests.filter(r => r.body?.method === 'tools/call')).toHaveLength(1)
+  })
+
   it.each(['ended', 'broken', 'before-headers'] as const)('does not replay a legacy write when its response is %s', async mode => {
     const server = httpPeer('2025-11-25', req => {
       if (req.method !== 'tools/call') return

@@ -15,6 +15,19 @@ describe('ProviderChannelManager — credentials, Vertex service accounts, and O
   const h = useChannelManagerHarness()
 
   describe('API keys, rotation pool, and Vertex service accounts', () => {
+    it('never tests or saves a plan key against a metered address', async () => {
+      h.provider = 'qwen_token_plan'
+      h.config.baseUrl = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
+      await h.render()
+      await h.click('渠道信息')
+      await h.input('服务地址', 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+      await h.click('测试连接')
+      expect(h.mocks.test).not.toHaveBeenCalled()
+      await h.click('保存')
+      expect(h.mocks.save).not.toHaveBeenCalled()
+      expect(h.container.textContent).toContain('服务地址与订阅套餐不匹配')
+    })
+
     it('edits the shared quota label only on a direct Token Plan endpoint', async () => {
       h.config.baseUrl = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
       await h.render()
@@ -755,6 +768,27 @@ describe('ProviderChannelManager — credentials, Vertex service accounts, and O
       expect(h.container.textContent).not.toContain('TEST-ABCD')
       await act(async () => pending.resolve({ success: true, message: 'Late success' }))
       expect(h.container.textContent).toContain('已取消登录。')
+      expect(window.workbench.loadConfig).not.toHaveBeenCalled()
+    })
+
+    it.each(['close', 'Escape'])('lets the user dismiss a pending Grok login via %s without accepting a late result', async how => {
+      h.provider = 'xai'
+      h.config = { ...h.config, authType: 'oauth', apiKeys: [] }
+      const pending = deferred<ProviderOAuthLoginResult>()
+      const onClose = vi.fn(), onSaved = vi.fn()
+      h.mocks.login.mockReturnValue(pending.promise)
+      await h.render({ onClose, onSaved })
+      await h.click('＋ 添加账号')
+      const { operationId } = h.mocks.login.mock.calls[0][1]
+      expect(h.container.textContent).not.toContain('正在保存')
+      expect(h.button('取消登录').closest('.hbs-channel__footer')).not.toBeNull()
+      expect(document.activeElement).toBe(h.button('取消登录'))
+      if (how === 'close') await h.click('关闭')
+      else await act(async () => { document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+      expect(onClose).toHaveBeenCalledOnce()
+      expect(h.mocks.cancelLogin).toHaveBeenCalledWith('xai', operationId)
+      await act(async () => pending.resolve({ success: true, message: 'Late success' }))
+      expect(onSaved).not.toHaveBeenCalled()
       expect(window.workbench.loadConfig).not.toHaveBeenCalled()
     })
 

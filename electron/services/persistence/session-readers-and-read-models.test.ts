@@ -29,8 +29,8 @@ vi.mock('./app-storage-paths', () => ({
 
 import * as encoder from '../providers/assets/sharp-runtime'
 import { encodeFixture, fixtureMetadata } from '../providers/assets/test-support/image-fixtures.mts'
-import { closeDatabase, createSession, getDb } from './database/app-database'
-import { projectDecodedCoreTranscriptForRenderer } from './database/harness-core-message-renderer-projection'
+import { closeDatabase, createSession, getDb, getMessagePageReadFromDatabase } from './database/app-database'
+import { paginateRendererMessages, projectDecodedCoreTranscriptForRenderer } from './database/harness-core-message-renderer-projection'
 import { HARNESS_SESSION_TRANSCRIPT_OWNER_METADATA_KEY } from './database/harness-session-transcript-owner'
 import {
   createHbsHarnessCoreAssistantMetadata,
@@ -191,6 +191,131 @@ describe('renderer off-main history reader and packaged workers', () => {
     }
     for (const entry of workerEntries) await checkWorker(entry, format === 'esm' ? '.mjs' : '.js')
   })
+
+  it('keeps a multi-turn live voice call intact as one visual unit in both database and core_v1 page reads', async () => {
+    const sessionId = 'voice-call-page'
+    const normalMessages: HarnessMessage[] = Array.from({ length: 20 }, (_, i) => ({
+      id: `n-${i}`,
+      role: i % 2 === 0 ? 'user' as const : 'assistant' as const,
+      createdAt: i + 1,
+      content: [{ type: 'text' as const, text: `Normal message ${i}` }],
+    }))
+    const voiceMessages: HarnessMessage[] = Array.from({ length: 132 }, (_, i) => ({
+      id: `v-${i}`,
+      role: i % 2 === 0 ? 'user' as const : 'assistant' as const,
+      createdAt: 100 + i,
+      content: [{ type: 'text' as const, text: `Voice turn ${i}` }],
+      metadata: {
+        hbsLiveVoiceCallTurnV1: {
+          schemaVersion: 1,
+          callId: 'live-call-66-turns',
+          turnIndex: Math.floor(i / 2),
+          startedAt: 100,
+        },
+      },
+    }))
+    await seedProfiledCoreSession(sessionId, {
+      createdAt: 1,
+      updatedAt: 300,
+      messages: [...normalMessages, ...voiceMessages],
+      turns: [],
+      contextCheckpoints: [],
+    }, 'Voice Page')
+
+    const db = getDb()
+    const dbPage = getMessagePageReadFromDatabase(db, { sessionId, limit: 64 }, 'visible')
+    expect(dbPage.page.hasMore).toBe(false)
+    expect(dbPage.page.messages).toHaveLength(152)
+    expect(dbPage.page.messages[0]?.id).toBe('n-0')
+    expect(dbPage.page.messages.at(-1)?.id).toBe('v-131')
+
+    const readerPage = readRendererHistoryInDatabase(db, { page: { sessionId, limit: 64 } }) as { messages: Array<{ id: string }>; hasMore: boolean }
+    expect(readerPage.hasMore).toBe(false)
+    expect(readerPage.messages).toHaveLength(152)
+    expect(readerPage.messages[0]?.id).toBe('n-0')
+    expect(readerPage.messages.at(-1)?.id).toBe('v-131')
+
+    const corePage = paginateRendererMessages({ messages: dbPage.page.messages, limit: 64, historyRevision: 1 })
+    expect(corePage.hasMore).toBe(false)
+    expect(corePage.messages).toHaveLength(152)
+    expect(corePage.messages[0]?.id).toBe('n-0')
+    expect(corePage.messages.at(-1)?.id).toBe('v-131')
+  })
+
+  it('keeps long multi-step assistant turns intact across latest, anchored, and projected page boundaries', async () => {
+    const sessionId = 'turn-atomic-long-reply'
+    const earlyMessages: HarnessMessage[] = Array.from({ length: 10 }, (_, i) => ({
+      id: `early-${i}`,
+      role: i % 2 === 0 ? 'user' as const : 'assistant' as const,
+      createdAt: i + 1,
+      content: [{ type: 'text' as const, text: `Early ${i}` }],
+    }))
+    const longTurnUser: HarnessMessage = {
+      id: 'long-turn-user',
+      role: 'user',
+      createdAt: 100,
+      content: [{ type: 'text', text: 'Run all 90 steps' }],
+    }
+    const longTurnAssistants: HarnessMessage[] = Array.from({ length: 90 }, (_, i) => ({
+      id: `long-turn-a-${i}`,
+      role: 'assistant',
+      createdAt: 101 + i,
+      content: [{ type: 'text', text: `Step ${i}` }],
+    }))
+    const finalTurnUser: HarnessMessage = {
+      id: 'final-user',
+      role: 'user',
+      createdAt: 300,
+      content: [{ type: 'text', text: 'Follow up' }],
+    }
+    const finalTurnAssistant: HarnessMessage = {
+      id: 'final-assistant',
+      role: 'assistant',
+      createdAt: 301,
+      content: [{ type: 'text', text: 'Done' }],
+    }
+    await seedProfiledCoreSession(sessionId, {
+      createdAt: 1,
+      updatedAt: 305,
+      messages: [...earlyMessages, longTurnUser, ...longTurnAssistants, finalTurnUser, finalTurnAssistant],
+      turns: [],
+      contextCheckpoints: [],
+    }, 'Turn Atomic')
+
+    const db = getDb()
+    // Latest 64 rows start mid-way through longTurnAssistants; boundary extends back to long-turn-user
+    const latest = getMessagePageReadFromDatabase(db, { sessionId, limit: 64 }, 'visible')
+    expect(latest.page.hasMore).toBe(true)
+    expect(latest.page.messages[0]?.id).toBe('long-turn-user')
+    expect(latest.page.messages.at(-1)?.id).toBe('final-assistant')
+    expect(latest.page.messages).toHaveLength(93)
+
+    // Anchored around middle of long turn extends both head (to long-turn-user) and tail (through long-turn-a-89)
+    const around = getMessagePageReadFromDatabase(db, { sessionId, aroundMessageId: 'long-turn-a-45', limit: 64 }, 'visible')
+    expect(around.page.messages[0]?.id).toBe('long-turn-user')
+    expect(around.page.messages.some(m => m.id === 'long-turn-a-89')).toBe(true)
+
+    // Forward after early-9 starts at long-turn-user and includes all 90 assistants without slicing mid-turn
+    const after = getMessagePageReadFromDatabase(db, { sessionId, afterMessageId: 'early-9', limit: 64 }, 'visible')
+    expect(after.page.messages[0]?.id).toBe('long-turn-user')
+    expect(after.page.messages.at(-1)?.id).toBe('long-turn-a-89')
+    expect(after.page.messages).toHaveLength(91)
+    expect(after.page.hasNewer).toBe(true)
+
+    // Small targeted limit: 1 read stays exact without expanding the turn
+    const single = getMessagePageReadFromDatabase(db, { sessionId, aroundMessageId: 'long-turn-a-45', limit: 1 }, 'visible')
+    expect(single.page.messages.map(m => m.id)).toEqual(['long-turn-a-45'])
+
+    // Projected paginateRendererMessages also keeps long turn atomic
+    const allVisible = [
+      ...getMessagePageReadFromDatabase(db, { sessionId, beforeMessageId: 'long-turn-user', limit: 64 }, 'visible').page.messages,
+      ...latest.page.messages,
+    ]
+    const projected = paginateRendererMessages({ messages: allVisible, limit: 64, historyRevision: 1 })
+    expect(projected.hasMore).toBe(true)
+    expect(projected.messages[0]?.id).toBe('long-turn-user')
+    expect(projected.messages).toHaveLength(93)
+  })
 })
 
 describe('session image preview reader and thumbnail cache', () => {
@@ -341,6 +466,29 @@ describe('session image preview reader and thumbnail cache', () => {
     const thumbnail = await openSessionImage(getDb(), 'animated', 'image', gifDigest, 'thumbnail')
     expect(thumbnail?.type).toBe('image/gif')
     expect(Buffer.from(await thumbnail!.arrayBuffer())).toEqual(gif)
+  })
+
+  it('resolves persisted tool-row images by toolCallId before terminal assistant commit', async () => {
+    const sessionId = 'live-tool-call-image'
+    const bytes = await encodeFixture({ create: { width: 320, height: 180, channels: 3, background: 'green' } })
+    const digest = createHash('sha256').update(bytes).digest('hex')
+    const image = { type: 'image' as const, name: 'cal_feet_ruler.png', source: { type: 'base64' as const, mediaType: 'image/png', data: bytes.toString('base64') } }
+    await seedProfiledCoreSession(sessionId, {
+      createdAt: 1,
+      updatedAt: 3,
+      messages: [
+        { id: 'u-1', role: 'user', createdAt: 1, content: [{ type: 'text', text: 'Check ruler' }] },
+        { id: 'a-step', role: 'assistant', createdAt: 2, content: [], toolCalls: [{ id: 'call-ruler-1', name: 'view_image', arguments: {}, argumentsJson: '{}' }] },
+        { id: 't-step', role: 'tool', createdAt: 3, toolResult: { callId: 'call-ruler-1', toolName: 'view_image', status: 'completed', isError: false }, content: [image] },
+      ],
+      turns: [{ id: 'turn-live', status: 'running', startedAt: 1, inputMessageId: 'u-1', outputMessageIds: ['a-step', 't-step'] }],
+      contextCheckpoints: [],
+    }, 'Live Tool Image')
+    const db = getDb()
+    const descriptors = await describeSessionImages(db, sessionId, 'provisional-live-id', 'call-ruler-1')
+    expect(descriptors).toEqual([{ index: 0, name: 'cal_feet_ruler.png', digest, byteLength: bytes.length, mimeType: 'image/png', width: 320, height: 180 }])
+    const opened = await openSessionImage(db, sessionId, 'provisional-live-id', digest, 'original', 'call-ruler-1')
+    expect(Buffer.from(await opened!.arrayBuffer())).toEqual(bytes)
   })
 })
 

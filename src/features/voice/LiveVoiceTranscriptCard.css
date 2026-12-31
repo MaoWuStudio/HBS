@@ -390,6 +390,10 @@
   transition: background-color 140ms ease, border-color 180ms ease;
 }
 
+.hbs-voice-transcript-card__utterance[data-role="result"] {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+
 .hbs-voice-transcript-card__utterance[data-role="assistant"] {
   --hbs-row-voice-tint: rgba(217, 119, 6, 0.96);
   --hbs-row-voice-glow:

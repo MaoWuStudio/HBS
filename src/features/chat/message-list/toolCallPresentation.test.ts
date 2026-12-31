@@ -96,7 +96,7 @@ describe('tool call presentation', () => {
     expect(readMcpReissueCount(JSON.stringify({ data: { data: { ...call, reissued: '1' } } }))).toBe(0)
     expect(readMcpReissueCount('plain "reissued" text')).toBe(0)
     expect(readMcpReissueCount(undefined)).toBe(0)
-    expect(zh('messageList.mcp.reissued', { count: 1 })).toBe('响应中断后已按协议重发 1 次，操作可能执行了不止一次')
+    expect(zh('messageList.mcp.reissued', { count: 1 })).toBe('响应中断后已重发 1 次，操作可能执行了不止一次')
 
     const summary = summarizeRuntimeCapabilityOutput({
       ok: false,

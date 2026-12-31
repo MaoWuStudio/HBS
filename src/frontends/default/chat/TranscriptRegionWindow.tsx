@@ -5,24 +5,48 @@ import {
 import { useMessagePresentationSlot } from '@/features/chat/activity/messagePresentationState'
 
 export const TranscriptRegionWindowContext = createContext(false)
+export const TranscriptSurfaceVisibleContext = createContext(true)
 
 type Observation = { intersect: (near: boolean) => void; measure: (height: number) => void }
 type Observers = ReturnType<typeof createObservers>
 const scrollers = new WeakMap<Element, Observers>()
 
+function isHiddenRoot(root: Element, entry: IntersectionObserverEntry): boolean {
+  if (!root.isConnected) return true
+  if (root.closest('[hidden], [inert]')) return true
+  const rootBounds = entry.rootBounds
+  return Boolean(rootBounds && rootBounds.width === 0 && rootBounds.height === 0)
+}
+
 function createObservers(root: Element) {
   const targets = new Map<Element, Observation>()
-  const intersection = new IntersectionObserver(entries => {
-    for (const entry of entries) targets.get(entry.target)?.intersect(entry.isIntersecting)
+  // Mount at 1x viewport ahead, but only evict outside 2.2x viewport so
+  // scrolling across region boundaries never thrash-unmounts expanded rails.
+  const mountObserver = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (entry.isIntersecting) targets.get(entry.target)?.intersect(true)
+    }
   }, { root, rootMargin: '100% 0px' })
+  const retainObserver = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting && !isHiddenRoot(root, entry)) {
+        targets.get(entry.target)?.intersect(false)
+      }
+    }
+  }, { root, rootMargin: '220% 0px' })
   const resize = new ResizeObserver(entries => {
+    let measuredMounted = false
     for (const entry of entries) {
       if (entry.target.getAttribute('data-hbs-transcript-region') === 'mounted') {
         targets.get(entry.target)?.measure(entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height)
+        measuredMounted = true
       }
     }
+    if (measuredMounted && root instanceof HTMLElement && root.hasAttribute('data-hbs-activity-scroll') && root.dataset.hbsPinnedBottom === '1') {
+      root.scrollTop = Math.max(0, root.scrollHeight - root.clientHeight)
+    }
   })
-  return { targets, intersection, resize }
+  return { targets, mountObserver, retainObserver, resize }
 }
 
 function observeRegion(root: Element, target: HTMLElement, observation: Observation) {
@@ -31,16 +55,19 @@ function observeRegion(root: Element, target: HTMLElement, observation: Observat
     group = createObservers(root)
     scrollers.set(root, group)
   }
-  const { targets, intersection, resize } = group
+  const { targets, mountObserver, retainObserver, resize } = group
   targets.set(target, observation)
-  intersection.observe(target)
+  mountObserver.observe(target)
+  retainObserver.observe(target)
   resize.observe(target)
   return () => {
     targets.delete(target)
-    intersection.unobserve(target)
+    mountObserver.unobserve(target)
+    retainObserver.unobserve(target)
     resize.unobserve(target)
     if (!targets.size) {
-      intersection.disconnect()
+      mountObserver.disconnect()
+      retainObserver.disconnect()
       resize.disconnect()
       scrollers.delete(root)
     }
@@ -53,6 +80,9 @@ export function MeasuredTranscriptRegion({ name, estimate, children }: {
 }) {
   const windowed = useContext(TranscriptRegionWindowContext)
     && typeof IntersectionObserver !== 'undefined' && typeof ResizeObserver !== 'undefined'
+  const surfaceVisible = useContext(TranscriptSurfaceVisibleContext)
+  const surfaceVisibleRef = useRef(surfaceVisible)
+  surfaceVisibleRef.current = surfaceVisible
   const element = useRef<HTMLDivElement>(null)
   const cached = useMessagePresentationSlot<number>(`region-height:${name}`, true)
   const localHeight = useRef<number | undefined>(undefined)
@@ -67,6 +97,7 @@ export function MeasuredTranscriptRegion({ name, estimate, children }: {
     if (!root) { setNear(true); return }
     return observeRegion(root, target, {
       intersect(visible) {
+        if (!visible && !surfaceVisibleRef.current) return
         if (!visible && target.contains(document.activeElement)) return
         if (!visible && target.dataset.hbsTranscriptRegion === 'mounted') {
           const panels = target.querySelectorAll<HTMLElement>('[data-hbs-activity-scroll]')

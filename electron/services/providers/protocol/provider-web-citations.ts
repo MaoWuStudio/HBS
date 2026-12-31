@@ -27,11 +27,12 @@ export function projectAnthropicWebCitations(blocks: unknown, expectedContent: s
   return envelope(expectedContent, content === expectedContent ? citations : [])
 }
 
-/** Responses annotations use positions within each actual output_text block. */
+/** Responses indices count Unicode code points in each output_text part.
+ * Renderer anchors count UTF-16 units across the whole answer. */
 export function projectResponsesWebCitations(
   outputItems: unknown,
   expectedContent: string,
-  offsetUnit: 'utf16' | 'unicode_code_points' = 'utf16',
+  offsetUnit: 'utf16' | 'unicode_code_points' = 'unicode_code_points',
 ): ProviderWebCitations {
   let content = ''
   const citations: ProviderWebCitation[] = []
@@ -43,14 +44,18 @@ export function projectResponsesWebCitations(
       if (block.type !== 'output_text' || typeof block.text !== 'string') continue
       const base = content.length
       content += block.text
-      // xAI documents Python slice indices; persisted UI anchors use UTF-16.
-      const characters = offsetUnit === 'unicode_code_points' ? Array.from(block.text) : undefined
-      const indexLength = characters?.length ?? block.text.length
-      for (const citation of Array.isArray(block.annotations) ? block.annotations : []) {
+      if (!Array.isArray(block.annotations) || !block.annotations.length) continue
+      const boundaries = offsetUnit === 'unicode_code_points' ? [0] : undefined
+      if (boundaries) {
+        let end = 0
+        for (const point of block.text) boundaries.push(end += point.length)
+      }
+      const indexLength = boundaries ? boundaries.length - 1 : block.text.length
+      for (const citation of block.annotations) {
         if (!isRecord(citation) || citation.type !== 'url_citation' || !Number.isSafeInteger(citation.start_index) || !Number.isSafeInteger(citation.end_index)
           || Number(citation.start_index) < 0 || Number(citation.end_index) <= Number(citation.start_index) || Number(citation.end_index) > indexLength) continue
         const source = projectWebSource(citation)
-        const end = characters ? characters.slice(0, Number(citation.end_index)).join('').length : Number(citation.end_index)
+        const end = boundaries ? boundaries[Number(citation.end_index)]! : Number(citation.end_index)
         if (source) citations.push({ offset: base + end, source })
       }
     }

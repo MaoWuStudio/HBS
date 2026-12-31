@@ -174,6 +174,7 @@ export function prepareConfigSettingsPatch(current: Readonly<AppConfig>, values:
         ...windowClosePreferences(BUILTIN_SETTINGS['windowBehavior.closeAction'].default),
         floatingDockEnabled: BUILTIN_SETTINGS['windowBehavior.floatingDockEnabled'].default,
         hardwareAccelerationEnabled: BUILTIN_SETTINGS['windowBehavior.hardwareAccelerationEnabled'].default,
+        startupSessionBehavior: BUILTIN_SETTINGS['windowBehavior.startupSessionBehavior'].default,
         closeTipShown: false,
         ...current.windowBehavior,
       }
@@ -184,6 +185,9 @@ export function prepareConfigSettingsPatch(current: Readonly<AppConfig>, values:
       } else if (field === 'reopenEntryPoint') {
         if (value !== 'activity_bar' && value !== 'titlebar_menu' && value !== 'system_tray') throw new TypeError('settings_window_entry_invalid')
         window.reopenEntryPoint = value
+      } else if (field === 'startupSessionBehavior') {
+        if (value !== 'new_session' && value !== 'restore_last') throw new TypeError('settings_window_startup_session_invalid')
+        window.startupSessionBehavior = value
       } else {
         if (typeof value !== 'boolean') throw new TypeError('settings_window_toggle_invalid')
         window[field as 'floatingDockEnabled' | 'hardwareAccelerationEnabled' | 'minimizeToTray'] = value

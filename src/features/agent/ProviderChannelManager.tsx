@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { subscriptionPreset } from '@shared/providers/subscriptionPresets'
 import { chatRouteParameters } from '@shared/providers/capabilities/resolve'
 import { isBailianTokenPlanEndpoint } from '@shared/providers/capabilities/qwen'
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
@@ -18,7 +19,9 @@ import {
 } from '@shared/providers/openaiProtocol'
 import { GoogleProtocolInfo, ProviderProtocolSelect } from '@/features/configuration/components/ProviderProtocolSelect'
 import { useInstalledExtensions } from '@/features/extensions/ExtensionRegistry'
-import { isOfficialAnthropicMessagesBaseUrl, isOfficialGoogleGenerateContentBaseUrl, isOfficialGoogleVertexOpenApiBaseUrl, resolveOfficialOpenAIEndpoint } from '@shared/providers/providerDefaults'
+import { isOfficialAnthropicMessagesBaseUrl, isOfficialGoogleGenerateContentBaseUrl, isOfficialGoogleVertexOpenApiBaseUrl, OFFICIAL_API_PROVIDER_PRESETS, resolveOfficialOpenAIEndpoint } from '@shared/providers/providerDefaults'
+import { isLiveVoiceProviderId, isLocalLiveChannelId } from '@shared/contracts/voiceRouting'
+import { LiveModelProfileDialog } from './LiveModelProfileDialog'
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { parseProviderRequestMode, providerRequestEndpointKey } from '@shared/providers/providerRequestMode'
 import { ArrowUp, Check, Copy, Pencil, Trash2, X } from 'lucide-react'
@@ -72,6 +75,14 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
   const state = useProviderChannelManager(props)
   const { draft, patch, provider, oauth, quotas, enabledIds } = state
   const outputId = useId()
+  const plan = subscriptionPreset(provider)
+  const cancelLogin = useRef<HTMLButtonElement>(null)
+  const pendingLogin = state.authentication.pending
+  useEffect(() => {
+    // The original button is hidden while the browser is handling the login.
+    // Keep keyboard ownership (including Escape) inside the active dialog.
+    if (pendingLogin) cancelLogin.current?.focus()
+  }, [pendingLogin])
   const resumptionId = useId()
   const editEndpoint = useRef<() => void>(null)
   const [endpointRevision, setEndpointRevision] = useState(0)
@@ -80,6 +91,7 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
   const [tab, setTab] = useSectionDraft<ChannelManagerTab>('tab', props.initialTab ?? (props.fresh ? 'info' : 'credentials'))
   const [detail, setDetail] = useSectionDraft<string | null>('detail', null)
   const [inspectedModel, setInspectedModel] = useState<string>()
+  const [liveModel, setLiveModel] = useState<string>()
   const [importing, setImporting] = useState(false)
   const [billingKeyId, setBillingKeyId] = useState<string | null>(null)
   const [billingDraft, setBillingDraft] = useState<BillingDraftState | null>(null)
@@ -95,6 +107,7 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
     && latest.billingKeyId === billingKeyId && latest.billingDraft === billingDraft && !latest.billingDraft?.busy
   const leave = async (target: 'close' | 'back' | 'routing' | { preset: string }, model?: string, kind?: 'model3d') => {
     if (state.busy || billingDraft?.busy) return
+    if (pendingLogin) state.authentication.cancel()
     if (billingKey && billingDraft?.dirty && !await confirm('leave', discardBillingConfirmation(text, billingKey.name), isCurrent)) return
     if (target === 'back') { setBillingKeyId(null); return }
     if (state.hasChanges) {
@@ -143,6 +156,9 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
   const vertex = provider === GOOGLE_VERTEX_PROVIDER_ID
   const savedEndpointUnavailable = state.saved.baseUrlUnavailable && !draft.url.trim()
   const nativeApi = !oauth && !draft.protocolAdapterId && !savedEndpointUnavailable
+  const official = isLiveVoiceProviderId(provider) && !isLocalLiveChannelId(provider) || vertex
+  const custom = !official && !OFFICIAL_API_PROVIDER_PRESETS.some(item => item.id === provider)
+  const liveId = custom && !isLocalLiveChannelId(provider) ? 'api_' + provider : provider
   const officialOpenAI = nativeApi && provider === 'openai' && resolveOfficialOpenAIEndpoint(draft.url) !== undefined
   const vertexHasOfficialCredentialEndpoint = vertex && !draft.url.trim()
     && draft.keys.some(key => key.enabled !== false
@@ -332,17 +348,23 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
     projectChanges={vertex && <VertexProjectChanges state={state} keysOnly />}
     onPatch={update => state.patchKey(key.id, update)} onImport={(contents, projectId) => state.importVertexKey(key.id, contents, projectId)}
     onTest={() => { void state.testConnection(key.id) }} onSave={() => { void state.saveKeys() }} onCancel={state.cancelKey} />
-  return <><ChannelManagerTemplate provider={`${provider} ${draft.name || props.name}`.trim()} title={billingKey?.name ?? member?.name ?? (draft.name || text('添加渠道'))} subtitle={billingKey ? text('OpenAI 账务授权') : detail ? text('身份详情') : text(oauth ? '订阅登录' : vertex ? 'Cloud API Key / JSON' : 'API 密钥')} tab={tab} onTab={setTab} onClose={() => { void leave('close') }} onBack={billingKey ? () => { void leave('back') } : detail ? () => { setDetail(null); state.setKeyEditor(null) } : undefined}
+  return <><ChannelManagerTemplate provider={`${provider} ${draft.name || props.name}`.trim()} title={billingKey?.name ?? member?.name ?? (draft.name || text('添加渠道'))} subtitle={billingKey ? text('OpenAI 账务授权') : detail ? text('身份详情') : text(oauth ? '订阅登录' : plan ? '订阅密钥' : vertex ? 'Cloud API Key / JSON' : 'API 密钥')} tab={tab} onTab={next => {
+      if (next !== tab && pendingLogin) state.authentication.cancel()
+      setTab(next)
+    }} onClose={() => { void leave('close') }} onBack={billingKey ? () => { void leave('back') } : detail ? () => {
+      if (pendingLogin) state.authentication.cancel()
+      setDetail(null); state.setKeyEditor(null)
+    } : undefined}
     customIcon={draft.customIcon}
     onPickIcon={!billingKey && !detail ? file => { void state.pickCustomIcon(file) } : undefined}
     onResetIcon={!billingKey && !detail ? state.resetCustomIcon : undefined}
-    iconDisabled={state.busy}
+    iconDisabled={state.busy || pendingLogin}
     headerStatus={narrow && !billingKey ? saveStatus : undefined}
     headerAction={<label className="hbs-channel__enabled">{text('启用')}
-      <button type="button" role="switch" className="hbs-channel__switch" disabled={state.busy} aria-checked={!draft.policy.disabled}
+      <button type="button" role="switch" className="hbs-channel__switch" disabled={state.busy || pendingLogin} aria-checked={!draft.policy.disabled}
         aria-label={t('prototype.directory.toggle')} onClick={() => patch({ policy: { ...draft.policy, disabled: !draft.policy.disabled } })} />
     </label>}
-    footer={!billingKey && <>
+    footer={pendingLogin ? <button ref={cancelLogin} type="button" className="hbs-channel__button" onClick={state.authentication.cancel}>{text('取消登录')}</button> : !billingKey && <>
       <div className="hbs-channel__notices">
         {state.error && <ChannelError message={state.error} />}
         {!state.error && tab === 'info' && !detail && <ConnectionFailure result={channelTest.result}
@@ -362,7 +384,8 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
       }}>{text('取消编辑')}</button>
       <button type="button" className="hbs-channel__button hbs-channel__button--primary" disabled={state.busy || !state.dirty} onClick={() => { void state.save() }}>{text(state.busy ? '正在保存…' : '保存')}</button>
     </>}>
-    <fieldset disabled={state.busy} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
+    {oauth && <ProviderOAuthLoginPanel login={state.authentication} cancelInFooter onDeviceLogin={() => { void state.login('device_code') }} />}
+    <fieldset hidden={pendingLogin} disabled={state.busy || pendingLogin} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       <div className="hbs-channel__section">
         {state.adapterChanged && !billingKey && <div role="status" className="hbs-channel__notice">{t('prototype.directory.saveAdapter')}</div>}
         {billingKey ? <OpenAIBillingSettings key={billingKey.id} keyId={billingKey.id} name={billingKey.name} onDraftChange={setBillingDraft} onSaved={() => { setBillingKeyId(null); void quotas.refresh(false) }} /> : detail && member ? <>
@@ -375,12 +398,17 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
           {detailQuota && detailQuota.status !== 'not_integrated' && showQuota(detailQuota)}
         </> : <>
           {draft.policy.disabled && <ChannelImpact key={provider} provider={provider} fresh={state.fresh} personas={personas.map(row => row.name)} />}
+          {plan && (tab === 'info' || tab === 'credentials') && <div className="hbs-channel__notice">
+            {text('请使用此套餐的订阅密钥，仅用于个人交互。')}
+            <button type="button" className="hbs-channel__link" onClick={() => { void window.workbench.browserWorkbenchOpenExternalLink({ url: plan.docs }) }}>{text('接入说明 ↗')}</button>
+          </div>}
+          {provider === 'moonshotai' && tab === 'credentials' && <div className="hbs-channel__notice">{text('此处使用开放平台密钥。会员订阅请在「订阅额度」中选择 Kimi Code。')}</div>}
           {provider === 'doubao_voice' && (tab === 'info' || tab === 'credentials') && <div className="hbs-channel__notice">
             {text('请在豆包语音控制台开通通话模型，填入同一项目的 API Key。方舟密钥单独管理，模型目录不验证权限。')}
             {tab === 'info' && <button type="button" className="hbs-channel__link" onClick={() => openTab('credentials')}>{text('身份与凭据')} ›</button>}
           </div>}
           {tab === 'info' && <>
-            {state.fresh && <div className="hbs-channel__field">
+            {state.fresh && !plan && <div className="hbs-channel__field">
               {props.presets && props.presets.length > 1 && <>
                 <span>{text('服务商')}</span>
                 <ThemedSelect aria-label={text('服务商')} value={provider} onChange={event => { void leave({ preset: event.currentTarget.value }) }}>
@@ -446,7 +474,7 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
           </>}
           {tab === 'credentials' && <>
             <CredentialStorageNotice className="hbs-channel__caption" />
-            <div className="hbs-channel__section-head"><h3>{text(oauth ? '订阅账号' : vertex ? 'Cloud 凭证' : 'API 密钥')}{credentialsUnavailable ? '' : ` · ${members.length}`}</h3><div className="hbs-channel__actions"><button className="hbs-channel__link" type="button" onClick={() => oauth ? void state.login() : state.addKey()}>{text(oauth ? '＋ 添加账号' : '＋ 添加密钥')}</button>{provider === 'openai-codex' && <button className="hbs-channel__button" type="button" onClick={() => { void state.login('device_code') }}>{text('设备码登录')}</button>}</div></div>
+            <div className="hbs-channel__section-head"><h3>{text(oauth ? '订阅账号' : plan ? '订阅密钥' : vertex ? 'Cloud 凭证' : 'API 密钥')}{credentialsUnavailable ? '' : ` · ${members.length}`}</h3><div className="hbs-channel__actions"><button className="hbs-channel__link" type="button" onClick={() => oauth ? void state.login() : state.addKey()}>{text(oauth ? '＋ 添加账号' : '＋ 添加密钥')}</button>{provider === 'openai-codex' && <button className="hbs-channel__button" type="button" onClick={() => { void state.login('device_code') }}>{text('设备码登录')}</button>}</div></div>
             {!oauth && editor}
             {credentialsUnavailable ? <div role="status" className="hbs-channel__caption">{t('apiConfig.credentialStatusUnavailable')}</div>
               : !members.length && <div className="hbs-channel__caption">{text(oauth ? '尚未登录订阅账号。' : '尚未添加密钥。')}</div>}
@@ -505,6 +533,7 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
               </button>
             </div>}
             <PrototypeApiModelSelection view={catalogView} changes={state.catalog?.changes} openRouting={openRouting} onInspect={setInspectedModel} inspectDisabled={state.fresh || state.hasChanges || state.catalogPreview}
+              {...(nativeApi && !plan && (official || custom) && { liveAccess: { custom, open: setLiveModel } })}
               models={catalogModels} explicit={state.explicitList} enabled={enabledIds}
               {...(openRouting && { onVideoRoute: (id: string) => { void leave('routing', id) } })}
               {...(openRouting && { onModel3dRoute: (id: string) => { void leave('routing', id, 'model3d') } })}
@@ -531,7 +560,6 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
         </>}
       </div>
     </fieldset>
-    {oauth && <ProviderOAuthLoginPanel login={state.authentication} onDeviceLogin={() => { void state.login('device_code') }} />}
   </ChannelManagerTemplate>
   {importing && <ChannelImportDialog replace={state.hasChanges} onClose={() => setImporting(false)} onApply={value => {
     state.importChannel(value)
@@ -541,6 +569,8 @@ export function ProviderChannelManager(props: ProviderChannelManagerProps) {
   }} />}
   {inspectedModel && <ModelCapabilityDialog key={provider + ':' + inspectedModel} provider={provider} model={inspectedModel}
     members={members} onClose={() => setInspectedModel(undefined)} />}
+  {liveModel && <LiveModelProfileDialog key={provider + ':' + liveModel} channelId={liveId} model={liveModel}
+    remoteUrl={draft.url} {...(liveId !== provider && { providerId: provider })} close={() => setLiveModel(undefined)} />}
   </>
 }
 

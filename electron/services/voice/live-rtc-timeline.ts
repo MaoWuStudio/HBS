@@ -5,6 +5,11 @@ type Timing = { startMs: number; endMs: number }
 
 export const LIVE_SPEECH_PAUSE_MS = 800
 
+const RTC_OUTPUT_TURN_GAP_MS = LIVE_RTC_SAMPLE_MS
+const RTC_INPUT_TURN_GAP_MS = LIVE_RTC_SAMPLE_MS
+const RTC_SUSPECT_CAPTION_WINDOW_MS = LIVE_RTC_SAMPLE_MS
+const RTC_SCROLL_STOP_FRESHNESS_MS = LIVE_RTC_SAMPLE_MS
+
 function ms(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
@@ -15,6 +20,7 @@ export class LiveRtcTimeline {
   private readonly seen = new Set<string>()
   private sequence = 0
   private input: Timing | undefined
+  private lastInputStart?: number
   private output: Timing | undefined
   private replyMs = 0
   private consumedThrough = -1
@@ -40,7 +46,7 @@ export class LiveRtcTimeline {
 
   startsNewOutput(event: Record<string, unknown>) {
     const start = ms(event.start_ms)
-    return this.output && start !== undefined && start - this.output.endMs >= LIVE_RTC_SAMPLE_MS
+    return this.output && start !== undefined && start - this.output.endMs >= RTC_OUTPUT_TURN_GAP_MS
   }
 
   startsNewInput(event: Record<string, unknown>, packet: Record<string, unknown>) {
@@ -50,13 +56,13 @@ export class LiveRtcTimeline {
     if (!this.input || start === undefined || start < this.input.endMs) return false
     // Some connections emit only deltas. Use the provider clock, never
     // packet arrival order or the time spent waiting for IPC.
-    if (start - this.input.endMs >= LIVE_RTC_SAMPLE_MS) return true
-    if (packet.micSilent === true || elapsed === undefined || idle === undefined || idle >= LIVE_RTC_SAMPLE_MS) return false
-    if (this.unverified) return elapsed - start < LIVE_RTC_SAMPLE_MS
+    if (start - this.input.endMs >= RTC_INPUT_TURN_GAP_MS) return true
+    if (packet.micSilent === true || elapsed === undefined || idle === undefined || idle >= RTC_SUSPECT_CAPTION_WINDOW_MS) return false
+    if (this.unverified) return elapsed - start < RTC_SUSPECT_CAPTION_WINDOW_MS
     // A sustained reply inside the gap separates follow-ups. Count only
     // covered speech, excluding overlaps, pauses and short acknowledgements.
     const end = ms(event.end_ms)
-    return end !== undefined && end >= start && elapsed - end < LIVE_RTC_SAMPLE_MS
+    return end !== undefined && end >= start && elapsed - end < RTC_INPUT_TURN_GAP_MS
       && this.replyMs > LIVE_SPEECH_PAUSE_MS && !!this.output && this.output.endMs <= start
       && typeof event.delta === 'string' && !!event.delta.trim()
   }
@@ -82,11 +88,12 @@ export class LiveRtcTimeline {
       // A pause by itself says nothing about transcript correctness. A first
       // fragment arriving after a whole quiet sampling period is suspect if
       // it also trails the session or maps entirely into that silence.
-      if (!previous && elapsed !== undefined && this.micIdleMs !== undefined && this.micIdleMs >= LIVE_RTC_SAMPLE_MS
-        && (elapsed - endMs >= LIVE_RTC_SAMPLE_MS || startMs >= elapsed - this.micIdleMs + LIVE_RTC_SAMPLE_MS)) {
+      if (!previous && elapsed !== undefined && this.micIdleMs !== undefined && this.micIdleMs >= RTC_SUSPECT_CAPTION_WINDOW_MS
+        && (elapsed - endMs >= RTC_SUSPECT_CAPTION_WINDOW_MS || startMs >= elapsed - this.micIdleMs + RTC_SUSPECT_CAPTION_WINDOW_MS)) {
         this.unverified = true
       }
       if (endMs <= this.consumedThrough) this.unverified = true
+      if (!previous || endMs >= previous.endMs) this.lastInputStart = startMs
       this.input = span
     } else {
       if (this.input && typeof event.delta === 'string' && event.delta.trim()) {
@@ -111,12 +118,21 @@ export class LiveRtcTimeline {
     const end = ms(event.end_ms)
     const start = ms(event.start_ms)
     return !this.unverified && end !== undefined && start !== undefined && start <= end && this.input?.endMs === end
-      && idle !== undefined && idle < LIVE_RTC_SAMPLE_MS && elapsed !== undefined
-      && Math.abs(elapsed - end) < LIVE_RTC_SAMPLE_MS
+      && idle !== undefined && idle < RTC_SCROLL_STOP_FRESHNESS_MS && elapsed !== undefined
+      && Math.abs(elapsed - end) < RTC_SCROLL_STOP_FRESHNESS_MS
   }
 
   get alreadyResponding() {
     return this.input !== undefined && this.output !== undefined && this.output.startMs >= this.input.endMs
+  }
+
+  // A client delegation can be stamped at the *start* of the last caption
+  // packet, even when that packet has already arrived and the mic is idle.
+  settledForWindowInput(offset: unknown, idle: unknown) {
+    const at = ms(offset)
+    const quiet = ms(idle)
+    return !this.blocksDelegation && at !== undefined && this.lastInputStart !== undefined
+      && at >= this.lastInputStart && quiet !== undefined && quiet >= LIVE_SPEECH_PAUSE_MS
   }
 
   delegation(event: Record<string, unknown>, packet: Record<string, unknown>) {
@@ -125,6 +141,7 @@ export class LiveRtcTimeline {
     return {
       ...this.stats(),
       micIdleMs: ms(packet.micIdleMs),
+      ...(this.input ? { speechDurationMs: Math.max(0, this.input.endMs - this.input.startMs) } : {}),
       ...(offset !== undefined && { offsetMs: offset }),
       ...(elapsed !== undefined && offset !== undefined && { delegationLagMs: Math.max(0, elapsed - offset) }),
       beforeInput: offset !== undefined && (this.input ? offset < this.input.startMs : offset <= this.consumedThrough),
@@ -141,6 +158,7 @@ export class LiveRtcTimeline {
   seal() {
     if (this.input) this.consumedThrough = Math.max(this.consumedThrough, this.input.endMs)
     this.input = this.output = undefined
+    this.lastInputStart = undefined
     this.replyMs = 0
     if (this.unverified) this.rejected = true
     this.unverified = false

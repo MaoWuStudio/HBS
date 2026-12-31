@@ -873,6 +873,7 @@ describe('PrototypeComposer — model selector, modes, permissions, and channel 
       try {
         await h.render()
         await h.click('实时语音通话')
+        await h.click('electronUi.voiceCall')
         await vi.waitFor(() => expect(mic.startLiveVoiceCall).toHaveBeenCalledWith(expect.objectContaining({
           sessionAgentRoute: expect.objectContaining({ apiProvider: providerId, model: modelId, speedTier: 'fast' }),
         })))

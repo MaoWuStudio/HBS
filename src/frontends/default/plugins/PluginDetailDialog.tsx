@@ -28,6 +28,7 @@ import { PluginHooksPanel } from './PluginHooksPanel'
 import { MCP_PROTOCOL_VERSION } from '@shared/extensions/mcp'
 import {
   PLUGIN_MARKETPLACE_SHELVES,
+  catalogEntryHasMcp,
   findCompanionConnectionsForCatalogEntry,
   findConnectionForCatalogEntry,
   findInstalledForCatalogEntry,
@@ -1726,7 +1727,7 @@ export function PluginDetailDialog({
                 </>
               ) : catalogEntry ? (
                 <>
-                {installScopeControl}
+                {catalogEntryHasMcp(catalogEntry) && installScopeControl}
                 <button
                   type="button"
                   className="hbs-plugin-btn hbs-plugin-btn-primary hbs-plugin-install-pill"

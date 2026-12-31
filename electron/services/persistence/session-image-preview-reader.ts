@@ -15,14 +15,14 @@ export async function describeSessionImageBatch(db: Database.Database, input: Se
   return result.groups
 }
 
-export async function describeSessionImages(db: Database.Database, sessionId: string, messageId: string): Promise<SessionImageDescriptor[]> {
-  const result = await reader.read(db, { sessionId, messageId })
+export async function describeSessionImages(db: Database.Database, sessionId: string, messageId: string, toolCallId?: string): Promise<SessionImageDescriptor[]> {
+  const result = await reader.read(db, { sessionId, messageId, ...(toolCallId ? { toolCallId } : {}) })
   if (!Array.isArray(result)) throw new Error('session_image_descriptor_unavailable')
   return result
 }
 
-export async function openSessionImage(db: Database.Database, sessionId: string, messageId: string, digest: string, variant: 'original' | 'thumbnail'): Promise<Blob | null> {
-  const result = await reader.read(db, { sessionId, messageId, target: { digest, variant } })
+export async function openSessionImage(db: Database.Database, sessionId: string, messageId: string, digest: string, variant: 'original' | 'thumbnail', toolCallId?: string): Promise<Blob | null> {
+  const result = await reader.read(db, { sessionId, messageId, ...(toolCallId ? { toolCallId } : {}), target: { digest, variant } })
   if (result && !(result instanceof Blob)) throw new Error('session_image_bytes_unavailable')
   return result
 }

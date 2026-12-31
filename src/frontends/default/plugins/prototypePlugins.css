@@ -344,6 +344,16 @@
   text-overflow: ellipsis;
 }
 
+.hbs-plugins-row-author {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 150px;
+}
+
 .hbs-plugins-badge {
   display: inline-flex;
   align-items: center;
@@ -380,6 +390,20 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.hbs-plugins-highlight {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 500;
+}
+
+.hbs-plugins-match-tag {
+  color: var(--text-secondary);
+  font-weight: 500;
+  margin-right: 4px;
 }
 
 .hbs-plugins-row-actions {

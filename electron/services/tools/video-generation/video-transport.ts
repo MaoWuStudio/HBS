@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { acceptsGenerationModel } from '@shared/contracts/localRuntime'
 import { openAsBlob, promises as fs } from 'node:fs'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -13,8 +14,9 @@ import { reservationError } from '../../providers/local/model-scheduler'
 import { ensureGenerationService, requestManagedGeneration } from '../../providers/local/generation-service'
 import { restrictLoopbackFetch } from '../../providers/protocol/host-fetch'
 import { isLocalModalityEndpoint } from '../modality-provider-credentials'
+import { ComfyWorkflowError, requestComfyMedia } from '../comfy-workflow'
 import { VideoGenerationError } from './video-lifecycle'
-import { videoInputKind, videoInputMime } from './video-inputs'
+import { acceptsVllmReferences, videoInputKind, videoInputMime } from './video-inputs'
 import { requestArkVideo } from './ark-video'
 import { requestOmniVideo } from './google-omni-video'
 import {
@@ -164,6 +166,78 @@ async function metaVideoBody({ params, files, signal }: VideoRequest) {
   })
 }
 
+// https://docs.vllm.ai/projects/vllm-omni/en/latest/serving/videos_api/
+// vLLM's two endpoints share the same multipart body, including its own sound and reference fields.
+async function compatibleMediaForm({ params, files }: VideoRequest, vllm: boolean) {
+  if (vllm) {
+    if (params.aspectRatio !== undefined || params.resolution !== undefined
+      && (typeof params.resolution !== 'string' || !/^[1-9]\d*[xX×][1-9]\d*$/u.test(params.resolution))) {
+      throw new VideoGenerationError('video_invalid_parameters', '请用宽×高像素值指定 vLLM-Omni 的画幅，例如 1280x720。')
+    }
+    if (Object.keys(files).some(name => name !== 'firstFrame' && !/^reference(?:Video)?\d+$/u.test(name))
+      || files.firstFrame && Object.keys(files).length > 1) {
+      throw new VideoGenerationError('video_invalid_media', 'vLLM-Omni 可单独使用首帧或一组参考图和视频。')
+    }
+  }
+  const form = new FormData()
+  const names: Record<string, string> = {
+    durationSec: 'seconds', resolution: 'size', generateAudio: vllm ? 'generate_sound' : 'generate_audio',
+    aspectRatio: 'aspect_ratio', negativePrompt: 'negative_prompt',
+    ...(vllm && { numFrames: 'num_frames', steps: 'num_inference_steps', guidanceScale: 'guidance_scale' }),
+  }
+  for (const [name, value] of Object.entries(params)) {
+    form.append(names[name] ?? name, vllm && name === 'resolution' ? String(value).replace(/[X×]/u, 'x') : String(value))
+  }
+  const single = Object.keys(files).length === 1
+  for (const [name, filename] of Object.entries(files)) {
+    const clip = vllm && videoInputKind(name) === 'video'
+    const blob = await openAsBlob(filename, { type: clip ? videoInputMime(name, filename) : inferPreviewMimeTypeFromPath(filename) })
+    form.append(name === 'firstFrame' || single && clip ? 'input_reference' : vllm ? 'input_references' : name, blob, path.basename(filename))
+  }
+  return form
+}
+
+/** All tracked workflows share one credential, submission fence and recovery identity. */
+export async function requestComfyGeneration(input: VideoRequest, kind: 'video' | 'model3d' | 'audio'): Promise<VideoResponse> {
+  const { config, channelId, params, signal, lifecycle, files } = input
+  const channel = config.providers[channelId]
+  const runtime = channel?.localRuntime
+  const model = typeof params.model === 'string' ? runtime?.generationModels?.[params.model] : undefined
+  const workflow = model?.media
+  if (!channel || !isLocalModalityEndpoint(channel.baseUrl) || runtime?.engine !== 'generation' || runtime.managedPackage
+    || !model?.enabled || model.kind !== kind || workflow?.protocol !== 'comfyui'
+    || !acceptsGenerationModel(runtime.generationProtocol ?? 'openai', model)) throw new Error('本地工作流与生成服务配置不符。')
+  // Preserve the identity of previously accepted text-to-video jobs.
+  const protocol = JSON.stringify(kind === 'video' ? workflow : [kind, workflow])
+  const key = bindVideoCredential(input, protocol, url => url && isLocalModalityEndpoint(url) ? { base: url } : null)
+  await ensureGenerationService(channelId, signal, channel.baseUrl)
+  const send = restrictLoopbackFetch(key.endpoint.base, input.fetchImpl)
+  let submitted = !!lifecycle?.resume
+  try {
+    const result = await requestComfyMedia({
+      kind, workflow, baseUrl: key.endpoint.base, send, signal, params, files, apiKey: key.apiKey,
+      resume: lifecycle?.resume?.id,
+      async beforeSubmit(url) {
+        const check = await lifecycle?.authorizeSubmission?.(url, key.credentialId)
+        signal.throwIfAborted()
+        return check
+      },
+      beforePrompt() {
+        lifecycle?.submitting(key.identity)
+        submitted = true
+      },
+      accepted: id => lifecycle?.accepted(id, key.identity),
+      progress: phase => lifecycle?.progress(phase),
+    })
+    return { response: result.response, durationSec: result.durationSec,
+      ...(kind === 'audio' && { audioFormat: path.extname(result.filename).slice(1).toLowerCase() }) }
+  } catch (error) {
+    if (!(error instanceof ComfyWorkflowError)) throw error
+    if (submitted && error.state !== 'invalid') lifecycle?.settled(error.state)
+    throw new VideoGenerationError(kind + '_workflow_' + error.state, error.message)
+  }
+}
+
 export async function requestCompatibleMedia(input: VideoRequest, kind: 'video' | 'model3d'): Promise<VideoResponse> {
   const { channelId, config, files, signal, params, lifecycle } = input
   const local = isLocalModalityEndpoint(config.providers[channelId]?.baseUrl)
@@ -193,7 +267,17 @@ export async function requestCompatibleMedia(input: VideoRequest, kind: 'video' 
       ...(!scene && typeof params.durationSec === 'number' && { durationSec: params.durationSec }) }
   }
   const meta = channelId === 'meta_muse' && !scene
-  const key = bindVideoCredential(input, scene ? 'local-model3d' : meta ? 'meta-videos' : 'openai-videos', url => {
+  const media = typeof params.model === 'string' ? runtime?.generationModels?.[params.model]?.media : undefined
+  if (runtime?.generationProtocol === 'comfyui' && media?.protocol !== 'comfyui') throw new Error('未配置对应的 ComfyUI 工作流。')
+  if (media && (!local || meta || runtime?.engine !== 'generation' || scene && media.protocol !== 'comfyui')) {
+    throw new Error('本地生成协议与服务配置不符。')
+  }
+  if (media?.protocol === 'comfyui') return requestComfyGeneration(input, kind)
+  const vllm = media?.protocol === 'vllm-videos'
+  const sync = vllm && media.mode === 'sync'
+  if (sync && lifecycle?.resume) throw new Error('同步视频请求没有可恢复的任务编号。')
+  const protocol = media ? JSON.stringify(media) : scene ? 'local-model3d' : meta ? 'meta-videos' : 'openai-videos'
+  const key = bindVideoCredential(input, protocol, url => {
     const endpoint = classifyModalityEndpoint(channelId, url)
     if (meta && endpoint.protocol !== 'meta_official') return null
     const base = endpoint.openAiBaseUrl
@@ -205,30 +289,21 @@ export async function requestCompatibleMedia(input: VideoRequest, kind: 'video' 
   if (channel?.localRuntime?.engine === 'generation') {
     await ensureGenerationService(channelId, signal, channel.baseUrl)
   }
-  const url = key.endpoint.base + (scene ? '/models/3d/generations' : '/videos')
   const send = restrictLoopbackFetch(key.endpoint.base, input.fetchImpl)
-  const read = (target: string) => sendVideoRequest(send, target, { headers, signal })
+  const url = key.endpoint.base + (scene ? '/models/3d/generations' : sync ? '/videos/sync' : '/videos')
+  const read = (target: string) => sendVideoRequest(send, target, { headers, signal }, status => {
+    // A vLLM restart or TTL sweep removes both the job record and its downloadable content.
+    if (vllm && status === 404) {
+      lifecycle?.settled('expired')
+      throw new VideoGenerationError('video_task_expired', 'vLLM-Omni 找不到原任务或成品，服务可能已重启或文件已过期。未重新提交。')
+    }
+  })
   let id: string
   let job: Record<string, unknown> | undefined
   if (lifecycle?.resume) {
     id = taskId(lifecycle.resume.id)
   } else {
-    let body: string | FormData
-    if (meta) {
-      body = await metaVideoBody(input)
-    } else {
-      const form = new FormData()
-      const names: Record<string, string> = {
-        durationSec: 'seconds', resolution: 'size', generateAudio: 'generate_audio',
-        aspectRatio: 'aspect_ratio', negativePrompt: 'negative_prompt',
-      }
-      for (const [name, value] of Object.entries(params)) form.append(names[name] ?? name, String(value))
-      for (const [name, filename] of Object.entries(files)) {
-        const blob = await openAsBlob(filename, { type: inferPreviewMimeTypeFromPath(filename) })
-        form.append(name === 'firstFrame' ? 'input_reference' : name, blob, path.basename(filename))
-      }
-      body = form
-    }
+    const body = meta ? await metaVideoBody(input) : await compatibleMediaForm(input, vllm)
     signal.throwIfAborted()
     await lifecycle?.authorizeSubmission?.(url, key.credentialId)
     signal.throwIfAborted()
@@ -237,14 +312,19 @@ export async function requestCompatibleMedia(input: VideoRequest, kind: 'video' 
       method: 'POST', headers: meta ? { ...headers, 'Content-Type': 'application/json' } : headers, signal, body,
     }, status => {
       // Only a definite rejection of the create request settles the job. Never retry uncertain submissions.
-      if (!meta || ![400, 401, 402, 403, 404, 413, 415, 422, 429].includes(status)) return
+      if ((!meta && !vllm) || ![400, 401, 402, 403, 404, 413, 415, 422, 429].includes(status)) return
       lifecycle?.settled('failed')
-      throw new VideoGenerationError('video_submission_rejected', 'Meta 未接受视频任务（HTTP ' + status + '）。')
+      throw new VideoGenerationError('video_submission_rejected', (meta ? 'Meta' : 'vLLM-Omni') + ' 未接受视频任务（HTTP ' + status + '）。')
     })
     const type = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
-    if (scene ? type === 'model/gltf-binary' || type === 'application/octet-stream' : type?.startsWith('video/')) {
+    if (scene ? type === 'model/gltf-binary' || type === 'application/octet-stream'
+      : type?.startsWith('video/') || sync && type === 'application/octet-stream') {
       lifecycle?.progress('receiving')
       return { response }
+    }
+    if (sync) {
+      await response.body?.cancel().catch(() => {})
+      throw new Error('同步视频接口未返回视频文件，请核对服务记录，勿重复提交。')
     }
     job = await readVideoJob(response)
     id = taskId(job.id)
@@ -278,8 +358,14 @@ export async function requestCompatibleMedia(input: VideoRequest, kind: 'video' 
 
 export async function requestVideo(input: VideoRequest): Promise<VideoResponse> {
   input.signal.throwIfAborted()
-  if (input.channelId !== 'meta_muse' && Object.keys(input.files).some(name => videoInputKind(name) !== 'image')) {
-    throw new Error('当前视频渠道不支持参考音视频或视频续拍。')
+  const names = Object.keys(input.files)
+  if (input.channelId !== 'meta_muse' && names.some(name => videoInputKind(name) !== 'image')) {
+    const channel = input.config.providers[input.channelId]
+    const runtime = channel?.localRuntime
+    if (!isLocalModalityEndpoint(channel?.baseUrl) || runtime?.engine !== 'generation' || runtime.managedPackage
+      || typeof input.params.model !== 'string' || !acceptsVllmReferences(runtime.generationModels?.[input.params.model], names)) {
+      throw new Error('当前视频渠道不支持参考音视频或视频续拍。')
+    }
   }
   if (input.channelId === 'volcengine') return requestArkVideo(input)
   if (!input.lifecycle?.resume && input.params.durationSec === -1) throw new Error('当前视频协议不支持自动时长。')

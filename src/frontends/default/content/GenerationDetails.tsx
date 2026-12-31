@@ -65,6 +65,7 @@ function fieldLabels(t: PrototypeText): Record<string, string> {
   return {
     kind: t('用途'), steps: t('采样步数'), operation: t('操作'), layerCount: t('图层数'), deliveredFiles: t('交付文件数'),
     size: t('尺寸'), quality: t('质量'), outputFormat: t('文件格式'), background: t('背景模式'),
+    consistentEdit: t('连续编辑'),
     imageSize: t('分辨率'), aspectRatio: t('画幅'), thinkingLevel: t('思考强度'),
     frameCount: t('帧数'), frameDurationMs: t('每帧时长'), seed: t('种子'), resolution: t('分辨率'),
     durationSec: t('时长'), generateAudio: t('生成音频'), fps: t('帧率'), mode: t('生成模式'),
@@ -169,6 +170,8 @@ function Details({ entry, entries, select, target, close }: {
         })}
         {result?.missing?.length ? row(t('缺少文件'), result.missing.join(' · ')) : null}
         {result?.stepId && row(t('步骤编号'), result.stepId)}
+        {result?.inputImageCount !== undefined && row(t('输入图片数'), String(result.inputImageCount))}
+        {result?.outputImageCount !== undefined && row(t('输出图片数'), String(result.outputImageCount))}
         {result?.billableMs !== undefined && row(t('计费时长'), fieldValue('durationSec', result.billableMs / 1000, t))}
         {result?.durationSec !== undefined && row(record.kind === 'audio' ? t('时长') : t('服务返回时长'), fieldValue('durationSec', result.durationSec, t))}
         {row(t('交付方式'), entry.fileOnly ? t('仅保存文件') : t('自动交付'))}

@@ -48,7 +48,9 @@ use crate::observer::uia::{
     find_live_element_by_selector, refresh_anchor, try_l1_click, try_l1_scroll, try_l1_set_value,
     try_l1_toggle,
 };
-use crate::observer::{SnapshotRingBuffer, capture_inline_semantic_observation};
+use crate::observer::{
+    SnapshotRingBuffer, capture_inline_semantic_observation, insert_lightweight_anchor,
+};
 use crate::protocol::{
     ActKind, ActRequest, ActResponse, ActStep, ActionPostFeedback, AutoObserveMode,
     DeliveryChannel, DeliveryState, RetrySafety, SidecarErrorCode, StepExecutionDetail,
@@ -58,20 +60,32 @@ use crate::win32::overlay::{OverlayBorder, PointerSpeedTier};
 use crate::win32::raw_input;
 use crate::win32::uia_events::{UiEventSnapshot, UiEventWatcher};
 use crate::win32::{
-    OwnedPopupWindow, RectPx, VirtualDesktopMetrics, check_l3_point_occlusion, confirm_foreground,
-    discover_owned_popups, get_extended_frame_bounds, get_window_pid, get_window_title_raw,
-    hwnd_from_isize, hwnd_to_isize, is_protected_host_window, is_secure_desktop_active,
-    is_window_minimized, parse_hwnd_id, query_process_identity, resolve_window_pids, window_exists,
+    OwnedPopupWindow, RectPx, VirtualDesktopMetrics, build_window_summary,
+    check_l3_point_occlusion, confirm_foreground, discover_owned_popups, get_extended_frame_bounds,
+    get_window_pid, get_window_title_raw, hwnd_from_isize, hwnd_to_isize, is_protected_host_window,
+    is_secure_desktop_active, is_window_minimized, parse_hwnd_id, query_process_identity,
+    resolve_window_pids, window_exists,
 };
 use clipboard::ClipboardHelper;
 
 mod press;
 use press::*;
 const CLICK_SETTLE_MS: u64 = 24;
+const DOUBLE_CLICK_GAP_MS: u64 = 35;
+const SCROLL_SETTLE_MS: u64 = 20;
+const DRAG_INTERPOLATION_STEPS: i32 = 16;
+const DRAG_STEP_DELAY_MS: u64 = 8;
+const FIELD_FOCUS_SETTLE_MS: u64 = 12;
+const CLICK_FOCUS_SETTLE_MS: u64 = 18;
+const SUBMIT_ENTER_SETTLE_MS: u64 = 16;
+const CLIPBOARD_PASTE_SETTLE_MS: u64 = 90;
 const POST_ACTION_SETTLE_L1_MS: u64 = 10;
 const POST_ACTION_SETTLE_L3_MS: u64 = 16;
 const GUARD_SLICE_MS: u64 = 8;
 const CURSOR_PREEMPT_THRESHOLD_PX: i32 = 25;
+const CURSOR_SETTLE_DRIFT_RADIUS_PX: i64 = 36;
+const WHEEL_DELTA: i32 = 120;
+const UNICODE_TYPING_MAX_CHARS: usize = 120;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct WindowIdentity(isize, u32);
@@ -163,6 +177,7 @@ pub struct ActiveTurnState {
     foreground: Option<ForegroundChange>,
     pub held_modifiers: Vec<u16>,
     pub observation_required: bool,
+    pub last_post_input_qpc: Option<i64>,
 }
 
 impl ActiveTurnState {
@@ -171,6 +186,7 @@ impl ActiveTurnState {
             foreground: None,
             held_modifiers: Vec::new(),
             observation_required: false,
+            last_post_input_qpc: None,
         }
     }
 
@@ -480,6 +496,7 @@ pub fn execute_act(
 ) -> ActResponse {
     let token = ct.child_token();
     let ct = &token;
+    turn_state.last_post_input_qpc = None;
     if let Ok(mut active) = ACTIVE.lock() {
         *active = Some((req.control_epoch, token.clone()));
     }
@@ -656,7 +673,7 @@ pub fn execute_act(
         );
     }
     if monitor {
-        return desktop::execute(req, &steps, ring, overlay, turn_state, ct);
+        return desktop::execute(req, &steps, ring, clipboard, overlay, turn_state, ct);
     }
     if let Some(w) = ui_events.as_deref_mut() {
         w.watch_window(root_hwnd);
@@ -666,7 +683,7 @@ pub fn execute_act(
     if unsafe { hwnd_to_isize(GetForegroundWindow()) } == root_hwnd
         && !is_window_minimized(root_hwnd)
     {
-        overlay.show_passive_for_window(root_hwnd);
+        overlay.ensure_passive_for_window(root_hwnd);
     }
 
     let baseline_title = get_window_title_raw(root_hwnd);
@@ -687,6 +704,31 @@ pub fn execute_act(
             true,
         );
     }
+    if let Some(ref expected) = req.expected_window {
+        let fg = unsafe { hwnd_to_isize(GetForegroundWindow()) };
+        let matches = build_window_summary(root_hwnd, fg).is_some_and(|win| {
+            win.foreground
+                && !win.minimized
+                && !win.hung
+                && !win.cloaked
+                && win.pid == expected.pid
+                && win.exe_name == expected.exe_name
+                && win.class_name == expected.class_name
+                && win.title == expected.title
+                && win.elevated == expected.elevated
+                && win.bounds_px == expected.bounds_px
+                && win.dpi == expected.dpi
+        });
+        if !matches {
+            return single_error_response(
+                SidecarErrorCode::ErrStaleRef,
+                "Window focus, bounds, or DPI changed; re-observe before continuing.",
+                DeliveryState::NotDelivered,
+                RetrySafety::Safe,
+                true,
+            );
+        }
+    }
     let total_steps = steps.len();
     let speed_tier = if total_steps >= 3 {
         PointerSpeedTier::RapidCombo
@@ -706,9 +748,18 @@ pub fn execute_act(
         ui_events.as_deref().map(UiEventWatcher::snapshot);
     let before_steps = last_step_event_baseline;
     let delivery_start = Instant::now();
+    // Hold one outer pass-through guard across contiguous point-only L3 batches
+    // so shield restore drains once at batch end without disabling the shield across waits/selectors.
+    let contiguous_l3_batch = total_steps > 1
+        && steps
+            .iter()
+            .all(|s| s.target.is_none() && s.target_ref.is_none() && s.wait_ms.unwrap_or(0) == 0);
+    let mut batch_passthrough = contiguous_l3_batch.then(|| overlay.scoped_passthrough());
 
     for (idx, step) in steps.iter().enumerate() {
         if let Some(code) = before_step_error(ct) {
+            drop(batch_passthrough.take());
+            turn_state.release_all_modifiers();
             turn_state.relinquish_foreground();
             overlay.hide();
             return finalize_batch_stop(
@@ -733,6 +784,7 @@ pub fn execute_act(
         // Between batch steps, verify window still exists and no unexpected modal dialog interrupted
         if idx > 0 {
             if !window_exists(root_hwnd) {
+                drop(batch_passthrough.take());
                 overlay.hide();
                 turn_state.observation_required = true;
                 return finalize_batch_stop(
@@ -760,6 +812,7 @@ pub fn execute_act(
                     .iter()
                     .any(|p| !baseline_popups.contains(&p.hwnd) && p.class_name == "#32770");
                 if unexpected_modal {
+                    drop(batch_passthrough.take());
                     overlay.hide();
                     turn_state.observation_required = true;
                     return finalize_batch_stop(
@@ -786,6 +839,7 @@ pub fn execute_act(
         last_step_event_baseline = ui_events.as_deref().map(UiEventWatcher::snapshot);
 
         let mut step_l3 = false;
+        let mut step_qpc = None;
         let exec_res = execute_single_step(
             idx,
             root_hwnd,
@@ -800,8 +854,12 @@ pub fn execute_act(
             turn_state,
             ui_events.as_deref(),
             &mut step_l3,
+            &mut step_qpc,
             ct,
         );
+        if let Some(qpc) = step_qpc {
+            turn_state.last_post_input_qpc = Some(qpc);
+        }
         used_l3 |= step_l3;
         if step_l3 {
             if exec_res.is_err() {
@@ -836,11 +894,15 @@ pub fn execute_act(
                 });
             }
             Err((code, delivery, retry, msg)) => {
+                drop(batch_passthrough.take());
                 overlay.hide();
                 if matches!(
                     code,
-                    SidecarErrorCode::UserInterrupted | SidecarErrorCode::ErrCancelled
+                    SidecarErrorCode::UserInterrupted
+                        | SidecarErrorCode::ErrCancelled
+                        | SidecarErrorCode::ErrInputCollision
                 ) {
+                    turn_state.release_all_modifiers();
                     turn_state.relinquish_foreground();
                 }
                 if code == SidecarErrorCode::UserInterrupted {
@@ -923,10 +985,17 @@ pub fn execute_act(
         }
     }
 
+    drop(batch_passthrough);
+    let post_input_qpc = turn_state
+        .last_post_input_qpc
+        .or_else(crate::observer::post_frame::capture_clock);
+    turn_state.last_post_input_qpc = post_input_qpc;
     raw_input::finish_delivery();
     let settle_start = Instant::now();
     let visual = used_l3 && crate::observer::post_frame::eligible(req, ring);
-    let base_settle_ms = if visual {
+    let lightweight_skip = req.skip_post_frame
+        || (req.post_visual_region.is_some() && auto_mode == AutoObserveMode::None);
+    let base_settle_ms = if visual || lightweight_skip {
         0
     } else if used_l3 {
         POST_ACTION_SETTLE_L3_MS
@@ -944,7 +1013,7 @@ pub fn execute_act(
         ui_events
             .as_deref()
             .zip(last_step_event_baseline)
-            .filter(|_| !visual),
+            .filter(|_| !visual && !lightweight_skip),
         ct,
     );
 
@@ -992,23 +1061,46 @@ pub fn execute_act(
     let post_observation = if visual {
         turn_state.observation_required = true;
         None
+    } else if lightweight_skip
+        && feedback.window_alive
+        && !is_window_minimized(root_hwnd)
+        && !feedback.title_changed
+        && popups.is_empty()
+    {
+        overlay.ensure_passive_for_window(root_hwnd);
+        insert_lightweight_anchor(root_hwnd, ring, &mut turn_state.observation_required)
     } else if feedback.window_alive && !is_window_minimized(root_hwnd) {
-        overlay.show_passive_for_window(root_hwnd);
-        capture_inline_semantic_observation(
+        overlay.ensure_passive_for_window(root_hwnd);
+        let fallback_mode = if lightweight_skip {
+            AutoObserveMode::Skeleton
+        } else {
+            auto_mode
+        };
+        let obs = capture_inline_semantic_observation(
             root_hwnd,
             req.allow_protected_host_window,
-            auto_mode,
+            fallback_mode,
             req.snapshot_id.as_deref(),
             scope,
             Some(popups),
             ring,
             &mut turn_state.observation_required,
             ct,
-        )
+        );
+        if lightweight_skip && obs.is_none() {
+            turn_state.observation_required = true;
+        }
+        obs
     } else {
         overlay.hide();
         None
     };
+
+    if let Some(ref obs) = post_observation {
+        if let Some(snap_mut) = ring.get_snapshot_mut(&obs.snapshot_id) {
+            snap_mut.post_input_qpc = post_input_qpc;
+        }
+    }
 
     if post_observation.is_some() && !feedback.title_changed {
         feedback.window_title = None;
@@ -1083,6 +1175,7 @@ fn execute_single_step(
     turn_state: &mut ActiveTurnState,
     ui_events: Option<&UiEventWatcher>,
     used_l3: &mut bool,
+    post_input_qpc: &mut Option<i64>,
     ct: &CancellationToken,
 ) -> Result<
     (DeliveryState, DeliveryChannel, String, u64),
@@ -1284,14 +1377,16 @@ fn execute_single_step(
                                 ensure_l3_foreground(root_hwnd, overlay, turn_state)?;
                                 *used_l3 = true;
                                 let _ = live_el.try_focus();
-                                wait_with_human_guard(12, ct).map_err(|code| {
-                                    (
-                                        code,
-                                        DeliveryState::DeliveredUnverified,
-                                        RetrySafety::Unsafe,
-                                        "Interrupted during field focus".to_string(),
-                                    )
-                                })?;
+                                wait_with_human_guard(FIELD_FOCUS_SETTLE_MS, ct).map_err(
+                                    |code| {
+                                        (
+                                            code,
+                                            DeliveryState::DeliveredUnverified,
+                                            RetrySafety::Unsafe,
+                                            "Interrupted during field focus".to_string(),
+                                        )
+                                    },
+                                )?;
                                 Some(try_l1_set_value(live_el, text, rt.secure))
                             }
                         } else {
@@ -1353,7 +1448,7 @@ fn execute_single_step(
                                     )
                                 },
                             )?;
-                            wait_with_human_guard(16, ct).map_err(|code| {
+                            wait_with_human_guard(SUBMIT_ENTER_SETTLE_MS, ct).map_err(|code| {
                                 (
                                     code,
                                     DeliveryState::DeliveredUnverified,
@@ -1363,6 +1458,7 @@ fn execute_single_step(
                             })?;
                             *used_l3 = true;
                             post_anim_ms = 0;
+                            *post_input_qpc = crate::observer::post_frame::capture_clock();
                             send_vk_event(VK_RETURN.0, false);
                             send_vk_event(VK_RETURN.0, true);
                         }
@@ -1431,8 +1527,21 @@ fn execute_single_step(
             unreachable!()
         }
         ActKind::MoveRelative => {
-            let _guard = PressedModifiersGuard::press(turn_state, &modifier_vks);
-            raw_input::inject(relative_input(step.relative_delta.unwrap()), None);
+            deliver_l3_move_relative(
+                step.relative_delta.unwrap(),
+                &modifier_vks,
+                turn_state,
+                post_input_qpc,
+                || Ok(()),
+            )
+            .map_err(|code| {
+                (
+                    code,
+                    DeliveryState::NotDelivered,
+                    RetrySafety::Safe,
+                    "Interrupted before relative pointer motion.".to_string(),
+                )
+            })?;
             Ok((
                 DeliveryState::DeliveredUnverified,
                 DeliveryChannel::SendInput,
@@ -1441,44 +1550,31 @@ fn execute_single_step(
             ))
         }
         ActKind::Hotkey => {
-            let keys = step
-                .keys
-                .as_ref()
-                .filter(|k| !k.is_empty())
-                .ok_or_else(|| {
+            let (mods, primary_vks) = parse_hotkey_vks(step.keys.as_deref(), &modifier_vks)
+                .map_err(|msg| {
                     (
                         SidecarErrorCode::ErrInvalidArgs,
                         DeliveryState::NotDelivered,
                         RetrySafety::Safe,
-                        "`keys` array is required for hotkey (e.g. [\"Ctrl\", \"S\"]).".to_string(),
+                        msg,
                     )
                 })?;
-            let mut mods = modifier_vks;
-            let mut primary_vks = Vec::new();
-            for key_str in keys {
-                let Some((vk, is_mod)) = parse_key_token(key_str) else {
-                    return Err((
-                        SidecarErrorCode::ErrInvalidArgs,
-                        DeliveryState::NotDelivered,
-                        RetrySafety::Safe,
-                        format!("Unsupported key name in hotkey: {key_str}"),
-                    ));
-                };
-                if is_mod && keys.len() > 1 {
-                    mods.push(vk);
-                } else {
-                    primary_vks.push(vk);
-                }
-            }
-            let _ime = ImeGuard::suspend(root_hwnd, ring);
-            let _guard = PressedModifiersGuard::press(turn_state, &mods);
-            for &vk in &primary_vks {
-                press_key(vk, step.hold_ms, ct).map_err(press_error)?;
-            }
+            deliver_l3_hotkey(
+                root_hwnd,
+                &mods,
+                &primary_vks,
+                step.hold_ms,
+                ring,
+                turn_state,
+                post_input_qpc,
+                ct,
+                || Ok(()),
+            )
+            .map_err(press_error)?;
             Ok((
                 DeliveryState::DeliveredUnverified,
                 DeliveryChannel::SendInput,
-                format!("Sent hotkey {:?}.", keys),
+                format!("Sent hotkey {:?}.", step.keys.as_deref().unwrap_or(&[])),
                 0,
             ))
         }
@@ -1509,8 +1605,8 @@ fn execute_single_step(
                 )?;
                 let _ =
                     overlay.animate_agent_pointer(root_hwnd, px, py, true, speed_tier, true, ct);
-                perform_l3_click(px, py, ActKind::Click, None, ct)?;
-                wait_with_human_guard(18, ct).map_err(|code| {
+                perform_l3_click(px, py, ActKind::Click, None, post_input_qpc, ct)?;
+                wait_with_human_guard(CLICK_FOCUS_SETTLE_MS, ct).map_err(|code| {
                     (
                         code,
                         DeliveryState::DeliveredUnverified,
@@ -1526,7 +1622,7 @@ fn execute_single_step(
                 send_vk_event(b'A' as u16, false);
                 send_vk_event(b'A' as u16, true);
                 drop(_ctrl);
-                wait_with_human_guard(12, ct).map_err(|code| {
+                wait_with_human_guard(FIELD_FOCUS_SETTLE_MS, ct).map_err(|code| {
                     (
                         code,
                         DeliveryState::DeliveredUnverified,
@@ -1535,19 +1631,21 @@ fn execute_single_step(
                     )
                 })?;
                 if text.is_empty() {
+                    *post_input_qpc = crate::observer::post_frame::capture_clock();
                     send_vk_event(VK_BACK.0, false);
                     send_vk_event(VK_BACK.0, true);
                 }
             }
 
             let channel = if !text.is_empty() {
-                deliver_text_l3(text, clipboard, turn_state, ct)?
+                *post_input_qpc = crate::observer::post_frame::capture_clock();
+                deliver_l3_text(text, clipboard, turn_state, ct, || Ok(()))?
             } else {
                 DeliveryChannel::SendInput
             };
 
             if step.submit.unwrap_or(false) {
-                wait_with_human_guard(16, ct).map_err(|code| {
+                wait_with_human_guard(SUBMIT_ENTER_SETTLE_MS, ct).map_err(|code| {
                     (
                         code,
                         DeliveryState::DeliveredUnverified,
@@ -1555,6 +1653,7 @@ fn execute_single_step(
                         "Interrupted before submit".to_string(),
                     )
                 })?;
+                *post_input_qpc = crate::observer::post_frame::capture_clock();
                 send_vk_event(VK_RETURN.0, false);
                 send_vk_event(VK_RETURN.0, true);
             }
@@ -1592,7 +1691,7 @@ fn execute_single_step(
             };
             let pulse = !matches!(effective_kind, ActKind::Hover);
             let _ = overlay.animate_agent_pointer(root_hwnd, px, py, pulse, speed_tier, true, ct);
-            perform_l3_click(px, py, effective_kind, step.hold_ms, ct)?;
+            perform_l3_click(px, py, effective_kind, step.hold_ms, post_input_qpc, ct)?;
             Ok((
                 DeliveryState::DeliveredUnverified,
                 DeliveryChannel::SendInput,
@@ -1618,7 +1717,7 @@ fn execute_single_step(
             let _guard = PressedModifiersGuard::press(turn_state, &modifier_vks);
             let _ = overlay.animate_agent_pointer(root_hwnd, px, py, false, speed_tier, true, ct);
             move_cursor_verified_or_occluded(px, py)?;
-            wait_with_human_guard(20, ct).map_err(|code| {
+            wait_with_human_guard(SCROLL_SETTLE_MS, ct).map_err(|code| {
                 (
                     code,
                     DeliveryState::NotDelivered,
@@ -1626,12 +1725,14 @@ fn execute_single_step(
                     "Interrupted before wheel scroll.".to_string(),
                 )
             })?;
-            if dy != 0 {
-                send_mouse_virtualdesk(px, py, MOUSEEVENTF_WHEEL, dy * 120);
-            }
-            if dx != 0 {
-                send_mouse_virtualdesk(px, py, MOUSEEVENTF_HWHEEL, dx * 120);
-            }
+            deliver_l3_scroll(px, py, [dx, dy], post_input_qpc, || Ok(())).map_err(|code| {
+                (
+                    code,
+                    DeliveryState::DeliveredUnverified,
+                    RetrySafety::Unsafe,
+                    "Interrupted during wheel scroll.".to_string(),
+                )
+            })?;
             Ok((
                 DeliveryState::DeliveredUnverified,
                 DeliveryChannel::SendInput,
@@ -1690,26 +1791,18 @@ fn execute_single_step(
                 )
             })?;
 
-            send_mouse_virtualdesk(sx, sy, MOUSEEVENTF_LEFTDOWN, 0);
-            let segments = 14i32;
-            for i in 1..=segments {
-                let t = (i as f64) / (segments as f64);
-                let ix = sx + (((ex - sx) as f64) * t).round() as i32;
-                let iy = sy + (((ey - sy) as f64) * t).round() as i32;
-                send_mouse_virtualdesk(ix, iy, MOUSE_EVENT_FLAGS(0), 0);
+            deliver_l3_drag((sx, sy), (ex, ey), post_input_qpc, ct, |(ix, iy)| {
                 overlay.move_agent_pointer_immediate(root_hwnd, ix, iy, true);
-                if let Err(code) = wait_with_human_guard(10, ct) {
-                    send_mouse_virtualdesk(ix, iy, MOUSEEVENTF_LEFTUP, 0);
-                    return Err((
-                        code,
-                        DeliveryState::DeliveredUnverified,
-                        RetrySafety::Unsafe,
-                        "User preempted physical drag mid-flight; released mouse button."
-                            .to_string(),
-                    ));
-                }
-            }
-            send_mouse_virtualdesk(ex, ey, MOUSEEVENTF_LEFTUP, 0);
+                Ok(())
+            })
+            .map_err(|code| {
+                (
+                    code,
+                    DeliveryState::DeliveredUnverified,
+                    RetrySafety::Unsafe,
+                    "User preempted physical drag mid-flight; released mouse button.".to_string(),
+                )
+            })?;
             Ok((
                 DeliveryState::DeliveredUnverified,
                 DeliveryChannel::SendInput,
@@ -1769,6 +1862,35 @@ fn ensure_l3_foreground(
     Ok(())
 }
 
+/// RAII guard guaranteeing `MOUSEEVENTF_LEFTUP` is emitted at the last held coordinate
+/// even on early interruption, cancellation, or safety-guard failure.
+#[derive(Default)]
+struct LeftButtonGuard(Option<(i32, i32)>);
+
+impl LeftButtonGuard {
+    fn press(&mut self, pos: (i32, i32)) {
+        send_mouse_virtualdesk(pos.0, pos.1, MOUSEEVENTF_LEFTDOWN, 0);
+        self.0 = Some(pos);
+    }
+
+    fn track(&mut self, pos: (i32, i32)) {
+        self.0 = Some(pos);
+    }
+
+    fn release(&mut self, pos: (i32, i32)) {
+        send_mouse_virtualdesk(pos.0, pos.1, MOUSEEVENTF_LEFTUP, 0);
+        self.0 = None;
+    }
+}
+
+impl Drop for LeftButtonGuard {
+    fn drop(&mut self) {
+        if let Some((x, y)) = self.0.take() {
+            send_mouse_virtualdesk(x, y, MOUSEEVENTF_LEFTUP, 0);
+        }
+    }
+}
+
 fn move_cursor_verified_or_occluded(
     px: i32,
     py: i32,
@@ -1790,11 +1912,174 @@ fn move_cursor_verified_or_occluded(
     Ok(())
 }
 
+fn cursor_drifted_beyond(target_x: i32, target_y: i32, radius_px: i64) -> bool {
+    read_cursor_pos().is_none_or(|(cx, cy)| {
+        let dx = i64::from(cx) - i64::from(target_x);
+        let dy = i64::from(cy) - i64::from(target_y);
+        dx * dx + dy * dy >= radius_px * radius_px
+    })
+}
+
+fn drag_step_point(start: (i32, i32), end: (i32, i32), step: i32, total_steps: i32) -> (i32, i32) {
+    if step >= total_steps {
+        return end;
+    }
+    let t = f64::from(step) / f64::from(total_steps);
+    (
+        start.0 + (f64::from(end.0 - start.0) * t).round() as i32,
+        start.1 + (f64::from(end.1 - start.1) * t).round() as i32,
+    )
+}
+
+fn deliver_l3_move_relative<F>(
+    delta: [i32; 2],
+    mods: &[u16],
+    turn_state: &mut ActiveTurnState,
+    post_input_qpc: &mut Option<i64>,
+    mut before_inject: F,
+) -> Result<(), SidecarErrorCode>
+where
+    F: FnMut() -> Result<(), SidecarErrorCode>,
+{
+    let _held = PressedModifiersGuard::press(turn_state, mods);
+    before_inject()?;
+    *post_input_qpc = crate::observer::post_frame::capture_clock();
+    raw_input::inject(relative_input(delta), None);
+    Ok(())
+}
+
+fn parse_hotkey_vks(
+    keys: Option<&[String]>,
+    extra_modifiers: &[u16],
+) -> Result<(Vec<u16>, Vec<u16>), String> {
+    let Some(keys) = keys.filter(|k| !k.is_empty()) else {
+        return Err("`keys` array is required for hotkey (e.g. [\"Ctrl\", \"S\"]).".to_string());
+    };
+    let mut mods = extra_modifiers.to_vec();
+    let mut primary_vks = Vec::new();
+    for key_str in keys {
+        let Some((vk, is_mod)) = parse_key_token(key_str) else {
+            return Err(format!("Unsupported key name in hotkey: {key_str}"));
+        };
+        if is_mod && keys.len() > 1 {
+            mods.push(vk);
+        } else {
+            primary_vks.push(vk);
+        }
+    }
+    // If every token in a multi-key chord is a modifier (e.g. ["Ctrl", "Shift"]),
+    // press the last modifier as the primary key so hold_ms and QPC capture still apply.
+    if primary_vks.is_empty()
+        && let Some(last_mod) = mods.pop()
+    {
+        primary_vks.push(last_mod);
+    }
+    Ok((mods, primary_vks))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deliver_l3_hotkey<F>(
+    root_hwnd: isize,
+    mods: &[u16],
+    primary_vks: &[u16],
+    hold_ms: Option<u64>,
+    ring: &SnapshotRingBuffer,
+    turn_state: &mut ActiveTurnState,
+    post_input_qpc: &mut Option<i64>,
+    ct: &CancellationToken,
+    mut before_each_key: F,
+) -> Result<(), SidecarErrorCode>
+where
+    F: FnMut() -> Result<(), SidecarErrorCode>,
+{
+    let _ime = ImeGuard::suspend(root_hwnd, ring);
+    let _guard = PressedModifiersGuard::press(turn_state, mods);
+    for &vk in primary_vks {
+        before_each_key()?;
+        *post_input_qpc = crate::observer::post_frame::capture_clock();
+        press_key(vk, hold_ms, ct)?;
+    }
+    Ok(())
+}
+
+fn deliver_l3_button_clicks<F>(
+    px: i32,
+    py: i32,
+    kind: ActKind,
+    hold_ms: Option<u64>,
+    post_input_qpc: &mut Option<i64>,
+    ct: &CancellationToken,
+    mut before_each_press: F,
+) -> Result<(), SidecarErrorCode>
+where
+    F: FnMut() -> Result<(), SidecarErrorCode>,
+{
+    let clicks = if kind == ActKind::DoubleClick { 2 } else { 1 };
+    for i in 0..clicks {
+        if i > 0 {
+            wait_with_human_guard(DOUBLE_CLICK_GAP_MS, ct)?;
+        }
+        before_each_press()?;
+        *post_input_qpc = crate::observer::post_frame::capture_clock();
+        press_button(px, py, kind, hold_ms, ct)?;
+    }
+    Ok(())
+}
+
+fn deliver_l3_scroll<F>(
+    px: i32,
+    py: i32,
+    delta: [i32; 2],
+    post_input_qpc: &mut Option<i64>,
+    mut before_axis: F,
+) -> Result<(), SidecarErrorCode>
+where
+    F: FnMut() -> Result<(), SidecarErrorCode>,
+{
+    let [dx, dy] = delta;
+    for (notches, flag) in [(dx, MOUSEEVENTF_HWHEEL), (dy, MOUSEEVENTF_WHEEL)] {
+        if notches != 0 {
+            before_axis()?;
+            *post_input_qpc = crate::observer::post_frame::capture_clock();
+            send_mouse_virtualdesk(px, py, flag, notches.saturating_mul(WHEEL_DELTA));
+        }
+    }
+    Ok(())
+}
+
+fn deliver_l3_drag<F>(
+    start: (i32, i32),
+    end: (i32, i32),
+    post_input_qpc: &mut Option<i64>,
+    ct: &CancellationToken,
+    mut on_step: F,
+) -> Result<(), SidecarErrorCode>
+where
+    F: FnMut((i32, i32)) -> Result<(), SidecarErrorCode>,
+{
+    let mut button = LeftButtonGuard::default();
+    *post_input_qpc = crate::observer::post_frame::capture_clock();
+    button.press(start);
+    let mut last = start;
+    for i in 1..=DRAG_INTERPOLATION_STEPS {
+        wait_with_human_guard(DRAG_STEP_DELAY_MS, ct)?;
+        let next = drag_step_point(start, end, i, DRAG_INTERPOLATION_STEPS);
+        on_step(next)?;
+        send_mouse_virtualdesk(next.0, next.1, MOUSE_EVENT_FLAGS(0), 0);
+        last = next;
+        button.track(last);
+    }
+    on_step(last)?;
+    button.release(last);
+    Ok(())
+}
+
 fn perform_l3_click(
     px: i32,
     py: i32,
     kind: ActKind,
     hold_ms: Option<u64>,
+    post_input_qpc: &mut Option<i64>,
     ct: &CancellationToken,
 ) -> Result<(), (SidecarErrorCode, DeliveryState, RetrySafety, String)> {
     if let Some(code) = guard_error(ct) {
@@ -1807,6 +2092,9 @@ fn perform_l3_click(
     }
     // Instant jump to destination + brief settle avoids sweeping unrelated hover menus along a path
     move_cursor_verified_or_occluded(px, py)?;
+    if kind == ActKind::Hover {
+        *post_input_qpc = crate::observer::post_frame::capture_clock();
+    }
     wait_with_human_guard(CLICK_SETTLE_MS, ct).map_err(|code| {
         (
             code,
@@ -1817,23 +2105,26 @@ fn perform_l3_click(
     })?;
 
     if kind != ActKind::Hover {
-        press_button(px, py, kind, hold_ms, ct).map_err(press_error)?;
-        if kind == ActKind::DoubleClick {
-            wait_with_human_guard(35, ct).map_err(press_error)?;
-            press_button(px, py, kind, hold_ms, ct).map_err(press_error)?;
-        }
+        deliver_l3_button_clicks(px, py, kind, hold_ms, post_input_qpc, ct, || Ok(()))
+            .map_err(press_error)?;
     }
     Ok(())
 }
 
-fn deliver_text_l3(
+fn deliver_l3_text<F>(
     text: &str,
     clipboard: &ClipboardHelper,
     turn_state: &mut ActiveTurnState,
     ct: &CancellationToken,
-) -> Result<DeliveryChannel, (SidecarErrorCode, DeliveryState, RetrySafety, String)> {
-    let is_single_line_unicode = !text.is_empty()
-        && text.chars().count() <= 120
+    mut before_input: F,
+) -> Result<DeliveryChannel, (SidecarErrorCode, DeliveryState, RetrySafety, String)>
+where
+    F: FnMut() -> Result<(), SidecarErrorCode>,
+{
+    if text.is_empty() {
+        return Ok(DeliveryChannel::SendInput);
+    }
+    let is_single_line_unicode = text.chars().count() <= UNICODE_TYPING_MAX_CHARS
         && !text.chars().any(|c| matches!(c, '\n' | '\r' | '\t'));
 
     if is_single_line_unicode {
@@ -1846,6 +2137,14 @@ fn deliver_text_l3(
                     "Cancelled during text typing.".to_string(),
                 ));
             }
+            before_input().map_err(|code| {
+                (
+                    code,
+                    DeliveryState::DeliveredUnverified,
+                    RetrySafety::Unsafe,
+                    "Target changed during text typing.".to_string(),
+                )
+            })?;
             send_unicode_unit(unit, false);
             send_unicode_unit(unit, true);
         }
@@ -1862,13 +2161,23 @@ fn deliver_text_l3(
         )
     })?;
 
+    if let Err(code) = before_input() {
+        clipboard.restore_if_still_owner(backup);
+        return Err((
+            code,
+            DeliveryState::NotDelivered,
+            RetrySafety::Safe,
+            "Target changed before clipboard paste.".to_string(),
+        ));
+    }
+
     {
         let _ctrl = PressedModifiersGuard::press(turn_state, &[VK_CONTROL.0]);
         send_vk_event(b'V' as u16, false);
         send_vk_event(b'V' as u16, true);
     }
 
-    let guard_res = wait_with_human_guard(90, ct);
+    let guard_res = wait_with_human_guard(CLIPBOARD_PASTE_SETTLE_MS, ct);
     clipboard.restore_if_still_owner(backup);
     if let Err(code) = guard_res {
         return Err((
@@ -2291,5 +2600,48 @@ mod tests {
             implicit_feedback_ref(&steps, None, true, false, verified),
             None
         );
+    }
+
+    #[test]
+    fn shared_l3_drag_interpolation_and_hotkey_parsing_contracts() {
+        let start = (-1920, 100);
+        let end = (-920, 600);
+        assert_eq!(
+            drag_step_point(
+                start,
+                end,
+                DRAG_INTERPOLATION_STEPS / 2,
+                DRAG_INTERPOLATION_STEPS
+            ),
+            (-1420, 350)
+        );
+        assert_eq!(
+            drag_step_point(
+                start,
+                end,
+                DRAG_INTERPOLATION_STEPS,
+                DRAG_INTERPOLATION_STEPS
+            ),
+            end
+        );
+
+        let chord = vec!["Ctrl".to_string(), "S".to_string()];
+        assert_eq!(
+            parse_hotkey_vks(Some(chord.as_slice()), &[]).unwrap(),
+            (vec![VK_CONTROL.0], vec![b'S' as u16])
+        );
+        let modifier_only = vec!["Ctrl".to_string(), "Shift".to_string()];
+        assert_eq!(
+            parse_hotkey_vks(Some(modifier_only.as_slice()), &[]).unwrap(),
+            (vec![VK_CONTROL.0], vec![VK_LSHIFT.0])
+        );
+        let with_extra_mod = vec!["Escape".to_string()];
+        assert_eq!(
+            parse_hotkey_vks(Some(with_extra_mod.as_slice()), &[VK_LMENU.0]).unwrap(),
+            (vec![VK_LMENU.0], vec![VK_ESCAPE.0])
+        );
+        let empty: &[String] = &[];
+        assert!(parse_hotkey_vks(Some(empty), &[]).is_err());
+        assert!(parse_hotkey_vks(None, &[]).is_err());
     }
 }

@@ -23,7 +23,7 @@ import type { OpenAIResponsesRequestBody } from './types'
 vi.mock('electron', async () => (await import('../../../test-support/electron-mock')).createElectronMock().electronMock)
 import { OpenAIResponsesProvider } from './provider'
 
-import { createTestHarnessModelRequest, createTestProviderConfig, textPart as text } from '../test-support'
+import { base64ImagePart, createTestHarnessModelRequest, createTestProviderConfig, textPart as text } from '../test-support'
 
 const SYSTEM = 'Follow current permissions and report only observed tool results.'
 const tool: HarnessTool = {
@@ -508,6 +508,119 @@ describe('public OpenAI prompt cache policy', () => {
         ] })
         expect(frames[index].input).toHaveLength(2)
       }
+    } finally {
+      transport.close()
+      for (const client of server.clients) client.terminate()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it.each(['enabled', 'disabled'] as const)('replays the original WS screenshot over HTTP and compacts with compression %s', async compression => {
+    const server = new WebSocketServer({ port: 0, host: '127.0.0.1' })
+    await new Promise<void>(resolve => server.once('listening', resolve))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Expected fixture WebSocket address.')
+    const config = createTestProviderConfig({ provider: 'openai', model: 'gpt-6.1-terra', providerFetch: vi.fn() })
+    const socketProvider = new OpenAIResponsesProvider(config, {
+      connectWebSocket: (_url, headers, observer) => connectLoopbackResponsesSocket(`ws://127.0.0.1:${address.port}/v1/responses`, headers, observer),
+    })
+    let seq = 0
+    const frames: OpenAIResponsesRequestBody[] = []
+    server.on('connection', socket => socket.on('message', bytes => {
+      frames.push(JSON.parse(bytes.toString()))
+      const done = completion(seq++, config.model)
+      socket.send(JSON.stringify({ type: 'response.created', sequence_number: 0, response: { id: done.response.id } }))
+      socket.send(JSON.stringify({ ...done, response: { ...done.response, image: { context_compression: compression } } }))
+    }))
+    const requests: OpenAIResponsesRequestBody[] = []
+    const http = new OpenAIResponsesProvider({ ...config, providerFetch: async (_url, init) => {
+      requests.push(JSON.parse(String(init?.body)))
+      return new Response(`data: ${JSON.stringify(completion(seq++, config.model))}\n\ndata: [DONE]\n\n`,
+        { headers: { 'content-type': 'text/event-stream' } })
+    } })
+    try {
+      const storage = createInMemoryHarnessStorage()
+      const screenshot = base64ImagePart()
+      const tools: HarnessTool[] = [{ ...tool, execute: () => ({ status: 'completed', content: [screenshot] }) }]
+      await run(createHarnessCore({ storage, tools, model: socketProvider.harnessModel }), 'with-image', 'Read the record.')
+      expect(frames).toHaveLength(2)
+      expect(frames[0]?.image).toBeUndefined()
+      expect(frames[1]?.image).toEqual({ context_compression: compression })
+      expect(JSON.stringify(frames[1]?.input)).toContain(screenshot.source.data)
+      const model = http.harnessModel
+      const recovered = createHarnessCore({ storage, tools, model, compactor: createModelHarnessCompactor(model) })
+      await recovered.recoverSession('with-image')
+      await run(recovered, 'with-image', 'Continue without changing the record.')
+      await run(recovered, 'other', 'Independent session.')
+      expect((await recovered.compactSession({ sessionId: 'with-image' })).status).toBe('compacted')
+      expect(requests).toHaveLength(3)
+      expect(requests[1]?.image).toBeUndefined()
+      for (const index of [0, 2]) {
+        expect(requests[index]?.image).toEqual({ context_compression: compression })
+        expect(JSON.stringify(requests[index]?.input)).toContain(screenshot.source.data)
+      }
+    } finally {
+      http.destroy()
+      socketProvider.destroy()
+      for (const client of server.clients) client.terminate()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('omits top-level image compression on ChatGPT subscription even after receiving compression receipts or legacy continuations', async () => {
+    const server = new WebSocketServer({ port: 0, host: '127.0.0.1' })
+    await new Promise<void>(resolve => server.once('listening', resolve))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('Expected fixture WebSocket address.')
+    const config = createTestProviderConfig({
+      provider: 'openai-codex',
+      model: 'gpt-6.2-sol',
+      baseUrl: 'https://chatgpt.com/backend-api/codex',
+    })
+    const transport = new ResponsesWebSocketTransport(`http://127.0.0.1:${address.port}/v1`, { Authorization: 'Bearer fixture' }, connectLoopbackResponsesSocket)
+    let seq = 0
+    const frames: OpenAIResponsesRequestBody[] = []
+    server.on('connection', socket => socket.on('message', bytes => {
+      frames.push(JSON.parse(bytes.toString()))
+      const done = completion(seq++, config.model)
+      socket.send(JSON.stringify({ type: 'response.created', sequence_number: 0, response: { id: done.response.id } }))
+      socket.send(JSON.stringify({ ...done, response: { ...done.response, image: { context_compression: 'enabled' } } }))
+    }))
+    try {
+      const storage = createInMemoryHarnessStorage()
+      const screenshot = base64ImagePart()
+      const tools: HarnessTool[] = [{ ...tool, execute: () => ({ status: 'completed', content: [screenshot] }) }]
+      const model = createResponsesHarnessModel({
+        getConfig: () => config,
+        getTransport: () => ({ stream: async (request, options) => transport.stream(request, options) }),
+        registerAbortController: () => () => {},
+      })
+      const core = createHarnessCore({ storage, tools, model })
+      await run(core, 'codex-image', 'Read the record.')
+      expect(frames).toHaveLength(2)
+      expect(frames[0]?.image).toBeUndefined()
+      expect(frames[1]?.image).toBeUndefined()
+      expect(JSON.stringify(frames[1]?.input)).toContain(screenshot.source.data)
+      const persisted = await core.getSession('codex-image')
+      const assistant = persisted?.messages.find(message => message.role === 'assistant' && message.providerContinuation)
+      expect(assistant?.providerContinuation?.data).not.toHaveProperty('imageContextCompression')
+
+      // Legacy persisted sessions that already recorded imageContextCompression must also omit top-level image.
+      const { createProviderContinuation } = await import('../protocol/provider-continuation')
+      const { createResponsesHarnessModelRequest } = await import('./harness-request')
+      const legacyContinuation = createProviderContinuation({
+        provider: 'openai-codex', protocol: 'openai-responses', modelId: 'gpt-6.2-sol', endpoint: config.baseUrl!,
+      }, { imageContextCompression: 'enabled', outputItems: [] })
+      const wire = createResponsesHarnessModelRequest(config, createTestHarnessModelRequest({
+        modelId: config.model,
+        messages: [
+          { role: 'user', content: [screenshot] },
+          { role: 'assistant', content: [text('Done.')], providerContinuation: legacyContinuation },
+          { role: 'user', content: [text('Continue.')] },
+        ],
+      }))
+      expect(wire.image).toBeUndefined()
+      expect(JSON.stringify(wire.input)).toContain(screenshot.source.data)
     } finally {
       transport.close()
       for (const client of server.clients) client.terminate()

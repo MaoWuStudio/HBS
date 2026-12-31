@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createHash } from 'node:crypto'
 import { diagnosticBoundary } from '@shared/contracts/diagnostics'
+import { normalizeReasoningTierChange } from '@shared/providers/messageMetadata'
 import { getCanonicalToolRegistryEntry, getCanonicalToolRegistryEntryByWireName } from '@shared/tools/canonicalToolRegistry'
 
 const kinds = [
   'boot', 'startup_failed', 'renderer', 'chat_error', 'turn_started', 'model_started', 'steering', 'response_receipt', 'response_disconnect',
   'first_output', 'provider_timing', 'desktop_timing', 'retry_scheduled', 'usage', 'context_compacted', 'tool_call', 'tool_result', 'skill_resolved',
   'turn_completed', 'turn_failed', 'turn_incomplete', 'turn_cancelled', 'records_lost',
-  'voice_delegation', 'image_estimate_fallback',
+  'voice_delegation', 'voice_video', 'image_estimate_fallback', 'vertex_request_id', 'reasoning_tier_change',
 ] as const
 const codes = new Set([
   'process_start', 'app_ready', 'storage_root', 'secret_store_init', 'db_init', 'db_legacy_archived_retrying',
@@ -39,6 +40,28 @@ export interface SpeedDiagnostics {
   observedServiceTier?: string
 }
 
+export interface TurnPrepDiagnostics {
+  voiceDelegated?: boolean
+  thinkingTier?: string
+  queueWaitMs?: number
+  dispatchPrepMs?: number
+  assemblyMs?: number
+  mcpDiscoveryMs?: number
+  promptPrepMs?: number
+  durableTurnMs?: number
+}
+
+export interface VoiceDelegationTimingDiagnostics {
+  speechEagerness?: 'low' | 'medium' | 'high'
+  screenReplies?: boolean
+  speechDurationMs?: number
+  micIdleMs?: number
+  inputLagMs?: number
+  delegationLagMs?: number
+  ipcMs?: number
+  rtcRttMs?: number
+}
+
 export function diagnosticServiceTier(value: unknown) {
   return oneOf(value, serviceTiers)
 }
@@ -57,6 +80,10 @@ function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T | und
 
 function count(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+}
+
+function rate(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
 }
 
 export function statusFromCode(value: unknown): number | undefined {
@@ -85,6 +112,12 @@ export function projectDiagnostic(value: unknown) {
   const kind = oneOf(v.kind, kinds)
   const time = count(v.time)
   if (!kind || !time || time > 8640000000000000) return
+  const reasoningTierChange = kind === 'reasoning_tier_change' ? normalizeReasoningTierChange(v.reasoningTierChange) : undefined
+  if (kind === 'reasoning_tier_change' && (!reasoningTierChange || !reference(v.session) || !reference(v.turn) || !reference(v.request))) return
+  const cacheInput = count(v.cacheInput)
+  const cacheRead = count(v.cacheRead)
+  const paired = !reasoningTierChange || (cacheRead !== undefined && cacheInput !== undefined && cacheRead <= cacheInput
+    && (v.inputTokens === undefined || cacheInput <= (count(v.inputTokens) ?? -1)))
   return {
     time, kind,
     session: reference(v.session), turn: reference(v.turn), call: reference(v.call), transcript: reference(v.transcript),
@@ -105,6 +138,34 @@ export function projectDiagnostic(value: unknown) {
     requestedSpeedTier: oneOf(v.requestedSpeedTier, ['standard', 'flex', 'fast', 'ultrafast'] as const),
     wireServiceTier: diagnosticServiceTier(v.wireServiceTier), observedServiceTier: diagnosticServiceTier(v.observedServiceTier),
     firstChunkMs: count(v.firstChunkMs), streamMs: count(v.streamMs),
+    requestToSendMs: count(v.requestToSendMs), localPrepMs: count(v.localPrepMs), afterStreamMs: count(v.afterStreamMs),
+    firstReasoningMs: count(v.firstReasoningMs), reasoningStreamMs: count(v.reasoningStreamMs),
+    firstOutputMs: count(v.firstOutputMs), preOutputWaitMs: count(v.preOutputWaitMs), outputStreamMs: count(v.outputStreamMs),
+    networkAndGatewayMs: count(v.networkAndGatewayMs),
+    outputKind: oneOf(v.outputKind, ['reasoning', 'text', 'tool_call'] as const),
+    imageInputMs: count(v.imageInputMs), projectionMs: count(v.projectionMs), manifestMs: count(v.manifestMs),
+    socketMode: oneOf(v.socketMode, ['new', 'prepared', 'reused'] as const),
+    socketOpenMs: count(v.socketOpenMs), socketWaitMs: count(v.socketWaitMs),
+    serializeMs: count(v.serializeMs), socketSendMs: count(v.socketSendMs),
+    engineTtftMs: count(v.engineTtftMs), engineGenerationMs: count(v.engineGenerationMs),
+    engineServiceTtftMs: count(v.engineServiceTtftMs), engineServiceSamplingMs: count(v.engineServiceSamplingMs),
+    queueWaitMs: count(v.queueWaitMs), dispatchPrepMs: count(v.dispatchPrepMs),
+    assemblyMs: count(v.assemblyMs), mcpDiscoveryMs: count(v.mcpDiscoveryMs),
+    promptPrepMs: count(v.promptPrepMs), durableTurnMs: count(v.durableTurnMs),
+    speechEagerness: oneOf(v.speechEagerness, ['low', 'medium', 'high'] as const),
+    screenReplies: typeof v.screenReplies === 'boolean' ? v.screenReplies : undefined,
+    speechDurationMs: count(v.speechDurationMs), micIdleMs: count(v.micIdleMs),
+    inputLagMs: count(v.inputLagMs), delegationLagMs: count(v.delegationLagMs),
+    ipcMs: count(v.ipcMs), rtcRttMs: count(v.rtcRttMs),
+    ...(kind === 'voice_video' && {
+      videoStage: oneOf(v.videoStage, ['sample', 'final'] as const),
+      videoWire: oneOf(v.videoWire, ['jpeg', 'duplex', 'map', 'rtc'] as const),
+      framesSent: count(v.framesSent), framesReused: count(v.framesReused), changeSheetsSent: count(v.changeSheetsSent),
+      freshFramesSent: count(v.freshFramesSent), videoFreshLimitFps: rate(v.videoFreshLimitFps), videoFreshFps: rate(v.videoFreshFps),
+      videoIntervalMs: count(v.videoIntervalMs), videoIntervalFrames: count(v.videoIntervalFrames),
+      videoLimitFps: rate(v.videoLimitFps), videoTargetFps: rate(v.videoTargetFps), videoMeasuredFps: rate(v.videoMeasuredFps),
+      videoFirstAt: count(v.videoFirstAt), videoLastAt: count(v.videoLastAt), videoFrameAttempts: count(v.videoFrameAttempts),
+    }),
     imagePrepareMs: count(v.imagePrepareMs), imageResolveMs: count(v.imageResolveMs), imageToSendMs: count(v.imageToSendMs),
     filePreparationMs: count(v.filePreparationMs), inlineImages: count(v.inlineImages), fileImages: count(v.fileImages),
     missingImageDimensions: count(v.missingImageDimensions), estimatedImageTokens: count(v.estimatedImageTokens),
@@ -115,23 +176,31 @@ export function projectDiagnostic(value: unknown) {
     parentResponse: reference(v.parentResponse), comparisonResponse: reference(v.comparisonResponse),
     steerImages: count(v.steerImages), steerItems: count(v.steerItems),
     voiceDelegated: typeof v.voiceDelegated === 'boolean' ? v.voiceDelegated : undefined,
+    thinkingTier: oneOf(v.thinkingTier, ['off', 'low', 'mid', 'high', 'xhigh', 'max'] as const),
+    reasoningEffort: oneOf(v.reasoningEffort, ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const),
     voiceStage: oneOf(v.voiceStage, ['utterance', 'requested', 'invalid_arguments', 'accepted', 'rejected',
       'ack_requested', 'ack_silent', 'conversation', 'listening',
       'interrupted', 'exception', 'result', 'feedback_spoken', 'feedback_requested', 'feedback_silent', 'assistant_caption',
-      'stale_input', 'source_changed', 'cancel_requested', 'cancel_result'] as const),
-    voiceDelivery: oneOf(v.voiceDelivery, ['started', 'steered', 'queued', 'already_in_progress', 'hangup_requested', 'pause', 'resume', 'gesture'] as const),
+      'stale_input', 'source_changed', 'window_ready', 'window_stale', 'correction_pending',
+      'desktop_hold', 'visual_prepared', 'named_buttons',
+      'prewarm_started', 'prewarm_completed',
+      'cancel_requested', 'cancel_result'] as const),
+    voiceDelivery: oneOf(v.voiceDelivery, ['started', 'steered', 'queued', 'already_in_progress', 'hangup_requested', 'pause', 'resume', 'gesture', 'conversation'] as const),
     referenceChars: count(v.referenceChars),
     responseMode: oneOf(v.responseMode, ['full', 'delta', 'automatic'] as const),
+    responseReason: oneOf(v.responseReason, ['no_previous_response', 'options_changed', 'history_changed', 'context_changed', 'matched', 'steered'] as const),
     responseStatus: oneOf(v.responseStatus, ['completed', 'failed', 'incomplete'] as const),
     incompleteReason: oneOf(v.incompleteReason, ['steered', 'interrupted', 'max_output_tokens', 'content_filter', 'reasoning_deadline_exceeded'] as const),
     cacheStatus: oneOf(v.cacheStatus, ['cache_hit', 'cache_miss', 'unavailable', 'comparison_response_not_found'] as const),
     cacheReason: oneOf(v.cacheReason, cacheReasons),
-    cacheRead: count(v.cacheRead), cacheWrite: count(v.cacheWrite), cacheWrite30m: count(v.cacheWrite30m), cacheWrite12h: count(v.cacheWrite12h),
+    reasoningTierChange,
+    cacheRead: paired ? cacheRead : undefined, cacheWrite: count(v.cacheWrite), cacheWrite30m: count(v.cacheWrite30m), cacheWrite12h: count(v.cacheWrite12h),
     receiptInput: count(v.receiptInput), receiptOutput: count(v.receiptOutput),
-    cacheInput: count(v.cacheInput),
+    cacheInput: paired ? cacheInput : undefined,
     cacheWriteEvidence: oneOf(v.cacheWriteEvidence, ['reported', 'missing', 'invalid'] as const),
     geminiWriteMode: oneOf(v.geminiWriteMode, ['auto', 'off'] as const),
     geminiWriteRate: oneOf(v.geminiWriteRate, ['base', 'disabled', '1.25x'] as const),
+    vertexIdSource: oneOf(v.vertexIdSource, ['x-goog-request-id', 'responseId'] as const),
     declared_wait_ms: count(v.declared_wait_ms), pointer_anim_ms: count(v.pointer_anim_ms),
     input_dwell_ms: count(v.input_dwell_ms), post_settle_ms: count(v.post_settle_ms),
     capture_readback_ms: count(v.capture_readback_ms), resize_encode_ms: count(v.resize_encode_ms),
@@ -144,9 +213,10 @@ export function projectDiagnostic(value: unknown) {
     guide_present_ms: count(v.guide_present_ms), first_argument_ms: count(v.first_argument_ms),
     annotationCount: count(v.annotationCount),
     durationMs: count(v.durationMs), delayMs: count(v.delayMs), inputTokens: count(v.inputTokens),
-    outputTokens: count(v.outputTokens), lost: count(v.lost),
+    outputTokens: count(v.outputTokens), reasoningTokens: count(v.reasoningTokens), lost: count(v.lost),
   }
 }
 
 export type DiagnosticEvent = NonNullable<ReturnType<typeof projectDiagnostic>>
-export type DiagnosticInput = { kind: DiagnosticEvent['kind'] } & Partial<Record<Exclude<keyof DiagnosticEvent, 'time' | 'kind'>, unknown>>
+export type DiagnosticInput = { kind: DiagnosticEvent['kind']; vertexSupportId?: unknown }
+  & Partial<Record<Exclude<keyof DiagnosticEvent, 'time' | 'kind'>, unknown>>

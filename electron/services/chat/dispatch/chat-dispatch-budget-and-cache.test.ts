@@ -14,6 +14,7 @@ import type {
 import { estimateProviderVisibleContext } from '@shared/runtime/context/providerVisibleContextAccounting'
 import type { RuntimePromptMessage } from '@shared/runtime/context/runtimePromptTokenEstimate'
 import { createBuiltinCapability } from '@shared/runtime/runtimeCapabilityRegistry'
+import { createReasoningRuntimeConfig } from '@shared/runtime/reasoningRuntime'
 import { RUNTIME_TOOL_SURFACE_COMPILER_SCHEMA_VERSION } from '@shared/tools/runtimeToolSurfaceCompiler'
 
 import { buildChatDispatchSystemPromptEnvelope } from '../../harness/prompts/chat-dispatch-system-prompt-inventory'
@@ -480,6 +481,36 @@ describe('chat dispatch provider payload signature, cache usage, and attribution
     const next = observeWireSample(input('original', ['one', 'two']))
     expect(next.firstDiff?.messagePrefixStatus).toBe('append_only')
     expect(next.compareUsage({ requestSequence: 1, startedAt: 80 })).toMatchObject({ previousRouteInputTokens: 301, previousRouteRequestIntervalMs: 30 })
+  })
+
+  it('pairs cache reads with the selected tier on the same route even with a pinned wire effort', () => {
+    const sample = (tier: 'mid' | 'high', model = 'gpt-6.1-terra') => observeWireSample({
+      sessionId,
+      providerOptions: { model, apiProvider: 'openai', turnIntent: 'generic_chat',
+        reasoningConfig: createReasoningRuntimeConfig({ apiProvider: 'openai', model, tier }) },
+      manifest: buildProviderRequestManifest({
+        protocol: 'openai-responses', operation: 'responses.create', messages: ['one'], tools: [],
+        wireRequest: { input: ['one'], reasoning: { effort: 'medium' } },
+      }),
+    })
+    const receipt = { requestSequence: 1, inputTokens: 4000, cacheMeasuredInputTokens: 3000, cacheReadInputTokens: 0 }
+    expect(sample('mid').compareUsage(receipt, 6000).reasoningTierChange).toBeUndefined()
+    expect(sample('high', 'gpt-6.3-astra').compareUsage(receipt).reasoningTierChange).toBeUndefined()
+    const change = sample('high').compareUsage({ requestSequence: 1, inputTokens: 5000, cacheReadInputTokens: 4800 })
+    expect(change.wireOptionsChanged).toBe(false)
+    expect(change.reasoningTierChange).toEqual({ from: 'mid', to: 'high',
+      previousCacheMeasuredInputTokens: 3000, previousCacheReadInputTokens: 0 })
+    const revised = sample('high')
+    expect(revised.compareUsage(receipt).reasoningTierChange).toBeUndefined()
+    revised.compareUsage({ ...receipt, inputTokens: 2000 })
+    expect(sample('mid').compareUsage(receipt).reasoningTierChange).toEqual({ from: 'high', to: 'mid' })
+    const clean = (value: unknown) => normalizeProviderMessageMetadata({ providerCacheAttribution: {
+      source: 'chat_dispatch_provider_payload', reasoningTierChange: value,
+    } })?.providerCacheAttribution?.reasoningTierChange
+    expect(clean(change.reasoningTierChange)).toEqual(change.reasoningTierChange)
+    expect(clean({ from: 'high', to: 'unknown' })).toBeUndefined()
+    expect(clean({ from: 'mid', to: 'high', previousCacheMeasuredInputTokens: 1, previousCacheReadInputTokens: 2 }))
+      .toEqual({ from: 'mid', to: 'high' })
   })
 
   it('attributes options independently of appended history and joins usage to the previous request on the same route', () => {

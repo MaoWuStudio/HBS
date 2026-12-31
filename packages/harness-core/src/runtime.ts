@@ -970,6 +970,7 @@ export class HarnessCoreRuntime implements HarnessCore {
       if (turn) this.model.releaseTurn?.(input.sessionId, turn.id)
     }
     const pendingTools = new PendingTools()
+    let commands: ReturnType<ReturnType<typeof createHarnessToolLoop>['openCommandStream']>
     let unsubscribeSteering: (() => void) | undefined
     let sequence = 0
     let session: HarnessSessionSnapshot | undefined
@@ -1796,6 +1797,9 @@ export class HarnessCoreRuntime implements HarnessCore {
           sampledWithPendingPrefix = Boolean(retainedFilterPrefix)
           samplingUncommitted = true
           failedSampling = undefined
+          let allowCommands = !atomic && modelAttempt === 1 && !input.retryOf && !input.continueFromTurnId
+            && !pendingTools.pendingIds.length && !pendingSteering.size && !retainedFilterPrefix
+            && !recoveryInstruction && !input.forkToolDeclarations
           try {
             for await (const incoming of pendingTools.during(
               sampleSignal => streamHarnessModel(this.model, request, sampleSignal, this.config),
@@ -1813,6 +1817,15 @@ export class HarnessCoreRuntime implements HarnessCore {
                   'model_event_after_done',
                   'The model emitted an event after its done event.',
                 )
+              }
+              if (event.type === 'steering' || event.type === 'provider_activity'
+                || (commands && ((event.type === 'tool_call_delta' && (event.callId !== commands.callId
+                    || (event.name && event.name !== commands.name)))
+                  || (event.type === 'tool_call' && (event.call.id !== commands.callId || event.call.name !== commands.name || event.call.async))))) {
+                allowCommands = false
+                if (commands?.started) throw new HarnessModelProtocolError('stream_interrupted', 'An independent command stream was interrupted.')
+                await commands?.cancel()
+                commands = undefined
               }
               if (event.type === 'steering') {
                 if (event.status === 'boundary') {
@@ -1947,6 +1960,11 @@ export class HarnessCoreRuntime implements HarnessCore {
                   }
                   continue
                 }
+                if (allowCommands && !calls.length && !toolPartIds.size && deltaName) {
+                  commands = toolLoop.openCommandStream(lease, deltaName, event.callId)
+                }
+                commands?.append(event.argumentsDelta)
+                if (commands?.started) attemptSideEffectObserved = true
                 appendPublicPart({ type: 'tool_call', callId: event.callId })
                 attemptProjectionEmitted = true
                 yield Object.freeze({
@@ -2175,6 +2193,14 @@ export class HarnessCoreRuntime implements HarnessCore {
               }
               throwIfAborted(signal)
             }
+            if (commands?.started) {
+              if (calls.length !== 1 || hadUnfinishedToolDraft || incompleteOutcome || discardUnfinishedToolDrafts
+                || nextAction === 'incomplete' || finishReason !== 'tool_calls' || steeringInputs.size) {
+                throw new HarnessModelProtocolError('stream_interrupted', 'Missing a complete tool response after independent actions.')
+              }
+              await commands.finish(calls[0]!)
+            } else await commands?.cancel()
+            commands = undefined
             modelResult = Object.freeze({
               presentedSettlementRevision,
               steeringInputs: [...steeringInputs.values()],
@@ -2201,6 +2227,15 @@ export class HarnessCoreRuntime implements HarnessCore {
               : undefined
             break
           } catch (error) {
+            const partial = commands?.started
+            await commands?.cancel()
+            commands = undefined
+            if (partial) {
+              // A provider retry or a truncated-argument recovery would replay
+              // effects already audited by the host. Fail this attempt closed.
+              throw new HarnessModelProtocolError('stream_interrupted',
+                'Independent commands may already have run. Inspect their results and the current state before any further input. Do not replay the batch.')
+            }
             measuredInput = undefined
             if (storageWriteFailed || error instanceof HarnessStorageWriteError) throw error
             failedSampling = { error, attemptProjectionEmitted: attemptProjectionEmitted || attemptSideEffectObserved }
@@ -2678,6 +2713,7 @@ export class HarnessCoreRuntime implements HarnessCore {
       }
     } finally {
       try {
+        await commands?.cancel()
         if (!terminal && !catchThrew && session && turn) {
           await finalizeAbandonedTurn()
         }

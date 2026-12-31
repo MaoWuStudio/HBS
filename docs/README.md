@@ -14,6 +14,7 @@
 | 插件清单、示例、随包插件、官方扩展与页面桥 | [插件作者指南](../plugins/README.md) |
 | 随包工作面与独立安装 | [浏览器](../plugins/browser/README.md) · [终端](../plugins/terminal/README.md) · [Diff](../plugins/diff/README.md) · [Office](../plugins/office/README.md) · 候选 [Documents](../plugins/documents/README.md)（另随包提供 `browser-control`、`computer-use`） |
 | MCP 发现、认证、调用和恢复 | [MCP 接入规范](../electron/services/tools/mcp/README.md) |
+| 语音模型与渠道 | [判断新型号能否直接使用](../electron/services/voice/README.md#判断新型号能否直接使用) · [新增实时语音协议或型号](../electron/services/voice/README.md#新增实时语音协议或型号) |
 | 单次模型调用、流式事件、工具声明与响应解码 | [AI 协议包](../packages/ai/README.md) |
 | 会话循环、工具调度、压缩与中断恢复 | [Harness Core](../packages/harness-core/README.md) |
 | 前端契约与原生运行边界 | [Frontend API](../packages/frontend-api/README.md)、[Native Command Broker](../native/runtime-command-broker/README.md)、[桌面平台边界](../ARCHITECTURE.md#桌面平台边界) |

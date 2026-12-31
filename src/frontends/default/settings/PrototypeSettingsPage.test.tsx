@@ -509,6 +509,11 @@ describe('PrototypeSettingsPage controls and sections', () => {
     expect(saveShell).toHaveBeenCalledExactlyOnceWith('cmd')
     await act(async () => named('最小化到托盘').click())
     expect(updateBootstrap).toHaveBeenCalledWith({ windowBehavior: { closeAction: 'hide', minimizeToTray: true, reopenEntryPoint: 'system_tray' } })
+    expect(container.querySelector('[data-setting-key="windowBehavior.startupSessionBehavior"]')).not.toBeNull()
+    await act(async () => named('恢复上次会话').click())
+    expect(updateBootstrap).toHaveBeenLastCalledWith({ windowBehavior: { startupSessionBehavior: 'restore_last' } })
+    await act(async () => named('新建会话').click())
+    expect(updateBootstrap).toHaveBeenLastCalledWith({ windowBehavior: { startupSessionBehavior: 'new_session' } })
 
     saveShell.mockRejectedValueOnce(new Error('保存失败'))
     await act(async () => named('Command Prompt 10.0.1').click())

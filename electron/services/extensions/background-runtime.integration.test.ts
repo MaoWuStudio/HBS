@@ -37,6 +37,7 @@ import { parseTranscription } from '../voice/transcription-contract'
 import { installScheduledTaskService } from '../harness/schedules/scheduled-task-service'
 import { editPersonalCommand } from '../assets/personal-command-store'
 import { executeBackgroundCapability, inspectBackgroundCapability, type CapabilityExecution } from './background-capabilities'
+import { modalityDestination } from './background-modality-routing'
 import { abortBinding, execute, interrupt } from './background-executor'
 import { parseBackgroundTask } from './background-manifest'
 import { BackgroundStore, grantOwner, registrations, type Registration, type Run } from './background-store'
@@ -182,6 +183,18 @@ describe('background capability routing, modality transports, transcription and 
     if (req.url?.endsWith('/audio/speech')) { res.writeHead(200, { 'Content-Type': 'audio/wav' }); res.end('RIFF1234WAVE1234'); return }
     if (req.url?.endsWith('/audio/transcriptions')) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(transcriptionPayload ?? { text: 'caption' })); return }
     if (req.url?.endsWith('/videos')) { res.writeHead(200, { 'Content-Type': 'video/mp4' }); res.end(Buffer.from('000000106674797069736f6d00000000', 'hex')); return }
+    if (req.url?.endsWith('/upload/image')) { res.end(JSON.stringify({ name: 'input.png', type: 'input' })); return }
+    if (req.url?.endsWith('/prompt')) { res.end(JSON.stringify({ prompt_id: 'edit' })); return }
+    if (req.url?.endsWith('/history/edit')) {
+      res.end(JSON.stringify({ edit: { status: { completed: true, status_str: 'success' },
+        outputs: { 3: { images: [{ filename: 'done.png', type: 'output' }] } } } }))
+      return
+    }
+    if (req.url?.includes('/view?')) {
+      res.writeHead(200, { 'Content-Type': 'image/png' })
+      res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'))
+      return
+    }
     if (req.url?.endsWith('/images/generations') || req.url?.endsWith('/images/edits')) {
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ data: [{ b64_json: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=' }] }))
@@ -422,6 +435,114 @@ describe('background capability routing, modality transports, transcription and 
       expect(chatTurn(mocks.root).capabilityEntries.map((e) => e.name)).not.toContain('transcribe_media')
       expect(await inspectBackgroundCapability(sttInput)).toMatchObject({ available: false, reason: 'disabled' })
     } finally { updateConfig({ voiceSettings: settings ?? {} }) }
+  })
+
+  it('discovers edit and image-conditioned workflows before the user supplies any files', ({ onTestFinished }) => {
+    const provider = 'local-workflows'
+    const config = loadConfig()
+    const template = (slot: string) => ({
+      protocol: 'comfyui' as const, version: 'v1', graph: {
+        '1': { class_type: 'LoadImage', inputs: { image: 'placeholder.png' } },
+        '2': { class_type: 'Test', inputs: { text: '', image: ['1', 0] } },
+      },
+      files: { [slot]: ['1', 'image'] as [string, string] },
+      bindings: { prompt: ['2', 'text'] as [string, string] }, output: { node: '2' },
+    })
+    onTestFinished(() => { updateConfig({ providers: config.providers, imageGenerationSettings: config.imageGenerationSettings ?? {} }) })
+    updateConfig({
+      providers: { ...config.providers, [provider]: { baseUrl: config.providers.api_local!.baseUrl,
+        localRuntime: { engine: 'generation', startup: 'connect', generationProtocol: 'comfyui', generationModels: {
+          edit: { enabled: true, kind: 'image-edit', media: template('reference0') },
+          mesh: { enabled: true, kind: 'model3d', media: template('sourceImage') },
+          video: { enabled: true, kind: 'video', media: template('reference0') },
+        } } } },
+      imageGenerationSettings: { execution: provider, channelId: provider, openaiModel: 'edit' },
+    })
+    expect(chatTurn(mocks.root).capabilityEntries.map(e => e.name)).toContain('generate_image')
+    for (const [capability, modelId] of [['model3d.generate', 'mesh'], ['video.generate', 'video'], ['image.edit', 'edit']]) {
+      const target = { provider, modelId }
+      expect(modalityDestination(loadConfig(), capability, target)).toMatchObject({ provider, model: modelId })
+      expect(modalityDestination(loadConfig(), capability, target, [])).toMatchObject({ reason: 'unsupported_input' })
+      expect(modalityDestination(loadConfig(), capability, target, ['image/png'])).toMatchObject({ provider, model: modelId })
+    }
+    expect(requests).toHaveLength(0)
+  })
+
+  it('counts one model request for a ComfyUI upload, graph submission, history and download', async ({ onTestFinished }) => {
+    const config = loadConfig()
+    const provider = 'local-comfy'
+    const target = { provider, modelId: 'edit' }
+    const service = await import('../providers/local/generation-service')
+    const ready = vi.spyOn(service, 'ensureGenerationService').mockResolvedValue()
+    onTestFinished(() => {
+      ready.mockRestore()
+      updateConfig({ providers: config.providers })
+    })
+    updateConfig({ providers: { ...config.providers, [provider]: {
+      baseUrl: config.providers.api_local!.baseUrl,
+      localRuntime: { engine: 'generation', startup: 'connect', generationProtocol: 'openai', generationModels: {
+        edit: { kind: 'image-edit', enabled: true, media: { protocol: 'comfyui', version: 'v1', graph: {
+          1: { class_type: 'LoadImage', inputs: { image: 'old.png' } },
+          2: { class_type: 'Edit', inputs: { image: ['1', 0], text: '' } },
+          3: { class_type: 'SaveImage', inputs: { images: ['2', 0] } },
+        }, files: { reference0: ['1', 'image'] }, bindings: { prompt: ['2', 'text'] }, output: { node: '3' } } },
+      } },
+    } } })
+    configure([{ ...scope, capability: 'image.edit', mode: 'model', target, localOnly: true }])
+    const media = [{ name: 'private.png', bytes: Buffer.from('89504e470d0a1a0a', 'hex'), mimeType: 'image/png' }]
+    await expect(run({ capability: 'image.edit', data: { prompt: 'fix' }, schema: undefined, media }))
+      .resolves.toMatchObject({ files: [{ mimeType: 'image/png' }] })
+    expect(requests.map(row => row.path)).toEqual(['/api_local/v1/upload/image', '/api_local/v1/prompt',
+      '/api_local/v1/history/edit', '/api_local/v1/view?filename=done.png&subfolder=&type=output'])
+    expect(requests[0].body).not.toContain('private.png')
+    expect(requests[0].body).toContain('name="image"')
+    expect(JSON.parse(requests[1].body).prompt['1'].inputs.image).toBe('input.png')
+    expect(readAgentUsageInDatabase(getDb(), { provider })).toMatchObject({ backgroundRequests: 1, retries: 0 })
+  })
+
+  it('pins local video conditioning for plugin-owned files and ordered background uploads', async ({ onTestFinished }) => {
+    const original = loadConfig()
+    const provider = 'local-test-vllm'
+    const target = { provider, modelId: 'clip' }
+    const service = await import('../providers/local/generation-service')
+    const ready = vi.spyOn(service, 'ensureGenerationService').mockResolvedValue()
+    const lifetime = new AbortController()
+    onTestFinished(() => {
+      lifetime.abort()
+      ready.mockRestore()
+      updateConfig({ providers: original.providers })
+    })
+    updateConfig({ providers: { ...original.providers, [provider]: {
+      baseUrl: original.providers.api_local!.baseUrl, localRuntime: { engine: 'generation', startup: 'connect',
+        generationProtocol: 'openai', generationModels: {
+          clip: { kind: 'video', enabled: true, media: { protocol: 'vllm-videos', mode: 'async' } },
+        } },
+    } } })
+    const capability = 'video.generate'
+    const installationId = 'clip-consumer'
+    configure([{ installationId, capability, mode: 'model', localOnly: true, target }])
+    const page = new ExtensionModalityBridge(mocks.root, installationId, 'doc', ['video'], lifetime.signal, () => {})
+    const video = { mimeType: 'video/mp4', name: 'private.mp4', bytes: Buffer.from('000000106674797069736f6d00000000', 'hex') }
+    const image = { mimeType: 'image/png', name: 'private.png', bytes: Buffer.from('89504e470d0a1a0a', 'hex') }
+    const { writePluginMedia } = await import('./extension-plugin-service-bridge')
+    const clip = await writePluginMedia(mocks.root, installationId, video.bytes, video.mimeType, () => {})
+    const data = { prompt: 'test', numFrames: 121, steps: 18, guidanceScale: 1.25 }
+    const call = (file: string) => page.request({ type: 'modality:video-generate', request: { ...data, referenceVideoMediaFiles: [file] } })
+    await expect(call('../private.mp4')).rejects.toThrow()
+    await expect(call(clip.fileName)).resolves.toMatchObject({ mimeType: 'video/mp4' })
+    await expect(run({ installationId, capability, data, schema: undefined, media: [video, image] }))
+      .resolves.toMatchObject({ files: [{ mimeType: 'video/mp4' }] })
+    expect(requests).toHaveLength(2)
+    expect(requests[0].body).toContain('name="input_reference"')
+    expect(requests[1].body.match(/name="input_references"/gu)).toHaveLength(2)
+    expect(requests[1].body.indexOf('video/mp4')).toBeLessThan(requests[1].body.indexOf('image/png'))
+    for (const { path, body } of requests) {
+      expect(path).toBe('/api_local/v1/videos')
+      expect(body).not.toContain('private')
+      for (const [key, value] of Object.entries({ num_frames: 121, num_inference_steps: 18, guidance_scale: 1.25 })) {
+        expect(body).toContain('name="' + key + '"\r\n\r\n' + value + '\r\n')
+      }
+    }
   })
 
   it('uses the same operation options and pinned destination for page and background generation', async () => {

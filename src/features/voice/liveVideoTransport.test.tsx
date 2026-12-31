@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { LIVE_HANGUP_SETTLE_MS, type LiveMediaResponse } from '@shared/contracts/voiceRouting'
+import { encodeLiveJpeg } from '@shared/live/liveFrameScheduler'
+import { liveVideoProfile } from '@shared/providers/capabilities/realtimeVoice'
 import { LiveAudioUplink } from './liveAudioUplink'
 import { LiveScreenSender } from './liveScreenSender'
 import { LiveVideoSession } from './liveVideoSession'
+import { LiveFrameChanges } from './liveFrameChanges'
 
 describe('Live screen sharing, media transport and diagnostics', () => {
   afterEach(() => {
@@ -30,9 +33,11 @@ describe('Live screen sharing, media transport and diagnostics', () => {
     const media = vi.fn(async (req: { type: string }) => req.type === 'offer' ? { sdp: 'answer' } : {})
     vi.stubGlobal('workbench', { liveVideoSources: vi.fn(async () => []), liveVoiceMedia: media })
     const screen = { stop: vi.fn(), getSettings: () => ({ width: 1280, height: 720 }) }
+    const camera = { stop: vi.fn(), getSettings: () => ({ width: 1920, height: 1080 }) }
     const old = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
     Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
       getDisplayMedia: async () => ({ getTracks: () => [screen], getVideoTracks: () => [screen] }),
+      getUserMedia: async () => ({ getTracks: () => [camera], getVideoTracks: () => [camera] }),
     } })
     const failed = vi.fn()
     const call = new LiveVideoSession({ callId: 'r', provider: 'google', model: 'gemini-live-duplex-1', duplexRtc: true,
@@ -51,6 +56,11 @@ describe('Live screen sharing, media transport and diagnostics', () => {
       expect(media).toHaveBeenCalledWith({ callId: 'r', type: 'rtc-video' })
       expect(video.replaceTrack).toHaveBeenCalledWith(screen)
       expect(video.setParameters).toHaveBeenCalledWith(expect.objectContaining({ encodings: [expect.objectContaining({ maxFramerate: 1 })] }))
+      await call.select({ kind: 'camera', id: 'default', name: 'camera' })
+      expect(video.replaceTrack).toHaveBeenCalledWith(camera)
+      expect(video.setParameters).toHaveBeenLastCalledWith(expect.objectContaining({
+        encodings: [expect.objectContaining({ maxFramerate: 1, scaleResolutionDownBy: 1920 / 1056 })],
+      }))
       await call.select(null)
       expect(video.replaceTrack).toHaveBeenLastCalledWith(null)
       call.command({ event_type: 'function_result' })
@@ -444,7 +454,7 @@ describe('Live screen sharing, media transport and diagnostics', () => {
       await sample(0, 5)
       expect(media).toHaveBeenCalledWith({ type: 'rtc-video-stats', callId: 'rtc-mix', stats: {
         captureWidth: 3840, captureHeight: 2160, captureFps: 60, targetFps: 8, encodedWidth: 1056, encodedHeight: 594,
-        encodedFps: 30, framesSent: 300, cpuLimited: 0, bandwidthLimited: 1, kbps: 400, encodeMs: 3,
+        encodedFps: 30, framesSent: 300, senderSequence: expect.any(Number), cpuLimited: 0, bandwidthLimited: 1, kbps: 400, encodeMs: 3,
       } })
       // A static clock with increasing energy and ordinary silence with a moving clock are healthy.
       for (let i = 0; i < 3; i++) {
@@ -632,12 +642,14 @@ describe('Live screen sharing, media transport and diagnostics', () => {
     vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockReturnValue(3840)
     vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockReturnValue(2160)
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
-    const call = new LiveVideoSession({ callId: 'guides', provider, model: provider === 'openai' ? 'gpt-realtime-2.1' : 'gemini-4-live',
+    const frameState = vi.fn()
+    const call = new LiveVideoSession({ callId: 'guides', provider, model: provider === 'openai' ? 'gpt-realtime-2.1' : 'gemini-4-live', frameState,
       changed: vi.fn(), playback: vi.fn(), failed: vi.fn(), badge: vi.fn() })
     try {
       if (provider === 'openai') await call.microphone({ getAudioTracks: () => [{ label: 'Mic' }] } as unknown as MediaStream)
       await call.select({ kind: 'screen', id: 'screen:1', name: 'Board' })
       await vi.advanceTimersByTimeAsync(1010)
+      expect(frameState.mock.calls[0]?.[1]).toBe('ready')
       const key = tap.mock.calls[0]![0].guideKey
       const patch = { key, png: 'image', box: [0.25,0.25,0.5,0.5] as const }
       call.applyGuides(patch)
@@ -669,14 +681,155 @@ describe('Live screen sharing, media transport and diagnostics', () => {
     }
   })
 
-  it.each(['google', 'google-vertex', 'qwen', 'doubao_voice'])('paces %s JPEG video independently of the HD tap, retaining the latest change only', async provider => {
+  it('keeps Seed compression soft and resizes oversized Omni frames from the original aspect ratio', () => {
+    const large = 'x'.repeat(300 * 1024)
+    const encode = vi.fn((_q: number, _width: number, height: number) => height > 800 ? large : 'small')
+    expect(encodeLiveJpeg(liveVideoProfile('doubao_voice', 'doubao-seed-realtime-1.0'), 1080, 1920, encode)).toBe(large)
+    expect(encode.mock.calls).toEqual([[0.75, 720, 1280], [0.65, 720, 1280]])
+    encode.mockClear()
+    expect(encodeLiveJpeg(liveVideoProfile('qwen', 'qwen3.8-omni-flash-realtime'), 1080, 1920, encode)).toBe('small')
+    expect(encode.mock.calls).toEqual([
+      [0.84, 576, 1024], [0.65, 576, 1024], [0.45, 576, 1024], [0.28, 576, 1024], [0.65, 432, 768],
+    ])
+  })
+
+  it('retains transient pixels in chronological order and retires old layouts and sources', () => {
+    const history = new LiveFrameChanges()
+    const tiles: number[][] = []
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      fillRect: vi.fn(),
+      createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+      putImageData: (image: ImageData) => tiles.push([...new Uint32Array(image.data.buffer)]),
+    } as unknown as CanvasRenderingContext2D)
+    const a = new Uint32Array(32)
+    a[0] = 1
+    const b = new Uint32Array(32)
+    b[31] = 2
+    const empty = new Uint32Array(32)
+    expect(history.capture(a, 8, 4, 0)).toBeUndefined()
+    expect(history.capture(empty, 8, 4, 100)).toMatchObject({ width: 4, height: 2 })
+    expect(tiles[0]?.[0]).toBe(1)
+    expect(history.capture(b, 8, 4, 200)).toBeDefined()
+    history.clear()
+    history.capture(a, 8, 4, 300)
+    const c = a.slice()
+    c[1] = 3
+    history.capture(c, 8, 4, 400)
+    tiles.length = 0
+    expect(history.capture(empty, 8, 4, 500)).toMatchObject({ width: 14, height: 2 })
+    expect(tiles.map(tile => tile[1])).toEqual([0, 3])
+    expect(history.capture(b, 4, 8, 600)).toBeUndefined()
+    expect(history.capture(empty, 4, 8, 1600)).toBeUndefined()
+    expect(history.capture(new Uint32Array(32).fill(8), 4, 8, 1700)).toBeUndefined()
+    history.clear()
+    expect(history.capture(a, 4, 8, 1800)).toBeUndefined()
+  })
+
+  it('sends an optional change image only on the negotiated local path and keeps it off the HD tap', async () => {
+    vi.useFakeTimers()
+    const media = vi.fn().mockResolvedValue({})
+    const tap = vi.fn()
+    vi.stubGlobal('workbench', { liveVoiceMedia: media, pushLiveVideoFrameTap: tap, liveVideoSources: async () => [] })
+    const previous = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+      getDisplayMedia: async () => {
+        const track = { stop: vi.fn() }
+        return { getVideoTracks: () => [track], getTracks: () => [track] }
+      },
+    } })
+    let pixel = 1
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(), fillRect: vi.fn(), putImageData: vi.fn(),
+      createImageData: (w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+      getImageData: () => {
+        const data = new Uint8ClampedArray(8 * 4 * 4)
+        data[0] = pixel
+        return { data }
+      },
+    } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(function (this: HTMLCanvasElement) {
+      return 'data:image/jpeg;base64,' + (this.width === 4 ? '/9j/CA==' : '/9j/AA==')
+    })
+    vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockReturnValue(8)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockReturnValue(4)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const call = new LiveVideoSession({ callId: 'd', provider: 'local-8098', model: 'local', localVideoChanges: true,
+      changed: vi.fn(), playback: vi.fn(), failed: vi.fn(), badge: vi.fn() })
+    const source = { kind: 'window' as const, id: 'a', name: 'A' }
+    try {
+      await call.select(source)
+      await vi.advanceTimersByTimeAsync(0)
+      const single = { type: 'frame', callId: 'd', data: '/9j/AA==' }
+      expect(media).toHaveBeenLastCalledWith(single)
+      pixel = 0
+      await vi.advanceTimersByTimeAsync(100)
+      expect(media).toHaveBeenLastCalledWith({ ...single, changes: '/9j/CA==' })
+      expect(tap.mock.calls.at(-1)?.[0].frame.data).toBe(single.data)
+      expect(tap.mock.calls.at(-1)?.[0]).not.toHaveProperty('changes')
+      await call.select({ ...source, id: 'b' })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(media).toHaveBeenLastCalledWith(single)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(media).toHaveBeenCalledTimes(4)
+    } finally {
+      call.close()
+      if (previous) Object.defineProperty(navigator, 'mediaDevices', previous)
+      else Reflect.deleteProperty(navigator, 'mediaDevices')
+    }
+  })
+
+  it('refreshes the local pending JPEG on motion and clears it before acquiring another source', async () => {
+    vi.useFakeTimers()
+    const model = 'openbmb/MiniCPM-o-4_5'
+    const media = vi.fn().mockResolvedValue({ model })
+    vi.stubGlobal('workbench', { liveVideoSources: vi.fn(async () => []), liveVoiceMedia: media })
+    const previous = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
+    const acquire = vi.fn(async () => {
+      const track = { stop: vi.fn() }
+      return { getTracks: () => [track], getVideoTracks: () => [track] }
+    })
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getDisplayMedia: acquire } })
+    let pixel = 0
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(), getImageData: () => ({ data: new Uint8ClampedArray([pixel, 0, 0, 0]) }),
+    } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(() => 'data:image/jpeg;base64,/9j/' + pixel)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockReturnValue(1280)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockReturnValue(720)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const call = new LiveVideoSession({ callId: 'm', provider: 'local-8098', model, localVideoCandidateFps: 5,
+      changed: vi.fn(), playback: vi.fn(), failed: vi.fn(), badge: vi.fn() })
+    try {
+      await call.select({ kind: 'window', id: 'a', name: 'A' })
+      await vi.advanceTimersByTimeAsync(0)
+      for (pixel = 32; pixel <= 128; pixel += 32) {
+        await vi.advanceTimersByTimeAsync(199)
+        expect(media).toHaveBeenCalledTimes(pixel / 32)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(media).toHaveBeenLastCalledWith({ callId: 'm', type: 'frame', data: '/9j/' + pixel })
+      }
+      pixel = 128
+      await vi.advanceTimersByTimeAsync(2400)
+      expect(media).toHaveBeenCalledTimes(5)
+      await call.select({ kind: 'window', id: 'b', name: 'B' })
+      expect(media.mock.calls[5]?.[0]).toEqual({ callId: 'm', type: 'audio-only' })
+      expect(media.mock.invocationCallOrder[5]).toBeLessThan(acquire.mock.invocationCallOrder[1]!)
+    } finally {
+      call.close()
+      if (previous) Object.defineProperty(navigator, 'mediaDevices', previous)
+      else Reflect.deleteProperty(navigator, 'mediaDevices')
+    }
+  })
+
+  it.each(['google', 'google-vertex', 'qwen', 'doubao_voice', 'local-8099'])('paces %s JPEG video independently of the HD tap, retaining the latest change only', async provider => {
     vi.useFakeTimers()
     const track = { stop: vi.fn() }
     const pendingTrack = { stop: vi.fn() }
     let pixel = 0
     const pushLiveVideoFrameTap = vi.fn()
     const doubao = provider === 'doubao_voice'
-    const model = doubao ? 'doubao-seed-realtime-1.0' : provider === 'qwen' ? 'qwen3.8-omni-flash-realtime' : 'gemini-4-live'
+    const model = doubao ? 'doubao-seed-realtime-1.0' : provider === 'qwen' ? 'qwen3.8-omni-flash-realtime'
+      : provider === 'local-8099' ? 'local-omni' : 'gemini-4-live'
     const media = vi.fn().mockResolvedValue({ model })
     vi.stubGlobal('workbench', { pushLiveVideoFrameTap, liveVideoSources: vi.fn(async () => []), liveVoiceMedia: media })
     let resolveFeed!: (stream: MediaStream) => void
@@ -697,10 +850,12 @@ describe('Live screen sharing, media transport and diagnostics', () => {
       jpeg.mockImplementation((_format, quality) => quality === 0.84
         ? 'data:image/jpeg;base64,/9j/' + 'A'.repeat(262144) : 'data:image/jpeg;base64,/9j/AA==')
     }
-    const call = new LiveVideoSession({ callId: 'g', provider, model, changed: vi.fn(), playback: vi.fn(), failed: vi.fn(), badge: vi.fn() })
+    const frameState = vi.fn()
+    const call = new LiveVideoSession({ callId: 'g', provider, model, frameState, changed: vi.fn(), playback: vi.fn(), failed: vi.fn(), badge: vi.fn() })
     try {
       await call.select({ kind: 'browser', id: 'a', name: 'Board' })
       await vi.advanceTimersByTimeAsync(1600)
+      expect(frameState.mock.calls.map(([, state]) => state)).toEqual(['ready', 'sending'])
       expect(media).toHaveBeenCalledOnce()
       expect(media).toHaveBeenCalledWith({ callId: 'g', type: 'frame', data: '/9j/AA==' })
       if (provider === 'qwen') expect(jpeg).toHaveBeenCalledWith('image/jpeg', 0.65)
@@ -729,20 +884,24 @@ describe('Live screen sharing, media transport and diagnostics', () => {
       expect(media).toHaveBeenCalledTimes(doubao ? 5 : 3)
       await vi.advanceTimersByTimeAsync(2500)
       expect(media).toHaveBeenCalledTimes(doubao ? 5 : 4)
-      if (provider === 'google') {
+      if (provider === 'google' || doubao) {
         media.mockResolvedValueOnce({ model, frameRetryMs: 25 })
         pixel = 252
         // Current fake clock is 6100 ms. The next poll runs at 6500 ms.
+        const previous = doubao ? 5 : 4
         await vi.advanceTimersByTimeAsync(400)
-        expect(media).toHaveBeenCalledTimes(5)
+        expect(media).toHaveBeenCalledTimes(previous + 1)
+        jpeg.mockReturnValue('data:image/jpeg;base64,/9j/Aw==')
         await vi.advanceTimersByTimeAsync(24)
-        expect(media).toHaveBeenCalledTimes(5)
+        expect(media).toHaveBeenCalledTimes(previous + 1)
         await vi.advanceTimersByTimeAsync(1)
-        expect(media).toHaveBeenCalledTimes(6)
+        expect(media).toHaveBeenCalledTimes(previous + 2)
+        expect(media).toHaveBeenLastCalledWith({ callId: 'g', type: 'frame', data: '/9j/Aw==' })
         await vi.advanceTimersByTimeAsync(1575)
-        expect(media).toHaveBeenCalledTimes(6)
+        expect(media).toHaveBeenCalledTimes(previous + 2)
         expect(pushLiveVideoFrameTap).toHaveBeenCalledTimes(6)
       }
+      expect(frameState).toHaveBeenCalledTimes(2)
       const pending = call.select({ kind: 'camera', id: 'lab', name: 'Lab' })
       await Promise.resolve()
       call.close()
@@ -754,6 +913,60 @@ describe('Live screen sharing, media transport and diagnostics', () => {
     } finally {
       call.close()
       for (const spy of [context,jpeg,width,height,play]) spy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('refreshes the HD tap immediately on demand bypassing poll cooldowns and acknowledges unchanged frames', async () => {
+    vi.useFakeTimers()
+    let pixel = 10
+    const pushLiveVideoFrameTap = vi.fn()
+    const media = vi.fn(async () => ({}))
+    const track = { stop: vi.fn(), getSettings: () => ({ width: 1920, height: 1080 }) }
+    vi.stubGlobal('workbench', { pushLiveVideoFrameTap, liveVideoSources: vi.fn(async () => []), liveVoiceMedia: media })
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+      getDisplayMedia: vi.fn(async () => ({ getVideoTracks: () => [track], getTracks: () => [track] })),
+    } })
+    const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+      getImageData: () => ({ data: new Uint8ClampedArray([pixel, 0, 0, 255]) }),
+    } as unknown as CanvasRenderingContext2D)
+    const jpeg = vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL')
+      .mockReturnValue('data:image/jpeg;base64,/9j/FIRST==')
+    const width = vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockReturnValue(1920)
+    const height = vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockReturnValue(1080)
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const call = new LiveVideoSession({
+      callId: 'rtc-refresh', provider: 'google', model: 'gemini-4-live',
+      changed: vi.fn(), playback: vi.fn(), failed: vi.fn(), badge: vi.fn(),
+    })
+    try {
+      await call.select({ kind: 'window', id: 'w', name: 'Edge' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(pushLiveVideoFrameTap).toHaveBeenCalledTimes(1)
+
+      // Advance only 50 ms (well inside the 500 ms poll cooldown): unchanged frame acks without re-encoding.
+      await vi.advanceTimersByTimeAsync(50)
+      call.refreshFrame('req-same')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(pushLiveVideoFrameTap).toHaveBeenLastCalledWith({
+        callId: 'rtc-refresh', refreshId: 'req-same', unchanged: true,
+      })
+
+      // Screen unlocks 50 ms later (still inside cooldown): refreshFrame bypasses cooldown and delivers fresh HD frame.
+      pixel = 200
+      jpeg.mockReturnValue('data:image/jpeg;base64,/9j/FRESH==')
+      await vi.advanceTimersByTimeAsync(50)
+      call.refreshFrame('req-changed')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(pushLiveVideoFrameTap).toHaveBeenLastCalledWith(expect.objectContaining({
+        callId: 'rtc-refresh',
+        refreshId: 'req-changed',
+        frame: expect.objectContaining({ data: '/9j/FRESH==', width: 1920, height: 1080 }),
+      }))
+    } finally {
+      call.close()
+      for (const spy of [context, jpeg, width, height, play]) spy.mockRestore()
       vi.useRealTimers()
     }
   })

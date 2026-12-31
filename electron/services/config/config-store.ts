@@ -407,6 +407,7 @@ const DEFAULT_WINDOW_BEHAVIOR: WindowBehaviorBootstrap = {
   ...windowClosePreferences(BUILTIN_SETTINGS['windowBehavior.closeAction'].default),
   floatingDockEnabled: BUILTIN_SETTINGS['windowBehavior.floatingDockEnabled'].default,
   hardwareAccelerationEnabled: BUILTIN_SETTINGS['windowBehavior.hardwareAccelerationEnabled'].default,
+  startupSessionBehavior: BUILTIN_SETTINGS['windowBehavior.startupSessionBehavior'].default,
   closeTipShown: false,
 }
 
@@ -931,6 +932,9 @@ function normalizeWindowBehavior(raw: Partial<WindowBehaviorBootstrap> | undefin
     hardwareAccelerationEnabled: typeof raw?.hardwareAccelerationEnabled === 'boolean'
       ? raw.hardwareAccelerationEnabled
       : DEFAULT_WINDOW_BEHAVIOR.hardwareAccelerationEnabled,
+    startupSessionBehavior: raw?.startupSessionBehavior === 'new_session' || raw?.startupSessionBehavior === 'restore_last'
+      ? raw.startupSessionBehavior
+      : DEFAULT_WINDOW_BEHAVIOR.startupSessionBehavior,
     closeTipShown: typeof raw?.closeTipShown === 'boolean'
       ? raw.closeTipShown
       : DEFAULT_WINDOW_BEHAVIOR.closeTipShown,
@@ -2934,6 +2938,9 @@ export function updateAppUpdatePreferences(
 export function updateProductBootstrap(updates: ProductBootstrapUpdate): ProductBootstrapState {
   if (updates.windowBehavior && Object.hasOwn(updates.windowBehavior, 'hardwareAccelerationEnabled')
     && typeof updates.windowBehavior.hardwareAccelerationEnabled !== 'boolean') throw new TypeError('invalid_hardware_acceleration')
+  if (updates.windowBehavior && Object.hasOwn(updates.windowBehavior, 'startupSessionBehavior')
+    && updates.windowBehavior.startupSessionBehavior !== 'new_session'
+    && updates.windowBehavior.startupSessionBehavior !== 'restore_last') throw new TypeError('invalid_startup_session_behavior')
   const account = updates.account
   if (account?.localProfileAvatar != null && !isLocalAvatarDataUrl(account.localProfileAvatar)) throw new TypeError('invalid_local_avatar')
   if (account?.localProfileUsername !== undefined && typeof account.localProfileUsername !== 'string') throw new TypeError('invalid_local_username')

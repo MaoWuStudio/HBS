@@ -37,6 +37,9 @@ import {
   resolveProviderVisionCapability,
 } from '../providers/capabilities/provider-vision-capability'
 import { createProviderImagePreparation } from './provider-manager-image-preparation'
+import { SessionRegexRuntime } from '../harness/regex/session-regex-runtime'
+import { bindAnswerProjection } from '../harness/sessions/repeated-context'
+import { observeProviderRequestManifests, providerPreparationTiming } from '../providers/protocol/provider-request-manifest-observer'
 import { readBundledMaintainedModelCatalogSnapshot } from '../providers/catalog/bundled-maintained-model-catalog'
 import { clearMainContextCapabilitySnapshotForTest } from '../providers/capabilities/main-context-capability-registry'
 import { replaceMainMaintainedModelCatalogForTest } from '../providers/catalog/main-maintained-model-catalog'
@@ -72,7 +75,7 @@ describe('estimateProviderImageTokens', () => {
   it('covers every API preset with one desktop policy and a traceable planning estimate', () => {
     // Width/height are the actual 16:9 outputs after Windows grid snapping.
     const cases = [
-      ['openai', 'gpt-6.3-astra', 1600, 896, 'original', 1680, 'provider_documented_rule'],
+      ['openai', 'gpt-6.3-astra', 1056, 576, 'original', 713, 'provider_documented_rule'],
       ['deepseek', 'deepseek-flash', 1280, 720, 'high', 578, 'provider_documented_rule'],
       ['anthropic', 'claude-sonnet-5-6', 1568, 896, 'auto', 1792, 'provider_documented_rule'],
       ['google', 'gemini-4-neon', 1920, 1080, 'original', 2240, 'provider_documented_rule'],
@@ -580,6 +583,36 @@ describe('image adaptation at the pinned model lease', () => {
     const data = await encodeFixture({ create: { width, height, channels: 4, background: 'blue' } })
     return { type: 'image' as const, source: { type: 'base64' as const, mediaType: 'image/png', data: data.toString('base64') } }
   }
+
+  it('overlaps preparation only for the current delegated frame, not a file with the same name or a later turn', async () => {
+    const frame = { ...await picture(), name: 'live.png' }
+    const order: string[] = []
+    const raw: HarnessModel = { async *stream(request) {
+      order.push('sample')
+      expect(providerPreparationTiming(request.cacheHint)?.imageInputMs).toEqual(expect.any(Number))
+      yield { type: 'text_delta', delta: 'Done' }
+      yield { type: 'done', finishReason: 'stop' }
+    } }
+    const lease = prepareHarnessModelLeaseImages({ model: raw, release() {} }, config, boundary, raw,
+      (_session, _model, _signal, turn) => { order.push('prepare:' + turn) })
+    const projection = bindAnswerProjection('openai', lease.model!, new SessionRegexRuntime(boundary.sessionId, {}, []), undefined)
+    const adapter: HarnessModel = { async *stream(request) {
+      const detach = observeProviderRequestManifests(request.cacheHint, vi.fn(), vi.fn())
+      try { yield* projection.answerModel.stream(request) } finally { detach() }
+    } }
+    const core = createHarnessCore({ model: adapter, compactor: null })
+    try {
+      for (const turnId of ['upload', 'delegation', 'later']) {
+        const events = await collectEvents(core.runTurn({
+          sessionId: boundary.sessionId, turnId, lifecycle: projection.lifecycle, modelId: boundary.modelIdentity,
+          message: turnId === 'later' ? [textPart('Next')] : [textPart('Inspect'), frame],
+          ...(turnId === 'delegation' && { metadata: { hbsVoiceDelegatedTurnV1: { schemaVersion: 1, internal: true, callId: 'call' } } }),
+        }))
+        expect(events.at(-1)?.type).toBe('turn_completed')
+      }
+      expect(order).toEqual(['sample', 'prepare:delegation', 'sample', 'sample'])
+    } finally { lease.release() }
+  })
 
   it.each(['google', 'openai'] as const)('strips trailing bytes only on the %s send copy, including original images', async provider => {
     const create = { width: 22, height: 16, channels: 3 as const, background: 'blue' }

@@ -4,6 +4,7 @@ import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind
 import { parseProviderErrorBody, providerErrorDetail } from '@shared/providers/provider-error-body'
 import {
   classifyModalityEndpoint,
+  QWEN_IMAGE,
   isModalityProviderId,
   stripModalityCatalogVendorPrefix,
   type ClassifiedModalityEndpoint,
@@ -74,6 +75,7 @@ export function inferModalityProviderFromModel(modelId: string | undefined): Mod
   const normalized = stripModalityCatalogVendorPrefix(modelId).trim().toLowerCase()
   if (!normalized) return undefined
   if (normalized === META_IMAGE) return 'meta_muse'
+  if (normalized === QWEN_IMAGE) return 'qwen'
   if (
     normalized.startsWith('gemini-')
     || normalized.startsWith('imagen-')
@@ -104,7 +106,7 @@ export function inspectConfiguredModalityChannel(
     : undefined
   if (!providerConfig || providerConfig.modelPolicy?.disabled || providerConfig.localRuntimeUnavailable
     || providerConfig.authType === 'oauth' || providerConfig.protocolAdapterId) return null
-  const providerId: ModalityProviderId = channelId === 'meta_muse' ? 'meta_muse' : channelId === 'google' ? 'google' : 'openai'
+  const providerId = isModalityProviderId(channelId) ? channelId : 'openai'
   const entries = config.providerApiKeyStoreUnavailable
     ? []
     : getProviderApiKeyEntries(providerConfig).filter((entry) => entry.enabled !== false && Boolean(entry.apiKey.trim()))

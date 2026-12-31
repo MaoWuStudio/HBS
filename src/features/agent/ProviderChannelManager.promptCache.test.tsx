@@ -369,6 +369,22 @@ describe('ProviderChannelManager — prompt cache preferences and eligibility', 
     expect(ttl()).toBeUndefined()
   })
 
+  it('offers Ark Flash Chat TTL without inheriting the Responses setting or enabling a relay', async () => {
+    h.provider = 'volcengine'
+    h.config = { ...h.config, modelAllowlist: ['kimi-k3-2-flash-261221'], baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+      openaiProtocol: 'auto', kimiPromptCacheTtl: '1h' }
+    await h.render({ initialTab: 'info' })
+    const ttl = () => h.container.querySelector<HTMLOptionElement>('option[value="1h"]')?.closest('select')
+    expect(ttl()?.value).toBe('5m')
+    expect(ttl()?.closest('.hbs-channel__field')?.textContent).toContain('Chat')
+    await h.selectOption(ttl()!, '1h')
+    await h.click('保存')
+    expect(h.mocks.save).toHaveBeenLastCalledWith(expect.objectContaining({ kimiChatPromptCacheTtl: '1h' }))
+    expect(h.mocks.save.mock.calls.at(-1)![0]).not.toHaveProperty('kimiPromptCacheTtl')
+    await h.input('服务地址', 'https://gateway.example/v1')
+    expect(ttl()).toBeUndefined()
+  })
+
   it('shows the Kimi K3 Responses lifetime on auto after leaving a Messages endpoint', async () => {
     h.provider = 'moonshotai'
     h.config = { ...h.config, modelAllowlist: ['kimi-k3'], baseUrl: 'https://api.moonshot.cn/anthropic', openaiProtocol: 'auto', kimiPromptCacheTtl: '1h' }

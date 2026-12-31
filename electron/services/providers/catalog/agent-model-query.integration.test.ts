@@ -4,6 +4,11 @@ import { writeFileSync, readFileSync } from 'node:fs'
 import * as approvals from '../../tools/permissions/human-tool-approval-host'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { HBS_PERMISSION_MODE_DEFINITIONS } from '@shared/permissions/permissionProfiles'
+import { createHbsTurnPermissionState } from '../../tools/permissions/test-support/create-turn-permission-state'
+import { notebookFixtureBytes } from '../../workspace/files/test-support/notebook-fixture'
+import * as attachments from '../../persistence/database/session-file-attachments'
+import { createChatAttachmentReadAddress } from '@shared/contracts/chatAttachmentRead'
 import type { HarnessTool, JsonObject } from '@hongbaoshu/harness-core'
 import { createHarnessCore, createInMemoryHarnessStorage, CJK_AWARE_APPROXIMATE_INPUT_TOKEN_ESTIMATOR, type HarnessModel } from '@hongbaoshu/harness-core'
 import { createHbsHarnessProgrammaticTools } from '../../harness/tool-bindings/programmatic-tools'
@@ -78,6 +83,35 @@ describe('session model discovery through the native catalog', () => {
     read.mockClear()
   })
   afterEach(() => { db?.close(); cleanup?.(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+  it('distinguishes fixed arguments, defaults, optional protocol fields and workflow bindings in local details', () => {
+    const channelId = 'local-studio'
+    config.providers[channelId] = { baseUrl: 'http://127.0.0.1:8100/v1', localRuntime: {
+      engine: 'generation', startup: 'connect', generationProtocol: 'openai', generationModels: {
+        canvas: { enabled: true, kind: 'image', size: '2048x896', locked: true, seed: 0 },
+        movie: { enabled: true, kind: 'video', resolution: '1152x704', media: { protocol: 'vllm-videos', mode: 'async' } },
+        music: { enabled: true, kind: 'audio', audioKinds: ['instrumental'], media: {
+          protocol: 'comfyui', version: 'fixture', graph: { '1': { class_type: 'SaveAudio', inputs: { prompt: 'private prompt', path: 'private output' } } },
+          bindings: { prompt: ['1', 'prompt'], privateSlot: ['1', 'path'] }, output: { node: '1' },
+        } },
+      },
+    } }
+    const grants = new Set(['generate_image', 'generate_video', 'generate_audio'])
+    const lookup = (purpose: string) => query({ channelId, purpose, details: true }, grants)
+    expect(lookup('image')).toMatchObject({ items: [{ model: 'canvas', localGeneration: {
+      protocol: 'openai', limitsSource: 'unknown', fixed: { size: '2048x896' }, configuredDefaults: { seed: 0 },
+      optionalExtensions: expect.arrayContaining(['n', 'steps']),
+    } }] })
+    expect(lookup('video')).toMatchObject({ items: [{ model: 'movie', localGeneration: {
+      protocol: 'vllm-videos', mode: 'async', configuredDefaults: { resolution: '1152x704' },
+      optionalExtensions: expect.arrayContaining(['numFrames', 'referenceVideoPaths']),
+    } }] })
+    const audio = lookup('audio')
+    expect(audio).toMatchObject({ items: [{ model: 'music', kinds: ['instrumental'], kindsSource: 'configured',
+      durationMode: 'workflow', localGeneration: { protocol: 'comfyui', boundParameters: ['prompt'] } }] })
+    expect(JSON.stringify(audio)).not.toMatch(/private|SaveAudio|127\.0\.0\.1/u)
+    expect(send).not.toHaveBeenCalled()
+  })
 
   it('accepts a video-native Live model when the explicit scope omits standalone speech transcription', async () => {
     const models = ['gpt-live-1.2', 'gpt-live-transcribe']
@@ -248,8 +282,8 @@ describe('session model discovery through the native catalog', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
-  it('checks actual image transfers after selection and after approval, with no outbound request on change', async () => {
-    const { binding } = harness.createBinding(['generate_image'])
+  it.each([':read-only', ':workspace'] as const)('checks generation inputs after selection and approval without sending changed files in %s', async profileId => {
+    const { binding } = harness.createBinding(['generate_image'], undefined, { profileId })
     const image = await harness.resolveTool(binding, 'generate_image')
     const run = (args: JsonObject, callId: string) => image.execute(harness.toolExecutionContext(args, { callId }))
     const pixels = await encodeFixture({ create: { width: 64, height: 64, channels: 4, background: { r: 5, g: 25, b: 50 } } })
@@ -324,6 +358,114 @@ describe('session model discovery through the native catalog', () => {
   })
 
   const fixtureImage = () => encodeFixture({ create: { width: 64, height: 64, channels: 4, background: { r: 15, g: 65, b: 22 } } })
+  it.each(['full_access', 'request', 'approve_for_me'] as const)('checks local, external, attached and cross-channel images in %s', async mode => {
+    const { profileId, approvalPolicy, reviewer } = HBS_PERMISSION_MODE_DEFINITIONS[mode]
+    const state = createHbsTurnPermissionState({
+      sessionId: harness.sessionId, turnId: 'image-read', workspaceBinding: harness.workspaceBinding(),
+      selection: { schemaVersion: 1, sessionId: harness.sessionId, profileId, approvalPolicy, approvalReviewer: reviewer,
+        revision: 1, source: 'session-metadata' },
+      platform: process.platform, sourceEnvironment: {},
+    })
+    if (state.status !== 'ready') throw new Error(state.reasonCode)
+    vi.spyOn(harness, 'permissionState').mockReturnValue(state.state)
+    const [catalogTool] = createHbsHarnessProgrammaticTools([leaf], false, false, undefined,
+      { provider: 'openai', model: chat }, false, () => state.state)
+    const preflight = await catalogTool!.execute(harness.toolExecutionContext({ query: '@models', arguments_json: JSON.stringify({
+      steps: [{ purpose: 'image', channelId: 'openai', model: sun }, { purpose: 'image-edit', channelId: 'google', inputFrom: 1 }],
+    }) }))
+    const response = preflight.content[0]
+    if (response?.type !== 'text') throw new Error('Missing model preflight')
+    const planned = JSON.parse(response.text).steps[1]
+    expect(planned.ready).toBe(mode === 'full_access')
+    expect(planned.requiresConfirmation).toBe(mode === 'full_access' ? undefined : true)
+    expect(planned.items[0].requiresConfirmation).toBe(planned.requiresConfirmation)
+    const host = new approvals.HumanToolApprovalHost({ getMainWindow: () => null, isWindowTrusted: () => false })
+    vi.spyOn(approvals, 'currentHumanToolApprovalHost').mockReturnValue(host)
+    const decide = vi.spyOn(host, 'request').mockResolvedValue({ approved: false, status: 'denied', message: 'no' })
+    const { binding } = harness.createBinding(['view_image', 'file_read', 'generate_image', 'file_write'], undefined, { apiProvider: 'openai', profileId })
+    const view = await harness.resolveTool(binding, 'view_image')
+    const read = await harness.resolveTool(binding, 'read')
+    const file = path.join(harness.workspaceRoot, 'plot.png')
+    writeFileSync(file, await fixtureImage())
+    writeFileSync(path.join(harness.workspaceRoot, 'plot.ipynb'), notebookFixtureBytes)
+    const image = await view.execute(harness.toolExecutionContext({ path: file }, { callId: 'plot' }))
+    const output = await read.execute(harness.toolExecutionContext({
+      path: 'plot.ipynb', format: 'notebook', notebook_image: { cell: 1, output: 1 },
+    }, { callId: 'notebook' }))
+    const generate = await harness.resolveTool(binding, 'generate_image')
+    const pixels = await fixtureImage()
+    send.mockResolvedValueOnce(Response.json({ steps: [{ type: 'model_output', content: [{ type: 'image', data: pixels.toString('base64') }] }] }))
+    const preview = await generate.execute(harness.toolExecutionContext({
+      prompt: 'chart', provider: 'google', model: nano, outputPath: 'chart.png',
+    }, { callId: 'generate' }))
+    expect(preview.status, JSON.stringify(preview.content)).toBe('completed')
+    const saved = await view.execute(harness.toolExecutionContext({ path: 'chart.png' }, { callId: 'saved' }))
+    const outside = path.join(harness.createWorkspace(), 'outside.png')
+    writeFileSync(outside, pixels)
+    const external = await view.execute(harness.toolExecutionContext({ path: outside }, { callId: 'outside' }))
+    vi.spyOn(attachments, 'readSessionViewImageBytes').mockResolvedValue(pixels)
+    const attachment = await view.execute(harness.toolExecutionContext({
+      path: createChatAttachmentReadAddress('image-1'),
+    }, { callId: 'attachment' }))
+    expect(decide).toHaveBeenCalledTimes(mode === 'full_access' ? 0 : 6)
+    for (const result of [image, output, preview, saved, external, attachment]) {
+      expect(result.content.some(part => part.type === 'image')).toBe(mode === 'full_access')
+    }
+    for (const [input] of decide.mock.calls) {
+      expect(input).toMatchObject({ requireDecision: true, event: { requestKind: 'image_transfer', purpose: '主模型视觉检查' } })
+    }
+    if (mode !== 'full_access') {
+      expect(decide.mock.calls[3]?.[0].event).toMatchObject({ source: expect.stringContaining('google'), destination: expect.stringContaining('openai') })
+    }
+    expect(db.prepare('SELECT count(*) FROM image_transfer_permissions').pluck().get()).toBe(0)
+    expect(send).toHaveBeenCalledOnce()
+  })
+
+  it('forwards a workspace image through access_tool_catalog without an approval host in full access', async () => {
+    const { binding } = harness.createBinding(['view_image'], undefined, { apiProvider: 'openai', profileId: ':danger-full-access' })
+    const view = await harness.resolveTool(binding, 'view_image')
+    const tools: HarnessTool[] = [{ ...view, modelVisibility: 'programmatic' }]
+    vi.spyOn(approvals, 'currentHumanToolApprovalHost').mockReturnValue(undefined)
+    writeFileSync(path.join(harness.workspaceRoot, 'local.png'), await fixtureImage())
+    let requested = false, received = false
+    const core = createHarnessCore({
+      tools: [...tools, ...createHbsHarnessProgrammaticTools(tools, false)],
+      model: { async *stream(request) {
+        if (!requested) {
+          requested = true
+          const args = { name: 'view_image', arguments_json: JSON.stringify({ path: 'local.png', detail: 'high' }) }
+          yield { type: 'tool_call', call: { id: 'inspect', name: 'access_tool_catalog', arguments: args, argumentsJson: JSON.stringify(args) } }
+          yield { type: 'done', finishReason: 'tool_calls' }
+          return
+        }
+        received = request.messages.some(message => message.toolResult?.callId === 'inspect' && message.content.some(part => part.type === 'image'))
+        yield { type: 'text_delta', delta: 'Checked.' }
+        yield { type: 'done' }
+      } },
+    })
+    await harness.runCoreTurn(core, 'Inspect local.png.')
+    expect(received).toBe(true)
+    expect(approvals.currentHumanToolApprovalHost).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('sends reference images in full access without an approval host or a saved grant', async () => {
+    const { binding } = harness.createBinding(['generate_image'], undefined, { apiProvider: 'openai', profileId: ':danger-full-access' })
+    const image = await harness.resolveTool(binding, 'generate_image')
+    vi.spyOn(approvals, 'currentHumanToolApprovalHost').mockReturnValue(undefined)
+    const pixels = await fixtureImage()
+    writeFileSync(path.join(harness.workspaceRoot, 'reference.png'), pixels)
+    send.mockResolvedValueOnce(Response.json({ steps: [{ type: 'model_output', content: [{ type: 'image', data: pixels.toString('base64') }] }] }))
+    const result = await image.execute(harness.toolExecutionContext({
+      prompt: 'edit', provider: 'google', model: nano, sourceImages: ['reference.png'], delivery: 'file_only',
+    }, { callId: 'edit' }))
+    expect(result.status, JSON.stringify(result.content)).toBe('completed')
+    expect(result.content.some(part => part.type === 'image')).toBe(false)
+    expect(approvals.currentHumanToolApprovalHost).not.toHaveBeenCalled()
+    expect(db.prepare('SELECT count(*) FROM image_transfer_permissions').pluck().get()).toBe(0)
+    expect(send).toHaveBeenCalledOnce()
+  })
+
   const imageTool = () => harness.resolveTool(harness.createBinding(['generate_image'], undefined,
     { apiProvider: 'openai', providerImageMediaTypes: ['image/png'] }).binding, 'generate_image')
 
@@ -464,6 +606,11 @@ describe('session model discovery through the native catalog', () => {
       target: 'base.png', partial: false }, pixels)
     journal.delivered(step, false)
     expect(JSON.stringify(await run('local-input'))).toContain('image_transfer_local_only')
+    const full = harness.createBinding(['view_image'], undefined, { apiProvider: 'openai', profileId: ':danger-full-access' })
+    const view = await harness.resolveTool(full.binding, 'view_image')
+    const blocked = await view.execute(harness.toolExecutionContext({ path: 'base.png' }, { callId: 'local-only-view' }))
+    expect(blocked.status).toBe('failed')
+    expect(blocked.content.some(part => part.type === 'image')).toBe(false)
     expect(approve).toHaveBeenCalledOnce()
     expect(send).not.toHaveBeenCalled()
   })

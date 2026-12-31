@@ -45,6 +45,7 @@ function SvgCropImage({
   width,
   height,
   onError,
+  onPendingChange,
 }: {
   owner: ToolCall
   crop: ResolvedPixelCrop
@@ -52,11 +53,17 @@ function SvgCropImage({
   width: number
   height: number
   onError: () => void
+  onPendingChange?: (pending: boolean) => void
 }) {
   const thumbnail = useTimelineThumbnail<SVGImageElement>(owner, href, crop)
   const imageRef = thumbnail.node
   const onErrorRef = useRef(onError)
   onErrorRef.current = onError
+  const onPendingRef = useRef(onPendingChange)
+  onPendingRef.current = onPendingChange
+  useEffect(() => {
+    onPendingRef.current?.(thumbnail.pending)
+  }, [thumbnail.pending])
   useEffect(() => {
     const node = imageRef.current
     if (!node) return
@@ -282,6 +289,8 @@ function resolveSyncStoredPreview(
   const stored = getCachedAssistantToolImagePreview({
     sessionId,
     messageId: entry.owner.messageId,
+    toolCallId: entry.call.id,
+    liveUnpersisted: entry.owner.liveUnpersisted,
     expectedByteLength: entry.metadata.byteLength,
     fallbackIndex: entry.owner.imageCallOrdinal,
   })
@@ -353,6 +362,7 @@ export function PrototypeViewImageStrip({
   const [loaded, setLoaded] = useState<Record<string, LoadedViewImagePreview>>({})
   const [dimensions, setDimensions] = useState<Record<string, { width: number; height: number }>>({})
   const [failedKeys, setFailedKeys] = useState<Record<string, true>>({})
+  const [pendingTiles, setPendingTiles] = useState<Record<string, true>>({})
   const [lightboxOpenIndex, setLightboxOpenIndex] = useState<number | null>(null)
 
   const entries = useMemo<readonly ViewImageEntry[]>(() => {
@@ -425,6 +435,8 @@ export function PrototypeViewImageStrip({
       const stored = await readAssistantToolImagePreview({
         sessionId,
         messageId: entry.owner.messageId,
+        toolCallId: entry.call.id,
+        liveUnpersisted: entry.owner.liveUnpersisted,
         expectedByteLength: entry.metadata.byteLength,
         fallbackIndex: entry.owner.imageCallOrdinal,
       })
@@ -539,24 +551,43 @@ export function PrototypeViewImageStrip({
 
   const resolveEntryPreview = useCallback(
     (entry: ViewImageEntry): LoadedViewImagePreview | undefined =>
-      loaded[entry.previewKey] ?? resolveSyncCachedPreview(entry, sessionId),
-    [loaded, sessionId],
+      failedKeys[entry.previewKey] ? undefined : (loaded[entry.previewKey] ?? resolveSyncCachedPreview(entry, sessionId)),
+    [failedKeys, loaded, sessionId],
   )
 
   const handlePreviewError = useCallback(
     (entry: ViewImageEntry, preview: LoadedViewImagePreview) => {
-      const retryIdentity = preview.cacheKey || `entry:${entry.previewKey}`
-      if (retriedKeysRef.current.has(retryIdentity)) return
+      const retryIdentity = entry.previewKey
+      const markUnavailable = () => {
+        if (preview.cacheKey) invalidateWorkspaceImagePreviewByKey(preview.cacheKey)
+        for (const candidate of entry.candidateSources) {
+          invalidateWorkspaceImagePreviewByKey(candidate.cacheKey)
+        }
+        setLoaded((prev) => {
+          if (!(entry.previewKey in prev)) return prev
+          const next = { ...prev }
+          delete next[entry.previewKey]
+          return next
+        })
+        setFailedKeys((prev) => (prev[entry.previewKey] ? prev : { ...prev, [entry.previewKey]: true }))
+      }
+      if (retriedKeysRef.current.has(retryIdentity)) {
+        markUnavailable()
+        return
+      }
       retriedKeysRef.current.add(retryIdentity)
       if (preview.cacheKey) {
         invalidateWorkspaceImagePreviewByKey(preview.cacheKey)
+      }
+      for (const candidate of entry.candidateSources) {
+        invalidateWorkspaceImagePreviewByKey(candidate.cacheKey)
       }
       const state = useWorkbenchStore.getState()
       const session = state.sessions.find((item) => item.id === sessionId)
       void (async () => {
         if (entry.preferHistorySnapshot) {
           const snapshotFirst = await loadFromHistorySnapshot(entry)
-          if (snapshotFirst) {
+          if (snapshotFirst && snapshotFirst.src !== preview.src) {
             setLoaded((prev) => ({ ...prev, [entry.previewKey]: snapshotFirst }))
             return
           }
@@ -602,9 +633,11 @@ export function PrototypeViewImageStrip({
           }
         }
         const snapshotFallback = await loadFromHistorySnapshot(entry)
-        if (snapshotFallback) {
+        if (snapshotFallback && snapshotFallback.src !== preview.src) {
           setLoaded((prev) => ({ ...prev, [entry.previewKey]: snapshotFallback }))
+          return
         }
+        markUnavailable()
       })()
     },
     [loadFromHistorySnapshot, sessionId, workspaces, worktrees],
@@ -743,12 +776,13 @@ export function PrototypeViewImageStrip({
 
             if (resolvedCrop) {
               const cropTileSize = resolveCropTileSize(resolvedCrop)
+              const cropPending = Boolean(pendingTiles[entry.previewKey])
               return (
                 <button
                   key={entry.previewKey}
                   type="button"
                   role="listitem"
-                  className="hbs-view-image-tile hbs-view-image-tile--crop"
+                  className={`hbs-view-image-tile hbs-view-image-tile--crop${cropPending ? ' hbs-view-image-tile--loading' : ''}`}
                   data-hbs-view-image-crop={`${resolvedCrop.x},${resolvedCrop.y},${resolvedCrop.width},${resolvedCrop.height}`}
                   title={tileTitle}
                   aria-label={`${uiText('查看图像')} ${entry.displayName}${cropLabel}`}
@@ -782,6 +816,15 @@ export function PrototypeViewImageStrip({
                         href={preview.thumbnailSrc ?? preview.src}
                         width={resolvedCrop.sourceWidth}
                         height={resolvedCrop.sourceHeight}
+                        onPendingChange={(isPending) => {
+                          setPendingTiles((prev) => {
+                            if (Boolean(prev[entry.previewKey]) === isPending) return prev
+                            if (isPending) return { ...prev, [entry.previewKey]: true }
+                            const next = { ...prev }
+                            delete next[entry.previewKey]
+                            return next
+                          })
+                        }}
                         onError={() => handlePreviewError(entry, preview)}
                       />
                     </svg>
@@ -829,14 +872,16 @@ export function PrototypeViewImageStrip({
             )
           }
 
+          const isUnavailable = Boolean(failedKeys[entry.previewKey])
           const isLoading = isRunningToolCall(entry.call)
-            || (canReadFiles && (entry.candidateSources.length > 0 || Boolean(entry.owner?.messageId)) && !failedKeys[entry.previewKey])
+            || (canReadFiles && (entry.candidateSources.length > 0 || Boolean(entry.owner?.messageId)) && !isUnavailable)
           return (
             <div
               key={entry.previewKey}
               role="listitem"
-              className={`hbs-view-image-tile hbs-view-image-tile--placeholder${isLoading ? ' hbs-view-image-tile--loading' : ''}`}
-              title={entry.rawPath || entry.displayName}
+              data-hbs-view-image-unavailable={isUnavailable ? '1' : undefined}
+              className={`hbs-view-image-tile hbs-view-image-tile--placeholder${isLoading ? ' hbs-view-image-tile--loading' : ''}${isUnavailable ? ' hbs-view-image-tile--unavailable' : ''}`}
+              title={isUnavailable ? `${entry.rawPath || entry.displayName} · ${uiText('原文件已清理或不可用')}` : (entry.rawPath || entry.displayName)}
             >
               <svg
                 width="14"
@@ -854,6 +899,7 @@ export function PrototypeViewImageStrip({
                 <path d={imageIcon[1]} />
               </svg>
               <span className="hbs-view-image-tile__name">{entry.displayName}</span>
+              {isUnavailable && <span className="hbs-view-image-tile__status">{uiText('不可用')}</span>}
             </div>
           )
         })}

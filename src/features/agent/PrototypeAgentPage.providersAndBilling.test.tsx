@@ -146,22 +146,83 @@ describe('PrototypeAgentPage — providers, billing, quotas, and section caching
         localRuntime: { engine: 'generation', startup: 'connect', generationProtocol: 'openai',
           generationModels: { poster: { kind: 'image', enabled: true, seed: 42 }, movie: { kind: 'video', enabled: true } } } }, () => online)
       await click('poster')
-      const size = h.container.querySelector('select[aria-label="画面尺寸"]') as HTMLSelectElement
-      await act(async () => { size.value = '1024x1024'; size.dispatchEvent(new Event('change', { bubbles: true })) })
+      await h.type(input('画面尺寸'), '2048 × 1536')
       await click('可调')
       await h.type(input('种子'), '0')
       await click('保存')
       expect(localRuntime).toHaveBeenCalledWith({ action: 'saveGenerationModel', provider, baseUrl: url, model: 'poster',
-        options: { kind: 'image', enabled: true, locked: true, size: '1024x1024', seed: 0 } })
+        options: { kind: 'image', enabled: true, locked: true, size: '2048x1536', seed: 0 } })
+      await click('movie')
+      await h.type(input('分辨率'), '3840X2160')
+      await click('保存')
+      expect(localRuntime).toHaveBeenCalledWith({ action: 'saveGenerationModel', provider, baseUrl: url, model: 'movie',
+        options: { kind: 'video', enabled: true, resolution: '3840x2160' } })
       await click('启用模型 · movie')
       expect(localRuntime).toHaveBeenCalledWith({ action: 'saveGenerationModel', provider, baseUrl: url, model: 'movie',
-        options: { kind: 'video', enabled: false } })
+        options: { kind: 'video', enabled: false, resolution: '3840x2160' } })
       expect(updateConfig).not.toHaveBeenCalled()
       await click('服务设置 · Image service')
       await click('保存')
       expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({
         localRuntime: { engine: 'generation', startup: 'connect', generationProtocol: 'openai' },
       }))
+    })
+
+    it('edits the operation for one local model without replacing its saved workflow or other channels', async () => {
+      const media = { protocol: 'comfyui', version: 'v1', graph: {
+        '4': { class_type: 'Text', inputs: { prompt: '' } }, '9': { class_type: 'SaveImage', inputs: { images: ['4', 0] } },
+      }, bindings: { prompt: ['4', 'prompt'] }, output: { node: '9' } } as const
+      const { localRuntime, updateConfig } = await open({ ...base, localRuntime: {
+        engine: 'generation', startup: 'connect', generationProtocol: 'openai', generationModels: {
+          poster: { kind: 'image', enabled: true, media: { ...media, bindings: { prompt: ['4', 'prompt'] } } },
+          movie: { kind: 'video', enabled: true },
+        },
+      } }, () => online)
+      await click('poster')
+      const template = h.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="工作流模板"]')!
+      expect(JSON.parse(template.value)).toEqual(media)
+      await click('保存')
+      expect(localRuntime).toHaveBeenCalledWith(expect.objectContaining({ model: 'poster', options: { kind: 'image', enabled: true, media } }))
+      await click('movie')
+      await select('生成接口', 'sync')
+      await click('保存')
+      expect(localRuntime).toHaveBeenCalledWith(expect.objectContaining({ model: 'movie',
+        options: { kind: 'video', enabled: true, media: { protocol: 'vllm-videos', mode: 'sync' } } }))
+      expect(updateConfig).not.toHaveBeenCalled()
+    })
+
+    it('registers one ComfyUI service without fetching an OpenAI catalog', async () => {
+      const { updateConfig } = await open(null, () => online)
+      await click('＋ 添加本地服务')
+      await select('服务类型', 'generation')
+      await select('服务协议', 'comfyui')
+      expect(byName('读取目录')).toBeUndefined()
+      await click('添加')
+      expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({
+        baseUrl: 'http://127.0.0.1:8188',
+        localRuntime: { engine: 'generation', generationProtocol: 'comfyui', startup: 'connect', generationModels: {} },
+      }))
+    })
+
+    it.each(['image-edit', 'video', 'audio', 'model3d'])('registers a %s template on the same workflow endpoint', async kind => {
+      const { localRuntime } = await open({ ...base, baseUrl: 'http://127.0.0.1:8188', localRuntime: {
+        engine: 'generation', startup: 'connect', generationProtocol: 'comfyui', generationModels: {},
+      } }, () => online)
+      await click('添加模型 · Ollama')
+      await h.type(input('模型 ID'), 'workflow')
+      await select('用途', kind)
+      const file = kind === 'image-edit' ? 'reference0' : kind === 'video' ? 'firstFrame' : 'sourceImage'
+      const media = { protocol: 'comfyui', version: 'v2', graph: {
+        '1': { class_type: 'LoadImage', inputs: { image: 'placeholder.png' }, _meta: { label: 'keep me' } },
+        '2': { class_type: 'Save', inputs: { prompt: '' } },
+      }, bindings: { prompt: ['2', 'prompt'] }, ...(kind !== 'audio' && { files: { [file]: ['1', 'image'] } }), output: { node: '2' } }
+      const template = h.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="工作流模板"]')!
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(template, JSON.stringify(media))
+        template.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await click('添加')
+      expect(localRuntime).toHaveBeenCalledWith(expect.objectContaining({ model: 'workflow', options: { kind, enabled: true, media } }))
     })
 
     it('detects only on demand, retains dialog keyboard ownership and registers an empty native service', async () => {
@@ -256,7 +317,7 @@ describe('PrototypeAgentPage — providers, billing, quotas, and section caching
       const { localRuntime, updateConfig } = await open(base, () => ({ ...online, models: [{ name: 'saved:latest', loaded: false }],
         downloads: [{ model, status: 'downloading', completed: 1, total: 4 }] }))
       expect(h.container.querySelector('progress')?.value).toBe(0.25)
-      await click('Chat API')
+      await click('云端模型')
       await click('本地模型')
       expect(h.container.querySelector('progress')?.value).toBe(0.25)
       await click('下载模型')
@@ -677,8 +738,10 @@ describe('PrototypeAgentPage — providers, billing, quotas, and section caching
       const buttons = () => [...h.container.querySelectorAll<HTMLButtonElement>('button')]
       const tab = (label: string) => buttons().find((button) => button.textContent?.trim() === label) ?? null
       const row = (label: string) => buttons().find((button) => { const text = button.textContent?.trim() ?? ''; return text.includes(label) && text !== label }) ?? null
-      await h.click(tab('订阅登录'))
-      await h.click(row('OpenAI Codex'))
+      await h.click(tab('云端模型'))
+      expect(h.container.querySelector('.hbs-cloud__columns > section + section')?.textContent).not.toContain('ChatGPT')
+      await h.click(tab('＋ 添加订阅'))
+      await h.click(row('ChatGPT'))
       expect(h.apiDialog()).not.toBeNull()
       await h.click(h.apiButton('关闭'))
       expect(h.container.textContent).not.toContain('管理连接')
@@ -747,6 +810,62 @@ describe('PrototypeAgentPage — providers, billing, quotas, and section caching
       }
     })
 
+    it('shows only connected subscriptions, retaining disabled and temporarily unreadable identities', async () => {
+      const base = { apiKeys: [], legacyContextWindowOverridesPresent: false }
+      const providers = {
+        'openai-codex': { ...base, authType: 'oauth', oauthConfigured: true },
+        xai: { ...base, authType: 'oauth', oauthConfigured: false },
+        kimi_code: { ...base, baseUrl: 'https://api.kimi.com/coding/v1' },
+        qwen_token_plan: { ...base, apiKeys: [{ id: 'a', name: 'A', enabled: false, configured: true }], modelPolicy: { disabled: true } },
+        minimax_m_plan: { ...base, apiKeysUnavailable: true },
+      }
+      Object.assign(window.workbench, { loadConfig: vi.fn().mockResolvedValue({ providers }) })
+      await h.render('exec')
+      const column = h.container.querySelector('.hbs-cloud__columns > section + section')!
+      const items = Array.from(column.querySelectorAll('.hbs-cloud__label > span'), item => item.textContent)
+      expect(items).toEqual(['ChatGPT', '百炼 Token Plan', 'MiniMax M Plan'])
+      expect(column.textContent).toContain('已停用')
+      await h.click(column.querySelector('header button'))
+      const picker = h.container.querySelector('.hbs-cloud__picker')!
+      expect(picker.textContent).toContain('Grok')
+      expect(picker.textContent).toContain('Kimi Code')
+      expect(picker.textContent).not.toContain('ChatGPT')
+      expect(picker.textContent).not.toContain('MiniMax M Plan')
+    })
+
+    it('isolates a new Kimi Code key from the configured Moonshot channel in the full editor', async () => {
+      const existing = { displayName: 'Kimi API', baseUrl: 'https://api.moonshot.cn/v1',
+        apiKeys: [{ id: 'metered', name: 'Metered', enabled: true, configured: true }], legacyContextWindowOverridesPresent: false }
+      const save = vi.fn(async () => ({ displayName: 'Kimi Code', baseUrl: 'https://api.kimi.com/coding/v1',
+        apiKeys: [{ id: 'plan', name: 'Subscriber', enabled: true, configured: true }], legacyContextWindowOverridesPresent: false }))
+      Object.assign(window.workbench, { loadConfig: vi.fn().mockResolvedValue({ providers: { moonshotai: existing } }), updateConfig: save })
+      await h.render('exec')
+      const columns = h.container.querySelectorAll('.hbs-cloud__columns > section')
+      expect(columns).toHaveLength(2)
+      expect(columns[0].textContent).toContain('Kimi API')
+      expect(columns[0].textContent).not.toContain('Kimi Code')
+      expect(columns[1].textContent).not.toContain('Kimi Code')
+      await h.click(columns[1].querySelector('header button'))
+      const code = [...h.container.querySelectorAll<HTMLButtonElement>('.hbs-cloud__picker button')].find(item => item.textContent?.includes('Kimi Code'))!
+      await h.click(code)
+      expect(h.apiDialog().querySelectorAll('[role="tab"]')).toHaveLength(4)
+      expect(h.apiDialog().textContent).not.toContain('Metered')
+      await h.click(h.apiButton('渠道信息'))
+      expect(h.apiDialog().querySelector<HTMLInputElement>('input[aria-label="服务地址"]')?.value).toBe('https://api.kimi.com/coding/v1')
+      expect(h.apiDialog().querySelector('option:checked')?.textContent).toContain('Responses')
+      await h.click(h.apiButton('身份与凭据'))
+      await h.click(h.apiButton('＋ 添加密钥'))
+      await h.type(h.apiDialog().querySelector<HTMLInputElement>('input[aria-label="密钥内容"]'), 'subscription-fixture')
+      await h.click(h.apiButton('添加到草稿'))
+      await h.click(h.apiButton('保存'))
+      expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        provider: 'kimi_code', baseUrl: 'https://api.kimi.com/coding/v1', authType: 'api_key',
+        apiKeyMutations: [expect.objectContaining({ apiKey: 'subscription-fixture' })],
+      }))
+      await h.click(h.apiButton('关闭'))
+      expect(h.container.querySelector('.hbs-cloud__columns > section + section')?.textContent).toContain('Kimi Code')
+    })
+
     it('lists only configured Chat API providers and adds a preset or a custom provider from the dialog card', async () => {
       const google: RendererApiProviderConfig = { displayName: '我的 Google', apiKeys: [{ id: 'stored', name: 'Primary', configured: true, enabled: true }], activeApiKeyId: 'stored', legacyContextWindowOverridesPresent: false }
       const grok: RendererApiProviderConfig = { displayName: 'Grok 订阅额度通道', authType: 'oauth', oauthConfigured: true, apiKeys: [], legacyContextWindowOverridesPresent: false }
@@ -757,7 +876,9 @@ describe('PrototypeAgentPage — providers, billing, quotas, and section caching
       const texts = () => buttons().map((entry) => entry.textContent?.trim() ?? '')
       const dialogInput = (label: string) => h.apiDialog().querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)
       expect(texts().some((text) => text.startsWith('我的 Google'))).toBe(true)
-      expect(texts().some((text) => text.startsWith('Anthropic') || text.startsWith('OpenAI') || text.includes('Grok'))).toBe(false)
+      expect(texts().some((text) => text.startsWith('Anthropic') || text.startsWith('OpenAI'))).toBe(false)
+      expect(h.container.querySelector('[aria-label="API 按量付费"]')?.textContent).not.toContain('Grok')
+      expect(h.container.querySelector('[aria-label="订阅额度"]')?.textContent).toContain('Grok')
       await h.click(buttons().find((entry) => entry.textContent?.trim() === '＋ 添加服务商') ?? null)
       expect(h.apiDialog()).not.toBeNull()
       expect(h.apiDialog().querySelector('[role="radio"][aria-checked="true"]')).toBeNull()
@@ -834,8 +955,8 @@ describe('PrototypeAgentPage — providers, billing, quotas, and section caching
       await h.render('exec')
       const buttons = () => [...h.container.querySelectorAll<HTMLButtonElement>('button')]
       const button = (label: string) => buttons().find((entry) => entry.textContent?.trim() === label) ?? null
-      await h.click(button('订阅登录'))
-      await h.click(buttons().find((entry) => { const text = entry.textContent?.trim() ?? ''; return text.includes('xAI') && text !== 'xAI' }) ?? null)
+      await h.click(button('云端模型'))
+      await h.click(buttons().find(entry => entry.textContent?.startsWith('Grok')) ?? null)
       expect(h.apiDialog()?.textContent).toContain('身份与凭据')
       expect(h.apiDialog()?.textContent).toContain('grok@example.com')
       await h.click(h.apiButton('模型目录'))
@@ -849,7 +970,9 @@ describe('PrototypeAgentPage — providers, billing, quotas, and section caching
       await h.click(h.apiButton('身份与凭据'))
       expect(h.apiDialog().querySelector('.hbs-channel__member:has(.hbs-channel__badge)')?.textContent).toContain('grok@example.com')
       await h.click(h.apiButton('关闭'))
-      await h.click(button('＋ 登录订阅'))
+      await h.click(button('＋ 添加订阅'))
+      expect(h.container.querySelector('.hbs-cloud__picker')?.textContent).not.toContain('Grok')
+      await h.click(h.container.querySelector<HTMLButtonElement>('.hbs-cloud__picker .hbs-cloud__row'))
       expect(h.apiDialog()?.textContent).toContain('尚未登录订阅账号')
       expect(h.apiDialog()?.querySelector('input[type="password"]')).toBeNull()
     })

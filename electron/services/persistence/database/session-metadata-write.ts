@@ -66,6 +66,7 @@ export const MAIN_PROTECTED_SESSION_METADATA_KEYS = Object.freeze([
   'secretaryBackground',
   'hbsHarnessCoreToolPrefixV1',
   'hbsHarnessCoreToolPrefixCaptureV1',
+  'hbsLiveLeanToolDisclosureV1',
   'permissionWorkspaceRootIds',
   PROVIDER_RUNTIME_STATE_KEY,
   PROVIDER_SESSION_STATE_KEY,

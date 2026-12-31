@@ -4,6 +4,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { useInRouterContext, useNavigate } from 'react-router-dom'
 import { Check, ExternalLink, KeyRound, Plus } from 'lucide-react'
 import {
+  catalogEntryHasMcp,
   findCatalogEntryById,
   findCompanionConnectionsForCatalogEntry,
   findConnectionForCatalogEntry,
@@ -100,6 +101,8 @@ export function ChatPluginCard({ catalogId }: { readonly catalogId: string }) {
     return { isAdded, pendingAuthMcp, status }
   }, [entry, installed.extensions, services.connections])
 
+  const hasMcp = Boolean(entry && catalogEntryHasMcp(entry))
+
   const handleInstall = useCallback(async () => {
     if (!entry || installing) return
     setInstalling(true)
@@ -108,7 +111,7 @@ export function ChatPluginCard({ catalogId }: { readonly catalogId: string }) {
       const outcome = await installAndAssembleCatalogEntry({
         entry,
         currentSessionId,
-        scope,
+        scope: hasMcp ? scope : resolvePluginInstallScope('marketplace'),
       })
       if (!outcome.ok) {
         setErrorMessage(outcome.message)
@@ -141,7 +144,7 @@ export function ChatPluginCard({ catalogId }: { readonly catalogId: string }) {
     } finally {
       setInstalling(false)
     }
-  }, [addToast, currentSessionId, entry, installed, installing, scope, services, uiText])
+  }, [addToast, currentSessionId, entry, hasMcp, installed, installing, scope, services, uiText])
 
   if (!entry || !liveState) return null
 
@@ -211,7 +214,7 @@ export function ChatPluginCard({ catalogId }: { readonly catalogId: string }) {
       )}
 
       <div className="hbs-chat-plugin-card__actions">
-        {!isAdded && <PluginScopeSelect scope={scope} sessionId={currentSessionId} disabled={installing}
+        {!isAdded && hasMcp && <PluginScopeSelect scope={scope} sessionId={currentSessionId} disabled={installing}
           extensions={installed.extensions} onChange={next => setSelection({ sessionId: currentSessionId, scope: next })} />}
         {!isAdded ? (
           <button

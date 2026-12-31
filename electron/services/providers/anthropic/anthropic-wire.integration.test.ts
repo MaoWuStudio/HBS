@@ -232,9 +232,45 @@ describe('Anthropic SDK upgrade keeps the HBS wire contract', () => {
   })
 
   it.each([
+    ['https://api.moonshot.cn/v1', 'https://api.moonshot.cn/v1', 1024],
+    ['https://API.moonshot.cn/anthropic/v1//', 'https://API.moonshot.cn/anthropic/v1//', 1024],
+    ['https://api.moonshot.cn/v1', 'https://api.moonshot.ai/v1', 1_048_576],
+  ] as const)('uses only the Kimi Flash limit from %s when switching %s to Messages', async (catalogUrl, baseUrl, expected) => {
+    const provider = 'moonshotai'
+    const model = 'kimi-k3.2-flash'
+    const catalog = { apiKey: 'fixture', baseUrl: catalogUrl, messagesCatalog: true as const }
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({ data: [{ id: model, max_output_tokens: 1024 }] })))
+    const fetcher = new ModelFetcher({ maintainedCatalog: null })
+    const rows = await fetcher.fetchProviderCatalog(provider, catalog)
+    replaceMainContextCapabilitySnapshot({ 'api:moonshotai': fetcher.projectProviderCatalog(provider, catalog, rows) })
+    const manager = new ProviderManager()
+    const executionRoute = resolveExecutionRoute({ backendType: 'native_agent', apiProvider: provider, model })!
+    if (executionRoute.kind !== 'direct_model') throw new Error('Expected a direct model route')
+    const bodies: unknown[] = []
+    transport.fetch.mockImplementation(async (input, init) => {
+      const wire = new Request(input, init)
+      expect(wire.url).toBe(new URL('/anthropic/v1/messages', baseUrl).href)
+      bodies.push(await wire.json())
+      return completedMessageStream(model)
+    })
+    try {
+      manager.configureForExecutionRoute(executionRoute, { sessionId: 'session', providerConfig: {
+        provider, baseUrl, model, apiKey: catalog.apiKey, openaiProtocol: 'anthropic_messages',
+      } })
+      const lease = manager.acquireHarnessCoreSessionModelLease({ sessionId: 'session', executionRoute })
+      try {
+        const events = await collectModelEvents(lease.model!.stream({ ...request(), modelId: model }))
+        expect(events.at(-1), JSON.stringify(events)).toMatchObject({ type: 'done' })
+        expect(bodies).toMatchObject([{ max_tokens: expected }])
+      } finally { lease.release() }
+    } finally { manager.destroyAll() }
+  })
+
+  it.each([
     ['kimi-k3', 'https://api.moonshot.cn/v1', 'streaming'],
     ['kimi-k3.1-pro', 'https://api.moonshot.ai/anthropic/v1/', 'non_streaming'],
     ['kimi-k3.1-pro-highspeed', 'https://api.moonshot.cn/anthropic', 'streaming'],
+    ['kimi-k3.2-flash', 'https://api.moonshot.ai/anthropic', 'streaming'],
   ] as const)('sends only top-level Kimi Messages TTL for %s from %s (%s)', async (model, baseUrl, requestMode) => {
     const provider = 'moonshotai'
     const manager = new ProviderManager()
@@ -261,6 +297,7 @@ describe('Anthropic SDK upgrade keeps the HBS wire contract', () => {
         try {
           const events = await collectModelEvents(lease.model!.stream({
             ...request(), modelId: model, systemPrompt: 'Fixed. Dynamic.', systemPromptCachePrefixLength: 6,
+            reasoning: { enabled: true, effort: model === 'kimi-k3.2-flash' ? 'xhigh' : 'high' },
             tools: [{ name: 'lookup', inputSchema: { type: 'object', properties: {} } }],
             context: [{ content: [textPart('Shared')], metadata: { placement: 'session_prefix' } }],
           }))
@@ -268,6 +305,8 @@ describe('Anthropic SDK upgrade keeps the HBS wire contract', () => {
           const { cache_control, ...body } = bodies.at(-1)!
           expect(cache_control).toEqual(kimiMessagesPromptCacheTtl === '1h' ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' })
           expect(body).not.toHaveProperty('prompt_cache_options')
+          expect(body).toHaveProperty('output_config.effort', model === 'kimi-k3.2-flash' ? 'xhigh' : 'high')
+          expect(body).not.toHaveProperty('thinking')
           expect(JSON.stringify(body)).not.toContain('cache_control')
           expect(body.system).toEqual([{ type: 'text', text: 'Fixed. Dynamic.' }])
           expect(JSON.stringify(body.messages)).toContain('Shared')
@@ -1383,6 +1422,55 @@ describe('Vertex AI Anthropic rawPredict / streamRawPredict native transport', (
   afterEach(() => {
     vi.unstubAllEnvs()
     vi.unstubAllGlobals()
+  })
+
+  it.each([
+    ['streaming', 'anthropic/claude-opus-5-6@default', true],
+    ['non_streaming', 'publishers/anthropic/models/claude-sonnet-5-5@20261113', true],
+    ['streaming', 'anthropic/claude-sonnet-4-6@default', false],
+  ] as const)('preserves supported per-message effort through Vertex %s for %s', async (requestMode, model, supported) => {
+    const wires: { beta: string | null; body: Anthropic.Messages.MessageCreateParams }[] = []
+    transport.fetch.mockImplementation(async (input, init) => {
+      const wire = new Request(input, init)
+      wires.push({ beta: wire.headers.get('anthropic-beta'), body: await wire.json() })
+      const useTools = wires.length === 2
+      return requestMode === 'streaming' ? completedMessageStream(model) : Response.json({
+        id: 'msg', type: 'message', role: 'assistant', model, stop_reason: useTools ? 'tool_use' : 'end_turn',
+        content: useTools ? ['one', 'two'].map(id => ({ type: 'tool_use', name: 'lookup', input: { id }, id }))
+          : [{ type: 'text', text: 'continued' }],
+        usage: { input_tokens: 10, output_tokens: 2 },
+      })
+    })
+    const provider = new AnthropicMessagesProvider({
+      provider: 'google-vertex', apiKey: 'fixture-bound-vertex-key', baseUrl: regionalVertexUrl,
+      model, maxTokens: 2048, requestMode,
+    })
+    try {
+      const execute = vi.fn<HarnessTool['execute']>(() => ({ status: 'completed', content: [textPart('ok')] }))
+      const core = createHarnessCore({ model: provider.harnessModel, tools: [{ name: 'lookup',
+        inputSchema: { type: 'object', properties: { id: { type: 'string' } } }, execute }], compactor: null })
+      for (const effort of ['high', 'low', 'high'] as const) {
+        for await (const event of core.runTurn({ sessionId: 'vertex-effort', modelId: model,
+          reasoning: { enabled: true, effort }, message: [textPart(effort)],
+        })) expect(event.type).not.toBe('turn_failed')
+      }
+      const beta = 'mid-conversation-output-config-2026-07-01'
+      if (requestMode === 'non_streaming') {
+        expect(execute).toHaveBeenCalledTimes(2)
+        expect(wires[2]?.body.messages.at(-1)?.content).toMatchObject([
+          { type: 'tool_result', tool_use_id: 'one' }, { type: 'tool_result', tool_use_id: 'two' },
+        ])
+      }
+      const update = (effort: string) => ({ role: 'system', content: [], output_config: { effort } })
+      const extraHop = requestMode === 'non_streaming' ? [[update('low')]] : []
+      expect(wires.map(wire => wire.body.messages.filter(message => message.role === 'system')))
+        .toEqual(supported ? [[], [update('low')], ...extraHop, [update('low'), update('high')]] : [[], [], []])
+      for (const [index, wire] of wires.entries()) {
+        expect(wire.beta).toBe(index > 0 && supported ? beta : null)
+        expect(wire.body).not.toHaveProperty('anthropic_beta')
+        expect(wire.body.output_config?.effort).toBe(!supported && index === 1 ? 'low' : 'high')
+      }
+    } finally { provider.destroy() }
   })
 
   it('rewrites streaming Messages requests to :streamRawPredict with GCP OAuth, vertex-2023-10-16, routing header, thinking signatures, tool_use, and prompt cache usage', async () => {

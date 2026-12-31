@@ -280,6 +280,7 @@ export class HarnessToolLoop {
   // A caller holding a live lease can still retrieve the exact same outcome.
   // The loop itself need not keep completed results from earlier leases alive.
   private readonly leases = new WeakMap<HarnessModelTurnLease, LeaseState>()
+  private readonly streamed = new WeakMap<HarnessModelTurnLease, Readonly<HarnessToolCallSettlement>>()
   private readonly identicalCallCounts = new Map<string, number>()
   private modelTurns = 0
   private toolCalls = 0
@@ -340,6 +341,60 @@ export class HarnessToolLoop {
     const lease = Object.freeze({ modelTurn: this.modelTurns })
     this.leases.set(lease, availableToolNames ? { availableTools: new Set(availableToolNames) } : {})
     return lease
+  }
+
+  /** Only one synchronous, direct call can own an incremental lease. A budget
+   * on a complete batch cannot be evaluated from its prefix, so wait for it. */
+  openCommandStream(lease: HarnessModelTurnLease, name: string, callId: string) {
+    const tool = this.tools.get(name)
+    const state = this.leases.get(lease)
+    if (!state || state.payloadKey !== undefined || !tool?.openCommandStream || tool.async
+      || tool.executionKind || tool.modelVisibility === 'programmatic' || tool.concurrency === 'parallel_safe'
+      || (state.availableTools && !state.availableTools.has(name))
+      || this.limits.maxIdenticalCallsPerTurn !== null || this.limits.maxToolExecutions !== null
+      || this.limits.maxToolCallsPerModelTurn !== null) return
+    const linked = createLinkedAbortController([this.signal])
+    const signal = linked.controller.signal
+    let units = 0
+    let executed = false
+    let closed = false
+    const handler = tool.openCommandStream({
+      sessionId: this.sessionId, turnId: this.turnId, modelTurn: lease.modelTurn, callId, signal,
+      execute: async args => {
+        if (closed || signal.aborted) throw new Error('Command stream closed')
+        const id = callId + '/part/' + (++units)
+        const call = { name, id, arguments: args, argumentsJson: JSON.stringify(args) }
+        const plan = this.reservePlan(await this.planCall(call, state.availableTools))
+        if (plan.kind === 'settled') return plan.result
+        const result = await this.scheduler.run(false, release =>
+          this.executeCall(lease, call, plan.tool, plan.arguments, signal, undefined, release))
+        executed ||= result.executed
+        return result.result
+      },
+    })
+    if (!handler) { linked.dispose(); return }
+    return {
+      name, callId,
+      get started() { return units > 0 },
+      append: (delta: string) => handler.append(delta),
+      finish: async (call: Readonly<HarnessToolCall>) => {
+        if (call.id !== callId || call.name !== name || call.async || !call.arguments
+          || (await this.planCall(call, state.availableTools)).kind !== 'execute') {
+          throw new Error('Invalid final command envelope')
+        }
+        const result = normalizeToolResult(await handler.finish(call))
+        closed = true
+        linked.dispose()
+        this.streamed.set(lease, this.settled(call, result, executed))
+      },
+      cancel: async () => {
+        if (closed) return
+        closed = true
+        linked.controller.abort()
+        linked.dispose()
+        await handler.cancel()
+      },
+    }
   }
 
   /** A settlement callback runs once per call on the first acceptance of a lease. */
@@ -412,6 +467,15 @@ export class HarnessToolLoop {
         executionMode: 'none' as const,
         settlements: Object.freeze(settlements),
       })
+    }
+
+    const committed = this.streamed.get(lease)
+    if (committed) {
+      if (calls.length !== 1 || payloadKey(calls) !== payloadKey([committed.call])) {
+        throw new HarnessToolLoopProtocolError('model_turn_payload_changed', 'A streamed command cannot be replaced or replayed.')
+      }
+      await onSettlement?.(committed)
+      return Object.freeze({ lease, executionMode: 'serial' as const, settlements: Object.freeze([committed]) })
     }
 
     const planned: PlannedCall[] = []

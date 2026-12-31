@@ -24,7 +24,7 @@ export interface VideoLifecycle {
   readonly resume?: { id: string; identity: string; acceptedAt?: number | undefined } | undefined
   cancelRequested?(): boolean
   prepared?(generation: import('@shared/contracts/generationParameters').GenerationRecord | undefined): void
-  authorizeSubmission?(endpoint: string, credentialId: string): Promise<void>
+  authorizeSubmission?(endpoint: string, credentialId: string): Promise<void | (() => void)>
   submitting(identity: string): void
   accepted(id: string, identity: string): void
   metered?(usage: NonNullable<import('./video-request').VideoResponse['usage']>): void

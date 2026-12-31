@@ -5,6 +5,42 @@ import type { LivePerceptionCoordinator } from './live-perception-coordinator'
 import type { LiveToolDeclaration, LiveVoiceSessionAgentBridge, LiveVoiceToolExecutor } from './live-voice-session-service'
 
 export const SCREEN_GUIDE = 'annotate_screen'
+
+// A mark can precede the microphone transcript. Only the protocol adapter
+// knows which item (or turn object) owns it and what counts as confirmation.
+export class ScreenGuideInput<Key> {
+  private current: { key: Key; text: Promise<string | undefined>; finish: (words?: string) => void } | undefined
+
+  begin(key: Key) {
+    this.release()
+    let finish!: (words?: string) => void
+    const text = new Promise<string | undefined>(resolve => { finish = resolve })
+    this.current = { key, text, finish }
+  }
+
+  confirm(key: Key, words: unknown) {
+    if (this.current?.key !== key) return
+    if (typeof words === 'string' && words.trim()) this.current.finish(words)
+    else this.release()
+  }
+
+  release(key?: Key) {
+    if (key !== undefined && key !== this.current?.key) return
+    this.current?.finish()
+    this.current = undefined
+  }
+
+  async run(key: Key | undefined, execute: (text: string) => Promise<Record<string, unknown>>, cancelled: () => boolean) {
+    const pending = this.current
+    const words = pending && pending.key === key && !cancelled() ? await pending.text : undefined
+    // A cut or a new item can arrive even between confirmation and this continuation.
+    if (!words || pending !== this.current || cancelled()) {
+      return { ok: false, silent: true, error: 'screen_guide_input_expired' }
+    }
+    return execute(words)
+  }
+}
+
 const styles = ['text', 'arrow', 'circle', 'box', 'highlight'] as const
 type Style = typeof styles[number]
 

@@ -2,6 +2,7 @@
 import { VOLCENGINE_DEFAULT_BASE_URL } from '../providerDefaults'
 import type { OfficialCompatibleReasoning } from '../openai-compatible/official-compatible-reasoning'
 import { DEEPSEEK_REASONING_EFFORTS } from './deepseek'
+import { KIMI_FLASH_LIMITS, kimiFlashReasoning } from './moonshotai'
 import { reasoning, THREE_TIERS, TOGGLE_TIERS, type CompatibleModelPolicy, type PolicyInput } from './types'
 
 const arkModels = new Set([
@@ -48,6 +49,12 @@ export function arkReasoningParts(content: unknown): string[] | undefined {
 
 export function arkPolicy({ provider, id, raw, direct, baseUrl }: PolicyInput): CompatibleModelPolicy {
   const official = direct && provider === 'volcengine' && isOfficialArkEndpoint(baseUrl)
+  // https://console.volcengine.com/ark/region%3Acn-beijing/docs/context-cache
+  if (official && raw === 'kimi-k3-2-flash-261221') {
+    const flash = kimiFlashReasoning()
+    return { reasoning: flash, responsesReasoning: flash, vision: true, kimiImplicitCache: true,
+      limits: { ...KIMI_FLASH_LIMITS, input: 1_048_576 } }
+  }
   // Ark fixes temperature and top_p, and maps medium to low on both protocols.
   // https://ark.volcengine.com/region:cn-beijing/docs/deep-thinking
   if (official && raw === 'kimi-k3-1-pro-261024') {

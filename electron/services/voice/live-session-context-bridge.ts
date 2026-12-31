@@ -21,12 +21,24 @@ import {
   readVoiceDelegatedTurnMetadata,
   resolveLiveInteractionReasoningMode,
 } from '@shared/contracts/voiceRouting'
-import { loadConfig } from '../config/config-store'
+import { loadConfig, type AppConfig } from '../config/config-store'
 import type {
+  LiveDelegationEffortHint,
+  LiveInteractionReasoningMode,
   LiveVoiceDelegatedTaskStatus,
   LiveVoiceSessionAgentRouteHint,
 } from '@shared/contracts/voiceRouting'
-import { normalizeReasoningTier } from '@shared/runtime/reasoningRuntime'
+import {
+  normalizeReasoningTier,
+  resolveEffectiveReasoningTier,
+  resolveReasoningCapability,
+  type ReasoningTier,
+} from '@shared/runtime/reasoningRuntime'
+import { resolveProviderRouteBaseUrl } from '@shared/providers/providerDefaults'
+import { resolveMainModelReasoningCapability } from '../providers/capabilities/main-context-capability-registry'
+import { supportsOpenAIReasoningUpdates } from '../providers/openai-responses/sampling-policy'
+import { supportsAnthropicEffortUpdates } from '../providers/anthropic/harness-request'
+import type { ProviderConfig } from '../ai/types'
 import {
   createSessionExecutionRoute,
   readPreferredSessionExecutionRoute,
@@ -65,7 +77,10 @@ import { pendingClarificationRequests } from '../chat/permissions/clarification'
 
 import type { LivePerceptionOwnerIdentity, LiveVideoFrame } from '@shared/live/liveIslandState'
 import { desktopControllerIdentity } from '../computer-use/desktop-controller-identity'
+import { ensureComputerUsePlugin, isComputerUsePluginReady } from '../computer-use/computer-use-plugin'
 import { LIVE_PROGRESS_BATCH_MS, liveFrameAttachments, livePerception, liveRecord, type WatchEvent } from './live-perception-coordinator'
+import { diagnosticKey } from '../harness/runtime-events/diagnostic-events'
+import { recordDiagnostic } from '../harness/runtime-events/diagnostic-journal'
 
 export function liveOwner(sessionId: string): LivePerceptionOwnerIdentity {
   const identity = desktopControllerIdentity(sessionId, '', '')
@@ -87,6 +102,8 @@ const STARTUP_PER_MESSAGE_MAX_CHARS = 700
 const STARTUP_TOTAL_CONTEXT_MAX_CHARS = 6_400
 const VOICE_COMPLETION_BRIEF_MAX_CHARS = 160
 const VOICE_FAILURE_BRIEF_MAX_CHARS = 200
+const VOICE_DELEGATION_DEDUPE_MS = 4_000
+const LIVE_APPROVAL_ANNOUNCE_DELAY_MS = LIVE_PROGRESS_BATCH_MS
 
 function readMetadataString(
   metadata: Record<string, unknown> | null | undefined,
@@ -104,11 +121,16 @@ export function compactMessageTextForVoice(raw: string, maxChars: number): strin
   if (!stripped || stripped.length <= maxChars) {
     return stripped
   }
-  const headBudget = Math.max(120, Math.floor(maxChars * 0.62))
-  const tailBudget = Math.max(80, maxChars - headBudget - 20)
+  const marker = '\n…[中间内容已省略]…\n'
+  if (maxChars <= marker.length + 2) {
+    return stripped.slice(0, Math.max(0, maxChars))
+  }
+  const available = maxChars - marker.length
+  const headBudget = Math.max(1, Math.floor(available * 0.62))
+  const tailBudget = Math.max(1, available - headBudget)
   const head = stripped.slice(0, headBudget).trimEnd()
   const tail = stripped.slice(stripped.length - tailBudget).trimStart()
-  return `${head}\n…[中间内容已省略]…\n${tail}`
+  return `${head}${marker}${tail}`
 }
 
 export function extractVoiceBroadcastSummary(raw: string, maxChars = VOICE_COMPLETION_BRIEF_MAX_CHARS, includeShortReply = false): string {
@@ -296,12 +318,45 @@ function readPendingClarificationSummary(requestId: string, sessionId: string): 
   return prompts.join('；')
 }
 
-function resolveEffectiveSendEnvelope(
+const REASONING_TIER_RANK: Readonly<Record<ReasoningTier, number>> = {
+  off: 0,
+  low: 1,
+  mid: 2,
+  high: 3,
+  xhigh: 4,
+  max: 5,
+}
+
+function isTier1LosslessEffortRoute(
+  apiProvider: string | undefined,
+  model: string | undefined,
+  appConfig: AppConfig,
+): boolean {
+  if (!apiProvider || !model) return false
+  const providerSettings = appConfig.providers?.[apiProvider]
+  const baseUrl = resolveProviderRouteBaseUrl(apiProvider, providerSettings?.baseUrl)
+  const providerConfig: ProviderConfig = {
+    provider: apiProvider,
+    model,
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(providerSettings?.protocolAdapterId ? { protocolAdapterId: providerSettings.protocolAdapterId } : {}),
+  }
+  if (apiProvider === 'openai' || apiProvider === 'openai-codex') {
+    return supportsOpenAIReasoningUpdates(providerConfig, model)
+  }
+  if (apiProvider === 'anthropic' || apiProvider === 'google-vertex') {
+    return supportsAnthropicEffortUpdates(providerConfig, model)
+  }
+  return false
+}
+
+function normalizeRawReasoningTier(raw: unknown, fallback: ReasoningTier): ReasoningTier {
+  return normalizeReasoningTier(raw === 'medium' ? 'mid' : raw, fallback)
+}
+
+function resolveSessionExecutionTarget(
   sessionId: string,
-  requestText: string,
   routeHint?: LiveVoiceSessionAgentRouteHint,
-  frame?: LiveVideoFrame,
-  deliverToChat = false,
 ) {
   const metadata = getSessionMetadata(sessionId)
   const persistedRoute = readPreferredSessionExecutionRoute(metadata)
@@ -313,15 +368,112 @@ function resolveEffectiveSendEnvelope(
         selectionId: routeHint.model,
       })
     : null
-  const effectiveRoute = persistedRoute ?? hintRoute
+  const route = persistedRoute ?? hintRoute
+  const speedTier = routeHint && isModelSpeedTier(routeHint.speedTier)
+    && (!routeHint.apiProvider || routeHint.apiProvider === route?.apiProvider)
+    && (!routeHint.model || routeHint.model === route?.model)
+    ? routeHint.speedTier
+    : undefined
+  return { metadata, route, speedTier }
+}
+
+function hasPriorSessionMessages(sessionId: string): boolean {
+  return readRecentSessionMessages(sessionId, 1).length > 0
+}
+
+export function resolveLiveDelegationThinkingTier(input: Readonly<{
+  sessionId: string
+  userTier: ReasoningTier
+  apiProvider?: string | undefined
+  model?: string | undefined
+  hasFrame: boolean
+  deliverToChat?: boolean | undefined
+  effortHint?: LiveDelegationEffortHint | undefined
+  framelessDelegation?: boolean | undefined
+  interactionReasoningMode: LiveInteractionReasoningMode
+  reboundActive?: boolean | undefined
+  hasPriorMessages: boolean
+  metadata?: Record<string, unknown> | null | undefined
+  appConfig?: AppConfig | undefined
+}>): ReasoningTier {
+  const { userTier, apiProvider, model, interactionReasoningMode } = input
+  if (!input.hasFrame || input.deliverToChat || userTier === 'off' || interactionReasoningMode === 'strict' || input.reboundActive) {
+    return userTier
+  }
+  const appConfig = input.appConfig ?? loadConfig()
+  const tier1Lossless = isTier1LosslessEffortRoute(apiProvider, model, appConfig)
+  let staticTarget: ReasoningTier | undefined
+  if (interactionReasoningMode === 'low') {
+    staticTarget = 'low'
+  } else if (interactionReasoningMode === 'adaptive_high' && (userTier === 'high' || userTier === 'xhigh' || userTier === 'max')) {
+    staticTarget = apiProvider === 'anthropic' && !tier1Lossless ? 'mid' : 'low'
+  }
+  let target = staticTarget
+  const effectiveLowHint = input.effortHint === 'low'
+    || (input.effortHint === undefined && input.framelessDelegation === true)
+  const loweredByEffortHint = effectiveLowHint
+    && (interactionReasoningMode === 'inherit' || interactionReasoningMode === 'adaptive_high')
+    && (!staticTarget || REASONING_TIER_RANK.low < REASONING_TIER_RANK[staticTarget])
+  if (loweredByEffortHint) {
+    target = 'low'
+  }
+  if (!target) return userTier
+
+  // Tier 2/3 providers bust prompt cache when reasoning effort changes mid-session.
+  // Allow Turn-1 effortHint lowering on fresh live sessions; keep the established tier once history exists.
+  if (!tier1Lossless && input.hasPriorMessages && loweredByEffortHint) {
+    if (staticTarget) {
+      target = staticTarget
+    } else {
+      const establishedRaw = input.metadata?.lastExecutionThinkingTier
+      const established = establishedRaw !== undefined
+        ? normalizeRawReasoningTier(establishedRaw, userTier)
+        : userTier
+      return established !== 'off' ? established : userTier
+    }
+  }
+
+  let floored: ReasoningTier = target
+  if (apiProvider && model) {
+    const endpoint = resolveProviderRouteBaseUrl(apiProvider, appConfig.providers?.[apiProvider]?.baseUrl) ?? null
+    const modelCapability = resolveMainModelReasoningCapability({
+      backendType: 'native_agent',
+      apiProvider,
+      model,
+      endpoint,
+    })
+    const capability = resolveReasoningCapability({
+      backendType: 'native_agent',
+      apiProvider,
+      model,
+      endpoint,
+      modelCapability,
+    })
+    if (capability.supportedTiers.length === 0) return userTier
+    floored = resolveEffectiveReasoningTier(target, { ...capability, minimumTier: 'low' })
+  }
+  if (floored === 'off') return userTier
+  return REASONING_TIER_RANK[floored] < REASONING_TIER_RANK[userTier] ? floored : userTier
+}
+
+function resolveEffectiveSendEnvelope(
+  sessionId: string,
+  requestText: string,
+  routeHint?: LiveVoiceSessionAgentRouteHint,
+  frame?: LiveVideoFrame,
+  deliverToChat = false,
+  effortHint?: LiveDelegationEffortHint,
+  reboundActive = false,
+  framelessDelegation = false,
+) {
+  const { metadata, route: effectiveRoute, speedTier } = resolveSessionExecutionTarget(sessionId, routeHint)
   const modelLabel = readMetadataString(metadata, 'preferredModelLabel')
     ?? readMetadataString(metadata, 'lastExecutionModelLabel')
     ?? routeHint?.modelLabel
   const providerLabel = readMetadataString(metadata, 'preferredProviderLabel')
     ?? readMetadataString(metadata, 'lastExecutionProviderLabel')
     ?? routeHint?.providerLabel
-  const preferredTier = metadata?.preferredThinkingTier ?? routeHint?.thinkingTier
-  const thinkingTier = normalizeReasoningTier(preferredTier === 'medium' ? 'mid' : preferredTier, 'off')
+  const thinkingTier = normalizeRawReasoningTier(metadata?.preferredThinkingTier ?? routeHint?.thinkingTier, 'off')
   const requestId = `voice-delegate-${randomUUID()}`
   const messageId = `voice-user-${randomUUID()}`
 
@@ -336,8 +488,7 @@ function resolveEffectiveSendEnvelope(
       ...(modelLabel ? { modelLabel } : {}),
       ...(providerLabel ? { providerLabel } : {}),
       thinkingTier,
-      ...(isModelSpeedTier(routeHint?.speedTier) && (!routeHint.apiProvider || routeHint.apiProvider === effectiveRoute?.apiProvider)
-        && (!routeHint.model || routeHint.model === effectiveRoute?.model) ? { speedTier: routeHint.speedTier } : {}),
+      ...(speedTier ? { speedTier } : {}),
       userTurn: {
         version: CHAT_USER_TURN_DRAFT_VERSION,
         messageId,
@@ -348,26 +499,29 @@ function resolveEffectiveSendEnvelope(
     },
     metadata,
   )
+  const appConfig = loadConfig()
   const interactionReasoningMode = resolveLiveInteractionReasoningMode(
-    loadConfig().voiceSettings?.live?.interactionReasoningMode,
+    appConfig.voiceSettings?.live?.interactionReasoningMode,
   )
-  const effectiveThinkingTier = (() => {
-    if (!frame || deliverToChat) return hydratedBase.thinkingTier
-    if (interactionReasoningMode === 'low') {
-      return hydratedBase.thinkingTier !== 'off' ? 'low' : hydratedBase.thinkingTier
-    }
-    if (
-      interactionReasoningMode === 'adaptive_high'
-      && (hydratedBase.thinkingTier === 'high' || hydratedBase.thinkingTier === 'xhigh' || hydratedBase.thinkingTier === 'max')
-    ) {
-      return hydratedBase.apiProvider === 'anthropic' ? 'mid' : 'low'
-    }
-    return hydratedBase.thinkingTier
-  })()
+  const effectiveThinkingTier = resolveLiveDelegationThinkingTier({
+    sessionId,
+    userTier: hydratedBase.thinkingTier,
+    apiProvider: hydratedBase.apiProvider,
+    model: hydratedBase.model,
+    hasFrame: Boolean(frame),
+    deliverToChat,
+    effortHint,
+    ...(framelessDelegation ? { framelessDelegation: true } : {}),
+    interactionReasoningMode,
+    reboundActive,
+    hasPriorMessages: hasPriorSessionMessages(sessionId),
+    metadata,
+    appConfig,
+  })
   const hydrated = effectiveThinkingTier === hydratedBase.thinkingTier
     ? hydratedBase
     : { ...hydratedBase, thinkingTier: effectiveThinkingTier }
-  return { hydrated, requestId }
+  return { hydrated, requestId, lowered: effectiveThinkingTier !== hydratedBase.thinkingTier }
 }
 
 export function deliverWatchEvent(sessionId: string, event: WatchEvent, includeFrame: boolean) {
@@ -423,7 +577,63 @@ async function cancelVoiceRequest(sessionId: string, callId: string, requestId: 
 
 export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBridge {
   const recent = new Map<string, Map<number | undefined, number>>()
+  const loweredStates = new Map<string, { activeLoweredRequestId?: string; reboundNext: boolean }>()
   return {
+    // Reuse the declaration snapshot or join its startup refresh. This never
+    // opens a desktop lease. Dispatch still checks grants and permissions.
+    canAnnotateScreen: () => isComputerUsePluginReady('act') || ensureComputerUsePlugin('act').catch(() => false),
+    async prepareTransport(sessionId, hint, signal) {
+      const { route } = resolveSessionExecutionTarget(sessionId, hint)
+      if (!route?.model || (route.apiProvider !== 'openai' && route.apiProvider !== 'openai-codex') || signal.aborted) return
+      const { warmVoiceSessionTransport } = await import('../chat/dispatch/chat-runtime')
+      if (!signal.aborted) warmVoiceSessionTransport(sessionId, route.model, signal, route.apiProvider)
+    },
+    async prewarmSession(sessionId, hint, options, signal) {
+      if (signal.aborted || !sessionId) return
+      const { metadata, route, speedTier } = resolveSessionExecutionTarget(sessionId, hint)
+      if (!route?.apiProvider || !route?.model || signal.aborted) return
+      const userTier = normalizeRawReasoningTier(metadata?.preferredThinkingTier ?? hint?.thinkingTier, 'off')
+      const appConfig = loadConfig()
+      const interactionReasoningMode = resolveLiveInteractionReasoningMode(
+        appConfig.voiceSettings?.live?.interactionReasoningMode,
+      )
+      const visualActive = Boolean(livePerception.latest(sessionId))
+      const thinkingTier = resolveLiveDelegationThinkingTier({
+        sessionId,
+        userTier,
+        apiProvider: route.apiProvider,
+        model: route.model,
+        hasFrame: visualActive,
+        deliverToChat: false,
+        effortHint: visualActive ? 'low' : undefined,
+        interactionReasoningMode,
+        reboundActive: loweredStates.get(sessionId)?.reboundNext === true,
+        hasPriorMessages: hasPriorSessionMessages(sessionId),
+        metadata,
+        appConfig,
+      })
+      const startedAt = performance.now()
+      recordDiagnostic({ kind: 'voice_delegation', session: diagnosticKey(sessionId), voiceStage: 'prewarm_started', screenReplies: options.screenReplies })
+      const { prewarmVoiceSession } = await import('../chat/dispatch/chat-runtime')
+      if (signal.aborted) return
+      await prewarmVoiceSession(sessionId, {
+        apiProvider: route.apiProvider,
+        model: route.model,
+        thinkingTier,
+        ...(speedTier ? { speedTier } : {}),
+        screenReplies: options.screenReplies,
+        visualActive,
+      }, signal)
+      if (!signal.aborted) {
+        recordDiagnostic({
+          kind: 'voice_delegation',
+          session: diagnosticKey(sessionId),
+          voiceStage: 'prewarm_completed',
+          screenReplies: options.screenReplies,
+          durationMs: Math.max(0, Math.round(performance.now() - startedAt)),
+        })
+      }
+    },
     async desktopAction(request) {
       const { runVoiceDesktopAction } = await import('./live-desktop-actions')
       return runVoiceDesktopAction(request)
@@ -483,7 +693,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
       return 'idle'
     },
 
-    async delegateTask({ sessionId, request, routeHint, callId, modelTurn, deliverToChat, delivery, goalFromSpeech, includeFrame }) {
+    async delegateTask({ sessionId, request, routeHint, callId, modelTurn, deliverToChat, delivery, goalFromSpeech, includeFrame, effortHint, framelessDelegation }) {
       const normalizedSessionId = sessionId.trim()
       const trimmedRequest = goalFromSpeech?.trim() || request.trim()
       if (!normalizedSessionId) {
@@ -493,6 +703,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
         return { ok: false, error: '转交执行的任务内容不能为空。' }
       }
       if (!getSessionById(normalizedSessionId)) {
+        loweredStates.delete(normalizedSessionId)
         return { ok: false, error: '目标聊天会话不存在或已被移除。' }
       }
 
@@ -500,7 +711,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
         const mode = delivery === 'queue' ? 'queue' : 'steer'
         const now = Date.now()
         for (const [key, turns] of recent) {
-          for (const [turn, at] of turns) if (now - at >= 4000) turns.delete(turn)
+          for (const [turn, at] of turns) if (now - at >= VOICE_DELEGATION_DEDUPE_MS) turns.delete(turn)
           if (!turns.size) recent.delete(key)
         }
         const canonical = JSON.stringify([normalizedSessionId, callId, mode, deliverToChat === true, includeFrame !== false, trimmedRequest.normalize('NFC').replace(/\s+/gu, ' ')])
@@ -532,7 +743,13 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
           )
           accepted()
           const execution=updated.executions.find(item=>item.requestId===requestId)
-          if(execution) registerVoiceDelegation(normalizedSessionId,'agent-input:'+execution.id,trimmedRequest,callId,deliverToChat,requestId)
+          if (execution) {
+            registerVoiceDelegation(normalizedSessionId,'agent-input:'+execution.id,trimmedRequest,callId,deliverToChat,requestId)
+            if (mode === 'steer' && callId && livePerception.snapshot().call?.callId === callId) {
+              livePerception.supersedeDesktopDecision(normalizedSessionId, 'agent-input:' + execution.id)
+              livePerception.yieldDesktop?.(normalizedSessionId)
+            }
+          }
           return {
             ok: true,
             delivery: 'steered',
@@ -541,12 +758,28 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
           }
         }
 
+        const frame = includeFrame === false ? undefined : await livePerception.requestFreshFrame(normalizedSessionId, callId)
         const wasBusy = control?.read(normalizedSessionId).active === true
-        const frame = includeFrame === false ? undefined : livePerception.latest(normalizedSessionId, callId)
-        const { hydrated, requestId } = resolveEffectiveSendEnvelope(normalizedSessionId, trimmedRequest, routeHint, frame, deliverToChat)
+        if (!wasBusy && callId) livePerception.finishCorrectionSpeech(callId)
+        const loweredState = loweredStates.get(normalizedSessionId)
+        const steeredActiveLowered = Boolean(wasBusy && mode === 'steer' && loweredState?.activeLoweredRequestId)
+        const reboundActive = Boolean(loweredState?.reboundNext || steeredActiveLowered)
+        const { hydrated, requestId, lowered } = resolveEffectiveSendEnvelope(
+          normalizedSessionId, trimmedRequest, routeHint, frame, deliverToChat, effortHint, reboundActive, framelessDelegation === true,
+        )
+        const trackDelegationEffort = () => {
+          if (steeredActiveLowered) {
+            loweredStates.set(normalizedSessionId, { reboundNext: true })
+          } else if (lowered) {
+            loweredStates.set(normalizedSessionId, { activeLoweredRequestId: requestId, reboundNext: false })
+          } else if (loweredState?.reboundNext) {
+            loweredStates.delete(normalizedSessionId)
+          }
+        }
         // Keep the spoken request's visual reference without authorizing first-step input on a stale screen.
         if (frame && !(mode === 'queue' && wasBusy)) {
-          livePerception.markAttachedInput(normalizedSessionId, hydrated.userTurn.messageId, frame)
+          livePerception.markAttachedInput(normalizedSessionId, hydrated.userTurn.messageId, frame,
+            process.platform === 'win32' && !!callId && !wasBusy && mode !== 'queue')
         }
         registerVoiceDelegation(normalizedSessionId,hydrated.userTurn.messageId,trimmedRequest,callId,deliverToChat,requestId)
         const normalizedSend = normalizeQueuedChatSendRequest(hydrated)
@@ -561,6 +794,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
               && !turnControl.read(normalizedSessionId).goal) {
               goals.create({ type: 'goal_create', sessionId: normalizedSessionId, goalId: requestId, send: normalizedSend })
               accepted()
+              trackDelegationEffort()
               return { ok: true, delivery: 'started', requestId, summary: '持续目标已建立，普通对话不会结束目标。' }
             }
           }
@@ -571,8 +805,10 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
             send: normalizedSend,
           }, { voiceDelegated: true })
           accepted()
+          trackDelegationEffort()
           if (mode === 'steer' && callId && livePerception.snapshot().call?.callId === callId
             && (wasBusy || livePerception.desktopForCall(callId)?.scrolling)) {
+            livePerception.supersedeDesktopDecision(normalizedSessionId, hydrated.userTurn.messageId)
             livePerception.yieldDesktop?.(normalizedSessionId)
           }
           if (mode === 'steer' && wasBusy && after.pausedReason !== null) {
@@ -616,6 +852,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
           }
         }
         accepted()
+        trackDelegationEffort()
         return {
           ok: true,
           delivery: 'started',
@@ -657,6 +894,9 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
         livePerception.interruptDesktop?.(liveOwner(normalizedSessionId))
         if (callId) await handleChatStop(normalizedSessionId, { originLiveCallId: callId })
         else await handleChatStop(normalizedSessionId)
+        if (wasActive && loweredStates.get(normalizedSessionId)?.activeLoweredRequestId) {
+          loweredStates.set(normalizedSessionId, { reboundNext: true })
+        }
         return { ok: true, stopped: wasActive }
       } catch (err) {
         return {
@@ -680,6 +920,18 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
       let trackingDispatch = getActiveMainSessionOperationOwner(normalizedSessionId) === 'chat_dispatch'
       const activeTask = () => voiceDelegationForInput(normalizedSessionId, getActiveMainSessionInputId(normalizedSessionId))
       let { callId, requestId } = activeTask() ?? {}
+      let sawBoundCall = Boolean(boundCallId && livePerception.snapshot().call?.callId === boundCallId)
+      const detachPerception = boundCallId
+        ? livePerception.subscribe(() => {
+            const activeCallId = livePerception.snapshot().call?.callId
+            if (activeCallId === boundCallId) {
+              sawBoundCall = true
+            } else if (sawBoundCall) {
+              sawBoundCall = false
+              loweredStates.delete(normalizedSessionId)
+            }
+          })
+        : undefined
       const detachWork = boundCallId && observeLiveWork(normalizedSessionId, boundCallId, listener, messageId => {
         const origin = voiceDelegationForInput(normalizedSessionId, messageId)
         if (origin?.callId && origin.callId !== boundCallId || screenOnlyReply(origin?.spokenRequest)) return false
@@ -760,7 +1012,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
             announcement = setTimeout(() => {
               announcement = undefined
               approvalUpdate('waiting_approval', '当前会话有待处理的审批，请在聊天界面查看。')
-            }, LIVE_PROGRESS_BATCH_MS)
+            }, LIVE_APPROVAL_ANNOUNCE_DELAY_MS)
             approvalUpdate('waiting_approval')
           }
           return
@@ -783,6 +1035,11 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
 
         if (event.kind === 'completed' || event.kind === 'failed' || event.kind === 'incomplete') {
           const completed = event.kind === 'completed'
+          const trackedLowered = loweredStates.get(normalizedSessionId)
+          if (trackedLowered?.activeLoweredRequestId === event.id) {
+            if (completed) loweredStates.delete(normalizedSessionId)
+            else loweredStates.set(normalizedSessionId, { reboundNext: true })
+          }
           const result = readVoiceResult(normalizedSessionId,
             completed ? VOICE_COMPLETION_BRIEF_MAX_CHARS : VOICE_FAILURE_BRIEF_MAX_CHARS, event)
           const turnId = event.assistantMessageId && createHbsHarnessCoreTurnId(event.assistantMessageId)
@@ -825,8 +1082,10 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
       })
 
       return () => {
+        loweredStates.delete(normalizedSessionId)
         resetApprovals()
         detachDecisions()
+        if (detachPerception) detachPerception()
         if (detachWork) detachWork()
         detachOperation()
         detachAttention()

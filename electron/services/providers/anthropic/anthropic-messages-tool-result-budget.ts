@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { GOOGLE_VERTEX_PROVIDER_ID, stripGoogleVertexAnthropicModelPrefix } from '@shared/providers/googleVertex'
 import { officialDualProtocolEndpoints } from '@shared/providers/openaiProtocol'
+import { KIMI_FLASH_LIMITS } from '@shared/providers/capabilities/moonshotai'
 import type { ChatParams, ProviderConfig } from '../../ai/types'
 import { resolveMainModelMaxOutputTokens } from '../capabilities/main-context-capability-registry'
 import { peekMainMaintainedModelCatalog } from '../catalog/main-maintained-model-catalog'
@@ -54,18 +55,21 @@ export function resolveAnthropicMessagesMaxOutputTokens(
   // DeepSeek accepts omission and chooses its own model/effort-dependent default.
   // https://api-docs.deepseek.com/guides/anthropic_api/
   if (normalizedProvider === 'deepseek') return undefined
+  const kimi = normalizedProvider === 'moonshotai' && !config.oauthCredentials
+    && Boolean(officialDualProtocolEndpoints(normalizedProvider, config.baseUrl))
   const discovered = resolveMainModelMaxOutputTokens({
     provider: normalizedProvider,
     model,
     endpoint: config.baseUrl,
+    matchOfficialCatalog: kimi,
   })
   if (discovered !== undefined) return discovered
   // Kimi requires max_tokens. Use only a named model's output capacity on its
   // own origin, never the context size or a value shared by unrelated models.
   // https://platform.kimi.ai/docs/api/messages
-  if (normalizedProvider === 'moonshotai' && !config.oauthCredentials
-    && officialDualProtocolEndpoints(normalizedProvider, config.baseUrl)) {
+  if (kimi) {
     return lookupMaintainedModel(peekMainMaintainedModelCatalog(), normalizedProvider, model, config.baseUrl)?.hints?.limit?.output
+      ?? (model === 'kimi-k3.2-flash' ? KIMI_FLASH_LIMITS.output : undefined)
   }
   const isOfficialRoute = (normalizedProvider === 'anthropic' && isOfficialAnthropicMessagesEndpoint(config.baseUrl))
     || usesOfficialGoogleVertexAnthropic({ provider: config.provider, baseUrl: config.baseUrl, model })

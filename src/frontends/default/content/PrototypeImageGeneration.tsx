@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { contextMenuAnchor, isContextMenuKey } from '@/components/ui/ActionMenu'
 import { TimelineImage } from '@/features/chat/attachments/TimelineImage'
+import { BoundedLruMap } from '@shared/runtime/boundedLruMap'
 import {
   useCallback,
   useEffect,
@@ -303,6 +304,37 @@ interface ResolvedCompletedEntry {
 
 type GalleryPreview = Pick<CachedAssistantToolImagePreview, 'src'> & Partial<Pick<CachedAssistantToolImagePreview, 'thumbnailSrc' | 'width' | 'height'>>
 
+interface GalleryEntryMemory {
+  preview?: GalleryPreview
+  naturalRatio?: number
+  confirmedDisk?: boolean
+}
+
+const MAX_GALLERY_ENTRY_MEMORY = 256
+const galleryEntryMemory = new BoundedLruMap<string, GalleryEntryMemory>(MAX_GALLERY_ENTRY_MEMORY)
+
+function galleryMemoryKey(sessionId: string | undefined, previewKey: string): string {
+  return `${sessionId ?? ''}\0${previewKey}`
+}
+
+function readGalleryMemory(sessionId: string | undefined, previewKey: string): GalleryEntryMemory | undefined {
+  return galleryEntryMemory.get(galleryMemoryKey(sessionId, previewKey))
+}
+
+function writeGalleryMemory(
+  sessionId: string | undefined,
+  previewKey: string,
+  patch: Partial<GalleryEntryMemory>,
+): void {
+  const key = galleryMemoryKey(sessionId, previewKey)
+  const existing = galleryEntryMemory.get(key)
+  galleryEntryMemory.set(key, existing ? { ...existing, ...patch } : { ...patch })
+}
+
+export function resetImageGenerationGalleryMemoryForTests(): void {
+  galleryEntryMemory.clear()
+}
+
 function hasWorkspaceByteMismatch(
   loadedByteLength: number | undefined,
   expectedByteLength: number | undefined,
@@ -341,10 +373,19 @@ function PrototypeImageGenerationGallery({
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [previews, setPreviews] = useState<Record<string, GalleryPreview>>({})
   const rememberPreview = useCallback((key: string, preview: GalleryPreview) => {
+    writeGalleryMemory(sessionId, key, { preview })
     setPreviews(previous => previous[key]?.src === preview.src && previous[key]?.thumbnailSrc === preview.thumbnailSrc ? previous : { ...previous, [key]: preview })
-  }, [])
+  }, [sessionId])
   const [naturalRatios, setNaturalRatios] = useState<Record<string, number>>({})
+  const rememberNaturalRatio = useCallback((key: string, ratio: number) => {
+    writeGalleryMemory(sessionId, key, { naturalRatio: ratio })
+    setNaturalRatios((prev) => (prev[key] === ratio ? prev : { ...prev, [key]: ratio }))
+  }, [sessionId])
   const [confirmedDiskKeys, setConfirmedDiskKeys] = useState<Record<string, boolean>>({})
+  const rememberConfirmedDisk = useCallback((key: string, confirmed: boolean) => {
+    writeGalleryMemory(sessionId, key, { confirmedDisk: confirmed })
+    setConfirmedDiskKeys((prev) => (prev[key] === confirmed ? prev : { ...prev, [key]: confirmed }))
+  }, [sessionId])
 
   const canProbeWorkspaceFiles = typeof window !== 'undefined' && typeof window.workbench?.readWorkspaceFile === 'function'
   const hasExplicitDeliveredImages = useMemo(
@@ -407,10 +448,11 @@ function PrototypeImageGenerationGallery({
       // generated images whose workspace files still exist on disk and hide archived/deleted intermediates.
       return resolvedEntries.filter((entry) => {
         if (entry.deliveryOrigin !== 'generate_image') return true
-        return Boolean(confirmedDiskKeys[entry.previewKey] || resolveMatchingWorkspaceCache(entry))
+        const rememberedDisk = confirmedDiskKeys[entry.previewKey] ?? readGalleryMemory(sessionId, entry.previewKey)?.confirmedDisk
+        return Boolean(rememberedDisk || resolveMatchingWorkspaceCache(entry))
       })
     },
-    [canProbeWorkspaceFiles, confirmedDiskKeys, hasExplicitDeliveredImages, resolvedEntries],
+    [canProbeWorkspaceFiles, confirmedDiskKeys, hasExplicitDeliveredImages, resolvedEntries, sessionId],
   )
 
   const clampedIndex = Math.max(0, Math.min(selectedIndex, Math.max(0, visibleEntries.length - 1)))
@@ -466,12 +508,12 @@ function PrototypeImageGenerationGallery({
         const cached = resolveMatchingWorkspaceCache(entry)
         if (cached) {
           if (isSecondaryGeneratedWithExplicitDeliverables) {
-            setConfirmedDiskKeys((prev) => (prev[entry.previewKey] === true ? prev : { ...prev, [entry.previewKey]: true }))
+            rememberConfirmedDisk(entry.previewKey, true)
           }
           rememberPreview(entry.previewKey, cached)
           if (cached.naturalWidth && cached.naturalHeight) {
             const ratio = clampRatio(cached.naturalWidth / cached.naturalHeight)
-            setNaturalRatios((prev) => (prev[entry.previewKey] === ratio ? prev : { ...prev, [entry.previewKey]: ratio }))
+            rememberNaturalRatio(entry.previewKey, ratio)
           }
           clearLiveImageGenerationPreview(sessionId, entry.call.id)
           return
@@ -500,7 +542,7 @@ function PrototypeImageGenerationGallery({
             if (stale) return
             if (loaded) {
               if (isSecondaryGeneratedWithExplicitDeliverables) {
-                setConfirmedDiskKeys((prev) => (prev[entry.previewKey] === true ? prev : { ...prev, [entry.previewKey]: true }))
+                rememberConfirmedDisk(entry.previewKey, true)
               }
               if (hasWorkspaceByteMismatch(loaded.byteLength, entry.artifact.byteLength)) {
                 const storedPreview = readSyncStored() ?? await loadFromStoredSnapshot(entry)
@@ -514,7 +556,7 @@ function PrototypeImageGenerationGallery({
               rememberPreview(entry.previewKey, loaded)
               if (loaded.naturalWidth && loaded.naturalHeight) {
                 const ratio = clampRatio(loaded.naturalWidth / loaded.naturalHeight)
-                setNaturalRatios((prev) => (prev[entry.previewKey] === ratio ? prev : { ...prev, [entry.previewKey]: ratio }))
+                rememberNaturalRatio(entry.previewKey, ratio)
               }
               clearLiveImageGenerationPreview(sessionId, entry.call.id)
               return
@@ -526,7 +568,7 @@ function PrototypeImageGenerationGallery({
         if (isSecondaryGeneratedWithExplicitDeliverables) {
           // Intermediate generated file was deleted/archived on disk while explicit image deliverables
           // are already present in this turn; keep it hidden from the settled gallery.
-          setConfirmedDiskKeys((prev) => (prev[entry.previewKey] === false ? prev : { ...prev, [entry.previewKey]: false }))
+          rememberConfirmedDisk(entry.previewKey, false)
           clearLiveImageGenerationPreview(sessionId, entry.call.id)
           return
         }
@@ -545,11 +587,12 @@ function PrototypeImageGenerationGallery({
     return () => {
       stale = true
     }
-  }, [rememberPreview, canProbeWorkspaceFiles, hasExplicitDeliveredImages, loadFromStoredSnapshot, resolvedEntries, sessionId, workspaces, worktrees])
+  }, [rememberConfirmedDisk, rememberNaturalRatio, rememberPreview, canProbeWorkspaceFiles, hasExplicitDeliveredImages, loadFromStoredSnapshot, resolvedEntries, sessionId, workspaces, worktrees])
 
   const resolveEntryPreviewUrl = useCallback(
     (entry: ResolvedCompletedEntry): string | undefined =>
       previews[entry.previewKey]?.src
+      ?? readGalleryMemory(sessionId, entry.previewKey)?.preview?.src
       ?? resolveMatchingWorkspaceCache(entry)?.src
       ?? (entry.ownerMessageId
         ? getCachedAssistantToolImagePreview({
@@ -697,12 +740,13 @@ function PrototypeImageGenerationGallery({
       })
     : undefined
   const requestedGeometry = resolveRequestedCanvasGeometry(activeEntry.args)
-  const selectedPreview = previews[activeEntry.previewKey] ?? activeStored
+  const activeMemory = readGalleryMemory(sessionId, activeEntry.previewKey)
+  const selectedPreview = previews[activeEntry.previewKey] ?? activeMemory?.preview ?? activeStored
   const snapshotRatio = selectedPreview?.width && selectedPreview.height ? clampRatio(selectedPreview.width / selectedPreview.height) : undefined
   const cachedRatio = activeCached?.naturalWidth && activeCached.naturalHeight
     ? clampRatio(activeCached.naturalWidth / activeCached.naturalHeight)
     : undefined
-  const effectiveRatio = snapshotRatio ?? naturalRatios[activeEntry.previewKey] ?? cachedRatio ?? requestedGeometry.ratio
+  const effectiveRatio = snapshotRatio ?? naturalRatios[activeEntry.previewKey] ?? activeMemory?.naturalRatio ?? cachedRatio ?? requestedGeometry.ratio
   const { width: intrinsicWidth, height: intrinsicHeight } = resolveFramelessDimensions(effectiveRatio)
   const activePreviewUrl = selectedPreview?.thumbnailSrc ?? selectedPreview?.src ?? activeCached?.src
 
@@ -806,11 +850,7 @@ function PrototypeImageGenerationGallery({
                         recordWorkspaceImageDimensions(activeEntry.cacheKey, width, height)
                       }
                       const nextRatio = clampRatio(width / height)
-                      setNaturalRatios((prev) =>
-                        prev[activeEntry.previewKey] === nextRatio
-                          ? prev
-                          : { ...prev, [activeEntry.previewKey]: nextRatio },
-                      )
+                      rememberNaturalRatio(activeEntry.previewKey, nextRatio)
                     }
                   }}
                   onError={() => handlePreviewError(activeEntry)}
@@ -869,9 +909,9 @@ function PrototypeImageGenerationGallery({
                     fallbackIndex: entry.ownerOrdinal,
                   })
                 : undefined
-              const thumb = previews[entry.previewKey] ?? storedThumb
+              const thumb = previews[entry.previewKey] ?? readGalleryMemory(sessionId, entry.previewKey)?.preview ?? storedThumb
               const thumbUrl = thumb?.thumbnailSrc ?? thumb?.src ?? cachedThumb?.src
-              const thumbWarm = Boolean(cachedThumb?.src || storedThumb?.src)
+              const thumbWarm = Boolean(thumbUrl || cachedThumb?.src || storedThumb?.src)
               return (
                 <button
                   key={entry.previewKey}

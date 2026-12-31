@@ -31,6 +31,60 @@ import {
   validateModelProtocolOverridesUpdate,
 } from './openaiProtocol'
 import type { ProviderToolDefinition } from './providerToolProtocol'
+import { resolveDirectModelProtocol } from './directModelProtocol'
+import { OFFICIAL_API_PROVIDER_PRESETS, resolveProviderRouteBaseUrl } from './providerDefaults'
+import { SUBSCRIPTION_PRESETS, subscriptionRoute } from './subscriptionPresets'
+import { resolveCompatibleModelPolicy } from './capabilities/resolve'
+import { projectCatalogSelection } from './catalogSelection'
+import { resolveProviderCredentialRouteBaseUrl } from './googleVertex'
+import { resolveProviderSourceKind } from './providerSourceKind'
+
+describe('API-key subscriptions', () => {
+  it.each(SUBSCRIPTION_PRESETS)('keeps $id reference suggestions removable and never treats a relay as the plan', plan => {
+    const rows = plan.models.map(id => ({ id, catalogSource: 'official_reference' as const }))
+    const initial = projectCatalogSelection(plan.id, rows, {}, true)
+    expect(initial.enabled).toEqual([plan.models[0]])
+    const selection = initial.edit(initial.enabled, [])
+    expect(projectCatalogSelection(plan.id, rows, { selection }, true).enabled).toEqual([])
+    expect(projectCatalogSelection(plan.id, rows, { selection: { preset: 'rules' } }, true).enabled).toEqual([])
+    const other = 'https://relay.example/v1'
+    expect(resolveProviderSourceKind('api_key', other, plan.id)).toBe('api')
+    for (const byKey of [false, true]) {
+      expect(() => resolveProviderCredentialRouteBaseUrl({
+        provider: plan.id, channelBaseUrl: byKey ? plan.defaultEndpoint : other,
+        credential: { apiKey: 'test', baseUrl: byKey ? other : undefined },
+      })).toThrow('provider_endpoint_invalid')
+    }
+  })
+
+  it('keeps official provider identities distinct from subscription billing routes', () => {
+    const ids = OFFICIAL_API_PROVIDER_PRESETS.map(item => item.id)
+    expect(ids).toHaveLength(14)
+    expect(new Set(SUBSCRIPTION_PRESETS.map(item => item.id)).size).toBe(SUBSCRIPTION_PRESETS.length)
+    for (const plan of SUBSCRIPTION_PRESETS) {
+      expect(ids).toContain(plan.vendor)
+      expect(ids).not.toContain(plan.id)
+      expect(resolveProviderRouteBaseUrl(plan.id, undefined)).toBe(plan.defaultEndpoint)
+      expect(subscriptionRoute(plan.id, 'https://relay.example/v1')).toBeUndefined()
+      const protocol = plan.id === 'kimi_code' ? 'openai-responses'
+        : plan.id === 'minimax_m_plan' ? 'anthropic-messages' : 'openai-chat-completions'
+      expect(resolveDirectModelProtocol({ provider: plan.id, baseUrl: plan.defaultEndpoint, model: plan.models[0] })).toBe(protocol)
+      expect(selectedProtocolBaseUrl(plan.id, plan.defaultEndpoint, plan.protocol)).toBe(plan.defaultEndpoint)
+    }
+  })
+
+  it('keeps Kimi Code model IDs, reasoning levels and credentials scoped to the subscription', () => {
+    const route = { provider: 'kimi_code', baseUrl: 'https://api.kimi.com/coding/v1' }
+    expect(resolveDirectModelProtocol({ ...route, openaiProtocol: 'chat_completions' })).toBe('openai-chat-completions')
+    expect(resolveCompatibleModelPolicy(route, 'k3.2-flash')).toMatchObject({
+      vision: true, responsesReasoning: { supportedTiers: ['low', 'high', 'max'], offMode: 'unsupported' },
+    })
+    expect(resolveCompatibleModelPolicy(route, 'kimi-k3.2-flash')).toEqual({})
+    expect(resolveCompatibleModelPolicy({ ...route, protocolAdapterId: 'test:adapter' }, 'k3.2-flash')).toEqual({})
+    expect(resolveCompatibleModelPolicy({ ...route, baseUrl: 'https://api.moonshot.cn/v1' }, 'k3.2-flash')).toEqual({})
+    expect(resolveProviderRouteBaseUrl('moonshotai', undefined)).toBe('https://api.moonshot.cn/v1')
+  })
+})
 
 describe('OpenAI protocol selection and gateway routing', () => {
   it('routes Meta Model API to Responses without changing saved Chat choices or unrelated hosts', () => {

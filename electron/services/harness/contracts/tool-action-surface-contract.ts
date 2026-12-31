@@ -16,6 +16,7 @@ export interface ToolActionSurfaceContractInput {
   /** Admitted tools reached through a catalog entry point instead of a direct declaration. */
   programmaticToolNames?: readonly string[]
   secretary?: boolean
+  liveLean?: boolean
   coordinator?: boolean
   capabilityEntries?: readonly RuntimeCapabilityEntry[]
   /** Services whose live catalog is already exposed through access_mcp_service. */
@@ -85,7 +86,7 @@ export function buildToolActionSurfaceSummary(
       callableNativeTools,
       secretary: input.secretary === true,
       catalogAvailable: callableProgrammaticTools.length > 0,
-      goalAvailable: callableNames.has('create_goal'),
+      goalAvailable: !input.liveLean && callableNames.has('create_goal'),
       coordinator: input.coordinator === true,
       visibleReadOnlyDiscoveryCapabilities,
       unavailableCapabilities,

@@ -311,6 +311,21 @@ export interface HarnessTool extends HarnessToolDefinition {
   /** By default any native async call can overlap the next sample. In named
    * mode the Host waits for calls without a task_handle, preserving wire IDs. */
   readonly asyncSampling?: 'named'
+  /** Optional host framing for independently authorized commands. Never a model
+   * declaration. Ordinary argument deltas remain inert. Each committed unit goes
+   * through the same availability, validation, budget, scheduler and executor. */
+  openCommandStream?(context: Readonly<{
+    sessionId: string
+    turnId: string
+    modelTurn: number
+    callId: string
+    signal: AbortSignal
+    execute(args: JsonObject): Promise<Readonly<HarnessToolResult>>
+  }>): {
+    append(delta: string): void
+    finish(call: Readonly<HarnessToolCall>): Promise<Readonly<HarnessToolResult>>
+    cancel(): Promise<void>
+  } | undefined
   /** A Host-owned full JSON Schema validator replaces Core's restricted subset. */
   readonly schemaValidation?: 'host'
   readonly concurrency?: 'serial' | 'parallel_safe'

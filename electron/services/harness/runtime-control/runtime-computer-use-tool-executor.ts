@@ -26,6 +26,8 @@ import {
   getComputerUseService,
 } from '../../computer-use/computer-use-service'
 import { desktopControllerIdentity } from '../../computer-use/desktop-controller-identity'
+import { windowFrameKey } from '../../computer-use/desktop-continuation'
+import { startsWindowRecording } from '../../computer-use/desktop-recording'
 import { startWindowListTiming } from '../../computer-use/window-list-timing'
 import { getSessionMetadata } from '../../persistence/database/app-database'
 import { isCurrentMainWorkspaceToolExecutionContext } from '../../sandbox/execution-context/tool-execution-context'
@@ -153,22 +155,25 @@ function buildComputerUseFailureRecoveryPolicy(
     || reasonCode === 'ERR_WINDOW_MINIMIZED'
     || reasonCode === 'ERR_WINDOW_NOT_FOUND'
   ) {
+    const partial = typeof data.completed_steps === 'number' && data.completed_steps > 0
     return createRuntimeRecoveryPolicy({
       code: reasonCode,
       kind: 'tool_precondition_failed',
       scope: 'runtime',
       severity: 'warning',
-      retryable: true,
+      retryable: !partial && retrySafety !== 'unsafe' && explicitRetryable !== false,
       action: 'observe_desktop_window',
       title: 'Desktop target requires fresh observation',
-      summary: typeof data.message === 'string' ? data.message : 'The target window or element state changed before delivery.',
-      modelInstruction: reasonCode === 'ERR_WINDOW_MINIMIZED'
+      summary: typeof data.message === 'string' ? data.message : 'The target window or element state changed.',
+      modelInstruction: partial || retrySafety === 'unsafe'
+        ? 'Do not replay this sequence. Check completed_steps and observe the current state before considering only the remaining work.'
+        : reasonCode === 'ERR_WINDOW_MINIMIZED'
         ? 'The target window is minimized. Call window_manage with op="restore", then observe before retrying.'
         : reasonCode === 'ERR_OCCLUDED'
           ? 'The target point is occluded by another window. Call window_manage with op="focus" on the intended window, then observe before retrying.'
           : reasonCode === 'ERR_STALE_REF' && isRecord(data.post_observation)
             ? 'No input was delivered because the element ref was stale. Use the fresh snapshot_id and @snapshot_id:seq refs already attached in post_observation directly instead of calling observe again.'
-            : 'No input was delivered because the element ref or window handle is stale. Run window_manage or observe to obtain fresh handles and refs.',
+            : 'Use current same-turn window evidence identified in this receipt if available. Otherwise observe again. Check progress and relocate the target before retrying. Never replay points by just changing IDs.',
       userMessage: '目标窗口状态已变化，重新观察窗口后可继续。',
       details: { reasonCode, toolName },
     })
@@ -339,6 +344,15 @@ export async function executeHostComputerUseTool(
   }
 
   const sessionId = permissionState.sessionId
+  const pointOnly = toolName === 'act' && request.args?.point != null && Object.keys(request.args).length === 1
+  const lineInput = toolName === 'act' && request.args?.lines !== undefined
+  const checkDecision = toolName === 'act' && request.args?.action !== 'clear_annotations'
+    ? livePerception.bindDesktopDecision(sessionId, pointOnly || lineInput) : undefined
+  const assertDecision = () => {
+    const reason = checkDecision?.()
+    if (reason) throw new ComputerUseServiceError(reason, reason === 'ERR_SHARE_ENDED'
+      ? '本次共享已结束或换源，连续操作已停止。' : '指令已更新，未下发旧动作。核对当前进度后按最新要求继续。', false, false)
+  }
   const assertCurrent = () => {
     options.signal?.throwIfAborted()
     if (
@@ -352,6 +366,7 @@ export async function executeHostComputerUseTool(
   let listTiming: ReturnType<typeof startWindowListTiming> | undefined
   try {
     assertCurrent()
+    assertDecision()
     const identity = desktopControllerIdentity(sessionId, permissionState.turnId, options.providerToolCallIdentity)
     if (toolName === 'window_manage' && request.args?.op === 'list') listTiming = startWindowListTiming(identity)
     const goalSignal = identity.actor === 'main-agent'
@@ -371,8 +386,7 @@ export async function executeHostComputerUseTool(
       }
       return settle(result.ok ? 'completed' : 'failed', result.data, result.error)
     }
-    if (process.platform !== 'win32' && toolName === 'inspect_visual' && !request.args?.camera
-      && typeof request.args?.action === 'string' && request.args.action.startsWith('record_')) {
+    if (process.platform !== 'win32' && toolName === 'inspect_visual' && startsWindowRecording(request.args)) {
       return settle('failed', { reasonCode: 'desktop_recording_unavailable', targetStarted: false },
         'Window recording is not available on this platform.')
     }
@@ -386,8 +400,10 @@ export async function executeHostComputerUseTool(
     const service = getComputerUseService()
     const stopRevision = service.stopRevision
     const clearGuides = toolName === 'act' && request.args?.action === 'clear_annotations' && request.args.batch === undefined
-    const binding = !clearGuides && toolName === 'act' && request.args?.window_id == null && request.args?.target_ref != null
-      ? service.bindObservedControl(identity, request.args) : undefined
+    const pointBinding = pointOnly && request.args ? service.bindPointInput(identity, request.args) : undefined
+    const lineBinding = lineInput && request.args ? service.bindLineInput(identity, request.args) : undefined
+    const binding = lineBinding ?? pointBinding ?? (!clearGuides && toolName === 'act' && request.args?.window_id == null && request.args?.target_ref != null
+      ? service.bindObservedControl(identity, request.args) : undefined)
     const args: Readonly<Record<string, unknown>> = binding?.args ?? request.args ?? {}
     const targetedRequest = binding ? { ...request, args } : request
     const epoch = toolName === 'act' ? service.controlEpochFor(identity.rootSessionId) : undefined
@@ -401,12 +417,23 @@ export async function executeHostComputerUseTool(
     const targetId = toolName === 'inspect_visual'
       ? service.inspectWindowForApproval(identity.rootSessionId,args,apiProvider,request.model) : windowId
     let targetWindow = service.getCachedWindow(targetId)
-    if (!targetWindow && targetId && !targetId.startsWith('monitor:') && !(toolName === 'window_manage' && args.op === 'list')) {
+    let approvedFrameKey: string | undefined
+    const needsFreshTarget = toolName === 'act' && args.live_frame !== undefined
+    if ((!targetWindow || needsFreshTarget) && targetId && !targetId.startsWith('monitor:') && !(toolName === 'window_manage' && args.op === 'list')) {
       // Resolve only the supplied HWND. Unknown/changed targets still meet the native guard.
-      await service.executeTool({toolName:'window_manage',args:{op:'list',query:canonicalizeWindowId(targetId)},identity,
+      const list = await service.executeTool({toolName:'window_manage',args:{op:'list',query:canonicalizeWindowId(targetId)},identity,
         signal:options.signal,waitForUser:options.waitForUser})
       assertCurrent()
-      targetWindow = service.getCachedWindow(targetId)
+      const refreshed = service.getCachedWindow(targetId)
+      if (needsFreshTarget) {
+        const win = list.ok && refreshed?.pid && Array.isArray(list.data.windows)
+          && list.data.windows.find(item => isRecord(item) && item.window_id === refreshed.windowId && item.pid === refreshed.pid)
+        if (!isRecord(win) || win.minimized || win.cloaked || win.hung || !Array.isArray(win.bounds_px) || !win.dpi) {
+          throw new ComputerUseServiceError('ERR_STALE_REF', '目标窗口已变化。请重新观察。', true, false)
+        }
+        approvedFrameKey = windowFrameKey(win)
+      }
+      targetWindow = refreshed
     }
     listTiming?.enter('desktop_elevation_ms')
     await service.ensurePersistentElevationSynced()
@@ -444,6 +471,7 @@ export async function executeHostComputerUseTool(
       : undefined
 
     const runExecuteTool = (useTransientElevation?: boolean) => {
+      assertDecision()
       if (guide && originalSource !== livePerception.guideSource(sessionId, guide)?.grant) {
         throw new ComputerUseServiceError('ERR_STALE_REF', '共享画面已变化，请重新观察。', true, false)
       }
@@ -454,9 +482,14 @@ export async function executeHostComputerUseTool(
         toolName,
         args,
         ...(listTiming && { listTiming }),
-        ...(binding && { assertObservation: binding.assertObservation }),
-        assertCurrent,
+        ...(binding?.assertObservation && { assertObservation: binding.assertObservation }),
+        ...(pointBinding && { pointFrameKey: pointBinding.pointFrameKey }),
+        ...(lineBinding && { pointFrameKey: lineBinding.pointFrameKey ?? approvedFrameKey }),
+        assertCurrent: checkDecision ? () => { assertCurrent(); assertDecision() } : assertCurrent,
         ...(approvedHostWindowId ? { approvedHostWindowId } : {}),
+        ...(approvedFrameKey ? { approvedFrameKey } : {}),
+        ...(toolName === 'act' && permissionState.approvalSettings?.autoApproveReads !== false && !options.signal?.aborted
+          && { allowLiveFeedback: true }),
         ...(useTransientElevation ? { useTransientElevation: true } : {}),
         identity,
         ...(goalSignal && { goalSignal }),
@@ -522,6 +555,8 @@ export async function executeHostComputerUseTool(
       if (!liveShare && !grantedRead) await approveComputerUseAction(targetedRequest, evidence, {
         permissionState,
         providerToolCallIdentity: options.providerToolCallIdentity,
+        portalAccess: targetWindow?.windowId.startsWith('portal:')
+          ? service.portalShareAccess(identity.rootSessionId, targetWindow.windowId) : undefined,
         elevationGranted,
         signal: options.signal,
         waitForUser: wrappedWaitForUser,

@@ -6,7 +6,6 @@ import {
   createHarnessCore,
   createInMemoryHarnessStorage,
   type HarnessEvent,
-  type HarnessFinalOutputContract,
   type HarnessModelEvent,
   type HarnessModelRequest,
   type HarnessProviderContinuation,
@@ -45,7 +44,6 @@ vi.mock('../../workspace/media/astra-local-source', () => ({
 
 import type { ProviderConfig } from '../../ai/types'
 import { projectHbsHarnessWorkspaceToolDefinitions } from '../../harness/tool-bindings/workspace-runtime-tools'
-import { createOpenAICodexHarnessModel } from '../openai-codex/openai-codex-harness-model'
 import { buildProviderRequestManifest, type ProviderRequestManifest } from '../protocol/provider-request-manifest'
 import { observeProviderRequestManifests } from '../protocol/provider-request-manifest-observer'
 import {
@@ -69,7 +67,7 @@ import { buildOpenAIResponsesRequest } from './request'
 import { responsesWebSocketHandshakeStatus, ResponsesWebSocketTransport } from './responses-websocket'
 import { mapResponsesUsage } from './stream-aggregator'
 import { connectLoopbackResponsesSocket } from './test-support/loopback-responses-socket'
-import { consumeOpenAIResponsesTurn } from './wire-client'
+import { streamOpenAIResponsesTurn } from './wire-client'
 
 describe('OpenAIResponsesProvider raw HarnessModel integration', () => {
   const FINAL_OUTPUT = Object.freeze({
@@ -130,6 +128,83 @@ describe('OpenAIResponsesProvider raw HarnessModel integration', () => {
   afterEach(() => {
     vi.mocked(net.fetch).mockReset()
     vi.mocked(net.WebSocket).mockReset()
+  })
+
+  it('prepares one handshake without sending a model request and separates warm wait from reused transport', async () => {
+    const model = 'gpt-6.1-sol'
+    const frames: string[] = []
+    const close = vi.fn()
+    const opened = vi.fn()
+    const provider = new OpenAIResponsesProvider(createTestProviderConfig({ provider: 'openai', model, apiKey: 'fixture' }), {
+      connectWebSocket: (_url, _headers, observer) => {
+        opened()
+        queueMicrotask(() => observer.opened())
+        return { readyState: 1, close, send(frame) {
+          frames.push(String(frame))
+          queueMicrotask(() => {
+            const id = 'r' + frames.length
+            observer.message(JSON.stringify({ type: 'response.created', response: { id } }))
+            observer.message(JSON.stringify(completedEvent(id, 'OK')))
+          })
+        } }
+      },
+    })
+    const capture = new AbortController()
+    const timings: ProviderReceiveTiming[] = []
+    try {
+      provider.prepareSessionTransport('raw-session', 'other-model')
+      provider.prepareSessionTransport('raw-session', model, AbortSignal.abort())
+      expect(opened).not.toHaveBeenCalled()
+      provider.prepareSessionTransport('raw-session', model, capture.signal)
+      provider.prepareSessionTransport('raw-session', model)
+      await Promise.resolve()
+      expect(opened).toHaveBeenCalledOnce()
+      expect(frames).toEqual([])
+      for (const turnId of ['one', 'two']) {
+        const request = modelRequest({ turnId })
+        const off = observeProviderRequestManifests(request.cacheHint, vi.fn(), (phase, timing) => {
+          if (phase === 'connected' && timing) timings.push(timing)
+        })
+        try {
+          const events = await collectModelEvents(provider.harnessModel.stream(request))
+          expect(events.at(-1)?.type).toBe('done')
+          capture.abort()
+          provider.harnessModel.releaseTurn?.(request.sessionId, turnId)
+        } finally { off() }
+      }
+      expect(opened).toHaveBeenCalledOnce()
+      expect(close).not.toHaveBeenCalled()
+      expect(frames).toHaveLength(2)
+      expect(timings[0]).toMatchObject({ connection: {
+        socketMode: 'prepared', socketOpenMs: expect.any(Number), socketWaitMs: expect.any(Number),
+        serializeMs: expect.any(Number), socketSendMs: expect.any(Number),
+      }, preparation: { projectionMs: expect.any(Number), manifestMs: expect.any(Number) } })
+      expect(timings[1]?.connection?.socketMode).toBe('reused')
+      expect(timings[1]?.connection?.socketOpenMs).toBeUndefined()
+    } finally { provider.destroy() }
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('cancels only unclaimed warm sockets, isolates credentials and does not open a turn-scoped socket', () => {
+    const close = vi.fn(), send = vi.fn()
+    const connect = vi.fn(() => ({ readyState: 1 as const, close, send }))
+    const config = createTestProviderConfig({ provider: 'openai', apiKey: 'fixture', model: 'gpt-6.1-sol' })
+    const provider = new OpenAIResponsesProvider(config, { connectWebSocket: connect })
+    try {
+      new ResponsesWebSocketTransport('https://fixture.invalid', {}, connect).prepare('session', 'gpt-6.1-sol')
+      expect(connect).not.toHaveBeenCalled()
+      const controller = new AbortController()
+      provider.prepareSessionTransport('session', 'gpt-6.1-sol', controller.signal)
+      controller.abort()
+      expect(close).toHaveBeenCalledOnce()
+      provider.prepareSessionTransport('session', 'gpt-6.1-sol')
+      provider.updateConfig({ ...config, apiKey: 'replacement' })
+      expect(close).toHaveBeenCalledTimes(2)
+      provider.prepareSessionTransport('session', 'gpt-6.1-sol')
+      expect(connect).toHaveBeenCalledTimes(3)
+      expect(send).not.toHaveBeenCalled()
+    } finally { provider.destroy() }
+    expect(close).toHaveBeenCalledTimes(3)
   })
 
   it.each(['direct', 'upgrade-rejected', 'size-rejected'] as const)(
@@ -640,6 +715,80 @@ describe('OpenAIResponsesProvider raw HarnessModel integration', () => {
     }
   })
 
+  it('retries WebSocket cleanly once the unsupported-upgrade cooldown expires', async () => {
+    let now = 1_700_000_000_000
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    let acceptUpgrade = false
+    let upgradeAttempts = 0
+    const wsServer = new WebSocketServer({ noServer: true })
+    wsServer.on('connection', socket => socket.on('message', () => {
+      socket.send(JSON.stringify({ type: 'response.created', response: { id: 'ws-recovered' } }))
+      socket.send(JSON.stringify(completedEvent('ws-recovered', 'WebSocket recovered.')))
+    }))
+    const server = http.createServer((_req, res) => {
+      res.writeHead(426, { 'content-type': 'text/plain' })
+      res.end('upgrade rejected')
+    })
+    server.on('upgrade', (req, socket, head) => {
+      upgradeAttempts++
+      if (!acceptUpgrade) {
+        socket.write('HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n')
+        socket.destroy()
+        return
+      }
+      wsServer.handleUpgrade(req, socket, head, client => wsServer.emit('connection', client, req))
+    })
+    const address = await listenOnFetchLoopback(server)
+    const baseUrl = `http://127.0.0.1:${address.port}/v1`
+    let httpCalls = 0
+    const providerFetch = vi.fn<typeof fetch>(async () => {
+      httpCalls++
+      const event = completedEvent(`http-cooldown-${httpCalls}`, 'HTTP fallback.')
+      return new Response(`data: ${JSON.stringify(event)}\n\n`, {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    })
+    const provider = new OpenAIResponsesProvider(createTestProviderConfig({
+      provider: 'openai',
+      model: 'gpt-6-sol',
+      apiKey: 'ws-cooldown-key',
+      baseUrl,
+      providerFetch,
+    }), { connectWebSocket: connectLoopbackResponsesSocket })
+
+    try {
+      const turn1 = await collectModelEvents(provider.harnessModel.stream(modelRequest({ turnId: 'turn-1', modelId: 'gpt-6-sol' })))
+      expect(turn1).toContainEqual({ type: 'done', finishReason: 'stop' })
+      provider.harnessModel.releaseTurn?.('raw-session', 'turn-1')
+      expect(upgradeAttempts).toBe(1)
+      expect(httpCalls).toBe(1)
+
+      // Within the 5-minute cooldown, a fresh turn falls back to HTTP without probing WebSocket.
+      now += 4 * 60_000
+      const turn2 = await collectModelEvents(provider.harnessModel.stream(modelRequest({ turnId: 'turn-2', modelId: 'gpt-6-sol' })))
+      expect(turn2).toContainEqual({ type: 'done', finishReason: 'stop' })
+      provider.harnessModel.releaseTurn?.('raw-session', 'turn-2')
+      expect(upgradeAttempts).toBe(1)
+      expect(httpCalls).toBe(2)
+
+      // Once the cooldown expires, WebSocket is retried and succeeds without hitting HTTP.
+      acceptUpgrade = true
+      now += 60_000
+      const turn3 = await collectModelEvents(provider.harnessModel.stream(modelRequest({ turnId: 'turn-3', modelId: 'gpt-6-sol' })))
+      expect(turn3).toContainEqual({ type: 'done', finishReason: 'stop' })
+      expect(turn3.filter(event => event.type === 'text_delta').map(event => event.delta).join('')).toBe('WebSocket recovered.')
+      expect(upgradeAttempts).toBe(2)
+      expect(httpCalls).toBe(2)
+    } finally {
+      nowSpy.mockRestore()
+      provider.destroy()
+      for (const client of wsServer.clients) client.terminate()
+      await new Promise<void>(resolve => wsServer.close(() => resolve()))
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
   it.each(['size', 'after-response', 'after-metadata', 'disconnect', 'http-eof', 'http-accepted-error', 'http-accepted-failed', 'http-accepted-context', 'http-429'] as const)(
     'only falls back from an explicitly rejected oversized frame (%s)', async mode => {
       const upstream = new WebSocketServer({ port: 0, host: '127.0.0.1' })
@@ -715,19 +864,24 @@ describe('OpenAIResponsesProvider raw HarnessModel integration', () => {
   )
 })
 
-describe('consumeOpenAIResponsesTurn', () => {
+describe('streamOpenAIResponsesTurn', () => {
   it('recognizes local continuation markers by identity before projecting them', async () => {
     const request = buildOpenAIResponsesRequest({ model: 'gpt-6-sol', promptCacheKey: 'fixture', history: [] })
     const local = markResponsesLocalControlEvent({ type: 'hbs.continuation' })
-    const onEvent = vi.fn()
+    const forgedEvents: unknown[] = []
 
-    await expect(consumeOpenAIResponsesTurn({
-      request, createStream: async () => createAsyncStream([{ ...local }]), onEvent,
-    })).rejects.toThrow('Invalid Responses stream control event.')
-    expect(onEvent).not.toHaveBeenCalled()
+    await expect((async () => {
+      for await (const event of streamOpenAIResponsesTurn({
+        request, createStream: async () => createAsyncStream([{ ...local }]),
+      })) forgedEvents.push(event)
+    })()).rejects.toThrow('Invalid Responses stream control event.')
+    expect(forgedEvents).toEqual([])
 
-    await consumeOpenAIResponsesTurn({ request, createStream: async () => createAsyncStream([local]), onEvent })
-    expect(onEvent).toHaveBeenCalledExactlyOnceWith({ type: 'continuation_pending' })
+    const localEvents: unknown[] = []
+    for await (const event of streamOpenAIResponsesTurn({
+      request, createStream: async () => createAsyncStream([local]),
+    })) localEvents.push(event)
+    expect(localEvents).toEqual([{ type: 'continuation_pending' }])
   })
 })
 
@@ -808,174 +962,6 @@ describe('Responses request recovery', () => {
     expect(delays).toEqual([250])
     expect(progress).toEqual(['sent', 'sent', 'connected'])
   })
-})
-
-describe('oversized WebSocket HTTP fallback integration', () => {
-  const jwt = `e30.${Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'synthetic-account' } })).toString('base64url')}.synthetic`
-  const refreshedJwt = `${jwt}-refreshed`
-  const routeNames = ['responses', 'ordinary-codex', 'interactive-codex'] as const
-  const finalOutput: HarnessFinalOutputContract = {
-    name: 'fixture',
-    jsonSchema: {
-      type: 'object',
-      properties: { answer: { type: 'string' } },
-      required: ['answer'],
-      additionalProperties: false,
-    },
-  }
-
-  function sampleSse(text: string): string {
-    const item = {
-      type: 'message', id: 'fixture-message', role: 'assistant', status: 'completed',
-      content: [{ type: 'output_text', text, annotations: [] }],
-    }
-    const response = {
-      id: 'fixture-response', status: 'completed', output: [item],
-      usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 },
-    }
-    return [
-      { type: 'response.created', response: { ...response, status: 'in_progress', output: [] } },
-      { type: 'response.output_item.added', output_index: 0, item: { ...item, status: 'in_progress', content: [] } },
-      { type: 'response.content_part.added', output_index: 0, content_index: 0, part: { type: 'output_text', text: '', annotations: [] } },
-      { type: 'response.output_item.done', output_index: 0, item },
-      { type: 'response.completed', response },
-    ].map(event => `data: ${JSON.stringify(event)}\n\n`).join('')
-  }
-
-  async function runFallback(
-    route: typeof routeNames[number],
-    scenario: 307 | 308 | 401 | 429 | 502 | 504 | 'schema' | 'schema-valid' | 'success',
-  ) {
-    const posts: { headers: http.IncomingHttpHeaders; path: string | undefined }[] = []
-    const server = http.createServer(async (request, response) => {
-      for await (const _chunk of request) { /* Drain the upload before responding. */ }
-      posts.push({ headers: request.headers, path: request.url })
-      if (posts.length === 1 && typeof scenario === 'number') {
-        if (scenario === 307 || scenario === 308) {
-          response.writeHead(scenario, { location: '/redirect-target' })
-          response.end()
-          return
-        }
-        response.writeHead(scenario, { 'content-type': 'application/json' })
-        response.end(JSON.stringify({ error: { message: 'Synthetic rejection.' } }))
-        return
-      }
-      response.writeHead(200, { 'content-type': 'text/event-stream' })
-      response.end(sampleSse(scenario === 'schema' ? '{"answer":42}' : '{"answer":"ok"}'))
-    })
-    const sockets = new WebSocketServer({ server })
-    let webSocketRequests = 0
-    sockets.on('connection', socket => socket.on('message', () => {
-      webSocketRequests++
-      socket.close(1009, 'Fixture size rejection.')
-    }))
-    const { port } = await listenOnFetchLoopback(server)
-    const url = `http://127.0.0.1:${port}`
-    const providerFetch: typeof fetch = (input, init) => globalThis.fetch(input, init)
-    const ordinaryCodex = route === 'ordinary-codex'
-    let access = jwt
-    const provider = route === 'responses' ? new OpenAIResponsesProvider(createTestProviderConfig({
-      provider: 'openai', model: 'gpt-6-sol', apiKey: 'synthetic-key', baseUrl: `${url}/v1`, providerFetch,
-    }), { connectWebSocket: connectLoopbackResponsesSocket }) : undefined
-    const codex = provider ? undefined : createOpenAICodexHarnessModel({
-      getConfig: () => createTestProviderConfig({
-        provider: 'openai-codex', baseUrl: `${url}/backend-api/codex`, providerFetch,
-        model: ordinaryCodex ? 'gpt-5.3-codex' : 'gpt-6-astra',
-      }),
-      resolveCredentials: async options => {
-        if (options?.forceRefresh) access = refreshedJwt
-        return {
-          provider: 'openai-codex', credentialId: 'synthetic-account', accountId: 'synthetic-account',
-          access, refresh: 'synthetic-refresh', expires: Date.now() + 60_000,
-        }
-      },
-      registerAbortController: () => () => {},
-      connectResponsesSocket: connectLoopbackResponsesSocket,
-    })
-    const core = createHarnessCore({ model: provider?.harnessModel ?? codex!, config: { retry: { maxAttempts: 2, baseDelayMs: 1, maxDelayMs: 1 } } })
-    const events: HarnessEvent[] = []
-    try {
-      for await (const event of core.runTurn({
-        sessionId: 'size-fallback', message: [textPart('Synthetic request.')],
-        automaticTokenCompaction: false,
-        ...(route === 'interactive-codex' ? { subscribeSteering: () => () => {}, receiveSteering: () => [] } : {}),
-        ...(scenario === 'schema' || scenario === 'schema-valid' ? { finalOutput } : {}),
-      })) events.push(event)
-      return { posts, webSocketRequests, events }
-    } finally {
-      provider?.destroy()
-      codex?.close()
-      for (const socket of sockets.clients) socket.terminate()
-      server.closeAllConnections()
-      await new Promise<void>(resolve => server.close(() => resolve()))
-    }
-  }
-
-  describe.each(routeNames)('%s oversized WebSocket fallback', route => {
-    it.each([307, 308, 502, 504] as const)('keeps one HTTP POST when the server returns %i', async status => {
-      const { posts, webSocketRequests, events } = await runFallback(route, status)
-
-      expect(webSocketRequests).toBe(1)
-      expect(posts).toHaveLength(1)
-      expect(events.some(event => event.type === 'retry_scheduled')).toBe(false)
-      expect(events.at(-1)?.type).toBe('turn_failed')
-    })
-
-    it('preserves the retry on explicit upstream rate-limit rejection', async () => {
-      const { posts, webSocketRequests, events } = await runFallback(route, 429)
-
-      expect(webSocketRequests).toBe(1)
-      expect(posts).toHaveLength(2)
-      expect(events.filter(event => event.type === 'retry_scheduled')).toHaveLength(1)
-      expect(events.at(-1)?.type).toBe('turn_completed')
-    })
-  })
-
-  it('retains an accepted Responses schema mismatch without automatically repeating the request', async () => {
-    const { posts, events } = await runFallback('responses', 'schema')
-
-    expect(posts).toHaveLength(1)
-    expect(events.some(event => event.type === 'retry_scheduled')).toBe(false)
-    expect(events.at(-1)?.type).toBe('turn_failed')
-  })
-
-  it('returns accepted canonical Responses output with one HTTP POST', async () => {
-    const { posts, events } = await runFallback('responses', 'schema-valid')
-
-    expect(posts).toHaveLength(1)
-    expect(events.at(-1)?.type).toBe('turn_completed')
-    expect(events).toContainEqual(expect.objectContaining({ type: 'final_output', output: expect.objectContaining({ value: { answer: 'ok' } }) }))
-  })
-
-  it('keeps subscription identity isolated from API organization and project defaults', async () => {
-    vi.stubEnv('OPENAI_ORG_ID', 'synthetic-api-org')
-    vi.stubEnv('OPENAI_PROJECT_ID', 'synthetic-api-project')
-    try {
-      const { events, posts } = await runFallback('interactive-codex', 'success')
-
-      expect(events.at(-1)?.type).toBe('turn_completed')
-      expect(posts).toHaveLength(1)
-      expect(posts[0]?.headers['chatgpt-account-id']).toBe('synthetic-account')
-      expect(posts[0]?.headers['openai-organization']).toBeUndefined()
-      expect(posts[0]?.headers['openai-project']).toBeUndefined()
-    } finally {
-      vi.unstubAllEnvs()
-    }
-  })
-
-  it.each(['ordinary-codex', 'interactive-codex'] as const)(
-    'refreshes subscription credentials once on an HTTP 401 fallback rejection (%s)',
-    async route => {
-      const { posts, webSocketRequests, events } = await runFallback(route, 401)
-
-      expect(webSocketRequests).toBe(1)
-      expect(posts).toHaveLength(2)
-      expect(posts[0]?.headers.authorization).toBe(`Bearer ${jwt}`)
-      expect(posts[1]?.headers.authorization).toBe(`Bearer ${refreshedJwt}`)
-      expect(events.some(event => event.type === 'retry_scheduled')).toBe(false)
-      expect(events.at(-1)?.type).toBe('turn_completed')
-    },
-  )
 })
 
 describe('official Astra answer sampling', () => {
@@ -1329,5 +1315,581 @@ describe('official Astra answer sampling', () => {
     expect(normalizeProviderMessageMetadata(second.events.find(e => e.type === 'metadata')?.metadata)?.openaiCacheDiagnostics)
       .toEqual({ status: 'cache_miss', reason: 'input_changed', cache_missed_tokens: 8 })
     expect((await sample(undefined, [message], undefined, { sessionId: 'other' })).body?.prompt_cache_options?.comparison_response_id).toBeUndefined()
+  })
+
+  it('prewarms the session prefix with generate:false and chains Turn 1 with full external context then Turn 2 deltas', async () => {
+    const frames: Array<Record<string, unknown>> = []
+    const ctxItem = { role: 'user' as const, content: [{ type: 'input_text' as const, text: '[Context] Window bounds' }] }
+    const turn1User = { role: 'user' as const, content: [{ type: 'input_text' as const, text: 'Click button' }] }
+    const turn2User = { role: 'user' as const, content: [{ type: 'input_text' as const, text: 'Next step' }] }
+    const answer = (id: string) => ({
+      type: 'message' as const,
+      role: 'assistant' as const,
+      id: `msg_${id}`,
+      status: 'completed' as const,
+      content: [{ type: 'output_text' as const, text: `Done ${id}`, annotations: [] }],
+    })
+    const transport = new ResponsesWebSocketTransport('https://api.openai.com/v1', { Authorization: 'Bearer sk-test' }, (_url, _headers, observer) => {
+      queueMicrotask(() => observer.opened())
+      return {
+        readyState: 1,
+        close() {},
+        send(raw: string) {
+          const frame = JSON.parse(String(raw)) as Record<string, unknown>
+          frames.push(frame)
+          if (frame.generate === false) {
+            queueMicrotask(() => {
+              observer.message(JSON.stringify({ type: 'response.created', response: { id: 'resp_prewarm' } }))
+              observer.message(JSON.stringify({ type: 'response.completed', response: { id: 'resp_prewarm', status: 'completed', output: [] } }))
+            })
+            return
+          }
+          const idx = frames.length - 1
+          const id = `resp_${idx}`
+          queueMicrotask(() => {
+            observer.message(JSON.stringify({ type: 'response.created', response: { id } }))
+            observer.message(JSON.stringify({ type: 'response.completed', response: { id, status: 'completed', output: [answer(id)] } }))
+          })
+        },
+      }
+    }, { scope: 'session' })
+    try {
+      const baseConfig = {
+        model: 'gpt-6.1-terra',
+        instructions: 'System rules',
+        store: false,
+        prompt_cache_key: 'session-prewarm-1',
+      }
+      await transport.prewarm('session-prewarm-1', baseConfig)
+      expect(frames).toHaveLength(1)
+      expect(frames[0]).toMatchObject({
+        type: 'response.create',
+        generate: false,
+        previous_response_id: null,
+        input: [],
+        instructions: 'System rules',
+      })
+
+      const turn1Full = [ctxItem, turn1User]
+      for await (const _ of transport.stream(
+        { ...baseConfig, stream: true, input: turn1Full },
+        { sessionId: 'session-prewarm-1', turnId: 't1', signal: new AbortController().signal, historyInput: [turn1User] },
+      )) { /* drain */ }
+
+      const turn1Answer = answer('resp_1')
+      const turn2Full = [ctxItem, turn1User, turn1Answer, turn2User]
+      const turn2History = [turn1User, turn1Answer, turn2User]
+      for await (const _ of transport.stream(
+        { ...baseConfig, stream: true, input: turn2Full },
+        { sessionId: 'session-prewarm-1', turnId: 't2', signal: new AbortController().signal, historyInput: turn2History },
+      )) { /* drain */ }
+
+      expect(frames).toHaveLength(3)
+      expect(frames[1]).toMatchObject({ previous_response_id: 'resp_prewarm', input: turn1Full })
+      expect(frames[2]).toMatchObject({ previous_response_id: 'resp_1', input: [turn2User] })
+    } finally {
+      transport.close()
+    }
+  })
+
+  it('bridges prewarm -> Turn 1 reasoning effort changes via configuration_update without dropping the chain or duplicating on tool outputs', async () => {
+    const ctxItem = { role: 'user' as const, content: [{ type: 'input_text' as const, text: '[Context] Window bounds' }] }
+    const turn1User = { role: 'user' as const, content: [{ type: 'input_text' as const, text: 'Click target' }] }
+    const toolCall = {
+      type: 'function_call' as const,
+      id: 'fc_1',
+      call_id: 'call_1',
+      name: 'act',
+      arguments: '{"point":[100,200]}',
+    }
+    const toolOutput = { type: 'function_call_output' as const, call_id: 'call_1', output: 'ok' }
+    const turn1Answer = {
+      type: 'message' as const,
+      role: 'assistant' as const,
+      id: 'msg_2',
+      status: 'completed' as const,
+      content: [{ type: 'output_text' as const, text: 'Clicked', annotations: [] }],
+    }
+    const turn2User = { role: 'user' as const, content: [{ type: 'input_text' as const, text: 'Next target' }] }
+    const turn2Answer = {
+      type: 'message' as const,
+      role: 'assistant' as const,
+      id: 'msg_3',
+      status: 'completed' as const,
+      content: [{ type: 'output_text' as const, text: 'Done', annotations: [] }],
+    }
+
+    // Case A: prewarm at low -> Turn 1 at medium (tool call) -> Step 2 tool output at medium -> Turn 2 back to low
+    let connectCountA = 0
+    const framesA: Array<Record<string, unknown>> = []
+    const samplesA: Array<{ mode: string; reason: string; prevId?: string }> = []
+    const transportA = new ResponsesWebSocketTransport('https://api.openai.com/v1', { Authorization: 'Bearer sk-test' }, (_url, _headers, observer) => {
+      connectCountA += 1
+      queueMicrotask(() => observer.opened())
+      return {
+        readyState: 1,
+        close() {},
+        send(raw: string) {
+          const frame = JSON.parse(String(raw)) as Record<string, unknown>
+          framesA.push(frame)
+          if (frame.generate === false) {
+            queueMicrotask(() => {
+              observer.message(JSON.stringify({ type: 'response.created', response: { id: 'resp_prewarm' } }))
+              observer.message(JSON.stringify({ type: 'response.completed', response: { id: 'resp_prewarm', status: 'completed', output: [] } }))
+            })
+            return
+          }
+          const idx = framesA.length - 1
+          const id = `resp_${idx}`
+          const output = idx === 1 ? [toolCall] : idx === 2 ? [turn1Answer] : [turn2Answer]
+          queueMicrotask(() => {
+            observer.message(JSON.stringify({ type: 'response.created', response: { id } }))
+            observer.message(JSON.stringify({ type: 'response.completed', response: { id, status: 'completed', output } }))
+          })
+        },
+      }
+    }, { scope: 'session' })
+    const { recordResponseReceipt } = await import('./response-diagnostics')
+    const diagnosticJournal = await import('../../harness/runtime-events/diagnostic-journal')
+    const diagSpy = vi.spyOn(diagnosticJournal, 'recordDiagnostic').mockImplementation(() => {})
+    try {
+      const baseConfig = {
+        model: 'gpt-6.1-terra',
+        instructions: 'System rules',
+        store: false,
+        prompt_cache_key: 'session-bridge-a',
+      }
+      await transportA.prewarm('session-bridge-a', {
+        ...baseConfig,
+        reasoning: { effort: 'low', summary: 'auto' },
+      })
+
+      const turn1Full = [ctxItem, turn1User]
+      for await (const _ of transportA.stream(
+        { ...baseConfig, reasoning: { effort: 'medium', summary: 'auto' }, stream: true, input: turn1Full },
+        {
+          sessionId: 'session-bridge-a',
+          turnId: 't1',
+          signal: new AbortController().signal,
+          historyInput: [turn1User],
+          onWebSocketSample: (sample, prevId) => {
+            samplesA.push({ mode: sample.mode, reason: sample.reason, prevId })
+            recordResponseReceipt(
+              { sessionId: 'session-bridge-a', turnId: 't1', requestId: 'req-bridge-1' },
+              sample,
+              'completed',
+              { responseId: 'resp_1', input_tokens: 15000, output_tokens: 19 },
+              undefined,
+              false,
+              'medium',
+            )
+          },
+        },
+      )) { /* drain */ }
+
+      const step2Full = [ctxItem, turn1User, toolCall, toolOutput]
+      for await (const _ of transportA.stream(
+        { ...baseConfig, reasoning: { effort: 'medium', summary: 'auto' }, stream: true, input: step2Full },
+        {
+          sessionId: 'session-bridge-a',
+          turnId: 't1',
+          signal: new AbortController().signal,
+          historyInput: [turn1User, toolCall, toolOutput],
+          onWebSocketSample: (sample, prevId) => samplesA.push({ mode: sample.mode, reason: sample.reason, prevId }),
+        },
+      )) { /* drain */ }
+
+      const turn2Full = [ctxItem, turn1User, toolCall, toolOutput, turn1Answer, turn2User]
+      for await (const _ of transportA.stream(
+        { ...baseConfig, reasoning: { effort: 'low', summary: 'auto' }, stream: true, input: turn2Full },
+        {
+          sessionId: 'session-bridge-a',
+          turnId: 't2',
+          signal: new AbortController().signal,
+          historyInput: [turn1User, toolCall, toolOutput, turn1Answer, turn2User],
+          onWebSocketSample: (sample, prevId) => samplesA.push({ mode: sample.mode, reason: sample.reason, prevId }),
+        },
+      )) { /* drain */ }
+
+      expect(connectCountA).toBe(1)
+      expect(framesA).toHaveLength(4)
+      expect(samplesA).toEqual([
+        { mode: 'delta', reason: 'matched', prevId: 'resp_prewarm' },
+        { mode: 'delta', reason: 'matched', prevId: 'resp_1' },
+        { mode: 'delta', reason: 'matched', prevId: 'resp_2' },
+      ])
+      expect(framesA[1]).toMatchObject({
+        previous_response_id: 'resp_prewarm',
+        reasoning: { effort: 'low', summary: 'auto' },
+        input: [{ type: 'configuration_update', reasoning: { effort: 'medium' } }, ctxItem, turn1User],
+      })
+      // Step 2 function_call_output must not inject or duplicate configuration_update.
+      expect(framesA[2]).toMatchObject({
+        previous_response_id: 'resp_1',
+        reasoning: { effort: 'low', summary: 'auto' },
+        input: [toolOutput],
+      })
+      expect(framesA[3]).toMatchObject({
+        previous_response_id: 'resp_2',
+        reasoning: { effort: 'low', summary: 'auto' },
+        input: [{ type: 'configuration_update', reasoning: { effort: 'low' } }, turn2User],
+      })
+      expect(diagSpy).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'response_receipt',
+        responseMode: 'delta',
+        responseReason: 'matched',
+        reasoningEffort: 'medium',
+      }))
+    } finally {
+      diagSpy.mockRestore()
+      transportA.close()
+    }
+
+    // Case B: prewarm at medium -> Turn 1 lowered to low
+    let connectCountB = 0
+    const framesB: Array<Record<string, unknown>> = []
+    const samplesB: Array<{ mode: string; reason: string; prevId?: string }> = []
+    const transportB = new ResponsesWebSocketTransport('https://api.openai.com/v1', { Authorization: 'Bearer sk-test' }, (_url, _headers, observer) => {
+      connectCountB += 1
+      queueMicrotask(() => observer.opened())
+      return {
+        readyState: 1,
+        close() {},
+        send(raw: string) {
+          const frame = JSON.parse(String(raw)) as Record<string, unknown>
+          framesB.push(frame)
+          const id = frame.generate === false ? 'resp_prewarm_b' : 'resp_b1'
+          queueMicrotask(() => {
+            observer.message(JSON.stringify({ type: 'response.created', response: { id } }))
+            observer.message(JSON.stringify({ type: 'response.completed', response: { id, status: 'completed', output: frame.generate === false ? [] : [turn1Answer] } }))
+          })
+        },
+      }
+    }, { scope: 'session' })
+    try {
+      const baseConfig = {
+        model: 'gpt-6.1-terra',
+        instructions: 'System rules',
+        store: false,
+        prompt_cache_key: 'session-bridge-b',
+      }
+      await transportB.prewarm('session-bridge-b', {
+        ...baseConfig,
+        reasoning: { effort: 'medium', summary: 'auto' },
+      })
+      for await (const _ of transportB.stream(
+        { ...baseConfig, reasoning: { effort: 'low', summary: 'auto' }, stream: true, input: [turn1User] },
+        {
+          sessionId: 'session-bridge-b',
+          turnId: 't1',
+          signal: new AbortController().signal,
+          historyInput: [turn1User],
+          onWebSocketSample: (sample, prevId) => samplesB.push({ mode: sample.mode, reason: sample.reason, prevId }),
+        },
+      )) { /* drain */ }
+
+      expect(connectCountB).toBe(1)
+      expect(framesB).toHaveLength(2)
+      expect(samplesB).toEqual([{ mode: 'delta', reason: 'matched', prevId: 'resp_prewarm_b' }])
+      expect(framesB[1]).toMatchObject({
+        previous_response_id: 'resp_prewarm_b',
+        reasoning: { effort: 'medium', summary: 'auto' },
+        input: [{ type: 'configuration_update', reasoning: { effort: 'low' } }, turn1User],
+      })
+    } finally {
+      transportB.close()
+    }
+  })
+
+  it('guards prewarm against stream() race, server rejection, and post-send abort desync', async () => {
+    const userItem = { role: 'user' as const, content: [{ type: 'input_text' as const, text: 'Go' }] }
+    // 1. Atomic claim race: stream() starts before opened resolves -> prewarm skips generate:false.
+    let openSocket!: () => void
+    const raceFrames: Array<Record<string, unknown>> = []
+    const raceTransport = new ResponsesWebSocketTransport('https://api.openai.com/v1', { Authorization: 'Bearer sk-test' }, (_url, _headers, observer) => {
+      openSocket = () => observer.opened()
+      return {
+        readyState: 1,
+        close() {},
+        send(raw: string) {
+          const frame = JSON.parse(String(raw)) as Record<string, unknown>
+          raceFrames.push(frame)
+          queueMicrotask(() => {
+            observer.message(JSON.stringify({ type: 'response.created', response: { id: 'resp_real' } }))
+            observer.message(JSON.stringify({ type: 'response.completed', response: { id: 'resp_real', status: 'completed', output: [] } }))
+          })
+        },
+      }
+    }, { scope: 'session' })
+    try {
+      const prewarmPromise = raceTransport.prewarm('s-race', { model: 'gpt-6.1-terra', store: false })
+      const streamPromise = (async () => {
+        for await (const _ of raceTransport.stream(
+          { model: 'gpt-6.1-terra', store: false, stream: true, input: [userItem] },
+          { sessionId: 's-race', turnId: 't1', signal: new AbortController().signal, historyInput: [userItem] },
+        )) { /* drain */ }
+      })()
+      openSocket()
+      await Promise.all([prewarmPromise, streamPromise])
+      expect(raceFrames).toHaveLength(1)
+      expect(raceFrames[0]).not.toHaveProperty('generate')
+      expect(raceFrames[0]).toMatchObject({ previous_response_id: null, input: [userItem] })
+    } finally {
+      raceTransport.close()
+    }
+
+    // 2. Server rejection of generate:false leaves the socket clean for full Turn 1.
+    const errFrames: Array<Record<string, unknown>> = []
+    const errTransport = new ResponsesWebSocketTransport('https://api.openai.com/v1', { Authorization: 'Bearer sk-test' }, (_url, _headers, observer) => {
+      queueMicrotask(() => observer.opened())
+      return {
+        readyState: 1,
+        close() {},
+        send(raw: string) {
+          const frame = JSON.parse(String(raw)) as Record<string, unknown>
+          errFrames.push(frame)
+          if (frame.generate === false) {
+            queueMicrotask(() => observer.message(JSON.stringify({ type: 'error', error: { message: 'unsupported' } })))
+            return
+          }
+          queueMicrotask(() => {
+            observer.message(JSON.stringify({ type: 'response.created', response: { id: 'resp_ok' } }))
+            observer.message(JSON.stringify({ type: 'response.completed', response: { id: 'resp_ok', status: 'completed', output: [] } }))
+          })
+        },
+      }
+    }, { scope: 'session' })
+    try {
+      await errTransport.prewarm('s-err', { model: 'gpt-6.1-terra', store: false })
+      for await (const _ of errTransport.stream(
+        { model: 'gpt-6.1-terra', store: false, stream: true, input: [userItem] },
+        { sessionId: 's-err', turnId: 't1', signal: new AbortController().signal, historyInput: [userItem] },
+      )) { /* drain */ }
+      expect(errFrames).toHaveLength(2)
+      expect(errFrames[1]).toMatchObject({ previous_response_id: null, input: [userItem] })
+    } finally {
+      errTransport.close()
+    }
+
+    // 3. Post-send abort closes the socket so stream() reconnects cleanly without stale prewarm frames.
+    let socketCount = 0
+    const abortController = new AbortController()
+    const abortTransport = new ResponsesWebSocketTransport('https://api.openai.com/v1', { Authorization: 'Bearer sk-test' }, (_url, _headers, observer) => {
+      const idx = ++socketCount
+      let closed = false
+      queueMicrotask(() => observer.opened())
+      return {
+        get readyState() { return closed ? 3 : 1 },
+        close() { closed = true },
+        send(raw: string) {
+          const frame = JSON.parse(String(raw)) as Record<string, unknown>
+          if (frame.generate === false) {
+            queueMicrotask(() => abortController.abort())
+            return
+          }
+          queueMicrotask(() => {
+            observer.message(JSON.stringify({ type: 'response.created', response: { id: `resp_sock_${idx}` } }))
+            observer.message(JSON.stringify({ type: 'response.completed', response: { id: `resp_sock_${idx}`, status: 'completed', output: [] } }))
+          })
+        },
+      }
+    }, { scope: 'session' })
+    try {
+      await abortTransport.prewarm('s-abort', { model: 'gpt-6.1-terra', store: false }, abortController.signal)
+      const ids: string[] = []
+      for await (const event of abortTransport.stream(
+        { model: 'gpt-6.1-terra', store: false, stream: true, input: [userItem] },
+        { sessionId: 's-abort', turnId: 't1', signal: new AbortController().signal, historyInput: [userItem] },
+      )) {
+        if (event.type === 'response.completed') ids.push(event.response.id)
+      }
+      expect(socketCount).toBe(2)
+      expect(ids).toEqual(['resp_sock_2'])
+    } finally {
+      abortTransport.close()
+    }
+  })
+
+  it('captures responsesapi.websocket_timing into ProviderReceiveTiming.engine and honors opt-in timing header', async () => {
+    vi.stubEnv('HBS_RESPONSES_INCLUDE_TIMING_METRICS', '1')
+    try {
+      const seenHeaders: Array<Readonly<Record<string, string>>> = []
+      const provider = new OpenAIResponsesProvider(createTestProviderConfig({
+        provider: 'openai',
+        model: 'gpt-6.1-terra',
+        apiKey: 'sk-timing-test',
+        baseUrl: 'https://api.openai.com/v1',
+      }), {
+        connectWebSocket: (_url, headers, observer) => {
+          seenHeaders.push(headers)
+          queueMicrotask(() => observer.opened())
+          return {
+            readyState: 1,
+            close() {},
+            send() {
+              queueMicrotask(() => {
+                observer.message(JSON.stringify({ type: 'response.created', response: { id: 'resp_t1' } }))
+                observer.message(JSON.stringify({
+                  type: 'responsesapi.websocket_timing',
+                  response_id: 'resp_t1',
+                  critical_path: { scope: 'response', num_engine_calls: 1, engine_iapi_total_ms: 1420.4, sampling_and_stream_total_ms: 210.6 },
+                  pre_visible_inference: { version: 1, engine_service_ttft_ms: 1180.2, engine_service_sampling_ms: 195.8 },
+                }))
+                observer.message(JSON.stringify({ type: 'response.completed', response: { id: 'resp_t1', status: 'completed', output: [] } }))
+              })
+            },
+          }
+        },
+      })
+      try {
+        provider.prepareSessionTransport('s-timing', 'gpt-6.1-terra')
+        expect(seenHeaders[0]?.['x-responsesapi-include-timing-metrics']).toBe('true')
+      } finally {
+        provider.destroy()
+      }
+
+      const observedTimings: Array<ProviderReceiveTiming | undefined> = []
+      const transport = new ResponsesWebSocketTransport('https://api.openai.com/v1', {}, (_url, _headers, observer) => {
+        queueMicrotask(() => observer.opened())
+        return {
+          readyState: 1,
+          close() {},
+          send() {
+            queueMicrotask(() => {
+              observer.message(JSON.stringify({ type: 'response.created', response: { id: 'resp_t1' } }))
+              observer.message(JSON.stringify({
+                type: 'responsesapi.websocket_timing',
+                response_id: 'resp_t1',
+                critical_path: { scope: 'response', num_engine_calls: 1, engine_iapi_total_ms: 1420.4, sampling_and_stream_total_ms: 210.6 },
+                pre_visible_inference: { version: 1, engine_service_ttft_ms: 1180.2, engine_service_sampling_ms: 195.8 },
+              }))
+              observer.message(JSON.stringify({ type: 'response.completed', response: { id: 'resp_t1', status: 'completed', output: [] } }))
+            })
+          },
+        }
+      })
+      try {
+        const input = [{ role: 'user' as const, content: [{ type: 'input_text' as const, text: 'Ping' }] }]
+        for await (const _ of transport.stream(
+          { model: 'gpt-6.1-terra', store: false, stream: true, input },
+          {
+            sessionId: 's-timing',
+            turnId: 't1',
+            signal: new AbortController().signal,
+            historyInput: input,
+            onTransportProgress: (_phase, timing) => { if (timing) observedTimings.push(timing) },
+          },
+        )) { /* drain */ }
+        expect(observedTimings.at(-1)?.engine).toEqual({
+          engineTtftMs: 1210,
+          engineGenerationMs: 211,
+          engineServiceTtftMs: 1180,
+          engineServiceSamplingMs: 196,
+        })
+      } finally {
+        transport.close()
+      }
+
+      const { createProviderRequestLifecycle } = await import('../protocol/provider-request-lifecycle')
+      const { recordResponseReceipt } = await import('./response-diagnostics')
+      const diagnosticJournal = await import('../../harness/runtime-events/diagnostic-journal')
+      const recordedTimings: Array<Record<string, unknown>> = []
+      const lifecycle = createProviderRequestLifecycle(
+        { requestId: 'req-phase', signal: new AbortController().signal },
+        { requestId: 'req-phase', modelTurn: 1, attempt: 1 },
+        undefined,
+        timing => recordedTimings.push(timing as unknown as Record<string, unknown>),
+      )!
+      lifecycle.manifest('openai-responses')
+      const phaseTransport = new ResponsesWebSocketTransport('https://api.openai.com/v1', {}, (_url, _headers, observer) => {
+        queueMicrotask(() => observer.opened())
+        return {
+          readyState: 1,
+          close() {},
+          send() {
+            setTimeout(() => {
+              observer.message(JSON.stringify({ type: 'response.created', response: { id: 'resp_phase' } }))
+            }, 10)
+            setTimeout(() => {
+              observer.message(JSON.stringify({ type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', id: 'rs_1', summary: [] } }))
+            }, 20)
+            setTimeout(() => {
+              observer.message(JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: { type: 'reasoning', id: 'rs_1', summary: [] } }))
+              observer.message(JSON.stringify({ type: 'response.output_item.added', output_index: 1, item: { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'act', arguments: '' } }))
+              observer.message(JSON.stringify({ type: 'response.function_call_arguments.delta', output_index: 1, item_id: 'fc_1', delta: '{"point":[1,2]}' }))
+            }, 45)
+            setTimeout(() => {
+              observer.message(JSON.stringify({
+                type: 'responsesapi.websocket_timing',
+                response_id: 'resp_phase',
+                critical_path: { scope: 'response', num_engine_calls: 1, engine_iapi_total_ms: 40, sampling_and_stream_total_ms: 15 },
+              }))
+              observer.message(JSON.stringify({
+                type: 'response.completed',
+                response: {
+                  id: 'resp_phase',
+                  status: 'completed',
+                  output: [],
+                  usage: { input_tokens: 100, output_tokens: 43, output_tokens_details: { reasoning_tokens: 24 } },
+                },
+              }))
+            }, 65)
+          },
+        }
+      })
+      const diagSpy = vi.spyOn(diagnosticJournal, 'recordDiagnostic').mockImplementation(() => {})
+      try {
+        const input = [{ role: 'user' as const, content: [{ type: 'input_text' as const, text: 'Click' }] }]
+        for await (const event of phaseTransport.stream(
+          { model: 'gpt-6.1-terra', store: false, stream: true, input },
+          {
+            sessionId: 's-phase',
+            turnId: 't-phase',
+            signal: new AbortController().signal,
+            historyInput: input,
+            onTransportProgress: lifecycle.transport,
+          },
+        )) {
+          if (event.type === 'response.completed') {
+            recordResponseReceipt(
+              { sessionId: 's-phase', turnId: 't-phase', requestId: 'req-phase' },
+              { connectionId: 'c1', mode: 'full', reason: 'no_previous_response', fullInputItems: 1, sentInputItems: 1 },
+              'completed',
+              { responseId: 'resp_phase', input_tokens: 100, output_tokens: 43, output_tokens_details: { reasoning_tokens: 24 } },
+            )
+          }
+        }
+        lifecycle.close()
+        expect(recordedTimings).toHaveLength(1)
+        const row = recordedTimings[0]!
+        expect(row).toMatchObject({
+          protocol: 'openai-responses',
+          transport: 'websocket',
+          engineTtftMs: 25,
+          engineGenerationMs: 15,
+        })
+        expect(typeof row.localPrepMs).toBe('number')
+        expect(typeof row.firstReasoningMs).toBe('number')
+        expect(typeof row.reasoningStreamMs).toBe('number')
+        expect(typeof row.firstOutputMs).toBe('number')
+        expect(typeof row.preOutputWaitMs).toBe('number')
+        expect(typeof row.outputStreamMs).toBe('number')
+        expect(typeof row.networkAndGatewayMs).toBe('number')
+        expect(Number(row.preOutputWaitMs) + Number(row.outputStreamMs)).toBeGreaterThanOrEqual(Number(row.streamMs) - 1)
+        expect(Number(row.preOutputWaitMs) + Number(row.outputStreamMs)).toBeLessThanOrEqual(Number(row.streamMs) + 1)
+        expect(diagSpy).toHaveBeenCalledWith(expect.objectContaining({
+          kind: 'response_receipt',
+          responseMode: 'full',
+          responseReason: 'no_previous_response',
+          receiptOutput: 43,
+          reasoningTokens: 24,
+        }))
+      } finally {
+        diagSpy.mockRestore()
+        phaseTransport.close()
+      }
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })

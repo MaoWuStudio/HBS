@@ -5,10 +5,11 @@ import {
   createGoogleLiveConfig,
   createMockWebSocketHarness,
   createOpenAiLiveConfig,
+  enableMockVoiceSearch,
   installLiveVoiceCleanup,
   withIsolatedVoiceDatabase,
 } from './test-support/live-voice-harness'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { readVoiceDelegatedTurnMetadata, VOICE_DELEGATED_TURN_METADATA_KEY, type LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
 import { LivePerceptionCoordinator } from './live-perception-coordinator'
 import type { AppConfig } from '../config/config-store'
@@ -18,6 +19,7 @@ import { readAgentUsageInDatabase } from '../persistence/agent-usage-read-model'
 import { getDb, updateSessionMeta } from '../persistence/database/app-database'
 import { createMainOwnedSession } from '../persistence/main-owned-session-service'
 import { readAppShutdownActivity } from '../config/app-shutdown-activity'
+import * as diagnosticJournal from '../harness/runtime-events/diagnostic-journal'
 
 describe('LiveVoiceSessionManager resumption, routing, and hangup lifecycle', () => {
   installLiveVoiceCleanup()
@@ -277,6 +279,8 @@ describe('LiveVoiceSessionManager resumption, routing, and hangup lifecycle', ()
     const stats = { type: 'rtc-audio-stats', callId, source: 'mic', micEnabled: true, micPeak: 42,
       mixRunning: false, packetsSent: 350, packetsLost: null, totalAudioEnergy: 1.234, micSampleAgeMs: 9, micIdleMs: 1_350 }
     const info = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const diagnostics = vi.spyOn(diagnosticJournal, 'recordDiagnostic')
+    onTestFinished(() => { diagnostics.mockRestore() })
     try {
       await manager.handleMedia({ type: 'audio-capture', callId, capture: {
         micSampleRate: 16000, micChannels: 1, echoCancellation: false, deviceId: 'private-device',
@@ -299,6 +303,9 @@ describe('LiveVoiceSessionManager resumption, routing, and hangup lifecycle', ()
       await manager.handleMedia(video)
       expect(info).toHaveBeenLastCalledWith('[LiveVoice] RTC video', { call: expect.any(String), encodedWidth: 1056, targetFps: 8, limitFps: 8, encodedFps: 7 })
       await expect(manager.handleMedia({ ...video, stats: { encodedWidth: 'private-device' } })).rejects.toThrow('live_media_invalid')
+      for (const [senderSequence, framesSent] of [[1, 18], [1, 20], [1, 20], [2, 25], [1, 21]]) {
+        await manager.handleMedia({ ...video, stats: { ...video.stats, senderSequence, framesSent } })
+      }
       await expect(manager.handleMedia({ ...stats, source: 'private-device' })).rejects.toThrow('live_media_invalid')
       await expect(manager.handleMedia({ ...stats, packetsSent: 'private-device' })).rejects.toThrow('live_media_invalid')
       await expect(manager.handleMedia({ ...stats, micIdleMs: 'private-device' })).rejects.toThrow('live_media_invalid')
@@ -326,6 +333,11 @@ describe('LiveVoiceSessionManager resumption, routing, and hangup lifecycle', ()
     expect(events.some(event => event.type === 'status' && event.status === 'ended')).toBe(false)
     expect(JSON.stringify([events, result])).not.toContain('sk-openai-live')
     await manager.stopSession(callId)
+    const records = diagnostics.mock.calls.map(([event]) => event).filter(event => event.kind === 'voice_video')
+    expect(records.filter(event => event.videoStage === 'final')).toMatchObject([{
+      videoWire: 'rtc', framesSent: 45, videoLimitFps: 8, videoTargetFps: 8,
+    }])
+    expect(JSON.stringify(records)).not.toContain('private-device')
     expect(persistTurn).toHaveBeenCalledWith(expect.objectContaining({
       userText: 'start a test', modelId: 'gpt-live-1.2', liveVoiceCallTurn: expect.objectContaining({ delegated: true }),
     }))
@@ -599,7 +611,8 @@ describe('LiveVoiceSessionManager resumption, routing, and hangup lifecycle', ()
       await send({ type: 'session.started' })
       const mute = (muted: boolean) => live.levels({ callId, muted, speakerMuted: false, micLevel: 0, outputLevel: 0, elapsedSeconds: 1 })
       mute(true)
-      await send(ask('early', '检查文件'))
+      const early = await send(ask('early', '检查文件'))
+      expect(early.command?.content).toContain('原任务状态不变')
       await send(line(1_000, '挂断'))
       mute(false)
       await send(ask('muted', '检查文件'))
@@ -618,7 +631,16 @@ describe('LiveVoiceSessionManager resumption, routing, and hangup lifecycle', ()
       await send(line(57_000, '检查目录'), { elapsedMs: 57_400, micIdleMs: 50 })
       await send(ask('real', '检查目录'))
       expect(delegateTask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ request: '检查目录' }))
+      const result = { callId, requestId: 'run', answeredRequestId: 'spoken', kind: 'completed' as const, status: 'completed' as const,
+        triggerVoiceResponse: true, summary: '检查结束，发现两项。', reference: { callId, text: 'private evidence' } }
+      manager.pushSessionUpdate('rtc-quiet', { ...result, callId: 'other', summary: 'wrong owner' })
+      manager.pushSessionUpdate('rtc-quiet', result)
+      manager.pushSessionUpdate('rtc-quiet', result)
+      manager.pushSessionUpdate('rtc-quiet', { ...result, requestId: 'silent', triggerVoiceResponse: false, summary: 'silent' })
       await manager.stopSession(callId)
+      expect(persistTurn.mock.calls.flatMap(([input]) => input.liveVoiceCallTurn?.taskResults ?? []))
+        .toEqual([{ requestId: 'spoken', status: 'completed', summary: result.summary }])
+      expect(JSON.stringify(persistTurn.mock.calls)).not.toContain('private evidence')
       const rows = events.flatMap(e => e.type === 'transcript' && e.role === 'user' && e.final ? [e] : [])
       expect(rows.map(e => [e.text, !!e.unverified])).toEqual([
         ['挂断', true], ['你好', true], ['第一句还没说完', false], ['第二句', false], ['执行', true], ['检查目录', false],
@@ -1576,6 +1598,7 @@ describe('LiveVoiceSessionManager resumption, routing, and hangup lifecycle', ()
     const events: LiveVoiceEventDto[] = []
     const persistedTurns: Array<{ userText: string; assistantText: string; modelId: string }> = []
     const wsHarness = createAutoHandshakeWebSocketHarness()
+    enableMockVoiceSearch()
     const config = createOpenAiLiveConfig({ apiKey: 'sk-openai-live-ga', openaiVoice: 'marin' })
 
     const executeTool = vi.fn().mockResolvedValue({
@@ -1618,6 +1641,7 @@ describe('LiveVoiceSessionManager resumption, routing, and hangup lifecycle', ()
     expect(sessionUpdate.session.type).toBe('realtime')
     expect(sessionUpdate.session.output_modalities).toEqual(['audio'])
 
+    expect(sessionUpdate.session.tools).toContainEqual(expect.objectContaining({ name: 'web_search' }))
     // Server VAD speech_started triggers immediate barge-in flush
     openaiSock.serverSendJson({ type: 'input_audio_buffer.speech_started' })
     expect(events.some((e) => e.type === 'interrupted')).toBe(true)
@@ -1844,5 +1868,92 @@ describe('LiveVoiceSessionManager resumption, routing, and hangup lifecycle', ()
     expect(events).toContainEqual({ type: 'interrupted', callId: conv.callId })
     expect(convSock2.sent.some(msg => 'clientContent' in msg)).toBe(true)
     await manager.stopSession(conv.callId!)
+  })
+
+  it('defaults Live speech_eagerness by reply mode, preserves explicit overrides, and records delegation timing diagnostics', async () => {
+    const offerBody = async (options: {
+      screenReplies?: boolean
+      configuredEagerness?: 'low' | 'medium' | 'high'
+      switchBeforeOffer?: boolean
+      delegateWithMetrics?: boolean
+    }) => {
+      const manager = new LiveVoiceSessionManager()
+      const ws = createAutoHandshakeWebSocketHarness()
+      const configSnapshot = createOpenAiLiveConfig()
+      configSnapshot.voiceSettings!.live = {
+        execution: 'auto',
+        ...(options.configuredEagerness ? { speechEagerness: options.configuredEagerness } : {}),
+      }
+      Object.assign(configSnapshot.providers.openai!, {
+        modelAllowlistMode: 'explicit',
+        modelAllowlist: ['gpt-live-1.2', 'gpt-transcribe', 'gpt-realtime-2.1'],
+      })
+      const fetchImpl = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json({
+        session: { id: 'private-session' }, transport: { type: 'webrtc', sdp: 'v=0\r\nanswer' },
+      }, { status: 201 }))
+      const delegateTask = vi.fn().mockResolvedValue({ ok: true, delivery: 'started', requestId: 'req-1', summary: 'started' })
+      const started = await manager.startSession(
+        { sessionId: 'call-eagerness', ...(options.screenReplies ? { screenReplies: true } : {}) },
+        {
+          configSnapshot, connectWebSocket: ws.connectWebSocket,
+          readSessionMetadata: () => ({ preferredApiProvider: 'openai' }),
+          sessionAgentBridge: { delegateTask, cancelTask: vi.fn(), recallHistory: () => [] },
+          fetchImpl, persistTurn: async () => true,
+        },
+      )
+      expect(started.ok).toBe(true)
+      const callId = started.callId!
+      try {
+        if (options.switchBeforeOffer !== undefined) {
+          await manager.handleMedia({ callId, type: 'reply-mode', screenReplies: options.switchBeforeOffer })
+        }
+        await manager.handleMedia({ callId, type: 'offer', sdp: 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111' })
+        const body = JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body)) as { session: { speech_eagerness: string } }
+        let recorded: unknown[] = []
+        if (options.delegateWithMetrics) {
+          const spy = vi.spyOn(diagnosticJournal, 'recordDiagnostic').mockImplementation(() => {})
+          try {
+            await manager.handleMedia({ callId, type: 'rtc', event: { type: 'session.started' } })
+            await manager.handleMedia({
+              callId, type: 'rtc-audio-stats', source: 'mic', micEnabled: true, micPeak: 18,
+              mixRunning: false, packetsSent: 100, packetsLost: 0, totalAudioEnergy: 0.4, roundTripMs: 142.4,
+            })
+            await manager.handleMedia({
+              callId, type: 'rtc', elapsedMs: 3600, micIdleMs: 120,
+              event: { type: 'session.input_transcript.delta', event_id: 'e1', start_ms: 1000, end_ms: 3400, delta: '点击目标' },
+            })
+            await manager.handleMedia({
+              callId, type: 'rtc', elapsedMs: 4250, micIdleMs: 680,
+              event: { type: 'session.delegation.created', offset_ms: 3900, delegation: { id: 'del-1', target: 'client' } },
+            })
+            recorded = spy.mock.calls.map(([entry]) => entry)
+          } finally {
+            spy.mockRestore()
+          }
+        }
+        return { eagerness: body.session.speech_eagerness, recorded }
+      } finally {
+        await manager.stopSession(callId)
+      }
+    }
+
+    const screenDefault = await offerBody({ screenReplies: true, delegateWithMetrics: true })
+    expect(screenDefault.eagerness).toBe('high')
+    expect(screenDefault.recorded).toContainEqual(expect.objectContaining({
+      kind: 'voice_delegation',
+      voiceStage: 'requested',
+      speechEagerness: 'high',
+      screenReplies: true,
+      speechDurationMs: 2400,
+      micIdleMs: 680,
+      inputLagMs: 200,
+      delegationLagMs: 350,
+      rtcRttMs: 142,
+    }))
+    expect((await offerBody({ screenReplies: false })).eagerness).toBe('medium')
+    expect((await offerBody({ screenReplies: true, configuredEagerness: 'low' })).eagerness).toBe('low')
+    expect((await offerBody({ screenReplies: true, configuredEagerness: 'medium' })).eagerness).toBe('medium')
+    expect((await offerBody({ screenReplies: false, configuredEagerness: 'high' })).eagerness).toBe('high')
+    expect((await offerBody({ screenReplies: false, switchBeforeOffer: true })).eagerness).toBe('high')
   })
 })

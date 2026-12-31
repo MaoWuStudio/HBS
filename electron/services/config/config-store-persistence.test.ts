@@ -368,7 +368,16 @@ describe('ConfigStore app-owned storage boundary, durability, and caching', () =
     updateProductBootstrap({ windowBehavior: { hardwareAccelerationEnabled: false } })
     updateProductBootstrap({ windowBehavior: { floatingDockEnabled: false } })
     expect(loadStartupHardwareAcceleration()).toBe(false)
-    expect(loadProductBootstrap().windowBehavior).toMatchObject({ hardwareAccelerationEnabled: false, floatingDockEnabled: false, future: true })
+    expect(loadProductBootstrap().windowBehavior).toMatchObject({
+      hardwareAccelerationEnabled: false,
+      floatingDockEnabled: false,
+      startupSessionBehavior: 'new_session',
+      future: true,
+    })
+    expect(() => updateProductBootstrap({ windowBehavior: { startupSessionBehavior: 'invalid' as never } }))
+      .toThrow('invalid_startup_session_behavior')
+    updateProductBootstrap({ windowBehavior: { startupSessionBehavior: 'restore_last' } })
+    expect(loadProductBootstrap().windowBehavior.startupSessionBehavior).toBe('restore_last')
     writeFileSync(harness.settingsPath, '{broken')
     expect(loadStartupHardwareAcceleration()).toBe(false)
     expect(readFileSync(harness.settingsPath, 'utf8')).toBe('{broken')
@@ -894,6 +903,18 @@ describe('config projection and modality settings', () => {
     expect(saveModalitySettings({ videoGeneration: local }).videoGeneration).toEqual(local)
     expect(saveModalitySettings({ videoGeneration: { execution: 'off', channelId: null } }).videoGeneration).toEqual({ execution: 'off' })
     expect(loadConfig().videoGenerationSettings).toEqual({ execution: 'off' })
+  })
+
+  it('stores the two Qwen model choices independently without replacing OpenAI or enabling video', () => {
+    const imageGeneration = { execution: 'qwen', channelId: 'qwen', qwenModel: 'qwen-image-3.5' } as const
+    const live = { execution: 'qwen', channelId: 'qwen', qwenModel: 'qwen-audio-4-live' } as const
+    saveModalitySettings({ imageGeneration: { openaiModel: 'gpt-image-2.6-sunburst' } })
+    const saved = saveModalitySettings({ imageGeneration, voice: { live } })
+    expect(saved.voice?.live).toMatchObject(live)
+    expect(saved.imageGeneration).toMatchObject({ ...imageGeneration, openaiModel: 'gpt-image-2.6-sunburst' })
+    expect(loadConfig().imageGenerationSettings).toMatchObject(imageGeneration)
+    expect(loadConfig().voiceSettings?.live).toMatchObject(live)
+    expect(() => saveModalitySettings({ videoGeneration: { execution: 'qwen' } })).toThrow()
   })
 
   it('resets implicit routes, keeps explicit channels and preserves unrecognized media settings', async () => {

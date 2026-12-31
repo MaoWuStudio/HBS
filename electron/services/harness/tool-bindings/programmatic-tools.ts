@@ -123,7 +123,8 @@ function programReceipts(calls: JsonObject[], runId: string) {
 
 export function createHbsHarnessProgrammaticTools(leaves: readonly HarnessTool[], runCodeEnabled = true, delegatedTask = false,
   discoveryRules?: readonly import('@shared/extensions/pluginDiscovery').DiscoveryRule[],
-  activeModel?: import('./programmatic-catalog').HbsToolDisclosureOptions['activeModel'], asyncScripts = false): readonly HarnessTool[] {
+  activeModel?: import('./programmatic-catalog').HbsToolDisclosureOptions['activeModel'], asyncScripts = false,
+  getHostTurnPermissionState?: () => Readonly<import('../../tools/permissions/turn-permission-state').HbsTurnPermissionState> | undefined): readonly HarnessTool[] {
   const deferred = leaves.filter(tool => tool.modelVisibility === 'programmatic')
   const startedAt = Date.now()
   const deferredNames = new Set(deferred.map(tool => tool.name))
@@ -222,7 +223,7 @@ export function createHbsHarnessProgrammaticTools(leaves: readonly HarnessTool[]
         context.signal.throwIfAborted()
         const { queryAgentModels } = await import('../../providers/catalog/agent-model-query')
         context.signal.throwIfAborted()
-        const result = queryAgentModels(context.sessionId, grants, args ?? {}, activeModel)
+        const result = queryAgentModels(context.sessionId, grants, args ?? {}, activeModel, getHostTurnPermissionState?.())
         return { status: 'completed', content: [{ type: 'text', text: JSON.stringify(result) }] }
       } catch {
         context.signal.throwIfAborted()

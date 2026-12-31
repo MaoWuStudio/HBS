@@ -370,7 +370,11 @@ describe('local generation service lifecycle', () => {
     expect(await call('refresh')).toMatchObject({ status: 'stopped', owned: false })
     expect(spawn).not.toHaveBeenCalled()
     const signal = new AbortController().signal
-    await Promise.all([ensureGenerationService(provider, signal, baseUrl), ensureGenerationService(provider, signal, baseUrl)])
+    const starting = vi.fn()
+    await Promise.all([ensureGenerationService(provider, signal, baseUrl, starting), ensureGenerationService(provider, signal, baseUrl)])
+    expect(starting).toHaveBeenCalledOnce()
+    await ensureGenerationService(provider, signal, baseUrl, starting)
+    expect(starting).toHaveBeenCalledOnce()
     expect(spawn).toHaveBeenCalledExactlyOnceWith(generationExecutable, [], expect.objectContaining({ shell: false, windowsHide: true }))
     expect(await call('read')).toMatchObject({ status: 'online', owned: true })
     expect(() => checkRuntimeChange({ provider, baseUrl: baseUrl + '/other' }, channel())).toThrow('local_generation_busy')
@@ -438,6 +442,30 @@ describe('local generation service lifecycle', () => {
     applyLocalRuntimeUpdate(next, channel(), { provider, localRuntime: { engine: 'generation', generationProtocol: 'openai', startup: 'connect' } })
     expect(next.localRuntime?.generationModels).toEqual({ ...generationSettings.generationModels, movie: options })
     expect(next.localRuntime?.executable).toBeUndefined()
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
+  it('stores mixed workflows on one service and never accepts a missing template as a default HTTP route', async () => {
+    const settings: LocalRuntimeSettings = { engine: 'generation', startup: 'connect', generationProtocol: 'comfyui', generationModels: {} }
+    channel().localRuntime = settings
+    const media = { protocol: 'comfyui', version: 'v1', graph: {
+      '1': { class_type: 'Text', inputs: { text: '' }, _meta: { extension: ['keep'] } },
+      '2': { class_type: 'Output', inputs: { source: ['1', 0] } },
+    }, bindings: { prompt: ['1', 'text'] }, output: { node: '2' } }
+    const changed = vi.fn()
+    for (const kind of ['image', 'video', 'audio', 'model3d']) {
+      const update = { action: 'saveGenerationModel', provider, baseUrl, model: kind }
+      const options = { kind, enabled: true }
+      await expect(controlLocalRuntime({ ...update, options }, changed)).rejects.toThrow('local_model_options_invalid')
+      await controlLocalRuntime({ ...update, options: { ...options, media } }, changed)
+    }
+    expect(changed).toHaveBeenCalledTimes(4)
+    const saved = channel().localRuntime!
+    expect(Object.keys(saved.generationModels!)).toEqual(['image', 'video', 'audio', 'model3d'])
+    expect(storedLocalRuntime(saved, baseUrl)).toEqual({ localRuntime: saved })
+    expect(saved.generationModels!.audio!.media).toEqual(media)
+    expect(storedLocalRuntime({ ...settings, generationModels: { a: { kind: 'live', enabled: true } } }, baseUrl))
+      .toEqual({ localRuntimeUnavailable: true })
     expect(spawn).not.toHaveBeenCalled()
   })
 })

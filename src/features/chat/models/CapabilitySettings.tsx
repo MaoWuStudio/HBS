@@ -3,6 +3,8 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { AudioLines, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Image, Layers, MessageSquare, Video } from 'lucide-react'
 import { supportsLiveVideoInput, type DiscoveredModalityCatalogDto } from '@shared/contracts/modalityRouting'
 import { sessionVoiceRoute, type SessionVoiceRoute, type VoiceSlot } from '@shared/contracts/sessionVoiceRoutes'
+import { isCustomModalityChannelId, isLocalLiveChannelId, type VoiceSettingsSnapshotDto } from '@shared/contracts/voiceRouting'
+import { isLoopbackProviderEndpoint } from '@shared/providers/providerSourceKind'
 import { auxiliaryTargetIssue, type AuxiliaryChoice, type AuxiliaryTarget, type ConversationTask } from '@shared/providers/auxiliaryRouting'
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
 import { buildModalityPickerChannels, renderPickerButtonValue, resolveModalitySlotSelection } from '@/features/agent/modalityRoutingBlocks'
@@ -48,10 +50,21 @@ function voiceLabel(slot: VoiceSlot, t: PrototypeText) {
   return slot === 'stt' ? t('识别模型') : slot === 'live' ? t('通话模型') : t('朗读模型')
 }
 
-function voiceHelp(slot: VoiceSlot, t: PrototypeText, target: { channelId: string; model: string } | null | undefined, unsupported: boolean) {
+function voiceHelp(slot: VoiceSlot, t: PrototypeText, target: { channelId: string; model: string } | null | undefined, unsupported: boolean,
+  voice?: VoiceSettingsSnapshotDto, inputModalities?: readonly string[]) {
   if (slot === 'stt') return t('点击输入框的麦克风时，把你说的话转成文字。关闭听写不影响通话转写。')
   if (slot === 'tts') return t('点击消息的朗读按钮时，把文字读给你听。通话中由通话模型直接发声。')
   if (unsupported) return t('DeepSeek 支持听写和朗读。实时通话可手动选择其他渠道。')
+  if (target && isLocalLiveChannelId(target.channelId)) {
+    if (isCustomModalityChannelId(target.channelId) && !isLoopbackProviderEndpoint(voice?.channels[target.channelId]?.baseUrl)) {
+      return t('实时通话时直接听你说话并回答，同时保留通话转写。')
+    }
+    const video = voice?.liveCallModels?.find(item => item.channelId === target.channelId && item.model === target.model)?.video
+      ?? supportsLiveVideoInput(target.channelId, target.model, voice?.live?.localRoutes?.[target.channelId], inputModalities)
+    return video
+      ? t('本地实时通话可接收共享画面。实际可用性取决于服务返回的能力。')
+      : t('本地实时通话仅传输音频，不共享画面。转写由所选服务提供。')
+  }
   if (target?.channelId === 'google' || target?.channelId === 'google-vertex') return t('Gemini Live 直接处理语音和共享画面，使用当前 Google 渠道。')
   if (target?.channelId !== 'openai') return t('实时通话时直接听你说话并回答，同时保留通话转写。')
   if (supportsLiveVideoInput('openai', target.model)) return t('GPT Live 直接处理语音和共享画面，共享前后使用同一个通话模型。')
@@ -178,9 +191,10 @@ function VoiceFields({ control, ready, onClose, refresh, refreshing }: Pick<Prop
     const channels = ready(slot)
     const route = effectiveVoiceRoute(control, slot)
     const target = route === 'auto' ? control.automatic?.[slot] : route === 'off' ? undefined : route
-    const description = voiceHelp(slot, t, target, route === 'auto' && control.automatic?.unavailable?.live?.reason === 'unsupported')
     const activeChannel = channels.find(channel => channel.channelId === target?.channelId)
     const activeModel = activeChannel?.models.find(model => model.id === target?.model)
+    const description = voiceHelp(slot, t, target, route === 'auto' && control.automatic?.unavailable?.live?.reason === 'unsupported',
+      control.settings?.voice, activeModel?.inputModalities)
     const resolved = {
       execution: typeof route === 'object' ? 'model' as const : route,
       selectedChannelId: target?.channelId, selectedModelId: target?.model, activeChannel, activeModel,

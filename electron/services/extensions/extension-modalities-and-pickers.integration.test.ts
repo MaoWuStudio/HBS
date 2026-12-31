@@ -412,6 +412,22 @@ describe('extension model picker integration', () => {
       await send({ ...live, operationId: 'muse-call', modelBinding: binding })
       expect(mocks.live).toHaveBeenLastCalledWith({ provider: 'meta_muse', model: 'muse-realtime-voice-1.0' },
         expect.objectContaining({ configSnapshot: expect.objectContaining({ providers: { meta_muse: meta } }), disableTools: true }))
+      const local = 'local-calls'
+      const model = 'my-custom-voice-v1'
+      const service = { baseUrl: 'http://localhost:9123/v1', localRuntime: { engine: 'generation', startup: 'connect',
+        generationProtocol: 'live', generationModels: { [model]: { kind: 'live', enabled: true } } } } as const
+      mocks.configOverride = { ...voiceCfg, providers: { [local]: service }, voiceSettings: { live: {
+        execution: local, localRoutes: { [local]: { model, protocol: 'server_vad', video: true } },
+      } } }
+      expect(await send({ type: 'modality:get-capabilities' })).toMatchObject({ liveVoice: true })
+      const loopback = await choose('call', true)
+      expect(loopback.items).toHaveLength(1)
+      await send({ ...live, operationId: 'local-call', modelBinding: await send(commit(loopback)) })
+      expect(mocks.live).toHaveBeenLastCalledWith({ provider: local, model },
+        expect.objectContaining({ configSnapshot: expect.objectContaining({ providers: { [local]: service } }), disableTools: true }))
+      mocks.configOverride.providers[local] = { ...service, baseUrl: 'https://example.org/v1' }
+      expect(await send({ type: 'modality:get-capabilities' })).toMatchObject({ liveVoice: false })
+      expect((await choose('call')).items).toHaveLength(0)
       mocks.configOverride = { ...voiceCfg, voiceSettings: { live: { execution: 'off' } } }
       expect((await choose('call')).items).toHaveLength(0)
     } finally { mocks.configOverride = undefined; manager.closeAppDocument(voiceOwner.id, 'voice', doc.url) }

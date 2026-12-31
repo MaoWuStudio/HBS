@@ -13,7 +13,9 @@ vi.mock('electron', async () => (
   net: { fetch: (...args: Parameters<typeof fetch>) => electronNetFetch(...args) },
 }).electronMock)
 
+import { supportsLiveModelForChannel } from '@shared/contracts/modalityRouting'
 import { capabilityPlan, parseAuxiliarySettings, resolveAuxiliaryPlan } from '@shared/providers/auxiliaryRouting'
+import { realtimeChannelForModel, realtimeModels, realtimePreset } from '@shared/providers/capabilities/realtimeVoice'
 import { resolveDirectModelProtocol } from '@shared/providers/directModelProtocol'
 import { decideModel, parseModelPolicy } from '@shared/providers/modelDirectory'
 import { type ProviderCatalogModel } from '@shared/providers/providerModelCatalog'
@@ -27,7 +29,7 @@ import { extensionModelRoute } from '../../extensions/extension-agent-inference'
 import { modelRequestFetch } from '../protocol/host-fetch'
 import { withProviderRequestFailure } from '../protocol/provider-request-failure'
 import { createTestProviderConfig } from '../test-support'
-import { automaticProviderModel, decideProviderModel } from './model-admission'
+import { automaticProviderModel, decideProviderModel, providerAdmission } from './model-admission'
 import { excludedDiscoveryCredentials, rankedAutomaticModels, readModelDirectory, resolveModelTier } from './model-directory'
 import { ModelFetcher } from './model-fetcher'
 import { ProviderModelCatalogService, installProviderModelCatalogService } from './provider-model-catalog'
@@ -93,7 +95,9 @@ describe('model directory policy and auxiliary routing', () => {
     const catalog = install(async () => [model(chat, { provider })])
     const snapshot = await catalog.read(provider, buildProviderModelSources(provider, settings), { force: true })
     const audio = provider === 'qwen' ? ['qwen-audio-3.1-realtime-plus', 'qwen-audio-3.1-realtime-flash'] : []
-    expect(snapshot.enabledModelIds?.sort()).toEqual([chat, live, ...audio].sort())
+    if (provider === 'qwen' && baseUrl.includes('.maas.aliyuncs.com')) audio.push('qwen-audio-4-live')
+    const image = provider === 'qwen' ? ['qwen-image-3.5'] : []
+    expect(snapshot.enabledModelIds?.sort()).toEqual([chat, live, ...audio, ...image].sort())
     const directory = readModelDirectory(app, provider)
     expect(directory.find(row => row.model === live)).toMatchObject({ automatic: true, visible: true, capabilities: ['live'] })
     expect(toModalitySettingsSnapshotDto(app).voice?.automaticByChannel?.[provider]).toMatchObject({ live: true, stt: false })
@@ -105,11 +109,60 @@ describe('model directory policy and auxiliary routing', () => {
     settings.modelPolicy!.selection!.excluded = [live]
     if (provider === 'qwen') {
       expect(previewAutomaticModalityModels(app, {}, provider).live).toEqual({ channelId: provider, model: 'qwen-audio-3.1-realtime-flash' })
-      expect(readModelDirectory(app, provider).filter(row => row.visible).map(row => row.model).sort()).toEqual([chat, ...audio].sort())
+      expect(readModelDirectory(app, provider).filter(row => row.visible).map(row => row.model).sort()).toEqual([chat, ...audio, ...image].sort())
+      expect(directory.find(row => row.model === image[0])?.capabilities).toEqual(expect.arrayContaining(['image', 'image-edit']))
+      expect(channel.models.find(row => row.id === image[0])?.capabilities).toContain('image')
     }
     settings.modelPolicy!.selection!.excluded = [live, ...audio]
     expect(previewAutomaticModalityModels(app, {}, provider).live).toBeFalsy()
     expect(readModelDirectory(app, provider).some(row => row.visible && row.capabilities.includes('live'))).toBe(false)
+  })
+
+  it.each([
+    ['openai', 'gpt-realtime-99.9', true],
+    ['google', 'gemini-99.9-live', false],
+    ['google-vertex', 'gemini-99.9-live', true],
+  ] as const)('keeps new %s live IDs selectable while respecting automatic routing', async (provider, next, automatic) => {
+    const { sessionModelScope } = await import('./agent-model-routes')
+    const settings = {
+      apiKey: 'AQ.fixture', modelAllowlistMode: 'explicit' as const,
+      modelAllowlist: provider === 'openai' ? [next, 'gpt-transcribe'] : [next],
+      ...(provider === 'google-vertex' && { baseUrl: 'https://us-central1-aiplatform.googleapis.com/v1/projects/hbs-test/locations/us-central1/endpoints/openapi' }),
+    }
+    const app = { activeMode: 'api' as const, providers: { [provider]: settings } }
+    const route = { channelId: provider, model: next }
+    const selected = () => sessionModelScope(app, { liveVoiceRoute: route }).preference('live').target
+    const auto = () => sessionModelScope(app, { liveVoiceRoute: 'auto' }, { provider }).preference('live').target
+    expect(selected()).toEqual({ provider, model: next })
+    // Developer Bidi pins gemini-live-1 in auto, even when a different live ID is enabled.
+    expect(auto()).toEqual(automatic ? { provider, model: next } : { reason: 'missing_model' })
+    settings.modelAllowlist = settings.modelAllowlist.filter(id => id !== next)
+    expect(selected().model).toBeUndefined()
+  })
+
+  it.each(['qwen', 'xai', 'doubao_voice'] as const)('requires a registered %s wire profile for automatic and fixed calls', async provider => {
+    const { sessionModelScope } = await import('./agent-model-routes')
+    for (const { id } of realtimeModels[provider]) {
+      const settings: ApiProviderConfig = {
+        apiKey: 'fixture', modelAllowlistMode: 'explicit', modelAllowlist: [id],
+        ...(provider === 'qwen' && { baseUrl: 'https://ws-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1' }),
+      }
+      const app = { activeMode: 'api' as const, providers: { [provider]: settings } }
+      const selected = (model?: string) => sessionModelScope(app, {
+        liveVoiceRoute: model ? { channelId: provider, model } : 'auto',
+      }, { provider }).preference('live').target
+      expect(realtimeChannelForModel(id)).toBe(provider)
+      expect(supportsLiveModelForChannel('openai', id)).toBe(false)
+      expect(providerAdmission(provider, settings).resolve('live', realtimePreset(provider))).toBe(id)
+      expect(selected(id)).toEqual({ provider, model: id })
+      expect(selected()).toEqual({ provider, model: id })
+
+      // A lookalike ID has no known handshake, even if explicitly enabled.
+      const unknown = id + '-unregistered'
+      settings.modelAllowlist = [unknown]
+      expect(selected(unknown).model).toBeUndefined()
+      expect(selected().model).toBeUndefined()
+    }
   })
 
   it('persists a manual Qwen voice without altering another channel or leaking a session override', async () => {
@@ -283,6 +336,11 @@ describe('model directory policy and auxiliary routing', () => {
     expect(toModalitySettingsSnapshotDto(app).voice?.live).toMatchObject({
       openaiModel: 'gpt-realtime-2.1-mini', videoModel: 'gpt-live-3.1', speechEagerness: 'high',
     })
+    const { prepareModalitySettingsUpdate } = await import('../../config/modality-settings')
+    const reset = prepareModalitySettingsUpdate({ voice: { live: { speechEagerness: null } } }, app, { ...app })
+    expect(reset.voiceSettings?.live).not.toHaveProperty('speechEagerness')
+    expect(toModalitySettingsSnapshotDto({ ...app, ...reset }).voice?.live).not.toHaveProperty('speechEagerness')
+    expect(() => prepareModalitySettingsUpdate({ voice: { live: { speechEagerness: 'auto' } } }, app, { ...app })).toThrow('invalid_speech_eagerness')
     expect(decideProviderModel('openai', settings, 'gpt-live-3.1', 'live').available).toBe(true)
   })
 

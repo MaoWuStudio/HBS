@@ -19,6 +19,7 @@ import type { extensionAgentTurnState } from '../../extensions/extension-agent-r
 import { createRuntimeContinuationDecision, type RuntimeContinuationDecision } from '../../harness/sessions/runtime-continuation-decision'
 import type { chatUsageContext } from '../../harness/sessions/chat-usage-context'
 import { annotateUsage } from '../../persistence/agent-usage-ledger'
+import { createReasoningTierDiagnostics } from '../../harness/runtime-events/chat-diagnostics'
 import {
   markAdmittedChatTurnStreamStarted,
   mergeAdmittedChatTurnMetadata,
@@ -40,6 +41,7 @@ interface StreamOutcome {
 /** Observe each provider event synchronously, before the dispatch owner yields or settles the turn. */
 export function createChatDispatchStreamEvents(input: StreamProjectionInput & Readonly<{
   params: DispatchChatParams
+  harnessCoreTurnId?: string
   providerAttemptAttribution: ReturnType<typeof createChatProviderAttemptAttributionController>
   providerTurnSettlementProjection: ReturnType<typeof createHarnessCoreProviderTurnSettlementProjectionController>
   contextCompactionTelemetry: ReturnType<typeof prepareHarnessCoreChatDispatchContext>['contextCompactionTelemetry']
@@ -58,6 +60,7 @@ export function createChatDispatchStreamEvents(input: StreamProjectionInput & Re
   } = input
   const { responseProjectionCoalescer, providerThinkingProjectionDiagnostic } = input.controllers
   const projectProgress = createChatStreamProjection(input)
+  const tierDiagnostics = createReasoningTierDiagnostics(params.sessionId, input.harnessCoreTurnId)
   const outcome: StreamOutcome = {
     completed: false,
     turnOutcome: undefined,
@@ -66,6 +69,7 @@ export function createChatDispatchStreamEvents(input: StreamProjectionInput & Re
   }
 
   function observe(chunk: ChatChunk) {
+    if (chunk.type === 'attempt_started') tierDiagnostics.begin(chunk)
     providerTurnSettlementProjection.observe(chunk)
     markAdmittedChatTurnStreamStarted(admittedTurnProjection)
     emitProviderStreamStart()
@@ -79,11 +83,19 @@ export function createChatDispatchStreamEvents(input: StreamProjectionInput & Re
           responseProjectionCoalescer?.flush()
         }
         contextCompactionTelemetry.observeProviderMetadata(chunk.meta)
+        const usage = chunk.meta.providerUsage
+        const wireEvidence = providerAttemptAttribution.providerWireCacheEvidence(usage)
+        if (wireEvidence?.reasoningTierChange && usage?.scope === 'request') {
+          const request = usage.requests?.find(item => item.requestSequence === usage.requestSequence)
+          if (request && request.providerRequestId === usage.providerRequestId) {
+            tierDiagnostics.observe(request, wireEvidence.reasoningTierChange)
+          }
+        }
         const attributed = buildChatDispatchCacheAttributionMetadata(
           chunk.meta,
           input.mirrorSnapshot,
           providerAttemptAttribution.providerPayloadFirstDiff(),
-          providerAttemptAttribution.providerWireCacheEvidence(chunk.meta.providerUsage),
+          wireEvidence,
         )
         if (usageContext) {
           try { annotateUsage(usageContext.database, usageContext.runId, attributed) }
@@ -189,5 +201,5 @@ export function createChatDispatchStreamEvents(input: StreamProjectionInput & Re
     }
   }
 
-  return { observe, outcome }
+  return { observe, outcome, flushTierDiagnostics: tierDiagnostics.flush }
 }

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { CacheUsage } from '../providers/cacheUsage'
+import type { ReasoningTierChange } from '../providers/messageMetadata'
 
 export const AGENT_USAGE_READ_CHANNEL = 'agent:usage:read' as const
 export const AGENT_USAGE_CLEAR_CHANNEL = 'agent:usage:clear' as const
@@ -118,6 +119,7 @@ export interface AgentUsageDetail extends AgentUsageMetrics {
   }
   routineKey?: string
   diagnostics?: UsageDiagnostic[]
+  reasoningTierChange?: ReasoningTierChange
   routeTrace?: UsageRouteStep[]
   rootRunId: string
   runId: string

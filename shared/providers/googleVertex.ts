@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { subscriptionPreset } from './subscriptionPresets'
 import { googleVertexBaseUrl, tryReadGoogleVertexEndpoint } from './capabilities/google-vertex'
 import {
   isUnreadableProviderRouteEndpoint,
@@ -78,7 +79,7 @@ export function resolveProviderCredentialRouteBaseUrl(input: {
     throw new Error('provider_endpoint_invalid')
   }
   const explicitCredentialBaseUrl = normalizeProviderRouteEndpoint(credential?.baseUrl)
-  if (explicitCredentialBaseUrl) return explicitCredentialBaseUrl
+  if (explicitCredentialBaseUrl) return requireProviderRouteBaseUrl(provider, explicitCredentialBaseUrl)
 
   if (isUnreadableProviderRouteEndpoint(channelBaseUrl)) {
     throw new Error('provider_endpoint_invalid')
@@ -99,7 +100,7 @@ export function resolveProviderCredentialRouteBaseUrl(input: {
     }
   }
 
-  return credential
+  return credential || subscriptionPreset(provider)
     ? requireProviderRouteBaseUrl(provider, channelBaseUrl)
     : resolveProviderRouteBaseUrl(provider, channelBaseUrl)
 }
@@ -116,6 +117,13 @@ interface ChannelKeyRoutes {
 
 /** An edit may repair one key while an unrelated legacy route is still unavailable. */
 export function validateProviderCredentialRouteChanges(provider: string, previous: ChannelKeyRoutes, next: ChannelKeyRoutes): void {
+  if (subscriptionPreset(provider)) {
+    requireProviderRouteBaseUrl(provider, next.baseUrl)
+    for (const key of next.apiKeys) {
+      if (key.baseUrl) requireProviderRouteBaseUrl(provider, key.baseUrl)
+    }
+    return
+  }
   const canRoute = (channel: ChannelKeyRoutes, credential: ChannelKeyRoute) => {
     try {
       return Boolean(resolveProviderCredentialRouteBaseUrl({

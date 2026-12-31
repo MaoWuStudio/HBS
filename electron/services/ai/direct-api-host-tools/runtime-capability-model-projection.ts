@@ -81,7 +81,7 @@ function compactRuntimeCapabilityResult(result: ReturnType<typeof runtimeCapabil
   const data = 'data' in result && isRecord(result.data) ? result.data : undefined
   const dataStatus = typeof data?.status === 'string' ? data.status : undefined
   const hasOutcomeDetails = result.status !== 'completed' || executed === false || retryable === true || userActionRequired === true
-    || reason?.kind !== undefined || (dataStatus !== undefined && dataStatus !== 'completed' && dataStatus !== 'running' && dataStatus !== 'backgrounded')
+    || reason?.kind !== undefined || (dataStatus !== undefined && dataStatus !== 'ok' && dataStatus !== 'completed' && dataStatus !== 'running' && dataStatus !== 'backgrounded')
   if (!hasOutcomeDetails && cleanedPayload.toolName !== undefined && cleanedPayload.toolName === cleanedPayload.capabilityName) {
     delete cleanedPayload.toolName
   }

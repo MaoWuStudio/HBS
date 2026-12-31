@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { LiveVoiceEventDto, LiveVoiceStartResultDto } from '@shared/contracts/voiceRouting'
 import { GaplessPcmPlayer } from './liveAudioBridge'
 import { LiveVideoSession } from './liveVideoSession'
 import {
   getLiveVoiceRuntimeSnapshot, hangupGlobalLiveVoiceCall, refreshLiveVoiceAudioDevices,
   resetGlobalLiveVoiceForTesting, retryLiveVoiceMicrophone, selectLiveVoiceInputDevice, selectLiveVoiceOutputDevice,
-  startGlobalLiveVoiceCall, toggleLiveVoiceMicMute,
+  selectLiveVideoSource, startGlobalLiveVoiceCall, toggleLiveVoiceMicMute,
 } from './liveVoiceController'
 import { publishVoicePersonalPreferences } from './voicePersonalPreferences'
 
@@ -22,7 +23,7 @@ function capture(rate: number) {
   } }
 }
 
-async function setup(input = 'headset', paired = false) {
+async function setup(input = 'headset', paired = false, route?: Partial<LiveVoiceStartResultDto>) {
   const original = capture(48_000)
   const replacement = capture(16_000)
   let online = true
@@ -64,12 +65,13 @@ async function setup(input = 'headset', paired = false) {
   const send = vi.fn()
   const start = vi.fn(async () => ({
     ok: true, callId: 'live-audio', provider: 'openai', model: 'gpt-realtime-2.1-mini',
-    channelId: 'openai', recordingMode: 'transcript_only', inputSampleRate: 24000,
+    channelId: 'openai', recordingMode: 'transcript_only', inputSampleRate: 24000, ...route,
   }))
+  let notify: (event: LiveVoiceEventDto) => void = () => {}
   vi.stubGlobal('workbench', {
     startLiveVoiceCall: start, stopLiveVoiceCall: async () => true,
     liveVoiceMedia: media, liveVideoSources: async () => [], sendLiveVoiceAudio: send,
-    onLiveVoiceEvent: () => () => {},
+    onLiveVoiceEvent: (callback: typeof notify) => { notify = callback; return () => {} },
   })
   const sink = vi.spyOn(GaplessPcmPlayer.prototype, 'setSinkId').mockResolvedValue(true)
   const recorder = vi.spyOn(GaplessPcmPlayer.prototype, 'attachRecordingMicStream')
@@ -78,7 +80,7 @@ async function setup(input = 'headset', paired = false) {
   await startGlobalLiveVoiceCall({ sessionId: 'test-audio' })
   expect(getLiveVoiceRuntimeSnapshot().status).toBe('listening')
   return {
-    original, replacement, getUserMedia, devices, media, send, start, sink, recorder, video,
+    original, replacement, getUserMedia, devices, media, send, start, sink, recorder, video, notify,
     setOnline: (value: boolean) => { online = value },
     changeDefault: () => { systemOnSpeakers = true },
     samples: (index: number) => processors[index]?.onaudioprocess?.({
@@ -93,6 +95,73 @@ describe('live audio endpoint recovery', () => {
     publishVoicePersonalPreferences({ microphoneDeviceId: 'default' })
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+  })
+
+  it('overlaps label discovery with signaling, but never captures audio on a rejected call', async () => {
+    let rejectCall!: () => void
+    const start = vi.fn(() => new Promise(resolve => { rejectCall = () => resolve({ ok: false }) }))
+    const getUserMedia = vi.fn()
+    const enumerateDevices = vi.fn(async () => [])
+    const devices = Object.assign(new EventTarget(), { getUserMedia, enumerateDevices })
+    const remove = vi.spyOn(devices, 'removeEventListener')
+    vi.stubGlobal('navigator', { mediaDevices: devices })
+    vi.stubGlobal('workbench', { startLiveVoiceCall: start, onLiveVoiceEvent: () => () => {} })
+    const dialing = startGlobalLiveVoiceCall({ sessionId: 'declined' })
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce())
+    expect(enumerateDevices).toHaveBeenCalledOnce()
+    expect(getUserMedia).not.toHaveBeenCalled()
+    rejectCall()
+    await dialing
+    expect(remove).toHaveBeenCalledWith('devicechange', expect.any(Function))
+    expect(getUserMedia).not.toHaveBeenCalled()
+  })
+
+  it.each(['hangup', 'ended', 'error', 'replace'] as const)('retires the shared stream on %s and offers a new source on redial', async reason => {
+    const route = { provider: 'google', channelId: 'google', model: 'gemini-4-live', videoAvailable: true } as const
+    const h = await setup('headset', false, route)
+    const track = { readyState: 'live', stop: vi.fn(() => { track.readyState = 'ended' }) }
+    const stream = { getTracks: () => [track], getVideoTracks: () => [track] }
+    Object.assign(h.devices, { getDisplayMedia: vi.fn(async () => stream) })
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as CanvasRenderingContext2D)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    await selectLiveVideoSource({ kind: 'window', id: 'window:123:0', name: 'Test' })
+    expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ videoStream: stream, videoFrameState: 'capturing' })
+    if (reason === 'hangup') await hangupGlobalLiveVoiceCall()
+    if (reason === 'error' || reason === 'ended') {
+      h.notify({ type: 'status', callId: 'live-audio', status: reason, endedAt: Date.now(), detail: 'ended by peer' })
+      expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ status: reason, videoSource: null, videoStream: null })
+      if (reason === 'error') expect(getLiveVoiceRuntimeSnapshot().errorMessage).toBe('ended by peer')
+    }
+    h.start.mockResolvedValueOnce({ ...route, ok: true, callId: 'second', inputSampleRate: 24000, recordingMode: 'transcript_only' })
+    await startGlobalLiveVoiceCall({ sessionId: 'second-session', forceReplace: true,
+      callChoice: { mode: 'video', channelId: route.channelId, model: route.model, screenReplies: true } })
+    expect(track.stop).toHaveBeenCalled()
+    expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({
+      callId: 'second', status: 'listening', videoPickerRequestNonce: 1, videoSource: null, videoStream: null, shareAudioEnabled: false,
+    })
+  })
+
+  it('tracks negotiated loopback video changes without reopening a revoked capture', async () => {
+    const select = vi.spyOn(LiveVideoSession.prototype, 'select').mockResolvedValue()
+    const close = vi.spyOn(LiveVideoSession.prototype, 'close')
+    const { notify } = await setup('headset', false, { provider: 'local-test', channelId: 'local-test',
+      model: 'my-custom-voice-v1', videoAvailable: false })
+    const source = { kind: 'camera' as const, id: 'camera', name: 'Camera' }
+    const change = (available: boolean, callId = 'live-audio') => notify({ type: 'video_available', available, callId })
+    change(true, 'other-call')
+    expect(getLiveVoiceRuntimeSnapshot().videoAvailable).toBe(false)
+    await selectLiveVideoSource(source)
+    expect(select).not.toHaveBeenCalled()
+    change(true)
+    expect(getLiveVoiceRuntimeSnapshot().videoAvailable).toBe(true)
+    await selectLiveVideoSource(source)
+    expect(select).toHaveBeenCalledOnce()
+    change(false)
+    expect(close).toHaveBeenCalledOnce()
+    expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ videoAvailable: false, status: 'listening' })
+    await selectLiveVideoSource(source)
+    change(true)
+    expect(select).toHaveBeenCalledOnce()
   })
 
   it('retains an unplugged pair, restores voice, recording and RTC, and only reports a real signal after unmute', async () => {

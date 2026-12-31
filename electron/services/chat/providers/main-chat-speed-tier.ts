@@ -51,6 +51,34 @@ export function bindMainChatSpeedTier(
   return continuation ? previousTier : undefined
 }
 
+/** Pure read-only speed tier resolution mirroring a voice-user-* Turn-1 dispatch for prewarm parity. */
+export function resolveReadOnlyVoiceChatSpeedTier(input: Readonly<{
+  requestedSpeedTier?: ModelSpeedTier | undefined
+  model: string
+  config: Readonly<ProviderConfig>
+  metadata: Readonly<Record<string, unknown>> | null
+}>): ModelSpeedTier | undefined {
+  const route = resolveModelServiceTierRoute(input.config)
+  if (!route || !input.model) return undefined
+  const tiers = resolveSupportedModelSpeedTiers(input.model, route)
+  if (input.metadata?.secretaryBackground === true) {
+    return tiers.includes('standard') ? 'standard' : undefined
+  }
+  if (input.requestedSpeedTier !== undefined) {
+    return tiers.includes(input.requestedSpeedTier) ? input.requestedSpeedTier : undefined
+  }
+  const stored = input.metadata?.lastChatSpeedSelection
+  if (
+    stored && typeof stored === 'object'
+    && 'route' in stored && stored.route === route
+    && 'model' in stored && stored.model === input.model
+    && 'tier' in stored && isModelSpeedTier(stored.tier) && tiers.includes(stored.tier)
+  ) {
+    return stored.tier
+  }
+  return undefined
+}
+
 export function resolveOrchestratorChatSpeedTier(
   requestedSpeedTier: ModelSpeedTier | undefined,
   params: DispatchChatParams,

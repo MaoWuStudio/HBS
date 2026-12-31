@@ -9,6 +9,7 @@ import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { useNativeSurfaceOverlay } from '@/features/workbench/nativeSurfaceVisibility'
 import { hangupGlobalLiveVoiceCall, useHostLiveDynamicIsland, selectLiveVideoSource, toggleLiveVoiceMicMute, toggleLiveVoiceSpeakerMute, type LiveVoiceRuntimeSnapshot } from './liveVoiceController'
 import { LiveVideoSelector } from './LiveVideoSelector'
+import { hasLiveVideoTrack } from './liveVideoSession'
 import './SecretaryCallWindow.css'
 
 export function SecretaryCallWindow({ snapshot, background = false, miniBar = false }: {
@@ -54,6 +55,8 @@ export function SecretaryCallWindow({ snapshot, background = false, miniBar = fa
     setPosition(clamp(d.left + dx, d.top + dy))
   }
   const caller = snapshot.secretary
+  const preview = snapshot.videoSource?.kind !== 'screen' && (snapshot.videoFrameState !== 'capturing' || snapshot.videoSource?.kind === 'camera')
+    && hasLiveVideoTrack(snapshot.videoStream) ? snapshot.videoStream : null
   const hostIsland = useHostLiveDynamicIsland()
   useEffect(() => { if (!caller) setVideoRequested(0) }, [caller])
   useEffect(() => {
@@ -108,9 +111,9 @@ export function SecretaryCallWindow({ snapshot, background = false, miniBar = fa
       onClick={event => { if (event.detail === 0) setMini(false) }}>{portrait}</button> :
       <header><span>{t('语音通话')}</span><button aria-label={t('最小化')} onClick={() => setMini(true)}><Minus /></button></header>}
     {!mini && <><section data-call-stage>
-      <div data-video-slot hidden={!snapshot.videoStream || snapshot.videoSource?.kind === 'screen'}>
-        {snapshot.videoStream && snapshot.videoSource?.kind !== 'screen' && <>
-          <video muted autoPlay playsInline aria-label={t('画面预览')} ref={element => { const next = snapshot.videoStream ?? null; if (element && element.srcObject !== next) element.srcObject = next }} />
+      <div data-video-slot hidden={!preview}>
+        {preview && <>
+          <video muted autoPlay playsInline aria-label={t('画面预览')} ref={element => { if (element && element.srcObject !== preview) element.srcObject = preview }} />
           <button type="button" className="secretary-call-video-close" aria-label={t('关闭画面')} onClick={() => { void selectLiveVideoSource(null) }}>×</button>
         </>}
       </div>

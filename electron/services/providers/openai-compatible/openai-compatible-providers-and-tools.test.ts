@@ -43,6 +43,13 @@ describe('official compatible reasoning through the public sampling boundary', (
     })
   }
 
+  it('leaves the Chat effort default to OpenAI and keeps an explicit selection', () => {
+    const config = createTestProviderConfig({ provider: 'openai', model: 'gpt-6.1-terra', openaiProtocol: 'chat_completions' })
+    expect(createOpenAICompatibleHarnessModelRequest(config, request())).not.toHaveProperty('reasoning_effort')
+    expect(createOpenAICompatibleHarnessModelRequest(config, request({ enabled: true, effort: 'medium' })))
+      .toHaveProperty('reasoning_effort', 'medium')
+  })
+
   it.each([
     ['meta_muse', 'muse-wonder-1.0', 'off', { reasoning_effort: 'minimal' }],
     ['meta_muse', 'muse-spark-1.2', 'max', { reasoning_effort: 'xhigh' }],
@@ -66,6 +73,8 @@ describe('official compatible reasoning through the public sampling boundary', (
     ['qwen', 'qwen3.5-397b-a17b', 'off', { enable_thinking: false }],
     ['moonshotai', 'kimi-k3.1-pro', 'xhigh', { reasoning_effort: 'high' }],
     ['moonshotai', 'kimi-k3.1-pro', 'max', { reasoning_effort: 'max' }],
+    ['moonshotai', 'kimi-k3.2-flash', 'mid', { reasoning_effort: 'medium' }],
+    ['moonshotai', 'kimi-k3.2-flash', 'xhigh', { reasoning_effort: 'xhigh' }],
     ['moonshotai', 'kimi-k2.6', 'off', { thinking: { type: 'disabled' } }],
     ['moonshotai', 'kimi-k2.7-code', 'low', {}],
     ['zhipuai', 'glm-5.3', 'xhigh', { thinking: { type: 'enabled' }, reasoning_effort: 'high' }],

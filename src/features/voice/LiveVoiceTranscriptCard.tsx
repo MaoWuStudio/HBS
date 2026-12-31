@@ -20,6 +20,7 @@ import {
   type LiveVoiceRecordingSpanDto,
 } from '@shared/contracts/modalityRouting'
 import type { ChatMessage } from '@shared/chat/workbenchMessageProtocol'
+import type { LiveVoiceTaskResult } from '@shared/contracts/voiceRouting'
 import type { LiveVoiceCallTurnEntry } from '@/features/chat/activity/chatReplyTimeline'
 import { useWorkbenchUi } from '@/components/ui/workbenchUi'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
@@ -40,6 +41,7 @@ import {
   type LiveVoiceCallRecordingMeta,
 } from './liveVoiceRecordingPlayback'
 import { toggleReplySpeech, useReplySpeechStatus } from './speechPlayback'
+import { taskSummaryKey } from './liveTaskSummary'
 import './LiveVoiceTranscriptCard.css'
 
 const PLAYBACK_RATES = [1, 1.25, 1.5, 2] as const
@@ -1034,7 +1036,21 @@ export const LiveVoiceTranscriptCard = memo(function LiveVoiceTranscriptCard({
     return parts.join(' · ')
   }, [durationMsForHeader, startedTimeLabel, turns.length, uiText])
 
-  const summaryPreview = useMemo(() => buildCallSummaryPreview(turns), [turns])
+  const results = useMemo(() => {
+    const byRequest = new Map<string, LiveVoiceTaskResult>()
+    const captions = new Set<string>()
+    for (const message of messages) {
+      if (message.role !== 'assistant') continue
+      const meta = readLiveVoiceCallTurnMetadata(message.meta?.[LIVE_VOICE_CALL_TURN_METADATA_KEY])
+      if (meta?.callId !== callId) continue
+      if (!meta.syntheticAssistantPlaceholder) captions.add(taskSummaryKey(message.content))
+      for (const result of meta.taskResults ?? []) byRequest.set(result.requestId, result)
+    }
+    const results = [...byRequest.values()]
+    return { missing: results.filter(item => !captions.has(taskSummaryKey(item.summary))), latest: results.at(-1) }
+  }, [messages, callId])
+  const summaryPreview = useMemo(() => results.latest && results.latest === results.missing.at(-1)
+    ? results.latest.summary : buildCallSummaryPreview(turns), [results, turns])
   const { route, switches } = useMemo(() => callModelChanges(turns), [turns])
   const allowTtsFallback =
     !probingMeta
@@ -1342,6 +1358,12 @@ export const LiveVoiceTranscriptCard = memo(function LiveVoiceTranscriptCard({
               </div>
             )
           })}
+          {results.missing.map(item => (
+            <div className="hbs-voice-transcript-card__utterance" data-role="result" key={item.requestId}>
+              <span className="hbs-voice-transcript-card__speaker">{uiText('任务结果')}</span>
+              <p className="hbs-voice-transcript-card__text">{item.summary}</p>
+            </div>
+          ))}
         </div>
       </div>
     </article>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useMessagePresentationState } from '@/features/chat/activity/messagePresentationState'
 import type { HbsApprovalReviewDisplay } from '@shared/permissions/approvalReview'
-import { ApprovalReviewDetails, approvalReviewLabel } from '@/features/chat/message-list/ApprovalReviewDetails'
+import { ApprovalReviewDetails, approvalReviewSummaryLabel } from '@/features/chat/message-list/ApprovalReviewDetails'
 import { usePermissionUiText } from '@/i18n/usePermissionUiText'
 import { settingsMessageText } from '@/features/configuration/settingsChangeMessages'
 import { BUILTIN_SETTINGS } from '@shared/settings/settingsRegistry'
@@ -32,7 +32,7 @@ export function SettingsChangeActions({ call, sessionId }: { call: ToolCall; ses
   </span>
 }
 
-export function PrototypeSettingsChangeStep({ call, sessionId, review }: { call: ToolCall; sessionId?: string; review?: HbsApprovalReviewDisplay }) {
+export function PrototypeSettingsChangeStep({ call, sessionId, review, showActionsWhenCollapsed = true }: { call: ToolCall; sessionId?: string; review?: HbsApprovalReviewDisplay; showActionsWhenCollapsed?: boolean }) {
   const { t } = useI18n(), state = useSettingsChange(call, sessionId)
   const [open, setOpen] = useMessagePresentationState('settings-change', false)
   const uiText = usePermissionUiText()
@@ -41,7 +41,7 @@ export function PrototypeSettingsChangeStep({ call, sessionId, review }: { call:
   return <div>
     <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
       <div style={{ flex: 1, minWidth: 0 }}><ActivityStepTemplate values={{
-        stepIcon1: PROTOTYPE_ICONS.settings[0], stepIcon2: PROTOTYPE_ICONS.settings[1], stepText: title, stepMeta: review ? approvalReviewLabel(review, uiText) : undefined, stepSweepOn: running,
+        stepIcon1: PROTOTYPE_ICONS.settings[0], stepIcon2: PROTOTYPE_ICONS.settings[1], stepText: title, stepMeta: review ? approvalReviewSummaryLabel(review, uiText, open) : undefined, stepSweepOn: running,
         stepExpandable: review?.state !== 'judging' && Boolean(state.result || review), stepOpen: open && review?.state !== 'judging', stepRot: open ? '90deg' : '0deg', stepClick: () => setOpen(value => !value),
       }} slots={{ Body: <>{review && review.state !== 'judging' && <ApprovalReviewDetails key={review.requestId} review={review} />}{state.result ? <div style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '4px 0 8px', whiteSpace: 'pre-wrap' }}>
         {state.result.changes.map((change) => <div key={change.key} style={{ marginBottom: 8 }}>
@@ -57,7 +57,7 @@ export function PrototypeSettingsChangeStep({ call, sessionId, review }: { call:
         </div>)}
         {state.result.message && <p role={state.result.status === 'failed' || state.result.status === 'partial' ? 'alert' : undefined}>{settingsMessageText(state.result.message, t)}</p>}
       </div> : undefined}</> }} /></div>
-      <SettingsChangeActions call={call} sessionId={sessionId} />
+      {(showActionsWhenCollapsed || open) && <SettingsChangeActions call={call} sessionId={sessionId} />}
     </div>
   </div>
 }

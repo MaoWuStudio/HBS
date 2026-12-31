@@ -1,12 +1,59 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isOfficialMiniMaxEndpoint } from '@shared/providers/capabilities/minimax'
+import { subscriptionRoute } from '@shared/providers/subscriptionPresets'
+import { resolveCompatibleModelPolicy } from '@shared/providers/capabilities/resolve'
 import type { ProviderCatalogModel } from '@shared/providers/providerModelCatalog'
 import { isOfficialQwenHost } from '@shared/providers/openaiProtocol'
 import { resolveReasoningCapability, type ModelReasoningCapability } from '@shared/runtime/reasoningRuntime'
 import { resolveProviderHostFetch } from '../protocol/host-fetch'
+import { OpenAIInferenceClient, readOpenAIBufferedInference } from '../protocol/openai-inference-client'
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+// https://developers.openai.com/api/reference/resources/models/methods/list
+// The SDK's ModelsPage loses the cursor. Read the wire page and keep the server's
+// default order and page size throughout, even when a page contains only media.
+export async function fetchOpenAIModelRecords(client: OpenAIInferenceClient, signal?: AbortSignal) {
+  const models = new Map<string, Record<string, unknown>>()
+  const seen = new Set<string>()
+  let after: string | undefined
+  let restarted = false
+  for (;;) {
+    signal?.throwIfAborted()
+    let payload: unknown
+    try {
+      payload = await readOpenAIBufferedInference(client, client.get<unknown>('/models', {
+        signal, ...(after && { query: { after } }),
+      }), { signal })
+    } catch (error) {
+      // Permissions can change between pages. Discard the entire partial catalog
+      // and restart without a cursor. A failed restart leaves the saved snapshot intact.
+      if (!after || restarted || !(error instanceof OpenAIInferenceClient.APIError)
+        || error.status !== 400 || (error.param && error.param !== 'after')) throw error
+      restarted = true
+      after = undefined
+      seen.clear()
+      models.clear()
+      continue
+    }
+    const page = record(payload)
+    if (!page || !Array.isArray(page.data) || (page.has_more !== undefined && typeof page.has_more !== 'boolean')) {
+      throw new Error('Invalid OpenAI models page.')
+    }
+    for (const item of page.data) {
+      const model = record(item)
+      if (model && typeof model.id === 'string' && model.id.trim()) models.set(model.id.trim(), model)
+    }
+    if (!page.has_more) return [...models.values()]
+    const next = page.last_id
+    if (typeof next !== 'string' || !next.trim() || seen.has(next) || !page.data.length) {
+      throw new Error('Invalid or repeated OpenAI models cursor.')
+    }
+    seen.add(next)
+    after = next
+  }
 }
 
 /** Validate calendar dates supplied by the provider. Never infer a date from a model ID. */
@@ -190,6 +237,21 @@ export function officialReferenceModels(provider: string, baseUrl: string): Prov
   const url = endpoint(baseUrl)
   if (!url || url.protocol !== 'https:' || url.port || url.username || url.password || url.search || url.hash) return undefined
   const pathname = url.pathname.replace(/\/+$/, '')
+  const plan = subscriptionRoute(provider, baseUrl)
+  if (plan) {
+    return plan.models.map(id => {
+      const policy = resolveCompatibleModelPolicy({ provider, baseUrl }, id)
+      const kimi = plan.id === 'kimi_code'
+      const contextWindow = kimi ? id === 'k3-256k' ? 262_144 : 1_048_576 : policy.limits?.context
+      return {
+        id, provider, displayName: id, supportsThinking: !!policy.reasoning,
+        ...(contextWindow && { contextWindow, contextWindowSource: 'provider_catalog' as const, contextWindowStatus: 'known' as const }),
+        ...(kimi ? { inputModalities: id === 'k3-256k' ? ['text', 'image'] : ['text', 'image', 'video'] }
+          : policy.vision ? { inputModalities: ['text', 'image'] } : {}),
+        catalogSource: 'official_reference', catalogSourceUrl: plan.docs, catalogReviewedAt: '2026-12-29',
+      }
+    })
+  }
   if (provider === 'zhipuai'
     && ((url.hostname === 'open.bigmodel.cn' && (pathname === '/api/paas/v4' || pathname === '/api/v1'))
       || (url.hostname === 'api.z.ai' && pathname === '/api/paas/v4'))) {

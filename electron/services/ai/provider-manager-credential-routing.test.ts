@@ -807,11 +807,11 @@ describe('request-boundary credential routing through ProviderManager and Core',
     lease.release()
   })
 
-  it('finishes normal same-account OAuth refresh before trying another xAI account after 401', async () => {
+  it.each(['xai', 'grok_subscription'])('finishes same-account OAuth refresh before trying another account on %s after 401', async providerId => {
     for (const id of ['a', 'b']) harness.oauth.set(id, {
       provider: 'xai', credentialId: id, access: `oauth-${id}`, refresh: `refresh-${id}`, expires: Date.now() + 3600000,
     })
-    harness.config = { activeMode: 'api', providers: { xai: { authType: 'oauth', activeOAuthCredentialId: 'a', defaultModel: 'grok-test', keyRotationMode: 'failover' } } } as AppConfig
+    harness.config = { activeMode: 'api', providers: { [providerId]: { authType: 'oauth', activeOAuthCredentialId: 'a', defaultModel: 'grok-test', keyRotationMode: 'failover' } } } as AppConfig
     harness.resolveOAuth.mockImplementation(async (_provider: string, options: { credentialId: string; forceRefresh?: boolean }) => ({
       ...harness.oauth.get(options.credentialId)!, ...(options.forceRefresh ? { access: 'oauth-a-refreshed' } : {}),
     }))
@@ -827,8 +827,8 @@ describe('request-boundary credential routing through ProviderManager and Core',
     })
     const manager = new ProviderManager()
     managers.push(manager)
-    const oauthRoute = { ...route, providerId: 'xai', modelId: 'grok-test' }
-    manager.configureForExecutionRoute(oauthRoute, { sessionId: 'session', providerConfig: resolveApiProviderConfig('xai', 'grok-test', harness.config, 'session') })
+    const oauthRoute = { ...route, providerId, modelId: 'grok-test' }
+    manager.configureForExecutionRoute(oauthRoute, { sessionId: 'session', providerConfig: resolveApiProviderConfig(providerId, 'grok-test', harness.config, 'session') })
     const lease = manager.acquireHarnessCoreSessionModelLease({ sessionId: 'session', executionRoute: oauthRoute, model: 'grok-test' })
     const events = await collect(lease.model!.stream(createTestHarnessModelRequest({ ...baseRequestOverrides, modelId: 'grok-test' })))
     expect(events.at(-1), JSON.stringify({ events, authorizations })).toMatchObject({ type: 'done' })

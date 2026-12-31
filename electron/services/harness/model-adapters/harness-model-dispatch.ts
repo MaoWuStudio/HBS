@@ -148,6 +148,7 @@ export interface HarnessCoreAwareProviderStreamFactoryOptions {
   readonly authorizeSummaryRequest?: (request: Readonly<HarnessModelRequest>) => void
   readonly observeModelRequest?: (observation: ChatGoalSampleObservation) => void
   readonly onRequestProgress?: (progress: ProviderRequestProgress) => void
+  readonly readTurnPrepTiming?: () => import('../runtime-events/diagnostic-events').TurnPrepDiagnostics | undefined
   readonly usageContext?: UsageContext
   readonly startContextCompactionTelemetry?: () => HarnessCoreContextCompactionTelemetryAttempt
   readonly durableTurn?: Readonly<{
@@ -390,14 +391,49 @@ function projectToolResultContentForAttribution(
   return content.map(projectToolResultPartForAttribution).join('')
 }
 
+interface AnswerAttributionPrefixCache {
+  readonly requestMessages: readonly HarnessModelRequest['messages'][number][]
+  readonly systemPrompt: string | undefined
+  readonly safeLength: number
+  readonly attributionMessages: readonly ChatMessage[]
+  readonly systemParts: readonly string[]
+}
+
 function projectAnswerAttributionMessages(
   request: Readonly<HarnessModelRequest>,
+  cache?: AnswerAttributionPrefixCache,
 ): Readonly<{
   attributionMessages: readonly ChatMessage[]
   systemPrompt?: string
+  nextCache: AnswerAttributionPrefixCache
 }> {
-  const systemParts = request.systemPrompt ? [request.systemPrompt] : []
-  const attributionMessages: ChatMessage[] = []
+  let startIndex = 0
+  let systemParts: string[]
+  let attributionMessages: ChatMessage[]
+  if (
+    cache
+    && cache.systemPrompt === request.systemPrompt
+    && cache.safeLength <= request.messages.length
+  ) {
+    let prefixMatches = true
+    for (let i = 0; i < cache.safeLength; i++) {
+      if (request.messages[i] !== cache.requestMessages[i]) {
+        prefixMatches = false
+        break
+      }
+    }
+    if (prefixMatches) {
+      startIndex = cache.safeLength
+      systemParts = [...cache.systemParts]
+      attributionMessages = [...cache.attributionMessages]
+    } else {
+      systemParts = request.systemPrompt ? [request.systemPrompt] : []
+      attributionMessages = []
+    }
+  } else {
+    systemParts = request.systemPrompt ? [request.systemPrompt] : []
+    attributionMessages = []
+  }
   const pendingAsyncCalls = new Map<string, Readonly<{ name: string }>>()
   let pendingToolExchange: Readonly<{
     owner: ChatMessage
@@ -405,6 +441,9 @@ function projectAnswerAttributionMessages(
     callIndexes: ReadonlyMap<string, Readonly<{ index: number; name: string; async: boolean }>>
     settledCallIds: Set<string>
   }> | undefined
+  let safeLength = startIndex
+  let safeAttributionCount = attributionMessages.length
+  let safeSystemPartsCount = systemParts.length
 
   const flushAsyncOnlyToolExchange = (interruptReason: string): void => {
     if (!pendingToolExchange) return
@@ -428,7 +467,8 @@ function projectAnswerAttributionMessages(
     pendingToolExchange = undefined
   }
 
-  request.messages.forEach((message, index) => {
+  for (let index = startIndex; index < request.messages.length; index++) {
+    const message = request.messages[index]!
     const label = `Harness Core answer messages[${index}]`
     if (pendingToolExchange) {
       const result = message.toolResult
@@ -451,8 +491,13 @@ function projectAnswerAttributionMessages(
             toolCalls: projectedCalls,
           }))
           pendingToolExchange = undefined
+          if (pendingAsyncCalls.size === 0) {
+            safeLength = index + 1
+            safeAttributionCount = attributionMessages.length
+            safeSystemPartsCount = systemParts.length
+          }
         }
-        return
+        continue
       }
       flushAsyncOnlyToolExchange('Harness Core answer request interrupts a tool exchange.')
     }
@@ -476,7 +521,12 @@ function projectAnswerAttributionMessages(
         content: '',
         toolCalls: projectedCalls,
       }))
-      return
+      if (pendingAsyncCalls.size === 0) {
+        safeLength = index + 1
+        safeAttributionCount = attributionMessages.length
+        safeSystemPartsCount = systemParts.length
+      }
+      continue
     }
     if (message.toolCalls?.length) {
       if (message.role !== 'assistant') {
@@ -506,7 +556,7 @@ function projectAnswerAttributionMessages(
         callIndexes,
         settledCallIds: new Set<string>(),
       })
-      return
+      continue
     }
     const projected = projectHarnessModelMessageToHbsChatMessage(
       message,
@@ -517,14 +567,31 @@ function projectAnswerAttributionMessages(
     } else {
       attributionMessages.push(projected)
     }
-  })
+    if (pendingAsyncCalls.size === 0) {
+      safeLength = index + 1
+      safeAttributionCount = attributionMessages.length
+      safeSystemPartsCount = systemParts.length
+    }
+  }
   if (pendingToolExchange) {
     flushAsyncOnlyToolExchange('Harness Core answer request ends inside a tool exchange.')
   }
   const systemPrompt = systemParts.filter(Boolean).join('\n\n')
+  const frozenAttribution = Object.freeze(attributionMessages)
   return Object.freeze({
-    attributionMessages: Object.freeze(attributionMessages),
+    attributionMessages: frozenAttribution,
     ...(systemPrompt ? { systemPrompt } : {}),
+    nextCache: {
+      requestMessages: request.messages,
+      systemPrompt: request.systemPrompt,
+      safeLength,
+      attributionMessages: safeAttributionCount === frozenAttribution.length
+        ? frozenAttribution
+        : frozenAttribution.slice(0, safeAttributionCount),
+      systemParts: safeSystemPartsCount === systemParts.length
+        ? systemParts
+        : systemParts.slice(0, safeSystemPartsCount),
+    },
   })
 }
 
@@ -605,6 +672,7 @@ function withRawAnswerObservation(
 ): HarnessModel {
   let firstSampleAccepted = false
   let firstSampleCommitted = false
+  let attributionCache: AnswerAttributionPrefixCache | undefined
   const prepareToolPrefix = routeIdentity === undefined ? undefined
     : createHbsHarnessCoreToolPrefixRecorder({ routeIdentity, capabilityEntries, disclosure, forkSource })
   return Object.freeze({
@@ -632,7 +700,8 @@ function withRawAnswerObservation(
         }
         let observation: HarnessCoreAnswerSampleObservation | undefined
         try {
-          const attribution = projectAnswerAttributionMessages(request)
+          const attribution = projectAnswerAttributionMessages(request, attributionCache)
+          attributionCache = attribution.nextCache
           const checkpoint = getCheckpoint()
           observation = Object.freeze({
             attributionMessages: attribution.attributionMessages,
@@ -963,7 +1032,9 @@ async function* streamHarnessCoreTurnWithPinnedProvider(
         })()
       : streamBoundHarnessCoreTurn({
           readSpeedReceipt: () => speedReceipt,
+          ...(options.readTurnPrepTiming ? { readTurnPrepTiming: options.readTurnPrepTiming } : {}),
           onModelStarted: event => {
+            livePerception.beginDesktopDecision(event.sessionId)
             speedReceipt = { requestedSpeedTier: params.speedTier ?? 'standard' }
             currentRequest = event
             retryRequestId = event.requestKind === 'retry' ? event.requestId : undefined

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { oauthOwner } from '@shared/providers/providerOAuth'
 import { net } from 'electron'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
@@ -63,9 +64,10 @@ function configuredSources(googleBilling: Pick<GoogleBillingService, 'quotaSourc
       continue
     }
     if (config.authType === 'oauth') {
-      if (provider !== 'openai-codex' && provider !== 'xai') continue
+      const owner = oauthOwner(provider)
+      if (!owner) continue
       let accounts: ReturnType<typeof listProviderOAuthCredentials>
-      try { accounts = listProviderOAuthCredentials(provider) }
+      try { accounts = listProviderOAuthCredentials(owner) }
       catch {
         sources.push({ ...base, id: provider, identity: digest(provider, endpoint ?? '', 'oauth-store-unavailable'),
           query: unavailable(new ProviderQuotaError('credential_store_unavailable')) })

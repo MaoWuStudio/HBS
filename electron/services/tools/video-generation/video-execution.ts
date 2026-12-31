@@ -7,7 +7,7 @@ import type { ChatArtifactDeliveryResult } from '@shared/chat/chatArtifactDelive
 import type { PersistedModalitySettings } from '../../config/modality-settings'
 import type { WorkspaceFilesystemAuthorityPort } from '../../workspace/files/workspace-filesystem-authority-port'
 import { agentUsageGeneration, recordAudioUsage, recordModel3dUsage } from '../../persistence/agent-usage-ledger'
-import { recordVideoJob, type VideoJob } from './video-journal'
+import { checkVideoJobNotSubmitted, recordVideoJob, type VideoJob } from './video-journal'
 import { claimVideoJob, VideoGenerationError, type VideoLifecycle } from './video-lifecycle'
 import type { VideoResponse } from './video-request'
 import { placeGeneratedFile, type VideoMedia } from './video-storage'
@@ -91,6 +91,7 @@ export async function runVideoJob(
     cancelRequested: owner.cancelled,
   }
   try {
+    if (db && !persisted) checkVideoJobNotSubmitted(db, initial)
     if (initial.phase === 'staged' || initial.usage?.credits !== undefined) observe()
     return await execute(lifecycle, (staged, durationSec, usage) => {
       save({ phase: 'staged', staged, durationSec: durationSec ?? job.durationSec, usage: usage ?? job.usage,
@@ -110,15 +111,17 @@ export async function runVideoJob(
       if (signal.aborted) lifecycle.settled('cancelled')
       else lifecycle.settled('failed')
     }
-    if (persisted && job.kind === 'model3d' && error instanceof VideoGenerationError && error.code === 'model3d_invalid_result') {
-      save({ phase: 'failed' })
+    if (persisted && (job.phase === 'accepted' || (job.phase === 'submitting' && job.kind === 'model3d'))
+      && error instanceof VideoGenerationError && error.code === (job.kind ?? 'video') + '_invalid_result') {
+      lifecycle.settled('failed')
     }
     if (signal.aborted || !db || !persisted || error instanceof VideoGenerationError) throw error
     if (job.phase === 'submitting') {
       throw new VideoGenerationError((job.kind ?? 'video') + '_submission_unknown', '未能确认提交结果，请先核对渠道记录，避免重复生成。')
     }
     if (job.phase === 'accepted' || job.phase === 'staged') {
-      if (job.kind === 'audio') throw new VideoGenerationError('audio_recovery_pending', '音频已暂存，请勿重复生成。')
+      if (job.kind === 'audio') throw new VideoGenerationError('audio_recovery_pending', job.phase === 'staged'
+        ? '音频已暂存，请勿重复生成。' : '音频取回中断，已保留原任务。请勿重复生成。')
       if (job.kind === 'model3d') throw new VideoGenerationError('model3d_recovery_pending', '3D 模型取回中断，已保留原任务。')
       throw new VideoGenerationError('video_recovery_pending', '已保留原视频任务，将尝试恢复。请勿重复生成。')
     }

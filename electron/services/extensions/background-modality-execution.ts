@@ -6,6 +6,7 @@ import path from 'node:path'
 import type { UsageOutput } from '@shared/agents/agentUsage'
 import { observeAuxiliaryRun } from '../config/auxiliary-routing-settings'
 import { loadConfig, registerRuntimeConfigurationListener } from '../config/config-store'
+import { usageBudgetBlocked } from '../persistence/agent-usage-budget'
 import { beginModalityUsage, beginUsageOperation } from '../persistence/agent-usage-observer'
 import { registerProviderCredentialOwnerListener } from '../providers/auth/provider-auth-store'
 import { routeStamp } from '../providers/auxiliary-models'
@@ -99,13 +100,22 @@ export async function executeModality(input: CapabilityExecution) {
     catch (error) { failure = error; controller.abort(); throw error }
   }
   const transport = resolveProviderHostFetch()
+  const workflow = model && config.providers[provider]?.localRuntime?.generationModels?.[model]?.media?.protocol === 'comfyui'
   const fetchImpl: typeof fetch = async (url, init) => {
     const address = url instanceof Request ? url.url : String(url)
     if (localOnly && !isLocalModalityEndpoint(address)) throw new Error('local_only')
-    const poll = (capability === 'video.generate' || capability === 'model3d.generate') && !!finish
-    if (poll) assertCurrent()
-    else submit()
-    const done = poll && beginUsageOperation({ ...usage, runId: randomUUID(), stepId: 'poll', capability })
+    // ComfyUI file transfers and reads are not model submissions. Only the graph POST consumes a request.
+    const upload = workflow && init?.body instanceof FormData
+    const poll = (workflow || capability === 'video.generate' || capability === 'model3d.generate') && !!finish
+    if (upload || poll) {
+      assertCurrent()
+      if (upload && usageBudgetBlocked(usage)) {
+        failure = new Error('usage_budget')
+        controller.abort()
+        throw failure
+      }
+    } else submit()
+    const done = (upload || poll) && beginUsageOperation({ ...usage, runId: randomUUID(), stepId: upload ? 'upload' : 'poll', capability })
     try {
       const result = await transport(url, { ...init, ...(localOnly && { redirect: 'error' }) })
       if (done) done(result.ok ? 'completed' : 'failed')
@@ -143,9 +153,11 @@ export async function executeModality(input: CapabilityExecution) {
       return withScratch(async dir => {
         const files: Record<string, string> = {}
         for (const [index, source] of media.entries()) {
-          const file = path.join(dir, 'image' + index + path.extname(source.name))
+          const clip = source.mimeType.startsWith('video/')
+          if (clip) validateKnownMediaBytes(source.bytes, source.mimeType)
+          const file = path.join(dir, (clip ? 'clip' : 'image') + index + path.extname(source.name))
           await fs.writeFile(file, source.bytes, { flag: 'wx', mode: 0o600, signal })
-          files['reference' + index] = file
+          files[(clip ? 'referenceVideo' : 'reference') + index] = file
         }
         return withGeneratedVideo({ prompt: text, channelId: provider, model, ...pluginGenerationOptions('video', data) }, files, signal, async file => {
           const files = [{ bytes: await fs.readFile(file.path, { signal }), mimeType: file.mimeType }]
@@ -164,7 +176,7 @@ export async function executeModality(input: CapabilityExecution) {
         args: { prompt: text, channelId: provider, ...(model && { model }), ...pluginGenerationOptions('image', data) },
         referenceMedia: media.map(item => ({ fileName: item.name, relativePath: item.name, bytes: item.bytes, mimeType: item.mimeType })) })
       if (result.status !== 'media') throw new Error(result.reasonCode)
-      output.items = 1
+      output.items = result.generated.imageUsage?.outputImageCount ?? 1
       return { files: [{ bytes: result.generated.bytes, mimeType: result.generated.mimeType }] }
     }
     const deps = { signal, configSnapshot, fetchImpl, beforePluginSubmit: submit }

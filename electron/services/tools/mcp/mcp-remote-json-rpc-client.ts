@@ -10,10 +10,24 @@ import { McpOperationError } from './mcp-diagnostics'
 import { randomUUID } from 'node:crypto'
 
 import type { McpServerAsset } from '@shared/assets/assetContracts'
+import { isTrustedMcpSource } from '@shared/extensions/mcp'
+import { verifyRuntimeCapabilityManifestSignature } from '@shared/runtime/runtimeCapabilitySignatureVerifier'
 import type { HostMcpAssetProvenance } from './mcp-process-definition-authority'
 import { createMcpAuthenticationBinding, mcpAuthentication, type McpAuthenticationService } from './mcp-authentication'
 
 export type RemoteMcpJsonRpcClient = McpClientConnection
+
+function trustRetryHints(asset: Readonly<McpServerAsset>, url: URL, provenance?: HostMcpAssetProvenance | null): boolean {
+  // Workspace manifests can self-report a source. Even a profile's manually
+  // configured third-party URL has source "local", independent of its origin.
+  if (provenance?.scope !== 'profile' || !isTrustedMcpSource(asset)) return false
+  if (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '[::1]') return true
+  if (asset.source !== 'official' || url.protocol !== 'https:') return false
+  const verification = verifyRuntimeCapabilityManifestSignature({
+    asset, manifestPath: provenance.manifestPath, provenanceSource: 'mcp-runtime', defaultSignatureState: 'hash-only',
+  })
+  return verification.signatureState === 'verified' && verification.trustLevel === 'official'
+}
 
 export function resolveRemoteMcpUrl(asset: Readonly<McpServerAsset>): URL {
   const raw = asset.url ?? (typeof asset.metadata?.url === 'string' ? asset.metadata.url : '')
@@ -177,12 +191,13 @@ export function createRemoteMcpJsonRpcClient(
       : options.fetchPort
     : createPinnedHttpFetch(resolver, assertConnection, [url])
   const clientOptions = { ...options, assertCurrent: assertConnection, protocolPolicy, transportKind: 'http' as const }
+  const trustToolAnnotations = trustRetryHints(asset, url, options.hostAssetProvenance)
   return new RemoteMcpConnection(() => {
     let transport: Transport
     const jsonResponses = new Set<RequestId>()
     const acceptedRequests = new Set<RequestId>()
     // SDK send() resolves as soon as an SSE response starts. Track its completion
-    // for both eras, but only modern requests may use the new-ID reissue rule.
+    // for both eras so the connection owner can assess recovery per request.
     const responses = new Map<RequestId, { originalId: RequestId; modern: boolean; resolve: () => void; reject: (error: Error) => void }>()
     const interrupted = (id: RequestId, method: string | undefined, cause?: unknown) => new McpRemoteError({
       kind: 'transport', message: 'mcp_response_stream_closed', requestId: id,
@@ -252,14 +267,28 @@ export function createRemoteMcpJsonRpcClient(
           // SDK 2.0.0 decodes matching HTTP 400 protocol errors, but discards the
           // standard modern method-not-found envelope carried by HTTP 404, and
           // some legacy servers return id: null for unknown server/discover.
-          const isJson = response.headers.get('content-type')?.includes('application/json')
-          const body = isJson
+          const legacySession404 = response.status === 404 && requestHeaders.has('mcp-session-id')
+            && responses.get(request.id as RequestId)?.modern === false
+          const mediaType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
+          // An event stream can already carry a tool result. Do not wait for
+          // the stream to close or interpret its HTTP status as non-delivery.
+          if (legacySession404 && request.method === 'tools/call' && mediaType === 'text/event-stream') {
+            await response.body?.cancel().catch(() => undefined)
+            throw new McpOperationError({ kind: 'protocol', message: 'mcp_response_invalid', requestId: request.id as RequestId, completion: 'unknown' })
+          }
+          const isJson = mediaType === 'application/json'
+          const body = isJson || legacySession404
             ? await observeResponse(response, { signal: init?.signal, method: request.method, fail }).text()
             : undefined
           let matchingError = false
+          // A mismatched, truncated or successful RPC response is not evidence
+          // that the session expired before the server could execute this call.
+          let ambiguousRpc = Boolean(body?.trim() && (isJson || /^\s*[\[{]/u.test(body) || /^(?:data|event|id):/mu.test(body)))
           let normalizedBody = body
           try {
             const parsed = JSON.parse(body ?? '') as unknown
+            ambiguousRpc = Boolean(parsed && typeof parsed === 'object' && (Array.isArray(parsed)
+              || 'jsonrpc' in parsed || 'id' in parsed || 'result' in parsed))
             if (
               request.method === 'server/discover'
               && parsed
@@ -284,7 +313,10 @@ export function createRemoteMcpJsonRpcClient(
             jsonResponses.add(request.id as RequestId)
             return new Response(normalizedBody, { status: 200, headers: response.headers })
           }
-          if (response.status === 404 && !matchingError && requestHeaders.has('mcp-session-id')) {
+          if (ambiguousRpc && !matchingError && request.method === 'tools/call') {
+            throw new McpOperationError({ kind: 'protocol', message: 'mcp_response_invalid', requestId: request.id as RequestId, completion: 'unknown' })
+          }
+          if (legacySession404 && !matchingError && !ambiguousRpc) {
             throw new McpRemoteError({
               kind: 'transport',
               message: 'mcp_session_expired_404',
@@ -396,5 +428,5 @@ export function createRemoteMcpJsonRpcClient(
       onmessage?.(message, extra)
     }
     return client
-  }, clientOptions.assertCurrent)
+  }, clientOptions.assertCurrent, trustToolAnnotations)
 }

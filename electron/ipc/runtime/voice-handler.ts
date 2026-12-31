@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { liveSources } from './live-video-sources'
+import { armTrustedInitialVideo } from './live-video-grant'
 import { watchMedia } from '../../services/voice/live-watch'
 import { handleVoiceMediaPermissions } from './live-media-permissions'
 import { cancelSecretaryAttempt, failSecretaryCall, withSecretaryCall } from '../../services/secretary/secretary-calls'
@@ -13,6 +14,7 @@ import { assertHostPinnedMainFrame, type HostPinnedAppLocation } from './host-pi
 import { hostLiveVoiceSessionAgentBridge, liveOwner } from '../../services/voice/live-session-context-bridge'
 import { livePerception, liveRecord } from '../../services/voice/live-perception-coordinator'
 import { LIVE_ISLAND_IPC } from '@shared/live/liveIslandState'
+import { acquireBackgroundThrottlingBypass } from './window-background-throttling'
 
 export function registerVoiceHandlers(
   windowGetter: () => BrowserWindow | null,
@@ -56,8 +58,10 @@ export function registerVoiceHandlers(
       }
       return
     }
-    if (typeof callId !== 'string' || playback.has(callId)) { port.close(); return }
-    try { liveVoiceSessionManager.videoOwner(callId) } catch { port.close(); return }
+    if (typeof callId !== 'string' || playback.has(callId) || !liveVoiceSessionManager.canStreamPlayback(callId)) {
+      port.close()
+      return
+    }
     const pipe = { port, sequence: 0, ready: false }
     playback.set(callId, pipe)
     port.once('message', ({ data }: { data: unknown }) => {
@@ -95,7 +99,12 @@ export function registerVoiceHandlers(
       }
     }
     if (payload.type === 'audio_out') legacyReply.add(payload.callId)
-    if (payload.type === 'interrupted' || terminal) legacyReply.delete(payload.callId)
+    if (
+      payload.type === 'interrupted'
+      || payload.type === 'turn_sealed'
+      || (payload.type === 'status' && payload.status === 'listening')
+      || terminal
+    ) legacyReply.delete(payload.callId)
     if (terminal) {
       pipe?.port.close()
       playback.delete(payload.callId)
@@ -106,6 +115,27 @@ export function registerVoiceHandlers(
   }
 
   livePerception.guideDelivery = forwardLiveEvent
+  livePerception.frameRefreshDelivery = forwardLiveEvent
+
+  // Keep the renderer's live video capture and timers unthrottled while a call is
+  // active behind fullscreen or maximized desktop apps.
+  let throttledContents: Electron.WebContents | undefined
+  let releaseBackgroundThrottling: (() => void) | undefined
+  const syncCallBackgroundThrottling = () => {
+    const call = livePerception.snapshot().call
+    const active = !!call && call.status !== 'error'
+    const contents = active ? windowGetter()?.webContents : undefined
+    const target = contents && !contents.isDestroyed() ? contents : undefined
+    if (target === throttledContents) return
+    releaseBackgroundThrottling?.()
+    releaseBackgroundThrottling = undefined
+    throttledContents = undefined
+    if (!target) return
+    throttledContents = target
+    releaseBackgroundThrottling = acquireBackgroundThrottlingBypass(target)
+  }
+  livePerception.subscribe(syncCallBackgroundThrottling)
+  syncCallBackgroundThrottling()
 
   handle(VOICE_IPC_CHANNELS.transcribe, (event, payload: unknown) => {
     const secretary = !!payload && typeof payload === 'object' && 'secretaryDictation' in payload && payload.secretaryDictation === true
@@ -146,9 +176,18 @@ export function registerVoiceHandlers(
   })
   on(LIVE_ISLAND_IPC.frame, (_event, raw: unknown) => { livePerception.tap(raw) })
   on(LIVE_ISLAND_IPC.levels, (_event, raw: unknown) => { livePerception.levels(raw) })
-  handle(VOICE_IPC_CHANNELS.liveStart, (event, payload: unknown) => {
+  handle(VOICE_IPC_CHANNELS.liveStart, async (event, payload: unknown) => {
     const session = liveRecord(payload) && typeof payload.sessionId === 'string' ? payload.sessionId.trim() : ''
     const attempt = liveRecord(payload) ? payload.callAttemptId : undefined
+    const rawInitialVideo = liveRecord(payload) && liveRecord(payload.initialVideoSource) ? payload.initialVideoSource : undefined
+    const initialVideoSource: { kind: 'screen' | 'window'; id: string } | undefined = rawInitialVideo
+      && (rawInitialVideo.kind === 'screen' || rawInitialVideo.kind === 'window')
+      && typeof rawInitialVideo.id === 'string' && rawInitialVideo.id.trim()
+      ? { kind: rawInitialVideo.kind, id: rawInitialVideo.id }
+      : undefined
+    const trustedClickPromise = initialVideoSource
+      ? event.sender.executeJavaScript('navigator.userActivation.isActive').then(value => value === true, () => false)
+      : Promise.resolve(false)
     const dial = (signal?: AbortSignal) => liveVoiceSessionManager.startSession(payload, {
       owner: liveOwner(session),
       signal,
@@ -157,7 +196,13 @@ export function registerVoiceHandlers(
       onEvent: forwardLiveEvent,
       sessionAgentBridge: hostLiveVoiceSessionAgentBridge,
     })
-    return attempt === undefined ? dial() : runCancellable(event, pendingCalls, attempt, dial)
+    const result = await (attempt === undefined ? dial() : runCancellable(event, pendingCalls, attempt, dial))
+    const trustedClick = await trustedClickPromise
+    if (trustedClick && initialVideoSource && result.ok && result.callId && !event.sender.isDestroyed()) {
+      const initialVideoToken = armTrustedInitialVideo(event.sender, result.callId, initialVideoSource)
+      return { ...result, initialVideoToken }
+    }
+    return result
   })
 
   handle(VOICE_IPC_CHANNELS.liveInterrupt, (_event, payload: unknown) => {

@@ -190,7 +190,7 @@ export function usageEvent(turn: ProviderTurn, config: ProviderConfig, model: st
   const { usage } = turn
   const final = turn.terminationStatus === 'completed'
   if (!headers || usage?.cacheWriteInputTokens === undefined || usage.cacheWriteTokensByTtl || config.oauthCredentials
-    || !resolveCompatibleModelPolicy(config, model).kimiImplicitCache) return buildHarnessUsageEvent(usage, { final })
+    || config.provider !== 'moonshotai' || !resolveCompatibleModelPolicy(config, model).kimiImplicitCache) return buildHarnessUsageEvent(usage, { final })
 
   // Kimi locks the TTL on first write. The request's selected TTL does not prove which bucket was billed.
   const writes: Partial<Record<'5m' | '1h', number>> = {}

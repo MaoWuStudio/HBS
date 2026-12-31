@@ -41,6 +41,8 @@ export interface ProductAccountBootstrap {
 
 export type WindowCloseAction = 'quit' | 'hide'
 
+export type StartupSessionBehavior = 'new_session' | 'restore_last'
+
 export type LauncherEntryPoint = 'activity_bar' | 'titlebar_menu' | 'system_tray'
 
 export type ResolvedThemePreset = 'light' | 'dark' | 'paper' | 'eink'
@@ -190,6 +192,7 @@ export interface WindowBehaviorBootstrap {
   reopenEntryPoint: LauncherEntryPoint
   floatingDockEnabled: boolean
   hardwareAccelerationEnabled: boolean
+  startupSessionBehavior: StartupSessionBehavior
   closeTipShown: boolean
 }
 

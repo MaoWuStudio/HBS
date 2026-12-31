@@ -2,6 +2,8 @@
 import type { AgentProfile } from '@shared/agents/agentProfiles'
 import { resolveSessionAgentProfile } from '@shared/agents/agentAssetAssembly'
 import { sessionModalityChannel } from '@shared/runtime/sessionExecutionRoute'
+import { isLocalLiveChannelId } from '@shared/contracts/voiceRouting'
+import { readLocalLiveRoute } from '@shared/contracts/localLiveVoice'
 import { sessionVoiceRoute, voiceRouteExecution } from '@shared/contracts/sessionVoiceRoutes'
 import type { AppConfig } from '../config/config-store'
 import type { PersistedVoiceSettings } from '../config/modality-settings'
@@ -21,7 +23,15 @@ export function scopedVoiceConfig<T extends Pick<AppConfig, 'voiceSettings'>>(co
     const settings: NonNullable<PersistedVoiceSettings[typeof key]> = { ...voice[key], execution: voiceRouteExecution(metadata, slot) }
     if (typeof route === 'object') {
       settings.channelId = route.channelId
-      if (slot === 'tts' && settings.execution === 'minimax') settings.minimaxModel = route.model
+      if (slot === 'live' && isLocalLiveChannelId(route.channelId)) {
+        const routes = voice.live?.localRoutes
+        const raw: unknown = routes?.[route.channelId]
+        const saved = readLocalLiveRoute(raw)
+        // Keep an unreadable profile intact so the dialer can reject it instead of silently using defaults.
+        if (raw === undefined || saved && saved.model !== route.model) {
+          settings.localRoutes = { ...routes, [route.channelId]: { model: route.model } }
+        }
+      } else if (slot === 'tts' && settings.execution === 'minimax') settings.minimaxModel = route.model
       else if (settings.execution === 'xiaomi_mimo') { /* MiMo has one fixed model per operation. */ }
       else if (slot === 'live' && settings.execution === 'doubao_voice') settings.doubaoVoiceModel = route.model
       else if (slot === 'live' && settings.execution === 'qwen') settings.qwenModel = route.model

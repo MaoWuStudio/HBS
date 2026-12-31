@@ -413,7 +413,7 @@ describe('Codex approval review Turn binding', () => {
     })).toBeNull()
   })
 
-  it('captures the exact Main-owned Provider fetch reference without serializing it', async () => {
+  it.each(['xai', 'grok_subscription'])('captures the exact Main-owned %s fetch reference without serializing it', async provider => {
     const admittedFetch = bindMainProviderDynamicCredentialOwner(vi.fn<typeof fetch>(), {
       providerId: 'xai',
       credentialId: 'admitted-xai-owner',
@@ -421,7 +421,7 @@ describe('Codex approval review Turn binding', () => {
     const replacementFetch = vi.fn<typeof fetch>()
     const mutableConfig: ProviderConfig = {
       ...createTestProviderConfig({
-        provider: 'xai',
+        provider,
         apiKey: 'hbs-xai-oauth-managed',
         authToken: 'admitted-access',
         oauthCredentials: {
@@ -455,7 +455,7 @@ describe('Codex approval review Turn binding', () => {
       executionRoute: {
         kind: 'direct_model',
         backendType: 'native_agent',
-        providerId: 'xai',
+        providerId: provider,
         modelId: 'grok',
         authOwner: 'host',
       },

@@ -36,10 +36,11 @@ function pluginRoutes() {
 export function resolveModel3dRoute(
   config: AppConfig,
   args: { channelId?: unknown; model?: unknown } = {},
-  files: readonly string[] = [],
+  inputNames?: readonly string[],
   recovery = false,
   authority: 'agent' | 'binding' = 'agent',
 ): Route {
+  const files = inputNames ?? []
   const saved = config.model3dGenerationSettings
   const mode = normalizeModel3dExecution(saved?.execution ?? saved?.channelId ?? 'auto')
   if (!mode || mode === 'off') return { reason: 'disabled' }
@@ -48,7 +49,7 @@ export function resolveModel3dRoute(
   const explicit = typeof args.model === 'string' && args.model.trim()
   if (args.model !== undefined && !explicit) return { reason: 'missing_model' }
   if (channel !== undefined && (typeof channel !== 'string' || !channel)) return { reason: 'missing_channel' }
-  if (recovery && (!explicit || !channel || (channel !== native && config.providers[channel]?.localRuntime?.generationProtocol !== 'model3d'))) return { reason: 'missing_model' }
+  if (recovery && (!explicit || !channel || (channel !== native && config.providers[channel]?.localRuntime?.engine !== 'generation'))) return { reason: 'missing_model' }
   const requested = explicit || (fixed && fixed === channel && !recovery ? saved?.model : undefined)
   if (requested !== undefined && (typeof requested !== 'string' || !requested.trim())) return { reason: 'missing_model' }
   if (!channel || channel === native) {
@@ -57,7 +58,7 @@ export function resolveModel3dRoute(
   }
   for (const [id, provider] of Object.entries(config.providers)) {
     if (channel && id !== channel) continue
-    const local = registeredGenerationTarget(provider, 'model3d', requested)
+    const local = registeredGenerationTarget(provider, 'model3d', requested, false, recovery ? undefined : inputNames)
     if (!local) continue
     if (local.model) {
       if (files.length && packageById(provider.localRuntime?.managedPackage)?.visual?.input === 'text') {

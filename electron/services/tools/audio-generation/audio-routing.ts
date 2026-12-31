@@ -16,7 +16,9 @@ export function supportsDuration(profile: AudioProfile, seconds: number) {
 }
 
 /** Discovery must not start a local process or allocate a cloud credential. */
-export function resolveAudioRoute(config: AppConfig, args: Readonly<Record<string, unknown>> = {}): Route {
+export function resolveAudioRoute(
+  config: AppConfig, args: Readonly<Record<string, unknown>> = {}, _files?: readonly string[], recovery = false,
+): Route {
   const saved = config.audioGenerationSettings
   const mode = normalizeAudioExecution(saved?.execution ?? saved?.channelId ?? 'auto')
   if (!mode || mode === 'off') return { reason: 'disabled' }
@@ -29,10 +31,11 @@ export function resolveAudioRoute(config: AppConfig, args: Readonly<Record<strin
   for (const [id, provider] of Object.entries(config.providers)) {
     if (channel && channel !== id || id === 'volcengine') continue
     const settings = provider.localRuntime
-    if (provider.localRuntimeUnavailable || settings?.generationProtocol !== 'audio') continue
+    if (provider.localRuntimeUnavailable || settings?.engine !== 'generation'
+      || !Object.values(settings.generationModels ?? {}).some(entry => entry.kind === 'audio')) continue
     for (const row of readModelDirectory(config, id)) {
       if (model && model !== row.model || !row.available || !row.capabilities.includes('audio')) continue
-      if (fixed !== id && !(row.visible && row.automatic)) continue
+      if (!recovery && fixed !== id && !(row.visible && row.automatic)) continue
       if (registeredGenerationTarget(provider, 'audio', row.model)?.model !== row.model) continue
       const profile = localAudioProfile(settings, row.model)
       if (args.kind && !profile.kinds.some(k => k === args.kind)) {
@@ -48,8 +51,12 @@ export function resolveAudioRoute(config: AppConfig, args: Readonly<Record<strin
         } catch { failure ??= 'model_storage_unavailable'; continue }
       }
       const target = { channelId: id, model: row.model }
+      const media = settings.generationModels?.[row.model]?.media
       if (!model && (typeof args.durationSec === 'number' && !supportsDuration(profile, args.durationSec)
-        || typeof args.steps === 'number' && profile.steps && !profile.steps.includes(args.steps))) {
+        || typeof args.steps === 'number' && profile.steps && !profile.steps.includes(args.steps)
+        || typeof args.seed === 'number' && profile.maxSeed !== undefined && args.seed > profile.maxSeed
+        || media?.protocol === 'comfyui' && ['durationSec', 'steps', 'seed'].some(key =>
+          args[key] !== undefined && !Object.hasOwn(media.bindings, key)))) {
         // Keep a local target for a precise validation error if no other local model matches.
         invalidParameters ??= target
         continue

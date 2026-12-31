@@ -65,6 +65,7 @@ import { resolveEffectiveReasoningTier, resolveReasoningCapability } from '@shar
 import type { OrchestratorReasoningPreference } from '@shared/agents/orchestratorSettings'
 import type { ModelChannelBarProps } from '../models/ModelChannelBar'
 import { useComposerDictation } from './useComposerDictation'
+import { readScreenReplyPreference } from '@/features/voice/voicePersonalPreferences'
 import { usePredictionOrigins } from './usePredictionOrigins'
 import {
   getLiveVoiceRuntimeSnapshot,
@@ -387,10 +388,16 @@ export function usePrototypeComposerModel(options: PrototypeComposerOptions) {
     }
     return null
   }, [draft.sessionId, options.ensureProvisionalSession, options.ensureSessionBeforeSend, options.prepareSessionBeforeSend, uiText])
-  const startCall = useCallback((requestedVideo?: LiveVideoRequest, callChoice?: StartGlobalLiveVoiceInput['callChoice']) => {
+  const startCall = useCallback((
+    requestedVideo?: LiveVideoRequest,
+    callChoice?: StartGlobalLiveVoiceInput['callChoice'],
+    initialVideoSource?: StartGlobalLiveVoiceInput['initialVideoSource'],
+  ) => {
+    const reply = readScreenReplyPreference() ? { screenReplies: true } : {}
     void startGlobalLiveVoiceCall({
       ...(requestedVideo ? { requestedVideo } : {}),
-      ...(callChoice ? { callChoice } : {}),
+      ...(callChoice ? { callChoice: { ...callChoice, ...reply } } : reply),
+      ...(initialVideoSource ? { initialVideoSource } : {}),
       sessionId: draft.sessionId ?? null,
       workspacePath,
       sessionAgentRoute: lead ? { apiProvider: lead.provider, model: lead.model, thinkingTier: draft.thinkingTier } : {

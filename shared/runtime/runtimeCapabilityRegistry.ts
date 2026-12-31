@@ -2,7 +2,7 @@
 import type { ResolvedAgentAssetAssembly } from '../agents/agentAssetAssembly'
 import type { McpServerAsset, ToolPresetAsset } from '../assets/assetContracts'
 import { assessMcpAssetEligibility } from '../assets/mcpAssetEligibility'
-import type { McpDiscoveredItem, McpServerInspectionMetadata, McpServerRuntimeSnapshot } from '../extensions/mcp'
+import { isTrustedMcpSource, type McpDiscoveredItem, type McpServerInspectionMetadata, type McpServerRuntimeSnapshot } from '../extensions/mcp'
 import { isMcpToolModelVisible, normalizeMcpToolUiMeta } from '../extensions/mcpApps'
 import type { RuntimeCapabilityAudit, RuntimeCapabilityEntry, RuntimeCapabilityProvenance, RuntimeCapabilityRisk } from './runtimeCapability'
 import type { RuntimeTaintRef, RuntimeTaintTrust } from './runtimeTaintRef'
@@ -378,10 +378,6 @@ function riskFromToolPreset(asset: ToolPresetAsset): RuntimeCapabilityRisk {
 
 function riskFromBuiltinTool(toolName: string): RuntimeCapabilityRisk {
   return getBuiltinToolCatalogEntry(toolName)?.risk ?? 'high'
-}
-
-function isTrustedMcpSource(asset: McpServerAsset) {
-  return asset.source === 'local' || asset.source === 'official'
 }
 
 function riskFromMcpTool(asset: McpServerAsset, item: McpDiscoveredItem): RuntimeCapabilityRisk {

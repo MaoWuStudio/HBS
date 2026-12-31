@@ -94,6 +94,7 @@ export function discoverTurnTools(input: {
   market: () => readonly PluginMarketplaceCatalogEntry[]
   platform: string
   isolated?: boolean
+  allowDynamicPromotion?: boolean
   modelPreference?: (id: string) => { text: string; revision: string } | undefined
 }): TurnDiscovery {
   const { preferences } = input
@@ -135,7 +136,7 @@ export function discoverTurnTools(input: {
   // Third-party schemas and settings mutations always stay behind their existing gates.
   const preference = (status === 'direct' || status === 'deferred')
     && ['transcribe_media', 'generate_image', 'generate_video', 'generate_audio', 'generate_3d'].includes(id) ? input.modelPreference?.(id) : undefined
-  const promote = mode === 'dynamic' && !input.isolated && status === 'deferred'
+  const promote = input.allowDynamicPromotion !== false && mode === 'dynamic' && !input.isolated && status === 'deferred'
     && ['transcribe_media', 'view_image', 'generate_image', 'generate_video', 'generate_audio', 'generate_3d'].includes(id)
   const base: TurnDiscovery = promote ? { context: [], promotedTool: id } : none
   if ((promote || status === 'direct') && !preference) return base

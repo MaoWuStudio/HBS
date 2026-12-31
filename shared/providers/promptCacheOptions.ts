@@ -8,6 +8,7 @@ import { bailianPromptCacheField, supportsQwenPromptCache } from './capabilities
 import { supportsGeminiWriteControl } from './capabilities/google'
 import { isOfficialMetaEndpoint, META_MEDIA } from './capabilities/meta'
 import { KIMI_K3_MODELS } from './capabilities/moonshotai'
+import { resolveCompatibleModelPolicy } from './capabilities/resolve'
 import { supportsExplicitOpenAIPrefixCachingModel } from './modelIdentity'
 import type { ProviderModelPolicy } from './modelDirectory'
 import type { ProviderPromptCacheSettings } from '../contracts/providerConfig'
@@ -25,9 +26,9 @@ export function sessionCacheRoute(provider: string, model: string, channel: Cach
 
 /** A channel can be configured before its first catalog read. Only this editor can omit the model. */
 function channelCacheRoute(provider: string, model: string | undefined, channel: CacheChannel) {
-  if (!['openai', 'meta_muse', 'moonshotai', 'anthropic', GOOGLE_VERTEX_PROVIDER_ID, 'google', 'qwen'].includes(provider)) return
+  if (!['openai', 'meta_muse', 'moonshotai', 'volcengine', 'anthropic', GOOGLE_VERTEX_PROVIDER_ID, 'google', 'qwen'].includes(provider)) return
   if (channel.authType !== undefined && channel.authType !== 'api_key') return
-  if (['openai', 'meta_muse', 'moonshotai', 'qwen'].includes(provider) && channel.openaiProtocol !== undefined
+  if (['openai', 'meta_muse', 'moonshotai', 'volcengine', 'qwen'].includes(provider) && channel.openaiProtocol !== undefined
     && !isAllowedChannelProtocolPreference(provider, channel.openaiProtocol)) return
   const route = previewDirectModelRoute(provider, model, channel)
   if (!route) return
@@ -83,8 +84,10 @@ function channelCacheRoute(provider: string, model: string | undefined, channel:
     return { ...scope, field: 'anthropicPromptCacheTtl' as const, choices: ['5m', '1h', 'off'] as const,
       channelDefault: channel.anthropicPromptCacheTtl ?? '5m' as const }
   }
-  if (provider === 'moonshotai' && model !== undefined && KIMI_K3_MODELS.includes(model)
-    && officialDualProtocolEndpoints(provider, baseUrl)) {
+  if (model !== undefined && (
+    provider === 'moonshotai' && KIMI_K3_MODELS.includes(model) && officialDualProtocolEndpoints(provider, baseUrl)
+    || provider === 'volcengine' && resolveCompatibleModelPolicy(route, model).kimiImplicitCache
+  )) {
     const field = protocol === 'anthropic-messages' ? 'kimiMessagesPromptCacheTtl'
       : protocol === 'openai-chat-completions' ? 'kimiChatPromptCacheTtl'
         : protocol === 'openai-responses' ? 'kimiPromptCacheTtl' : undefined

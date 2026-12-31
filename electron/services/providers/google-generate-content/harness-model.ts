@@ -280,6 +280,7 @@ export function createGoogleGenerateContentHarnessModel(
         let responseId: string | undefined
 
         interface HopState {
+          responseId?: string
           finishReason?: string
           finishMessage?: string
           continuationToken?: string
@@ -304,7 +305,7 @@ export function createGoogleGenerateContentHarnessModel(
 
         const consumeChunk = function* (chunk: GeminiGenerateContentResponse, hop: HopState): Generator<HarnessModelEvent> {
           if (typeof chunk.modelVersion === 'string' && chunk.modelVersion) modelVersion = chunk.modelVersion
-          if (typeof chunk.responseId === 'string' && chunk.responseId) responseId = chunk.responseId
+          if (typeof chunk.responseId === 'string' && chunk.responseId) hop.responseId ??= chunk.responseId
           if (chunk.usageMetadata) {
             hop.reportedUsage = true
             emitNativeRuntimeObservation(request.sessionId, { kind: 'raw_usage', provider: config.provider,
@@ -439,6 +440,7 @@ export function createGoogleGenerateContentHarnessModel(
         }
         const seenContinuationTokens = new Set<string>()
         let settledFinal = false
+        let wire = 0
         while (true) {
           const hop: HopState = { partCount: 0 }
           const hopWireRequest: GeminiGenerateContentRequest = activeContinuationToken === undefined
@@ -449,6 +451,7 @@ export function createGoogleGenerateContentHarnessModel(
 
           observeServiceTier(request.cacheHint, 'wire', hopWireRequest, vertexSharedRequestType)
           const inference = { signal: controller.signal, recording, vertexSharedRequestType,
+            wire: ++wire, onVertexRequestId: (id: string) => { hop.responseId = id },
             onTransportProgress: providerTransportProgress(request.cacheHint) }
           try {
             if (config.requestMode === 'non_streaming') {
@@ -488,6 +491,7 @@ export function createGoogleGenerateContentHarnessModel(
           }
 
           if (controller.signal.aborted) throw abortError()
+          responseId = hop.responseId
           lastFinishReason = hop.finishReason
           lastFinishMessage = hop.finishMessage
           // A rejected next request does not invalidate a settled single-hop receipt.

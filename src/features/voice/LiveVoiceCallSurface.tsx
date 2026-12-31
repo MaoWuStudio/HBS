@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import { createPortal } from 'react-dom'
+import { MessageSquareText } from 'lucide-react'
 import { LiveVideoSelector } from './LiveVideoSelector'
+import { taskSummaryKey } from './liveTaskSummary'
 import { LiveScreenReply } from './LiveScreenReply'
+import { LiveDelayHint } from './LiveDelayHint'
 import { GroundcrawlMark } from '@/features/computer-use/GroundcrawlIcon'
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
 import { SecretaryCallWindow } from './SecretaryCallWindow'
@@ -10,6 +13,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -25,6 +29,7 @@ import { useWorkbenchStore } from '@/store'
 import {
   hangupGlobalLiveVoiceCall,
   useHostLiveDynamicIsland,
+  useLiveCallDelay,
   useLiveDesktopLabel,
   interruptGlobalLiveVoiceCall,
   refreshLiveVoiceAudioDevices,
@@ -34,6 +39,7 @@ import {
   selectLiveVoiceOutputDevice,
   setLiveVoiceCollapsed,
   toggleLiveVoiceMicMute,
+  toggleLiveScreenReplies,
   toggleLiveVoiceSpeakerMute,
   useLiveVoiceSnapshot,
   type LiveVoiceConflictPromptState,
@@ -63,7 +69,7 @@ function clampIslandCoordinates(
   const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800
   const width = element?.offsetWidth || 210
-  const height = element?.offsetHeight || 45
+  const height = (element?.offsetHeight || 45) + (element?.hasAttribute('data-delay') ? 34 : 0)
   const maxLeft = Math.max(margin, vw - width - margin)
   const maxTop = Math.max(margin, vh - height - margin)
   return {
@@ -276,6 +282,7 @@ function LiveVoiceDockedCard({
   readonly energy: number
 }) {
   const uiText = usePrototypeText()
+  const startingLocal = useLiveCallDelay(snapshot) === 'local-starting'
   const micSelectId = useId()
   const speakerSelectId = useId()
   const transcriptBoxRef = useRef<HTMLDivElement | null>(null)
@@ -291,7 +298,7 @@ function LiveVoiceDockedCard({
     if (box && stickToBottomRef.current) {
       box.scrollTop = box.scrollHeight
     }
-  }, [snapshot.entries, snapshot.pendingModelSwitch])
+  }, [snapshot.entries, snapshot.pendingModelSwitch, snapshot.lastTaskSummary])
 
   useEffect(() => {
     if (!deviceOpen) return
@@ -332,9 +339,11 @@ function LiveVoiceDockedCard({
             ? uiText('思考中…')
             : snapshot.muted
               ? uiText('麦克风已静音')
-              : snapshot.micLevel > 0.04
-                ? uiText('你')
-                : uiText('正在聆听…')
+              : snapshot.status === 'standby'
+                ? uiText('待机中')
+                : snapshot.micLevel > 0.04
+                  ? uiText('你')
+                  : uiText('正在聆听…')
 
   const barHeights = [
     0.38 + energy * 0.48,
@@ -344,6 +353,12 @@ function LiveVoiceDockedCard({
 
   const delegationBadge = resolveDelegationBadge(snapshot.delegatedTaskStatus, uiText)
   const friendlyToolName = snapshot.activeTool ? formatLiveToolName(snapshot.activeTool.toolName, uiText) : ''
+  const lastResult = snapshot.lastTaskSummary
+  const hasResultCaption = useMemo(() => {
+    if (!lastResult) return false
+    const key = taskSummaryKey(lastResult)
+    return snapshot.entries.some(entry => entry.role === 'assistant' && entry.final && taskSummaryKey(entry.text) === key)
+  }, [lastResult, snapshot.entries])
 
   return (
     <div
@@ -391,6 +406,10 @@ function LiveVoiceDockedCard({
               <span>{delegationBadge.label}</span>
             </span>
           )}
+          {snapshot.localToolsUnavailable && (
+            <span className="hbs-live-tool-chip" role="status">{uiText(snapshot.localConversationOnly
+              ? '当前服务仅支持对话，无法委派任务' : '服务不支持原生工具，当前使用转写分流')}</span>
+          )}
           {snapshot.activeTool && snapshot.activeTool.toolName !== 'delegate_to_session_agent' && (
             <span className="hbs-live-tool-chip">
               {snapshot.activeTool.status === 'running'
@@ -408,6 +427,13 @@ function LiveVoiceDockedCard({
             autoOpenNonce={snapshot.videoPickerRequestNonce}
             renderControls={(video, sharedAudio) => <>
               {video}
+              <button type="button" className="hbs-live-icon-btn"
+                aria-label={uiText('标注回复')} data-hbs-tooltip={snapshot.textOnly ? uiText('当前连接仅支持文字回复') : uiText('标注回复')}
+                aria-pressed={!!snapshot.screenReplies}
+                disabled={!snapshot.callId || snapshot.textOnly || snapshot.status === 'error' || snapshot.closingByAssistant}
+                onClick={toggleLiveScreenReplies}>
+                <MessageSquareText size={16} aria-hidden />
+              </button>
               <button type="button" className="hbs-live-icon-btn hbs-live-interrupt-btn"
                 aria-label={uiText('打断播报')} data-hbs-tooltip={uiText('打断播报')}
                 disabled={snapshot.status !== 'speaking' || snapshot.closingByAssistant}
@@ -572,7 +598,7 @@ function LiveVoiceDockedCard({
       >
         {snapshot.entries.length === 0 ? (
           snapshot.status === 'connecting' ? (
-            <div className="hbs-live-dock-connecting">{uiText('正在连接实时语音…')}</div>
+            <div className="hbs-live-dock-connecting">{startingLocal ? uiText('本地模型正在启动') : uiText('正在连接实时语音…')}</div>
           ) : null
         ) : (
           snapshot.entries.map((entry) => (
@@ -593,6 +619,12 @@ function LiveVoiceDockedCard({
               </div>
             </Fragment>
           ))
+        )}
+        {lastResult && !hasResultCaption && (
+          <div className="hbs-live-dock-line" data-role="result">
+            <span className="hbs-live-dock-role">{uiText('任务结果')}</span>
+            <span className="hbs-live-dock-line-text">{lastResult}</span>
+          </div>
         )}
         {snapshot.pendingModelSwitch && (
           <div className="hbs-live-dock-model-switch" role="status">
@@ -782,6 +814,7 @@ export function LiveVoiceFloatingIsland({
   )
   const secretaryVisible = Boolean(snapshot.active && snapshot.secretary)
   const hostIsland = useHostLiveDynamicIsland()
+  const delayHint = useLiveCallDelay(snapshot)
   const desktopLabel = useLiveDesktopLabel(snapshot.sessionId)
   const secretaryMini = secretaryVisible && !secretaryPage && typeof window.workbench?.getLiveIslandState === 'function'
   const shouldShowIsland = !hostIsland && snapshot.active
@@ -829,7 +862,7 @@ export function LiveVoiceFloatingIsland({
       observer?.disconnect()
       window.removeEventListener('resize', handleResize)
     }
-  }, [shouldShowIsland])
+  }, [shouldShowIsland, delayHint])
 
   const conflictModal = snapshot.pendingConflictPrompt ? (
     <LiveVoiceCallConflictDialog
@@ -968,8 +1001,10 @@ export function LiveVoiceFloatingIsland({
       data-dragging={dragging ? 'true' : undefined}
       data-custom-pos={coords ? 'true' : undefined}
       data-above-composer={!coords && aboveComposer ? 'true' : undefined}
+      data-delay={delayHint}
       style={{ ...islandStyle, '--island-scale': scale } as CSSProperties}
     >
+      {delayHint && <LiveDelayHint hint={delayHint} />}
       <span className="hbs-visually-hidden" aria-live="polite">
         {liveAnnouncement}
       </span>

@@ -4,7 +4,7 @@ import type Database from 'better-sqlite3'
 import { agentUsageDimensions, isLegacyCacheMaintenance, isPredictionOperation, type AgentUsageMetrics } from '@shared/agents/agentUsage'
 import type { UsageGovernance, UsageObservation, UsageRule } from '@shared/agents/usageGovernance'
 import type { ProviderQuotaSnapshot } from '@shared/providers/providerQuota'
-import { liveUsageIds, usageCohort, usageFactsInRange, type StoredAgentUsageFact } from './agent-usage-ledger'
+import { chatUsageDiagnostics, liveUsageIds, usageCohort, usageFactsInRange, type StoredAgentUsageFact } from './agent-usage-ledger'
 import { addMetrics, dimensions, emptyMetrics, metrics, scopedMetrics } from './agent-usage-read-model'
 
 type Balances = UsageGovernance['balances']
@@ -96,7 +96,8 @@ export function assessUsage(db: Database.Database, rule: UsageRule, now: number)
     const rate = hit(usage)
     // No inference about causes. A known structural change or a long pause
     // breaks the streak even if the provider later reports low cache reads.
-    if (row.startedAt - group.row.startedAt > duration || row.diagnostics || row.retry || rate === null || row.status !== 'completed') group.consecutive = 0
+    const structuralChange = row.diagnostics && chatUsageDiagnostics(row.diagnostics).flags
+    if (row.startedAt - group.row.startedAt > duration || structuralChange || row.retry || rate === null || row.status !== 'completed') group.consecutive = 0
     else if (indicator === 'cache' ? rate < threshold : rate <= (hit(group.previous) ?? 0) - threshold) group.consecutive++
     else group.consecutive = 0
     group.row = row

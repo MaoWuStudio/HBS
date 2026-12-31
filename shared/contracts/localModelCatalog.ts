@@ -3,6 +3,7 @@ import { builtinPackages } from './localModelPackages'
 import type { GenerationProtocol, LocalGenerationModel, LocalRuntimeSettings } from './localRuntime'
 
 export const audioKinds = ['sfx', 'ambience', 'instrumental'] as const
+export const MANAGED_AUDIO_MAX_SEED = 0x7fffffff
 export type AudioKind = typeof audioKinds[number]
 export interface AudioProfile {
   kinds: readonly AudioKind[]
@@ -13,6 +14,7 @@ export interface AudioProfile {
   steps?: readonly number[]
   defaultSteps?: number
   sampleRate?: number
+  maxSeed?: number
   promptLanguage?: string
 }
 
@@ -76,8 +78,11 @@ export function modelRepository(value: unknown) {
   if (match && !match[2].includes('..')) return { hub: match[1] ?? 'huggingface.co', repo: match[2] }
 }
 
+/** The worker contract follows a managed package, including custom weights.
+ * A matching ID on an independent HTTP service or workflow proves nothing about its sampler. */
 export function localAudioProfile(settings: LocalRuntimeSettings | undefined, model: string): AudioProfile {
-  const selected = settings?.managedPackage ? packageById(settings.managedPackage) : packageForModel(model)
-  const kinds = !settings?.managedPackage && settings?.generationModels?.[model]?.audioKinds
-  return kinds ? { kinds } : selected?.audio ?? { kinds: ['sfx', 'ambience'] }
+  if (settings?.managedPackage) return {
+    kinds: ['sfx', 'ambience'], ...packageById(settings.managedPackage)?.audio, maxSeed: MANAGED_AUDIO_MAX_SEED,
+  }
+  return { kinds: settings?.generationModels?.[model]?.audioKinds ?? ['sfx', 'ambience'] }
 }

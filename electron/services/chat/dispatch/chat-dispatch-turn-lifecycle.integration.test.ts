@@ -85,6 +85,47 @@ describe('chat dispatch turn lifecycle, routing, and terminal settlement', () =>
     } finally { initializeChatRuntime(() => null) }
   })
 
+  it.each(['during', 'after'])('isolates a usage clear %s a request without resetting unrelated wire comparisons', async clearWhen => {
+    const { resolveApiProviderConfig } = await import('../../routing/api-provider-config')
+    const { buildProviderRequestManifest } = await import('../../providers/protocol/provider-request-manifest')
+    const { publishProviderRequestManifest } = await import('../../providers/protocol/provider-request-manifest-observer')
+    const { clearAgentUsageInDatabase } = await import('../../persistence/agent-usage-ledger')
+    const { readAgentUsageInDatabase } = await import('../../persistence/agent-usage-read-model')
+    const sessionId = 'chat-clear-tier-' + clearWhen, model = 'gpt-6.1-terra'
+    createCoreProfileSession(sessionId, 'Clear usage')
+    harness.providerName = 'openai-responses'
+    harness.requestedModel = model
+    let turn = 0
+    harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: true }, async *stream(request) {
+      turn++
+      if (turn === 1 && clearWhen === 'during') clearAgentUsageInDatabase(getDb())
+      publishProviderRequestManifest(request.cacheHint, buildProviderRequestManifest({
+        protocol: 'openai-responses', operation: 'responses.create', messages: ['one'], tools: [],
+        wireRequest: { input: ['one'], max_output_tokens: 100 + turn },
+      }))
+      yield { type: 'text_delta', delta: 'OK' }
+      yield { type: 'usage', final: true, usage: { inputTokens: 1000, outputTokens: 1, cachedInputTokens: turn * 100 } }
+      yield { type: 'done', finishReason: 'stop' }
+    } }
+    const send = async (thinkingTier: 'mid' | 'high') => {
+      const projected = projectRendererChatSendParams({ sessionId, content: 'Hello', thinkingTier,
+        userTurn: { version: 1, messageId: 'tier-user-' + turn, displayContent: 'Hello' }, requestId: 'tier-request-' + turn,
+        backendType: 'native_agent', apiProvider: 'openai', model, allowedTools: [] })
+      if (!projected.ok) throw new Error('Expected renderer admission')
+      vi.mocked(resolveApiProviderConfig).mockReturnValueOnce({ provider: 'openai', model, apiKey: 'fixture' })
+      expect(await dispatchChatToSession({ ...projected.params, emitResponses: false })).toMatchObject({ ok: true })
+      return readAgentUsageInDatabase(getDb(), { since: 0, until: Date.now() + 1, kind: 'answer' }).details
+    }
+    expect(await send('mid')).toMatchObject(clearWhen === 'during' ? [] : [{ cachedInputTokens: 100 }])
+    if (clearWhen === 'after') clearAgentUsageInDatabase(getDb())
+    const after = await send('high')
+    expect(after).toMatchObject([{ cachedInputTokens: 200, diagnostics: ['options'] }])
+    expect(after[0]?.reasoningTierChange).toBeUndefined()
+    expect((await send('mid'))[0]?.reasoningTierChange).toEqual({
+      from: 'high', to: 'mid', previousCacheReadInputTokens: 200, previousCacheMeasuredInputTokens: 1000,
+    })
+  })
+
   it('preserves the queued processing tier through Main admission, Core, and the OpenAI request on each turn', async () => {
     const { normalizeQueuedChatSendRequest } = await import('./chat-user-turn-admission')
     const { createResponsesHarnessModelRequest } = await import('../../providers/openai-responses/harness-model')
@@ -793,6 +834,54 @@ describe('chat dispatch turn lifecycle, routing, and terminal settlement', () =>
     expect(getSessionHistoryRewindStatus(sessionId).rewindStatus).toMatchObject({ pending: null, markers: [{ rewindId, status: 'committed', committedMessageId: admitted.messageId }] })
     await expect(dispatch.completion).resolves.toMatchObject({ ok: false })
     expect(getSessionHistoryRewindStatus(sessionId).rewindStatus.pending).toBeNull()
+  })
+
+  it('pins liveLeanDisclosure on a fresh session first turn inside an active live call', async () => {
+    const { livePerception } = await import('../../voice/live-perception-coordinator')
+    const { LIVE_LEAN_DISCLOSURE_METADATA_KEY } = await import('../../harness/tool-bindings/live-call-tool')
+    const { resolveApiProviderConfig } = await import('../../routing/api-provider-config')
+    const model = 'gpt-6.1-terra'
+    const config = { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model, apiKey: 'fixture' }
+    const sessionId = 'session-fresh-live-lean-disclosure'
+    createCoreProfileSession(sessionId, 'Fresh live session')
+    harness.providerName = 'openai-responses'
+    harness.requestedModel = model
+    const seenToolNames: string[] = []
+    harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: true }, async *stream(request) {
+      seenToolNames.push(...(request.tools ?? []).map(tool => tool.name))
+      yield { type: 'text_delta', delta: 'OK' }
+      yield { type: 'done', finishReason: 'stop' }
+    } }
+    const { callId } = await livePerception.start(
+      { actorKind: 'chat', actorLabel: '主助手', sessionId, rootSessionId: sessionId },
+      false,
+      async id => ({ ok: true, callId: id }),
+      async () => true,
+    )
+    try {
+      const admission = admittedUserTurn({ messageId: 'fresh-live-user-1', displayContent: '点一下目标' })
+      vi.mocked(resolveApiProviderConfig).mockReturnValueOnce(config)
+      const result = await dispatchChatToSession({
+        sessionId,
+        content: admission.displayContent,
+        rawUserContent: admission.displayContent,
+        userMessageId: admission.messageId,
+        rendererUserTurnClaim: 'new',
+        userTurnAdmission: admission,
+        backendType: 'native_agent',
+        apiProvider: 'openai',
+        model,
+        requestId: 'request-fresh-live-lean',
+        emitResponses: false,
+      })
+      expect(result).toMatchObject({ ok: true, completed: true })
+      expect(getSessionMetadata(sessionId)?.[LIVE_LEAN_DISCLOSURE_METADATA_KEY]).toBe(true)
+      expect(seenToolNames).not.toContain('todo_write')
+      expect(seenToolNames).not.toContain('file_read')
+      expect(seenToolNames).not.toContain('run_command')
+    } finally {
+      livePerception.end(callId!)
+    }
   })
 
   // Keep this last: shutdownChatHandlers intentionally closes the module runtime permanently.

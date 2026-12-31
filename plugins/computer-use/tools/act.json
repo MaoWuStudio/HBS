@@ -8,8 +8,9 @@
     "properties": {
       "window_id": { "type": "string", "description": "Window handle from window_manage." },
       "snapshot_id": { "type": "string", "description": "Snapshot ID anchoring target_ref/point." },
-      "crop_id": { "type": "string", "description": "Use the crop_id from inspect_visual or post_visual for points measured in that crop." },
-      "action": { "type": "string", "enum": ["click", "double_click", "right_click", "set_value", "type_text", "check", "uncheck", "scroll", "hover", "drag", "move_relative", "hotkey", "annotate", "clear_annotations"], "description": "Single-step action (omit when using batch)." },
+      "live_frame": { "type": "string", "description": "For first-step points on the attached live window image, pass its live_frame token with action (e.g. click), batch, or lines, using normalized 0–1000 window coordinates without snapshot_id or crop_id." },
+      "crop_id": { "type": "string", "description": "For full calls, pair the current crop_id with points in that crop's coordinate_space." },
+      "action": { "type": "string", "enum": ["click", "double_click", "right_click", "set_value", "type_text", "check", "uncheck", "scroll", "hover", "drag", "move_relative", "hotkey", "annotate", "clear_annotations"], "description": "Single step. Omit for batch or a next_click point-only continuation." },
       "style": { "type": "string", "enum": ["arrow", "box", "circle", "highlight", "text"] },
       "label": { "type": "string" },
       "finish_annotation": { "type": "boolean", "description": "For a single voice drawing request only, set true when this call completes all requested marks and no visual check, further action or explanation is needed." },
@@ -77,9 +78,23 @@
       "auto_observe": { "type": "string", "enum": ["diff", "skeleton", "none"], "description": "Default diff with local feedback for verified single check, uncheck or set_value by ref. Request diff explicitly for window-wide changes or skeleton for a fresh list." },
       "post_observe_ref": { "type": "string", "description": "Windows UIA control or container ref whose state matters after the action. A returned scope_ref limits the snapshot to that subtree. Omit for navigation or unknown changes." },
       "post_visual_region": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 1000 }, "minItems": 4, "maxItems": 4, "description": "For visual feedback after a successful action or batch, request one fresh crop [left, top, right, bottom] in normalized_1000 of the whole window. Returns post_visual with crop_id and an image. Omit for semantic controls." },
+      "post_wait": {
+        "type": "object", "additionalProperties": false, "required": ["until", "ms"],
+        "description": "Windows window input or batch only. For appears/disappears specify a control query. For stable omit query. Excludes annotations and continuous scrolling. Check wait_result.",
+        "properties": {
+          "until": { "type": "string", "enum": ["appears", "disappears", "stable"] },
+          "query": { "type": "string" },
+          "ms": { "type": "integer", "minimum": 1, "maximum": 5000 }
+        }
+      },
+      "lines": {
+        "type": "array", "minItems": 1, "items": { "type": "string" },
+        "description": "Windows independent left clicks and drags on a stable window. Use only window_id, live_frame or snapshot_id, optional title, then lines last. Each string is click x y or drag x y x2 y2, normalized 0..1000. Live commands may execute before the rest arrive. Wait for new evidence across state changes. For whole-batch checks or other options use batch instead."
+      },
+      "unique_points": { "type": "boolean", "description": "For a batch of click steps with point in one coordinate space, check that each point occurs once." },
       "batch": {
         "type": "array",
-        "description": "Ordered steps within the same window/snapshot; stops on error or popup change.",
+        "description": "One or more ordered steps within the same window and snapshot. Omit top-level action. Stops on error or popup change.",
         "items": {
           "type": "object",
           "additionalProperties": false,

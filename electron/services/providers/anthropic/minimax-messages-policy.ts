@@ -3,7 +3,7 @@ import type Anthropic from '@anthropic-ai/sdk'
 import type { HarnessReasoningOptions } from '@hongbaoshu/harness-core'
 
 export function isMiniMaxMessagesProvider(provider: string): boolean {
-  return provider.trim().toLowerCase() === 'minimax'
+  return ['minimax', 'minimax_m_plan'].includes(provider.trim().toLowerCase())
 }
 
 export function miniMaxMessagesDefaultMaxOutputTokens(model: string): number | undefined {

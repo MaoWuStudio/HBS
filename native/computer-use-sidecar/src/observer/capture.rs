@@ -318,6 +318,12 @@ fn readback_wgc_frame(
     )
 }
 
+pub(super) enum PostFramePoll {
+    Fresh(BgraFrame),
+    Discarded,
+    Empty,
+}
+
 /// Reusable live WGC session bound to the currently controlled target so consecutive
 /// pixel observations read the latest DWM frame in ~1–3ms instead of paying 15–45ms
 /// session startup overhead per call. Closed automatically on `turn_ended`, window switch,
@@ -440,20 +446,22 @@ impl PersistentWgcCapture {
         &mut self,
         d3d: &SharedD3dDevice,
         earliest: i64,
-    ) -> Result<Option<BgraFrame>, String> {
+    ) -> Result<PostFramePoll, String> {
         let mut newest = None;
         while let Ok(frame) = self.pool.TryGetNextFrame() {
             if let Some(old) = newest.replace(frame) {
                 let _ = old.Close();
             }
         }
-        let Some(frame) = newest else { return Ok(None) };
+        let Some(frame) = newest else {
+            return Ok(PostFramePoll::Empty);
+        };
         if !frame
             .SystemRelativeTime()
             .is_ok_and(|t| t.Duration >= earliest)
         {
             let _ = frame.Close();
-            return Ok(None);
+            return Ok(PostFramePoll::Discarded);
         }
         let res = readback_wgc_frame(d3d, &mut self.staging_cache, &frame);
         let _ = frame.Close();
@@ -464,8 +472,12 @@ impl PersistentWgcCapture {
             return Err("Capture target resized".into());
         }
         self.last_used = Instant::now();
-        self.last_frame = image.clone();
-        Ok(Some(image))
+        Ok(PostFramePoll::Fresh(image))
+    }
+
+    pub(super) fn record_last_frame(&mut self, frame: &BgraFrame) {
+        self.last_frame = frame.clone();
+        self.last_used = Instant::now();
     }
 
     pub(super) fn capture_or_refresh(

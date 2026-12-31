@@ -53,9 +53,9 @@ export class SessionImageWriteBatch {
   private lookup(data: string) {
     const cached = this.images.get(data)
     if (cached !== undefined) return cached
-    if (!data.length || data.length % 4 !== 0) return null
+    if (!data.length || data.length % 4 !== 0 || !isCanonicalSessionImageBase64(data)) return null
     const bytes = Buffer.from(data, 'base64')
-    const image = bytes.length && bytes.toString('base64') === data ? { hash: digest(bytes), bytes } : null
+    const image = bytes.length ? { hash: digest(bytes), bytes } : null
     this.images.set(data, image)
     return image
   }
@@ -115,8 +115,9 @@ export function packSessionImages<T extends ImageFields>(row: T) {
     if (typeof data !== 'string' || !data) return
     let hash = known.get(data)
     if (hash === undefined) {
+      if (!isCanonicalSessionImageBase64(data)) return
       const bytes = Buffer.from(data, 'base64')
-      if (bytes.toString('base64') !== data) return
+      if (!bytes.length) return
       hash = digest(bytes)
       known.set(data, hash)
       blobs.set(hash, bytes)

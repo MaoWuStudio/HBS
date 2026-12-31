@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 /** Direct source conversion: 鸿宝书 全功能母版.dc.html. Baseline SHA-256: fe648dcbdf2cfb905e32d52e1ce277d62a6115afd92ce5cf36b945cca90ede41. */
-import { useEffect, useRef, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, type CSSProperties } from 'react';
 import type * as React from 'react';
+import { useMessagePresentationSlot } from '@/features/chat/activity/messagePresentationState';
 import './ActivityTemplate.css';
 import './ThinkingTemplate.css';
 export type ThinkingTemplateValues = {
@@ -20,12 +21,24 @@ export function ThinkingTemplate({
   values: ThinkingTemplateValues;
   slots?: ThinkingTemplateSlots;
 }) {
+  const scrollerRef = useRef<HTMLDivElement>(null)
+  const scrollSlot = useMessagePresentationSlot<{ top: number }>('thinking-scroll', true)
   const scrollIdleTimer = useRef<number | undefined>(undefined)
+  useLayoutEffect(() => {
+    if (!values.thinkOpen) return
+    const scroller = scrollerRef.current
+    if (!scroller) return
+    if (scrollSlot?.current) scroller.scrollTop = scrollSlot.current.top
+    return () => {
+      if (scrollSlot) scrollSlot.current = { top: scroller.scrollTop }
+    }
+  }, [scrollSlot, values.thinkOpen])
   useEffect(() => () => {
     if (scrollIdleTimer.current !== undefined) window.clearTimeout(scrollIdleTimer.current)
   }, [])
   const onBodyScroll = (event: React.UIEvent<HTMLDivElement>) => {
     const scroller = event.currentTarget
+    if (scrollSlot) scrollSlot.current = { top: scroller.scrollTop }
     scroller.dataset.scrolling = 'true'
     if (scrollIdleTimer.current !== undefined) window.clearTimeout(scrollIdleTimer.current)
     scrollIdleTimer.current = window.setTimeout(() => {
@@ -62,7 +75,7 @@ export function ThinkingTemplate({
     </button>
     {Boolean(values.thinkOpen) && <>
       <div className="hbs-activity-panel hbs-thinking-panel" data-hbs-thinking-panel="">
-        <div className="hbs-activity-scroll hbs-thinking-scroll" data-hbs-thinking-scroll="" onScroll={onBodyScroll}>
+        <div ref={scrollerRef} className="hbs-activity-scroll hbs-thinking-scroll" data-hbs-thinking-scroll="" onScroll={onBodyScroll}>
           {slots.Body}
         </div>
       </div>

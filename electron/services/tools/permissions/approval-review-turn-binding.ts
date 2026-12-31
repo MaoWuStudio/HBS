@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { ApprovalReviewImage, ApprovalReviewMessageRow } from '../../persistence/database/approval-review-images'
 import { allowsKeylessProviderAccess } from '@shared/providers/providerSourceKind'
+import { oauthOwner } from '@shared/providers/providerOAuth'
 import { projectPromptCacheSettings, promptCacheIdentity } from '../../config/provider-prompt-cache'
 import { resolveModelProtocolOverride } from '@shared/providers/openaiProtocol'
 import { createHash } from 'node:crypto'
@@ -343,7 +344,7 @@ function ownerSnapshot(
     ...mainProviderConfig,
     ...(reviewerModelId ? { model: reviewerModelId } : {}),
   })
-  if (providerConfig.provider === 'xai' && providerConfig.providerFetch) {
+  if (oauthOwner(providerConfig.provider) === 'xai' && providerConfig.providerFetch) {
     const oauthCredentialId = boundedId(providerConfig.oauthCredentials?.credentialId)
     const dynamicCredentialOwner = resolveMainProviderDynamicCredentialOwner(
       providerConfig.providerFetch,
@@ -351,7 +352,7 @@ function ownerSnapshot(
     if (
       !oauthCredentialId
       || providerConfig.credentialIdentity !== `oauth:${oauthCredentialId}`
-      || dynamicCredentialOwner?.providerId !== providerConfig.provider
+      || dynamicCredentialOwner?.providerId !== 'xai'
       || dynamicCredentialOwner.credentialId !== oauthCredentialId
     ) return null
   }
@@ -420,13 +421,13 @@ function isReviewerOwnerCurrent(owner: Readonly<HbsApprovalReviewerOwnerSnapshot
   ) {
     return false
   }
-  if (owner.providerConfig.provider === 'xai' && owner.providerConfig.providerFetch) {
+  if (oauthOwner(owner.providerConfig.provider) === 'xai' && owner.providerConfig.providerFetch) {
     const oauthCredentialId = boundedId(owner.providerConfig.oauthCredentials?.credentialId)
     const dynamicCredentialOwner = resolveMainProviderDynamicCredentialOwner(owner.providerConfig.providerFetch)
     if (
       !oauthCredentialId
       || owner.providerConfig.credentialIdentity !== `oauth:${oauthCredentialId}`
-      || dynamicCredentialOwner?.providerId !== owner.providerConfig.provider
+      || dynamicCredentialOwner?.providerId !== 'xai'
       || dynamicCredentialOwner.credentialId !== oauthCredentialId
     ) return false
   }

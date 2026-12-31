@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { parseRuntimeUrl } from '../runtime/runtimeUrl'
+import { isXaiChannel } from './providerOAuth'
 import { GOOGLE_VERTEX_PROVIDER_ID, isGoogleVertexAnthropicModel, resolveProviderCredentialRouteBaseUrl, type ProviderCredentialRouteInput } from './googleVertex'
 import {
   resolveEffectiveChannelProtocolPreference,
@@ -67,7 +68,7 @@ function usesMiniMaxAnthropicRoute(config: Readonly<DirectModelRoute>): boolean 
 
 export function resolveDirectModelProtocol(config: Readonly<DirectModelRoute>, adapterProtocol?: string) {
   const provider = (config.provider || 'anthropic').toLowerCase()
-  if (provider === 'openai-codex' || provider === 'xai') return 'openai-responses'
+  if (provider === 'openai-codex' || isXaiChannel(provider)) return 'openai-responses'
   if (config.protocolAdapterId) {
     return provider === 'anthropic' || adapterProtocol === 'anthropic-messages' ? 'anthropic-messages' : 'openai-chat-completions'
   }

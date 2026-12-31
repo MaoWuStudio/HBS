@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-import { audioKinds, type AudioKind } from './localModelCatalog'
+import { audioKinds, MANAGED_AUDIO_MAX_SEED, type AudioKind } from './localModelCatalog'
+import { readLocalMediaOperation, type LocalMediaOperation } from './localMedia'
 export const DEFAULT_MODEL_IDLE_MINUTES = 5
 export type ModelPackageId = string
-export type GenerationProtocol = 'openai' | 'model3d' | 'audio'
+export type GenerationProtocol = 'openai' | 'model3d' | 'audio' | 'live' | 'comfyui'
 export type ModelPackagePhase = 'missing' | 'environment' | 'code' | 'weights' | 'verifying' | 'ready' | 'failed' | 'cancelled'
 export interface ModelPackageState {
   phase: ModelPackagePhase
@@ -33,8 +34,12 @@ export interface LocalModelOptions {
 /** IDs are exact service identifiers. An image-edit endpoint also accepts text prompts. */
 export interface LocalGenerationModel {
   name?: string
-  kind: 'image' | 'image-edit' | 'video' | 'model3d' | 'audio'
+  kind: 'image' | 'image-edit' | 'video' | 'model3d' | 'audio' | 'live'
   enabled: boolean
+  /** Omit for the service's existing compatible routes. */
+  media?: LocalMediaOperation
+  /** Input declaration from the service's draft catalog, used until the saved channel has a catalog. */
+  inputModalities?: readonly string[]
   audioKinds?: AudioKind[]
   size?: string
   resolution?: string
@@ -44,17 +49,31 @@ export interface LocalGenerationModel {
   locked?: boolean
 }
 
-export function readLocalGenerationModels(value: unknown, protocol: GenerationProtocol): Record<string, LocalGenerationModel> {
+/** Existing compatible channels may already host workflows. A dedicated ComfyUI service must never fall back to HTTP generation. */
+export function acceptsGenerationModel(protocol: GenerationProtocol, model: Pick<LocalGenerationModel, 'kind' | 'media'>) {
+  const workflow = model.media?.protocol === 'comfyui'
+  if (model.kind === 'live' || protocol === 'live') return protocol === 'live' && model.kind === 'live' && !model.media
+  if (protocol === 'comfyui') return workflow
+  if (protocol === 'openai') return workflow || model.kind === 'image' || model.kind === 'image-edit' || model.kind === 'video'
+  return model.kind === protocol
+}
+
+export function readLocalGenerationModels(value: unknown, protocol: GenerationProtocol, managed = false): Record<string, LocalGenerationModel> {
   const invalid = (): never => { throw new Error('local_model_options_invalid') }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return invalid()
   return Object.fromEntries(Object.entries(value).map(([id, entry]: [string, unknown]) => {
     if (!id.trim() || id !== id.trim() || /[\0\r\n]/u.test(id) || !entry || typeof entry !== 'object' || Array.isArray(entry)) return invalid()
-    const { kind, name, enabled, size, resolution, mode, seed, locked, audioKinds: kinds, ...other } = entry as Record<string, unknown>
+    const { kind, name, enabled, inputModalities, size, resolution, mode, seed, locked, media, audioKinds: kinds, ...other } = entry as Record<string, unknown>
     if (Object.keys(other).length || typeof enabled !== 'boolean'
-      || (kind !== 'image' && kind !== 'image-edit' && kind !== 'video' && kind !== 'audio' && kind !== 'model3d')
-      || (kind === 'audio') !== (protocol === 'audio')
-      || (kind === 'model3d') !== (protocol === 'model3d')) return invalid()
+      || (kind !== 'image' && kind !== 'image-edit' && kind !== 'video' && kind !== 'audio' && kind !== 'model3d' && kind !== 'live')) return invalid()
     const model: LocalGenerationModel = { kind, enabled }
+    if (media !== undefined) model.media = readLocalMediaOperation(media, kind)
+    if (!acceptsGenerationModel(protocol, model)) return invalid()
+    if (inputModalities !== undefined) {
+      if (kind !== 'live' || !Array.isArray(inputModalities)
+        || !inputModalities.every((item: unknown): item is string => typeof item === 'string' && !!item.trim() && !/[\0\r\n]/u.test(item))) return invalid()
+      model.inputModalities = [...new Set(inputModalities)]
+    }
     if (kinds !== undefined) {
       if (kind !== 'audio' || !Array.isArray(kinds) || !kinds.length || kinds.some(k => !audioKinds.includes(k))) return invalid()
       model.audioKinds = [...new Set<AudioKind>(kinds)]
@@ -76,7 +95,8 @@ export function readLocalGenerationModels(value: unknown, protocol: GenerationPr
       model.mode = mode
     }
     if (seed !== undefined) {
-      if (kind === 'model3d' || typeof seed !== 'number' || !Number.isSafeInteger(seed) || kind === 'audio' && (seed < 0 || seed > 2147483647)) return invalid()
+      if (kind === 'model3d' || typeof seed !== 'number' || !Number.isSafeInteger(seed)
+        || kind === 'audio' && (seed < 0 || managed && seed > MANAGED_AUDIO_MAX_SEED)) return invalid()
       model.seed = seed
     }
     if (locked !== undefined) {
@@ -191,6 +211,7 @@ export interface ModelDiscovery {
 export type DiscoveryRequest = { action: 'discover'; query?: string; repository?: string; hub?: 'huggingface.co' | 'modelscope.cn'; kind?: string }
 
 export interface LocalRuntimeSnapshot {
+  liveCapabilities?: import('./localLiveVoice').LocalLiveCapabilities
   recovery?: 'sequential_offload'
   discovery?: ModelDiscovery
   library?: ModelLibrary
@@ -219,6 +240,7 @@ export type LocalRuntimeRequest =
   | ({ provider: string; baseUrl: string } & (
     | { action: 'installPackage' | 'importPackage' | 'cancelPackage' }
     | { action: 'read' | 'refresh' | 'start' | 'stop' }
+    | { action: 'probeLive'; model: string }
     | { action: 'pull'; model: string; showInChat?: boolean }
     | { action: 'cancel' | 'load' | 'release' | 'verify'; model: string }
     | { action: 'saveOptions'; model: string; options: LocalModelOptions }

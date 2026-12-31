@@ -13,6 +13,7 @@ import type { CapabilityView } from '@shared/extensions/businessCapabilities'
 import { parsePluginManagementRequest } from '@shared/contracts/pluginManagement'
 import type { ServiceConfigurationRequest, ServiceConfigurationResult, ServiceConnectionSummary } from '@shared/contracts/serviceConnections'
 import { resolvePluginInstallScope, readPluginInstallScope, surfaceServers } from '@shared/extensions/pluginInstallScope'
+import { normalizePluginMarketplaceCapabilityFilter } from '@shared/extensions/pluginMarketplaceFilters'
 import { PLUGIN_MARKETPLACE_CATALOG, searchPluginMarketplaceCatalog, type PluginMarketplaceCatalogEntry } from '@shared/extensions/pluginMarketplaceCatalog'
 import { DEFAULT_PLUGIN_MARKETPLACE_CATALOG_URL, parsePluginMarketplaceCatalogDocument, PLUGIN_MARKETPLACE_CATALOG_SCHEMA_VERSION } from '@shared/extensions/pluginMarketplaceCatalogSchema'
 import type { SettingsApprovalResult } from '../config/settings-approval-host'
@@ -681,5 +682,37 @@ describe('Chrome DevTools MCP real target detection and connection verification'
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
+  })
+})
+
+describe('parsePluginMarketplaceCatalogDocument updatedAt handling', () => {
+  it('preserves valid ISO or epoch updatedAt values and omits malformed ones without dropping entries', () => {
+    const parsed = parsePluginMarketplaceCatalogDocument({
+      schemaVersion: PLUGIN_MARKETPLACE_CATALOG_SCHEMA_VERSION,
+      entries: [
+        sampleEntry({ id: 'iso-entry', updatedAt: '2026-12-20T08:30:00Z' }),
+        { ...sampleEntry({ id: 'epoch-entry' }), updatedAt: Date.UTC(2026, 11, 15, 0, 0, 0) },
+        { ...sampleEntry({ id: 'bad-entry' }), updatedAt: 'not-a-timestamp' },
+      ],
+    })
+    expect(parsed.skippedCount).toBe(0)
+    expect(parsed.document.entries.map(item => [item.id, item.updatedAt])).toEqual([
+      ['iso-entry', '2026-12-20T08:30:00Z'],
+      ['epoch-entry', '2026-12-15T00:00:00.000Z'],
+      ['bad-entry', undefined],
+    ])
+  })
+
+  it('supports native tool and hook capabilities in catalog schema and filter normalization', () => {
+    const parsed = parsePluginMarketplaceCatalogDocument({
+      schemaVersion: PLUGIN_MARKETPLACE_CATALOG_SCHEMA_VERSION,
+      entries: [sampleEntry({ id: 'tool-hook-entry', capabilities: ['工具', '钩子', 'Skill'] })],
+    })
+    expect(parsed.skippedCount).toBe(0)
+    expect(parsed.document.entries[0]?.capabilities).toEqual(['工具', '钩子', 'Skill'])
+    expect(normalizePluginMarketplaceCapabilityFilter('工具')).toBe('tool')
+    expect(normalizePluginMarketplaceCapabilityFilter('tools')).toBe('tool')
+    expect(normalizePluginMarketplaceCapabilityFilter('钩子')).toBe('hook')
+    expect(normalizePluginMarketplaceCapabilityFilter('hooks')).toBe('hook')
   })
 })

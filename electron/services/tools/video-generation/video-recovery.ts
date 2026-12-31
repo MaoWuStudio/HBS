@@ -11,7 +11,9 @@ import { videoJobActive } from './video-lifecycle'
 import { observeInterruptedVideos, runVideoJob } from './video-execution'
 import { originalVideoMessages, pendingVideoJobs, recordVideoJob, type VideoJob } from './video-journal'
 import { receiveGeneratedFile, releaseStagedMedia, reopenStagedMedia } from './video-storage'
-import { requestVideo } from './video-transport'
+import { requestComfyGeneration, requestVideo } from './video-transport'
+import { resolveAudioRoute } from '../audio-generation/audio-routing'
+import type { VideoRequest } from './video-request'
 import { resolveVideoRoute } from './video-routing'
 import { requestModel3d } from '../model3d-generation/model3d-transport'
 import { hunyuanTaskExpired } from '../model3d-generation/hunyuan-3d'
@@ -63,13 +65,16 @@ async function recover(job: VideoJob, options: RecoveryOptions) {
       }
       // Only query a previously accepted task. Never recreate a task, switch identities,
       // invoke a plugin or replay the conversation on startup.
-      if (job.kind === 'audio' || !lifecycle.resume || job.channelId.startsWith('plugin:')) throw new Error('video_task_not_resumable')
-      const resolve = scene ? resolveModel3dRoute : resolveVideoRoute
+      if (!lifecycle.resume || job.channelId.startsWith('plugin:')) throw new Error('video_task_not_resumable')
+      const audio = job.kind === 'audio'
+      const resolve = audio ? resolveAudioRoute : scene ? resolveModel3dRoute : resolveVideoRoute
       const route = resolve(config, { channelId: job.channelId, model: job.model }, [], true)
       if (route.reason || route.channelId !== job.channelId || route.model !== job.model) throw new Error('video_original_route_unavailable')
-      const request = scene ? requestModel3d : requestVideo
-      const result = await request({ channelId: job.channelId, config, signal, files: {}, fetchImpl, lifecycle,
-        params: job.model ? { model: job.model } : {} })
+      const input: VideoRequest = { channelId: job.channelId, config, signal, files: {}, fetchImpl, lifecycle,
+        params: job.model ? { model: job.model } : {} }
+      // Audio sync endpoints have no query operation. Never call them on recovery.
+      const result = audio ? await requestComfyGeneration(input, 'audio')
+        : scene ? await requestModel3d(input) : await requestVideo(input)
       return receiveGeneratedFile(result, signal, consume, job.kind ?? 'video', stage)
     })
     if (!job.fileOnly) options.notify(sessionId)

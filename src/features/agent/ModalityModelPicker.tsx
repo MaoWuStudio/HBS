@@ -20,6 +20,7 @@ export type ModalitySlotId = 'stt' | 'tts' | 'live' | 'image' | 'video' | 'model
 export interface ModalityPickerModelItem {
   readonly id: string
   readonly label: string
+  readonly inputModalities?: readonly string[]
   readonly note?: string | undefined
 }
 

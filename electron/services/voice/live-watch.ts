@@ -3,6 +3,9 @@ import { nativeImage, webContents } from 'electron'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { ComputerUseTargetWindowObservation } from '@shared/computer-use/computerUseState'
 import type { LiveVideoFrame, LiveVideoTarget, LiveWatchPacket } from '@shared/live/liveIslandState'
+import { encodeLiveJpeg } from '@shared/live/liveFrameScheduler'
+import { LIVE_WATCH_FPS, type LiveVideoProfile } from '@shared/providers/capabilities/liveVideo'
+import { liveVideoProfile } from '@shared/providers/capabilities/realtimeVoice'
 import { getComputerUseService } from '../computer-use/computer-use-service'
 import { ensureComputerUsePlugin } from '../computer-use/computer-use-plugin'
 import { ComputerUseSidecarClient } from '../computer-use/sidecar-client'
@@ -19,6 +22,8 @@ import { livePerception, liveRecord, watchInstruction, type WatchEvent } from '.
 
 type Audio = 'none' | 'process' | 'system_exclude_hbs'
 interface Result { ok: boolean; data: Record<string, unknown>; frame?: LiveVideoFrame; error?: string }
+const LIVE_WATCH_RTC_TIMEOUT_MS = 12_000
+const LIVE_WATCH_JPEG_QUALITY = 94
 let send: ((packet: LiveWatchPacket) => void) | undefined
 let rtc: { id: string; media: LiveVoiceSessionManager; watchId: string; ready: () => void } | undefined
 export function installWatchTransport(deliver: (packet: LiveWatchPacket) => void) {
@@ -65,7 +70,7 @@ function connectWatchPeer(id: string, watchId: string, media: LiveVoiceSessionMa
   return new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
       if (rtc?.id === id) livePerception.stopWatch('failed', '实时观察通道建连超时')
-    }, 12_000)
+    }, LIVE_WATCH_RTC_TIMEOUT_MS)
     const done = () => {
       clearTimeout(timer)
       signal.removeEventListener('abort', done)
@@ -84,7 +89,16 @@ function connectWatchPeer(id: string, watchId: string, media: LiveVoiceSessionMa
 function readTarget(args: Record<string, unknown>): LiveVideoTarget {
   const { window_id: windowId, monitor_id: monitorId, tab_id: tabId } = args
   if ([windowId, monitorId, tabId].filter(x => x != null).length === 1) {
-    if (typeof windowId === 'string' && /^hwnd:0x[\da-f]+$/iu.test(windowId)) return { sourceKind: 'window', windowId: windowId.toLowerCase() }
+    if (typeof windowId === 'string') {
+      if (process.platform === 'win32') {
+        if (/^hwnd:0x[\da-f]+$/iu.test(windowId)) return { sourceKind: 'window', windowId: windowId.toLowerCase() }
+      } else {
+        const trimmed = windowId.trim()
+        if (trimmed && !/[\r\n]/u.test(windowId) && !/[\s\p{Cc}]/u.test(trimmed)) {
+          return { sourceKind: 'window', windowId: trimmed }
+        }
+      }
+    }
     if (typeof monitorId === 'string' && monitorId.startsWith('monitor:')) return { sourceKind: 'screen', monitorId }
     if (typeof tabId === 'string' && tabId.trim()) return { sourceKind: 'tab', tabId }
   }
@@ -134,11 +148,54 @@ async function capture(session: string, target: LiveVideoTarget, audio: Audio,
   }
   if (!image || image.isEmpty()) throw new Error('live_watch_target_closed')
   const frame: LiveVideoFrame = { ...target, ...image.getSize(), capturedAt: Date.now(), mimeType: 'image/jpeg',
-    data: image.toJPEG(94).toString('base64') }
+    data: image.toJPEG(LIVE_WATCH_JPEG_QUALITY).toString('base64') }
   return { frame, pcm, sampleRate }
 }
 
+// Keep the original for evidence and local inspection. Only resize the provider copy.
+function watchJpeg(frame: LiveVideoFrame, profile: LiveVideoProfile) {
+  const target = profile.jpeg?.retry?.base64Target
+  if (frame.mimeType === 'image/jpeg' && Math.max(frame.width, frame.height) <= profile.longEdge
+    && (target === undefined || frame.data.length <= target)) return frame.data
+  const image = nativeImage.createFromBuffer(Buffer.from(frame.data, 'base64'))
+  const size = image.getSize()
+  if (image.isEmpty()) throw new Error('live_watch_capture_invalid')
+  return encodeLiveJpeg(profile, size.width, size.height, (quality, width, height) => {
+    const output = width === size.width && height === size.height ? image : image.resize({ width, height })
+    return output.toJPEG(Math.round(quality * 100)).toString('base64')
+  })
+}
+
 interface SampleEvidence { frames: number; audioChunks: number; transcript: Map<string | number, string>; current: number }
+const collectionSamples = new Map<string, SampleEvidence>()
+const collectionSampleMeta = new Map<string, { session: string; detach?: () => void }>()
+
+function rememberCollectionSample(watchId: string, session: string, sample: SampleEvidence, goalSignal?: AbortSignal) {
+  collectionSamples.set(watchId, sample)
+  const onGoalAbort = goalSignal ? () => deleteCollectionSample(watchId) : undefined
+  if (onGoalAbort) goalSignal?.addEventListener('abort', onGoalAbort, { once: true })
+  collectionSampleMeta.set(watchId, {
+    session,
+    ...(onGoalAbort ? { detach: () => goalSignal?.removeEventListener('abort', onGoalAbort) } : {}),
+  })
+}
+
+function deleteCollectionSample(watchId: string) {
+  collectionSamples.delete(watchId)
+  const meta = collectionSampleMeta.get(watchId)
+  if (meta) {
+    meta.detach?.()
+    collectionSampleMeta.delete(watchId)
+  }
+}
+
+function pruneCollectionSamples(session?: string) {
+  for (const [watchId, meta] of collectionSampleMeta) {
+    if ((session !== undefined && meta.session === session) || !livePerception.collection(meta.session, watchId)) {
+      deleteCollectionSample(watchId)
+    }
+  }
+}
 
 async function monitor(id: string, session: string, target: LiveVideoTarget, condition: string, audio: Audio, signal: AbortSignal, sample?: SampleEvidence, sourceCallId?: string) {
   const sidecar = new ComputerUseSidecarClient()
@@ -184,6 +241,8 @@ async function monitor(id: string, session: string, target: LiveVideoTarget, con
     if (signal.aborted) { close(); return }
     if (!started.ok || !started.callId) throw new Error(started.reasonCode ?? 'live_watch_unavailable')
     const callId = started.callId
+    const profile = liveVideoProfile(started.provider ?? '', started.model ?? '')
+    const interval = 1000 / Math.min(LIVE_WATCH_FPS, profile.maxFps)
     if (started.provider === 'openai') {
       if (policy.localOnly || !send) throw new Error(policy.localOnly ? 'local_only' : 'watch_media_unavailable')
       await connectWatchPeer(callId, id, manager, signal, send)
@@ -195,7 +254,7 @@ async function monitor(id: string, session: string, target: LiveVideoTarget, con
       if (sourceCallId && (!shared || shared.sourceKind !== target.sourceKind || shared.windowId !== target.windowId
         || shared.monitorId !== target.monitorId || shared.tabId !== target.tabId)) throw new Error('live_watch_source_changed')
       if (shared && shared.capturedAt === lastFrame?.capturedAt) {
-        await delay(1000, undefined, { signal })
+        await delay(interval, undefined, { signal })
         continue
       }
       const { frame, pcm, sampleRate } = shared ? { frame: shared, pcm: undefined, sampleRate: 16000 }
@@ -209,12 +268,12 @@ async function monitor(id: string, session: string, target: LiveVideoTarget, con
       }
       if (started.provider === 'openai') send?.({ id: callId, type: 'frame', data: frame.data, ...(pcm ? { pcm, sampleRate } : {}) })
       else {
-        const data = frame.mimeType === 'image/jpeg' ? frame.data
-          : nativeImage.createFromBuffer(Buffer.from(frame.data, 'base64')).toJPEG(94).toString('base64')
-        await manager.handleMedia({ callId, type: 'frame', data })
+        const data = watchJpeg(frame, profile)
+        const reply = await manager.handleMedia({ callId, type: 'frame', data })
+        if (reply.frameRetryMs !== undefined) lastFrame = undefined
         if (pcm) manager.sendAudioChunk({ callId, pcmBase64: resamplePcm16MonoBase64(pcm, sampleRate, 16000), sampleRate: 16000 })
       }
-      await delay(1000, undefined, { signal })
+      await delay(interval, undefined, { signal })
     }
   } catch (error) {
     if (!signal.aborted) {
@@ -253,7 +312,10 @@ function watchReceipt(watch_id: string, result: WatchEvent, includeFrame: boolea
 
 async function readObservation(session: string, id: string, wait: boolean, includeFrame: boolean, after: number, signal?: AbortSignal): Promise<Result> {
   const entry = livePerception.collection(session, id)
-  if (!entry) throw new Error('live_watch_result_unavailable')
+  if (!entry) {
+    pruneCollectionSamples()
+    throw new Error('live_watch_result_unavailable')
+  }
   let event = entry.event
   if (!event && !wait) {
     const active = livePerception.pendingObservation(session, id)
@@ -277,8 +339,14 @@ async function readObservation(session: string, id: string, wait: boolean, inclu
     finally { signal?.removeEventListener('abort', cancel) }
   }
   signal?.throwIfAborted()
-  if (livePerception.collection(session, id) !== entry) throw new Error('live_watch_result_unavailable')
-  const result = watchReceipt(id, event, includeFrame, entry.projection.startedAt)
+  if (livePerception.collection(session, id) !== entry) {
+    deleteCollectionSample(id)
+    throw new Error('live_watch_result_unavailable')
+  }
+  const sample = collectionSamples.get(id)
+  deleteCollectionSample(id)
+  pruneCollectionSamples()
+  const result = watchReceipt(id, event, includeFrame, entry.projection.startedAt, sample)
   if (event.reports) {
     if (event.reports.length && after >= event.reports.length) result.data.reportStatus = 'no_new_reports'
     result.data.report_count = event.reports.length
@@ -313,6 +381,7 @@ export async function executeLiveWatch(session: string, raw: unknown, signal: Ab
         throw new Error('live_watch_result_unavailable')
       }
       livePerception.forgetCollection(session)
+      pruneCollectionSamples(session)
       if (own) livePerception.stopWatch()
     }
     return { ok: true, data: own && raw.action === 'status' ? { status: 'watching', watch_id: watch.watchId, ...watch } : { status: 'idle' } }
@@ -376,9 +445,11 @@ export async function executeLiveWatch(session: string, raw: unknown, signal: Ab
   goalSignal?.throwIfAborted()
   const lease = livePerception.beginWatch(owner, { ...target, ...(cached?.title ? { title: cached.title } : {}) }, condition, cached, !background, durationMs, collect, routed, background ? goalSignal : undefined)
   if (!lease.ok) return { ok: false, data: { ...lease }, error: 'live_watch_lease_busy，请改用 observe 或稍后重试。' }
+  pruneCollectionSamples()
   const { watchId, reusedCallId } = lease.projection
   const separate = routed || !reusedCallId
   const sample: SampleEvidence | undefined = clip && separate ? { frames: 0, audioChunks: 0, transcript: new Map(), current: 0 } : undefined
+  if (collect && sample) rememberCollectionSample(watchId, session, sample, goalSignal)
   if (separate) void monitor(watchId, session, target, condition, audio, lease.signal, sample, reusedCallId)
   const includeFrame = raw.include_frame === true || (raw.include_frame === undefined && raw.delivery === undefined)
   if (background) {

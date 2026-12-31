@@ -30,6 +30,7 @@ const diagnosticLabels = {
   first: '首轮请求', tools: '工具变化', system: '系统块变化', rewritten: '历史前缀改写',
   options: '请求选项变化', key: '缓存键变化', compaction: '压缩后请求',
 }
+const tierNames = { off: '关闭推理', low: '低', mid: '中', high: '高', xhigh: '极高', max: '最大' }
 
 function ChatLink({ sessionId, format }: { sessionId: string; format: UsageFormat }) {
   const { text } = format
@@ -215,11 +216,19 @@ function Receipt({ item, format, query, push }: {
   const requests = item.measuredRequests + item.unmeasuredRequests
   if (requests > 1) stats.push([text('模型请求'), number(requests)])
   if (item.retries) stats.push([text('已记录重试'), number(item.retries)])
+  if (item.reasoningTierChange) {
+    const { from, to, previousCacheReadInputTokens: cached, previousCacheMeasuredInputTokens: measured } = item.reasoningTierChange
+    stats.push([text('推理档位'), text(tierNames[from]) + ' → ' + text(tierNames[to])])
+    stats.push([text('切档前缓存读取'), cached === undefined ? text('未知') : number(cached)])
+    if (measured && cached !== undefined) stats.push([text('切档前命中率'), format.share(cached, measured)])
+  }
   if (requests && (item.inputTokens !== null || item.outputTokens !== null || item.cacheCreationInputTokens !== null || item.cachedInputTokens !== null)) {
     stats.push([text('输入'), number(item.inputTokens)], [text('输出'), number(item.outputTokens)])
-    if (item.cachedInputTokens !== null) stats.push([text('缓存读取'), number(item.cachedInputTokens)])
+    if (item.cachedInputTokens !== null || item.reasoningTierChange) {
+      stats.push([text(item.reasoningTierChange ? '切档后缓存读取' : '缓存读取'), item.cachedInputTokens === null ? text('未知') : number(item.cachedInputTokens)])
+    }
     if (item.cacheCreationInputTokens !== null) stats.push([text('缓存写入'), number(item.cacheCreationInputTokens)])
-    if (item.cacheMeasuredRequests) stats.push([text('缓存命中率'), format.cacheRate(item)])
+    if (item.cacheMeasuredRequests) stats.push([text(item.reasoningTierChange ? '切档后命中率' : '缓存命中率'), format.cacheRate(item)])
     if (requests > 1) stats.push([text('已计量请求'), number(item.measuredRequests) + ' / ' + number(requests)],
       [text('缓存配对请求'), number(item.cacheMeasuredRequests) + ' / ' + number(requests)])
     stats.push(...cacheBreakdown(format, item))

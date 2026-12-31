@@ -130,10 +130,18 @@ export function createWorkbenchMediaProtocolHandler(rendererOrigin?: string, ses
       'content-length': String(contentLength),
       'content-type': opened.mimeType,
     })
-    // PDF.js reads the same issued capability as the native viewer. Only the
+    // PDF.js and thumbnail derivation read the same issued capability as the native viewer. Only the
     // configured application origin can read its body; no filesystem authority is added.
-    if (rendererOrigin && request.headers.get('origin') === rendererOrigin) {
-      headers.set('access-control-allow-origin', rendererOrigin)
+    const requestOrigin = request.headers.get('origin')
+    const allowedOrigin = rendererOrigin
+      ? requestOrigin === rendererOrigin
+        ? rendererOrigin
+        : rendererOrigin === 'null' && sessionImageOrigin === 'file://' && requestOrigin === 'file://'
+          ? 'file://'
+          : undefined
+      : undefined
+    if (allowedOrigin) {
+      headers.set('access-control-allow-origin', allowedOrigin)
       headers.set('access-control-expose-headers', 'Accept-Ranges, Content-Length, Content-Range')
       headers.set('vary', 'Origin')
     }

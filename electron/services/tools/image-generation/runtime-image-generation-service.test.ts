@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 import fs from 'node:fs'
+import Database from 'better-sqlite3'
 import { unzipSync } from 'fflate'
 import os from 'node:os'
 import path from 'node:path'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ARTIFACT_DELIVERY_RESULT_TYPE } from '@shared/chat/chatArtifactDelivery'
+import type { LocalGenerationModel } from '@shared/contracts/localRuntime'
 import { UNREADABLE_PROVIDER_ROUTE_ENDPOINT } from '@shared/providers/providerDefaults'
 import type { ImageGenerationToolProgress } from '@shared/tools/toolCallProgress'
 import type { AppConfig } from '../../config/config-store'
+import { pluginGenerationOptions } from '../../extensions/plugin-generation-options'
 import type { ProviderImageSidecar } from '../../providers/assets/provider-image-sidecar'
 import { encodeFixture, fixtureMetadata } from '../../providers/assets/test-support/image-fixtures.mts'
 import * as credentialPool from '../../providers/auth/provider-credential-pool-service'
@@ -20,6 +23,7 @@ import {
   issueMainOwnedWorkspaceContext,
 } from '../../workspace/files/workspace-filesystem-authority-composition'
 import type { WorkspaceFilesystemAuthorityPort } from '../../workspace/files/workspace-filesystem-authority-port'
+import { imageJournal } from './image-journal'
 import {
   isOpenAIAutoImageRoutingActive,
   resolveImageRoute,
@@ -108,6 +112,164 @@ describe('runRuntimeImageGeneration', () => {
     expect(result).toMatchObject({ status: 'completed', data: { provider: channelId, model: 'studio' } })
     expect(run).toHaveBeenCalledWith(channelId, baseUrl, expect.objectContaining({ managedPackage: 'fixture' }),
       expect.objectContaining({ model: 'studio', prompt: 'a lamp' }), expect.any(AbortSignal))
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it.for(['delivered', 'unknown'])('never reuploads a ComfyUI masked edit on replay (%s)', async (phase, { onTestFinished }) => {
+    const channelId = 'local-graphs'
+    const baseUrl = 'http://127.0.0.1:8188'
+    const graph = {
+      '1': { class_type: 'LoadImage', inputs: { image: 'old.png' } },
+      '2': { class_type: 'LoadImageMask', inputs: { image: 'old-mask.png', channel: 'red' } },
+      '3': { class_type: 'Edit', inputs: { original: ['1', 0], mask: ['2', 0], text: '' } },
+      '4': { class_type: 'SaveImage', inputs: { images: ['3', 0] } },
+    }
+    const makeEdit = (mask: boolean): LocalGenerationModel => ({
+      enabled: true, kind: 'image-edit', media: {
+        protocol: 'comfyui', version: 'v1', graph, output: { node: '4' },
+        bindings: { prompt: ['3', 'text'] }, files: { reference0: ['1', 'image'], ...(mask && { mask: ['2', 'image'] }) },
+      },
+    })
+    const configSnapshot = baseConfig({
+      [channelId]: { baseUrl, localRuntime: { engine: 'generation', startup: 'connect', generationProtocol: 'openai',
+        generationModels: { single: makeEdit(false), masked: makeEdit(true) } } },
+    })
+    const service = await import('../../providers/local/generation-service')
+    const ready = vi.spyOn(service, 'ensureGenerationService').mockResolvedValue()
+    onTestFinished(() => ready.mockRestore())
+    const db = new Database(':memory:')
+    onTestFinished(() => { db.close() })
+    db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY)')
+    db.prepare('INSERT INTO sessions VALUES (?)').run(sessionId)
+    const invocation = { turnId: 'edit-turn', callId: 'edit-call', modelTurn: 1 }
+    function run(): ReturnType<typeof runImage> { return runImage(args, options) }
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockImplementationOnce(async () => {
+        const concurrent = await run()
+        expect(concurrent.status).toBe('failed')
+        return Response.json({ name: 'new.png', type: 'input' })
+      })
+      .mockResolvedValueOnce(Response.json({ name: 'mask.png', type: 'input', subfolder: 'edits' }))
+      .mockImplementationOnce(async () => {
+        if (phase === 'unknown') throw new Error('connection lost')
+        return Response.json({ prompt_id: 'edit' })
+      })
+      .mockResolvedValueOnce(Response.json({ edit: { status: { completed: true, status_str: 'success' },
+        outputs: { 4: { images: [{ filename: 'done.png', type: 'output' }] } } } }))
+      .mockResolvedValueOnce(new Response(new Uint8Array(pngBytes), { headers: { 'Content-Type': 'image/png' } }))
+    const args = { channelId, prompt: 'patch', sourceImages: ['reference.png'], mask: 'mask.png', outputPath: 'out/edit.png' }
+    const authorize = vi.fn(async () => ({ check() {}, endpoint: 'local', localOnly: true }))
+    const options = { configSnapshot, fetchImpl, tracking: { invocation, transfer: {
+      journal: imageJournal(db, sessionId, 'instance'), authorize,
+    } } }
+    expect((await runImage({ ...args, model: 'single' }, options)).status).toBe('blocked')
+    expect(ready).not.toHaveBeenCalled()
+    authorize.mockRejectedValueOnce(new Error('image_transfer_denied'))
+    expect(await run()).toMatchObject({ status: 'blocked', reasonCode: 'image_transfer_denied' })
+    expect(fetchImpl).not.toHaveBeenCalled()
+    const result = await run()
+    if (phase === 'unknown') expect(result).toMatchObject({ status: 'failed', reasonCode: 'image_generation_outcome_unknown' })
+    else {
+      expect(result).toMatchObject({ status: 'completed', data: { model: 'masked', protocol: 'comfyui' } })
+      expect(fs.readFileSync(path.join(workspaceRoot, args.outputPath))).toEqual(pngBytes)
+    }
+    expect(fetchImpl.mock.calls.slice(0, 3).map(([url]) => url)).toEqual([baseUrl + '/upload/image', baseUrl + '/upload/image', baseUrl + '/prompt'])
+    expect(JSON.parse(String(fetchImpl.mock.calls[2]![1]!.body))).toMatchObject({
+      prompt: { 1: { inputs: { image: 'new.png' } }, 2: { inputs: { image: 'edits/mask.png', channel: 'red' } },
+        3: { inputs: { text: 'patch', original: ['1', 0], mask: ['2', 0] } } },
+    })
+    const replay = await run()
+    expect(replay.status).toBe('failed')
+    expect(authorize).toHaveBeenCalledTimes(2)
+    expect(fetchImpl).toHaveBeenCalledTimes(phase === 'unknown' ? 3 : 5)
+  })
+
+  it('submits a single local Images batch, recovers the ZIP and preserves partial multipart edits', async ({ onTestFinished }) => {
+    const channelId = 'local-art'
+    const configSnapshot = baseConfig({ [channelId]: { baseUrl: 'http://127.0.0.1:8187/v1',
+      localRuntime: { engine: 'generation', startup: 'connect', generationProtocol: 'openai',
+        generationModels: { studio: { kind: 'image-edit', enabled: true } } } } })
+    const service = await import('../../providers/local/generation-service')
+    const ready = vi.spyOn(service, 'ensureGenerationService').mockResolvedValue()
+    onTestFinished(() => ready.mockRestore())
+    const db = new Database(':memory:')
+    onTestFinished(() => { db.close() })
+    db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY)')
+    db.prepare('INSERT INTO sessions VALUES (?)').run(sessionId)
+    const transfer = { journal: imageJournal(db, sessionId, 'instance'),
+      authorize: vi.fn(async () => ({ check() {}, endpoint: 'local', localOnly: true })) }
+    const tracking = { transfer, invocation: { turnId: 't', callId: 'batch', modelTurn: 1 } }
+    const item = { b64_json: pngBytes.toString('base64') }
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ data: [item, item] }))
+      .mockResolvedValueOnce(Response.json({ data: [{ b64_json: 'invalid' }, item] }, { status: 429 }))
+    const onProviderMediaReady = vi.fn()
+    const args = { channelId, prompt: 'blue', outputPath: 'set.zip', n: 2, steps: 43, guidanceScale: 0, negativePrompt: 'private negative' }
+    const options = { configSnapshot, fetchImpl, onProviderMediaReady, tracking }
+    const result = await runImage(args, options)
+    expect(result).toMatchObject({ status: 'completed', data: { files: ['image-1.png', 'image-2.png'], expected: 2, partial: false,
+      artifact: { kind: 'file', generation: { parameters: { n: 2, deliveredFiles: 2, steps: 43, guidanceScale: 0 },
+        result: { mimeType: 'application/zip', files: [{ name: 'image-1.png', width: 32 }, { name: 'image-2.png' }] } } } } })
+    expect(JSON.stringify(result)).not.toContain(args.negativePrompt)
+    expect(JSON.stringify(db.prepare('SELECT request FROM generated_image_steps').all())).not.toContain(args.negativePrompt)
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]![1]!.body))).toEqual({ model: 'studio', prompt: 'blue', n: 2,
+      num_inference_steps: 43, guidance_scale: 0, negative_prompt: args.negativePrompt })
+    const zip = unzipSync(fs.readFileSync(path.join(workspaceRoot, args.outputPath)))
+    expect(Buffer.from(zip['image-2.png']!)).toEqual(pngBytes)
+    expect(await runImage({ recoverStep: 'latest' }, options)).toMatchObject({ status: 'completed',
+      data: { files: ['image-1.png', 'image-2.png'], artifact: { generation: { result: { recovered: true } } } } })
+    expect((await runImage(args, options)).status).toBe('failed')
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    const edited = await runImage({ ...args, sourceImages: ['reference.png'], n: 3, outputPath: 'edited.zip' },
+      { ...options, tracking: { transfer, invocation: { ...tracking.invocation, callId: 'edit' } } })
+    expect(edited).toMatchObject({ status: 'completed', data: { partial: true, expected: 3, files: ['image-2.png'],
+      reasonCode: 'image_output_incomplete', artifact: { generation: { result: { upstreamError: true } } } } })
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+    const form = fetchImpl.mock.calls[1]![1]!.body
+    expect(form).toBeInstanceOf(FormData)
+    expect(Object.fromEntries(form as FormData)).toMatchObject({ n: '3', num_inference_steps: '43', guidance_scale: '0', negative_prompt: args.negativePrompt })
+    expect(onProviderMediaReady).not.toHaveBeenCalled()
+  })
+
+  it('binds local diffusion options only to declared ComfyUI slots and reads a single job from its selected index', async ({ onTestFinished }) => {
+    const channelId = 'local-art'
+    const baseUrl = 'http://127.0.0.1:8188'
+    const configSnapshot = baseConfig({ [channelId]: { baseUrl, localRuntime: { engine: 'generation', startup: 'connect',
+      generationProtocol: 'comfyui', generationModels: { art: { kind: 'image', enabled: true, media: { protocol: 'comfyui', version: '1',
+        graph: { a: { class_type: 'Sample', inputs: { positive: '', negative: '', batch_size: 1, steps: 1, cfg: 1 } } },
+        bindings: { prompt: ['a', 'positive'], negativePrompt: ['a', 'negative'], n: ['a', 'batch_size'], steps: ['a', 'steps'], guidanceScale: ['a', 'cfg'] },
+        output: { node: 'a', index: 1 } } } } } } })
+    const service = await import('../../providers/local/generation-service')
+    const ready = vi.spyOn(service, 'ensureGenerationService').mockResolvedValue()
+    onTestFinished(() => ready.mockRestore())
+    const images = ['unselected.png', 'a.png', 'lost.png', 'b.png', 'extra.png'].map(filename => ({ type: 'output', filename }))
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ prompt_id: 'job' }))
+      .mockResolvedValueOnce(Response.json({ job: { status: { completed: true, status_str: 'success' }, outputs: { a: { images } } } }))
+      .mockResolvedValueOnce(new Response(new Uint8Array(pngBytes)))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(new Uint8Array(pngBytes)))
+    const args = { channelId, prompt: 'tree', n: 3, steps: 9, guidanceScale: 2.5, negativePrompt: 'haze', outputFormat: 'webp', outputPath: 'comfy.zip' }
+    expect(await runImage({ ...args, seed: 1 }, { configSnapshot, fetchImpl })).toMatchObject({ status: 'blocked', reasonCode: 'image_workflow_invalid' })
+    expect(fetchImpl).not.toHaveBeenCalled()
+    const result = await runImage(args, { configSnapshot, fetchImpl })
+    expect(result).toMatchObject({ status: 'completed', data: { files: ['image-1.webp', 'image-3.webp'], expected: 3, partial: true } })
+    expect(fetchImpl).toHaveBeenCalledTimes(5)
+    expect(JSON.parse(String(fetchImpl.mock.calls[0]![1]!.body))).toMatchObject({ prompt: { a: {
+      inputs: { positive: 'tree', negative: 'haze', batch_size: 3, steps: 9, cfg: 2.5 } } } })
+    expect(fetchImpl.mock.calls.slice(2).map(([url]) => new URL(String(url)).searchParams.get('filename'))).toEqual(['a.png', 'lost.png', 'b.png'])
+  })
+
+  it('rejects invalid batch parameters, single-file targets and unavailable local-only fields before submission', async () => {
+    const fetchImpl = vi.fn<typeof fetch>()
+    const configSnapshot = baseConfig({ openai: { apiKey: 'unused' } })
+    for (const option of [{ n: 0 }, { n: 1.5 }, { steps: -1 }, { steps: 0 }, { guidanceScale: Infinity }, { negativePrompt: 1 },
+      { n: 3, outputPath: 'art.png' }, { n: 2 }, { steps: 4 }, { guidanceScale: 0 }, { negativePrompt: 'text' }]) {
+      expect((await runImage({ prompt: 'tree', ...option }, { configSnapshot, fetchImpl })).status).not.toBe('completed')
+    }
+    const params = { n: 1, steps: 7, guidanceScale: 0, negativePrompt: 'text' }
+    expect(pluginGenerationOptions('image', params)).toEqual(params)
+    expect(() => pluginGenerationOptions('image', { n: 2 })).toThrow('unsupported_input')
     expect(fetchImpl).not.toHaveBeenCalled()
   })
 
@@ -202,6 +364,52 @@ describe('runRuntimeImageGeneration', () => {
     )
     expect(fetchImpl).not.toHaveBeenCalled()
     expect(result).toMatchObject({ status: 'failed', retryAt, data: { retryAt } })
+  })
+
+  it('sends Qwen generation, iterative edits and transparent output as synchronous JSON with observed image counts', async () => {
+    const baseUrl = 'https://ws-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
+    const configSnapshot = baseConfig({ qwen: { apiKey: 'test', baseUrl } })
+    const fetchImpl = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+      const { image } = JSON.parse(String(init?.body))
+      return Response.json({ data: [{ b64_json: pngBytes.toString('base64') }],
+        usage: { input_image_count: image?.length ?? 0, output_image_count: 1 } })
+    })
+    const run = (args: Record<string, unknown>) => runImage({ prompt: '蓝色图标', ...args },
+      { configSnapshot, fetchImpl, onImageGenerationProgress: vi.fn() })
+    const initial = await run({ provider: 'qwen', outputPath: 'out/base.png', size: '1024x1024' })
+    expect(initial).toMatchObject({ status: 'completed', data: { model: 'qwen-image-3.5', provider: 'qwen',
+      artifact: { generation: { result: { inputImageCount: 0, outputImageCount: 1 } } } } })
+    const previous = fs.readFileSync(path.join(workspaceRoot, 'out/base.png')).toString('base64')
+    const edited = await run({ model: 'qwen-image-3.5', sourceImages: ['out/base.png'], consistentEdit: true, outputPath: 'out/second.png' })
+    expect(edited).toMatchObject({ status: 'completed', data: { artifact: { generation: {
+      parameters: { consistentEdit: true }, result: { inputImageCount: 1, outputImageCount: 1 },
+    } } } })
+    const alpha = await run({ channelId: 'qwen', background: 'transparent', sourceImages: ['reference.png', 'out/second.png'],
+      outputPath: 'out/icon.png' })
+    expect(alpha).toMatchObject({ status: 'completed', data: { artifact: { generation: { result: { inputImageCount: 2 } } } } })
+    const bodies = fetchImpl.mock.calls.map(([url, init]) => {
+      expect(url).toBe(baseUrl + '/images/generations')
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test')
+      return JSON.parse(String(init?.body))
+    })
+    const common = { model: 'qwen-image-3.5', prompt: '蓝色图标', n: 1, response_format: 'b64_json' }
+    expect(bodies).toEqual([{ ...common, size: '1024x1024' },
+      { ...common, consistent_edit: true, image: ['data:image/png;base64,' + previous] },
+      { ...common, force_rgba: true, image: [expect.stringMatching(/^data:image\/png;base64,/u), expect.any(String)] }])
+  })
+
+  it('rejects incompatible Qwen options and non-official destinations before submitting', async () => {
+    const fetchImpl = vi.fn<typeof fetch>()
+    const configSnapshot = baseConfig({ qwen: { apiKey: 'test' } })
+    for (const args of [{ consistentEdit: true }, { sourceImages: ['reference.png'], consistentEdit: true, background: 'transparent' },
+      { background: 'transparent', outputFormat: 'jpeg' }, { mask: 'mask.png', sourceImages: ['reference.png'] },
+      { size: '2048*2048' }, { size: '4096x4096' }, { size: '200x4000' },
+      { sourceImages: Array(11).fill('reference.png') }, { model: 'gpt-image-2.6-flare' }]) {
+      expect((await runImage({ prompt: 'test', provider: 'qwen', ...args }, { configSnapshot, fetchImpl })).status).not.toBe('completed')
+    }
+    expect((await runImage({ provider: 'qwen', prompt: 'test' }, { fetchImpl,
+      configSnapshot: baseConfig({ qwen: { apiKey: 'test', baseUrl: 'https://relay.example/compatible-mode/v1' } }) })).status).not.toBe('completed')
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
   it('routes Muse Image 2 directly to Images for generation and reference edits', async () => {

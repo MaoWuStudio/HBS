@@ -134,6 +134,7 @@ export function rememberSessionExecutionRoute(params: {
   modelLabel?: string
   providerLabel?: string
   thinkingTier?: string
+  preservePreferredThinkingTier?: boolean
 }) {
   if (!buildSessionExecutionRouteMetadata(params)) {
     return
@@ -583,11 +584,11 @@ export function buildChatDispatchCacheAttributionMetadata(
   providerWireCacheHashes?: Pick<
     NonNullable<ProviderMessageMetadata['providerCacheAttribution']>,
     'promptCacheKeyHash' | 'wireOptionsHash' | 'websocket' | 'previousWireRequestObserved' | 'changedWireOptionKeys' | 'wireOptionsChanged' | 'promptCacheKeyChanged'
-    | 'previousRouteRequestIntervalMs' | 'previousRouteInputTokens' | 'unreusedPreviousInputTokens'
+    | 'previousRouteRequestIntervalMs' | 'previousRouteInputTokens' | 'unreusedPreviousInputTokens' | 'reasoningTierChange'
   >,
 ): ProviderMessageMetadata {
   const cacheUsage = deriveChatDispatchProviderCacheUsage(meta)
-  if (!cacheUsage) return meta
+  if (!cacheUsage && !providerWireCacheHashes?.reasoningTierChange) return meta
 
   const projection = mirrorSnapshot.cacheProjection
   const blockHashes = projection.blockHashes

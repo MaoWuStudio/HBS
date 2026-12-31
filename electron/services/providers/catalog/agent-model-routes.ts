@@ -2,7 +2,10 @@
 import { isRealtimeChannel, realtimePreset, supportsRealtimeEndpoint } from '@shared/providers/capabilities/realtimeVoice'
 import { resolveSessionAgentProfile } from '@shared/agents/agentAssetAssembly'
 import { generationScope } from '@shared/contracts/generationScopes'
-import { DEFAULT_GEMINI_API_LIVE_MODEL, DEFAULT_GOOGLE_LIVE_MODEL, DEFAULT_OPENAI_LIVE_MODEL,
+import { localLiveTarget } from '../../config/local-live-channel'
+import { liveProfile, liveRouteForModel, withLiveModelProviders } from '../../config/live-model-profiles'
+import { readLocalLiveRoute } from '@shared/contracts/localLiveVoice'
+import { isLocalLiveChannelId, DEFAULT_GEMINI_API_LIVE_MODEL, DEFAULT_GOOGLE_LIVE_MODEL, DEFAULT_OPENAI_LIVE_MODEL,
   resolveLiveVoiceExecutionPreference, resolveSpeechToTextExecutionPreference, resolveTextToSpeechExecutionPreference } from '@shared/contracts/voiceRouting'
 import { META_LIVE } from '@shared/providers/capabilities/meta'
 import { CURATED_OPENAI_VIDEO_MODELS, curatedGoogleVideoModels, supportsLiveModelForChannel, supportsVideoModelForChannel, type AutomaticModalityModels } from '@shared/contracts/modalityRouting'
@@ -38,7 +41,8 @@ export function sessionModelScope(config: AppConfig, metadata: Metadata, active?
   const settings = generationSettingsSnapshot(config)
   const scoped = scopedGenerationConfig(config, metadata, profile)
   const profiles = config.agentProfiles ?? []
-  const voice = scopedVoiceConfig(config, metadata).voiceSettings
+  const voiceConfig = withLiveModelProviders(scopedVoiceConfig(config, metadata))
+  const voice = voiceConfig.voiceSettings
   const channel = sessionModalityChannel(metadata, active?.provider, profile?.apiProvider)
   const stt = resolveSpeechToTextExecutionPreference(inheritSessionSpeechToTextExecution(metadata, profiles, voice?.speechToText?.execution), 'auto')
   const tts = resolveTextToSpeechExecutionPreference(inheritSessionTextToSpeechExecution(metadata, profiles, voice?.textToSpeech?.execution), 'auto')
@@ -58,7 +62,7 @@ export function sessionModelScope(config: AppConfig, metadata: Metadata, active?
     return entry
   }
   function liveReady(provider: string, model: string) {
-    const endpoint = inspectConfiguredVoiceChannel(provider, config)?.endpoint
+    const endpoint = inspectConfiguredVoiceChannel(provider, voiceConfig)?.endpoint
     if (!endpoint?.supportsLiveVoice || !supportsLiveModelForChannel(provider, model)) return false
     if (isRealtimeChannel(provider)) return supportsRealtimeEndpoint(provider, model, endpoint.baseUrl)
     if (provider !== 'openai') return true
@@ -80,7 +84,12 @@ export function sessionModelScope(config: AppConfig, metadata: Metadata, active?
       case 'tts': return voiceDestination(scoped, purpose, undefined, channel)
       case 'live':
         for (const provider of voiceOrder) {
-          if (!Object.hasOwn(config.providers, provider)) continue
+          if (!Object.hasOwn(voiceConfig.providers, provider)) continue
+          if (isLocalLiveChannelId(provider)) {
+            const target = localLiveTarget(provider, voiceConfig.providers[provider]!, liveRouteForModel(voice?.live, provider))
+            if (target && liveReady(provider, target.model)) return { provider, model: target.model }
+            continue
+          }
           const view = admission(provider)
           const preset = isRealtimeChannel(provider) ? realtimePreset(provider)
             : provider === 'meta_muse' ? META_LIVE : provider === 'openai' ? DEFAULT_OPENAI_LIVE_MODEL
@@ -113,11 +122,16 @@ export function sessionModelScope(config: AppConfig, metadata: Metadata, active?
       : purpose === 'chat' ? 'active' : voiceOverride || metadata[executionKey] !== undefined ? 'session'
         : profile && Object.hasOwn(profile, executionKey) ? 'profile' : 'global'
     const blocked = generation?.sessionBlocked || choice === 'off' || plan.reason === 'disabled'
-    const target = blocked ? { reason: 'disabled' } : destination(purpose)
+    const target: Destination = blocked ? { reason: 'disabled' } : destination(purpose)
     return { source, mode: blocked ? 'off' : choice === 'auto' ? 'auto' : 'fixed', target,
       localOnly: plan.localOnly, revision: [choice, plan, profile?.id, installationId, metadata.extensionAgentScope,
         metadata.workspacePath, metadata.workspaceSlot, metadata.secretaryRoleId,
-        ...(generation || purpose === 'chat' ? [] : [voicePreference?.channelId, voicePreference?.googleModel, voicePreference?.openaiModel, purpose === 'tts' ? voice?.textToSpeech?.minimaxModel : undefined, purpose === 'live' ? [voice?.live?.qwenModel, voice?.live?.doubaoVoiceModel] : undefined, purpose === 'live' ? voice?.live?.videoModel : undefined])] }
+        ...(generation || purpose === 'chat' ? [] : [voicePreference?.channelId, voicePreference?.googleModel, voicePreference?.openaiModel,
+          purpose === 'tts' ? voice?.textToSpeech?.minimaxModel : undefined,
+          purpose === 'live' ? [voice?.live?.qwenModel, voice?.live?.doubaoVoiceModel,
+            isLocalLiveChannelId(live) ? readLocalLiveRoute(liveRouteForModel(voice?.live, live)) : undefined,
+            target.provider && target.model ? liveProfile(voice?.live, target.provider, target.model) : undefined] : undefined,
+          purpose === 'live' ? voice?.live?.videoModel : undefined])] }
   }
 
   function supports(item: DirectoryItem, purpose: ModelPurpose) {

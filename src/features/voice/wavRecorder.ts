@@ -134,7 +134,6 @@ export async function startWavRecording(options: StartWavRecordingOptions = {}):
   try {
     options.signal?.throwIfAborted()
     const AudioCtx = window.AudioContext
-      ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
     if (!AudioCtx) throw new Error('当前环境不支持 Web Audio 音频编码。')
     context = new AudioCtx()
     if (context.state === 'suspended') {

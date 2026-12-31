@@ -20,7 +20,7 @@ export function isGrokMultiAgentApi(route: Readonly<{
   oauthCredentials?: unknown
   protocolAdapterId?: string | null | undefined
 }>, model: string | undefined): boolean {
-  return route.provider === 'xai' && !route.oauthCredentials && !route.protocolAdapterId
+  return (route.provider === 'xai' || route.provider === 'xai_api') && !route.oauthCredentials && !route.protocolAdapterId
     && isOfficialXaiEndpoint(route.baseUrl) && MULTI_AGENT_MODEL.test(model ?? '')
 }
 

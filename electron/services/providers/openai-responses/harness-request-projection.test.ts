@@ -173,6 +173,28 @@ describe('official Responses features', () => {
     expect(JSON.stringify(relay)).not.toContain(file.source.data)
   })
 
+  it('projects Kimi Code effort and omits platform-only controls on the subscription route', () => {
+    const config = createTestProviderConfig({ provider: 'kimi_code', baseUrl: 'https://api.kimi.com/coding/v1',
+      model: 'k3.2-flash', temperature: 0.2, topP: 0.3, kimiPromptCacheTtl: '1h' })
+    for (const [effort, expected] of [['none', 'low'], ['medium', 'high'], ['xhigh', 'max']] as const) {
+      const request = modelRequest({ modelId: 'k3.2-flash', reasoning: { enabled: effort !== 'none', effort } })
+      const wire = createResponsesHarnessModelRequest(config, request)
+      expect(wire).toMatchObject({ model: 'k3.2-flash', reasoning: { effort: expected } })
+      for (const key of ['temperature', 'top_p', 'prompt_cache_options']) expect(wire).not.toHaveProperty(key)
+      expect(wire.include ?? []).not.toContain('reasoning.encrypted_content')
+    }
+  })
+
+  it.each(['kimi-k3.2-flash', 'k3.2-flahs', 'kimi-for-coding', 'kimi-for-coding-highspeed'])(
+    'leaves explicit Kimi Code selection %s intact without injecting metered cache options', modelId => {
+      const config = createTestProviderConfig({ provider: 'kimi_code', baseUrl: 'https://api.kimi.com/coding/v1',
+        model: 'k3.2-flash', kimiPromptCacheTtl: '1h' })
+      const wire = createResponsesHarnessModelRequest(config, modelRequest({ modelId }))
+      expect(wire.model).toBe(modelId)
+      expect(wire).not.toHaveProperty('prompt_cache_options')
+    },
+  )
+
   it('keeps the Kimi implicit cache scoped to K3 Responses and excludes fixed sampling controls', () => {
     const config = createTestProviderConfig({ provider: 'moonshotai', model: undefined, temperature: 0.2, topP: 0.3, kimiPromptCacheTtl: '1h' })
     const request = modelRequest({ modelId: 'kimi-k3.1-pro', reasoning: { enabled: false, effort: 'none' } })
@@ -189,6 +211,10 @@ describe('official Responses features', () => {
     const config = createTestProviderConfig({ provider: 'moonshotai', model: 'kimi-k3', temperature: 0.2, topP: 0.3, kimiPromptCacheTtl: '1h' })
     const request = modelRequest({ modelId: 'kimi-k3.1-pro', reasoning: { enabled: true, effort: 'medium' } })
     expect(createResponsesHarnessModelRequest(config, request).reasoning?.effort).toBe('high')
+    for (const effort of ['low', 'medium', 'high', 'xhigh', 'max'] as const) {
+      const wire = createResponsesHarnessModelRequest(config, { ...request, modelId: 'kimi-k3.2-flash', reasoning: { enabled: true, effort } })
+      expect(wire).toMatchObject({ reasoning: { effort }, prompt_cache_options: { mode: 'implicit', ttl: '1h' } })
+    }
     for (const wire of [
       createResponsesHarnessModelRequest(config, { ...request, modelId: 'kimi-k2.6' }),
       createResponsesHarnessModelRequest(createTestProviderConfig({ ...config, protocolAdapterId: 'local:adapter' }), request),

@@ -27,6 +27,7 @@ import type {
   ProviderOAuthId,
 } from '../providers/auth/provider-oauth'
 import { OPENAI_CODEX_PROVIDER_ID } from '../providers/auth/openai-codex-oauth'
+import { oauthOwner, xaiChannels } from '@shared/providers/providerOAuth'
 import {
   createXaiOAuthFetch,
   XAI_OAUTH_SDK_DUMMY_KEY,
@@ -67,31 +68,34 @@ function resolveProviderVisionOverrides(
 function persistOAuthStatus(credentials: ProviderOAuthCredentials) {
   try {
     const current = loadConfig()
-    const existing = current.providers[credentials.provider]
+    const id = credentials.provider === 'xai' ? xaiChannels(current.providers).subscription : credentials.provider
+    const existing = current.providers[id]
     // Recheck the chosen auth type and account after the refresh. This is
     // display metadata for the already persisted credential.
     if (existing?.authType !== 'oauth') return
     const active = existing.activeOAuthCredentialId ?? loadProviderOAuthCredentials(credentials.provider)?.credentialId
     if (active !== credentials.credentialId) return
     const oauthAccountId = credentials.accountId?.trim() || existing.oauthAccountId
-    current.providers[credentials.provider] = {
+    current.providers[id] = {
       ...existing,
       ...(oauthAccountId ? { oauthAccountId } : {}),
       oauthExpires: credentials.expires,
     }
-    saveConfigOrThrow(current, { id: credentials.provider, persistApiKeys: false })
+    saveConfigOrThrow(current, { id, persistApiKeys: false })
   } catch { console.warn('[Provider] Could not update OAuth display metadata.') }
 }
 
 function resolveOAuthProviderConfig(
-  provider: ProviderOAuthId,
+  provider: ProviderOAuthId | 'grok_subscription',
   model: string | undefined,
   config: Pick<AppConfig, 'providers'>,
   credentialId?: string,
 ): ProviderConfig | null {
   const providerConf = config.providers[provider]
   if (providerConf?.authType !== 'oauth') return null
-  const credentials = loadProviderOAuthCredentials(provider, credentialId ?? providerConf.activeOAuthCredentialId)
+  const owner = oauthOwner(provider)
+  if (!owner) return null
+  const credentials = loadProviderOAuthCredentials(owner, credentialId ?? providerConf.activeOAuthCredentialId)
   if (!credentials) return null
   const requestMode = resolveProviderRequestMode(provider, providerConf)
 
@@ -152,14 +156,15 @@ function keyRouteBinding(provider: string, channelBaseUrl: ProviderRouteEndpoint
 /** A changed channel cannot bind newly supplied credentials to the turn's frozen destination. */
 function captureTurnRouteExclusions(provider: string, channel: ApiProviderConfig) {
   const original = channel.baseUrl
-  if (channel.authType === 'oauth' && (provider === OPENAI_CODEX_PROVIDER_ID || provider === 'xai')) {
-    const admitted = new Set(listProviderOAuthCredentials(provider).filter(account =>
+  const owner = oauthOwner(provider)
+  if (channel.authType === 'oauth' && owner) {
+    const admitted = new Set(listProviderOAuthCredentials(owner).filter(account =>
       channel.oauthAccounts?.find(entry => entry.id === account.credentialId)?.enabled !== false).map(account => account.credentialId))
     return (live: ApiProviderConfig, exclude: readonly string[]) => {
       if (live.baseUrl === original) return exclude
       const readable = !isUnreadableProviderRouteEndpoint(live.baseUrl)
       if (readable && resolveProviderRouteBaseUrl(provider, live.baseUrl) === resolveProviderRouteBaseUrl(provider, original)) return exclude
-      return [...exclude, ...listProviderOAuthCredentials(provider).map(account => account.credentialId).filter(id => !readable || !admitted.has(id))]
+      return [...exclude, ...listProviderOAuthCredentials(owner).map(account => account.credentialId).filter(id => !readable || !admitted.has(id))]
     }
   }
   const originalKeys = getProviderApiKeyEntries(channel)
@@ -221,9 +226,10 @@ export function resolveApiProviderConfig(
   if (!sessionId) return withTurnSettings(selected?.config ?? null)
   const providerConf = config.providers[providerName]
   if (!providerConf) return null
+  const owner = oauthOwner(providerName)
   const configuredId = providerConf.authType === 'oauth'
     ? providerConf.activeOAuthCredentialId
-      ?? ((providerName === OPENAI_CODEX_PROVIDER_ID || providerName === 'xai') ? loadProviderOAuthCredentials(providerName)?.credentialId : undefined)
+      ?? (owner ? loadProviderOAuthCredentials(owner)?.credentialId : undefined)
     : providerConf.activeApiKeyId ?? getActiveProviderApiKeyEntry(providerConf)?.id
   // A configured but temporarily exhausted pool is still admitted so Core can
   // retain an explicit recoverable sampling failure, rather than lose the turn
@@ -262,7 +268,7 @@ export function resolveApiProviderConfig(
       : !next.oauthCredentials && next.apiKey === initial.apiKey && next.authToken === initial.authToken && next.baseUrl === initial.baseUrl
     const fixed = samplingProvider.keyRotationMode !== 'failover' && samplingProvider.keyRotationMode !== 'round_robin'
     const singleCredential = !fixed && (samplingProvider.authType === 'oauth'
-      ? (providerName === OPENAI_CODEX_PROVIDER_ID || providerName === 'xai') && listProviderOAuthCredentials(providerName)
+      ? owner && listProviderOAuthCredentials(owner)
         .filter(account => samplingProvider.oauthAccounts?.find(entry => entry.id === account.credentialId)?.enabled !== false).length === 1
       : getProviderApiKeyEntries(samplingProvider).filter(entry => entry.enabled !== false).length === 1)
     const {
@@ -302,6 +308,17 @@ export function resolveApiProviderConfig(
   return {
     ...initial,
     credentialRouting: {
+      get staticSingleCredential(): boolean {
+        if (initial.oauthCredentials || initial.providerFetch || !initial.apiKey) return false
+        const live = loadConfig()
+        const liveProvider = live.providers[providerName]
+        if (!liveProvider || liveProvider.authType === 'oauth') return false
+        const fixedOrSingle = (liveProvider.keyRotationMode !== 'failover' && liveProvider.keyRotationMode !== 'round_robin')
+          || getProviderApiKeyEntries(liveProvider).filter(entry => entry.enabled !== false).length === 1
+        if (!fixedOrSingle) return false
+        const current = resolveCredentialConfig(providerName, initial.model, live)?.config
+        return Boolean(current?.apiKey) && current!.apiKey === initial.apiKey && current!.baseUrl === initial.baseUrl
+      },
       select: (exclude) => selectForRequest(exclude),
       selectForLegacyContinuation: (exclude) => selectForRequest(exclude, true),
       unavailable: () => unavailableState,
@@ -341,7 +358,7 @@ export function resolveSelectedCredentialConfig(providerName: string, model: str
   const providerConf = config.providers[providerName]
   if (providerConf.authType === 'oauth') {
     resolveProviderRequestMode(providerName, providerConf)
-    if (providerName !== OPENAI_CODEX_PROVIDER_ID && providerName !== 'xai') return null
+    if (providerName !== OPENAI_CODEX_PROVIDER_ID && providerName !== 'xai' && providerName !== 'grok_subscription') return null
     return resolveOAuthProviderConfig(providerName, model, config, credentialId)
   }
   const entries = getProviderApiKeyEntries(providerConf)

@@ -96,7 +96,7 @@ export function resolveChatTurnCapabilities(input: Readonly<{
   // The executor re-reads routes and enforces the live channel and transfer policy at invocation.
   const dynamic = Boolean(workspacePath && input.direct && input.canManageLibrary)
   const imageGenerationAvailable = toolsEnabled && Boolean(workspacePath) && toolSurfacePolicy.generateImage
-    && !resolveImageRoute(generation, false, channel).reason
+    && (!resolveImageRoute(generation, false, channel).reason || !resolveImageRoute(generation, true, channel).reason)
   const speech = resolveSpeechToTextExecutionPreference(
     inheritSessionSpeechToTextExecution(input.sessionMetadata, profiles, appConfig.voiceSettings?.speechToText?.execution), 'auto')
   const binding = toolsEnabled && workspacePath && toolSurfacePolicy.transcribeMedia && speech === 'auto'
@@ -108,7 +108,7 @@ export function resolveChatTurnCapabilities(input: Readonly<{
     } } }, 'stt', undefined, channel).reason)
   const capabilityEntries = input.capabilityEntries.filter((entry) => toolsEnabled
     && (entry.name !== 'generate_audio' || Boolean(workspacePath) && toolSurfacePolicy.generateAudio && (dynamic || !resolveAudioRoute(generation).reason))
-    && (entry.name !== 'generate_3d' || Boolean(workspacePath) && toolSurfacePolicy.generateModel3d && (dynamic || !resolveModel3dRoute(generation, {}, []).reason))
+    && (entry.name !== 'generate_3d' || Boolean(workspacePath) && toolSurfacePolicy.generateModel3d && (dynamic || !resolveModel3dRoute(generation).reason))
     && (entry.name !== 'generate_video' || Boolean(workspacePath) && toolSurfacePolicy.generateVideo && (dynamic || !resolveVideoRoute(generation, sessionVideoArguments(generation, channel)).reason))
     && (entry.name !== 'view_image' || providerViewImageAllowed)
     && (entry.name !== 'extract_keyframes' || providerViewImageAllowed)

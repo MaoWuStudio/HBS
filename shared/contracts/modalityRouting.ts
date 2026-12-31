@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isSpeechChannel, speechServices, type SpeechChannel } from '../providers/capabilities/speech'
-import { isRealtimeChannel, realtimeModel, type RealtimeChannel } from '../providers/capabilities/realtimeVoice'
+import { isRealtimeChannel, realtimeChannelForModel, realtimeModel, type RealtimeChannel } from '../providers/capabilities/realtimeVoice'
 import { isOfficialMetaEndpoint, META_LIVE, META_MEDIA, META_VIDEO } from '../providers/capabilities/meta'
 import { META_DEFAULT_BASE_URL } from '../providers/providerDefaults'
+import { resolveOfficialQwenHostname } from '../providers/openaiProtocol'
 import { isLoopbackProviderEndpoint } from '../providers/providerSourceKind'
 import { tryReadGoogleVertexEndpoint } from '../providers/capabilities/google-vertex'
 import {
@@ -12,7 +13,8 @@ import {
   OPENAI_COMPATIBLE_DEFAULT_BASE_URL,
   resolveOfficialOpenAIEndpoint,
 } from '../providers/providerDefaults'
-import { isCustomModalityChannelId, type CustomModalityChannelId } from './voiceRouting'
+import { localLiveProfile, type LocalLiveRoute } from './localLiveVoice'
+import { isLocalLiveChannelId, isCustomModalityChannelId, type CustomModalityChannelId } from './voiceRouting'
 import { parseRuntimeUrl } from '../runtime/runtimeUrl'
 import type {
   VoiceSettingsSnapshotDto,
@@ -116,6 +118,7 @@ export {
   type DictationRecordingSaveRequestDto,
   type DictationRecordingSaveResultDto,
   type DictationRecordingStatus,
+  type LiveDelegationEffortHint,
   type LiveInteractionReasoningMode,
   type LiveVideoSharePolicy,
   type LiveVoiceAudioChunkDto,
@@ -174,10 +177,11 @@ export const MODALITY_SETTINGS_CHANNELS = Object.freeze({
   discover: 'config:modality-settings:discover',
 } as const)
 
-export const MODALITY_PROVIDER_IDS = ['openai', 'google', 'meta_muse'] as const
+export const QWEN_IMAGE = 'qwen-image-3.5'
+export const MODALITY_PROVIDER_IDS = ['openai', 'google', 'meta_muse', 'qwen'] as const
 export type ModalityProviderId = (typeof MODALITY_PROVIDER_IDS)[number]
 
-export const IMAGE_GENERATION_EXECUTION_PREFERENCES = ['auto', 'openai', 'google', 'meta_muse', 'off'] as const
+export const IMAGE_GENERATION_EXECUTION_PREFERENCES = ['auto', 'openai', 'google', 'meta_muse', 'qwen', 'off'] as const
 export type ImageGenerationExecutionPreference = (typeof IMAGE_GENERATION_EXECUTION_PREFERENCES)[number] | CustomModalityChannelId | `local-${string}`
 
 function isGenerationChannelId(value: unknown): value is CustomModalityChannelId | `local-${string}` {
@@ -424,6 +428,7 @@ export const GEMINI_IMAGE_THINKING_LEVEL_VALUES = ['minimal', 'low', 'medium', '
 export type GeminiImageThinkingLevel = (typeof GEMINI_IMAGE_THINKING_LEVEL_VALUES)[number]
 
 export type ModalityEndpointProtocol =
+  | 'qwen_official'
   | 'meta_official'
   | 'google_native'
   | 'openai_official'
@@ -454,6 +459,7 @@ export interface ModalityChannelStatusDto {
 }
 
 export interface ImageGenerationSettingsDto {
+  readonly qwenModel?: string
   readonly metaModel?: string
   readonly parameters?: import('./generationParameters').GenerationParameters
   readonly execution: ImageGenerationExecutionPreference
@@ -467,6 +473,7 @@ export interface ImageGenerationSettingsDto {
 export type ModalityCapabilityKind = 'image' | 'stt' | 'tts' | 'live' | 'video' | 'model3d' | 'audio'
 
 export interface DiscoveredModalityModelDto {
+  readonly inputModalities?: readonly string[]
   readonly localGeneration?: import('./localRuntime').LocalGenerationModel
   readonly managedPackage?: string
   readonly id: string
@@ -535,11 +542,12 @@ export interface DiscoveredModalityCatalogDto {
   readonly channels: readonly DiscoveredModalityChannelCatalogDto[]
 }
 
-export type VideoGenerationExecutionPreference = ImageGenerationExecutionPreference | 'volcengine'
+export type VideoGenerationExecutionPreference = Exclude<ImageGenerationExecutionPreference, 'qwen'> | 'volcengine'
 
 export function normalizeVideoGenerationExecutionPreference(value: unknown): VideoGenerationExecutionPreference | undefined {
   if (value === 'volcengine') return value
-  return normalizeImageGenerationExecutionPreference(value)
+  const mode = normalizeImageGenerationExecutionPreference(value)
+  return mode === 'qwen' ? undefined : mode
 }
 
 /** Keep the persisted channel ID even for custom loopback deployments with a nonstandard ID. */
@@ -597,7 +605,7 @@ export interface ModalitySettingsSnapshotDto {
   readonly videoGeneration?: VideoGenerationSettingsDto
   readonly imageGeneration: ImageGenerationSettingsDto
   readonly voice?: VoiceSettingsSnapshotDto | undefined
-  readonly channels: Readonly<Record<Exclude<ModalityProviderId, 'meta_muse'>, ModalityChannelStatusDto> & { meta_muse?: ModalityChannelStatusDto }>
+  readonly channels: Readonly<Record<'openai' | 'google', ModalityChannelStatusDto> & Partial<Record<ModalityProviderId, ModalityChannelStatusDto>>>
 }
 
 export interface ModalitySettingsUpdatePayload {
@@ -605,6 +613,7 @@ export interface ModalitySettingsUpdatePayload {
   readonly model3dGeneration?: { readonly execution?: Model3dExecutionPreference; readonly channelId?: string | null; readonly model?: string }
   readonly videoGeneration?: { readonly parameters?: import('./generationParameters').GenerationParameters; readonly execution?: VideoGenerationExecutionPreference; readonly channelId?: string | null; readonly model?: string }
   readonly imageGeneration?: {
+    readonly qwenModel?: string
     readonly metaModel?: string
     readonly parameters?: import('./generationParameters').GenerationParameters
     readonly execution?: ImageGenerationExecutionPreference | undefined
@@ -667,7 +676,8 @@ export function supportsVertexTranscribe1(baseUrl: string | undefined): boolean 
   return location === 'us' || location === 'eu'
 }
 
-export function supportsLiveVideoInput(provider: string, modelId: string): boolean {
+export function supportsLiveVideoInput(provider: string, modelId: string, route?: LocalLiveRoute, inputModalities?: readonly string[]): boolean {
+  if (isLocalLiveChannelId(provider)) return localLiveProfile(modelId, route, inputModalities).video
   const id = stripModalityCatalogVendorPrefix(modelId).toLowerCase()
   if (isRealtimeChannel(provider)) return realtimeModel(provider, modelId)?.video === true
   if (isDedicatedRealtimeModel(id) || /transcribe-live|live-translate/u.test(id)) return false
@@ -675,11 +685,59 @@ export function supportsLiveVideoInput(provider: string, modelId: string): boole
   return (provider === 'google' || provider === 'google-vertex') && /^gemini-(?:live-[a-z0-9.-]+|[a-z0-9.-]+-live(?:-[a-z0-9.-]+)?)$/u.test(id)
 }
 
+export interface LiveTransportCapabilities {
+  /** Direct WebRTC session from dial time (e.g. OpenAI GPT-Live or Gemini Duplex RTC). */
+  readonly directRtc: boolean
+  /** Video sharing runs over WebRTC rather than JPEG frames over WebSocket. */
+  readonly usesRtcVideo: boolean
+  /** Stopping screen share notifies the host to downgrade back to audio-only. */
+  readonly notifiesAudioOnlyOnVideoStop: boolean
+  /** Supports server-side Realtime input audio noise reduction updates over WS. */
+  readonly supportsServerNoiseReduction: boolean
+  /** Requires continuous silent PCM frames while muted to preserve the server audio clock. */
+  readonly continuousPcmWhileMuted: boolean
+  /** Estimates local user speech recording spans when provider does not supply turn audio timings. */
+  readonly usesLocalRecordingSpans: boolean
+  /** Clears transient status banner errors when returning to listening state. */
+  readonly clearsErrorOnListening: boolean
+  /** Supports mid-call dynamic `video_available` capability announcements. */
+  readonly supportsDynamicVideoAvailability: boolean
+  /** Whether screen/camera sharing is available for this provider/model by default. */
+  readonly defaultVideoAvailable: boolean
+}
+
+export function resolveLiveTransportCapabilities(input: {
+  readonly provider?: string | undefined
+  readonly model?: string | undefined
+  readonly duplexRtc?: boolean | undefined
+  readonly usesRtc?: boolean | undefined
+}): LiveTransportCapabilities {
+  const provider = input.provider ?? ''
+  const model = input.model ?? ''
+  const isLocal = isLocalLiveChannelId(provider)
+  const isOpenAi = provider === 'openai'
+  const directRtc = Boolean(input.duplexRtc || (isOpenAi && supportsLiveVideoInput('openai', model)))
+  const usesRtc = Boolean(input.usesRtc || directRtc)
+  return {
+    directRtc,
+    usesRtcVideo: Boolean(input.duplexRtc || isOpenAi),
+    notifiesAudioOnlyOnVideoStop: !isOpenAi,
+    supportsServerNoiseReduction: isOpenAi && !directRtc,
+    continuousPcmWhileMuted: provider === 'meta_muse' || isLocal,
+    usesLocalRecordingSpans: provider === 'doubao_voice' || (!isOpenAi && !isRealtimeChannel(provider)) || usesRtc,
+    clearsErrorOnListening: provider === 'meta_muse',
+    supportsDynamicVideoAvailability: isLocal,
+    defaultVideoAvailable: !isLocal && provider !== 'meta_muse'
+      && (!isRealtimeChannel(provider) || realtimeModel(provider, model)?.video === true),
+  }
+}
+
 // Duplex uses the Developer API Live Interactions transport, not Vertex Bidi.
 export function supportsLiveModelForChannel(channelId: string, modelId: string): boolean {
+  if (isLocalLiveChannelId(channelId)) return !!modelId.trim()
   const id = stripModalityCatalogVendorPrefix(modelId).toLowerCase()
   if (isRealtimeChannel(channelId)) return !!realtimeModel(channelId, modelId)
-  if (realtimeModel('qwen', id) || realtimeModel('xai', id) || realtimeModel('doubao_voice', id)) return false
+  if (realtimeChannelForModel(id)) return false
   if (channelId === 'meta_muse' || id === META_LIVE) return channelId === 'meta_muse' && modelId === META_LIVE
   if (id.startsWith('gpt-live-')) return supportsLiveVideoInput(channelId, id)
   if (isDedicatedRealtimeModel(id)) return false
@@ -842,10 +900,20 @@ function isDedicatedRealtimeModel(id: string) {
   return /(?:^|[-_.])(?:realtime|live)-(?:translate|translation|whisper|transcribe)(?:$|[-_.])/iu.test(id)
 }
 
+// Keep discovery and the actual OpenAI speech transport on the same model families.
+export function openAiSpeechProfile(id: string) {
+  const model = id.replace(/^openai\//iu, '')
+  if (/^gpt-realtime-[a-z0-9.-]+$/iu.test(model)) return { model, protocol: 'realtime', legacy: false } as const
+  if (/^(?:gpt-[a-z0-9.-]*-tts(?:-[a-z0-9.-]+)?|tts-\d+[a-z0-9.-]*)$/iu.test(model)) {
+    return { model, protocol: 'speech', legacy: /^tts-1(?:-hd)?$/iu.test(model) } as const
+  }
+}
+
 export function classifyModalityModelCapabilities(
   input: ModalityModelClassificationInput,
 ): readonly ModalityCapabilityKind[] {
   const bare = stripModalityCatalogVendorPrefix(input.id).toLowerCase()
+  if (input.providerHint === 'qwen' && input.id === QWEN_IMAGE && input.declared?.image !== false) return ['image']
   if (isSpeechChannel(input.providerHint)) {
     const row = speechServices[input.providerHint].find(item => item.id === input.id)
     if (row) return !input.isRelay && input.declared?.[row.kind] !== false ? [row.kind] : []
@@ -905,7 +973,8 @@ export function classifyModalityModelCapabilities(
   }
 
   // Text-to-Speech (TTS)
-  if (input.declared?.tts || /^(?:gemini-[a-z0-9.-]*-tts(?:-[a-z0-9.-]+)?|deepseek-[a-z0-9.-]*tts[a-z0-9.-]*|gpt-realtime-[a-z0-9.-]+|gpt-[a-z0-9.-]*-tts(?:-[a-z0-9.-]+)?|tts-\d+[a-z0-9.-]*)$/iu.test(bare)) {
+  if (input.declared?.tts || openAiSpeechProfile(bare)
+    || /^(?:gemini-[a-z0-9.-]*-tts(?:-[a-z0-9.-]+)?|deepseek-[a-z0-9.-]*tts[a-z0-9.-]*)$/iu.test(bare)) {
     capabilities.add('tts')
   }
 
@@ -949,6 +1018,15 @@ export function classifyModalityEndpoint(
   const configured = typeof rawBaseUrl === 'string' ? rawBaseUrl.trim() : ''
 
   if (providerId === 'doubao_voice') return { protocol: 'invalid', supportsImageGeneration: false, supportsImageEdit: false }
+  if (providerId === 'qwen') {
+    const host = resolveOfficialQwenHostname(configured || undefined)
+    if (!host) return { protocol: 'invalid', supportsImageGeneration: false, supportsImageEdit: false }
+    const origin = 'https://' + host
+    const openAiBaseUrl = origin + '/compatible-mode/v1'
+    const imagesGenerationsUrl = openAiBaseUrl + '/images/generations'
+    return { protocol: 'qwen_official', origin, openAiBaseUrl, imagesGenerationsUrl, imagesEditsUrl: imagesGenerationsUrl,
+      supportsImageGeneration: true, supportsImageEdit: true }
+  }
 
   // Vertex AI uses GCP OAuth / service-account credentials and Vertex model
   // routes rather than OpenAI-compatible Bearer relays; native Vertex image

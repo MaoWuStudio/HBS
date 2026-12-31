@@ -530,9 +530,10 @@ describe('sampling request progress', () => {
       lifecycle.transport('sent')
       lifecycle.close()
       expect(timing.mock.calls.flat()).toEqual([
-        { modelTurn: 3, attempt: 2, wire: 1, protocol: 'google-interactions', transport: 'http', firstChunkMs: 55, streamMs: 45 },
+        { modelTurn: 3, attempt: 2, wire: 1, protocol: 'google-interactions', transport: 'http', firstChunkMs: 55, streamMs: 45,
+          requestToSendMs: 0, localPrepMs: 0, afterStreamMs: 100 },
         { modelTurn: 3, attempt: 2, wire: 2, protocol: 'openai-responses', transport: 'websocket', firstChunkMs: 18, streamMs: 0,
-          steerBytes: 5137, steerState: 'accepted', closeCode: 1006 },
+          afterStreamMs: 182, steerBytes: 5137, steerState: 'accepted', closeCode: 1006 },
       ])
       expect(emit.mock.calls.map(([step]) => step.status)).toEqual(['sent', 'connected', 'sent', 'connected', 'sent', 'cancelled'])
     } finally { clock.mockRestore() }

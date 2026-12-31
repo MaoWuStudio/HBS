@@ -9,6 +9,7 @@ import { resolveMcpAssetEnvironment } from '../../assets/mcp-asset-credentials'
 import { assertHostMcpProcessDefinitionBinding, type HostMcpAssetProvenance } from './mcp-process-definition-authority'
 import type { HostMcpProcessContainmentDependencies, McpStdioProcess } from './mcp-process-containment'
 import { createRemoteMcpJsonRpcClient } from './mcp-remote-json-rpc-client'
+import { remoteFailure } from './mcp-remote-errors'
 import { normalizeMcpToolCallResult, normalizeServerInfo, prepareMcpToolCall, spawnMcpServerProcess, terminateMcpProcessAndWait } from './mcp-server-inspector'
 import { connectStdioMcpClient } from './mcp-stdio-transport'
 import { MCP_REISSUED_CALL_MESSAGE, MCP_UNKNOWN_COMPLETION_MESSAGE, type McpClientConnection } from './mcp-client'
@@ -116,6 +117,14 @@ function connectionIdentity(asset: McpServerAsset, options: SessionMcpToolOption
     workspace: options.workspacePath ?? null,
     process: options.hostAssetProvenance?.processDefinitionDigest ?? null,
     transport: asset.transport,
+    ...(asset.transport === 'http' && {
+      source: asset.source,
+      scope: options.hostAssetProvenance?.scope,
+      ...(asset.source === 'official' && {
+        manifest: options.hostAssetProvenance?.manifestPath,
+        content: options.hostAssetProvenance?.contentHash,
+      }),
+    }),
     protocolPolicy: resolveMcpProtocolPolicy(asset),
     command: asset.command,
     args: asset.args,
@@ -341,9 +350,10 @@ export async function callSessionMcpTool(
     const diagnostic = describeMcpFailure(error, dispatched)
     const errors = [diagnostic.message]
     const otherActiveCalls = connection && !connection.controller.signal.aborted && hasLiveCaller(connection, caller)
-    // A JSON-RPC error response belongs to its request. Framing, transport and
-    // negotiation failures still retire the connection.
+    // A JSON-RPC error or a lost modern HTTP response belongs to its request.
+    // Connection-wide framing and negotiation failures still retire the connection.
     const requestFailure = diagnostic.kind === 'unsupported-interaction' || diagnostic.kind === 'timeout'
+      || remoteFailure(error)?.recovery === 'response-interrupted'
       || diagnostic.kind === 'protocol' && (diagnostic.protocolCode !== undefined || diagnostic.completion === 'completed')
     const callerEnded = diagnostic.kind === 'cancelled'
       || (diagnostic.kind === 'host' && diagnostic.message === 'mcp_session_authority_changed')

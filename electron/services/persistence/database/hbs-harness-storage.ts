@@ -3533,6 +3533,10 @@ export class HbsHarnessStorage implements HarnessStorage {
           && cached.tempSchemaVersion === stamp.tempSchemaVersion
           ? cached.snapshot
           : (readProof && tryLoadCoreTurnWindowInDatabase(database, snapshot.id, true))
+            // A tool can initialize its tables mid-turn, invalidating both the
+            // cache and the checkpoint. Reverify packed images without expanding
+            // the entire live and immutable histories to base64 for one save.
+            ?? readVerifiedPackedCoreSnapshot(database, snapshot.id)
             ?? loadHbsHarnessCoreSnapshotInDatabase(database, snapshot.id)
         if (!previous || previous.revision !== expectedRevision) {
           throw new HarnessStorageConflictError(snapshot.id)

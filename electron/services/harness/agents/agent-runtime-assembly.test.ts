@@ -321,6 +321,89 @@ describe('resolveSessionRuntimeAssembly Agent selection', () => {
     expect(metadata).toMatchObject({ agentConfig: { systemPrompt: 'Updated instructions' }, unrelatedField: 'retained' })
   })
 
+  it('skips redundant snapshot writes when unchanged projections carry optional undefined keys and writes real changes', async () => {
+    const sessionId = 'assembly-snapshot-undefined-keys'
+    const baseProfile = {
+      ...createProfile('optional-keys-owner', true),
+      runtimeContextPolicy: {
+        ...createDefaultRuntimeContextPolicy(),
+        compaction: {
+          enabled: true,
+          summaryModel: { backendType: 'native_agent', model: 'summary-model', apiProvider: undefined },
+          optionalFlag: undefined,
+          optionalItems: ['first', undefined, 'last'],
+        },
+      },
+    }
+    mocks.loadConfig.mockReturnValue({ agentProfiles: [baseProfile] })
+    let persistedMetadata: Record<string, unknown> = {}
+    const writtenPayloads: Record<string, unknown>[] = []
+    mocks.getSessionMetadata.mockImplementation(() => persistedMetadata)
+    mocks.updateSessionMeta.mockImplementation((_sessionId, update: { metadata: Record<string, unknown> }) => {
+      writtenPayloads.push(update.metadata)
+      persistedMetadata = JSON.parse(JSON.stringify(update.metadata))
+    })
+
+    const compactionOf = (source: Record<string, unknown>) =>
+      ((source.agentConfig as Record<string, unknown>).runtimeContextPolicy as Record<string, unknown>).compaction as Record<string, unknown>
+
+    await resolveSessionRuntimeAssemblyForDispatch(sessionId)
+    expect(mocks.updateSessionMeta).toHaveBeenCalledOnce()
+    const firstCompaction = compactionOf(writtenPayloads[0]!)
+    expect(Object.hasOwn(firstCompaction, 'optionalFlag')).toBe(true)
+    expect(firstCompaction.optionalFlag).toBeUndefined()
+    expect(Object.hasOwn(firstCompaction.summaryModel as Record<string, unknown>, 'apiProvider')).toBe(true)
+    expect((firstCompaction.summaryModel as Record<string, unknown>).apiProvider).toBeUndefined()
+    expect(firstCompaction.optionalItems).toEqual(['first', undefined, 'last'])
+
+    const persistedCompaction = compactionOf(persistedMetadata)
+    expect(Object.hasOwn(persistedCompaction, 'optionalFlag')).toBe(false)
+    expect(Object.hasOwn(persistedCompaction.summaryModel as Record<string, unknown>, 'apiProvider')).toBe(false)
+    expect(persistedCompaction.optionalItems).toEqual(['first', null, 'last'])
+
+    // Repeat with identical optional undefined keys and undefined array slot: SQLite JSON normalizes them, so no rewrite occurs.
+    await resolveSessionRuntimeAssemblyForDispatch(sessionId)
+    expect(mocks.updateSessionMeta).toHaveBeenCalledOnce()
+
+    // Setting an optional nested field to a concrete value triggers a write.
+    mocks.loadConfig.mockReturnValue({ agentProfiles: [{
+      ...baseProfile,
+      runtimeContextPolicy: {
+        ...baseProfile.runtimeContextPolicy,
+        compaction: {
+          ...baseProfile.runtimeContextPolicy.compaction,
+          summaryModel: { backendType: 'native_agent', model: 'summary-model', apiProvider: 'openai' },
+        },
+      },
+    }] })
+    await resolveSessionRuntimeAssemblyForDispatch(sessionId)
+    expect(mocks.updateSessionMeta).toHaveBeenCalledTimes(2)
+    expect((compactionOf(persistedMetadata).summaryModel as Record<string, unknown>).apiProvider).toBe('openai')
+
+    // Clearing that field back to undefined removes the key from persisted JSON and triggers a write.
+    mocks.loadConfig.mockReturnValue({ agentProfiles: [baseProfile] })
+    await resolveSessionRuntimeAssemblyForDispatch(sessionId)
+    expect(mocks.updateSessionMeta).toHaveBeenCalledTimes(3)
+    expect(Object.hasOwn(compactionOf(persistedMetadata).summaryModel as Record<string, unknown>, 'apiProvider')).toBe(false)
+
+    // Changing a previously undefined array element triggers a write, while a repeat does not.
+    mocks.loadConfig.mockReturnValue({ agentProfiles: [{
+      ...baseProfile,
+      runtimeContextPolicy: {
+        ...baseProfile.runtimeContextPolicy,
+        compaction: {
+          ...baseProfile.runtimeContextPolicy.compaction,
+          optionalItems: ['first', 'middle', 'last'],
+        },
+      },
+    }] })
+    await resolveSessionRuntimeAssemblyForDispatch(sessionId)
+    expect(mocks.updateSessionMeta).toHaveBeenCalledTimes(4)
+    expect(compactionOf(persistedMetadata).optionalItems).toEqual(['first', 'middle', 'last'])
+    await resolveSessionRuntimeAssemblyForDispatch(sessionId)
+    expect(mocks.updateSessionMeta).toHaveBeenCalledTimes(4)
+  })
+
   it('does not mix a changed profile with an older asynchronous configuration read', async () => {
     mocks.loadConfig.mockReturnValue({ agentProfiles: [createProfile('preview', true)] })
     mocks.scanFileAssetsInBackground.mockImplementationOnce(async () => {

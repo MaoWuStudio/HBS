@@ -22,8 +22,9 @@ import { singleChatDeployment } from './firstRunModelSelection'
 import { useProviderQuotas } from './useProviderQuotas'
 import { useProviderModelCatalog } from '@/hooks/useProviderModelCatalog'
 import { googleVertexBaseUrl, resolveProviderCredentialRouteBaseUrl, tryReadGoogleVertexEndpoint, validateProviderCredentialRouteChanges } from '@shared/providers/googleVertex'
-import type { ProviderOAuthLoginMethod } from '@shared/providers/providerOAuth'
+import { oauthOwner, type ProviderOAuthLoginMethod } from '@shared/providers/providerOAuth'
 import { useProviderOAuthLogin } from '@/hooks/useProviderOAuthLogin'
+import { subscriptionPreset, subscriptionRoute } from '@shared/providers/subscriptionPresets'
 import { useWorkbenchStore } from '@/store'
 import type { ChannelImport } from './channelImport'
 import { channelIconThumbnail } from './channelIconThumbnail'
@@ -90,7 +91,7 @@ export function useProviderChannelManager(options: {
   const [busy, setBusy] = useSectionDraft('busy', false)
   const busyRef = useSectionDraftRef('channel.busy', false)
   const [error, setError] = useSectionDraft('error', '')
-  const authentication = useProviderOAuthLogin(provider)
+  const authentication = useProviderOAuthLogin(oauthOwner(provider) ?? provider)
   const { catalog: savedCatalog, refresh: refreshSavedCatalog } = useProviderModelCatalog(fresh ? undefined : provider, 'cached')
   const [preview, setPreview] = useState<Catalog | null>(null)
   const [catalogLoading, setCatalogLoading] = useState(false)
@@ -251,10 +252,14 @@ export function useProviderChannelManager(options: {
   }, [enabledIds, explicitList, draft, nativeApi, provider, saved])
   const requestInput = (keyId?: string) => {
     const key = draft.keys.find(item => item.id === (keyId ?? draft.activeKeyId))
+    const baseUrl = resolveDraftEndpoint(key)
+    if (subscriptionPreset(provider) && (!subscriptionRoute(provider, draft.url) || !subscriptionRoute(provider, baseUrl))) {
+      throw new Error(text('服务地址与订阅套餐不匹配，请使用套餐专属地址。'))
+    }
     const protocol = draft.protocolAdapterId ? 'auto' : draft.openaiProtocol
     const savedProtocol = saved.protocolAdapterId ? 'auto' : saved.openaiProtocol ?? 'auto'
     return { provider, ...((dirty || keyId) ? { draft: {
-      baseUrl: resolveDraftEndpoint(key),
+      baseUrl,
       ...(protocol !== savedProtocol ? { openaiProtocol: protocol } : {}),
       ...(oauth ? { oauthCredentialId: draft.activeAccountId || undefined }
         : key?.apiKey.trim() ? { apiKey: key.apiKey.trim() } : key?.configured ? { keyId: key.id } : {}),
@@ -311,7 +316,10 @@ export function useProviderChannelManager(options: {
       validateProviderCredentialRouteChanges(id,
         { baseUrl: savedEndpoint, apiKeys: fresh ? [] : normalizeApiKeyDrafts(saved, provider, options.name) },
         { baseUrl, apiKeys })
-    } catch { throw new Error(text('请填写渠道服务地址，或为启用的密钥设置凭据服务地址。')) }
+    } catch {
+      if (subscriptionPreset(id)) throw new Error(text('服务地址与订阅套餐不匹配，请使用套餐专属地址。'))
+      throw new Error(text('请填写渠道服务地址，或为启用的密钥设置凭据服务地址。'))
+    }
   }
   const save = (useModel?: { modelId: string; enabledIds: readonly string[]; onUsed?: () => void }) => run(async () => {
     const targetSessionId = useWorkbenchStore.getState().currentSessionId
@@ -461,8 +469,9 @@ export function useProviderChannelManager(options: {
     } catch (failure) { if (attempt.isCurrent()) setError(errorText(failure)) }
   }
   const removeAccount = (id: string) => run(async () => {
-    if (provider !== 'openai-codex' && provider !== 'xai') return
-    const config = await window.workbench.removeProviderOAuthAccount(provider, id)
+    const owner = oauthOwner(provider)
+    if (!owner) return
+    const config = await window.workbench.removeProviderOAuthAccount(owner, id)
     setSaved(config); options.onSaved(provider, config)
     setDraft(current => ({ ...current, accounts: current.accounts.filter(account => account.id !== id), activeAccountId: current.activeAccountId === id ? config.activeOAuthCredentialId ?? '' : current.activeAccountId }))
     await refreshAvailableModels(false)
@@ -483,7 +492,7 @@ export function useProviderChannelManager(options: {
     setDraft(current => ({ ...current, customIcon: null }))
   }
   return { provider, saved, fresh, draft, dirty, hasChanges, oauth, patch, patchKey, pickCustomIcon, resetCustomIcon, importVertexKey, importChannel, keyEditor, setKeyEditor, addKey, removeKey, cancelKey,
-    busy: busy || authentication.pending, error, authentication, save, saveKeys, cancel, login, removeAccount, quotas,
+    busy, error, authentication, save, saveKeys, cancel, login, removeAccount, quotas,
     catalog, suggestion, savedCatalog, catalogPreview: preview !== null, catalogLoading, catalogError, refreshCatalog, enabledIds, explicitList, projectDefaultIds, changeSelection, applyRules, selectedPolicy,
     hasRecommendations: preset === 'recommended',
     adapterChanged, connectionFor, testConnection, cacheControls }

@@ -51,6 +51,10 @@ function makeSnapshot(overrides: Partial<LiveVoiceRuntimeSnapshot> = {}): LiveVo
   } as LiveVoiceRuntimeSnapshot
 }
 
+function previewStream(readyState: MediaStreamTrackState = 'live') {
+  return { getVideoTracks: () => [{ readyState }] } as unknown as MediaStream
+}
+
 describe('SecretaryCallWindow live video source and desktop handoff', () => {
   let container: HTMLDivElement
   let root: Root
@@ -128,7 +132,7 @@ describe('SecretaryCallWindow live video source and desktop handoff', () => {
       kind: 'camera', id: 'cam-usb', name: 'USB Lab Cam',
     })
 
-    const fakeStream = { getTracks: () => [] } as unknown as MediaStream
+    const fakeStream = previewStream()
     await renderWindow(makeSnapshot({
       videoSource: { kind: 'camera', id: 'cam-usb', name: 'USB Lab Cam' },
       videoStream: fakeStream,
@@ -225,7 +229,7 @@ describe('SecretaryCallWindow live video source and desktop handoff', () => {
     expect(container.querySelector('.hbs-live-video-options')).toBeNull()
 
     // Clicking primary button while sharing stops sharing in 1 click
-    await renderWindow(makeSnapshot({ videoSource: primaryScreen }))
+    await renderWindow(makeSnapshot({ videoSource: primaryScreen, videoStream: previewStream() }))
     await act(async () => { container.querySelector<HTMLButtonElement>('footer button[aria-label="实时画面源"]')!.click() })
     expect(mocks.selectLiveVideoSource).toHaveBeenLastCalledWith(null)
 
@@ -349,7 +353,7 @@ describe('SecretaryCallWindow live video source and desktop handoff', () => {
   })
 
   it('keeps PiP preview video srcObject stable across high-frequency micLevel and elapsedSeconds re-renders', async () => {
-    const fakeStream = { getTracks: () => [] } as unknown as MediaStream
+    const fakeStream = previewStream()
     const primaryScreen = { kind: 'screen' as const, id: 'screen:1:0', name: 'Entire Screen', primary: true }
     const controlLiveIsland = vi.fn()
     vi.stubGlobal('workbench', {
@@ -378,6 +382,12 @@ describe('SecretaryCallWindow live video source and desktop handoff', () => {
     expect(audio.dataset.hbsTooltip).toContain('系统伴音（排除本应用）')
     expect(container.querySelector('.hbs-live-video-pip video')).toBeNull()
     const windowSource = { kind: 'window' as const, id: 'window:1', name: 'Editor' }
+    await renderSelector(makeSnapshot({ videoSource: windowSource, videoStream: previewStream('ended') }))
+    expect(container.querySelector('[aria-label="实时画面源"]')?.getAttribute('aria-pressed')).toBe('false')
+    expect(container.querySelector('.hbs-live-video-pip video')).toBeNull()
+    await renderSelector(makeSnapshot({ videoSource: windowSource, videoStream: fakeStream, videoFrameState: 'capturing' }))
+    expect(container.querySelector('[aria-label="实时画面源"]')?.getAttribute('aria-description')).toBe('正在等待首帧')
+    expect(container.querySelector('.hbs-live-video-pip video')).toBeNull()
     await renderSelector(makeSnapshot({
       videoSource: windowSource,
       videoStream: fakeStream,

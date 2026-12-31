@@ -2,7 +2,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Check } from 'lucide-react'
 import type { RendererApiProviderConfig } from '@shared/contracts/providerConfig'
-import type { ProviderOAuthLoginMethod } from '@shared/providers/providerOAuth'
+import { xaiChannels, type ProviderOAuthLoginMethod } from '@shared/providers/providerOAuth'
 import { ProviderIcon } from '@/components/brand/ProviderIcon'
 import { ProviderOAuthLoginPanel } from '@/features/configuration/components/ProviderOAuthLoginPanel'
 import { useProviderOAuthLogin } from '@/hooks/useProviderOAuthLogin'
@@ -45,7 +45,8 @@ export function FirstRunSubscription({ provider, onSelectProvider, onBack, onSki
   }, [attempt, t])
 
   const selectedProvider = SUBSCRIPTION_PROVIDERS.find((item) => item.id === provider) ?? SUBSCRIPTION_PROVIDERS[0]
-  const config = configs?.[selectedProvider.id]
+  const selectedId = selectedProvider.id === 'xai' ? xaiChannels(configs ?? {}).subscription : selectedProvider.id
+  const config = configs?.[selectedId]
   const configured = config?.oauthConfigured === true
   const accountCount = config?.oauthAccounts?.length ?? (configured ? 1 : 0)
 
@@ -58,12 +59,13 @@ export function FirstRunSubscription({ provider, onSelectProvider, onBack, onSki
       const latest = (await window.workbench.loadConfig()).providers
       if (!result.isCurrent()) return
       setConfigs(latest)
-      const savedConfig = latest[selectedProvider.id]
+      const id = selectedProvider.id === 'xai' ? xaiChannels(latest).subscription : selectedProvider.id
+      const savedConfig = latest[id]
       if (!savedConfig) {
         setError(t('welcome.subscriptionLoadFailed'))
         return
       }
-      onSaved({ id: selectedProvider.id, name: selectedProvider.name, config: savedConfig })
+      onSaved({ id, name: selectedProvider.name, config: savedConfig })
     } catch {
       if (result.isCurrent()) setError(t('welcome.subscriptionLoadFailed'))
     }
@@ -73,7 +75,7 @@ export function FirstRunSubscription({ provider, onSelectProvider, onBack, onSki
     event.preventDefault()
     if (authentication.pending) return
     if (configured && config) {
-      onSaved({ id: selectedProvider.id, name: selectedProvider.name, config })
+      onSaved({ id: selectedId, name: selectedProvider.name, config })
       return
     }
     void runLogin(selectedProvider.supportsBrowser ? 'browser' : 'device_code')
@@ -92,7 +94,7 @@ export function FirstRunSubscription({ provider, onSelectProvider, onBack, onSki
       </legend>
       <div className="first-run-providers__list first-run-providers__list--compact">
         {SUBSCRIPTION_PROVIDERS.map((item) => {
-          const saved = configs?.[item.id]
+          const saved = configs?.[item.id === 'xai' ? xaiChannels(configs).subscription : item.id]
           const meta = saved?.oauthConfigured === null
             ? t('apiConfig.credentialStatusUnavailable')
             : saved?.oauthConfigured

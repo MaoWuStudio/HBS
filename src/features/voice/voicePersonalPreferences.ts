@@ -15,6 +15,7 @@ import {
   type VoiceRecognitionLanguage,
   type VoiceSettingsSnapshotDto,
 } from '@shared/contracts/modalityRouting'
+import { resetLiveCallShareTargetForTests } from '@/features/chat/composer/liveCallShareTarget'
 
 export interface VoicePersonalPreferencesSnapshot {
   readonly liveCallModels?: VoiceSettingsSnapshotDto['liveCallModels']
@@ -48,6 +49,45 @@ let currentSnapshot: VoicePersonalPreferencesSnapshot = DEFAULT_SNAPSHOT
 let hydratedFromHost = false
 let hydrationInFlight: Promise<void> | null = null
 const listeners = new Set<() => void>()
+const replyListeners = new Set<() => void>()
+
+const REPLY_PREFERENCE = 'hbs.voice.screenReplies.v1'
+let unsavedReplyPreference: boolean | undefined
+
+export function readScreenReplyPreference() {
+  if (unsavedReplyPreference !== undefined) return unsavedReplyPreference
+  try { return window.localStorage.getItem(REPLY_PREFERENCE) === 'on' } catch { return false }
+}
+
+export function setScreenReplyPreference(next: boolean): void {
+  if (readScreenReplyPreference() === next) return
+  try {
+    window.localStorage.setItem(REPLY_PREFERENCE, next ? 'on' : 'off')
+    unsavedReplyPreference = undefined
+  } catch {
+    unsavedReplyPreference = next
+  }
+  for (const listener of [...replyListeners]) listener()
+}
+
+function subscribeReplyPreference(notify: () => void) {
+  replyListeners.add(notify)
+  function onStorage(event: StorageEvent) {
+    if (event.key !== REPLY_PREFERENCE && event.key !== null) return
+    unsavedReplyPreference = undefined
+    notify()
+  }
+  window.addEventListener('storage', onStorage)
+  return () => {
+    window.removeEventListener('storage', onStorage)
+    replyListeners.delete(notify)
+  }
+}
+
+export function useScreenReplyPreference() {
+  const screenReplies = useSyncExternalStore(subscribeReplyPreference, readScreenReplyPreference, () => false)
+  return { screenReplies, setScreenReplies: setScreenReplyPreference }
+}
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
@@ -58,6 +98,50 @@ function subscribe(listener: () => void): () => void {
 
 export function getVoicePersonalPreferences(): VoicePersonalPreferencesSnapshot {
   return currentSnapshot
+}
+
+function liveCallModelsEqual(
+  a: VoicePersonalPreferencesSnapshot['liveCallModels'],
+  b: VoicePersonalPreferencesSnapshot['liveCallModels'],
+): boolean {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]
+    const right = b[i]
+    if (
+      !left
+      || !right
+      || left.channelId !== right.channelId
+      || left.model !== right.model
+      || left.fixedVoice !== right.fixedVoice
+      || left.automaticVoice !== right.automaticVoice
+      || left.video !== right.video
+      || left.defaultVideo !== right.defaultVideo
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function automaticByChannelEqual(
+  a: VoicePersonalPreferencesSnapshot['automaticByChannel'],
+  b: VoicePersonalPreferencesSnapshot['automaticByChannel'],
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  const keysA = Object.keys(a)
+  const keysB = Object.keys(b)
+  if (keysA.length !== keysB.length) return false
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false
+    const left = a[key]
+    const right = b[key]
+    if (left === right) continue
+    if (!left || !right || left.stt !== right.stt || left.live !== right.live) return false
+  }
+  return true
 }
 
 function snapshotsEqual(
@@ -72,11 +156,11 @@ function snapshotsEqual(
     || a.videoSharePolicy !== b.videoSharePolicy
     || a.speechExecution !== b.speechExecution || a.liveExecution !== b.liveExecution
     || a.liveRoute?.channelId !== b.liveRoute?.channelId || a.liveRoute?.videoModel !== b.liveRoute?.videoModel
-    || JSON.stringify(a.liveCallModels) !== JSON.stringify(b.liveCallModels)
+    || !liveCallModelsEqual(a.liveCallModels, b.liveCallModels)
     || a.automaticAvailability?.stt !== b.automaticAvailability?.stt
     || a.automaticAvailability?.tts !== b.automaticAvailability?.tts
     || a.automaticAvailability?.live !== b.automaticAvailability?.live
-    || JSON.stringify(a.automaticByChannel) !== JSON.stringify(b.automaticByChannel)
+    || !automaticByChannelEqual(a.automaticByChannel, b.automaticByChannel)
     || a.recognitionLanguage !== b.recognitionLanguage
     || a.dictationBufferEnabled !== b.dictationBufferEnabled
     || a.vocabulary.length !== b.vocabulary.length
@@ -174,6 +258,8 @@ export function useVoicePersonalPreferences(shouldHydrate = true): VoicePersonal
 }
 
 export function __resetVoicePersonalPreferencesForTests(): void {
+  unsavedReplyPreference = undefined
+  resetLiveCallShareTargetForTests()
   currentSnapshot = DEFAULT_SNAPSHOT
   hydratedFromHost = false
   hydrationInFlight = null

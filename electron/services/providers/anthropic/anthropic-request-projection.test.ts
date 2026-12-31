@@ -105,6 +105,7 @@ describe('Anthropic request projection — messages, tools, and output budgets',
       createAnthropicHarnessModelRequest(anthropicConfig({ provider, model, baseUrl, protocolAdapterId, maxTokens: undefined }), modelRequest({ modelId: model }))
     expect(project('deepseek', 'deepseek-flash', 'https://api.deepseek.com/anthropic')).not.toHaveProperty('max_tokens')
     expect(project('moonshotai', 'kimi-k3.1-pro', 'https://api.moonshot.cn/anthropic')).toHaveProperty('max_tokens', 1_048_576)
+    expect(project('moonshotai', 'kimi-k3.2-flash', 'https://api.moonshot.cn/anthropic')).toHaveProperty('max_tokens', 1_048_576)
     expect(project('moonshotai', 'kimi-k3', 'https://api.moonshot.ai/anthropic/v1')).toHaveProperty('max_tokens', 1_048_576)
     expect(project('moonshotai', 'kimi-k3', 'https://relay.example/anthropic')).not.toHaveProperty('max_tokens')
     expect(project('moonshotai', 'kimi-k3', 'https://api.moonshot.cn/anthropic', 'test:adapter')).not.toHaveProperty('max_tokens')
@@ -357,6 +358,17 @@ describe('Anthropic request projection — messages, tools, and output budgets',
 })
 
 describe('Anthropic request projection — system cache boundaries and TTL', () => {
+  it('does not silently replace an explicit off or budget with Kimi Flash default max reasoning', () => {
+    const model = 'kimi-k3.2-flash'
+    const config = anthropicConfig({ provider: 'moonshotai', model, baseUrl: 'https://api.moonshot.cn/anthropic' })
+    expect(() => createAnthropicHarnessModelRequest(config, modelRequest({
+      modelId: model, reasoning: { enabled: false, effort: 'none' },
+    }))).toThrow('always enables thinking')
+    expect(() => createAnthropicHarnessModelRequest(config, modelRequest({
+      modelId: model, reasoning: { enabled: true, effort: 'high', budgetTokens: 5000 },
+    }))).toThrow('output_config.effort')
+  })
+
   it('isolates Kimi Messages long writes from relays, plugins, other providers and unsupported models', () => {
     const base: ProviderConfig = createTestProviderConfig({
       provider: 'moonshotai',

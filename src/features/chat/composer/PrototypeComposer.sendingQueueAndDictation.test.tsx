@@ -602,35 +602,42 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
 
   describe('voice dictation streaming, batch fallback, review, and cancellation', () => {
     const audio = { channelId: 'openai', model: 'gpt-realtime-2.1', fixedVoice: true, automaticVoice: true, video: false }
-    const live = { channelId: 'openai', model: 'gpt-live-1.2', fixedVoice: false, automaticVoice: false, video: true }
+    const live = { channelId: 'openai', model: 'gpt-live-1.2', fixedVoice: false, automaticVoice: false, video: true, defaultVideo: true }
     const gemini = { ...live, channelId: 'google', model: 'gemini-live-1' }
     const mini = { ...audio, model: 'gpt-realtime-2.1-mini', fixedVoice: false, automaticVoice: false }
     const googleVoice = { ...audio, channelId: 'google', model: 'gemini-3.8-live' }
     const vertexVoice = { ...googleVoice, channelId: 'google-vertex' }
     const vertexVideo = { ...gemini, channelId: 'google-vertex' }
-    it('remembers both states of the single screen reply switch across picker openings', async () => {
+    it('remembers both states of the reply mode segmented switch across picker openings', async () => {
+      __resetVoicePersonalPreferencesForTests()
       h.locale.translateKeys = true
       const mic = h.setupDictation()
       mic.getModalitySettings.mockResolvedValue({ voice: { speechToText: {}, live: { execution: 'openai' }, liveCallModels: [audio, live] } })
-      await h.render()
-      const open = () => h.click('实时语音通话')
-      const checked = () => h.container.querySelector('[role="switch"][aria-label="标注回复"]')?.getAttribute('aria-checked')
-      await open()
-      expect(h.container.querySelectorAll('.hbs-call-modes [role="switch"]')).toHaveLength(1)
-      expect(checked()).toBe('false')
-      await h.click('标注回复')
-      await open()
-      expect(checked()).toBeUndefined()
-      await open()
-      expect(checked()).toBe('true')
-      await h.click('标注回复')
-      await open()
-      await open()
-      expect(checked()).toBe('false')
-      expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
+      try {
+        await h.render()
+        const open = () => h.click('实时语音通话')
+        const screenChecked = () => h.container.querySelector('[role="radio"][aria-label="标注回复"]')?.getAttribute('aria-checked')
+        const voiceChecked = () => h.container.querySelector('[role="radio"][aria-label="语音回复"]')?.getAttribute('aria-checked')
+        await open()
+        expect(h.container.querySelectorAll('.hbs-call-modes [role="radiogroup"][aria-label="回复方式"] [role="radio"]')).toHaveLength(2)
+        expect(voiceChecked()).toBe('true')
+        expect(screenChecked()).toBe('false')
+        await h.click('标注回复')
+        await open()
+        expect(screenChecked()).toBeUndefined()
+        await open()
+        expect(screenChecked()).toBe('true')
+        expect(voiceChecked()).toBe('false')
+        await h.click('语音回复')
+        await open()
+        await open()
+        expect(screenChecked()).toBe('false')
+        expect(voiceChecked()).toBe('true')
+        expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
+      } finally { __resetVoicePersonalPreferencesForTests() }
     })
 
-    it.each(['实时画面', '语音操控'])('keeps the screen reply switch separate from dialing %s', async name => {
+    it.each(['实时画面', '语音操控'])('keeps the reply mode switch separate from dialing %s', async name => {
       __resetVoicePersonalPreferencesForTests()
       h.locale.translateKeys = true
       const mic = h.setupDictation()
@@ -639,10 +646,10 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
       try {
         await h.render()
         await h.click('实时语音通话')
-        const toggle = h.container.querySelector('[role="switch"][aria-label="标注回复"]')!
-        expect(toggle.getAttribute('aria-checked')).toBe('false')
+        const screenOption = h.container.querySelector('[role="radio"][aria-label="标注回复"]')!
+        expect(screenOption.getAttribute('aria-checked')).toBe('false')
         await h.click('标注回复')
-        expect(toggle.getAttribute('aria-checked')).toBe('true')
+        expect(screenOption.getAttribute('aria-checked')).toBe('true')
         expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
         expect(mic.getUserMedia).not.toHaveBeenCalled()
         await h.click(name)
@@ -682,9 +689,10 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
         expect(h.input()).toBe(editor)
         expect(h.container.querySelector('[aria-label="语音操控"] small')?.textContent).toBe(google ? 'Gemini 3.8 Live' : 'GPT-Realtime 2.1')
         expect(h.container.querySelector('[aria-label="实时画面"] small')?.textContent).toBe(google ? 'Gemini Live 1' : 'GPT-Live 1.2')
-        await h.click('实时画面有什么好处')
-        expect(h.container.textContent).toContain('增强模型对画面时序的理解')
-        expect(h.container.textContent).toContain('Live 的通话费用通常高于 Realtime。')
+        await h.click('回复方式说明')
+        expect(h.container.textContent).toContain('语音操控和实时画面均可生效')
+        expect(h.container.textContent).toContain('智能体响应速度更快')
+        expect(h.container.textContent).toContain('支持通话中热切换')
         expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
         expect(mic.getUserMedia).not.toHaveBeenCalled()
         await h.click(name)
@@ -697,6 +705,141 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
         expect(h.container.querySelector('[data-voice-active="true"] textarea')).toBe(editor)
         await h.edit('通话时继续输入')
         expect(h.input().value).toBe('通话时继续输入')
+      } finally {
+        await act(async () => resetGlobalLiveVoiceForTesting())
+        __resetVoicePersonalPreferencesForTests()
+      }
+    })
+
+    it.each([
+      ['local-8000', 'openbmb/MiniCPM-o-4_5', '实时画面', true],
+      ['local-8000', 'openbmb/MiniCPM-o-5_5', '实时画面', false],
+      ['local-8000', 'openbmb/MiniCPM-o-5_5', '语音操控', true],
+      ['qwen', 'qwen3.8-omni-flash-realtime', '实时画面', true],
+      ['qwen', 'qwen3.8-omni-flash-realtime', '语音操控', false],
+      ['doubao_voice', 'doubao-seed-realtime-1.0', '实时画面', false],
+    ] as const)('dials one %s model %s in %s mode independently of screen replies (%s)', async (channelId, model, name, screenReplies) => {
+      __resetVoicePersonalPreferencesForTests()
+      h.locale.translateKeys = true
+      const mic = h.setupDictation()
+      const video = name === '实时画面'
+      const sources = video ? [] : [{ kind: 'screen', id: 'screen:1:0', name: '主显示器', primary: true }]
+      Object.assign(window.workbench, { liveVideoSources: vi.fn().mockResolvedValue(sources), liveVoiceMedia: vi.fn().mockResolvedValue({}) })
+      mic.getModalitySettings.mockResolvedValue({ voice: { speechToText: {}, live: { execution: channelId },
+        liveCallModels: [{ channelId, model, fixedVoice: true, automaticVoice: false, video: true }] } })
+      mic.startLiveVoiceCall.mockResolvedValue({ ok: true, callId: 'same-model', provider: channelId, channelId, model, videoAvailable: true })
+      try {
+        await h.render()
+        await h.click('实时语音通话')
+        for (const option of ['语音操控', '实时画面']) {
+          const label = h.container.querySelector('[aria-label="' + option + '"] small')
+          expect(label?.textContent).toBe(model.split('/').at(-1))
+          expect(label?.getAttribute('data-hbs-tooltip')).toBe(model)
+        }
+        if (!video) expect(h.container.querySelector('.hbs-call-source-item[data-selected="true"]')).not.toBeNull()
+        if (screenReplies) await h.click('标注回复')
+        await h.click(name)
+        expect(mic.startLiveVoiceCall).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          callChoice: { mode: video ? 'video' : 'audio', channelId, model, ...(screenReplies && { screenReplies }) },
+        }))
+        expect(mic.startLiveVoiceCall.mock.calls[0]![0]).not.toHaveProperty('initialVideoSource')
+        expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({
+          active: true, status: 'listening', screenReplies, videoPickerRequestNonce: video ? 1 : 0, videoSource: null, videoStream: null,
+        })
+      } finally {
+        await act(async () => resetGlobalLiveVoiceForTesting())
+        __resetVoicePersonalPreferencesForTests()
+      }
+    })
+
+    it.each([true, false])('refreshes the next picker after a local handshake (accepted: %s)', async accepted => {
+      __resetVoicePersonalPreferencesForTests()
+      h.locale.translateKeys = true
+      const mic = h.setupDictation()
+      const channelId = 'local-custom'
+      const model = 'custom-duplex'
+      const settings = (video: boolean) => ({ voice: { speechToText: {}, live: { execution: channelId },
+        liveCallModels: [{ channelId, model, fixedVoice: true, automaticVoice: false, video }] } })
+      mic.getModalitySettings.mockResolvedValue(settings(!accepted))
+      mic.startLiveVoiceCall.mockResolvedValue(accepted
+        ? { ok: true, callId: 'local', provider: channelId, channelId, model, videoAvailable: true }
+        : { ok: false, channelId, reasonCode: 'live_voice_unsupported_model' })
+      try {
+        await h.render()
+        await h.click('实时语音通话')
+        mic.getModalitySettings.mockResolvedValue(settings(accepted))
+        await h.click(accepted ? '语音通话' : '实时画面')
+        await act(async () => resetGlobalLiveVoiceForTesting())
+        await h.click('实时语音通话')
+        expect(h.container.querySelectorAll('.hbs-call-choice')).toHaveLength(accepted ? 2 : 1)
+      } finally {
+        await act(async () => resetGlobalLiveVoiceForTesting())
+        __resetVoicePersonalPreferencesForTests()
+      }
+    })
+
+    it('remembers screen vs window share target with right-side mini previews and dials Live view with the chosen source', async () => {
+      __resetVoicePersonalPreferencesForTests()
+      h.locale.translateKeys = true
+      const mic = h.setupDictation()
+      const sources = [
+        { kind: 'screen' as const, id: 'screen:1:0', name: '主显示器 1', primary: true, thumbnailDataUrl: 'data:image/png;base64,SCREEN1' },
+        { kind: 'window' as const, id: 'window:42:0', name: 'Edge · 靶场', thumbnailDataUrl: 'data:image/png;base64,WIN42' },
+        { kind: 'window' as const, id: 'window:99:0', name: '画图 · 无标题', thumbnailDataUrl: 'data:image/png;base64,WIN99' },
+      ]
+      Object.assign(window.workbench, { liveVideoSources: vi.fn().mockResolvedValue(sources) })
+      mic.getModalitySettings.mockResolvedValue({ voice: { speechToText: {}, live: { execution: 'openai' }, liveCallModels: [audio, live] } })
+      mic.startLiveVoiceCall.mockResolvedValue({ ok: true, callId: 'vid-direct', provider: 'openai', model: live.model })
+      try {
+        await h.render()
+        await h.click('实时语音通话')
+        await vi.waitFor(() => expect(h.container.querySelector('.hbs-call-source-item img')?.getAttribute('src')).toBe('data:image/png;base64,SCREEN1'))
+        await h.click('指定窗口')
+        await vi.waitFor(() => expect(h.container.querySelectorAll('.hbs-call-source-item')).toHaveLength(2))
+        await h.click('画图 · 无标题')
+        expect(h.container.querySelector('.hbs-call-source-item[data-selected="true"]')?.textContent).toContain('画图 · 无标题')
+        // Close and reopen picker — remembered scope and window survive
+        await h.click('实时语音通话')
+        await h.click('实时语音通话')
+        await vi.waitFor(() => expect(h.container.querySelector('.hbs-call-source-item[data-selected="true"]')?.textContent).toContain('画图 · 无标题'))
+        await h.click('实时画面')
+        expect(mic.startLiveVoiceCall).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          callChoice: { mode: 'video', channelId: 'openai', model: live.model },
+          initialVideoSource: sources[2],
+        }))
+      } finally {
+        await act(async () => resetGlobalLiveVoiceForTesting())
+        __resetVoicePersonalPreferencesForTests()
+      }
+    })
+
+    it('awaits an in-flight preview enumeration on fast click and serves cached previews immediately on reopen', async () => {
+      __resetVoicePersonalPreferencesForTests()
+      h.locale.translateKeys = true
+      const mic = h.setupDictation()
+      const sources = [
+        { kind: 'screen' as const, id: 'screen:1:0', name: '主显示器 1', primary: true, thumbnailDataUrl: 'data:image/png;base64,S1' },
+      ]
+      let resolveSources!: (list: typeof sources) => void
+      const liveVideoSources = vi.fn(() => new Promise<typeof sources>(resolve => { resolveSources = resolve }))
+      Object.assign(window.workbench, { liveVideoSources })
+      mic.getModalitySettings.mockResolvedValue({ voice: { speechToText: {}, live: { execution: 'openai' }, liveCallModels: [audio, live] } })
+      mic.startLiveVoiceCall.mockResolvedValue({ ok: true, callId: 'fast-click', provider: 'openai', model: live.model })
+      try {
+        await h.render()
+        await h.click('实时语音通话')
+        // Fast-click Live view before desktopCapturer resolves
+        await h.click('实时画面')
+        expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
+        await act(async () => { resolveSources(sources) })
+        await vi.waitFor(() => expect(mic.startLiveVoiceCall).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          callChoice: { mode: 'video', channelId: 'openai', model: live.model },
+          initialVideoSource: sources[0],
+        })))
+        await act(async () => resetGlobalLiveVoiceForTesting())
+        // Reopen picker — SWR cache renders immediately even while background refresh is pending
+        await h.click('实时语音通话')
+        expect(h.container.querySelector('.hbs-call-source-item img')?.getAttribute('src')).toBe('data:image/png;base64,S1')
       } finally {
         await act(async () => resetGlobalLiveVoiceForTesting())
         __resetVoicePersonalPreferencesForTests()
@@ -725,10 +868,10 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
         await h.key('Escape')
         expect(snail.getAttribute('aria-expanded')).toBe('false')
         expect(snail.isConnected).toBe(true)
-        await h.click('实时画面有什么好处')
+        await h.click('回复方式说明')
         await h.key('Escape')
         expect(h.container.querySelector('[aria-label="选择通话方式"]')).not.toBeNull()
-        expect(h.container.textContent).not.toContain('增强模型对画面时序的理解')
+        expect(h.container.textContent).not.toContain('智能体响应速度更快')
         await h.key('Escape')
         expect(document.activeElement?.getAttribute('aria-label')).toBe('实时语音通话')
         await h.click('实时语音通话')
@@ -739,8 +882,88 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
       } finally { __resetVoicePersonalPreferencesForTests() }
     })
 
-    it.each([[audio, mini], [live, gemini], [audio, gemini], [audio, { ...live, video: false }], [{ ...live, fixedVoice: true }, mini]])(
-      'keeps direct dialing for a single capability with %o and %o', async (first, second) => {
+    it.each([
+      ['qwen', 'qwen3.8-omni-flash-realtime'],
+      ['doubao_voice', 'doubao-seed-realtime-1.0'],
+      ['local-8000', 'local-duplex'],
+    ])('keeps the reply mode switch inside the call popup for direct %s calls without overriding the route', async (channelId, model) => {
+      __resetVoicePersonalPreferencesForTests()
+      h.locale.translateKeys = true
+      const mic = h.setupDictation()
+      const settings = (execution: string) => ({ voice: { speechToText: {}, live: { execution }, liveCallModels: [audio, live] } })
+      mic.getModalitySettings.mockResolvedValue(settings('openai'))
+      mic.startLiveVoiceCall.mockResolvedValue({ ok: true, callId: 'direct', provider: channelId, model })
+      const check = () => h.container.querySelector('[role="radio"][aria-label="标注回复"]')?.getAttribute('aria-checked')
+      try {
+        await h.render()
+        expect(check()).toBeUndefined()
+        await h.click('实时语音通话')
+        await h.click('标注回复')
+        mic.getModalitySettings.mockResolvedValue(settings(channelId))
+        await act(async () => hydrateVoicePersonalPreferencesFromHost(true))
+        expect(h.container.querySelector('[aria-label="选择通话方式"]')).toBeNull()
+        expect(check()).toBeUndefined()
+        await h.click('实时语音通话')
+        expect(h.container.querySelector('[aria-label="选择通话方式"]')).not.toBeNull()
+        expect(check()).toBe('true')
+        await h.click('语音回复')
+        expect(check()).toBe('false')
+        mic.getModalitySettings.mockResolvedValue(settings('openai'))
+        await act(async () => hydrateVoicePersonalPreferencesFromHost(true))
+        expect(check()).toBeUndefined()
+        await h.click('实时语音通话')
+        expect(check()).toBe('false')
+        mic.getModalitySettings.mockResolvedValue(settings(channelId))
+        await act(async () => hydrateVoicePersonalPreferencesFromHost(true))
+        expect(check()).toBeUndefined()
+        await h.click('实时语音通话')
+        await h.click('标注回复')
+        expect(mic.getUserMedia).not.toHaveBeenCalled()
+        expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
+        await h.click('语音通话')
+        expect(mic.startLiveVoiceCall).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ screenReplies: true }))
+        const input = mic.startLiveVoiceCall.mock.calls[0]![0]
+        expect(input).not.toHaveProperty('callChoice')
+        expect(input).not.toHaveProperty('provider')
+        expect(input).not.toHaveProperty('model')
+        expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({
+          screenReplies: true, speakerMuted: true, muted: false, videoPickerRequestNonce: 0, active: true,
+        })
+        expect(check()).toBeUndefined()
+      } finally {
+        await act(async () => resetGlobalLiveVoiceForTesting())
+        __resetVoicePersonalPreferencesForTests()
+      }
+    })
+
+    it('can turn off a remembered screen reply inside the call popup before a direct call without accessing the microphone early', async () => {
+      __resetVoicePersonalPreferencesForTests()
+      h.locale.translateKeys = true
+      window.localStorage.setItem('hbs.voice.screenReplies.v1', 'on')
+      const mic = h.setupDictation()
+      mic.getModalitySettings.mockResolvedValue({ voice: { speechToText: {}, live: { execution: 'qwen' } } })
+      mic.startLiveVoiceCall.mockResolvedValue({ ok: true, callId: 'direct-audio', provider: 'qwen', model: 'qwen3.8-omni-flash-realtime' })
+      try {
+        await h.render()
+        expect(h.container.querySelector('[aria-label="标注回复"]')).toBeNull()
+        await h.click('实时语音通话')
+        expect(h.container.querySelector('[role="radio"][aria-label="标注回复"]')?.getAttribute('aria-checked')).toBe('true')
+        await h.click('语音回复')
+        expect(window.localStorage.getItem('hbs.voice.screenReplies.v1')).toBe('off')
+        expect(mic.getUserMedia).not.toHaveBeenCalled()
+        expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
+        await h.click('语音通话')
+        expect(mic.startLiveVoiceCall).toHaveBeenCalledOnce()
+        expect(mic.startLiveVoiceCall.mock.calls[0]![0]).not.toHaveProperty('screenReplies')
+        expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ active: true, screenReplies: false, speakerMuted: false })
+      } finally {
+        await act(async () => resetGlobalLiveVoiceForTesting())
+        __resetVoicePersonalPreferencesForTests()
+      }
+    })
+
+    it.each([[audio, mini], [live, gemini], [audio, gemini], [audio, { ...live, video: false }]])(
+      'offers a single-option call popup with reply mode switch for a single capability with %o and %o', async (first, second) => {
         __resetVoicePersonalPreferencesForTests()
         h.locale.translateKeys = true
         const mic = h.setupDictation()
@@ -748,10 +971,17 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
         mic.startLiveVoiceCall.mockResolvedValue({ ok: false, reasonCode: 'call_cancelled' })
         try {
           await h.render()
+          expect(h.container.querySelector('[aria-label="标注回复"]')).toBeNull()
           await h.click('实时语音通话')
+          expect(h.container.querySelector('[aria-label="选择通话方式"]')).not.toBeNull()
+          expect(h.container.querySelectorAll('.hbs-call-modes .hbs-call-choice')).toHaveLength(1)
+          expect(h.container.querySelector('.hbs-call-modes [role="radio"][aria-label="标注回复"]')).not.toBeNull()
+          expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
+          await h.click('语音通话')
           expect(mic.startLiveVoiceCall).toHaveBeenCalledOnce()
           expect(mic.startLiveVoiceCall.mock.calls[0]?.[0]).not.toHaveProperty('model')
-        expect(mic.startLiveVoiceCall.mock.calls[0]?.[0]).not.toHaveProperty('callChoice')
+          expect(mic.startLiveVoiceCall.mock.calls[0]?.[0]).not.toHaveProperty('callChoice')
+          expect(mic.startLiveVoiceCall.mock.calls[0]?.[0]).not.toHaveProperty('screenReplies')
           expect(h.container.querySelector('[aria-label="选择通话方式"]')).toBeNull()
         } finally {
           await act(async () => resetGlobalLiveVoiceForTesting())

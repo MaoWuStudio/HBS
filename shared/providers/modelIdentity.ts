@@ -71,6 +71,14 @@ export function supportsNativeApplyPatchModel(model: string | null | undefined):
 }
 
 /**
+ * Recognizable non-OpenAI model families by canonical bare slug.
+ */
+export function isNonOpenAIModelFamily(model: string | null | undefined): boolean {
+  const slug = normalizeCanonicalModelSlug(model)
+  return Boolean(slug) && NON_OPENAI_MODEL_FAMILY_RE.test(slug)
+}
+
+/**
  * Recognizable models that should not inherit OpenAI channel `apply_patch`
  * defaults even when routed through an OpenAI-named channel (e.g. a relay
  * configured on the OpenAI preset, or legacy/non-patch OpenAI models).

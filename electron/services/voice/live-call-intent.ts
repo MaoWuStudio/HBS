@@ -19,10 +19,11 @@ export function voiceDrawingTarget(words?: string) {
   const guide = /标注|标出|圈出|圈一下|圈起来|圈住|指出|指向|高亮|用箭头|指一下|放大.*字|屏幕.*写|写.*屏幕|表情符号|emoji/iu.test(text)
     || /(?:在|往)(?:当前|这个)?(?:屏幕|桌面|画面|页面)上?.*(?:画|绘制)|\b(?:annotate|overlay|highlight|point (?:out|to|at)|on (?:the |my )?screen|circle (?:the|this|that))\b/iu.test(text)
   if (guide && !/(?:不要|不用|别).*?(?:标注|在屏幕上画)|\b(?:do not|don't) (?:annotate|overlay)\b/iu.test(text)) return 'guide'
-  if (/(?:不要|别|不用)(?:再|帮我|给我)?(?:画|绘制)|\b(?:do not|don't) draw\b/iu.test(text)) return
+  if (/(?:不要|(?<!分)别|不用)(?:再|帮我|给我)?(?:画|绘制)|\b(?:do not|don't) draw\b/iu.test(text)) return
   const canvas = /画布|画图(?:软件|程序|应用|工具|里|中|上)|(?:在|用|打开|启动|切到)(?:\s*Windows\s*)?画图|\b(?:canvas|mspaint|(?:in|open|using|launch) (?:ms |microsoft |windows )?paint)\b/iu.test(text)
-  const drawing = /画(?:个|一|两|几|只|上|出|下|成|圆|圈|方|正方|三角|[红黄橙绿蓝黑白紫粉]|[0-9])|绘制|涂色|上色|(?:换成|改成).*(?:圆|方形|三角|方块)/u.test(text)
-    || /\b(?:draw|sketch|redraw|paint (?:a|an|the)|replace .+ with (?:a |an )?(?:circle|square|triangle))\b/iu.test(text)
+  const drawing = /画(?:个|一|两|几|只|上|出|下|成)|绘制|涂色|上色/u.test(text)
+    || /^画(?!图|面|布|质)/u.test(text.replace(polite, ''))
+    || /\b(?:draw|sketch|redraw|paint (?:a|an|the))\b/iu.test(text)
     || canvas && /画(?:图|布).*画(?!面|质|布|图)/u.test(text)
   if (drawing) return canvas ? 'canvas' : 'drawing'
 }
@@ -87,7 +88,7 @@ export function voiceDesktopIntent(spoken: string): VoiceDesktopIntent | undefin
     if (step) return { kind: 'guide', edit: { op: 'move', target, delta: step } }
   }
   if (/^(?:停|停止|停止滚动|停止滑动|停下|停下来|别滚了|别滑了|别翻了|stop|stopscrolling)(?:一下|了)?$/u.test(text)) return { kind: 'control', action: 'stop' }
-  if (/^(?:等一下|等下|暂停滚动|暂停一下|pause|pausescrolling)$/u.test(text)) return { kind: 'control', action: 'pause' }
+  if (/^(?:等等|等一下|等下|停一下|别动|暂停滚动|暂停一下|pause|wait|holdon|pausescrolling)$/u.test(text)) return { kind: 'control', action: 'pause' }
   if (/^(?:继续滚动|恢复滚动|resumescrolling)$/u.test(text)) return { kind: 'control', action: 'resume' }
   if (/^(?:再|滚动?|滑动?)?(?:快一点|快点|加快速度|faster)$/u.test(text)) return { kind: 'control', action: 'faster' }
   if (/^(?:再|滚动?|滑动?)?(?:慢一点|慢点|放慢速度|slower)$/u.test(text)) return { kind: 'control', action: 'slower' }
@@ -121,11 +122,10 @@ export function isScrollStop(spoken: string) {
 
 const acknowledgement = /^(?:嗯|哦|噢|啊|好[的嘞啦吧]?|行|可以|明白了?|知道了|收到|了解了?|谢谢你?|ok(?:ay)?|yes|gotit)+$/iu
 const farewell = /^(?:那|先|就|好的?|嗯|谢谢你?|大家|下次|我们|咱们|回头|先这样|啦|了|吧)*(?:再见|拜拜|回头见|bye(?:bye)?|goodbye)(?:啦|了|吧|咯|哦|啊|谢谢你?)*$/iu
-const closing = /^(?:那|就|好|今天|我们|咱们|我|这次|本次|的|这个|通话|测试|差不多|可以|已经)*(?:先这样|到这里|到这儿|结束了|没别的事了|没事了|聊到这|辛苦了|怎么还挂不断)(?:了|吧|啦|就好)?$/u
+const closing = /^(?:那|就|好|今天|我们|咱们|我|这次|本次|的|这个|通话|测试|差不多|可以|已经)*(?:先这样|到这里|到这儿|结束了|没别的事了|没事了|聊到这|辛苦了)(?:了|吧|啦|就好)?$/u
 const hangup = /^(?:那|好的?|嗯|谢谢|请|拜托|辛苦|麻烦|你|帮我|可以|现在|直接|给我|把|将|这[个次通]|本次|当前|的|语音|视频|电话|通话|先|赶紧|快|一下|我们)*(?:挂断|挂掉|挂了|结束(?:这次|本次|当前|这个)?(?:语音|视频)?通话|挂电话|挂(?:断|掉)?(?:这个)?(?:电话|通话)|结束电话|(?:please)?(?:hangup|end(?:the|this)?(?:voice|video)?call))(?:一下|了|吧|啦|就好|就行|谢谢|再见|拜拜|please|thanks)*$/iu
-// Captions can omit punctuation between a short goodbye and the caller's own
-// plans. Match the whole utterance so a second task still reaches the agent.
-const spokenHangup = /^(?:[哦呃嗯啊]|那|行|好的?|等一下(?=那你)|你|请|现在|先再?|就|帮我|我们)*挂(?:一下|断|掉|吧|了)(?:一下|了|吧|啦|谢谢|再见|拜拜)*(?:我(?:看我)?(?:先|再|自己|去|来|开始)*(?:修复|处理|排查|检查|调试|测试|看看)(?:一下)?(?:这个问题|问题)?)?$/u
+// Match the whole utterance so a second task still reaches the agent.
+const spokenHangup = /^(?:[哦呃嗯啊]|那|行|好的?|等一下(?=那你)|你|请|现在|先再?|就|帮我|我们)*挂(?:一下|断|掉|吧|了)(?:一下|了|吧|啦|谢谢|再见|拜拜)*$/u
 const polite = /^(?:请|你|帮我|麻烦|先|把|将|现在|给我|直接|那|一下|这个|的)*/u
 const audio = /^(?:关闭|关掉|打开|开启|关|开|静音|别听|不要听|听一下)?(?:共享|当前|整个|这个|的|给|游戏|画面|窗口|系统|屏幕|视频|网页|标签页|背景)*(?:伴音|声音|背景音|音乐|音频|音)(?:给|先|也|都)*(?:打开|开启|关掉|关闭|关|开|静音)?(?:一下|了|吧|掉|起来)*$/u
 const cancel = /^(?:(?:停止|停|取消|别点了|别做了|不要点了|中止|终止)(?:一下|别点了|操作|操控|控制|点击|执行|当前|刚才|这个|后台|窗口|桌面|的|任务|了|吧|工作)*|(?:please)?stop(?:controlling(?:the|this)?(?:window|desktop)|thetask)?(?:now)?)$/iu
@@ -167,10 +167,7 @@ export function liveConversationCue(spoken: string, status?: LiveVoiceDelegatedT
   if (/^(?:你(?:还)?在吗|你?(?:能|可以)?听(?:到|见|得到|得见)我(?:说话|的声音)?吗|areyou(?:still)?there|canyouhearme)$/iu.test(text)) {
     return 'check'
   }
-  // A caller may wonder aloud if their wording was at fault. Only strip
-  // this preface when the entire remainder is feedback about turn taking.
-  const feedback = text.replace(/^(?:是|是不是)我(?:的?(?:表达|提示词|说法)(?:写|说)?的?有)?问题吗?(?:就是)?/u, '')
-  if (/^(?:你?(?:为什么|怎么|为啥))?(?:你|老感觉|有时候|总是|老是|老|又|会|就|开始|别再?|不要)*(?:抢(?:我的)?话|打断我(?:说话)?)(?:了|啊|呢|呀|吗)?$/u.test(feedback)) {
+  if (/^(?:你?(?:为什么|怎么|为啥))?(?:你|老感觉|有时候|总是|老是|老|又|会|就|开始|别再?|不要)*(?:抢(?:我的)?话|打断我(?:说话)?)(?:了|啊|呢|呀|吗)?$/u.test(text)) {
     return 'feedback'
   }
 }
@@ -196,6 +193,71 @@ export function localCallIntent(request: string, assistant = '', status?: LiveVo
     if (/关|别听|不要听|静音/u.test(text)) return 'mute'
     if (/开|听一下/u.test(text)) return 'unmute'
   }
+}
+
+const indirectCommand = /不|无需|禁止|切勿|(?<!分)别|已经|刚才|刚刚|是否|应该|可能|可以|表示|意味着|之前|之后|的时候|的话|例如|比如|假设|如果|假如|[;:。!]/u
+
+// A tool-less voice model cannot issue a click. Forward a direct UI instruction
+// as spoken, leaving target identification and execution to the session agent.
+function localClickRequest(text: string) {
+  const words = text.replace(/\s+/gu, '').replace(/^(?:请你?|麻烦你|帮我|给我|现在|先|直接)+/u, '')
+    .replace(/[。.!]+$/u, '')
+  if (indirectCommand.test(words) || /点过|点了|点击了|点击率|会/u.test(words)) return false
+  const command = words.replace(/^按(?:照)?[^,]*?顺序,?/u, '')
+  if (!/屏幕|窗口|页面|网页|界面|按钮|图标|选项|标签页|菜单|工具栏|复选框/u.test(command)) return false
+  return /^(?:依次|逐个|分别)?(?:点击|单击|双击|点一下)[^,]+$/u.test(command)
+    || /^(?:把|将)[^,]+(?:点击|单击|双击|点)(?:一下|一遍|[一二两三四五六七八九十百\d]+次)$/u.test(command)
+}
+
+// Recognizing a drawing subject alone does not make a remark a command. Match
+// the imperative separately, keeping the original words for the session agent.
+function localDesktopRequest(text: string) {
+  if (/[?？]|\b(?:if|why|how|example|before|instead of|do not|don't)\b/iu.test(text)) return
+  const instruction = text.replace(/^(?:等等|等一?下|不对|纠正一下)[,。\s]*/u, '')
+  const command = instruction.replace(/\s+/gu, '').replace(/^(?:别|不要)(?:帮我)?点(?:击)?[,。]?/u, '')
+    .replace(/^(?:请你?|麻烦你|帮我|给我|现在|先|直接)+/u, '')
+  if (/怎么|怎样|如何|什么|是不是|能不能|可不可以|会不会|能否|如果|假如|举例|例子|之前|很难|很容易|[吗呢][。.!]*$/u.test(command)
+    || /(?:不要|不用|(?<!分)别)(?:再|帮我|给我)?(?:画|绘制|圈|标|改|填|写)/u.test(command)) return
+  if (/^(?:请|帮我)?(?:改为|改成|改一下|先别做这个|换成)|^(?:please )?(?:instead\b|change (?:it|the task) to\b)/iu.test(instruction)) return 'steer'
+  // A correction can name the part to change. Forward the whole utterance
+  // without interpreting the subject, its position, or its replacement.
+  const edit = instruction.replace(/\s+/gu, '').replace(/[。.!]+$/u, '')
+  if (!indirectCommand.test(edit) && /^(?:请你?|帮我)?(?:把|将|第[一二三四五六七八九十百\d]+|左边|右边|上面|下面)[^,]+(?:改成|改为|换成)[^,]+$/u.test(edit)) return 'steer'
+  if (localClickRequest(text)) return 'task'
+  const target = /^(?:把|将|(?:在|用)(?:当前|这个)?(?:Windows)?(?:画布|画图|屏幕|页面|桌面|画面))/iu
+  if (target.test(command) && /我刚|已经|画了|画过|刚才我/u.test(command)) return
+  const drawing = /^(?:画(?:个|一|两|几|只|上|出|下|成)|绘制|涂色|上色|圈出|圈一下|圈住|标出|标注|高亮)/u
+  if ((drawing.test(command) || target.test(command)) && voiceDrawingTarget(command)) return 'task'
+  if (/^(?:please )?(?:draw|sketch|redraw|annotate|highlight|circle)\s+/iu.test(text) && voiceDrawingTarget(text)) return 'task'
+  if (/^(?:核对|整理|提取|把|将|填写|填入|写入|录入)/u.test(command)
+    && /(?:填入|填进|填写|写入|写进|录入|抄到|整理到|整理成).*(?:表格|工作表|电子表|Excel|单元格)/iu.test(command)) return 'task'
+}
+
+/** Tool-less services may forward only a completed, source-bound microphone utterance.
+ * Ordinary conversation and an interruption alone never change the running task. */
+export function localTranscriptAction(spoken: string, video: boolean, scrolling: boolean) {
+  const text = spoken.normalize('NFKC').trim()
+  if (!text || liveConversationCue(text) || /[“”‘’「」『』"]/u.test(text)) return
+  const gesture = voiceDesktopIntent(text)
+  if (gesture?.kind === 'control' && gesture.action === 'stop' && !scrolling
+    && /^(?:请|please\s*)?(?:停|停下|停止|stop)[.。!！\s]*$/iu.test(text)) return
+  if (gesture || desktopHandoffIntent(text) === 'pause' || confirmsDesktopResume(text)) {
+    return { name: 'delegate_to_session_agent', args: { request: text } }
+  }
+  const intent = localCallIntent(text)
+  if (intent === 'cancel' || spokenSessionStop(text) || /^(?:please )?cancel (?:the )?(?:current |background )?task[.!]?$/iu.test(text)) {
+    return { name: 'cancel_session_task', args: { reason: text, scope: spokenSessionStop(text) ? 'session' : 'followup' } }
+  }
+  if (intent) return
+  const picture = localVideoIntent(text)
+  if (picture) return video ? { name: 'control_live_video', args: { ...picture } } : undefined
+  const queue = /^(?:请|帮我)?(?:排队|加入队列|等(?:这个|当前)任务完成后|做完后再)|^(?:please )?(?:queue|after this task[,]? )\b/iu.test(text)
+  const desktop = localDesktopRequest(text)
+  if (!queue && !desktop && !spokenGoal(text)
+    && !/^(?:请|请你|麻烦你|帮我|请帮我|让)?(?:在后台|后台(?:任务|执行)|委派|交给(?:后台|会话)|打开|切换到|运行(?:一下)?(?:测试|命令)|检查(?:一下)?(?:代码|项目|文件)|修改(?:一下)?(?:代码|文件)|修复|编写|写(?:一段|个|一个)?(?:代码|脚本|函数|测试)|新建文件|查看(?:屏幕|桌面))|^(?:please )?(?:delegate\b|ask (?:the )?(?:agent|assistant) to\b|run (?:the )?tests\b|open\b|fix the\b|write (?:a |the )?(?:file|function|script)\b)/iu.test(text)) return
+  return { name: 'delegate_to_session_agent', args: {
+    request: spoken.trim(), ...(queue || desktop === 'steer' ? { delivery: queue ? 'queue' : 'steer' } : {}),
+  } }
 }
 
 export function videoCommand(action: unknown, query: unknown): LiveVideoCommand | undefined {

@@ -3,19 +3,24 @@ import { useEffect, useRef, useState } from 'react'
 import { AudioLines, Download, X, Box, ChevronDown, Film, Image, Lock, LockOpen, Play, Plus, RefreshCw, Settings2, Square } from 'lucide-react'
 import { audioKinds, packageById, type AudioKind } from '@shared/contracts/localModelCatalog'
 import { DEFAULT_MODEL_IDLE_MINUTES } from '@shared/contracts/localRuntime'
-import type { LocalGenerationModel, LocalRuntimeSnapshot } from '@shared/contracts/localRuntime'
+import type { GenerationProtocol, LocalGenerationModel, LocalRuntimeSnapshot } from '@shared/contracts/localRuntime'
+import { readLocalMediaOperation, type LocalMediaOperation } from '@shared/contracts/localMedia'
 import type { RendererApiProviderConfig } from '@shared/contracts/providerConfig'
 import { refreshAvailableModels } from '@/app/workbenchBridge'
 import { ThemedSelect } from '@/components/ui/ThemedSelect'
 import { useScopedConfirmation } from '@/components/ui/useScopedConfirmation'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
 import { GenerationKind, generationLabels, readGenerationCatalog } from './LocalGenerationFields'
+import { LocalDimensionInput } from './LocalDimensionInput'
+import { LiveModelProfileDialog } from './LiveModelProfileDialog'
+import { useI18n } from '@/i18n/I18nProvider'
 import { Field, LocalDialog, runtimeError, startupLabels } from './LocalRuntimeDialogs'
 import type { useAgentChannelCatalog } from './prototypeAgentModels'
 
 interface Selection { id: string; options: LocalGenerationModel }
 
-function ModelDialog({ initial, service, packageId, close, save }: {
+function ModelDialog({ initial, service, packageId, serviceProtocol, close, save }: {
+  serviceProtocol: GenerationProtocol | undefined
   packageId: string | undefined
   initial: Selection; service: string; close: () => void; save: (selection: Selection) => Promise<void>
 }) {
@@ -31,22 +36,44 @@ function ModelDialog({ initial, service, packageId, close, save }: {
   const [size, setSize] = useState(initial.options.size ?? '')
   const [resolution, setResolution] = useState(initial.options.resolution ?? '')
   const [mode, setMode] = useState(initial.options.mode ?? '')
+  const media = initial.options.media
+  const [choice, setProtocol] = useState(media?.protocol === 'vllm-videos' ? media.mode : media?.protocol ?? '')
+  const [template, setTemplate] = useState(() => media?.protocol === 'comfyui' ? JSON.stringify(media, null, 2) : '')
   const video = kind === 'video'
   const scene = kind === 'model3d'
-  const parameter = kind === 'audio' ? '' : scene ? mode : video ? resolution : size
+  const canChoose = !packageId && kind !== 'live'
+  const workflows = canChoose && (serviceProtocol === 'comfyui' || serviceProtocol === 'openai')
+  const onlyWorkflow = serviceProtocol === 'comfyui' || workflows && (scene || kind === 'audio')
+  const protocol = onlyWorkflow ? 'comfyui' : choice
+  const vllm = video && (protocol === 'sync' || protocol === 'async')
+  const parameter = kind === 'audio' || kind === 'live' ? '' : scene ? mode : video ? resolution : size
   const label = text(scene ? '表面' : video ? '分辨率' : '画面尺寸')
   const presets: readonly string[] = scene ? visual?.modes ?? ['geometry','textured']
+    : vllm ? ['1280x720', '720x1280', '1920x1080', '1080x1920']
     : video ? visual?.resolution ? [visual.resolution] : ['480p','720p','1080p']
       : visual?.sizes ?? ['1024x1024','896x1152','1152x896']
   const submit = async () => {
     if (!id.trim()) throw new Error(text('请输入模型名称'))
+    if ((kind === 'image' || kind === 'image-edit') && size && !/^[1-9]\d*x[1-9]\d*$/u.test(size)) throw new Error(text('请检查推理参数'))
     if (!scene && seed && !Number.isSafeInteger(Number(seed))) throw new Error(text('请检查推理参数'))
     if (canSetKinds && !kinds.length) throw new Error(text('请检查推理参数'))
+    let operation: LocalMediaOperation | undefined
+    if (canChoose && protocol === 'comfyui') {
+      try {
+        operation = readLocalMediaOperation(JSON.parse(template), kind)
+        if (operation.protocol !== 'comfyui') throw new Error('invalid_protocol')
+      } catch { throw new Error(text('请检查 ComfyUI 模板版本、节点、输入绑定和输出位置。')) }
+    } else if (vllm) {
+      if (resolution && !/^[1-9]\d*x[1-9]\d*$/u.test(resolution)) throw new Error(text('请检查推理参数'))
+      operation = { protocol: 'vllm-videos', mode: protocol }
+    }
     await save({ id: id.trim(), options: {
+      ...(operation && { media: operation }),
       ...(canSetKinds && (initial.options.audioKinds || kinds.length !== 2 || kinds.includes('instrumental')) && { audioKinds: kinds }),
       kind, enabled: initial.options.enabled, ...(name.trim() && { name: name.trim() }),
+      ...(kind === 'live' && initial.options.inputModalities && { inputModalities: initial.options.inputModalities }),
       ...(!scene && seed && { seed: Number(seed) }), ...(locked && parameter && { locked: true }),
-      ...(kind === 'audio' ? {} : scene ? (mode === 'geometry' || mode === 'textured' ? { mode } : {}) : video
+      ...(kind === 'audio' || kind === 'live' ? {} : scene ? (mode === 'geometry' || mode === 'textured' ? { mode } : {}) : video
         ? resolution ? { resolution } : {} : size ? { size } : {}),
     } })
   }
@@ -57,7 +84,27 @@ function ModelDialog({ initial, service, packageId, close, save }: {
       : <input aria-label={text('模型 ID')} value={id} required onChange={event => setId(event.target.value)} />}</Field>
     <Field label={text('显示名称')}><input aria-label={text('显示名称')} value={name} placeholder={id}
       onChange={event => setName(event.target.value)} /></Field>
-    <Field label={text('用途')}><GenerationKind kind={kind} label={text('用途')} change={setKind} /></Field>
+    <Field label={text('用途')}><GenerationKind kind={kind} label={text('用途')} workflows={workflows} change={value => {
+      if (value !== 'video' && vllm) setProtocol('')
+      setKind(value)
+    }} /></Field>
+    {canChoose && <Field label={text('生成接口')}>
+      {onlyWorkflow ? <span>ComfyUI</span> : <ThemedSelect aria-label={text('生成接口')} value={protocol} onChange={event => setProtocol(event.target.value)}>
+        <option value="">{text('默认标准协议')}</option>
+        {video && <option value="async">vLLM-Omni · /videos</option>}
+        {video && <option value="sync">vLLM-Omni · /videos/sync</option>}
+        <option value="comfyui">ComfyUI</option>
+      </ThemedSelect>}
+    </Field>}
+    {canChoose && protocol === 'comfyui' && <Field label={text('工作流模板')} hint={[
+      text('使用服务根地址。仅粘贴可信的 API 工作流，移除密钥和私人内容。'),
+      kind === 'image-edit' ? text('按顺序绑定 reference0、reference1 等参考图，可另绑 mask 或 markup。') : video ? text('在 files 中按需绑定 firstFrame、lastFrame 和 reference0 等素材。')
+        : scene ? text('在 files 中绑定 sourceImage，输出选择保存 GLB 的节点。') : kind === 'audio' ? text('绑定 prompt 和需要的音频参数，按工作流实际用途勾选音频类型。') : '',
+    ].join(' ').trim()}>
+      <textarea rows={6} spellCheck={false} aria-label={text('工作流模板')} value={template}
+        placeholder='{"protocol":"comfyui","version":"1","graph":{},"bindings":{"prompt":["4","prompt"]},"output":{"node":"9"}}'
+        onChange={event => setTemplate(event.target.value)} />
+    </Field>}
     {canSetKinds && <div className="hbs-local__actions">
       {audioKinds.map(value => <label key={value} className="hbs-local-check">
         <input type="checkbox" checked={kinds.includes(value)}
@@ -65,9 +112,11 @@ function ModelDialog({ initial, service, packageId, close, save }: {
         {text(value === 'sfx' ? '音效' : value === 'ambience' ? '环境声' : '纯器乐')}
       </label>)}
     </div>}
-    {kind !== 'audio' && <div className="hbs-channel__field">
+    {kind !== 'audio' && kind !== 'live' && <div className="hbs-channel__field">
       <span>{label}</span>
-      <ThemedSelect aria-label={label} value={parameter} onChange={event => {
+      {canChoose && !scene ? <LocalDimensionInput aria-label={label} presets={presets}
+        placeholder={text('跟随服务')} value={parameter} onValue={video ? setResolution : setSize} />
+        : <ThemedSelect aria-label={label} value={parameter} onChange={event => {
         const value = event.target.value
         if (scene) setMode(value)
         else if (video) setResolution(value)
@@ -76,13 +125,13 @@ function ModelDialog({ initial, service, packageId, close, save }: {
         <option value="">{text('跟随服务')}</option>
         {parameter && !presets.includes(parameter) && <option value={parameter}>{parameter}</option>}
         {presets.map(item => <option key={item} value={item}>{item === 'textured' ? text('纹理') : item === 'geometry' ? text('白模') : item.replace('x', ' × ')}</option>)}
-      </ThemedSelect>
+      </ThemedSelect>}
       <button type="button" className="hbs-channel__link" disabled={!parameter} aria-pressed={locked && !!parameter}
         data-hbs-tooltip={text('固定后智能体不能更改此参数')} onClick={() => setLocked(!locked)}>
         {locked && parameter ? <><Lock size={14} />{text('固定')}</> : <><LockOpen size={14} />{text('可调')}</>}
       </button>
     </div>}
-    {!scene && <Field label={text('种子')}><input type="number" aria-label={text('种子')} placeholder={text('跟随服务')}
+    {!scene && kind !== 'live' && <Field label={text('种子')}><input type="number" aria-label={text('种子')} placeholder={text('跟随服务')}
       step="1" value={seed} onChange={event => setSeed(event.target.value)} /></Field>}
   </LocalDialog>
 }
@@ -93,9 +142,14 @@ export function LocalGenerationService({ id, config, catalog, configure, openCre
 }) {
   const text = usePrototypeText()
   const settings = config.localRuntime!
+  const { locale } = useI18n()
+  const liveLabel = locale === 'en-US' ? 'Groundcrawl' : '地爬接入'
+  const [liveModel, setLiveModel] = useState<string>()
   const baseUrl = config.baseUrl!
   const name = catalog.providerLabel(id)
   const registered = settings.generationModels ?? {}
+  const live = settings.generationProtocol === 'live'
+  const comfy = settings.generationProtocol === 'comfyui'
   const audio = settings.generationProtocol === 'audio'
   const descriptor = packageById(settings.managedPackage)
   const scene = settings.generationProtocol === 'model3d'
@@ -122,8 +176,8 @@ export function LocalGenerationService({ id, config, catalog, configure, openCre
       const next = await window.workbench.localRuntime({ action, provider: id, baseUrl })
       if (ticket !== revision.current) return
       setState(next)
-      if (action === 'refresh' && !managed) {
-        const fresh = await readGenerationCatalog(id, baseUrl, scene, true, audio)
+      if (action === 'refresh' && !managed && !comfy) {
+        const fresh = await readGenerationCatalog(id, baseUrl, scene, true, audio, live)
         if (ticket === revision.current) setFound(fresh)
       }
     } catch (failure) {
@@ -165,7 +219,7 @@ export function LocalGenerationService({ id, config, catalog, configure, openCre
   const edit = () => configure(state.status === 'online' && !state.owned)
   return <section className="hbs-local__service" aria-label={name}>
     <div className="hbs-local__header">
-      <span className="hbs-channel__mark">{audio ? <AudioLines size={17} /> : scene ? <Box size={17} /> : models[0]?.[1].kind === 'video' ? <Film size={17} /> : <Image size={17} />}</span>
+      <span className="hbs-channel__mark">{audio || live ? <AudioLines size={17} /> : scene ? <Box size={17} /> : models[0]?.[1].kind === 'video' ? <Film size={17} /> : <Image size={17} />}</span>
       <div className="hbs-local__identity">
         <button className="hbs-local__name" type="button" onClick={openCredentials} data-hbs-tooltip={text('管理渠道')}>{name}</button>
         <span className="hbs-local__status" data-state={state.status} role="status">{text(stateLabel)}</span>
@@ -181,7 +235,7 @@ export function LocalGenerationService({ id, config, catalog, configure, openCre
           : !managed && !disabled && state.status === 'stopped' && <button type="button" className="hbs-channel__icon" disabled={busy}
             aria-label={text('启动') + ' · ' + name} data-hbs-tooltip={text('启动')} onClick={() => void inspect('start')}><Play size={15} /></button>}
         {!managed && <button type="button" className="hbs-channel__icon" disabled={busy || disabled} aria-label={text('添加模型') + ' · ' + name}
-          data-hbs-tooltip={text('添加模型')} onClick={() => setEditing({ id: '', options: { kind: audio ? 'audio' : scene ? 'model3d' : models[0]?.[1].kind ?? 'image', enabled: true } })}>
+          data-hbs-tooltip={text('添加模型')} onClick={() => setEditing({ id: '', options: { kind: live ? 'live' : audio ? 'audio' : scene ? 'model3d' : models[0]?.[1].kind ?? 'image', enabled: true } })}>
           <Plus size={15} />
         </button>}
         <button type="button" className="hbs-channel__icon" disabled={busy || disabled} aria-label={text('刷新模型目录') + ' · ' + name}
@@ -218,12 +272,17 @@ export function LocalGenerationService({ id, config, catalog, configure, openCre
       {models.map(([model, options]) => <div className="hbs-local__model" key={model}>
         <div><button className="hbs-local__name" type="button" disabled={busy || disabled} data-hbs-tooltip={model}
           onClick={() => setEditing({ id: model, options })}>{options.name || model}<ChevronDown size={13} aria-hidden="true" /></button></div>
-        <span className="hbs-channel__caption">{text(generationLabels[options.kind])}</span>
+        <span className="hbs-channel__caption hbs-live-profile__entry">{text(generationLabels[options.kind])}
+          {live && Object.hasOwn(registered, model) && <button className="hbs-channel__link" type="button"
+            aria-haspopup="dialog" aria-label={liveLabel + ' · ' + model} disabled={disabled || busy || !options.enabled}
+            onClick={() => setLiveModel(model)}>{liveLabel}</button>}
+        </span>
         <button type="button" role="switch" className="hbs-channel__switch" disabled={busy || disabled} aria-checked={options.enabled}
           aria-label={text('启用模型') + ' · ' + model} onClick={() => void toggle(model, options)} />
       </div>)}
     </div> : <div className="hbs-local__empty">{text('暂无模型')}</div>}
-    {editing && <ModelDialog initial={editing} packageId={settings.managedPackage} service={name} close={() => setEditing(undefined)} save={selection => {
+    {liveModel && <LiveModelProfileDialog channelId={id} model={liveModel} localUrl={baseUrl} close={() => setLiveModel(undefined)} />}
+    {editing && <ModelDialog initial={editing} serviceProtocol={settings.generationProtocol} packageId={settings.managedPackage} service={name} close={() => setEditing(undefined)} save={selection => {
       if (!editing.id && Object.hasOwn(registered, selection.id)) throw new Error(text('模型已在名单中'))
       return store(selection)
     }} />}

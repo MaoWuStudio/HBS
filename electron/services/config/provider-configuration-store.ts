@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import { oauthOwner, xaiChannels } from '@shared/providers/providerOAuth'
 import { realtimeEndpoint } from '@shared/providers/capabilities/realtimeVoice'
 import { applyLocalRuntimeUpdate } from '../providers/local/runtime-options'
 import { checkRuntimeChange } from '../providers/local/runtime-control'
@@ -19,7 +20,7 @@ import { isProviderIconDataUrl, type ProviderApiKeyMutation, type ProviderConfig
 import { getProviderApiKeyEntries, loadConfig, saveConfigOrThrow, type ApiProviderConfig, type AppConfig, type ProviderApiKeyEntry, type ResolvedProviderApiKeyEntry } from './config-store'
 import { hasProviderOAuthCredentials } from '../providers/auth/provider-oauth-service'
 import { listProviderOAuthCredentials, loadProviderOAuthCredentials, removeProviderOAuthCredentials, saveProviderOAuthCredentials } from '../providers/auth/provider-auth-store'
-import { isProviderOAuthId, PROVIDER_OAUTH_IDS, type ProviderOAuthId, type ProviderOAuthCredentials } from '../providers/auth/provider-oauth'
+import { PROVIDER_OAUTH_IDS, type ProviderOAuthId, type ProviderOAuthCredentials } from '../providers/auth/provider-oauth'
 import { normalizeCredentialPoolSettings } from '@shared/providers/providerCredentialPool'
 import { OPENAI_CODEX_DEFAULT_BASE_URL, OPENAI_CODEX_MODEL, XAI_DEFAULT_BASE_URL, XAI_DEFAULT_MODEL, isUnreadableProviderRouteEndpoint, normalizeProviderRouteEndpoint, resolveProviderRouteBaseUrl } from '@shared/providers/providerDefaults'
 import { updateEndpointScopedContextWindowOverride } from './endpoint-scoped-context-window-overrides'
@@ -52,19 +53,21 @@ export function projectConfigForRenderer(
       projectProviderConfigForRenderer(provider, value, providerApiKeyStoreUnavailable),
     ]),
   )
-  for (const provider of PROVIDER_OAUTH_IDS) {
+  for (const owner of PROVIDER_OAUTH_IDS) {
+    const provider = owner === 'xai' ? xaiChannels(config.providers).subscription : owner
     const existing = providers[provider]
     let oauthConfigured: boolean | null = null
     let accounts: ProviderOAuthCredentials[] = []
     try {
-      oauthConfigured = hasCredentials(provider)
+      oauthConfigured = hasCredentials(owner)
       if (!existing && !oauthConfigured) continue
-      accounts = listCredentials(provider)
+      accounts = listCredentials(owner)
     } catch { oauthConfigured = null }
     const metadata = config.providers[provider]?.oauthAccounts ?? []
     const ordered = [...metadata.map(item => accounts.find(account => account.credentialId === item.id)).filter(account => account !== undefined), ...accounts.filter(account => !metadata.some(item => item.id === account.credentialId))]
     providers[provider] = {
       ...existing,
+      ...(provider === 'grok_subscription' && { authType: 'oauth' as const }),
       apiKeys: existing?.apiKeys ?? [],
       ...(providerApiKeyStoreUnavailable ? { apiKeysUnavailable: true } : {}),
       legacyContextWindowOverridesPresent: existing?.legacyContextWindowOverridesPresent ?? false,
@@ -401,6 +404,11 @@ export function applyProviderConfiguration(config: ProviderConfigUpdate): Render
   const mutateApiKeys = hasApiKeyMutation(config)
   if (mutateApiKeys && currentConfig.providerApiKeyStoreUnavailable) throw new Error('provider_credential_store_unavailable')
   const existingProvider = currentConfig.providers[providerName]
+  if ((providerName === 'xai' && config.authType && existingProvider?.authType && existingProvider.authType !== config.authType)
+    || (providerName === 'xai_api' && config.authType === 'oauth')
+    || (providerName === 'grok_subscription' && (mutateApiKeys || config.authType === 'api_key'))) {
+    throw new Error('provider_auth_type_mismatch')
+  }
   if (config.baseUrl !== undefined) normalizeProviderRouteEndpoint(config.baseUrl)
   if (config.maxTokens !== undefined && config.maxTokens !== null
     && (!Number.isSafeInteger(config.maxTokens) || config.maxTokens <= 0)) {
@@ -419,8 +427,9 @@ export function applyProviderConfiguration(config: ProviderConfigUpdate): Render
   let oauthAccounts = existingProvider?.oauthAccounts
   let activeOAuthCredentialId = existingProvider?.activeOAuthCredentialId
   if (config.oauthAccounts !== undefined || config.activeOAuthCredentialId !== undefined) {
-    if (!isProviderOAuthId(providerName)) throw new Error('provider_oauth_unavailable')
-    const stored = listProviderOAuthCredentials(providerName)
+    const owner = oauthOwner(providerName)
+    if (!owner) throw new Error('provider_oauth_unavailable')
+    const stored = listProviderOAuthCredentials(owner)
     if (config.oauthAccounts !== undefined) {
       if (!Array.isArray(config.oauthAccounts)) throw new Error('provider_oauth_accounts_invalid')
       const ids = new Set<string>()
@@ -589,17 +598,18 @@ export function applyProviderConfiguration(config: ProviderConfigUpdate): Render
   }
   saveConfigOrThrow(currentConfig, { id: providerName, persistApiKeys: mutateApiKeys })
   const projected = projectProviderConfigForRenderer(providerName, nextProvider, currentConfig.providerApiKeyStoreUnavailable)
-  return isProviderOAuthId(providerName)
+  return oauthOwner(providerName)
     ? projectConfigForRenderer(currentConfig).providers[providerName]
     : projected
 }
 
-export function applyProviderOAuthLogin(provider: ProviderOAuthId, credentials: ProviderOAuthCredentials) {
+export function applyProviderOAuthLogin(owner: ProviderOAuthId, credentials: ProviderOAuthCredentials) {
   const currentConfig = loadConfig()
+  const provider = owner === 'xai' ? xaiChannels(currentConfig.providers).subscription : owner
   const existing = currentConfig.providers[provider]
   const previousEndpoint = existing?.baseUrl
-  const activeCredentialId = existing?.activeOAuthCredentialId ?? loadProviderOAuthCredentials(provider)?.credentialId ?? credentials.credentialId
-  const activeCredentials = loadProviderOAuthCredentials(provider, activeCredentialId) ?? credentials
+  const activeCredentialId = existing?.activeOAuthCredentialId ?? loadProviderOAuthCredentials(owner)?.credentialId ?? credentials.credentialId
+  const activeCredentials = loadProviderOAuthCredentials(owner, activeCredentialId) ?? credentials
   const existingDisplayName = existing?.displayName?.trim()
   const openAICodex = provider === 'openai-codex'
   const oauthAccountId = activeCredentials.accountId?.trim() || existing?.oauthAccountId?.trim()
@@ -622,19 +632,20 @@ export function applyProviderOAuthLogin(provider: ProviderOAuthId, credentials: 
   return projectConfigForRenderer(currentConfig).providers[provider]
 }
 
-export function removeProviderOAuthAccount(provider: ProviderOAuthId, rawCredentialId: unknown) {
+export function removeProviderOAuthAccount(owner: ProviderOAuthId, rawCredentialId: unknown) {
   const credentialId = boundedRequiredString(rawCredentialId, 'provider_oauth_identity_invalid', 512)
-  const removed = loadProviderOAuthCredentials(provider, credentialId)
+  const removed = loadProviderOAuthCredentials(owner, credentialId)
   const config = loadConfig()
+  const provider = owner === 'xai' ? xaiChannels(config.providers).subscription : owner
   if (!removed) return projectConfigForRenderer(config).providers[provider]
   const previous = config.providers[provider]
-  const remaining = listProviderOAuthCredentials(provider).filter(account => account.credentialId !== credentialId)
+  const remaining = listProviderOAuthCredentials(owner).filter(account => account.credentialId !== credentialId)
   const orderedRemaining = [...(previous?.oauthAccounts ?? []).map(item => remaining.find(account => account.credentialId === item.id)).filter(account => account !== undefined), ...remaining.filter(account => !previous?.oauthAccounts?.some(item => item.id === account.credentialId))]
   const active = previous?.activeOAuthCredentialId === credentialId || !previous?.activeOAuthCredentialId
     ? orderedRemaining.find(account => previous?.oauthAccounts?.find(item => item.id === account.credentialId)?.enabled !== false)
     : remaining.find(account => account.credentialId === previous.activeOAuthCredentialId)
   config.providers[provider] = { ...previous, oauthAccounts: previous?.oauthAccounts?.filter(account => account.id !== credentialId), activeOAuthCredentialId: active?.credentialId, oauthAccountId: active?.accountId, oauthExpires: active?.expires }
-  removeProviderOAuthCredentials(provider, credentialId)
+  removeProviderOAuthCredentials(owner, credentialId)
   try { saveConfigOrThrow(config, { id: provider, persistApiKeys: false }) } catch (error) { saveProviderOAuthCredentials(removed); throw error }
   return projectConfigForRenderer(config).providers[provider]
 }

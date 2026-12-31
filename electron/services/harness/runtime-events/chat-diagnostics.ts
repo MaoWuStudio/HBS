@@ -1,12 +1,50 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { HarnessEvent } from '@hongbaoshu/harness-core'
+import type { SamplingAttemptSignal } from '@shared/chat/workbenchMessageProtocol'
+import type { ProviderRequestUsageMetadata, ReasoningTierChange } from '@shared/providers/messageMetadata'
 import { classifyToolFaultCode } from '@shared/diagnostics/toolFaultClassification'
-import { diagnosticKey, statusFromCode, type DiagnosticInput, type SpeedDiagnostics } from './diagnostic-events'
+import { diagnosticKey, statusFromCode, type DiagnosticInput, type SpeedDiagnostics, type TurnPrepDiagnostics } from './diagnostic-events'
 import { recordDiagnostic } from './diagnostic-journal'
+
+/** One receipt per host request. A corrected usage snapshot replaces all previous counters. */
+export function createReasoningTierDiagnostics(
+  sessionId: string, turnId: string | undefined,
+  record: (input: DiagnosticInput) => void = recordDiagnostic,
+) {
+  let active: Pick<SamplingAttemptSignal, 'requestId' | 'modelTurn' | 'attempt'> | undefined
+  let pending: DiagnosticInput | undefined
+  function flush() {
+    if (pending) record(pending)
+    pending = undefined
+    active = undefined
+  }
+  return {
+    flush,
+    begin({ requestId, modelTurn, attempt }: SamplingAttemptSignal) {
+      flush()
+      active = { requestId, modelTurn, attempt }
+    },
+    observe(request: ProviderRequestUsageMetadata, reasoningTierChange: ReasoningTierChange) {
+      if (!turnId || !active?.requestId || active.requestId !== request.providerRequestId) return
+      pending = {
+        kind: 'reasoning_tier_change', session: diagnosticKey(sessionId), turn: diagnosticKey(sessionId, turnId),
+        request: diagnosticKey(sessionId, active.requestId), modelTurn: active.modelTurn, attempt: active.attempt,
+        reasoningTierChange, inputTokens: request.inputTokens, cacheRead: request.cacheReadInputTokens,
+        cacheInput: request.cacheMeasuredInputTokens ?? request.inputTokens,
+      }
+    },
+  }
+}
 
 /** Per-stream state, released with the generator. Never retain a HarnessEvent or model content. */
 export function observeChatDiagnostics(
-  scope?: { readSpeedReceipt?: () => SpeedDiagnostics; transcriptKey?: string; protocol?: string; model?: string },
+  scope?: {
+    readSpeedReceipt?: () => SpeedDiagnostics
+    readTurnPrepTiming?: () => TurnPrepDiagnostics | undefined
+    transcriptKey?: string
+    protocol?: string
+    model?: string
+  },
   record: (input: DiagnosticInput) => void = recordDiagnostic,
 ) {
   const calls = new Map<string, number>()
@@ -16,7 +54,7 @@ export function observeChatDiagnostics(
   let firstOutput = false
   let started: number | undefined
   let hadFailedToolInTurn = false
-  let usage: { modelTurn?: number; inputTokens?: number; outputTokens?: number } | undefined
+  let usage: { modelTurn?: number; inputTokens?: number; outputTokens?: number; reasoningTokens?: number } | undefined
   const transcript = scope?.transcriptKey && diagnosticKey(scope.transcriptKey)
   const protocol = scope?.protocol
   const modelFamily = scope?.model?.split('/').at(-1)?.match(/^[a-z]+/iu)?.[0].toLowerCase()
@@ -31,7 +69,12 @@ export function observeChatDiagnostics(
           firstOutput = false
           break
         case 'usage':
-          usage = { modelTurn, inputTokens: event.usage.inputTokens, outputTokens: event.usage.outputTokens }
+          usage = {
+            modelTurn,
+            inputTokens: event.usage.inputTokens,
+            outputTokens: event.usage.outputTokens,
+            ...(event.usage.reasoningOutputTokens !== undefined ? { reasoningTokens: event.usage.reasoningOutputTokens } : {}),
+          }
           return
         case 'text_delta': case 'reasoning_delta': case 'tool_call_delta':
           if (type === 'tool_call_delta' && event.argumentsDelta && modelStart !== undefined && !argumentStart.has(event.callId)) {
@@ -59,9 +102,15 @@ export function observeChatDiagnostics(
       switch (type) {
         case 'model_started': record({ ...base, kind: type, modelFamily, attempt: event.attempt,
           request: diagnosticKey(event.sessionId, event.requestId) }); break
-        case 'turn_started': case 'context_compacted': record({ ...base, kind: type }); break
+        case 'turn_started': record({ ...base, kind: type, ...scope?.readTurnPrepTiming?.() }); break
+        case 'context_compacted': record({ ...base, kind: type }); break
         case 'text_delta': case 'reasoning_delta': case 'tool_call_delta':
-          record({ ...base, kind: 'first_output', durationMs: modelStart === undefined ? undefined : timestamp - modelStart })
+          record({
+            ...base,
+            kind: 'first_output',
+            outputKind: type === 'reasoning_delta' ? 'reasoning' : type === 'tool_call_delta' ? 'tool_call' : 'text',
+            durationMs: modelStart === undefined ? undefined : timestamp - modelStart,
+          })
           break
         case 'retry_scheduled':
           record({ ...base, kind: type, attempt: event.attempt, delayMs: event.delayMs, code: event.code, httpStatus: httpStatus ?? statusFromCode(event.code) })

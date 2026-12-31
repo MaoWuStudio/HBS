@@ -5,6 +5,7 @@ import * as fs from 'node:fs'
 import * as fsPromises from 'node:fs/promises'
 import path from 'node:path'
 import type { ComputerUseSidecarPathOptions } from './desktop-backend'
+import { isRecord } from './computer-use-utils'
 
 const SIDECAR_COMPONENT = 'hbs-cu-sidecar'
 const SIDECAR_PROTOCOL_VERSION = 1
@@ -27,10 +28,6 @@ interface VerifiedBinaryCacheEntry {
 
 const verifiedBinaryCache = new Map<string, VerifiedBinaryCacheEntry>()
 const inFlightContractProbes = new Map<string, Promise<void>>()
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
 
 function sameWindowsPath(left: string, right: string): boolean {
   return path.win32.resolve(left).replace(/^\\\\\?\\/, '').toLocaleLowerCase()
@@ -229,6 +226,88 @@ function validateSidecarManifestJson(
   }
 }
 
+interface VerifiedManifestMeta {
+  readonly canonicalPath: string
+  readonly stat: fs.Stats
+}
+
+function assertValidBinaryStat(stat: fs.Stats, isPackaged: boolean): void {
+  if (
+    !stat.isFile()
+    || stat.isSymbolicLink()
+    || (isPackaged && stat.nlink > 1)
+    || stat.size < 0x46
+    || stat.size > MAX_SIDECAR_BINARY_BYTES
+  ) {
+    throw new Error('computer_use_sidecar_binary_invalid')
+  }
+}
+
+function assertValidManifestStat(manifestStat: fs.Stats): void {
+  if (
+    !manifestStat.isFile()
+    || manifestStat.isSymbolicLink()
+    || manifestStat.size < 2
+    || manifestStat.size > MAX_SIDECAR_MANIFEST_BYTES
+  ) {
+    throw new Error('computer_use_sidecar_manifest_invalid')
+  }
+}
+
+function assertNoReparsePoint(canonicalPath: string, candidatePath: string, errorCode: string): void {
+  if (!sameWindowsPath(canonicalPath, candidatePath)) {
+    throw new Error(errorCode)
+  }
+}
+
+function readVerifiedBinaryCache(
+  canonicalPath: string,
+  stat: fs.Stats,
+  manifest: VerifiedManifestMeta | null,
+): VerifiedBinaryCacheEntry | undefined {
+  const cached = verifiedBinaryCache.get(canonicalPath)
+  if (
+    cached
+    && cached.size === stat.size
+    && cached.mtimeMs === stat.mtimeMs
+    && cached.manifestPath === (manifest?.canonicalPath ?? null)
+    && cached.manifestSize === (manifest?.stat.size ?? null)
+    && cached.manifestMtimeMs === (manifest?.stat.mtimeMs ?? null)
+  ) {
+    return cached
+  }
+  return undefined
+}
+
+function finalizeVerifiedBinary(
+  canonicalPath: string,
+  arch: 'x64' | 'arm64',
+  stat: fs.Stats,
+  binaryBytes: Buffer,
+  manifest: (VerifiedManifestMeta & { readonly raw: string }) | null,
+): VerifiedBinaryCacheEntry {
+  if (!portableExecutableMachineMatches(binaryBytes, arch)) {
+    throw new Error('computer_use_sidecar_pe_architecture_mismatch')
+  }
+  const sha256 = createHash('sha256').update(binaryBytes).digest('hex')
+  if (manifest) {
+    validateSidecarManifestJson(manifest.raw, arch, sha256)
+  }
+  const previous = verifiedBinaryCache.get(canonicalPath)
+  const entry: VerifiedBinaryCacheEntry = {
+    canonicalPath,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    sha256,
+    manifestPath: manifest?.canonicalPath ?? null,
+    manifestSize: manifest?.stat.size ?? null,
+    manifestMtimeMs: manifest?.stat.mtimeMs ?? null,
+    contractProbed: previous?.sha256 === sha256 ? previous.contractProbed : false,
+  }
+  verifiedBinaryCache.set(canonicalPath, entry)
+  return entry
+}
+
 export function resolveVerifiedComputerUseSidecarBinary(
   options: ComputerUseSidecarPathOptions = {},
 ): string {
@@ -255,76 +334,34 @@ export function resolveVerifiedComputerUseSidecarBinary(
   } catch {
     throw new Error('computer_use_sidecar_binary_unavailable')
   }
-  if (
-    !stat.isFile()
-    || stat.isSymbolicLink()
-    || (isPackaged && stat.nlink > 1)
-    || stat.size < 0x46
-    || stat.size > MAX_SIDECAR_BINARY_BYTES
-  ) {
-    throw new Error('computer_use_sidecar_binary_invalid')
-  }
+  assertValidBinaryStat(stat, isPackaged)
 
   const canonicalPath = fs.realpathSync(candidatePath)
-  if (!sameWindowsPath(canonicalPath, candidatePath)) {
-    throw new Error('computer_use_sidecar_reparse_point_rejected')
-  }
+  assertNoReparsePoint(canonicalPath, candidatePath, 'computer_use_sidecar_reparse_point_rejected')
 
-  let manifestCanonical: string | null = null
-  let manifestStat: fs.Stats | null = null
+  let manifest: VerifiedManifestMeta | null = null
   if (requiredManifestPath) {
+    let manifestStat: fs.Stats
     try {
       manifestStat = fs.lstatSync(requiredManifestPath)
     } catch {
       throw new Error('computer_use_sidecar_manifest_missing')
     }
-    if (
-      !manifestStat.isFile()
-      || manifestStat.isSymbolicLink()
-      || manifestStat.size < 2
-      || manifestStat.size > MAX_SIDECAR_MANIFEST_BYTES
-    ) {
-      throw new Error('computer_use_sidecar_manifest_invalid')
-    }
-    manifestCanonical = fs.realpathSync(requiredManifestPath)
-    if (!sameWindowsPath(manifestCanonical, requiredManifestPath)) {
-      throw new Error('computer_use_sidecar_manifest_reparse_point_rejected')
-    }
+    assertValidManifestStat(manifestStat)
+    const manifestCanonical = fs.realpathSync(requiredManifestPath)
+    assertNoReparsePoint(manifestCanonical, requiredManifestPath, 'computer_use_sidecar_manifest_reparse_point_rejected')
+    manifest = { canonicalPath: manifestCanonical, stat: manifestStat }
   }
 
-  const cached = verifiedBinaryCache.get(canonicalPath)
-  if (
-    cached
-    && cached.size === stat.size
-    && cached.mtimeMs === stat.mtimeMs
-    && cached.manifestPath === manifestCanonical
-    && cached.manifestSize === (manifestStat?.size ?? null)
-    && cached.manifestMtimeMs === (manifestStat?.mtimeMs ?? null)
-  ) {
+  if (readVerifiedBinaryCache(canonicalPath, stat, manifest)) {
     return canonicalPath
   }
 
   const binaryBytes = fs.readFileSync(canonicalPath)
-  if (!portableExecutableMachineMatches(binaryBytes, arch)) {
-    throw new Error('computer_use_sidecar_pe_architecture_mismatch')
-  }
-  const sha256 = createHash('sha256').update(binaryBytes).digest('hex')
-
-  if (manifestCanonical) {
-    validateSidecarManifestJson(fs.readFileSync(manifestCanonical, 'utf8'), arch, sha256)
-  }
-
-  verifiedBinaryCache.set(canonicalPath, {
-    canonicalPath,
-    size: stat.size,
-    mtimeMs: stat.mtimeMs,
-    sha256,
-    manifestPath: manifestCanonical,
-    manifestSize: manifestStat?.size ?? null,
-    manifestMtimeMs: manifestStat?.mtimeMs ?? null,
-    contractProbed: cached?.sha256 === sha256 ? cached.contractProbed : false,
-  })
-
+  const manifestWithRaw = manifest
+    ? { ...manifest, raw: fs.readFileSync(manifest.canonicalPath, 'utf8') }
+    : null
+  finalizeVerifiedBinary(canonicalPath, arch, stat, binaryBytes, manifestWithRaw)
   return canonicalPath
 }
 
@@ -368,73 +405,35 @@ async function resolveVerifiedComputerUseSidecarBinaryAsync(
   } catch {
     throw new Error('computer_use_sidecar_binary_unavailable')
   }
-  if (
-    !stat.isFile()
-    || stat.isSymbolicLink()
-    || (isPackaged && stat.nlink > 1)
-    || stat.size < 0x46
-    || stat.size > MAX_SIDECAR_BINARY_BYTES
-  ) {
-    throw new Error('computer_use_sidecar_binary_invalid')
-  }
+  assertValidBinaryStat(stat, isPackaged)
 
   const canonicalPath = await fsPromises.realpath(candidatePath)
-  if (!sameWindowsPath(canonicalPath, candidatePath)) {
-    throw new Error('computer_use_sidecar_reparse_point_rejected')
-  }
+  assertNoReparsePoint(canonicalPath, candidatePath, 'computer_use_sidecar_reparse_point_rejected')
 
-  let manifestCanonical: string | null = null
-  let manifestStat: fs.Stats | null = null
+  let manifest: VerifiedManifestMeta | null = null
   if (requiredManifestPath) {
+    let manifestStat: fs.Stats
     try {
       manifestStat = await fsPromises.lstat(requiredManifestPath)
     } catch {
       throw new Error('computer_use_sidecar_manifest_missing')
     }
-    if (
-      !manifestStat.isFile()
-      || manifestStat.isSymbolicLink()
-      || manifestStat.size < 2
-      || manifestStat.size > MAX_SIDECAR_MANIFEST_BYTES
-    ) {
-      throw new Error('computer_use_sidecar_manifest_invalid')
-    }
-    manifestCanonical = await fsPromises.realpath(requiredManifestPath)
-    if (!sameWindowsPath(manifestCanonical, requiredManifestPath)) {
-      throw new Error('computer_use_sidecar_manifest_reparse_point_rejected')
-    }
+    assertValidManifestStat(manifestStat)
+    const manifestCanonical = await fsPromises.realpath(requiredManifestPath)
+    assertNoReparsePoint(manifestCanonical, requiredManifestPath, 'computer_use_sidecar_manifest_reparse_point_rejected')
+    manifest = { canonicalPath: manifestCanonical, stat: manifestStat }
   }
 
-  let entry = verifiedBinaryCache.get(canonicalPath)
-  if (
-    !entry
-    || entry.size !== stat.size
-    || entry.mtimeMs !== stat.mtimeMs
-    || entry.manifestPath !== manifestCanonical
-    || entry.manifestSize !== (manifestStat?.size ?? null)
-    || entry.manifestMtimeMs !== (manifestStat?.mtimeMs ?? null)
-  ) {
+  let entry = readVerifiedBinaryCache(canonicalPath, stat, manifest)
+  if (!entry) {
     signal?.throwIfAborted()
     const binaryBytes = await fsPromises.readFile(canonicalPath)
-    if (!portableExecutableMachineMatches(binaryBytes, arch)) {
-      throw new Error('computer_use_sidecar_pe_architecture_mismatch')
+    let manifestWithRaw: (VerifiedManifestMeta & { readonly raw: string }) | null = null
+    if (manifest) {
+      signal?.throwIfAborted()
+      manifestWithRaw = { ...manifest, raw: await fsPromises.readFile(manifest.canonicalPath, 'utf8') }
     }
-    const sha256 = createHash('sha256').update(binaryBytes).digest('hex')
-    if (manifestCanonical) {
-      const manifestRaw = await fsPromises.readFile(manifestCanonical, 'utf8')
-      validateSidecarManifestJson(manifestRaw, arch, sha256)
-    }
-    entry = {
-      canonicalPath,
-      size: stat.size,
-      mtimeMs: stat.mtimeMs,
-      sha256,
-      manifestPath: manifestCanonical,
-      manifestSize: manifestStat?.size ?? null,
-      manifestMtimeMs: manifestStat?.mtimeMs ?? null,
-      contractProbed: entry?.sha256 === sha256 ? entry.contractProbed : false,
-    }
-    verifiedBinaryCache.set(canonicalPath, entry)
+    entry = finalizeVerifiedBinary(canonicalPath, arch, stat, binaryBytes, manifestWithRaw)
   }
 
   if (!entry.contractProbed) {
@@ -498,6 +497,7 @@ export interface WindowsPersistentElevationStatus {
   readonly running: boolean
   readonly elevated: boolean
   readonly hashMatches: boolean
+  readonly probeFailed?: boolean
 }
 
 const EMPTY_PERSISTENT_ELEVATION_STATUS: Readonly<WindowsPersistentElevationStatus> = Object.freeze({
@@ -505,6 +505,11 @@ const EMPTY_PERSISTENT_ELEVATION_STATUS: Readonly<WindowsPersistentElevationStat
   running: false,
   elevated: false,
   hashMatches: false,
+})
+
+const FAILED_PERSISTENT_ELEVATION_STATUS: Readonly<WindowsPersistentElevationStatus> = Object.freeze({
+  ...EMPTY_PERSISTENT_ELEVATION_STATUS,
+  probeFailed: true,
 })
 
 async function runWindowsSidecarControlCommand(
@@ -575,9 +580,9 @@ export async function probeWindowsPersistentElevationStatus(
   if (process.platform !== 'win32') return EMPTY_PERSISTENT_ELEVATION_STATUS
   try {
     const result = await runWindowsSidecarControlCommand(['--daemon-status'], options, signal)
-    if (result.code !== 0) return EMPTY_PERSISTENT_ELEVATION_STATUS
+    if (result.code !== 0) return FAILED_PERSISTENT_ELEVATION_STATUS
     const parsed: unknown = JSON.parse(result.stdout.trim())
-    if (!isRecord(parsed)) return EMPTY_PERSISTENT_ELEVATION_STATUS
+    if (!isRecord(parsed)) return FAILED_PERSISTENT_ELEVATION_STATUS
     return Object.freeze({
       installed: parsed.installed === true,
       running: parsed.running === true,
@@ -585,7 +590,7 @@ export async function probeWindowsPersistentElevationStatus(
       hashMatches: parsed.hashMatches === true,
     })
   } catch {
-    return EMPTY_PERSISTENT_ELEVATION_STATUS
+    return FAILED_PERSISTENT_ELEVATION_STATUS
   }
 }
 

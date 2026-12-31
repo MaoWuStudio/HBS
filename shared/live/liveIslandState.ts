@@ -38,12 +38,19 @@ export type LiveWatchMedia =
   | { readonly type: 'rtc'; readonly callId: string; readonly event: Record<string, unknown> }
   | { readonly type: 'failed'; readonly callId: string }
 
-export interface LiveVideoFrameTap {
-  readonly guideKey?: string
-  readonly callId: string
-  readonly frame: LiveVideoFrame | null
-  readonly tabAudioAvailable?: boolean
-}
+export type LiveVideoFrameTap =
+  | {
+      readonly guideKey?: string
+      readonly refreshId?: string
+      readonly callId: string
+      readonly frame: LiveVideoFrame | null
+      readonly tabAudioAvailable?: boolean
+    }
+  | {
+      readonly callId: string
+      readonly refreshId: string
+      readonly unchanged: true
+    }
 export interface LiveCallLevels {
   readonly muted: boolean
   readonly speakerMuted: boolean
@@ -57,8 +64,11 @@ export interface LiveIslandCall extends LiveCallLevels, LiveVoiceSnapshot {
   readonly callId: string
   /** Undefined for spoken calls. An empty string keeps the screen reply mode between answers. */
   readonly screenReply?: string
+  readonly textOnly?: boolean
   readonly owner: LivePerceptionOwnerIdentity
   readonly status: LiveVoiceStatus
+  /** False when the call cannot accept a new screen share. Omitted until known. */
+  readonly videoAvailable?: boolean
   readonly videoActive: boolean
   readonly videoSourceKind: LiveVideoTarget['sourceKind'] | null
   readonly videoTitle?: string
@@ -79,9 +89,11 @@ export interface LiveIslandWatch {
 }
 export interface LiveIslandSnapshot {
   readonly hostVisible: boolean
+  /** Transient hint below the pill. No extra row while the call is healthy. */
+  readonly delayHint?: 'network' | 'model' | 'waiting' | 'local-starting'
   /** Available space on the host display in device-independent pixels. */
   readonly islandArea?: { readonly width: number; readonly height: number }
-  readonly phase: 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'watching' | 'working'
+  readonly phase: 'idle' | 'connecting' | 'listening' | 'standby' | 'thinking' | 'speaking' | 'watching' | 'working'
     | 'paused' | 'compacting' | 'waiting_approval' | 'waiting_question' | 'error'
   readonly call: LiveIslandCall | null
   readonly watch: LiveIslandWatch | null
@@ -110,7 +122,7 @@ export type LiveIslandControlAction =
   | { readonly type: 'invite-call'; readonly sessionId: string; readonly request?: LiveVideoRequest }
   | { readonly type: 'request-video'; readonly callId: string; readonly request: LiveVideoRequest; readonly voiceToken?: string }
   | { readonly type: 'set-share-audio'; readonly callId: string; readonly enabled: boolean; readonly windowId?: string | null }
-  | { readonly type: 'toggle-share-audio' | 'toggle-mic' | 'toggle-speaker' | 'hangup' | 'stop-video' | 'open-video-picker'; readonly callId: string }
+  | { readonly type: 'toggle-share-audio' | 'toggle-mic' | 'toggle-speaker' | 'toggle-screen-replies' | 'hangup' | 'stop-video' | 'open-video-picker'; readonly callId: string }
   | { readonly type: 'stop-watch'; readonly watchId: string }
   | { readonly type: 'pause-desktop' | 'resume-desktop' | 'stop-desktop' | 'focus-owner-session' | 'continue-desktop-session'; readonly sessionId: string }
   | { readonly type: 'open-route'; readonly route: string; readonly hangupCallId?: string }

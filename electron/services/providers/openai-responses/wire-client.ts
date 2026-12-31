@@ -14,26 +14,18 @@ export type CreateOpenAIResponsesStream = (
   signal?: AbortSignal,
 ) => PromiseLike<AsyncIterable<OpenAIResponsesStreamEvent>>
 
-export interface ConsumeOpenAIResponsesTurnOptions {
+export interface StreamOpenAIResponsesTurnOptions {
   readonly request: Readonly<OpenAIResponsesRequestBody>
   readonly createStream: CreateOpenAIResponsesStream
   readonly signal?: AbortSignal
   readonly assembler?: Readonly<OpenAIResponsesTurnAssemblerOptions>
-  readonly onEvent?: (
-    event: Readonly<OpenAIResponsesProjectionEvent>,
-  ) => void | Promise<void>
 }
-
-export type StreamOpenAIResponsesTurnOptions = Omit<
-  ConsumeOpenAIResponsesTurnOptions,
-  'onEvent'
->
 
 /**
  * Streams normalized Responses events while retaining the exact terminal turn
- * as the generator return value. Callers that need real-time UI projection can
- * consume this directly; callers that only need a completed turn use the
- * compatibility wrapper below.
+ * as the generator return value. Authentication refresh/retry is a transport
+ * concern supplied by createStream; this protocol layer never replays a request
+ * or invents Provider capability state.
  */
 export async function* streamOpenAIResponsesTurn(
   options: Readonly<StreamOpenAIResponsesTurnOptions>,
@@ -58,21 +50,4 @@ export async function* streamOpenAIResponsesTurn(
     }
     throw error
   }
-}
-
-/**
- * Executes exactly one Responses model turn. Authentication refresh/retry is a
- * transport concern supplied by createStream; this protocol layer never
- * replays a request or invents Provider capability state.
- */
-export async function consumeOpenAIResponsesTurn(
-  options: Readonly<ConsumeOpenAIResponsesTurnOptions>,
-): Promise<OpenAIResponsesProviderTurn> {
-  const events = streamOpenAIResponsesTurn(options)
-  let next = await events.next()
-  while (!next.done) {
-    await options.onEvent?.(next.value)
-    next = await events.next()
-  }
-  return next.value
 }

@@ -52,7 +52,7 @@ export interface ParsedPluginMarketplaceCatalogDocument {
 const VALID_CATEGORIES = new Set<string>(
   PLUGIN_MARKETPLACE_SHELF_IDS.filter(id => id !== 'featured'),
 )
-const VALID_CAPABILITIES = new Set<string>(['MCP', 'Skill', '应用', '主题', '皮肤', '语言包', '提示词', '渠道适配'])
+const VALID_CAPABILITIES = new Set<string>(['MCP', 'Skill', '工具', '应用', '主题', '皮肤', '语言包', '提示词', '渠道适配', '钩子'])
 const VALID_AUTH_MODES = new Set<string>(['none', 'oauth', 'local-app', 'api-key'])
 const PROTECTED_HTTP_HEADERS = new Set([
   'authorization',
@@ -354,6 +354,21 @@ function contractHints(value: unknown): MarketplaceContractSummary[] | undefined
   return result.length ? result : undefined
 }
 
+function parseOptionalUpdatedAt(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    const trimmed = nonEmptyString(value, 64)
+    if (!trimmed) return undefined
+    const ms = Date.parse(trimmed)
+    return Number.isFinite(ms) && ms > 0 ? trimmed : undefined
+  }
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    const parsed = new Date(value)
+    const ms = parsed.getTime()
+    return Number.isFinite(ms) && ms > 0 ? parsed.toISOString() : undefined
+  }
+  return undefined
+}
+
 export function parsePluginMarketplaceCatalogEntry(raw: unknown): PluginMarketplaceCatalogEntry | null {
   if (!isPlainRecord(raw)) return null
   const id = nonEmptyString(raw.id, 128)
@@ -417,6 +432,7 @@ export function parsePluginMarketplaceCatalogEntry(raw: unknown): PluginMarketpl
   if (companionMcp === null) return null
   const aliases = discoveryWords(raw.aliases)
   const contracts = contractHints(raw.contracts)
+  const updatedAt = parseOptionalUpdatedAt(raw.updatedAt)
 
   return {
     id,
@@ -426,6 +442,7 @@ export function parsePluginMarketplaceCatalogEntry(raw: unknown): PluginMarketpl
     category,
     ...(featured !== undefined ? { featured } : {}),
     ...(typeof raw.hotRank === 'number' && Number.isSafeInteger(raw.hotRank) && raw.hotRank > 0 ? { hotRank: raw.hotRank } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
     ...(aliases?.length ? { aliases } : {}),
     ...(contracts ? { contracts } : {}),
     capabilities,

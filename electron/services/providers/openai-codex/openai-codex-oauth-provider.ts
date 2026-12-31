@@ -8,6 +8,7 @@ import {
   type ApprovalReviewerProviderTransportPolicy,
 } from '../protocol/approval-reviewer-provider-transport-policy'
 import { resolveSessionCacheAffinityId } from '../../harness/agents/agent-task-session'
+import type { OpenAIResponsesPrewarmRequest } from '../openai-responses/responses-websocket'
 import { createOpenAICodexHarnessModel } from './openai-codex-harness-model'
 import { createOpenAICodexReviewerHarnessModel } from './openai-codex-reviewer-harness-model'
 
@@ -24,6 +25,8 @@ export class OpenAICodexOAuthProvider implements AIProvider {
   private readonly admittedCredentialId: string | null
   private readonly abortControllers = new Map<string, Set<AbortController>>()
   private readonly closeModel?: () => void
+  private readonly prepareModelTransport?: (sessionId: string, model: string, signal?: AbortSignal, turnId?: string) => void
+  private readonly prewarmModelTransport?: (sessionId: string, request: OpenAIResponsesPrewarmRequest, signal?: AbortSignal) => Promise<void>
   private destroyed = false
 
   constructor(
@@ -51,7 +54,23 @@ export class OpenAICodexOAuthProvider implements AIProvider {
       })
       this.harnessModel = model
       this.closeModel = model.close
+      this.prepareModelTransport = model.prepareSessionTransport
+      this.prewarmModelTransport = model.prewarmSessionTransport
     }
+  }
+
+  prepareSessionTransport(sessionId: string, model: string, signal?: AbortSignal, turnId?: string): void {
+    if (this.destroyed) return
+    this.prepareModelTransport?.(sessionId, model, signal, turnId)
+  }
+
+  prewarmSessionTransport(
+    sessionId: string,
+    request: OpenAIResponsesPrewarmRequest,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (this.destroyed || !this.prewarmModelTransport) return Promise.resolve()
+    return this.prewarmModelTransport(sessionId, request, signal)
   }
 
   updateConfig(config: Partial<ProviderConfig>) {

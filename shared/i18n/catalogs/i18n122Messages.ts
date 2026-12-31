@@ -729,6 +729,22 @@ const ROWS = {
     'HBS seleziona i prompt in base al modello della chat principale. Se non ci sono corrispondenze, vedrai 0 tok. Fai clic qui per leggerli, attivarli o disattivarli.',
   ],
   'i18n122.497': ['开发版', '開發版', 'Development build', '開発版', '개발 버전', 'Version de développement', 'Entwicklungsversion', 'Versión de desarrollo', 'Версия для разработки', 'Versão de desenvolvimento', 'Versione di sviluppo'],
+  'prototype.ui.startup': ['启动', '啟動', 'Startup', '起動', '시작', 'Démarrage', 'Start', 'Inicio', 'Запуск', 'Inicialização', 'Avvio'],
+  'prototype.ui.startupSession': ['启动时会话', '啟動時對話', 'Startup session', '起動時のセッション', '시작 시 세션', 'Session au démarrage', 'Startsitzung', 'Sesión al iniciar', 'Сеанс при запуске', 'Sessão ao iniciar', 'Sessione all’avvio'],
+  'prototype.ui.startupSessionDescription': [
+    '重新打开工作台时默认进入的会话',
+    '重新開啟工作台時預設進入的對話',
+    'Default session opened when launching the workbench',
+    'ワークベンチを起動したときに既定で開くセッション',
+    '워크벤치를 열 때 기본으로 시작할 세션',
+    'Session ouverte par défaut au lancement du poste de travail',
+    'Standardsitzung beim Öffnen der Workbench',
+    'Sesión predeterminada al abrir el entorno de trabajo',
+    'Сеанс, открываемый по умолчанию при запуске рабочего пространства',
+    'Sessão aberta por padrão ao iniciar o ambiente de trabalho',
+    'Sessione aperta per impostazione predefinita all’avvio del workbench',
+  ],
+  'prototype.ui.restoreLastSession': ['恢复上次会话', '恢復上次對話', 'Restore last session', '前回のセッションを復元', '이전 세션 복원', 'Restaurer la dernière session', 'Letzte Sitzung wiederherstellen', 'Restaurar última sesión', 'Восстановить последний сеанс', 'Restaurar última sessão', 'Ripristina ultima sessione'],
 } as const satisfies Readonly<Record<string, LocaleRow>>
 
 export type I18n122MessageKey = keyof typeof ROWS

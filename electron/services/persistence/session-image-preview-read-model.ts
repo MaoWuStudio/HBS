@@ -5,16 +5,17 @@ import type { SessionImageDescriptor } from '@shared/chat/rendererMessagePage'
 import { BoundedLruMap } from '@shared/runtime/boundedLruMap'
 import { detectPreviewMimeTypeFromSignature } from '@shared/workspace/mediaPreview'
 import { readImageSharpMetadata, transformImageWithSharp } from '../providers/assets/sharp-runtime'
-import { getMessagePageFromDatabase } from './database/app-database'
+import { getMessagePageFromDatabase, getMessagesByIdsFromDatabase } from './database/app-database'
 import { isRasterAttachmentMediaType } from './database/hbs-harness-message-codec'
 import { resolveHarnessSessionTranscriptOwnerInDatabase } from './database/harness-session-transcript-owner'
 import { readHbsHarnessCoreSessionMessagePageInDatabase } from './database/hbs-harness-core-session-history-read'
-import { isCanonicalSessionImageBase64, type StoredImagePreviewSource } from './database/session-image-storage'
+import { isCanonicalSessionImageBase64, readProjectedImageDigests, type StoredImagePreviewSource } from './database/session-image-storage'
 import { projectRendererMessagePage } from './renderer-message-page-read-model'
 
 export type SessionImageReadInput = {
   sessionId: string
   messageId: string
+  toolCallId?: string
   target?: { digest: string; variant: 'thumbnail' | 'original' }
 }
 
@@ -99,22 +100,28 @@ function inlineSource(content: string): StoredImagePreviewSource {
   }
 }
 
-function snapshot(db: Database.Database, { sessionId, messageId, target }: SessionImageReadInput) {
-  const sources = new Map<string, StoredImagePreviewSource>()
-  const owner = resolveHarnessSessionTranscriptOwnerInDatabase(db, sessionId)
-  if (owner === 'unassigned_v1') return []
-  const input = { sessionId, aroundMessageId: messageId, limit: 1, deferLargeToolResults: true }
-  const page = owner === 'core_v1'
-    ? readHbsHarnessCoreSessionMessagePageInDatabase(db, input, (digest, source) => sources.set(digest, source))
-    : getMessagePageFromDatabase(db, input)
-  const message = projectRendererMessagePage(sessionId, page, true).messages.find(row => row.id === messageId)
+type AttachmentLike = {
+  type?: unknown
+  name?: unknown
+  mimeType?: unknown
+  content?: unknown
+  imageReadbackDigest?: unknown
+}
+
+function projectSnapshotImages(
+  db: Database.Database,
+  attachments: readonly AttachmentLike[] | undefined,
+  sources: ReadonlyMap<string, StoredImagePreviewSource>,
+  target?: SessionImageReadInput['target'],
+): SnapshotImage[] {
   // The page read pins this transaction's snapshot before sampling data_version.
   const facts = snapshotFacts(db)
-  return message?.attachments?.flatMap<SnapshotImage>((item, index) => {
-    if (item.type !== 'image') return []
-    let digest = item.imageReadbackDigest
+  return attachments?.flatMap<SnapshotImage>((item, index) => {
+    if (item.type !== 'image' || typeof item.name !== 'string') return []
+    const declaredMime = typeof item.mimeType === 'string' ? item.mimeType : undefined
+    let digest = typeof item.imageReadbackDigest === 'string' ? item.imageReadbackDigest : undefined
     let source = digest && sources.get(digest)
-    if (!source && item.content && isCanonicalSessionImageBase64(item.content)) {
+    if (!source && typeof item.content === 'string' && item.content && isCanonicalSessionImageBase64(item.content)) {
       const inlineDigest = createHash('sha256').update(item.content, 'base64').digest('hex')
       if (digest && digest !== inlineDigest) return []
       digest = inlineDigest
@@ -122,7 +129,7 @@ function snapshot(db: Database.Database, { sessionId, messageId, target }: Sessi
     }
     if (!source || !digest || (target && digest !== target.digest)) return []
     const previous = source.storedSize && facts?.get(digest)
-    if (previous && previous.mimeType === item.mimeType) {
+    if (previous && previous.mimeType === declaredMime) {
       const size = !target ? dimensions.get(digest) : undefined
       const thumbnail = target?.variant === 'thumbnail' && previous.verified
         ? thumbnails.get(digest) ?? encoding.get(digest) : undefined
@@ -137,16 +144,98 @@ function snapshot(db: Database.Database, { sessionId, messageId, target }: Sessi
     if (target && (!bytes || createHash('sha256').update(bytes).digest('hex') !== digest)) return []
     const header = bytes ? { bytes, size: bytes.length } : source.header()
     if (!header) return []
-    let mimeType = rasterMime(header.bytes, item.mimeType)
-    if (!mimeType && item.mimeType === 'image/avif' && header.size > header.bytes.length) {
+    let mimeType = rasterMime(header.bytes, declaredMime)
+    if (!mimeType && declaredMime === 'image/avif' && header.size > header.bytes.length) {
       const complete = source.read()
-      if (complete) mimeType = rasterMime(complete, item.mimeType)
+      if (complete) mimeType = rasterMime(complete, declaredMime)
     }
     if (!mimeType) return []
     if (source.storedSize) facts?.set(digest, { mimeType, byteLength: header.size, verified: !!bytes || !!previous?.verified })
     const descriptor: SessionImageDescriptor = { index, name: item.name, digest, byteLength: header.size, mimeType }
     return [{ descriptor, sample: header.bytes, bytes }]
   }) ?? []
+}
+
+function snapshotToolCallImages(
+  db: Database.Database,
+  sessionId: string,
+  toolCallId: string,
+  target?: SessionImageReadInput['target'],
+): SnapshotImage[] {
+  const recentRowId = db.prepare(`
+    SELECT id FROM messages
+    WHERE session_id = ?
+      AND history_sequence > COALESCE((
+        SELECT history_sequence FROM messages
+        WHERE session_id = ? AND role = 'user'
+        ORDER BY history_sequence DESC LIMIT 1
+      ), 0)
+      AND role = 'tool'
+      AND json_valid(metadata)
+      AND json_extract(metadata, '$.harnessCoreMessageV1.toolResult.callId') = ?
+    ORDER BY history_sequence DESC LIMIT 1
+  `).pluck().get(sessionId, sessionId, toolCallId) as string | undefined
+  const toolRowId = recentRowId ?? (db.prepare(`
+    SELECT id FROM messages
+    WHERE session_id = ?
+      AND role = 'tool'
+      AND json_valid(metadata)
+      AND json_extract(metadata, '$.harnessCoreMessageV1.toolResult.callId') = ?
+    ORDER BY history_sequence DESC LIMIT 1
+  `).pluck().get(sessionId, toolCallId) as string | undefined)
+  if (!toolRowId) return []
+
+  const sources = new Map<string, StoredImagePreviewSource>()
+  const [unpacked] = getMessagesByIdsFromDatabase(db, sessionId, [toolRowId], {
+    degradeCorrupted: true,
+    captureImage: (digest, source) => sources.set(digest, source),
+    imageRead: 'references',
+    textRead: 'skip_tool_calls',
+  })
+  if (!unpacked) return []
+  const digests = readProjectedImageDigests(unpacked)
+  let parsedMeta: unknown
+  try {
+    parsedMeta = unpacked.metadata ? JSON.parse(unpacked.metadata) : null
+  } catch {
+    return []
+  }
+  const envelope = parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta)
+    ? (parsedMeta as Record<string, unknown>).harnessCoreMessageV1
+    : null
+  const content = envelope && typeof envelope === 'object' && !Array.isArray(envelope) && Array.isArray((envelope as Record<string, unknown>).content)
+    ? (envelope as { content: unknown[] }).content
+    : []
+  const projectedAttachments: AttachmentLike[] = content.flatMap((part, index) => {
+    if (!part || typeof part !== 'object' || Array.isArray(part)) return []
+    const rec = part as Record<string, unknown>
+    if (rec.type !== 'image') return []
+    const source = rec.source && typeof rec.source === 'object' && !Array.isArray(rec.source)
+      ? rec.source as Record<string, unknown>
+      : null
+    const mimeType = typeof source?.mediaType === 'string' ? source.mediaType.trim().toLowerCase() : undefined
+    const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : `image-${index + 1}`
+    const imageReadbackDigest = digests?.get(index)
+    const inlineContent = source?.type === 'base64' && typeof source.data === 'string' ? source.data : undefined
+    return [{ type: 'image', name, mimeType, imageReadbackDigest, content: inlineContent }]
+  })
+  return projectSnapshotImages(db, projectedAttachments, sources, target)
+}
+
+function snapshot(db: Database.Database, { sessionId, messageId, toolCallId, target }: SessionImageReadInput) {
+  const owner = resolveHarnessSessionTranscriptOwnerInDatabase(db, sessionId)
+  if (owner === 'unassigned_v1') return []
+  if (owner === 'core_v1' && typeof toolCallId === 'string' && toolCallId.trim()) {
+    const toolImages = snapshotToolCallImages(db, sessionId, toolCallId.trim(), target)
+    if (toolImages.length > 0) return toolImages
+  }
+  const sources = new Map<string, StoredImagePreviewSource>()
+  const input = { sessionId, aroundMessageId: messageId, limit: 1, deferLargeToolResults: true }
+  const page = owner === 'core_v1'
+    ? readHbsHarnessCoreSessionMessagePageInDatabase(db, input, (digest, source) => sources.set(digest, source))
+    : getMessagePageFromDatabase(db, input)
+  const message = projectRendererMessagePage(sessionId, page, true).messages.find(row => row.id === messageId)
+  return projectSnapshotImages(db, message?.attachments, sources, target)
 }
 
 async function measure(digest: string, bytes: Buffer) {

@@ -17,7 +17,6 @@ use crate::actuator::{ActiveTurnState, execute_act, execute_turn_ended};
 use crate::observer::capture::{
     PERSISTENT_WGC_IDLE_TIMEOUT, PersistentWgcCapture, SharedD3dDevice, evict_idle_wgc_session,
 };
-use crate::observer::ocr::OcrWindowCache;
 use crate::observer::{
     SnapshotRingBuffer, capture_inline_semantic_observation, execute_inspect_visual,
     execute_observe,
@@ -73,7 +72,6 @@ impl SidecarWorkerHandle {
                 };
                 let mut d3d_slot: Option<SharedD3dDevice> = None;
                 let mut wgc_slot: Option<PersistentWgcCapture> = None;
-                let mut ocr_cache = OcrWindowCache::new();
                 let mut ui_events = UiEventWatcher::spawn();
                 let mut ring = SnapshotRingBuffer::new();
                 let mut watch = crate::observer::watch::WatchSource::default();
@@ -113,7 +111,11 @@ impl SidecarWorkerHandle {
 
                     let (cmd, ct, reply_tx) = next_item;
                     if overlay.needs_tick() {
-                        overlay.tick();
+                        if matches!(cmd, WorkerCommand::Act(..)) {
+                            overlay.poll_housekeeping();
+                        } else {
+                            overlay.tick();
+                        }
                     }
                     drain_thread_messages();
                     evict_idle_wgc_session(&mut wgc_slot, PERSISTENT_WGC_IDLE_TIMEOUT);
@@ -136,7 +138,7 @@ impl SidecarWorkerHandle {
                                     | WindowManageOp::Unshare
                             ) =>
                         {
-                            if req.op != WindowManageOp::Unshare && d3d_slot.is_none() {
+                            if req.op == WindowManageOp::Share && d3d_slot.is_none() {
                                 d3d_slot = SharedD3dDevice::create().ok();
                             }
                             if req.op == WindowManageOp::Unshare {
@@ -210,7 +212,6 @@ impl SidecarWorkerHandle {
                                 req,
                                 &mut d3d_slot,
                                 &mut wgc_slot,
-                                &mut ocr_cache,
                                 &mut ring,
                                 &mut overlay,
                                 &mut turn_state.observation_required,
@@ -239,21 +240,42 @@ impl SidecarWorkerHandle {
                                 &ct,
                             );
                             raw_input::finish_delivery();
+                            if resp.status == "ok" && raw_input::delivered() {
+                                if let Some(ref obs) = resp.post_observation {
+                                    if let Some(snap_mut) = ring.get_snapshot_mut(&obs.snapshot_id) {
+                                        if snap_mut.post_input_qpc.is_none() {
+                                            snap_mut.post_input_qpc = turn_state
+                                                .last_post_input_qpc
+                                                .or_else(crate::observer::post_frame::capture_clock);
+                                        }
+                                    }
+                                }
+                            }
                             let post = if resp.status == "ok" && raw_input::delivered()
                                 && crate::observer::post_frame::eligible(&req, &ring)
                             {
                                 resp.observation_required = true;
-                                crate::observer::post_frame::capture(&req, &mut ring, &mut d3d_slot, &mut wgc_slot, &ct,&overlay)
+                                crate::observer::post_frame::capture(
+                                    &req,
+                                    &mut ring,
+                                    &mut d3d_slot,
+                                    &mut wgc_slot,
+                                    &ct,
+                                    &overlay,
+                                    turn_state.last_post_input_qpc,
+                                )
                             } else {
                                 None
                             };
                             if raw_input::escape() {
+                                turn_state.release_all_modifiers();
                                 resp.status = "error";
                                 resp.error_code = Some("USER_INTERRUPTED");
                                 resp.message = Some("Double Escape stopped desktop control.".into());
                                 resp.observation_required = true;
                                 resp.retry = crate::protocol::RetrySafety::Unsafe;
                             } else if raw_input::injection_failed() {
+                                turn_state.release_all_modifiers();
                                 resp.status = "error";
                                 resp.error_code = Some("ERR_INTERNAL");
                                 resp.message = Some("Windows rejected physical input. Observe the target before continuing.".into());
@@ -263,6 +285,7 @@ impl SidecarWorkerHandle {
                                 resp.observation_required = true;
                                 resp.retry = crate::protocol::RetrySafety::Unsafe;
                             } else if raw_input::collision() {
+                                turn_state.release_all_modifiers();
                                 resp.status = "error";
                                 resp.error_code = Some("ERR_INPUT_COLLISION");
                                 resp.message = Some("Physical input during delivery. Observe before continuing; do not repeat delivered steps.".into());
@@ -279,7 +302,29 @@ impl SidecarWorkerHandle {
                             if post.is_some() {
                                 turn_state.observation_required = false;
                             }
-                            crate::observer::post_frame::result(resp, post, &mut ring)
+                            let can_inline_crop = resp.status == "ok"
+                                && !ct.is_cancelled()
+                                && crate::actuator::current_epoch(epoch);
+                            let expected_window_id = req.window_id.clone();
+                            crate::observer::post_frame::result(resp, post, &mut ring, |snap_id, ring| {
+                                if !can_inline_crop {
+                                    return None;
+                                }
+                                let region = req.post_visual_region?;
+                                if ring.get_snapshot(snap_id)?.window_id != expected_window_id {
+                                    return None;
+                                }
+                                crate::observer::capture_inline_post_visual(
+                                    snap_id,
+                                    region,
+                                    req.post_visual_sizing.as_ref(),
+                                    req.allow_protected_host_window,
+                                    &overlay,
+                                    &mut d3d_slot,
+                                    &mut wgc_slot,
+                                    ring,
+                                )
+                            })
                         }
                         WorkerCommand::ConfigureOverlay(req) => {
                             if req.clear_annotations {
@@ -349,7 +394,6 @@ impl SidecarWorkerHandle {
                 // Reverse cleanup on worker shutdown
                 drop(wgc_slot);
                 drop(ui_events);
-                drop(ocr_cache);
                 turn_state.release_all_modifiers();
                 overlay.hide();
             })

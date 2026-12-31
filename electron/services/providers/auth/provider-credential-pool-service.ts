@@ -6,7 +6,7 @@ import type { ApiProviderConfig } from '../../config/provider-api-key-config'
 import { getProviderApiKeyEntries } from '../../config/config-store'
 import { resolveAppStorageBaseDir } from '../../persistence/app-storage-paths'
 import { listProviderOAuthCredentials, loadProviderOAuthCredentials } from './provider-auth-store'
-import { isProviderOAuthId } from './provider-oauth'
+import { oauthOwner } from '@shared/providers/providerOAuth'
 import { selectPoolCredential, type CredentialCandidate, type CredentialSelection } from '@shared/providers/providerCredentialPool'
 import { findCredentialQuotaChannel, type ProviderQuotaChannel, type ProviderQuotaSnapshot } from '@shared/providers/providerQuota'
 import { isUnreadableProviderRouteEndpoint, resolveProviderRouteBaseUrl } from '@shared/providers/providerDefaults'
@@ -138,9 +138,10 @@ export class ProviderCredentialPoolService {
     void quotaReader?.read({ provider }).catch(() => undefined)
     let preferredId: string | undefined
     let candidates: CredentialCandidate[]
-    if (config.authType === 'oauth' && isProviderOAuthId(provider)) {
-      const credentials = listProviderOAuthCredentials(provider)
-      preferredId = config.activeOAuthCredentialId ?? loadProviderOAuthCredentials(provider)?.credentialId
+    const owner = oauthOwner(provider)
+    if (config.authType === 'oauth' && owner) {
+      const credentials = listProviderOAuthCredentials(owner)
+      preferredId = config.activeOAuthCredentialId ?? loadProviderOAuthCredentials(owner)?.credentialId
       const metadata = config.oauthAccounts ?? []
       const ordered = [...metadata.map(item => credentials.find(account => account.credentialId === item.id)).filter(account => account !== undefined), ...credentials.filter(account => !metadata.some(item => item.id === account.credentialId))]
       candidates = ordered.map(account => ({ id: account.credentialId, enabled: metadata.find(item => item.id === account.credentialId)?.enabled !== false,

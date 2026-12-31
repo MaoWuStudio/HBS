@@ -41,14 +41,14 @@ import {
 } from './index'
 import { FULL_CONTEXT_WINDOW_EXCEEDED_MESSAGE, isProviderContextWindowExceeded } from '../../../../shared/providers/provider-context-window-error'
 import { createProviderContinuation } from '../protocol/provider-continuation'
-import { isModernOpenAIGptModel, isOfficialOpenAIAPIRoute } from './model-policy'
+import { isModernOpenAIGptModel, isOfficialOpenAIAPIRoute, isOfficialOpenAICodexRoute } from './model-policy'
 import { isInterruptedResponsesSocket, isUnknownResponsesSocketDelivery, unsentResponsesSocketFailure } from './responses-websocket'
 import { isExplicitSizeFallbackHttpRejection } from './http-size-fallback'
 import { recordResponseReceipt } from './response-diagnostics'
 import { normalizeOpenAIFinalOutputValue } from '../protocol/openai-final-output-schema'
-import { buildProviderRequestManifest, type ProviderRequestImageTokenEstimator } from '../protocol/provider-request-manifest'
+import { createIncrementalProviderManifest, type ProviderRequestImageTokenEstimator } from '../protocol/provider-request-manifest'
 import { estimateProviderImageTokens } from '@shared/runtime/context/providerImageTokenEstimate'
-import { observeServiceTier, hasProviderRequestManifestObserver, providerTransportProgress, publishProviderRequestManifest } from '../protocol/provider-request-manifest-observer'
+import { observeServiceTier, hasProviderRequestManifestObserver, providerPreparationTiming, providerTransportProgress, publishProviderRequestManifest } from '../protocol/provider-request-manifest-observer'
 import type { ResponsesWebSocketSample } from '@shared/providers/messageMetadata'
 import { classifyProviderHostedSearchUnsupported } from '../protocol/provider-hosted-search-error'
 import {
@@ -77,6 +77,7 @@ import {
   responsesErrorCode,
   transportError,
 } from './harness-response'
+import { supportsOpenAIReasoningUpdates } from './sampling-policy'
 import {
   prepareResponsesHarnessModelRequest,
   resolveResponsesRequestModel,
@@ -88,6 +89,7 @@ export {
   type CreateResponsesHarnessModelOptions,
   type ResponsesHarnessModelProjection,
 } from './harness-contract'
+import { responsesInlineImageKey } from './harness-history'
 export { projectHarnessModelRequestToResponses } from './harness-history'
 export { clearUnsupportedEncryptedReasoningCacheForTests, createResponsesHarnessModelRequest } from './harness-request'
 export { responsesUsageEvent } from './harness-response'
@@ -95,14 +97,17 @@ export { responsesUsageEvent } from './harness-response'
 export function createResponsesHarnessModel(
   options: Readonly<CreateResponsesHarnessModelOptions>,
 ): HarnessModel {
+  const imageManifest = createIncrementalProviderManifest(responsesInlineImageKey)
   // Only the most recent completed response from this exact provider instance can be compared.
-  let comparison: { sessionId: string; model: string; endpoint?: string; principal?: string; id: string; compression?: 'enabled' | 'disabled' } | undefined
+  let comparison: { sessionId: string; model: string; endpoint?: string; principal?: string; id: string } | undefined
   return Object.freeze({
     get capabilities() {
       return harnessModelCapabilities(options.getConfig())
     },
     releaseTurn: (sessionId: string, turnId: string) => options.releaseTurn?.(sessionId, turnId),
     async *stream(request: HarnessModelRequest): AsyncIterable<HarnessModelEvent> {
+      const timing = providerPreparationTiming(request.cacheHint)
+      const started = timing ? performance.now() : 0
       let httpSizeFallbackSubmitted = false
       let httpSizeFallbackStatus: number | undefined
       const config = Object.freeze({ ...options.getConfig() })
@@ -177,11 +182,7 @@ export function createResponsesHarnessModel(
         if (diagnosticsEnabled) principal = resolveProviderRuntimeConfigIdentity(config).principalIdentity
         if (diagnosticsEnabled && comparison && comparison.sessionId === request.sessionId && comparison.model === wireRequest.model
           && comparison.endpoint === config.baseUrl && comparison.principal === principal) {
-          // Match the effective tool-image encoding on the next create, even
-          // after a switch between HTTP and WebSocket. Never infer support.
-          compression = comparison.compression
           wireRequest = { ...wireRequest,
-            ...(compression && !wireRequest.image ? { image: { context_compression: compression } } : {}),
             prompt_cache_options: { ...wireRequest.prompt_cache_options, comparison_response_id: comparison.id } }
         }
       } catch (error) {
@@ -200,19 +201,23 @@ export function createResponsesHarnessModel(
         websocketSample = undefined
         socketParentId = undefined
       }
-      const publishManifest = (wirePayload: Readonly<OpenAIResponsesRequestBody>) => {
+      const publishManifest = async (wirePayload: Readonly<OpenAIResponsesRequestBody>) => {
         observeServiceTier(request.cacheHint, 'wire', wirePayload)
         if (!hasProviderRequestManifestObserver(request.cacheHint)) return
+        const manifestStart = timing ? performance.now() : 0
         const imageTokenEstimator: ProviderRequestImageTokenEstimator = image =>
           estimateProviderImageTokens({ provider: config.provider, model: wirePayload.model ?? config.model ?? '', image })
         const body = config.requestMode === 'non_streaming' ? { ...wirePayload, stream: false } : wirePayload
-        publishProviderRequestManifest(request.cacheHint, buildProviderRequestManifest({
+        const manifest = await imageManifest({
           protocol: 'openai-responses', operation: 'responses.create',
           messages: Array.isArray(body.input) ? body.input : [], system: body.instructions, tools: body.tools,
           wireRequest: body, imageTokenEstimator, ...(audioSeconds > 0 ? { audioSeconds } : {}),
-        }), config.provider === 'openai' || config.provider === 'openai-codex' ? () => websocketSample : undefined)
+        }, request.signal)
+        publishProviderRequestManifest(request.cacheHint, manifest,
+          config.provider === 'openai' || config.provider === 'openai-codex' ? () => websocketSample : undefined)
+        if (timing) timing.manifestMs = Math.round(performance.now() - manifestStart)
       }
-      publishManifest(wireRequest)
+      if (timing) timing.projectionMs = Math.round(performance.now() - started)
 
       const attempt = createProviderStreamAttempt(request, options.registerAbortController,
         resolveProviderStreamIdleTimeoutMs(config, { speedTier: request.speedTier }))
@@ -234,6 +239,7 @@ export function createResponsesHarnessModel(
       const encryptedReasoningKey = encryptedReasoningFallbackKey(config, wireRequest)
       try {
         if (request.signal.aborted) throw abortError()
+        await publishManifest(wireRequest)
         const stream = streamOpenAIResponsesTurn({
           assembler: config.provider === 'openai-codex' ? {
             requireInterruptedToolCompletion: true,
@@ -248,6 +254,7 @@ export function createResponsesHarnessModel(
               turnId: request.turnId,
               requestId: request.requestId,
               subscription: config.provider === 'openai-codex',
+              allowEffortConfigUpdate: supportsOpenAIReasoningUpdates(config, wireRequest.model),
               turnContext,
               // Both cache policy and xAI's tool-image lowering retain the identity of
               // external user items. Use the final input, including any new developer item.
@@ -277,7 +284,7 @@ export function createResponsesHarnessModel(
               ) {
                 rememberUnsupportedEncryptedReasoningEndpoint(encryptedReasoningKey)
                 const fallbackCandidate = withoutEncryptedReasoningInclude(candidate)
-                publishManifest(fallbackCandidate)
+                await publishManifest(fallbackCandidate)
                 source = await transport.stream(fallbackCandidate, streamOptions)
               } else {
                 throw error
@@ -299,8 +306,11 @@ export function createResponsesHarnessModel(
                     })
                     if (officialApi) nativeUsageObservation = receipt
                     if (receipt) {
+                      const reasoningEffort = websocketSample?.mode === 'automatic'
+                        ? event.response.reasoning?.effort ?? undefined
+                        : (candidate.reasoning?.effort ?? request.reasoning?.effort)
                       recordResponseReceipt(request, websocketSample, event.type.slice('response.'.length), receipt,
-                        cacheDiagnostics, config.provider === 'openai-codex')
+                        cacheDiagnostics, config.provider === 'openai-codex', reasoningEffort)
                     }
                   }
                   hostedActivityObserved ||= hasHostedActivity(event, config.provider, responseId)
@@ -479,6 +489,7 @@ export function createResponsesHarnessModel(
           if (!retainEarlyEvidence) yield terminalMetadata
           yield { type: 'provider_continuation', continuation: createProviderContinuation(continuationScope(config, model), {
             outputItems: turn.outputItems as unknown as JsonObject[], ...(astra ? { astra: astra as unknown as JsonObject } : {}),
+            ...(compression && { imageContextCompression: compression }),
           }) }
           yield { type: 'done', finishReason: 'reasoning_deadline_exceeded', nextAction: 'incomplete',
             outcome: { status: 'incomplete', reason: 'reasoning_deadline_exceeded', retryable: false,
@@ -614,7 +625,7 @@ export function createResponsesHarnessModel(
         // have passed validation and reached the Harness.
         if (!outputCutOff) {
           if (diagnosticsEnabled && turn.terminalStatus === 'completed' && turn.responseId) {
-            comparison = { sessionId: request.sessionId, model, endpoint: config.baseUrl, principal, id: turn.responseId, compression }
+            comparison = { sessionId: request.sessionId, model, endpoint: config.baseUrl, principal, id: turn.responseId }
           }
           yield {
             type: 'provider_continuation',
@@ -624,6 +635,7 @@ export function createResponsesHarnessModel(
                 : turn.outputItems) as unknown as JsonObject[],
               ...(astra ? { astra: astra as unknown as JsonObject } : {}),
               ...(reasoningReplay && !astra?.options.persistent ? { reasoningReplay } : {}),
+              ...(compression && { imageContextCompression: compression }),
               ...(config.provider === 'openai-codex' && turn.steered && !turn.outputItems.length && !turn.content && !toolCalls.length
                 ? { steered: true } : {}),
               ...(serverContinuation ? { endTurn: false } : {}),

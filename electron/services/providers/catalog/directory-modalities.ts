@@ -13,6 +13,7 @@ import {
   CURATED_OPENAI_TTS_MODELS,
   CURATED_OPENAI_VIDEO_MODELS,
   GOOGLE_IMAGE_MODELS,
+  QWEN_IMAGE,
   HUNYUAN_3D_MODELS,
   inferModalityModelFamily,
   OPENAI_IMAGE_MODELS,
@@ -68,6 +69,10 @@ export function buildCuratedBaselineForChannel(
   isRelay: boolean,
 ): DiscoveredModalityModelDto[] {
   if (channelId === 'tencent_hunyuan') return HUNYUAN_3D_MODELS.map(item => ({ ...item, capabilities: ['model3d'] }))
+  if (channelId === 'qwen') return [
+    { id: QWEN_IMAGE, label: 'Qwen Image 3.5', capabilities: ['image'], curated: true },
+    ...(!isRelay ? realtimeModels.qwen.map(({ id, label }) => ({ id, label, capabilities: ['live' as const], curated: true })) : []),
+  ]
   if (isRelay) return []
   if (isSpeechChannel(channelId)) return speechServices[channelId].map(({ id, label, kind }) => ({ id, label, capabilities: [kind], curated: true }))
   if (isRealtimeChannel(channelId)) return realtimeModels[channelId].map(({ id, label }) => ({ id, label, capabilities: ['live'], curated: true }))

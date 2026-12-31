@@ -4,6 +4,11 @@ import { flushSync } from 'react-dom'
 import { GENERATE_IMAGE_TOOL_NAME } from '@shared/contracts/modalityRouting'
 import { resolveBuiltinToolLogicalName } from '@shared/tools/builtinToolWireNames'
 import { useWorkbenchStore } from '@/store'
+import {
+  forgetEphemeralSessionViewOnUnmount,
+  getOrCreateSessionViewMemory,
+  updateSessionViewMemory,
+} from '@/features/chat/history/sessionViewMemory'
 import type { ChatMessage } from '@shared/chat/workbenchMessageProtocol'
 import type { PrototypeMessageBlock, PrototypeMessageProjection } from './prototypeMessageProjection'
 
@@ -11,7 +16,7 @@ export interface PrototypeMessageScrollControls {
   scrollToLatest(): void
   /** Explicit navigation within this column, including compact side chats. */
 }
-interface View { top: number; height: number; width: number }
+interface View { top: number; height: number; width: number; scrollUnderfilled: boolean }
 interface ReadingAnchor { id: string; offset: number; messageId?: string; screenOffset?: number; pageAlignment?: boolean }
 interface ScrollSample { movedDown: boolean; user: boolean; epoch: number }
 interface TranscriptViewportHistory {
@@ -35,7 +40,8 @@ const SCROLL_TO_BOTTOM_SHOW_MIN_PX = 160
 const SCROLL_TO_BOTTOM_SHOW_MAX_PX = 480
 const SCROLL_TO_BOTTOM_SHOW_RATIO = 0.5
 const SCROLL_TO_BOTTOM_HIDE_PX = 64
-const overscanFor = (height: number) => Math.max(OVERSCAN, Math.min(1120, Math.round(height * 1.1)))
+const overscanFor = (height: number) => Math.max(OVERSCAN, Math.min(2200, Math.round(height * 2.0)))
+const edgePrefetchMargin = (height: number) => Math.max(240, Math.min(640, Math.round((height || 640) * 0.75)))
 const nearBottom = (node: HTMLElement) => node.scrollHeight - node.scrollTop - node.clientHeight < 96
 const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
 
@@ -110,7 +116,7 @@ function blockEstimate(block: PrototypeMessageBlock): number {
     ? block.deliveries.some(d => d.artifacts.some(a => a.kind !== 'image'))
     : block.artifacts.some(a => a.kind !== 'image')
   const artifactHeight = block.deliveries.some(delivery => delivery.generatedVideo || delivery.generatedScene) ? 320 : hasNonImageArtifact ? 68 : 0
-  return Math.max(140, Math.min(2400, memberHeight + galleryHeight + viewImageHeight + artifactHeight))
+  return Math.max(140, Math.min(4800, memberHeight + galleryHeight + viewImageHeight + artifactHeight))
 }
 const estimates = new WeakMap<PrototypeMessageBlock, number>()
 function estimatedHeight(block: PrototypeMessageBlock) {
@@ -134,8 +140,8 @@ function sameVirtualRange(offsets: readonly number[], before: number, top: numbe
 }
 
 /** One scroll owner for each actual message column; persisted history remains untouched. */
-export function usePrototypeMessageViewport({ sessionId, projection, visible, readOnly, virtualizeReadOnly = false, findActive = false, prepareForScroll = false, scrollControlsRef, onScrolledUpChange, historyWindow }: {
-  sessionId: string | null; projection: Pick<PrototypeMessageProjection, 'blocks' | 'blockByMessageId'>; visible: boolean; readOnly: boolean
+export function usePrototypeMessageViewport({ sessionId, composerScope = 'main', persistMemory = true, projection, visible, readOnly, virtualizeReadOnly = false, findActive = false, prepareForScroll = false, scrollControlsRef, onScrolledUpChange, historyWindow }: {
+  sessionId: string | null; composerScope?: string; persistMemory?: boolean; projection: Pick<PrototypeMessageProjection, 'blocks' | 'blockByMessageId'>; visible: boolean; readOnly: boolean
   /** Read-only task transcripts have an explicit scroll owner; embedded readers may not. */
   virtualizeReadOnly?: boolean
   findActive?: boolean
@@ -145,9 +151,23 @@ export function usePrototypeMessageViewport({ sessionId, projection, visible, re
 }) {
   const { blocks, blockByMessageId } = projection
   const root = useRef<HTMLDivElement>(null)
-  const measured = useRef(new Map<string, number>())
+  const memoryEnabled = !readOnly && persistMemory
+  const visitedSessionsRef = useRef(new Set<string>())
+  const memoryEntry = useMemo(
+    () => (memoryEnabled && sessionId ? getOrCreateSessionViewMemory(composerScope, sessionId) : null),
+    [composerScope, memoryEnabled, sessionId],
+  )
+  const measuredMap = useMemo(
+    () => memoryEntry?.measured ?? new Map<string, number>(),
+    [memoryEntry, readOnly, sessionId],
+  )
+  const measured = useRef(measuredMap)
+  measured.current = measuredMap
   const elements = useRef(new Map<string, HTMLDivElement>())
-  const presentation = useMemo(() => new Map<string, unknown>(), [sessionId, readOnly])
+  const presentation = useMemo(
+    () => memoryEntry?.presentation ?? new Map<string, unknown>(),
+    [memoryEntry, readOnly, sessionId],
+  )
   const observer = useRef<ResizeObserver | null>(null)
   const latest = useRef(!readOnly)
   const reading = useRef<ReadingAnchor | null>(null)
@@ -167,7 +187,7 @@ export function usePrototypeMessageViewport({ sessionId, projection, visible, re
   const lastWidth = useRef(0)
   const notified = useRef<boolean | null>(null)
   const change = useRef(onScrolledUpChange); change.current = onScrolledUpChange
-  const [view, setView] = useState<View>({ top: 0, height: 0, width: 0 })
+  const [view, setView] = useState<View>({ top: 0, height: 0, width: 0, scrollUnderfilled: false })
   const mountedView = useRef(view)
   const [version, setVersion] = useState(0)
   const [pinned, setPinned] = useState<string | null>(null)
@@ -179,11 +199,11 @@ export function usePrototypeMessageViewport({ sessionId, projection, visible, re
   const priorOffsets = useRef<number[]>([])
   const offsets = useMemo(() => {
     const result = [0]
-    for (const block of blocks) result.push(result[result.length - 1] + (measured.current.get(block.id) ?? estimatedHeight(block)))
+    for (const block of blocks) result.push(result[result.length - 1] + (measuredMap.get(block.id) ?? estimatedHeight(block)))
     if (priorOffsets.current.length === result.length && result.every((value, i) => value === priorOffsets.current[i])) return priorOffsets.current
     priorOffsets.current = result
     return result
-  }, [blocks, version])
+  }, [blocks, measuredMap, version])
   const indexed = useRef<ReadonlyMap<string, number>>(new Map())
   const positions = useMemo(() => {
     if (indexed.current.size === blocks.length && blocks.every((block, index) => indexed.current.get(block.id) === index)) return indexed.current
@@ -284,12 +304,13 @@ export function usePrototypeMessageViewport({ sessionId, projection, visible, re
     liveTop.current = top
     if (updateAnchor || !reading.current) updateReadingAnchor(top)
     const height = scroll.clientHeight, width = scroll.clientWidth
+    const scrollUnderfilled = height > 0 && scroll.scrollHeight <= height + 160
     // Keep the normal overscan on both edges. A scroll within the same row
     // range only changes navigation's live coordinate.
     const previous = mountedView.current
-    if (previous.height !== height || previous.width !== width
+    if (previous.height !== height || previous.width !== width || previous.scrollUnderfilled !== scrollUnderfilled
       || (!smoothScroll.current && previous.top !== top && !sameVirtualRange(state.current.offsets, previous.top, top, height))) {
-      mountedView.current = { top, height, width }
+      mountedView.current = { top, height, width, scrollUnderfilled }
       setView(mountedView.current)
     }
     report(scroll)
@@ -444,19 +465,73 @@ export function usePrototypeMessageViewport({ sessionId, projection, visible, re
   useLayoutEffect(() => {
     if (!visible) pauseScrollEvents.current?.()
   }, [visible])
-  // Session entry starts at the latest message. Hiding and revealing the same column preserves reading.
+  // Session entry starts at the latest message; returning to a previously visited
+  // session restores its saved scroll anchor, measured heights, and disclosures.
+  const unmountMemoryConfig = useRef({ composerScope, memoryEnabled })
+  unmountMemoryConfig.current = { composerScope, memoryEnabled }
+  useEffect(() => () => {
+    const { composerScope: latestScope, memoryEnabled: latestMemoryEnabled } = unmountMemoryConfig.current
+    const previousSessionId = identity.current
+    if (latestMemoryEnabled && previousSessionId) {
+      updateSessionViewMemory(latestScope, previousSessionId, {
+        initializedViewport: true,
+        followingLatest: latest.current,
+        readingAnchor: reading.current,
+        scrollTop: observedTop.current,
+      })
+      visitedSessionsRef.current.add(`${latestScope}\0${previousSessionId}`)
+    }
+    const storeState = useWorkbenchStore.getState()
+    const persistedIds = new Set(storeState.sessions.map(session => session.id))
+    for (const entry of visitedSessionsRef.current) {
+      const sep = entry.indexOf('\0')
+      const entryScope = sep >= 0 ? entry.slice(0, sep) : latestScope
+      const sid = sep >= 0 ? entry.slice(sep + 1) : entry
+      forgetEphemeralSessionViewOnUnmount(entryScope, sid, persistedIds.has(sid))
+    }
+    visitedSessionsRef.current.clear()
+  }, [])
+
   useLayoutEffect(() => {
     const scroll = scroller()
     let sessionChanged = false
     if (identity.current !== sessionId) {
+      const previousSessionId = identity.current
+      if (memoryEnabled && previousSessionId) {
+        updateSessionViewMemory(composerScope, previousSessionId, {
+          initializedViewport: true,
+          followingLatest: latest.current,
+          readingAnchor: reading.current,
+          scrollTop: observedTop.current,
+        })
+      }
+      if (memoryEnabled && sessionId) visitedSessionsRef.current.add(`${composerScope}\0${sessionId}`)
       sessionChanged = true
       revealEpoch.current += 1
       identity.current = sessionId
       precedingLayout.current = undefined
-      measured.current.clear()
       smoothScrollToken.current += 1; clearSmoothIdleTimer()
-      latest.current = !readOnly; smoothScroll.current = false; smoothReturnOriginTop.current = null; reading.current = null; notified.current = null
-      programmedTop.current = null; observedTop.current = scroll?.scrollTop ?? 0
+      smoothScroll.current = false; smoothReturnOriginTop.current = null; notified.current = null
+      programmedTop.current = null
+      if (memoryEntry?.initializedViewport) {
+        latest.current = memoryEntry.followingLatest
+        reading.current = memoryEntry.readingAnchor
+        observedTop.current = memoryEntry.scrollTop
+        const totalHeight = offsets[offsets.length - 1]
+        liveTop.current = totalHeight !== undefined ? Math.max(0, Math.min(memoryEntry.scrollTop, totalHeight)) : memoryEntry.scrollTop
+        // Force capture() to recompute the mounted virtual range for the restored coordinate.
+        mountedView.current = { top: -1, height: 0, width: 0, scrollUnderfilled: false }
+      } else {
+        if (!memoryEntry) measured.current.clear()
+        latest.current = !readOnly
+        reading.current = null
+        observedTop.current = scroll?.scrollTop ?? 0
+        if (memoryEntry) {
+          memoryEntry.initializedViewport = true
+          memoryEntry.followingLatest = !readOnly
+          memoryEntry.readingAnchor = null
+        }
+      }
       setPinned(null); setRequested(null); setSelectionRange(null); setAllSelected(false); setPrepared(undefined)
     }
     if (!scroll || !visible || typeof ResizeObserver === 'undefined') {
@@ -497,7 +572,13 @@ export function usePrototypeMessageViewport({ sessionId, projection, visible, re
       }
     }
     capture(scroll, false, base)
-  }, [baseOffset, blockByMessageId, capture, clearSmoothIdleTimer, historyWindow?.detached, offsets, position, positions, readOnly, report, scroller, sessionId, updateReadingAnchor, visible])
+    if (memoryEntry) {
+      memoryEntry.initializedViewport = true
+      memoryEntry.followingLatest = latest.current
+      memoryEntry.readingAnchor = reading.current
+      memoryEntry.scrollTop = scroll.scrollTop
+    }
+  }, [baseOffset, blockByMessageId, capture, clearSmoothIdleTimer, composerScope, historyWindow?.detached, memoryEnabled, memoryEntry, offsets, position, positions, readOnly, report, scroller, sessionId, updateReadingAnchor, visible])
 
   useLayoutEffect(() => {
     const scroll = scroller(), element = root.current
@@ -519,16 +600,23 @@ export function usePrototypeMessageViewport({ sessionId, projection, visible, re
       if (!last || last.epoch !== epoch) { capture(scroll); return }
       const top = capture(scroll, last.user && !smoothScroll.current)
       const anchor = reading.current
+      if (memoryEntry) {
+        memoryEntry.initializedViewport = true
+        memoryEntry.followingLatest = latest.current
+        memoryEntry.readingAnchor = anchor
+        memoryEntry.scrollTop = scroll.scrollTop
+      }
       if (anchor) historyAccess.current?.rememberAnchor(latest.current && !historyAccess.current?.detached ? null : anchor.messageId ?? anchor.id)
       if (readOnly || !sessionId) return
-      const nearStart = top < 180
+      const prefetchMargin = edgePrefetchMargin(scroll.clientHeight)
+      const nearStart = top < prefetchMargin
       if (!historyAccess.current) {
         if (nearStart) void useWorkbenchStore.getState().loadOlderMessagesForSession(sessionId)
       } else if (last.user && !smoothScroll.current) {
         if (nearStart && !last.movedDown) void requestHistory('older')
         else if (last.movedDown) {
           const bottomGap = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop
-          if (bottomGap < 180) void requestHistory('newer')
+          if (bottomGap < prefetchMargin) void requestHistory('newer')
           if (bottomGap < 96 && historyAccess.current.detached && !historyAccess.current.hasNewer
             && preserveReadingPosition(scroll)) scrollToLatest()
         }
@@ -641,9 +729,25 @@ export function usePrototypeMessageViewport({ sessionId, projection, visible, re
       capture(scroll, true)
       setVersion(value => value + 1)
     }
+    const onWheel = (event: WheelEvent) => {
+      interruptSmoothScroll()
+      if (!state.current.visible || readOnly || !sessionId || event.deltaY >= 0 || smoothScroll.current) return
+      const top = scroll.scrollTop - capturedBaseOffset.current
+      const prefetchMargin = edgePrefetchMargin(scroll.clientHeight)
+      if (scroll.scrollTop > 2 || top >= prefetchMargin) return
+      if (!historyAccess.current) {
+        void useWorkbenchStore.getState().loadOlderMessagesForSession(sessionId)
+      } else if (historyAccess.current.hasOlder) {
+        if (historyAccess.current.detached || scroll.scrollHeight > scroll.clientHeight + NON_SCROLLABLE_EPSILON_PX) {
+          void requestHistory('older')
+        } else {
+          void useWorkbenchStore.getState().loadOlderMessagesForSession(sessionId)
+        }
+      }
+    }
     finishSmoothScrollRef.current = endSmoothScroll
     scroll.addEventListener('scrollend', endSmoothScroll)
-    scroll.addEventListener('wheel', interruptSmoothScroll, { passive: true })
+    scroll.addEventListener('wheel', onWheel, { passive: true })
     scroll.addEventListener('touchstart', interruptSmoothScroll, { passive: true })
     scroll.addEventListener('pointerdown', interruptSmoothScroll, { capture: true, passive: true })
     const interruptSmoothKeyboard = (event: KeyboardEvent) => {
@@ -709,9 +813,9 @@ export function usePrototypeMessageViewport({ sessionId, projection, visible, re
       pause()
       pauseScrollEvents.current = null
       finishSmoothScrollRef.current = null
-      observe?.disconnect(); observer.current = null; scroll.removeEventListener('scroll', onScroll); scroll.removeEventListener('scrollend', endSmoothScroll); scroll.removeEventListener('wheel', interruptSmoothScroll); scroll.removeEventListener('touchstart', interruptSmoothScroll); scroll.removeEventListener('pointerdown', interruptSmoothScroll, true); document.removeEventListener('keydown', interruptSmoothKeyboard); document.removeEventListener('selectionchange', selection); document.removeEventListener('pointerdown', pointer); document.removeEventListener('focusin', focus); document.removeEventListener('keydown', selectAll); window.removeEventListener('resize', schedule)
+      observe?.disconnect(); observer.current = null; scroll.removeEventListener('scroll', onScroll); scroll.removeEventListener('scrollend', endSmoothScroll); scroll.removeEventListener('wheel', onWheel); scroll.removeEventListener('touchstart', interruptSmoothScroll); scroll.removeEventListener('pointerdown', interruptSmoothScroll, true); document.removeEventListener('keydown', interruptSmoothKeyboard); document.removeEventListener('selectionchange', selection); document.removeEventListener('pointerdown', pointer); document.removeEventListener('focusin', focus); document.removeEventListener('keydown', selectAll); window.removeEventListener('resize', schedule)
     }
-  }, [armSmoothIdleTimer, capture, clearSmoothIdleTimer, position, preserveReadingPosition, readOnly, report, requestHistory, scrollToLatest, scroller, sessionId, updateReadingAnchor])
+  }, [armSmoothIdleTimer, capture, clearSmoothIdleTimer, memoryEntry, position, preserveReadingPosition, readOnly, report, requestHistory, scrollToLatest, scroller, sessionId, updateReadingAnchor])
 
   // The first commit must already be bounded, before native geometry is available.
   // Archive/ledger readers can embed this stream without a conversation scroller.
@@ -839,5 +943,7 @@ export function usePrototypeMessageViewport({ sessionId, projection, visible, re
     return target
   }, [baseOffset, capture, position, scroller])
   const messageOffset = useCallback((messageId: string) => { const index = state.current.blockByMessageId.get(messageId); return index === undefined ? undefined : state.current.offsets[index] }, [])
-  return { root, indexes, offsets, mount, reveal, messageOffset, requestHistory, presentation, version, windowLongReplies: virtual && selectionRange === null, get top() { return liveTop.current } }
+  const totalHeight = offsets[blocks.length] ?? 0
+  const underfilled = Boolean(visible && !readOnly && view.height > 0 && view.scrollUnderfilled && totalHeight <= view.height + 160)
+  return { root, indexes, offsets, mount, reveal, messageOffset, requestHistory, presentation, version, underfilled, windowLongReplies: virtual && selectionRange === null, get top() { return liveTop.current } }
 }

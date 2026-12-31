@@ -227,6 +227,7 @@ vi.mock('../../services/voice/live-session-context-bridge', () => ({
 vi.mock('../../services/voice/live-voice-session-service', () => ({
   liveVoiceSessionManager: {
     videoOwner: (callId: string) => mocks.liveVideoOwner(callId),
+    canStreamPlayback: vi.fn(() => true),
     startSession: vi.fn(),
     stopSession: vi.fn(),
   },
@@ -277,6 +278,52 @@ describe('Host-pinned document permissions and external window boundary', () => 
       expect(event.sender.listenerCount('did-start-loading')).toBe(0)
     } finally {
       event.sender.emit('destroyed')
+      vi.mocked(manager.startSession).mockReset()
+      mocks.assertHostPinnedMainFrame.mockReset()
+    }
+  })
+
+  it('releases the legacy IPC playback latch after turn_sealed so subsequent replies use MessagePort', async () => {
+    const { registerVoiceHandlers } = await import('./voice-handler')
+    const { liveVoiceSessionManager: manager } = await import('../../services/voice/live-voice-session-service')
+    electronHarness.ipcListeners.delete(VOICE_IPC_CHANNELS.livePlayback)
+    registerVoiceHandlers(windowGetter, hostPinnedAppLocation)
+    mocks.assertHostPinnedMainFrame.mockImplementation(() => undefined)
+    mocks.startupWindowSend.mockClear()
+    let emit: ((event: unknown) => void) | undefined
+    vi.mocked(manager.startSession).mockImplementation(async (_request, deps) => {
+      emit = deps?.onEvent as ((event: unknown) => void) | undefined
+      return { ok: true, callId: 'call-port-release' }
+    })
+    const port = Object.assign(new EventEmitter(), {
+      postMessage: vi.fn(),
+      start: vi.fn(),
+      close: vi.fn(),
+    })
+    try {
+      await handler(VOICE_IPC_CHANNELS.liveStart)({ sender: new EventEmitter() }, {})
+      const playbackListener = electronHarness.ipcListeners.get(VOICE_IPC_CHANNELS.livePlayback)?.at(-1)
+      expect(playbackListener).toBeTypeOf('function')
+      playbackListener!({ ports: [port] }, 'call-port-release')
+
+      // Greeting audio arrives before the MessagePort signals ready -> falls back to legacy IPC
+      emit!({ type: 'audio_out', callId: 'call-port-release', pcmBase64: Buffer.from([1, 2, 3, 4]).toString('base64'), sampleRate: 24_000 })
+      expect(port.postMessage).not.toHaveBeenCalled()
+      expect(mocks.startupWindowSend).toHaveBeenCalledWith(VOICE_IPC_CHANNELS.liveEvent, expect.objectContaining({ type: 'audio_out' }))
+
+      // Port becomes ready mid-greeting -> still stays on legacy IPC until the greeting turn seals
+      port.emit('message', { data: 'ready' })
+      emit!({ type: 'audio_out', callId: 'call-port-release', pcmBase64: Buffer.from([5, 6, 7, 8]).toString('base64'), sampleRate: 24_000 })
+      expect(port.postMessage).not.toHaveBeenCalled()
+
+      // Turn seals -> legacy latch clears so the next reply streams directly over MessagePort
+      emit!({ type: 'turn_sealed', callId: 'call-port-release', turnIndex: 0, userText: '', assistantText: 'hi' })
+      mocks.startupWindowSend.mockClear()
+      emit!({ type: 'audio_out', callId: 'call-port-release', pcmBase64: Buffer.from([9, 10, 11, 12]).toString('base64'), sampleRate: 24_000 })
+      expect(port.postMessage).toHaveBeenCalledTimes(1)
+      expect(mocks.startupWindowSend).not.toHaveBeenCalled()
+    } finally {
+      emit?.({ type: 'status', callId: 'call-port-release', status: 'ended', endedAt: Date.now() })
       vi.mocked(manager.startSession).mockReset()
       mocks.assertHostPinnedMainFrame.mockReset()
     }

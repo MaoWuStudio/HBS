@@ -35,7 +35,7 @@ describe('computer-use-action-approval', () => {
     vi.restoreAllMocks()
   })
 
-  it('requires independent decisions for desktop shares and never remembers portal or workbench windows', async () => {
+  it('requires independent decisions for desktop shares without an active portal grant', async () => {
     const requestBuiltinTool = vi.fn().mockResolvedValue({ approved: true })
     installSettingsApprovalHost({ requestBuiltinTool } as unknown as SettingsApprovalHost)
     const fullPerm = { sessionId: 'screen', approvalPolicy: 'never', sandboxMode: 'danger-full-access', reviewer: 'user' } as HbsTurnPermissionState
@@ -69,6 +69,35 @@ describe('computer-use-action-approval', () => {
       }
       expect(requestBuiltinTool).not.toHaveBeenCalled()
     }
+  })
+
+  it('reuses an active Wayland share only in full access and within its access level', async () => {
+    const requestBuiltinTool = vi.fn().mockResolvedValue({ approved: true })
+    installSettingsApprovalHost({ requestBuiltinTool } as unknown as SettingsApprovalHost)
+    const portal = { windowId: 'portal:123', title: 'Wayland', sharedDesktop: true, className: null, exeName: null, elevated: false }
+    const full = { sessionId: 'screen', approvalPolicy: 'never', sandboxMode: 'danger-full-access', reviewer: 'user' } as HbsTurnPermissionState
+    const approve = (tool: 'observe' | 'inspect_visual' | 'act' | 'window_manage', args: Record<string, unknown>,
+      portalAccess: 'view' | 'control', permissionState = full) =>
+      approveComputerUseAction({ capability: createBuiltinCapability(tool), args }, computerUseActionEvidence(tool, args, portal), {
+        permissionState, providerToolCallIdentity: tool, portalAccess,
+      })
+    await approve('observe', {}, 'view')
+    await approve('inspect_visual', {}, 'view')
+    for (let i = 0; i < 2; i++) {
+      await approve('observe', {}, 'control')
+      await approve('act', { action: 'click' }, 'control')
+    }
+    expect(requestBuiltinTool).not.toHaveBeenCalled()
+    await approve('act', { action: 'click' }, 'view')
+    await approve('act', { action: 'hotkey', keys: ['alt', 'tab'] }, 'control')
+    await approve('window_manage', { op: 'share', access: 'control' }, 'control')
+    expect(requestBuiltinTool).toHaveBeenCalledTimes(3)
+    for (const reviewer of ['user', 'reviewer'] as const) {
+      const permissionState = { ...full, sandboxMode: 'workspace-write', approvalPolicy: 'on-request', reviewer } as const
+      await approve('observe', {}, 'control', permissionState)
+      await approve('act', { action: 'click' }, 'control', permissionState)
+    }
+    expect(requestBuiltinTool).toHaveBeenCalledTimes(7)
   })
 
   it('reuses owned Windows display approvals without granting the portal or system hotkeys', async () => {
@@ -188,6 +217,17 @@ describe('computer-use-action-approval', () => {
     })
     expect(requestBuiltinTool).toHaveBeenCalledTimes(5)
     expect(requestBuiltinTool.mock.calls[4]?.[0]).not.toHaveProperty('sessionRemember')
+
+    for (const field of ['post_wait', 'live_frame']) {
+      const args = { ...actReq.args, [field]: field === 'live_frame' ? 'fresh' : {} }
+      const evidence = computerUseActionEvidence('act', args, calcWin)
+      await approveComputerUseAction({ ...actReq, args }, evidence, {
+        permissionState: { ...reviewerPerm, approvalSettings: { ...DEFAULT_PERMISSION_APPROVAL_SETTINGS, autoApproveReads: false } },
+        providerToolCallIdentity: field,
+      })
+      expect(requestBuiltinTool.mock.calls.at(-1)?.[0]).not.toHaveProperty('sessionRemember')
+    }
+    expect(requestBuiltinTool).toHaveBeenCalledTimes(7)
 
     requestBuiltinTool.mockResolvedValueOnce({ approved: false, status: 'denied', message: 'User rejected launch' })
     await expect(approveComputerUseAction(psReq, psEvidence, { permissionState: reviewerPerm, providerToolCallIdentity: 'l3' }))

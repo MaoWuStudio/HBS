@@ -72,6 +72,8 @@ import type {
   SessionInfo,
 } from '@shared/chat/workbenchMessageProtocol'
 import type { PlanStep } from '@shared/plans/planProtocol'
+import type { StartupSessionBehavior } from '@shared/app/productBootstrap'
+import { BUILTIN_SETTINGS } from '@shared/settings/settingsRegistry'
 import type { SessionIndexCursor } from '@shared/chat/sessionDiscovery'
 import type {
   Plan,
@@ -240,6 +242,22 @@ export function createWorkbenchPersistenceActions(
         const initial = get()
         const paged = typeof wb.listSessionPage === 'function'
         const sessionIndexPromise = paged ? undefined : wb.listSessions()
+        const defaultStartupSessionBehavior = BUILTIN_SETTINGS['windowBehavior.startupSessionBehavior'].default
+        const startupSessionBehaviorPromise = wb.getProductBootstrap
+          ? Promise.resolve()
+              .then(() => wb.getProductBootstrap())
+              .then((bootstrap): StartupSessionBehavior => (
+                bootstrap?.windowBehavior?.startupSessionBehavior === 'restore_last'
+                  ? 'restore_last'
+                  : bootstrap?.windowBehavior?.startupSessionBehavior === 'new_session'
+                    ? 'new_session'
+                    : defaultStartupSessionBehavior
+              ))
+              .catch((err) => {
+                console.warn('[Store] 读取启动会话设置失败，使用默认值:', err)
+                return defaultStartupSessionBehavior
+              })
+          : Promise.resolve<StartupSessionBehavior>(defaultStartupSessionBehavior)
         const lastSessionPromise = wb.getLastSessionId
           ? Promise.resolve().then(() => wb.getLastSessionId()).catch((err) => {
               console.warn('[Store] 读取最后会话配置失败，回退到最近会话:', err)
@@ -258,8 +276,11 @@ export function createWorkbenchPersistenceActions(
         if (sessionIndexPromise) {
           index = await sessionIndexPromise
         } else {
-          const includeSessionIds = [await lastSessionPromise, initial.currentSessionId]
-            .filter((id): id is string => Boolean(id))
+          const startupSessionBehavior = await startupSessionBehaviorPromise
+          const includeSessionIds = [
+            startupSessionBehavior === 'restore_last' ? await lastSessionPromise : null,
+            initial.currentSessionId,
+          ].filter((id): id is string => Boolean(id))
           const first = await wb.listSessionPage({ includeSessionIds })
           const items = new Map(first.sessions.map(item => [item.id, item]))
           remaining = first.nextCursor
@@ -325,7 +346,10 @@ export function createWorkbenchPersistenceActions(
           maintainSessionMessageCache({ validSessionIds: index.map((session) => session.id) })
         }
 
-        const persistedLastSessionId = await lastSessionPromise
+        const [startupSessionBehavior, persistedLastSessionId] = await Promise.all([
+          startupSessionBehaviorPromise,
+          lastSessionPromise,
+        ])
         if (!isSessionSelectionRequestCurrent(selectionRequestEpoch)) {
           return
         }
@@ -343,10 +367,11 @@ export function createWorkbenchPersistenceActions(
           sessionById,
           selectableSessionIds,
         )
-        const preferredSessionId =
-          persistedPreferredSessionId
-          ?? currentPreferredSessionId
-          ?? (selectableSessions[0]?.id ?? null)
+        const preferredSessionId = startupSessionBehavior === 'restore_last'
+          ? persistedPreferredSessionId
+            ?? currentPreferredSessionId
+            ?? (selectableSessions[0]?.id ?? null)
+          : currentPreferredSessionId
 
         void archiveSettingsPromise.then(async (settings) => {
           if (completion && !await completion) return

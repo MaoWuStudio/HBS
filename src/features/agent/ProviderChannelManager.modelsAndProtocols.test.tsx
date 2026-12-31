@@ -177,6 +177,53 @@ describe('ProviderChannelManager — protocols and model catalog', () => {
   })
 
   describe('model catalog refresh, allowlists, lifecycle, and per-model protocols', () => {
+    it('configures a custom Realtime endpoint under the saved provider without probing remote services', async () => {
+      const save = vi.fn(async () => ({}))
+      const probe = vi.fn()
+      Object.assign(window.workbench, { getModalitySettings: async () => ({ voice: { channels: {} } }),
+        setModalitySettings: save, localRuntime: probe })
+      await h.render({ initialTab: 'catalog' })
+      await h.click('地爬接入 · saved-model')
+      const dialog = h.container.querySelector('[role="dialog"][aria-label="地爬接入"]')!
+      const protocol = dialog.querySelector<HTMLSelectElement>('select[aria-label="实时协议"]')!
+      expect([...protocol.options].map(option => option.value)).not.toContain('map.realtime')
+      expect(dialog.textContent).not.toContain('检测能力')
+      await h.selectOption(protocol, 'duplex')
+      await h.selectOption(dialog.querySelector<HTMLSelectElement>('select[aria-label="画面输入"]')!, 'video')
+      const fps = dialog.querySelector('input[aria-label="视觉帧率上限（FPS）"]')!
+      const hint = fps.closest('label')?.querySelector('[data-hbs-tooltip]')?.getAttribute('data-hbs-tooltip')
+      expect(hint).toContain('按当前模型和服务实际支持的帧率填写')
+      expect(hint).toContain('留空则自动匹配')
+      expect(hint).toContain('豆包 Seed Realtime 1.0 为 2 FPS')
+      expect(hint).toContain('Gemini Live 为 1 FPS')
+      expect(fps.getAttribute('aria-description')).toBe(hint)
+      await h.input('视觉帧率上限（FPS）', '1.5')
+      await act(async () => dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
+      expect(save).toHaveBeenCalledWith({ voice: { live: { modelProfile: {
+        channelId: 'api_' + h.provider, providerId: h.provider, model: 'saved-model', protocol: 'duplex', video: true, maxVideoFps: 1.5,
+      } } } })
+      expect(probe).not.toHaveBeenCalled()
+    })
+
+    it('keeps official call capabilities fixed and presents the advertised upper bounds', async () => {
+      h.provider = 'qwen'
+      const model = 'qwen3.8-omni-flash-realtime'
+      h.config = { ...h.config, modelAllowlist: [model], baseUrl: 'https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1' }
+      h.mocks.read.mockResolvedValue(h.catalog([model]))
+      const save = vi.fn(async () => ({}))
+      Object.assign(window.workbench, { setModalitySettings: save,
+        getModalitySettings: async () => ({ voice: { liveCallModels: [{ channelId: h.provider, model,
+          capabilities: { source: 'protocol', video: true, maxVideoFps: 1, maxVideoLongEdge: 1024 } }] } }) })
+      await h.render({ initialTab: 'catalog' })
+      await h.click('地爬接入 · ' + model)
+      const dialog = h.container.querySelector('[role="dialog"][aria-label="地爬接入"]')!
+      expect(dialog.querySelector('select[aria-label="实时协议"]')).toBeNull()
+      expect(dialog.querySelector('select[aria-label="通话指令"]')).toBeNull()
+      expect(dialog.querySelector('input[aria-label="视觉帧率上限（FPS）"]')?.getAttribute('max')).toBe('1')
+      await h.input('画面长边 (px)', '800')
+      await act(async () => dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click())
+      expect(save).toHaveBeenCalledWith({ voice: { live: { modelProfile: { channelId: 'qwen', model, maxVideoLongEdge: 800 } } } })
+    })
     it.each([{ models: [] }, { models: ['saved-model'] }])('preserves readable selections $models and damaged data while saving other channel settings', async ({ models }) => {
       h.config = { ...h.config, modelAllowlist: models, modelAllowlistMode: 'explicit', modelAllowlistUnavailable: true }
       await h.render({ initialTab: 'catalog' })
@@ -327,6 +374,7 @@ describe('ProviderChannelManager — protocols and model catalog', () => {
       await h.click('刷新模型')
       expect(h.container.textContent).toContain('草稿预览')
       expect(h.container.textContent).toContain('preview-model')
+      expect(h.button('地爬接入 · preview-model').disabled).toBe(true)
       expect(h.mocks.save).not.toHaveBeenCalled()
       // A saved Host update received during preview must survive cancellation.
       await act(async () => h.emitCatalogChanged(h.catalog(['saved-model', 'new-model', 'background-model'], 250)))

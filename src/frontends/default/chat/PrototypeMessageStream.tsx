@@ -44,7 +44,7 @@ import { collectEntryImageGenerationItems, PrototypeImageGenerationList, type En
 import { parseToolResultRecord, isRunningToolCall, model3dRecoveryPending } from '@/features/chat/message-list/toolCallPresentation'
 import { PrototypeSourceStack } from '../content/PrototypeSources'
 import { hydrateRuntimeCapabilityChains } from '@shared/runtime/capabilities/runtimeCapabilityChatChain'
-import { MeasuredTranscriptRegion, TranscriptRegionWindowContext } from './TranscriptRegionWindow'
+import { MeasuredTranscriptRegion, TranscriptRegionWindowContext, TranscriptSurfaceVisibleContext } from './TranscriptRegionWindow'
 import { PrototypeActivityFold, PrototypeActivityPart, PrototypeCompactionFold } from './PrototypeActivity'
 import { usePrototypeUi } from '../shell/PrototypeUi'
 import { PrototypeEditConfirmation } from './PrototypeEditConfirmation'
@@ -96,7 +96,9 @@ import { MessagePresentationScope } from '@/features/chat/activity/messagePresen
 import { WorkbenchErrorBoundary } from '@/components/common/WorkbenchErrorBoundary'
 import { useVideoReceipts } from '@/features/chat/history/useVideoReceipts'
 import { useSessionMessageSnapshot } from '@/features/chat/history/useSessionMessageSnapshot'
-import { useSessionTranscriptWindow } from '@/features/chat/history/useSessionTranscriptWindow'
+import { RETAINED_TRANSCRIPT_MESSAGE_COUNT, useSessionTranscriptWindow } from '@/features/chat/history/useSessionTranscriptWindow'
+import { peekSessionViewMemory, updateSessionViewMemory } from '@/features/chat/history/sessionViewMemory'
+import { countTranscriptVisualUnits, readChatMessageCoalescedVoiceCallId } from '@shared/chat/transcriptVisualUnits'
 import {
   buildQueuedImmediateUserTurnMessage,
   clearPendingUserTurn,
@@ -194,7 +196,7 @@ export const PrototypeMessageStream = memo(function PrototypeMessageStream({ ses
   }, [control.snapshot?.goal, control.snapshot?.goalHistory])
   const { messages: historyMessages, history } = useSessionMessageSnapshot(sessionId, visible, supplied)
   const sourceMessages = useVideoReceipts(sessionId, historyMessages, visible)
-  const transcriptWindow = useSessionTranscriptWindow({ sessionId, visible, enabled: !readOnly && !supplied, messages: sourceMessages, history })
+  const transcriptWindow = useSessionTranscriptWindow({ sessionId, scope: composerScope, visible, enabled: !readOnly && !supplied, messages: sourceMessages, history })
   const pendingTurn = usePendingUserTurn(composerScope, visible && !readOnly && !supplied ? sessionId : null)
   const pendingRetry = usePendingRetry(visible && !readOnly ? sessionId : null)
   const projectedQueueItems = useMemo(() => {
@@ -300,14 +302,20 @@ export const PrototypeMessageStream = memo(function PrototypeMessageStream({ ses
   const activeVoiceCallId = useActiveLiveVoiceCallIdForSession(readOnly ? null : sessionId)
   const previousProjection = useRef<PrototypeMessageProjection | undefined>(undefined)
   const projection = useMemo(() => {
-    const next = projectPrototypeMessages(messages, breakAfter, previousProjection.current, {
+    const cachedPrevious = !readOnly && !supplied && sessionId
+      ? peekSessionViewMemory(composerScope, sessionId)?.projection
+      : previousProjection.current
+    const next = projectPrototypeMessages(messages, breakAfter, cachedPrevious, {
       voiceTranscriptMode,
       activeVoiceCallId,
       boundaryAnchors: goalAnchors,
     })
     previousProjection.current = next
+    if (!readOnly && !supplied && sessionId) {
+      updateSessionViewMemory(composerScope, sessionId, { projection: next })
+    }
     return next
-  }, [activeVoiceCallId, breakAfter, goalAnchors, messages, voiceTranscriptMode])
+  }, [activeVoiceCallId, breakAfter, composerScope, goalAnchors, messages, readOnly, sessionId, supplied, voiceTranscriptMode])
   const blocks = projection.blocks
   const rawLiveMessages = transcriptWindow.detached || transcriptWindow.settling ? sourceMessages : messages
   const liveMessages = useMemo(
@@ -315,7 +323,7 @@ export const PrototypeMessageStream = memo(function PrototypeMessageStream({ ses
     [queuedSteerByMessageId, rawLiveMessages],
   )
   const generatingTurn = generating ?? liveMessages.some(isAssistantActivityInFlight)
-  const viewport = usePrototypeMessageViewport({ sessionId, projection, visible, readOnly, virtualizeReadOnly, findActive, scrollControlsRef, onScrolledUpChange,
+  const viewport = usePrototypeMessageViewport({ sessionId, composerScope, persistMemory: !readOnly && !supplied, projection, visible, readOnly, virtualizeReadOnly, findActive, scrollControlsRef, onScrolledUpChange,
     historyWindow: transcriptWindow.enabled ? transcriptWindow : undefined })
   const anchor = useRef<HTMLSpanElement>(null)
   const openBranch = useCallback(async (branchId: string, rendererHydrated: boolean) => {
@@ -341,9 +349,20 @@ export const PrototypeMessageStream = memo(function PrototypeMessageStream({ ses
     seekMessage: transcriptWindow.enabled ? transcriptWindow.around : undefined,
     hasOlderPage: transcriptWindow.enabled ? transcriptWindow.hasOlder : undefined })
   const selection = usePrototypeMessageSelection({ anchor, sessionId, visible, compact, readOnly })
+  const lastAutoUnderfillCursor = useRef<string | null>(null)
   useEffect(() => {
-    if (visible && sessionId && !supplied && !history) void useWorkbenchStore.getState().loadOlderMessagesForSession(sessionId)
-  }, [history, sessionId, supplied, visible])
+    if (!visible || !sessionId || supplied || readOnly) return
+    if (!history) {
+      void useWorkbenchStore.getState().loadOlderMessagesForSession(sessionId)
+      return
+    }
+    if (!history.hasMore || history.loading || transcriptWindow.detached || transcriptWindow.loading || !viewport.underfilled) return
+    if (countTranscriptVisualUnits(sourceMessages, readChatMessageCoalescedVoiceCallId) >= RETAINED_TRANSCRIPT_MESSAGE_COUNT) return
+    const cursorKey = `${sessionId}:${history.historyRevision ?? -1}:${history.oldestMessageId ?? ''}`
+    if (lastAutoUnderfillCursor.current === cursorKey) return
+    lastAutoUnderfillCursor.current = cursorKey
+    void useWorkbenchStore.getState().loadOlderMessagesForSession(sessionId)
+  }, [history, readOnly, sessionId, sourceMessages, supplied, transcriptWindow.detached, transcriptWindow.loading, viewport.underfilled, visible])
   const running = liveMessages.some((message) => message.role === 'assistant' && message.isComplete === false)
   // 手动压缩是一次要等几秒的模型调用；进行中只在活的消息流尾部占一行，完成后由 Core 落下的压缩摘要接替。
   const manualCompacting = useManualContextCompactionActivity(readOnly ? null : sessionId)
@@ -373,7 +392,7 @@ export const PrototypeMessageStream = memo(function PrototypeMessageStream({ ses
   }, [control.snapshot?.active, generatingTurn, pendingRetry, sessionId, sourceMessages])
   const activeTasks = taskActivity?.sessionId === sessionId && taskActivity.tasks.some((task) => task.section === 'active')
   const controlActive = Boolean(control.snapshot?.sessionId === sessionId && control.snapshot?.active)
-  const turnActive = generatingTurn || controlActive || retryingTurn || activeTasks || Boolean(compacting || interruptions.approvals.current || interruptions.clarifications.current)
+  const turnActive = generatingTurn || controlActive || retryingTurn || activeTasks || Boolean(interruptions.approvals.current || interruptions.clarifications.current)
   let latestUserIndex = liveMessages.length - 1
   while (latestUserIndex >= 0 && liveMessages[latestUserIndex].role !== 'user') latestUserIndex--
   const currentTurnIds = new Set(liveMessages.slice(latestUserIndex + 1).map((message) => message.id))
@@ -387,14 +406,16 @@ export const PrototypeMessageStream = memo(function PrototypeMessageStream({ ses
     return <>{message.role !== 'assistant' && anchorsByMessage.get(message.id)?.map(request => renderPending(request.id, true))}{goalsByMessage.get(message.id)?.map(renderGoal)}{reset && <HistoryBoundaryTemplate id={`context-reset:${reset.checkpointId}`} label={uiText('上下文已清空 · 此前历史保留')} />}</>
   }, [anchorsByMessage, goalsByMessage, renderGoal, renderPending, uiText])
   const footer = visible && !readOnly ? <PrototypeRunStatus sessionId={sessionId} messages={liveMessages} running={generatingTurn || controlActive} compacting={compacting} taskActivity={taskActivity} /> : null
-  const pageButton = (direction: 'older' | 'newer') => <div className="hbs-transcript-page-edge"><button type="button" disabled={transcriptWindow.loading} data-hbs-transcript-page={direction}
-    onClick={() => { void viewport.requestHistory(direction) }}>{uiText(direction === 'older' ? '加载更早的消息' : '加载较新的消息')}</button></div>
+  const pageLoading = transcriptWindow.loading || Boolean(history?.loading)
+  const pageEdge = (direction: 'older' | 'newer') => pageLoading
+    ? <div className="hbs-transcript-page-edge hbs-transcript-page-edge--loading" data-hbs-transcript-page={direction} data-loading="1" role="status" aria-live="polite" aria-label={uiText(direction === 'older' ? '正在加载更早的消息' : '正在加载较新的消息')}><span className="hbs-transcript-edge-dots" aria-hidden="true"><i /><i /><i /></span></div>
+    : <div className="hbs-transcript-page-edge" data-hbs-transcript-page={direction} aria-hidden="true" />
   const firstIndex = viewport.indexes[0] ?? 0
   let previousEnd = firstIndex
-  return <ApprovalReviewProvider sessionId={sessionId} messages={messages} live={visible && !readOnly}><PrototypeMessageJumpContext.Provider value={navigation.jump}><TranscriptRegionWindowContext.Provider value={viewport.windowLongReplies}><SessionMediaProvider blocks={blocks} scope={composerScope} sessionId={sessionId} readOnly={readOnly}>
+  return <ApprovalReviewProvider sessionId={sessionId} messages={messages} live={visible && !readOnly}><PrototypeMessageJumpContext.Provider value={navigation.jump}><TranscriptSurfaceVisibleContext.Provider value={visible}><TranscriptRegionWindowContext.Provider value={viewport.windowLongReplies}><SessionMediaProvider blocks={blocks} scope={composerScope} sessionId={sessionId} readOnly={readOnly}>
     <MessageRouteSync searchSessionId={visible && !compact && !readOnly && !supplied ? sessionId : null} jump={navigation.jump} openBranchRoute={openBranchRoute} />
     {visible && <SceneReferenceHost key={sessionId} target={{ sessionId, scope: composerScope }} readOnly={readOnly} />}
-    <span ref={anchor} hidden data-hbs-message-stream={sessionId ?? ''} data-hbs-live-conversation={visible && !readOnly ? sessionId : undefined} />{interruptionAnchors.filter(request => !request.anchor.messageId).map(request => renderPending(request.id, true))}{transcriptWindow.enabled && transcriptWindow.hasOlder && pageButton('older')}<div ref={viewport.root} data-hbs-message-viewport="" data-hbs-transcript-first-message={messages[0]?.id} data-hbs-transcript-message-count={messages.length} style={{ overflowAnchor: 'none' }}>{viewport.offsets[firstIndex] > 0 && <div aria-hidden="true" style={{ height: viewport.offsets[firstIndex] }} />}{viewport.indexes.map((index) => {
+    <span ref={anchor} hidden data-hbs-message-stream={sessionId ?? ''} data-hbs-live-conversation={visible && !readOnly ? sessionId : undefined} />{interruptionAnchors.filter(request => !request.anchor.messageId).map(request => renderPending(request.id, true))}{transcriptWindow.enabled && transcriptWindow.hasOlder && pageEdge('older')}<div ref={viewport.root} data-hbs-message-viewport="" data-hbs-transcript-first-message={messages[0]?.id} data-hbs-transcript-message-count={messages.length} style={{ overflowAnchor: 'none' }}>{viewport.offsets[firstIndex] > 0 && <div aria-hidden="true" style={{ height: viewport.offsets[firstIndex] }} />}{viewport.indexes.map((index) => {
     const row = blocks[index]
     const spacer = viewport.offsets[index] - viewport.offsets[previousEnd]
     previousEnd = index + 1
@@ -410,10 +431,10 @@ export const PrototypeMessageStream = memo(function PrototypeMessageStream({ ses
   })}{viewport.offsets[blocks.length] - viewport.offsets[previousEnd] > 0 && <div aria-hidden="true" style={{ height: viewport.offsets[blocks.length] - viewport.offsets[previousEnd] }} />}</div>{manualCompacting && <div data-hbs-compacting={sessionId ?? ''}><AssistantMessageTemplate values={{ replyId: `compacting:${manualCompacting.operationId}`, sessionId: sessionId ?? undefined }} slots={{ Body: <PrototypeActivityFold title={uiText('正在压缩上下文…')} icon="context"><div style={COMPACTING_HINT_STYLE}>{uiText('压缩是一次额外的模型调用，完成后这里会换成压缩摘要。')}</div></PrototypeActivityFold> }} /></div>}
     {!transcriptWindow.hasNewer && goals.filter(goal => goal.status !== 'achieved' && goal.status !== 'ended' && !visibleMessages.some(message => message.id === goal.anchorMessageId)).map(renderGoal)}
     {interruptionAnchors.filter(request => request.anchor.messageId && !visibleMessages.some(message => message.id === request.anchor.messageId)).map(request => renderPending(request.id, true))}
-    {transcriptWindow.hasNewer && pageButton('newer')}
+    {transcriptWindow.hasNewer && pageEdge('newer')}
     {visible && !readOnly && <PluginRuntimeActivities sessionId={sessionId} scope={composerScope} />}
     {footer}
-    {navigation.rail}{selection.toolbar}</SessionMediaProvider></TranscriptRegionWindowContext.Provider></PrototypeMessageJumpContext.Provider></ApprovalReviewProvider>
+    {navigation.rail}{selection.toolbar}</SessionMediaProvider></TranscriptRegionWindowContext.Provider></TranscriptSurfaceVisibleContext.Provider></PrototypeMessageJumpContext.Provider></ApprovalReviewProvider>
 })
 
 const TranscriptBlock = memo(function TranscriptBlock({ row, mount, presentation, optimistic, visible, workspace, sessionId, composerScope,
@@ -596,11 +617,15 @@ function projectImageFacts(call: ToolCall) {
   const data = extractToolResultData(call)
   const logical = resolveBuiltinToolLogicalName(call.name) ?? call.name
   const artifact = isPlainRecord(data?.artifact) ? data.artifact : null
+  const keyframeCount = logical === 'extract_keyframes' && data?.timesOnly !== true && Array.isArray(data?.frames)
+    ? data.frames.filter(isPlainRecord).length
+    : 0
   return {
     result: call.result,
     targetKey: logical === 'view_image' ? buildViewImageTargetKey(call, data) : null,
     byteLength: typeof data?.byteLength === 'number' && data.byteLength > 0 ? data.byteLength : undefined,
     imageAvailable: data?.imageAvailable === true,
+    keyframeCount,
     generated: call.name === GENERATE_IMAGE_TOOL_NAME || logical === 'generate_image',
     artifactIsImage: artifact?.kind === 'image',
     artifactPath: typeof artifact?.path === 'string' ? artifact.path : '',
@@ -654,18 +679,20 @@ function buildReplyToolCallImageOwners(
       const isGeneratedRasterImage = facts.generated && (Boolean(deliveredImage) || facts.artifactIsImage)
         && facts.mimeType !== 'image/svg+xml'
         && !generatedImagePath.toLowerCase().endsWith('.svg')
-      const hasToolImage = facts.imageAvailable || isGeneratedRasterImage
-      if (!hasToolImage) continue
+      const imageCount = facts.keyframeCount > 0 ? facts.keyframeCount : (facts.imageAvailable || isGeneratedRasterImage ? 1 : 0)
+      if (imageCount === 0) continue
       const targetKey = facts.targetKey
       const hasMultipleRevisionsForTarget = Boolean(
         targetKey && (byteLengthsByViewTarget.get(targetKey)?.size ?? 0) > 1,
       )
+      const liveUnpersisted = member.historySequence === undefined && member.isComplete === false
       owners.set(call.id, {
         messageId: member.id,
         imageCallOrdinal: ordinal,
         ...(hasMultipleRevisionsForTarget ? { hasMultipleRevisionsForTarget: true } : {}),
+        ...(liveUnpersisted ? { liveUnpersisted: true } : {}),
       })
-      ordinal += 1
+      ordinal += imageCount
     }
   }
   return owners
@@ -885,13 +912,22 @@ const ReplyGroup = memo(function ReplyGroup({ members, sessionId, workspace, bou
   const entriesByMember = useMemo(() => {
     const result = new Map<string, MemberEntry[]>()
     const activityOccurrences = new Map<string, number>()
-    for (const { messageId, part } of inline) {
+    const tailPinnedStart = Math.max(0, inline.length - 6)
+    for (let inlineIndex = 0; inlineIndex < inline.length; inlineIndex += 1) {
+      const { messageId, part } = inline[inlineIndex]!
       const presentationKey = part.type === 'activity-timeline' && part.items[0]
         ? `activity:${nextActivityPresentationKey(activityItemIdentity(part.items[0]), activityOccurrences)}`
         : JSON.stringify([messageId, part.key])
-      const entry = { part, presentationKey, sources: activitySources.get(part.key), delivered: compactDeliveriesByEntry.get(part.key),
-        deliveredUi: placedUiByEntry.get(part.key), images: inFlightImageAnchorPartKey === part.key ? turnImageItems : undefined,
-        interruptions: interruptionsAfter.get(interruptionEntryKey(messageId, part.key)) }
+      const entry: MemberEntry = {
+        part,
+        presentationKey,
+        ...(inlineIndex >= tailPinnedStart ? { tailPinned: true } : {}),
+        sources: activitySources.get(part.key),
+        delivered: compactDeliveriesByEntry.get(part.key),
+        deliveredUi: placedUiByEntry.get(part.key),
+        images: inFlightImageAnchorPartKey === part.key ? turnImageItems : undefined,
+        interruptions: interruptionsAfter.get(interruptionEntryKey(messageId, part.key)),
+      }
       const group = result.get(messageId)
       if (group) group.push(entry)
       else result.set(messageId, [entry])
@@ -1004,7 +1040,7 @@ const ReplyGroup = memo(function ReplyGroup({ members, sessionId, workspace, bou
   return <ArtifactTurnContext.Provider value={artifactTurn}><TurnMediaGallery key={JSON.stringify([composerScope, sessionId])} visible={surfaceVisible} readOnly={readOnly}>
     <GenerationHistory messages={toolMembers} sessionId={sessionId} scope={composerScope} visible={surfaceVisible} readOnly={readOnly}>
     <ToolCallImageOwnerContext.Provider value={toolCallOwners}>{leading.map((entry) => foldRow(entry, 'before'))}{(!onlyFolds || memoryUnavailable) && !emptyRetryingShell && <AssistantMessageTemplate values={{ replyId: last.id, sessionId: sessionId ?? undefined }} slots={{
-    Body: <>{memoryUnavailable && <ProjectMemoryActivity value={memory} />}{debugImagePreparation !== undefined && <ImagePreparationNotice value={debugImagePreparation} />}{members.map((member, index) => <ReplyMember windowParts={inline.length >= 16} pendingInterruptions={pendingInterruptions} key={member.id} message={member} entries={entriesByMember.get(member.id) ?? NO_ENTRIES} isLast={index === members.length - 1} streaming={streaming && index === members.length - 1} sessionId={sessionId ?? undefined} workspaceRoot={bound.get(member.id) ?? workspace} turnActive={active} readOnly={readOnly} surfaceVisible={surfaceVisible} surfacePriority={surfacePriority} canRetry={canRetry && !readOnly && !streaming && index === members.length - 1} />)}{settledImageGallery}{stoppedByReviewer && <Suspense fallback={null}><ApprovalReviewStop messages={activeMembers} /></Suspense>}</>,
+    Body: <>{memoryUnavailable && <ProjectMemoryActivity value={memory} />}{debugImagePreparation !== undefined && <ImagePreparationNotice value={debugImagePreparation} />}{members.map((member, index) => <ReplyMember windowParts={inline.length >= 40} pendingInterruptions={pendingInterruptions} key={member.id} message={member} entries={entriesByMember.get(member.id) ?? NO_ENTRIES} isLast={index === members.length - 1} streaming={streaming && index === members.length - 1} sessionId={sessionId ?? undefined} workspaceRoot={bound.get(member.id) ?? workspace} turnActive={active} readOnly={readOnly} surfaceVisible={surfaceVisible} surfacePriority={surfacePriority} canRetry={canRetry && !readOnly && !streaming && index === members.length - 1} />)}{settledImageGallery}{stoppedByReviewer && <Suspense fallback={null}><ApprovalReviewStop messages={activeMembers} /></Suspense>}</>,
     Artifacts: bottomArtifacts,
     Sources: leftoverSources.length ? <div style={{ display: 'flex', marginTop: '10px' }}><PrototypeSourceStack sources={leftoverSources} sessionId={sessionId ?? undefined} /></div> : null,
     Toolbar: toolbar,
@@ -1016,6 +1052,7 @@ const ReplyGroup = memo(function ReplyGroup({ members, sessionId, workspace, bou
 interface MemberEntry {
   part: ChatRenderPart
   presentationKey: string
+  tailPinned?: boolean
   sources?: readonly WebSource[]
   delivered?: readonly ChatDeliveredArtifact[]
   deliveredUi?: readonly ChatDeliveredUiArtifact[]
@@ -1042,7 +1079,7 @@ const ReplyMember = memo(function ReplyMember({ message, entries, windowParts, i
   return <ChatReferenceWorkspaceContext.Provider value={workspaceRoot}>
     <ChartQuoteContext.Provider value={sessionId && turn?.visible && !turn.readOnly && !readOnly ? chartQuote : null}>
     <div data-message-id={isLast ? undefined : message.id} data-hbs-reply-member={message.id}>
-      {entries.map(({ part, presentationKey, sources, delivered, deliveredUi, images, interruptions }, index) => {
+      {entries.map(({ part, presentationKey, tailPinned, sources, delivered, deliveredUi, images, interruptions }, index) => {
         const content = () => <>
           <Part cacheSyntax={message.isComplete !== false} part={part} workspaceRoot={workspaceRoot} sessionId={sessionId} citations={citations} citationSourceOrder={citationSourceOrder} fullContent={message.content} streaming={streaming && index === entries.length - 1} sources={sources} canRetry={canRetry} />
           {interruptions?.map(id => { const request = pendingInterruptions.find(request => request.id === id); return request ? <PrototypeInterruptionCapsule key={id} request={request} peers={pendingInterruptions.map(entry => entry.id)} /> : null })}
@@ -1051,7 +1088,7 @@ const ReplyMember = memo(function ReplyMember({ message, entries, windowParts, i
           {deliveredUi && <PrototypeGenUiCards artifacts={deliveredUi} sessionId={sessionId} messageId={message.id} readOnly={readOnly} surfaceVisible={surfaceVisible} surfacePriority={surfacePriority} />}
         </>
         const settled = !streaming || index < entries.length - 1
-        const defer = windowParts && settled && (part.type === 'text' || part.type === 'activity-timeline')
+        const defer = windowParts && settled && !tailPinned && (part.type === 'text' || part.type === 'activity-timeline')
           && !interruptions?.length && !images?.length && !deliveredUi?.length
         return <MessagePresentationScope key={presentationKey} name={presentationKey}>
           {defer ? <MeasuredTranscriptRegion name="part" estimate={part.type === 'text' ? 72 : 32}>

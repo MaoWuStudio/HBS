@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 import { resolveMainClaudeCapabilities } from '../capabilities/main-context-capability-registry'
-import { CLAUDE_56_MODELS, resolveAnthropicThinkingOffMode } from '@shared/providers/capabilities/anthropic'
+import {
+  canonicalAnthropicModelAlias,
+  CLAUDE_56_MODELS,
+  requiresAnthropicDefaultTemperature,
+  resolveAnthropicThinkingOffMode,
+  supportsAnthropicEffortUpdateModel,
+  supportsAnthropicThinkingBlockBinding,
+} from '@shared/providers/capabilities/anthropic'
 import { KIMI_K3_MODELS } from '@shared/providers/capabilities/moonshotai'
 import { isMiniMaxHostedFlash, miniMaxHostedFlashSampling } from '@shared/providers/capabilities/minimax'
 import { officialDualProtocolEndpoints } from '@shared/providers/openaiProtocol'
@@ -20,7 +27,6 @@ import {
   type ObjectJsonSchema,
 } from '@hongbaoshu/harness-core'
 import { ANTHROPIC_MESSAGES_DEFAULT_BASE_URL } from '@shared/providers/providerDefaults'
-import { stripGoogleVertexAnthropicModelPrefix } from '@shared/providers/googleVertex'
 import type { ProviderToolDefinition } from '@shared/providers/providerToolProtocol'
 import type { ProviderConfig } from '../../ai/types'
 import { resolveAnthropicMessagesMaxOutputTokens } from './anthropic-messages-tool-result-budget'
@@ -44,68 +50,15 @@ export const EFFORT_UPDATE_BETA = 'mid-conversation-output-config-2026-07-01'
 
 export const THINKING_BINDING_BETA = 'thinking-binding-controls-2026-08-01'
 
-// Confirmed Claude API aliases; other models/endpoints keep top-level effort.
-// https://platform.claude.com/docs/en/build-with-claude/effort#per-message-effort-beta
-const MODELS_WITH_EFFORT_UPDATES = new Set([
-  ...CLAUDE_56_MODELS,
-  'claude-fable-5-1',
-  'claude-fable-5-2',
-  'claude-mythos-5-1',
-  'claude-mythos-5-2',
-  'claude-opus-5-5',
-  'claude-opus-5',
-  'claude-sonnet-5-5',
-  'claude-haiku-5-5',
-])
-
-// Prefix checks and per-message effort have different model lists (e.g. Opus 5).
-// https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
-const MODELS_WITH_THINKING_BLOCK_BINDING = new Set([
-  ...CLAUDE_56_MODELS,
-  'claude-fable-5-1',
-  'claude-fable-5-2',
-  'claude-mythos-5-1',
-  'claude-mythos-5-2',
-  'claude-opus-5-5',
-  'claude-sonnet-5-5',
-  'claude-haiku-5-5',
-])
-
-function canonicalAnthropicModelAlias(model: string): string {
-  return stripGoogleVertexAnthropicModelPrefix(model)
-    .toLowerCase()
-    .replace(/@(?:\d{8}|default)$/u, '')
-    .replace(/-\d{8}$/u, '')
-}
-
-function supportsReasoningUpdates(config: Readonly<ProviderConfig>, model: string): boolean {
-  return config.provider.trim().toLowerCase() === 'anthropic'
-    && isOfficialAnthropicMessagesEndpoint(config.baseUrl)
-    && MODELS_WITH_EFFORT_UPDATES.has(canonicalAnthropicModelAlias(model))
+export function supportsAnthropicEffortUpdates(config: Readonly<ProviderConfig>, model: string): boolean {
+  if (config.protocolAdapterId || !supportsAnthropicEffortUpdateModel(model)) return false
+  if (config.provider === 'google-vertex') {
+    return usesOfficialGoogleVertexAnthropic(config)
+  }
+  return config.provider === 'anthropic' && isOfficialAnthropicMessagesEndpoint(config.baseUrl)
 }
 
 const ANTHROPIC_FINAL_OUTPUT_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/u
-
-// These exact current-generation aliases reject a non-default temperature.
-// Omit the field entirely instead of converting the Host preference into a
-// Provider-side 400. Older confirmed models continue to receive it.
-const ANTHROPIC_MODELS_REQUIRING_DEFAULT_TEMPERATURE = new Set([
-  'claude-fable-5',
-  'claude-fable-5-1',
-  'claude-fable-5-2',
-  'claude-mythos-5',
-  'claude-mythos-5-1',
-  'claude-mythos-5-2',
-  'claude-mythos-preview',
-  ...CLAUDE_56_MODELS,
-  'claude-opus-4-7',
-  'claude-opus-4-8',
-  'claude-opus-5',
-  'claude-opus-5-5',
-  'claude-sonnet-5',
-  'claude-sonnet-5-5',
-  'claude-haiku-5-5',
-])
 
 function anthropicSchemaDescription(
   description: string | undefined,
@@ -369,7 +322,7 @@ export function createAnthropicHarnessModelRequest(
     && CLAUDE_56_MODELS.some(id => id === canonicalAnthropicModelAlias(model))) {
     throw new AnthropicReasoningConfigurationError(`${model} supports adaptive thinking only. Select an effort instead of a token budget.`)
   }
-  const offMode = metadata?.anthropicOffMode ?? resolveAnthropicThinkingOffMode({
+  const offMode = kimiMessages ? 'unsupported' : metadata?.anthropicOffMode ?? resolveAnthropicThinkingOffMode({
     model,
     endpoint: config.baseUrl?.trim() || (
       config.provider.trim().toLowerCase() === 'anthropic'
@@ -377,6 +330,9 @@ export function createAnthropicHarnessModelRequest(
         : undefined
     ),
   })
+  if (kimiMessages && reasoning?.budgetTokens !== undefined) {
+    throw new AnthropicReasoningConfigurationError(`${model} accepts output_config.effort only. Select a reasoning effort instead of a token budget.`)
+  }
   if (reasoning?.enabled === false && offMode === 'unsupported') {
     throw new AnthropicReasoningConfigurationError(`${model} always enables thinking on this Anthropic endpoint. Choose an effort such as low, or a model that supports off. No request was sent and thinking was not enabled automatically. Hiding thinking only changes its display.`)
   }
@@ -411,7 +367,10 @@ export function createAnthropicHarnessModelRequest(
       : requestedEffort
   const scope = anthropicContinuationScope(config, model, adapterFingerprint)
   const reasoningReplay = planProviderReasoningReplay(request, scope, {
-    supported: supportsReasoningUpdates(config, model),
+    supported: supportsAnthropicEffortUpdateModel(model) && (
+      (config.provider.trim().toLowerCase() === 'anthropic' && isOfficialAnthropicMessagesEndpoint(config.baseUrl))
+      || (officialVertexAnthropic && !adapterFingerprint && !config.protocolAdapterId)
+    ),
     canUpdate: thinking?.type === 'adaptive', effort,
     signature: JSON.stringify(thinking ?? null),
   })
@@ -427,7 +386,7 @@ export function createAnthropicHarnessModelRequest(
   const hasHistoricalThinking = messages.some(message => message.role === 'assistant' && Array.isArray(message.content)
     && message.content.some(block => block.type === 'thinking' || block.type === 'redacted_thinking'))
   const requestThinking = direct
-    && MODELS_WITH_THINKING_BLOCK_BINDING.has(canonicalAnthropicModelAlias(model))
+    && supportsAnthropicThinkingBlockBinding(model)
     && (thinking?.type === 'adaptive' || (thinking === undefined && hasHistoricalThinking))
     ? { type: 'adaptive' as const, ...thinking, block_binding: { prefix_mismatch_behavior: 'drop_block' as const } }
     : thinking
@@ -441,7 +400,8 @@ export function createAnthropicHarnessModelRequest(
   return {
     model,
     ...(maxTokens === undefined ? {} : { max_tokens: maxTokens }),
-    ...(requestThinking ? { thinking: requestThinking } : {}),
+    // K3 Messages has always-on thinking and accepts output_config.effort only.
+    ...(requestThinking && !kimiMessages ? { thinking: requestThinking } : {}),
     messages,
     // Tools plus the shared and complete system boundaries use at most three
     // explicit slots, leaving this automatic history slot within the API's four.
@@ -476,10 +436,10 @@ export function createAnthropicHarnessModelRequest(
       }
       // API 2026-10-21 removed temperature/top_p/top_k on all models (400 even at defaults).
       // Compatible 2023-06-01 gateways and Vertex AI retain legacy sampling for older models.
-      const admitsSampling = !officialDirect2026
+      const admitsSampling = !officialDirect2026 && !kimiMessages
         && (!requestThinking || requestThinking.type === 'disabled')
         && !reasoningReplay.baselineEffort
-        && !ANTHROPIC_MODELS_REQUIRING_DEFAULT_TEMPERATURE.has(canonicalAnthropicModelAlias(model))
+        && !requiresAnthropicDefaultTemperature(model)
       if (!admitsSampling) return {}
       const hasTopK = typeof config.topK === 'number' && Number.isSafeInteger(config.topK) && config.topK >= 1
       return {

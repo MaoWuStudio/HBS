@@ -31,6 +31,18 @@ describe('workbench bridge model catalog projection', () => {
     }
   })
 
+  it('groups plan keys with subscriptions in the model menu without merging their metered channels', () => {
+    const providers = [
+      { name: 'kimi_code', displayName: 'Kimi Code', configured: true, authType: 'api_key' as const, models: [{ id: 'k3.2-flash', displayName: 'Flash' }] },
+      { name: 'moonshotai', configured: true, authType: 'api_key' as const, models: [{ id: 'kimi-k3.2-flash', displayName: 'Flash' }] },
+    ]
+    const projection = buildWelcomeModelCatalog({ providers, backends: [] })
+    expect(projection.availableModels).toEqual(expect.arrayContaining([
+      expect.objectContaining({ providerId: 'kimi_code', sourceKind: 'subscription', modelId: 'k3.2-flash' }),
+      expect.objectContaining({ providerId: 'moonshotai', sourceKind: 'api', modelId: 'kimi-k3.2-flash' }),
+    ]))
+  })
+
   it('keeps Grok Build discovery and allowlists separate from xAI API models', () => {
     const backend = { id: 'grok_build', name: 'Grok Build', installed: true, available: true, modelAllowlist: ['grok-cli'] }
     const cli = [{ id: 'grok-cli', displayName: 'Grok CLI' }, { id: 'grok-cli-hidden', displayName: 'Hidden CLI model' }]

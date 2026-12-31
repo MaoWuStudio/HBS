@@ -4,6 +4,7 @@ import {
   createAutoHandshakeWebSocketHarness,
   createGoogleLiveConfig,
   createOpenAiLiveConfig,
+  enableMockVoiceSearch,
   installLiveVoiceCleanup,
 } from './test-support/live-voice-harness'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
@@ -19,6 +20,59 @@ import {
 
 describe('LiveVoiceSessionManager dual-layer delegation, queueing, and tool lifecycle', () => {
   installLiveVoiceCleanup()
+
+  it.each(['disabled', 'unbound', 'remote', 'secretary', 'child', 'plugin-off', 'ready'] as const)(
+    'only offers available live tools when opening a socket and switching to RTC (%s)', async mode => {
+      const manager = new LiveVoiceSessionManager()
+      const ws = createAutoHandshakeWebSocketHarness()
+      const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+      const delegateTask = vi.fn(), desktopAction = vi.fn()
+      const canAnnotateScreen = vi.fn(() => mode !== 'plugin-off')
+      const sessionId = 'declared-' + mode
+      const delegated = mode !== 'disabled' && mode !== 'unbound'
+      let offer = ''
+      try {
+        const { callId } = await manager.startSession({ sessionId, screenReplies: true }, {
+          configSnapshot: createOpenAiLiveConfig({ openaiModel: 'gpt-realtime-2.1-mini' }),
+          connectWebSocket: ws.connectWebSocket, disableTools: mode === 'disabled',
+          readSessionMetadata: () => mode === 'remote' ? { preferredExecEnvironment: 'remote' } : {},
+          owner: { sessionId, rootSessionId: mode === 'child' ? 'other' : sessionId,
+            actorKind: mode === 'secretary' ? 'secretary' : 'chat', actorLabel: 'test' },
+          sessionAgentBridge: mode === 'unbound' ? undefined : {
+            delegateTask, cancelTask: vi.fn(), recallHistory: vi.fn(() => []), desktopAction, canAnnotateScreen,
+          },
+          fetchImpl: async (_url, init) => {
+            offer = JSON.parse(String(init?.body)).session.instructions
+            return Response.json({ transport: { sdp: 'v=0\r\na' } })
+          },
+        })
+        expect(callId).toBeTruthy()
+        const setup = ws.sockets[0]!.sent[0]!.session as { tools?: { name: string }[]; instructions: string }
+        const names = new Set(setup.tools?.map(tool => tool.name))
+        await manager.handleMedia({ callId, type: 'offer', sdp: 'v=0\r\nm=audio 9' })
+        expect(offer).toBeTruthy()
+        for (const [name, enabled] of [
+          ['delegate_to_session_agent', delegated], ['cancel_session_task', delegated], ['recall_session_history', delegated],
+          ['annotate_screen', mode === 'ready'], ['end_voice_call', mode !== 'disabled'], ['control_live_video', mode !== 'disabled'],
+        ] as const) {
+          expect(names.has(name), name).toBe(enabled)
+          expect(setup.instructions.includes(name), name).toBe(enabled)
+          expect(offer.includes(name), name).toBe(enabled)
+        }
+        expect(names.has('report_watch_event')).toBe(delegated)
+        expect(offer.includes('report_watch_event')).toBe(delegated)
+        expect(offer).not.toContain('remain_silent')
+        expect(setup.instructions.includes('remain_silent')).toBe(mode !== 'disabled')
+        if (mode === 'disabled') expect(names.size).toBe(0)
+        if (mode !== 'plugin-off' && mode !== 'ready') expect(canAnnotateScreen).not.toHaveBeenCalled()
+        expect(delegateTask).not.toHaveBeenCalled()
+        expect(desktopAction).not.toHaveBeenCalled()
+      } finally {
+        platform.mockRestore()
+        await manager.shutdownAll()
+      }
+    },
+  )
 
   it('lets server VAD commit, survives an empty commit and a rejected video offer, and logs only safe categories', async () => {
     const manager = new LiveVoiceSessionManager()
@@ -512,6 +566,7 @@ describe('LiveVoiceSessionManager dual-layer delegation, queueing, and tool life
         persistTurn: async () => true,
         sessionAgentBridge: {
           readStartupContext: () => '[SESSION_CONTEXT]\nUser: 正在设计数据库迁移脚本',
+          recallHistory: vi.fn(() => []),
           delegateTask: vi.fn().mockResolvedValue({ ok: true, delivery: 'started', requestId: 'req-g1' }),
           cancelTask: vi.fn().mockResolvedValue({ ok: true, stopped: true }),
           subscribeSessionUpdates: (_sid, listener) => {
@@ -528,6 +583,9 @@ describe('LiveVoiceSessionManager dual-layer delegation, queueing, and tool life
 
     // Startup context seeded via clientContent with turnComplete: false
     expect(JSON.stringify(sock.sent[0])).toContain('HongBaoShu (鸿宝书) is the host application')
+    const setup = sock.sent[0]!.setup as { tools: { functionDeclarations: { name: string; parameters: { properties: object } }[] }[] }
+    const recall = setup.tools[0]!.functionDeclarations.find(tool => tool.name === 'recall_session_history')!
+    expect(Object.keys(recall.parameters.properties).sort()).toEqual(['beforeTimestamp', 'limit', 'query'])
     expect(sock.sent[1]).toEqual({
       clientContent: {
         turns: [{ role: 'user', parts: [{ text: '[SESSION_CONTEXT]\nUser: 正在设计数据库迁移脚本' }] }],
@@ -806,9 +864,10 @@ describe('LiveVoiceSessionManager dual-layer delegation, queueing, and tool life
     }
 
     const config = createGoogleLiveConfig({ apiKey: 'AIza-gemini-live-cancel' })
+    enableMockVoiceSearch()
     const manager = new LiveVoiceSessionManager()
     const started = await manager.startSession(
-      { sessionId: 'sess-gemini-tool-cancel' },
+      { sessionId: 'sess-gemini-tool-cancel', workspacePath: process.cwd() },
       {
         configSnapshot: config,
         connectWebSocket: wsHarness.connectWebSocket,
@@ -952,8 +1011,11 @@ describe('LiveVoiceSessionManager dual-layer delegation, queueing, and tool life
     expect(setupFrame.session.instructions).toContain('without introducing yourself')
     expect(setupFrame.session.instructions).not.toContain('You are HongBaoShu')
     expect(setupFrame.session.instructions).toContain('默认使用中文')
-    expect(setupFrame.session.instructions).toContain('Reddit')
-    expect(setupFrame.session.instructions).toContain('GPT-4.1 mini')
+    expect(setupFrame.session.instructions).toContain('原样保留这些英文专有名词与版本号')
+    expect(setupFrame.session.instructions).not.toContain('Gemini Neon')
+    expect(setupFrame.session.instructions).not.toContain('GPT-4.1 mini')
+    expect(setupFrame.session.instructions).not.toContain('Codex')
+    expect(setupFrame.session.instructions).toContain('Never substitute an unfamiliar or partially heard website, app, tab, or model name')
     expect(setupFrame.session.instructions).toContain('GPT Realtime 2.1 Mini')
 
     // User starts speaking via server_vad; an arriving task completion queues response.create instead of racing server_vad

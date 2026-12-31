@@ -5,7 +5,7 @@ import path from 'node:path'
 import type {
   AgentUsageReadInput, UsageEvidence, UsageKind, UsageMode, UsageSurface, UsageTrigger, UsageRouteStep, UsageOutput,
 } from '@shared/agents/agentUsage'
-import type { ProviderMessageMetadata, ProviderTokenUsageMetadata } from '@shared/providers/messageMetadata'
+import { normalizeReasoningTierChange, type ProviderMessageMetadata, type ProviderTokenUsageMetadata } from '@shared/providers/messageMetadata'
 import { legacyUsageReader, legacyUsageSources, type LegacyUsageSource } from './agent-usage-legacy'
 import { registerPendingUsageImport } from './database/session-history-usage-import'
 import { predictionEventBits, type PredictionUsageEvent } from '@shared/agents/agentUsage'
@@ -478,6 +478,20 @@ function publish(db: Database.Database) {
   }
 }
 
+/** Legacy chat receipts store comma-separated flags. Prediction rows have a separate JSON format. */
+export function chatUsageDiagnostics(raw: string) {
+  if (raw.startsWith('{')) {
+    try {
+      const data: unknown = JSON.parse(raw)
+      if (data && typeof data === 'object' && 'flags' in data && typeof data.flags === 'string' && 'reasoningTierChange' in data) {
+        const reasoningTierChange = normalizeReasoningTierChange(data.reasoningTierChange)
+        if (reasoningTierChange) return { flags: data.flags, reasoningTierChange }
+      }
+    } catch { /* Leave unrecognized records untouched. */ }
+  }
+  return { flags: raw, reasoningTierChange: undefined }
+}
+
 /** Join the dispatcher's local comparison only by exact host request and run identity. */
 export function annotateUsage(db: Database.Database, runId: string, metadata: ProviderMessageMetadata) {
   const evidence = metadata.providerCacheAttribution, usage = metadata.providerUsage
@@ -491,9 +505,15 @@ export function annotateUsage(db: Database.Database, runId: string, metadata: Pr
     evidence.wireOptionsChanged && 'options',
     evidence.promptCacheKeyChanged && 'key',
     usage.afterCompaction && 'compaction',
-  ].filter(Boolean)
-  if (flags.length) db.prepare("UPDATE agent_usage_facts SET diagnostics=? WHERE runId=? AND providerRequestId=? AND evidence='observed'")
-    .run(flags.join(','), hash(runId), hash(id))
+  ].filter(Boolean).join(',')
+  const reasoningTierChange = normalizeReasoningTierChange(evidence.reasoningTierChange)
+  const diagnostics = reasoningTierChange ? JSON.stringify({ flags, reasoningTierChange }) : flags
+  // A credential retry has its own fact but reuses the Core request ID. The
+  // current receipt belongs to the last submission, never all earlier attempts.
+  if (diagnostics) db.prepare(`UPDATE agent_usage_facts SET diagnostics=? WHERE rowid=(
+    SELECT rowid FROM agent_usage_facts WHERE runId=? AND providerRequestId=? AND evidence='observed'
+    ORDER BY rowid DESC LIMIT 1)`)
+    .run(diagnostics, hash(runId), hash(id))
 }
 
 export function clearAgentUsageInDatabase(db: Database.Database): void {

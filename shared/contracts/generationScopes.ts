@@ -2,7 +2,7 @@
 import { META_IMAGE } from '../providers/capabilities/meta'
 import { readGenerationParameters, type GenerationParameters, type ParameterKind } from './generationParameters'
 import {
-  DEFAULT_GOOGLE_IMAGE_MODEL, DEFAULT_OPENAI_IMAGE_MODEL, isHunyuan3dModel, isRetiredOpenAIImageModel,
+  DEFAULT_GOOGLE_IMAGE_MODEL, DEFAULT_OPENAI_IMAGE_MODEL, QWEN_IMAGE, isHunyuan3dModel, isRetiredOpenAIImageModel,
   normalizeImageGenerationExecutionPreference, normalizeAudioExecution, normalizeModel3dExecution, SEED_AUDIO_MODEL, normalizeModalityModelId,
   videoExecutionForChannel, type ModalitySettingsSnapshotDto, type ModalitySettingsUpdatePayload,
 } from './modalityRouting'
@@ -59,7 +59,8 @@ export function generationUpdate(kind: GenerationKind, value: GenerationChoice):
   if (kind === 'audio') return { audioGeneration: { execution: normalizeAudioExecution(channelId)!, channelId, model } }
   if (kind === 'model3d') return { model3dGeneration: { execution: normalizeModel3dExecution(channelId)!, channelId, model } }
   return { imageGeneration: { execution: normalizeImageGenerationExecutionPreference(channelId) ?? 'openai', channelId,
-    ...(channelId === 'meta_muse' ? { metaModel: model } : channelId === 'google' ? { googleModel: model } : { openaiModel: model }) } }
+    ...(channelId === 'qwen' ? { qwenModel: model } : channelId === 'meta_muse' ? { metaModel: model }
+      : channelId === 'google' ? { googleModel: model } : { openaiModel: model }) } }
 }
 
 function imageChoice(global: Global | null, raw: unknown): GenerationChoice {
@@ -67,6 +68,7 @@ function imageChoice(global: Global | null, raw: unknown): GenerationChoice {
   const execution = normalizeImageGenerationExecutionPreference(raw) ?? 'auto'
   if (execution === 'off' || execution === 'auto') return execution
   if (execution === 'meta_muse') return { channelId: execution, model: normalizeModalityModelId(image?.metaModel, META_IMAGE) }
+  if (execution === 'qwen') return { channelId: execution, model: normalizeModalityModelId(image?.qwenModel, QWEN_IMAGE) }
   if (execution === 'google') return { channelId: 'google', model: normalizeModalityModelId(image?.googleModel, DEFAULT_GOOGLE_IMAGE_MODEL) }
   // Older fixed relay routes used execution=openai with a distinct channelId.
   const relay = execution === 'openai' && image?.execution === 'openai' && image.channelId

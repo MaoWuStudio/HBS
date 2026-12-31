@@ -122,6 +122,8 @@ function resolveSyncStoredPreview(
   const stored = getCachedAssistantToolImagePreview({
     sessionId,
     messageId: entry.owner.messageId,
+    toolCallId: entry.call.id,
+    liveUnpersisted: entry.owner.liveUnpersisted,
     expectedRevision: entry.artifact.revision,
     expectedByteLength: entry.artifact.byteLength,
     fallbackIndex: entry.owner.imageCallOrdinal,
@@ -434,6 +436,8 @@ export function PrototypeArtifactActivityPreview({
       const stored = await readAssistantToolImagePreview({
         sessionId,
         messageId: entry.owner.messageId,
+        toolCallId: entry.call.id,
+        liveUnpersisted: entry.owner.liveUnpersisted,
         expectedRevision: entry.artifact.revision,
         expectedByteLength: entry.artifact.byteLength,
         fallbackIndex: entry.owner.imageCallOrdinal,
@@ -550,25 +554,42 @@ export function PrototypeArtifactActivityPreview({
 
   const resolveEntryPreview = useCallback(
     (entry: ArtifactImageEntry): LoadedArtifactImagePreview | undefined =>
-      loaded[entry.previewKey] ?? resolveSyncCachedPreview(entry, sessionId),
-    [loaded, sessionId],
+      failedKeys[entry.previewKey] ? undefined : (loaded[entry.previewKey] ?? resolveSyncCachedPreview(entry, sessionId)),
+    [failedKeys, loaded, sessionId],
   )
 
   const handlePreviewError = useCallback(
     (entry: ArtifactImageEntry, preview: LoadedArtifactImagePreview) => {
       if (!entry.artifact) return
       const retryIdentity = preview.cacheKey || `entry:${entry.previewKey}`
-      if (retriedKeysRef.current.has(retryIdentity)) return
+      const markUnavailable = () => {
+        if (preview.cacheKey) invalidateWorkspaceImagePreviewByKey(preview.cacheKey)
+        if (entry.cacheKey) invalidateWorkspaceImagePreviewByKey(entry.cacheKey)
+        setLoaded((prev) => {
+          if (!(entry.previewKey in prev)) return prev
+          const next = { ...prev }
+          delete next[entry.previewKey]
+          return next
+        })
+        setFailedKeys((prev) => (prev[entry.previewKey] ? prev : { ...prev, [entry.previewKey]: true }))
+      }
+      if (retriedKeysRef.current.has(retryIdentity)) {
+        markUnavailable()
+        return
+      }
       retriedKeysRef.current.add(retryIdentity)
       if (preview.cacheKey) {
         invalidateWorkspaceImagePreviewByKey(preview.cacheKey)
+      }
+      if (entry.cacheKey) {
+        invalidateWorkspaceImagePreviewByKey(entry.cacheKey)
       }
       const state = useWorkbenchStore.getState()
       const session = state.sessions.find((item) => item.id === sessionId)
       void (async () => {
         if (entry.preferHistorySnapshot) {
           const snapshotFirst = await loadFromHistorySnapshot(entry)
-          if (snapshotFirst) {
+          if (snapshotFirst && snapshotFirst.src !== preview.src) {
             setLoaded((prev) => ({ ...prev, [entry.previewKey]: snapshotFirst }))
             return
           }
@@ -621,9 +642,11 @@ export function PrototypeArtifactActivityPreview({
           }
         }
         const snapshotFallback = await loadFromHistorySnapshot(entry)
-        if (snapshotFallback) {
+        if (snapshotFallback && snapshotFallback.src !== preview.src) {
           setLoaded((prev) => ({ ...prev, [entry.previewKey]: snapshotFallback }))
+          return
         }
+        markUnavailable()
       })()
     },
     [loadFromHistorySnapshot, sessionId, workspaces, worktrees],

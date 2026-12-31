@@ -409,7 +409,7 @@ describe('MCP authentication lifecycle through a real loopback callback', () => 
     expect(oauthBinding.key).toBe(passiveBinding.key)
     const started = await owner.start(oauthBinding)
     const redirectParam = new URL(started.authorizationUrl!).searchParams.get('redirect_uri')!
-    expect(registeredPayload).toMatchObject({ redirect_uris: [redirectParam], token_endpoint_auth_method: 'none', client_name: 'HongBaoShu' })
+    expect(registeredPayload).toMatchObject({ application_type: 'native', redirect_uris: [redirectParam], token_endpoint_auth_method: 'none', client_name: 'HongBaoShu' })
     const cbUrl = new URL(redirectParam)
     cbUrl.searchParams.set('code', 'dcr-auth-code')
     cbUrl.searchParams.set('state', new URL(started.authorizationUrl!).searchParams.get('state')!)

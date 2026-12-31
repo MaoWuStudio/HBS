@@ -43,19 +43,29 @@ export function registerSessionImagePreviewHandler(assertTrustedSender: (event: 
     const batch = 'messageIds' in request
     const messageIds = batch ? request.messageIds : ['messageId' in request && request.messageId]
     if (!isMessageList(messageIds)) throw new TypeError('invalid_session_image_request')
+    let toolCallId: string | undefined
+    if (!batch && 'toolCallId' in request && request.toolCallId !== undefined) {
+      if (typeof request.toolCallId !== 'string' || !request.toolCallId.trim()) {
+        throw new TypeError('invalid_session_image_request')
+      }
+      toolCallId = request.toolCallId.trim()
+    }
     const database = getDb()
     const owner = ownerFor(event.sender, database).controller.signal
     const isCurrent = () => !owner.aborted && database.open
     const groups = batch ? await describeSessionImageBatch(database, { sessionId, messageIds })
-      : [await describeSessionImages(database, sessionId, messageIds[0]!)]
+      : [await describeSessionImages(database, sessionId, messageIds[0]!, toolCallId)]
     if (!isCurrent()) return []
     const results = groups.map((descriptors, index): SessionImagePreview[] | null => {
       const messageId = messageIds[index]!
+      const capabilityMessageId = toolCallId ? `${messageId}#call:${toolCallId}` : messageId
       return descriptors?.map(image => ({
         ...image,
         ...issueSessionImagePreviewUrls({
-          sessionId, messageId, digest: image.digest, owner, isCurrent,
-          open: variant => openSessionImage(database, sessionId, messageId, image.digest, variant),
+          sessionId, messageId: capabilityMessageId, digest: image.digest, owner, isCurrent,
+          open: variant => (toolCallId
+            ? openSessionImage(database, sessionId, messageId, image.digest, variant, toolCallId)
+            : openSessionImage(database, sessionId, messageId, image.digest, variant)),
         }),
       })) ?? null
     })

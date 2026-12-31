@@ -75,9 +75,18 @@ const originLabels: Record<NonNullable<DiagnosticEvent['faultOrigin']>, string> 
   host: '归因:宿主/运行时',
 }
 
+function cacheShare(read?: number, measured?: number) {
+  if (read === undefined || measured === undefined) return '未知'
+  return read + ' / ' + measured + (measured ? '（' + (100 * read / measured).toFixed(2) + '%）' : '')
+}
+
 function describe(row: DiagnosticEvent) {
+  const change = row.reasoningTierChange
   return [new Date(row.time).toISOString(), row.kind, row.tool, row.selector, row.scope, row.boundary,
     row.protocol, row.transport,
+    change && ('推理档位 ' + change.from + ' → ' + change.to),
+    change && ('切档前缓存读取 ' + cacheShare(change.previousCacheReadInputTokens, change.previousCacheMeasuredInputTokens)),
+    change && ('切档后缓存读取 ' + cacheShare(row.cacheRead, row.cacheInput)),
     row.geminiWriteMode && (row.responseMode === 'delta' ? '增量请求' : '完整请求'),
     row.geminiWriteMode && (row.geminiWriteMode === 'off' ? '请求关闭缓存写入' : '自动缓存'),
     row.geminiWriteMode && ('缓存读取 ' + (row.cacheRead ?? '未报告')
@@ -85,8 +94,30 @@ function describe(row: DiagnosticEvent) {
     row.geminiWriteMode && ('缓存写入 ' + (row.cacheWrite ?? (row.cacheWriteEvidence === 'invalid' ? '计数无效' : '未报告'))),
     row.geminiWriteRate === '1.25x' && '公布写入费率 1.25×（默认 5 分钟）',
     row.geminiWriteRate === 'base' && '缓存写入无额外费用',
+    row.requestToSendMs !== undefined && '请求开始至发送 ' + row.requestToSendMs + ' ms',
+    row.localPrepMs !== undefined && '本地准备 ' + row.localPrepMs + ' ms',
+    row.imageInputMs !== undefined && '图片准备 ' + row.imageInputMs + ' ms',
+    row.projectionMs !== undefined && '请求装配 ' + row.projectionMs + ' ms',
+    row.manifestMs !== undefined && '请求清单 ' + row.manifestMs + ' ms',
+    row.socketMode && ({ new: '新建连接', prepared: '预热连接', reused: '复用连接' })[row.socketMode],
+    row.socketOpenMs !== undefined && '建连总时长 ' + row.socketOpenMs + ' ms',
+    row.socketWaitMs !== undefined && '发送前等待连接 ' + row.socketWaitMs + ' ms',
+    row.serializeMs !== undefined && '序列化 ' + row.serializeMs + ' ms',
+    row.socketSendMs !== undefined && '套接字提交 ' + row.socketSendMs + ' ms',
     row.firstChunkMs !== undefined && '首批响应 ' + row.firstChunkMs + ' ms',
+    row.preOutputWaitMs !== undefined && '首输出前等待 ' + row.preOutputWaitMs + ' ms',
+    row.reasoningStreamMs !== undefined && '思考流 ' + row.reasoningStreamMs + ' ms',
+    row.outputStreamMs !== undefined && '输出流 ' + row.outputStreamMs + ' ms',
     row.streamMs !== undefined && '流式接收 ' + row.streamMs + ' ms',
+    row.networkAndGatewayMs !== undefined && '网络与网关 ' + row.networkAndGatewayMs + ' ms',
+    row.engineTtftMs !== undefined && '引擎TTFT ' + row.engineTtftMs + ' ms',
+    row.engineGenerationMs !== undefined && '引擎生成 ' + row.engineGenerationMs + ' ms',
+    row.afterStreamMs !== undefined && '末包至记录 ' + row.afterStreamMs + ' ms',
+    row.queueWaitMs !== undefined && '队列等待 ' + row.queueWaitMs + ' ms',
+    row.dispatchPrepMs !== undefined && '派发准备 ' + row.dispatchPrepMs + ' ms',
+    row.micIdleMs !== undefined && '静默判停 ' + row.micIdleMs + ' ms',
+    row.rtcRttMs !== undefined && 'RTC RTT ' + row.rtcRttMs + ' ms',
+    row.reasoningTokens !== undefined && '推理Token ' + row.reasoningTokens,
     row.alias === true && '通过别名读取', row.state,
     row.faultOrigin && originLabels[row.faultOrigin],
     row.recoveredInTurn === true && '同轮已自愈',
@@ -161,6 +192,7 @@ export async function buildDiagnosticArchive(
       ? { ...row, faultOrigin: inferredOrigin, recoveredInTurn }
       : row
     if ((enrichedRow.kind === 'provider_timing' || enrichedRow.geminiWriteMode) && target.kind !== 'recent') summary.push(describe(enrichedRow))
+    if (enrichedRow.reasoningTierChange && i < rows.length - 1) summary.push(describe(enrichedRow))
     if (enrichedRow.state === 'failed' || enrichedRow.state === 'incomplete' || enrichedRow.kind === 'renderer') latest = enrichedRow
     const { session, turn, call, transcript: _transcript, request, connection, response, parentResponse,
       comparisonResponse, steerInput, steerFrame, steerId: steer, ...fields } = enrichedRow

@@ -309,13 +309,14 @@ export function desktopImagePolicy(input: ProviderImageTokenModel): DesktopImage
   if (provider === 'google' || provider === 'google-vertex' || family('gemini')) {
     return { maxEdge: 1920, detail: 'original' }
   }
-  // 地爬会反复观察桌面。OpenAI 日常截图按 1600 长边和 32 像素网格发送，
-  // 16:9 通常得到 1600×896。需要读小字时由 observe(inspect) 单次提高精度。
+  // 地爬会反复观察桌面。OpenAI 现代视觉模型日常截图按 1056 长边和 32 像素网格发送，
+  // 16:9 得到 1056×594（33×19 = 627 patches），对齐高帧率桌面交互预算；
+  // 需要读小字时由 observe(inspect: true) 单次提升至 1920×1080，inspect_visual 保持高精局部裁图。
   // 保持截图尺寸与坐标锚点一致，不能在普通附件处理阶段再按另一套预算缩放。
   // https://developers.openai.com/api/docs/guides/tools-computer-use-integration
   if (provider === 'openai' || provider === 'openai-codex' || family('gpt')) {
     if (isModernOpenAIGptModel(model)) {
-      return { maxEdge: openAIProviders.some(id => id === provider) ? 1600 : 2048, grid: 32, detail: 'original' }
+      return { maxEdge: openAIProviders.some(id => id === provider) ? 1056 : 2048, grid: 32, detail: 'original' }
     }
     return { maxEdge: 1600, grid: 32, detail: provider === 'openai-codex' ? 'auto' : 'high' }
   }

@@ -1180,7 +1180,7 @@ export const EN_US_FOUNDATION_MESSAGES = {
   'messageList.toolActivity.failedTranscribeMedia': 'Media transcription failed',
   'messageList.toolActivity.failedGeneric': '{{name}} failed',
   'messageList.mcp.completionUnknown': 'Result unknown: the operation may have taken effect. Check the actual state first.',
-  'messageList.mcp.reissued': 'The response was interrupted, so the call was re-sent {{count}} time(s) as the protocol requires. It may have run more than once.',
+  'messageList.mcp.reissued': 'The response was interrupted, so the call was retried {{count}} time(s). It may have run more than once.',
   'messageList.mcp.protocolUnsupported': 'MCP protocol version unsupported',
   'messageList.mcp.needsAuth': 'MCP authentication required',
   'messageList.mcp.forbidden': 'MCP permission denied',

@@ -3,7 +3,7 @@ import { decodeHarnessContent, type HarnessImagePart } from '@hongbaoshu/harness
 import { BoundedLruMap } from '@shared/runtime/boundedLruMap'
 import { verifiedImageDigest, rememberVerifiedImageDigest } from './verified-image-digest'
 import { createHash } from 'node:crypto'
-import { RUNTIME_PROMPT_IMAGE_MAX_BYTES } from '@shared/runtime/context/runtimePromptImage'
+import { isCanonicalRuntimeImageBase64, RUNTIME_PROMPT_IMAGE_MAX_BYTES } from '@shared/runtime/context/runtimePromptImage'
 
 import type {
   RuntimePromptImage,
@@ -58,6 +58,7 @@ interface ParsedProviderImage {
 
 class HostProviderImageSidecar implements ProviderImageSidecar {
   #buffer: Buffer | null
+  #knownBase64: string | null
 
   constructor(
     buffer: Buffer,
@@ -66,8 +67,10 @@ class HostProviderImageSidecar implements ProviderImageSidecar {
     readonly height: number,
     readonly preferredDetail?: RuntimePromptImageDetail,
     readonly payloadLength?: number,
+    knownBase64?: string,
   ) {
     this.#buffer = buffer
+    this.#knownBase64 = knownBase64 ?? null
     this.byteLength = buffer.byteLength
     Object.freeze(this)
   }
@@ -80,10 +83,12 @@ class HostProviderImageSidecar implements ProviderImageSidecar {
 
   takeBase64(): string | null {
     const buffer = this.#buffer
+    const known = this.#knownBase64
     if (!buffer) return null
     this.#buffer = null
+    this.#knownBase64 = null
     try {
-      return buffer.toString('base64')
+      return known ?? buffer.toString('base64')
     } finally {
       buffer.fill(0)
     }
@@ -92,6 +97,7 @@ class HostProviderImageSidecar implements ProviderImageSidecar {
   dispose(): void {
     const buffer = this.#buffer
     this.#buffer = null
+    this.#knownBase64 = null
     buffer?.fill(0)
   }
 
@@ -107,6 +113,7 @@ class HostProviderImageSidecar implements ProviderImageSidecar {
 export function createProviderImageSidecar(
   buffer: Buffer,
   preferredDetail?: RuntimePromptImageDetail,
+  sourceBase64?: string,
 ): ProviderImageSidecar {
   if (!Buffer.isBuffer(buffer) || buffer.byteLength === 0) {
     throw new ProviderImageValidationError('provider_image_empty')
@@ -115,6 +122,12 @@ export function createProviderImageSidecar(
   // their admission surface; model-specific limits belong to each Provider.
   const parsed = parseProviderImage(buffer)
   assertProviderImageDimensions(parsed.width, parsed.height)
+  const expectedBase64Len = Math.ceil(buffer.byteLength / 3) * 4
+  const knownBase64 = sourceBase64 !== undefined
+    && sourceBase64.length === expectedBase64Len
+    && isCanonicalRuntimeImageBase64(sourceBase64)
+    ? sourceBase64
+    : undefined
   return new HostProviderImageSidecar(
     buffer,
     parsed.mediaType,
@@ -122,6 +135,7 @@ export function createProviderImageSidecar(
     parsed.height,
     preferredDetail,
     parsed.payloadLength,
+    knownBase64,
   )
 }
 

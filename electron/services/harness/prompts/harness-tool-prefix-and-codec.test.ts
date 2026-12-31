@@ -913,6 +913,34 @@ describe('durable non-executable Core tool prefix', () => {
     expect(await read()).toBeUndefined()
     expect(metadata().unrelatedUserNote).toBe('keep')
   })
+
+  it('reuses a pinned liveLeanDisclosure tool prefix during and immediately after hangup, then switches cleanly once cleared by a non-live turn', async () => {
+    const { LIVE_LEAN_DISCLOSURE_METADATA_KEY } = await import('../tool-bindings/live-call-tool')
+    const { livePerception } = await import('../../voice/live-perception-coordinator')
+    const { callId } = await livePerception.start(
+      { actorKind: 'secretary', actorLabel: '助手', sessionId, rootSessionId: sessionId },
+      false,
+      async id => ({ ok: true, callId: id }),
+      async () => true,
+    )
+    try {
+      patchMainSessionMetadataFields(sessionId, { set: { [LIVE_LEAN_DISCLOSURE_METADATA_KEY]: true } })
+      const leanDisclosure = snapshotHbsToolPrefixDisclosure(metadata(), fixture.config, undefined, true, [], null, true)
+      await sampleAndRecord(definitions, undefined, leanDisclosure)
+      expect(await read()).toEqual(definitions)
+    } finally {
+      livePerception.end(callId!)
+    }
+    // Right after hangup (before any post-hangup text turn), manual compaction
+    // still reuses the exact in-call recorded prefix so KV cache stays warm.
+    expect(await read()).toEqual(definitions)
+    // Once a post-hangup text turn clears the live-lean pin, the old lean prefix
+    // is cleanly invalidated in favor of the normal chat surface.
+    patchMainSessionMetadataFields(sessionId, { set: { [LIVE_LEAN_DISCLOSURE_METADATA_KEY]: false } })
+    const observe = vi.fn()
+    expect(await read({ observe })).toBeUndefined()
+    expect(observe).toHaveBeenCalledWith(expect.objectContaining({ status: 'stale', reason: 'configuration_changed' }))
+  })
 })
 
 describe('ProviderManager Harness Core message codec', () => {

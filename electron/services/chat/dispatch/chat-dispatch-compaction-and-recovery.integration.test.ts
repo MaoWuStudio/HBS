@@ -578,37 +578,68 @@ describe('chat dispatch compaction, checkpoints, continuation, and recovery', ()
       harnessSessionTranscriptOwnerSeed: 'unassigned_v1' })
     const { callId } = await livePerception.start({ sessionId, rootSessionId: sessionId, actorKind: 'chat', actorLabel: 'chat' },
       false, async id => ({ ok: true, callId: id }), async () => true)
-    const speech = (turnIndex: number, userText: string) => checkpointVoiceTranscript(sessionId, {
-      type: 'turn_sealed', callId: callId!, turnIndex, userText, assistantText: '',
+    const requests: HarnessModelRequest[] = []
+    const latestInput = () => requests.at(-1)?.messages.filter(message => message.role === 'user').at(-1)?.content
+      .flatMap(part => part.type === 'text' ? [part.text] : []).join('\n')
+    const speech = (turnIndex: number, userText: string, assistantText = '') => checkpointVoiceTranscript(sessionId, {
+      type: 'turn_sealed', callId: callId!, turnIndex, userText, assistantText,
     })
     const send = async (id: string) => {
       const user = admittedUserTurn({ messageId: id, displayContent: '核对界面' })
       registerVoiceDelegation(sessionId, id, user.displayContent, callId)
       const preview = () => voiceDelegationContext(voiceDelegationForInput(sessionId, id), sessionId, id)
+      const before = requests.length
       const pending = preview()
       expect(preview()).toEqual(pending)
+      expect(requests).toHaveLength(before)
       expect(await dispatchChatToSession({ sessionId, userMessageId: id, content: user.displayContent,
         rawUserContent: user.displayContent, userTurnAdmission: user, rendererUserTurnClaim: 'new', backendType: 'native_agent',
         apiProvider: 'xai', model: 'grok-4.6', allowedTools: ['web_search'], emitResponses: false })).toMatchObject({ ok: true })
+      expect(requests).toHaveLength(before + 1)
       return pending
     }
-    harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream() {
+    harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream(request) {
+      requests.push(request)
+      yield { type: 'usage', final: true, usage: {
+        inputTokens: 1000, outputTokens: 100, cachedInputTokens: requests.length === 1 ? 0 : 600,
+      } }
       yield { type: 'text_delta', delta: '已核对当前界面。'.repeat(100) }
       yield { type: 'done', finishReason: 'stop' }
     } }
     try {
-      speech(1, '初始窗口')
+      speech(1, '初始窗口', '收到窗口描述')
+      checkpointVoiceTranscript(sessionId, {
+        type: 'turn_sealed', callId: 'different-call', turnIndex: 1, userText: '另一通电话', assistantText: '',
+      })
+      expect(requests).toHaveLength(0)
       expect(await send('voice-user-a')).toContain('初始窗口')
+      expect(latestInput()).toContain('收到窗口描述')
+      expect(latestInput()).not.toContain('另一通电话')
       speech(3, '第三个标签')
+      speech(4, '闲聊问候', '闲聊答复')
+      expect(requests).toHaveLength(1)
       const next = await send('voice-user-b')
       expect(next).toContain('第三个标签')
       expect(next).not.toContain('初始窗口')
+      // Prior turns can remain in history. Only the newly appended envelope is incremental.
+      expect(JSON.stringify(requests[1]!.messages)).toContain('初始窗口')
+      expect(latestInput()).not.toContain('初始窗口')
+      expect(latestInput()).toContain('第三个标签')
+      expect(latestInput()).toContain('闲聊问候')
+      expect(latestInput()).toContain('闲聊答复')
+      expect(readAgentUsageInDatabase(getDb(), { executor: 'chat', provider: 'xai' })).toMatchObject({
+        measuredRequests: 2, unmeasuredRequests: 0, cacheMeasuredInputTokens: 2000, cachedInputTokens: 600,
+      })
       const compact = await executeManualCompaction(() => null, { compactContext: compactHbsHarnessCoreSession },
         { sessionId, mode: 'commit' })
       expect(compact, compact.reason).toMatchObject({ status: 'compacted' })
       speech(2, '迟到的指令')
-      speech(1, '更正后的窗口')
+      speech(1, '更正后的窗口', '收到窗口描述')
       const corrected = await send('voice-user-c')
+      expect(latestInput()).toContain('迟到的指令')
+      expect(latestInput()).toContain('更正后的窗口')
+      expect(latestInput()).toContain('"correction":true')
+      expect(latestInput()).not.toMatch(/收到窗口描述|闲聊问候|闲聊答复|第三个标签|另一通电话/u)
       expect(corrected).toContain('迟到的指令')
       expect(corrected).toContain('更正后的窗口')
       expect(corrected).toContain('"correction":true')

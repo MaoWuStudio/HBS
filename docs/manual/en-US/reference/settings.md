@@ -78,6 +78,7 @@
 | windowBehavior.closeAction | Close button behavior | When you click the title bar close button | hide (Minimize to tray), quit (Quit) | "hide" | Follow permission mode |
 | windowBehavior.floatingDockEnabled | Floating assistant | Keep a small assistant window above other applications | boolean | true | Follow permission mode |
 | windowBehavior.hardwareAccelerationEnabled | Hardware acceleration | Use the GPU for rendering and video playback. Restart the workbench to apply changes. | boolean | true | Follow permission mode |
+| windowBehavior.startupSessionBehavior | Startup session | Default session opened when launching the workbench | new_session (New conversation), restore_last (Restore last session) | "new_session" | Follow permission mode |
 | terminalDefaultShell | Default shell | Applies only to new terminals. | string | "auto" | Follow permission mode |
 | userProfile.name | Preferred name | How AI should address you | string | "" | Always ask |
 | userProfile.occupation | What do you do? | Helps AI choose the right level of detail and terminology | string | "" | Always ask |

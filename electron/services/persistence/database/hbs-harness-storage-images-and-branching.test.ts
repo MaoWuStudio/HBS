@@ -11,6 +11,7 @@ vi.mock('../app-storage-paths', () => ({
 
 import {
   createHarnessCore,
+  decodeHarnessDeferredSessionSnapshot,
   DEFAULT_HARNESS_CONFIG,
   HARNESS_NESTED_TOOL_METADATA_KEY,
   HARNESS_TOOL_SIZED_IMAGE_INDICES,
@@ -60,6 +61,29 @@ describe('HbsHarnessStorage images, branching, and lineage integrity', () => {
   setupHarnessStorageTestLifecycle(storageRoot)
 
   describe('stored image BLOBs, lazy hydration, and branching', () => {
+    it.each([true, false])('keeps historical images packed when a tool initializes its tables mid-turn (sealed=%s)', async sealed => {
+      const { seed, content } = seedToolImageHistory('image-save-schema-change')
+      await createStorage().save(sealed ? seed : { ...seed, contextCheckpoints: [] }, null)
+      await closeDatabase()
+      const storage = createStorage()
+      const session = (await storage.loadForTurn(seed.id))!
+      const next = decodeHarnessDeferredSessionSnapshot({ ...session, revision: 1, updatedAt: 31 }, session)
+      const db = getDb()
+      db.exec('CREATE TABLE tool_journal (id TEXT PRIMARY KEY)')
+      const materialize = vi.spyOn(sessionHistoryLineage, 'materializeSessionHistoryRollout')
+      try {
+        await storage.save(next, 0)
+        expect(materialize).toHaveBeenCalledTimes(1)
+        expect(materialize.mock.calls[0]?.[1].imageVerification).toBeDefined()
+      } finally {
+        materialize.mockRestore()
+      }
+      await closeDatabase()
+      const saved = await createStorage().loadForTurn(seed.id)
+      expect(saved?.revision).toBe(1)
+      expect(saved?.messages.find(message => message.id === 'r-0')?.content).toEqual(content(0))
+    })
+
     it('rechecks verified history images after another SQLite connection replaces their bytes', async () => {
       const id = 'image-proof-external-commit'
       const { seed } = seedToolImageHistory(id)

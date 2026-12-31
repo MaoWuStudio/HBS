@@ -5,6 +5,26 @@ import { livePerception } from '../../voice/live-perception-coordinator'
 
 const promotedTools = new Set(['window_manage', 'observe', 'act', 'inspect_visual', 'live_watch', 'end_voice_call'])
 
+export const LIVE_LEAN_DISCLOSURE_METADATA_KEY = 'hbsLiveLeanToolDisclosureV1'
+
+/** Minimal direct surface for sessions that begin inside a live call. All other
+ * admitted tools remain authorized and discoverable via access_tool_catalog
+ * without mutating the top-level tools prefix mid-session. */
+const liveLeanDirectTools = new Set([
+  'window_manage', 'observe', 'act', 'inspect_visual', 'live_watch', 'end_voice_call',
+  'ask_user_question', 'skills_read', 'send_user_message',
+  'exit_plan_mode', 'request_orchestrator_review',
+  'run_code', 'read_program_result', 'wait_for_tools', 'access_tool_catalog', 'access_mcp_service',
+])
+
+export function isLiveLeanDirectTool(logicalName: string): boolean {
+  return liveLeanDirectTools.has(logicalName)
+}
+
+export function isLiveLeanDisclosurePinned(metadata: Record<string, unknown> | null | undefined): boolean {
+  return metadata?.[LIVE_LEAN_DISCLOSURE_METADATA_KEY] === true
+}
+
 export function liveCallDisclosure(sessionId: string) {
   const call = livePerception.snapshot().call
   return call?.owner.sessionId === sessionId ? { liveCallId: call.callId, promotedTools } : {}
