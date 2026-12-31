@@ -2,6 +2,7 @@
 import type { HarnessTool, HarnessToolDefinition } from '@hongbaoshu/harness-core'
 import type { LiveIslandControlAction } from '@shared/live/liveIslandState'
 import { livePerception } from '../../voice/live-perception-coordinator'
+import { liveVoiceSessionManager } from '../../voice/live-voice-session-service'
 
 const promotedTools = new Set(['window_manage', 'observe', 'act', 'inspect_visual', 'live_watch', 'end_voice_call'])
 
@@ -71,8 +72,6 @@ export function liveCallTools(sessionId: string, callId?: string): HarnessTool[]
     ...endCallDefinition,
     isAvailable: context => context.sessionId === sessionId,
     async execute(context) {
-      context.signal.throwIfAborted()
-      const { liveVoiceSessionManager } = await import('../../voice/live-voice-session-service')
       context.signal.throwIfAborted()
       const current = state(context.sessionId)
       if (!current) throw new Error('live_call_expired')

@@ -25,7 +25,7 @@ import { buildOrderedVoiceChannelCandidates, connectElectronVoiceWebSocket, insp
 import { ensureExtensionDirectory, openExtensionFile, requireExtensionDirectory } from './extension-files'
 import { ExtensionOperationError, isExtensionRecord } from './extension-manifest'
 import { decodePluginMedia, mediaMime, openPluginMedia, safeMediaName, validateKnownMediaBytes } from './extension-plugin-service-bridge'
-import type { LiveVoiceSessionManager } from '../voice/live-voice-session-service'
+import { LiveVoiceSessionManager } from '../voice/live-voice-session-service'
 
 function unavailable(code?: string): never {
   if (code?.includes('no_channel') || code?.includes('unconfigured') || code?.includes('disabled')) throw new ExtensionOperationError('not_configured', 'The requested modality is not configured.')
@@ -324,7 +324,6 @@ export class ExtensionModalityBridge {
   }
 
   private async openVoice(id: string, op: Operation, signal: AbortSignal, bound?: PickedModel) {
-    const { LiveVoiceSessionManager } = await import('../voice/live-voice-session-service')
     signal.throwIfAborted()
     const selection = bound?.('speech.live')
     const config = selection && loadConfig()

@@ -345,13 +345,15 @@ describe('application database message history contract', () => {
       messageCount: 139,
       replayUser: { id: 'm139', content: 'message 139', modelContent: 'canonical quoted model prompt' },
     })
-    expect(regen.messagePage.messages).toHaveLength(64)
+    // Keep the user message that starts the oldest visible turn.
+    expect(regen.messagePage.messages).toHaveLength(65)
+    expect(regen.messagePage.messages[0]).toMatchObject({ id: 'm75', role: 'user' })
     expect(checkpointIds()).toEqual(['safe-prefix'])
     expect(JSON.parse(getMessagesByIds('session-1', ['m139'])[0]?.metadata ?? '{}')).not.toHaveProperty('modelContent')
     expect(materializeSessionHistoryRollout(getDb(), { sessionId: 'session-1', rolloutId: beforeRegenerate.rolloutId, endOrdinalExclusive: beforeRegenerate.endOrdinalExclusive })).toHaveLength(150)
     expectProjectionMatchesCurrentRollout('session-1')
 
-    // Anchors outside the latest 64-row renderer window work for both regenerate and plain delete.
+    // Anchors outside the latest renderer window work for both regenerate and plain delete.
     expect(getMessagePage({ sessionId: 'session-1' }).messages.some((item) => item.id === 'm21')).toBe(false)
     const deleted = truncateSessionMessagesFrom({ sessionId: 'session-1', messageId: 'm21', prepareReplayUser: false, timestamp: 201 })
     expect(deleted.replayUser).toBeUndefined()

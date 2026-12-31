@@ -138,6 +138,7 @@ vi.mock('../../services/providers/adapters/provider-adapter-registry', () => ({
 }))
 
 vi.mock('../../services/providers/capabilities/main-context-capability-registry', () => ({
+  bindOfficialCatalogEndpoint: vi.fn(),
   replaceMainContextCapabilitySnapshot: host.catalog.capabilities,
   resolveMainModelVersion: () => undefined,
 }))

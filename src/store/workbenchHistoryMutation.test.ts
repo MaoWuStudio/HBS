@@ -744,7 +744,10 @@ describe('Main-owned paged history mutations', () => {
     })
     await expect(switchedLoad).resolves.toBe('superseded')
     expect(useWorkbenchStore.getState().currentSessionId).toBe(nextSession.id)
-    expect(useWorkbenchStore.getState().messagesBySession[session.id]).toHaveLength(64)
+    const retained = useWorkbenchStore.getState().messagesBySession[session.id]!
+    expect(retained).toHaveLength(65)
+    expect(retained[0]).toMatchObject({ id: 'm35', role: 'user' })
+    expect(retained.at(-1)?.id).toBe('m99')
     expect(useWorkbenchStore.getState().messageHistoryBySession[session.id]?.loading).toBe(false)
   })
 

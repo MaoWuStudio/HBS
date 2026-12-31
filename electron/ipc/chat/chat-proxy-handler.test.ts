@@ -894,7 +894,7 @@ describe('voice-session-agent-bridge', () => {
       const guidance = voiceDelegationContext(ongoing, sessionId)
       expect(guidance).toContain('同一轮连续调用工具推进')
       expect(guidance).toContain('create_goal')
-      expect(guidance).toContain('解说和局部进度不结束目标')
+      expect(guidance).toContain('对话和局部进度不结束目标')
       expect(guidance).toContain('USER_INTERRUPTED')
       expect(guidance).not.toContain('用一句话给出结论')
       await bridge.delegateTask({ callId, sessionId, request: '点击确定按钮', routeHint: { thinkingTier: 'mid' } })

@@ -399,7 +399,9 @@ it.runIf(wayland)('never infers a Wayland share or a right to send desktop input
     expect(process.env.DISPLAY).toBeFalsy()
     expect(await act({ action: 'click', point: [500, 300] })).toMatchObject({ ok: false, errorCode: 'ERR_SHARE_REQUIRED' })
     expect(await act({ action: 'hotkey', keys: ['Ctrl', 'a'] })).toMatchObject({ ok: false, errorCode: 'ERR_SHARE_REQUIRED' })
-    expect(await call('inspect_visual', { snapshot_id: origin.snapshot_id, target_ref: ref('Message') }))
+    await expect(call('inspect_visual', { snapshot_id: origin.snapshot_id, target_ref: ref('Message') }))
+      .rejects.toMatchObject({ reasonCode: 'ERR_INVALID_ARGS', retryable: true, targetStarted: false })
+    expect(await call('inspect_visual', { snapshot_id: origin.snapshot_id, region: [250, 145, 750, 235] }))
       .toMatchObject({ ok: false, errorCode: 'ERR_SHARE_REQUIRED' })
     expect(events).not.toContain('clicked')
   } finally {
