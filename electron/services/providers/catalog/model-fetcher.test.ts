@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fingerprintProviderEndpoint } from '@shared/providers/modelCapabilities'
 import { XAI_DEFAULT_BASE_URL } from '@shared/providers/providerDefaults'
 import {
   clearMainContextCapabilitySnapshotForTest,
@@ -263,6 +264,46 @@ describe('ModelFetcher core discovery and projection', () => {
 
       await expect(fetcher.fetchProviderCatalog('xai', config)).resolves.toEqual([])
       expect((await fetcher.fetchAll({ xai: config })).xai).toBeUndefined()
+    })
+
+    it('uses Grok 5 Beta capabilities only for discovered enterprise models and respects account limits', async () => {
+      const beta = { id: 'grok-5-beta', capabilities: { reasoning_effort: ['max', 'high', 'medium', 'low'], default_reasoning_effort: 'medium' } }
+      const transport = vi.fn<typeof fetch>()
+        .mockResolvedValueOnce(catalogResponse({ models: [{ id: 'grok-4.7' }] }))
+        .mockResolvedValueOnce(catalogResponse({ data: [beta] }))
+        .mockResolvedValueOnce(catalogResponse({ models: [beta] }))
+        .mockResolvedValueOnce(catalogResponse({ data: [] }))
+        .mockResolvedValueOnce(catalogResponse({ models: [{ ...beta, context_length: 128_000 }] }))
+      vi.stubGlobal('fetch', transport)
+      const fetcher = createOfflineModelFetcher()
+      const config = { apiKey: 'enterprise' }
+      const basic = await fetcher.fetchProviderCatalog('xai', { apiKey: 'basic' })
+      expect(basic.map(row => row.id)).toEqual(['grok-4.7'])
+      const models = await fetcher.fetchProviderCatalog('xai', config)
+      expect(models).toMatchObject([{
+        id: beta.id, displayName: 'Grok 5 Beta', advertisedContextWindow: 576_000, contextWindow: 547_200,
+        inputModalities: ['image', 'text'], supportsThinking: true,
+        reasoningCapability: { supportedTiers: ['low', 'mid', 'high', 'max'], xaiAllowsOff: false,
+          codexReasoningLevelByTier: { max: 'max', mid: 'medium' } },
+      }])
+      replaceMainContextCapabilitySnapshot({ 'api:xai': fetcher.projectProviderCatalog('xai', config, models) })
+      const wire = (effort?: 'none' | 'low' | 'high' | 'max') => createResponsesHarnessModelRequest(
+        { provider: 'xai', model: beta.id }, createTestHarnessModelRequest({
+          modelId: beta.id,
+          ...(effort && { reasoning: { enabled: effort !== 'none', effort } }),
+        }))
+      expect(wire().reasoning?.effort).toBe('medium')
+      expect(wire('none').reasoning?.effort).toBe('low')
+      for (const level of ['low', 'high', 'max'] as const) expect(wire(level).reasoning?.effort).toBe(level)
+      const restricted = await fetcher.fetchProviderCatalog('xai_api', { apiKey: 'restricted' })
+      expect(restricted[0]?.advertisedContextWindow).toBe(128_000)
+      const saved = [{ id: beta.id, displayName: 'Beta', provider: 'xai_api', supportsThinking: true }]
+      const project = (baseUrl?: string) => fetcher.projectProviderCatalog('xai_api', { ...config, baseUrl }, saved)
+      expect(project()[0]).toMatchObject({
+        advertisedContextWindow: 576_000, contextWindowIdentity: { endpointFingerprint: fingerprintProviderEndpoint(XAI_DEFAULT_BASE_URL) },
+      })
+      expect(project('https://relay.example/v1')[0]?.contextWindow).toBeUndefined()
+      expect(fetcher.projectProviderCatalog('xai_api', config, [])).toEqual([])
     })
 
     it('uses Grok language membership and effort metadata, enriching only exact IDs from the general catalog', async () => {

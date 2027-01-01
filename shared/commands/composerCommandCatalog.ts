@@ -22,6 +22,7 @@ export const PROTOTYPE_COMPOSER_COMMANDS = [
   { id: 'clear', name: '/clear', d: 'M3 6h18', d2: 'M8 6V4h8v2M19 6l-1 14H6L5 6' },
   { id: 'resume', name: '/resume', d: 'M3 12a9 9 0 1 0 9-9 9 9 0 0 0-6.36 2.64L3 8', d2: 'M3 3v5h5M12 7v5l4 2' },
   { id: 'skill', name: '/skill', d: 'M4 21v-7M12 21v-9M20 21v-5', d2: 'M2 14h4M10 8h4M18 16h4' },
+  { id: 'explain', name: '/explain', d: 'M12 22a10 10 0 1 0 0-20 10 10 0 1 0 0 20Z', d2: 'M9 9a3 3 0 1 1 5 2.2c-1 .8-2 1.3-2 2.8M12 17h.01' },
 ] as const
 export type PrototypeComposerCommand = typeof PROTOTYPE_COMPOSER_COMMANDS[number]['id']
 
@@ -72,7 +73,7 @@ export function withCommandContributions(base: readonly ComposerMenuCommand[], e
 }
 
 const reservedTranslations = [EN_US_COMPOSER_COMMAND_MESSAGES, ZH_CN_COMPOSER_COMMAND_MESSAGES]
-  .flatMap(messages => Object.entries(messages).filter(([key]) => !key.endsWith('.description'))
+  .flatMap(messages => Object.entries(messages).filter(([key]) => key.endsWith('.label') || key.endsWith('.aliases'))
     .flatMap(([, value]) => value.split('|').map(normalizeComposerCommandName)))
   .concat([...retiredNames])
 

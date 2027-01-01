@@ -77,8 +77,8 @@ export interface EffectiveCapabilityPolicy {
   mcpDisabled: string[]
 }
 
-export function defaultCapabilityTiming(kind: CapabilityKind, id: string, explicitOnly = false): CapabilityTiming | undefined {
-  if (kind === 'skill') return explicitOnly ? 'manual' : 'start'
+export function defaultCapabilityTiming(kind: CapabilityKind, id: string): CapabilityTiming | undefined {
+  if (kind === 'skill') return 'start'
   if (kind !== 'tool' || !canChooseToolTiming(id)) return undefined
   return isDefaultDirectTool(id) ? 'start' : 'lookup'
 }

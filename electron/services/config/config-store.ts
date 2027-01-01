@@ -73,6 +73,7 @@ import type {
   HbsPermissionProfileId,
 } from '@shared/permissions/permissionProfiles'
 import {
+  HBS_PERMISSION_MODE_DEFINITIONS,
   normalizeHbsNewSessionPermissionModeId,
   type HbsApprovalReviewer,
   type HbsNewSessionPermissionModeId,
@@ -165,7 +166,7 @@ import {
   projectProviderConfigsForPersistence,
   stripProviderApiKeySecretsFromRawDocument,
 } from './provider-api-key-config'
-import type { ScopedPermissionDefaults } from './scoped-permission-defaults'
+import { SCOPED_PERMISSION_DEFAULT_KEYS, type ScopedPermissionDefaults } from './scoped-permission-defaults'
 import {
   findConfigWebSearchSecret as findWebSearchSecret,
   loadAndMigrateConfigWebSearchSecrets,
@@ -1581,11 +1582,31 @@ export function inspectHbsNewSessionPermissionModePersistence(
     const document = readConfigDocument(getConfigPath())
     if (document.status === 'absent') return 'absent'
     if (document.status !== 'valid') return 'unavailable'
-    return Object.prototype.hasOwnProperty.call(document.parsed, 'newSessionPermissionMode')
+    // Older profiles can store the reviewer, policy or profile independently.
+    return SCOPED_PERMISSION_DEFAULT_KEYS.some((key) => Object.hasOwn(document.parsed, key))
       ? 'present'
       : 'absent'
   } catch {
     return 'unavailable'
+  }
+}
+
+export function initializeHbsNewSessionPermissionMode(
+  readConfirmedMode: (sessionId: string) => 'request' | 'approve_for_me' | undefined,
+): void {
+  const state = inspectHbsNewSessionPermissionModePersistence()
+  if (state === 'present') return
+  if (state === 'unavailable') {
+    console.warn('[ConfigStore] Settings unavailable; skipped new-session permission-mode migration and kept safe request default.')
+    return
+  }
+
+  const { account, lastSessionId } = loadConfig(['account', 'lastSessionId'])
+  const mode = lastSessionId
+    ? readConfirmedMode(lastSessionId) ?? 'request'
+    : account?.firstRunCompleted === false ? BUILTIN_SETTINGS.newSessionPermissionMode.default : 'request'
+  if (!persistHbsNewSessionPermissionMode(mode, HBS_PERMISSION_MODE_DEFINITIONS[mode]).ok) {
+    console.warn('[ConfigStore] New-session permission-mode migration was not persisted; using safe request default.')
   }
 }
 

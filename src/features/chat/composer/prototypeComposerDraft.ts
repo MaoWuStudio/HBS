@@ -875,6 +875,11 @@ export function usePrototypeComposerDraft(options: PrototypeComposerDraftOptions
     const command = expandedTemplate === undefined && !edit && !editingReplacement ? parseComposerCommand(rawValue, commandCatalog) : null
     const asCompact = command?.command.id === 'compact' && !edit
     const pill = edit ? null : leadingComposerCommand(command, true)
+    // Review a restored Explain draft as plain text before sending. Other scopes own their IDs.
+    if (pill?.id === 'skill' && pill.scope === 'system' && pill.selector === 'explain') {
+      setValue(t('composer.command.explain.prompt') + '\n' + pill.body)
+      return false
+    }
     const asGoal = command?.command.id === 'goal' && !edit
     const canonicalText = command && (asCompact || command.command.id === 'skill') ? command.canonicalText : rawValue
     const content = (asGoal ? command.args : expandedTemplate ?? canonicalText).trim()

@@ -12,18 +12,17 @@ export function supplementCatalog(settings: ApiProviderConfig, snapshot: Provide
     || settings.protocolAdapterId || snapshot.draft || snapshot.status !== 'ready' || snapshot.updatedAt == null
     || initialCatalogPreset(snapshot.provider, snapshot.direct === true) !== 'recommended') return
 
-  const fixed = resolveProviderModelCatalogSelectionMode(settings.modelAllowlist, settings.modelAllowlistMode) === 'explicit'
-  const current = new Set(fixed ? settings.modelAllowlist : snapshot.enabledModelIds)
+  // Older clients persisted a fixed nonempty list without an explicit mode.
+  if (resolveProviderModelCatalogSelectionMode(settings.modelAllowlist, settings.modelAllowlistMode) === 'explicit') return
+  const current = new Set(snapshot.enabledModelIds)
   if (!current.size) return
   const selection = policy?.selection
   const { generated } = projectCatalogSelection(snapshot.provider, snapshot.models,
     { selection: { preset: 'recommended', excluded: selection?.excluded } }, true)
   if (!generated.size || current.size >= generated.size) return
-  const additions = [...generated].filter(id => !current.has(id))
   const next: ApiProviderConfig = { ...settings, catalogRecommendationsApplied: true }
-  if (fixed) {
-    next.modelAllowlist = [...current, ...additions]
-  } else if (selection) {
+  if (selection) {
+    const additions = [...generated].filter(id => !current.has(id))
     // Keep existing subscriptions and their exclusions. Only new items are retained.
     next.modelPolicy = { ...policy, selection: { ...selection, pinned: [...new Set([...selection.pinned ?? [], ...additions])] } }
   } else {

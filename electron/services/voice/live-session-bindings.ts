@@ -49,6 +49,7 @@ import {
   collectLiveVoiceModelGlossary,
   CONTROL_VIDEO,
   DELEGATE_TO_SESSION_AGENT_TOOL_NAME,
+  type LiveVideoAccess,
   liveSystemPrompt,
   REMAIN_SILENT_TOOL_NAME,
 } from './live-prompts'
@@ -172,20 +173,25 @@ export async function bindLiveSession(
   const livePersona = !isDictation && hasSessionAgent && sessionId && deps.sessionAgentBridge?.readVoicePersona?.(sessionId)
     || 'You are a voice assistant. HongBaoShu (鸿宝书) is the host application. Never use its name for yourself, the model, or the user. Reply naturally to greetings without introducing yourself. If asked which model is speaking, give only a confirmed name for the active voice model.'
   const toolNames = new Set(toolDeclarations.map(tool => tool.name))
-  const conversationInstructions = (tools: boolean, video = true, direct = true, client = false) => [
+  const conversationInstructions = ({ tools = true, video = 'none', direct = true, client = false }: {
+    tools?: boolean
+    video?: LiveVideoAccess
+    direct?: boolean
+    client?: boolean
+  } = {}) => [
     livePersona, tools && toolNames.size > 0 && liveSystemPrompt(video, screenReplies, toolNames, client),
-    tools && toolNames.has(SCREEN_GUIDE) && direct && (video ? screenGuideInstructions(screenReplies)
+    tools && toolNames.has(SCREEN_GUIDE) && direct && (video === 'stream' ? screenGuideInstructions(screenReplies)
       : 'Use annotate_screen only for explicitly requested on-screen text without a position. Delegate tasks that need a desktop view.'),
     liveLanguageGuidance, liveModelGlossaryGuidance,
     typeof request.systemPrompt === 'string' && request.systemPrompt.trim(),
   ].filter(Boolean).join('\n\n')
-  const systemPrompt = () => deps.watch?.instruction ?? (isDictation
+  const systemPrompt = (video: LiveVideoAccess) => deps.watch?.instruction ?? (isDictation
     ? [
         'Transcribe the user audio accurately. Keep assistant audio and text responses completely silent.',
         ...(dictationLanguageHint ? [`Primary spoken language hint: ${dictationLanguageHint}.`] : []),
         ...(vocabularyHint ? [`Preferred domain vocabulary / spelling hint: ${vocabularyHint}.`] : []),
       ].join(' ')
-    : conversationInstructions(true))
+    : conversationInstructions({ video }))
 
   const configuredOpenaiSttModel = useAutoModelDefaults
     ? DEFAULT_OPENAI_STT_MODEL

@@ -74,7 +74,7 @@ import {
   type SelectedPromptModulesBackgroundReadResult,
   type SelectedPromptModulesReadResult,
 } from '../../assets/selected-prompt-modules'
-import { availableChatSkills, defaultSkillCatalog, readChatSkill, projectSessionSkills } from '../../assets/skill-discovery'
+import { availableChatSkills, defaultSkillCatalog, readChatSkill, projectSessionSkills, withSkillTimingDefaults } from '../../assets/skill-discovery'
 import { readPromptModuleEntryContent } from '../../assets/prompt-module-content'
 import { computePromptModuleContentHash } from '@shared/prompts/promptModuleManifest'
 import {
@@ -694,10 +694,12 @@ export function resolveSessionRuntimeAssembly(
     const reportSceneIssue = (message: string) => { promptIssues.push({ id: 'workspaceSlot', scope: 'profile', message }) }
     const scene = resolveWorkspaceScene(config, metadata, options?.globalCapabilityPreview ? null : workspacePath, options?.draftWorkspaceSlot, reportSceneIssue, options?.draftAssistantApp)
     const surface = sessionSurface(scene, metadata, options?.draftAssistantApp, options?.draftWorkspaceSlot)
-    const capabilityPolicy = resolveSessionCapabilityPolicy(config, metadata, workspacePath, surface, options?.globalCapabilityPreview)
+    const skipPreset = scene?.inheritUserPreset === 'none' || scene?.inheritUserPreset === 'sampling-only'
+    const explicitMounts = scene && (scene.skills !== undefined || scene.envelopeMode === 'bare' || skipPreset)
+    const surfacePolicy = resolveSessionCapabilityPolicy(config, metadata, workspacePath, surface, options?.globalCapabilityPreview)
+    const capabilityPolicy = explicitMounts ? surfacePolicy : withSkillTimingDefaults(inventory, surfacePolicy)
     activePolicy = capabilityPolicy
     const allowedByPolicy = (name: string) => capabilityPolicy?.tools[resolveBuiltinToolLogicalName(name)] !== 'off'
-    const skipPreset = scene?.inheritUserPreset === 'none' || scene?.inheritUserPreset === 'sampling-only'
     const builtinTools = skipPreset && (!scene.builtinTools || scene.builtinTools.mode !== 'allowlist') ? { mode: 'none' as const } : scene?.builtinTools
     const mcpRefs = (skipPreset && !options?.inheritedMcpServerIds ? [] : toolProfile.mcpRefs ?? []).filter(ref => toolProfile.headlessBrowserEnabled !== false || !browserControlOwnsMcp(ref.id))
     if (options?.inheritedMcpServerIds === undefined) {
@@ -736,8 +738,7 @@ export function resolveSessionRuntimeAssembly(
     const browserUnavailable = !providerOwnsToolSurface && assembly.snapshot.permittedTools.includes('browser')
       ? browserControlUnavailableReason() : null
     const liveLean = !scene && options?.inheritedToolNames === undefined && isLiveLeanDisclosurePinned(metadata)
-    const mounted = scene && (scene.skills !== undefined || scene.envelopeMode === 'bare' || skipPreset)
-      ? mountedSkills(inventory, scene, scene.skills ?? [], capabilityPolicy) : undefined
+    const mounted = explicitMounts ? mountedSkills(inventory, scene, scene.skills ?? [], capabilityPolicy) : undefined
     const prompt = assemblePromptSections(compiledPrompt.sections, mounted ?? defaultSkillCatalog(projectSessionSkills(inventory, capabilityPolicy, 'start'), false, liveLean),
       browserUnavailable ? `[当前浏览器控制状态] ${browserUnavailable} 浏览器工作面可手动打开不代表模型控制工具已就绪；本轮无法调用 browser 或通过文字声明启动浏览器。` : '')
     const projectedCapabilityEntries = providerOwnsToolSurface

@@ -51,9 +51,9 @@ function grokEffort(
   if (effort !== 'low' && effort !== 'medium' && effort !== 'high' && effort !== 'xhigh' && effort !== 'max') {
     return undefined
   }
-  if (policy.declared) {
+  if (policy.supportedTiers) {
     const tier = resolveEffectiveReasoningTier(effort === 'medium' ? 'mid' : effort, {
-      supportedTiers: policy.declared.supportedTiers, minimumTier: policy.alwaysOn ? 'low' : undefined,
+      supportedTiers: policy.supportedTiers, minimumTier: policy.alwaysOn ? 'low' : undefined,
     })
     return tier === 'mid' ? 'medium' : tier === 'off' ? 'none' : tier
   }
@@ -94,7 +94,9 @@ export function resolveResponsesSampling(
   const mapReasoningOptionEffort = (
     option: Readonly<{ enabled: boolean; effort: HarnessReasoningEffort }> | undefined,
   ): OpenAIResponsesReasoningEffort | undefined => {
-    if (nonReasoningModel || option === undefined) return undefined
+    if (nonReasoningModel) return undefined
+    if (!option && grok?.defaultEffort) return grokEffort(grok, { enabled: true, effort: grok.defaultEffort })
+    if (!option) return undefined
     if (grok) return grokEffort(grok, option)
     const effort = option.enabled ? option.effort : 'none'
     if (parameterPolicy) return projectOpenAIModelEffort(parameterPolicy, effort)

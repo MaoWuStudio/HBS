@@ -264,6 +264,15 @@ describe('personal command dispatch', () => {
     await expect(api.run(id, 'accepted', body)).resolves.toEqual({ type: 'submit', text: 'accepted' })
   })
 
+  it('expands an old system Explain binding as a draft and keeps its arguments', async () => {
+    list.mockResolvedValue(snapshot({ action: { kind: 'skill', scope: 'system', skillId: 'explain', template: '$ARGUMENTS' } }))
+    await mount()
+    const result = await api.run(id, '原文', body)
+    expect(result).toMatchObject({ type: 'draft', text: expect.stringMatching(/^[^/\n]+\n原文$/u) })
+    expect(skills).not.toHaveBeenCalled()
+    expect(confirm).not.toHaveBeenCalled()
+  })
+
   it('resolves only the declared source and enabled skill ID', async () => {
     list.mockResolvedValue(
       snapshot({ action: { kind: 'skill', scope: 'workspace', skillId: 'grammar', template: '$1' } }),

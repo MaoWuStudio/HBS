@@ -36,6 +36,7 @@ import {
   flushLastSessionWrites,
   getConfigPath,
   getProviderApiKeyEntries,
+  initializeHbsNewSessionPermissionMode,
   inspectHbsNewSessionPermissionModePersistence,
   loadConfig,
   loadConfigAfterPendingWrites,
@@ -392,6 +393,46 @@ describe('ConfigStore app-owned storage boundary, durability, and caching', () =
     expect(loadStartupHardwareAcceleration()).toBe(true)
     expect(() => loadProductBootstrap()).toThrow('config_store_corrupt')
     expect(readFileSync(harness.settingsPath, 'utf8')).toBe('{broken')
+  })
+
+  it('starts first-run sessions with reviewer approval and keeps later manual choices', () => {
+    const readConfirmedMode = vi.fn()
+    initializeHbsNewSessionPermissionMode(readConfirmedMode)
+    expect(loadConfig()).toMatchObject({
+      newSessionPermissionMode: 'approve_for_me',
+      newSessionPermissionProfileId: ':workspace',
+      newSessionApprovalPolicy: 'on-request',
+      newSessionApprovalReviewer: 'reviewer',
+    })
+    expect(resolveScopedPermissionDefaults(loadConfig())).toEqual(permissionModeDefaults('approve_for_me'))
+
+    for (const mode of ['request', 'full_access'] as const) {
+      updateConfig(permissionModeDefaults(mode))
+      initializeHbsNewSessionPermissionMode(readConfirmedMode)
+      expect(loadConfig()).toMatchObject(permissionModeDefaults(mode))
+    }
+    expect(readConfirmedMode).not.toHaveBeenCalled()
+  })
+
+  it('preserves independent approval preferences even without a saved mode', () => {
+    updateConfig({ newSessionApprovalReviewer: 'user' })
+    initializeHbsNewSessionPermissionMode(() => undefined)
+    expect(loadConfig().newSessionPermissionMode).toBeUndefined()
+    expect(resolveScopedPermissionDefaults(loadConfig())).toEqual(permissionModeDefaults('request'))
+  })
+
+  it('keeps the request fallback after onboarding when no mode was saved', () => {
+    updateProductBootstrap({ account: { firstRunCompleted: true } })
+    initializeHbsNewSessionPermissionMode(() => undefined)
+    expect(loadConfig()).toMatchObject(permissionModeDefaults('request'))
+  })
+
+  it.each(['request', 'approve_for_me', undefined] as const)('migrates the last confirmed session choice %s before first-run defaults', (mode) => {
+    updateConfig({ lastSessionId: 'previous' })
+    const readConfirmedMode = vi.fn(() => mode)
+    initializeHbsNewSessionPermissionMode(readConfirmedMode)
+    expect(readConfirmedMode).toHaveBeenCalledWith('previous')
+    expect(loadConfig()).toMatchObject(permissionModeDefaults(mode ?? 'request'))
   })
 
   it('persists new-session permission modes, independent defaults, and rejects corrupt or invalid modes', () => {

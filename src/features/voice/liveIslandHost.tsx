@@ -142,6 +142,32 @@ function resolveCompactSummary(
   return ''
 }
 
+function previewSource(snapshot?: LiveIslandSnapshot | null) {
+  if (!snapshot?.hostVisible || !snapshot.expanded || snapshot.phase === 'idle') return
+  const { call, watch } = snapshot
+  if (call?.videoActive) return JSON.stringify([call.callId, call.videoSourceKind, call.videoTitle])
+  if (watch) return 'watch:' + watch.watchId
+}
+
+function pollPreview(update: (frame: LiveIslandPreviewFrame | null) => void) {
+  let cancelled = false
+  let pending = false
+  const load = () => {
+    if (pending || cancelled) return
+    pending = true
+    void window.workbench?.getLiveIslandPreview?.()
+      .then(frame => { if (!cancelled) update(frame) })
+      .catch(() => {})
+      .finally(() => { pending = false })
+  }
+  load()
+  const timer = window.setInterval(load, 900)
+  return () => {
+    cancelled = true
+    window.clearInterval(timer)
+  }
+}
+
 export function LiveDynamicIslandView({
   initialSnapshot,
 }: {
@@ -162,10 +188,20 @@ export function LiveDynamicIslandView({
 
   useEffect(() => {
     const wb = window.workbench
+    let source = previewSource(initialSnapshot)
+    let stopPreview = source ? pollPreview(setPreview) : undefined
     let desktopCall = initialSnapshot && sharesDesktop(initialSnapshot) ? initialSnapshot.call?.callId : undefined
     let resultCall: string | undefined
     let clearResult: ReturnType<typeof setTimeout> | undefined
     const accept = (next: LiveIslandSnapshot) => {
+      // A share can close and reopen with the same title in one React batch.
+      const nextSource = previewSource(next)
+      if (source !== nextSource) {
+        stopPreview?.()
+        setPreview(null)
+        source = nextSource
+        stopPreview = source ? pollPreview(setPreview) : undefined
+      }
       const { call } = next
       const status = call?.delegatedTaskStatus
       const terminal = status === 'completed' || status === 'failed'
@@ -195,35 +231,13 @@ export function LiveDynamicIslandView({
     if (pendingInitial) {
       void wb?.getLiveIslandState?.().then(next => { if (pendingInitial) accept(next) }).catch(() => {})
     }
-    return () => { pendingInitial = false; off?.(); clearTimeout(clearResult) }
-  }, [initialSnapshot])
-
-  const shouldPollPreview = Boolean(
-    snapshot
-    && snapshot.phase !== 'idle'
-    && snapshot.hostVisible
-    && snapshot.expanded
-    && (snapshot.call?.videoActive || snapshot.watch),
-  )
-
-  useEffect(() => {
-    if (!shouldPollPreview) {
-      setPreview(null)
-      return
-    }
-    let cancelled = false
-    const load = () => {
-      void window.workbench?.getLiveIslandPreview?.()
-        .then(frame => { if (!cancelled) setPreview(frame) })
-        .catch(() => {})
-    }
-    load()
-    const timer = window.setInterval(load, 900)
     return () => {
-      cancelled = true
-      window.clearInterval(timer)
+      pendingInitial = false
+      off?.()
+      stopPreview?.()
+      clearTimeout(clearResult)
     }
-  }, [shouldPollPreview])
+  }, [initialSnapshot])
 
   useLayoutEffect(() => {
     const node = stageRef.current
@@ -242,7 +256,7 @@ export function LiveDynamicIslandView({
     const observer = new ResizeObserver(report)
     observer.observe(node)
     return () => observer.disconnect()
-  }, [snapshot?.phase === 'idle', snapshot?.expanded, snapshot?.delayHint, snapshot?.islandArea?.width, snapshot?.islandArea?.height, !!snapshot, preview])
+  }, [snapshot?.phase === 'idle', snapshot?.expanded, snapshot?.delayHint, snapshot?.islandArea?.width, snapshot?.islandArea?.height, !!snapshot, !!preview])
 
   if (!snapshot || snapshot.phase === 'idle') return null
 

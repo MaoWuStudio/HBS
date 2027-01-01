@@ -2089,6 +2089,13 @@ export async function connectRealtimeVoice(input: {
           ...(update.summary ? { detail: update.summary } : {}),
         })
       }
+      // Continuous duplex connections do not accept injected conversation
+      // turns. A task result can still be displayed locally while listening.
+      const silentScreenReplies = Boolean(input.screenReplies && !input.watch)
+      const checkpoint = silentScreenReplies && !hangupRequested && !input.dictationOnly
+        && !(rtc ? rtcUserSpeaking : userSpeakingViaVad) && !currentUserDelta.trim()
+        && summarizeScreenReplyCheckpoint(update)
+      if (checkpoint) host.perception.showScreenReply(callId, checkpoint)
       if (local?.continuous) return
       if (update.kind === 'approval' && update.status === 'working' && pendingTaskNotice?.kind === 'approval') {
         pendingTaskNotice = undefined
@@ -2127,12 +2134,7 @@ export async function connectRealtimeVoice(input: {
           && !activeResponseInProgress && !responseCreateInFlight
       const marked = update.kind === 'progress' && update.priority
       if (rtc && findings.size && !queuedId && update.kind === 'progress' && update.triggerVoiceResponse && !marked) return
-      const silentScreenReplies = Boolean(input.screenReplies && !input.watch)
       const speak = !marked && !silentScreenReplies && input.speech.shouldSpeak(update, idle)
-      if (silentScreenReplies && update.triggerVoiceResponse && update.summary.trim() && update.kind !== 'progress'
-        && !(rtc ? rtcUserSpeaking : userSpeakingViaVad) && !currentUserDelta.trim()) {
-        host.perception.showScreenReply(callId, summarizeScreenReplyCheckpoint(update.summary))
-      }
       if (input.sessionId && (update.kind === 'completed' || update.kind === 'failed')) {
         recordDiagnostic({ kind: 'voice_delegation', session: diagnosticKey(input.sessionId), call: diagnosticKey(callId),
           voiceStage: speak ? 'feedback_requested' : 'feedback_silent', request: update.requestId && diagnosticKey(update.requestId) })

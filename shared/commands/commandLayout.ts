@@ -105,7 +105,12 @@ export function projectLayout(
     const layer = layers.find((l) => l.scope === scope)
     if (!layer) continue
     const updates = new Map(layer.items?.map((it) => [it.id, it]))
-    rows = orderedItems(rows, layer.order ?? []).map((item) => {
+    // Keep placements and key bindings saved before Explain became a draft command.
+    const legacy = updates.get('skill:system:explain')
+    if (legacy && !updates.has('composer.explain')) updates.set('composer.explain', legacy)
+    const order = layer.order ?? []
+    rows = orderedItems(rows, order.includes('composer.explain') ? order
+      : order.map(id => id === 'skill:system:explain' ? 'composer.explain' : id)).map((item) => {
       const changes = updates.get(item.id)
       if (!changes) return item
       const place =

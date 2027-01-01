@@ -84,10 +84,10 @@
 | userProfile.occupation | What do you do? | Helps AI choose the right level of detail and terminology | string | "" | Always ask |
 | userProfile.replyLanguage | Preferred language | Default language for AI replies | string | "" | Always ask |
 | userProfile.instructions | Custom Instruction |  | string | "" | Always ask |
-| newSessionPermissionMode | Default permissions |  | string | "request" | Manual only |
+| newSessionPermissionMode | Default permissions |  | string | "approve_for_me" | Manual only |
 | newSessionPermissionProfileId | Default permission profile |  | string | ":workspace" | Manual only |
 | newSessionApprovalPolicy | Approval policy |  | string | "on-request" | Manual only |
-| newSessionApprovalReviewer | Approval reviewer |  | string | "user" | Manual only |
+| newSessionApprovalReviewer | Approval reviewer |  | string | "reviewer" | Manual only |
 | workspacePermissionDefaults | Workspace permission overrides | Permission preferences saved for each workspace. | json | null | Manual only |
 | webSearchSettings.activeProviderId | Web search service | Select a configured search service; manage keys in Service Connections. | string | "disabled" | Follow permission mode |
 | webSearchSettings.execution | Search preference for new conversations | Initial search preference for new agents and agentless sessions. | string | "auto" | Follow permission mode |

@@ -118,19 +118,15 @@ export function resolveRememberedLiveVideoSource(
   pref: LiveShareTargetPreference,
   sources: readonly LiveVideoSource[],
 ): LiveVideoSource | undefined {
-  const screens = sources.filter(item => item.kind === 'screen')
-  const windows = sources.filter(item => item.kind === 'window')
   if (pref.scope === 'window') {
-    return (pref.windowId ? windows.find(item => item.id === pref.windowId) : undefined)
-      ?? (pref.windowName ? windows.find(item => item.name === pref.windowName) : undefined)
-      ?? windows[0]
-      ?? screens.find(item => item.primary)
-      ?? screens[0]
+    // A missing window must never become another window or the whole desktop.
+    return sources.find(item => item.kind === 'window'
+      && (!pref.windowId || item.id === pref.windowId)
+      && (!pref.windowName || item.name === pref.windowName))
   }
-  return (pref.screenId ? screens.find(item => item.id === pref.screenId) : undefined)
-    ?? screens.find(item => item.primary)
-    ?? screens[0]
-    ?? windows[0]
+  const screens = sources.filter(item => item.kind === 'screen')
+  if (pref.screenId) return screens.find(item => item.id === pref.screenId)
+  return screens.find(item => item.primary) ?? screens[0]
 }
 
 let cachedPreviewFetcher: unknown
@@ -143,12 +139,6 @@ export function readCachedLiveVideoPreviewSources(): readonly LiveVideoSource[] 
   return cachedPreviewSources
 }
 
-export function getInFlightLiveVideoPreviewSources(): Promise<LiveVideoSource[]> | undefined {
-  const fetcher = typeof window !== 'undefined' ? window.workbench?.liveVideoSources : undefined
-  if (typeof fetcher !== 'function' || cachedPreviewFetcher !== fetcher) return undefined
-  return inFlightPreviewSources
-}
-
 export function fetchLiveVideoPreviewSources(): Promise<LiveVideoSource[]> {
   const fetcher = typeof window !== 'undefined' ? window.workbench?.liveVideoSources : undefined
   if (typeof fetcher !== 'function') return Promise.resolve([])
@@ -158,13 +148,14 @@ export function fetchLiveVideoPreviewSources(): Promise<LiveVideoSource[]> {
     inFlightPreviewSources = undefined
   }
   if (inFlightPreviewSources) return inFlightPreviewSources
-  const request = fetcher({ preview: true })
-    .then(list => {
-      const next = Array.isArray(list) ? list.filter(item => item.kind === 'screen' || item.kind === 'window') : []
-      if (cachedPreviewFetcher === fetcher) cachedPreviewSources = next
+  const request: Promise<LiveVideoSource[]> = fetcher({ preview: true })
+    .then(list => Array.isArray(list) ? list.filter(item => item?.kind === 'screen' || item?.kind === 'window') : [])
+    .catch(() => [])
+    .then(next => {
+      if (inFlightPreviewSources !== request) return []
+      cachedPreviewSources = next
       return next
     })
-    .catch(() => (cachedPreviewFetcher === fetcher ? cachedPreviewSources : []))
     .finally(() => {
       if (inFlightPreviewSources === request) inFlightPreviewSources = undefined
     })

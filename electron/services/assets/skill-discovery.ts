@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import type { AssetInventoryEntry, AssetInventoryResult, AssetStoreScope, SkillAsset } from '@shared/assets/assetContracts'
-import { allowsSkillDiscovery, resolveEffectiveSkillEntries } from '@shared/assets/skillCatalog'
+import { allowsSkillDiscovery, defaultSkillTiming, resolveEffectiveSkillEntries } from '@shared/assets/skillCatalog'
 import { estimateTextTokens } from '@shared/runtime/tokenEstimate'
 import type { EffectiveCapabilityPolicy } from '@shared/workspace/capabilityPolicy'
 
@@ -22,6 +22,18 @@ function skillEntriesInScope(inventory: AssetInventoryResult, scope?: AssetStore
 
 export function availableChatSkills(inventory: AssetInventoryResult, scope?: AssetStoreScope): AssetInventoryEntry<SkillAsset>[] {
   return skillEntriesInScope(inventory, scope).filter(entry => entry.asset.enabled && !entry.availabilityError)
+}
+
+/** Include stock timing in the session policy so lookup-only skills also expose skills_list. */
+export function withSkillTimingDefaults(inventory: AssetInventoryResult, policy: EffectiveCapabilityPolicy | undefined) {
+  const defaults = availableChatSkills(inventory).flatMap(entry => {
+    if (entry.scope !== 'system' || policy && Object.hasOwn(policy.skills, entry.asset.id)) return []
+    const timing = defaultSkillTiming(entry)
+    return timing === 'start' ? [] : [[entry.asset.id, timing] as const]
+  })
+  if (!defaults.length) return policy
+  return { tools: policy?.tools ?? {}, mcpDisabled: policy?.mcpDisabled ?? [],
+    skills: { ...Object.fromEntries(defaults), ...policy?.skills } }
 }
 
 /** Preserve disabled entries for scope precedence. Never mutate the shared inventory:
@@ -179,7 +191,7 @@ export function deferSkillCatalog(skills: ReturnType<typeof defaultSkillCatalog>
 }
 
 export function defaultSkillCatalog(inventory: AssetInventoryResult, explicitlyMounted = false, forceDeferred = false) {
-  const skills = (explicitlyMounted ? availableChatSkills(inventory) : discoverableChatSkills(inventory))
+  const skills = (explicitlyMounted ? availableChatSkills(inventory) : discoverableChatSkills(inventory).filter(entry => defaultSkillTiming(entry) === 'start'))
     .sort((a, b) => a.asset.id.localeCompare(b.asset.id)).map(describeChatSkill)
   if (!skills.length) return { content: '', skillCount: 0 }
   // Preserve the existing discovery threshold. Inline rows need only one copy of the read arguments.

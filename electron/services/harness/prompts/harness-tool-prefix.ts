@@ -416,7 +416,9 @@ async function prepareToolPrefix(input: ToolPrefixRecordInput, tools: readonly H
   })
   const config = loadConfig()
   const assembly = input.disclosure ? undefined : await createRequestPrefixAssemblyReader(request.sessionId, metadata)()
-  const disclosure = input.disclosure ?? snapshotHbsToolPrefixDisclosure(metadata, config, undefined, tools.some(tool => tool.name === 'skills_list'),
+  // A restricted request can omit skills_list even when the session discloses
+  // lookup skills. Hash the same session policy here and when reopening it.
+  const disclosure = input.disclosure ?? snapshotHbsToolPrefixDisclosure(metadata, config, undefined, shouldDeclareSkillsListDirectly(assembly),
     assembly?.mcpServerAssets, assembly, isLiveLeanDisclosurePinned(metadata))
   const forkPrompt = input.forkSource ? forkPromptLayout(input.forkSource, request) : undefined
   return {

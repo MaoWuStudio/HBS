@@ -7,6 +7,15 @@ export interface SkillSlot extends SkillSlotContribution { ownerId: string; owne
 export interface SkillTag { id: string; name: string; sourceNames?: string[]; deleted?: boolean }
 export interface SkillPresentationOverride { slots?: string[]; tags?: string[] }
 export type SkillExposureMode = 'global' | 'explicit-only'
+const lookupSkills = new Set(['hbs-plugin-author', 'hbs-local-model-author', 'extension:context7:context7-mcp'])
+
+/** Defaults belong to the installed skill, never to a same-named workspace copy. */
+export function defaultSkillTiming(entry: AssetInventoryEntry<SkillAsset>) {
+  if (entry.asset.exposureMode === 'explicit-only') return 'manual'
+  if (entry.scope === 'system' && !entry.asset.exposureMode && lookupSkills.has(entry.asset.id)) return 'lookup'
+  return 'start'
+}
+
 export function allowsSkillDiscovery(entry: AssetInventoryEntry<SkillAsset>) {
   const fields = entry.asset.metadata?.frontmatter
   return entry.asset.metadata?.allowImplicitInvocation !== false
@@ -126,9 +135,10 @@ export function projectSkillPresentation(entry: AssetInventoryEntry<SkillAsset>,
 /** User enablement is independent of display metadata; an inactive bundle cannot be revived by it. */
 export function projectSkillEnablement(entry: AssetInventoryEntry<SkillAsset>, state: SkillEnablementState | null): AssetInventoryEntry<SkillAsset> {
   const defaultEnabled = entry.skillPresentation?.defaultEnabled ?? entry.asset.enabled === true
-  const override = state && Object.hasOwn(state.skills, entry.asset.id) ? state.skills[entry.asset.id].enabled : undefined
-  const exposureMode = state && Object.hasOwn(state.skills, entry.asset.id) ? state.skills[entry.asset.id].exposureMode ?? 'global' : 'global'
-  const enabled = entry.asset.metadata?.extensionEnabled !== false && (override ?? defaultEnabled)
+  const override = state && Object.hasOwn(state.skills, entry.asset.id) ? state.skills[entry.asset.id] : undefined
+  // A saved global choice opts into initial disclosure. An enablement toggle alone keeps the default.
+  const exposureMode = override?.exposureMode ?? entry.asset.exposureMode
+  const enabled = entry.asset.metadata?.extensionEnabled !== false && (override?.enabled ?? defaultEnabled)
   const { availabilityError: _previousAvailabilityError, ...available } = entry
   const display = effectiveSkillPresentation(entry)
   return {

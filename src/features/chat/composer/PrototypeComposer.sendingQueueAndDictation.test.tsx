@@ -690,9 +690,10 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
         expect(h.container.querySelector('[aria-label="语音操控"] small')?.textContent).toBe(google ? 'Gemini 3.8 Live' : 'GPT-Realtime 2.1')
         expect(h.container.querySelector('[aria-label="实时画面"] small')?.textContent).toBe(google ? 'Gemini Live 1' : 'GPT-Live 1.2')
         await h.click('回复方式说明')
-        expect(h.container.textContent).toContain('语音操控和实时画面均可生效')
-        expect(h.container.textContent).toContain('智能体响应速度更快')
-        expect(h.container.textContent).toContain('支持通话中热切换')
+        expect(h.container.textContent).toContain('语音操控和实时画面都能选回复方式')
+        expect(h.container.textContent).toContain('切换不会开启共享')
+        expect(h.container.textContent).toContain('仍可用麦克风说话')
+        expect(h.container.textContent).toContain('通话中可用按钮切换')
         expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
         expect(mic.getUserMedia).not.toHaveBeenCalled()
         await h.click(name)
@@ -813,6 +814,49 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
       }
     })
 
+    it.each(['closed', 'replaced', 'refresh failed'] as const)('does not share another source when the remembered window is unavailable (%s)', async reason => {
+      __resetVoicePersonalPreferencesForTests()
+      h.locale.translateKeys = true
+      const mic = h.setupDictation()
+      const screen = { kind: 'screen', id: 'screen:1:0', name: '主显示器', primary: true }
+      const target = { kind: 'window', id: 'window:42:0', name: '画图' }
+      const refresh = deferred<void>()
+      const previews = vi.fn().mockResolvedValue([]).mockResolvedValueOnce([screen, target]).mockImplementationOnce(async () => {
+        await refresh.promise
+        if (reason === 'refresh failed') throw new Error('enumeration failed')
+        return reason === 'closed' ? [screen] : [screen, { ...target, id: 'window:99:0' }]
+      })
+      Object.assign(window.workbench, { liveVideoSources: previews, liveVoiceMedia: vi.fn().mockResolvedValue({}) })
+      mic.getModalitySettings.mockResolvedValue({ voice: { speechToText: {}, live: { execution: 'google' }, liveCallModels: [googleVoice, gemini] } })
+      mic.startLiveVoiceCall.mockResolvedValue({ ok: true, callId: 'missing-window', provider: 'google', model: gemini.model, videoAvailable: true })
+      try {
+        await h.render()
+        await h.click('实时语音通话')
+        await h.click('指定窗口')
+        await h.click('画图')
+        await h.render()
+        expect(previews).toHaveBeenCalledOnce()
+        await h.key('Escape')
+        await h.click('实时语音通话')
+        expect(h.container.querySelector('.hbs-call-source-item[data-selected="true"]')?.textContent).toContain('画图')
+        if (reason !== 'closed') {
+          await h.click('实时画面')
+          expect(mic.startLiveVoiceCall).not.toHaveBeenCalled()
+        }
+        await act(async () => refresh.resolve())
+        if (reason === 'closed') {
+          expect(h.container.querySelector('.hbs-call-source-empty')?.textContent).toContain('接通后请选择共享目标')
+          await h.click('实时画面')
+        }
+        expect(mic.startLiveVoiceCall).toHaveBeenCalledOnce()
+        expect(mic.startLiveVoiceCall.mock.calls[0]![0]).not.toHaveProperty('initialVideoSource')
+        expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ videoPickerRequestNonce: 1, videoSource: null })
+      } finally {
+        await act(async () => resetGlobalLiveVoiceForTesting())
+        __resetVoicePersonalPreferencesForTests()
+      }
+    })
+
     it('awaits an in-flight preview enumeration on fast click and serves cached previews immediately on reopen', async () => {
       __resetVoicePersonalPreferencesForTests()
       h.locale.translateKeys = true
@@ -840,6 +884,10 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
         // Reopen picker — SWR cache renders immediately even while background refresh is pending
         await h.click('实时语音通话')
         expect(h.container.querySelector('.hbs-call-source-item img')?.getAttribute('src')).toBe('data:image/png;base64,S1')
+        await h.click('实时画面')
+        await h.key('Escape')
+        await act(async () => resolveSources(sources))
+        expect(mic.startLiveVoiceCall).toHaveBeenCalledOnce()
       } finally {
         await act(async () => resetGlobalLiveVoiceForTesting())
         __resetVoicePersonalPreferencesForTests()
@@ -871,7 +919,7 @@ describe('PrototypeComposer — sending, queueing, editing, expansion, and dicta
         await h.click('回复方式说明')
         await h.key('Escape')
         expect(h.container.querySelector('[aria-label="选择通话方式"]')).not.toBeNull()
-        expect(h.container.textContent).not.toContain('智能体响应速度更快')
+        expect(h.container.textContent).not.toContain('仍可用麦克风说话')
         await h.key('Escape')
         expect(document.activeElement?.getAttribute('aria-label')).toBe('实时语音通话')
         await h.click('实时语音通话')

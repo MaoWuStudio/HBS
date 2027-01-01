@@ -18,8 +18,8 @@ const errorText = (error: unknown) => error instanceof Error ? error.message : S
 
 /** Surface preferences restrict existing admission. They never edit the persona, plug-in or service grant. */
 export function useCapabilitySurfaceEditor(kind: CapabilityKind, ids: readonly string[], {
-  active = true, explicitOnly = false, manualOnly = false, initialCollectionId,
-}: { active?: boolean; explicitOnly?: boolean; manualOnly?: boolean; initialCollectionId?: string } = {}) {
+  active = true, skillTiming, manualOnly = false, initialCollectionId,
+}: { active?: boolean; skillTiming?: CapabilityTiming; manualOnly?: boolean; initialCollectionId?: string } = {}) {
   const text = useAgentToolsText()
   const key = JSON.stringify(['capability', kind, ids])
   const [changes, setChanges] = useSectionDraft(key, () => new Map<string, Partial<Choice>>())
@@ -45,7 +45,7 @@ export function useCapabilitySurfaceEditor(kind: CapabilityKind, ids: readonly s
     || !!settings?.rules.some(rule => rule.kind === kind && ids.includes(rule.id) && rule.enabled === false && allowed.some(s => s.id === rule.surface)))
   const dirty = changes.size > 0 || scopeDirty || surfaceDirty
   const confirm = useScopedConfirmation({ key, changes, saving, scopeDraft, places })
-  const defaultTiming = ids.length ? defaultCapabilityTiming(kind, ids[0]!, explicitOnly || manualOnly) : undefined
+  const defaultTiming = ids.length ? skillTiming ?? defaultCapabilityTiming(kind, ids[0]!) : undefined
   useEffect(() => {
     if (!supported) return
     const read = () => {

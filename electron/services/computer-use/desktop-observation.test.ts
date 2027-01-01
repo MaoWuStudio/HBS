@@ -67,6 +67,16 @@ describe('desktop observation after a user handoff', () => {
 })
 
 describe('desktop observation text and sidecar arguments', () => {
+  it('merges reserved controls with empty lines and a partial prefix in source order', () => {
+    const prefix = ['', '# window', 'entry', 'item {popup}', 'second']
+    const tail = ['save {focused}', 'more {folded=+2}']
+    const lines = [...prefix, '长'.repeat(120), 'omitted', ...tail]
+    const result = boundObserveElementsText(lines.join('\n'), 360)
+    expect(result.text.split('\n# [elements_text_truncated:')[0]).toBe([...prefix, ...tail].join('\n'))
+    expect(result.omittedLineCount).toBe(2)
+    expect(result.retainedBytes).toBe(Buffer.byteLength(result.text))
+  })
+
   it('preserves the exact UTF-8 boundary, priority order, and untrusted wrapper around retained controls', () => {
     const priority = ['# 窗口', '@snap_a:2 保存 {popup}', '@snap_a:3 下一步 {focused}', '@snap_a:4 更多 {folded=+2}']
     const wrap = (lines: string[]) => ['<untrusted_ui_content>', ...lines, '</untrusted_ui_content>'].join('\n')

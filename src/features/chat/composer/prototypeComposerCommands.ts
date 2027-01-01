@@ -129,7 +129,7 @@ export function usePrototypeComposerCommands(
       ? null
       : parseComposerCommand(draft.value, catalog)
   const pluginInvocation =
-    parsed && ('extension' in parsed.command || 'source' in parsed.command || parsed.command.id === 'predict')
+    parsed && ('extension' in parsed.command || 'source' in parsed.command || parsed.command.id === 'predict' || parsed.command.id === 'explain')
       ? parsed
       : null
   const anySkill = parsed?.command.id === 'skill'
@@ -234,7 +234,7 @@ export function usePrototypeComposerCommands(
     !mentionOn &&
     ((!menu && !draft.commandTyped) ||
       (hits[0] &&
-        ('extension' in hits[0] || 'source' in hits[0] || hits[0].id === 'predict') &&
+        ('extension' in hits[0] || 'source' in hits[0] || hits[0].id === 'predict' || hits[0].id === 'explain') &&
         (!pluginInvocation || (!menu && !draft.commandTyped))) ||
       (!hits.length && skillHits.length > 1))
       ? -1
@@ -305,6 +305,10 @@ export function usePrototypeComposerCommands(
           }
           const runBuiltin = async (key: PrototypeComposerCommand) => {
             if (!valid()) return
+            if (key === 'explain') {
+              write(t('composer.command.explain.prompt') + '\n' + body)
+              return
+            }
             if (key === 'predict') {
               if (typed) write(body)
               setPrediction({ target: targetId, text: typed ? body : draft.value })

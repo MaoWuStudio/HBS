@@ -23,6 +23,8 @@ describe('Live voice screen-reply speedups and two-tier hot-switching', () => {
 
   it('matches natural spoken hot-switch commands while rejecting questions and unrelated phrasing', () => {
     expect(spokenReplyMode('改成标注回复')).toBe(true)
+    expect(spokenReplyMode('改成標註回覆')).toBe(true)
+    expect(spokenReplyMode('改成語音回覆。')).toBe(false)
     expect(spokenReplyMode('请改成标注回复。')).toBe(true)
     expect(spokenReplyMode('帮我用标注回复！')).toBe(true)
     expect(spokenReplyMode('Switch to annotation replies.')).toBe(true)
@@ -33,6 +35,47 @@ describe('Live voice screen-reply speedups and two-tier hot-switching', () => {
     expect(spokenReplyMode('标注回复是什么？')).toBeUndefined()
     expect(spokenReplyMode('请帮我标注一下这个按钮')).toBeUndefined()
     expect(spokenReplyMode('你现在是不是语音回复')).toBeUndefined()
+  })
+
+  it('keeps Realtime desktop delegation and both reply modes when video input is disabled', async () => {
+    const live = new LivePerceptionCoordinator()
+    const manager = new LiveVoiceSessionManager(live)
+    const configSnapshot = createOpenAiLiveConfig()
+    const model = 'gpt-realtime-2.1'
+    configSnapshot.voiceSettings!.live!.modelProfiles = [{ channelId: 'openai', model, video: false }]
+    const ws = createAutoHandshakeWebSocketHarness()
+    const delegateTask = vi.fn().mockResolvedValue({ ok: true, delivery: 'started', requestId: 'preview' })
+    const sessionId = 'voice-without-video'
+    try {
+      const started = await manager.startSession({ sessionId }, {
+        configSnapshot, connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({}),
+        persistTurn: async () => true, sessionAgentBridge: { delegateTask, cancelTask: vi.fn() },
+      })
+      expect(started).toMatchObject({ ok: true, model, videoAvailable: false })
+      const callId = started.callId!
+      const socket = ws.sockets[0]!
+      const setup = JSON.stringify(socket.sent[0])
+      expect(setup).not.toContain('control_live_video')
+      expect(setup).not.toContain('you can see the live video yourself')
+      expect(setup).toContain('delegate a one-time desktop observation')
+      expect(socket.sent[0]).toMatchObject({ session: { output_modalities: ['audio'] } })
+      const request = '点击预览按钮'
+      socket.serverSendJson({ type: 'response.created', response: { id: 'action' } })
+      socket.serverSendJson({ type: 'response.function_call_arguments.done', call_id: 'click',
+        name: 'delegate_to_session_agent', arguments: JSON.stringify({ request }) })
+      await vi.waitFor(() => expect(delegateTask).toHaveBeenCalledWith(expect.objectContaining({ callId, sessionId, request })))
+      socket.serverSendJson({ type: 'response.done', response: { id: 'action' } })
+      await manager.handleMedia({ callId, type: 'reply-mode', screenReplies: true })
+      expect(socket.sent.at(-1)).toMatchObject({ session: { output_modalities: ['text'] } })
+      expect(JSON.stringify(socket.sent.at(-1))).not.toContain('control_live_video')
+      manager.sendAudioChunk({ callId, pcmBase64: 'AQADAA==', sampleRate: 24000 })
+      expect(socket.sent.at(-1)).toMatchObject({ type: 'input_audio_buffer.append' })
+      manager.pushSessionUpdate(sessionId, { callId, requestId: 'preview', kind: 'completed', status: 'completed',
+        summary: '已打开预览窗口。', triggerVoiceResponse: true })
+      expect(live.snapshot().call?.screenReply).toBe('已打开预览窗口。')
+      expect(delegateTask).toHaveBeenCalledOnce()
+      expect(socket.sent.some(item => item.type === 'response.create')).toBe(false)
+    } finally { await manager.shutdownAll() }
   })
 
   it('starts OpenAI Realtime in text modality with tighter VAD, parses output_text, hot-switches via session.update, and avoids autonomous speech on task updates', async () => {

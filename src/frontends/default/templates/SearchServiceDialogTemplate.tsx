@@ -61,7 +61,7 @@ export function SearchServiceDialogTemplate({ values }: { values: SearchServiceD
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
         </button>
       </div>
-      <div style={{ flex: 'none', fontSize: '11.5px', lineHeight: 1.6, color: 'var(--text-tertiary)', padding: '0 18px 12px', textWrap: 'pretty' } as CSSProperties}>{uiText('配置外部搜索服务的密钥与返回条数。保存后可在「通道不提供原生搜索时，使用」里选到它。')}</div>
+      <div style={{ flex: 'none', fontSize: '11.5px', lineHeight: 1.6, color: 'var(--text-tertiary)', padding: '0 18px 12px', textWrap: 'pretty' } as CSSProperties}>{uiText('设置密钥和返回结果数量。保存后，可在「默认外部搜索服务」中选择该服务。')}</div>
       <div className="hbs-srch-body">
         <div style={{ minWidth: 0, overflowY: 'auto', overflowX: 'hidden' }}>
           {values.services.map((service) => <button key={service.name} type="button" role="radio" aria-description={service.tooltip} data-hbs-tooltip={service.tooltip} data-hbs-tooltip-placement="top" aria-checked={service.on} onClick={service.click} className="hbs-srch-hover" style={{ width: '100%', display: 'flex', alignItems: 'center', gap: '8px', minHeight: '42px', padding: '5px 9px', marginBottom: '2px', borderRadius: '7px', cursor: 'pointer', background: service.on ? 'var(--selected)' : 'transparent' }}>

@@ -337,8 +337,8 @@ export function resolveReasoningCapability(input: {
     const metadata = !official && input.modelCapability?.xaiAllowsOff !== undefined ? undefined : input.modelCapability
     const grok = grokReasoningPolicy(canonicalModel, official, metadata)
     const xaiSupportedTiers = grok.nonReasoning ? []
-      : grok.declared || grok.maxEffort === 'xhigh' ? XAI_XHIGH_CONFIGURABLE_REASONING_TIERS
-      : grok.maxEffort === 'high' ? XAI_CONFIGURABLE_REASONING_TIERS : ALL_CONFIGURABLE_REASONING_TIERS
+      : grok.supportedTiers ?? (grok.maxEffort === 'xhigh' ? XAI_XHIGH_CONFIGURABLE_REASONING_TIERS
+        : grok.maxEffort === 'high' ? XAI_CONFIGURABLE_REASONING_TIERS : ALL_CONFIGURABLE_REASONING_TIERS)
     return withModelReasoningCapability({
       ...(grok.alwaysOn ? { offMode: 'unsupported', minimumTier: 'low' } : {}),
       requestShape: grok.nonReasoning ? 'none' : 'openai-responses-reasoning',
@@ -350,7 +350,8 @@ export function resolveReasoningCapability(input: {
       supportsReasoningSummary: !grok.nonReasoning && grok.streamsSummary,
       supportsStreamingReasoningSummary: !grok.nonReasoning && grok.streamsSummary,
       exposesProviderReasoning: !grok.nonReasoning,
-      codexReasoningLevelByTier: { low: 'low', mid: 'medium', high: 'high', xhigh: 'xhigh', max: 'xhigh' },
+      codexReasoningLevelByTier: { low: 'low', mid: 'medium', high: 'high', xhigh: 'xhigh',
+        max: grok.supportedTiers?.includes('max') ? 'max' : 'xhigh' },
     }, xaiSupportedTiers, metadata)
   }
 

@@ -128,7 +128,7 @@ import { ExternalFileOpenHost } from './services/app-resources/external-file-ope
 import { ProductLinkHost } from './services/app-resources/product-link-host'
 import {
   flushLastSessionWrites,
-  inspectHbsNewSessionPermissionModePersistence,
+  initializeHbsNewSessionPermissionMode,
   loadAppUpdatePreferences,
   clearResetSessionHistoryConfigPointers,
   loadConfig,
@@ -136,7 +136,6 @@ import {
   loadMainWindowPreferences,
   loadStartupHardwareAcceleration,
   loadProductBootstrap,
-  persistHbsNewSessionPermissionMode,
   updateAppUpdatePreferences,
   updateProductBootstrap
 } from './services/config/config-store'
@@ -1119,25 +1118,9 @@ app.whenReady().then(async () => {
     }
     registerSessionHistoryRewindHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION)
     registerChatContextResetHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION)
-    const permissionModePersistence = inspectHbsNewSessionPermissionModePersistence()
-    if (permissionModePersistence === 'absent') {
-      const config = loadConfig()
-      const migratedMode = config.lastSessionId
-        ? projectConfirmedWorkspaceReviewerModeFromMetadata(
-            getSessionById(config.lastSessionId)?.metadata,
-          )
-        : undefined
-      const targetMode = migratedMode ?? 'request'
-      const persisted = persistHbsNewSessionPermissionMode(targetMode, {
-        profileId: ':workspace',
-        approvalPolicy: 'on-request',
-      })
-      if (!persisted.ok) {
-        console.warn('[Main] New-session permission-mode migration was not persisted; using safe request default.')
-      }
-    } else if (permissionModePersistence === 'unavailable') {
-      console.warn('[Main] Settings unavailable; skipped new-session permission-mode migration and kept safe request default.')
-    }
+    initializeHbsNewSessionPermissionMode((sessionId) =>
+      projectConfirmedWorkspaceReviewerModeFromMetadata(getSessionById(sessionId)?.metadata),
+    )
   } catch (error) {
     console.error('[Main] DB handlers failed:', error)
     if (!hasInitializedDatabase()) {

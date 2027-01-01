@@ -206,6 +206,7 @@ describe('provider hosted tool candidates', () => {
     ['grok-4.6', 'supported'],
     ['GROK-4.6 ', 'supported'],
     ['grok-4.7', 'supported'],
+    ['grok-5-beta', 'supported'],
     ['grok-4.7-latest', 'supported'],
     ['grok-4.6-latest', 'supported'],
     ['grok-4.5', 'unknown'],

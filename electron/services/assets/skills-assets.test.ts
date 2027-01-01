@@ -68,7 +68,7 @@ import {
   resetTestHbsSessionSecurityInstances,
 } from '../tools/permissions/test-support/create-turn-permission-state'
 import { deleteHostAssetManifest, writeHostAssetManifest } from './host-asset-inventory'
-import { defaultSkillCatalog, executeSkillDiscovery, projectSessionSkills } from './skill-discovery'
+import { defaultSkillCatalog, executeSkillDiscovery, projectSessionSkills, withSkillTimingDefaults } from './skill-discovery'
 import { resolveCapabilityPolicy } from '@shared/workspace/capabilityPolicy'
 import { includeSkillPresentation } from './skill-inventory-presentation'
 import {
@@ -590,6 +590,21 @@ describe('progressive skill discovery', () => {
     expect(defaultSkillCatalog(inventory).skillCount).toBe(4)
   })
 
+  it('keeps a workspace copy independent from installed defaults and honors explicit timing', () => {
+    const id = 'hbs-plugin-author'
+    const context = 'extension:context7:context7-mcp'
+    const inventory = makeInventory([entry(id, 'system'), entry(context, 'system'), entry(id, 'workspace')])
+    const defaults = withSkillTimingDefaults(inventory, undefined)
+    expect(defaults?.skills).toEqual({ [context]: 'lookup' })
+    const start = defaultSkillCatalog(projectSessionSkills(inventory, defaults, 'start'))
+    expect(start.content).toContain(id)
+    expect(start.content).not.toContain(context)
+    expect(executeSkillDiscovery(projectSessionSkills(inventory, defaults, 'lookup'), 'skills_list', { query: context }))
+      .toMatchObject({ total: 1 })
+    const policy = resolveCapabilityPolicy([{ surface: 'chat', kind: 'skill', id: context, timing: 'start' }], [], 'chat')
+    expect(defaultSkillCatalog(projectSessionSkills(inventory, withSkillTimingDefaults(inventory, policy), 'start')).content).toContain(context)
+  })
+
   it('lists descriptions, enforces disabled overrides, and gates explicit-only skills', () => {
     const source = makeInventory([entry('excel'), entry('excel', 'workspace', false), entry('word'), entry('ppt')])
     const list = executeSkillDiscovery(source, 'skills_list', { query: 'Excel' })
@@ -906,7 +921,8 @@ describe('skill presentation store and inventory extension discovery', () => {
     expect(asset).toMatchObject({ enabled: true, slots: ['chat.composer'], metadata: { sourceKind: 'builtin', readonly: true } })
     expect(raw).toBe(`---\nname: ${id}\ndescription: ${asset.description}\n---\n${asset.metadata?.body}`)
     const catalog = defaultSkillCatalog(inventory).content
-    expect(catalog).toContain(id)
+    if (id === 'hbs-local-model-author') expect(catalog).not.toContain(id)
+    else expect(catalog).toContain(id)
     expect(catalog).not.toContain('# HBS')
     const rules = resolveCapabilityPolicy([{ surface: 'chat', kind: 'skill', id, timing: 'lookup' }], [], 'chat')
     expect(defaultSkillCatalog(projectSessionSkills(inventory, rules, 'start')).content).not.toContain(id)
@@ -931,11 +947,34 @@ describe('skill presentation store and inventory extension discovery', () => {
     expect(JSON.parse(item?.type === 'text' ? item.text : '{}')).toMatchObject({ id, instructions: asset.metadata?.body })
   })
 
+  it('keeps editing manual and authoring searchable until a user chooses a different timing', async () => {
+    const inventory = await includeSkillPresentation(baseInventory())
+    const policy = withSkillTimingDefaults(inventory, undefined)
+    expect(policy?.skills).toMatchObject({ 'improve-writing': 'manual', proofread: 'manual', format: 'manual',
+      'hbs-plugin-author': 'lookup', 'hbs-local-model-author': 'lookup' })
+    const start = defaultSkillCatalog(projectSessionSkills(inventory, policy, 'start'))
+    expect(start.content).toContain('hbs-image-generation')
+    expect(start.content).not.toMatch(/improve-writing|proofread|"format"|hbs-plugin-author|hbs-local-model-author/u)
+    const lookup = projectSessionSkills(inventory, policy, 'lookup')
+    expect(executeSkillDiscovery(lookup, 'skills_list', { query: 'hbs-plugin-author' })).toMatchObject({ total: 1 })
+    expect(() => executeSkillDiscovery(lookup, 'skills_read', { id: 'proofread', scope: 'system' })).toThrow('disabled')
+    const selected = projectSessionSkills(inventory, policy, 'selection')
+    const choices = selected.assets.filter((item): item is AssetInventoryEntry<SkillAsset> => item.asset.kind === 'skill')
+    expect(compileExplicitChatSkill('/skill @system/improve-writing 一遍，一遍，又一遍。', choices)).toContain('保留作者的声音')
+    await setSkillEnabledOverride('proofread', true)
+    await setSkillEnabledOverride('improve-writing', { exposureMode: 'global', defaultEnabled: true })
+    const updated = await includeSkillPresentation(baseInventory())
+    expect(defaultSkillCatalog(updated).content).toContain('improve-writing')
+    expect(defaultSkillCatalog(updated).content).not.toContain('proofread')
+    const saved = resolveCapabilityPolicy([{ surface: 'chat', kind: 'skill', id: 'format', timing: 'start' }], [], 'chat')
+    expect(defaultSkillCatalog(projectSessionSkills(updated, withSkillTimingDefaults(updated, saved), 'start')).content).toContain('"format"')
+  })
+
   it('exposes built-in writing skills without activating retained slots and preserves explicit/damaged presentation or enablement states', async () => {
     const initial = await includeSkillPresentation(baseInventory())
     expect(initial.skillPresentation?.slots.map((slot) => slot.id)).toEqual(['chat.composer', 'files.selection'])
     const writing = initial.assets.filter((entry) => entry.asset.metadata?.skillOwner && entry.scope === 'system')
-    expect(writing).toHaveLength(4)
+    expect(writing.map(item => item.asset.id)).toEqual(['improve-writing', 'proofread', 'format'])
     expect(writing.every((entry) => entry.asset.kind === 'skill' && entry.asset.slots?.join(',') === 'chat.composer')).toBe(true)
     const foundLocal = initial.assets.find((candidate) => candidate.asset.id === localEntry.asset.id)! as AssetInventoryEntry<SkillAsset>
     expect(foundLocal.asset.slots).toEqual([])

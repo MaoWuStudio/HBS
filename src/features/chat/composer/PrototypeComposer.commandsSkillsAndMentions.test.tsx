@@ -96,6 +96,30 @@ describe('PrototypeComposer — slash commands, skills, plugins, compact, and @ 
       expect(h.mocks.send).not.toHaveBeenCalled()
     })
 
+    it.each(['/explain', '/解释'])('expands %s to an editable request without sending or loading a writing skill', async command => {
+      h.locale.translateKeys = true
+      await h.render()
+      await h.edit(command + ' 这段比喻\n第二行')
+      await h.key('Enter')
+      expect(h.input().value).toBe('请解释以下内容。\n这段比喻\n第二行')
+      expect(h.container.querySelector('.hbs-leading-command')).toBeNull()
+      expect(h.mocks.send).not.toHaveBeenCalled()
+      await h.key('Enter')
+      expect(h.mocks.send).toHaveBeenCalledWith(expect.objectContaining({ text: '请解释以下内容。\n这段比喻\n第二行' }))
+    })
+
+    it('converts a previous system Explain draft without taking over user skills of the same name', async () => {
+      h.locale.translateKeys = true
+      await h.render()
+      await h.edit('/skill @system/explain 这段文字')
+      await h.key('Enter')
+      expect(h.input().value).toBe('请解释以下内容。\n这段文字')
+      expect(h.mocks.send).not.toHaveBeenCalled()
+      await h.edit('/skill @workspace/explain 这段文字')
+      await h.key('Enter')
+      expect(h.mocks.send).toHaveBeenCalledWith(expect.objectContaining({ text: '/skill @workspace/explain 这段文字' }))
+    })
+
     it('executes source slash navigation and selects full-catalog skills without sending them', async () => {
       await h.render()
       await h.edit('/')

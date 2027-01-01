@@ -10,6 +10,7 @@ const commands = new Map<string, boolean>([
   ['切到语音回复', false], ['切回语音回复', false],
   ['改成语音回复', false], ['改为语音回复', false], ['改回语音回复', false], ['换成语音回复', false], ['换回语音回复', false],
   ['用语音回复', false], ['使用语音回复', false], ['开启语音回复', false], ['打开语音回复', false], ['关闭标注回复', false], ['语音回复模式', false],
+  ['改成標註回覆', true], ['改成語音回覆', false],
   ['switch to on-screen replies', true], ['switch to annotation replies', true], ['use on-screen replies', true],
   ['switch to voice replies', false], ['use voice replies', false],
 ])

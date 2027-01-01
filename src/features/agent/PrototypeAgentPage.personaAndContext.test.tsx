@@ -1080,7 +1080,8 @@ describe('PrototypeAgentPage — context preview, persona, prompt modules, and s
       const state = defaultSkillPresentationState()
       h.skillInventory = { ...h.skillInventory, assets: getBuiltinWritingSkillAssetEntries().map((entry) => projectSkillPresentation(entry, state)), skillPresentation: { state, slots: skillSlotsOf([]) } }
       await h.render('method')
-      expect(h.container.textContent).toContain('会话 · 输入器 4 条')
+      expect(h.container.textContent).toContain('会话 · 输入器 3 条')
+      expect(h.container.textContent).toContain('描述约 0 tokens')
       expect(h.container.textContent).not.toContain('文档 4 条')
       expect(h.container.textContent).not.toContain('计划 · 节点')
       await h.click([...h.container.querySelectorAll('button')].find((button) => button.textContent?.trim() === '全部入口') ?? null)
@@ -1098,13 +1099,13 @@ describe('PrototypeAgentPage — context preview, persona, prompt modules, and s
       state.groupOverrides['builtin.writing'] = { slots: ['chat.composer', 'docs.selection', 'plan.node'] }
       h.skillInventory = { ...h.skillInventory, assets: getBuiltinWritingSkillAssetEntries().map((entry) => projectSkillPresentation(entry, state)), skillPresentation: { state, slots: skillSlotsOf([]) } }
       await h.render('method')
-      expect(h.container.textContent).toContain('含不可用入口 4 条')
+      expect(h.container.textContent).toContain('含不可用入口 3 条')
       await h.click(h.container.querySelector('button[aria-label^="默认快捷入口"]'))
       expect(document.querySelector('.hbs-scope-popup')?.textContent).toContain('docs.selection')
       expect(document.querySelector('.hbs-scope-popup')?.textContent).toContain('plan.node')
       expect(h.container.textContent).not.toContain('文档 4 条')
       await h.changeLocale('en-US')
-      expect(h.container.textContent).toContain('With unavailable shortcuts 4')
+      expect(h.container.textContent).toContain('With unavailable shortcuts 3')
       expect(state.groupOverrides['builtin.writing'].slots).toEqual(['chat.composer', 'docs.selection', 'plan.node'])
       expect(h.mocks.changedSkill).not.toHaveBeenCalled()
       expect(h.mocks.writtenAsset).not.toHaveBeenCalled()

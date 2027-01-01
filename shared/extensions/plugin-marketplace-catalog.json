@@ -1292,7 +1292,7 @@
       ],
       "authMode": "none",
       "authBadge": "免登录 · Node.js",
-      "prerequisiteNote": "已有项目请勿用随附的 firebase_init 初始化数据库，firebase-tools@15.32.1 即使未提供新规则也可能覆盖本地规则文件。技能可直接使用。MCP 需要 Node.js，访问云项目请先运行 firebase login。",
+      "prerequisiteNote": "此插件仍使用 firebase-tools@15.32.1。已有项目请勿运行 firebase_init，即使未提供新规则，也可能覆盖本地安全规则文件。请先备份，确认插件实际使用 15.39.0 或更高版本后再初始化。技能可直接使用。MCP 需要 Node.js，访问云项目前请运行 firebase login。",
       "examplePrompts": [
         "审计当前项目的 Firestore 安全规则并补齐多租户最小权限校验",
         "帮我配置 Firebase Auth 登录集成并搭建本地 Emulator 联调环境",

@@ -646,6 +646,15 @@ describe('localized composer commands', () => {
     expect(pill('/技能 "@workspace/a b" \n任务')).toMatchObject({ id: 'skill', scope: 'workspace', selector: 'a b', body: '\n任务' })
   })
 
+  it('retains saved Explain shortcuts without a skill or any automatic send', () => {
+    const commands = zh.map(commandInfo)
+    const layout = [{ scope: 'main', order: ['skill:system:explain'],
+      items: [{ id: 'skill:system:explain', place: 'bar' as const, shortcut: 'Ctrl+Alt+Y' }] }]
+    expect(projectLayout(commands, layout, ['main'])[0]).toMatchObject({
+      id: 'composer.explain', place: 'bar', shortcut: 'Ctrl+Alt+Y', effects: ['draft'],
+    })
+  })
+
   it('accepts English labels with spaces while retaining standard commands', () => {
     expect(matchComposerCommands(en, 'usage and bill')[0].id).toBe('usage')
     expect(matchComposerCommands(en, 'SETT')[0].id).toBe('config')

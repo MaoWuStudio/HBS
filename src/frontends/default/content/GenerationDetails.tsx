@@ -56,7 +56,7 @@ export function GenerationHistory({ messages, sessionId, scope, readOnly, visibl
 
 function sourceName(from: GenerationParameterSource, t: PrototypeText) {
   return {
-    global: t('全局默认'), agent: t('Agent 默认'), created: t('创建时保留'), session: t('当前会话'),
+    global: t('全局默认'), agent: t('智能体默认'), created: t('创建时保留'), session: t('当前会话'),
     call: t('本次调用'), auto: t('自动匹配'), protocol: t('协议默认'), local: t('本地模型'),
   }[from]
 }

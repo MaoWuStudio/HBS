@@ -1,7 +1,7 @@
 {
   "name": "hongbaoshu-workbench",
   "desktopName": "hongbaoshu.desktop",
-  "version": "1.4.2",
+  "version": "1.5.0",
   "description": "HBS（鸿宝书）- 开源、免费的多 AI 工作台",
   "author": {
     "name": "Maowu Studio",
@@ -143,7 +143,7 @@
     "air-datepicker": "3.6.0",
     "better-sqlite3": "13.2.0",
     "docx-preview": "0.4.1",
-    "dompurify": "3.5.2",
+    "dompurify": "3.5.3",
     "echarts": "6.1.0",
     "electron-updater": "^6.8.11",
     "esbuild": "^0.28.2",
@@ -674,7 +674,7 @@
       "minimatch@^10": "$minimatch",
       "resedit@^1": "$resedit",
       "semver@~7.7.3": "7.8.6",
-      "tar@^7": "8.1.9"
+      "tar@^7": "8.2.4"
     },
     "electron-updater": {
       "lodash.isequal": "$lodash.isequal",

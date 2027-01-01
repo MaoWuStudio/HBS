@@ -51,15 +51,21 @@ describe('model directory policy and auxiliary routing', () => {
     return catalog
   }
 
-  it('adds missing recommendations once without replacing an existing selection or changing the default', () => {
-    const prior: ApiProviderConfig = { modelAllowlistMode: 'explicit', modelAllowlist: ['private-model', 'gemini-helium'], defaultModel: 'private-model' }
+  it('preserves frozen allowlists and supplements only implicit selections once', () => {
+    const prior: ApiProviderConfig = { defaultModel: 'private-model' }
     const snapshot = { direct: true, status: 'ready' as const, provider: 'google', checkedAt: 1, updatedAt: 1,
+      enabledModelIds: ['private-model', 'gemini-helium'],
       models: ['gemini-helium', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon'].map(id => model(id, { capabilities: ['chat'] })) }
+    const frozen = { ...prior, modelAllowlist: [...snapshot.enabledModelIds] }
+    expect(supplementCatalog(frozen, snapshot)).toBeUndefined()
+    expect(supplementCatalog({ ...frozen, modelAllowlistMode: 'explicit' }, snapshot)).toBeUndefined()
+    expect(supplementCatalog({ ...prior, modelAllowlistMode: 'explicit', modelAllowlist: [] }, snapshot)).toBeUndefined()
     const merged = supplementCatalog(prior, snapshot)!
-    expect(merged).toMatchObject({ ...prior, modelAllowlist: ['private-model', 'gemini-helium', 'gemini-4-neon', 'gemini-4-carbon'] })
-    expect(supplementCatalog({ ...merged, modelAllowlist: ['private-model'] }, snapshot)).toBeUndefined()
-    expect(supplementCatalog({ ...prior, modelAllowlist: ['private', 'a', 'b'] }, snapshot)).toBeUndefined()
-    expect(supplementCatalog({ ...prior, modelAllowlist: [] }, snapshot)).toBeUndefined()
+    expect(merged).toMatchObject({ ...prior, catalogRecommendationsApplied: true,
+      modelPolicy: { selection: { preset: 'recommended', pinned: ['private-model'] } } })
+    expect(supplementCatalog({ ...merged, modelPolicy: undefined }, snapshot)).toBeUndefined()
+    expect(supplementCatalog(prior, { ...snapshot, enabledModelIds: ['private', 'a', 'b'] })).toBeUndefined()
+    expect(supplementCatalog(prior, { ...snapshot, enabledModelIds: [] })).toBeUndefined()
     expect(supplementCatalog({ ...prior, modelAllowlistUnavailable: true }, snapshot)).toBeUndefined()
     expect(supplementCatalog({ ...prior, modelPolicy: { disabled: true } }, snapshot)).toBeUndefined()
     expect(supplementCatalog(prior, { ...snapshot, status: 'stale' })).toBeUndefined()

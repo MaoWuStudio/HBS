@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isLocalLiveChannelId, type LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
 import { GOOGLE_VERTEX_PROVIDER_ID } from '@shared/providers/googleVertex'
+import type { LiveVoiceSessionUpdate } from './live-session-contracts'
 import { liveCheckpointSummary } from './live-task-updates'
 import { formatScreenReplySummary, isLiveRecord, LIVE_SCREEN_REPLY_SUMMARY_CHARS } from './live-wire-utils'
 
-export function summarizeScreenReplyCheckpoint(summary: string): string {
+export function summarizeScreenReplyCheckpoint(update: LiveVoiceSessionUpdate): string | undefined {
+  const { summary } = update
+  if (!update.triggerVoiceResponse || update.kind === 'progress' || !summary.trim()) return
   return liveCheckpointSummary(summary, LIVE_SCREEN_REPLY_SUMMARY_CHARS) || formatScreenReplySummary(summary)
 }
 

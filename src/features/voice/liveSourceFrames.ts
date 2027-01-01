@@ -73,6 +73,16 @@ export function startLiveSourceFrames(stream: MediaStream, target: LiveVideoSour
     const [x, y, width, height] = guide.box
     ctx.drawImage(guide.image, x * w, y * h, width * w, height * h)
   }
+  const drawFrame = (output: HTMLCanvasElement, ctx: CanvasRenderingContext2D, width: number, height: number) => {
+    // Setting either dimension resets the backing store, even for equal sizes.
+    if (output.width !== width) output.width = width
+    if (output.height !== height) output.height = height
+    // Replace even transparent pixels before compositing the current guide.
+    ctx.globalCompositeOperation = 'copy'
+    ctx.drawImage(source, 0, 0, width, height)
+    ctx.globalCompositeOperation = 'source-over'
+    paint(ctx, width, height)
+  }
   // Preserve the raw preview and recording, and use the raw sender outside
   // annotated intervals. Never copy a 4K canvas at the monitor refresh rate.
   const renderRtc = (now: number) => {
@@ -116,9 +126,7 @@ export function startLiveSourceFrames(stream: MediaStream, target: LiveVideoSour
       })
     }
     const { canvas: output, ctx } = painted
-    if (output.width !== w || output.height !== h) { output.width = w; output.height = h }
-    ctx.drawImage(source, 0, 0, w, h)
-    paint(ctx, w, h)
+    drawFrame(output, ctx, w, h)
     lastPaint = now
   }
   let previous: Uint32Array | undefined
@@ -161,10 +169,7 @@ export function startLiveSourceFrames(stream: MediaStream, target: LiveVideoSour
       previous = undefined
     }
     const size = liveFrameSize(profile, source.videoWidth, source.videoHeight)
-    canvas.width = size.width
-    canvas.height = size.height
-    context.drawImage(source, 0, 0, canvas.width, canvas.height)
-    paint(context, canvas.width, canvas.height)
+    drawFrame(canvas, context, size.width, size.height)
     let changed = true
     if (gate) {
       const pixels = new Uint32Array(context.getImageData(0, 0, canvas.width, canvas.height).data.buffer)
@@ -196,10 +201,7 @@ export function startLiveSourceFrames(stream: MediaStream, target: LiveVideoSour
         // 为按需观察、任务交接和标注保留独立高清帧（16:9 下最高 1920×1080）。
         // 从原始画面取样，坐标以这张图的实际宽高为准，不提高通话推流分辨率。
         const hdRatio = Math.min(1, 1920 / Math.max(source.videoWidth, source.videoHeight))
-        hd.width = Math.max(1, Math.round(source.videoWidth * hdRatio))
-        hd.height = Math.max(1, Math.round(source.videoHeight * hdRatio))
-        hdContext.drawImage(source, 0, 0, hd.width, hd.height)
-        paint(hdContext, hd.width, hd.height)
+        drawFrame(hd, hdContext, Math.max(1, Math.round(source.videoWidth * hdRatio)), Math.max(1, Math.round(source.videoHeight * hdRatio)))
         const capturedAt = Date.now()
         // Only use async toBlob in real browser engines (jsdom exposes a no-op toBlob stub).
         let encodedHd: string | null

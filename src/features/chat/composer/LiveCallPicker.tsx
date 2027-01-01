@@ -13,9 +13,8 @@ import {
 import { GroundcrawlMascot } from './GroundcrawlMascot'
 import {
   fetchLiveVideoPreviewSources,
-  getInFlightLiveVideoPreviewSources,
+  type LiveShareTargetPreference,
   readCachedLiveVideoPreviewSources,
-  readLiveShareTargetPreference,
   resolveRememberedLiveVideoSource,
   useLiveShareTargetPreference,
 } from './liveCallShareTarget'
@@ -32,6 +31,11 @@ function label({ channelId, model }: { channelId: string; model: string }) {
   return curated?.find(item => item.id === model)?.label.replace(/^GPT /u, 'GPT-') ?? model
 }
 
+function hasActiveCall() {
+  const current = getLiveVoiceRuntimeSnapshot()
+  return current.active && current.status !== 'ended' && current.status !== 'error'
+}
+
 export function useLiveCallPicker(model: PrototypeComposerModel) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const { draft, values } = model
@@ -45,8 +49,7 @@ export function useLiveCallPicker(model: PrototypeComposerModel) {
   const singleModel = singleRoute ? label(singleRoute) : undefined
   useLayoutEffect(() => { setAnchor(null) }, [draft.sessionId, draft.draftScope, canDial, liveExecution, choices?.audio, choices?.video, singleModel])
   function onLiveCall(event: SyntheticEvent<HTMLElement>) {
-    const current = getLiveVoiceRuntimeSnapshot()
-    if (current.active && current.status !== 'ended' && current.status !== 'error') {
+    if (hasActiveCall()) {
       setAnchor(null)
       model.startCall()
       return
@@ -65,18 +68,6 @@ export function useLiveCallPicker(model: PrototypeComposerModel) {
           return
         }
         const { channelId, model: id } = choices[mode]
-        if (mode === 'video' && !initialVideoSource) {
-          const pending = getInFlightLiveVideoPreviewSources()
-          if (pending) {
-            void pending.then(list => {
-              const resolved = list.length > 0
-                ? resolveRememberedLiveVideoSource(readLiveShareTargetPreference(), list)
-                : undefined
-              model.startCall(undefined, { mode, channelId, model: id }, resolved)
-            })
-            return
-          }
-        }
         model.startCall(undefined, { mode, channelId, model: id }, mode === 'video' ? initialVideoSource : undefined)
       }} />,
   }
@@ -115,28 +106,32 @@ function LiveCallPicker({ anchor, editor, choices, singleModel, select, close }:
   const [gap, setGap] = useState(12)
   const { screenReplies, setScreenReplies } = useScreenReplyPreference()
   const { target: shareTarget, setScope, selectSource } = useLiveShareTargetPreference()
-  const [sources, setSources] = useState<LiveVideoSource[]>(() => choices ? [...readCachedLiveVideoPreviewSources()] : [])
-  const [sourcesLoaded, setSourcesLoaded] = useState(() => Boolean(choices && readCachedLiveVideoPreviewSources().length > 0))
+  const hasVideo = Boolean(choices)
+  const [freshSources, setFreshSources] = useState<LiveVideoSource[]>()
+  const [pending, setPending] = useState<{ target: LiveShareTargetPreference; source: LiveVideoSource | undefined }>()
+  const sources = freshSources ?? readCachedLiveVideoPreviewSources()
 
   useEffect(() => {
-    if (!choices || typeof window === 'undefined' || typeof window.workbench?.liveVideoSources !== 'function') {
-      setSources([])
-      setSourcesLoaded(false)
-      return
-    }
+    if (!hasVideo) return
     let cancelled = false
-    const cached = readCachedLiveVideoPreviewSources()
-    if (cached.length > 0) {
-      setSources([...cached])
-      setSourcesLoaded(true)
-    }
     void fetchLiveVideoPreviewSources().then(list => {
-      if (cancelled) return
-      setSources(list)
-      setSourcesLoaded(true)
+      if (!cancelled) setFreshSources(list)
     })
     return () => { cancelled = true }
-  }, [choices])
+  }, [hasVideo])
+
+  // Cached thumbnails are for display only. Keep the picker dismissible until
+  // enumeration confirms the selected source in this session.
+  useEffect(() => {
+    if (!pending || !freshSources) return
+    setPending(undefined)
+    if (pending.target !== shareTarget || hasActiveCall()) return
+    const source = pending.source
+    const confirmed = source
+      ? freshSources.find(item => item.kind === source.kind && item.id === source.id && item.name === source.name)
+      : shareTarget.scope === 'screen' ? resolveRememberedLiveVideoSource(shareTarget, freshSources) : undefined
+    select('video', confirmed)
+  }, [pending, freshSources, shareTarget, select])
 
   useLayoutEffect(() => {
     if (!editor) return
@@ -206,7 +201,12 @@ function LiveCallPicker({ anchor, editor, choices, singleModel, select, close }:
             const model = fullLabel.split('/').at(-1) || fullLabel
             const Icon = index ? MonitorPlay : AudioLines
             return <button key={name} type="button" className="hbs-call-choice" aria-label={name} aria-describedby={id + index}
-              onClick={() => select(index ? 'video' : 'audio', index ? resolvedVideoSource : undefined)}>
+              aria-busy={index === 1 && pending ? true : undefined}
+              onClick={() => {
+                if (!index) select('audio')
+                else if (freshSources) select('video', resolvedVideoSource)
+                else setPending({ target: shareTarget, source: resolvedVideoSource })
+              }}>
               <Icon aria-hidden size={17} strokeWidth={1.85} />
               <span>
                 <span className="hbs-call-name">{name}</span>
@@ -284,7 +284,7 @@ function LiveCallPicker({ anchor, editor, choices, singleModel, select, close }:
           })}
         </div>}
 
-        {sourcesLoaded && shareTarget.scope === 'window' && visibleSources.length === 0 && sources.length > 0 && (
+        {freshSources && shareTarget.scope === 'window' && visibleSources.length === 0 && (
           <div className="hbs-call-source-empty">{t('prototype.voice.shareNoWindows')}</div>
         )}
       </div>}

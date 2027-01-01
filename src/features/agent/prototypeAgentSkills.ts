@@ -5,8 +5,7 @@ import { createElement, useEffect, useMemo, useRef, useState } from 'react'
 import { PersonalCommands } from '../commands/PersonalCommands'
 import type { AssetInventoryEntry, SkillAsset } from '@shared/assets/assetContracts'
 import type { AssetDocumentSource } from '@shared/assets/assetDocumentResources'
-import { allowsSkillDiscovery, effectiveSkillPresentation, METHOD_ASSETS_UPDATED_EVENT, skillOwner, summarizeSkillMounts, type SkillPresentationMutation } from '@shared/assets/skillCatalog'
-import { defaultCapabilityTiming } from '@shared/workspace/capabilityPolicy'
+import { allowsSkillDiscovery, defaultSkillTiming, effectiveSkillPresentation, METHOD_ASSETS_UPDATED_EVENT, skillOwner, summarizeSkillMounts, type SkillPresentationMutation } from '@shared/assets/skillCatalog'
 import { estimateTextTokens } from '@shared/runtime/tokenEstimate'
 import { buildSkillBodyFileContent, normalizeSkillDraftProfile, SKILL_BODY_ENTRY_FILE, skillAssetToDraftProfile, skillDraftProfileToFileAsset, type SkillDraftProfile } from '@/features/selection-ai/skillAssetContract'
 import { segList, type PrototypeFormBlockInput, type PrototypeFormValues, type PrototypeSkillRowInput } from '@/features/configuration/prototypeFormModel'
@@ -45,7 +44,7 @@ export function usePrototypeAgentSkills(workspacePath: string | null, enabled: b
   const display = liveEntry && effectiveSkillPresentation(liveEntry)
   const surfaces = useCapabilitySurfaceEditor('skill', draft ? [draft.skill.id] : [], {
     initialCollectionId: draft && !draft.entry ? collectionId : undefined,
-    active: enabled, explicitOnly: display?.exposureMode === 'explicit-only', manualOnly: !!liveEntry && !allowsSkillDiscovery(liveEntry),
+    active: enabled, skillTiming: liveEntry && defaultSkillTiming(liveEntry), manualOnly: !!liveEntry && !allowsSkillDiscovery(liveEntry),
   })
   const chatRules = useMemo(() => new Map(surfaces.settings?.rules
     .filter(rule => rule.kind === 'skill' && rule.surface === 'chat')
@@ -271,7 +270,7 @@ export function usePrototypeAgentSkills(workspacePath: string | null, enabled: b
     const rule = chatRules.get(entry.asset.id)
     if (rule?.enabled === false || effectiveSlots(entry.asset.id)?.includes('chat') === false) return 'off'
     if (!allowsSkillDiscovery(entry)) return 'manual'
-    return rule?.timing ?? defaultCapabilityTiming('skill', entry.asset.id, effectiveSkillPresentation(entry).exposureMode === 'explicit-only')
+    return rule?.timing ?? defaultSkillTiming(entry)
   }
   const skillBlocks: PrototypeFormBlockInput[] = [...visibleByOwner.values()].map(({ owner, entries }) => {
     const all = allByOwner.get(owner.id)!

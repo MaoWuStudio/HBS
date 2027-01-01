@@ -636,7 +636,6 @@ describe.runIf(process.platform === 'win32')('Windows launcher preinstall guard'
     root = fs.mkdtempSync(path.join(parent, 'launcher-'))
     fs.mkdirSync(path.join(root, 'scripts/checks'), { recursive: true })
     fs.copyFileSync('启动工作台.bat', path.join(root, 'launch.bat'))
-    fs.copyFileSync('启动工作台.ps1', path.join(root, 'launch.ps1'))
     fs.copyFileSync('scripts/checks/check-node-modules-locks.cjs', path.join(root, 'scripts/checks/check-node-modules-locks.cjs'))
     const { engines } = JSON.parse(fs.readFileSync('package.json', 'utf8'))
     fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version: '1', engines }))
@@ -650,9 +649,9 @@ describe.runIf(process.platform === 'win32')('Windows launcher preinstall guard'
   })
 
   function launch(options = '--ci') {
-    return spawnSync(process.env.ComSpec, ['/d', '/c', `launch.bat ${options} --no-pause`], {
+    return spawnSync(process.env.ComSpec, ['/d', '/c', `launch.bat ${options}`], {
       cwd: root, windowsHide: true, encoding: 'utf8',
-      env: { ...process.env, PATH: root + path.delimiter + process.env.PATH },
+      env: { ...process.env, HBS_NO_PAUSE: '1', PATH: root + path.delimiter + process.env.PATH },
     })
   }
 
@@ -720,6 +719,9 @@ describe.runIf(process.platform === 'win32')('Windows launcher preinstall guard'
     expect(warm.stdout).toContain('HBS | PowerShell 7.')
     expect(warm.stdout).not.toContain('preparing the pinned HBS runtime')
     expect(fs.readFileSync(path.join(root, 'called.txt'), 'utf8').trim()).toMatch(/--silent run electron:dev$/u)
+    const defaultLaunch = launch('')
+    expect(defaultLaunch.status, defaultLaunch.stdout + defaultLaunch.stderr).toBe(37)
+    expect(fs.readFileSync(path.join(root, 'called.txt'), 'utf8').trim()).toMatch(/--silent run dev$/u)
   })
 
   it('propagates a negative npm status and stops before reporting success', () => {

@@ -220,7 +220,9 @@ describe('protocol maintenance through actual SDK request and stream decoding', 
     } finally { owner.destroy() }
   })
 
-  it.each(['grok-4.5', 'grok-4.6', 'grok-4.7'])('serializes the selected maximum reasoning for %s', async model => {
+  it.each([
+    ['grok-4.5', 'high'], ['grok-4.6', 'xhigh'], ['grok-4.7', 'xhigh'], ['grok-5-beta', 'max'],
+  ])('serializes the selected maximum reasoning for %s', async (model, expected) => {
     const bodies: Record<string, unknown>[] = []
     fixture.fetch.mockImplementation(async (url, init) => { bodies.push(await new Request(url, init).json()); return sse(responsesFrames()) })
     const owner = new OpenAIResponsesProvider(createTestProviderConfig({ provider: 'xai', model, apiKey: 'fixture' }))
@@ -228,7 +230,7 @@ describe('protocol maintenance through actual SDK request and stream decoding', 
       const reasoning = projectHbsHarnessReasoningOptions(createReasoningRuntimeConfig({ provider: 'xai', model, tier: 'max' }))
       await collect(owner.harnessModel.stream({ ...makeRequest(model), reasoning }))
       expect(bodies).toHaveLength(1)
-      expect(bodies[0]).toHaveProperty('reasoning.effort', model === 'grok-4.5' ? 'high' : 'xhigh')
+      expect(bodies[0]).toHaveProperty('reasoning.effort', expected)
     } finally { owner.destroy() }
   })
 

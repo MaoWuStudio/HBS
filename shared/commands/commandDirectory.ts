@@ -40,7 +40,7 @@ export function commandInfo(cmd: ComposerMenuCommand): CommandDefinition {
     cmd.id === 'compact' ||
     (action?.type === 'prompt-template' && action.submit) ||
     (action?.type === 'host-action' && action.target === 'session.compact')
-  const draft = cmd.id === 'skill' || cmd.id === 'goal' || action?.type === 'prompt-template'
+  const draft = cmd.id === 'skill' || cmd.id === 'goal' || cmd.id === 'explain' || action?.type === 'prompt-template'
   return {
     id: commandKey(cmd),
     label: cmd.label,

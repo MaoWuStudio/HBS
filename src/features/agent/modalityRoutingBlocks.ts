@@ -783,7 +783,7 @@ function withInfo(label: string, tip: string) {
     label, createInfoTipButton(label, tip))
 }
 
-function createInfoTipButton(ariaLabel: string, tooltip: string): ReactNode {
+export function createInfoTipButton(ariaLabel: string, tooltip: string): ReactNode {
   return createElement(
     'button',
     {
@@ -1589,7 +1589,7 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
         overrideRows.push(
           buildScopeOverrideSelectRow({
             popupKey: 'voice-scope-agent-stt',
-            label: 'Agent 默认 · 语音识别',
+            label: '智能体默认 · 语音识别',
             options: sttTtsOptions,
             rawValue: profile.speechToTextExecution,
             normalize: normalizeSpeechToTextExecutionPreference,
@@ -1601,7 +1601,7 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
           }),
           buildScopeOverrideSelectRow({
             popupKey: 'voice-scope-agent-tts',
-            label: 'Agent 默认 · 语音朗读',
+            label: '智能体默认 · 语音朗读',
             options: ttsOptions,
             rawValue: profile.textToSpeechExecution,
             normalize: normalizeTextToSpeechExecutionPreference,
@@ -1613,7 +1613,7 @@ function buildVoiceRoutingBlocks(input: ModalityRoutingBlocksInput): PrototypeFo
           }),
           buildScopeOverrideSelectRow({
             popupKey: 'voice-scope-agent-live',
-            label: 'Agent 默认 · 实时通话',
+            label: '智能体默认 · 实时通话',
             options: liveOptions,
             rawValue: profile.liveVoiceExecution,
             normalize: normalizeLiveVoiceExecutionPreference,

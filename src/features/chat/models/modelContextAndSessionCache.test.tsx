@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { fingerprintProviderEndpoint } from '@shared/providers/modelCapabilities'
 import type { ModelOption } from '@/store'
 import { SessionPromptCache, useSessionPromptCache } from './SessionPromptCache'
 import { ModelContextWindowSettings } from './ModelContextWindowSettings'
@@ -41,6 +42,21 @@ describe('model capacity and compaction settings', () => {
   })
   const active = () => container.querySelector('[aria-pressed="true"]')?.textContent
   const titleValue = () => container.querySelector('.hbs-model-context-label strong:last-child')?.textContent
+
+  it('shows the inclusive Grok 5 Beta price break only for direct xAI API keys', async () => {
+    const beta: ModelOption = { ...model, providerId: 'xai_api', modelId: 'grok-5-beta', sourceKind: 'api',
+      endpointFingerprint: fingerprintProviderEndpoint('https://api.x.ai/v1'),
+      contextWindowOptions: { maximumTokens: 576_000, defaultTokens: 576_000 } }
+    await render(beta)
+    expect(titleValue()).toBe('576K')
+    expect(container.textContent).toContain('1 / 0.10 / 3')
+    expect(container.textContent).toContain('达到 256K')
+    expect(container.textContent).toContain('2 / 0.20 / 6')
+    await render({ ...beta, sourceKind: 'subscription' })
+    expect(container.textContent).not.toContain('1 / 0.10 / 3')
+    await render({ ...beta, endpointFingerprint: model.endpointFingerprint })
+    expect(container.textContent).not.toContain('1 / 0.10 / 3')
+  })
 
   it('shows the standard price boundary separately from the full window, including after selecting maximum', async () => {
     const options = { defaultTokens: 1_050_000, defaultEffectiveTokens: 997_500, maximumTokens: 1_050_000, longContextThresholdTokens: 272_000 }

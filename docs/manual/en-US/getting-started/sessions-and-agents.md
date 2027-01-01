@@ -11,6 +11,7 @@ During an automatic retry, hover over, focus or tap the information icon for the
 After selecting Compact, Goal, or a Skill, continue typing after its command capsule (click `×` or press Backspace at the start of the body to remove the capsule while keeping your text and attachments).
 
 - While a reply is running, queue the next message or steer the active turn when available. In the queue, use the arrow to steer or send immediately, the pencil to edit, or the trash icon to cancel. A queued `/compact` runs after the turn ends; add instructions such as `/compact Keep the API decisions` to guide the summary.
+- Type `/explain` followed by the text you want to understand, or attach a file and choose `/explain`. Press Enter to prepare an editable draft. Review it before sending.
 - Use `/predict` (`Ctrl+J`) to trigger smart instruction prediction or draft completion for the active surface. Use `/mcp` to open the scoped **Turn MCP** picker: servers connect lazily only after selection, letting you bind servers/tools for that turn or fill, preview, and insert MCP prompt templates into your draft without changing long-term preferences.
 - Right-click the composer footer, open the `+` menu, or visit **Settings → Conversation and sending → Composer layout** to customize command placement (`bar`, `menu`, `more`, `hidden`), order, and shortcuts across scoped layers (`global`, `main`, `side`, `secretary`, `surface@workspace`, `plugin`, or `session`), storing only overrides.
 
@@ -24,9 +25,12 @@ Manage recent recordings, personal or project terms and explicit corrections ind
 
 ## Groundcrawl
 
-Open the call menu in the composer. **Voice control** uses screenshots as needed for desktop actions. **Live view** can follow changes after you choose a screen or window to share. For example, share the window and ask “Circle the Save button” to point it out as you work.
+With desktop control enabled, you can ask the agent to operate your computer directly in chat. To talk while it works, open the call menu in the composer.
 
-Turn on **On-screen** in either mode to see replies as text without spoken playback. You can still speak into the microphone. The switch does not start screen sharing. To hear spoken replies again, turn off **On-screen** before the next call.
+- **Voice control** lets the call assistant ask the session agent to take screenshots as needed and operate your desktop. With Realtime, you can keep talking or update the task as it runs. For example, say “Hold off on saving and change it to blue.”
+- **Live view** lets a video-capable model follow changes on a shared screen or window. Try “When the progress bar finishes, circle the Save button.” If the window you selected is no longer available, choose a new source once the call connects.
+
+Choose **Voice** or **On-screen** replies in either mode. On-screen replies show text without spoken playback. You can still use your microphone. Switching replies leaves screen sharing unchanged. The call menu remembers your choice for future calls. Changes during a call apply only to that call.
 
 A circle drawn over the screen is temporary. To put a shape in a file, name the application and canvas, for example “In Windows Paint, draw a solid red square on the canvas.” With desktop control available, the assistant can use Paint’s own tools. Save the drawing in Paint to keep the result.
 
@@ -48,6 +52,8 @@ A circle drawn over the screen is temporary. To put a shape in a file, name the 
 ## Persona packages, personal commands and local automations
 
 Under **Agent → Personas and prompts**, import or export native HBS persona preset packages (`hongbaoshu.personaPresetPackage` `.json`) into the asset pool, current preset, or a new preset.
+
+Under **Agent → Skills and workflows → Skills**, choose when each surface receives a skill description. Use `/skill` to select writing improvement, proofreading or reformatting manually. Plugin authoring, local model adaptation and an installed Context7 skill appear when the model searches for them. The main chat estimate counts initial descriptions only. The complete catalog also includes names, identifiers and scopes.
 
 Manage personal or workspace-scoped command assets under **Agent → Skills and workflows → Personal commands**. Commands support eight action types—text templates (with `$ARGUMENTS`, `$1`–`$9`, named parameters, local validation, and expansion preview), skills, host actions, plugin actions, workflows, shared capabilities, background tasks, and automations—along with JSON import/export and opt-in sharing of text templates with plugin and Secretary command pickers.
 

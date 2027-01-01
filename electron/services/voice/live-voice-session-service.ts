@@ -64,6 +64,7 @@ import {
   DELEGATE_TO_SESSION_AGENT_TOOL_NAME,
   END_VOICE_CALL_TOOL_NAME,
   LIVE_DELEGATION_PROMPT,
+  type LiveVideoAccess,
   REMAIN_SILENT_TOOL_NAME,
 } from './live-prompts'
 
@@ -332,10 +333,18 @@ export class LiveVoiceSessionManager {
           const negotiated = discovery?.target.format === 'map' && request.callChoice?.mode === 'audio'
             ? { ...discovery.target, video: false, videoDisabled: true }
             : discovery?.target
+          // Realtime can request an explicit handoff to GPT-Live. Until the
+          // handoff it can use snapshots, without claiming a live view.
+          const streamsVideo = negotiated?.video ?? supportsLiveVideoInput(channel.channelId, model)
+          const video: LiveVideoAccess = manual?.video === false ? 'none'
+            : streamsVideo ? 'stream' : channel.channelId === 'openai' ? 'handoff' : 'none'
+          const callTools = toolDeclarations.filter(tool =>
+            (video !== 'none' || tool.name !== CONTROL_VIDEO) && (!negotiated || tool.name !== SCREEN_GUIDE))
+          const readInstructions = () => conversationInstructions({ video })
           const webSearch = !deps.disableTools && config.voiceSettings?.live?.metaResponsesWebSearch === true
           const speech = new LiveTaskSpeech(() => !sessionId || deps.sessionAgentBridge?.allowPhaseNarration?.(sessionId) !== false)
           const readMetaInstructions = () => [
-            conversationInstructions(false),
+            conversationInstructions({ tools: false }),
             !responsesModel && hasSessionAgent && !deps.disableTools && LIVE_DELEGATION_PROMPT,
             !responsesModel && JSON.stringify(toolDeclarations.find(tool => tool.name === DELEGATE_TO_SESSION_AGENT_TOOL_NAME)),
           ].filter(Boolean).join('\n')
@@ -344,11 +353,10 @@ export class LiveVoiceSessionManager {
                 videoDiagnostics, maxVideoFps: manual?.maxVideoFps,
                 id, model, credential, speech, delegations, confirmReplyMode, sessionId, workspacePath,
                 connect: connectWebSocket, signal, setupTimeout: LIVE_SETUP_TIMEOUT_MS,
-                instructions: conversationInstructions(!deps.disableTools, !!profile?.video),
-                readInstructions: () => conversationInstructions(!deps.disableTools, !!profile?.video),
+                instructions: readInstructions(), readInstructions,
                 screenReplies: () => bindings.screenReplies,
                 context: continuationContext,
-                greeting: openingMessage, tools: toolDeclarations, execute: executeTool,
+                greeting: openingMessage, tools: callTools, execute: executeTool,
                 source: () => this.perception.microphoneSource(id), boundary: userSpeechBoundary,
                 decode: decodeWsText, resample: resamplePcm16MonoBase64, counts: openAiUsageCounts,
                 emit: emitEvent, persist: persistTurn,
@@ -357,8 +365,8 @@ export class LiveVoiceSessionManager {
             : profile?.protocol === 'qwen-live' ? await connectQwenLive({
                 id, model, voice: profile.voice, credential, signal, sessionId, workspacePath,
                 connect: connectWebSocket, setupTimeout: LIVE_SETUP_TIMEOUT_MS,
-                readInstructions: () => conversationInstructions(false), screenReplies: () => bindings.screenReplies,
-                context: continuationContext, greeting: openingMessage, tools: toolDeclarations,
+                readInstructions: () => conversationInstructions({ tools: false }), screenReplies: () => bindings.screenReplies,
+                context: continuationContext, greeting: openingMessage, tools: callTools,
                 delegate: hasSessionAgent, execute: executeTool, delegations, confirmReplyMode,
                 source: () => this.perception.microphoneSource(id), boundary: userSpeechBoundary,
                 decode: decodeWsText, resample: resamplePcm16MonoBase64, emit: emitEvent, persist: persistTurn,
@@ -440,17 +448,16 @@ export class LiveVoiceSessionManager {
                 dictationOnly: isDictation,
                 speakFirst: Boolean(openingMessage),
                 voice: local ? '' : profile ? profile.voice : openaiVoice,
-                ...(!profile && !isDictation && !deps.watch && { clientSystemPrompt: () => conversationInstructions(true, true, false, true) }),
+                ...(!profile && !isDictation && !deps.watch && { clientSystemPrompt: () => conversationInstructions({
+                  video: video === 'handoff' ? 'stream' : video, direct: false, client: true,
+                }) }),
                 get systemPrompt() {
-                  return negotiated ? conversationInstructions(!deps.disableTools && negotiated.tools, negotiated.video, false)
-                    : profile ? conversationInstructions(!deps.disableTools, profile.video) : systemPrompt()
+                  return negotiated ? conversationInstructions({ tools: negotiated.tools, video, direct: false }) : systemPrompt(video)
                 },
                 startupContext,
                 sessionId,
                 workspacePath,
-                toolDeclarations: negotiated ? toolDeclarations.filter(tool => !deps.disableTools && tool.name !== SCREEN_GUIDE
-                  && (negotiated.video || tool.name !== CONTROL_VIDEO)) : profile && !profile.video
-                  ? toolDeclarations.filter(tool => tool.name !== CONTROL_VIDEO) : toolDeclarations,
+                toolDeclarations: callTools,
                 connectWebSocket,
                 executeTool,
                 persistTurn,
@@ -499,11 +506,11 @@ export class LiveVoiceSessionManager {
                 speakFirst: Boolean(openingMessage),
                 voice: googleVoice,
                 get screenReplies() { return bindings.screenReplies },
-                get systemPrompt() { return systemPrompt() },
+                get systemPrompt() { return systemPrompt(video) },
                 startupContext,
                 sessionId,
                 workspacePath,
-                toolDeclarations,
+                toolDeclarations: callTools,
                 rawFetch,
                 connectWebSocket,
                 executeTool,

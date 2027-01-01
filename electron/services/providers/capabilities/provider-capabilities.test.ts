@@ -619,6 +619,20 @@ describe('Main dispatch context-window capability', () => {
       .toMatchObject({ tokens: 120_000, source: 'user_override' })
   })
 
+  it.each(['xai', 'xai_api'])('resolves the official Grok 5 Beta window before discovery on %s without affecting relays', provider => {
+    const model = 'grok-5-beta'
+    const input = {
+      executionRoute: resolveExecutionRoute({ backendType: 'native_agent', apiProvider: provider, model })!,
+      modelId: model, canonicalBaseUrl: 'https://api.x.ai/v1',
+    }
+    expect(resolveMainDispatchContextWindowCapability(input)).toMatchObject({
+      baseTokens: 576_000, tokens: 547_200, source: 'provider_catalog',
+    })
+    expect(resolveMainDispatchContextWindowCapability({ ...input, canonicalBaseUrl: 'https://relay.example/v1' }).status).toBe('unknown')
+    expect(resolveMainDispatchContextWindowCapability({ ...input, endpointScopedOverrides: { [model]: 120_000 } }))
+      .toMatchObject({ tokens: 120_000, source: 'user_override' })
+  })
+
   it.each([
     ['https://dashscope.aliyuncs.com/compatible-mode/v1', 800_000],
     ['https://dashscope-intl.aliyuncs.com/compatible-mode/v1', 800_000],

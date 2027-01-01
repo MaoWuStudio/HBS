@@ -214,7 +214,7 @@ export const AGENT_TOOLS_ENGLISH: Readonly<Record<string, string>> = {
   '启用方式': 'Activation',
   '手动指定': 'Manual',
   '自动规则': 'Automatic rules',
-  '模型供应商或自备服务。新建默认、助手和会话可分别设置。': 'Use provider search or your own service. New defaults, agent defaults and the current conversation have separate settings.',
+  '可分别设置全局默认、智能体默认和当前会话的搜索方式。': 'Use provider search or your own service. New defaults, agent defaults and the current conversation have separate settings.',
   '查看渠道与模型': 'View channels & models',
   '为 {{profile}} 分配{{tool}}': 'Assign {{tool}} to {{profile}}',
   '工具详情': 'Tool details',

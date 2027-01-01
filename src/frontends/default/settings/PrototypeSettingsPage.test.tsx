@@ -595,7 +595,16 @@ describe('PrototypeSettingsPage controls and sections', () => {
     await act(async () => named('单色').click())
     expect(container.querySelector('[data-consumer="file"] [data-hbs-icon-mode]')?.getAttribute('data-hbs-icon-mode')).toBe('mono')
     expect(container.querySelector('[data-consumer="provider"]')!.innerHTML).toBe(providerHtml)
-    await act(async () => named('渠道栏').click())
+    const layouts = container.querySelector('[role="radiogroup"][aria-label="渠道展示"]')!
+    const row = layouts.querySelector<HTMLInputElement>('input[aria-label="渠道行"]')!
+    const bar = layouts.querySelector<HTMLInputElement>('input[aria-label="渠道栏"]')!
+    expect(layouts.querySelectorAll('input + svg[aria-hidden="true"]')).toHaveLength(2)
+    expect(row.nextElementSibling?.textContent).toContain('渠道')
+    expect(bar.nextElementSibling?.querySelectorAll('image').length).toBeGreaterThan(1)
+    expect(row.checked).toBe(true)
+    await act(async () => bar.click())
+    expect(bar.checked).toBe(true)
+    expect(row.checked).toBe(false)
     expect(JSON.parse(window.localStorage.getItem('hbs-model-selector.v1')!)).toMatchObject({ appearance: { channelLayout: 'bar' } })
 
     // HSV swatch + custom accent hex + lazy system font list + deduplicated extension theme

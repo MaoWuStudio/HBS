@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useAgentToolsText } from '@/features/agent/useAgentToolsText'
+import { useI18n } from '@/i18n/I18nProvider'
 import { useThemeOptional } from '@/theme/ThemeProvider'
 import { WorkbenchUiContext } from '@/components/ui/workbenchUi'
 import { requestStageWorkflow } from '@/features/agent/useStageWorkflows'
@@ -56,6 +57,7 @@ export function usePersonalCommands({ workspacePath, sessionId }: PersonalQuery)
   const { extensions } = useInstalledExtensions()
   const ui = useContext(WorkbenchUiContext)
   const t = useAgentToolsText()
+  const { t: translate } = useI18n()
   const safeMode = useThemeOptional()?.customizationSafeMode
   const lifetime = useRef<object | null>(null)
   const view = useMemo(() => ({ workspacePath, sessionId, safeMode }), [workspacePath, sessionId, safeMode])
@@ -105,8 +107,11 @@ export function usePersonalCommands({ workspacePath, sessionId }: PersonalQuery)
         }
         return active()
       }
-      const { action } = asset
-      const text = expandPersonalCommand(asset, args, context)
+      // Old personal commands keep their input and confirmation behavior without a retired skill.
+      const action = asset.action.kind === 'skill' && asset.action.scope === 'system' && asset.action.skillId === 'explain'
+        ? { kind: 'template' as const, template: translate('composer.command.explain.prompt') + '\n' + asset.action.template }
+        : asset.action
+      const text = expandPersonalCommand({ ...asset, action }, args, context)
       if (action.kind === 'workflow') {
         if (!sessionId) throw new Error(t('工作流需要有效的父会话与回合'))
         const snapshot = await requestStageWorkflow({ type: 'list', sessionId })
@@ -205,7 +210,7 @@ export function usePersonalCommands({ workspacePath, sessionId }: PersonalQuery)
         return { type: 'cancelled' }
       return { type: 'handled' }
     },
-    [source, extensions, ui, refresh, sessionId, workspacePath, safeMode, view, t],
+    [source, extensions, ui, refresh, sessionId, workspacePath, safeMode, view, t, translate],
   )
   return { items, run }
 }

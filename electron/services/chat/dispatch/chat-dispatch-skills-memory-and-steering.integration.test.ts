@@ -215,6 +215,10 @@ describe('chat dispatch skills, project memory, steering, and queues', () => {
     harness.agentProfiles = [{ id: 'master', kind: 'coordinator', skillRefs: explicitTools ? [] : [{ kind: 'skill', id: 'repo-onboarding' }],
       runtimeContextPolicy: { sources: [{ id: 'skills', enabled: skills }] } }]
     const sessionId = `session-core-discovered-office-skill-${explicitTools}-${skills}`
+    // Keep coverage of catalog-mediated lookup when every searchable skill is inlined.
+    const inlineAuthors = !explicitTools && skills
+    if (inlineAuthors) harness.capabilityRules = ['hbs-plugin-author', 'hbs-local-model-author'].map(id =>
+      ({ surface: 'chat', kind: 'skill', id, timing: 'start' }))
     createCoreProfileSession(sessionId, 'Office skill discovery')
     const workspaceRoot = registerCoreToolWorkspace(sessionId, 'office-discovery')
     updateSessionMeta(sessionId, { metadata: { preferredWorkspacePath: workspaceRoot, preferredProjectPath: workspaceRoot, preferredUseWorktree: false, preferredExecEnvironment: 'local' } })
@@ -231,8 +235,9 @@ describe('chat dispatch skills, project memory, steering, and queues', () => {
       expect(request.systemPrompt?.match(/"name":"office-sample"/gu) ?? []).toHaveLength(skills ? 1 : 0)
       expect(request.systemPrompt).not.toContain('OFFICE_SKILL_LOADED_ON_DEMAND')
       if (number <= 3) expect(JSON.stringify(request.messages)).not.toContain('OFFICE_SKILL_LOADED_ON_DEMAND')
-      const directSkillsList = !skills
+      const directSkillsList = !inlineAuthors
       if (number === 1) {
+        expect(request.systemPrompt?.includes('"id":"hbs-plugin-author"')).toBe(inlineAuthors)
         if (directSkillsList) {
           expect(request.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['skills_list', 'skills_read']))
         } else {
@@ -312,17 +317,13 @@ describe('chat dispatch skills, project memory, steering, and queues', () => {
     if (skills) expect(requests[0]!.systemPrompt?.match(/"name":"catalog-source"/gu) ?? []).toHaveLength(1)
     else expect(requests[0]!.systemPrompt).not.toContain('SOURCE_GATE_SKILL_DESCRIPTION')
     expect(JSON.stringify(requests[0])).not.toContain('SOURCE_GATE_SKILL_BODY')
-    if (skills) {
-      expect(requests[0]!.tools.map(tool => tool.name)).toContain('skills_read')
-      expect(requests[0]!.tools.map(tool => tool.name)).not.toContain('skills_list')
-      expect(requests[0]!.tools.find(tool => tool.name === 'access_tool_catalog')?.description).toContain('skills_list')
-    } else {
-      expect(requests[0]!.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['skills_list', 'skills_read']))
-    }
+    expect(requests[0]!.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['skills_list', 'skills_read']))
+    expect(requests[0]!.systemPrompt).not.toMatch(/"id":"(?:hbs-plugin-author|hbs-local-model-author|improve-writing|proofread|format|explain)"/u)
     expect(requests[0]!.systemPrompt?.includes('### 基础协作身份')).toBe(preset)
     expect(requests[0]!.systemPrompt).not.toContain('不要逐字倾倒')
     const preview = await readAgentContextPreview({ profileId: 'master' })
     expect(preview.skills.content.includes('SOURCE_GATE_SKILL_DESCRIPTION')).toBe(skills)
+    expect(preview.skills.content).not.toContain('hbs-plugin-author')
     expect(preview.skills.skillCount > 0).toBe(skills)
     expect(preview.persona.content.includes('### 基础协作身份')).toBe(preset)
     if (skills) expect(requests[0]!.systemPrompt).toContain(preview.skills.content)

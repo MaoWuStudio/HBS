@@ -126,7 +126,7 @@ export function AgentToolDetailDialog({ owner, entry, selected, alias, toggle, r
           {restoreAuto && <button type="button" className="hbs-tool-link" onClick={restoreAuto}>{t('tools.restoreAuto')}</button>}
         </Fact>}
         {patch && <Fact title={text('自动规则')}>{t('tools.applyPatchProviderWhitelist')}</Fact>}
-        {search && <Fact title={text('搜索执行方式')}>{text('模型供应商或自备服务。新建默认、助手和会话可分别设置。')}</Fact>}
+        {search && <Fact title={text('搜索执行方式')}>{text('可分别设置全局默认、智能体默认和当前会话的搜索方式。')}</Fact>}
       </dl>
       {(media || search) && <button type="button" className="hbs-tool-link"
         onClick={() => { setSection('channels'); document.getElementById(id + 'channels')?.focus() }}>

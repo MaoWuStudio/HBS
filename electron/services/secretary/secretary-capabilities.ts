@@ -130,7 +130,7 @@ export async function secretaryCapabilityChoices(sessionId?: string) {
     .filter(({asset}) => !hiddenSkills.has(asset.id) && policy?.skills[asset.id] !== 'off').map(({ scope, asset }) => ({
       scope, id: asset.id, name: asset.name, description: asset.description ?? '',
       category: /^extension:hbs\.office:(word|excel|powerpoint|pdf)$/u.test(asset.id) ? 'office'
-        : scope === 'system' && ['format','proofread','improve-writing','explain'].includes(asset.id) ? 'writing' : 'custom',
+        : scope === 'system' && ['format','proofread','improve-writing'].includes(asset.id) ? 'writing' : 'custom',
     }))
   return { skills, toolGroups, tools: toolGroups.flatMap(group => group.tools.map(tool => tool.id)),
     mcpServers: inventory.assets.flatMap(({asset}) => asset.kind === 'mcp-server' && !policy?.mcpDisabled.includes(asset.id) ? [{id: asset.id, name: asset.name}] : []) }

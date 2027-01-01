@@ -9,6 +9,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EN_US_MARKETPLACE_CATALOG_MESSAGES, ZH_CN_MARKETPLACE_CATALOG_MESSAGES } from '@shared/i18n/catalogs/marketplaceCatalogMessages'
 import type { CapabilityView } from '@shared/extensions/businessCapabilities'
 import { parsePluginManagementRequest } from '@shared/contracts/pluginManagement'
 import type { ServiceConfigurationRequest, ServiceConfigurationResult, ServiceConnectionSummary } from '@shared/contracts/serviceConnections'
@@ -223,6 +224,8 @@ describe('PluginMarketplaceCatalogService', () => {
     const legacy = { ...bundled, name: 'Firebase remote', prerequisiteNote: '包内官方 Firebase 技能安装即生效；内置本地 MCP（npx firebase-tools mcp）依赖本机 Node.js，访问线上 Firebase 项目前请在本机完成 firebase login。' }
     for (const [entry, note] of [
       [legacy, bundled.prerequisiteNote],
+      [{ ...legacy, source: { ...legacy.source, ref: '0cda37b501bfe644b95e821bbf872de4f6efe820' } }, bundled.prerequisiteNote],
+      [{ ...legacy, source: { ...legacy.source, subdirectory: 'other' } }, legacy.prerequisiteNote],
       [{ ...legacy, prerequisiteNote: 'Updated advisory' }, 'Updated advisory'],
       [{ ...legacy, source: { ...legacy.source, ref: 'a'.repeat(40) } }, legacy.prerequisiteNote],
       [{ ...legacy, source: { ...legacy.source, repository: 'another/agent-skills' } }, legacy.prerequisiteNote],
@@ -236,7 +239,13 @@ describe('PluginMarketplaceCatalogService', () => {
       expect(refreshed.entries).toMatchObject([{ name: legacy.name, prerequisiteNote: note, source: entry.source }])
       service.dispose()
     }
-    expect(bundled.prerequisiteNote).toContain('firebase_init')
+    const key = 'marketplace.catalog.214'
+    expect(bundled.prerequisiteNote).toBe(ZH_CN_MARKETPLACE_CATALOG_MESSAGES[key])
+    for (const note of [bundled.prerequisiteNote, EN_US_MARKETPLACE_CATALOG_MESSAGES[key]]) {
+      expect(note).toContain('firebase_init')
+      expect(note).toContain('firebase-tools@15.32.1')
+      expect(note).toContain('15.39.0')
+    }
   })
 
   it('syncs remote catalog with ETag/304, respects TTL, persists disk cache, and invalidates stale or corrupt cache', async () => {

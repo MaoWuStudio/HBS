@@ -1091,6 +1091,8 @@ describe('Live screen sharing, media transport and diagnostics', () => {
 
   it('refreshes the HD tap immediately on demand bypassing poll cooldowns and acknowledges unchanged frames', async () => {
     vi.useFakeTimers()
+    const resizeWidth = vi.spyOn(HTMLCanvasElement.prototype, 'width', 'set')
+    const resizeHeight = vi.spyOn(HTMLCanvasElement.prototype, 'height', 'set')
     let pixel = 10
     const pushLiveVideoFrameTap = vi.fn()
     const media = vi.fn(async () => ({}))
@@ -1116,6 +1118,8 @@ describe('Live screen sharing, media transport and diagnostics', () => {
       await call.select({ kind: 'window', id: 'w', name: 'Edge' })
       await vi.advanceTimersByTimeAsync(0)
       expect(pushLiveVideoFrameTap).toHaveBeenCalledTimes(1)
+      resizeWidth.mockClear()
+      resizeHeight.mockClear()
 
       // Advance only 50 ms (well inside the 500 ms poll cooldown): unchanged frame acks without re-encoding.
       await vi.advanceTimersByTimeAsync(50)
@@ -1136,9 +1140,19 @@ describe('Live screen sharing, media transport and diagnostics', () => {
         refreshId: 'req-changed',
         frame: expect.objectContaining({ data: '/9j/FRESH==', width: 1920, height: 1080 }),
       }))
+      expect(resizeWidth).not.toHaveBeenCalled()
+      expect(resizeHeight).not.toHaveBeenCalled()
+
+      width.mockReturnValue(1280)
+      height.mockReturnValue(720)
+      call.refreshFrame('req-resized')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(pushLiveVideoFrameTap).toHaveBeenLastCalledWith(expect.objectContaining({
+        refreshId: 'req-resized', frame: expect.objectContaining({ width: 1280, height: 720 }),
+      }))
     } finally {
       call.close()
-      for (const spy of [context, jpeg, width, height, play]) spy.mockRestore()
+      for (const spy of [context, jpeg, width, height, play, resizeWidth, resizeHeight]) spy.mockRestore()
       vi.useRealTimers()
     }
   })

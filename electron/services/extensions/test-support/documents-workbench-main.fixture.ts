@@ -363,7 +363,13 @@ void app.whenReady().then(async () => {
   clearTimeout(timeout); await closeDatabase(); win.destroy(); app.exit(0)
 }).catch(async error => {
   clearTimeout(timeout)
-  const pages = await Promise.all([ui('JSON.stringify({text:document.body.innerText.slice(-1500),caps:[...document.querySelectorAll("[data-hbs-cap]")].map(node=>node.outerHTML.slice(0,350))})'), ...frames().map(frame => frame.executeJavaScript('document.body.innerText.slice(-2500)').catch(() => 'frame unavailable'))]).catch(() => [])
+  // A renderer crash can dispose the frame tree before diagnostics run.
+  const pages = await (async () => {
+    if (!win || win.isDestroyed() || win.webContents.isCrashed()) return []
+    const children = frames()
+    return Promise.all([ui('JSON.stringify({text:document.body.innerText.slice(-1500),caps:[...document.querySelectorAll("[data-hbs-cap]")].map(node=>node.outerHTML.slice(0,350))})'),
+      ...children.map(async frame => frame.executeJavaScript('document.body.innerText.slice(-2500)'))])
+  })().catch(() => [])
   await fs.writeFile(path.join(directory, 'report.json'), JSON.stringify({ ok: false, stage, error: String(error), stack: error.stack, messages, pages }))
   await closeDatabase(); win?.destroy(); app.exit(1)
 })

@@ -189,7 +189,7 @@ export function WebSearchChannels({ owner, selected, alias, settingsOnly, config
       </div>
       {rows.map(row => <div className="hbs-tool-search-setting" key={row.label}>
         <span>{row.label}<small>{row.description}</small></span>
-        <div role="group" aria-label={row.label}>
+        <div role="group" aria-label={row.label} aria-description={row.hint}>
           {row.options.map(option => <button type="button" key={option.name} disabled={busy || owner.saving}
             aria-pressed={option.on} onClick={option.click}>{option.name}</button>)}
         </div>
@@ -197,7 +197,7 @@ export function WebSearchChannels({ owner, selected, alias, settingsOnly, config
       <button type="button" className="hbs-tool-link" onClick={configure}>{text('管理外部搜索服务')} ›</button>
     </> : <>
       <div className="hbs-tool-search-setting">
-        <span>{text('助手默认')} · {text(SEARCH_EXECUTION_LABELS[resolveWebSearchExecutionPreference(preference)])}
+        <span>{text('智能体默认')} · {text(SEARCH_EXECUTION_LABELS[resolveWebSearchExecutionPreference(preference)])}
           <small>{text('按配置预览，实际执行还取决于会话偏好与权限。')}</small>
         </span>
         <SearchField value={query} placeholder={text('搜索渠道或模型')} aria-label={text('搜索渠道或模型')}

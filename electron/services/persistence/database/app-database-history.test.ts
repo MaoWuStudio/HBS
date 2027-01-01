@@ -347,6 +347,8 @@ describe('application database message history contract', () => {
     })
     // Keep the user message that starts the oldest visible turn.
     expect(regen.messagePage.messages).toHaveLength(65)
+    expect(regen.messagePage).toMatchObject({ firstHistorySequence: 75, lastHistorySequence: 139, hasMore: true })
+    expect(regen.messagePage.messages.map(row => row.id)).toEqual(messages.slice(74, 139).map(row => row.id))
     expect(regen.messagePage.messages[0]).toMatchObject({ id: 'm75', role: 'user' })
     expect(checkpointIds()).toEqual(['safe-prefix'])
     expect(JSON.parse(getMessagesByIds('session-1', ['m139'])[0]?.metadata ?? '{}')).not.toHaveProperty('modelContent')

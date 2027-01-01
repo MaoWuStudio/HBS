@@ -1,0 +1,66 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+.hbs-agent-routing {
+  container: agent-routing / inline-size;
+}
+
+.hbs-agent-routing .hbs-routing-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* Keep the template's segment controls intact when the form wraps. */
+.hbs-agent-routing .hbs-configuration-37 {
+  min-width: 48px;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.hbs-agent-routing div:has(> div > .hbs-configuration-41) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.hbs-agent-routing div:has(> .hbs-configuration-41) {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+/* In narrow windows keep the four search choices in two balanced rows. */
+@container agent-routing (max-width: 520px) {
+  .hbs-agent-routing div:has(> div > div > .hbs-configuration-41) {
+    row-gap: 6px !important;
+  }
+
+  .hbs-agent-routing div:has(> div > .hbs-configuration-41:nth-child(4):last-child) {
+    flex-basis: 100% !important;
+  }
+
+  .hbs-agent-routing div:has(> .hbs-configuration-41:nth-child(4):last-child) {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .hbs-agent-routing .hbs-configuration-41 {
+    height: auto !important;
+    min-height: 26px;
+    justify-content: center;
+    text-align: center;
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+  }
+}
+
+.hbs-agent-routing .hbs-configuration-110 {
+  min-height: 36px !important;
+}
+
+.hbs-agent-routing .hbs-configuration-110 > span:nth-child(2) {
+  flex-shrink: 1 !important;
+  white-space: normal !important;
+  overflow-wrap: anywhere;
+}

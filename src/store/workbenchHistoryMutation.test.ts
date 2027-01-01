@@ -748,6 +748,7 @@ describe('Main-owned paged history mutations', () => {
     expect(retained).toHaveLength(65)
     expect(retained[0]).toMatchObject({ id: 'm35', role: 'user' })
     expect(retained.at(-1)?.id).toBe('m99')
+    expect(retained.map(row => row.id)).toEqual(range(35, 99, index => `m${index}`))
     expect(useWorkbenchStore.getState().messageHistoryBySession[session.id]?.loading).toBe(false)
   })
 

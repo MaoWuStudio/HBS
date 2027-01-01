@@ -412,7 +412,7 @@ export const EN_US_PROTOTYPE_MODEL_MESSAGES = {
   'prototype.search.agentDescription': 'New sessions with this Agent inherit this choice.',
   'prototype.search.sessionDescription': 'The session keeps its inherited choice. Changes here are saved for this session.',
   'prototype.search.compatibility': 'This version does not recognize the saved choice and temporarily uses your own search service. The original value is retained until you select an option below.',
-  'prototype.search.disclosure': 'Auto usually prefers provider search. For DeepSeek, Auto uses only your configured search service. Select Provider search to enable native DeepSeek search. Providers may generate queries, use search partners and charge tool fees. HBS cannot review each query in advance. Use your own search service for per-query review or turn search off to stop future declarations.',
+  'prototype.search.disclosure': 'Own search uses the selected external service. Auto usually prefers provider search and uses your own service if the channel lacks native search. For DeepSeek, Auto uses only your configured search service. Select Provider search to enable native DeepSeek search. Providers may generate queries, use search partners and charge tool fees. HBS cannot review each query in advance. Use your own search service for per-query review or turn search off to stop future declarations.',
   'prototype.models.enableAll': 'Show all',
   'prototype.models.shownSummary': 'Shown {{shown}} / {{total}}',
   'prototype.models.shownInfoLabel': 'Model selector visibility info',

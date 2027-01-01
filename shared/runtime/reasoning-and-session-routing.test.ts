@@ -505,6 +505,17 @@ describe('reasoning runtime capability and tier resolution', () => {
   })
 
   describe('xAI Responses reasoning capability', () => {
+    it.each(['xai', 'xai_api'])('keeps Grok 5 Beta reasoning enabled with a native max tier on %s', provider => {
+      const input = { provider, model: 'grok-5-beta' }
+      expect(resolveReasoningCapability(input)).toMatchObject({
+        supportedTiers: ['low', 'mid', 'high', 'max'], offMode: 'unsupported', minimumTier: 'low',
+      })
+      expect(createReasoningRuntimeConfig(input)).toMatchObject({ enabled: true, tier: 'mid', codexReasoningLevel: 'medium' })
+      expect(createReasoningRuntimeConfig({ ...input, tier: 'off' })).toMatchObject({ enabled: true, tier: 'low' })
+      expect(createReasoningRuntimeConfig({ ...input, tier: 'max' })).toMatchObject({ tier: 'max', codexReasoningLevel: 'max' })
+      expect(createReasoningRuntimeConfig({ ...input, endpoint: 'https://relay.example/v1', tier: 'off' }).enabled).toBe(false)
+    })
+
     it.each(['grok-4.6', 'grok-4.7'])('caps known Grok 4.6/4.7 tiers at xhigh and downgrades max to xhigh for %s', (model) => {
       expect(resolveReasoningCapability({ provider: 'xai', model }).supportedTiers).toEqual(['low', 'mid', 'high', 'xhigh'])
       expect(createReasoningRuntimeConfig({ provider: 'xai', model, tier: 'xhigh' })).toMatchObject({

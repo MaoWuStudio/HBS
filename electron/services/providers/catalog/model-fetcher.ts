@@ -55,7 +55,7 @@ import { isHunyuanChatModel, isOfficialHunyuanEndpoint } from '@shared/providers
 import { isOfficialMetaEndpoint, META_MEDIA } from '@shared/providers/capabilities/meta'
 import { isOfficialMimoEndpoint } from '@shared/providers/capabilities/xiaomi'
 import { isOfficialArkEndpoint } from '@shared/providers/capabilities/volcengine'
-import { grokReasoningPolicy, isOfficialXaiEndpoint } from '@shared/providers/capabilities/xai'
+import { GROK_5_BETA, grokReasoningPolicy, isOfficialXaiEndpoint } from '@shared/providers/capabilities/xai'
 import { supportsGeminiCatalogThinking } from '@shared/providers/capabilities/google'
 import { isModernOpenAIGptModel } from '@shared/providers/modelIdentity'
 import { HUNYUAN_3D_MODELS, isGeminiTranscribe1Model, isNonChatGeminiCatalogModelId, supportsVertexTranscribe1 } from '@shared/contracts/modalityRouting'
@@ -767,7 +767,7 @@ function attachModelRouteIdentity(models: readonly ModelEntry[], input: {
   routeVersion?: string
 }) {
   // Match the endpoint used by Main even when the channel left its official address implicit.
-  const endpoint = input.backendType === 'native_agent' && ['google', 'anthropic', 'xai', 'volcengine', 'tencent_hunyuan', 'xiaomi_mimo', 'meta_muse', 'openai-codex'].includes(input.provider)
+  const endpoint = input.backendType === 'native_agent' && ['google', 'anthropic', 'xai', 'xai_api', 'volcengine', 'tencent_hunyuan', 'xiaomi_mimo', 'meta_muse', 'openai-codex'].includes(input.provider)
     ? resolveProviderRouteBaseUrl(input.provider, input.endpoint) : input.endpoint
   const endpointFingerprint = fingerprintProviderEndpoint(endpoint)
   return models.map((model) => {
@@ -1434,8 +1434,18 @@ export class ModelFetcher {
   /** Reapply current metadata/overrides to a durable snapshot without making a request. */
   projectProviderCatalog(provider: string, config: ApiModelConfig, models: ModelEntry[]): ModelEntry[] {
     const trusted = trustedCatalogRoute(provider, config)
-    const saved = provider === 'tencent_hunyuan' && usesDirectCatalogKey(config)
-      ? models.map(model => projectSavedHunyuanWindow(model, config.baseUrl)) : models
+    let saved = models
+    if (usesDirectCatalogKey(config)) {
+      if (provider === 'tencent_hunyuan') saved = models.map(model => projectSavedHunyuanWindow(model, config.baseUrl))
+      if (trusted && (provider === 'xai' || provider === 'xai_api') && isOfficialXaiEndpoint(config.baseUrl)) {
+        // Old snapshots may predate the published window. Do not introduce a new catalog member.
+        saved = models.map(model => model.id === GROK_5_BETA.id && !model.contextWindow && !model.advertisedContextWindow
+          && !model.contextWindowOptions?.defaultTokens && !model.contextWindowOptions?.defaultEffectiveTokens
+          ? withContextWindow({ ...model, contextWindowStatus: 'known', contextWindowSource: 'provider_catalog' },
+            undefined, { limits: { context: GROK_5_BETA.contextWindow } })
+          : model)
+      }
+    }
     return applyProviderStructuredToolsCapabilities(attachModelRouteIdentity(
       applyEndpointModelContextWindowOverrides(
         applyCatalogModelMetadata(saved, provider, this.maintainedCatalog?.peek?.() ?? null, config, trusted),
@@ -1996,17 +2006,19 @@ export class ModelFetcher {
     for (const raw of rows) {
       const { id } = raw
       if (!officialKey && !isXaiLanguageModelId(id)) continue
+      const beta = officialKey && id === GROK_5_BETA.id
       const reasoningCapability = officialKey ? readXaiReasoningCapability(raw) : undefined
       const declaredThinking = reasoningCapability ? reasoningCapability.supportedTiers.length > 0
         : typeof raw.supports_reasoning === 'boolean' ? raw.supports_reasoning : undefined
       models.push(withContextWindow({
         id,
-        displayName: xaiDisplayName(id, getOpenAICompatibleDisplayName(raw)),
+        displayName: xaiDisplayName(id, getOpenAICompatibleDisplayName(raw) ?? (beta ? 'Grok 5 Beta' : undefined)),
+        ...(beta && { inputModalities: readModelInputModalitiesFromRecord(raw) ?? ['image', 'text'] }),
         supportsThinking: declaredThinking ?? !grokReasoningPolicy(id, officialKey).nonReasoning,
         ...(declaredThinking !== undefined && { declaredThinking }),
         reasoningCapability,
         provider: 'xai',
-      }, raw))
+      }, raw, beta ? { limits: { context: GROK_5_BETA.contextWindow } } : undefined))
     }
     console.log(`[ModelFetcher] xAI API: ${models.length} models`)
     return models
@@ -2048,9 +2060,10 @@ function readXaiReasoningCapability(raw: Record<string, unknown>): ModelReasonin
   const levels = readStringArray(effort)
   if (!levels) return undefined
   // Normalize once so a provider's array order cannot change the effective minimum.
-  const efforts = ['low', 'medium', 'high', 'xhigh'].filter(level => levels.includes(level))
+  const beta = raw.id === GROK_5_BETA.id
+  const efforts = ['low', 'medium', 'high', 'xhigh', 'max'].filter(level => levels.includes(level) && !(beta && level === 'xhigh'))
   const capability = readModelReasoningCapabilityFromRecord(raw, efforts)
-  const xaiAllowsOff = levels.includes('none')
+  const xaiAllowsOff = !beta && levels.includes('none')
   if (!capability || (!capability.supportedTiers.length && !xaiAllowsOff)) return undefined
   return { ...capability, xaiAllowsOff }
 }

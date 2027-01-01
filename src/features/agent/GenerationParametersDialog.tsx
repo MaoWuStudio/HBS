@@ -93,7 +93,7 @@ export function GenerationParametersDialog(props: Props) {
     durationSec: t('时长（秒）'), generateAudio: t('生成音频'), seed: t('种子'),
   }
   const sources: Record<string, string> = {
-    global: t('全局默认'), agent: t('Agent 默认'), created: t('创建时保留'), local: t('本地模型'),
+    global: t('全局默认'), agent: t('智能体默认'), created: t('创建时保留'), local: t('本地模型'),
   }
   const resetLabel = level === 'global' ? t('恢复默认') : t('恢复继承')
   const save = async () => {

@@ -534,11 +534,11 @@ describe('PrototypeAgentPage — subagents, tools, MCP, and lifecycle hooks', ()
       const option = (scope: string, choice: string) =>
         [...dialog().querySelectorAll<HTMLButtonElement>(`[role="group"][aria-label="${scope}"] button`)]
           .find((item) => item.textContent?.trim() === choice) ?? null
-      await h.click(option('新建默认', '自备搜索'))
+      await h.click(option('全局默认', '自备搜索'))
       expect(setSettings).toHaveBeenCalledExactlyOnceWith({ execution: 'host' })
       expect(patchSession).not.toHaveBeenCalled()
       expect(h.mocks.savedProfiles).not.toHaveBeenCalled()
-      await h.click(option('Agent 默认', '供应商搜索'))
+      await h.click(option('智能体默认', '供应商搜索'))
       expect(h.mocks.savedProfiles.mock.calls.at(-1)![0][0].webSearchExecution).toBe('provider')
       await h.click(option('当前会话', '关闭搜索'))
       expect(patchSession).toHaveBeenCalledExactlyOnceWith({ sessionId: 'web', patch: { set: { webSearchExecution: 'off' } } })

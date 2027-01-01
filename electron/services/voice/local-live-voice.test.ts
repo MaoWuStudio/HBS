@@ -500,6 +500,42 @@ describe('Local live voice', () => {
     } finally { await manager.shutdownAll() }
   })
 
+  it('shows a desktop result on a continuous duplex call without starting another response', async () => {
+    const live = new LivePerceptionCoordinator()
+    const manager = new LiveVoiceSessionManager(live)
+    const ws = createAutoHandshakeWebSocketHarness()
+    const sessionId = 'duplex-desktop'
+    const delegateTask = vi.fn().mockResolvedValue({ ok: true, delivery: 'started', requestId: 'desktop' })
+    try {
+      const started = await manager.startSession({ sessionId, screenReplies: true }, {
+        configSnapshot: config(undefined, model, 'duplex', false), readSessionMetadata: () => ({}),
+        connectWebSocket: ws.connectWebSocket, persistTurn: async () => true,
+        sessionAgentBridge: { delegateTask, cancelTask: vi.fn() },
+      })
+      expect(started.ok).toBe(true)
+      const callId = started.callId!
+      const socket = ws.sockets[0]!
+      const item_id = 'mic-1'
+      manager.sendAudioChunk({ callId, pcmBase64: 'AQADAA==', sampleRate: 16000 })
+      socket.serverSendJson({ type: 'input_audio_buffer.speech_started', item_id })
+      socket.serverSendJson({ type: 'input_audio_buffer.speech_stopped', item_id })
+      socket.serverSendJson({ type: 'conversation.item.input_audio_transcription.completed', item_id, transcript: '点击预览按钮' })
+      await vi.waitFor(() => expect(delegateTask).toHaveBeenCalledOnce())
+      const before = socket.sent.length
+      const result = { callId, requestId: 'desktop', status: 'completed', kind: 'completed',
+        summary: '已打开预览窗口。', triggerVoiceResponse: true } as const
+      manager.pushSessionUpdate(sessionId, { ...result, callId: 'old' })
+      manager.pushSessionUpdate(sessionId, { ...result, status: 'working', kind: 'progress' })
+      expect(live.snapshot().call?.screenReply).toBe('')
+      manager.pushSessionUpdate(sessionId, result)
+      expect(live.snapshot().call?.screenReply).toBe(result.summary)
+      manager.pushSessionUpdate(sessionId, { ...result, summary: '重复回执' })
+      expect(live.snapshot().call?.screenReply).toBe(result.summary)
+      expect(socket.sent).toHaveLength(before)
+      expect(delegateTask).toHaveBeenCalledOnce()
+    } finally { await manager.shutdownAll() }
+  })
+
   it('negotiates PCM clocks, attaches JPEGs, revokes pending frames and rejects late cancelled audio', async () => {
     const manager = new LiveVoiceSessionManager()
     const events: LiveVoiceEventDto[] = []

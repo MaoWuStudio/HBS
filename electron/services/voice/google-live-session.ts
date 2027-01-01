@@ -1278,10 +1278,9 @@ export async function connectGoogleLive(input: {
       const reference = voiceTaskReference(update, callId)
       const silentScreenReplies = Boolean(input.screenReplies && !input.watch)
       const speak = !marked && !silentScreenReplies && input.speech.shouldSpeak(update, idle)
-      if (silentScreenReplies && update.triggerVoiceResponse && update.summary.trim() && update.kind !== 'progress'
-        && !observedUserSpeech && !currentUserText.trim()) {
-        host.perception.showScreenReply(callId, summarizeScreenReplyCheckpoint(update.summary))
-      }
+      const checkpoint = silentScreenReplies && !observedUserSpeech && !currentUserText.trim()
+        && summarizeScreenReplyCheckpoint(update)
+      if (checkpoint) host.perception.showScreenReply(callId, checkpoint)
       if (input.sessionId && (update.kind === 'completed' || update.kind === 'failed')) {
         recordDiagnostic({ kind: 'voice_delegation', session: diagnosticKey(input.sessionId), call: diagnosticKey(callId),
           voiceStage: speak ? 'feedback_requested' : 'feedback_silent', request: update.requestId && diagnosticKey(update.requestId) })

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { AssetInventoryEntry, SkillAsset } from '@shared/assets/assetContracts'
 import type { HbsWorkspaceSessionProfile } from '@hongbaoshu/frontend-api/plugin'
-import { allowsSkillDiscovery, resolveEffectiveSkillEntries } from '@shared/assets/skillCatalog'
+import { allowsSkillDiscovery, defaultSkillTiming, resolveEffectiveSkillEntries } from '@shared/assets/skillCatalog'
 import { discoverySurface } from '@shared/extensions/pluginDiscovery'
 import { estimateTextTokens } from '@shared/runtime/tokenEstimate'
 import { isRuntimeContextSourceActive } from '@shared/runtime/runtimeContextPolicy'
@@ -149,7 +149,7 @@ export async function readWorkspaceCapabilities(input: unknown): Promise<Capabil
         : assembly.mountedSkillIds && !assembly.mountedSkillIds.includes(id) ? '此工作面未开放' : undefined
       const mountedBody = assembly.mountedSkillIds?.includes(id)
       const implicit = mountedBody || allowsSkillDiscovery(entry)
-      const timing = action && action !== 'off' ? action : defaultCapabilityTiming(kind, id, !mountedBody && entry.asset.exposureMode === 'explicit-only')
+      const timing = action && action !== 'off' ? action : mountedBody ? 'start' : defaultSkillTiming(entry)
       items.push({ kind, id, name, enabled: !reason, reason, timing: implicit ? timing : undefined, mountedBody,
         status: !implicit ? '我选用时提供简介' : undefined, descriptionTokens: estimateTextTokens(entry.asset.description ?? '') })
     }

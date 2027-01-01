@@ -219,6 +219,17 @@ describe('LiveVoiceSessionManager resumption, routing, and hangup lifecycle', ()
     })
     expect(started).toMatchObject({ ok: true, model })
     expect(fetchImpl).not.toHaveBeenCalled()
+    const checkAudioSession = (index: number) => {
+      const setup = ws.sockets[index]!.sent[0]!.session as { instructions: string; tools: unknown[] }
+      expect(setup.instructions).toContain('Each attached image shows a single moment.')
+      expect(setup.instructions).toContain('delegate a one-time desktop observation')
+      expect(setup.instructions).not.toContain('you can see the live video yourself')
+      expect(setup.tools).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: 'control_live_video' }),
+        expect.objectContaining({ name: 'delegate_to_session_agent' }),
+      ]))
+    }
+    checkAudioSession(0)
     const callId = started.callId!
     const send = (event: unknown) => manager.handleMedia({ type: 'rtc', event, callId })
     ws.sockets[0]!.serverSendJson({ type: 'conversation.item.input_audio_transcription.delta', delta: 'look at the board' })
@@ -237,6 +248,7 @@ describe('LiveVoiceSessionManager resumption, routing, and hangup lifecycle', ()
     expect(String(init.body)).toContain('Answer by voice')
     expect(String(init.body)).toContain('HongBaoShu (鸿宝书) is the host application')
     expect(String(init.body)).toContain('shared audio')
+    expect(String(init.body)).toContain('you can see the live video yourself')
     expect(String(init.body)).not.toContain('noise_reduction')
     manager.sendWatchAudio(callId, 'AAE=', 24000)
     expect(events.at(-1)).toMatchObject({ type: 'watch_audio', callId, sampleRate: 24000, pcmBase64: 'AAE=' })
@@ -321,6 +333,7 @@ describe('LiveVoiceSessionManager resumption, routing, and hangup lifecycle', ()
     } finally { info.mockRestore() }
     expect(await manager.handleMedia({ type: 'audio-only', callId })).toMatchObject({ model })
     await vi.waitFor(() => expect(JSON.stringify(ws.sockets[1]?.sent)).toContain('checking the light'))
+    checkAudioSession(1)
     const restoredContext = ws.sockets[1]!.sent.find(packet => packet.type === 'conversation.item.create') as
       { item: { content: { text: string }[] } }
     const seed = restoredContext.item.content[0]!.text

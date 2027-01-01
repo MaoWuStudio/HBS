@@ -36,6 +36,8 @@ import * as mcpLifecycle from '../../tools/mcp/mcp-server-lifecycle'
 import * as assetScanner from '../../workspace/assets/asset-scanner'
 import * as mcpTools from '../tool-bindings/mcp-tools'
 import { snapshotHbsToolPrefixDisclosure, readHbsHarnessCoreToolPrefixCapture, createHbsHarnessCoreToolPrefixRecorder, recordHbsHarnessCoreToolPrefix, readHbsHarnessCoreToolPrefix, readForkDeclarationPrefix } from './harness-tool-prefix'
+import { createRequestPrefixAssemblyReader } from './harness-request-prefix'
+import { shouldDeclareSkillsListDirectly } from './agent-runtime-prompt'
 import {
   isHbsChatMessageImageProjectionSupported,
   preflightHbsChatMessageImageProjection,
@@ -88,6 +90,13 @@ function installSelectedToolPreset() {
   patchMainSessionMetadataFields(sessionId, { remove: ['preferredWorkspaceId'] })
   fixture.config.agentProfiles![0]!.toolPresetRefs = [{ kind: 'tool-preset', id: preset.id }]
   return write
+}
+
+async function currentDisclosure(phase?: 'planning' | 'review', assets?: McpServerAsset[], live = false) {
+  const meta = metadata()
+  const assembly = await createRequestPrefixAssemblyReader(sessionId, meta)()
+  return snapshotHbsToolPrefixDisclosure(meta, fixture.config, phase, shouldDeclareSkillsListDirectly(assembly),
+    assets ?? assembly?.mcpServerAssets, assembly, live)
 }
 
 async function sampleAndRecord(sampledDefinitions: readonly HarnessToolDefinition[] = definitions, capabilityEntries?: readonly RuntimeCapabilityEntry[],
@@ -333,7 +342,7 @@ describe('durable non-executable Core tool prefix', () => {
   })
 
   it('keeps the sampled async surface version and reuses it after restoring the effective version', async () => {
-    const disclosure = snapshotHbsToolPrefixDisclosure(metadata(), fixture.config, undefined, false)
+    const disclosure = await currentDisclosure()
     const request = await sampleAndRecord(definitions, undefined, disclosure)
     patchMainSessionMetadataFields(sessionId, { set: { asyncToolSurfaceVersion: 'v2' }, remove: [metadataKey] })
     // The change can happen between binding the dispatch and recording its first model request.
@@ -363,10 +372,10 @@ describe('durable non-executable Core tool prefix', () => {
     const enabled = { version: 1, enabled: true }
     patchMainSessionMetadataFields(sessionId, { set: { orchestratorConfigV1: enabled } })
     const planning = [...definitions, { name: 'exit_plan_mode', inputSchema: { type: 'object', properties: {} } }]
-    await sampleAndRecord(planning, undefined, snapshotHbsToolPrefixDisclosure(metadata(), fixture.config, 'planning', false))
+    await sampleAndRecord(planning, undefined, await currentDisclosure('planning'))
     expect(await read({ orchestratorPhase: 'review' })).toBeUndefined()
     expect(await read({ orchestratorPhase: 'executing' })).toBeUndefined()
-    await sampleAndRecord(planning, undefined, snapshotHbsToolPrefixDisclosure(metadata(), fixture.config, 'review', false))
+    await sampleAndRecord(planning, undefined, await currentDisclosure('review'))
     expect(await read({ orchestratorPhase: 'planning' })).toBeUndefined()
     expect(await read({ metadata: { ...metadata(), orchestratorConfigV1: { ...enabled, enabled: false } } })).toBeUndefined()
     fixture.config.orchestratorSettings = { version: 1, executorModel: { provider: 'openai', model: 'gpt-5.6', thinkingTier: 'high' } }
@@ -374,6 +383,9 @@ describe('durable non-executable Core tool prefix', () => {
   })
 
   it('invalidates a sampled prefix when adding a disk skill defers the catalog and accepts it again after removal', async () => {
+    // Isolate the size threshold from the built-in skills that already require skills_list.
+    fixture.config.capabilityRules = ['hbs-plugin-author', 'hbs-local-model-author'].map(id =>
+      ({ kind: 'skill' as const, id, surface: 'chat', timing: 'start' as const }))
     const root = path.join(fixture.storageRoot, 'profile-assets')
     const skills = path.join(root, 'skills')
     fs.mkdirSync(skills, { recursive: true })
@@ -523,8 +535,9 @@ describe('durable non-executable Core tool prefix', () => {
 
   it('invalidates a global tools inclusion change when the local-tool projection uses that policy', async () => {
     fixture.config.runtimeContextPolicy = normalizeRuntimeContextPolicy(undefined)
+    patchMainSessionMetadataFields(sessionId, { set: { localToolSession: true } })
     await sampleAndRecord()
-    const localToolMetadata = { ...metadata(), localToolSession: true }
+    const localToolMetadata = metadata()
     expect(await read({ metadata: localToolMetadata })).toEqual(definitions)
     fixture.config.runtimeContextPolicy.sources.find(source => source.id === 'tools')!.enabled = false
     expect(await read({ metadata: localToolMetadata })).toBeUndefined()
@@ -570,11 +583,11 @@ describe('durable non-executable Core tool prefix', () => {
       expect(await read({ observe })).toBeUndefined()
       expect(observe).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'stale', reason: 'configuration_changed' }))
     }
-    const capture = (assets: McpServerAsset[]) => captureDisclosure ? snapshotHbsToolPrefixDisclosure(metadata(), fixture.config, undefined, false, assets) : undefined
-    await sampleAndRecord(definitions, undefined, capture([]))
+    const capture = (assets: McpServerAsset[]) => captureDisclosure ? currentDisclosure(undefined, assets) : undefined
+    await sampleAndRecord(definitions, undefined, await capture([]))
     patchMainSessionMetadataFields(sessionId, { set: { serviceMcpServerIds: [asset.id] } })
     await expectStale()
-    await sampleAndRecord(definitions, undefined, capture([asset]))
+    await sampleAndRecord(definitions, undefined, await capture([asset]))
     const runtimes = vi.spyOn(mcpLifecycle, 'listMcpServerRuntimes').mockReturnValue([{ serverId: asset.id, status: 'running', ok: true,
       restartCount: 0, logs: [], discoveredTools: [{ name: 'first_lookup', inputSchema: { type: 'object' } }], discoveredResources: [], discoveredPrompts: [] }])
     expect(await read({ observe })).toBeUndefined()
@@ -582,7 +595,7 @@ describe('durable non-executable Core tool prefix', () => {
     runtimes.mockRestore()
     expect(await read()).toEqual(definitions)
     const directoryTools = [...definitions, mcpTools.projectMcpServiceCatalog([asset])!]
-    await sampleAndRecord(directoryTools, undefined, capture([asset]))
+    await sampleAndRecord(directoryTools, undefined, await capture([asset]))
     expect(savedRecord().mcpSources).toEqual([])
     const original = savedRecord()
     patchMainSessionMetadataFields(sessionId, { set: { serviceMcpExcludedServerIds: [asset.id] } })
@@ -925,7 +938,8 @@ describe('durable non-executable Core tool prefix', () => {
     )
     try {
       patchMainSessionMetadataFields(sessionId, { set: { [LIVE_LEAN_DISCLOSURE_METADATA_KEY]: true } })
-      const leanDisclosure = snapshotHbsToolPrefixDisclosure(metadata(), fixture.config, undefined, true, [], null, true)
+      const leanDisclosure = await currentDisclosure(undefined, [], true)
+      expect(leanDisclosure.directSkillsList).toBe(true)
       await sampleAndRecord(definitions, undefined, leanDisclosure)
       expect(await read()).toEqual(definitions)
     } finally {

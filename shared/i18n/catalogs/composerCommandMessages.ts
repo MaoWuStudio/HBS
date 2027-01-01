@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { PrototypeComposerCommand } from '../../commands/composerCommandCatalog'
 
-type CommandMessages = Record<`composer.command.${PrototypeComposerCommand}.${'label' | 'description' | 'aliases'}`, string>
+type CommandMessages = Record<`composer.command.${PrototypeComposerCommand}.${'label' | 'description' | 'aliases'}` | 'composer.command.explain.prompt', string>
 
 // Aliases are pipe-separated phrases, not code or regular expressions. Labels are also accepted as input.
 export const EN_US_COMPOSER_COMMAND_MESSAGES = {
+  'composer.command.explain.label': 'Explain',
+  'composer.command.explain.description': 'Draft a request to explain the text or attachments',
+  'composer.command.explain.aliases': '',
+  'composer.command.explain.prompt': 'Please explain the following.',
   'composer.command.help.label': 'Help',
   'composer.command.help.description': 'Open help and documentation',
   'composer.command.help.aliases': 'documentation',
@@ -59,6 +63,10 @@ export const EN_US_COMPOSER_COMMAND_MESSAGES = {
 } as const satisfies CommandMessages
 
 export const ZH_CN_COMPOSER_COMMAND_MESSAGES = {
+  'composer.command.explain.label': '解释',
+  'composer.command.explain.description': '在草稿中加入解释文本或附件的请求',
+  'composer.command.explain.aliases': '',
+  'composer.command.explain.prompt': '请解释以下内容。',
   'composer.command.help.label': '帮助',
   'composer.command.help.description': '打开帮助与说明',
   'composer.command.help.aliases': '说明|文档',

@@ -135,7 +135,7 @@ export const defaultPromptModuleAssets: PromptModuleAsset[] = [
     schemaVersion: 1,
     version: '0.3.0',
     name: '输出契约',
-    description: '按任务选择清晰、具体、长度适当的表达方式。',
+    description: '根据用户要求、受众和任务选择表达方式。',
     source: 'official',
     scope: 'global',
     originPackage: builtinOriginPackage,
@@ -145,8 +145,7 @@ export const defaultPromptModuleAssets: PromptModuleAsset[] = [
     updatedAt: '2026-12-13T00:00:00.000Z',
     tags: ['output', 'contract'],
     inlineContent: [
-      '表达清楚、直接、具体，先回应当前问题，再提供理解或使用结果所需的依据。',
-      '根据任务与用户偏好调整回答的长度和形式；自然使用段落，在有助于理解时使用列表、表格或示例，不机械套用固定汇报格式。',
+      '遵循用户对语气、篇幅和形式的要求。其余由你根据任务和读者自然表达。编辑已有文字时，除非用户要求改变风格，保留作者的声音。',
       '结构关系可用 mermaid。趋势或比较更直观时，直接写 chart 围栏代码块，内容为 JSON，如 {"type":"line","title":"水位","x":[0,1,9],"xUnit":"min","unit":"cm","series":[{"name":"A","values":[2,null,5]}]}。按需选 bar、area、scatter、pie、donut、heatmap 等。数值横轴用数字，分类用字符串，缺测用 null，保留原始单位，不虚构数据。',
     ].join('\n'),
   },

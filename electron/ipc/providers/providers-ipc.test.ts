@@ -412,24 +412,23 @@ describe('model catalog IPC boundaries', () => {
     await rm(path.resolve('.tmp/test-artifacts/catalog-handler'), { recursive: true, force: true })
   })
 
-  it('supplements a short official saved list after discovery and never writes for a draft or a later manual removal', async () => {
-    const ids = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna']
-    host.catalog.providers = { openai: { apiKey: 'fixture', modelAllowlistMode: 'explicit', modelAllowlist: ['gpt-6-luna'] } }
-    host.catalog.fetch.mockResolvedValue(ids.map(model))
+  it.each([
+    { modelAllowlistMode: 'explicit' as const, modelAllowlist: ['gpt-6-luna'] },
+    { modelAllowlistMode: 'explicit' as const, modelAllowlist: [] },
+    { modelAllowlistMode: undefined, modelAllowlist: ['gpt-6-luna'] },
+  ])('keeps frozen lists unchanged across draft, discovery and restart (%j)', async selection => {
+    const expected = [...selection.modelAllowlist]
+    host.catalog.providers = { openai: { apiKey: 'fixture', ...selection } }
+    host.catalog.fetch.mockResolvedValue(['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna'].map(model))
     const read = (draft?: { apiKey: string }) => invoke(PROVIDER_MODEL_CATALOG_CHANNELS.read, { provider: 'openai', force: true, draft })
     await read({ apiKey: 'preview' })
-    expect(host.catalog.save).not.toHaveBeenCalled()
-    const merged = ['gpt-6-luna', ...ids.slice(0, 3)]
-    expect(await read()).toMatchObject({ enabledModelIds: merged })
-    expect(host.catalog.save).toHaveBeenCalledWith(expect.anything(), { id: 'openai', persistApiKeys: false })
-    expect(host.catalog.providers.openai?.modelAllowlist).toEqual(merged)
-    host.catalog.providers.openai!.modelAllowlist = ['gpt-6-luna']
+    expect(await read()).toMatchObject({ enabledModelIds: expected, selectionMode: 'explicit' })
     dispose()
     electronHarness.resetIpcState()
     dispose = registerModelHandlers(() => null, { kind: 'development-origin', origin: 'http://localhost:5173' })
-    expect(await read()).toMatchObject({ enabledModelIds: ['gpt-6-luna'] })
-    expect(host.catalog.save).toHaveBeenCalledOnce()
-    expect(host.catalog.providers.openai?.modelAllowlist).toEqual(['gpt-6-luna'])
+    expect(await read()).toMatchObject({ enabledModelIds: expected, selectionMode: 'explicit' })
+    expect(host.catalog.save).not.toHaveBeenCalled()
+    expect(host.catalog.providers.openai?.modelAllowlist).toEqual(expected)
   })
 
   function vertexRefreshFixture() {

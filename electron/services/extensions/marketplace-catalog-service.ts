@@ -635,20 +635,27 @@ export function configureMarketDecisions(onChange: () => Promise<void>): void {
   }, onChange)
 }
 
-// Older catalogs for this exact pin predate the firebase_init warning. Apply it
-// to both disk and network reads, without changing the installed source.
-const legacyFirebaseNote = '包内官方 Firebase 技能安装即生效；内置本地 MCP（npx firebase-tools mcp）依赖本机 Node.js，访问线上 Firebase 项目前请在本机完成 firebase login。'
+// Both upstream manifests still run firebase-tools@15.32.1. Keep the advisory
+// tied to reviewed revisions, including stale disk and network catalogs.
+const affectedFirebaseRefs = new Set([
+  '2b37ae267308d9d608b61ee04de775442c6e6560',
+  '0cda37b501bfe644b95e821bbf872de4f6efe820',
+])
+const legacyFirebaseNotes = new Set([
+  '包内官方 Firebase 技能安装即生效；内置本地 MCP（npx firebase-tools mcp）依赖本机 Node.js，访问线上 Firebase 项目前请在本机完成 firebase login。',
+  '已有项目请勿用随附的 firebase_init 初始化数据库，firebase-tools@15.32.1 即使未提供新规则也可能覆盖本地规则文件。技能可直接使用。MCP 需要 Node.js，访问云项目请先运行 firebase login。',
+])
 
 function parsePluginCatalogWithAdvisories(raw: unknown) {
   const parsed = parsePluginMarketplaceCatalogDocument(raw)
   const firebase = PLUGIN_MARKETPLACE_CATALOG.find(entry => entry.id === 'firebase')
   if (!firebase?.prerequisiteNote || firebase.source.kind !== 'github'
-    || firebase.source.ref !== '2b37ae267308d9d608b61ee04de775442c6e6560') return parsed
-  const { repository, ref, subdirectory } = firebase.source
+    || !firebase.source.ref || !affectedFirebaseRefs.has(firebase.source.ref)) return parsed
+  const { repository, subdirectory } = firebase.source
   const entries = parsed.document.entries.map(entry => {
     if (entry.id !== firebase.id || entry.source.kind !== 'github' || entry.source.repository !== repository
-      || entry.source.ref !== ref || entry.source.subdirectory !== subdirectory
-      || (entry.prerequisiteNote && entry.prerequisiteNote !== legacyFirebaseNote)) return entry
+      || !entry.source.ref || !affectedFirebaseRefs.has(entry.source.ref) || entry.source.subdirectory !== subdirectory
+      || (entry.prerequisiteNote && !legacyFirebaseNotes.has(entry.prerequisiteNote))) return entry
     return { ...entry, prerequisiteNote: firebase.prerequisiteNote }
   })
   return { ...parsed, document: { ...parsed.document, entries } }

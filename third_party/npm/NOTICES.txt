@@ -10521,11 +10521,11 @@ Resolved: https://registry.npmjs.org/docx-preview/-/docx-preview-0.4.1.tgz
 
 
 ==============================================================================
-dompurify@3.5.2
+dompurify@3.5.3
 Installed path: node_modules/dompurify
 License metadata: "(MPL-2.0 OR Apache-2.0)"
 Repository: {"type":"git","url":"git://github.com/cure53/DOMPurify.git"}
-Resolved: https://registry.npmjs.org/dompurify/-/dompurify-3.5.2.tgz
+Resolved: https://registry.npmjs.org/dompurify/-/dompurify-3.5.3.tgz
 
 --- LICENSE (legal; file follows) ---
 

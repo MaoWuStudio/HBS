@@ -25,5 +25,6 @@ Use `/goal <task>` to start a multi-turn goal, `/skill` to pick an enabled skill
 | Clear context | /clear | reset context | Clear the current conversation context |
 | Conversations | /resume | chats | Switch or create a conversation |
 | Skills | /skill | — | Choose any skill |
+| Explain | /explain | — | Draft a request to explain the text or attachments |
 
 [Back to manual home](../index.md)

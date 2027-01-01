@@ -37,9 +37,8 @@ export function createLiveSessionUpdates(bindings: UpdateBindings) {
     }
     delegations.forward(update, () => {
       if (!bindings.current()) return
-      if (bindings.screenCheckpoint() && update.triggerVoiceResponse && update.summary.trim() && update.kind !== 'progress') {
-        bindings.showReply(summarizeScreenReplyCheckpoint(update.summary))
-      }
+      const checkpoint = bindings.screenCheckpoint() && summarizeScreenReplyCheckpoint(update)
+      if (checkpoint) bindings.showReply(checkpoint)
       transport.pushSessionUpdate(update)
     })
   }

@@ -192,13 +192,19 @@ describe('provider management through shared Host owners', () => {
     const prior = config.providers[provider]
     expect(prior.modelPolicy?.selection).toEqual({ preset: 'recommended' })
     const snapshot = { provider, direct: true, status: 'ready' as const, updatedAt: 42, checkedAt: 42,
+      enabledModelIds: ['deepseek-flash'],
       models: ['deepseek-flash', 'deepseek-v4-pro'].map(id => ({ id, displayName: id, provider, supportsThinking: false })) }
     const legacy = { ...prior, modelAllowlistMode: 'explicit' as const, modelAllowlist: ['deepseek-flash'],
       modelPolicy: undefined, catalogRecommendationsApplied: undefined }
-    config.providers[provider] = supplementCatalog(legacy, snapshot)!
+    config.providers[provider] = legacy
+    saveConfigOrThrow(config, { id: provider, persistApiKeys: false })
+    const saved = loadConfig().providers[provider]
+    expect(saved.modelAllowlist).toEqual(['deepseek-flash'])
+    expect(supplementCatalog(saved, snapshot)).toBeUndefined()
+    config.providers[provider] = supplementCatalog({ ...legacy, modelAllowlistMode: 'implicit', modelAllowlist: [] }, snapshot)!
     saveConfigOrThrow(config, { id: provider, persistApiKeys: false })
     expect(loadConfig().providers[provider]).toMatchObject({ catalogRecommendationsApplied: true,
-      modelAllowlistMode: 'explicit', modelAllowlist: ['deepseek-flash', 'deepseek-v4-pro'] })
+      modelPolicy: { selection: { preset: 'recommended' } } })
     applyProviderConfiguration({ provider, modelAllowlist: ['deepseek-flash'] })
     const reloaded = loadConfig().providers[provider]
     expect(getProviderApiKeyEntries(reloaded)[0].apiKey).toBe('fixture')

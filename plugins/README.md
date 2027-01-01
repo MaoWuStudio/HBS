@@ -37,7 +37,7 @@ Skill、MCP 与界面组件可单独安装，也可组合成一个包。新建�
 
 - 包安装、组件启用、用户挂载、当轮准入与执行授权各自维护。已挂载 MCP 进入普通 Core Chat 的规则见 [MCP 准入合同](../electron/services/tools/mcp/README.md#chat-准入与工具可见性)。
 - 市场中的独立 HTTP MCP 使用保存回执确认连接，详见[服务身份与认证](../electron/services/tools/mcp/README.md#7-远程-oauth服务配置与回归入口)。
-- 四个内置写作技能以 [writing/skills](writing/skills) 下的 `SKILL.md` 为源，运行 `npm run generate:writing-skills` 投影到 Shared，`npm run check:writing-skills` 校验一致性。[插件编写](plugin-author/skills/hbs-plugin-author)及其[模板](plugin-author/templates)、[交互视图](generative-ui/skills/hbs-generative-ui)分别由 `plugin-author-examples.test.ts` 与 `gen-ui-store-and-tool.test.ts` 同源校验。
+- 三个默认手动选用的内置写作技能以 [writing/skills](writing/skills) 下的 `SKILL.md` 为源，运行 `npm run generate:writing-skills` 投影到 Shared，`npm run check:writing-skills` 校验一致性。[插件编写](plugin-author/skills/hbs-plugin-author)及其[模板](plugin-author/templates)、[交互视图](generative-ui/skills/hbs-generative-ui)分别由 `plugin-author-examples.test.ts` 与 `gen-ui-store-and-tool.test.ts` 同源校验。
 - [图像](image-generation/skills/hbs-image-generation/SKILL.md)、[视频](video-generation/skills/hbs-video-generation/SKILL.md)、[音频](audio-generation/skills/hbs-audio-generation/SKILL.md)、[3D](model3d-generation/skills/hbs-3d-generation/SKILL.md) 生成与[本地推理引擎适配](local-model-author/skills/hbs-local-model-author/SKILL.md)指南沿用系统技能清单，正文按需通过 `skills_read` 读取。更新指南时同步 [Shared 投影](../shared/assets)，由 [skills-assets.test.ts](../electron/services/assets/skills-assets.test.ts) 校验同源。秘书按获准使用的工具挂载对应指南，技能与快捷入口不授予执行权限。
 - 智能体自建扩展使用 `manage_plugins` 的 `prepare_authoring`（或 `export_theme`）在 `<appStorage>/authoring/plugins/<slug>/src` 下分配稳定受管源码目录并获取本会话窄作用域读写租约，避免污染用户工作区，已装扩展详情提供「打开源码目录」入口。
 

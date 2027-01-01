@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronLeft, RefreshCw, X } from 'lucide-react'
 import { useHbsFrontendClient, type HbsContextPolicySnapshot } from '@hongbaoshu/frontend-api/experimental'
+import { GROK_5_BETA, isOfficialXaiEndpoint } from '@shared/providers/capabilities/xai'
 import { contextWindowPresets, type ContextWindowOverride, type ModelContextWindowOptions } from '@shared/providers/contextWindowOverrides'
 import type { ModelOption } from '@/store'
 import { refreshAvailableModels } from '@/app/workbenchBridge'
@@ -214,6 +215,11 @@ function ContextPage({ model, options, sessionId, generating, maxHeight, onBack,
       {options && <section className="hbs-model-context" aria-label={text('上下文设置')} aria-busy={Boolean(busy)}>
         <WindowLimit options={options} busy={Boolean(busy)} save={save} />
         <WindowBudget model={model} sessionId={sessionId} revision={revision} />
+        {model.modelId === GROK_5_BETA.id && (model.providerId === 'xai' || model.providerId === 'xai_api')
+          && model.sourceKind === 'api' && model.endpointFingerprint && isOfficialXaiEndpoint(undefined, model.endpointFingerprint)
+          && <p>{text('Beta 期间，输入、缓存输入和输出每百万 Token 的价格分别为 {{standard}} 美元。单次输入达到 256K 时，整次请求分别按 {{long}} 美元计费。', {
+            standard: '1 / 0.10 / 3', long: '2 / 0.20 / 6',
+          })}</p>}
         {options.longContextThresholdTokens && <p>{text('单次输入超过 {{limit}} 后，整次请求按长上下文费率计费。', {
           limit: contextWindowCount(options.longContextThresholdTokens),
         })}</p>}

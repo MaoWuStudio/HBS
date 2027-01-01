@@ -709,6 +709,9 @@ async function run() {
     await browser.extensionsRequest({ action: 'configure', id: extension.id, enabled: true })
     await until(() => ready, 're-enabled extension did not become ready')
   } finally { extensions.off('extension-ready', onReady) }
+  // extension-ready can precede the MV3 worker that handles document_start messages.
+  await until(() => browserSession.serviceWorkers.startWorkerForScope(`chrome-extension://${extension.id}/`).catch(() => null),
+    're-enabled background worker did not start')
   await browser.open({ tabId: pageId, url: base + '/enabled' })
   await until(async () => (await page.webContents.executeJavaScript('({...document.documentElement.dataset})')).message === 'hello', 're-enabled script did not run')
   stage = 'popup'

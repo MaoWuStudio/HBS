@@ -137,45 +137,44 @@ export function boundObserveElementsText(
     Math.min(MAX_SINGLE_OBSERVE_LINE_BYTES, Math.floor(Math.max(256, bodyBudgetBytes) * 0.6)),
   )
   const rawLines = sourceBody.split('\n')
-  const selected = new Map<number, string>()
+  const priority: { index: number; line: string }[] = []
   let usedBodyBytes = 0
+  let separatorBytes = 0
   let clampedAnyLine = false
+
+  function reserve(rawLine: string) {
+    const { line, clamped } = clampSingleObserveLine(rawLine, maxSingleLineBytes)
+    const nextBytes = usedBodyBytes + separatorBytes + Buffer.byteLength(line, 'utf8')
+    if (nextBytes > bodyBudgetBytes) return
+    usedBodyBytes = nextBytes
+    separatorBytes = 1
+    if (clamped) clampedAnyLine = true
+    return line
+  }
 
   for (let index = 0; index < rawLines.length; index += 1) {
     const rawLine = rawLines[index]!
     if (!isPriorityObserveLine(rawLine)) continue
-    const { line, clamped } = clampSingleObserveLine(rawLine, maxSingleLineBytes)
-    const lineBytes = Buffer.byteLength(line, 'utf8')
-    const sepBytes = selected.size > 0 ? 1 : 0
-    if (usedBodyBytes + sepBytes + lineBytes <= bodyBudgetBytes) {
-      selected.set(index, line)
-      usedBodyBytes += sepBytes + lineBytes
-      if (clamped) clampedAnyLine = true
-    }
+    const line = reserve(rawLine)
+    if (line !== undefined) priority.push({ index, line })
   }
 
-  for (let index = 0; index < rawLines.length; index += 1) {
-    if (selected.has(index)) continue
-    const rawLine = rawLines[index]!
-    const { line, clamped } = clampSingleObserveLine(rawLine, maxSingleLineBytes)
-    const lineBytes = Buffer.byteLength(line, 'utf8')
-    const sepBytes = selected.size > 0 ? 1 : 0
-    if (usedBodyBytes + sepBytes + lineBytes <= bodyBudgetBytes) {
-      selected.set(index, line)
-      usedBodyBytes += sepBytes + lineBytes
-      if (clamped) clampedAnyLine = true
-    } else {
-      break
-    }
-  }
-
+  // Merge the retained prefix and reserved controls in source order. Once
+  // the prefix is full only the remaining priority entries need a visit.
   const retainedLines: string[] = []
+  let cursor = 0
   for (let index = 0; index < rawLines.length; index += 1) {
-    const kept = selected.get(index)
-    if (kept !== undefined) {
-      retainedLines.push(kept)
+    const next = priority[cursor]
+    if (next?.index === index) {
+      retainedLines.push(next.line)
+      cursor++
+      continue
     }
+    const line = reserve(rawLines[index]!)
+    if (line === undefined) break
+    retainedLines.push(line)
   }
+  for (; cursor < priority.length; cursor++) retainedLines.push(priority[cursor]!.line)
 
   const omittedLineCount = rawLines.length - retainedLines.length
   const footer = `# [elements_text_truncated: omitted ${omittedLineCount} of ${rawLines.length} lines (original_bytes=${originalBytes}); pass root_ref="@<snapshot_id>:<seq>" with mode="full" or inspect_visual]`

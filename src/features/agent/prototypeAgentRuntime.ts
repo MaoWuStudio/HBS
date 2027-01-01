@@ -48,10 +48,10 @@ import { publishVoicePersonalPreferences } from '@/features/voice/voicePersonalP
 import {
   buildModalityPickerChannels,
   buildModalityRoutingBlocks,
+  createInfoTipButton,
   resolveModalitySlotSelection,
 } from './modalityRoutingBlocks'
 
-const MONO = "'JetBrains Mono','Cascadia Code',Consolas,monospace"
 /** 添加阶段的一句介绍；Host 报上来但这里没写的服务只显示名称。 */
 const SEARCH_SERVICE_NOTES: Partial<Record<WebSearchProviderId, string>> = { deepseek: 'DeepSeek 官方搜索接口（可复用渠道密钥）', brave: '独立索引，隐私友好', tavily: '面向 LLM 的搜索与抽取', exa: '语义搜索', serper: 'Google 结果接口', bing: '微软必应' }
 const GEN_UI_POLICY_LABELS: Record<GenerativeUiPolicy, string> = { auto: '主动（智能适配）', on_demand: '按需（仅显式要求）', off: '已关闭' }
@@ -749,7 +749,29 @@ export function usePrototypeAgentRouting(
     })
   }
   useEffect(() => { setModalityPicker(null) }, [owner.profile?.id])
-  const routing: PrototypeFormBlockInput[] = [{ isSeg: true, segs: segList(['联网搜索', '语音', '生图', '交互界面', '视频', '音频', '3D', '插件', '辅助模型'], route, (next) => { setPopup(null); setModalityPicker(null); setRoute(next) }, auxiliaryText) }]
+  const routeHints = {
+    联网搜索: uiText('搜索执行方式'),
+    语音: [uiText('语音识别（STT）'), uiText('语音朗读（TTS）'), uiText('实时通话')].join(' · '),
+    生图: uiText('生图与编辑'),
+    交互界面: uiText('交互视图（画板 / 可视化 / 看板）'),
+    视频: auxiliaryText('视频生成'),
+    音频: auxiliaryText('音频生成'),
+    '3D': auxiliaryText('3D 生成'),
+    插件: auxiliaryText('插件任务路由'),
+    辅助模型: [auxiliaryText('输入预测'), auxiliaryText('上下文压缩'), auxiliaryText('需求识别')].join(' · '),
+  }
+  const routeNames = Object.keys(routeHints) as (keyof typeof routeHints)[]
+  const tabs = segList(routeNames, route, (next) => {
+    setPopup(null)
+    setModalityPicker(null)
+    setRoute(next)
+  }, auxiliaryText)
+  const routing: PrototypeFormBlockInput[] = [{
+    isSeg: true,
+    segs: tabs.map((tab, index) => ({
+      ...tab, why: routeHints[routeNames[index]], color: tab.on ? 'var(--text-primary)' : 'var(--text-secondary)',
+    })),
+  }]
   if (route === '辅助模型' || route === '插件') {
     const channelLabels = new Map(discoveredModalityCatalog?.channels.map(channel =>
       [channel.channelId, { label: channel.displayName, models: new Map(channel.models.map(model => [model.id, model.label])) }]))
@@ -767,38 +789,46 @@ export function usePrototypeAgentRouting(
   } else if (route === '联网搜索') {
     const preferenceRows: PrototypeFormRowInput[] = webSearchPreferenceRows(owner, session, webSearch.settings, applySearchSettings, run, uiText)
       .map(row => ({
-        label: row.label, desc: row.description, isSeg: true,
-        segs: row.options.map(option => ({ ...option, weight: option.on ? 500 : 400, dis: busy || owner.saving || !webSearch.settings,
-          color: option.on ? 'var(--text-primary)' : 'var(--text-tertiary)', bg: option.on ? 'var(--selected)' : 'transparent' })),
+        label: createElement('span', { 'data-hbs-tooltip': row.hint }, row.label),
+        desc: row.description,
+        isSeg: true,
+        segs: row.options.map(option => ({
+          ...option, weight: option.on ? 500 : 400, dis: busy || owner.saving || !webSearch.settings,
+          why: row.hint, color: option.on ? 'var(--text-primary)' : 'var(--text-secondary)',
+          bg: option.on ? 'var(--selected)' : 'transparent',
+        })),
       }))
     if (webSearch.settings && webSearch.settings.activeProviderId !== 'disabled' && !isStandardWebSearchProvider(webSearch.settings.activeProviderId)) routing.push({ isNote: true, note: uiText('当前保存的搜索服务已退出普通列表且不可执行；配置和密钥已保留，请选择可用服务。') })
-    const searchDisclosure = uiText(SEARCH_DISCLOSURE)
     routing.push({
-      title: uiText('搜索执行方式'),
-      titleMeta: createElement(
-        'button',
-        {
-          type: 'button',
-          'aria-label': uiText('关于搜索执行方式'),
-          'aria-description': searchDisclosure,
-          'data-hbs-tooltip': searchDisclosure,
-          style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20, color: 'var(--text-tertiary)', cursor: 'help' },
-        },
-        createElement(CircleAlert, { size: 13, 'aria-hidden': true }),
+      title: createElement('span', { className: 'hbs-routing-heading' },
+        uiText('搜索执行方式'), createInfoTipButton(uiText('关于搜索执行方式'), uiText(SEARCH_DISCLOSURE)),
       ),
       isCard: true,
       rows: preferenceRows,
     })
     // 与「模型与渠道 › Chat API」同一种长相、同一种交互：点行就是唯一入口，行尾不再挂按钮。
-    routing.push({ isExec: true, cols: '1fr', sections: [{ title: uiText("外部搜索服务"), hasAct: true, act: uiText('＋ 添加服务'), actClick: () => setSearchDialog('add'), isEmpty: searchProviders.length === 0, empty: uiText('没有可用的搜索服务'), rows: searchProviders.map((provider) => {
-      const on = searchDialog === 'edit' && provider.providerId === webSearch.providerId
-      const reuseTip = searchChannelReuseTip(provider)
-      const labelNode = reuseTip
-        ? createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5 } }, provider.displayName, createElement(CircleAlert, { size: 13, 'aria-hidden': true, style: { color: 'var(--text-tertiary)', flex: 'none' } }))
-        : provider.displayName
-      return { on, click: () => openSearch(provider.providerId), noIco: true, hasIco: false, mark: provider.displayName.slice(0, 1), mbg: 'var(--surface-2)', mfg: 'var(--text-secondary)', name: labelNode, meta: searchStatus(provider), ...(reuseTip ? { tooltip: reuseTip } : {}), font: MONO, dim: provider.hasApiKey ? 1 : 0.62, bg: on ? 'var(--selected)' : 'transparent', tags: activeSearchId === provider.providerId ? [{ t: uiText('当前使用'), c: 'var(--success)' }] : [] }
-    }) }] })
-    routing.push({ title: uiText("联网搜索"), isCard: true, rows: [{ label: uiText("通道不提供原生搜索时，使用"), isSelect: true, value: webSearch.settings?.activeProviderId === 'disabled' ? uiText('不使用外部搜索') : webSearch.settings?.providers.find((provider) => provider.providerId === webSearch.settings?.activeProviderId)?.displayName ?? uiText('不使用外部搜索'), ddClose: () => setPopup(null), ddOpen: popup === 'search-provider', click: () => setPopup(popup === 'search-provider' ? null : 'search-provider'), ddOptions: webSearch.settings?.providers.filter(provider => provider.providerId === 'disabled' || isStandardWebSearchProvider(provider.providerId) && provider.runtimeAvailable !== false && provider.hasApiKey).map((provider) => ({ name: provider.providerId === 'disabled' ? uiText('不使用外部搜索') : provider.displayName + (provider.status === 'enabled' || provider.reusesChannelApiKey ? '' : uiText('（已停用，选择后启用）')), active: webSearch.settings?.activeProviderId === provider.providerId, click: () => { setPopup(null); void run(async () => { const settings = await window.workbench.setWebSearchSettings({ activeProviderId: provider.providerId, ...(provider.providerId === 'disabled' ? {} : { providers: [{ providerId: provider.providerId, status: 'enabled', maxResults: provider.maxResults }] }) }); applySearchSettings(settings) }) } })) }] })
+    routing.push({ isExec: true, cols: 'minmax(0, 1fr)', sections: [{
+      title: createElement('span', { className: 'hbs-routing-heading' }, uiText('外部搜索服务')),
+      noNote: true, hasAct: true, act: uiText('＋ 添加服务'), actClick: () => setSearchDialog('add'),
+      isEmpty: searchProviders.length === 0, empty: uiText('没有可用的搜索服务'),
+      rows: searchProviders.map((provider) => {
+        const on = searchDialog === 'edit' && provider.providerId === webSearch.providerId
+        const reuseTip = searchChannelReuseTip(provider)
+        const labelNode = reuseTip
+          ? createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5 } }, provider.displayName, createElement(CircleAlert, { size: 13, 'aria-hidden': true, style: { color: 'var(--text-tertiary)', flex: 'none' } }))
+          : provider.displayName
+        return {
+          on, click: () => openSearch(provider.providerId), noIco: true, hasIco: false,
+          mark: provider.displayName.slice(0, 1), mbg: 'var(--surface-2)', mfg: 'var(--text-secondary)',
+          name: labelNode, meta: searchStatus(provider), ...(reuseTip ? { tooltip: reuseTip } : {}),
+          dim: provider.hasApiKey ? 1 : 0.76, bg: on ? 'var(--selected)' : 'transparent',
+          tags: activeSearchId === provider.providerId
+            ? [{ t: uiText('已选用'), c: 'color-mix(in srgb, var(--success) 50%, var(--text-primary))' }]
+            : [],
+        }
+      }),
+    }] })
+    routing.push({ compactTop: true, isCard: true, rows: [{ label: uiText('默认外部搜索服务'), isSelect: true, value: webSearch.settings?.activeProviderId === 'disabled' ? uiText('不使用外部搜索') : webSearch.settings?.providers.find((provider) => provider.providerId === webSearch.settings?.activeProviderId)?.displayName ?? uiText('不使用外部搜索'), ddClose: () => setPopup(null), ddOpen: popup === 'search-provider', click: () => setPopup(popup === 'search-provider' ? null : 'search-provider'), ddOptions: webSearch.settings?.providers.filter(provider => provider.providerId === 'disabled' || isStandardWebSearchProvider(provider.providerId) && provider.runtimeAvailable !== false && provider.hasApiKey).map((provider) => ({ name: provider.providerId === 'disabled' ? uiText('不使用外部搜索') : provider.displayName + (provider.status === 'enabled' || provider.reusesChannelApiKey ? '' : uiText('（已停用，选择后启用）')), active: webSearch.settings?.activeProviderId === provider.providerId, click: () => { setPopup(null); void run(async () => { const settings = await window.workbench.setWebSearchSettings({ activeProviderId: provider.providerId, ...(provider.providerId === 'disabled' ? {} : { providers: [{ providerId: provider.providerId, status: 'enabled', maxResults: provider.maxResults }] }) }); applySearchSettings(settings) }) } })) }] })
   } else if (route === '语音' || route === '生图' || route === '视频' || route === '音频' || route === '3D') {
     routing.push(...buildModalityRoutingBlocks({
       route,
@@ -842,7 +872,7 @@ export function usePrototypeAgentRouting(
     }
     const genUiRows: PrototypeFormRowInput[] = []
     if (owner.profile) {
-      genUiRows.push(genUiRow('Agent 默认', owner.profile.generativeUiPolicy, (generativeUiPolicy) => {
+      genUiRows.push(genUiRow('智能体默认', owner.profile.generativeUiPolicy, (generativeUiPolicy) => {
         void owner.updateProfile((profile) => ({ ...profile, generativeUiPolicy }))
       }))
     }
@@ -854,7 +884,7 @@ export function usePrototypeAgentRouting(
         })
       }))
     }
-    routing.push({ title: uiText('交互视图（画板 / 可视化 / 看板）'), isCard: true, rows: genUiRows })
+    routing.push({ title: routeHints.交互界面, isCard: true, rows: genUiRows })
   }
   if (error) routing.push({ isCaption: true, caption: error })
   const searchDialogValues: SearchServiceDialogValues = {
@@ -867,7 +897,7 @@ export function usePrototypeAgentRouting(
     candidates: searchProviders.filter((provider) => provider.hasApiKey === false).map((provider) => ({ name: provider.displayName, mark: provider.displayName.slice(0, 1), desc: provider.runtimeAvailable === false ? uiText('当前版本尚未接入，配置可保留') : uiText(SEARCH_SERVICE_NOTES[provider.providerId] ?? ''), click: () => openSearch(provider.providerId) })),
     name: selectedSearch?.displayName ?? '', endpoint: selectedSearch?.endpoint ?? '—',
     canRemove: Boolean(searchDedicatedKey(selectedSearch)),
-    remove: () => { const name = selectedSearch?.displayName ?? ''; void ui.confirm({ title: uiText('移除搜索服务'), body: uiText('移除后「通道不提供原生搜索时，使用」里将不能再选到 {{name}}；密钥一并删除。', { name }), label: uiText('移除') }).then((ok) => ok && webSearch.removeProvider()).then((done) => { if (done) setSearchDialog(null) }) },
+    remove: () => { const name = selectedSearch?.displayName ?? ''; void ui.confirm({ title: uiText('移除搜索服务'), body: uiText('移除后将无法再选择 {{name}}，已保存的密钥也会删除。', { name }), label: uiText('移除') }).then((ok) => ok && webSearch.removeProvider()).then((done) => { if (done) setSearchDialog(null) }) },
     savedKey: selectedSearch?.hasApiKey === null ? 'unavailable' : searchDedicatedKey(selectedSearch) ? (webSearch.clearApiKey ? 'clearing' : 'kept') : selectedSearch?.reusesChannelApiKey ? 'channel' : 'none',
     clearSavedKey: () => webSearch.setClearApiKey(true), keepSavedKey: () => webSearch.setClearApiKey(false),
     keyField: createElement(WebSearchApiKeyField, { key: `${webSearch.providerId}:${webSearch.settingsRevision}`, providerId: webSearch.providerId, configured: webSearch.clearApiKey || !selectedSearch ? false : searchDedicatedKey(selectedSearch), value: webSearch.apiKeyDraft, disabled: webSearch.saving, onChange: webSearch.changeApiKey }),

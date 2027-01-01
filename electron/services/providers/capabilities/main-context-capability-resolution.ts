@@ -25,6 +25,7 @@ import {
   resolveMainGoogleVertexModelCapability,
 } from './main-context-capability-registry'
 import { resolveContextWindowOverflowObservation } from './context-window-overflow-observation-store'
+import { GROK_5_BETA, isOfficialXaiEndpoint } from '@shared/providers/capabilities/xai'
 import { longContextThreshold } from './long-context-pricing'
 import {
   isTrustedMaintainedCatalogRoute,
@@ -162,9 +163,12 @@ function resolveEndpointCapacity(input: DispatchContextInput, modelId: string, s
       productRoute: descriptor.productRoute,
     })
   const publishedLimit = !trustedRoute || input.executionRoute.kind !== 'direct_model' ? undefined
-    : input.executionRoute.providerId === 'anthropic' ? claude56Limits(modelId)
-      : input.executionRoute.providerId === GOOGLE_VERTEX_PROVIDER_ID || input.executionRoute.providerId === 'google'
-        ? lookupGoogleVertexContextLimit(modelId) : undefined
+    : (descriptor.provider === 'xai' || descriptor.provider === 'xai_api') && modelId === GROK_5_BETA.id
+      && !input.protocolAdapterId && !input.protocolConfig?.protocolAdapterId && isOfficialXaiEndpoint(input.canonicalBaseUrl)
+      ? GROK_5_BETA
+      : input.executionRoute.providerId === 'anthropic' ? claude56Limits(modelId)
+        : input.executionRoute.providerId === GOOGLE_VERTEX_PROVIDER_ID || input.executionRoute.providerId === 'google'
+          ? lookupGoogleVertexContextLimit(modelId) : undefined
   const inherited = !trustedRoute && !input.protocolAdapterId && descriptor.productRoute === descriptor.provider
     ? gatewayCatalogHint(descriptor.provider, modelId) : undefined
   const maintained = (trustedRoute || inherited) && input.executionRoute.kind === 'direct_model'

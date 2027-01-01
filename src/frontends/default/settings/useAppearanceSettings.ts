@@ -47,6 +47,7 @@ import {
 } from '@shared/settings/appearanceColorOverrides'
 import { BUILTIN_THEME_CONTRIBUTIONS, BUILTIN_THEME_EXTENSION_ID, findBuiltinThemeContribution } from '@shared/settings/builtinThemes'
 import { useSettingsDraft, useSettingsDraftRef } from './settingsSectionDrafts'
+import { ChannelLayoutPicker } from './ChannelLayoutPicker'
 import type { SettingsSectionForm, SettingsSectionModel } from './settingsSectionForm'
 
 export function useAppearanceSettings(form: SettingsSectionForm): SettingsSectionModel {
@@ -465,7 +466,16 @@ export function useAppearanceSettings(form: SettingsSectionForm): SettingsSectio
   const blocks: PrototypeFormBlockInput[] = [
     { title: uiText('视觉风格'), settingKey: 'appearance.themePreset', isThemes: true },
     { title: uiText("模型选择器"), isCard: true, rows: [
-      { ...settingRow('appearance.modelSelector.channelLayout'), isSeg: true, segs: settingSegments(BUILTIN_SETTINGS['appearance.modelSelector.channelLayout'].options, modelSelector.channelLayout, (channelLayout) => { void run(() => updateModelSelectorAppearance({ channelLayout })) }) },
+      {
+        ...settingRow('appearance.modelSelector.channelLayout'),
+        desc: undefined,
+        isRO: true,
+        roValue: createElement(ChannelLayoutPicker, {
+          channelLayout: modelSelector.channelLayout,
+          channelBarSide: modelSelector.channelBarSide,
+          onChange: (channelLayout) => { void run(() => updateModelSelectorAppearance({ channelLayout })) },
+        }),
+      },
     ] },
     { title: uiText(BUILTIN_SETTINGS['appearance.fileIconMode'].group), isCard: true, rows: [{ ...settingRow('appearance.fileIconMode'), isIconSeg: true, iconSegs: BUILTIN_SETTINGS['appearance.fileIconMode'].options.map(({ value: mode, label }) => ({ name: uiText(label), mode, on: fileMode === mode, bg: fileMode === mode ? 'var(--selected)' : 'transparent', bd: fileMode === mode ? 'var(--border-strong)' : 'var(--border-subtle)', color: fileMode === mode ? 'var(--text-primary)' : 'var(--text-secondary)', weight: fileMode === mode ? 500 : 400, click: () => { void run(() => updateFileIconMode(mode)) } })) }] },
     { compactTop: true, isThemeFooter: true },

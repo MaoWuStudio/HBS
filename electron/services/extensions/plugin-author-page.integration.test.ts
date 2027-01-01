@@ -853,6 +853,7 @@ describe('extension isolated page & Electron UI integration', () => {
         format: 'cjs',
         external: ['electron', 'better-sqlite3', 'playwright-core'],
         loader: { '.py': 'text' },
+        plugins: [fixtureRawSources],
         tsconfig: path.join(project, 'tsconfig.json'),
       })
       const failure = await runElectronChild(path.join(host, 'main.cjs'), [directory], {

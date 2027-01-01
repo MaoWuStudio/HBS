@@ -770,8 +770,8 @@ const messages: Readonly<Record<string, readonly [string, string]>> = {
     '自动核查索引性能、策略下推以及行级安全边界，避免误放行全表读写。',
   ],
   'marketplace.catalog.214': [
-    'Bundled official Firebase skills activate immediately; the built-in local MCP (npx firebase-tools mcp) requires Node.js and running firebase login locally before accessing live Firebase projects.',
-    '包内官方 Firebase 技能安装即生效；内置本地 MCP（npx firebase-tools mcp）依赖本机 Node.js，访问线上 Firebase 项目前请在本机完成 firebase login。',
+    'This plugin still uses firebase-tools@15.32.1. Do not run firebase_init in existing projects. It may overwrite local security rules even when no new rules are provided. Back up your files and confirm the plugin uses 15.39.0 or later before initializing. Skills work immediately. MCP requires Node.js. Run firebase login before accessing cloud projects.',
+    '此插件仍使用 firebase-tools@15.32.1。已有项目请勿运行 firebase_init，即使未提供新规则，也可能覆盖本地安全规则文件。请先备份，确认插件实际使用 15.39.0 或更高版本后再初始化。技能可直接使用。MCP 需要 Node.js，访问云项目前请运行 firebase login。',
   ],
   'marketplace.catalog.215': [
     'Audit Firestore security rules in this project and enforce least-privilege multi-tenant checks',

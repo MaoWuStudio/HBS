@@ -1072,6 +1072,64 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
     expect(listeners.size).toBe(0)
   })
 
+  it('switches the island preview between a watch and shared windows without overlapping reads or reviving old frames', async () => {
+    vi.useFakeTimers()
+    const owner = { sessionId: 'chat', rootSessionId: 'chat', actorKind: 'chat' as const, actorLabel: '聊天' }
+    const watching: LiveIslandSnapshot = {
+      hostVisible: true, expanded: true, phase: 'watching', call: null, desktopControl: null,
+      watch: { owner, watchId: 'watch', targetTitle: '终端', targetScope: 'window', conditionSummary: '等待完成', startedAt: 1 },
+    }
+    const sharing = (videoTitle: string): LiveIslandSnapshot => ({
+      ...watching, phase: 'listening',
+      call: { owner, callId: 'call', status: 'listening', videoActive: true, videoSourceKind: 'window', videoTitle,
+        shareAudioEnabled: false, muted: false, speakerMuted: false, micLevel: 0, outputLevel: 0, elapsedSeconds: 2,
+        delegatedTaskStatus: 'idle' },
+    })
+    let push!: (state: LiveIslandSnapshot) => void
+    const reads: ((data: string) => void)[] = []
+    vi.stubGlobal('workbench', {
+      getLocalePreference: async () => 'zh-CN',
+      onLiveIslandStateChanged: (cb: typeof push) => { push = cb },
+      getLiveIslandPreview: () => new Promise(resolve => {
+        reads.push(data => resolve({ sourceKind: 'window', width: 320, height: 180, mimeType: 'image/jpeg', capturedAt: 1, data }))
+      }),
+    })
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const image = () => host.querySelector<HTMLImageElement>('.hbs-top-island-preview img')?.src
+    try {
+      await act(async () => root.render(<I18nProvider><LiveDynamicIslandView initialSnapshot={watching} /></I18nProvider>))
+      await act(async () => { vi.advanceTimersByTime(1800) })
+      expect(reads).toHaveLength(1)
+      await act(async () => reads[0]('AAAA'))
+      expect(image()).toContain('AAAA')
+      await act(async () => { vi.advanceTimersByTime(900) })
+      await act(async () => push(sharing('窗口 A')))
+      expect(image()).toBeUndefined()
+      await act(async () => reads[2]('BBBB'))
+      await act(async () => reads[1]('AAAA'))
+      expect(image()).toContain('BBBB')
+      await act(async () => push(sharing('窗口 B')))
+      expect(image()).toBeUndefined()
+      await act(async () => reads[3]('CCCC'))
+      expect(image()).toContain('CCCC')
+      await act(async () => { push(watching); push(sharing('窗口 B')) })
+      expect(image()).toBeUndefined()
+      await act(async () => reads.at(-1)!('DDDD'))
+      expect(image()).toContain('DDDD')
+      await act(async () => push(watching))
+      expect(image()).toBeUndefined()
+      await act(async () => reads.at(-1)!('AAAA'))
+      expect(image()).toContain('AAAA')
+    } finally {
+      await act(async () => root.unmount())
+      const count = reads.length
+      vi.advanceTimersByTime(900)
+      vi.useRealTimers()
+      expect(reads).toHaveLength(count)
+    }
+  })
+
   it('renders LiveDynamicIslandView across listening/working/watching/error phases, polls video preview when expanded, and dispatches controls', async () => {
     const controlLiveIsland = vi.fn().mockResolvedValue(true)
     const reportLiveIslandBounds = vi.fn().mockResolvedValue(undefined)

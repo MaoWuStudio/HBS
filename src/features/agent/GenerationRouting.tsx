@@ -69,7 +69,7 @@ export function GenerationRouting({ kind, input, channels, autoImage }: Props) {
   const video = kind === 'video'
   const title = t(kind === 'audio' ? '音频生成' : image ? '图像生成' : video ? '视频生成' : '3D 生成')
   const globalLabel = t(kind === 'audio' ? '默认音频模型' : image ? '默认生图模型' : video ? '默认生视频模型' : '默认 3D 模型')
-  const labels = { global: globalLabel, agent: t('Agent 默认'), session: t('当前会话') }
+  const labels = { global: globalLabel, agent: t('智能体默认'), session: t('当前会话') }
   const refs = { global: globalButton, agent: agentButton, session: sessionButton }
   const choices = { global: state.global, agent: state.agent, session: current.session }
   const inherited = { global: false, agent: state.agentInherited, session: current.sessionSource === 'agent' }
@@ -131,7 +131,7 @@ export function GenerationRouting({ kind, input, channels, autoImage }: Props) {
     refs[level].current?.focus({ preventScroll: true })
   }
   const resetText = (level: Level) => level === 'agent' ? t('跟随全局默认')
-    : current.created !== undefined ? t('恢复创建时选择') : sessionProfile ? t('恢复跟随 Agent 默认') : t('跟随全局默认')
+    : current.created !== undefined ? t('恢复创建时选择') : sessionProfile ? t('恢复跟随智能体默认设置') : t('跟随全局默认')
   const row = (level: Level) => {
     const label = labels[level]
     const choice = describe(choices[level])
@@ -150,7 +150,7 @@ export function GenerationRouting({ kind, input, channels, autoImage }: Props) {
     const sourceLabel = level === 'session' && !sameAgent ? sessionProfile?.name ?? t('全局默认') : source
     return <div key={level} className="aux-row aux-choice generation-choice" data-scope={level}>
       <span className="aux-label"><strong>{label}</strong></span>
-      {created ? <button type="button" className="aux-source" aria-haspopup="dialog" data-hbs-tooltip={t('创建时的选择保留在本会话。更改 Agent 默认值只影响新会话。')}
+      {created ? <button type="button" className="aux-source" aria-haspopup="dialog" data-hbs-tooltip={t('当前会话保留创建时的设置。更改智能体默认值只影响新会话。')}
         onClick={event => setOpen({ level, anchor: event.currentTarget, history: true })}>
         <Clock3 size={13} /><span>{t('创建时保留')}</span>
       </button> : inherited[level] && (fromGlobal || sameAgent)
@@ -182,7 +182,7 @@ export function GenerationRouting({ kind, input, channels, autoImage }: Props) {
     on: inherited[open.level] || open.level === 'session' && current.sessionSource === 'created',
     click: () => submit(open.level, null),
   }] : []
-  const adoptLabel = sessionProfile ? t('采用 Agent 当前值') : t('全局默认') + ' · ' + describe(current.agent).label
+  const adoptLabel = sessionProfile ? t('采用智能体当前设置') : t('全局默认') + ' · ' + describe(current.agent).label
   if (open?.level === 'session' && current.created !== undefined &&
     (typeof current.agent === 'string' || current.agent.model)) {
     reset.push({ name: adoptLabel, on: false, click: () => submit('session', current.agent, true) })
@@ -208,10 +208,10 @@ export function GenerationRouting({ kind, input, channels, autoImage }: Props) {
       aria-label={t('会话创建时的选择')} initialFocus="button" onEscape={close} onDismiss={() => setOpen(undefined)}>
       <div className="aux-details">
         <div className="aux-flex"><strong>{t('会话创建时的选择')}</strong><span>{describe(current.created).label}</span></div>
-        <div className="aux-flex"><strong>{sessionProfile ? t('Agent 现在使用') : t('全局默认')}</strong><span>{describe(current.agent).label}</span></div>
+        <div className="aux-flex"><strong>{sessionProfile ? t('智能体当前设置') : t('全局默认')}</strong><span>{describe(current.agent).label}</span></div>
         <div className="aux-flex"><button type="button" className="aux-new" onClick={close}>{t('关闭')}</button>
           <button type="button" className="hbs-button" disabled={busy || current.sessionBlocked || typeof current.agent === 'object' && !current.agent.model}
-            onClick={() => { close(); submit('session', current.agent, true) }}>{sessionProfile ? t('采用 Agent 当前值') : t('使用')}</button>
+            onClick={() => { close(); submit('session', current.agent, true) }}>{sessionProfile ? t('采用智能体当前设置') : t('使用')}</button>
         </div>
       </div>
     </AnchoredPopup>}

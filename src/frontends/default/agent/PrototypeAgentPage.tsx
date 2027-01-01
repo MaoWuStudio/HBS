@@ -24,6 +24,7 @@ import { SectionDraftContext, usePageDrafts, useSectionDraft, useSectionDraftRef
 import { ServiceConnectionsDialog } from '@/features/configuration/ServiceConnectionsDialog'
 import { useInstalledExtensions } from '@/features/extensions/ExtensionRegistry'
 import { ConfigurationMarkdownDocument, type ConfigurationMarkdownDocumentProps } from '@/features/configuration/ConfigurationMarkdownDocument'
+import './AgentRouting.css'
 const GoogleBillingConnection = lazy(() => import('@/features/agent/GoogleBillingConnection').then(module => ({ default: module.GoogleBillingConnection })))
 
 export interface PrototypeAgentPageProps { section: PrototypeAgentSection; onSectionChange: (section: PrototypeAgentSection) => void }
@@ -288,6 +289,7 @@ function AgentSectionFrame({ section, current, template }: { section: PrototypeA
     ? uiText('松开导入人格预设 (.json)')
     : uiText('松开导入技能包 (SKILL.md / 文件夹 / .zip)')
   return <div
+    className={section === 'route' ? 'hbs-agent-routing' : undefined}
     style={{ position: 'relative', flex: 1, height: '100%', minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}
     onDragOver={canDropFile ? (event) => {
       if (!hasDroppedFiles(event.dataTransfer)) return
