@@ -7,6 +7,7 @@ import { app, BrowserWindow, ipcMain, protocol, type WebFrameMain } from 'electr
 import { createHarnessCore, UTF8_BYTE_UPPER_BOUND_INPUT_TOKEN_ESTIMATOR } from '@hongbaoshu/harness-core'
 import { getExtensionManager } from '../extension-manager-instance'
 import { registerExtensionsHandlers } from '../../../ipc/extensions/extensions-handler'
+import { bindLiveMediaWindow } from '../../../ipc/runtime/live-video-grant'
 import { registerChatComposerDraftHandler } from '../../../ipc/chat/composer/chat-composer-draft-handler'
 import { createDocumentsAiPort, registerDocumentsHandlers } from '../../../ipc/workspace/documents-handler'
 import { DocumentsEditingService } from '../../workspace/documents/documents-editing-service'
@@ -79,6 +80,8 @@ void app.whenReady().then(async () => {
   const entry = path.join(host, 'index.html'), location = createHostPinnedAppLocation({ packagedEntryPath: entry })
   win = new BrowserWindow({ show: false, width: 1320, height: 900, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, preload: path.join(host, 'preload.cjs'), backgroundThrottling: false } })
   win.webContents.on('console-message', event => messages.push(event.message))
+  // Match the main window's document lifetime before installing the extension handlers.
+  bindLiveMediaWindow(win.webContents, () => {})
   registerChatComposerDraftHandler(() => win ?? null, location)
   registerExtensionsHandlers(() => win ?? null, location, documents); registerDocumentsHandlers(() => win ?? null, location, documents)
   await win.loadFile(entry)
