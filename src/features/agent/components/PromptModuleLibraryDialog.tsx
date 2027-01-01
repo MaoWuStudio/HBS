@@ -12,7 +12,7 @@ import {
   type PromptModulePresentationState,
   type PromptModuleTag,
 } from '@shared/assets/promptModulePresentation'
-import { estimateTextTokens } from '@shared/runtime/tokenEstimate'
+import { estimateUtf8Tokens } from '@shared/runtime/tokenEstimate'
 import { ownsDialogKey, useNativeDialog } from '@/components/ui/useNativeDialog'
 import { AnchoredPopup } from '@/components/ui/AnchoredPopup'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
@@ -668,7 +668,7 @@ export function PromptModuleLibraryDialog({
                     <div className="hbs-prompt-lib-spacer" />
                     <span className="hbs-prompt-lib-meta">
                       {entry.asset.inlineContent !== undefined
-                        ? `~${estimateTextTokens(entry.asset.inlineContent)} tok · `
+                        ? `~${estimateUtf8Tokens(entry.asset.inlineContent)} tok · `
                         : ''}
                       {uiText('{{count}} 处引用', { count: usedProfiles.length })}
                     </span>

@@ -131,6 +131,10 @@ Routine details separate text delivery from call status. Busy or quiet means the
 
 ## Context and compaction history
 
+**Agent → Context** estimates the initial request for the current configuration. The skill catalog separates initial descriptions, on-demand lookup and manual selection. Open the original text to inspect what is included. A deferred catalog counts only its lookup hint. If a plugin explicitly mounts instructions at the start, the estimate includes those instructions. Plugin attribution reuses the same entries without adding them to the total again.
+
+Skill and prompt previews estimate one token per four UTF-8 bytes, rounded up. The catalog includes instructions and separators, so its total can differ from the sum of individually rounded entries. Check the context ledger for recorded requests and the provider’s records for actual usage.
+
 The composer ring shows estimated context usage and cache statistics. Open **Context & Session Lineage** (`Ctrl+Alt+L`) for details.
 
 - The left pane connects the original conversation, forks, side sessions and delegated subtasks.

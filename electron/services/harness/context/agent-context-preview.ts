@@ -13,7 +13,7 @@ import { parseAgentContextPreviewRequest, type AgentContextPreview, type AgentCo
 import { estimateUtf8Tokens } from '@shared/runtime/tokenEstimate'
 import { isRuntimeContextSourceActive } from '@shared/runtime/runtimeContextPolicy'
 import { compileRuntimeToolSurface } from '@shared/tools/runtimeToolSurfaceCompiler'
-import { describeChatSkill, discoverableChatSkills } from '../../assets/skill-discovery'
+import { isSkillCatalogDeferred } from '../../assets/skill-discovery'
 import { resolveAgentConfigurationRuntimeAssembly } from '../agents/agent-runtime-assembly'
 import { buildDirectApiToolLoopGuidance } from '../../ai/direct-api-host-tool-guidance'
 import { previewMediaReadRoute, projectHbsHarnessCoreRequestToolDefinitions } from '../prompts/harness-request-tool-definitions'
@@ -27,7 +27,7 @@ import { readWorkspaceContextPreviewForPath } from '../../workspace/workspace-co
 /** Reads declaration owners only. No Provider requests, executable leases or session state are created. */
 export async function readAgentContextPreview(raw: unknown): Promise<AgentContextPreview> {
   const input = parseAgentContextPreviewRequest(raw)
-  const { profile, assembly, workspacePath, inventoryErrors, inventory, config } = input.extensionId || input.mainModelId !== undefined
+  const { profile, assembly, workspacePath, inventoryErrors, inventory, config, skillTiming } = input.extensionId || input.mainModelId !== undefined
     ? await resolveAgentConfigurationRuntimeAssembly(input.profileId, input.workspacePath, input)
     : await resolveAgentConfigurationRuntimeAssembly(input.profileId, input.workspacePath)
   const backendType = assembly.route?.backendType ?? profile.backendType ?? 'native_agent'
@@ -93,29 +93,32 @@ export async function readAgentContextPreview(raw: unknown): Promise<AgentContex
   const personaContent = parts['agent-preset'] ?? ''
   const persona = { content: personaContent, estimatedTokens: estimateUtf8Tokens(personaContent),
     moduleCount: personaContent ? assembly.promptAssemblySnapshot?.resolvedPromptModuleIds.length ?? 0 : 0 }
-  const skillEntries: AgentContextPreviewSkillEntry[] = skillContent && isRuntimeContextSourceActive(assembly.runtimeContextPolicy, 'skills')
-    ? discoverableChatSkills(inventory).filter(entry => !assembly.mountedSkillIds || assembly.mountedSkillIds.includes(entry.asset.id))
-      .map(entry => {
-        const described = describeChatSkill(entry)
-        const sourceName = typeof entry.asset.metadata?.extensionName === 'string'
-          ? entry.asset.metadata.extensionName
-          : undefined
-        return {
-          id: described.id,
-          name: described.name,
-          scope: described.scope,
-          description: described.description,
-          content: JSON.stringify(described, null, 2),
-          estimatedTokens: estimateUtf8Tokens(JSON.stringify(described)),
-          ...(sourceName ? { sourceName } : {}),
-        }
-      })
-      .sort((left, right) => right.estimatedTokens - left.estimatedTokens || left.name.localeCompare(right.name))
-    : []
-  const skills = {
+  const catalog = assembly.promptParts.skills
+  const deferred = !!skillContent && !assembly.mountedSkillIds && isSkillCatalogDeferred(catalog)
+  const rows = skillContent && !deferred ? catalog.rows ?? [] : []
+  const skillMetadata = new Map(inventory.assets.filter(entry => entry.asset.kind === 'skill')
+    .map(entry => [`${entry.scope}:${entry.asset.id}`, entry.asset.metadata]))
+  const attributedSkills = rows.map(row => {
+    const metadata = skillMetadata.get(`${row.scope}:${row.id}`)
+    const sourceName = metadata?.extensionName
+    const content = row.instructions ?? JSON.stringify(row)
+    const item: AgentContextPreviewSkillEntry = {
+      id: row.id, name: row.name, scope: row.scope, description: row.description, content,
+      estimatedTokens: estimateUtf8Tokens(content),
+      ...(typeof sourceName === 'string' && sourceName ? { sourceName } : {}),
+    }
+    return { item, metadata }
+  })
+  const skillEntries = attributedSkills.map(({ item }) => item)
+    .sort((left, right) => right.estimatedTokens - left.estimatedTokens || left.name.localeCompare(right.name))
+  const lookupCount = (skillTiming?.lookup ?? 0) + (deferred ? catalog.skillCount : 0)
+  const skills: AgentContextPreview['skills'] = {
     content: skillContent,
     estimatedTokens: estimateUtf8Tokens(skillContent),
-    skillCount: effectivePrompt.skills.skillCount,
+    skillCount: skillContent && !deferred ? catalog.skillCount : 0,
+    ...(deferred ? { mode: 'deferred' } : rows.length ? { mode: assembly.mountedSkillIds ? 'instructions' : 'catalog' } : {}),
+    ...(lookupCount && { lookupCount }),
+    ...(skillTiming?.manual && { manualCount: skillTiming.manual }),
     ...(skillEntries.length ? { entries: skillEntries } : {}),
   }
   const omissions = ['权限说明和本轮运行状态在请求时生成，未计入预览。', '工具可用范围、调用环境及供应商转换在请求时确定，未计入预览。']
@@ -137,7 +140,7 @@ export async function readAgentContextPreview(raw: unknown): Promise<AgentContex
     instructions, modelTuning, persona, skills, tools, omissions,
     ...(deferredTools.length ? { deferredTools } : {}),
     ...(workspace ? { workspace } : {}),
-    sources: projectAgentContextSources(assembly, inventory, definitions, native, { provider, model }),
+    sources: projectAgentContextSources(assembly, inventory, definitions, attributedSkills, native, { provider, model }),
     stats: {
       runtimeTokens,
       modelTuningTokens,

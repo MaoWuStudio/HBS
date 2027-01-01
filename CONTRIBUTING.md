@@ -93,7 +93,11 @@
 
 版本与组件发版遵循分层独立规则：
 
-- 桌面主程序以根 [package.json](package.json) 的 `version` 为准，采用 `MAJOR.MINOR.PATCH`，正式版从 `1.0.0` 起。常规功能迭代递增 `MINOR`，热修递增 `PATCH`，产品形态换代递增 `MAJOR`。预发布可附 `-beta.N` 或 `-nightly.YYYYMMDD`。数字段不加前导零，构建日期与 Git 哈希另行展示。
+- 桌面主程序以根 [package.json](package.json) 的 `version` 为准，采用 `MAJOR.MINOR.PATCH`，正式版从 `1.0.0` 起。发版时以目标仓库最新正式版为基准。明确指定版本号或升级幅度时按指定值执行，否则默认发小版本。
+  - **小版本（+0.0.1）**　只将末位 `PATCH` 加一，例如 `1.4.2 → 1.4.3`。修复、文案与排版优化、已有功能改进、模型适配、依赖更新和重构都按小版本发布。多项改进合并发布仍按此规则。
+  - **大功能版本（+0.1）**　只有交付面向用户的重大新功能时，才将中间位 `MINOR` 加一并将末位归零，例如 `1.4.2 → 1.5.0`。提交数量、改动规模或 `feat` 标记不能单独作为依据。
+  - **产品换代**　将首位 `MAJOR` 加一，其余两位归零，例如 `1.5.0 → 2.0.0`。
+- 预发布可附 `-beta.N` 或 `-nightly.YYYYMMDD`。数字段不加前导零，构建日期与 Git 哈希另行展示。
 - 构建时通过 [scripts/build/build-metadata.mts](scripts/build/build-metadata.mts) 自动注入构建日期与 Git 短哈希（可用 `HBS_BUILD_DATE`、`HBS_BUILD_COMMIT` 覆盖）。安装版在「设置 → 关于与更新 → 版本」和主进程启动横幅中显示 `vX.Y.Z (YYYY-MM-DD · <commit>)`。从源码启动时，设置页显示「开发版」，启动横幅显示 `dev`，两处都保留构建日期与短哈希。
 - **子包与原生组件独立 SemVer**。[AI](packages/ai/package.json)、[Frontend API](packages/frontend-api/package.json)、[Harness Core](packages/harness-core/package.json)、随包工作面插件及 `native/` Rust crate 与桌面主程序版本解耦（根清单以 `"*"` 引用内部 workspace 包），仅在自身公开契约或产物演进时独立升版，不执行全仓同号同步。
 

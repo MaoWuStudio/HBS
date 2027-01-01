@@ -292,7 +292,8 @@ export function createHbsHarnessProgrammaticToolBinding(workspaceBinding: Readon
       const additional = [...(directFileEditing ? createHbsFileEditingTools(leaves) : []), ...createHbsHarnessInteractionTools({ asyncToolsEnabled, userMessageModel })]
         .filter(tool => !(ADDITIONAL_SESSION_TOOL_NAMES as readonly string[]).includes(resolveBuiltinToolLogicalName(tool.name)) || selectedSessionTool(resolveBuiltinToolLogicalName(tool.name)))
       const entryPoints = options?.catalogEnabled === false ? [] : createHbsHarnessProgrammaticTools(leaves, runCodeEnabled,
-        options?.delegatedTask, options?.discoveryRules, options?.activeModel, Boolean(options?.asyncToolsEnabled), options?.getHostTurnPermissionState)
+        options?.delegatedTask, options?.discoveryRules, options?.activeModel, Boolean(options?.asyncToolsEnabled), options?.getHostTurnPermissionState,
+        options?.deferredHosted)
       const scheduled = options?.asyncToolsEnabled ? leaves.map(tool => bindAsyncMediaReview(tool)) : leaves
       return orderHbsToolDeclarations([...scheduled, ...additional, ...entryPoints].filter(tool => !options?.sceneToolAllowed || options.sceneToolAllowed(tool.name)))
     },

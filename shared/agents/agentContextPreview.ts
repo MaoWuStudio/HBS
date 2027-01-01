@@ -107,7 +107,11 @@ export interface AgentContextPreview {
   skills: {
     content: string
     estimatedTokens: number
+    /** Skills actually included at the start, excluding an optional lookup notice. */
     skillCount: number
+    lookupCount?: number
+    manualCount?: number
+    mode?: 'catalog' | 'instructions' | 'deferred'
     entries?: AgentContextPreviewSkillEntry[]
   }
   tools: Array<{ name: string; description?: string; content: string; estimatedTokens: number }>
@@ -191,6 +195,9 @@ export function parseAgentContextPreview(value: unknown): AgentContextPreview {
       && (section.toggleable === undefined || typeof section.toggleable === 'boolean') && typeof section.id === 'string' && typeof section.title === 'string' && typeof section.content === 'string' && count(section.estimatedTokens))
     || !record(value.persona) || typeof value.persona.content !== 'string' || !count(value.persona.estimatedTokens) || !count(value.persona.moduleCount)
     || !record(value.skills) || typeof value.skills.content !== 'string' || !count(value.skills.estimatedTokens) || !count(value.skills.skillCount)
+    || value.skills.lookupCount !== undefined && !count(value.skills.lookupCount)
+    || value.skills.manualCount !== undefined && !count(value.skills.manualCount)
+    || value.skills.mode !== undefined && value.skills.mode !== 'catalog' && value.skills.mode !== 'instructions' && value.skills.mode !== 'deferred'
     || (value.skills.entries !== undefined && (!Array.isArray(value.skills.entries) || !value.skills.entries.every(entry => record(entry)
       && typeof entry.id === 'string' && typeof entry.name === 'string' && typeof entry.scope === 'string'
       && typeof entry.description === 'string' && typeof entry.content === 'string' && count(entry.estimatedTokens)

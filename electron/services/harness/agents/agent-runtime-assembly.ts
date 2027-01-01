@@ -75,6 +75,7 @@ import {
   type SelectedPromptModulesReadResult,
 } from '../../assets/selected-prompt-modules'
 import { availableChatSkills, defaultSkillCatalog, readChatSkill, projectSessionSkills, withSkillTimingDefaults } from '../../assets/skill-discovery'
+import { allowsSkillDiscovery, defaultSkillTiming } from '@shared/assets/skillCatalog'
 import { readPromptModuleEntryContent } from '../../assets/prompt-module-content'
 import { computePromptModuleContentHash } from '@shared/prompts/promptModuleManifest'
 import {
@@ -439,7 +440,11 @@ function mountedSkills(inventory: AssetInventoryResult, scene: NonNullable<Resol
   const active = entries.filter(entry => policy?.skills[entry.asset.id] !== 'off')
   const initial = active.filter(entry => !policy?.skills[entry.asset.id] || policy.skills[entry.asset.id] === 'start')
   // Explicit plugin mounts historically provide the whole instruction body.
-  return { ids: active.map(entry => entry.asset.id), content: initial.map(entry => readChatSkill(entry).instructions).join('\n\n'), skillCount: initial.length }
+  const rows = initial.map(entry => {
+    const { id, scope, name, description, instructions } = readChatSkill(entry)
+    return { id, scope, name, description, instructions }
+  })
+  return { ids: active.map(entry => entry.asset.id), content: rows.map(row => row.instructions).join('\n\n'), skillCount: rows.length, rows }
 }
 
 function toolPreferencesWithExclusions(tools: Readonly<Record<string, boolean>>, policy?: EffectiveCapabilityPolicy) {
@@ -907,7 +912,19 @@ export async function resolveAgentConfigurationRuntimeAssembly(profileId?: strin
   })
   if (!assembly) throw new Error('agent_context_preview_unavailable')
   if (selected?.sessionProfileId && assembly.scene?.sessionProfileId !== selected.sessionProfileId) throw new Error('agent_context_preview_scene_unavailable')
-  return { profile, route, assembly, config, workspacePath, inventoryErrors: inventory.errors,
+  // Count available choices before the start projection removes manual and lookup entries.
+  const skillTiming = { lookup: 0, manual: 0 }
+  const mounted = assembly.mountedSkillIds && new Set(assembly.mountedSkillIds)
+  if (!globalCapabilityPreview && (mounted || !assembly.extensionAgent && !assembly.secretarySession)) {
+    for (const entry of availableChatSkills(inventory, mounted ? 'system' : undefined)) {
+      if (mounted && !mounted.has(entry.asset.id)) continue
+      const timing = assembly.capabilityPolicy?.skills[entry.asset.id] ?? (mounted ? 'start' : defaultSkillTiming(entry))
+      if (timing === 'off') continue
+      if (timing === 'manual' || !mounted && !allowsSkillDiscovery(entry)) skillTiming.manual++
+      else if (timing === 'lookup') skillTiming.lookup++
+    }
+  }
+  return { profile, route, assembly, config, workspacePath, inventoryErrors: inventory.errors, skillTiming,
     inventory: globalCapabilityPreview ? inventory : projectSessionSkills(inventory, assembly.capabilityPolicy, 'start') }
 }
 

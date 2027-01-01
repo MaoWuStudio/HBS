@@ -124,13 +124,15 @@ function programReceipts(calls: JsonObject[], runId: string) {
 export function createHbsHarnessProgrammaticTools(leaves: readonly HarnessTool[], runCodeEnabled = true, delegatedTask = false,
   discoveryRules?: readonly import('@shared/extensions/pluginDiscovery').DiscoveryRule[],
   activeModel?: import('./programmatic-catalog').HbsToolDisclosureOptions['activeModel'], asyncScripts = false,
-  getHostTurnPermissionState?: () => Readonly<import('../../tools/permissions/turn-permission-state').HbsTurnPermissionState> | undefined): readonly HarnessTool[] {
+  getHostTurnPermissionState?: () => Readonly<import('../../tools/permissions/turn-permission-state').HbsTurnPermissionState> | undefined,
+  deferredHosted?: import('./programmatic-catalog').HbsToolDisclosureOptions['deferredHosted']): readonly HarnessTool[] {
   const deferred = leaves.filter(tool => tool.modelVisibility === 'programmatic')
   const startedAt = Date.now()
   const deferredNames = new Set(deferred.map(tool => tool.name))
   const catalog = createHbsProgrammaticCatalog(runCodeEnabled ? leaves : deferred, discoveryRules)
   const definitions = projectToolAccessDefinitions(deferred, runCodeEnabled, {
     asyncScripts,
+    hostedNames: deferredHosted?.names,
     mcpServiceAvailable: leaves.some(tool => tool.name === 'access_mcp_service'),
   })
   if (leaves.some(tool => tool.name === 'access_tool_catalog' || (PROGRAMMATIC_TOOL_NAMES as readonly string[]).includes(resolveBuiltinToolLogicalName(tool.name)))) {
@@ -171,7 +173,12 @@ export function createHbsHarnessProgrammaticTools(leaves: readonly HarnessTool[]
       return { ...fail(serializeJson({ status: 'failed', code: 'invalid_tool_arguments', issues, executed: false })),
         metadata: { code: 'invalid_tool_arguments', issues }, retryable: false }
     }
-    const readDefinition = (selected: unknown) => {
+    const readDefinition = (selected: unknown): (JsonObject & { name: string }) | undefined => {
+      if (typeof selected === 'string' && deferredHosted?.names.includes(selected)) {
+        context.signal.throwIfAborted()
+        deferredHosted.activate(selected)
+        return { name: selected, hosted: true, executed: false, instruction: 'Call the hosted tool directly in the next step.' }
+      }
       const definition = catalog.get(selected, active)
       if (!definition) return undefined
       const { name, description, inputSchema } = definition
@@ -236,7 +243,7 @@ export function createHbsHarnessProgrammaticTools(leaves: readonly HarnessTool[]
         const result = discoverWorkbench(context, query, startedAt)
         if (result) return { status: 'completed', content: [{ type: 'text', text: JSON.stringify(result) }] }
       }
-      const names = catalog.search(query ?? '', active).map(entry => entry.tool.name)
+      const names = catalog.searchNames(query ?? '', active, deferredHosted?.names ?? [])
       return { status: 'completed', content: [{ type: 'text', text: serializeJson(names) }] }
     }
     if (args !== undefined && name === undefined) {
@@ -245,7 +252,7 @@ export function createHbsHarnessProgrammaticTools(leaves: readonly HarnessTool[]
     if (query !== undefined) return invalid('/query', 'conflict', 'Use query to search, or name to read or call one tool.')
     const definition = readDefinition(name)
     if (!definition) return invalid('/name', 'unavailable', delegatedTask ? 'Tool unavailable in this delegated task.' : 'Choose a currently available tool from this catalog. Use {} to list names.')
-    if (args === undefined) {
+    if (args === undefined || 'hosted' in definition) {
       return { status: 'completed', content: [{ type: 'text', text: serializeJson(definition) }] }
     }
     if (!isJsonObject(args)) return invalid('/arguments', 'invalid_json_object', 'Expected JSON object.')

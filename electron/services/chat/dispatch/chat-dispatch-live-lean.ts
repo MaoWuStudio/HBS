@@ -70,7 +70,7 @@ import { selectDirectMcp } from '../../harness/mcp/composer-mcp-request'
 import { currentChatTurnControlService } from '../../harness/sessions/chat-turn-control-service'
 import { ASYNC_ORCHESTRATION_V2_TOOL_NAMES } from '../../harness/tool-bindings/async-task-tools'
 import { LIVE_LEAN_DISCLOSURE_METADATA_KEY } from '../../harness/tool-bindings/live-call-tool'
-import { toolPolicyAllows } from '../../harness/tool-bindings/programmatic-catalog'
+import { createDeferredHostedTools, toolPolicyAllows } from '../../harness/tool-bindings/programmatic-catalog'
 import { hasHbsSessionFileAttachments } from '../../harness/tool-bindings/session-attachment-tools'
 import { isSessionOnlyManagementTool } from '../../harness/tool-bindings/settings-tools'
 import { patchMainSessionMetadataFields } from '../../persistence/database/app-database'
@@ -636,7 +636,11 @@ export async function buildOpenAIVoiceTurn1PrewarmRequest(input: Readonly<{
     effectiveAllowedTools,
     capabilityEntries,
   })
-  const { hostedTools } = searchPlan
+  const deferredHosted = catalogAllowed && !assembly.secretarySession && !assembly.extensionAgent
+    ? createDeferredHostedTools(searchPlan.toolExecutionPlan.hostedSelections, {
+      liveLeanDisclosure: liveLean, capabilityPolicy: assembly.capabilityPolicy, promotedTools: live.promotedTools,
+    }) : undefined
+  const hostedTools = searchPlan.hostedTools.filter(tool => !deferredHosted?.isPending(tool.profileId))
   compiledRuntimeToolSurface = searchPlan.compiledRuntimeToolSurface
   effectiveAllowedTools = searchPlan.effectiveAllowedTools
   capabilityEntries = searchPlan.capabilityEntries
@@ -807,6 +811,7 @@ export async function buildOpenAIVoiceTurn1PrewarmRequest(input: Readonly<{
     mcpServices: pendingMcp?.servers ?? [],
     ...(liveCallId ? { liveCallId, promotedTools: live.promotedTools } : {}),
     ...(liveLean ? { liveLeanDisclosure: true } : {}),
+    deferredHostedNames: deferredHosted?.names,
     asyncToolSurfaceVersion,
     onDeferredTools: entries => { deferred.push(...entries.map(tool => tool.name)) },
   })

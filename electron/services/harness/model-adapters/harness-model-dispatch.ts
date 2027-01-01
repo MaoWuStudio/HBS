@@ -145,6 +145,7 @@ export interface HarnessCoreAwareProviderStreamFactoryOptions {
   readonly onFirstAnswerSampleCommitted?: () => unknown
   /** Host authority check before each answer sampling, including Provider protocol continuation. */
   readonly authorizeAnswerRequest?: (request: Readonly<HarnessModelRequest>) => void
+  readonly isHostedToolPending?: (profileId: string) => boolean
   readonly authorizeSummaryRequest?: (request: Readonly<HarnessModelRequest>) => void
   readonly observeModelRequest?: (observation: ChatGoalSampleObservation) => void
   readonly onRequestProgress?: (progress: ProviderRequestProgress) => void
@@ -665,6 +666,7 @@ function withRawAnswerObservation(
   startRequest: (request: HarnessModelRequest) => ReturnType<typeof createProviderRequestLifecycle>,
   getCheckpoint: () => HarnessContextCheckpoint | undefined,
   authorizeRequest: HarnessCoreAwareProviderStreamFactoryOptions['authorizeAnswerRequest'],
+  isHostedToolPending: HarnessCoreAwareProviderStreamFactoryOptions['isHostedToolPending'],
   capabilityEntries: DirectModelChatParams['capabilityEntries'],
   observeAccepted: HarnessCoreAwareProviderStreamFactoryOptions['onAnswerSampleObserved'],
   disclosure: HarnessCoreAwareProviderStreamFactoryOptions['toolPrefixDisclosure'],
@@ -678,7 +680,15 @@ function withRawAnswerObservation(
   return Object.freeze({
     ...(model.capabilities === undefined ? {} : { capabilities: model.capabilities }),
     releaseTurn: (sessionId: string, turnId: string) => model.releaseTurn?.(sessionId, turnId),
-    async *stream(request: Parameters<HarnessModel['stream']>[0]) {
+    async *stream(admitted: Parameters<HarnessModel['stream']>[0]) {
+      // Core owns the admitted plan. Filter only the provider projection, before
+      // metering, manifest capture and WebSocket prefix comparison.
+      let request = admitted
+      if (isHostedToolPending && admitted.hostedTools?.length) {
+        const { hostedTools, ...rest } = admitted
+        const active = hostedTools.filter(tool => !isHostedToolPending(tool.profileId))
+        request = active.length ? { ...rest, hostedTools: active } : rest
+      }
       let declaration: HarnessCoreRequestPrefixSnapshot['providerDeclaration']
       const prediction = preparePredictionPrefix(request, routeIdentity, forkSource?.workspacePath, getCheckpoint()?.id)
       const lifecycle = startRequest(request)
@@ -693,7 +703,7 @@ function withRawAnswerObservation(
           }, progress, lifecycle?.tier, lifecycle?.thinkingTitle)
         : undefined
       try {
-        authorizeRequest?.(request)
+        authorizeRequest?.(admitted)
         if (!firstSampleAccepted) {
           await acceptFirstSample?.()
           firstSampleAccepted = true
@@ -932,10 +942,12 @@ async function* streamHarnessCoreTurnWithPinnedProvider(
           speedReceipt = { requestedSpeedTier: request.speedTier ?? 'standard', wireServiceTier: timing.wireServiceTier,
             observedServiceTier: timing.observedServiceTier }
           recordDiagnostic({ kind: 'provider_timing', session: diagnosticKey(request.sessionId),
-            turn: diagnosticKey(request.sessionId, request.turnId), ...speedReceipt, ...timing })
+            turn: diagnosticKey(request.sessionId, request.turnId), ...speedReceipt, ...timing,
+            hostedToolCount: request.hostedTools?.length ?? 0 })
         }),
         () => checkpoint,
         options.authorizeAnswerRequest,
+        options.isHostedToolPending,
         params.capabilityEntries,
         options.onAnswerSampleObserved,
         options.toolPrefixDisclosure,

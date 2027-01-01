@@ -324,6 +324,15 @@ describe('chat dispatch skills, project memory, steering, and queues', () => {
     const preview = await readAgentContextPreview({ profileId: 'master' })
     expect(preview.skills.content.includes('SOURCE_GATE_SKILL_DESCRIPTION')).toBe(skills)
     expect(preview.skills.content).not.toContain('hbs-plugin-author')
+    if (skills) {
+      expect(preview.skills).toMatchObject({ mode: 'catalog', lookupCount: 2, manualCount: 3 })
+      expect(preview.skills.entries).toHaveLength(preview.skills.skillCount)
+      for (const row of preview.skills.entries!) {
+        expect(requests[0]!.systemPrompt).toContain(row.content)
+        expect(row.content).not.toContain('"read":')
+        expect(row.estimatedTokens).toBe(Math.ceil(Buffer.byteLength(row.content, 'utf8') / 4))
+      }
+    }
     expect(preview.skills.skillCount > 0).toBe(skills)
     expect(preview.persona.content.includes('### 基础协作身份')).toBe(preset)
     if (skills) expect(requests[0]!.systemPrompt).toContain(preview.skills.content)

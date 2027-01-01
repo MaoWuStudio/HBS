@@ -99,7 +99,7 @@ import { sceneAllowsBuiltin } from '@shared/workspace/workspaceCollections'
 import { extensionAgentTurnState, extensionAgentTurnContext } from '../../extensions/extension-agent-runtime'
 import { hasSecretaryProfile } from '@shared/secretary/secretarySession'
 import { createHbsScheduleTools } from '../../harness/tool-bindings/schedule-tools'
-import { isProgrammaticToolCandidate, secretaryDeferredTools, toolPolicyAllows } from '../../harness/tool-bindings/programmatic-catalog'
+import { createDeferredHostedTools, isProgrammaticToolCandidate, secretaryDeferredTools, toolPolicyAllows } from '../../harness/tool-bindings/programmatic-catalog'
 import { discoverTurnTools, type TurnDiscovery } from '../../harness/tool-bindings/tool-discovery'
 import { getActiveMarketplaceCatalogEntries } from '../../extensions/marketplace-catalog-service'
 import { listDiscoverableCapabilities } from '../../extensions/public-capabilities'
@@ -1438,6 +1438,9 @@ async function dispatchAdmittedChatToSession(
     ...(publishUiAvailable ? [PUBLISH_UI_TOOL_NAME] : []), ...previewTools,
     ...managementTools.names,
   ].map(resolveBuiltinToolWireAlias))]
+  const deferredHosted = hasCoreToolCatalog && toolsSourceEnabled && !isolated && !secretary && !extensionAgent
+    && !params.agentTaskWork && !orchestratorTurnConfig && sceneToolAllowed('access_tool_catalog')
+    ? createDeferredHostedTools(toolExecutionPlan.hostedSelections, baseDisclosure) : undefined
   const deferred = secretary
     ? secretaryDeferredTools(surfaceNames, baseDisclosure.secretarySettingsCatalog, baseDisclosure)
     : hasCoreToolCatalog && !isolated && sceneToolAllowed('access_tool_catalog') ? surfaceNames.filter(name => isProgrammaticToolCandidate({ name }, baseDisclosure)) : []
@@ -1450,14 +1453,14 @@ async function dispatchAdmittedChatToSession(
       ...(liveLeanDisclosure ? { allowDynamicPromotion: false } : {}),
       modelPreference: id => turnModelPreference(id, appConfig, sessionMetadata),
       surface: secretary ? 'secretary' : discoverySurface(runtimeAssembly?.scene && (readSessionExtensionAssistantApp(sessionMetadata) ?? runtimeAssembly.scene)),
-      direct: [...surfaceNames.filter(name => !deferred.includes(name)), ...(hostedTools?.length ? ['web_search'] : [])],
+      direct: [...surfaceNames.filter(name => !deferred.includes(name)), ...(hostedTools.length && !deferredHosted ? ['web_search'] : [])],
       attachmentTypes: pendingUserTurn?.attachments?.map(item => item.mimeType ?? ''),
       previous: getCapabilityBroker().previousDiscoveryKey(params.sessionId),
       inventory: runtimeAssembly?.marketplaceInventory,
       publicHints: listDiscoverableCapabilities, market: getActiveMarketplaceCatalogEntries, platform: process.platform,
     }) : { context: [] }
   // An explicit lookup rule takes precedence over a dynamic suggestion.
-  const disclosure = { ...baseDisclosure, promotedTool: discovery.promotedTool }
+  const disclosure = { ...baseDisclosure, promotedTool: discovery.promotedTool, deferredHosted }
   const programmaticToolNames = discovery.promotedTool
     ? deferred.filter(name => isProgrammaticToolCandidate({ name }, disclosure)) : deferred
   const directNames = hostDirectToolNames.filter(name => !programmaticToolNames.includes(name))
@@ -1762,6 +1765,7 @@ async function dispatchAdmittedChatToSession(
           mcpServices: pendingMcp?.servers ?? [],
           promotedTool: discovery.promotedTool,
           promotedTools: baseDisclosure.promotedTools,
+          deferredHostedNames: deferredHosted?.names,
           liveCallId: baseDisclosure.liveCallId,
           ...(liveLeanDisclosure ? { liveLeanDisclosure: true } : {}),
           allowCallInvite,
@@ -2014,6 +2018,7 @@ async function dispatchAdmittedChatToSession(
           type: 'attempt_progress', sessionId: params.sessionId, ...responseRoutingMeta, progress,
         })
       },
+      isHostedToolPending: combinedToolBinding ? deferredHosted?.isPending : undefined,
       authorizeAnswerRequest: (request) => {
         if (params.agentTaskWork) resolveAgentTaskWork(params.agentTaskWork, params.sessionId)
         if (goalWork) goalController?.assertRequest(goalWork)

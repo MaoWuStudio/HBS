@@ -118,6 +118,7 @@ export interface ComposeAdmittedChatSessionToolsInput {
     promotedTools?: ReadonlySet<string> | readonly string[]
     liveCallId?: string
     liveLeanDisclosure?: boolean
+    deferredHosted?: import('../../harness/tool-bindings/programmatic-catalog').HbsToolDisclosureOptions['deferredHosted']
     allowCallInvite?: boolean
     secretarySettingsCatalog?: boolean
     directSkillsList: boolean

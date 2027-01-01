@@ -737,6 +737,7 @@ describe('diagnostic journal and archive export', () => {
       requestToSendMs: 1240,
       socketWaitMs: 1200,
       localPrepMs: 40,
+      hostedToolCount: 0,
       firstChunkMs: 460,
       firstReasoningMs: 1200,
       reasoningStreamMs: 400,
@@ -769,6 +770,7 @@ describe('diagnostic journal and archive export', () => {
       session: diagnosticKey(sessionId),
       turn: diagnosticKey(sessionId, turnId),
       localPrepMs: -5,
+      hostedToolCount: -1,
       preOutputWaitMs: 'PRIVATE',
       outputKind: 'PRIVATE',
       speechEagerness: 'PRIVATE',
@@ -786,11 +788,13 @@ describe('diagnostic journal and archive export', () => {
     const timingRows = rows.filter(row => row.kind === 'provider_timing')
     expect(timingRows[0]).toMatchObject({
       requestToSendMs: 1240, socketWaitMs: 1200, localPrepMs: 40,
+      hostedToolCount: 0,
       firstChunkMs: 460, firstReasoningMs: 1200, reasoningStreamMs: 400,
       firstOutputMs: 1600, preOutputWaitMs: 1140, outputStreamMs: 200, streamMs: 1340,
       engineTtftMs: 900, engineGenerationMs: 300, networkAndGatewayMs: 600,
     })
     expect(timingRows[1]).not.toHaveProperty('localPrepMs')
+    expect(timingRows[1]).not.toHaveProperty('hostedToolCount')
     expect(timingRows[1]).not.toHaveProperty('preOutputWaitMs')
     expect(timingRows[1]).not.toHaveProperty('outputKind')
     expect(timingRows[1]).not.toHaveProperty('speechEagerness')

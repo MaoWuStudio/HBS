@@ -235,6 +235,14 @@ export function AgentContextOverviewCard({
   const disabledHostCount = preview
     ? preview.instructions.filter((item) => item.enabled === false).length
     : 0
+  const skills = preview?.skills
+  const skillTag = skills && [
+    skills.mode === 'deferred' ? uiText('仅查找提示')
+      : skills.mode === 'instructions' ? uiText('开场正文 {{count}}', { count: skills.skillCount })
+      : uiText('开场简介 {{count}}', { count: skills.skillCount }),
+    skills.lookupCount ? uiText('按需 {{count}}', { count: skills.lookupCount }) : '',
+    skills.manualCount ? uiText('手动 {{count}}', { count: skills.manualCount }) : '',
+  ].filter(Boolean).join(' · ')
   const mainRows = [
     {
       dot: 'var(--accent)',
@@ -271,8 +279,8 @@ export function AgentContextOverviewCard({
     {
       dot: 'var(--warning)',
       name: uiText('技能目录'),
-      tag: preview ? uiText('{{count}} 个技能', { count: preview.skills.skillCount }) : '',
-      tok: tokenText(preview?.stats.skillTokens),
+      tag: skillTag ?? '',
+      tok: preview?.stats.skillTokens === 0 ? '0 tok' : tokenText(preview?.stats.skillTokens),
       link: uiText('查看原文 ›'),
       ariaLabel: uiText('查看技能目录原文'),
       disabled: !preview,
@@ -645,11 +653,12 @@ export function AgentContextOverviewCard({
                 )}
               </span>
             )}
-            {preview && preview.omissions.length > 0 && (
+            {preview && (
               <button
                 type="button"
                 aria-label={uiText('预览范围')}
-                data-hbs-tooltip={preview.omissions.map(reason => uiText(reason)).join(' · ')}
+                data-hbs-tooltip={[uiText('这里估算开场配置。实际请求见上下文账本，用量以渠道记录为准。'),
+                  ...preview.omissions.map(reason => uiText(reason))].join(' · ')}
                 style={{ color: 'var(--text-tertiary)', cursor: 'help', padding: '0 2px' }}
               >
                 ⓘ

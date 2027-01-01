@@ -140,6 +140,7 @@ export function projectDiagnostic(value: unknown) {
     wireServiceTier: diagnosticServiceTier(v.wireServiceTier), observedServiceTier: diagnosticServiceTier(v.observedServiceTier),
     firstChunkMs: count(v.firstChunkMs), streamMs: count(v.streamMs),
     requestToSendMs: count(v.requestToSendMs), localPrepMs: count(v.localPrepMs), afterStreamMs: count(v.afterStreamMs),
+    hostedToolCount: count(v.hostedToolCount),
     firstReasoningMs: count(v.firstReasoningMs), reasoningStreamMs: count(v.reasoningStreamMs),
     firstOutputMs: count(v.firstOutputMs), preOutputWaitMs: count(v.preOutputWaitMs), outputStreamMs: count(v.outputStreamMs),
     networkAndGatewayMs: count(v.networkAndGatewayMs),

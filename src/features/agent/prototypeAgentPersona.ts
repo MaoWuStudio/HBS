@@ -10,7 +10,7 @@ import type { InstalledExtension } from '@shared/extensions/extensionContracts'
 import { filterVisiblePromptModuleLibraryEntries } from '@shared/assets/promptModulePresentation'
 import { personaImportIds } from '@shared/assets/personaImport'
 import type { AssetDocumentSource } from '@shared/assets/assetDocumentResources'
-import { estimateTextTokens } from '@shared/runtime/tokenEstimate'
+import { estimateUtf8Tokens } from '@shared/runtime/tokenEstimate'
 import { createUserProfilePromptModule } from '@shared/agents/userProfile'
 import { createPersonaPresetPackage, parsePersonaPresetImport, type PersonaPresetImportDraft } from '@/lib/personaPresetPackage'
 import { buildImportedPromptPackRecord, buildPromptPackageRecords } from '@/features/agent/views/promptPackageViewModel'
@@ -224,7 +224,7 @@ export function usePrototypeAgentPersona(owner: PrototypeAgentResources, options
     ? buildCompiledSegmentViews({ profile, modules: compiled?.modules ?? [], isUserModule, uiText })
     : []
   const unresolvedCount = compiled?.snapshot.unresolvedPromptModuleIds.length ?? 0
-  const compiledTotalTokens = estimateTextTokens(compiled?.systemPromptAppend ?? '')
+  const compiledTotalTokens = estimateUtf8Tokens(compiled?.systemPromptAppend ?? '')
   const samplingSummary = summarizePersonaSampling(profile?.samplingParameters)
 
   const skippedIds = new Set(compiled?.snapshot.skippedPromptModuleIds ?? [])
@@ -263,7 +263,7 @@ export function usePrototypeAgentPersona(owner: PrototypeAgentResources, options
       const conditionBadge = asset ? summarizePromptModuleConditions(asset, uiText) : null
       const skipped = Boolean(asset && on && skippedIds.has(ref.id))
       const pendingLoad = !asset && !owner.inventoryReady
-      return { no: String(index + 1), name: asset?.name ?? ref.id, slug: asset ? (asset.description?.trim() ?? '') : pendingLoad ? '' : ref.id, slugMono: !asset && !pendingLoad, nameColor: asset ? 'var(--text-primary)' : pendingLoad ? 'var(--text-secondary)' : 'var(--danger)', kind: !asset ? (pendingLoad ? uiText('正在读取…') : uiText('未找到')) : conditionBadge ?? undefined, kindBg: !asset ? (pendingLoad ? 'var(--surface-2)' : 'var(--code-bg)') : 'var(--accent-soft)', kindColor: !asset ? (pendingLoad ? 'var(--text-tertiary)' : 'var(--text-secondary)') : 'var(--accent)', srcStatic: true, src: asset ? formatEntrySourceLabel(entry, asset) : pendingLoad ? '' : uiText('引用保留'), tok: !asset ? '—' : skipped ? uiText('待命中') : asset.inlineContent !== undefined ? `~${estimateTextTokens(asset.inlineContent)}` : '—', on, tBg: on ? 'var(--accent)' : 'var(--disabled)', tJust: on ? 'flex-end' : 'flex-start', opacity: skipped ? 0.72 : 1, dropBd: 'transparent', drag: 'true',
+      return { no: String(index + 1), name: asset?.name ?? ref.id, slug: asset ? (asset.description?.trim() ?? '') : pendingLoad ? '' : ref.id, slugMono: !asset && !pendingLoad, nameColor: asset ? 'var(--text-primary)' : pendingLoad ? 'var(--text-secondary)' : 'var(--danger)', kind: !asset ? (pendingLoad ? uiText('正在读取…') : uiText('未找到')) : conditionBadge ?? undefined, kindBg: !asset ? (pendingLoad ? 'var(--surface-2)' : 'var(--code-bg)') : 'var(--accent-soft)', kindColor: !asset ? (pendingLoad ? 'var(--text-tertiary)' : 'var(--text-secondary)') : 'var(--accent)', srcStatic: true, src: asset ? formatEntrySourceLabel(entry, asset) : pendingLoad ? '' : uiText('引用保留'), tok: !asset ? '—' : skipped ? uiText('待命中') : asset.inlineContent !== undefined ? `~${estimateUtf8Tokens(asset.inlineContent)}` : '—', on, tBg: on ? 'var(--accent)' : 'var(--disabled)', tJust: on ? 'flex-end' : 'flex-start', opacity: skipped ? 0.72 : 1, dropBd: 'transparent', drag: 'true',
         edit: entry ? () => edit(entry) : undefined, del: () => unmount(ref.id), toggle: () => save((current) => ({ ...current, disabledPromptModuleRefs: disabled.has(ref.id) ? current.disabledPromptModuleRefs?.filter((item) => item.kind !== 'prompt-module' || item.id !== ref.id) : [...(current.disabledPromptModuleRefs ?? []), { kind: 'prompt-module', id: ref.id }] })),
         dragStart: () => { dragId.current = ref.id }, dragOver: (event) => event.preventDefault(), dragEnd: () => { dragId.current = null }, drop: (event) => { event.preventDefault(); const moving = dragId.current; dragId.current = null; if (!moving || moving === ref.id) return; save((current) => { const chain = [...(current.promptModuleRefs ?? [])]; const from = chain.findIndex((item) => item.id === moving); const to = chain.findIndex((item) => item.id === ref.id); if (from < 0 || to < 0) return current; const [row] = chain.splice(from, 1); chain.splice(to, 0, row); return { ...current, promptModuleRefs: chain } }) },
       }
@@ -365,7 +365,7 @@ export function usePrototypeAgentPersona(owner: PrototypeAgentResources, options
   }
   const importSamplingSummary = importDraft ? summarizePersonaSampling(importDraft.draft.agentProfile.samplingParameters) : { count: 0, detail: '' }
   const values: PrototypeFormValues = {
-    asmOpen: assemblyOpen, asmClose: () => setAssemblyOpen(false), asmCount: assemblyCount, asmTotalText: uiText("{{p0}} tokens（估算）", { p0: String(estimateTextTokens(assemblyText)) }), asmCopied: assemblyCopy.copied, asmCopy: () => { void owner.run(() => assemblyCopy.copy(() => navigator.clipboard.writeText(assemblyText))) },
+    asmOpen: assemblyOpen, asmClose: () => setAssemblyOpen(false), asmCount: assemblyCount, asmTotalText: uiText("{{p0}} tokens（估算）", { p0: String(estimateUtf8Tokens(assemblyText)) }), asmCopied: assemblyCopy.copied, asmCopy: () => { void owner.run(() => assemblyCopy.copy(() => navigator.clipboard.writeText(assemblyText))) },
     asmSections: [
       {
         label: uiText("完整装配文本"),
@@ -384,7 +384,7 @@ export function usePrototypeAgentPersona(owner: PrototypeAgentResources, options
     ],
     libOpen: false, libClose: () => setLibraryOpen(false), libCount: libraryEntries.length, libNew: newModule, libQ: libraryQuery, libInput: setLibraryQuery,
     edShow: Boolean(moduleDraft || importDraft), edClose: () => { sourceReadEpoch.current += 1; setOpeningSource(false); setModuleDraft(null); setImportDraft(null) }, edCrumb: importDraft ? uiText("导入 · {{p0}}", { p0: String(importDraft.name) }) : uiText("人格预设 / {{p0}}", { p0: String(moduleDraft?.asset.name ?? '') }), edTag: importDraft ? uiText("导入预检") : 'Prompt Module', edShowMeta: Boolean(importDraft) || editorTab === '配置', edShowDoc: Boolean(moduleDraft), edHasFoot: false,
-    edHasTabs: Boolean(moduleDraft), edTabs: ['正文', '配置'].map((name) => ({ name: name === '正文' ? uiText('正文 · ~{{tokens}} tok', { tokens: estimateTextTokens(moduleDraft?.asset.inlineContent ?? '') }) : uiText(name), on: editorTab === name, click: () => setEditorTab(name), bg: editorTab === name ? 'var(--selected)' : 'transparent', fg: editorTab === name ? 'var(--text-primary)' : 'var(--text-tertiary)', weight: editorTab === name ? 500 : 400 })),
+    edHasTabs: Boolean(moduleDraft), edTabs: ['正文', '配置'].map((name) => ({ name: name === '正文' ? uiText('正文 · ~{{tokens}} tok', { tokens: estimateUtf8Tokens(moduleDraft?.asset.inlineContent ?? '') }) : uiText(name), on: editorTab === name, click: () => setEditorTab(name), bg: editorTab === name ? 'var(--selected)' : 'transparent', fg: editorTab === name ? 'var(--text-primary)' : 'var(--text-tertiary)', weight: editorTab === name ? 500 : 400 })),
     edMetas: importDraft ? [
       { label: uiText("人格预设"), isRO: true, text: importDraft.draft.agentProfile.name },
       { label: uiText("模块"), isRO: true, text: importDraft.draft.promptModules.map((item) => item.name).join('、') || uiText("无") },

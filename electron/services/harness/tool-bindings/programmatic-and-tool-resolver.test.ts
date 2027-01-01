@@ -33,6 +33,7 @@ import { createHbsFileEditingTools } from './file-editing-tools'
 import { bindAsyncMediaReview } from './media-read-tool'
 import { createHbsHarnessInteractionTools } from './interaction-tools'
 import {
+  createDeferredHostedTools,
   createHbsProgrammaticCatalog,
   isProgrammaticToolCandidate,
   projectToolAccessDefinitions,
@@ -61,6 +62,26 @@ describe('HBS programmatic tool admission and data projection', () => {
     expect(send).not.toHaveBeenCalled()
     expect(await invite.execute(context)).toMatchObject({ status: 'completed' })
     expect(send).toHaveBeenCalledWith({ type: 'invite-call', sessionId: 'chat', request: { action: 'share_window', query: 'Steam' } })
+  })
+
+  it('defers only selected hosted profiles and keeps catalog activation scoped to one turn', async () => {
+    const selection = { capability: 'web.search', profileId: 'test:search', wireName: 'alternate_search', compatibility: 'supported', options: {} } as const
+    const live = { liveLeanDisclosure: true }
+    expect(createDeferredHostedTools([], live)).toBeUndefined()
+    expect(createDeferredHostedTools([selection], {})).toBeUndefined()
+    expect(createDeferredHostedTools([selection], { ...live, capabilityPolicy: resolveCapabilityPolicy([
+      { id: 'web_search', kind: 'tool', surface: 'chat', timing: 'start' },
+    ], [], 'chat') })).toBeUndefined()
+    const state = createDeferredHostedTools([selection], live)!
+    const catalog = createHbsHarnessProgrammaticTools([], false, false, undefined, undefined, false, undefined, state)[0]!
+    const ctx = { sessionId: 's', turnId: 't', modelTurn: 1, signal: new AbortController().signal }
+    expect(await catalog.execute({ ...ctx, callId: 'list', arguments: { query: 'web_search' } }))
+      .toMatchObject({ status: 'completed', content: [{ text: '["web_search"]' }] })
+    expect(state.isPending(selection.profileId)).toBe(true)
+    expect(await catalog.execute({ ...ctx, callId: 'select', arguments: { names: ['web_search'] } }))
+      .toMatchObject({ status: 'completed', content: [{ text: expect.stringContaining('"executed":false') }] })
+    expect(state.isPending(selection.profileId)).toBe(false)
+    expect(createDeferredHostedTools([selection], live)!.isPending(selection.profileId)).toBe(true)
   })
 
   it('promotes admitted live controls without overriding explicit lookup and off choices', async () => {

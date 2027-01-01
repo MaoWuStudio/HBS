@@ -11,7 +11,7 @@ import type {
   PromptModuleAsset,
   PromptPackAsset,
 } from '@shared/assets/assetContracts'
-import { estimateTextTokens } from '@shared/runtime/tokenEstimate'
+import { estimateUtf8Tokens } from '@shared/runtime/tokenEstimate'
 import { usePrototypeText } from '@/i18n/usePrototypeText'
 import type { TextTransformPreview } from '@/lib/personaPresetPackage'
 
@@ -781,7 +781,7 @@ export function buildCompiledSegmentViews(input: {
       name: input.profile.name,
       sourceLabel: input.uiText('内联提示词'),
       content: formatted,
-      tokens: estimateTextTokens(formatted),
+      tokens: estimateUtf8Tokens(formatted),
     })
   }
   for (const entry of input.modules) {
@@ -795,7 +795,7 @@ export function buildCompiledSegmentViews(input: {
         ? input.uiText('设置 · 对话偏好')
         : sourceLabels[entry.asset.source] ?? entry.asset.source,
       content: formatted,
-      tokens: estimateTextTokens(formatted),
+      tokens: estimateUtf8Tokens(formatted),
     })
   }
   return segments

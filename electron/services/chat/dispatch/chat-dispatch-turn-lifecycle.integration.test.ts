@@ -921,6 +921,55 @@ describe('chat dispatch turn lifecycle, routing, and terminal settlement', () =>
     }
   })
 
+  it('loads admitted provider search only after the live model selects it in the catalog', async () => {
+    const { livePerception } = await import('../../voice/live-perception-coordinator')
+    const { resolveApiProviderConfig } = await import('../../routing/api-provider-config')
+    const sessionId = 'live-deferred-provider-search'
+    const model = 'gpt-6.2-sol'
+    const workspace = registerCoreToolWorkspace(sessionId, sessionId)
+    createSession({
+      id: sessionId, title: 'Live search', createdAt: 1, updatedAt: 1,
+      metadata: { ...durableCoreWorkspaceToolMetadata(workspace, ['file_read', 'web_search'], sessionId), webSearchExecution: 'auto' },
+      hbsHarnessCoreSessionProfileSeed: HBS_HARNESS_CORE_SESSION_PROFILE, harnessSessionTranscriptOwnerSeed: 'unassigned_v1',
+    })
+    selectWorkspacePermissionProfile(sessionId, 'user', ':danger-full-access')
+    harness.providerName = 'openai-responses'
+    harness.requestedModel = model
+    const samples: HarnessModelRequest[] = []
+    harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: true }, async *stream(request) {
+      const step = samples.push(request)
+      if (step <= 2) {
+        const args: Record<string, string> = step === 1 ? { query: 'web_search' } : { name: 'web_search' }
+        yield { type: 'tool_call', call: { id: 'select-' + step, name: 'access_tool_catalog', arguments: args, argumentsJson: JSON.stringify(args) } }
+        yield { type: 'done', finishReason: 'tool_calls' }
+        return
+      }
+      yield { type: 'text_delta', delta: 'OK' }
+      yield { type: 'done', finishReason: 'stop' }
+    } }
+    const { callId } = await livePerception.start(
+      { actorKind: 'chat', actorLabel: '主助手', sessionId, rootSessionId: sessionId },
+      false, async id => ({ ok: true, callId: id }), async () => true,
+    )
+    try {
+      vi.mocked(resolveApiProviderConfig).mockReturnValueOnce({ provider: 'openai', baseUrl: 'https://api.openai.com/v1', model, apiKey: 'fixture' })
+      const admission = admittedUserTurn({ messageId: 'live-search-user', displayContent: 'Search this store.' })
+      const result = await dispatchChatToSession({
+        sessionId, content: admission.displayContent, rawUserContent: admission.displayContent,
+        userMessageId: admission.messageId, rendererUserTurnClaim: 'new', userTurnAdmission: admission,
+        backendType: 'native_agent', apiProvider: 'openai', model, emitResponses: false,
+      })
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, completed: true })
+      expect(samples).toHaveLength(3)
+      expect(samples.map(s => s.hostedTools?.map(t => t.profileId) ?? [])).toEqual([[], [], ['openai-responses:web_search']])
+      expect(samples[0]!.tools.find(t => t.name === 'access_tool_catalog')?.description).toContain('web_search')
+      expect(samples[2]!.tools).toEqual(samples[0]!.tools)
+      expect(samples[2]!.tools.some(t => t.name === 'web_search')).toBe(false)
+    } finally {
+      livePerception.end(callId!)
+    }
+  })
+
   // Keep this last: shutdownChatHandlers intentionally closes the module runtime permanently.
   it('persists active Core terminals and keeps stopping Providers after one stop fails', async () => {
     harness.providerName = 'openai-compatible-deepseek'

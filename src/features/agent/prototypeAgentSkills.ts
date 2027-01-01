@@ -6,7 +6,7 @@ import { PersonalCommands } from '../commands/PersonalCommands'
 import type { AssetInventoryEntry, SkillAsset } from '@shared/assets/assetContracts'
 import type { AssetDocumentSource } from '@shared/assets/assetDocumentResources'
 import { allowsSkillDiscovery, defaultSkillTiming, effectiveSkillPresentation, METHOD_ASSETS_UPDATED_EVENT, skillOwner, summarizeSkillMounts, type SkillPresentationMutation } from '@shared/assets/skillCatalog'
-import { estimateTextTokens } from '@shared/runtime/tokenEstimate'
+import { estimateUtf8Tokens } from '@shared/runtime/tokenEstimate'
 import { buildSkillBodyFileContent, normalizeSkillDraftProfile, SKILL_BODY_ENTRY_FILE, skillAssetToDraftProfile, skillDraftProfileToFileAsset, type SkillDraftProfile } from '@/features/selection-ai/skillAssetContract'
 import { segList, type PrototypeFormBlockInput, type PrototypeFormValues, type PrototypeSkillRowInput } from '@/features/configuration/prototypeFormModel'
 import { prototypeInputValue } from './prototypeAgentResources'
@@ -305,8 +305,8 @@ export function usePrototypeAgentSkills(workspacePath: string | null, enabled: b
       const timing = chatTiming(entry)
       const timingLabel = timing === 'off' ? uiText('主对话未启用') : uiText('主对话') + ' · '
         + (timing === 'lookup' ? uiText('模型查找时提供简介') : timing === 'manual' ? uiText('仅手动选用') : uiText('会话开始时提供简介'))
-      const descTokens = estimateTextTokens(entry.asset.description ?? '')
-      const bodyTokens = typeof entry.asset.metadata?.body === 'string' ? estimateTextTokens(entry.asset.metadata.body) : 0
+      const descTokens = estimateUtf8Tokens(entry.asset.description ?? '')
+      const bodyTokens = typeof entry.asset.metadata?.body === 'string' ? estimateUtf8Tokens(entry.asset.metadata.body) : 0
       return { name: entry.asset.name, src: owner.name, desc: entry.asset.description ?? '', click: () => edit(entry), nameColor: display.enabled ? 'var(--text-primary)' : 'var(--text-tertiary)', changed: display.overridden,
         tok: `~${descTokens.toLocaleString()} tok`,
         tokTitle: `${timingLabel} · ${uiText('描述约 {{desc}} tokens · 正文约 {{body}} tokens', { desc: descTokens.toLocaleString(), body: bodyTokens.toLocaleString() })}`,
@@ -331,8 +331,8 @@ export function usePrototypeAgentSkills(workspacePath: string | null, enabled: b
     })] }
   })
   const activeSkills = applicable.filter((entry) => effectiveSkillPresentation(entry).enabled)
-  const implicitActiveSkills = activeSkills.filter(entry => chatTiming(entry) === 'start')
-  const skillDescriptionTokens = implicitActiveSkills.reduce((sum, entry) => sum + estimateTextTokens(entry.asset.description ?? ''), 0)
+  const implicitActiveSkills = activeSkills.filter(entry => !entry.availabilityError && chatTiming(entry) === 'start')
+  const skillDescriptionTokens = implicitActiveSkills.reduce((sum, entry) => sum + estimateUtf8Tokens(entry.asset.description ?? ''), 0)
   const mounts = summarizeSkillMounts(applicable, slots)
   const mountSummary = [
     ...mounts.slots.map(({ slot, count }) => uiText('{{name}} {{count}} 条', { name: `${slot.ownerName} · ${slot.name}`, count })),
@@ -357,8 +357,8 @@ export function usePrototypeAgentSkills(workspacePath: string | null, enabled: b
     if (!saving) setDraft((current) => current ? { ...current, skill: { ...current.skill, ...next } } : current)
   }
   const resourceDependency = Boolean(draft?.source && (!draft.entry || draft.entry.asset.metadata?.documentResourceSource))
-  const draftDescTokens = draft ? estimateTextTokens(draft.skill.description ?? '') : 0
-  const draftBodyTokens = draft ? estimateTextTokens(draft.skill.body ?? '') : 0
+  const draftDescTokens = draft ? estimateUtf8Tokens(draft.skill.description ?? '') : 0
+  const draftBodyTokens = draft ? estimateUtf8Tokens(draft.skill.body ?? '') : 0
   const draftTokenSummary = draft
     ? uiText('描述 ~{{desc}} tok · 正文 ~{{body}} tok', { desc: draftDescTokens.toLocaleString(), body: draftBodyTokens.toLocaleString() })
     : ''

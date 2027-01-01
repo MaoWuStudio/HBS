@@ -3,7 +3,7 @@ import type { AssetInventoryEntry, SkillAsset } from '@shared/assets/assetContra
 import type { HbsWorkspaceSessionProfile } from '@hongbaoshu/frontend-api/plugin'
 import { allowsSkillDiscovery, defaultSkillTiming, resolveEffectiveSkillEntries } from '@shared/assets/skillCatalog'
 import { discoverySurface } from '@shared/extensions/pluginDiscovery'
-import { estimateTextTokens } from '@shared/runtime/tokenEstimate'
+import { estimateUtf8Tokens } from '@shared/runtime/tokenEstimate'
 import { isRuntimeContextSourceActive } from '@shared/runtime/runtimeContextPolicy'
 import { COMPANION_HIDDEN_TOOL_NAMES, LIFECYCLE_TOOL_NAMES, SESSION_CONFIGURABLE_TOOL_NAMES, isSessionToolSelected } from '@shared/tools/toolConfiguration'
 import { TOOL_USER_PRESENTATION } from '@shared/tools/toolUserPresentation'
@@ -151,7 +151,7 @@ export async function readWorkspaceCapabilities(input: unknown): Promise<Capabil
       const implicit = mountedBody || allowsSkillDiscovery(entry)
       const timing = action && action !== 'off' ? action : mountedBody ? 'start' : defaultSkillTiming(entry)
       items.push({ kind, id, name, enabled: !reason, reason, timing: implicit ? timing : undefined, mountedBody,
-        status: !implicit ? '我选用时提供简介' : undefined, descriptionTokens: estimateTextTokens(entry.asset.description ?? '') })
+        status: !implicit ? '我选用时提供简介' : undefined, descriptionTokens: estimateUtf8Tokens(entry.asset.description ?? '') })
     }
   } else if (kind === 'tool') {
     const configurable = new Set<string>(SESSION_CONFIGURABLE_TOOL_NAMES)

@@ -66,6 +66,7 @@ export function projectHbsHarnessCoreRequestToolDefinitions(input: Readonly<{
   promotedTools?: ReadonlySet<string> | readonly string[]
   liveCallId?: string
   liveLeanDisclosure?: boolean
+  deferredHostedNames?: readonly string[]
   allowCallInvite?: boolean
   onDeferredTools?: (tools: readonly HarnessToolDefinition[]) => void
   sessionReadAvailable?: boolean
@@ -228,7 +229,9 @@ export function projectHbsHarnessCoreRequestToolDefinitions(input: Readonly<{
       userMessageModel: !isChildTask && input.userMessagesEnabled !== false && selected('send_user_message')
         && direct.some(tool => tool.name === CLARIFICATION_TOOL_NAME) ? input.model : undefined,
     }),
-    ...(enabled ? projectToolAccessDefinitions(programmatic, runCodeEnabled, { mcpServiceAvailable: Boolean(mcpCatalog), asyncScripts: Boolean(asyncToolsEnabled) }) : []),
+    ...(enabled ? projectToolAccessDefinitions(programmatic, runCodeEnabled, {
+      mcpServiceAvailable: Boolean(mcpCatalog), asyncScripts: Boolean(asyncToolsEnabled), hostedNames: input.deferredHostedNames,
+    }) : []),
   ]
   return orderHbsToolDeclarations([...direct, ...orchestration]
     .filter(tool => tool.name.startsWith('mcp_') || policyAllows(tool.name) && sceneAllowsBuiltin(assembly?.builtinTools, tool.name))

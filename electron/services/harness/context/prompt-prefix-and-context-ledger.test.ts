@@ -666,7 +666,10 @@ describe('current configuration context preview', () => {
     sharedMocks.resolvePreviewAssembly.mockResolvedValue(configuration)
     const originalDispatch = buildAgentPresetSystemPrompt(configuration.assembly.systemPromptAppend)
     const preview = parseAgentContextPreview(await readAgentContextPreview({ profileId: profile.id }))
-    expect(preview.skills).toEqual({ ...catalog, estimatedTokens: expectedTokens(catalog.content) })
+    expect(preview.skills).toMatchObject({ content: catalog.content, mode: 'catalog', skillCount: 1, estimatedTokens: expectedTokens(catalog.content) })
+    expect(preview.skills.entries?.[0]?.content).toBe(catalog.content.split('\n')[1]!.slice(1, -1))
+    expect(preview.skills.entries?.[0]?.content).not.toContain('"read"')
+    expect(preview.skills.entries?.[0]?.estimatedTokens).toBe(expectedTokens(catalog.content.split('\n')[1]!.slice(1, -1)))
     expect(preview.persona.content).toBe(buildAgentPresetSystemPrompt('Persona original 🐈'))
     expect(preview.instructions.find((entry) => entry.id === 'browser-status')?.content).toBe('Current browser status')
     expect(preview.persona.content).not.toContain('Available skills')
@@ -771,6 +774,8 @@ describe('current configuration context preview', () => {
     expect(preview.skills.entries).toHaveLength(1)
     expect(preview.skills.entries?.[0]).toMatchObject({ id: 'plugin-skill', name: 'Research skill', sourceName: 'Research' })
     const skillEntry = preview.skills.entries![0]!
+    expect(preview.skills.content).toContain(skillEntry.content)
+    expect(JSON.parse(skillEntry.content)).not.toHaveProperty('read')
     expect(skillEntry.estimatedTokens).toBe(expectedJsonTokens(skillEntry.content))
     expect(preview.sources.mcp).toEqual([
       { id: 'selected', name: 'Search server', status: 'ready', estimatedTokens: 0, tools: [{ name: 'search', exposure: 'deferred', estimatedTokens: 0 }] },
@@ -823,6 +828,26 @@ describe('current configuration context preview', () => {
     expect(entry.estimatedTokens).toBe(expectedJsonTokens(entry.content))
   })
 
+  it('charges only a lookup notice when the catalog is deferred and validates timing fields', async () => {
+    const configuration = previewFixture()
+    configuration.inventory.assets.push({
+      kind: 'skill', scope: 'system', manifestPath: 'F:/plugin/SKILL.md',
+      asset: { kind: 'skill', id: 'deferred', name: 'Research', description: 'DEFERRED_DESCRIPTION',
+        source: 'local', scope: 'global', schemaVersion: 1, version: '1', enabled: true, entry: 'SKILL.md',
+        metadata: { extensionId: 'plugin-instance', body: 'DEFERRED_BODY' } },
+    })
+    configuration.assembly.promptParts.skills = defaultSkillCatalog(configuration.inventory, false, true)
+    sharedMocks.resolvePreviewAssembly.mockResolvedValue({ ...configuration, skillTiming: { lookup: 2, manual: 3 } })
+    const preview = parseAgentContextPreview(await readAgentContextPreview({ profileId: profile.id }))
+    expect(preview.skills).toEqual({ mode: 'deferred', content: DEFERRED_SKILL_CATALOG_CONTENT,
+      estimatedTokens: expectedTokens(DEFERRED_SKILL_CATALOG_CONTENT), skillCount: 0, lookupCount: 3, manualCount: 3 })
+    expect(preview.sources.plugins).toEqual([])
+    expect(JSON.stringify(preview)).not.toMatch(/DEFERRED_DESCRIPTION|DEFERRED_BODY/u)
+    for (const patch of [{ mode: 'other' }, { lookupCount: -1 }, { manualCount: '3' }]) {
+      expect(() => parseAgentContextPreview({ ...preview, skills: { ...preview.skills, ...patch } })).toThrow()
+    }
+  })
+
   it('shows only configured delegation roles and counts control plugin skills separately', async () => {
     const configuration = previewFixture()
     configuration.assembly.agentKind = 'coordinator'
@@ -836,6 +861,7 @@ describe('current configuration context preview', () => {
         metadata: { extensionId: 'ext-computer-use', extensionName: '桌面控制', extensionPackageId: 'hbs.computer-use' },
       },
     })
+    configuration.assembly.promptParts.skills = defaultSkillCatalog(configuration.inventory)
     sharedMocks.agentTasks = { list: () => [], documentForChild: () => undefined }
     subagentProfilesMock.mockReturnValue({
       profiles: [

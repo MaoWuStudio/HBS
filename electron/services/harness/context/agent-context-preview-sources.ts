@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { HarnessToolDefinition } from '@hongbaoshu/harness-core'
 import type { AssetInventoryResult } from '@shared/assets/assetContracts'
-import type { AgentContextPreviewSources, AgentContextPreviewSubagentEntry } from '@shared/agents/agentContextPreview'
+import type { AgentContextPreviewSkillEntry, AgentContextPreviewSources, AgentContextPreviewSubagentEntry } from '@shared/agents/agentContextPreview'
 import { estimateUtf8Tokens } from '@shared/runtime/tokenEstimate'
 import { isRuntimeContextSourceActive } from '@shared/runtime/runtimeContextPolicy'
 import { isSessionToolSelected, mcpToolPreferenceKey } from '@shared/tools/toolConfiguration'
-import { describeChatSkill, discoverableChatSkills } from '../../assets/skill-discovery'
 import type { SessionRuntimeAssemblyResult } from '../agents/agent-runtime-assembly'
 import { readNativeAgentTaskProfiles } from '../agents/agent-task-session'
 import { projectHbsMcpToolDefinition } from '../tool-bindings/mcp-tools'
@@ -20,6 +19,7 @@ export function projectAgentContextSources(
   assembly: SessionRuntimeAssemblyResult,
   inventory: AssetInventoryResult,
   definitions: readonly HarnessToolDefinition[],
+  skills: readonly { item: AgentContextPreviewSkillEntry; metadata?: Record<string, unknown> }[],
   native: boolean,
   target?: AgentContextSourcesTarget,
 ): AgentContextPreviewSources {
@@ -47,15 +47,12 @@ export function projectAgentContextSources(
     return plugin
   }
 
-  if (!assembly.extensionAgent && isRuntimeContextSourceActive(assembly.runtimeContextPolicy, 'skills')) {
-    for (const entry of discoverableChatSkills(inventory)) {
-      const plugin = pluginFor(entry.asset.metadata)
-      if (!plugin) continue
-      const tokens = estimateUtf8Tokens(JSON.stringify(describeChatSkill(entry)))
-      plugin.skills.push(entry.asset.name)
-      plugin.skillItems?.push({ id: entry.asset.id, name: entry.asset.name, estimatedTokens: tokens })
-      plugin.estimatedTokens = (plugin.estimatedTokens ?? 0) + tokens
-    }
+  for (const { item, metadata } of skills) {
+    const plugin = pluginFor(metadata)
+    if (!plugin) continue
+    plugin.skills.push(item.name)
+    plugin.skillItems?.push({ id: item.id, name: item.name, estimatedTokens: item.estimatedTokens })
+    plugin.estimatedTokens = (plugin.estimatedTokens ?? 0) + item.estimatedTokens
   }
 
   for (const id of new Set(assembly.selectedMcpServerIds ?? [])) {

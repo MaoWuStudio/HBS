@@ -33,6 +33,7 @@ import { useAuxiliaryOverride } from './useAuxiliarySettings'
 import { createConfigurationReadCache } from '@/features/configuration/configurationReadCache'
 import { useAgentContextPreview } from './useAgentContextPreview'
 import { useSkillCatalog } from './useSkillCatalog'
+import { useAgentToolsText } from './useAgentToolsText'
 import { AgentContextOverviewCard, type AgentContextSceneOption, type AttributedPluginSummary, type RegisteredCapacityModelOption } from './AgentContextOverviewCard'
 import { AgentContextPreviewDialog, type AgentContextPreviewDialogKind, type AgentContextPreviewDetailGroup, type AgentContextPreviewEntry } from './AgentContextPreviewDialog'
 import { RuntimeInstructionsDialog } from './components/RuntimeInstructionsDialog'
@@ -142,9 +143,10 @@ export function usePrototypeAgentContext(
       setPreviewKind(requested)
     }
   }, [routingOptions?.requestedContextDialog, owner.profile?.id])
+  const skillText = useAgentToolsText()
   const skillCatalogForPreview = useSkillCatalog({
     workspacePath: owner.workspacePath,
-    enabled: previewKind === 'skills',
+    enabled: previewKind === 'skills' && contextPreview.preview?.skills.mode === 'catalog',
   })
   const [summaryEditor, setSummaryEditor] = useSectionDraft('summaryEditor', false)
   const [summaryTab, setSummaryTab] = useSectionDraft('summaryTab', '正文')
@@ -377,25 +379,24 @@ export function usePrototypeAgentContext(
         ]
       }
     } else if (previewKind === 'skills') {
-      if (preview.skills.content) {
-        const perSkill = preview.skills.entries ?? []
+      const { content, estimatedTokens, mode, entries: perSkill = [], lookupCount = 0, manualCount = 0 } = preview.skills
+      if (content) {
         entries = [
           {
             id: 'skills-original',
-            title: perSkill.length ? uiText('完整目录原文') : uiText('技能目录'),
-            content: preview.skills.content,
-            estimatedTokens: preview.skills.estimatedTokens,
+            title: mode === 'deferred' ? uiText('仅查找提示') : perSkill.length ? uiText('完整目录原文') : uiText('技能目录'),
+            content, estimatedTokens,
           },
           ...perSkill.map(item => {
             const matchedAsset = skillCatalogForPreview.effective.find(
               candidate => candidate.asset.id === item.id && candidate.scope === item.scope,
-            ) ?? skillCatalogForPreview.effective.find(candidate => candidate.asset.id === item.id)
-            const body = typeof matchedAsset?.asset.metadata?.body === 'string'
+            )
+            const body = mode === 'catalog' && typeof matchedAsset?.asset.metadata?.body === 'string'
               ? matchedAsset.asset.metadata.body.trim()
               : ''
             const markdownContent = body
               ? [
-                  `> **${item.name}**（\`${item.scope}\` · 初始目录索引 ~${item.estimatedTokens.toLocaleString()} tok，正文在调用 \`skills_read\` 时按需加载）`,
+                  `> ${uiText('开场仅提供简介。下方正文在调用技能时读取。')}`,
                   item.description ? `\n${item.description}` : '',
                   '\n---\n',
                   body,
@@ -405,11 +406,24 @@ export function usePrototypeAgentContext(
               id: `skill:${item.id}`,
               title: item.name,
               content: item.content,
+              ...(mode === 'instructions' && { contentFormat: 'markdown' as const }),
               ...(markdownContent ? { markdownContent } : {}),
               estimatedTokens: item.estimatedTokens,
             }
           }),
         ]
+      }
+      if (lookupCount || manualCount) {
+        entries.push({
+          id: 'skills-later', title: skillText('提供时机'), attributedBadge: '0 tok',
+          groups: [{
+            items: [
+              ...(lookupCount ? [{ label: skillText('模型查找时提供简介'), meta: uiText('{{count}} 个技能', { count: lookupCount }) + ' · 0 tok' }] : []),
+              ...(manualCount ? [{ label: skillText('仅手动选用'), meta: uiText('{{count}} 个技能', { count: manualCount }) + ' · 0 tok' }] : []),
+            ],
+            note: uiText('按需查找和手动选用的技能不占开场目录。调用后，返回的内容才进入会话。'),
+          }],
+        })
       }
     } else if (previewKind === 'subagents') {
       entries = (preview.sources.subagents?.entries ?? []).map(sub => ({
@@ -568,7 +582,9 @@ export function usePrototypeAgentContext(
       kind: previewKind,
       entries,
       initialSelectedId: previewKind === 'workspace' ? workspaceEntryId : undefined,
-      omissions: (previewKind === 'mcp' || previewKind === 'plugins' || previewKind === 'subagents'
+      omissions: (previewKind === 'skills' && preview.skills.mode === 'catalog'
+        ? ['目录总量包含说明和分隔符。各条目按实际发送的内容单独估算并取整。', ...preview.omissions]
+        : previewKind === 'mcp' || previewKind === 'plugins' || previewKind === 'subagents'
         ? ['MCP 与插件是内容来源：目录和直接声明已计入上方，按需读取的正文与完整工具定义不计入初始上下文。仅提供界面的插件不占用模型上下文。', ...preview.omissions]
         : preview.omissions).map(reason => uiText(reason)),
       onClose: () => setPreviewKind(null),
