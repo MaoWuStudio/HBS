@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "generator": "scripts/generate-third-party-notices.mjs",
-  "packageLockSha256": "c992d974178160c4cde98d4275ea72fa9f08461ae4ba9b6e483942c096e78e3f",
+  "packageLockSha256": "ef1992338a74a2b72933638284167ea34cc09a6d2251e351e65314dc1adb02ff",
   "supplementalManifestSha256": "907eaa86d362d3902bdaf6a5c7042bd778df335dac68a43650cf51cf1e5d472c",
   "scope": "Installed non-dev package-lock entries; HBS workspaces excluded. Nested legal files include dist; nested node_modules and .git are excluded. All selected files are retained in full. Unresolved items describe collection/provenance gaps, not full compliance status. This is not complete license clearance, source delivery, or a list of final packaged modules.",
   "summary": {
