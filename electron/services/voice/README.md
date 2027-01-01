@@ -1,5 +1,19 @@
 # 语音渠道与协议接入
 
+## 追踪一次地爬通话
+
+[渲染进程](../../../src/features/voice/liveVoiceController.ts)从 `startGlobalLiveVoiceCall` 发起拨号。[`voice-handler`](../../ipc/runtime/voice-handler.ts)校验主窗口页面，交给 [LiveVoiceSessionManager](live-voice-session-service.ts) 协调通话准入、连接和关闭。`sessionId` 标识聊天会话，`callId` 标识一次通话。同一会话重拨时，旧通话的事件和录音仍归原 `callId`。
+
+1. [路由](live-session-route.ts)用 `prepareLiveSessionRoute` 复核用户选择和会话配置，`resolveLiveCandidate` 检查候选渠道与型号。排查选错模型或拨号被拒时从这里开始。
+2. [通话装配](live-session-bindings.ts)绑定上下文、工具、回复模式和转写写回。管理器逐个尝试候选连接，接通后按 [ActiveLiveSession](live-session-contracts.ts) 管理实例。[任务更新](live-session-updates.ts)复核当前实例与回执归属，旧连接不能向新通话播报结果。
+3. 排查握手、打断或续接时，按协议进入 [Google Bidi](google-live-session.ts) 或 [Realtime 与 GPT-Live](realtime-voice-session.ts)。Gemini Duplex 单独走 [Live Interactions](gemini-live-duplex.ts)。千问 Omni、xAI 复用 [Realtime 消息适配](realtime-wire.ts)，[千问 Audio 4 Live](qwen-audio-live.ts)、[豆包](doubao-live-voice.ts)和 [Meta Muse](meta-live-voice.ts)各自处理协议事件。本地服务先看[本地实时能力发现](#本地实时能力发现)。
+
+### 对照本地诊断
+
+在 `voice_delegation` 中按匿名 `session`、`call`、`attempt` 对照同一次工具请求及结果。委派受理后，`input_bound` 用 `request` 关联任务回执，用 `steerInput` 关联 `turn_started` 或并入当前轮次的 `steering`。直达桌面操作用 `desktop_bound` 的 `session` 和 `turn` 查 `desktop_timing`。桌面记录的 `call` 标识工具调用，语音记录的 `call` 标识通话。绑定成功只代表建立了关联，实际交付需查操作回执。
+
+每次实际等待画面刷新产生一条 `voiceStage=frame_refresh`，`durationMs` 只计等待。按 `frameRefresh` 统计新帧回执 `updated`、未变回执 `unchanged`、超时 `timeout`、取消或换源 `cancelled` 和请求派送失败 `delivery_failed`。没有等待的请求不计入分母。超时可能仍返回当前授权下的最近帧，不代表模型收到了新画面。
+
 ## 判断新型号能否直接使用
 
 先查[内建渠道](../../../shared/providers/providerDefaults.ts)、[语音渠道映射](../../../shared/contracts/voiceRouting.ts)和[能力矩阵测试](voice-provider-capabilities.test.ts)。下表只描述 HBS 已接入的路径。转写指独立语音识别，朗读指独立语音合成，通话内的字幕和语音回复不算独立接口。
@@ -25,6 +39,8 @@
 ## 实时画面上行
 
 [通话菜单和拨号校验](../../../shared/contracts/sessionVoiceRoutes.ts)共用[可用模型快照](../config/modality-settings.ts)。同一个模型可以同时提供「语音操控」和「实时画面」。前者按需截图，后者在用户选择或授权共享来源后持续送帧。标注回复与两种模式独立。独立视频模型沿用已配置的选择，本地和单模型实时协议始终使用当前模型。
+
+[LiveVideoSession](../../../src/features/voice/liveVideoSession.ts) 按通话持有 RTC 连接和采样时钟。[帧采集与标注](../../../src/features/voice/liveSourceFrames.ts)随共享源更换。换源前先撤销旧画面、断开[伴音混合](../../../src/features/voice/liveVideoAudioInput.ts)，清除待发 JPEG。切换期间保留当前模型，若新来源获取失败，则按停止共享处理。独立高清帧供宿主观察和标注，原始录制不叠加通话标注。
 
 本地「画面输入」默认自动，参考已登记的输入模态、服务目录和通话握手。没有能力声明时先显示单入口，可通过「检测能力」刷新。服务明确拒绝视频、用户选择「仅音频」或协议只能传音频时不提供实时画面。MAP 需明确启用画面输入，选择「语音操控」只为本次连接使用音频模式。
 
@@ -53,13 +69,13 @@
 
 在 Windows 上，共享窗口持续提供最新画面。首次麦克风活动可以预热已有的模型连接。用户明确说出要点击的按钮名时，可以提前读取窗口几何信息和图片尺寸，不能凭画面内容发起输入。需要理解画面、选择目标或规划操作的任务交给会话模型。
 
-GPT Live 的客户端委派只触发处理。[通话管理器](live-voice-session-service.ts)按同一麦克风轮次、委派时间和静默状态核对完整转写。豆包视频通道和支持视频的本地服务使用当前轮已确认的转写核对请求。工具早于转写到达时仍可走常规委派。部分转写只用于提前准备或叫停。混合音频、排队指令和不完整的转写不能启动直接点击。
+GPT-Live 的客户端委派只触发处理。[RTC 事件处理](realtime-voice-session.ts)按同一麦克风轮次、委派时间和静默状态核对完整转写。豆包视频通道和支持视频的本地服务使用当前轮已确认的转写核对请求。[指令路由](live-command-router.ts)区分快捷操作和常规委派。工具早于转写到达时仍可走常规委派。部分转写只用于提前准备或叫停。混合音频、排队指令和不完整的转写不能启动直接点击。
 
 - [共享画面校验](../computer-use/desktop-live-evidence.ts)仅允许普通左键点位在远处小区域重绘后申请复核。比较原图和新图，并将每个落点附近的内容与当前原生截图核对。窗口、授权、布局、焦点和单次凭证检查继续生效。拖动、按键等操作不能沿用已变化的画面。
 - 同一获准语音委派执行动作时，如果原生结果只有控件树，且原有窗口共享恰好更新，可随回执附上 `live_preview`。该预览可能早于动作完成，只作辅助证据，不签发坐标锚点。已指定局部回执、等待条件、关闭观察、要求显式读审批或已有图片时不追加。
 - [窗口按钮](live-window-controls.ts)支持明确说出按钮名称或依次点击一组不同名称的按钮。每一步只使用当前快照内唯一且可用的原生按钮引用。换页后重新匹配，不保存点击坐标。
 - 仅有转写、没有原生工具的本地服务只转发明确的操作或委派指令。复杂任务可以用“交给后台”明确发起委派。系统不会从画面图案、计数或上一次任务推导下一条指令。
-- [桌面动作](live-desktop-actions.ts)使用原有权限事务、审批和审计。窗口身份、布局、前台状态和控制权仍需核对。已发出输入后，遇到歧义、叫停或进度异常时保留执行回执，不能把整组动作当成尚未执行的任务重新提交。
+- [桌面动作](live-desktop-actions.ts)使用原有权限事务、审批和审计。窗口身份、布局、前台状态和控制权仍需核对。快捷操作不适用且尚未执行时可转交会话模型。审批被拒、已有部分进度或结果未知时保留[交付回执](../computer-use/desktop-delivery.ts)，不能把整组动作当成尚未执行的任务重新提交。
 
 ### 独立命令与回执
 
@@ -97,6 +113,22 @@ Windows 的 `act` 支持在窗口、画面引用和可选标题之后写入 `lin
 
 ## 共用逻辑与会话边界
 
+### 区分共享、观察和执行
+
+[桌面绑定](../../main/live-desktop-bindings.ts)把通话、灵动岛和桌面服务接在一起。[感知协调器](live-perception-coordinator.ts)管理前台通话归属和语音接管，业务逻辑通过 `activeCall`、`activeWatch` 和按通话绑定的回调读取状态。[灵动岛投影](live-island-projection.ts)只用于展示。
+
+[LiveShareState](live-share-state.ts) 保存获准的共享目标、最新帧与单次输入凭证。[live_watch](live-watch.ts) 在共享范围覆盖目标时默认复用通话，否则独立连接。显式指定 `observer=routed` 时，只有目标完全相同且不带声音才能复用通话画面。窗口观察不能返回整屏像素。[观察状态](live-watch-state.ts)按所属会话和 `watch_id` 关联报告。收到报告时的最近帧只供复核，无法证明模型看到哪一帧或桌面操作是否成功。
+
+[会话桥](live-session-context-bridge.ts)准备聊天上下文并订阅结果。[委派](live-delegation.ts)处理去重、提交和撤回。撤回补充请求时按通话和宿主请求 ID 校验来源，已并入回合的输入不能单独撤回。打断播报、暂停桌面与停止会话任务分别处理。
+
+### 页面更换、挂断与退出
+
+[主窗口页面](../../ipc/runtime/live-video-grant.ts)按顶层文档持有媒体授权。跨文档导航、渲染进程退出或窗口销毁会撤销旧授权，取消该页拨号并结束该页已接通的通话。同页导航保留通话。依赖旧页面 RTC 的观察随页面失效。插件通话由[插件文档](../extensions/extension-modality-bridge.ts)单独管理，不能使用聊天工具或写入聊天转写。
+
+正常挂断释放共享、关联观察和持续滚动，保留聊天中独立获准的普通窗口操作与录制。[录音结算](../../../src/features/voice/liveCallPersistence.ts)按 `callId` 等待录音收尾和宿主终态，合并刷新历史。空草稿还需匹配原 `ownerToken` 才能撤销。[应用退出](../../main.ts)先发起独立观察关闭，聊天清理后再等待观察、插件通话、桌面和主通话回收。`shutdownAll` 等待管理器仍在拨号、关闭和[写回转写](live-turn-persistence.ts)的工作。
+
+### 协议间复用
+
 - [本地配置](../../../shared/contracts/localLiveVoice.ts)从协议名解析消息格式、音频时钟、轮次和播放截断能力。[本地编解码](local-realtime-wire.ts)逐连接复核采样率、视频和工具能力。用户关掉的能力不会因握手自动打开。Realtime 兼容服务明确拒绝原生工具时，通话界面提示转写分流，已开始的发言不会改道重做。原生 MAP 不提供这种转写路径，能力不符时直接说明原因。
 - [实时工具](live-tool-batch.ts)在等待前认领整批 ID。Realtime 单次调用和豆包批次共用最终参数解析，Bidi 单独处理恢复、取消和带对象的参数。工具受理记录与[宿主请求回执](live-delegation-receipts.ts)分开。只按同一通话的宿主请求 ID 关联最终结果，客户端委派先关联原生 ID 再送结果，回执到达顺序不影响最终状态。
 - 通话中的“标注回复”只切换本通呈现，保留扬声器原有静音选择和麦克风、共享状态。会话控件适用于音频和画面两种入口。[完整语音口令](live-reply-mode.ts)要求有可绑定的当前麦克风输入。共享音频混入、旧轮次、无可靠语音边界时使用按钮。此切换不保证服务端停止合成音频。
@@ -105,7 +137,7 @@ Windows 的 `act` 支持在窗口、画面引用和可选标题之后写入 `lin
 ## 新增实时语音协议或型号
 
 1. 确认可复用的线协议。对已有专用协议，在 [realtimeModels](../../../shared/providers/capabilities/realtimeVoice.ts) 添加型号并引用相符配置。独立 ASR 和 TTS 见 [speechServices](../../../shared/providers/capabilities/speech.ts)。新渠道还需要注册渠道 ID、端点与凭据解析、目录能力和可选路由。
-2. 对新增协议，在 [LiveVoiceSessionManager](live-voice-session-service.ts) 接入模拟传输可替换的适配器。保留供应商的握手、采样率、工具结果格式、取消、用量与续接语义。普通委派不用等待转写。标注使用 `ScreenGuideInput` 绑定麦克风条目或轮次，确认、换轮、失效均由适配器提供明确信号。批量工具用 `reserveLiveToolBatch` 在第一次等待前去重并保留回复位置。
+2. 新协议按[通话契约](live-session-contracts.ts)实现独立适配器，由[管理器](live-voice-session-service.ts)选择并注入传输和宿主回调。保留协议的握手、采样率、工具结果格式、取消、用量与续接语义。回复模式等可在通话中切换的值需在使用时读取，不能在拨号时固定。普通委派不用等待转写。标注使用 `ScreenGuideInput` 绑定麦克风条目或轮次，确认、换轮、失效均由适配器提供明确信号。批量工具用 `reserveLiveToolBatch` 在第一次等待前去重并保留回复位置。
 3. 在 [WebSocket 夹具](live-voice-provider-contract.test.ts) 注册事件和能力。专用表中的型号由夹具遍历，同协议新增行自动进入共用场景。对 WebRTC 使用 [RTC 夹具](live-voice-rtc-contract.test.ts)。按供应商实际包结构增加独立断言，尤其注意不同端点、同一条目的乱序事件和不可用能力。新渠道同步更新矩阵。
 4. 在仓库根目录执行下方定向验证。增加模型时再核对[贡献指南](../../../CONTRIBUTING.md#验证)中对应的类型和 lint 检查。
 

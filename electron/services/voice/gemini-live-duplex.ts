@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
-import type { ActiveLiveSession, LiveToolDeclaration, LiveVoiceToolExecutor, PersistLiveVoiceTurnFn } from './live-voice-session-service'
+import type { ActiveLiveSession, LiveToolDeclaration, LiveVoiceToolExecutor, PersistLiveVoiceTurnFn } from './live-session-contracts'
 import type { ConnectVoiceWebSocket } from './runtime-voice-service'
 import { LiveVoiceTransport } from './live-voice-transport'
 import type { LiveVideoDiagnostics } from './live-video-diagnostics'
@@ -41,7 +41,7 @@ interface Options {
   mic: () => Parameters<LiveVoiceToolExecutor>[2]['microphoneSource']
   decode: (data: unknown) => string | null | undefined
   resample: (data: string, from: number, to: number) => string
-  cleanup: () => void
+  cleanup: (settled: Promise<void>) => void
 }
 
 // API-key signaling stays in the main process. Scoped browser tokens
@@ -207,7 +207,7 @@ export async function connectGeminiDuplex(input: Options): Promise<ActiveLiveSes
     clearNotice()
     clearInterval(keepalive)
     abort.abort()
-    input.cleanup()
+    input.cleanup(ended)
     socket.close(1000, 'end_call')
     if (live) {
       for (const id of captions.keys()) seal(id)

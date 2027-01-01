@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 import { isModelSpeedTier } from '@shared/providers/modelSpeedTier'
 import { collectChatDeliveredArtifacts } from '@shared/chat/chatArtifactDelivery'
-import { HBS_HARNESS_CORE_TURN_OUTPUTS_TABLE, HBS_HARNESS_CORE_TURNS_TABLE } from '../persistence/database/hbs-harness-storage-schema'
+import { HBS_HARNESS_CORE_TURN_OUTPUTS_TABLE } from '../persistence/database/hbs-harness-storage-schema'
 import { projectRendererHistoryMessage } from '../persistence/renderer-message-page-read-model'
 import { getMessagesByIds } from '../persistence/database/app-database'
 import { currentChatGoalController } from '../harness/sessions/chat-goal-controller'
 import { createHbsHarnessCoreTurnId } from '../harness/sessions/harness-turn-id'
-import { registerVoiceDelegation, voiceDelegationForInput } from './voice-delegated-turn'
+import { voiceDelegationForInput } from './voice-delegated-turn'
+import { createLiveDelegation } from './live-delegation'
 import { screenOnlyReply } from './live-call-intent'
 import { captureLiveFinding, lastLiveObservationAt, observeLiveWork } from './live-background-work'
 import { liveCheckpointSummary } from './live-task-updates'
@@ -43,7 +44,6 @@ import {
   createSessionExecutionRoute,
   readPreferredSessionExecutionRoute,
 } from '@shared/runtime/sessionExecutionRoute'
-import { currentAgentTaskService } from '../harness/agents/agent-task-service'
 import { hydrateSessionExecutionRoute } from '../harness/model-adapters/chat-route-and-provider-state'
 import { currentChatTurnControlService } from '../harness/sessions/chat-turn-control-service'
 import { onWorkbenchDecisionSettled, subscribeWorkbenchAttention } from '../notifications/workbench-notification-events'
@@ -65,14 +65,10 @@ import {
   subscribeMainSessionOperationChanges,
 } from '../session-operations/main-session-operation-admission'
 import type {
-  LiveVoiceCancelTaskResult,
   LiveVoiceSessionAgentBridge,
   LiveVoiceSessionUpdate,
-} from './live-voice-session-service'
-import {
-  normalizeQueuedChatSendRequest,
-  projectRendererChatSendParams,
-} from '../chat/dispatch/chat-user-turn-admission'
+} from './live-session-contracts'
+import { normalizeQueuedChatSendRequest } from '../chat/dispatch/chat-user-turn-admission'
 import { pendingClarificationRequests } from '../chat/permissions/clarification'
 
 import type { LivePerceptionOwnerIdentity, LiveVideoFrame } from '@shared/live/liveIslandState'
@@ -102,7 +98,6 @@ const STARTUP_PER_MESSAGE_MAX_CHARS = 700
 const STARTUP_TOTAL_CONTEXT_MAX_CHARS = 6_400
 const VOICE_COMPLETION_BRIEF_MAX_CHARS = 160
 const VOICE_FAILURE_BRIEF_MAX_CHARS = 200
-const VOICE_DELEGATION_DEDUPE_MS = 4_000
 const LIVE_APPROVAL_ANNOUNCE_DELAY_MS = LIVE_PROGRESS_BATCH_MS
 
 function readMetadataString(
@@ -537,47 +532,16 @@ export function deliverWatchEvent(sessionId: string, event: WatchEvent, includeF
   control.enqueue({ type: 'enqueue', mode: 'queue', sessionId, send: normalizeQueuedChatSendRequest(hydrated) })
 }
 
-/** The session stop also pauses Goals and revokes unrelated work. A caller
- * may withdraw only its own additional input without triggering that fence. */
-async function cancelVoiceRequest(sessionId: string, callId: string, requestId: string): Promise<LiveVoiceCancelTaskResult> {
-  const control = currentChatTurnControlService()
-  const snapshot = control?.read(sessionId)
-  const own = (messageId?: string) => {
-    const origin = voiceDelegationForInput(sessionId, messageId)
-    return origin?.callId === callId && origin.requestId === requestId
-  }
-  const item = snapshot?.queue.find(entry => entry.id === requestId)
-  if (control && snapshot && item?.voiceDelegated && own(item.send.userTurn.messageId) && item.status === 'queued') {
-    control.act({ type: 'cancel', sessionId, itemId: item.id, expectedRevision: snapshot.revision })
-    return { ok: true, stopped: false, taskStatus: 'withdrawn', requestId, summary: '已撤回这条排队的补充请求，其他任务不变。' }
-  }
-  const inputId = getActiveMainSessionInputId(sessionId)
-  if (inputId && own(inputId)) {
-    const { stopChatInput } = await import('../chat/dispatch/chat-runtime')
-    if (livePerception.hangupState(sessionId, callId) === 'active' && await stopChatInput(sessionId, inputId)) {
-      return { ok: true, stopped: true, taskStatus: 'cancelled', summary: '已停止这条请求，其他任务不变。' }
-    }
-  }
-  // A safe-boundary handoff has already left the queue before the answer
-  // exists. Only inspect retained input IDs from this session's running turn.
-  const incorporated = () => {
-    if (!snapshot?.active) return false
-    const db = getDb()
-    return resolveHarnessSessionTranscriptOwnerInDatabase(db, sessionId) === 'core_v1' && db.prepare(`
-      SELECT input.value FROM ${HBS_HARNESS_CORE_TURNS_TABLE} AS turn, json_each(turn.steering_message_ids_json) AS input
-      WHERE turn.session_id = ? AND turn.status = 'running'
-    `).pluck().all(sessionId).some(id => typeof id === 'string' && own(id))
-  }
-  if ((item?.status === 'receiving' && own(item.send.userTurn.messageId)) || snapshot?.steering?.inputIds.some(own) || incorporated()) {
-    return { ok: false, stopped: false, taskStatus: 'merged',
-      error: '补充请求已并入当前回合，无法单独撤回。可转达更正，原任务仍在进行。' }
-  }
-  return { ok: true, stopped: false, taskStatus: 'already_settled', summary: '这条补充请求已不在执行，其他任务不变。' }
-}
-
 export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBridge {
-  const recent = new Map<string, Map<number | undefined, number>>()
-  const loweredStates = new Map<string, { activeLoweredRequestId?: string; reboundNext: boolean }>()
+  const delegation = createLiveDelegation({
+    owner: liveOwner,
+    prepare(input, frame, rebound) {
+      const { hydrated, requestId, lowered } = resolveEffectiveSendEnvelope(
+        input.sessionId, input.request, input.routeHint, frame, input.deliverToChat, input.effortHint, rebound, input.framelessDelegation,
+      )
+      return { send: normalizeQueuedChatSendRequest(hydrated), requestId, lowered }
+    },
+  })
   return {
     // Reuse the declaration snapshot or join its startup refresh. This never
     // opens a desktop lease. Dispatch still checks grants and permissions.
@@ -607,7 +571,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
         deliverToChat: false,
         effortHint: visualActive ? 'low' : undefined,
         interactionReasoningMode,
-        reboundActive: loweredStates.get(sessionId)?.reboundNext === true,
+        reboundActive: delegation.reboundActive(sessionId),
         hasPriorMessages: hasPriorSessionMessages(sessionId),
         metadata,
         appConfig,
@@ -693,219 +657,8 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
       return 'idle'
     },
 
-    async delegateTask({ sessionId, request, routeHint, callId, modelTurn, deliverToChat, delivery, goalFromSpeech, includeFrame, effortHint, framelessDelegation }) {
-      const normalizedSessionId = sessionId.trim()
-      const trimmedRequest = goalFromSpeech?.trim() || request.trim()
-      if (!normalizedSessionId) {
-        return { ok: false, error: '当前语音通话未绑定有效会话。' }
-      }
-      if (!trimmedRequest) {
-        return { ok: false, error: '转交执行的任务内容不能为空。' }
-      }
-      if (!getSessionById(normalizedSessionId)) {
-        loweredStates.delete(normalizedSessionId)
-        return { ok: false, error: '目标聊天会话不存在或已被移除。' }
-      }
-
-      try {
-        const mode = delivery === 'queue' ? 'queue' : 'steer'
-        const now = Date.now()
-        for (const [key, turns] of recent) {
-          for (const [turn, at] of turns) if (now - at >= VOICE_DELEGATION_DEDUPE_MS) turns.delete(turn)
-          if (!turns.size) recent.delete(key)
-        }
-        const canonical = JSON.stringify([normalizedSessionId, callId, mode, deliverToChat === true, includeFrame !== false, trimmedRequest.normalize('NFC').replace(/\s+/gu, ' ')])
-        const control = currentChatTurnControlService()
-        // A repeated command in a different spoken turn is new input. Keep
-        // the text-only guard if either side lacks a reliable turn identity.
-        const turns = recent.get(canonical)
-        if (callId && turns && (modelTurn === undefined || turns.has(undefined) || turns.has(modelTurn))
-          && (control?.read(normalizedSessionId).active
-          || getActiveMainSessionOperationOwner(normalizedSessionId) === 'chat_dispatch')) {
-          return { ok: true, delivery: 'already_in_progress', summary: '该任务已在后台执行中，无需重复发起。' }
-        }
-        const accepted = () => {
-          if (callId) {
-            const acceptedTurns = recent.get(canonical) ?? new Map<number | undefined, number>()
-            acceptedTurns.set(modelTurn, now)
-            recent.set(canonical, acceptedTurns)
-          }
-          if (mode === 'steer') livePerception.interruptWatchWait(normalizedSessionId)
-        }
-        const childTask = currentAgentTaskService()?.documentForChild(normalizedSessionId)
-        if (childTask) {
-          const requestId = `voice-followup-${randomUUID()}`
-          const updated=currentAgentTaskService()!.followup(
-            childTask.parentSessionId,
-            childTask.id,
-            requestId,
-            trimmedRequest,
-          )
-          accepted()
-          const execution=updated.executions.find(item=>item.requestId===requestId)
-          if (execution) {
-            registerVoiceDelegation(normalizedSessionId,'agent-input:'+execution.id,trimmedRequest,callId,deliverToChat,requestId)
-            if (mode === 'steer' && callId && livePerception.snapshot().call?.callId === callId) {
-              livePerception.supersedeDesktopDecision(normalizedSessionId, 'agent-input:' + execution.id)
-              livePerception.yieldDesktop?.(normalizedSessionId)
-            }
-          }
-          return {
-            ok: true,
-            delivery: 'steered',
-            requestId,
-            summary: '已将语音指令同步给当前子任务会话。',
-          }
-        }
-
-        const frame = includeFrame === false ? undefined : await livePerception.requestFreshFrame(normalizedSessionId, callId)
-        const wasBusy = control?.read(normalizedSessionId).active === true
-        if (!wasBusy && callId) livePerception.finishCorrectionSpeech(callId)
-        const loweredState = loweredStates.get(normalizedSessionId)
-        const steeredActiveLowered = Boolean(wasBusy && mode === 'steer' && loweredState?.activeLoweredRequestId)
-        const reboundActive = Boolean(loweredState?.reboundNext || steeredActiveLowered)
-        const { hydrated, requestId, lowered } = resolveEffectiveSendEnvelope(
-          normalizedSessionId, trimmedRequest, routeHint, frame, deliverToChat, effortHint, reboundActive, framelessDelegation === true,
-        )
-        const trackDelegationEffort = () => {
-          if (steeredActiveLowered) {
-            loweredStates.set(normalizedSessionId, { reboundNext: true })
-          } else if (lowered) {
-            loweredStates.set(normalizedSessionId, { activeLoweredRequestId: requestId, reboundNext: false })
-          } else if (loweredState?.reboundNext) {
-            loweredStates.delete(normalizedSessionId)
-          }
-        }
-        // Keep the spoken request's visual reference without authorizing first-step input on a stale screen.
-        if (frame && !(mode === 'queue' && wasBusy)) {
-          livePerception.markAttachedInput(normalizedSessionId, hydrated.userTurn.messageId, frame,
-            process.platform === 'win32' && !!callId && !wasBusy && mode !== 'queue')
-        }
-        registerVoiceDelegation(normalizedSessionId,hydrated.userTurn.messageId,trimmedRequest,callId,deliverToChat,requestId)
-        const normalizedSend = normalizeQueuedChatSendRequest(hydrated)
-        const turnControl = control
-
-        if (turnControl) {
-          if (goalFromSpeech && callId && !wasBusy && mode === 'steer') {
-            const call = livePerception.snapshot().call
-            const goals = currentChatGoalController()
-            if (goals && call?.callId === callId && call.owner.sessionId === normalizedSessionId
-              && call.owner.actorKind === 'chat' && call.owner.rootSessionId === normalizedSessionId
-              && !turnControl.read(normalizedSessionId).goal) {
-              goals.create({ type: 'goal_create', sessionId: normalizedSessionId, goalId: requestId, send: normalizedSend })
-              accepted()
-              trackDelegationEffort()
-              return { ok: true, delivery: 'started', requestId, summary: '持续目标已建立，普通对话不会结束目标。' }
-            }
-          }
-          const after = turnControl.enqueue({
-            type: 'enqueue',
-            sessionId: normalizedSessionId,
-            mode,
-            send: normalizedSend,
-          }, { voiceDelegated: true })
-          accepted()
-          trackDelegationEffort()
-          if (mode === 'steer' && callId && livePerception.snapshot().call?.callId === callId
-            && (wasBusy || livePerception.desktopForCall(callId)?.scrolling)) {
-            livePerception.supersedeDesktopDecision(normalizedSessionId, hydrated.userTurn.messageId)
-            livePerception.yieldDesktop?.(normalizedSessionId)
-          }
-          if (mode === 'steer' && wasBusy && after.pausedReason !== null) {
-            try {
-              turnControl.act({
-                type: 'send_now',
-                sessionId: normalizedSessionId,
-                itemId: requestId,
-                expectedRevision: after.revision,
-              })
-            } catch {
-              // Ignore if the active turn already claimed or settled the item.
-            }
-          }
-          return {
-            ok: true,
-            delivery: !wasBusy ? 'started' : mode === 'queue' ? 'queued' : 'steered',
-            requestId,
-            summary: !wasBusy ? '已在当前会话启动任务执行。'
-              : mode === 'queue' ? '已排队，当前任务结束后执行。'
-                : '已将补充要求实时引导至当前正在运行的会话任务。',
-          }
-        }
-
-        const projected = projectRendererChatSendParams(normalizedSend)
-        if (!projected.ok) {
-          return {
-            ok: false,
-            error: projected.message ?? '无法在当前会话启动后台执行。',
-          }
-        }
-        const { beginChatDispatchToSession } = await import('../chat/dispatch/chat-runtime')
-        const handle = beginChatDispatchToSession(projected.params)
-        const admission = await handle.admission
-        if (!admission.ok) {
-          return {
-            ok: false,
-            error: 'errorMessage' in admission && typeof admission.errorMessage === 'string'
-              ? admission.errorMessage
-              : '无法在当前会话启动后台执行。',
-          }
-        }
-        accepted()
-        trackDelegationEffort()
-        return {
-          ok: true,
-          delivery: 'started',
-          requestId,
-          summary: '已在当前会话启动任务执行。',
-        }
-      } catch (err) {
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : String(err),
-        }
-      }
-    },
-
-    async cancelTask({ sessionId, callId, followupRequestId, scope }) {
-      const normalizedSessionId = sessionId.trim()
-      if (!normalizedSessionId) {
-        return { ok: false, stopped: false, error: '当前语音通话未绑定有效会话。' }
-      }
-      try {
-        if (scope !== 'session') {
-          const current = voiceDelegationForInput(normalizedSessionId, getActiveMainSessionInputId(normalizedSessionId))
-          const target = followupRequestId ?? (callId && current?.callId === callId ? current.requestId : undefined)
-          if (callId && target && livePerception.hangupState(normalizedSessionId, callId) === 'active'
-            && target !== currentChatGoalController()?.peekCurrent(normalizedSessionId)?.id) {
-            return await cancelVoiceRequest(normalizedSessionId, callId, target)
-          }
-          return { ok: true, stopped: false, taskStatus: 'already_settled', summary: '没有可单独撤回的请求，其他任务不变。' }
-        }
-        const { handleChatStop } = await import('../chat/dispatch/chat-runtime')
-        if (callId && livePerception.hangupState(normalizedSessionId, callId) !== 'active') {
-          return { ok: false, stopped: false, error: 'voice_cancel_scope_expired' }
-        }
-        const goal = currentChatGoalController()?.peekCurrent(normalizedSessionId)
-        const wasActive = getActiveMainSessionOperationOwner(normalizedSessionId) === 'chat_dispatch'
-          || goal?.status === 'running'
-          || goal?.status === 'waiting' && goal.waitReason !== 'user_stopped' && goal.waitReason !== 'session_changed'
-          || currentChatTurnControlService()?.read(normalizedSessionId).active === true
-        livePerception.interruptDesktop?.(liveOwner(normalizedSessionId))
-        if (callId) await handleChatStop(normalizedSessionId, { originLiveCallId: callId })
-        else await handleChatStop(normalizedSessionId)
-        if (wasActive && loweredStates.get(normalizedSessionId)?.activeLoweredRequestId) {
-          loweredStates.set(normalizedSessionId, { reboundNext: true })
-        }
-        return { ok: true, stopped: wasActive }
-      } catch (err) {
-        return {
-          ok: false,
-          stopped: false,
-          error: err instanceof Error ? err.message : String(err),
-        }
-      }
-    },
+    delegateTask: delegation.delegateTask,
+    cancelTask: delegation.cancelTask,
 
     subscribeSessionUpdates(
       sessionId: string,
@@ -920,15 +673,15 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
       let trackingDispatch = getActiveMainSessionOperationOwner(normalizedSessionId) === 'chat_dispatch'
       const activeTask = () => voiceDelegationForInput(normalizedSessionId, getActiveMainSessionInputId(normalizedSessionId))
       let { callId, requestId } = activeTask() ?? {}
-      let sawBoundCall = Boolean(boundCallId && livePerception.snapshot().call?.callId === boundCallId)
+      let sawBoundCall = Boolean(boundCallId && livePerception.activeCall?.callId === boundCallId)
       const detachPerception = boundCallId
         ? livePerception.subscribe(() => {
-            const activeCallId = livePerception.snapshot().call?.callId
+            const activeCallId = livePerception.activeCall?.callId
             if (activeCallId === boundCallId) {
               sawBoundCall = true
             } else if (sawBoundCall) {
               sawBoundCall = false
-              loweredStates.delete(normalizedSessionId)
+              delegation.reset(normalizedSessionId)
             }
           })
         : undefined
@@ -1035,11 +788,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
 
         if (event.kind === 'completed' || event.kind === 'failed' || event.kind === 'incomplete') {
           const completed = event.kind === 'completed'
-          const trackedLowered = loweredStates.get(normalizedSessionId)
-          if (trackedLowered?.activeLoweredRequestId === event.id) {
-            if (completed) loweredStates.delete(normalizedSessionId)
-            else loweredStates.set(normalizedSessionId, { reboundNext: true })
-          }
+          delegation.settled(normalizedSessionId, event.id, completed)
           const result = readVoiceResult(normalizedSessionId,
             completed ? VOICE_COMPLETION_BRIEF_MAX_CHARS : VOICE_FAILURE_BRIEF_MAX_CHARS, event)
           const turnId = event.assistantMessageId && createHbsHarnessCoreTurnId(event.assistantMessageId)
@@ -1082,7 +831,7 @@ export function createHostLiveVoiceSessionAgentBridge(): LiveVoiceSessionAgentBr
       })
 
       return () => {
-        loweredStates.delete(normalizedSessionId)
+        delegation.reset(normalizedSessionId)
         resetApprovals()
         detachDecisions()
         if (detachPerception) detachPerception()

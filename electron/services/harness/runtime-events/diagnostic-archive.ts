@@ -198,11 +198,15 @@ export async function buildDiagnosticArchive(
       comparisonResponse, steerInput, steerFrame, steerId: steer, ...fields } = enrichedRow
     const focus = selected && target.kind === 'tool' && call === selected &&
       (target.modelTurn === undefined || enrichedRow.modelTurn === target.modelTurn)
+    // A voice call spans multiple model turns and may open its own desktop turn.
+    // Provider tool IDs are still scoped by turn to avoid merging reused IDs.
+    const callKey = row.kind === 'voice_delegation' || row.kind === 'voice_video'
+      ? ['voice', session, call] : [turn, enrichedRow.modelTurn, call]
     lines.push(JSON.stringify({ ...fields, session: sessionId(session), turn: turnId(turn),
       request: requestId(request), connection: connectionId(connection), response: responseId(response),
       parentResponse: responseId(parentResponse), comparisonResponse: responseId(comparisonResponse),
       steerInput: inputId(steerInput), steerFrame: frameId(steerFrame), steerId: steerId(steer),
-      call: call && callId(JSON.stringify([turn, enrichedRow.modelTurn, call])), focus: focus || undefined }))
+      call: call && callId(JSON.stringify(callKey)), focus: focus || undefined }))
     if (focus || (target.kind === 'turn' && (enrichedRow.state === 'failed' || enrichedRow.state === 'incomplete'))) {
       summary.push(describe(enrichedRow))
       highlighted = true

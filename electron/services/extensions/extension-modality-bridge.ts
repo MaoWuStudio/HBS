@@ -45,7 +45,7 @@ function operationId(value: unknown) {
 type PickedModel = (operation: string) => ReturnType<import('./extension-model-picker').ExtensionModelPicker['resolve']>
 import { livePerception } from '../voice/live-perception-coordinator'
 
-interface Operation { controller: AbortController; live?: LiveVoiceSessionManager; callId?: string }
+interface Operation { controller: AbortController; voice: boolean; live?: LiveVoiceSessionManager; callId?: string; closing?: Promise<void> }
 
 /** One instance per document generation. Its token never identifies another frame or its leases. */
 export class ExtensionModalityBridge {
@@ -54,12 +54,17 @@ export class ExtensionModalityBridge {
 
   constructor(private readonly root: string, private readonly installationId: string, private readonly token: string,
     private readonly grants: readonly HbsPluginModalityKind[], private readonly lifetime: AbortSignal,
-    private readonly publish: (event: HbsModalityLiveEvent) => void) {
+    private readonly publish: (event: HbsModalityLiveEvent) => void,
+    private readonly trackVoiceClose?: (closing: Promise<void>) => void) {
     lifetime.addEventListener('abort', () => {
       for (const operation of this.operations.values()) operation.controller.abort()
       for (const id of this.media.keys()) void this.removeMedia(id)
       this.media.clear()
     }, { once: true })
+  }
+
+  abortLiveCalls(): void {
+    for (const operation of this.operations.values()) if (operation.voice) operation.controller.abort()
   }
 
   private async removeMedia(id: string) {
@@ -167,7 +172,12 @@ export class ExtensionModalityBridge {
     this.lifetime.throwIfAborted()
     if (!isExtensionRecord(raw) || typeof raw.type !== 'string') throw new Error('Invalid modality request.')
     if (raw.type === 'modality:get-capabilities') return this.capabilities()
-    if (raw.type === 'modality:cancel') { this.operations.get(operationId(raw.operationId))?.controller.abort(); return null }
+    if (raw.type === 'modality:cancel') {
+      const op = this.operations.get(operationId(raw.operationId))
+      op?.controller.abort()
+      await op?.closing
+      return null
+    }
     const kind = raw.type === 'modality:tts-synthesize' ? 'tts' : raw.type === 'modality:stt-transcribe' ? 'stt'
       : raw.type === 'modality:model3d-generate' ? 'model3d'
       : raw.type === 'modality:video-generate' ? 'video' : raw.type === 'modality:image-generate' ? 'image'
@@ -186,7 +196,7 @@ export class ExtensionModalityBridge {
     }
     const id = input.operationId === undefined ? randomUUID() : operationId(input.operationId)
     if (this.operations.has(id)) throw new Error('Operation already active.')
-    const op: Operation = { controller: new AbortController() }
+    const op: Operation = { controller: new AbortController(), voice: kind === 'live-voice' }
     this.operations.set(id, op)
     const signal = AbortSignal.any([op.controller.signal, this.lifetime])
     const cleanup: (() => void)[] = []
@@ -346,9 +356,12 @@ export class ExtensionModalityBridge {
     selection?.signal.addEventListener('abort', stopSession, { once: true })
     const release = () => { unsubscribe?.(); selection?.signal.removeEventListener('abort', stopSession) }
     const close = () => {
+      if (op.closing) return op.closing
       release()
-      void live.shutdownAll()
       if (this.operations.get(id) === op) this.operations.delete(id)
+      op.closing = Promise.resolve(live.shutdownAll())
+      this.trackVoiceClose?.(op.closing)
+      return op.closing
     }
     signal.addEventListener('abort', close, { once: true })
     const onEvent = (event: LiveVoiceEventDto) => {
@@ -385,6 +398,6 @@ export class ExtensionModalityBridge {
       signal.throwIfAborted()
       op.callId = result.callId
       return { operationId: id, inputSampleRate: result.inputSampleRate, outputSampleRate: result.outputSampleRate }
-    } catch (error) { release(); signal.removeEventListener('abort', close); await live.shutdownAll(); throw error }
+    } catch (error) { signal.removeEventListener('abort', close); await close(); throw error }
   }
 }

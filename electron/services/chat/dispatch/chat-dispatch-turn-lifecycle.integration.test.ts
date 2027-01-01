@@ -17,6 +17,8 @@ import { EventEmitter } from 'node:events'
 import type { BrowserWindow } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import type { HarnessMessage, HarnessModelRequest } from '@hongbaoshu/harness-core'
+import { ComputerUseService, installComputerUseService, resetComputerUseServiceForTesting } from '../../computer-use/computer-use-service'
+import type { ComputerUseSidecarClient } from '../../computer-use/sidecar-client'
 import { AgentHookRuntime, installAgentHookRuntime } from '../../harness/hooks/agent-hook-runtime'
 import { loadContextCompactionSessionSegments } from '../../harness/compaction/context-compaction-session-store'
 import { currentChatGoalController } from '../../harness/sessions/chat-goal-controller'
@@ -32,6 +34,41 @@ import { beginChatDispatchToSession, dispatchChatToSession, handleChatStop, hand
 
 describe('chat dispatch turn lifecycle, routing, and terminal settlement', () => {
   installChatDispatchHarnessLifecycle('chat-dispatch-turn-lifecycle-')
+
+  it('leaves a child desktop lease intact through the entire parent dispatch cleanup', async () => {
+    const sessionId = 'desktop-parent'
+    createCoreProfileSession(sessionId, 'Desktop parent')
+    harness.providerName = 'openai-compatible-deepseek'
+    const notifyTurnEnded = vi.fn(async () => {})
+    const sidecarClient = {
+      callTool: async () => ({ isError: false, content: [{ type: 'text', text: '{"status":"ok","windows":[]}' }] }),
+      configureOverlay: async () => {}, notifyTurnEnded, shutdown: async () => {},
+    } as unknown as ComputerUseSidecarClient
+    const desktop = installComputerUseService(new ComputerUseService({ sidecarClient }))
+    const identity = { sessionId: 'desktop-child', rootSessionId: sessionId, turnId: 'child-turn',
+      callId: 'child-call', actor: 'agent-task' as const, label: 'Child' }
+    harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream() {
+      await desktop.executeTool({ toolName: 'window_manage', args: { op: 'list' }, identity })
+      yield { type: 'text_delta', delta: 'Parent finished.' }
+      yield { type: 'done', finishReason: 'stop' }
+    } }
+    try {
+      const turn = admittedUserTurn({ messageId: 'parent-user', displayContent: 'Check status.' })
+      const result = await dispatchChatToSession({
+        sessionId, content: turn.displayContent, rawUserContent: turn.displayContent, userMessageId: turn.messageId,
+        rendererUserTurnClaim: 'new', userTurnAdmission: turn, backendType: 'native_agent',
+        apiProvider: 'deepseek', model: 'deepseek-v4-flash', allowedTools: [], emitResponses: false,
+      })
+      expect(result).toMatchObject({ ok: true, completed: true })
+      expect(notifyTurnEnded).not.toHaveBeenCalled()
+      expect(desktop.getState()).toMatchObject({ status: 'running', sessionId: identity.sessionId, turnId: identity.turnId })
+      await desktop.finishTurn(identity.sessionId, identity.turnId)
+      expect(notifyTurnEnded).toHaveBeenCalledOnce()
+      expect(desktop.getState().status).toBe('idle')
+    } finally {
+      await resetComputerUseServiceForTesting()
+    }
+  })
 
   it('routes retry progress to the active reply and leaves it out of history', async () => {
     const { resolveApiProviderConfig } = await import('../../routing/api-provider-config')

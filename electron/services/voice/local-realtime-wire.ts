@@ -8,7 +8,7 @@ import { mapRealtime } from './map-realtime'
 import { moshiRealtime } from './moshi-realtime'
 import { readLiveEvidence, type discoverLocalLive } from './local-live-discovery'
 import { isLiveRecord, isValidJpegBase64, LIVE_SCREEN_REPLY_SILENCE_MS, LIVE_VOICE_REPLY_SILENCE_MS } from './live-wire-utils'
-import type { LiveToolDeclaration } from './live-voice-session-service'
+import type { LiveToolDeclaration } from './live-session-contracts'
 import type { LiveVideoDiagnostics } from './live-video-diagnostics'
 
 type Target = ReturnType<typeof localLiveProfile> & { model: string }

@@ -2,12 +2,11 @@
 import { randomUUID } from 'node:crypto'
 import { META_LIVE } from '@shared/providers/capabilities/meta'
 import type { LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
-import type { LiveVoiceSessionUpdate, PersistLiveVoiceTurnFn } from './live-voice-session-service'
+import type { LiveVoiceSessionUpdate, MicrophoneSource, PersistLiveVoiceTurnFn } from './live-session-contracts'
 import { formatSessionTaskUpdateMessage, type LiveTaskSpeech, voiceTaskReference } from './live-task-updates'
 import { LiveVoiceTransport, isRealtimeDurationLimit } from './live-voice-transport'
 import type { LiveDelegationReceipts } from './live-delegation-receipts'
 import type { ConfirmReplyMode } from './live-reply-mode'
-import type { LivePerceptionCoordinator } from './live-perception-coordinator'
 import type { ConnectVoiceWebSocket, VoiceCredentialAttempt } from './runtime-voice-service'
 import { isLiveRecord } from './live-wire-utils'
 
@@ -27,13 +26,13 @@ export async function connectMetaVoice(input: {
   readInstructions?: (() => string) | undefined
   screenReplies?: (() => boolean) | undefined
   confirmReplyMode?: ConfirmReplyMode | undefined
-  source?: (() => ReturnType<LivePerceptionCoordinator['microphoneSource']>) | undefined
+  source?: (() => MicrophoneSource) | undefined
   startupContext: string | undefined
   speakFirst: boolean
   emit: (event: LiveVoiceEventDto) => void
   persist: PersistLiveVoiceTurnFn
   boundary: (callId: string) => void
-  cleanup: (callId: string) => void
+  cleanup: (settled: Promise<void>) => void
   canResume: () => boolean
   readCallHistory: ((callId: string) => { role: string; text: string }[]) | undefined
   decode: (value: unknown) => string
@@ -72,7 +71,7 @@ export async function connectMetaVoice(input: {
   let userText = ''
   let assistantText = ''
   let delegated = false
-  let micSource: ReturnType<LivePerceptionCoordinator['microphoneSource']> = null
+  let micSource: MicrophoneSource = null
   let finishing: Promise<void> | undefined
 
   function send(type: string, fields: Record<string, unknown> = {}) {
@@ -200,9 +199,9 @@ export async function connectMetaVoice(input: {
     if (!closed) {
       closed = true
       socket.close(1000, 'end_call')
-      input.cleanup(callId)
       seal()
       finishing = persist(Date.now(), error)
+      input.cleanup(finishing)
     }
     return finishing ?? Promise.resolve()
   }

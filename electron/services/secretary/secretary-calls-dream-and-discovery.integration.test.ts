@@ -6,6 +6,7 @@ import {
   installSecretaryIntegrationLifecycle,
 } from './test-support/secretary-integration-harness'
 import fs from 'node:fs'
+import { EventEmitter } from 'node:events'
 import { dreamDue, dreamPolicy } from '../harness/memory/dream-policy'
 import { commitDream } from '../harness/memory/dream-learning'
 import path from 'node:path'
@@ -60,6 +61,152 @@ import { createSecretaryTools } from './secretary-tools'
 
 describe('secretary voice calls, invitations, and dream memory', () => {
   installSecretaryIntegrationLifecycle({ prefix: 'secretary-calls-', installScheduler: true })
+
+  it.each(['plugin', 'missing-window', 'quit'] as const)('settles incoming calls during %s without leaving a timer or line', async mode => {
+    const { installSecretaryHandler } = await import('../../ipc/extensions/secretary-handler')
+    const { SecretaryDesktopCallWindow } = await import('../../main/secretary-desktop-call')
+    const { secretaryLineBusy, releaseSecretaryLine } = await import('./secretary-calls')
+    const { livePerception } = await import('../voice/live-perception-coordinator')
+    const config = await import('../config/config-store')
+    const runtime = await import('./secretary-runtime')
+    const preferences = await import('../notifications/workbench-notification-service')
+    const read = preferences.readWorkbenchNotificationPreferences
+    const prefs = vi.spyOn(preferences, 'readWorkbenchNotificationPreferences').mockImplementation(input => ({ ...read(input), system: false }))
+    const locale = vi.spyOn(config, 'loadLocalePreference').mockReturnValue('zh-CN')
+    const ring = vi.spyOn(SecretaryDesktopCallWindow.prototype, 'ring').mockImplementation(() => {})
+    const close = vi.spyOn(SecretaryDesktopCallWindow.prototype, 'close').mockImplementation(() => {})
+    const settle = vi.spyOn(runtime, 'settleSecretaryInvitation')
+    let finish!: () => void
+    const delivery = new Promise<void>(resolve => { finish = resolve })
+    const voicemail = vi.spyOn(runtime, 'missedSecretaryCall').mockReturnValue(delivery)
+    const session = chiefSession()
+    const intent = installSecretaryHandler(() => null)
+    const owner = { actorKind: 'plugin' as const, actorLabel: 'plugin', sessionId: 'plugin', rootSessionId: 'plugin' }
+    const callId = mode === 'plugin'
+      ? (await livePerception.start(owner, true, async id => ({ ok: true, callId: id }), async () => true)).callId
+      : undefined
+    try {
+      const incoming = await secretaryRequest('callUser', { reason: '提醒', openingMessage: '会议。' })
+      if (mode === 'plugin') {
+        expect(incoming).toMatchObject({ status: 'busy' })
+        expect(ring).not.toHaveBeenCalled()
+        return
+      }
+      const [invite, answer] = ring.mock.calls[0]!
+      expect(secretaryLineBusy(session)).toBe(true)
+      if (mode === 'missing-window') {
+        answer(true)
+        expect(settle).toHaveBeenCalledExactlyOnceWith(invite.id, 'missed')
+      }
+      const drained = vi.fn()
+      const shutdown = intent.shutdown().then(drained)
+      await nextImmediate()
+      expect(drained).not.toHaveBeenCalled()
+      expect(close).toHaveBeenCalledWith(invite.id)
+      expect(secretaryLineBusy(session)).toBe(false)
+      expect(await intent({ action: 'current-call' })).toBeNull()
+      answer(true)
+      finish()
+      await shutdown
+      expect(settle).toHaveBeenCalledExactlyOnceWith(invite.id, 'missed')
+      expect(voicemail).toHaveBeenCalledOnce()
+      expect(drained).toHaveBeenCalledOnce()
+    } finally {
+      finish()
+      if (callId) livePerception.end(callId)
+      for (const [invite, answer] of ring.mock.calls) { answer(false); releaseSecretaryLine(session, invite.id) }
+      for (const mock of [locale, ring, close, settle, voicemail, prefs]) mock.mockRestore()
+    }
+  })
+
+  it('releases accepted calls and desktop mirrors on document replacement without disturbing a later call', async () => {
+    const { installSecretaryHandler } = await import('../../ipc/extensions/secretary-handler')
+    const { bindLiveMediaWindow } = await import('../../ipc/runtime/live-video-grant')
+    const { SecretaryDesktopCallWindow } = await import('../../main/secretary-desktop-call')
+    const { secretaryLineBusy, releaseSecretaryLine } = await import('./secretary-calls')
+    const config = await import('../config/config-store')
+    const host = () => Object.assign(new EventEmitter(), {
+      webContents: Object.assign(new EventEmitter(), {
+        send: vi.fn(), isDestroyed: () => false, getBackgroundThrottling: () => true, setBackgroundThrottling: vi.fn(),
+      }),
+    })
+    let win = host()
+    const contents = win.webContents
+    bindLiveMediaWindow(contents as unknown as Electron.WebContents, vi.fn())
+    const navigate = (isMainFrame: boolean, isSameDocument: boolean) =>
+      contents.emit('did-start-navigation', { isMainFrame, isSameDocument })
+    const locale = vi.spyOn(config, 'loadLocalePreference').mockReturnValue('zh-CN')
+    const ring = vi.spyOn(SecretaryDesktopCallWindow.prototype, 'ring').mockImplementation(() => {})
+    const update = vi.spyOn(SecretaryDesktopCallWindow.prototype, 'update').mockImplementation(() => {})
+    const close = vi.spyOn(SecretaryDesktopCallWindow.prototype, 'close').mockImplementation(() => {})
+    const session = chiefSession()
+    const intent = installSecretaryHandler(() => win as unknown as Electron.BrowserWindow)
+    const incoming = async () => {
+      const result = await secretaryRequest('callUser', { reason: '提醒', openingMessage: '今天有会议。' })
+      expect(result).toMatchObject({ status: 'ringing', id: expect.any(String) })
+      return ring.mock.calls.at(-1)![0].id
+    }
+    const mirror = (id: string) => intent({ action: 'desktop-call', id, patch: { name: '秘书' } })
+    try {
+      const first = await incoming()
+      navigate(true, false)
+      expect(await intent({ action: 'current-call' })).toMatchObject({ id: first, state: 'ringing' })
+      expect(await intent({ action: 'accept', id: first })).toBe(true)
+      await mirror(first)
+      navigate(false, false)
+      navigate(true, true)
+      expect(await intent({ action: 'current-call' })).toMatchObject({ id: first, state: 'connected' })
+      expect(contents.setBackgroundThrottling).toHaveBeenCalledExactlyOnceWith(false)
+      navigate(true, false)
+      expect(await intent({ action: 'current-call' })).toBeNull()
+      expect(secretaryLineBusy(session)).toBe(false)
+      expect(contents.setBackgroundThrottling).toHaveBeenLastCalledWith(true)
+      expect(close).toHaveBeenCalledWith(first)
+
+      const second = await incoming()
+      ring.mock.calls.at(-1)![1](true)
+      await mirror(second)
+      await intent({ action: 'release', id: first })
+      await intent({ action: 'desktop-call', id: first, patch: null })
+      ring.mock.calls[0]![1](false)
+      expect(await intent({ action: 'current-call' })).toMatchObject({ id: second, state: 'connected' })
+      expect(secretaryLineBusy(session)).toBe(true)
+      expect(contents.setBackgroundThrottling).toHaveBeenLastCalledWith(false)
+      expect(close).not.toHaveBeenCalledWith(second)
+      contents.emit('render-process-gone')
+      expect(await intent({ action: 'current-call' })).toBeNull()
+      expect(secretaryLineBusy(session)).toBe(false)
+      expect(contents.setBackgroundThrottling).toHaveBeenLastCalledWith(true)
+      expect(close).toHaveBeenCalledWith(second)
+
+      // Reload between accepting the invitation and mounting the call surface.
+      const third = await incoming()
+      await intent({ action: 'accept', id: third })
+      navigate(true, false)
+      expect(secretaryLineBusy(session)).toBe(false)
+      expect(await intent({ action: 'current-call' })).toBeNull()
+      expect(close).toHaveBeenCalledWith(third)
+
+      await mirror('outgoing')
+      win = host()
+      bindLiveMediaWindow(win.webContents as unknown as Electron.WebContents, vi.fn())
+      await mirror('replacement')
+      contents.emit('destroyed')
+      expect(contents.setBackgroundThrottling).toHaveBeenLastCalledWith(true)
+      expect(win.webContents.setBackgroundThrottling).toHaveBeenCalledExactlyOnceWith(false)
+      expect(close).not.toHaveBeenCalledWith('replacement')
+      win.webContents.emit('destroyed')
+      expect(close).toHaveBeenCalledWith('replacement')
+    } finally {
+      contents.emit('destroyed')
+      win.webContents.emit('destroyed')
+      for (const [call] of ring.mock.calls) releaseSecretaryLine(session, call.id)
+      close.mockRestore()
+      update.mockRestore()
+      ring.mockRestore()
+      locale.mockRestore()
+    }
+  })
 
   it.each(['busy', 'quiet'] as const)('records %s without inventing an invitation or a delivered report', async status => {
     const task = secretaryRoutine({ action: 'create', title: '提醒', prompt: '行程', at: '2099-01-01T00:00:00Z', callOnTrigger: true }, 'alarm') as ScheduledTask

@@ -812,8 +812,38 @@ describe('Live screen sharing, media transport and diagnostics', () => {
       await vi.advanceTimersByTimeAsync(2400)
       expect(media).toHaveBeenCalledTimes(5)
       await call.select({ kind: 'window', id: 'b', name: 'B' })
-      expect(media.mock.calls[5]?.[0]).toEqual({ callId: 'm', type: 'audio-only' })
+      expect(media.mock.calls[5]?.[0]).toEqual({ callId: 'm', type: 'audio-only', switchingSource: true })
       expect(media.mock.invocationCallOrder[5]).toBeLessThan(acquire.mock.invocationCallOrder[1]!)
+    } finally {
+      call.close()
+      if (previous) Object.defineProperty(navigator, 'mediaDevices', previous)
+      else Reflect.deleteProperty(navigator, 'mediaDevices')
+    }
+  })
+
+  it('discards the previous JPEG before a failed source change and returns to the voice model on failure', async () => {
+    const media = vi.fn().mockResolvedValue({ model: 'gemini-3.8-live' })
+    const badge = vi.fn()
+    const track = { stop: vi.fn() }
+    const acquire = vi.fn().mockResolvedValueOnce({ getVideoTracks: () => [track], getTracks: () => [track] })
+      .mockRejectedValueOnce(new Error('source unavailable'))
+    vi.stubGlobal('workbench', { liveVideoSources: vi.fn(async () => []), liveVoiceMedia: media })
+    const previous = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getDisplayMedia: acquire } })
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as CanvasRenderingContext2D)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const call = new LiveVideoSession({ callId: 'g', provider: 'google', model: 'gemini-3.8-live',
+      changed: vi.fn(), playback: vi.fn(), failed: vi.fn(), badge })
+    try {
+      await call.select({ kind: 'window', id: 'a', name: 'A' })
+      await expect(call.select({ kind: 'window', id: 'b', name: 'B' })).rejects.toThrow('source unavailable')
+      expect(track.stop).toHaveBeenCalledOnce()
+      expect(media.mock.calls).toEqual([
+        [{ callId: 'g', type: 'audio-only', switchingSource: true }],
+        [{ callId: 'g', type: 'audio-only' }],
+      ])
+      expect(media.mock.invocationCallOrder[0]).toBeLessThan(acquire.mock.invocationCallOrder[1]!)
+      expect(badge).toHaveBeenCalledExactlyOnceWith('gemini-3.8-live')
     } finally {
       call.close()
       if (previous) Object.defineProperty(navigator, 'mediaDevices', previous)
@@ -903,7 +933,7 @@ describe('Live screen sharing, media transport and diagnostics', () => {
       }
       expect(frameState).toHaveBeenCalledTimes(2)
       const pending = call.select({ kind: 'camera', id: 'lab', name: 'Lab' })
-      await Promise.resolve()
+      await vi.advanceTimersByTimeAsync(0)
       call.close()
       resolveFeed({ getTracks: () => [pendingTrack] } as unknown as MediaStream)
       await pending
@@ -915,6 +945,148 @@ describe('Live screen sharing, media transport and diagnostics', () => {
       for (const spy of [context,jpeg,width,height,play]) spy.mockRestore()
       vi.useRealTimers()
     }
+  })
+
+  it.each(['close', 'deliver'])('sends the latest model JPEG independently and settles HD refreshes once on %s', async action => {
+    vi.useFakeTimers()
+    const previous = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
+    const track = { stop: vi.fn() }
+    const stream = { getVideoTracks: () => [track], getTracks: () => [track] }
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getDisplayMedia: async () => stream } })
+    const blobs: BlobCallback[] = []
+    let pixel = 1
+    vi.stubGlobal('OffscreenCanvas', class {})
+    const hd = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(callback => { blobs.push(callback) })
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(() => 'data:image/jpeg;base64,/9j/' + pixel)
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(), getImageData: () => ({ data: new Uint8ClampedArray([pixel, 0, 0, 0]) }),
+    } as unknown as CanvasRenderingContext2D)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockReturnValue(1920)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockReturnValue(1080)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const tap = vi.fn(), frameState = vi.fn()
+    const media = vi.fn(async (_input: { data: string }) => ({}))
+    vi.stubGlobal('workbench', { pushLiveVideoFrameTap: tap, liveVideoSources: async () => [], liveVoiceMedia: media })
+    const call = new LiveVideoSession({ callId: 'timing', provider: 'google', model: 'gemini-4-live',
+      changed: vi.fn(), frameState, playback: vi.fn(), failed: vi.fn(), badge: vi.fn() })
+    const bytes = new Uint8Array([255, 216, 255]).buffer
+    try {
+      await call.select({ kind: 'window', id: 'A', name: 'A' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(blobs).toHaveLength(1)
+      expect(media.mock.calls.map(([value]) => value.data)).toEqual(['/9j/1'])
+      expect(media.mock.invocationCallOrder[0]).toBeLessThan(hd.mock.invocationCallOrder[0]!)
+      pixel = 2
+      call.refreshFrame('next')
+      await vi.advanceTimersByTimeAsync(500)
+      pixel = 3
+      call.refreshFrame('also-next')
+      await vi.advanceTimersByTimeAsync(499)
+      expect(media).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(media.mock.calls.map(([value]) => value.data)).toEqual(['/9j/1', '/9j/3'])
+      expect(blobs).toHaveLength(1)
+      expect(tap).not.toHaveBeenCalled()
+      blobs.shift()!(Object.assign(new Blob(), { arrayBuffer: async () => bytes }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(blobs).toHaveLength(1)
+      expect(tap).toHaveBeenCalledOnce()
+      expect(tap.mock.calls[0]![0]).not.toHaveProperty('refreshId')
+      expect(frameState.mock.calls.map(([, state]) => state)).toEqual(['ready', 'sending'])
+      let finish!: () => void
+      const pending = new Promise<ArrayBuffer>(resolve => { finish = () => resolve(bytes) })
+      const read = vi.fn(() => pending)
+      blobs.shift()!(Object.assign(new Blob(), { arrayBuffer: read }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(read).toHaveBeenCalledOnce()
+      if (action === 'close') call.close()
+      finish()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(tap.mock.calls.slice(1).map(([message]) => message)).toEqual([
+        ...(action === 'close' ? [
+          { callId: 'timing', frame: null },
+          { callId: 'timing', refreshId: 'next', unchanged: true },
+        ] : [expect.objectContaining({ refreshId: 'next', frame: expect.objectContaining({ data: '/9j/' }) })]),
+        { callId: 'timing', refreshId: 'also-next', unchanged: true },
+      ])
+      expect(blobs).toHaveLength(0)
+      expect(media).toHaveBeenCalledTimes(2)
+    } finally {
+      call.close()
+      if (previous) Object.defineProperty(navigator, 'mediaDevices', previous)
+      else Reflect.deleteProperty(navigator, 'mediaDevices')
+    }
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('retires pending encodes, refreshes, track events and media replies even when a picker reuses the stream', async () => {
+    vi.useFakeTimers()
+    const previous = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices')
+    const track = { stop: vi.fn(), onended: () => {} }
+    const stream = { getVideoTracks: () => [track], getTracks: () => [track] }
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getDisplayMedia: async () => stream } })
+    const blobs: BlobCallback[] = []
+    vi.stubGlobal('OffscreenCanvas', class {})
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(callback => { blobs.push(callback) })
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/jpeg;base64,/9j/')
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(), getImageData: () => ({ data: new Uint8ClampedArray([1, 0, 0, 0]) }),
+    } as unknown as CanvasRenderingContext2D)
+    const width = vi.spyOn(HTMLVideoElement.prototype, 'videoWidth', 'get').mockReturnValue(0)
+    vi.spyOn(HTMLVideoElement.prototype, 'videoHeight', 'get').mockReturnValue(180)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    const arrayBuffer = vi.fn(async () => new Uint8Array([255, 216, 255]).buffer)
+    const blob = Object.assign(new Blob(), { arrayBuffer })
+    let finish!: (response: LiveMediaResponse) => void
+    const pending = new Promise<LiveMediaResponse>(resolve => { finish = resolve })
+    const frame = vi.fn().mockReturnValueOnce(pending).mockResolvedValue({})
+    const tap = vi.fn(), badge = vi.fn(), frameState = vi.fn(), failed = vi.fn()
+    vi.stubGlobal('workbench', {
+      pushLiveVideoFrameTap: tap, liveVideoSources: async () => [],
+      liveVoiceMedia: (message: { type: string }) => message.type === 'frame' ? frame() : Promise.resolve({}),
+    })
+    const call = new LiveVideoSession({ callId: 'reuse', provider: 'google', model: 'gemini-4-live',
+      changed: vi.fn(), frameState, playback: vi.fn(), failed, badge })
+    const share = (id: string) => call.select({ kind: 'window', id, name: id })
+    try {
+      await share('A')
+      width.mockReturnValue(320)
+      call.refreshFrame('encoding')
+      call.refreshFrame('queued')
+      expect(blobs).toHaveLength(1)
+      await share('B')
+      expect(tap.mock.calls.map(([message]) => message)).toEqual([
+        { callId: 'reuse', frame: null },
+        { callId: 'reuse', refreshId: 'encoding', unchanged: true },
+        { callId: 'reuse', refreshId: 'queued', unchanged: true },
+      ])
+      blobs.shift()!(blob)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(arrayBuffer).not.toHaveBeenCalled()
+      expect(frameState).not.toHaveBeenCalled()
+      expect(tap).toHaveBeenCalledTimes(3)
+      blobs.shift()!(blob)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(frame).toHaveBeenCalledOnce()
+      const ended = track.onended
+      await share('C')
+      ended()
+      finish({ model: 'retired', frameRetryMs: 5000 })
+      blobs.shift()!(blob)
+      await vi.advanceTimersByTimeAsync(999)
+      expect(frame).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(frame).toHaveBeenCalledTimes(2)
+      expect(frameState.mock.calls.map(([, state]) => state)).toEqual(['ready', 'ready', 'sending'])
+      expect(tap.mock.calls.flatMap(([message]) => message.frame?.title ?? [])).toEqual(['B', 'C'])
+      expect(badge).not.toHaveBeenCalled()
+      expect(failed).not.toHaveBeenCalled()
+    } finally {
+      call.close()
+      if (previous) Object.defineProperty(navigator, 'mediaDevices', previous)
+      else Reflect.deleteProperty(navigator, 'mediaDevices')
+    }
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('refreshes the HD tap immediately on demand bypassing poll cooldowns and acknowledges unchanged frames', async () => {

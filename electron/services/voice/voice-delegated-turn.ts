@@ -73,7 +73,7 @@ function includedTranscript(boundary: HarnessSteeringBoundary | undefined, sessi
 }
 
 function pendingContext(sessionId?: string, callId?: string, boundary?: HarnessSteeringBoundary, messageId?: string) {
-  const call = livePerception.snapshot().call
+  const call = livePerception.activeCall
   if (!sessionId || !call || call.owner.sessionId !== sessionId || (callId && callId !== call.callId)) return ''
   const db = getDb()
   const frame = livePerception.latest(sessionId, call.callId)
@@ -103,14 +103,21 @@ const delegatedAtByInput = new Map<string, number>()
 export function registerVoiceDelegation(session: string, id: string, request: string, callId?: string, deliverToChat = false, requestId?: string) {
   const db = getDb()
   ensureVoiceDelegatedInputsTable(db)
-  db.prepare('INSERT INTO voice_delegated_inputs VALUES(?,?,?)').run(session,id,JSON.stringify({
+  const metadata = JSON.stringify({
     [VOICE_DELEGATED_TURN_METADATA_KEY]: {schemaVersion:1,internal:true,spokenRequest:request,callId,deliverToChat,requestId},
-  }))
+  })
+  db.prepare('INSERT INTO voice_delegated_inputs VALUES(?,?,?)').run(session, id, metadata)
   const key = `${session}\0${id}`
   delegatedAtByInput.set(key, performance.now())
   if (delegatedAtByInput.size > 64) {
     const oldest = delegatedAtByInput.keys().next().value
     if (oldest !== undefined) delegatedAtByInput.delete(oldest)
+  }
+  // Only the exact request whose admission failed can retract this origin.
+  return () => {
+    if (!db.open) return
+    const removed = db.prepare('DELETE FROM voice_delegated_inputs WHERE session=? AND id=? AND metadata=?').run(session, id, metadata)
+    if (removed.changes) delegatedAtByInput.delete(key)
   }
 }
 

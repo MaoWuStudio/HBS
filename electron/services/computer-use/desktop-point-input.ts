@@ -53,7 +53,7 @@ export class DesktopPointInput {
     return new DesktopPointInput(origin, undefined, undefined, frameKey, digest, current, snapshotAnchor)
   }
 
-  matchesAnchor(store: ComputerUseCoordinateAnchorStore, rootSessionId: string): boolean {
+  matchesAnchor(store: Pick<ComputerUseCoordinateAnchorStore, 'getSnapshot' | 'getCrop'>, rootSessionId: string): boolean {
     if (this.anchor) return store.getCrop(rootSessionId, this.anchor.cropId) === this.anchor
     if (this.snapshotAnchor) {
       return store.getSnapshot(rootSessionId, this.snapshotAnchor.snapshotId, {

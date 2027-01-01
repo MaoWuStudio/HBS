@@ -3,6 +3,7 @@ import * as catalogServices from '../../services/extensions/marketplace-catalog-
 import { marketplaceModeration } from '../../services/extensions/marketplace-moderation'
 import { PLUGIN_MARKETPLACE_CATALOG } from '@shared/extensions/pluginMarketplaceCatalog'
 import { randomUUID } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, promises as fs, rmSync, symlinkSync } from 'node:fs'
 import path from 'node:path'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -145,8 +146,8 @@ const appUrl = 'http://127.0.0.1:5173/'
 const pinnedLocation = { kind: 'development-origin' as const, origin: 'http://127.0.0.1:5173' }
 
 function createPinnedWindow() {
-  const frame = { url: appUrl }
-  const webContents = { isDestroyed: () => false, mainFrame: frame, getURL: () => frame.url, send: vi.fn() }
+  const frame = { url: appUrl, framesInSubtree: [] }
+  const webContents = Object.assign(new EventEmitter(), { id: 42, isDestroyed: () => false, mainFrame: frame, getURL: () => frame.url, send: vi.fn() })
   const window = { isDestroyed: () => false, webContents }
   const event = { sender: webContents, senderFrame: frame }
   const subframe = { sender: webContents, senderFrame: { url: appUrl } }
@@ -202,6 +203,38 @@ describe('extension management IPC', () => {
   afterAll(async () => {
     if (path.dirname(artifacts) !== artifactsParent) throw new Error('Unexpected test artifact target')
     await fs.rm(artifacts, { recursive: true, force: true })
+  })
+
+  it('retires plugin documents on each main document loss, including a reload during open', async () => {
+    const { bindLiveMediaWindow } = await import('../runtime/live-video-grant')
+    const { getExtensionManager } = await import('../../services/extensions/extension-manager-instance')
+    const contents = pinned.webContents
+    bindLiveMediaWindow(contents as unknown as Electron.WebContents, vi.fn())
+    const { extensionId } = await installFixture()
+    const open = () => call(EXTENSION_CHANNELS.readAppDocument, { extensionId, appId: 'notes' })
+    const manager = getExtensionManager()
+    const retire = vi.spyOn(manager, 'retireAppDocuments')
+    const reload = () => contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    const first = await open() as { ok: boolean; value: { url: string } }
+    expect(first.ok).toBe(true)
+    const closed = vi.fn()
+    manager.onAppDocumentClosed(first.value.url, closed)
+    contents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+    contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+    contents.emit('blur')
+    expect(retire).not.toHaveBeenCalled()
+    const pending = open()
+    reload()
+    expect(retire).toHaveBeenCalledOnce()
+    await retire.mock.results[0]?.value
+    expect(closed).toHaveBeenCalledOnce()
+    expect(await pending).toMatchObject({ ok: false })
+    expect(await open()).toMatchObject({ ok: true })
+    contents.emit('render-process-gone')
+    expect(retire).toHaveBeenCalledTimes(2)
+    await retire.mock.results[1]?.value
+    contents.emit('destroyed')
+    expect(retire).toHaveBeenCalledTimes(2)
   })
 
   it('accepts command trust only from the pinned main frame for the exact displayed command', async () => {

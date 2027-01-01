@@ -6,7 +6,7 @@ import { DesktopLineDecoder, runIntermediateDesktopLineChunk, type DesktopLineHe
 import { getActiveMainSessionInputId } from '../../session-operations/main-session-operation-admission'
 import { isSessionDesktopWindowApproved } from '../../tools/permissions/session-out-of-bounds-grants'
 import { isHbsFullAccessTurn, type HbsTurnPermissionState } from '../../tools/permissions/turn-permission-state'
-import { livePerception } from '../../voice/live-perception-coordinator'
+import { desktopLiveAccess } from '../../voice/desktop-live-access'
 
 type Open = NonNullable<HarnessTool['openCommandStream']>
 type Context = Parameters<Open>[0]
@@ -15,15 +15,15 @@ type Guard = (header: DesktopLineHeader) => (() => boolean) | undefined
 function windowGuard(permissions: HbsTurnPermissionState, context: Context): Guard {
   const { sessionId, turnId } = context
   const input = getActiveMainSessionInputId(sessionId)
-  const liveDecision = livePerception.bindDesktopDecision(sessionId, true)
-  const snapshotDecision = livePerception.bindDesktopDecision(sessionId, false)
+  const liveDecision = desktopLiveAccess.bindDesktopDecision(sessionId, true)
+  const snapshotDecision = desktopLiveAccess.bindDesktopDecision(sessionId, false)
   return header => {
     const { window_id } = header
     if (permissions.sessionId !== sessionId || permissions.turnId !== turnId) return
     const decision = 'live_frame' in header ? liveDecision : snapshotDecision
     if ('live_frame' in header) {
       if (!input || !decision || decision()
-        || !livePerception.bindWindowInput(sessionId, input, window_id, header.live_frame)) return
+        || !desktopLiveAccess.bindWindowInput(sessionId, input, window_id, header.live_frame)) return
     } else if (decision?.()) {
       return
     }

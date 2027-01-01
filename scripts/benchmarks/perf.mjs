@@ -8,7 +8,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { buildRenderer } from './perf-build.mjs'
-import { runRenderer, runTurn } from './perf-run.mjs'
+import { runLive, runRenderer, runTurn } from './perf-run.mjs'
 import { compare, measure, scenarios, workload } from './perf-report.mjs'
 
 const { values } = parseArgs({ options: {
@@ -16,10 +16,10 @@ const { values } = parseArgs({ options: {
   baseline: { type: 'string' }, help: { type: 'boolean' },
 } })
 if (values.help) {
-  console.log('npm run perf -- [--quick] [--only=turn|chat|send|workbench] [--baseline=path/to/report.json]')
+  console.log('npm run perf -- [--quick] [--only=turn|chat|send|workbench|live] [--baseline=path/to/report.json]')
   process.exit(0)
 }
-if (values.only !== undefined && !scenarios.includes(values.only)) throw new Error('Unknown --only scenario')
+if (values.only !== undefined && values.only !== 'live' && !scenarios.includes(values.only)) throw new Error('Unknown --only scenario')
 if (values.baseline !== undefined && (values.quick || !values.baseline)) throw new Error('A comparison requires a formal run and a baseline report file')
 
 process.chdir(fileURLToPath(new URL('../../', import.meta.url)))
@@ -37,6 +37,7 @@ const fingerprint = createHash('sha256')
 for (const file of [
   'scripts/benchmarks/perf-build.mjs', 'scripts/benchmarks/perf-scenarios.mjs',
   'scripts/benchmarks/perf-report.mjs', 'scripts/benchmarks/perf-run.mjs',
+  ...(selected.includes('live') ? ['electron/services/voice/test-support/live-desktop-performance.fixture.ts'] : []),
   'scripts/fixtures/chat-ui-benchmark/main.cjs', 'scripts/fixtures/chat-ui-benchmark/first-send-preload.cjs',
   'electron/services/persistence/database/active-turn-performance.fixture.ts',
   'electron/services/persistence/database/first-send-performance.fixture.ts',
@@ -57,18 +58,19 @@ const report = {
   displays: {}, outcomes: {}, metrics: {}, ok: false,
 }
 console.log(`${plan.quick ? 'Smoke check' : 'Local performance run'} · ${report.commit.slice(0, 8)}${report.dirty ? ' (working tree)' : ''}\n${reportPath}`)
-const pages = selected.filter(name => name !== 'turn')
+const pages = selected.filter(name => name !== 'turn' && name !== 'live')
 let build
 for (const name of selected) {
   console.log(`Running ${name}...`)
   const folder = path.join(scratch, name)
   await mkdir(folder)
   try {
-    if (name !== 'turn') {
+    if (pages.includes(name)) {
       build ??= buildRenderer(scratch, pages)
       await build
     }
-    const raw = name === 'turn' ? await runTurn(folder, plan) : await runRenderer(folder, name, plan)
+    const raw = name === 'live' ? await runLive(folder, plan)
+      : name === 'turn' ? await runTurn(folder, plan) : await runRenderer(folder, name, plan)
     await writeFile(path.join(directory, name + '.json'), JSON.stringify(raw))
     if (raw.display) report.displays[name] = raw.display
     Object.assign(report.metrics, measure(name, raw, plan))
@@ -105,11 +107,13 @@ if (!plan.quick) {
   const table = {}
   for (const [key, stats] of Object.entries(report.metrics)) {
     const diff = report.comparison?.changes?.[key]
-    if (!diff && !/totalMs|firstModelMs|workspaceAssetsMs|saveSyncMs|maxSaveSyncMs|loadForTurnMs|completedMs|userMessageMs|stream-input|active-input|session-switch/.test(key)) continue
-    const row = { p50: stats.p50.toFixed(2), p95: stats.p95?.toFixed(2) ?? '-', max: stats.max.toFixed(2) }
+    const live = key.startsWith('live.')
+    if (!diff && !live && !/totalMs|firstModelMs|workspaceAssetsMs|saveSyncMs|maxSaveSyncMs|loadForTurnMs|completedMs|userMessageMs|stream-input|active-input|session-switch/.test(key)) continue
+    const digits = live ? 4 : 2
+    const row = { p50: stats.p50.toFixed(digits), p95: stats.p95?.toFixed(digits) ?? '-', max: stats.max.toFixed(digits) }
     if (diff) Object.assign(row, {
-      delta50: diff.deltaP50.toFixed(2), delta95: diff.deltaP95?.toFixed(2) ?? '-',
-      deltaMax: (stats.max - baseline.metrics[key].max).toFixed(2), review: diff.shiftedHigher ? 'higher' : '',
+      delta50: diff.deltaP50.toFixed(digits), delta95: diff.deltaP95?.toFixed(digits) ?? '-',
+      deltaMax: (stats.max - baseline.metrics[key].max).toFixed(digits), review: diff.shiftedHigher ? 'higher' : '',
     })
     table[key] = row
   }

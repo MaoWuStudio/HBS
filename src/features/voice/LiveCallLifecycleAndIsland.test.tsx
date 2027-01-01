@@ -11,7 +11,9 @@ import { resetComputerUseStateForTesting } from '@/features/computer-use/compute
 import { PrototypeUiProvider } from '@/frontends/default/shell/PrototypeUi'
 import { ComputerUseStatusCapsule } from '@/frontends/default/shell/ComputerUseStatusCapsule'
 import { initialState, useWorkbenchStore } from '@/store'
-import { encodeFloat32ToBase64Pcm16 } from './liveAudioBridge'
+import { encodeFloat32ToBase64Pcm16, GaplessPcmPlayer } from './liveAudioBridge'
+import { LiveVideoSession } from './liveVideoSession'
+import { LiveCallPersistence, LiveCallRecording } from './liveCallPersistence'
 import { LiveDynamicIslandView } from './liveIslandHost'
 import { LiveScreenReply } from './LiveScreenReply'
 import {
@@ -113,6 +115,13 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
       emit({ type: 'close', id: 'one' })
       for (const fn of [close, closeAudio, stopVideo, stopAudio]) expect(fn).toHaveBeenCalledOnce()
       expect(send).toHaveBeenCalledTimes(2)
+      emit({ type: 'open', id: 'two' })
+      dispose()
+      emit({ type: 'open', id: 'late' })
+      await Promise.resolve()
+      expect(send).toHaveBeenCalledTimes(3)
+      expect(send).toHaveBeenLastCalledWith({ type: 'failed', callId: 'two' })
+      for (const fn of [close, closeAudio, stopVideo, stopAudio]) expect(fn).toHaveBeenCalledTimes(2)
     } finally {
       dispose()
       if (original) Object.defineProperty(HTMLCanvasElement.prototype, 'captureStream', original)
@@ -203,7 +212,93 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
     useWorkbenchStore.setState(initialState)
   })
 
-  it.each(['hangup', 'failed continuation', 'late transcript', 'timed packets'])('records Web Audio output + mic mix, truncates barge-in spans, and saves recording on %s', async (termination) => {
+  it('never withdraws or adopts a replacement draft with the same session ID', async () => {
+    const original = { sessionId: 'draft-redial', ownerToken: 'original' }
+    const abortProvisionalSession = vi.fn()
+    const listSessions = vi.fn().mockResolvedValue([])
+    const previous = useWorkbenchStore.getState()
+    vi.stubGlobal('workbench', { listSessions })
+    useWorkbenchStore.setState({
+      ...initialState,
+      currentSessionId: original.sessionId,
+      sessions: [{
+        id: original.sessionId, title: '新通话', createdAt: 1, updatedAt: 1, messageCount: 0,
+        metadata: { [PROVISIONAL_SESSION_METADATA_KEY]: {
+          schemaVersion: 1, kind: 'empty_chat_draft', ownerToken: 'replacement', createdAt: 1,
+        } },
+      }],
+      abortProvisionalSession,
+    })
+    try {
+      const cancelled = new LiveCallRecording()
+      cancelled.provisional = original
+      await cancelled.abortProvisional()
+      expect(abortProvisionalSession).not.toHaveBeenCalled()
+      const spoken = new LiveCallRecording()
+      spoken.provisional = original
+      spoken.bind('old-call', original.sessionId, { ok: true })
+      spoken.observe({ type: 'turn_sealed', callId: 'old-call', turnIndex: 0, userText: '旧通话', assistantText: '好的' }, null, false)
+      expect(listSessions).not.toHaveBeenCalled()
+    } finally { useWorkbenchStore.setState(previous) }
+  })
+
+  it.each(['receipt', 'fallback'])('settles a previous recording through its own %s while the same session redials', async path => {
+    vi.useFakeTimers()
+    let emit!: (event: LiveVoiceEventDto) => void
+    const unsubscribe = vi.fn()
+    const onLiveVoiceEvent = vi.fn((cb: typeof emit) => { emit = cb; return unsubscribe })
+    const page = { messages: [], historyRevision: 1, hasMore: false }
+    let release!: () => void
+    const firstLoad = new Promise(resolve => { release = () => resolve(page) })
+    const loadMessagePage = vi.fn().mockReturnValueOnce(firstLoad).mockResolvedValue(page)
+    vi.stubGlobal('workbench', { onLiveVoiceEvent, loadMessagePage })
+    const notify = vi.fn()
+    const persistence = new LiveCallPersistence(notify)
+    const session = 'redial'
+    const prepare = (callId: string) => {
+      const recording = new LiveCallRecording()
+      recording.bind(callId, session, { ok: true, recordingMode: 'transcript_only' })
+      persistence.settling(callId, session)
+      persistence.beginTeardown(recording, true)
+      return recording
+    }
+    const ended = (callId: string) => emit({ type: 'status', callId, status: 'ended', endedAt: Date.now() })
+    try {
+      const first = prepare('first')
+      await persistence.finishTeardown(await first.finalize(null))
+      const second = prepare('second')
+      expect(onLiveVoiceEvent).toHaveBeenCalledOnce()
+      const stale = { type: 'turn_persisted', callId: 'first', turnIndex: 0, sessionId: session,
+        userText: '上一通', assistantText: '好的' } as const
+      expect(persistence.receive(second, stale, null, false, true)).toBe(false)
+      if (path === 'receipt') ended('first')
+      else await vi.advanceTimersByTimeAsync(30_000)
+      ended('first')
+      expect(persistence.settlingCallId(session)).toBe('first')
+      expect(loadMessagePage).toHaveBeenCalledExactlyOnceWith({ sessionId: session })
+      release()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(persistence.settlingCallId(session)).toBe('second')
+      expect(notify).toHaveBeenCalledOnce()
+      ended('second')
+      expect(loadMessagePage).toHaveBeenCalledOnce()
+      const final = await second.finalize(null)
+      expect(final.hadActivity).toBe(false)
+      await persistence.finishTeardown(final)
+      ended('first')
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(loadMessagePage).toHaveBeenCalledTimes(2)
+      expect(persistence.settlingCallId(session)).toBeNull()
+      expect(notify).toHaveBeenCalledTimes(2)
+    } finally {
+      release()
+      persistence.reset()
+      vi.useRealTimers()
+    }
+    expect(unsubscribe).toHaveBeenCalledOnce()
+  })
+
+  it.each(['hangup', 'failed continuation', 'late transcript', 'timed packets', 'RTC tail'])('records Web Audio output + mic mix, truncates barge-in spans, and saves recording on %s', async (termination) => {
     let eventListener: ((event: LiveVoiceEventDto) => void) | null = null
     const saveLiveVoiceRecording = vi.fn().mockResolvedValue({ ok: true, byteLength: 16 })
     const startLiveVoiceCall = vi.fn().mockResolvedValue({
@@ -372,8 +467,23 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
     })
 
     expect(liveVoiceMedia).toHaveBeenCalledWith({ type: 'truncate', callId: 'live-rec-call-1', playbackId: 7, playedMs: 605 })
+    const consume = vi.spyOn(GaplessPcmPlayer.prototype, 'consumeAssistantSpan')
     mockCtxNow = 1.8
     await act(async () => {
+      if (termination === 'RTC tail') {
+        const listener = eventListener
+        for (const playbackId of [8, 9]) {
+          listener?.({ type: 'audio_out', callId: 'live-rec-call-1', pcmBase64: pcm1s, sampleRate: 24_000, playbackId })
+        }
+        mockCtxNow = 4
+        const rtc = vi.spyOn(LiveVideoSession.prototype, 'usesRtc', 'get').mockReturnValue(true)
+        stopLiveVoiceCall.mockImplementationOnce(async () => {
+          await Promise.resolve()
+          rtc.mockReturnValue(false)
+          listener?.({ type: 'turn_sealed', callId: 'live-rec-call-1', turnIndex: 1, userText: '', assistantText: '末轮远端回答' })
+          return true
+        })
+      }
       if (termination !== 'failed continuation') await resetGlobalLiveVoiceForTesting()
       else {
         eventListener?.({ type: 'status', status: 'error', callId: 'live-rec-call-1', endedAt: Date.now(), detail: '续接失败' })
@@ -383,6 +493,7 @@ describe('Live Voice lifecycle, Dynamic Island & cross-surface conflict guardrai
     })
 
     expect(saveLiveVoiceRecording).toHaveBeenCalledTimes(1)
+    if (termination === 'RTC tail') expect(consume).toHaveBeenCalledExactlyOnceWith(true)
     const savedPayload = saveLiveVoiceRecording.mock.calls[0]?.[0] as {
       sessionId: string
       callId: string

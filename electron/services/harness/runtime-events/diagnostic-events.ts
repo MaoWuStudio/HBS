@@ -42,6 +42,7 @@ export interface SpeedDiagnostics {
 
 export interface TurnPrepDiagnostics {
   voiceDelegated?: boolean
+  steerInput?: string
   thinkingTier?: string
   queueWaitMs?: number
   dispatchPrepMs?: number
@@ -182,9 +183,11 @@ export function projectDiagnostic(value: unknown) {
       'ack_requested', 'ack_silent', 'conversation', 'listening',
       'interrupted', 'exception', 'result', 'feedback_spoken', 'feedback_requested', 'feedback_silent', 'assistant_caption',
       'stale_input', 'source_changed', 'window_ready', 'window_stale', 'correction_pending',
-      'desktop_hold', 'visual_prepared', 'named_buttons',
+      'desktop_hold', 'visual_prepared', 'named_buttons', 'desktop_bound', 'input_bound', 'frame_refresh',
       'prewarm_started', 'prewarm_completed',
       'cancel_requested', 'cancel_result'] as const),
+    frameRefresh: kind === 'voice_delegation' && v.voiceStage === 'frame_refresh'
+      ? oneOf(v.frameRefresh, ['updated', 'unchanged', 'timeout', 'cancelled', 'delivery_failed'] as const) : undefined,
     voiceDelivery: oneOf(v.voiceDelivery, ['started', 'steered', 'queued', 'already_in_progress', 'hangup_requested', 'pause', 'resume', 'gesture', 'conversation'] as const),
     referenceChars: count(v.referenceChars),
     responseMode: oneOf(v.responseMode, ['full', 'delta', 'automatic'] as const),

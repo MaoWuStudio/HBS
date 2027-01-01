@@ -2,8 +2,8 @@
 import { randomUUID } from 'node:crypto'
 import { summarizeLiveVoiceTurnResponsesUsage, type LiveVoiceEventDto, type LiveVoiceResponseUsageMetadata } from '@shared/contracts/voiceRouting'
 import { realtimeEndpoint, realtimeModel } from '@shared/providers/capabilities/realtimeVoice'
-import { liveRecord, type LivePerceptionCoordinator } from './live-perception-coordinator'
-import type { ActiveLiveSession, LiveVoiceToolExecutor, LiveToolDeclaration, PersistLiveVoiceTurnFn } from './live-voice-session-service'
+import { liveRecord } from './live-perception-coordinator'
+import type { ActiveLiveSession, LiveVoiceToolExecutor, LiveToolDeclaration, MicrophoneSource, PersistLiveVoiceTurnFn } from './live-session-contracts'
 import type { ConnectVoiceWebSocket, VoiceCredentialAttempt } from './runtime-voice-service'
 import { LiveTaskHandoff, type LiveTaskSpeech, voiceTaskReference } from './live-task-updates'
 import { LiveVoiceTransport } from './live-voice-transport'
@@ -25,12 +25,11 @@ const packetBytes = (inputRate * 2 * packetMs) / 1000
 // Same acknowledgement window as the provider's Python example.
 const closeAckMs = 3000
 
-type Source = ReturnType<LivePerceptionCoordinator['microphoneSource']>
 interface Turn {
   index: number
   user: string
   confirmed: boolean
-  source: Source
+  source: MicrophoneSource
   inputId?: string
   assistant: string
   delegated?: boolean
@@ -59,14 +58,14 @@ export async function connectDoubaoVoice(input: {
   speech: LiveTaskSpeech
   delegations: LiveDelegationReceipts
   confirmReplyMode: ConfirmReplyMode
-  source: () => Source
+  source: () => MicrophoneSource
   boundary: (id: string) => void
   decode: (value: unknown) => string
   resample: (audio: string, from: number, to: number) => string
   counts: (value: Record<string, unknown>) => Omit<LiveVoiceResponseUsageMetadata, 'responseSequence'> | undefined
   emit: (event: LiveVoiceEventDto) => void
   persist: PersistLiveVoiceTurnFn
-  cleanup: () => void
+  cleanup: (settled: Promise<void>) => void
 }): Promise<ActiveLiveSession> {
   const { id: callId, sessionId, credential, emit, model } = input
   const profile = realtimeModel(provider, model)
@@ -202,7 +201,7 @@ export async function connectDoubaoVoice(input: {
     clearTimeout(closeTimer)
     lifetime.abort()
     socket.close(1000, 'ended')
-    input.cleanup()
+    input.cleanup(settled)
     const endedAt = Date.now()
     turns.forEach(seal)
     void persist().finally(() => {

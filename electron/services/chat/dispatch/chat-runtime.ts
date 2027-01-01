@@ -1981,7 +1981,7 @@ export async function handleChatStop(sessionId?: string, origin?: { originLiveCa
   // A detached watch can outlive the dispatch that started it.
   if (sessionId?.trim()) livePerception.revoke(sessionId.trim(), origin?.originLiveCallId)
   else if (sessionId === undefined) {
-    const { call, watch } = livePerception.snapshot()
+    const { activeCall: call, activeWatch: watch } = livePerception
     if (call) livePerception.revoke(call.owner.sessionId)
     if (watch) livePerception.revoke(watch.owner.sessionId)
   }

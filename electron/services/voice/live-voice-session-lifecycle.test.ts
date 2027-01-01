@@ -447,7 +447,7 @@ describe('LiveVoiceSessionManager resumption, routing, and hangup lifecycle', ()
     } finally { await manager.shutdownAll() }
   })
 
-  it('starts every share silently and keeps a manual audio grant only across frames of that same share', async () => {
+  it.each(['end', 'error'])('starts every share silently and keeps a manual audio grant only across frames of that same share (%s)', async ending => {
     const { bindLiveShareAudio } = await import('./live-share-audio')
     const live = new LivePerceptionCoordinator()
     const { callId } = await live.start({ actorKind: 'chat', actorLabel: 'A', sessionId: 'A', rootSessionId: 'A' },
@@ -508,6 +508,12 @@ describe('LiveVoiceSessionManager resumption, routing, and hangup lifecycle', ()
       expect(live.snapshot().call?.shareAudioEnabled).toBe(false)
       expect(capture).toHaveBeenCalledTimes(4)
       expect(live.setShareAudio(callId!, true)).toBe(true)
+      if (ending === 'error') {
+        live.event({ type: 'status', callId: callId!, status: 'error' })
+        expect(capture.mock.calls[4]![1].aborted).toBe(true)
+        capture.mock.calls[4]![2]('after-error')
+        expect(send).not.toHaveBeenCalledWith(callId, 'after-error')
+      }
       live.end(callId!)
       expect(capture.mock.calls[4]![1].aborted).toBe(true)
     } finally { detach() }

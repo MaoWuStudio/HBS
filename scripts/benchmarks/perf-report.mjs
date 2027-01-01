@@ -92,6 +92,13 @@ export function measure(name, raw, plan) {
     }
     assert.equal(raw.lifecycle.length, plan.cycles)
     assert.ok(raw.lifecycle.every(s => !s.frames && !s.host.liveExtensionDocuments), 'Extension resources survived close')
+  } else if (name === 'live') {
+    requireCases(raw.results, 'count', [64, 2048])
+    for (const row of raw.results) {
+      for (const stage of ['frameBindingMs', 'watchReportMs', 'receiptMs', 'observationTextMs', 'revokeMs']) {
+        record(`live.${row.count}.${stage}`, row.samples.map(sample => sample[stage]))
+      }
+    }
   } else if (name === 'turn') {
     requireCases(raw.adapter, 'rounds', plan.turnRounds)
     requireCases(raw.runtime, 'rounds', plan.turnRounds)

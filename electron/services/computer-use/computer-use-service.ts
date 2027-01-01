@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { diagnosticKey } from '../harness/runtime-events/diagnostic-events'
 import { recordDiagnostic } from '../harness/runtime-events/diagnostic-journal'
-import { livePerception } from '../voice/live-perception-coordinator'
+import { desktopLiveAccess, type DesktopLiveAccess } from '../voice/desktop-live-access'
 import { voiceDrawingTarget } from '../voice/live-call-intent'
 import { voiceDelegationForInput } from '../voice/voice-delegated-turn'
 import { getActiveMainSessionInputId } from '../session-operations/main-session-operation-admission'
@@ -10,7 +10,8 @@ import { desktopPlatform } from '../host/platform-composition'
 import { desktopClickInvocation, desktopTimingKeys } from './desktop-controller-identity'
 import { expandDesktopLines, isIntermediateDesktopLineStream } from './desktop-lines'
 import { DesktopPointInput } from './desktop-point-input'
-import type { startWindowListTiming } from './window-list-timing'
+import { ComputerUseServiceError, type ExecuteComputerUseToolInput, type ExecuteComputerUseToolOutput } from './desktop-execution'
+import { canRetryAfterElevation, desktopDispatchFailure } from './desktop-delivery'
 import { browserPage, DesktopScroll, foregroundWindow, validScroll, waitForBrowserPage, waitForDesktop, windowFrameKey, windowKey, type ScrollControl } from './desktop-continuation'
 import { stableLiveClicks } from './desktop-live-evidence'
 import { createHash } from 'node:crypto'
@@ -27,10 +28,12 @@ import {
 } from '@shared/computer-use/computerUseState'
 import type { ComputerUseToolName } from '@shared/computer-use/computerUseTools'
 import {
-  hexColorToRgbTuple,
-  type ResolvedControlOverlayConfig,
-} from '@shared/computer-use/controlOverlayTheme'
-import { BoundedLruMap } from '@shared/runtime/boundedLruMap'
+  canonicalizeWindowId, checkUniquePoints, ELEMENT_REF_RE, normalizeDesktopArguments, normalizeElementRef,
+  parseExpectedWindowFrameKey, prepareDesktopReadWait, prepareSidecarArguments, readRegionQuad,
+  resolveInspectVisualSizing, takePostWait, toSidecarOverlayWire,
+} from './desktop-arguments'
+import { unwrapUntrustedUiTextForHostDisplay } from './desktop-observation-text'
+import { DesktopObservationStore } from './desktop-observation-store'
 import { McpOperationError } from '../tools/mcp/mcp-diagnostics'
 import type { RuntimePromptImageDetail } from '@shared/runtime/context/runtimePromptImage'
 import {
@@ -46,12 +49,7 @@ import {
   onComputerUsePluginInvalidated,
 } from './computer-use-plugin'
 import {
-  type ComputerUseStructuredElement,
-  parseCompactObserveElements,
-} from './computer-use-program-data'
-import {
   isRecord,
-  SNAPSHOT_ELEMENT_REF_NO_AT_PATTERN,
   SNAPSHOT_ID_PATTERN,
 } from './computer-use-utils'
 import { desktopBackendUnavailableReason, type ComputerUseSidecarPathOptions } from './desktop-backend'
@@ -67,93 +65,17 @@ import {
   type SidecarToolCallResult,
 } from './sidecar-client'
 import {
-  ComputerUseCoordinateAnchorStore,
-  createCropCoordinateAnchor,
-  createSnapshotCoordinateAnchor,
   requiresPngImageSidecar,
   resolveComputerUseVisionBudget,
-  rewriteObservationBodyCoordinatesForModel,
-  toSidecarNormalizedPoint,
-  toSidecarNormalizedRegion,
 } from './vision-budget-adapter'
 
-const MAX_CACHED_WINDOWS = 256
-const MAX_DESKTOP_READ_WAIT_MS = 5_000
-const MAX_CACHED_ELEMENT_SNAPSHOTS = 128
-const MAX_TRACKED_ROOT_SESSIONS = 64
-export const MAX_OBSERVE_ELEMENTS_TEXT_BYTES = 64 * 1024
-const MAX_SINGLE_OBSERVE_LINE_BYTES = 4 * 1024
-const OUTER_UNTRUSTED_OPEN = '<untrusted_ui_content>\n'
-const OUTER_UNTRUSTED_CLOSE = '\n</untrusted_ui_content>'
-const UNTRUSTED_TAG_RE = /^<untrusted_ui_content>([\s\S]*)<\/untrusted_ui_content>$/u
-const PRIORITY_OBSERVE_LINE_RE = /\{[^}]*\b(?:focused|popup|folded=\+\d+)/u
-const ELEMENT_REF_RE = /^@(?:(?<snapshot>[^\s:]+):)?(?<seq>\d+)$/u
+export { canonicalizeWindowId, toSidecarOverlayWire } from './desktop-arguments'
+export {
+  boundObserveElementsText, type BoundedObserveElementsText, MAX_OBSERVE_ELEMENTS_TEXT_BYTES,
+  unwrapUntrustedUiTextForHostDisplay,
+} from './desktop-observation-text'
 
-export function canonicalizeWindowId(raw: unknown): string {
-  if (typeof raw !== 'string') return ''
-  const trimmed = raw.trim()
-  if (!trimmed) return ''
-  const body = trimmed.replace(/^hwnd:/iu, '').trim()
-  if (/^0x[0-9a-f]+$/iu.test(body)) {
-    try {
-      const parsed = BigInt(body)
-      if (parsed > 0n) {
-        return `hwnd:0x${parsed.toString(16)}`
-      }
-    } catch {
-      // Fall through to lowercase string normalization.
-    }
-  } else if (/^[0-9]+$/u.test(body)) {
-    try {
-      const parsed = BigInt(body)
-      if (parsed > 0n) {
-        return `hwnd:0x${parsed.toString(16)}`
-      }
-    } catch {
-      // Fall through to lowercase string normalization.
-    }
-  }
-  return trimmed.toLowerCase()
-}
-
-export class ComputerUseServiceError extends Error {
-  constructor(
-    readonly reasonCode: string,
-    message: string,
-    readonly retryable = false,
-    readonly targetStarted?: boolean,
-  ) {
-    super(message)
-    this.name = 'ComputerUseServiceError'
-  }
-}
-
-export interface ExecuteComputerUseToolInput {
-  readonly listTiming?: ReturnType<typeof startWindowListTiming>
-  readonly goalSignal?: AbortSignal
-  readonly assertCurrent?: () => void
-  readonly assertObservation?: () => void
-  readonly approvedHostWindowId?: string
-  readonly allowLiveFeedback?: boolean
-  readonly approvedFrameKey?: string
-  readonly pointFrameKey?: string
-  readonly useTransientElevation?: boolean
-  readonly toolName: ComputerUseToolName
-  readonly args: Readonly<Record<string, unknown>>
-  readonly identity: DesktopControllerIdentity
-  readonly apiProvider?: string
-  readonly model?: string
-  readonly signal?: AbortSignal
-  readonly waitForUser?: <T>(wait: () => Promise<T>) => Promise<T>
-}
-
-export interface ExecuteComputerUseToolOutput {
-  readonly ok: boolean
-  readonly data: Record<string, unknown>
-  readonly errorCode?: string
-  readonly errorMessage?: string
-  readonly imageSidecar?: ProviderImageSidecar
-}
+export { ComputerUseServiceError, type ExecuteComputerUseToolInput, type ExecuteComputerUseToolOutput } from './desktop-execution'
 
 interface PauseWaiter {
   readonly resolve: () => void
@@ -166,90 +88,6 @@ interface VoiceInputReservation {
   turnId: string
   window?: string
   cancel: () => void
-}
-
-function normalizeElementRef(ref: string): string {
-  const trimmed = ref.trim()
-  return SNAPSHOT_ELEMENT_REF_NO_AT_PATTERN.test(trimmed) ? `@${trimmed}` : trimmed
-}
-
-function normalizeDesktopArguments(record: Readonly<Record<string, unknown>>): Record<string, unknown> {
-  if (record.lines !== undefined) {
-    throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'Independent commands require a single authorized window and frame.', true, false)
-  }
-  // Never replay a retired visual rule as a plain action, including inside a batch.
-  if (record.repeat_visual !== undefined || isRecord(record.post_wait) && record.post_wait.visual !== undefined) {
-    throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'Unsupported visual action or wait condition. Check the current act arguments.', true, false)
-  }
-  const normalized: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(record)) {
-    if (key === '_foreground_only') continue
-    if (key === 'approved_host_window_id' || key === 'control_epoch' || key === '_recording' || key === 'allow_protected_host_window' || key === '_overlay' || key === '_target_sizing') continue
-    if (value === null || value === undefined) {
-      continue
-    }
-    if ((key === 'batch' || key === 'annotations') && Array.isArray(value)) {
-      normalized[key] = value.map(item => (isRecord(item) ? normalizeDesktopArguments(item) : item))
-      continue
-    }
-    normalized[key] = typeof value === 'string' && (key === 'target_ref' || key === 'to_ref' || key === 'root_ref' || key === 'post_observe_ref')
-      ? normalizeElementRef(value)
-      : value
-  }
-  return normalized
-}
-
-// Only passive reads use the host timer. Native act.wait_ms still waits for a target.
-function prepareDesktopReadWait(tool: ComputerUseToolName, args: Record<string, unknown>): number {
-  if ((tool !== 'observe' && tool !== 'window_manage') || args.wait_ms === undefined) return 0
-  const ms = args.wait_ms
-  delete args.wait_ms
-  if (typeof ms !== 'number' || !Number.isInteger(ms) || ms < 0 || ms > MAX_DESKTOP_READ_WAIT_MS) {
-    throw new ComputerUseServiceError('ERR_INVALID_ARGS', `Read wait_ms must be an integer from 0 to ${MAX_DESKTOP_READ_WAIT_MS}.`, true, false)
-  }
-  if (tool === 'window_manage') {
-    const id = canonicalizeWindowId(args.window_id)
-    const filtered = args.query !== undefined || args.cursor !== undefined || args.limit !== undefined
-    if (args.op !== 'list' || (ms > 0 && (!id || filtered))) {
-      throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'Use wait_ms with list and a single window_id, without list filters or pagination.', true, false)
-    }
-    if (ms > 0) args.query = id
-  }
-  return ms
-}
-
-function takePostWait(args: Record<string, unknown>) {
-  const wait = args.post_wait
-  if (wait === undefined) return
-  delete args.post_wait
-  if (process.platform !== 'win32' || !isRecord(wait) || typeof args.window_id !== 'string'
-    || !args.window_id.startsWith('hwnd:') || args.action === 'annotate' || args.action === 'clear_annotations'
-    || args.scroll_mode || args.post_observe_ref || !Number.isInteger(wait.ms) || Number(wait.ms) <= 0
-    || (wait.until !== 'stable' && wait.until !== 'appears' && wait.until !== 'disappears')
-    || (wait.until === 'stable' ? wait.query !== undefined : typeof wait.query !== 'string' || !wait.query.trim())) {
-    throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'post_wait requires a window and ms. Use query for appears/disappears. For stable, omit query.', true, false)
-  }
-  return { until: wait.until, query: wait.query, ms: prepareDesktopReadWait('observe', { wait_ms: wait.ms }) }
-}
-
-function checkUniquePoints(args: Record<string, unknown>) {
-  if (args.unique_points === undefined) return
-  const enabled = args.unique_points
-  delete args.unique_points
-  if (enabled === false) return
-  if (enabled !== true || !Array.isArray(args.batch) || !args.batch.length) {
-    throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'unique_points requires a click batch.', true, false)
-  }
-  const seen = new Set<string>()
-  for (const step of args.batch) {
-    if (!isRecord(step) || step.action !== 'click' || !Array.isArray(step.point)
-      || step.target_ref || step.target || step.crop_id !== args.crop_id) {
-      throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'Use unique_points for clicks in the same coordinate space.', true, false)
-    }
-    const key = JSON.stringify(step.point)
-    if (seen.has(key)) throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'Duplicate click point in unique_points batch. Check the mapping before acting.', true, false)
-    seen.add(key)
-  }
 }
 
 async function transcodeSidecarWebpImagesToPng(
@@ -293,301 +131,18 @@ async function transcodeSidecarWebpImagesToPng(
   return changed ? { ...result, content: nextContent } : result
 }
 
-export function unwrapUntrustedUiTextForHostDisplay(raw: unknown): string {
-  if (typeof raw !== 'string') return ''
-  const trimmed = raw.trim()
-  const match = UNTRUSTED_TAG_RE.exec(trimmed)
-  const inner = match ? match[1]! : trimmed
-  return inner
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&amp;', '&')
-    .trim()
-}
-
-export interface BoundedObserveElementsText {
-  readonly text: string
-  readonly truncated: boolean
-  readonly originalBytes: number
-  readonly retainedBytes: number
-  readonly omittedLineCount: number
-  readonly warning?: string
-}
-
-function sliceUtf8PrefixByCodePoints(text: string, maxBytes: number): string {
-  if (maxBytes <= 0 || !text) return ''
-  let low = 0
-  let high = Math.min(text.length, maxBytes)
-  if (high === text.length && Buffer.byteLength(text, 'utf8') <= maxBytes) {
-    return text
-  }
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2)
-    let safeMid = mid
-    if (safeMid > 0 && safeMid < text.length) {
-      const prevCode = text.charCodeAt(safeMid - 1)
-      if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
-        safeMid -= 1
-      }
-    }
-    if (safeMid <= low) {
-      const firstCode = text.charCodeAt(low)
-      const step = firstCode >= 0xd800 && firstCode <= 0xdbff ? 2 : 1
-      if (
-        low + step <= text.length
-        && Buffer.byteLength(text.slice(0, low + step), 'utf8') <= maxBytes
-      ) {
-        low += step
-      }
-      break
-    }
-    if (Buffer.byteLength(text.slice(0, safeMid), 'utf8') <= maxBytes) {
-      low = safeMid
-    } else {
-      high = safeMid - 1
-    }
-  }
-  return text.slice(0, low)
-}
-
-function clampSingleObserveLine(
-  line: string,
-  maxLineBytes: number,
-): { readonly line: string; readonly clamped: boolean } {
-  if (line.length * 3 <= maxLineBytes) {
-    return { line, clamped: false }
-  }
-  const lineBytes = Buffer.byteLength(line, 'utf8')
-  if (lineBytes <= maxLineBytes) {
-    return { line, clamped: false }
-  }
-
-  const marker = ` …[line_truncated total_bytes=${lineBytes}]`
-  const closeTag = '</untrusted_ui_content>'
-  const prefixBudget = Math.max(
-    48,
-    maxLineBytes - Buffer.byteLength(marker, 'utf8') - Buffer.byteLength(closeTag, 'utf8'),
-  )
-  let prefix = sliceUtf8PrefixByCodePoints(line, prefixBudget)
-  const lastLt = prefix.lastIndexOf('<')
-  const lastGt = prefix.lastIndexOf('>')
-  if (lastLt > lastGt) {
-    prefix = prefix.slice(0, lastLt)
-  }
-  const openCount = prefix.split('<untrusted_ui_content>').length - 1
-  const closeCount = prefix.split(closeTag).length - 1
-  const suffix = openCount > closeCount ? `${marker}${closeTag}` : marker
-  return {
-    line: `${prefix}${suffix}`,
-    clamped: true,
-  }
-}
-
-function isPriorityObserveLine(line: string): boolean {
-  return line.startsWith('#') || PRIORITY_OBSERVE_LINE_RE.test(line)
-}
-
-export function boundObserveElementsText(
-  elementsText: string,
-  maxBytes = MAX_OBSERVE_ELEMENTS_TEXT_BYTES,
-  originalBytesOverride?: number,
-): BoundedObserveElementsText {
-  const currentBytes = Buffer.byteLength(elementsText, 'utf8')
-  const originalBytes = originalBytesOverride ?? currentBytes
-  if (!elementsText || (currentBytes <= maxBytes && originalBytes <= maxBytes)) {
-    return {
-      text: elementsText,
-      truncated: false,
-      originalBytes,
-      retainedBytes: currentBytes,
-      omittedLineCount: 0,
-    }
-  }
-
-  const isOuterBlockWrapped = (
-    elementsText.startsWith(OUTER_UNTRUSTED_OPEN)
-    && elementsText.endsWith(OUTER_UNTRUSTED_CLOSE)
-    && elementsText.indexOf('<untrusted_ui_content>', OUTER_UNTRUSTED_OPEN.length) === -1
-    && !elementsText.slice(OUTER_UNTRUSTED_OPEN.length, elementsText.length - OUTER_UNTRUSTED_CLOSE.length).includes('</untrusted_ui_content>')
-  )
-  const sourceBody = isOuterBlockWrapped
-    ? elementsText.slice(OUTER_UNTRUSTED_OPEN.length, elementsText.length - OUTER_UNTRUSTED_CLOSE.length)
-    : elementsText
-  const wrapperBytes = isOuterBlockWrapped
-    ? Buffer.byteLength(OUTER_UNTRUSTED_OPEN, 'utf8') + Buffer.byteLength(OUTER_UNTRUSTED_CLOSE, 'utf8')
-    : 0
-  const footerReserveBytes = 280 + wrapperBytes
-  const bodyBudgetBytes = Math.max(0, maxBytes - footerReserveBytes)
-  const maxSingleLineBytes = Math.max(
-    128,
-    Math.min(MAX_SINGLE_OBSERVE_LINE_BYTES, Math.floor(Math.max(256, bodyBudgetBytes) * 0.6)),
-  )
-  const rawLines = sourceBody.split('\n')
-  const selected = new Map<number, string>()
-  let usedBodyBytes = 0
-  let clampedAnyLine = false
-
-  for (let index = 0; index < rawLines.length; index += 1) {
-    const rawLine = rawLines[index]!
-    if (!isPriorityObserveLine(rawLine)) continue
-    const { line, clamped } = clampSingleObserveLine(rawLine, maxSingleLineBytes)
-    const lineBytes = Buffer.byteLength(line, 'utf8')
-    const sepBytes = selected.size > 0 ? 1 : 0
-    if (usedBodyBytes + sepBytes + lineBytes <= bodyBudgetBytes) {
-      selected.set(index, line)
-      usedBodyBytes += sepBytes + lineBytes
-      if (clamped) clampedAnyLine = true
-    }
-  }
-
-  for (let index = 0; index < rawLines.length; index += 1) {
-    if (selected.has(index)) continue
-    const rawLine = rawLines[index]!
-    const { line, clamped } = clampSingleObserveLine(rawLine, maxSingleLineBytes)
-    const lineBytes = Buffer.byteLength(line, 'utf8')
-    const sepBytes = selected.size > 0 ? 1 : 0
-    if (usedBodyBytes + sepBytes + lineBytes <= bodyBudgetBytes) {
-      selected.set(index, line)
-      usedBodyBytes += sepBytes + lineBytes
-      if (clamped) clampedAnyLine = true
-    } else {
-      break
-    }
-  }
-
-  const retainedLines: string[] = []
-  for (let index = 0; index < rawLines.length; index += 1) {
-    const kept = selected.get(index)
-    if (kept !== undefined) {
-      retainedLines.push(kept)
-    }
-  }
-
-  const omittedLineCount = rawLines.length - retainedLines.length
-  const footer = `# [elements_text_truncated: omitted ${omittedLineCount} of ${rawLines.length} lines (original_bytes=${originalBytes}); pass root_ref="@<snapshot_id>:<seq>" with mode="full" or inspect_visual]`
-  const retainedBody = retainedLines.join('\n')
-  const wrappedBody = isOuterBlockWrapped
-    ? `${OUTER_UNTRUSTED_OPEN}${retainedBody}${OUTER_UNTRUSTED_CLOSE}`
-    : retainedBody
-  const assembled = retainedLines.length > 0
-    ? `${wrappedBody}\n${footer}`
-    : sliceUtf8PrefixByCodePoints(footer, maxBytes)
-  const retainedBytes = Buffer.byteLength(assembled, 'utf8')
-  const warning = `Host safety fuse bounded elements_text from ${originalBytes} bytes to ${retainedBytes} bytes (omitted ${omittedLineCount} lines${clampedAnyLine ? ', clamped oversized line values' : ''}). Pass root_ref with mode="full" or use inspect_visual for dense subtrees.`
-
-  return {
-    text: assembled,
-    truncated: true,
-    originalBytes,
-    retainedBytes,
-    omittedLineCount,
-    warning,
-  }
-}
-
-function parseExpectedWindowFrameKey(frameKey: string, windowId: string): Record<string, unknown> | undefined {
-  try {
-    const outer: unknown = JSON.parse(frameKey)
-    if (!Array.isArray(outer) || outer.length !== 3) return undefined
-    const [keyJson, boundsPx, dpi] = outer
-    if (typeof keyJson !== 'string' || !Array.isArray(boundsPx) || boundsPx.length !== 4
-      || !boundsPx.every(v => typeof v === 'number' && Number.isInteger(v))
-      || typeof dpi !== 'number' || !Number.isInteger(dpi) || dpi <= 0) return undefined
-    const inner: unknown = JSON.parse(keyJson)
-    if (!Array.isArray(inner) || inner.length !== 6) return undefined
-    const [wid, pid, exeName, className, title, elevated] = inner
-    if (wid !== windowId || typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0
-      || typeof exeName !== 'string' || typeof className !== 'string' || typeof title !== 'string'
-      || typeof elevated !== 'boolean') return undefined
-    return { pid, exe_name: exeName, class_name: className, title, elevated, bounds_px: boundsPx, dpi }
-  } catch {
-    return undefined
-  }
-}
-
-function resolveInspectVisualSizing(
-  budget: ReturnType<typeof resolveComputerUseVisionBudget>,
-  upscaleLongEdge = true,
-) {
-  const detailHint: RuntimePromptImageDetail = budget.targetSizing.detail_hint === 'auto'
-    ? 'auto'
-    : (budget.targetSizing.detail_hint === 'low' ? 'high' : budget.targetSizing.detail_hint)
-  const maxLongEdge = !upscaleLongEdge || budget.preferredCoordinateMode === 'sent_image_px'
-    ? budget.targetSizing.max_long_edge
-    : Math.max(budget.targetSizing.max_long_edge, 1_600)
-  return {
-    detailHint,
-    sizing: {
-      ...budget.targetSizing,
-      max_long_edge: maxLongEdge,
-      detail_hint: detailHint,
-    },
-  }
-}
-
-function readCoordinatePair(value: unknown, label: string): readonly [number, number] {
-  if (
-    !Array.isArray(value)
-    || value.length !== 2
-    || typeof value[0] !== 'number'
-    || typeof value[1] !== 'number'
-    || !Number.isFinite(value[0])
-    || !Number.isFinite(value[1])
-  ) {
-    throw new ComputerUseServiceError(
-      'ERR_INVALID_ARGS',
-      `${label} must be a 2-number [x, y] coordinate array.`,
-      true,
-    )
-  }
-  return [value[0], value[1]] as const
-}
-
-function readRegionQuad(value: unknown): readonly [number, number, number, number] {
-  if (
-    !Array.isArray(value)
-    || value.length !== 4
-    || value.some(item => typeof item !== 'number' || !Number.isFinite(item))
-  ) {
-    throw new ComputerUseServiceError(
-      'ERR_INVALID_ARGS',
-      'region must be a 4-number [x1, y1, x2, y2] coordinate array.',
-      true,
-    )
-  }
-  return [
-    value[0] as number,
-    value[1] as number,
-    value[2] as number,
-    value[3] as number,
-  ] as const
-}
-
-export function toSidecarOverlayWire(
-  config: ResolvedControlOverlayConfig,
-): Record<string, unknown> {
-  return {
-    enabled: config.enabled,
-    lock_input: config.lockInput,
-    shield_style: config.shieldStyle,
-    primary_rgb: [...hexColorToRgbTuple(config.theme.primaryColor)],
-    active_rgb: [...hexColorToRgbTuple(config.theme.activeColor)],
-    glow_radius_px: config.theme.glowRadiusPx,
-    breathing_period_ms: config.theme.breathingPeriodMs,
-    shimmer_period_ms: config.theme.shimmerPeriodMs,
-    shimmer_intensity: config.theme.shimmerIntensity,
-    veil_rgb: [...hexColorToRgbTuple(config.theme.veilColor)],
-    veil_opacity: config.theme.veilOpacity,
-    cursor_rgb: [...hexColorToRgbTuple(config.theme.cursorColor)],
-  }
-}
-
 export interface ComputerUseServiceOptions {
+  readonly live?: DesktopLiveAccess
   readonly sidecarClient?: ComputerUseSidecarClient
   readonly elevatedSidecarClient?: ComputerUseSidecarClient
   readonly pathOptions?: ComputerUseSidecarPathOptions
   readonly windowsFastProtocol?: boolean
 }
+
+type DesktopLease =
+  | { status: 'idle'; holder: null; releasing?: true }
+  | { status: 'running'; holder: DesktopControllerIdentity; finished?: boolean }
+  | { status: 'paused'; holder: DesktopControllerIdentity; finished: boolean }
 
 export class ComputerUseService {
   readonly #recording = new DesktopRecording(() => this.#emitStateChanged())
@@ -642,14 +197,16 @@ export class ComputerUseService {
   #lastPersistentProbeAt = 0
   readonly #elevatedSessions = new Set<string>()
   #transientElevationDepth = 0
-  readonly #anchorStore = new ComputerUseCoordinateAnchorStore()
-  readonly #windowsById = new BoundedLruMap<string, ComputerUseTargetWindowObservation>(MAX_CACHED_WINDOWS)
-  readonly #windowFrameKeys = new WeakMap<ComputerUseTargetWindowObservation, string>()
-  readonly #elementsBySnapshotKey = new BoundedLruMap<string, readonly ComputerUseStructuredElement[]>(MAX_CACHED_ELEMENT_SNAPSHOTS)
-  readonly #latestSnapshotByRootSession = new BoundedLruMap<string, string>(MAX_TRACKED_ROOT_SESSIONS)
+  readonly #observations = new DesktopObservationStore({
+    hasMonitor: (root, id) => this.#live.hasMonitor(root, id),
+    observedWindow: (id, title) => {
+      this.#targetWindowId = id
+      if (title) this.#targetWindowTitle = title
+    },
+  })
   readonly #executionQueues = new Map<string, Promise<void>>()
   #controlEpoch = 1
-  #releasing = false
+  #lease: DesktopLease = { status: 'idle', holder: null }
   #reserved: DesktopControllerIdentity | undefined
   readonly #waiting = new Set<{ identity: DesktopControllerIdentity; settle: (error?: unknown) => void }>()
   readonly #plans = new Map<string, {
@@ -664,15 +221,17 @@ export class ComputerUseService {
   #linkedMonitor: string | undefined
   #monitorRoot: string | undefined
   #portalShare: { windowId: string; access: 'view' | 'control' } | undefined
-  #cursorOnly = livePerception.visualActive
+  readonly #live: DesktopLiveAccess
+  readonly #detachVisual: () => void
+  #lastOverlayVisualState: boolean
   #warmKey = ''
   #warmLease: { client: ComputerUseSidecarClient; id: string; root: string; result: ReturnType<ComputerUseSidecarClient['callTool']> } | undefined
   #monitorClient: ComputerUseSidecarClient | undefined
 
   #warmDesktop() {
     if (process.platform !== 'win32') return
-    const call = livePerception.snapshot().call
-    const source = call && livePerception.latest(call.owner.sessionId, call.callId)
+    const call = this.#live.activeCall
+    const source = call && this.#live.latest(call.owner.sessionId, call.callId)
     const id = source?.monitorId ?? source?.windowId
     const key = call && id ? JSON.stringify([call.callId, id]) : ''
     if (key === this.#warmKey) return
@@ -684,7 +243,7 @@ export class ComputerUseService {
     if (!isComputerUsePluginReady()) { this.#warmKey = ''; return }
     const root = call.owner.rootSessionId
     void this.ensurePersistentElevationSynced().then(async () => {
-      if (key !== this.#warmKey || this.#holder || this.#releasing) return
+      if (key !== this.#warmKey || this.#holder || this.#reserved || this.#releasing) return
       const client = this.isElevationGranted(root) ? this.#getOrCreateElevatedClient(this.#persistentElevationGranted) : this.#client
       const options = { showTargetBorder: getComputerUsePluginSettings().showTargetBorder }
       if (!source?.monitorId) {
@@ -702,26 +261,26 @@ export class ComputerUseService {
     }).catch(error => console.debug('[Live] 桌面预热未完成', error))
   }
 
-  readonly #detachVisual = livePerception.subscribe(() => {
+  #syncVisual() {
     const marks = this.#annotationOwner
-    if (marks?.source && livePerception.guideSource(marks.session, marks.target)?.grant !== marks.source.grant) {
+    if (marks?.source && this.#live.guideSource(marks.session, marks.target)?.grant !== marks.source.grant) {
       recordDiagnostic({ kind: 'voice_delegation', session: diagnosticKey(marks.session), call: diagnosticKey(marks.source.callId), voiceStage: 'source_changed' })
       void this.clearAnnotations(marks.root)
     }
     this.#warmDesktop()
-    if (this.#linkedMonitor && this.#monitorRoot && !livePerception.hasMonitor(this.#monitorRoot, this.#linkedMonitor)) {
+    if (this.#linkedMonitor && this.#monitorRoot && !this.#live.hasMonitor(this.#monitorRoot, this.#linkedMonitor)) {
       const session = this.#monitorRoot
       this.#linkedMonitor = undefined
       void this.stop(session)
     }
-    if (this.#cursorOnly === livePerception.visualActive) return
-    this.#cursorOnly = livePerception.visualActive
+    if (this.#lastOverlayVisualState === this.#live.visualActive) return
+    this.#lastOverlayVisualState = this.#live.visualActive
     this.#lastSyncedOverlayKey = null
     if (!this.#holder) return
     const payload = { overlay: this.#overlay(this.#targetWindowId) }
     void this.#client.configureOverlay?.(payload)
     void this.#elevatedClient?.configureOverlay?.(payload)
-  })
+  }
   #stopRevision = 0
   readonly #listeners = new Set<(snapshot: ComputerUseStatusSnapshot) => void>()
   readonly #pauseWaiters = new Set<PauseWaiter>()
@@ -729,20 +288,18 @@ export class ComputerUseService {
   #windowHandoff = false
 
   #revision = 0
-  #status: ComputerUseLeaseStatus = 'idle'
   #preview: { id: string; data: string; windowId: string | null; rendered?: Promise<string | null> } | null = null
-  #holder: DesktopControllerIdentity | null = null
   #foregroundClient: ComputerUseSidecarClient | null = null
   #annotationOwner?: {
     root: string; session: string; client: ComputerUseSidecarClient; target: string
-    source: ReturnType<typeof livePerception.guideSource>
+    source: ReturnType<typeof desktopLiveAccess.guideSource>
   }
   #guideTimer?: ReturnType<typeof setTimeout>
 
   recentGuideTarget(session: string) {
     const owner = this.#annotationOwner
     if (owner?.session !== session || owner.root !== session) return
-    if (owner.source && livePerception.guideSource(session, owner.target)?.grant !== owner.source.grant) return
+    if (owner.source && this.#live.guideSource(session, owner.target)?.grant !== owner.source.grant) return
     if (!owner.source && owner.target.startsWith('monitor:') && !this.ownsMonitor(session, owner.target)) return
     return owner.target
   }
@@ -751,7 +308,7 @@ export class ComputerUseService {
     clearTimeout(this.#guideTimer)
     const source = this.#annotationOwner?.source
     this.#annotationOwner = undefined
-    if (source?.key) livePerception.guideDelivery?.({ type: 'guide_patch', callId: source.callId, patch: { key: source.key } })
+    if (source?.key) this.#live.guideDelivery?.({ type: 'guide_patch', callId: source.callId, patch: { key: source.key } })
   }
 
   // Only a currently shared surface gets feedback. Poll revisions while guides
@@ -759,12 +316,12 @@ export class ComputerUseService {
   async #refreshGuides(revision?: number) {
     const owner = this.#annotationOwner
     const source = owner?.source
-    if (!owner || !source?.key || !owner.client.readGuides || !livePerception.guideDelivery) return
+    if (!owner || !source?.key || !owner.client.readGuides || !this.#live.guideDelivery) return
     const patch = await owner.client.readGuides(owner.target, revision).catch(() => undefined)
-    if (owner !== this.#annotationOwner || livePerception.guideSource(owner.session, owner.target)?.grant !== source.grant) return
+    if (owner !== this.#annotationOwner || this.#live.guideSource(owner.session, owner.target)?.grant !== source.grant) return
     if (patch?.retired) { this.#forgetGuides(); return }
     if (!patch?.unchanged) {
-      livePerception.guideDelivery({ type: 'guide_patch', callId: source.callId,
+      this.#live.guideDelivery({ type: 'guide_patch', callId: source.callId,
         patch: { key: source.key, ...(patch?.png && patch.box && { png: patch.png, box: patch.box }) } })
       revision = patch?.revision
     }
@@ -784,7 +341,6 @@ export class ComputerUseService {
       return false
     }
   }
-  #turnFinishedWhilePaused = false
   #targetWindowId: string | null = null
   #targetWindowTitle: string | null = null
   #activeToolName: ComputerUseToolName | null = null
@@ -798,6 +354,9 @@ export class ComputerUseService {
   #unsubscribeOverlaySettings: (() => void) | null = null
 
   constructor(options?: ComputerUseServiceOptions) {
+    this.#live = options?.live ?? desktopLiveAccess
+    this.#lastOverlayVisualState = this.#live.visualActive
+    this.#detachVisual = this.#live.subscribe(() => this.#syncVisual())
     this.#pathOptions = options?.pathOptions
     this.#injectedElevatedClient = options?.elevatedSidecarClient
     this.#hasInjectedClients = Boolean(options?.sidecarClient || options?.elevatedSidecarClient)
@@ -809,9 +368,7 @@ export class ComputerUseService {
         options?.pathOptions?.onDisconnected?.()
         void this.#recording.cancel()
         this.#forgetSharedDesktop()
-        this.#anchorStore.clearAll()
-        this.#elementsBySnapshotKey.clear()
-        this.#latestSnapshotByRootSession.clear()
+        this.#observations.clearSnapshots()
         this.#lastSyncedOverlayKey = null
       },
     })
@@ -1207,19 +764,17 @@ export class ComputerUseService {
     if (args.camera !== undefined || args.action === 'record_stop' || args.action === 'record_checkpoint') return undefined
     if (args.action !== undefined && args.action !== 'crop' && args.window_id) return canonicalizeWindowId(args.window_id)
     const budget = resolveComputerUseVisionBudget({provider:apiProvider, model})
-    return this.#anchorStore.getSnapshot(sessionId, typeof args.snapshot_id === 'string' ? args.snapshot_id.trim() : undefined, {
+    return this.#observations.anchors.getSnapshot(sessionId, typeof args.snapshot_id === 'string' ? args.snapshot_id.trim() : undefined, {
       preferVisual: budget.preferredCoordinateMode === 'sent_image_px', windowId: canonicalizeWindowId(args.window_id) || undefined,
     })?.windowId
   }
 
   private snapshotWindowId(sessionId: string, snapshotId: unknown) {
-    return typeof snapshotId === 'string' ? this.#anchorStore.getSnapshot(sessionId, snapshotId)?.windowId : undefined
+    return typeof snapshotId === 'string' ? this.#observations.anchors.getSnapshot(sessionId, snapshotId)?.windowId : undefined
   }
 
   getCachedWindow(windowId: string | undefined): ComputerUseTargetWindowObservation | null {
-    const canonical = canonicalizeWindowId(windowId)
-    if (!canonical) return null
-    return this.#windowsById.get(canonical) ?? null
+    return this.#observations.getCachedWindow(windowId)
   }
 
   async #lookupSharedWindow(windowId: string, signal?: AbortSignal) {
@@ -1238,7 +793,7 @@ export class ComputerUseService {
 
   async resolveWatchWindow(windowId: string, signal?: AbortSignal) {
     const match = await this.#lookupSharedWindow(windowId, signal)
-    return match && this.#recordWindowSummary(match)
+    return match && this.#observations.recordWindowSummary(match)
   }
 
   async prepareVoiceWindow(windowId: string) {
@@ -1249,92 +804,45 @@ export class ComputerUseService {
       && !win.hung && !win.minimized && !win.cloaked) return windowFrameKey(win)
   }
 
-  #stopDisplayWatch(root: string) {
-    const watch = livePerception.snapshot().watch
-    if (watch?.targetScope === 'desktop' && !watch.reusedCallId && watch.owner.rootSessionId === root) {
-      livePerception.stopWatch()
-    }
-  }
-
   #forgetSharedDesktop(): void {
     this.#linkedMonitor = undefined
     this.#monitorRoot = undefined
     this.#portalShare = undefined
     this.#monitorClient = undefined
     this.#warmLease = undefined
-    if (this.#targetWindowId && this.#windowsById.get(this.#targetWindowId)?.sharedDesktop) {
+    if (this.#targetWindowId && this.#observations.isSharedDesktop(this.#targetWindowId)) {
       this.#preview = null
       this.#targetWindowId = null
       this.#targetWindowTitle = null
     }
-    this.#windowsById.deleteMatching(window => window.sharedDesktop === true)
+    this.#observations.forgetSharedDesktop()
   }
 
   resolveTargetElementSummary(
     rootSessionId: string,
     args: Readonly<Record<string, unknown>>,
   ): ComputerUseTargetElementObservation | null {
-    const rootKey = rootSessionId.trim()
-    if (!rootKey) return null
-
-    let candidateRef: string | undefined
-    if (typeof args.target_ref === 'string' && args.target_ref.trim()) {
-      candidateRef = args.target_ref.trim()
-    } else if (Array.isArray(args.batch)) {
-      for (const item of args.batch) {
-        if (isRecord(item) && typeof item.target_ref === 'string' && item.target_ref.trim()) {
-          candidateRef = item.target_ref.trim()
-          break
-        }
-      }
-    }
-    if (!candidateRef) return null
-
-    const parsedRef = ELEMENT_REF_RE.exec(normalizeElementRef(candidateRef))
-    if (!parsedRef) return null
-    const seq = Number.parseInt(parsedRef.groups?.seq ?? '', 10)
-    if (!Number.isFinite(seq)) return null
-
-    const explicitSnap = typeof args.snapshot_id === 'string' && args.snapshot_id.trim()
-      ? args.snapshot_id.trim()
-      : undefined
-    const snapshotId = parsedRef.groups?.snapshot
-      ?? explicitSnap
-      ?? this.#latestSnapshotByRootSession.get(rootKey)
-    if (!snapshotId) return null
-
-    const elements = this.#elementsBySnapshotKey.get(`${rootKey}:${snapshotId}`)
-    if (!elements || elements.length === 0) return null
-    const matched = elements.find(item => item.seq === seq)
-    if (!matched) return null
-
-    return Object.freeze({
-      ref: matched.ref,
-      role: matched.role,
-      name: matched.name,
-      ...(matched.automation_id ? { automationId: matched.automation_id } : {}),
-      ...(matched.value ? { value: matched.value } : {}),
-    })
+    return this.#observations.resolveTargetElementSummary(rootSessionId, args)
   }
 
   #desktop(id?: string | null) {
-    return !!id && (id.startsWith('monitor:') || this.#windowsById.get(id)?.sharedDesktop === true)
+    return !!id && (id.startsWith('monitor:') || this.#observations.isSharedDesktop(id))
   }
 
   #overlay(id?: string | null, config = getComputerUseOverlayConfig()) {
     const wire = toSidecarOverlayWire(config)
-    return this.#cursorOnly || this.#desktop(id) ? { ...wire, lock_input: false, cursor_only: true } : wire
+    return this.#live.visualActive || this.#desktop(id) ? { ...wire, lock_input: false, cursor_only: true } : wire
   }
 
   ownsMonitor(root: string, id: string) {
-    return id.startsWith('monitor:') && (livePerception.hasMonitor(root, id)
-      || (this.#monitorRoot === root && this.#windowsById.get(id)?.sharedDesktop === true))
+    return id.startsWith('monitor:') && (this.#live.hasMonitor(root, id)
+      || (this.#monitorRoot === root && this.#observations.isSharedDesktop(id)))
   }
 
   portalShareAccess(root: string, id: string) {
     // Listing a portal surface never grants access. Only the successful share
     // response binds the native handle to the controller that opened it.
-    if (this.#monitorRoot === root && this.#portalShare?.windowId === id && this.#windowsById.get(id)?.sharedDesktop) {
+    if (this.#monitorRoot === root && this.#portalShare?.windowId === id && this.#observations.isSharedDesktop(id)) {
       return this.#portalShare.access
     }
     return undefined
@@ -1350,7 +858,8 @@ export class ComputerUseService {
     const owns = this.#holder?.sessionId === sessionId || this.#holder?.rootSessionId === sessionId
     // A command can be waiting behind a read, another lease or a native
     // operation. Retire its queue generation before inspecting the active tool.
-    const plan = this.#plans.get(owns ? this.#holder!.rootSessionId : sessionId)
+    const pendingRoot = this.#reserved?.sessionId === sessionId ? this.#reserved.rootSessionId : sessionId
+    const plan = this.#plans.get(owns ? this.#holder!.rootSessionId : pendingRoot)
     if (plan) plan.steeringGeneration = ++plan.generation
     for (const item of [...this.#waiting]) {
       if (item.identity.sessionId === sessionId || item.identity.rootSessionId === sessionId) {
@@ -1363,9 +872,7 @@ export class ComputerUseService {
     }
     if (process.platform !== 'win32' || !owns
       || this.#status !== 'running' || this.#activeToolName !== 'act') return
-    const yield_before_epoch = ++this.#controlEpoch
-    void this.#client.configureOverlay?.({ yield_before_epoch })
-    void this.#elevatedClient?.configureOverlay?.({ yield_before_epoch })
+    this.#advanceControlEpoch('yield')
   }
 
   interrupt(session: string) {
@@ -1373,10 +880,15 @@ export class ComputerUseService {
     if (!holder || (holder.rootSessionId !== session && holder.sessionId !== session)) return
     const plan = this.#plans.get(holder.rootSessionId)
     if (plan) plan.generation++
-    const control_epoch = ++this.#controlEpoch
-    this.#inFlightAbortController?.abort(new Error('USER_INTERRUPTED'))
-    void this.#client.configureOverlay?.({ control_epoch })
-    void this.#elevatedClient?.configureOverlay?.({ control_epoch })
+    this.#advanceControlEpoch('interrupt')
+  }
+
+  #advanceControlEpoch(reason: 'yield' | 'interrupt' | 'park-scroll') {
+    const epoch = ++this.#controlEpoch
+    if (reason === 'interrupt') this.#inFlightAbortController?.abort(new Error('USER_INTERRUPTED'))
+    const payload = reason === 'yield' ? { yield_before_epoch: epoch } : { control_epoch: epoch }
+    void this.#client.configureOverlay?.(payload)
+    void this.#elevatedClient?.configureOverlay?.(payload)
   }
 
   #busy() {
@@ -1385,11 +897,37 @@ export class ComputerUseService {
       '桌面由「' + label + '」占用。请优先使用内置浏览器或文件命令，或稍后重试。', true, false)
   }
 
+  get #holder() { return this.#lease.holder }
+  get #status() { return this.#lease.status }
+  get #releasing() { return this.#lease.status === 'idle' && !!this.#lease.releasing }
+
+  // Keep ownership changes synchronous. The reservation spans asynchronous
+  // cleanup and can coexist with a paused holder until its request resumes.
+  #transitionLease(next: DesktopLease | { status: 'reserve' | 'withdraw'; owner: DesktopControllerIdentity }) {
+    if ('owner' in next) {
+      if (next.status === 'reserve') this.#reserved = next.owner
+      else if (this.#reserved === next.owner) this.#reserved = undefined
+      return
+    }
+    if (next.status === 'running' && this.#reserved === next.holder) this.#reserved = undefined
+    if (next.status === 'idle') {
+      if (next.releasing) this.#stopRevision++
+      this.#windowHandoff = false
+      this.#stepCount = 0
+      this.#lastError = null
+    }
+    if (next.status !== 'running') {
+      this.#activeToolName = null
+      this.#activeStepTitle = null
+    }
+    this.#lease = next
+  }
+
   #handoff() {
     if (this.#holder || this.#reserved || this.#releasing) return
     const head = this.#waiting.values().next().value
     if (head) {
-      this.#reserved = head.identity
+      this.#transitionLease({ status: 'reserve', owner: head.identity })
       head.settle()
     }
   }
@@ -1416,7 +954,7 @@ export class ComputerUseService {
   }
 
   observePointInput(request: Parameters<DesktopPointInput['observe']>[0]) {
-    return this.#delivered?.pointInput?.observe(request, livePerception.bindDesktopDecision(request.sessionId, true))
+    return this.#delivered?.pointInput?.observe(request, this.#live.bindDesktopDecision(request.sessionId, true))
   }
 
   // Expand before approval. A second call, even from the same model output,
@@ -1430,12 +968,17 @@ export class ComputerUseService {
     const assertObservation = () => {
       if (this.#delivered !== prior || this.#holder !== prior.owner || this.#status !== 'running'
         || this.#controlEpoch !== prior.epoch || this.#resumedTargets.has(identity.rootSessionId) || !input.current()
-        || !input.matchesAnchor(this.#anchorStore, identity.rootSessionId)) throw stale()
+        || !input.matchesAnchor(this.#observations.anchors, identity.rootSessionId)) throw stale()
     }
     assertObservation()
     const bound = input.take(identity, args)
     if (!bound) throw stale()
     return { args: bound, assertObservation, pointFrameKey: input.frameKey }
+  }
+
+  #requiresFreshObservation(root: string, window: string) {
+    const resumed = this.#resumedTargets.get(root)
+    return resumed !== undefined && (!resumed || resumed !== window)
   }
 
   // Each continuation is pinned to the preceding native snapshot and the
@@ -1454,7 +997,7 @@ export class ComputerUseService {
     if ('live_frame' in args) return { args: expanded }
     const prior = this.#delivered
     const win = this.getCachedWindow(args.window_id)
-    const pointFrameKey = win && this.#windowFrameKeys.get(win)
+    const pointFrameKey = win && this.#observations.frameKey(win)
     const stale = () => new ComputerUseServiceError('ERR_STALE_REF',
       '连续动作的窗口或快照已变化。请核对当前画面，不要重复已发送的动作。', false, false)
     if (!prior || !pointFrameKey || prior.window !== args.window_id || prior.snapshot !== args.snapshot_id
@@ -1463,7 +1006,7 @@ export class ComputerUseService {
       || prior.owner.actor !== identity.actor) throw stale()
     const assertObservation = () => {
       if (prior !== this.#delivered || this.#holder !== prior.owner || this.#controlEpoch !== prior.epoch
-        || this.#status !== 'running' || this.#resumedTargets.has(identity.rootSessionId)) throw stale()
+        || this.#status !== 'running' || this.#requiresFreshObservation(identity.rootSessionId, prior.window)) throw stale()
     }
     assertObservation()
     return { args: expanded, assertObservation, pointFrameKey }
@@ -1483,7 +1026,7 @@ export class ComputerUseService {
       if (prior !== this.#delivered || prior.owner !== this.#holder || prior.epoch !== this.#controlEpoch
         || this.#status !== 'running' || identity.sessionId !== prior.owner.sessionId || identity.turnId !== prior.owner.turnId
         || identity.executionId !== prior.owner.executionId
-        || identity.rootSessionId !== prior.owner.rootSessionId || this.#resumedTargets.has(identity.rootSessionId)) throw stale()
+        || identity.rootSessionId !== prior.owner.rootSessionId || this.#requiresFreshObservation(identity.rootSessionId, prior.window)) throw stale()
     }
     assertObservation()
     return { args: { ...args, window_id: prior.window, snapshot_id: prior.snapshot }, assertObservation }
@@ -1531,7 +1074,7 @@ export class ComputerUseService {
     const guideSession = normalizedInput.identity.sessionId
     const guideWindow = canonicalizeWindowId(normalizedInput.args.window_id)
     const guide = input.toolName === 'act' && normalizedInput.args.action === 'annotate'
-    const requestedSource = guide ? livePerception.guideSource(guideSession, guideWindow) : undefined
+    const requestedSource = guide ? this.#live.guideSource(guideSession, guideWindow) : undefined
     const clearGuides = input.toolName === 'act' && input.args.action === 'clear_annotations' && input.args.batch === undefined
     const target = clearGuides ? '' : canonicalizeWindowId(input.args.window_id) || (input.args.op === 'share'
       ? canonicalizeWindowId(input.args.monitor_id) || 'monitor:primary' : '')
@@ -1572,18 +1115,22 @@ export class ComputerUseService {
         await this.#waitForLease(input.identity, input.signal)
         input.listTiming?.enter('desktop_host_ms')
       }
-      if (plan.stopped) throw new ComputerUseServiceError('computer_use_stopped_by_user', '桌面控制已停止。', false, false)
-      if (generation !== plan.generation) {
+      const assertPlanCurrent = () => {
+        if (plan.stopped) throw new ComputerUseServiceError('computer_use_stopped_by_user', '桌面控制已停止。', false, false)
+        if (generation === plan.generation) return
         if (plan.generation === plan.steeringGeneration) {
           throw new ComputerUseServiceError('ERR_ACTION_SUPERSEDED', '指令已更新，未执行旧步骤。请按新要求重新核对目标。', false, false)
         }
         throw new ComputerUseServiceError('USER_INTERRUPTED', '桌面控制目标已变化，请重新观察。', false, false)
       }
-      if (this.#reserved === input.identity) this.#reserved = undefined
+      assertPlanCurrent()
+      // Keep the global slot until the new holder is installed, including any
+      // asynchronous cleanup of a recording retained by the previous goal.
+      this.#transitionLease({ status: 'reserve', owner: input.identity })
       // Only the same turn can use a previously delivered UIA baseline. Unseen
       // samples from local scrolling and waits must not become a diff base.
       input.assertObservation?.()
-      if (guide && requestedSource?.grant !== livePerception.guideSource(guideSession, guideWindow)?.grant) {
+      if (guide && requestedSource?.grant !== this.#live.guideSource(guideSession, guideWindow)?.grant) {
         throw new ComputerUseServiceError('ERR_STALE_REF', '共享画面已切换，请重新定位。', true, false)
       }
       const prior = this.#delivered
@@ -1608,8 +1155,10 @@ export class ComputerUseService {
         && prior.owner.sessionId === input.identity.sessionId && prior.owner.turnId === input.identity.turnId
         && prior.owner.executionId === input.identity.executionId
         && this.#holder?.turnId === prior.owner.turnId && this.#status === 'running' && !this.#resumedTargets.has(queueKey)
-      const result = await this.#executeToolSerialized(incremental
-        ? { ...normalizedInput, args: { ...read, mode: 'diff', since_snapshot_id: prior.snapshot } } : normalizedInput, toolEnteredAt)
+      const result = await this.#executeToolSerialized(
+        incremental ? { ...normalizedInput, args: { ...read, mode: 'diff', since_snapshot_id: prior.snapshot } } : normalizedInput,
+        toolEnteredAt, assertPlanCurrent,
+      )
       const observation = input.toolName === 'window_manage' ? result.data.initial_observation
         : input.toolName === 'observe' ? result.data : input.toolName === 'act' && !read.scroll_mode
           ? result.data.post_observation : undefined
@@ -1639,12 +1188,19 @@ export class ComputerUseService {
       }
       return result
     } finally {
-      if (this.#reserved === input.identity) this.#reserved = undefined
+      // A resumed waiter can fail validation before installing its own lease.
+      // In that case the finished turn has no further finishTurn to release it.
+      if (this.#reserved === input.identity && this.#lease.status === 'running' && this.#lease.finished) {
+        this.#transitionLease({ status: 'idle', holder: null })
+        this.#emitStateChanged()
+      }
+      this.#transitionLease({ status: 'withdraw', owner: input.identity })
       releaseQueue()
       this.#handoff()
       if (this.#executionQueues.get(queueKey) === chainedTail) {
         this.#executionQueues.delete(queueKey)
-        if (this.#holder?.rootSessionId !== queueKey && plan === this.#plans.get(queueKey)) this.#plans.delete(queueKey)
+        // A stopped child reservation can leave its parent holding the desktop.
+        if ((plan.stopped || this.#holder?.rootSessionId !== queueKey) && plan === this.#plans.get(queueKey)) this.#plans.delete(queueKey)
       }
     }
   }
@@ -1655,7 +1211,7 @@ export class ComputerUseService {
     dispatch: Parameters<typeof waitForDesktop>[4],
   ): Promise<ExecuteComputerUseToolOutput> {
     const { sessionId } = input.identity
-    const call = livePerception.snapshot().call
+    const call = this.#live.activeCall
     if (!read.ok || !call || call.owner.sessionId !== sessionId || call.status === 'error'
       || input.identity.actor !== 'main-agent' || !windowId.startsWith('hwnd:')
       || read.data.window_id !== windowId || input.args.root_ref || input.args.query) return read
@@ -1663,9 +1219,9 @@ export class ComputerUseService {
     if (!page?.challenge || !page.instruction) return read
     const inputId = getActiveMainSessionInputId(sessionId)
     if (voiceDelegationForInput(sessionId, inputId)?.callId !== call.callId) return read
-    const source = livePerception.latest(sessionId, call.callId)
+    const source = this.#live.latest(sessionId, call.callId)
     const shareId = source?.windowId ?? source?.monitorId
-    const share = () => shareId && livePerception.guideSource(sessionId, shareId)?.grant
+    const share = () => shareId && this.#live.guideSource(sessionId, shareId)?.grant
     const grant = share()
     if (source && (!grant || source.sourceKind !== 'screen' && source.windowId !== windowId)) return read
 
@@ -1675,10 +1231,10 @@ export class ComputerUseService {
     const check = () => {
       signal.throwIfAborted()
       input.assertCurrent?.()
-      const active = livePerception.snapshot().call
+      const active = this.#live.activeCall
       if (this.#holder !== input.identity || this.#status !== 'running' || active?.callId !== call.callId
         || active.status === 'error' || getActiveMainSessionInputId(sessionId) !== inputId
-        || grant !== share() || !source && livePerception.latest(sessionId, call.callId)) {
+        || grant !== share() || !source && this.#live.latest(sessionId, call.callId)) {
         throw new ComputerUseServiceError('USER_INTERRUPTED', '通话、任务或共享目标已变化，已停止等待验证。', false, false)
       }
     }
@@ -1687,24 +1243,29 @@ export class ComputerUseService {
     this.#activeStepTitle = '等待你完成人机验证'
     this.#setWindowHandoff(true)
     this.#emitStateChanged()
-    livePerception.reportExecutionProgress(sessionId, {
+    this.#live.reportExecutionProgress(sessionId, {
       kind: 'phase_narration', priority: 'alert', summary: '请你在原页面完成人机验证，页面恢复后我会自动继续。',
     })
     const wait = () => waitForBrowserPage(page, windowId, pid, dispatch, signal, check, source?.monitorId)
     return input.waitForUser ? input.waitForUser(wait) : wait()
   }
 
-  async #executeToolSerialized(input: ExecuteComputerUseToolInput, toolEnteredAt = performance.now()): Promise<ExecuteComputerUseToolOutput> {
+  async #executeToolSerialized(
+    input: ExecuteComputerUseToolInput, toolEnteredAt: number, assertPlanCurrent: () => void,
+  ): Promise<ExecuteComputerUseToolOutput> {
     input.signal?.throwIfAborted()
 
     if (this.#status === 'paused') {
       input.listTiming?.enter('desktop_pause_ms')
       await this.#waitWhilePaused(input.waitForUser, input.signal)
       input.listTiming?.enter('desktop_host_ms')
+      // Resume wakes the waiter before its host wrapper necessarily settles.
+      // A stop or correction in that gap must win before we reclaim the lease.
+      input.signal?.throwIfAborted()
+      assertPlanCurrent()
+      input.assertCurrent?.()
     }
-    input.signal?.throwIfAborted()
-    const resumed = this.#resumedTargets.get(input.identity.rootSessionId)
-    if (input.toolName === 'act' && resumed !== undefined && (!resumed || resumed !== canonicalizeWindowId(input.args.window_id))) {
+    if (input.toolName === 'act' && this.#requiresFreshObservation(input.identity.rootSessionId, canonicalizeWindowId(input.args.window_id))) {
       throw new ComputerUseServiceError('ERR_STALE_REF', '接管期间桌面可能已变化，请先重新观察要操作的目标。', false, false)
     }
 
@@ -1724,10 +1285,10 @@ export class ComputerUseService {
           '当前绘图请求需要修改画布。屏幕标注不会写入应用。请使用绘图工具和 drag，在画布上绘制并检查结果。', true, false)
       }
     }
-    const guideSource = drawing ? livePerception.guideSource(input.identity.sessionId, guideTarget) : undefined
+    const guideSource = drawing ? this.#live.guideSource(input.identity.sessionId, guideTarget) : undefined
     const liveWindow = input.args.live_frame !== undefined && input.toolName === 'act'
       && process.platform === 'win32' && input.identity.actor === 'main-agent'
-      ? livePerception.bindWindowInput(input.identity.sessionId, getActiveMainSessionInputId(input.identity.sessionId),
+      ? this.#live.bindWindowInput(input.identity.sessionId, getActiveMainSessionInputId(input.identity.sessionId),
         guideTarget, input.args.live_frame) : undefined
     const staleWindow = () => {
       recordDiagnostic({ kind: 'voice_delegation', session: diagnosticKey(input.identity.sessionId), voiceStage: 'window_stale' })
@@ -1794,6 +1355,7 @@ export class ComputerUseService {
     if (this.#recording.goal && !this.#recording.belongsTo(input.identity.sessionId, input.goalSignal)) {
       await this.#endRetainedRecording()
       input.signal?.throwIfAborted()
+      assertPlanCurrent()
       input.assertCurrent?.()
     }
     const isNewSessionLease = !this.#holder || this.#holder.rootSessionId !== input.identity.rootSessionId
@@ -1806,9 +1368,7 @@ export class ComputerUseService {
     if (this.#holder?.turnId !== input.identity.turnId || this.#holder?.sessionId !== input.identity.sessionId) {
       this.#foregroundClient = null
     }
-    this.#holder = input.identity
-    this.#status = 'running'
-    this.#turnFinishedWhilePaused = false
+    this.#transitionLease({ status: 'running', holder: input.identity })
     if (isNewSessionLease) {
       this.#stepCount = 0
       this.#lastError = null
@@ -1829,19 +1389,19 @@ export class ComputerUseService {
       if (!clickEligible) return undefined
       const origin = this.getCachedWindow(requestedWindowId)
       return origin && !origin.isHostWorkbench && !origin.elevated
-        ? this.#windowFrameKeys.get(origin) : undefined
+        ? this.#observations.frameKey(origin) : undefined
     }
     let pointFrameKey = resolvePointFrameKey()
-    let pointDecision = pointFrameKey ? livePerception.bindDesktopDecision(input.identity.sessionId, true) : undefined
+    let pointDecision = pointFrameKey ? this.#live.bindDesktopDecision(input.identity.sessionId, true) : undefined
     const handoffId = input.toolName === 'window_manage' && readWaitMs > 0 ? requestedWindowId : undefined
     const observedWindow = input.toolName === 'observe' ? this.getCachedWindow(requestedWindowId) : null
     if (requestedWindowId) {
       this.#targetWindowId = requestedWindowId
-      this.#targetWindowTitle = this.#windowsById.get(requestedWindowId)?.title ?? null
+      this.#targetWindowTitle = this.getCachedWindow(requestedWindowId)?.title ?? null
     }
     const stepTitle = input.toolName === 'act' || input.toolName === 'window_manage'
       ? this.#activeStepTitle || (typeof preparedArgs.title === 'string' ? preparedArgs.title.trim() : '') : ''
-    const reportProgress = livePerception.bindExecutionProgress(input.identity.sessionId)
+    const reportProgress = this.#live.bindExecutionProgress(input.identity.sessionId)
     const targetTitle = this.#targetWindowTitle
     if (stepTitle) reportProgress?.({
       kind: 'step', toolName: input.toolName, targetTitle, stepTitle,
@@ -1907,7 +1467,7 @@ export class ComputerUseService {
         sidecarRequestDispatched = true
       }
       let imageKey: string | undefined
-      let follow: ReturnType<typeof livePerception.followWindowAction>
+      let follow: ReturnType<typeof desktopLiveAccess.followWindowAction>
       const dispatch = async (name: ComputerUseToolName, args: Record<string, unknown>, step?: AbortSignal) => {
         const signal = step ? AbortSignal.any([callAbort.signal, step]) : callAbort.signal
         signal.throwIfAborted()
@@ -1934,7 +1494,7 @@ export class ComputerUseService {
           throw new ComputerUseServiceError('ERR_ACTION_SUPERSEDED', '控制状态已更新，请先观察当前画面。', false, false)
         }
         if (guide && (args.control_epoch !== undefined && args.control_epoch !== this.#controlEpoch
-          || guideSource?.grant !== livePerception.guideSource(input.identity.sessionId, guideTarget)?.grant
+          || guideSource?.grant !== this.#live.guideSource(input.identity.sessionId, guideTarget)?.grant
           || args.edit && this.#annotationOwner?.target !== guideTarget)) {
           throw new ComputerUseServiceError('ERR_STALE_REF', '标注目标已变化，请重新观察。', false, false)
         }
@@ -1954,9 +1514,9 @@ export class ComputerUseService {
         const selectingSource = name === 'window_manage' && args.op === 'share'
         const warm = this.#warmLease
         const reuse = selectingSource && args.monitor_id === warm?.id && warm?.client === activeClient
-          && warm.root === input.identity.rootSessionId && livePerception.hasMonitor(warm.root, warm.id)
+          && warm.root === input.identity.rootSessionId && this.#live.hasMonitor(warm.root, warm.id)
         const warmed = reuse ? await warm.result.catch(() => undefined) : undefined
-        if (reuse && !livePerception.hasMonitor(warm.root, warm.id)) {
+        if (reuse && !this.#live.hasMonitor(warm.root, warm.id)) {
           throw new ComputerUseServiceError('ERR_SHARE_ENDED', '共享显示器已切换。', true, false)
         }
         callAbort.signal.throwIfAborted()
@@ -1967,7 +1527,7 @@ export class ComputerUseService {
           if (input.allowLiveFeedback && !postRegion && !postWait && !scrolling && !guide
             && args.auto_observe !== 'none' && input.identity.actor === 'main-agent'
             && input.identity.sessionId === input.identity.rootSessionId && !this.#voiceInput) {
-            follow = livePerception.followWindowAction(input.identity.sessionId,
+            follow = this.#live.followWindowAction(input.identity.sessionId,
               getActiveMainSessionInputId(input.identity.sessionId), requestedWindowId)
           }
         }
@@ -1996,7 +1556,7 @@ export class ComputerUseService {
           clearTimeout(this.#guideTimer)
           if (this.#annotationOwner?.source?.grant !== guideSource?.grant) this.#forgetGuides()
           this.#annotationOwner = { root, session, client: activeClient, target: requestedWindowId, source: guideSource }
-          if (guideSource && guideSource.grant !== livePerception.guideSource(session, requestedWindowId)?.grant) {
+          if (guideSource && guideSource.grant !== this.#live.guideSource(session, requestedWindowId)?.grant) {
             await this.clearAnnotations(session)
             throw new ComputerUseServiceError('ERR_SHARE_ENDED', '共享来源已切换。', false, false)
           }
@@ -2053,7 +1613,7 @@ export class ComputerUseService {
         if (!this.ownsMonitor(root, requestedWindowId)) {
           throw new ComputerUseServiceError('ERR_SHARE_ENDED', '请先用 window_manage share 授权该显示器。', true, false)
         }
-        if (this.#monitorClient !== activeClient || this.#monitorRoot !== root || !this.#windowsById.get(requestedWindowId)?.sharedDesktop) {
+        if (this.#monitorClient !== activeClient || this.#monitorRoot !== root || !this.#observations.isSharedDesktop(requestedWindowId)) {
           const share = await dispatch('window_manage', { op: 'share', source: 'monitor', monitor_id: requestedWindowId, control_epoch: this.#controlEpoch })
           if (!share.ok) return share
         }
@@ -2090,7 +1650,7 @@ export class ComputerUseService {
         // The native observation header has no process identity unless _metadata_only returned window_summary.
         let win: Record<string, unknown> | undefined
         if (nativeFastMeta && isRecord(anchor.data.window_summary) && anchor.data.window_summary.window_id === requestedWindowId) {
-          this.#recordWindowSummary(anchor.data.window_summary)
+          this.#observations.recordWindowSummary(anchor.data.window_summary)
           win = anchor.data.window_summary
         } else {
           const list = await dispatch('window_manage', { op: 'list', query: requestedWindowId })
@@ -2132,7 +1692,7 @@ export class ComputerUseService {
         preparedArgs.snapshot_id = snapshot_id
         if (!pointFrameKey && clickEligible) {
           pointFrameKey = resolvePointFrameKey()
-          pointDecision = pointFrameKey ? livePerception.bindDesktopDecision(input.identity.sessionId, true) : undefined
+          pointDecision = pointFrameKey ? this.#live.bindDesktopDecision(input.identity.sessionId, true) : undefined
         }
         recordDiagnostic({ kind: 'voice_delegation', session: diagnosticKey(input.identity.sessionId), call: diagnosticKey(liveWindow.callId),
           voiceStage: 'window_ready', durationMs: Math.round(performance.now() - started) })
@@ -2200,11 +1760,10 @@ export class ComputerUseService {
       }
       let processed = recording ? await this.#recording.execute(input, preparedArgs, callAbort.signal, dispatch,
           activeClient === this.#client && input.identity.actor === 'main-agent'
-            ? () => { void activeClient.notifyTurnEnded('stop', false) } : undefined)
+            ? () => activeClient.notifyTurnEnded('stop', false) : undefined)
         : await dispatch(input.toolName, preparedArgs)
       if (input.toolName === 'observe') processed = await waitForVerification(processed)
-      if (input.toolName === 'act' && activeClient === this.#client && processed.errorCode === 'ERR_UIPI_ELEVATION_REQUIRED'
-        && processed.data.delivery === 'not_delivered' && (processed.data.completed_steps ?? 0) === 0 && processed.data.retry !== 'unsafe') {
+      if (input.toolName === 'act' && activeClient === this.#client && canRetryAfterElevation(processed)) {
         await this.ensurePersistentElevationSynced(true)
         callAbort.signal.throwIfAborted()
         const root = input.identity.rootSessionId
@@ -2286,7 +1845,7 @@ export class ComputerUseService {
           && post.snapshot_id && post.window_id === requestedWindowId && post.coordinate_space === 'normalized_1000'
           && preview?.windowId === requestedWindowId && !pointDecision?.()
           && !processed.data.observation_required && !post.scope_ref && !(Number(post.popups_included) > 0)) {
-          const snapshotAnchor = this.#anchorStore.getSnapshot(input.identity.rootSessionId, post.snapshot_id, {
+          const snapshotAnchor = this.#observations.anchors.getSnapshot(input.identity.rootSessionId, post.snapshot_id, {
             preferVisual: true,
             windowId: requestedWindowId,
           })
@@ -2317,7 +1876,7 @@ export class ComputerUseService {
         cropData: Record<string, unknown>,
       ): ExecuteComputerUseToolOutput => {
         const anchor = pointFrameKey && typeof cropData.crop_id === 'string'
-          ? this.#anchorStore.getCrop(input.identity.rootSessionId, cropData.crop_id) : undefined
+          ? this.#observations.anchors.getCrop(input.identity.rootSessionId, cropData.crop_id) : undefined
         const preview = this.#preview
         if (pointFrameKey && anchor?.effectiveCoordinateMode === 'normalized_1000' && anchor.windowId === requestedWindowId
           && anchor.snapshotId === post.snapshot_id && preview?.windowId === requestedWindowId
@@ -2363,7 +1922,6 @@ export class ComputerUseService {
         }
         const rawErrorMessage = error instanceof Error ? error.message : String(error)
         const rpc = currentStatus === 'running' && error instanceof McpOperationError ? error.diagnostic : undefined
-        const rejected = rpc?.completion === 'rejected'
         const interrupted = callAbort.signal.reason instanceof Error && callAbort.signal.reason.message === 'USER_INTERRUPTED'
         const reasonCode = currentStatus === 'paused'
           ? 'computer_use_paused_by_user'
@@ -2388,8 +1946,7 @@ export class ComputerUseService {
             error_code: reasonCode,
             message,
             ...(rpc?.protocolCode !== undefined && { protocolCode: rpc.protocolCode }),
-            delivery: rejected ? 'not_delivered' : 'delivered_unverified',
-            sideEffectUnknown: !rejected,
+            ...desktopDispatchFailure(rpc?.completion === 'rejected' ? 'rejected' : 'unknown'),
             retryable: false,
           },
         }
@@ -2447,8 +2004,7 @@ export class ComputerUseService {
   async #endRetainedRecording(sessionId?: string | null) {
     if (!this.#recording.goal || sessionId && !this.#recording.belongsTo(sessionId, this.#recording.goal)) return
     const stopped = this.#client.notifyTurnEnded('stop', false)
-    await this.#recording.cancel(sessionId ?? undefined)
-    await stopped
+    await Promise.all([stopped, this.#recording.cancel(sessionId ?? undefined, stopped)])
   }
 
   async pause(sessionId?: string | null, voiceHold = false): Promise<ComputerUseControlResult> {
@@ -2473,35 +2029,31 @@ export class ComputerUseService {
     if (drain) this.yieldToSteering(this.#holder.rootSessionId)
     else if (this.#scroll) {
       this.#scroll.pause()
-      const control_epoch = ++this.#controlEpoch
-      void this.#client.configureOverlay?.({ control_epoch })
-      void this.#elevatedClient?.configureOverlay?.({ control_epoch })
+      this.#advanceControlEpoch('park-scroll')
     } else this.interrupt(this.#holder.rootSessionId)
     for (const item of [...this.#waiting]) item.settle(this.#busy())
-    this.#stopDisplayWatch(this.#holder.rootSessionId)
-    this.#status = 'paused'
+    this.#live.stopDisplayWatch(this.#holder.rootSessionId)
+    this.#transitionLease({ status: 'paused', holder: this.#holder, finished: this.#lease.status === 'running' && !!this.#lease.finished })
     this.#waitingForInput = false
     this.#foregroundClient = null
     this.#forgetSharedDesktop()
-    this.#activeToolName = null
-    this.#activeStepTitle = null
     if (!this.#scroll && !drain) {
       const inFlight = this.#inFlightAbortController
       this.#inFlightAbortController = null
       inFlight?.abort(new Error('computer_use_paused_by_user'))
     }
+    // Send the pause before publishing it. A listener can synchronously
+    // resume or stop, and no late overlay acknowledgment may pause its successor.
+    const elevated = this.#elevatedClient
+    const nativeRelease = Promise.all([
+      this.#client.configureOverlay?.({ user_wait: true }),
+      elevated?.isAlive() && elevated.configureOverlay?.({ user_wait: true }),
+      this.#client.notifyTurnEnded('pause', false),
+      elevated?.isAlive() && elevated.notifyTurnEnded('pause', false),
+    ])
+    const settled = Promise.all([nativeRelease, this.#recording.cancel(undefined, nativeRelease)])
     this.#emitStateChanged()
-    await this.#client.configureOverlay?.({ user_wait: true })
-    if (this.#elevatedClient?.isAlive()) {
-      await this.#elevatedClient.configureOverlay?.({ user_wait: true })
-    }
-    {
-      await this.#client.notifyTurnEnded('pause', false)
-      if (this.#elevatedClient?.isAlive()) {
-        await this.#elevatedClient.notifyTurnEnded('pause', false)
-      }
-    }
-    await this.#recording.cancel()
+    await settled
     return Object.freeze({
       snapshot: this.getState(),
       requiresContinuationTurn: false,
@@ -2527,16 +2079,11 @@ export class ComputerUseService {
     }
 
     const hasParkedCall = this.#pauseWaiters.size > 0
-    const requiresContinuationTurn = this.#turnFinishedWhilePaused && !hasParkedCall
+    const finished = this.#lease.status === 'paused' && this.#lease.finished
     this.#resumedTargets.set(this.#holder.rootSessionId, null)
 
-    if (requiresContinuationTurn) {
-      this.#windowHandoff = false
-      this.#status = 'idle'
-      this.#holder = null
-      this.#turnFinishedWhilePaused = false
-      this.#stepCount = 0
-      this.#lastError = null
+    if (finished && !hasParkedCall) {
+      this.#transitionLease({ status: 'idle', holder: null })
       void this.#client.configureOverlay?.({ user_wait: false })
       if (this.#elevatedClient?.isAlive()) {
         void this.#elevatedClient.configureOverlay?.({ user_wait: false })
@@ -2548,8 +2095,7 @@ export class ComputerUseService {
       })
     }
 
-    this.#status = 'running'
-    this.#turnFinishedWhilePaused = false
+    this.#transitionLease({ status: 'running', holder: this.#holder, finished })
     if (this.#scroll) {
       this.#activeToolName = 'act'
       this.#activeStepTitle = this.#scroll.title
@@ -2612,23 +2158,14 @@ export class ComputerUseService {
     this.#foregroundClient = null
     const plan = this.#plans.get(stoppedSessionRoot)
     if (plan) plan.stopped = true
-    this.#stopDisplayWatch(stoppedSessionRoot)
+    this.#live.stopDisplayWatch(stoppedSessionRoot)
     this.interrupt(stoppedSessionRoot)
-    this.#releasing = true
-    this.#stopRevision += 1
+    this.#transitionLease({ status: 'idle', holder: null, releasing: true })
     this.#forgetSharedDesktop()
     this.#userWaitCounts.delete(stoppedSessionId)
     this.#userWaitCounts.delete(stoppedSessionRoot)
-    this.#windowHandoff = false
-    this.#status = 'idle'
-    this.#holder = null
-    this.#turnFinishedWhilePaused = false
     this.#targetWindowId = null
     this.#targetWindowTitle = null
-    this.#activeToolName = null
-    this.#activeStepTitle = null
-    this.#stepCount = 0
-    this.#lastError = null
     this.#lastSyncedOverlayKey = null
 
     const inFlight = this.#inFlightAbortController
@@ -2647,9 +2184,7 @@ export class ComputerUseService {
       )
     }
 
-    this.#anchorStore.clearSession(stoppedSessionRoot)
-    this.#latestSnapshotByRootSession.delete(stoppedSessionRoot)
-    this.#elementsBySnapshotKey.deleteMatching((_value, key) => key.startsWith(`${stoppedSessionRoot}:`))
+    this.#observations.clearSnapshots(stoppedSessionRoot)
     this.#emitStateChanged()
     try {
       await this.#client.notifyTurnEnded('stop', false)
@@ -2662,7 +2197,7 @@ export class ComputerUseService {
         await this.revokeElevation(stoppedSessionRoot)
       }
     } finally {
-      this.#releasing = false
+      this.#transitionLease({ status: 'idle', holder: null })
       if (this.#plans.get(stoppedSessionRoot) === plan) this.#plans.delete(stoppedSessionRoot)
       this.#handoff()
     }
@@ -2709,23 +2244,14 @@ export class ComputerUseService {
     this.#forgetSharedDesktop()
 
     if (this.#status === 'paused') {
-      this.#turnFinishedWhilePaused = true
-      this.#activeToolName = null
-      this.#activeStepTitle = null
+      this.#transitionLease({ status: 'paused', holder: endingHolder, finished: true })
       this.#emitStateChanged()
       return
     }
 
     this.#userWaitCounts.delete(this.#holder.sessionId)
     this.#userWaitCounts.delete(this.#holder.rootSessionId)
-    this.#windowHandoff = false
-    this.#status = 'idle'
-    this.#holder = null
-    this.#turnFinishedWhilePaused = false
-    this.#activeToolName = null
-    this.#activeStepTitle = null
-    this.#stepCount = 0
-    this.#lastError = null
+    this.#transitionLease({ status: 'idle', holder: null })
     this.#emitStateChanged()
     this.#handoff()
   }
@@ -2735,12 +2261,10 @@ export class ComputerUseService {
     this.#recording.camera.revoke()
     this.#lastSyncedOverlayKey = null
     this.#lastPersistentProbeAt = 0
-    if (this.#status !== 'idle' || this.#recording.goal) {
+    if (this.#status !== 'idle' || this.#reserved || this.#recording.goal) {
       await this.stop()
     }
-    this.#anchorStore.clearAll()
-    this.#elementsBySnapshotKey.clear()
-    this.#latestSnapshotByRootSession.clear()
+    this.#observations.clearSnapshots()
     this.#elevatedSessions.clear()
     if (this.#elevatedClient) {
       const client = this.#elevatedClient
@@ -2763,12 +2287,10 @@ export class ComputerUseService {
     this.#unsubscribeOverlaySettings = null
     this.#userWaitCounts.clear()
     this.#lastSyncedOverlayKey = null
-    if (this.#status !== 'idle' || this.#recording.goal) {
+    if (this.#status !== 'idle' || this.#reserved || this.#recording.goal) {
       await this.stop()
     }
-    this.#anchorStore.clearAll()
-    this.#elementsBySnapshotKey.clear()
-    this.#latestSnapshotByRootSession.clear()
+    this.#observations.clearSnapshots()
     this.#elevatedSessions.clear()
     if (this.#elevatedClient) {
       const client = this.#elevatedClient
@@ -2780,75 +2302,6 @@ export class ComputerUseService {
 
   #readCurrentStatus(): ComputerUseLeaseStatus {
     return this.#status
-  }
-
-  #cacheSnapshotElements(
-    rootSessionId: string,
-    snapshotId: string,
-    elementsText: unknown,
-  ): void {
-    if (!rootSessionId || !snapshotId || typeof elementsText !== 'string' || !elementsText.trim()) {
-      return
-    }
-    const lineBoundedText = elementsText.length * 3 <= MAX_SINGLE_OBSERVE_LINE_BYTES
-      ? elementsText
-      : elementsText
-          .split('\n')
-          .map(rawLine => clampSingleObserveLine(rawLine, MAX_SINGLE_OBSERVE_LINE_BYTES).line)
-          .join('\n')
-    const parsed = parseCompactObserveElements(lineBoundedText)
-    if (parsed.length === 0) return
-    const existing = this.#elementsBySnapshotKey.get(`${rootSessionId}:${snapshotId}`)
-    if (existing && existing.length > 0) {
-      const byRef = new Map<string, ComputerUseStructuredElement>()
-      for (const item of existing) byRef.set(item.ref, item)
-      for (const item of parsed) byRef.set(item.ref, item)
-      this.#elementsBySnapshotKey.set(`${rootSessionId}:${snapshotId}`, Object.freeze([...byRef.values()]))
-    } else {
-      this.#elementsBySnapshotKey.set(`${rootSessionId}:${snapshotId}`, parsed)
-    }
-    this.#latestSnapshotByRootSession.set(rootSessionId, snapshotId)
-  }
-
-  #upsertObservedWindowIdentity(
-    windowId: string,
-    rawTitle: unknown,
-    rawHeader: Readonly<Record<string, unknown>>,
-  ): void {
-    const canonical = canonicalizeWindowId(windowId)
-    if (!canonical) return
-    this.#targetWindowId = canonical
-    const cleanTitle = unwrapUntrustedUiTextForHostDisplay(rawTitle)
-    const existing = this.#windowsById.get(canonical)
-    const title = cleanTitle || existing?.title || ''
-    if (title) {
-      this.#targetWindowTitle = title
-    }
-    const exeName = typeof rawHeader.exe_name === 'string' && rawHeader.exe_name.trim()
-      ? rawHeader.exe_name.trim()
-      : (existing?.exeName ?? null)
-    const className = typeof rawHeader.class_name === 'string' && rawHeader.class_name.trim()
-      ? rawHeader.class_name.trim()
-      : (existing?.className ?? null)
-    const elevated = typeof rawHeader.elevated === 'boolean'
-      ? rawHeader.elevated
-      : (existing?.elevated ?? false)
-
-    if (title || exeName || className || elevated) {
-      const updated = Object.freeze({
-        windowId: canonical,
-        isHostWorkbench: rawHeader.is_host_workbench === true || rawHeader.pid === process.pid || existing?.isHostWorkbench,
-        ...(rawHeader.shared_desktop === true || existing?.sharedDesktop ? { sharedDesktop: true } : {}),
-        title,
-        exeName,
-        className,
-        elevated,
-      })
-      this.#windowsById.set(canonical, updated)
-      const frameKey = existing && this.#windowFrameKeys.get(existing)
-      if (frameKey && existing.title === title && existing.exeName === exeName && existing.className === className
-        && existing.elevated === elevated) this.#windowFrameKeys.set(updated, frameKey)
-    }
   }
 
   async #waitWhilePaused(
@@ -2921,340 +2374,9 @@ export class ComputerUseService {
     budget: ReturnType<typeof resolveComputerUseVisionBudget>,
     overlayWire?: Record<string, unknown>,
   ): Record<string, unknown> {
-    const normalizedWindowArg = canonicalizeWindowId(args.window_id)
-
-    if (toolName === 'observe') {
-      // Older tool calls may carry a preset. Only the host controls capture sizing.
-      const { screenshot_resolution: _screenshotResolution, resolution: _resolution, inspect, ...wire } = { ...args }
-      if (inspect !== undefined && typeof inspect !== 'boolean') throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'inspect must be a boolean.', true, false)
-      if (wire.root_ref && !wire.mode) wire.mode = 'full'
-      // inspect 只提高本次整屏观察的精度，下一次恢复日常预算。关闭网格取整以保留
-      // 1920×1080 的完整画面，不改变实时共享轨道，也不复用上一张图的像素坐标。
-      const sizing = inspect && budget.targetSizing.detail_hint === 'original'
-        ? { ...budget.targetSizing, max_long_edge: 1920, grid_multiple: 1 } : budget.targetSizing
-      if (inspect) wire.force_vision = true
-      return {
-        ...wire,
-        ...(normalizedWindowArg ? { window_id: normalizedWindowArg } : {}),
-        _target_sizing: sizing,
-        ...(overlayWire ? { _overlay: overlayWire } : {}),
-      }
-    }
-
-    if (toolName === 'inspect_visual') {
-      if (args.camera !== undefined) return { ...args }
-      if (args.action === 'record_stop' || args.action === 'record_checkpoint') {
-        return { ...args, ...(normalizedWindowArg ? { window_id: normalizedWindowArg } : {}) }
-      }
-      if (args.action && args.action !== 'crop' && normalizedWindowArg && !args.snapshot_id && !args.target_ref && !args.region) {
-        return { ...args, window_id: normalizedWindowArg }
-      }
-      const snapshotId = typeof args.snapshot_id === 'string' && args.snapshot_id.trim()
-        ? args.snapshot_id.trim()
-        : undefined
-      const windowId = normalizedWindowArg || undefined
-      const preferVisual = budget.preferredCoordinateMode === 'sent_image_px'
-      const snapshotAnchor = this.#anchorStore.getSnapshot(rootSessionId, snapshotId, {
-        preferVisual,
-        windowId,
-      })
-      let normalizedRegion: readonly [number, number, number, number] | undefined
-      if (args.region !== undefined) {
-        const rawQuad = readRegionQuad(args.region)
-        if (!snapshotAnchor && preferVisual) {
-          throw new ComputerUseServiceError(
-            'ERR_INVALID_ARGS',
-            snapshotId
-              ? `Unknown or expired snapshot_id "${snapshotId}"; call observe with a screenshot first.`
-              : 'Pixel-coordinate region requires an active screenshot anchor; call observe first.',
-            true,
-          )
-        }
-        try {
-          normalizedRegion = snapshotAnchor
-            ? toSidecarNormalizedRegion(rawQuad, snapshotAnchor)
-            : rawQuad
-        } catch (error) {
-          throw new ComputerUseServiceError(
-            'ERR_INVALID_ARGS',
-            error instanceof Error ? error.message : String(error),
-            true,
-          )
-        }
-      }
-      const { sizing } = resolveInspectVisualSizing(budget)
-      return {
-        ...args,
-        ...(windowId ? { window_id: windowId } : {}),
-        ...(!snapshotId && snapshotAnchor ? { snapshot_id: snapshotAnchor.snapshotId } : {}),
-        ...(normalizedRegion ? { region: [...normalizedRegion] } : {}),
-        _target_sizing: sizing,
-      }
-    }
-
-    if (toolName === 'act') {
-      for (const step of [args, ...Array.isArray(args.batch) ? args.batch : []]) {
-        if (!isRecord(step)) continue
-        const { hold_ms: hold, relative_delta: delta } = step
-        if (hold !== undefined && (typeof hold !== 'number' || !Number.isInteger(hold) || hold < 0 || hold > 5000)) {
-          throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'hold_ms 应为 0 到 5000 的整数。', true, false)
-        }
-        if ((step.action === 'move_relative' || delta !== undefined)
-          && (step.action !== 'move_relative' || !Array.isArray(delta) || delta.length !== 2
-            || delta.some(n => !Number.isInteger(n) || Math.abs(n) > 32767) || delta.every(n => n === 0))) {
-          throw new ComputerUseServiceError('ERR_INVALID_ARGS', 'relative_delta 应为两个不同时为零的有符号整数。', true, false)
-        }
-      }
-      const snapshotId = typeof args.snapshot_id === 'string' && args.snapshot_id.trim()
-        ? args.snapshot_id.trim()
-        : undefined
-      const windowId = normalizedWindowArg || undefined
-      const topCropId = typeof args.crop_id === 'string' && args.crop_id.trim()
-        ? args.crop_id.trim()
-        : undefined
-      const preferVisual = budget.preferredCoordinateMode === 'sent_image_px'
-      let resolvedAnchorSnapshotId: string | undefined
-      // Points in a crop, drag or batch often share the same coordinate space.
-      // Reuse it only within this synchronous preparation, never across calls.
-      const readAnchor = (cropId?: string) => cropId
-        ? this.#anchorStore.getCrop(rootSessionId, cropId)
-        : this.#anchorStore.getSnapshot(rootSessionId, snapshotId, { preferVisual, windowId })
-      const size = args.annotation_frame
-      if ((size != null || args.edit != null) && (args.action !== 'annotate' || args.batch != null)) {
-        throw new ComputerUseServiceError('ERR_INVALID_ARGS', '标注参数只适用于 annotate。', true, false)
-      }
-      let pixels: readonly [number, number] | undefined
-      if (size != null) {
-        const shared = windowId && !snapshotId && !topCropId ? livePerception.guideSource(rootSessionId, windowId) : undefined
-        const anchor = shared ? undefined : readAnchor(topCropId)
-        const actual = shared ? [shared.width, shared.height] : anchor && ('cropId' in anchor ? anchor.cropImageSizePx : anchor.sentImageSizePx)
-        if (!actual || !Array.isArray(size) || size.length !== 2 || actual[0] !== size[0] || actual[1] !== size[1]
-          || anchor && anchor.windowId !== windowId) {
-          throw new ComputerUseServiceError('ERR_STALE_REF', '标注画面尺寸或来源已变化，请重新观察。', true, false)
-        }
-        pixels = [actual[0]!, actual[1]!]
-        if (anchor) resolvedAnchorSnapshotId = anchor.snapshotId
-      }
-      let lastAnchor: ReturnType<typeof readAnchor>
-      let lastCropId: string | undefined
-      const convertPoint = (
-        rawPoint: unknown,
-        label: string,
-        stepCropId?: string,
-      ): number[] => {
-        const pair = readCoordinatePair(rawPoint, label)
-        const effectiveCropId = stepCropId ?? topCropId
-        if (pixels) {
-          if (effectiveCropId !== topCropId || pair.some((v, i) => v < 0 || v > pixels![i]!)) {
-            throw new ComputerUseServiceError('ERR_INVALID_ARGS', '请使用同一幅标注画面内的像素坐标。', true, false)
-          }
-          return [1000 * pair[0] / pixels[0], 1000 * pair[1] / pixels[1]]
-        }
-        if (!effectiveCropId && !snapshotId && windowId && (args.live_frame !== undefined || livePerception.hasMonitor(rootSessionId, windowId))) {
-          if (pair.some(v => !Number.isFinite(v) || v < 0 || v > 1000)) {
-            throw new ComputerUseServiceError('ERR_INVALID_ARGS', '共享画面点位须按两轴 0..1000 归一化。', true, false)
-          }
-          return [pair[0], pair[1]]
-        }
-        if (!lastAnchor || lastCropId !== effectiveCropId) {
-          lastAnchor = readAnchor(effectiveCropId)
-          lastCropId = effectiveCropId
-        }
-        const anchor = lastAnchor
-        if (!anchor) {
-          if (effectiveCropId) {
-            throw new ComputerUseServiceError(
-              'ERR_INVALID_ARGS',
-              `Unknown or expired crop_id "${effectiveCropId}"; call inspect_visual or observe first.`,
-              true,
-            )
-          }
-          if (preferVisual) {
-            throw new ComputerUseServiceError(
-              'ERR_INVALID_ARGS',
-              snapshotId
-                ? `Unknown or expired snapshot_id "${snapshotId}"; call observe with a screenshot first.`
-                : 'Pixel-coordinate action requires an active screenshot anchor; call observe first.',
-              true,
-            )
-          }
-          return [pair[0], pair[1]]
-        }
-        if (windowId && anchor.windowId !== windowId) throw new ComputerUseServiceError('ERR_STALE_REF', '坐标锚点与目标不一致。', true, false)
-        resolvedAnchorSnapshotId ??= anchor.snapshotId
-        try {
-          const converted = toSidecarNormalizedPoint(pair, anchor)
-          return [converted[0], converted[1]]
-        } catch (error) {
-          throw new ComputerUseServiceError(
-            'ERR_INVALID_ARGS',
-            error instanceof Error ? error.message : String(error),
-            true,
-          )
-        }
-      }
-
-      const nextArgs: Record<string, unknown> = {
-        ...args,
-        _target_sizing: budget.targetSizing,
-        ...(windowId ? { window_id: windowId } : {}),
-        ...(overlayWire ? { _overlay: overlayWire } : {}),
-      }
-      delete nextArgs.ttl_ms
-      delete nextArgs.finish_annotation
-      delete nextArgs.live_frame
-      if (isRecord(args.edit) && Array.isArray(args.edit.path)) {
-        nextArgs.edit = { ...args.edit, path: args.edit.path.map(p => convertPoint(p, 'edit.path', topCropId)) }
-      }
-      if (args.point !== undefined) {
-        nextArgs.point = convertPoint(args.point, 'point', topCropId)
-      }
-      if (args.to_point !== undefined) {
-        nextArgs.to_point = convertPoint(args.to_point, 'to_point', topCropId)
-      }
-      const convertRegion = (raw: unknown, crop?: string) => {
-        const [x1, y1, x2, y2] = readRegionQuad(raw)
-        return [...convertPoint([x1, y1], 'region', crop), ...convertPoint([x2, y2], 'region', crop)]
-      }
-      if (args.region !== undefined) nextArgs.region = convertRegion(args.region)
-      if (Array.isArray(args.annotations)) {
-        nextArgs.annotations = args.annotations.map(item => {
-          if (!isRecord(item)) throw new ComputerUseServiceError('ERR_INVALID_ARGS', '标注格式无效。', true, false)
-          const crop = typeof item.crop_id === 'string' ? item.crop_id : topCropId
-          if (item.path != null && (!Array.isArray(item.path) || item.path.length < 2)) {
-            throw new ComputerUseServiceError('ERR_INVALID_ARGS', '画笔路径至少需要两个坐标点。', true, false)
-          }
-          return { ...item, ...(Array.isArray(item.path) && { path: item.path.map(p => convertPoint(p, 'path', crop)) }),
-            ...(item.point ? { point: convertPoint(item.point, 'point', crop) } : {}),
-            ...(item.region ? { region: convertRegion(item.region, crop) } : {}) }
-        })
-      }
-      if (Array.isArray(args.batch)) {
-        nextArgs.batch = args.batch.map((rawStep, index) => {
-          if (!isRecord(rawStep)) return rawStep
-          const stepCopy: Record<string, unknown> = { ...rawStep }
-          const stepCropId = typeof rawStep.crop_id === 'string' && rawStep.crop_id.trim()
-            ? rawStep.crop_id.trim()
-            : topCropId
-          if (stepCropId && rawStep.crop_id === undefined) {
-            stepCopy.crop_id = stepCropId
-          }
-          if (rawStep.point !== undefined) {
-            stepCopy.point = convertPoint(rawStep.point, `batch[${index}].point`, stepCropId)
-          }
-          if (rawStep.to_point !== undefined) {
-            stepCopy.to_point = convertPoint(rawStep.to_point, `batch[${index}].to_point`, stepCropId)
-          }
-          return stepCopy
-        })
-      }
-      if (!snapshotId && resolvedAnchorSnapshotId) {
-        nextArgs.snapshot_id = resolvedAnchorSnapshotId
-      }
-      return nextArgs
-    }
-
-    if (toolName === 'window_manage') {
-      return {
-        ...args,
-        ...(normalizedWindowArg ? { window_id: normalizedWindowArg } : {}),
-        ...(overlayWire ? { _overlay: overlayWire } : {}),
-      }
-    }
-
-    return { ...args }
-  }
-
-  #normalizeInlineObservation(
-    rawObs: unknown,
-    rootSessionId: string,
-    budget: ReturnType<typeof resolveComputerUseVisionBudget>,
-  ): Record<string, unknown> | undefined {
-    if (!isRecord(rawObs)) return undefined
-    const obsCopy: Record<string, unknown> = { ...rawObs }
-    const snapshotId = typeof obsCopy.snapshot_id === 'string' ? obsCopy.snapshot_id.trim() : ''
-    const windowId = canonicalizeWindowId(obsCopy.window_id)
-    if (windowId) {
-      obsCopy.window_id = windowId
-      this.#upsertObservedWindowIdentity(windowId, obsCopy.window_title, obsCopy)
-    }
-
-    if (snapshotId && windowId) {
-      const size = obsCopy.sent_image_size_px
-      const visual = obsCopy.has_image === true && Array.isArray(size)
-        && typeof size[0] === 'number' && typeof size[1] === 'number'
-      const anchor = createSnapshotCoordinateAnchor({
-        snapshotId,
-        windowId,
-        hasImage: visual,
-        ...(visual ? { sentImageSizePx: [size[0], size[1]] as const } : {}),
-        preferredCoordinateMode: livePerception.hasMonitor(rootSessionId, windowId) ? 'normalized_1000' : budget.preferredCoordinateMode,
-      })
-      this.#anchorStore.recordSnapshot(rootSessionId, anchor)
-      if (visual && anchor.effectiveCoordinateMode === 'sent_image_px') {
-        obsCopy.coordinate_space = `sent_image_px (${size[0]}x${size[1]})`
-      }
-    }
-
-    if (typeof obsCopy.elements_text === 'string' && obsCopy.elements_text.length > 0) {
-      const rawElementsText = obsCopy.elements_text
-      if (snapshotId) {
-        this.#cacheSnapshotElements(rootSessionId, snapshotId, rawElementsText)
-      }
-      const rawBytes = Buffer.byteLength(rawElementsText, 'utf8')
-      if (rawBytes > MAX_OBSERVE_ELEMENTS_TEXT_BYTES) {
-        const bounded = boundObserveElementsText(
-          rawElementsText,
-          MAX_OBSERVE_ELEMENTS_TEXT_BYTES,
-          rawBytes,
-        )
-        obsCopy.elements_text = bounded.text
-        obsCopy.truncated = true
-        obsCopy.elements_text_truncated = true
-        obsCopy.elements_text_original_bytes = rawBytes
-        obsCopy.elements_text_retained_bytes = bounded.retainedBytes
-        obsCopy.elements_text_omitted_lines = bounded.omittedLineCount
-        obsCopy.continuation_hint = snapshotId
-          ? `Pass root_ref="@${snapshotId}:<seq>" with mode="full" to inspect omitted subtrees, or call inspect_visual on the target region.`
-          : 'Pass root_ref="@<snapshot_id>:<seq>" with mode="full" to inspect omitted subtrees, or call inspect_visual on the target region.'
-        if (bounded.warning) {
-          const existingWarnings = Array.isArray(obsCopy.warnings)
-            ? obsCopy.warnings.filter((item): item is string => typeof item === 'string')
-            : []
-          obsCopy.warnings = [...existingWarnings, bounded.warning]
-        }
-      }
-    }
-
-    return obsCopy
-  }
-
-  #recordWindowSummary(rawWindow: unknown): ComputerUseTargetWindowObservation | null {
-    if (!isRecord(rawWindow) || typeof rawWindow.window_id !== 'string') return null
-    const windowId = canonicalizeWindowId(rawWindow.window_id)
-    if (!windowId) return null
-    const observation: ComputerUseTargetWindowObservation = Object.freeze({
-      windowId,
-      title: unwrapUntrustedUiTextForHostDisplay(rawWindow.title),
-      exeName: typeof rawWindow.exe_name === 'string' && rawWindow.exe_name.trim()
-        ? rawWindow.exe_name.trim()
-        : null,
-      className: typeof rawWindow.class_name === 'string' && rawWindow.class_name.trim()
-        ? rawWindow.class_name.trim()
-        : null,
-      ...(!rawWindow.minimized && !rawWindow.cloaked && typeof rawWindow.visible_monitor_id === 'string'
-        ? { visibleMonitorId: rawWindow.visible_monitor_id } : {}),
-      ...(typeof rawWindow.pid === 'number' ? { pid: rawWindow.pid } : {}),
-      isHostWorkbench: rawWindow.is_host_workbench === true || rawWindow.pid === process.pid,
-      ...(rawWindow.shared_desktop === true ? { sharedDesktop: true } : {}),
-      elevated: rawWindow.elevated === true,
+    return prepareSidecarArguments(toolName, args, {
+      rootSessionId, budget, overlayWire, anchors: this.#observations.anchors, live: this.#live,
     })
-    this.#windowsById.set(windowId, observation)
-    if (observation.pid && Array.isArray(rawWindow.bounds_px) && rawWindow.bounds_px.length === 4
-      && rawWindow.bounds_px.every(Number.isFinite) && typeof rawWindow.dpi === 'number' && rawWindow.dpi > 0) {
-      this.#windowFrameKeys.set(observation, windowFrameKey(rawWindow))
-    }
-    return observation
   }
 
   #processSidecarResult(
@@ -3308,56 +2430,24 @@ export class ComputerUseService {
 
     if (toolName === 'window_manage') {
       if (ok && preparedArgs.op === 'unshare') {
-        this.#stopDisplayWatch(rootSessionId)
+        this.#live.stopDisplayWatch(rootSessionId)
         void this.clearAnnotations(rootSessionId)
       }
-      if (ok && preparedArgs.op === 'close') {
-        const closedId = canonicalizeWindowId(preparedArgs.window ?? preparedArgs.window_id)
-        if (closedId) this.#windowsById.delete(closedId)
-      }
-      if (Array.isArray(headerObj.windows)) {
-        let windows: unknown[] = headerObj.windows
-        if (handoffId && ok) {
-          // Native list filters are substring matches. Narrow before caching or reporting.
-          const match = windows.find(item => isRecord(item) && canonicalizeWindowId(item.window_id) === handoffId)
-          const title = isRecord(match) ? unwrapUntrustedUiTextForHostDisplay(match.title) : ''
-          const previousTitle = this.#windowsById.get(handoffId)?.title
-          windows = match ? [match] : []
-          headerObj.windows = windows
-          headerObj.total_count = windows.length
-          delete headerObj.next_cursor
-          headerObj.title_changed = previousTitle && title ? previousTitle !== title : null
-          this.#targetWindowTitle = title || null
-        }
-        const observedIds = new Set<string>()
-        for (const item of windows) {
-          const observation = this.#recordWindowSummary(item)
-          if (observation) observedIds.add(observation.windowId)
-          if (observation?.isHostWorkbench && isRecord(item)) item.isHostWorkbench = true
-        }
-        if (ok && preparedArgs.op === 'list') {
-          const queriedId = typeof preparedArgs.query === 'string' ? canonicalizeWindowId(preparedArgs.query) : null
-          if (queriedId && !observedIds.has(queriedId)) {
-            this.#windowsById.delete(queriedId)
-          } else if (!preparedArgs.query && !preparedArgs.cursor && !headerObj.next_cursor) {
-            this.#windowsById.deleteMatching(window => !window.sharedDesktop && !observedIds.has(window.windowId))
-          }
-        }
-      }
-      const targetObs = this.#recordWindowSummary(headerObj.target_window)
+      const { handoffTitle, target: targetObs } = this.#observations.recordManagedWindows(headerObj, preparedArgs, ok, handoffId)
+      if (handoffTitle !== undefined) this.#targetWindowTitle = handoffTitle
       if (targetObs) {
         if (ok && targetObs.sharedDesktop && preparedArgs.op === 'share') {
           this.#monitorRoot = rootSessionId
           if (targetObs.windowId.startsWith('portal:')) {
             this.#portalShare = { windowId: targetObs.windowId, access: preparedArgs.access === 'control' ? 'control' : 'view' }
           }
-          if (livePerception.hasMonitor(rootSessionId, targetObs.windowId)) this.#linkedMonitor = targetObs.windowId
+          if (this.#live.hasMonitor(rootSessionId, targetObs.windowId)) this.#linkedMonitor = targetObs.windowId
         }
         this.#targetWindowId = targetObs.windowId
         this.#targetWindowTitle = targetObs.title
       }
       if (ok && headerObj.initial_observation !== undefined) {
-        const normalizedInitial = this.#normalizeInlineObservation(
+        const normalizedInitial = this.#observations.recordInline(
           headerObj.initial_observation,
           rootSessionId,
           budget,
@@ -3375,91 +2465,13 @@ export class ComputerUseService {
     }
 
     if (toolName === 'observe') {
-      const snapshotId = typeof headerObj.snapshot_id === 'string' ? headerObj.snapshot_id : ''
-      const windowId = canonicalizeWindowId(headerObj.window_id)
-      if (windowId) {
-        headerObj.window_id = windowId
-        this.#upsertObservedWindowIdentity(windowId, headerObj.window_title, headerObj)
-      }
-
       const rawElementsText = textBlocks.length > 1
         ? textBlocks.slice(1).map(block => block.text).join('\n')
         : ''
-      if (ok && snapshotId && rawElementsText) {
-        this.#cacheSnapshotElements(rootSessionId, snapshotId, rawElementsText)
-      }
-      let elementsText = rawElementsText
-      const rawElementsBytes = elementsText ? Buffer.byteLength(elementsText, 'utf8') : 0
-      let boundedElements: BoundedObserveElementsText | undefined
-      if (rawElementsBytes > MAX_OBSERVE_ELEMENTS_TEXT_BYTES) {
-        boundedElements = boundObserveElementsText(
-          elementsText,
-          MAX_OBSERVE_ELEMENTS_TEXT_BYTES,
-          rawElementsBytes,
-        )
-        elementsText = boundedElements.text
-      }
-
+      const data = this.#observations.recordStandalone(headerObj, rootSessionId, budget, {
+        rawElementsText, hasImageBlock: !!imageBlock, ok,
+      })
       let imageSidecar: ProviderImageSidecar | undefined
-      if (ok && snapshotId && windowId) {
-        const sentDimensions = (
-          Array.isArray(headerObj.sent_image_size_px)
-          && headerObj.sent_image_size_px.length === 2
-          && typeof headerObj.sent_image_size_px[0] === 'number'
-          && typeof headerObj.sent_image_size_px[1] === 'number'
-        )
-          ? [headerObj.sent_image_size_px[0], headerObj.sent_image_size_px[1]] as const
-          : undefined
-
-        const hasImage = headerObj.has_image === true && Boolean(imageBlock)
-        const anchor = createSnapshotCoordinateAnchor({
-          snapshotId,
-          windowId,
-          hasImage,
-          sentImageSizePx: sentDimensions,
-          preferredCoordinateMode: budget.preferredCoordinateMode,
-        })
-        this.#anchorStore.recordSnapshot(rootSessionId, anchor)
-
-        if (anchor.effectiveCoordinateMode === 'sent_image_px' && anchor.sentImageSizePx) {
-          headerObj.coordinate_space = `sent_image_px (${anchor.sentImageSizePx[0]}x${anchor.sentImageSizePx[1]})`
-          elementsText = rewriteObservationBodyCoordinatesForModel(elementsText, anchor)
-        }
-      }
-
-      if (elementsText) {
-        // A first pass may already have appended a footer outside the untrusted
-        // block. Re-budget only if coordinate rewriting actually grew past the cap.
-        const currentBytes = Buffer.byteLength(elementsText, 'utf8')
-        const postRewriteBounded = currentBytes > MAX_OBSERVE_ELEMENTS_TEXT_BYTES
-          ? boundObserveElementsText(elementsText, MAX_OBSERVE_ELEMENTS_TEXT_BYTES)
-          : undefined
-        const effectiveBounded = postRewriteBounded?.truncated ? postRewriteBounded : boundedElements
-        if (effectiveBounded?.truncated) {
-          elementsText = postRewriteBounded?.truncated ? postRewriteBounded.text : elementsText
-          headerObj.truncated = true
-          headerObj.elements_text_truncated = true
-          headerObj.elements_text_original_bytes = rawElementsBytes
-          headerObj.elements_text_retained_bytes = postRewriteBounded?.truncated
-            ? postRewriteBounded.retainedBytes
-            : currentBytes
-          headerObj.elements_text_omitted_lines = Math.max(
-            boundedElements?.omittedLineCount ?? 0,
-            postRewriteBounded?.omittedLineCount ?? 0,
-          )
-          headerObj.continuation_hint = snapshotId
-            ? `Pass root_ref="@${snapshotId}:<seq>" with mode="full" to inspect omitted subtrees, or call inspect_visual on the target region.`
-            : 'Pass root_ref="@<snapshot_id>:<seq>" with mode="full" to inspect omitted subtrees, or call inspect_visual on the target region.'
-          const warningText = boundedElements?.warning ?? postRewriteBounded?.warning
-          if (warningText) {
-            const existingWarnings = Array.isArray(headerObj.warnings)
-              ? headerObj.warnings.filter((item): item is string => typeof item === 'string')
-              : []
-            headerObj.warnings = [...existingWarnings, warningText]
-          }
-        }
-      }
-
       if (ok && imageBlock) {
         const sizing = isRecord(preparedArgs._target_sizing) ? preparedArgs._target_sizing : undefined
         const detailHint: RuntimePromptImageDetail = (
@@ -3479,10 +2491,7 @@ export class ComputerUseService {
 
       return {
         ok,
-        data: {
-          ...headerObj,
-          ...(elementsText ? { elements_text: elementsText } : {}),
-        },
+        data,
         ...(imageSidecar ? { imageSidecar } : {}),
         ...(errorCode ? { errorCode } : {}),
         ...(errorMessage ? { errorMessage } : {}),
@@ -3490,46 +2499,8 @@ export class ComputerUseService {
     }
 
     if (toolName === 'inspect_visual') {
-      const cropId = typeof headerObj.crop_id === 'string' ? headerObj.crop_id : ''
-      const snapshotId = typeof headerObj.snapshot_id === 'string' ? headerObj.snapshot_id : ''
-      const windowId = canonicalizeWindowId(headerObj.window_id)
-      if (windowId) {
-        headerObj.window_id = windowId
-      }
-
+      this.#observations.recordCrop(headerObj, rootSessionId, budget, ok)
       let imageSidecar: ProviderImageSidecar | undefined
-      if (
-        ok
-        && cropId
-        && snapshotId
-        && windowId
-        && Array.isArray(headerObj.crop_box_norm)
-        && headerObj.crop_box_norm.length === 4
-        && Array.isArray(headerObj.crop_image_size_px)
-        && headerObj.crop_image_size_px.length === 2
-      ) {
-        const cropAnchor = createCropCoordinateAnchor({
-          cropId,
-          snapshotId,
-          windowId,
-          cropBoxNorm1000: [
-            Number(headerObj.crop_box_norm[0]),
-            Number(headerObj.crop_box_norm[1]),
-            Number(headerObj.crop_box_norm[2]),
-            Number(headerObj.crop_box_norm[3]),
-          ],
-          cropImageSizePx: [
-            Number(headerObj.crop_image_size_px[0]),
-            Number(headerObj.crop_image_size_px[1]),
-          ],
-          preferredCoordinateMode: budget.preferredCoordinateMode,
-        })
-        this.#anchorStore.recordCrop(rootSessionId, cropAnchor)
-        if (cropAnchor.effectiveCoordinateMode === 'sent_image_px') {
-          headerObj.coordinate_space = `sent_image_px (${cropAnchor.cropImageSizePx[0]}x${cropAnchor.cropImageSizePx[1]})`
-        }
-      }
-
       if (ok && imageBlock) {
         const sizing = isRecord(preparedArgs._target_sizing) ? preparedArgs._target_sizing : undefined
         const detailHint: RuntimePromptImageDetail = (
@@ -3575,7 +2546,7 @@ export class ComputerUseService {
         )
       }
       if (headerObj.post_observation !== undefined) {
-        const normalizedPost = this.#normalizeInlineObservation(
+        const normalizedPost = this.#observations.recordInline(
           headerObj.post_observation,
           rootSessionId,
           budget,
@@ -3585,25 +2556,7 @@ export class ComputerUseService {
         }
       }
       if (ok && isRecord(headerObj.post_visual) && headerObj.post_visual.status === 'ok') {
-        const pv = headerObj.post_visual
-        const cropId = typeof pv.crop_id === 'string' ? pv.crop_id : ''
-        const snapshotId = typeof pv.snapshot_id === 'string' ? pv.snapshot_id : ''
-        const windowId = canonicalizeWindowId(pv.window_id)
-        if (windowId) pv.window_id = windowId
-        if (cropId && snapshotId && windowId
-          && Array.isArray(pv.crop_box_norm) && pv.crop_box_norm.length === 4
-          && Array.isArray(pv.crop_image_size_px) && pv.crop_image_size_px.length === 2) {
-          const cropAnchor = createCropCoordinateAnchor({
-            cropId, snapshotId, windowId,
-            cropBoxNorm1000: [Number(pv.crop_box_norm[0]), Number(pv.crop_box_norm[1]), Number(pv.crop_box_norm[2]), Number(pv.crop_box_norm[3])],
-            cropImageSizePx: [Number(pv.crop_image_size_px[0]), Number(pv.crop_image_size_px[1])],
-            preferredCoordinateMode: budget.preferredCoordinateMode,
-          })
-          this.#anchorStore.recordCrop(rootSessionId, cropAnchor)
-          if (cropAnchor.effectiveCoordinateMode === 'sent_image_px') {
-            pv.coordinate_space = `sent_image_px (${cropAnchor.cropImageSizePx[0]}x${cropAnchor.cropImageSizePx[1]})`
-          }
-        }
+        this.#observations.recordCrop(headerObj.post_visual, rootSessionId, budget, ok)
       }
       return {
         ok,

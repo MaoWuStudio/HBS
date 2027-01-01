@@ -8,6 +8,7 @@ import {
 } from '../../harness/tool-bindings/live-call-tool'
 import { livePerception } from '../../voice/live-perception-coordinator'
 import { projectVoiceFrameImages, takeVoiceDelegatedAt, voiceDelegationForInput } from '../../voice/voice-delegated-turn'
+import { diagnosticKey } from '../../harness/runtime-events/diagnostic-events'
 import { publishLiveWorkChange } from '../../voice/live-background-work'
 import { sessionModelScope } from '../../providers/catalog/agent-model-routes'
 import { resolveHostEffectiveRegexPacks } from '../../config/regex-rules-settings'
@@ -363,7 +364,7 @@ async function dispatchAdmittedChatToSession(
     projectWorkspacePath, workspaceAssetAuthorityIssuer, promptRoute,
   } = sessionRoute
   const assemblyStartedAt = performance.now()
-  const activeCallForSession = livePerception.snapshot().call?.owner.sessionId === params.sessionId
+  const activeCallForSession = livePerception.activeCall?.owner.sessionId === params.sessionId
   const assemblyMetadata = !activeCallForSession && isLiveLeanDisclosurePinned(sessionMetadata)
     ? { ...(sessionMetadata ?? {}), [LIVE_LEAN_DISCLOSURE_METADATA_KEY]: false }
     : sessionMetadata
@@ -1987,7 +1988,10 @@ async function dispatchAdmittedChatToSession(
         turnPrepRecorded = true
         const now = performance.now()
         return {
-          ...(isVoiceDelegatedTurn ? { voiceDelegated: true } : {}),
+          ...(isVoiceDelegatedTurn && {
+            voiceDelegated: true,
+            ...(params.userMessageId && { steerInput: diagnosticKey(params.sessionId, params.userMessageId) }),
+          }),
           ...(params.thinkingTier ? { thinkingTier: params.thinkingTier } : {}),
           ...(queueWaitMs !== undefined ? { queueWaitMs } : {}),
           dispatchPrepMs: Math.max(0, Math.round(now - dispatchStartedAt)),
@@ -2306,6 +2310,7 @@ async function dispatchAdmittedChatToSession(
   } finally {
     finalizeAdmittedChatDispatchTurnResources({
       sessionId: params.sessionId,
+      unfinishedTurnId: transcriptLifecycle.coreTerminalCommitted ? undefined : permissionTurnId,
       dispatchSignal,
       providerTurnSettlementProjection,
       runtimeTaskNotificationContextLease,

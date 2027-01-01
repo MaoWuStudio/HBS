@@ -2,7 +2,7 @@
 import type { LiveVideoTarget } from '@shared/live/liveIslandState'
 import { voiceDrawingTarget } from './live-call-intent'
 import type { LivePerceptionCoordinator } from './live-perception-coordinator'
-import type { LiveToolDeclaration, LiveVoiceSessionAgentBridge, LiveVoiceToolExecutor } from './live-voice-session-service'
+import type { LiveToolDeclaration, LiveVoiceSessionAgentBridge, LiveVoiceToolExecutor } from './live-session-contracts'
 
 export const SCREEN_GUIDE = 'annotate_screen'
 

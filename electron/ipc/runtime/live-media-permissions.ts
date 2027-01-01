@@ -5,7 +5,7 @@ import type {
   VoiceMediaPermissionKind,
   VoiceMediaPermissionsStatusDto,
 } from '@shared/contracts/voiceRouting'
-import { armSettingsCameraPreviewGrant } from './live-video-grant'
+import { armSettingsCameraPreviewGrant, liveDocumentSignal } from './live-video-grant'
 
 function normalizeAccessState(value: unknown): VoiceMediaAccessState {
   if (
@@ -86,7 +86,9 @@ export async function handleVoiceMediaPermissions(
     return { ...readAllStatus(), granted }
   }
   if (action === 'arm-camera-preview') {
+    const page = liveDocumentSignal(owner)
     const activated: unknown = await owner.executeJavaScript('navigator.userActivation.isActive')
+    page.throwIfAborted()
     if (activated !== true) throw new Error('live_source_requires_user_activation')
     armSettingsCameraPreviewGrant(owner)
     return { ...readAllStatus(), granted: true }

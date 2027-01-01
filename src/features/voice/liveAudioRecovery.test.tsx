@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { LiveVoiceEventDto, LiveVoiceStartResultDto } from '@shared/contracts/voiceRouting'
+import type { LiveVideoSource, LiveVoiceEventDto, LiveVoiceStartResultDto } from '@shared/contracts/voiceRouting'
+import type { LiveIslandControlAction } from '@shared/live/liveIslandState'
 import { GaplessPcmPlayer } from './liveAudioBridge'
+import { LiveVideoAudioInput } from './liveVideoAudioInput'
 import { LiveVideoSession } from './liveVideoSession'
 import {
   getLiveVoiceRuntimeSnapshot, hangupGlobalLiveVoiceCall, refreshLiveVoiceAudioDevices,
@@ -68,9 +70,13 @@ async function setup(input = 'headset', paired = false, route?: Partial<LiveVoic
     channelId: 'openai', recordingMode: 'transcript_only', inputSampleRate: 24000, ...route,
   }))
   let notify: (event: LiveVoiceEventDto) => void = () => {}
+  let command: (action: LiveIslandControlAction) => void = () => {}
+  const control = vi.fn()
+  const sources = vi.fn(async (_input: { source?: LiveVideoSource | null; voiceToken?: string }): Promise<LiveVideoSource[]> => [])
   vi.stubGlobal('workbench', {
     startLiveVoiceCall: start, stopLiveVoiceCall: async () => true,
-    liveVoiceMedia: media, liveVideoSources: async () => [], sendLiveVoiceAudio: send,
+    liveVoiceMedia: media, liveVideoSources: sources, sendLiveVoiceAudio: send,
+    controlLiveIsland: control, onLiveIslandCommand: (callback: typeof command) => { command = callback; return () => {} },
     onLiveVoiceEvent: (callback: typeof notify) => { notify = callback; return () => {} },
   })
   const sink = vi.spyOn(GaplessPcmPlayer.prototype, 'setSinkId').mockResolvedValue(true)
@@ -80,7 +86,7 @@ async function setup(input = 'headset', paired = false, route?: Partial<LiveVoic
   await startGlobalLiveVoiceCall({ sessionId: 'test-audio' })
   expect(getLiveVoiceRuntimeSnapshot().status).toBe('listening')
   return {
-    original, replacement, getUserMedia, devices, media, send, start, sink, recorder, video, notify,
+    original, replacement, getUserMedia, devices, media, send, start, sink, recorder, video, notify, control, command, sources,
     setOnline: (value: boolean) => { online = value },
     changeDefault: () => { systemOnSpeakers = true },
     samples: (index: number) => processors[index]?.onaudioprocess?.({
@@ -138,6 +144,67 @@ describe('live audio endpoint recovery', () => {
     expect(track.stop).toHaveBeenCalled()
     expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({
       callId: 'second', status: 'listening', videoPickerRequestNonce: 1, videoSource: null, videoStream: null, shareAudioEnabled: false,
+    })
+  })
+
+  it.each(['stop', 'miss', 'reject', 'manual', 'newer', 'picker', 'unavailable', 'hangup'] as const)(
+    'retires an automatic source enumeration after %s without picking or focusing', async mode => {
+      const h = await setup('headset', false, { provider: 'local-test', channelId: 'local-test', model: 'my-custom-voice-v1', videoAvailable: true })
+      const callId = 'live-audio'
+      const screen = { kind: 'screen' as const, id: 'screen:1:0', name: 'Screen', primary: true }
+      const manual = { kind: 'window' as const, id: 'window:42:0', name: 'Manual' }
+      const voice = (voiceToken: string) => h.command({ type: 'request-video', callId, request: { action: 'share_screen' }, voiceToken })
+      const select = vi.spyOn(LiveVideoSession.prototype, 'select').mockResolvedValue()
+      let settle!: () => void
+      h.sources.mockImplementationOnce(() => new Promise((resolve, reject) => {
+        settle = () => mode === 'reject' ? reject(new Error('cancelled')) : resolve(mode === 'miss' ? [] : [screen])
+      }))
+      voice('old')
+      expect(h.sources).toHaveBeenCalledOnce()
+      if (mode === 'manual') await selectLiveVideoSource(manual)
+      else if (mode === 'newer') { h.sources.mockResolvedValueOnce([screen]); voice('new') }
+      else if (mode === 'picker') h.command({ type: 'open-video-picker', callId })
+      else if (mode === 'unavailable') {
+        h.notify({ type: 'video_available', callId, available: false })
+        h.notify({ type: 'video_available', callId, available: true })
+      } else if (mode === 'hangup') await hangupGlobalLiveVoiceCall()
+      else h.command({ type: 'stop-video', callId })
+      settle()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(select.mock.calls.map(([source, token]) => [source?.id ?? null, token])).toEqual(
+        mode === 'manual' ? [[manual.id, undefined]] : mode === 'newer' ? [[screen.id, 'new']]
+          : ['stop', 'miss', 'reject'].includes(mode) ? [[null, undefined]] : [])
+      expect(h.control).not.toHaveBeenCalled()
+      expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ voiceVideoRequest: null, videoPickerRequestNonce: mode === 'picker' ? 1 : 0 })
+    })
+
+  it.each(['grant', 'capture'] as const)('does not finish a stale automatic selection waiting on %s', async phase => {
+    const h = await setup('headset', false, { provider: 'google', channelId: 'google', model: 'gemini-4-live', videoAvailable: true })
+    const callId = 'live-audio'
+    const screen = { kind: 'screen' as const, id: 'screen:1:0', name: 'Screen', primary: true }
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const track = { readyState: 'live', stop: vi.fn() }
+    const getDisplayMedia = vi.fn(async () => {
+      await gate
+      return { getTracks: () => [track], getVideoTracks: () => [track] }
+    })
+    Object.assign(h.devices, { getDisplayMedia })
+    h.sources.mockResolvedValueOnce([screen]).mockImplementationOnce(async () => {
+      if (phase === 'grant') await gate
+      return []
+    })
+    h.command({ type: 'request-video', callId, request: { action: 'share_screen' }, voiceToken: 'old' })
+    if (phase === 'grant') await vi.waitFor(() => expect(h.sources).toHaveBeenCalledTimes(2))
+    else await vi.waitFor(() => expect(getDisplayMedia).toHaveBeenCalledOnce())
+    h.command({ type: 'request-video', callId, request: { action: 'share_camera' } })
+    release()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(getDisplayMedia).toHaveBeenCalledTimes(phase === 'capture' ? 1 : 0)
+    expect(track.stop).toHaveBeenCalledTimes(phase === 'capture' ? 1 : 0)
+    expect(h.control).not.toHaveBeenCalled()
+    expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({
+      videoSource: null, videoStream: null, voiceVideoRequest: { request: { action: 'share_camera' } }, videoPickerRequestNonce: 1,
     })
   })
 
@@ -224,6 +291,98 @@ describe('live audio endpoint recovery', () => {
     expect(h.start).toHaveBeenCalledOnce()
   })
 
+  it('retires an opening tab mixer before a second tab starts and ignores late audio callbacks', async () => {
+    const tab = () => {
+      const audio = { enabled: true, stop: vi.fn(), onended: null as (() => void) | null }
+      const video = { stop: vi.fn() }
+      return { audio, getTracks: () => [video, audio], getAudioTracks: () => [audio], getVideoTracks: () => [video] }
+    }
+    const first = tab(), second = tab()
+    const getDisplayMedia = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+    const controlLiveIsland = vi.fn(async () => true)
+    const pushLiveVideoFrameTap = vi.fn()
+    vi.stubGlobal('navigator', { mediaDevices: { getDisplayMedia } })
+    vi.stubGlobal('workbench', { controlLiveIsland, pushLiveVideoFrameTap, liveVideoSources: async () => [], liveVoiceMedia: async () => ({}) })
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as CanvasRenderingContext2D)
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+    vi.stubGlobal('MediaStream', class {})
+    const destination = () => {
+      const track = { stop: vi.fn(), onended: null as (() => void) | null }
+      return { track, stream: { getAudioTracks: () => [track] } }
+    }
+    const old = destination(), current = destination()
+    const close = vi.fn(async () => {})
+    const connect = vi.fn(), disconnect = vi.fn()
+    let resume!: () => void
+    let count = 0
+    vi.stubGlobal('AudioContext', class {
+      output = count++ === 0 ? old : current
+      state = this.output === old ? 'suspended' : 'running'
+      resume = () => new Promise<void>(done => { resume = () => { this.state = 'running'; done() } })
+      createGain = () => ({ gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() })
+      createMediaStreamDestination = () => this.output
+      createMediaStreamSource = () => ({ connect, disconnect })
+      close = close
+    })
+    const mixShare = vi.fn()
+    const video = new LiveVideoSession({ callId: 'share', provider: 'google', model: 'gemini-4-live', mixShare,
+      playback: vi.fn(), failed: vi.fn(), badge: vi.fn(), changed: vi.fn() })
+    try {
+      await video.select({ kind: 'browser', id: 'first', name: 'first' })
+      const enabling = video.setShareAudio(true)
+      const ended = first.audio.onended!
+      const staleMix = old.track.onended!
+      await video.select({ kind: 'browser', id: 'second', name: 'second' })
+      expect(first.audio.onended).toBeNull()
+      expect(old.track.onended).toBeNull()
+      expect(old.track.stop).toHaveBeenCalledOnce()
+      expect(close).toHaveBeenCalledOnce()
+      expect(second.audio.enabled).toBe(false)
+      await video.setShareAudio(true)
+      ended()
+      staleMix()
+      resume()
+      await enabling
+      expect(mixShare).not.toHaveBeenCalledWith(old.stream)
+      expect(mixShare).toHaveBeenLastCalledWith(current.stream)
+      expect(connect).toHaveBeenCalledOnce()
+      expect(controlLiveIsland).not.toHaveBeenCalled()
+      expect(second.audio.enabled).toBe(true)
+      expect(pushLiveVideoFrameTap).toHaveBeenCalledExactlyOnceWith({ callId: 'share', frame: null })
+    } finally { video.close() }
+    expect(count).toBe(2)
+    expect(close).toHaveBeenCalledTimes(2)
+    expect(disconnect).toHaveBeenCalledOnce()
+    expect(current.track.stop).toHaveBeenCalledOnce()
+    expect(first.audio.stop).toHaveBeenCalledOnce()
+    expect(second.audio.stop).toHaveBeenCalledOnce()
+  })
+
+  it('detaches the RTC input after a late replacement without stopping borrowed microphones', async () => {
+    const first = capture(48000), next = capture(16000)
+    let finish!: () => void
+    const sender = {
+      track: null as unknown,
+      replaceTrack: vi.fn(async (track: unknown) => { sender.track = track })
+        .mockImplementationOnce(track => new Promise<void>(resolve => {
+          finish = () => { sender.track = track; resolve() }
+        })),
+    }
+    const input = new LiveVideoAudioInput({ directRtc: true, usesRtcVideo: true, supportsServerNoiseReduction: false }, { callId: 'settle' })
+    input.attachSender(sender as unknown as RTCRtpSender)
+    input.setMicrophone(first.stream as unknown as MediaStream)
+    const opening = input.activateRtc('duplex')
+    const replacing = input.setMicrophone(next.stream as unknown as MediaStream)
+    input.close(true)
+    finish()
+    await Promise.all([opening, replacing])
+    expect(sender.replaceTrack.mock.calls).toEqual([[first.track], [null]])
+    expect(sender.track).toBeNull()
+    expect(next.track.enabled).toBe(false)
+    expect(first.track.stop).not.toHaveBeenCalled()
+    expect(next.track.stop).not.toHaveBeenCalled()
+  })
+
   it('reports a disabled track even without an event and allows explicit recovery after a failed retry', async () => {
     vi.useFakeTimers()
     try {
@@ -269,6 +428,17 @@ describe('live audio endpoint recovery', () => {
     expect(getLiveVoiceRuntimeSnapshot().micIssue).toBe('interrupted')
   })
 
+  it('keeps the original microphone error when restoring the old RTC stream also fails', async () => {
+    const h = await setup()
+    vi.spyOn(LiveVideoSession.prototype, 'sendsAudioViaRtc', 'get').mockReturnValue(true)
+    h.video.mockRejectedValueOnce(new Error('replaceTrack failed')).mockRejectedValueOnce(new Error('rollback failed'))
+    await selectLiveVoiceInputDevice('other')
+    expect(h.video).toHaveBeenLastCalledWith(h.original.stream, 'Default Headset')
+    expect(h.replacement.track.stop).toHaveBeenCalledOnce()
+    expect(h.original.track.stop).not.toHaveBeenCalled()
+    expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ selectedInputDeviceId: 'headset', errorMessage: 'replaceTrack failed', micIssue: 'failed' })
+  })
+
   it.each(['mute', 'hangup'])('respects %s while the RTC sender is still switching tracks', async action => {
     const h = await setup()
     vi.spyOn(LiveVideoSession.prototype, 'sendsAudioViaRtc', 'get').mockReturnValue(true)
@@ -293,6 +463,28 @@ describe('live audio endpoint recovery', () => {
       toggleLiveVoiceMicMute()
       expect(h.replacement.track.enabled).toBe(true)
     } else expect(h.recorder).not.toHaveBeenCalledWith(h.replacement.stream)
+  })
+
+  it('disposes an old microphone candidate without attaching it to a redialed call', async () => {
+    const h = await setup()
+    const obsolete = capture(48_000)
+    let finish!: () => void
+    h.getUserMedia.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(obsolete.stream) }))
+    const pending = retryLiveVoiceMicrophone()
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    await hangupGlobalLiveVoiceCall()
+    const started = await h.start.mock.results[0]!.value
+    h.start.mockResolvedValueOnce({ ...started, callId: 'redial' })
+    await startGlobalLiveVoiceCall({ sessionId: 'test-audio' })
+    finish()
+    await pending
+    h.original.end()
+    expect(getLiveVoiceRuntimeSnapshot()).toMatchObject({ callId: 'redial', micIssue: null, status: 'listening' })
+    expect(h.recorder).not.toHaveBeenCalledWith(obsolete.stream)
+    expect(h.recorder).toHaveBeenLastCalledWith(h.replacement.stream)
+    expect(obsolete.track.stop).toHaveBeenCalledOnce()
+    expect(h.replacement.track.stop).not.toHaveBeenCalled()
+    expect(h.getUserMedia).toHaveBeenCalledTimes(3)
   })
 
   it('follows the latest default when Windows changes it during a pending reconnect', async () => {

@@ -105,7 +105,10 @@ import { registerUserProfileHandlers } from './ipc/system/user-profile-handler'
 import { registerInstructionPredictionHandlers } from './ipc/agents/instruction-prediction-handler'
 import { registerAuxiliaryRoutingHandlers } from './ipc/agents/auxiliary-routing-handler'
 import { registerLiveIsland } from './main/live-dynamic-island'
+import { bindLiveDesktop } from './main/live-desktop-bindings'
 import { registerVoiceHandlers, shutdownVoiceHandlers } from './ipc/runtime/voice-handler'
+import { bindLiveMediaWindow } from './ipc/runtime/live-video-grant'
+import { invalidateLiveWatchRenderer, shutdownLiveWatches } from './services/voice/live-watch'
 import {
   createMainOwnedWorkspaceFilesystemAuthorityPort,
   createMainOwnedWorkspaceSidecarAuthorityHost,
@@ -140,7 +143,7 @@ import {
 import { getBuiltinModuleManager } from './services/extensions/builtin-module-manager'
 import { installInitialWorkbenchPackages } from './services/extensions/bundled-workbench-packages'
 import { reconcileLegacyCatalogStdioExtensions } from './services/extensions/catalog-mcp-install'
-import { getExtensionManager } from './services/extensions/extension-manager-instance'
+import { getExtensionManager, shutdownExtensionLiveCalls } from './services/extensions/extension-manager-instance'
 import { notifySecretarySitesChanged } from './services/secretary/secretary-runtime'
 import { contextCompactionCommandService } from './services/harness/compaction/context-compaction-command-service'
 import { createDirectApiHostToolRuntimeHost } from './services/harness/runtime-control/direct-api-host-tool-runtime-host'
@@ -362,6 +365,8 @@ const windowPlatform = createWindowPlatform(hostEnvironment, process.env, app.co
 let mainDisplayScale = 1
 
 let liveIsland: ReturnType<typeof registerLiveIsland> | undefined
+let liveDesktop: ReturnType<typeof bindLiveDesktop> | undefined
+let shutdownSecretaryCalls: ReturnType<typeof registerExtensionsHandlers> | undefined
 let mainWindow: BrowserWindow | null = null
 let isExplicitQuit = false
 let mainStartupReady = false
@@ -654,6 +659,9 @@ function createWindow(options: { loadApplication?: boolean } = {}) {
   })
   applyWindowBrandIdentity(createdWindow)
   mainWindow = createdWindow
+  bindLiveMediaWindow(createdWindow.webContents, () => {
+    if (mainWindow === createdWindow) invalidateLiveWatchRenderer()
+  })
   liveIsland?.rebind()
   let displayId = display.id
   const fitToScreen = () => {
@@ -1305,7 +1313,7 @@ app.whenReady().then(async () => {
   try {
     registerAssetHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION)
   } catch (err) { console.error('[Main] Asset handlers failed:', err) }
-  try { registerExtensionsHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION, undefined, () => syncProductBootstrap(loadProductBootstrap())) } catch (err) { console.error('[Main] Extension handlers failed:', err) }
+  try { shutdownSecretaryCalls = registerExtensionsHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION, undefined, () => syncProductBootstrap(loadProductBootstrap())) } catch (err) { console.error('[Main] Extension handlers failed:', err) }
   try { registerGenUiHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION) } catch (err) { console.error('[Main] Gen UI handlers failed:', err) }
   try { registerDocumentsHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION) } catch (err) { console.error('[Main] Documents handlers failed:', err) }
   registerConversationContextPolicyHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION)
@@ -1360,7 +1368,10 @@ app.whenReady().then(async () => {
   try { registerNotificationHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION) } catch (err) { console.error('[Main] Notification handlers failed:', err) }
   try { registerSettingsHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION, syncProductBootstrap) } catch (err) { console.error('[Main] Settings handlers failed:', err) }
   try { registerServiceConfigurationHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION) } catch (err) { console.error('[Main] Service configuration handlers failed:', err) }
-  try { liveIsland = registerLiveIsland(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION, showMainWindow) } catch (err) { console.error('[Main] Live island failed:', err) }
+  try { liveDesktop = bindLiveDesktop(() => mainWindow, showMainWindow) } catch (err) { console.error('[Main] Live desktop binding failed:', err) }
+  try {
+    if (liveDesktop) liveIsland = registerLiveIsland(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION, liveDesktop.control)
+  } catch (err) { console.error('[Main] Live island failed:', err) }
   try { registerVoiceHandlers(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION) } catch (err) { console.error('[Main] Voice handlers failed:', err) }
   try { registerSkillManagementService(() => mainWindow, HOST_PINNED_MAIN_APP_LOCATION) } catch (err) { console.error('[Main] Skill management service failed:', err) }
   try {
@@ -1585,6 +1596,8 @@ function startMainShutdown(installDownloaded: boolean) {
 }
 
 async function shutdownMainApplication(): Promise<void> {
+  const secretaryClosed = shutdownSecretaryCalls?.().catch(error => console.error('[Main] Secretary call shutdown failed:', error))
+  const watchesClosed = shutdownLiveWatches().catch(error => console.error('[Main] Live watch shutdown failed:', error))
   try { await shutdownTerminalWorkbench?.() } catch (error) { console.error('[Main] Terminal shutdown failed:', error) }
   bindBrowserCompanion(undefined)
   try { await shutdownBrowserWorkbench?.() } catch (error) { console.error('[Main] Browser shutdown failed:', error) }
@@ -1595,8 +1608,11 @@ async function shutdownMainApplication(): Promise<void> {
   floatingAssistant.dispose()
   trayController.destroy()
   await shutdownChatProxyHandlers()
+  await Promise.all([watchesClosed, secretaryClosed])
+  try { await shutdownExtensionLiveCalls() } catch (error) { console.error('[Main] Extension call shutdown failed:', error) }
   try { await shutdownComputerUseHandlers() } catch (error) { console.error('[Main] Computer use shutdown failed:', error) }
   try { await shutdownVoiceHandlers() } catch (error) { console.error('[Main] Voice shutdown failed:', error) }
+  liveDesktop?.dispose()
   try { await shutdownAgentHooksHandlers() } catch (error) { console.error('[Main] Hook shutdown failed:', error) }
   let mcpShutdownError: unknown
   try {

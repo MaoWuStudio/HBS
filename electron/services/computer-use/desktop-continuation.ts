@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { setTimeout as delay } from 'node:timers/promises'
 import type { ComputerUseToolName } from '@shared/computer-use/computerUseTools'
-import type { ExecuteComputerUseToolOutput as Output } from './computer-use-service'
+import type { ExecuteComputerUseToolOutput as Output } from './desktop-execution'
 import { parseCompactObserveElements } from './computer-use-program-data'
 
 type Args = Record<string, unknown>

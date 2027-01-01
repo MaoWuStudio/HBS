@@ -223,6 +223,16 @@ export class ChatTurnControlService {
   goalsChanged(sessionId: string): void { this.publish(this.ports.store.read(sessionId)) }
 
   read(sessionId: string): ChatTurnControlSnapshot { return this.publish(this.load(sessionId)) }
+
+  // A failed change notification can follow a successful queue or goal write.
+  // Check the stored identity without publishing another change.
+  hasStoredInput(sessionId: string, messageId: string): boolean {
+    const document = this.ports.store.read(sessionId)
+    return document.queue.some(item => item.send.userTurn.messageId === messageId)
+      || document.receipts.some(item => item.messageId === messageId && item.status === 'accepted')
+      || !!document.goals?.records.some(goal => goal.sourceMessageId === messageId)
+  }
+
   preferences(mode?: ChatTurnControlSnapshot['defaultMode']): ChatTurnControlSnapshot['defaultMode'] {
     if (mode) {
       this.ports.store.setDefaultMode(mode)

@@ -14,7 +14,7 @@ import { getMainSessionRuntimeAuthorityGeneration } from '../persistence/session
 import { getActiveMainSessionInputId, getActiveMainSessionRetryAt } from '../session-operations/main-session-operation-admission'
 import { LIVE_PROGRESS_BATCH_MS, livePerception, liveRecord } from './live-perception-coordinator'
 import type { LiveBackgroundReport, LiveBackgroundUpdate } from './live-task-updates'
-import type { LiveVoiceSessionUpdate } from './live-voice-session-service'
+import type { LiveVoiceSessionUpdate } from './live-session-contracts'
 
 type Change = Pick<ChatTurnControlSnapshot, 'sessionId' | 'goal'> | AgentTask | SessionInboxEventRecord
   | { sessionId: string; retryChanged: true; childTaskId?: string | undefined }

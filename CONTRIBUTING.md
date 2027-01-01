@@ -80,8 +80,10 @@
 | 快速检查交互、历史读写和重复工作 | `npm run perf -- --quick` |
 | 在同一台空闲机器上建立正式基线 | `npm run perf` |
 | 针对单项复测 | `npm run perf -- --only=workbench`，也可选择 `chat`、`send` 或 `turn` |
+| 单独检查地爬与桌面控制的 Host 处理 | `npm run perf -- --only=live`，可加 `--quick`。默认性能检查不包含这一项。 |
 | 与改动前的正式报告比较 | `npm run perf -- --baseline="<上次运行输出的 report.json 路径>"`，单项复测带上同一个 `--only` |
 
+- `live` 使用[合成窗口帧和 64、2048 个控件](electron/services/voice/test-support/live-desktop-performance.fixture.ts)，分别计时帧绑定、观察报告、委派与操作回执、观察文本处理和撤销。校验单次凭证、迟到结果、部分执行与引用失效。仅测本机内存中的处理与断言，不采集真实桌面或声音，不执行键鼠输入，也不测网络、编解码或模型耗时。对照时使用同一版本测量代码生成的 `--only=live` 正式报告。
 - `chat` 用 32、512 轮合成历史测量输入、菜单及流式更新，核对历史组件执行次数、滚轮阅读位置、跳转、前插、展开代码、缩放和选择。`workbench` 在后台输出时检查前台输入、会话切换、隐藏栏投影、任务视口与扩展资源释放。两者使用 Vite 生产模式构建实际组件，在 Electron 离屏窗口驱动，Host 端口使用本地替身。`dispatchMs` 表示处理开销，流式批次只累加注入与刷新函数耗时。`twoFramesMs` 包含等待调度的时间，流式批次等目标消息完整后再等两帧。这些指标不能代表物理显示时间或中文输入法延迟。
 - `send` 经过 Electron IPC、草稿与队列、Core 和 SQLite。`userMessageMs` 和 `completedMs` 是从按下 Enter 到逐帧观察到用户消息和终态的时间。首个冷样本与主动挂起接纳的草稿验证独立保存。`turn` 通过实际存储运行固定的本地工具回合，分别记录回合读取、模型开始、同步保存、行变更和总耗时。每轮重新绑定存储和 HBS 的 Token 估算器，使用 `gpt-6-luna` 作为估算用的模型标识，不访问模型服务。此场景禁用模型压缩，按相同顺序连续追加，轮数指初始历史长度。`loadForTurnMs` 累计启动前检查和 Core 读取，`firstModelMs` 从回合开始计到 Core 发出首次 `model_started`。
 - 快速检查只验证行为和工作量，正式运行每组预热后采集 30 次，报告中保留 P50、P95 和最大值。`maxSaveSyncMs` 记录每个回合最慢一次同步保存的耗时，排查偶发卡顿时也看 `max` 和 `deltaMax`。先看 `outcomes`。`check-failed` 表示断言失败，`invalid-run` 表示构建、探针、环境或采样异常。两种情况都需要查看失败现场，不能作为基线。仅在机器、运行时、窗口、场景和测量代码一致时比较。`shiftedHigher` 表示本次第 25 百分位超过基线第 75 百分位，结合原始样本、绝对差值和同机复测判断成因。时间波动不会阻止合并。使用未提交的工作区时报告会标记 `dirty`。

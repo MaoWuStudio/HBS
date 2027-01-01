@@ -593,6 +593,34 @@ describe('diagnostic journal and archive export', () => {
     expect(files['events.jsonl']).not.toContain('vertexSupportId')
   })
 
+  it('keeps voice attempts linked across refresh, steering and desktop work with archive-local aliases', async () => {
+    const journal = createDiagnosticJournal(directory)
+    const session = diagnosticKey('PRIVATE-session'), call = diagnosticKey('PRIVATE-call')
+    const input = diagnosticKey('PRIVATE-session', 'PRIVATE-input'), turn = diagnosticKey('PRIVATE-session', 'PRIVATE-turn')
+    const attempt = { session, call, attempt: 3, modelTurn: 2 }
+    journal.record({ kind: 'voice_delegation', ...attempt, voiceStage: 'requested' })
+    journal.record({ kind: 'voice_delegation', ...attempt, voiceStage: 'frame_refresh', frameRefresh: 'timeout', durationMs: 156 })
+    journal.record({ kind: 'voice_delegation', ...attempt, voiceStage: 'input_bound', steerInput: input, request: diagnosticKey('PRIVATE-request') })
+    journal.record({ kind: 'turn_started', session, turn, voiceDelegated: true, steerInput: input })
+    journal.record({ kind: 'desktop_timing', session, turn, call: diagnosticKey('PRIVATE-tool'), tool: 'act' })
+    journal.record({ kind: 'voice_delegation', session, call, attempt: 4, voiceStage: 'desktop_bound', turn: diagnosticKey('PRIVATE-direct') })
+    journal.record({ kind: 'voice_delegation', ...attempt, voiceStage: 'frame_refresh', frameRefresh: 'PRIVATE-title' })
+    const files = unpack(await buildDiagnosticArchive({ kind: 'recent' }, build, journal, vi.fn()))
+    const data = files['events.jsonl']
+    expect(data).not.toMatch(/PRIVATE|[a-f0-9]{64}/u)
+    const events = data.split('\n').map(line => JSON.parse(line))
+    expect(events.slice(0, 6)).toMatchObject([
+      { call: 'C1', attempt: 3, voiceStage: 'requested' },
+      { call: 'C1', attempt: 3, voiceStage: 'frame_refresh', frameRefresh: 'timeout', durationMs: 156 },
+      { call: 'C1', request: 'Q1', steerInput: 'I1' },
+      { turn: 'T1', steerInput: 'I1' },
+      { turn: 'T1', call: 'C2' },
+      { turn: 'T2', call: 'C1', voiceStage: 'desktop_bound' },
+    ])
+    expect(events[6]).not.toHaveProperty('frameRefresh')
+    expect(projectDiagnostic({ kind: 'tool_call', time: 1, frameRefresh: 'timeout' })?.frameRefresh).toBeUndefined()
+  })
+
   it('links steering, interrupted receipts and successors using archive-local aliases only', async () => {
     const journal = createDiagnosticJournal(directory)
     const session = diagnosticKey('s'), turn = diagnosticKey('s', createHbsHarnessCoreTurnId('m'))

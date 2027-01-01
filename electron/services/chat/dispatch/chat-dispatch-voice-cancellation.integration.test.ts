@@ -8,7 +8,10 @@ import { livePerception } from '../../voice/live-perception-coordinator'
 import { createHostLiveVoiceSessionAgentBridge } from '../../voice/live-session-context-bridge'
 import { observeLiveWork } from '../../voice/live-background-work'
 import { LiveTaskHandoff } from '../../voice/live-task-updates'
+import * as journal from '../../harness/runtime-events/diagnostic-journal'
+import { diagnosticKey } from '../../harness/runtime-events/diagnostic-events'
 import { getMainSessionRuntimeAuthorityGeneration } from '../../persistence/session-runtime-authority-lifecycle'
+import { handleChatStop } from './chat-runtime'
 
 function gate() {
   let open!: () => void
@@ -18,6 +21,58 @@ function gate() {
 
 describe('voice requests during independent work', () => {
   installChatDispatchHarnessLifecycle('voice-cancellation-')
+
+  it.each(['chat', 'speech'])('retires a pending frame delegation when stopped by %s', async origin => {
+    const sessionId = 'stop-during-frame-' + origin
+    harness.providerName = 'openai-compatible-deepseek'
+    createCoreProfileSession(sessionId, 'Pending voice input')
+    const bridge = createHostLiveVoiceSessionAgentBridge()
+    const control = currentChatTurnControlService()!
+    const { callId } = await livePerception.start({ sessionId, rootSessionId: sessionId, actorKind: 'chat', actorLabel: 'chat' },
+      false, async id => ({ ok: true, callId: id }), async () => true)
+    if (!callId) throw new Error('Missing test call')
+    const prior = livePerception.frameRefreshDelivery
+    const refresh = vi.fn()
+    const enqueue = vi.spyOn(control, 'enqueue')
+    const events = vi.spyOn(journal, 'recordDiagnostic')
+    livePerception.frameRefreshDelivery = refresh
+    try {
+      livePerception.authorizeSource(callId, { sourceKind: 'window', windowId: 'hwnd:0x12' })
+      expect(livePerception.tap({ callId, frame: { sourceKind: 'window', width: 1, height: 1,
+        capturedAt: Date.now(), mimeType: 'image/png', data: ONE_PIXEL_PNG_BASE64 } })).toBe(true)
+      const pending = bridge.delegateTask({ sessionId, callId, request: 'Review the draft.' })
+      expect(refresh).toHaveBeenCalledOnce()
+      const spoken = origin === 'speech'
+      await handleChatStop(sessionId, spoken ? { originLiveCallId: callId } : undefined)
+      expect(await pending).toMatchObject({ ok: false })
+      const refreshes = events.mock.calls.map(([row]) => row).filter(row => row.voiceStage === 'frame_refresh')
+      expect(refreshes).toMatchObject([{ frameRefresh: 'cancelled', call: diagnosticKey(callId) }])
+      expect(events.mock.calls.some(([row]) => row.voiceStage === 'input_bound')).toBe(false)
+      expect(enqueue).not.toHaveBeenCalled()
+      expect(control.read(sessionId)).toMatchObject({ active: false, queue: [] })
+      expect(livePerception.snapshot().call?.callId).toBe(spoken ? callId : undefined)
+      if (spoken) {
+        harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream() {
+          yield { type: 'text_delta', delta: 'New request.' }
+          yield { type: 'done', finishReason: 'stop' }
+        } }
+        const result = await bridge.delegateTask({ sessionId, callId, request: 'Start again.', includeFrame: false })
+        expect(result).toMatchObject({ ok: true, delivery: 'started' })
+        expect(enqueue).toHaveBeenCalledOnce()
+        await vi.waitFor(() => expect(control.read(sessionId).active).toBe(false))
+        const input = diagnosticKey(sessionId, enqueue.mock.calls[0]![0].send.userTurn.messageId)
+        const rows = events.mock.calls.map(([row]) => row)
+        expect(rows.find(row => row.voiceStage === 'input_bound')).toMatchObject({
+          session: diagnosticKey(sessionId), call: diagnosticKey(callId), request: diagnosticKey(result.requestId!), steerInput: input,
+        })
+      }
+    } finally {
+      events.mockRestore()
+      enqueue.mockRestore()
+      livePerception.frameRefreshDelivery = prior
+      livePerception.end(callId)
+    }
+  })
 
   it.runIf(process.platform === 'win32')('binds the live window token to the first active input without a routing request', async () => {
     const { getActiveMainSessionInputId } = await import('../../session-operations/main-session-operation-admission')
@@ -30,6 +85,7 @@ describe('voice requests during independent work', () => {
     const { callId } = await livePerception.start({ sessionId, rootSessionId: sessionId, actorKind: 'chat', actorLabel: 'chat' },
       false, async id => ({ ok: true, callId: id }), async () => true)
     const observed: unknown[] = []
+    const diagnostics = vi.spyOn(journal, 'recordDiagnostic')
     harness.rawHarnessModel = { capabilities: { toolCalls: true, reasoning: false }, async *stream(request) {
       const parts = request.messages.at(-1)!.content
       const body = parts.map(part => part.type === 'text' ? part.text : '').join('')
@@ -48,7 +104,13 @@ describe('voice requests during independent work', () => {
         routeHint: { apiProvider: 'openai', model: 'gpt-6.1-terra' } })).toMatchObject({ delivery: 'started' })
       await vi.waitFor(() => expect(currentChatTurnControlService()!.read(sessionId).active).toBe(false), { timeout: 3000 })
       expect(observed).toEqual([{ frame: true, window: true, active: true }])
-    } finally { livePerception.end(callId!) }
+      const rows = diagnostics.mock.calls.map(([row]) => row)
+      const bound = rows.find(row => row.voiceStage === 'input_bound')
+      expect(bound?.steerInput).toMatch(/^[a-f0-9]{64}$/u)
+      expect(rows.find(row => row.kind === 'turn_started' && row.voiceDelegated)).toMatchObject({
+        session: diagnosticKey(sessionId), turn: expect.stringMatching(/^[a-f0-9]{64}$/u), steerInput: bound?.steerInput,
+      })
+    } finally { diagnostics.mockRestore(); livePerception.end(callId!) }
   })
 
   it.each([

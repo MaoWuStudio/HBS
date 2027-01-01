@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { ConnectVoiceWebSocket, VoiceWebSocketHandle } from './runtime-voice-service'
-import type { LiveToolDeclaration } from './live-voice-session-service'
+import type { LiveToolDeclaration } from './live-session-contracts'
 import type { LiveVideoDiagnostics } from './live-video-diagnostics'
 import { liveRecord } from './live-perception-coordinator'
 

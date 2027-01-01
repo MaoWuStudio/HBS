@@ -377,6 +377,7 @@ export class GaplessPcmPlayer {
     if (this.openAssistantSpan) {
       const span = this.openAssistantSpan
       this.openAssistantSpan = null
+      if (remote && span.playbackId !== undefined) return null
       return span.endMs > span.startMs ? span : null
     }
     return null

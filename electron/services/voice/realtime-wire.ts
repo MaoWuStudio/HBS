@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import { realtimeModel, resolveRealtimeTranscriptionModel, type RealtimeChannel } from '@shared/providers/capabilities/realtimeVoice'
 import { isValidJpegBase64, LIVE_SCREEN_REPLY_SILENCE_MS, LIVE_VOICE_REPLY_SILENCE_MS } from './live-wire-utils'
-import type { LiveToolDeclaration } from './live-voice-session-service'
+import type { LiveToolDeclaration } from './live-session-contracts'
 
 // https://help.aliyun.com/zh/model-studio/fun-audiochat-client-events
 // https://help.aliyun.com/zh/model-studio/client-events

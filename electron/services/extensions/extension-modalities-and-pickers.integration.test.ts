@@ -506,6 +506,26 @@ describe('extension prediction scenes and modality bridge integration', () => {
     return { live, scope, deps, scene, permission, samples, suggest, feedback, hold(wait?: Promise<void>) { block = wait } }
   }
 
+  it.each(['document', 'host', 'already closing'])('drains only the retiring Live operations on %s shutdown', async mode => {
+    const { manager, owner, full, send } = await install()
+    mocks.live.mockResolvedValue({ ok: true, callId: 'live', inputSampleRate: 24000, outputSampleRate: 24000 })
+    await send({ type: 'modality:live-voice-open', operationId: 'voice' })
+    let release!: () => void
+    mocks.close.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve }))
+    const drained = vi.fn()
+    if (mode === 'already closing') manager.closeAppDocument(owner.id, full.appId, full.url)
+    const exit = (mode === 'document' ? manager.retireAppDocuments() : manager.shutdownLiveCalls()).then(drained)
+    try {
+      await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledOnce())
+      await new Promise(resolve => setImmediate(resolve))
+      expect(drained).not.toHaveBeenCalled()
+      expect(mocks.live.mock.lastCall?.[1].signal.aborted).toBe(true)
+      expect(manager.matchesAppDocument(full.url, owner.id, full.appId)).toBe(mode === 'host')
+    } finally { release(); await exit }
+    await manager.shutdownLiveCalls()
+    expect(mocks.close).toHaveBeenCalledOnce()
+  })
+
   it('binds dictation review, grants per-document modalities, and streams revocable private media without channel leaks', async () => {
     const { owner, manager, full, limited, send } = await install()
     const scene = { inputTarget: 'draft', objectId: 'scene', instanceId: 'save', stateVersion: '1' }
@@ -581,7 +601,17 @@ describe('extension prediction scenes and modality bridge integration', () => {
     expect(await send({ type: 'modality:live-voice-audio', operationId: 'voice', sampleRate: 24000, base64Audio: 'AAAAAA==' })).toBe(true)
     mocks.live.mock.calls.at(-1)![1].onEvent({ type: 'audio_out', pcmBase64: 'AAAAAA==', sampleRate: 24000 })
     expect(events.mock.calls.map((c) => c[0].documentUrl)).toEqual([full.url])
-    await send({ type: 'modality:cancel', operationId: 'voice' })
+    let releaseClose!: () => void
+    const closing = new Promise<void>(resolve => { releaseClose = resolve })
+    const previousCloseCount = mocks.close.mock.calls.length
+    mocks.close.mockReturnValueOnce(closing)
+    const cancelledVoice = vi.fn()
+    const stopping = send({ type: 'modality:cancel', operationId: 'voice' }).then(cancelledVoice)
+    try {
+      await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledTimes(previousCloseCount + 1))
+      expect(cancelledVoice).not.toHaveBeenCalled()
+    } finally { releaseClose() }
+    await stopping
     await expect(send({ type: 'modality:live-voice-end-input', operationId: 'voice' })).rejects.toThrow()
     release()
 

@@ -3,6 +3,8 @@ import { execFile } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { build } from 'esbuild'
 import { promisify } from 'node:util'
 import { _electron as electron } from 'playwright-core'
 import { chat, workbench, send } from './perf-scenarios.mjs'
@@ -10,6 +12,16 @@ import { buildHost } from './perf-build.mjs'
 
 const executablePath = createRequire(import.meta.url)('electron')
 const renderer = { chat, workbench, send }
+
+export async function runLive(directory, plan) {
+  const outfile = path.join(directory, 'live.mjs')
+  await build({
+    entryPoints: ['electron/services/voice/test-support/live-desktop-performance.fixture.ts'],
+    outfile, platform: 'node', format: 'esm', bundle: true, alias: { '@shared': path.resolve('shared') },
+  })
+  const { runLiveDesktop } = await import(pathToFileURL(outfile).href)
+  return { results: runLiveDesktop(plan) }
+}
 
 export async function runTurn(directory, plan) {
   await buildHost(directory, 'turn')

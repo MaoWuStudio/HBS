@@ -252,6 +252,84 @@ function handler(channel: string) {
 }
 
 describe('Host-pinned document permissions and external window boundary', () => {
+  it.each(['did-start-navigation', 'render-process-gone', 'destroyed'])(
+    'releases only the media owned by the outgoing document on %s', async reason => {
+      const { bindLiveMediaWindow, armVoiceVideo, takeVoiceVideo, allowLiveCamera } = await import('./live-video-grant')
+      const { registerVoiceHandlers } = await import('./voice-handler')
+      const { liveVoiceSessionManager: manager } = await import('../../services/voice/live-voice-session-service')
+      const sender = Object.assign(new EventEmitter(), { executeJavaScript: vi.fn(async () => true), isDestroyed: () => false })
+      const owner = sender as unknown as Electron.WebContents
+      const lost = vi.fn()
+      bindLiveMediaWindow(owner, lost)
+      registerVoiceHandlers(windowGetter, hostPinnedAppLocation)
+      mocks.assertHostPinnedMainFrame.mockImplementation(() => undefined)
+      const stop = vi.mocked(manager.stopSession).mockResolvedValue(true)
+      const start = vi.mocked(manager.startSession).mockResolvedValueOnce({ ok: true, callId: 'first' })
+        .mockResolvedValueOnce({ ok: true, callId: 'next' })
+      const dial = handler(VOICE_IPC_CHANNELS.liveStart)
+      try {
+        await dial({ sender }, { sessionId: 'voice' })
+        const emit = start.mock.calls.at(-1)?.[1]?.onEvent
+        const token = armVoiceVideo(owner, 'first', { action: 'share_camera' })
+        const { handleVoiceMediaPermissions } = await import('./live-media-permissions')
+        await handleVoiceMediaPermissions(owner, { action: 'arm-camera-preview' })
+        expect(allowLiveCamera(owner, false)).toBe(true)
+        sender.emit('blur')
+        sender.emit('minimize')
+        sender.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+        sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+        expect(lost).not.toHaveBeenCalled()
+        expect(stop).not.toHaveBeenCalled()
+        sender.emit(reason, { isMainFrame: true, isSameDocument: false })
+        expect(stop).toHaveBeenCalledExactlyOnceWith('first', 'renderer_lost')
+        expect(lost).toHaveBeenCalledOnce()
+        expect(allowLiveCamera(owner, false)).toBe(false)
+        expect(takeVoiceVideo(owner, 'first', token)).toBeUndefined()
+        if (reason !== 'destroyed') {
+          await dial({ sender }, { callAttemptId: 'second', sessionId: 'voice' })
+          mocks.startupWindowSend.mockClear()
+          emit?.({ type: 'audio_out', callId: 'first', pcmBase64: 'AAAA', sampleRate: 16000 })
+          expect(mocks.startupWindowSend).not.toHaveBeenCalled()
+          sender.emit('destroyed')
+          expect(stop.mock.calls).toEqual([['first', 'renderer_lost'], ['next', 'renderer_lost']])
+        }
+      } finally {
+        sender.emit('destroyed')
+        start.mockReset()
+        stop.mockReset()
+        mocks.assertHostPinnedMainFrame.mockReset()
+      }
+    },
+  )
+
+  it('discards a late grant and closes a successful late dial even without an attempt ID', async () => {
+    const { bindLiveMediaWindow, allowLiveCamera } = await import('./live-video-grant')
+    const { handleVoiceMediaPermissions } = await import('./live-media-permissions')
+    const { registerVoiceHandlers } = await import('./voice-handler')
+    const { liveVoiceSessionManager: manager } = await import('../../services/voice/live-voice-session-service')
+    const sender = Object.assign(new EventEmitter(), { executeJavaScript: async () => true })
+    const owner = sender as unknown as Electron.WebContents
+    bindLiveMediaWindow(owner, vi.fn())
+    registerVoiceHandlers(windowGetter, hostPinnedAppLocation)
+    mocks.assertHostPinnedMainFrame.mockImplementation(() => undefined)
+    const stop = vi.mocked(manager.stopSession).mockResolvedValue(true)
+    const start = vi.mocked(manager.startSession).mockResolvedValue({ ok: true, callId: 'late' })
+    try {
+      const pending = handler(VOICE_IPC_CHANNELS.liveStart)({ sender }, { mode: 'dictation' })
+      const preview = handleVoiceMediaPermissions(owner, { action: 'arm-camera-preview' })
+      sender.emit('render-process-gone')
+      await expect(preview).rejects.toThrow()
+      expect(allowLiveCamera(owner, false)).toBe(false)
+      expect(await pending).toMatchObject({ ok: false, reasonCode: 'call_cancelled' })
+      expect(stop).toHaveBeenCalledExactlyOnceWith('late', 'renderer_lost')
+    } finally {
+      sender.emit('destroyed')
+      start.mockReset()
+      stop.mockReset()
+      mocks.assertHostPinnedMainFrame.mockReset()
+    }
+  })
+
   it('cancels only the matching pending voice request and releases its IPC listeners', async () => {
     const { registerVoiceHandlers } = await import('./voice-handler')
     const { liveVoiceSessionManager: manager } = await import('../../services/voice/live-voice-session-service')
@@ -420,8 +498,8 @@ describe('Host-pinned document permissions and external window boundary', () => 
     const source = { kind: 'camera', id: 'default' }
     const issue = () => armVoiceVideo(owner, callId, { action: 'share_camera' })
     const read = (voiceToken: unknown, id = callId) => liveSources(owner, { callId: id, source, voiceToken })
-    const snap = livePerception.snapshot()
-    const active = vi.spyOn(livePerception, 'snapshot').mockReturnValue({ ...snap, call: { callId } as NonNullable<typeof snap.call> })
+    const active = vi.spyOn(livePerception, 'activeCall', 'get')
+      .mockReturnValue({ callId } as NonNullable<typeof livePerception.activeCall>)
     const clock = vi.spyOn(Date, 'now').mockReturnValue(1000)
     try {
       settings.mockReturnValue({ voiceSettings: { live: { videoSharePolicy: 'always_allow' } } } as ReturnType<typeof settings>)
@@ -461,6 +539,96 @@ describe('Host-pinned document permissions and external window boundary', () => 
       active.mockRestore()
       if (saved) settings.mockImplementation(saved)
     }
+  })
+
+  it.each(['manual', 'new request', 'stop'] as const)('invalidates an automatic display lookup on %s and retains the newer grant', async mode => {
+    const { armVoiceVideo, pendingVideoGrant, allowLiveDisplayCapture } = await import('./live-video-grant')
+    const { liveSources } = await import('./live-video-sources')
+    const { livePerception } = await import('../../services/voice/live-perception-coordinator')
+    const config = await import('../../services/config/config-store')
+    const settings = vi.mocked(config.loadConfig)
+    const saved = settings.getMockImplementation()
+    const setDisplayMediaRequestHandler = vi.fn()
+    const mainFrame = {}
+    const owner = { isDestroyed: () => false, mainFrame, executeJavaScript: async () => true,
+      session: { setDisplayMediaRequestHandler } } as unknown as Electron.WebContents
+    const callId = 'changing-source'
+    const active = vi.spyOn(livePerception, 'activeCall', 'get')
+      .mockReturnValue({ callId } as NonNullable<typeof livePerception.activeCall>)
+    const authorize = vi.spyOn(livePerception, 'authorizeSource').mockImplementation(() => {})
+    const desktop = (electronHarness.electronMock as unknown as { desktopCapturer: { getSources: ReturnType<typeof vi.fn> } }).desktopCapturer
+    const display = { id: 'screen:1:0', name: 'Primary', display_id: '202' }
+    const manual = { id: 'window:9:0', kind: 'window' }
+    const source = { id: display.id, kind: 'screen' }
+    const issue = () => armVoiceVideo(owner, callId, { action: 'share_screen' })
+    const select = (voiceToken: unknown) => liveSources(owner, { callId, source, voiceToken })
+    try {
+      settings.mockReturnValue({ voiceSettings: { live: { voiceAutoStartVideo: true } } } as ReturnType<typeof settings>)
+      desktop.getSources.mockResolvedValue([display])
+      const token = issue()
+      await select(token)
+      const old = setDisplayMediaRequestHandler.mock.calls.at(-1)![0]
+      let release!: () => void
+      desktop.getSources.mockReturnValueOnce(new Promise(resolve => { release = () => resolve([display]) }))
+      const response = new Promise<unknown>(resolve => old({ frame: mainFrame, videoRequested: true }, resolve))
+      if (mode === 'manual') await liveSources(owner, { callId, source: manual })
+      else if (mode === 'new request') await select(issue())
+      else armVoiceVideo(owner, callId)
+      release()
+      expect(await response).toBeNull()
+      expect(authorize).not.toHaveBeenCalled()
+      await expect(select(token)).rejects.toThrow('activation')
+      const expected = mode === 'new request' ? display.id : mode === 'manual' ? manual.id : undefined
+      expect(pendingVideoGrant.get(owner)?.id).toBe(expected)
+      expect(allowLiveDisplayCapture(owner)).toBe(mode !== 'stop')
+      if (mode === 'manual') {
+        // The renderer was still enumerating when the user picked a window.
+        const unconsumed = issue()
+        await liveSources(owner, { callId, source: manual })
+        await expect(select(unconsumed)).rejects.toThrow('activation')
+        expect(pendingVideoGrant.get(owner)?.id).toBe(manual.id)
+      }
+      const newer = issue()
+      await liveSources(owner, { callId, source: null })
+      await expect(select(newer)).resolves.toEqual([])
+      expect(allowLiveDisplayCapture(owner)).toBe(true)
+      armVoiceVideo(owner, callId)
+      expect(setDisplayMediaRequestHandler).toHaveBeenLastCalledWith(null)
+      expect(allowLiveDisplayCapture(owner)).toBe(false)
+    } finally {
+      armVoiceVideo(owner, callId)
+      authorize.mockRestore()
+      active.mockRestore()
+      if (saved) settings.mockImplementation(saved)
+    }
+  })
+
+  it('retires the old display callback and in-flight selection without consuming a reloaded document grant', async () => {
+    const { bindLiveMediaWindow, allowLiveDisplayCapture } = await import('./live-video-grant')
+    const { liveSources } = await import('./live-video-sources')
+    const setDisplayMediaRequestHandler = vi.fn()
+    const sender = Object.assign(new EventEmitter(), {
+      mainFrame: {}, isDestroyed: () => false, session: { setDisplayMediaRequestHandler }, executeJavaScript: async () => true,
+    })
+    const owner = sender as unknown as Electron.WebContents
+    bindLiveMediaWindow(owner, vi.fn())
+    const source = { kind: 'window', id: 'window:9:0' }
+    const reload = () => sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    const late = liveSources(owner, { callId: 'original', source })
+    reload()
+    await expect(late).rejects.toThrow()
+    expect(allowLiveDisplayCapture(owner)).toBe(false)
+    await liveSources(owner, { callId: 'second', source })
+    const old = setDisplayMediaRequestHandler.mock.calls.at(-1)![0]
+    reload()
+    expect(setDisplayMediaRequestHandler).toHaveBeenLastCalledWith(null)
+    await liveSources(owner, { callId: 'third', source })
+    const answer = vi.fn()
+    old({ frame: sender.mainFrame, videoRequested: true }, answer)
+    expect(answer).toHaveBeenCalledExactlyOnceWith(null)
+    expect(allowLiveDisplayCapture(owner)).toBe(true)
+    sender.emit('destroyed')
+    expect(allowLiveDisplayCapture(owner)).toBe(false)
   })
 
   it('permits videoCapture checks only while live camera grant is armed and supports screen sources without req.userGesture', async () => {

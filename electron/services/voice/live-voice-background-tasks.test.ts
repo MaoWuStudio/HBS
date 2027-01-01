@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import { createGoogleLiveConfig, createMockWebSocketHarness, createOpenAiLiveConfig, installLiveVoiceCleanup } from './test-support/live-voice-harness'
+import { createAutoHandshakeWebSocketHarness, createGoogleLiveConfig, createMockWebSocketHarness, createOpenAiLiveConfig, installLiveVoiceCleanup } from './test-support/live-voice-harness'
 import { describe, expect, it, vi } from 'vitest'
 import type { LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
 import { LiveVoiceSessionManager, type LiveVoiceDelegateResult } from './live-voice-session-service'
@@ -9,6 +9,31 @@ import { liveCheckpointSummary, liveFindingBriefs, LiveTaskHandoff } from './liv
 
 describe('Live background progress, short replies and scoped evidence', () => {
   installLiveVoiceCleanup()
+
+  it('detaches a late subscription if the call ends while the bridge is attaching it', async () => {
+    const perception = new LivePerceptionCoordinator()
+    const manager = new LiveVoiceSessionManager(perception)
+    const detach = vi.fn()
+    const ws = createAutoHandshakeWebSocketHarness()
+    try {
+      const result = await manager.startSession({ sessionId: 'close-at-subscribe' }, {
+        configSnapshot: createGoogleLiveConfig(), readSessionMetadata: () => ({}), connectWebSocket: ws.connectWebSocket,
+        sessionAgentBridge: {
+          delegateTask: vi.fn(), cancelTask: vi.fn(),
+          subscribeSessionUpdates() {
+            void manager.stopSession(perception.activeCall!.callId)
+            return detach
+          },
+        },
+      })
+      expect(result).toMatchObject({ ok: false, reasonCode: 'call_cancelled' })
+      expect(perception.activeCall).toBeNull()
+      expect(manager.hasActiveCall()).toBe(false)
+    } finally {
+      await manager.shutdownAll()
+    }
+    expect(detach).toHaveBeenCalledOnce()
+  })
 
   it('recognizes a direct stop of the whole task without promoting local, conditional or quoted speech', () => {
     for (const text of ['请把所有任务都停掉。', '全部停止', '停下整个会话的所有工作。', '取消主任务', '把整个 Goal 停了',

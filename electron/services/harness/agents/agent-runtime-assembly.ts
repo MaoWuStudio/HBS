@@ -8,9 +8,10 @@ import { secretaryModelToolName } from '../../secretary/secretary-tool-disclosur
 import { mediaReadImplementationKey } from '@shared/tools/mediaRead'
 import { secretaryAssembly } from '../../secretary/secretary-runtime'
 import { ensureBrowserControlPlugin, isBrowserControlPluginReady, browserControlOwnsMcp, browserControlUnavailableReason } from '../../browser/browser-control-plugin'
-import { ensureComputerUsePlugin, isComputerUsePluginReady } from '../../computer-use/computer-use-plugin'
+import { ensureComputerUsePlugin } from '../../computer-use/computer-use-plugin'
+import { hasRequiredControlPlugin } from '../../host/control-tool-availability'
 import { yieldToWorkbench } from '../../session-operations/yield-to-workbench'
-import { COMPUTER_USE_TOOL_NAMES, isComputerUseToolName } from '@shared/computer-use/computerUseTools'
+import { COMPUTER_USE_TOOL_NAMES } from '@shared/computer-use/computerUseTools'
 import { HEADLESS_BROWSER_MCP_ID } from '@shared/browser/headlessBrowser'
 import { AGENT_TASK_METADATA_KEY } from '@shared/agents/agentTasks'
 import { defaultHeadlessBrowserMcpServerId } from '../../browser/headless-browser-mcp'
@@ -571,8 +572,7 @@ export function resolveSessionRuntimeAssembly(
     if (isolated) {
       const role = extensionAgent ? extensionAgentAssembly(metadata, getExtensionManager().ownedServiceKeys(String(metadata.extensionInstallationId))) : secretaryAssembly(sessionId ?? '', metadata)
       const { tools, persona, selfState, mcp: requestedMcp, enabledSkills } = role
-      let permittedTools = tools.filter(name => (!isComputerUseToolName(name) || isComputerUsePluginReady(name))
-        && (!['browser', 'present_browser'].includes(name) || isBrowserControlPluginReady(name)))
+      let permittedTools = tools.filter(hasRequiredControlPlugin)
       if (!extensionAgent) permittedTools = permittedTools.map(secretaryModelToolName)
       const config = loadConfig()
       const profiles = normalizeAgentProfiles(config.agentProfiles)
@@ -753,8 +753,12 @@ export function resolveSessionRuntimeAssembly(
       && (toolName !== 'generate_3d' || toolPolicy.generateModel3d)
       && (toolName !== 'generate_video' || toolPolicy.generateVideo)
       && (toolName !== 'transcribe_media' || toolPolicy.transcribeMedia)
-    const capabilityEntries = projectedCapabilityEntries.filter((entry) => sessionAllowsMcpTool(entry, mcpToolRestriction) && (!['browser', 'present_browser'].includes(entry.name) || isBrowserControlPluginReady(entry.name)) && (!isComputerUseToolName(entry.name) || isComputerUsePluginReady(entry.name)) && (entry.sourceRef.id !== HEADLESS_BROWSER_MCP_ID || isBrowserControlPluginReady()) && isModalityToolEnabled(entry.name) && (entry.kind === 'mcp.tool' || sceneAllowsBuiltin(builtinTools, entry.name)))
-    const permittedTools = providerOwnsToolSurface ? [] : assembly.snapshot.permittedTools.filter((name) => (!['browser', 'present_browser'].includes(name) || isBrowserControlPluginReady(name)) && (!isComputerUseToolName(name) || isComputerUsePluginReady(name)) && isModalityToolEnabled(name) && sceneAllowsBuiltin(builtinTools, name))
+    const capabilityEntries = projectedCapabilityEntries.filter(entry => sessionAllowsMcpTool(entry, mcpToolRestriction)
+      && hasRequiredControlPlugin(entry.name)
+      && (entry.sourceRef.id !== HEADLESS_BROWSER_MCP_ID || isBrowserControlPluginReady())
+      && isModalityToolEnabled(entry.name) && (entry.kind === 'mcp.tool' || sceneAllowsBuiltin(builtinTools, entry.name)))
+    const permittedTools = providerOwnsToolSurface ? [] : assembly.snapshot.permittedTools.filter(name =>
+      hasRequiredControlPlugin(name) && isModalityToolEnabled(name) && sceneAllowsBuiltin(builtinTools, name))
     // Presentation is a companion of the mounted browser capability, not another required user toggle.
     if (allowedByPolicy('present_browser') && sceneAllowsBuiltin(builtinTools, 'present_browser') && !providerOwnsToolSurface && toolProfile.tools.present_browser !== false
       && (!options?.inheritedToolNames || options.inheritedToolNames.includes('present_browser'))

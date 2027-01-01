@@ -15,39 +15,61 @@ import { loadConfig, loadLocalePreference } from '../../services/config/config-s
 import { inQuietHours, readWorkbenchNotificationPreferences } from '../../services/notifications/workbench-notification-service'
 import { installExtensionWorkbenchDomain } from '../../services/extensions/extension-workbench-domain'
 import { getExtensionManager } from '../../services/extensions/extension-manager-instance'
-import { SecretaryLineOccupiedError, recordSecretaryInvitation, secretaryLineBusy, occupySecretaryLine, releaseSecretaryLine } from '../../services/secretary/secretary-calls'
+import { SecretaryLineOccupiedError, recordSecretaryInvitation, secretaryLineBusy, occupySecretaryLine, releaseSecretaryLine, voiceLineBusy } from '../../services/secretary/secretary-calls'
 import { IncomingCallService } from '../../services/secretary/incoming-call-service'
 import { liveVoiceSessionManager } from '../../services/voice/live-voice-session-service'
 import { subscribeWorkbenchAttention, onWorkbenchDecisionSettled } from '../../services/notifications/workbench-notification-events'
 import { shareWithSecretary, secretaryConversationModels, secretaryExtensionRequest, secretaryDecision, bindSecretaryCalls, chiefSession, missedSecretaryCall, secretaryRequest, secretaryStore, subscribeSecretary, subscribeSecretaryBrowserPane, settleSecretaryInvitation } from '../../services/secretary/secretary-runtime'
 import { record, required } from '../../services/secretary/secretary-store'
 import { getMainTranslator } from '../../i18n/main-locale'
+import { liveDocumentSignal } from '../runtime/live-video-grant'
 import { acquireBackgroundThrottlingBypass } from '../runtime/window-background-throttling'
+
+interface CallPage {
+  contents: Electron.WebContents
+  signal: AbortSignal
+  invitationId?: string
+  mirror?: { id: string; state: ReturnType<typeof readDesktopCall>; release: () => void }
+  disconnect(): void
+}
 
 export function installSecretaryHandler(window: () => BrowserWindow | null, trayChanged?: () => void) {
   const activeNotifications = new Set<Notification>()
+  const deliveries = new Set<Promise<void>>()
+  let closing = false
   const send = (event: SecretaryHostEvent) => window()?.webContents.send(EXTENSION_CHANNELS.secretaryEvent, event)
   const desktop = new SecretaryDesktopCallWindow((id,action)=>{
     const win=window()
     if(action==='settings'||action==='reply'||action==='video'){win?.show();win?.focus()}
     send({type:'desktop-action',id,action})
   })
-  let mirror: {id:string;state:ReturnType<typeof readDesktopCall>} | undefined
-  let restoreAudioTimers: (()=>void) | undefined
-  const keepCallResponsive=()=>{
-    const contents=window()?.webContents
-    if(!contents || restoreAudioTimers)return
-    const release=acquireBackgroundThrottlingBypass(contents)
-    restoreAudioTimers=()=>{release();restoreAudioTimers=undefined}
+  let page: CallPage | undefined
+  function abandonInvitation(id: string) {
+    const invite = calls.release(id)
+    if (!invite) return
+    releaseSecretaryLine(invite.sessionId, id)
+    desktop.close(id)
   }
-  const observedHosts=new WeakSet<BrowserWindow>()
-  const observeHost=()=>{
-    const host=window()
-    if (!host || observedHosts.has(host)) return
-    observedHosts.add(host)
-    const disconnect=()=>{restoreAudioTimers?.();mirror=undefined;desktop.close()}
-    host.once('closed',disconnect)
-    host.webContents.on('render-process-gone',disconnect)
+  function observeHost() {
+    const contents = window()?.webContents
+    if (closing || !contents || contents.isDestroyed()) return
+    const signal = liveDocumentSignal(contents)
+    if (page?.signal === signal) return page
+    page?.disconnect()
+    const current: CallPage = {
+      contents, signal,
+      disconnect() {
+        if (page !== current) return
+        page = undefined
+        signal.removeEventListener('abort', current.disconnect)
+        current.mirror?.release()
+        if (current.invitationId) abandonInvitation(current.invitationId)
+        if (current.mirror && current.mirror.id !== current.invitationId) desktop.close(current.mirror.id)
+      },
+    }
+    page = current
+    signal.addEventListener('abort', current.disconnect, { once: true })
+    return current
   }
   getExtensionManager().onInstallationsChanged(() => send({type:'settings'}))
   subscribeWorkbenchAttention(event => {
@@ -57,10 +79,17 @@ export function installSecretaryHandler(window: () => BrowserWindow | null, tray
   subscribeSecretary(sessionId => { if (sessionId) send({ type: 'report', sessionId }) })
   const prefs = () => readWorkbenchNotificationPreferences(loadConfig(['workbenchNotifications']).workbenchNotifications)
   const calls = new IncomingCallService({
-    isBusy: (session,id) => secretaryLineBusy(session,id) || liveVoiceSessionManager.hasActiveCall(), isQuiet: () => inQuietHours(prefs().quietHours, new Date()),
+    isBusy: (session,id) => secretaryLineBusy(session,id) || voiceLineBusy(),
+    isQuiet: () => inQuietHours(prefs().quietHours, new Date()),
+    accept(id) {
+      // The popup owns a ringing invitation until a live page takes it.
+      const current = observeHost()
+      if (!current) return false
+      current.invitationId = id
+      return true
+    },
     changed(invitation) {
       if (invitation.state === 'ringing') {
-        observeHost()
         occupySecretaryLine(invitation.sessionId,{reason:'user_call',owner:invitation.id,peer:'user'})
         desktop.ring(invitation,accepted=>calls.resolve(invitation.id,accepted?'connected':'declined'))
       } else if (invitation.state !== 'connected') {
@@ -75,8 +104,11 @@ export function installSecretaryHandler(window: () => BrowserWindow | null, tray
     },
     message(invitation) {
       recordSecretaryInvitation(invitation.sessionId,invitation.id,invitation.state === 'declined'?'declined':'missed',[invitation.reason,invitation.openingMessage].join('\n'),invitation.startedAt)
-      void missedSecretaryCall(invitation.reason, invitation.openingMessage, invitation.id).catch(error => console.error('[Secretary] Voicemail:', error))
-      if (prefs().system && Notification.isSupported()) {
+      const delivery = missedSecretaryCall(invitation.reason, invitation.openingMessage, invitation.id)
+        .catch(error => console.error('[Secretary] Voicemail:', error))
+      deliveries.add(delivery)
+      void delivery.then(() => deliveries.delete(delivery))
+      if (!closing && prefs().system && Notification.isSupported()) {
         const reason = invitation.reason.trim()
         const extra = invitation.openingMessage.trim()
         const body = extra && extra !== reason ? `${reason} — ${extra}` : reason
@@ -96,7 +128,7 @@ export function installSecretaryHandler(window: () => BrowserWindow | null, tray
       }
     },
   })
-  bindSecretaryCalls((reason, openingMessage, urgent) => {
+  const unbindCalls = bindSecretaryCalls((reason, openingMessage, urgent) => {
     const sessionId = chiefSession(), profile = secretaryStore().profile()
     const preference = loadLocalePreference()
     const id=randomUUID()
@@ -180,7 +212,7 @@ export function installSecretaryHandler(window: () => BrowserWindow | null, tray
       return () => releases.forEach(release => release())
     },
   })
-  return async (input: unknown) => {
+  const intent = async (input: unknown) => {
     if (!record(input)) throw new Error('Invalid secretary intent')
     if(input.action==='share') return shareWithSecretary(input)
     if (input.action === 'settings') {
@@ -206,13 +238,17 @@ export function installSecretaryHandler(window: () => BrowserWindow | null, tray
       const id=required(input.id)
       if(input.patch===null) {
         desktop.close(id)
-        if(mirror?.id===id){mirror=undefined;restoreAudioTimers?.()}
+        if (page?.mirror?.id === id) {
+          page.mirror.release()
+          page.mirror = undefined
+        }
       } else {
         if(!record(input.patch)) throw new Error('无效的通话显示状态。')
-        observeHost()
-        keepCallResponsive()
+        const current = observeHost()
+        if (!current) return false
+        const mirror = current.mirror
         const state=readDesktopCall({...(mirror?.id === id ? mirror.state : {}), ...input.patch})
-        mirror={id,state}
+        current.mirror = { id, state, release: mirror?.release ?? acquireBackgroundThrottlingBypass(current.contents) }
         desktop.update(id,state)
       }
       return true
@@ -220,8 +256,27 @@ export function installSecretaryHandler(window: () => BrowserWindow | null, tray
     if (input.action === 'current-call') return calls.snapshot() ?? null
     if (input.action === 'activate') return secretaryRequest('activate', {})
     const id = required(input.id)
-    if (input.action === 'release') { const invite=calls.snapshot(); calls.release(id); if(invite?.id===id && !liveVoiceSessionManager.hasActiveCall())releaseSecretaryLine(invite.sessionId,id); return null }
+    if (input.action === 'release') {
+      const invite = calls.release(id)
+      if (page?.invitationId === id) page.invitationId = undefined
+      if (invite && !liveVoiceSessionManager.hasActiveCall()) releaseSecretaryLine(invite.sessionId, id)
+      return null
+    }
     if (input.action !== 'accept' && input.action !== 'decline') throw new Error('Invalid call action')
     return calls.resolve(id, input.action === 'accept' ? 'connected' : 'declined')
   }
+  async function shutdown() {
+    closing = true
+    unbindCalls()
+    const invite = calls.snapshot()
+    try {
+      if (invite?.state === 'ringing') calls.resolve(invite.id, 'missed')
+    } finally {
+      page?.disconnect()
+      desktop.close()
+      for (const notice of activeNotifications) notice.close()
+      await Promise.all(deliveries)
+    }
+  }
+  return Object.assign(intent, { shutdown })
 }

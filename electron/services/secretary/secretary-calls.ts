@@ -7,6 +7,7 @@ import { getSessionMetadata } from '../persistence/database/app-database'
 import { resolveStoredMessageContent } from '../persistence/database/session-text-storage'
 import { getDefaultLiveVoiceRecordingStore } from '../voice/live-voice-recording-store'
 import { liveVoiceSessionManager } from '../voice/live-voice-session-service'
+import { livePerception } from '../voice/live-perception-coordinator'
 import { readStoredLiveVoiceTurnMetadata } from '@shared/contracts/voiceRouting'
 import { contactActor, secretaryStore } from './secretary-runtime'
 import { putRich } from './secretary-media'
@@ -72,10 +73,14 @@ export function recordSecretaryInvitation(session: string, id: string, outcome: 
   finish({ session, id, incoming: true, startedAt, endedBy:outcome==='declined'?'user':'system', reason, abort: new AbortController(), turns: new Map() }, outcome)
 }
 export class SecretaryLineOccupiedError extends Error { constructor(){super('对方忙线中。')} }
+export function voiceLineBusy() {
+  // Plugins use their own session managers but share foreground call ownership.
+  return !!livePerception.activeCall || liveVoiceSessionManager.hasActiveCall()
+}
 export function canOpenSecretaryCall(session: string) {
   const own = [...attempts.values()].some(call => call.session === session)
   const pendingUserCall = [...lines.values()].some(line=>line.reason==='user_call')
-  if (own || (!pendingUserCall && !liveVoiceSessionManager.hasActiveCall() && !attempts.size)) return true
+  if (own || (!pendingUserCall && !voiceLineBusy() && !attempts.size)) return true
   finish({ session, id: randomUUID(), incoming: false, startedAt: Date.now(), reason: '已有通话', abort: new AbortController(), turns: new Map() }, 'busy')
   return false
 }

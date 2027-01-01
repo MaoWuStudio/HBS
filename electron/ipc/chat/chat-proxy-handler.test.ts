@@ -670,7 +670,10 @@ describe('voice-session-agent-bridge', () => {
     const approval = await import('../../services/config/settings-approval-host')
     const control = await import('../../services/harness/sessions/chat-turn-control-service')
     const requestBuiltinTool = vi.fn().mockResolvedValueOnce({ approved: false, status: 'denied' }).mockResolvedValue({ approved: true })
+    const { diagnosticKey } = await import('../../services/harness/runtime-events/diagnostic-events')
+    const diagnostics = vi.spyOn(await import('../../services/harness/runtime-events/diagnostic-journal'), 'recordDiagnostic')
     const spies = [
+      diagnostics,
       vi.spyOn(control, 'currentChatTurnControlService').mockReturnValue(undefined),
       vi.spyOn(approval, 'currentSettingsApprovalHost').mockReturnValue({ requestBuiltinTool } as unknown as import('../../services/config/settings-approval-host').SettingsApprovalHost),
       vi.spyOn(plugin, 'ensureComputerUsePlugin').mockResolvedValue(true),
@@ -707,6 +710,15 @@ describe('voice-session-agent-bridge', () => {
       const acts = callTool.mock.calls.filter(([name]) => name === 'act')
       expect(acts).toHaveLength(1)
       expect(acts[0]?.[1]).toMatchObject({ window_id: 'hwnd:0x17', keys: ['PageDown'] })
+      const records = diagnostics.mock.calls.map(([row]) => row)
+      const bound = records.filter(row => row.voiceStage === 'desktop_bound')
+      expect(bound).toHaveLength(2)
+      expect(bound[1]).toMatchObject({ session: diagnosticKey(sessionId), call: diagnosticKey(callId) })
+      expect(bound[1]!.turn).not.toBe(bound[0]!.turn)
+      expect(records.find(row => row.kind === 'desktop_timing' && row.tool === 'act')).toMatchObject({
+        session: diagnosticKey(sessionId), turn: bound[1]!.turn,
+      })
+      expect(JSON.stringify(bound)).not.toMatch(/PageDown|hwnd|msedge|voice-desktop-/u)
       expect(desktop.getState().status).toBe('idle')
       expect(getDb().prepare('SELECT COUNT(*) n FROM runtime_events WHERE session_id=?').get(sessionId)).toMatchObject({ n: 4 })
       expect(getDb().prepare('SELECT COUNT(*) n FROM messages WHERE session_id=?').get(sessionId)).toMatchObject({ n: 0 })
@@ -729,10 +741,103 @@ describe('voice-session-agent-bridge', () => {
       livePerception.end(callId)
       await vi.waitFor(() => expect(desktop.getState().status).toBe('idle'))
       expect(await bridge.desktopAction?.(request)).toBeUndefined()
+      if (process.platform === 'win32') {
+        const { id } = createMainOwnedSession({ title: 'Voice buttons', provisional: false })
+        const opened = await livePerception.start({ sessionId: id, rootSessionId: id, actorKind: 'chat', actorLabel: 'chat' },
+          false, async next => ({ ok: true, callId: next }), async () => true)
+        started = opened.callId!
+        livePerception.authorizeSource(started, { sourceKind: 'window', windowId: win.window_id })
+        livePerception.tap({ callId: started, frame: { sourceKind: 'window', width: 2, height: 2,
+          capturedAt: Date.now(), mimeType: 'image/jpeg', data: '/9j/' } })
+        Object.assign(win, { dpi: 96, bounds_px: [10, 10, 640, 480] })
+        callTool.mockClear()
+        let observationFailed = true
+        callTool.mockImplementation(async (tool: string) => {
+          if (tool === 'observe' && observationFailed) {
+            return { isError: true, content: [{ type: 'text', text: '{"status":"error","error_code":"ERR_SHARE_ENDED"}' }] }
+          }
+          const data = tool === 'window_manage' ? { windows: [win] } : {
+            window_id: win.window_id, snapshot_id: 'snap_1', mode_used: 'skeleton',
+            elements_text: '@snap_1:1 [button] [100,150,180,190] "保存"',
+          }
+          return { isError: false, content: [{ type: 'text', text: JSON.stringify({ status: 'ok', ...data }) }] }
+        })
+        requestBuiltinTool.mockClear().mockResolvedValueOnce({ approved: false, status: 'denied' })
+        const buttons = () => bridge.desktopAction?.({
+          sessionId: id, callId: opened.callId!, source: livePerception.microphoneSource(opened.callId!)!.epoch,
+          intent: { kind: 'buttons', window: win.window_id, buttons: { names: ['保存'] }, current: () => true },
+        })
+        expect(await buttons()).toMatchObject({ ok: false, desktopHandoff: 'gesture' })
+        expect(requestBuiltinTool).not.toHaveBeenCalled()
+        observationFailed = false
+        const blocked = await buttons()
+        expect(requestBuiltinTool).toHaveBeenCalledOnce()
+        expect(blocked).toMatchObject({ ok: false, desktopHandoff: 'gesture' })
+        expect(callTool.mock.calls.some(([name]) => name === 'act')).toBe(false)
+        expect(desktop.getState().status).toBe('idle')
+      }
     } finally {
       if (started) livePerception.end(started)
       for (const spy of spies) spy.mockRestore()
       await resetComputerUseServiceForTesting()
+      await closeDatabase()
+      await rm(runDirectory, { recursive: true, force: true })
+    }
+  })
+
+  it('retracts only a rejected direct voice input while a later accepted frame stays bound', async () => {
+    mkdirSync(ARTIFACT_ROOT, { recursive: true })
+    const runDirectory = mkdtempSync(path.join(ARTIFACT_ROOT, 'voice-rejected-'))
+    if (path.dirname(runDirectory) !== ARTIFACT_ROOT) throw new Error('Unexpected fixture path')
+    harness.isolatedStorageDir = runDirectory
+    const { livePerception } = await import('../../services/voice/live-perception-coordinator')
+    const { voiceDelegationForInput } = await import('../../services/voice/voice-delegated-turn')
+    const control = await import('../../services/harness/sessions/chat-turn-control-service')
+    const noQueue = vi.spyOn(control, 'currentChatTurnControlService').mockReturnValue(undefined)
+    let callId: string | undefined
+    let reject!: () => void
+    const admission = new Promise(resolve => { reject = () => resolve({ ok: false, errorMessage: 'not admitted' }) })
+    try {
+      initDatabase()
+      const { id: sessionId } = createMainOwnedSession({ title: 'Voice origin', provisional: false })
+      const bridge = createHostLiveVoiceSessionAgentBridge()
+      const opened = await livePerception.start({ sessionId, rootSessionId: sessionId, actorKind: 'chat', actorLabel: 'chat' },
+        false, async id => ({ ok: true, callId: id }), async () => true)
+      callId = opened.callId!
+      livePerception.authorizeSource(callId, { sourceKind: 'window', windowId: 'hwnd:0x22' })
+      livePerception.tap({ callId, frame: { sourceKind: 'window', capturedAt: Date.now(), width: 1, height: 1,
+        data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==', mimeType: 'image/png' } })
+      harness.beginChatDispatchToSession.mockClear().mockReturnValueOnce({ admission })
+        .mockReturnValueOnce({ admission: Promise.resolve({ ok: true }) })
+      const pending = bridge.delegateTask({ sessionId, callId, request: 'first' })
+      await vi.waitFor(() => expect(harness.beginChatDispatchToSession).toHaveBeenCalledOnce())
+      const first = harness.beginChatDispatchToSession.mock.calls[0]![0].userMessageId
+      expect(voiceDelegationForInput(sessionId, first)?.callId).toBe(callId)
+      expect(livePerception.attachedFrame(sessionId, first, callId)).toBeDefined()
+      expect((await bridge.delegateTask({ sessionId, callId, request: 'second' })).ok).toBe(true)
+      const second = harness.beginChatDispatchToSession.mock.calls[1]![0].userMessageId
+      reject()
+      expect(await pending).toMatchObject({ ok: false, error: 'not admitted' })
+      expect(voiceDelegationForInput(sessionId, first)).toBeUndefined()
+      expect(livePerception.attachedFrame(sessionId, first, callId)).toBeUndefined()
+      expect(voiceDelegationForInput(sessionId, second)?.callId).toBe(callId)
+      expect(livePerception.attachedFrame(sessionId, second, callId)).toBeDefined()
+      for (const failure of ['throw', 'reject']) {
+        harness.beginChatDispatchToSession.mockImplementationOnce(() => {
+          if (failure === 'throw') throw new Error('dispatch unavailable')
+          return { admission: Promise.reject(new Error('dispatch unavailable')) }
+        })
+        expect(await bridge.delegateTask({ sessionId, callId, request: failure })).toMatchObject({ ok: false, error: 'dispatch unavailable' })
+        const refused = harness.beginChatDispatchToSession.mock.calls.at(-1)![0].userMessageId
+        expect(voiceDelegationForInput(sessionId, refused)).toBeUndefined()
+        expect(livePerception.attachedFrame(sessionId, refused, callId)).toBeUndefined()
+        expect(voiceDelegationForInput(sessionId, second)?.callId).toBe(callId)
+        expect(livePerception.attachedFrame(sessionId, second, callId)).toBeDefined()
+      }
+    } finally {
+      reject()
+      if (callId) livePerception.end(callId)
+      noQueue.mockRestore()
       await closeDatabase()
       await rm(runDirectory, { recursive: true, force: true })
     }
@@ -824,6 +929,15 @@ describe('voice-session-agent-bridge', () => {
       const spoken = { callId, turnIndex: 1, userText: '只看测试窗口', assistantText: '看到了' }
       checkpointVoiceTranscript(sessionId, { type: 'turn_sealed', ...spoken })
       checkpointVoiceTranscript(sessionId, { type: 'turn_sealed', ...spoken })
+      const rejected = vi.spyOn(turnControl, 'enqueue').mockImplementationOnce(() => { throw new Error('queue unavailable') })
+      try {
+        const refused = await bridge.delegateTask({ sessionId, callId, request: '未入队' })
+        expect(refused).toMatchObject({ ok: false, error: 'queue unavailable' })
+        const inputId = rejected.mock.calls[0]![0].send.userTurn.messageId
+        const origins = await import('../../services/voice/voice-delegated-turn')
+        expect(origins.voiceDelegationForInput(sessionId, inputId)).toBeUndefined()
+        expect(livePerception.attachedFrame(sessionId, inputId, callId)).toBeUndefined()
+      } finally { rejected.mockRestore() }
       const first = await bridge.delegateTask({
         sessionId, callId,
         request: '请为语音模块补充集成测试',
@@ -1050,9 +1164,6 @@ describe('voice-session-agent-bridge', () => {
       expect(harness.handleChatStop).toHaveBeenCalledWith(sessionId, { originLiveCallId: callId })
       revokeMainSessionRuntimeAuthority(sessionId, 'chat_generation_stopped', { originLiveCallId: callId })
       expect(livePerception.snapshot().call?.callId).toBe(callId)
-      revokeMainSessionRuntimeAuthority(sessionId, 'chat_generation_stopped')
-      expect(livePerception.snapshot().call).toBeNull()
-      expect(livePerception.latest(sessionId)).toBeUndefined()
       expect(mainChatVoiceCtx).toContain('根据用户委托判断执行边界')
       expect(mainChatVoiceCtx).not.toContain('仅展示交付附件与工程交接卡')
 
@@ -1076,6 +1187,24 @@ describe('voice-session-agent-bridge', () => {
       expect(mainChatVoiceCtx).toContain('完成操作后调用 end_voice_call')
       expect(second.ok).toBe(true)
       expect(second.delivery).toBe('steered')
+
+      const enqueue = turnControl.enqueue.bind(turnControl)
+      const committed = vi.spyOn(turnControl, 'enqueue').mockImplementationOnce(request => {
+        enqueue(request, { voiceDelegated: true })
+        throw new Error('notification failed')
+      })
+      try {
+        expect(await bridge.delegateTask({ sessionId, callId, request: '已写入队列', delivery: 'queue' }))
+          .toMatchObject({ ok: false, error: 'notification failed' })
+        const messageId = committed.mock.calls[0]![0].send.userTurn.messageId
+        expect(turnControl.read(sessionId).queue.some(entry => entry.send.userTurn.messageId === messageId)).toBe(true)
+        expect(voiceDelegationForInput(sessionId, messageId)?.callId).toBe(callId)
+      } finally { committed.mockRestore() }
+
+      revokeMainSessionRuntimeAuthority(sessionId, 'chat_generation_stopped')
+      expect(livePerception.snapshot().call).toBeNull()
+      expect(livePerception.latest(sessionId)).toBeUndefined()
+      expect(await bridge.delegateTask({ sessionId, callId, request: '过期的委派' })).toMatchObject({ ok: false })
 
       const receivedUpdates: LiveVoiceSessionUpdate[] = []
       const unsubscribe = bridge.subscribeSessionUpdates!(sessionId, (upd) => { receivedUpdates.push(upd) })

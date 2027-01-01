@@ -6,7 +6,7 @@ import {
 } from '@shared/contracts/voiceRouting'
 import type { AppConfig } from '../config/config-store'
 import { readModelDirectory } from '../providers/catalog/model-directory'
-import type { LiveToolDeclaration } from './live-voice-session-service'
+import type { LiveToolDeclaration } from './live-session-contracts'
 
 export const LIVE_DELEGATION_PROMPT = [
   'Keep chatting during work. Answer small talk, scene or story discussion and general questions directly. Preserve ongoing objectives across replies. Forward explicit ongoing tasks with their stop conditions. If duration is unclear ask once before creating a persistent goal. Use steer only to change the work. Never restart a task just to check progress.',

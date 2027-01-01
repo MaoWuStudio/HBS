@@ -517,7 +517,8 @@ export type LiveMediaRequest = { callId: string } & (
     recoveredReason?: 'clock_frozen' | 'zero_uplink_energy'
   }
   | { type: 'rtc-video-stats'; stats: Record<string, number> }
-  | { type: 'audio-only' }
+  /** While replacing a source, discard pending pictures but keep the current model connected. */
+  | { type: 'audio-only'; switchingSource?: true }
   | { type: 'frame'; data: string; changes?: string }
 )
 export interface LiveMediaResponse {

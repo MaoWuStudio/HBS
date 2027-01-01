@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import type { LiveVoiceTaskResult } from '@shared/contracts/voiceRouting'
-import type { LiveVoiceDelegateResult, LiveVoiceSessionUpdate, PersistLiveVoiceTurnFn } from './live-voice-session-service'
+import type { LiveVoiceDelegateResult, LiveVoiceSessionUpdate, PersistLiveVoiceTurnFn } from './live-session-contracts'
 
 /** One per call, across transports. Provider tool IDs are scoped to their wire.
  * Only the host request ID can correlate admission, steering and final delivery. */

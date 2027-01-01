@@ -877,6 +877,28 @@ describe('Host browser and desktop tool interruption recovery', () => {
     completeControl.mockReset()
   })
 
+  it('keeps the same recording goal on the internal target lookup and the requested observation', async () => {
+    const goals = await import('../sessions/chat-goal-controller')
+    const goalSignal = new AbortController().signal
+    const service = new desktop.ComputerUseService({ sidecarClient: new ComputerUseSidecarClient() })
+    vi.spyOn(goals, 'currentChatGoalController')
+    vi.mocked(goals.currentChatGoalController, { partial: true }).mockReturnValue({ resourceSignal: () => goalSignal })
+    vi.spyOn(desktop, 'getComputerUseService').mockReturnValue(service)
+    vi.spyOn(desktopPlugin, 'isComputerUsePlatformSupported').mockReturnValue(true)
+    vi.spyOn(desktopPlugin, 'ensureComputerUsePlugin').mockResolvedValue(true)
+    vi.spyOn(desktopApproval, 'approveComputerUseAction').mockResolvedValue(undefined)
+    const execute = vi.spyOn(service, 'executeTool').mockResolvedValue({ ok: true, data: { status: 'ok' } })
+    try {
+      const { request, options } = createAuthorizedCall({ window_id: 'hwnd:0x99' }, 'new-window', 'observe')
+      expect((await executeCapability(request, options)).ok).toBe(true)
+      expect(execute.mock.calls.map(([input]) => input.toolName)).toEqual(['window_manage', 'observe'])
+      for (const [input] of execute.mock.calls) expect(input.goalSignal).toBe(goalSignal)
+    } finally {
+      await service.shutdown()
+      vi.restoreAllMocks()
+    }
+  })
+
   it('can clear passive guides after losing the monitor grant without reopening a window or injecting input', async () => {
     const client = new ComputerUseSidecarClient()
     const service = new desktop.ComputerUseService({ sidecarClient: client })
@@ -1089,6 +1111,108 @@ describe('Host browser and desktop tool interruption recovery', () => {
       expect(send.mock.calls.filter(c => c[0] === 'act')).toHaveLength(1)
     } finally {
       livePerception.end(callId!)
+      await service.shutdown()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it.each([
+    { error_code: 'ERR_CANCELLED', completed_steps: 1, delivery: 'not_delivered' },
+    { error_code: 'ERR_STALE_REF', completed_steps: 1, delivery: 'delivered_verified' },
+    { error_code: 'ERR_UIPI_ELEVATION_REQUIRED', completed_steps: 1, delivery: 'not_delivered' },
+    { error_code: 'ERR_UIPI_ELEVATION_REQUIRED', completed_steps: 0, delivery: 'not_delivered', sideEffectUnknown: true },
+    { error_code: 'ERR_UIPI_ELEVATION_REQUIRED', completed_steps: 0, delivery: 'not_delivered', targetStarted: true },
+    { error_code: 'ERR_UIPI_ELEVATION_REQUIRED', completed_steps: 0, delivery: 'not_delivered', executed: true },
+    { error_code: 'ERR_STALE_REF', completed_steps: 0, delivery: 'delivered_unverified', sideEffectUnknown: true },
+  ])('preserves desktop progress over a conflicting retry hint ($error_code, $delivery, %#)', async receipt => {
+    const service = new desktop.ComputerUseService({ sidecarClient: new ComputerUseSidecarClient() })
+    vi.spyOn(desktop, 'getComputerUseService').mockReturnValue(service)
+    vi.spyOn(desktopPlugin, 'isComputerUsePlatformSupported').mockReturnValue(true)
+    vi.spyOn(desktopPlugin, 'ensureComputerUsePlugin').mockResolvedValue(true)
+    vi.spyOn(desktopApproval, 'approveComputerUseAction').mockResolvedValue(undefined)
+    vi.spyOn(service, 'isElevationSupported').mockReturnValue(true)
+    vi.spyOn(settingsApprovalHost, 'currentSettingsApprovalHost').mockReturnValue({
+      requestBuiltinTool: vi.fn(),
+    } as unknown as settingsApprovalHost.SettingsApprovalHost)
+    const elevate = vi.spyOn(desktopApproval, 'approveComputerUseUacElevation')
+    const execute = vi.spyOn(service, 'executeTool').mockImplementation(async input => input.toolName === 'window_manage'
+      ? { ok: true, data: { windows: [] } }
+      : { ok: false, errorCode: receipt.error_code, data: { ...receipt, retryable: true, retry: 'safe' } })
+    try {
+      const call = createAuthorizedCall({ window_id: 'hwnd:0x11', batch: [
+        { action: 'click', point: [20, 30] }, { action: 'click', point: [50, 60] },
+      ] }, 'partial-progress', 'act')
+      const result = await executeCapability(call.request, call.options)
+      expect(result.recoveryPolicy?.retryable).toBe(false)
+      expect(result.output).toMatchObject({ data: { ...receipt, retryable: false } })
+      if (!('sideEffectUnknown' in receipt)) {
+        expect(result.output).toMatchObject({ data: { targetStarted: true, executed: true } })
+        expect(result.auditEvents[0]?.data).toEqual({ targetStarted: true })
+      } else {
+        expect(result.output).not.toHaveProperty('data.executed')
+        expect(result.auditEvents[0]?.data).toEqual({ sideEffectUnknown: true, delivery: receipt.delivery })
+      }
+      expect(execute.mock.calls.filter(([input]) => input.toolName === 'act')).toHaveLength(1)
+      expect(elevate).not.toHaveBeenCalled()
+    } finally {
+      await service.shutdown()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it.runIf(process.platform === 'win32')('keeps a completed click when the requested follow-up observation fails', async () => {
+    const client = new ComputerUseSidecarClient()
+    const service = new desktop.ComputerUseService({ sidecarClient: client })
+    vi.spyOn(desktop, 'getComputerUseService').mockReturnValue(service)
+    vi.spyOn(desktopPlugin, 'isComputerUsePlatformSupported').mockReturnValue(true)
+    vi.spyOn(desktopPlugin, 'ensureComputerUsePlugin').mockResolvedValue(true)
+    vi.spyOn(desktopApproval, 'approveComputerUseAction').mockResolvedValue(undefined)
+    const send = vi.spyOn(client, 'callTool').mockImplementation(async name => {
+      if (name === 'observe') throw new Error('window closed')
+      const data = name === 'window_manage' ? { windows: [] } : { status: 'ok', delivery: 'delivered_verified', completed_steps: 1 }
+      return { isError: false, content: [{ type: 'text', text: JSON.stringify(data) }] }
+    })
+    try {
+      const call = createAuthorizedCall({ window_id: 'hwnd:0x11', action: 'click', point: [25, 40],
+        post_wait: { until: 'stable', ms: 300 } }, 'post-observation-failed', 'act')
+      const result = await executeCapability(call.request, call.options)
+      expect(result.ok).toBe(true)
+      expect(result.output).toMatchObject({ data: {
+        delivery: 'delivered_verified', completed_steps: 1, observation_required: true, wait_result: 'unconfirmed', retry: 'unsafe',
+      } })
+      expect(send.mock.calls.map(([name]) => name)).toEqual(['window_manage', 'act', 'observe'])
+      expect(result.auditEvents[0]?.data).toEqual({ targetStarted: true })
+    } finally {
+      await service.shutdown()
+      vi.restoreAllMocks()
+    }
+  })
+
+  it('preserves a delivered click when its post-action image cannot reach the model', async () => {
+    const { createProviderImageSidecar } = await import('../../providers/assets/provider-image-sidecar')
+    const { ONE_PIXEL_PNG_BASE64 } = await import('../../providers/test-support/harness-request-builder')
+    const image = createProviderImageSidecar(Buffer.from(ONE_PIXEL_PNG_BASE64, 'base64'))
+    const service = new desktop.ComputerUseService({ sidecarClient: new ComputerUseSidecarClient() })
+    vi.spyOn(desktop, 'getComputerUseService').mockReturnValue(service)
+    vi.spyOn(desktopPlugin, 'isComputerUsePlatformSupported').mockReturnValue(true)
+    vi.spyOn(desktopPlugin, 'ensureComputerUsePlugin').mockResolvedValue(true)
+    vi.spyOn(desktopApproval, 'approveComputerUseAction').mockResolvedValue(undefined)
+    const execute = vi.spyOn(service, 'executeTool').mockImplementation(async input => input.toolName === 'window_manage'
+      ? { ok: true, data: { windows: [] } }
+      : { ok: true, data: { delivery: 'delivered_verified', completed_steps: 1, post_observation: { snapshot_id: 'retired' } }, imageSidecar: image })
+    try {
+      const call = createAuthorizedCall({ window_id: 'hwnd:0x11', action: 'click', point: [25, 40] }, 'image-failed', 'act')
+      const result = await executeCapability(call.request, { ...call.options, onProviderMediaReady: () => { throw new Error('image_failed') } })
+      expect(result.ok).toBe(false)
+      expect(result.output).toMatchObject({ data: {
+        delivery: 'delivered_verified', completed_steps: 1, targetStarted: true, executed: true, retryable: false,
+      } })
+      expect(result.output).not.toHaveProperty('data.post_observation')
+      expect(result.recoveryPolicy?.retryable).toBe(false)
+      expect(result.auditEvents[0]?.data).toEqual({ targetStarted: true })
+      expect(image.takeBase64()).toBeNull()
+      expect(execute.mock.calls.filter(([input]) => input.toolName === 'act')).toHaveLength(1)
+    } finally {
       await service.shutdown()
       vi.restoreAllMocks()
     }

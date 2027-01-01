@@ -42,6 +42,7 @@ import { ComposerTemplate } from '@/frontends/default/templates/ComposerTemplate
 import { SessionActivityIndicator } from '@/frontends/default/shell/SessionActivityIndicator'
 import { initialState, useWorkbenchStore } from '@/store'
 import { LIVE_VOICE_CALL_TURN_METADATA_KEY, type LiveVoiceEventDto } from '@shared/contracts/modalityRouting'
+import { LIVE_HANGUP_SETTLE_MS } from '@shared/contracts/voiceRouting'
 import type { LiveIslandSnapshot } from '@shared/live/liveIslandState'
 
 describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
@@ -390,7 +391,8 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
     } finally { player.dispose() }
   })
 
-  it.each([false, true])('handles Live remote speech and hangup with screen replies set to %s', async screenReplies => {
+  it.each(['screen replies', 'a close receipt', 'no close receipt'])('handles Live remote speech and hangup with %s', async scenario => {
+    const screenReplies = scenario === 'screen replies'
     vi.useFakeTimers()
     let sample = 0.15
     const clock = Date.now()
@@ -503,14 +505,18 @@ describe('voice UI utilities & non-blocking Live Voice surfaces', () => {
       await vi.advanceTimersByTimeAsync(500)
       expect(events.send).toHaveBeenCalledWith('{"type":"session.close"}')
       expect(stopLiveVoiceCall).not.toHaveBeenCalled()
-      const close = { type: 'session.closed', session: { usage: { input_tokens: 31 } } }
-      media.mockRejectedValueOnce(new Error('receipt unavailable'))
-      deliver(close)
-      expect(media).toHaveBeenCalledWith({ type: 'rtc', callId, event: close })
-      sample = 0.08
-      await vi.advanceTimersByTimeAsync(320)
-      expect(events.close).not.toHaveBeenCalled()
-      sample = 0
+      if (scenario === 'no close receipt') {
+        await vi.advanceTimersByTimeAsync(LIVE_HANGUP_SETTLE_MS)
+      } else {
+        const close = { type: 'session.closed', session: { usage: { input_tokens: 31 } } }
+        media.mockRejectedValueOnce(new Error('receipt unavailable'))
+        deliver(close)
+        expect(media).toHaveBeenCalledWith({ type: 'rtc', callId, event: close })
+        sample = 0.08
+        await vi.advanceTimersByTimeAsync(320)
+        expect(events.close).not.toHaveBeenCalled()
+        sample = 0
+      }
       await vi.advanceTimersByTimeAsync(600)
       expect(events.close).toHaveBeenCalledOnce()
       expect(track.stop).toHaveBeenCalledOnce()

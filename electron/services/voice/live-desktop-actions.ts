@@ -7,6 +7,7 @@ import { resolveMainChatEnvironmentSelection } from '../chat/permissions/chat-tu
 import { foregroundWindow, windowFrameKey } from '../computer-use/desktop-continuation'
 import { diagnosticKey } from '../harness/runtime-events/diagnostic-events'
 import { recordDiagnostic } from '../harness/runtime-events/diagnostic-journal'
+import { voiceDiagnosticKeys } from './live-task-updates'
 import { clickNamedButtons, type WindowGesture } from './live-window-controls'
 import { ensureComputerUsePlugin, isComputerUsePluginReady } from '../computer-use/computer-use-plugin'
 import { desktopPlatform } from '../host/platform-composition'
@@ -151,10 +152,10 @@ export interface VoiceDesktopRequest {
 const receipt = (summary: string, ok = true) => ({ ok, desktopHandoff: 'gesture', summary, ...(!ok && { error: summary }) })
 const pending = new Map<string, AbortController>()
 
-/** Return undefined only before any input or rejected approval, so the normal turn can handle complex work. */
+/** Undefined means the shortcut did not apply. A denial or uncertain result always consumes the command. */
 export async function runVoiceDesktopAction({ intent, sessionId, callId, source, signal: parent }: VoiceDesktopRequest) {
   const desktop = getComputerUseService()
-  const call = livePerception.snapshot().call
+  const call = livePerception.activeCall
   let dispatched = false
   const live = () => {
     const mic = livePerception.microphoneSource(callId)
@@ -220,6 +221,8 @@ export async function runVoiceDesktopAction({ intent, sessionId, callId, source,
     if (!current() || busy()) return receipt('操作已取消。', false)
     transaction = openVoiceTransaction(sessionId, turnId, signal, current)
     if (!transaction) return
+    const link = { ...voiceDiagnosticKeys(sessionId, callId), turn: diagnosticKey(sessionId, turnId) }
+    recordDiagnostic({ kind: 'voice_delegation', ...link, voiceStage: 'desktop_bound' })
     if ('current' in intent) {
       if (!intent.current()) return receipt('语音指令已变化，本次未执行。', false)
       const list = await transaction.execute('window_manage', { op: 'list', query: intent.window })
@@ -238,8 +241,7 @@ export async function runVoiceDesktopAction({ intent, sessionId, callId, source,
         beforeInput: () => { dispatched = true },
       })
       if (!result) return
-      recordDiagnostic({ kind: 'voice_delegation', session: diagnosticKey(sessionId), call: diagnosticKey(callId),
-        voiceStage: 'named_buttons' })
+      recordDiagnostic({ kind: 'voice_delegation', ...link, voiceStage: 'named_buttons' })
       return result.complete ? receipt('已按顺序发出 ' + result.sent + ' 次按钮点击，请以界面结果为准。')
         : receipt('已停止，已发出 ' + result.sent + ' 次点击。请核对当前界面，勿重复执行。', false)
     }
@@ -276,7 +278,6 @@ export async function runVoiceDesktopAction({ intent, sessionId, callId, source,
       if (!current() || data.status !== 'ok') return receipt('未确认标注修改，请核对画面。', false)
       return { ...receipt('已执行标注修改，尚未复看画面。'), silent: true }
     }
-    dispatched = true
     const list = await transaction.execute('window_manage', { op: 'list' })
     const command = selectDesktopAction(intent, list)
     if (!current() || busy()) return receipt('操作已取消。', false)
@@ -292,6 +293,7 @@ export async function runVoiceDesktopAction({ intent, sessionId, callId, source,
       command.args.snapshot_id = anchor.snapshot_id
       if (intent.kind === 'scroll') command.args.point = [...NON_WINDOWS_DEFAULT_SCROLL_POINT]
     }
+    dispatched = true
     const execution = transaction.execute(command.tool, command.args)
     if (intent.kind === 'scroll' && intent.mode !== 'once') {
       owned = false
@@ -305,8 +307,10 @@ export async function runVoiceDesktopAction({ intent, sessionId, callId, source,
     await execution
     return receipt('操作已发出。请根据实际画面确认结果。')
   } catch (error) {
-    console.warn('[LiveDesktopAction] Pre-dispatch check failed:', error)
+    console.warn('[LiveDesktopAction] Desktop request failed:', error)
     if (dispatched || signal.aborted) return receipt('桌面请求未能确认完成，请勿重复执行。', false)
+    // Read-only listing and observation may themselves be denied by the host.
+    if (transaction) return receipt('桌面操作未获确认，本次已停止。', false)
     return
   } finally {
     if (owned) await release()

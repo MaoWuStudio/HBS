@@ -649,6 +649,42 @@ describe('Live voice desktop handoff, sharing and progress', () => {
     } finally { await manager.shutdownAll() }
   })
 
+  it.each(['not applicable', 'denied', 'unknown'])('delegates only a shortcut that did not run (%s)', async state => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    const desktopAction = vi.fn(async () => {
+      if (state === 'unknown') throw new Error('lost receipt')
+      if (state === 'denied') return { ok: false, desktopHandoff: 'gesture', summary: '拒绝', error: 'denied' }
+    })
+    const delegateTask = vi.fn(async () => ({ ok: true, delivery: 'started' as const }))
+    try {
+      await manager.startSession({ sessionId: 'gesture-result' }, {
+        configSnapshot: createOpenAiLiveConfig(), connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({}),
+        sessionAgentBridge: { desktopAction, delegateTask, cancelTask: vi.fn() }, persistTurn: async () => true,
+      })
+      const { serverSendJson: send, sent } = ws.sockets[0]!
+      send({ type: 'input_audio_buffer.speech_started', item_id: 'mic' })
+      send({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'mic', transcript: '下一页' })
+      send({ type: 'response.created', response: { id: 'turn' } })
+      const calls = state === 'not applicable' ? ['one'] : ['one', 'two']
+      for (const call_id of calls) {
+        send({ type: 'response.function_call_arguments.done', name: 'delegate_to_session_agent',
+          response_id: 'turn', call_id, arguments: JSON.stringify({ request: '下一页' }) })
+      }
+      send({ type: 'response.done', response: { id: 'turn' } })
+      const replies = () => sent.flatMap(packet => {
+        const item = packet.item as { type?: string; output?: string } | undefined
+        return item?.type === 'function_call_output' && item.output ? [JSON.parse(item.output)] : []
+      })
+      await vi.waitFor(() => expect(replies()).toHaveLength(calls.length))
+      expect(desktopAction).toHaveBeenCalledOnce()
+      expect(delegateTask).toHaveBeenCalledTimes(state === 'not applicable' ? 1 : 0)
+      if (state !== 'not applicable') {
+        for (const reply of replies()) expect(reply).toMatchObject({ ok: false, desktopHandoff: 'gesture' })
+      }
+    } finally { await manager.shutdownAll() }
+  })
+
   it('keeps a matched page result available without an extra response or another call’s reference', async () => {
     const manager = new LiveVoiceSessionManager()
     const ws = createAutoHandshakeWebSocketHarness()

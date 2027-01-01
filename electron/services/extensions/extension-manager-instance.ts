@@ -40,6 +40,11 @@ function deriveConfiguredOAuthKeys(manifestPath: string, asset: Readonly<McpServ
 }
 
 let current: { root: string; owner: ExtensionManager } | undefined
+
+export async function shutdownExtensionLiveCalls(): Promise<void> {
+  await current?.owner.shutdownLiveCalls()
+}
+
 /** All Host consumers share installation state, serialized mutations and frame grants. */
 export function getExtensionManager(): ExtensionManager {
   const root = path.join(resolveAppStorageBaseDir(), 'extensions')

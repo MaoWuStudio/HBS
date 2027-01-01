@@ -5,7 +5,15 @@ import { livePerception } from '../../services/voice/live-perception-coordinator
 import { BrowserWindow, desktopCapturer, screen, type WebContents } from 'electron'
 import type { LiveVideoSource } from '@shared/contracts/voiceRouting'
 import { liveVoiceSessionManager } from '../../services/voice/live-voice-session-service'
-import { pendingVideoGrant as pending, takeVoiceVideo, currentVoiceVideo } from './live-video-grant'
+import { pendingVideoGrant as pending, takeVoiceVideo, beginManualVideo, liveDocumentSignal } from './live-video-grant'
+
+// Electron registers one display handler per session, even across window replacement.
+const displays = new WeakMap<Electron.Session, { page: AbortSignal; detach: () => void }>()
+
+function releaseDisplay(session: Electron.Session, page: AbortSignal) {
+  const binding = displays.get(session)
+  if (binding?.page === page) binding.detach()
+}
 
 async function tab(callId: string) {
   const sessionId = liveVoiceSessionManager.videoOwner(callId)
@@ -105,19 +113,23 @@ export async function liveSources(owner: WebContents, raw: unknown): Promise<Liv
     return listLiveSources({ preview, excludeMediaSourceIds })
   }
   if (!callId) throw new Error('live_sources_invalid')
+  const page = liveDocumentSignal(owner)
   const previous = pending.get(owner)
+  const releasePending = () => {
+    pending.delete(owner)
+    releaseDisplay(owner.session, page)
+  }
   // The renderer may finish releasing a share after the call was archived.
   // A late release must never revoke the next call's grant.
   if ('source' in raw && raw.source === null) {
-    if (previous?.callId === callId) {
-      pending.delete(owner)
-      owner.session.setDisplayMediaRequestHandler(null)
-    }
+    if (previous?.callId === callId) releasePending()
     return []
   }
   liveVoiceSessionManager.videoOwner(callId)
-  pending.delete(owner)
-  if (!('source' in raw)) return listLiveSources({ callId, preview })
+  if (!('source' in raw)) {
+    releasePending()
+    return listLiveSources({ callId, preview })
+  }
   const source = raw.source
   if (!source || typeof source !== 'object' || !('kind' in source) || !('id' in source) || typeof source.id !== 'string'
     || !source.id || (source.kind !== 'camera' && source.kind !== 'browser' && source.kind !== 'window' && source.kind !== 'screen')) {
@@ -128,28 +140,33 @@ export async function liveSources(owner: WebContents, raw: unknown): Promise<Liv
     if (!previous || previous.desktopFallback || !voiceToken || previous.voiceToken !== voiceToken
       || previous.callId !== callId || previous.id !== source.id || previous.kind !== source.kind
       || (source.kind !== 'screen' && source.kind !== 'window')) throw new Error('live_source_requires_user_activation')
+    releasePending()
     const target = (await desktopSources()).find(item => item.id === source.id && item.id.startsWith(source.kind + ':'))
     previous.check()
     if (!target || owner.isDestroyed() || pending.has(owner)) throw new Error('live_source_invalid')
     livePerception.authorizeSource(callId, source.kind === 'screen'
       ? { sourceKind: 'screen', monitorId: monitorForDisplay(target.display_id), title: target.name }
       : { sourceKind: 'window', windowId: 'hwnd:0x' + BigInt(target.id.split(':')[1]!).toString(16), title: target.name })
-    owner.session.setDisplayMediaRequestHandler(null)
     pending.set(owner, { ...previous, desktopFallback: true })
     return []
   }
   const activation = takeVoiceVideo(owner, callId, voiceToken)
+  // A late token must not revoke the grant of the newer selection.
+  if (voiceToken !== undefined && !activation) throw new Error('live_source_requires_user_activation')
+  const selection = activation?.signal ?? beginManualVideo(owner, callId)
+  releasePending()
   const check = () => {
+    page.throwIfAborted()
     liveVoiceSessionManager.videoOwner(callId)
-    if (voiceToken !== undefined && (!activation || !currentVoiceVideo(owner, activation.generation) || Date.now() >= activation.expires
-      || livePerception.snapshot().call?.callId !== callId
+    if (selection.aborted) throw new Error('live_source_requires_user_activation')
+    if (activation && (Date.now() >= activation.expires
+      || livePerception.activeCall?.callId !== callId
       || (!activation.trustedUserClick && loadConfig().voiceSettings?.live?.voiceAutoStartVideo !== true))) {
       throw new Error('live_source_requires_user_activation')
     }
   }
-  if (voiceToken !== undefined) {
+  if (activation) {
     check()
-    if (!activation) throw new Error('live_source_requires_user_activation')
     if (activation.trustedUserClick) {
       if (!activation.exactSource || activation.exactSource.kind !== source.kind || activation.exactSource.id !== source.id) {
         throw new Error('live_source_invalid')
@@ -170,10 +187,21 @@ export async function liveSources(owner: WebContents, raw: unknown): Promise<Liv
   pending.set(owner, { callId, kind: source.kind, id: source.id, check, ...(voiceToken ? { voiceToken } : {}) })
   if (source.kind === 'camera') livePerception.authorizeSource(callId, { sourceKind: 'camera', title: '摄像头' })
   if (source.kind !== 'camera') {
-    owner.session.setDisplayMediaRequestHandler((req, respond) => {
+    const session = owner.session
+    displays.get(session)?.detach()
+    const detach = () => {
+      if (displays.get(session)?.detach !== detach) return
+      displays.delete(session)
+      selection.removeEventListener('abort', detach)
+      session.setDisplayMediaRequestHandler(null)
+    }
+    displays.set(session, { page, detach })
+    selection.addEventListener('abort', detach, { once: true })
+    session.setDisplayMediaRequestHandler((req, respond) => {
+      if (page.aborted || displays.get(session)?.detach !== detach) return respond(null)
       const grant = pending.get(owner)
       if (!grant || grant.kind === 'camera' || owner.isDestroyed() || req.frame !== owner.mainFrame || (req.audioRequested && grant.kind !== 'browser') || !req.videoRequested) {
-        if (!grant) owner.session.setDisplayMediaRequestHandler(null)
+        if (!grant) detach()
         respond(null)
         return
       }
@@ -182,7 +210,7 @@ export async function liveSources(owner: WebContents, raw: unknown): Promise<Liv
         grant.videoOnly = true
       } else {
         pending.delete(owner)
-        owner.session.setDisplayMediaRequestHandler(null)
+        detach()
         if (req.audioRequested) { respond(null); return }
       }
       void (async () => {

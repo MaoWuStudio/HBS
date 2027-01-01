@@ -21,6 +21,36 @@ import { LiveDelayMonitor } from './live-delay-monitor'
 describe('Live voice connection, admission and cancellation', () => {
   installLiveVoiceCleanup()
 
+  it('routes output to the active call across managers and ignores callbacks of the previous owner', async () => {
+    const live = new LivePerceptionCoordinator()
+    const chat = new LiveVoiceSessionManager(live)
+    const plugin = new LiveVoiceSessionManager(live)
+    const deps = { configSnapshot: createGoogleLiveConfig(), readSessionMetadata: () => ({}),
+      connectWebSocket: createAutoHandshakeWebSocketHarness().connectWebSocket }
+    const chatEvent = vi.fn(), pluginEvent = vi.fn()
+    try {
+      const first = await plugin.startSession({ sessionId: 'plugin' }, {
+        ...deps, owner: { sessionId: 'plugin', rootSessionId: 'plugin', actorKind: 'plugin', actorLabel: 'Plugin' },
+        disableTools: true, onEvent: pluginEvent,
+      })
+      expect(first.ok).toBe(true)
+      const old = live.audioChanged
+      old?.(first.callId!, true)
+      expect(pluginEvent).toHaveBeenCalledWith(expect.objectContaining({ type: 'share_audio', enabled: true }))
+      await plugin.stopSession(first.callId!)
+      const second = await chat.startSession({ sessionId: 'chat' }, { ...deps, onEvent: chatEvent })
+      expect(second.ok).toBe(true)
+      chatEvent.mockClear()
+      old?.(second.callId!, false)
+      expect(chatEvent).not.toHaveBeenCalled()
+      live.audioChanged?.(second.callId!, true)
+      expect(chatEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'share_audio', enabled: true }))
+    } finally {
+      await Promise.all([chat.shutdownAll(), plugin.shutdownAll()])
+    }
+    expect(live.audioChanged).toBeUndefined()
+  })
+
   it('keeps normal calls quiet, prioritizes measured network delay and drops stale call samples', async () => {
     vi.useFakeTimers()
     const live = new LivePerceptionCoordinator()
@@ -351,6 +381,31 @@ describe('Live voice connection, admission and cancellation', () => {
     }
   })
 
+  it('revokes a queued Gemini frame before a replacement source opens, keeping the handshake and audio intact', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const configSnapshot = createGoogleLiveConfig({ googleModel: 'gemini-3.8-live' })
+    configSnapshot.voiceSettings!.live!.videoModel = 'gemini-4-live'
+    const ws = createMockWebSocketHarness((socket, payload) => {
+      if (payload.setup && ws.sockets.length === 1) queueMicrotask(() => socket.serverSendJson({ setupComplete: {} }))
+    })
+    try {
+      const { callId } = await manager.startSession({ sessionId: 'replace-gemini' }, {
+        configSnapshot, connectWebSocket: ws.connectWebSocket, readSessionMetadata: () => ({}),
+      })
+      await manager.handleMedia({ callId, type: 'frame', data: '/9j/AA==' })
+      const peer = ws.sockets[1]!
+      manager.sendAudioChunk({ callId, pcmBase64: 'AAAA', sampleRate: 16000 })
+      await manager.handleMedia({ callId, type: 'audio-only', switchingSource: true })
+      peer.serverSendJson({ setupComplete: {} })
+      expect(ws.sockets).toHaveLength(2)
+      expect(peer.sent.filter(m => m.realtimeInput)).toEqual([
+        { realtimeInput: { audio: { data: 'AAAA', mimeType: 'audio/pcm;rate=16000' } } },
+      ])
+      await manager.handleMedia({ callId, type: 'frame', data: '/9j/AQ==' })
+      expect(peer.sent.at(-1)).toMatchObject({ realtimeInput: { video: { data: '/9j/AQ==' } } })
+    } finally { await manager.shutdownAll() }
+  })
+
   it('re-seeds the explicitly selected Gemini video slot without replaying frames into the voice slot', async () => {
     const manager = new LiveVoiceSessionManager()
     const configSnapshot = createGoogleLiveConfig({ googleModel: 'gemini-3.8-live' })
@@ -422,6 +477,147 @@ describe('Live voice connection, admission and cancellation', () => {
       expect(await opening).toMatchObject({ ok: false, reasonCode: 'call_cancelled' })
       expect(ws.sockets).toHaveLength(0)
     } finally { allow(); await manager.shutdownAll() }
+  })
+
+  it.each(['user', 'remote', 'disconnect'])('waits for all buffered writes after a %s close, even after the UI releases the call', async origin => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    let release!: () => void
+    const writing = new Promise<void>(resolve => { release = resolve })
+    const persisted: string[] = []
+    const events: LiveVoiceEventDto[] = []
+    const { callId } = await manager.startSession({ sessionId: 'durable-close' }, {
+      configSnapshot: createGoogleLiveConfig(), readSessionMetadata: () => ({}), connectWebSocket: ws.connectWebSocket,
+      onEvent: event => events.push(event),
+      persistTurn: async turn => { persisted.push(turn.userText); await writing; return true },
+    })
+    vi.useFakeTimers()
+    try {
+      const socket = ws.sockets[0]!
+      const speak = (text: string) => socket.serverSendJson({ serverContent: {
+        inputTranscription: { text }, outputTranscription: { text: 'reply' }, turnComplete: true,
+      } })
+      speak('first')
+      speak('second')
+      if (origin === 'user') {
+        const stopped = manager.stopSession(callId!)
+        await vi.advanceTimersByTimeAsync(300)
+        expect(await stopped).toBe(true)
+      } else socket.callbacks.closed(origin === 'remote' ? 1000 : 1006, '')
+      expect(manager.hasActiveCall()).toBe(false)
+      expect(await manager.stopSession(callId!)).toBe(false)
+      const drained = vi.fn()
+      const exit = manager.shutdownAll().then(drained)
+      const repeated = manager.shutdownAll().then(drained)
+      speak('retired')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(persisted).toEqual(['first'])
+      expect(drained).not.toHaveBeenCalled()
+      release()
+      await Promise.all([exit, repeated])
+      expect(persisted).toEqual(['first', 'second'])
+      expect(events.filter(event => event.type === 'status' && event.endedAt !== undefined)).toHaveLength(1)
+      expect(events.some(event => event.type === 'transcript' && event.text === 'retired')).toBe(false)
+    } finally { release(); vi.useRealTimers(); await manager.shutdownAll() }
+  })
+
+  it('joins a blocked admission and cancels a queued replacement before it can dial during shutdown', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    let allow!: () => void
+    const gate = new Promise<void>(resolve => { allow = resolve })
+    const entered = vi.fn()
+    const deps = { configSnapshot: createGoogleLiveConfig(), readSessionMetadata: () => ({}), connectWebSocket: ws.connectWebSocket }
+    const original = manager.startSession({ sessionId: 'admission' }, {
+      ...deps, admitCall: async start => { entered(); await gate; return start(vi.fn()) },
+    })
+    try {
+      await vi.waitFor(() => expect(entered).toHaveBeenCalledOnce())
+      const replacement = manager.startSession({ sessionId: 'next', forceReplace: true }, deps)
+      const drained = vi.fn()
+      const exit = manager.shutdownAll().then(drained)
+      await new Promise(resolve => setImmediate(resolve))
+      expect(drained).not.toHaveBeenCalled()
+      allow()
+      await exit
+      expect(await original).toMatchObject({ ok: false, reasonCode: 'call_cancelled' })
+      expect(await replacement).toMatchObject({ ok: false, reasonCode: 'call_cancelled' })
+      expect(ws.sockets).toHaveLength(0)
+      expect(manager.hasActiveCall()).toBe(false)
+      expect((await manager.startSession({ sessionId: 'after' }, deps)).ok).toBe(true)
+    } finally { allow(); await manager.shutdownAll() }
+  })
+
+  it('drains another live instance once when a transport fails to close', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createAutoHandshakeWebSocketHarness()
+    const firstClose = vi.fn(() => { throw new Error('close failed') })
+    const deps = { configSnapshot: createGoogleLiveConfig(), readSessionMetadata: () => ({}), connectWebSocket: ws.connectWebSocket }
+    try {
+      const first = await manager.startSession({ sessionId: 'one' }, {
+        ...deps, connectWebSocket: (...args) => ({ ...ws.connectWebSocket(...args), close: firstClose }),
+      })
+      const other = await manager.startSession({ sessionId: 'two' }, {
+        ...deps, watch: { instruction: 'observe', hit: () => false },
+      })
+      expect(first.ok && other.ok).toBe(true)
+      await Promise.all([manager.shutdownAll(), manager.shutdownAll()])
+      expect(firstClose).toHaveBeenCalledOnce()
+      expect(ws.sockets[1]!.closed).toBe(true)
+      expect(manager.hasActiveCall()).toBe(false)
+    } finally { await manager.shutdownAll() }
+  })
+
+  it('waits for a remote Duplex transcript without requesting a second close', async () => {
+    const ws = createMockWebSocketHarness((socket, packet) => {
+      if (packet.event_type === 'interaction.create') socket.serverSendJson({ event_type: 'interaction.created' })
+    })
+    const manager = new LiveVoiceSessionManager()
+    const model = 'gemini-live-duplex-1'
+    const configSnapshot = createGoogleLiveConfig({ googleModel: model })
+    configSnapshot.providers.google!.modelAllowlist = [model]
+    let release!: () => void
+    const writing = new Promise<void>(resolve => { release = resolve })
+    const events: LiveVoiceEventDto[] = []
+    try {
+      const { callId } = await manager.startSession({ sessionId: 'duplex', provider: 'google', model, voice: 'Fola' }, {
+        configSnapshot, readSessionMetadata: () => ({}), connectWebSocket: ws.connectWebSocket,
+        persistTurn: async () => { await writing; return true },
+        onEvent: event => events.push(event),
+      })
+      const socket = ws.sockets[0]!
+      socket.serverSendJson({ event_type: 'output.transcript.start', transcript_id: 'a', source: 'model' })
+      socket.serverSendJson({ event_type: 'output.transcript.delta', transcript_id: 'a', text: 'reply' })
+      socket.serverSendJson({ event_type: 'interaction.completed' })
+      const drained = vi.fn()
+      const exit = manager.shutdownAll().then(drained)
+      await new Promise(resolve => setImmediate(resolve))
+      expect(drained).not.toHaveBeenCalled()
+      expect(await manager.stopSession(callId!)).toBe(false)
+      release()
+      await exit
+      expect(events.slice(-2)).toMatchObject([{ type: 'turn_persisted' }, { type: 'status', status: 'ended' }])
+      expect(socket.sent.some(packet => packet.event_type === 'interaction.complete')).toBe(false)
+    } finally { release(); await manager.shutdownAll() }
+  })
+
+  it('does not register a transport that ended immediately after the setup acknowledgment', async () => {
+    const manager = new LiveVoiceSessionManager()
+    const ws = createMockWebSocketHarness((socket, packet) => {
+      if (!packet.setup) return
+      queueMicrotask(() => {
+        socket.serverSendJson({ setupComplete: {} })
+        socket.callbacks.closed(1000, 'done')
+      })
+    })
+    try {
+      const result = await manager.startSession({ sessionId: 'early-close' }, {
+        configSnapshot: createGoogleLiveConfig(), readSessionMetadata: () => ({}), connectWebSocket: ws.connectWebSocket,
+      })
+      expect(result).toMatchObject({ ok: false, reasonCode: 'call_cancelled' })
+      expect(manager.hasActiveCall()).toBe(false)
+      expect(ws.sockets[0]!.closed).toBe(true)
+    } finally { await manager.shutdownAll() }
   })
 
   it('cancels a queued replacement without interrupting the original call and scopes the window signal to dialing', async () => {

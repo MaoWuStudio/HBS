@@ -14,7 +14,7 @@ import type { BrowserWindow } from 'electron'
 import type { ProviderManager } from '../../ai/provider-manager'
 import type { resolveProviderRuntimeConfigIdentity } from '../../providers/auth/provider-config-identity'
 import type { ProviderSessionState } from '../../ai/types'
-import { getComputerUseService } from '../../computer-use/computer-use-service'
+import { finishComputerUseTurn } from '../../computer-use/computer-use-service'
 import type { loadConfig } from '../../config/config-store'
 import type { createHarnessCoreProviderTurnSettlementProjectionController } from '../../harness/model-adapters/harness-core-provider-turn-settlement-projection'
 import type { createOrchestratorExecutionMonitor } from '../../harness/tool-bindings/orchestrator-tools'
@@ -368,6 +368,7 @@ export function handleAdmittedChatDispatchException(input: Readonly<{
 
 export function finalizeAdmittedChatDispatchTurnResources(input: Readonly<{
   sessionId: string
+  unfinishedTurnId: string | undefined
   dispatchSignal: AbortSignal | undefined
   providerTurnSettlementProjection: SettlementProjection
   runtimeTaskNotificationContextLease: ReturnType<typeof acquireChatDispatchRuntimeTaskNotificationContext>
@@ -376,7 +377,9 @@ export function finalizeAdmittedChatDispatchTurnResources(input: Readonly<{
 }>): void {
   input.providerTurnSettlementProjection.finalize()
   input.runtimeTaskNotificationContextLease?.rollback()
-  void getComputerUseService().finishTurn(input.sessionId).catch(() => {})
+  // Core settles the exact holder on commit. If it never committed, only
+  // release this dispatch's turn, never another turn under the same root.
+  if (input.unfinishedTurnId) finishComputerUseTurn(input.sessionId, input.unfinishedTurnId, false)
   if (!input.dispatchSignal?.aborted) {
     let persistedSessionId: string | undefined
     try {

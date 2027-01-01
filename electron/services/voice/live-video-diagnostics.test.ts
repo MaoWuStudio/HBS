@@ -5,6 +5,19 @@ import { diagnosticKey, projectDiagnostic } from '../harness/runtime-events/diag
 import * as journal from '../harness/runtime-events/diagnostic-journal'
 import { LiveVoiceTransport } from './live-voice-transport'
 import { LiveVideoDiagnostics } from './live-video-diagnostics'
+import { runLiveDesktop } from './test-support/live-desktop-performance.fixture'
+
+it('reports only measured Host stages, excluding warmup, frames, transcripts and identifiers', () => {
+  const cases = runLiveDesktop({ warmup: 1, samples: 2 })
+  expect(cases.map(row => row.count)).toEqual([64, 2048])
+  for (const row of cases) {
+    expect(row.samples).toHaveLength(2)
+    for (const sample of row.samples) {
+      expect(Object.keys(sample).sort()).toEqual(['frameBindingMs', 'observationTextMs', 'receiptMs', 'revokeMs', 'watchReportMs'])
+      expect(Object.values(sample).every(value => Number.isFinite(value) && value >= 0)).toBe(true)
+    }
+  }
+})
 
 function capture() {
   const diagnostics = vi.spyOn(journal, 'recordDiagnostic').mockImplementation(() => {})

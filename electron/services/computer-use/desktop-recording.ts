@@ -7,7 +7,7 @@ import { mediaCapturePreferences } from '@shared/settings/mediaCapture'
 import { loadConfig } from '../config/config-store'
 import { retainSessionRecording } from '../persistence/database/session-file-attachments'
 import { resolveAppStorageBaseDir } from '../persistence/app-storage-paths'
-import type { ExecuteComputerUseToolInput, ExecuteComputerUseToolOutput } from './computer-use-service'
+import type { ExecuteComputerUseToolInput, ExecuteComputerUseToolOutput } from './desktop-execution'
 import { SessionCamera } from './session-camera'
 
 type Result = ExecuteComputerUseToolOutput
@@ -72,7 +72,7 @@ export class DesktopRecording {
     if (this.job?.camera) await this.cancel(sessionId)
   }
 
-  async cancel(sessionId?: string) {
+  async cancel(sessionId?: string, nativeRelease?: Promise<unknown>) {
     const job = this.job
     if (!job || sessionId && job.sessionId !== sessionId) return
     this.job = undefined
@@ -81,7 +81,10 @@ export class DesktopRecording {
     clearTimeout(job.timer)
     job.controller.abort()
     if (job.camera) this.camera.release()
-    if (job.directory) await this.cleanup(job.directory)
+    if (job.directory) {
+      // Detach immediately, but the native writer can still own the files.
+      try { await nativeRelease } finally { await this.cleanup(job.directory) }
+    }
   }
 
   private async cleanup(directory: string) {
@@ -95,7 +98,7 @@ export class DesktopRecording {
     })
   }
 
-  async execute(input: ExecuteComputerUseToolInput, args: Record<string, unknown>, signal: AbortSignal, dispatch: Dispatch, onRevoke?: () => void): Promise<Result> {
+  async execute(input: ExecuteComputerUseToolInput, args: Record<string, unknown>, signal: AbortSignal, dispatch: Dispatch, onRevoke?: () => Promise<void>): Promise<Result> {
     const { sessionId, turnId } = input.identity
     const old = this.job
     const owns = old?.sessionId === sessionId
@@ -144,8 +147,8 @@ export class DesktopRecording {
       job.goal = goal
       const revoke = () => {
         if (this.job !== job) return
-        if (!job.settled) onRevoke()
-        void this.cancel(sessionId).catch(error => console.warn('[Recording] Cleanup failed', error))
+        const stopped = job.settled ? undefined : onRevoke()
+        void this.cancel(sessionId, stopped).catch(error => console.warn('[Recording] Cleanup failed', error))
       }
       job.detach = () => goal.removeEventListener('abort', revoke)
       goal.addEventListener('abort', revoke, { once: true })

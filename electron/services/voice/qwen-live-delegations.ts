@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-import type { LiveVoiceSessionUpdate, LiveVoiceToolExecutor } from './live-voice-session-service'
+import type { LiveVoiceSessionUpdate, LiveVoiceToolExecutor } from './live-session-contracts'
 import type { LiveDelegationReceipts } from './live-delegation-receipts'
 import { beginLiveTool } from './live-tool-batch'
 import type { LiveVoiceEventDto } from '@shared/contracts/voiceRouting'

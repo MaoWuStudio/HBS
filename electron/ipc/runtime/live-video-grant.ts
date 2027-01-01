@@ -4,8 +4,6 @@ import type { LiveVideoRequest } from '@shared/live/liveIslandState'
 import type { WebContents } from 'electron'
 
 interface VoiceActivation {
-  callId: string
-  generation: symbol
   token: string
   request: LiveVideoRequest
   exactSource?: { kind: 'screen' | 'window'; id: string }
@@ -13,22 +11,73 @@ interface VoiceActivation {
   expires: number
 }
 
-const activations = new WeakMap<WebContents, VoiceActivation>()
-const activeRequest = new WeakMap<WebContents, symbol>()
+// Consuming a token starts capture selection. Its revocation must still reach
+// in-flight source lookups and Electron callbacks after the token is gone.
+const activeRequest = new WeakMap<WebContents, {
+  callId: string
+  controller: AbortController
+  activation?: VoiceActivation
+}>()
+const documents = new WeakMap<WebContents, AbortController>()
 
-export function currentVoiceVideo(owner: WebContents, generation: symbol) {
-  return activeRequest.get(owner) === generation
+export function liveDocumentSignal(owner: WebContents): AbortSignal {
+  let page = documents.get(owner)
+  if (!page) {
+    page = new AbortController()
+    documents.set(owner, page)
+  }
+  return page.signal
+}
+
+/** WebContents survives reloads. Only a new top-level document replaces the media owner. */
+export function bindLiveMediaWindow(owner: WebContents, onLost: () => void) {
+  const invalidate = () => {
+    const page = documents.get(owner)
+    documents.delete(owner)
+    clearVideoGrant(owner)
+    page?.abort()
+    onLost()
+  }
+  const navigate = (event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
+    if (event.isMainFrame && !event.isSameDocument) invalidate()
+  }
+  const close = () => {
+    owner.off('did-start-navigation', navigate)
+    owner.off('render-process-gone', invalidate)
+    owner.off('destroyed', close)
+    invalidate()
+  }
+  owner.on('did-start-navigation', navigate)
+  owner.on('render-process-gone', invalidate)
+  owner.once('destroyed', close)
+}
+
+function clearVideoGrant(owner: WebContents, callId?: string) {
+  const current = activeRequest.get(owner)
+  if (!callId || pendingVideoGrant.get(owner)?.callId === callId) pendingVideoGrant.delete(owner)
+  if (!current || callId && current.callId !== callId) return
+  activeRequest.delete(owner)
+  current.controller.abort()
+}
+
+function replaceSelection(owner: WebContents, callId: string, activation?: VoiceActivation) {
+  clearVideoGrant(owner)
+  const controller = new AbortController()
+  activeRequest.set(owner, { callId, controller, activation })
+  return controller.signal
+}
+
+export function beginManualVideo(owner: WebContents, callId: string) {
+  return replaceSelection(owner, callId)
 }
 
 export function armVoiceVideo(owner: WebContents, callId: string, request?: LiveVideoRequest) {
-  activations.delete(owner)
-  activeRequest.delete(owner)
-  pendingVideoGrant.delete(owner)
-  if (!request) return
+  if (!request) {
+    clearVideoGrant(owner, callId)
+    return
+  }
   const token = randomUUID()
-  const generation = Symbol()
-  activeRequest.set(owner, generation)
-  activations.set(owner, { callId, token, generation, request, expires: Date.now() + 10_000 })
+  replaceSelection(owner, callId, { token, request, expires: Date.now() + 10_000 })
   return token
 }
 
@@ -37,16 +86,9 @@ export function armTrustedInitialVideo(
   callId: string,
   source: { kind: 'screen' | 'window'; id: string },
 ) {
-  activations.delete(owner)
-  activeRequest.delete(owner)
-  pendingVideoGrant.delete(owner)
   const token = randomUUID()
-  const generation = Symbol()
-  activeRequest.set(owner, generation)
-  activations.set(owner, {
-    callId,
+  replaceSelection(owner, callId, {
     token,
-    generation,
     request: source.kind === 'screen' ? { action: 'share_screen' } : { action: 'share_window' },
     exactSource: { kind: source.kind, id: source.id },
     trustedUserClick: true,
@@ -56,10 +98,11 @@ export function armTrustedInitialVideo(
 }
 
 export function takeVoiceVideo(owner: WebContents, callId: string, token: unknown) {
-  const entry = activations.get(owner)
-  if (!entry || entry.token !== token || entry.callId !== callId) return
-  activations.delete(owner)
-  if (Date.now() < entry.expires) return entry
+  const current = activeRequest.get(owner)
+  if (!current?.activation || current.activation.token !== token || current.callId !== callId) return
+  const entry = current.activation
+  delete current.activation
+  if (Date.now() < entry.expires) return { ...entry, signal: current.controller.signal }
 }
 
 // A trusted click or verified voice activation arms one source for one active call. Other main-window

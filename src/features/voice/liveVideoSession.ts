@@ -1,31 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-import { encodeLiveJpeg, LiveFrameScheduler, liveFrameSize } from '@shared/live/liveFrameScheduler'
+import { LiveFrameScheduler } from '@shared/live/liveFrameScheduler'
 import type { LiveVideoProfile } from '@shared/providers/capabilities/liveVideo'
 import { liveVideoProfile } from '@shared/providers/capabilities/realtimeVoice'
 import { resolveLiveTransportCapabilities, type LiveTransportCapabilities } from '@shared/contracts/modalityRouting'
-import { LIVE_HANGUP_SETTLE_MS, LIVE_RTC_SAMPLE_MS, type LiveGuidePatch, type LiveMicrophoneNoiseReduction, type LiveVideoSource } from '@shared/contracts/voiceRouting'
-import { decodeBase64Pcm16ToFloat32, PcmBufferQueue } from './liveAudioBridge'
+import { LIVE_HANGUP_SETTLE_MS, LIVE_RTC_SAMPLE_MS, type LiveGuidePatch, type LiveVideoSource } from '@shared/contracts/voiceRouting'
+import { LiveVideoAudioInput } from './liveVideoAudioInput'
 import { startRtcUplinkMonitor } from './liveAudioUplink'
-import { LiveFrameChanges } from './liveFrameChanges'
+import { startLiveSourceFrames } from './liveSourceFrames'
 import { LiveScreenSender } from './liveScreenSender'
 import { recordSharedVideo, type LocalVideoRecording } from './liveVideoRecording'
-import { classifyLiveAudioCaptureProfile } from './audioDeviceProfile'
-
-const RTC_HD_TAP_POLL_MS = 500
-
-function encodeFrame(canvas: HTMLCanvasElement, profile: LiveVideoProfile) {
-  let small: HTMLCanvasElement | undefined
-  return encodeLiveJpeg(profile, canvas.width, canvas.height, (quality, width, height) => {
-    if (width === canvas.width && height === canvas.height) return canvas.toDataURL('image/jpeg', quality).split(',')[1]!
-    small ??= document.createElement('canvas')
-    small.width = width
-    small.height = height
-    const context = small.getContext('2d')
-    if (!context) throw new Error('live_frame_invalid')
-    context.drawImage(canvas, 0, 0, width, height)
-    return small.toDataURL('image/jpeg', quality).split(',')[1]!
-  })
-}
 
 type SourceState = { shareAudioEnabled: boolean; videoSource: LiveVideoSource | null; videoStream: MediaStream | null }
 
@@ -59,22 +42,9 @@ export class LiveVideoSession {
   private screenSender?: LiveScreenSender
   private sharedTrack?: MediaStreamTrack
   private micSinceInput?: number
-  private audio?: RTCRtpSender
-  private binding?: { sender: RTCRtpSender; pending: Promise<void> }
-  private mix?: {
-    context: AudioContext
-    output: MediaStreamAudioDestinationNode
-    gain: GainNode
-    keepAlive: GainNode | undefined
-    tab?: MediaStreamAudioSourceNode
-    mic?: MediaStreamAudioSourceNode
-    hasPcm: boolean
-    queue: PcmBufferQueue
-  }
-  private audioEnabled = false
-  private mic?: MediaStreamTrack
-  private noiseReduction: LiveMicrophoneNoiseReduction = null
+  private readonly input: LiveVideoAudioInput
   private camera?: MediaStream
+  private switchingSource = false
   private remote?: MediaStream
   private stopUplinkMonitor?: () => void
   private micPeak = 0
@@ -84,11 +54,10 @@ export class LiveVideoSession {
   // Keep the call clock across switches between desktop, tab and camera.
   private readonly framesClock = new LiveFrameScheduler()
   private readonly profile: LiveVideoProfile
-  private polling?: () => void
+  private sourceFrames?: ReturnType<typeof startLiveSourceFrames>
   private version = 0
   private closed = false
   private ready = false
-  private rtcAudioActive = false
   private finishing?: () => void
   private finalized = false
   private readonly interruptions = new Set<string>()
@@ -123,9 +92,12 @@ export class LiveVideoSession {
       duplexRtc: options.duplexRtc,
     })
     this.direct = this.capabilities.directRtc
+    this.input = new LiveVideoAudioInput(this.capabilities, options)
   }
+  private get audio() { return this.input.sender }
+  private get mic() { return this.input.microphoneTrack }
   get usesRtc() { return this.direct || this.ready }
-  get sendsAudioViaRtc() { return this.direct || this.rtcAudioActive }
+  get sendsAudioViaRtc() { return this.input.sendsAudioViaRtc }
   noteMicLevel(level: number) {
     if (!this.ready) return
     if (!this.mic?.enabled || this.mic.muted) {
@@ -154,7 +126,7 @@ export class LiveVideoSession {
       callId: this.options.callId,
       sender,
       isActive: () => this.audio === sender,
-      getMix: () => this.mix,
+      getMix: () => this.input.uplinkMix,
       getMic: () => this.mic,
       consumeMicPeak: () => {
         const peak = this.micPeak
@@ -169,177 +141,28 @@ export class LiveVideoSession {
       clearMicSinceInput: () => { this.micSinceInput = undefined },
       onTick: () => {
         const camera = this.camera
+        const version = this.version
         void this.screenSender?.sample(this.options.callId).then(sent => {
-          if (sent && camera && camera === this.camera) this.options.frameState?.(camera, 'sending')
+          if (sent && camera && camera === this.camera && version === this.version) this.options.frameState?.(camera, 'sending')
         })
       },
       onInputIssue: this.options.inputIssue,
-      onRecover: () => this.disableAudio(),
+      onRecover: () => this.input.disableAudio(),
     })
   }
 
   async microphone(stream?: MediaStream, outputLabel?: string) {
+    if (this.closed) return
     this.micPeak = 0
     this.lastMicSample = this.lastMicSignal = this.zeroSince = undefined
     this.micSinceInput = undefined
-    this.mic = stream?.getAudioTracks()[0]
-    if (this.mic && this.capabilities.supportsServerNoiseReduction) {
-      // Track labels stay local. Headsets, dedicated standalone mics, virtual cables,
-      // and streams already denoised by WebRTC keep server-side noise reduction disabled.
-      const appliedNs = this.mic.getSettings?.()?.noiseSuppression
-      const nextNoiseReduction = classifyLiveAudioCaptureProfile({
-        inputLabel: this.mic.label ?? '',
-        outputLabel,
-        browserNoiseSuppressionApplied: typeof appliedNs === 'boolean' ? appliedNs : undefined,
-      }).serverNoiseReduction
-      if (nextNoiseReduction !== this.noiseReduction) {
-        this.noiseReduction = nextNoiseReduction
-        void window.workbench.liveVoiceMedia({ type: 'microphone', callId: this.options.callId,
-          noiseReduction: nextNoiseReduction }).catch(() => {
-          console.warn('[LiveVoice] Unable to update microphone processing')
-        })
-      }
-    }
-    if (this.rtcAudioActive) await this.bindRtcAudio()
-    else if (this.direct && !this.peer) await this.connect()
-    else if (!this.direct && this.mix?.context.state === 'running') this.options.mixShare?.(this.mix.output.stream)
+    const pending = this.input.setMicrophone(stream, outputLabel)
+    if (this.direct && !this.peer) await this.connect()
+    else await pending
   }
 
-  // A MediaStreamDestination can still report a live track while its context has
-  // stopped producing samples. Keep the original (possibly muted) mic in that case.
-  private rtcAudioTrack(): MediaStreamTrack | null {
-    const mix = this.mix
-    if (mix && this.audioEnabled && (mix.tab || mix.hasPcm) && mix.context.state === 'running') {
-      const track = mix.output.stream.getAudioTracks()[0]
-      if (track && track.readyState !== 'ended') {
-        if (mix.mic?.mediaStream?.getAudioTracks()[0] !== this.mic) {
-          mix.mic?.disconnect()
-          mix.mic = this.mic ? mix.context.createMediaStreamSource(new MediaStream([this.mic])) : undefined
-          mix.mic?.connect(mix.output)
-        }
-        return track
-      }
-    }
-    return this.mic ?? null
-  }
-
-  private async bindRtcAudio() {
-    const sender = this.audio
-    if (!sender) return
-    // A late replaceTrack must not overwrite a newer microphone or a disabled mix.
-    while (this.audio === sender) {
-      if (this.binding?.sender === sender) {
-        await this.binding.pending.catch(() => {})
-        continue
-      }
-      const track = this.rtcAudioTrack()
-      if (sender.track === track) return
-      const binding = this.binding = { sender, pending: sender.replaceTrack(track) }
-      try {
-        await binding.pending
-      } finally {
-        if (this.binding === binding) this.binding = undefined
-      }
-      if (this.audio !== sender || this.rtcAudioTrack() === track) return
-    }
-  }
-
-  private syncMix(mix: NonNullable<LiveVideoSession['mix']>) {
-    if (this.closed || !this.rtcAudioActive || this.mix !== mix) return
-    return this.bindRtcAudio().catch(() => {
-      if (this.mix === mix && this.rtcAudioActive) this.disableAudio()
-    })
-  }
-
-  private async ensureMix(): Promise<LiveVideoSession['mix']> {
-    if (this.mix) return this.mix
-    const context = new AudioContext()
-    let installed = false
-    try {
-      const output = context.createMediaStreamDestination()
-      const gain = context.createGain()
-      gain.gain.value = 0.65
-      gain.connect(output)
-      // Keep Chromium pulling render quanta in the background without monitoring shared audio locally.
-      const keepAlive = context.destination ? context.createGain() : undefined
-      if (keepAlive) {
-        keepAlive.gain.value = 0
-        gain.connect(keepAlive)
-        keepAlive.connect(context.destination)
-      }
-      const next = this.mix = { context, output, gain, keepAlive, hasPcm: false, queue: new PcmBufferQueue() }
-      installed = true
-      context.onstatechange = () => { void this.syncMix(next) }
-      const track = output.stream.getAudioTracks()[0]
-      if (track) track.onended = () => { void this.syncMix(next) }
-      if (context.state === 'suspended') {
-        // A voice command may have no active gesture. Keep the microphone on its
-        // original sender until the mixer is running, without gating video startup.
-        await context.resume()
-      }
-      if (this.mix !== next) return
-      if (!this.sendsAudioViaRtc) this.options.mixShare?.(output.stream)
-      return this.mix === next ? next : undefined
-    } catch (error) {
-      if (installed && this.mix?.context !== context) return
-      if (installed) await this.dropMix()
-      else void context.close().catch(() => {})
-      throw error
-    }
-  }
-
-  async setShareAudio(enabled: boolean) {
-    if (!this.camera || this.closed) return
-    this.audioEnabled = enabled
-    const tab = this.camera?.getAudioTracks?.()[0]
-    if (tab) tab.enabled = enabled
-    if (!enabled) return this.dropMix()
-    const mix = await this.ensureMix()
-    if (tab && mix && this.mix === mix && !mix.tab && this.audioEnabled && tab === this.camera?.getAudioTracks?.()[0]) {
-      mix.tab = mix.context.createMediaStreamSource(new MediaStream([tab]))
-      mix.tab.connect(mix.gain)
-      if (this.rtcAudioActive) await this.bindRtcAudio()
-    }
-  }
-
-  private async dropMix() {
-    const previous = this.mix
-    if (!previous) return
-    this.mix = undefined
-    previous.context.onstatechange = null
-    const track = previous.output.stream.getAudioTracks()[0]
-    if (track) track.onended = null
-    previous.gain.gain.value = 0
-    previous.queue.clear()
-    try {
-      this.options.mixShare?.()
-      if (this.rtcAudioActive) await this.bindRtcAudio()
-    } finally {
-      try { previous.keepAlive?.disconnect() } finally { void previous.context.close().catch(() => {}) }
-    }
-  }
-
-  async watchAudio(pcm: string | null, sampleRate = 16000) {
-    // A retired process capture can finish after the next picker gesture. Its
-    // marker only flushes queued PCM, never the new microphone or tab graph.
-    if (pcm === null && this.mix) {
-      this.mix.queue.clear()
-      return
-    }
-    if (!pcm || !this.audioEnabled || !this.camera || this.closed) return
-    const mix = await this.ensureMix()
-    if (!mix || this.mix !== mix) return
-    const samples = decodeBase64Pcm16ToFloat32(pcm)
-    // Windows loopback pads silent intervals with zeroes. Preparing the graph
-    // for a screen share alone must not switch the microphone onto that graph.
-    if (!mix.hasPcm && this.capabilities.usesRtcVideo) {
-      if (!samples.some(sample => sample !== 0)) return
-      mix.hasPcm = true
-      await this.syncMix(mix)
-      if (this.mix !== mix) return
-    }
-    mix.queue.enqueue(mix.context, mix.gain, samples, sampleRate)
-  }
+  setShareAudio(enabled: boolean) { return this.input.setShareAudio(enabled) }
+  watchAudio(pcm: string | null, sampleRate?: number) { return this.input.watchAudio(pcm, sampleRate) }
 
   command(command: Record<string, unknown>) {
     if (this.events?.readyState !== 'open' || this.finishing || this.finalized) return
@@ -369,7 +192,12 @@ export class LiveVideoSession {
     const events = this.events
     if (!this.ready || this.finalized || events?.readyState !== 'open') return Promise.resolve()
     return new Promise(resolve => {
-      this.finishing = resolve
+      // Both hangup paths can outlive a missing receipt on a still-open channel.
+      const timer = setTimeout(() => this.finishSession(false), LIVE_HANGUP_SETTLE_MS)
+      this.finishing = () => {
+        clearTimeout(timer)
+        resolve()
+      }
       try { this.completeSession() }
       catch { this.finishSession(false) }
     })
@@ -390,7 +218,7 @@ export class LiveVideoSession {
     try {
       const { duplexRtc } = this.options
       const events = this.events = peer.createDataChannel(duplexRtc ? 'events' : 'oai-events')
-      this.audio = peer.addTransceiver('audio', { direction: 'sendrecv' }).sender
+      this.input.attachSender(peer.addTransceiver('audio', { direction: 'sendrecv' }).sender)
       this.video = peer.addTransceiver('video', { direction: 'sendonly' }).sender
       this.screenSender = new LiveScreenSender(this.video, this.profile)
       peer.ontrack = ({ track }) => {
@@ -434,8 +262,7 @@ export class LiveVideoSession {
             if (starting || failed || this.peer !== peer) return
             starting = true
             void (async () => {
-              this.rtcAudioActive = true
-              await this.bindRtcAudio()
+              await this.input.activateRtc('duplex')
               if (failed || this.peer !== peer) return
               await window.workbench.liveVoiceMedia({ callId, type: 'rtc-open' })
               if (failed || this.peer !== peer) return
@@ -514,7 +341,7 @@ export class LiveVideoSession {
           // that may have come from the shared media.
           const micIdleMs = this.lastMicSignal !== undefined && this.lastMicSample !== undefined
             && at - this.lastMicSample < LIVE_RTC_SAMPLE_MS && this.mic?.enabled && !this.mic.muted
-            && (this.audio?.track === this.mic || (delegation && this.rtcAudioActive))
+            && (this.audio?.track === this.mic || (delegation && this.input.active))
             ? Math.round(at - this.lastMicSignal) : undefined
           const micSilent = this.mic && this.audio?.track === this.mic && (!this.mic.enabled || this.mic.muted || this.mic.readyState === 'ended'
             || micIdleMs !== undefined && this.zeroSince !== undefined && at - this.zeroSince >= LIVE_RTC_SAMPLE_MS)
@@ -529,7 +356,7 @@ export class LiveVideoSession {
             if (result.command) {
               // The mic can pick up a continuation before the next caption reaches the host.
               const resumed = result.optionalAcknowledgement && this.lastMicSignal !== micSignal
-                && this.lastMicSignal !== undefined && this.mic?.enabled && !this.mic.muted && this.rtcAudioActive
+                && this.lastMicSignal !== undefined && this.mic?.enabled && !this.mic.muted && this.input.active
               this.command(resumed ? { ...result.command, type: 'session.thinking.append' } : result.command)
             }
             return result
@@ -562,9 +389,7 @@ export class LiveVideoSession {
             checkTracks()
             if (videoTrack) await this.video!.replaceTrack(videoTrack)
             if (failed || this.peer !== peer) return
-            this.rtcAudioActive = true
-            if (this.mix) this.options.mixShare?.()
-            await this.bindRtcAudio()
+            await this.input.activateRtc('pcm')
             if (failed || this.peer !== peer) return
             checkTracks()
             const result = await forward()
@@ -576,7 +401,7 @@ export class LiveVideoSession {
         }
       })
       void started.catch(() => {})
-      if (duplexRtc) await this.bindRtcAudio()
+      if (duplexRtc) await this.input.bindRtcAudio()
       const offer = await peer.createOffer()
       await peer.setLocalDescription(offer)
       if (!offer.sdp || this.peer !== peer) throw new Error('live_offer_invalid')
@@ -619,304 +444,23 @@ export class LiveVideoSession {
     this.cancelSetup = undefined
     this.events?.close()
     this.events = undefined
-    this.binding = undefined
-    this.audio = this.video = undefined
+    this.video = undefined
     this.screenSender?.unbind()
     this.screenSender = undefined
     this.micSinceInput = undefined
     this.ready = false
-    this.rtcAudioActive = false
-    if (!this.direct && this.mix && !this.closed && this.camera) {
-      this.mix.mic?.disconnect()
-      delete this.mix.mic
-      this.options.mixShare?.(this.mix.output.stream)
-    }
+    this.input.detachSender()
     if (this.remote) this.options.playback(null)
     release(this.remote)
     this.remote = undefined
     peer?.close()
   }
 
-  private guideUpdate?: (patch: LiveGuidePatch) => void
-  private frameRefresh?: (requestId: string) => void
-
-  applyGuides(patch: LiveGuidePatch) { this.guideUpdate?.(patch) }
+  applyGuides(patch: LiveGuidePatch) { this.sourceFrames?.applyGuides(patch) }
 
   refreshFrame(requestId: string) {
-    if (this.frameRefresh) this.frameRefresh(requestId)
+    if (this.sourceFrames) this.sourceFrames.refresh(requestId)
     else window.workbench?.pushLiveVideoFrameTap?.({ callId: this.options.callId, refreshId: requestId, unchanged: true })
-  }
-
-  private frames(stream: MediaStream, target: LiveVideoSource) {
-    const gate = target.kind !== 'camera'
-    const { profile, framesClock } = this
-    const rtc = !profile.jpeg
-    // Local HD observations can run faster than the JPEG wire. Do not cap a
-    // higher-rate profile at the default desktop polling frequency.
-    // A local audio-paced adapter replaces its pending JPEG in memory.
-    // Keep that sampling clock separate from provider and recording limits.
-    const history = gate && this.options.localVideoChanges ? new LiveFrameChanges() : undefined
-    const candidateFps = history ? 10 : this.options.localVideoCandidateFps
-    const sampling = candidateFps ? { ...profile, maxFps: Math.min(candidateFps, this.options.videoLimits?.maxVideoFps ?? Infinity) } : profile
-    const pollMs = rtc ? RTC_HD_TAP_POLL_MS : Math.min(RTC_HD_TAP_POLL_MS, 1000 / sampling.maxFps)
-    if (rtc && !window.workbench.pushLiveVideoFrameTap) return
-    const source = document.createElement('video')
-    source.srcObject = stream
-    source.muted = true
-    const canvas = document.createElement('canvas')
-    const context = canvas.getContext('2d', { willReadFrequently: true })
-    if (!context) throw new Error('live_canvas_unavailable')
-    const hd = document.createElement('canvas')
-    const hdContext = hd.getContext('2d')
-    const guideKey = target.kind === 'screen' || target.kind === 'window' ? crypto.randomUUID() : undefined
-    let guide: { image: HTMLImageElement; box: NonNullable<LiveGuidePatch['box']> } | undefined
-    let revision = 0
-    let dirty = false
-    let painted: { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; track: MediaStreamTrack } | undefined
-    let lastPaint = -Infinity
-    let unavailable = false
-    const paint = (ctx: CanvasRenderingContext2D, w: number, h: number) => {
-      if (!guide) return
-      const [x, y, width, height] = guide.box
-      ctx.drawImage(guide.image, x * w, y * h, width * w, height * h)
-    }
-    // Preserve the raw preview and recording, and use the raw sender outside
-    // annotated intervals. Never copy a 4K canvas at the monitor refresh rate.
-    const renderRtc = (now: number) => {
-      if (!rtc || unavailable || !this.video || !this.sharedTrack || (!dirty && now - lastPaint < 1000 / profile.maxFps)) return
-      if (!guide) {
-        if (painted) {
-          painted.track.stop()
-          painted = undefined
-          void this.video.replaceTrack(this.sharedTrack).catch(() => {
-            if (this.camera === stream && !painted) this.options.failed()
-          })
-          this.screenSender?.bind(this.sharedTrack)
-        }
-        return
-      }
-      const { width: w, height: h } = liveFrameSize(profile, source.videoWidth, source.videoHeight)
-      if (!painted) {
-        const output = document.createElement('canvas')
-        output.width = w
-        output.height = h
-        const ctx = output.getContext('2d')
-        if (!ctx || !output.captureStream) return
-        let track: MediaStreamTrack | undefined
-        try { track = output.captureStream(profile.maxFps).getVideoTracks()[0] } catch { /* Keep the raw video and HD tap available. */ }
-        if (!track) {
-          unavailable = true
-          console.warn('[LiveVoice] Screen guide capture unavailable')
-          return
-        }
-        painted = { canvas: output, ctx, track }
-        void this.video.replaceTrack(track).then(() => {
-          if (this.camera === stream && painted?.track === track) this.screenSender?.bind(track)
-        }).catch(() => {
-          track.stop()
-          if (this.camera === stream && painted?.track === track) {
-            painted = undefined
-            unavailable = true
-            this.screenSender?.bind(this.sharedTrack)
-            console.warn('[LiveVoice] Could not attach screen guides')
-          }
-        })
-      }
-      const { canvas: output, ctx } = painted
-      if (output.width !== w || output.height !== h) { output.width = w; output.height = h }
-      ctx.drawImage(source, 0, 0, w, h)
-      paint(ctx, w, h)
-      lastPaint = now
-    }
-    let previous: Uint32Array | undefined
-    let sourceWidth = 0
-    let sourceHeight = 0
-    let firstFrame = true
-    let firstSend = true
-    let sending = false
-    let checkedAt = -Infinity
-    let pendingChange = false
-    let nextSlot: ReturnType<typeof setTimeout> | undefined
-    const pendingRefreshes: string[] = []
-    const ackUnchanged = (ids: readonly string[]) => {
-      for (const refreshId of ids) {
-        window.workbench.pushLiveVideoFrameTap?.({ callId: this.options.callId, refreshId, unchanged: true })
-      }
-    }
-    const tick = async (refreshId?: string) => {
-      if (refreshId) pendingRefreshes.push(refreshId)
-      if (sending) return
-      if (!source.videoWidth || !source.videoHeight || stream !== this.camera) {
-        if (pendingRefreshes.length) ackUnchanged(pendingRefreshes.splice(0))
-        return
-      }
-      const forced = pendingRefreshes.length > 0
-      const now = performance.now()
-      if (gate && rtc) {
-        if (guide || painted) renderRtc(now)
-        this.screenSender?.observeFrame(source, now, painted?.canvas)
-      }
-      history?.expire(now)
-      const jpegReady = !rtc && !framesClock.waitMs(now)
-      if (!forced && !dirty && !(pendingChange && (jpegReady || nextSlot === undefined)) && now - checkedAt < pollMs) return
-      checkedAt = now
-      const guidesChanged = dirty
-      dirty = false
-      if (sourceWidth !== source.videoWidth || sourceHeight !== source.videoHeight || guidesChanged) {
-        // The scaled canvas can be the same size after a DPI or resolution change.
-        sourceWidth = source.videoWidth
-        sourceHeight = source.videoHeight
-        history?.clear()
-        previous = undefined
-      }
-      const size = liveFrameSize(profile, source.videoWidth, source.videoHeight)
-      canvas.width = size.width
-      canvas.height = size.height
-      context.drawImage(source, 0, 0, canvas.width, canvas.height)
-      paint(context, canvas.width, canvas.height)
-      let changed = true
-      if (gate) {
-        const pixels = new Uint32Array(context.getImageData(0, 0, canvas.width, canvas.height).data.buffer)
-        if (guidesChanged || !previous || previous.length !== pixels.length) {
-          changed = true
-        } else {
-          changed = false
-          for (let i = 0; i < pixels.length; i++) {
-            if (pixels[i] !== previous[i]) { changed = true; break }
-          }
-        }
-        if (changed) previous = pixels
-      }
-      if (!changed && pendingRefreshes.length) ackUnchanged(pendingRefreshes.splice(0))
-      if (!rtc && changed) pendingChange = true
-      if (!changed && !pendingChange) return
-      const refreshIds = changed && pendingRefreshes.length ? pendingRefreshes.splice(0) : []
-      let refreshDelivered = false
-      sending = true
-      try {
-        if (changed && hdContext && window.workbench.pushLiveVideoFrameTap) {
-          // 为按需观察、任务交接和标注保留独立高清帧（16:9 下最高 1920×1080）。
-          // 从原始画面取样，坐标以这张图的实际宽高为准，不提高通话推流分辨率。
-          const hdRatio = Math.min(1, 1920 / Math.max(source.videoWidth, source.videoHeight))
-          hd.width = Math.max(1, Math.round(source.videoWidth * hdRatio))
-          hd.height = Math.max(1, Math.round(source.videoHeight * hdRatio))
-          hdContext.drawImage(source, 0, 0, hd.width, hd.height)
-          paint(hdContext, hd.width, hd.height)
-          const capturedAt = Date.now()
-          // Only use async toBlob in real browser engines (jsdom exposes a no-op toBlob stub).
-          let encodedHd: string | null
-          if (typeof OffscreenCanvas === 'function' && typeof hd.toBlob === 'function') {
-            const blob = await new Promise<Blob | null>(resolve => hd.toBlob(resolve, 'image/jpeg', 0.88))
-            encodedHd = blob ? new Uint8Array(await blob.arrayBuffer()).toBase64() : null
-          } else {
-            encodedHd = hd.toDataURL('image/jpeg', 0.88).split(',')[1] ?? null
-          }
-          if (stream !== this.camera) {
-            if (refreshIds.length) ackUnchanged(refreshIds)
-            refreshDelivered = true
-            return
-          }
-          if (encodedHd) {
-            window.workbench.pushLiveVideoFrameTap({ callId: this.options.callId, ...(guideKey && { guideKey }),
-              ...(refreshIds[0] && { refreshId: refreshIds[0] }),
-              ...(target.kind === 'browser' && { tabAudioAvailable: !!stream.getAudioTracks?.().length }), frame: {
-              sourceKind: target.kind === 'browser' ? 'tab' : target.kind, title: target.name,
-              width: hd.width, height: hd.height, capturedAt,
-              mimeType: 'image/jpeg', data: encodedHd,
-            } })
-            if (refreshIds.length > 1) ackUnchanged(refreshIds.slice(1))
-            refreshDelivered = true
-          }
-        }
-        if (!refreshDelivered && refreshIds.length) {
-          ackUnchanged(refreshIds)
-          refreshDelivered = true
-        }
-        // No FIFO of old screenshots. On the next available slot encode
-        // only the current canvas, including a last change that has settled.
-        if (firstFrame) {
-          firstFrame = false
-          this.options.frameState?.(stream, 'ready')
-        }
-        if (!jpegReady || !pendingChange) return
-        clearTimeout(nextSlot)
-        nextSlot = undefined
-        pendingChange = false
-        const data = encodeFrame(canvas, profile)
-        const sheet = previous && history?.capture(previous, canvas.width, canvas.height, now)
-        const changes = sheet && encodeFrame(sheet, profile)
-        framesClock.sent(sampling)
-        const reply = await window.workbench.liveVoiceMedia({ type: 'frame', callId: this.options.callId, data,
-          ...(changes && { changes }) })
-        if (stream !== this.camera) return
-        // The transport clock can lag our capture clock. Keep the change
-        // pending even if this was the last different frame before idle.
-        if (reply.frameRetryMs !== undefined) {
-          pendingChange = true
-          framesClock.retryAfter(reply.frameRetryMs)
-        } else if (firstSend) {
-          firstSend = false
-          this.options.frameState?.(stream, 'sending')
-        }
-        if (reply.model && reply.model !== this.options.model) this.options.badge(reply.model)
-      } catch {
-        if (!refreshDelivered && refreshIds.length) ackUnchanged(refreshIds)
-        if (stream === this.camera) await this.select(null).catch(() => this.options.failed())
-      }
-      finally {
-        sending = false
-        if (pendingRefreshes.length && stream === this.camera) {
-          void tick()
-        } else if (pendingChange && nextSlot === undefined && stream === this.camera) {
-          // A poll just before a slot would cost another sampling interval.
-          // Wake once at the transport deadline and sample the current frame.
-          nextSlot = setTimeout(() => {
-            nextSlot = undefined
-            void tick()
-          }, framesClock.waitMs())
-        }
-      }
-    }
-    this.frameRefresh = requestId => { void tick(requestId) }
-    if (guideKey) this.guideUpdate = patch => {
-      if (patch.key !== guideKey || stream !== this.camera) return
-      const version = ++revision
-      const apply = (next: typeof guide) => {
-        if (stream !== this.camera || version !== revision) return
-        guide = next
-        dirty = true
-        void tick()
-      }
-      const box = patch.box
-      if (!patch.png || !box) return apply(undefined)
-      const image = new Image()
-      image.onload = () => apply({ image, box })
-      image.onerror = () => apply(undefined)
-      image.src = 'data:image/png;base64,' + patch.png
-    }
-    // Observe incoming changes promptly. The timer also lets an idle capture
-    // settle to 1 fps when the OS stops producing duplicate frames.
-    let callback: number | undefined
-    const next = () => {
-      if (stream !== this.camera) return
-      void tick()
-      callback = source.requestVideoFrameCallback(next)
-    }
-    if (gate && typeof source.requestVideoFrameCallback === 'function') callback = source.requestVideoFrameCallback(next)
-    const timer = setInterval(() => void tick(), pollMs)
-    this.polling = () => {
-      history?.clear()
-      this.guideUpdate = undefined
-      this.frameRefresh = undefined
-      if (pendingRefreshes.length) ackUnchanged(pendingRefreshes.splice(0))
-      revision++
-      painted?.track.stop()
-      clearInterval(timer)
-      clearTimeout(nextSlot)
-      if (callback !== undefined) source.cancelVideoFrameCallback(callback)
-      source.srcObject = null
-    }
-    void source.play().then(() => tick()).catch(() => { if (stream === this.camera) void this.select(null) })
   }
 
   private clearSource() {
@@ -925,31 +469,33 @@ export class LiveVideoSession {
     this.finishRecording?.()
     this.finishRecording = undefined
     if (this.camera) window.workbench?.pushLiveVideoFrameTap?.({ callId: this.options.callId, frame: null })
-    this.audioEnabled = false
-    if (this.mix) void this.dropMix().catch(() => {})
-    this.polling?.()
-    this.polling = undefined
+    this.input.clearSource()
+    const frames = this.sourceFrames
+    this.sourceFrames = undefined
+    frames?.dispose()
+    const video = this.camera?.getVideoTracks()[0]
+    if (video) video.onended = null
     release(this.camera)
     this.camera = undefined
     this.options.changed({ videoSource: null, videoStream: null, shareAudioEnabled: false })
   }
 
-  private disableAudio() {
-    void this.setShareAudio(false).catch(() => {})
-    void window.workbench.controlLiveIsland?.({ type: 'set-share-audio', callId: this.options.callId, enabled: false })?.catch(() => {})
-  }
-
-  async select(source: LiveVideoSource | null, voiceToken?: string) {
-    if (this.finishing || this.finalized) return
+  async select(source: LiveVideoSource | null, voiceToken?: string, requested?: () => boolean) {
+    if (this.finishing || this.finalized || requested?.() === false) return
     const { callId, model } = this.options
     const version = ++this.version
+    const obsolete = () => this.closed || version !== this.version || requested?.() === false
     const wasSharing = !!this.camera
     this.clearSource()
     if (!source || this.closed) {
+      // A failed or cancelled picker has already detached the previous track.
+      const stopVideo = wasSharing || this.switchingSource
+      this.switchingSource = false
       void window.workbench.liveVideoSources({ callId, source: null }).catch(() => {})
-      if (!this.closed && wasSharing && this.capabilities.notifiesAudioOnlyOnVideoStop) {
+      if (!this.closed && stopVideo && this.capabilities.notifiesAudioOnlyOnVideoStop) {
         const reply = await window.workbench.liveVoiceMedia({ callId, type: 'audio-only' })
-        if (this.version === version) this.options.badge(reply.model ?? model)
+        if (this.version !== version) return
+        this.options.badge(reply.model ?? model)
       }
       void this.video?.replaceTrack(null).catch(() => {})
       if (!this.direct && this.peer) {
@@ -960,18 +506,18 @@ export class LiveVideoSession {
       return
     }
     try {
-      // Do not attach the previous source's JPEG while the new picker is open.
-      // MAP also discards its partial unit when sharing ends.
-      if (wasSharing && (this.options.localVideoCandidateFps || this.options.localVideoChanges)) {
-        await window.workbench.liveVoiceMedia({ callId, type: 'audio-only' })
-        if (this.closed || version !== this.version) return
+      // Clear pending JPEGs before the next picker, including handshake and PCM queues.
+      if (wasSharing && !this.capabilities.usesRtcVideo) {
+        this.switchingSource = true
+        await window.workbench.liveVoiceMedia({ callId, type: 'audio-only', switchingSource: true })
+        if (obsolete()) return
       }
       if (!this.direct && this.peer && !this.ready) {
         await this.returnToAudio()
-        if (this.closed || version !== this.version) return
+        if (obsolete()) return
       }
       await window.workbench.liveVideoSources({ callId, source, ...(voiceToken ? { voiceToken } : {}) })
-      if (this.closed || version !== this.version) return
+      if (obsolete()) return
       const stream = source.kind === 'camera'
         ? await navigator.mediaDevices.getUserMedia({
             video: source.id === 'default' ? true : { deviceId: { exact: source.id } },
@@ -979,45 +525,56 @@ export class LiveVideoSession {
           })
         : source.kind === 'browser'
           ? await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }).catch(async error => {
-              if (voiceToken || this.closed || version !== this.version) throw error
+              if (voiceToken || obsolete()) throw error
               return navigator.mediaDevices.getDisplayMedia({ video: true, audio: false })
             })
           : await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false }).catch(async error => {
-              if (!voiceToken || this.closed || version !== this.version || navigator.userActivation?.isActive
+              if (!voiceToken || obsolete() || navigator.userActivation?.isActive
                 || !(error instanceof Error) || !['InvalidStateError', 'NotAllowedError'].includes(error.name)) throw error
               await window.workbench.liveVideoSources({ callId, source, voiceToken, desktopFallback: true })
-              if (this.closed || version !== this.version) throw error
+              if (obsolete()) throw error
               const video: MediaTrackConstraints & { mandatory: { chromeMediaSource: string; chromeMediaSourceId: string } } = {
                 mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: source.id },
               }
               return navigator.mediaDevices.getUserMedia({ audio: false, video })
             })
-      if (this.closed || version !== this.version) { release(stream); return }
+      if (obsolete()) { release(stream); return }
+      this.switchingSource = false
       this.camera = stream
       const track = stream.getVideoTracks()[0]
       if (!track || track.readyState === 'ended' || stream.active === false) throw new Error('live_track_unavailable')
       if (source.kind !== 'camera' || !this.profile.nativeCamera) this.sharedTrack = track
-      track.onended = () => { if (stream === this.camera) void this.select(null) }
-      // A tab may supply audio in the same display grant. Keep it muted and
-      // disconnected until the user turns on audio for this specific source.
-      for (const audio of stream.getAudioTracks?.() ?? []) audio.enabled = false
+      const current = () => !this.closed && version === this.version && stream === this.camera
+      const stop = () => {
+        if (!current()) return
+        const stopping = this.select(null)
+        const stopVersion = this.version
+        void stopping.catch(() => { if (!this.closed && stopVersion === this.version) this.options.failed() })
+      }
+      track.onended = stop
+      this.input.attachSource(stream, source.kind === 'browser', current)
       this.options.changed({ videoSource: source, videoStream: stream, shareAudioEnabled: false })
+      if (!current()) return
       if (this.options.duplexRtc) {
         if (!this.ready || !this.video) throw new Error('live_session_not_started')
         await window.workbench.liveVoiceMedia({ callId, type: 'rtc-video' })
-        if (this.closed || version !== this.version || this.camera !== stream) return
+        if (!current()) return
       }
       if (this.capabilities.usesRtcVideo) {
         if (!this.peer) await this.connect()
-        else if (stream === this.camera) {
+        else if (current()) {
           await this.video?.replaceTrack(track)
-          if (stream === this.camera) this.screenSender?.bind(this.sharedTrack)
+          if (current()) this.screenSender?.bind(this.sharedTrack)
         }
       }
-      if (stream === this.camera) {
-        this.frames(stream, source)
-        const tab = source.kind === 'browser' && stream.getAudioTracks?.()[0]
-        if (tab) tab.onended = () => { if (this.camera === stream) this.disableAudio() }
+      if (current()) {
+        this.sourceFrames = startLiveSourceFrames(stream, source, {
+          callId, model, current, stop, profile: this.profile, framesClock: this.framesClock,
+          localVideoChanges: this.options.localVideoChanges, localVideoCandidateFps: this.options.localVideoCandidateFps,
+          maxVideoFps: this.options.videoLimits?.maxVideoFps, video: this.video,
+          sharedTrack: this.sharedTrack, screenSender: this.screenSender,
+          frameState: this.options.frameState, badge: this.options.badge, failed: this.options.failed,
+        })
         if (this.options.recording) {
           this.finishRecording = recordSharedVideo(this.options.recording, source, stream, ++this.segmentIndex)
         }
@@ -1036,11 +593,8 @@ export class LiveVideoSession {
     this.closed = true
     const settle = options?.settleUsage && !this.options.duplexRtc && this.ready
       && !this.finishing && !this.finalized && this.events?.readyState === 'open'
+    this.input.close(!!settle)
     if (settle) {
-      // The controller owns the mic. Detach it before clearing a mix can rebind it.
-      if (this.mic) this.mic.enabled = false
-      void this.audio?.replaceTrack(null).catch(() => {})
-      this.audio = undefined
       this.stopUplinkMonitor?.()
       this.stopUplinkMonitor = undefined
       if (this.remote) this.options.playback(null)
@@ -1048,13 +602,8 @@ export class LiveVideoSession {
       this.remote = undefined
     }
     this.stopSharingForHangup()
-    if (settle) {
-      const timer = setTimeout(() => this.finishSession(false), LIVE_HANGUP_SETTLE_MS)
-      void this.finishPlayback().finally(() => {
-        clearTimeout(timer)
-        this.closePeer()
-      })
-    } else this.closePeer()
+    if (settle) void this.finishPlayback().finally(() => this.closePeer())
+    else this.closePeer()
     void window.workbench?.liveVideoSources?.({ callId: this.options.callId, source: null }).catch(() => {})
   }
 }

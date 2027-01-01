@@ -2,6 +2,7 @@
 import { decodeAppCloseResult } from './extension-close-result'
 import type { ExtensionDocumentsBinding } from '../../services/extensions/extension-manager'
 import { installSecretaryHandler } from './secretary-handler'
+import { liveDocumentSignal } from '../runtime/live-video-grant'
 import { getMainTranslator } from '../../i18n/main-locale'
 import {
   currentPluginManagementService,
@@ -161,8 +162,9 @@ export function registerExtensionsHandlers(
   location: HostPinnedAppLocation,
   documentsService?: DocumentsEditingService,
   trayChanged?: () => void,
-): void {
+) {
   const frameGuards = new WeakMap<Electron.WebContents, ReturnType<typeof installExtensionFrameNavigationGuard>>()
+  const observedPages = new WeakSet<AbortSignal>()
   const unavailableContents = new WeakSet<Electron.WebContents>()
   const manager = getExtensionManager
   manager().onAdvancedChanged?.(event => {
@@ -783,9 +785,10 @@ export function registerExtensionsHandlers(
   register(EXTENSION_CHANNELS.secretaryIntent, async (_event, payload) => secretaryIntent(payload))
   register(EXTENSION_CHANNELS.readAppDocument, async (event, payload) => {
     const input = inputRecord(payload)
-    const contents = windowGetter()?.webContents
-    unavailableContents.delete(event.sender)
-    if (contents && !frameGuards.has(contents)) {
+    const contents = event.sender
+    const page = liveDocumentSignal(contents)
+    unavailableContents.delete(contents)
+    if (!frameGuards.has(contents)) {
       frameGuards.set(contents, installExtensionFrameNavigationGuard(contents, (source, target) => manager().allowsAppNavigation(source, target), (source, input) => {
         const binding = manager().readPopoverSafeModeShortcut(source)
         if (!binding || !matchesShortcut({ key: input.key, ctrlKey: input.control, metaKey: input.meta, altKey: input.alt, shiftKey: input.shift }, binding)
@@ -793,22 +796,26 @@ export function registerExtensionsHandlers(
         contents.send(EXTENSION_CHANNELS.popoverSafeMode, source)
         return true
       }, (parent, child) => manager().acceptsChildNavigation(parent, child)))
-      const retired = () => {
+    }
+    // Frame guards follow WebContents. App grants only survive their owning document.
+    if (!observedPages.has(page)) {
+      observedPages.add(page)
+      page.addEventListener('abort', () => {
         unavailableContents.add(contents)
         for (const pending of [...pendingCloses.values()]) if (pending.senderId === contents.id) pending.resolve({ pending: [] })
-        void manager().retireAppDocuments().catch(error => console.error('[Extensions] App document recovery retained:', error))
-      }
-      contents.on('render-process-gone', retired)
-      contents.once('destroyed', retired)
+        void manager().retireAppDocuments(page).catch(error => console.error('[Extensions] App document recovery retained:', error))
+      }, { once: true })
     }
     const extensionId = identifier(input.extensionId), appId = identifier(input.appId)
     const app = (await manager().list()).extensions.find(item => item.id === extensionId && item.enabled)?.contributes.apps.find(item => item.id === appId)
+    page.throwIfAborted()
     const holder = `extension:${randomUUID()}`
     const workbench = input.workbenchTarget === undefined ? undefined : resolveExtensionWorkbenchTarget(input.workbenchTarget)
     const binding = typeof input.documentsBindingId === 'string' && app?.capabilities?.documentsV1
       ? documents().bind(input.documentsBindingId, `frontend:${event.sender.id}`, holder, app.capabilities.documentsV1, JSON.stringify([extensionId, appId])) : null
     try {
       const document = await manager().readAppDocument(extensionId, appId, {
+      ownerPage: page,
       ...(input.instanceId === undefined ? {} : { instanceId: identifier(input.instanceId) }),
       ...(typeof input.popoverSafeModeShortcut === 'string' ? { popoverSafeModeShortcut: input.popoverSafeModeShortcut } : {}),
       ...(workbench ? { workbench: workbench.context, assertWorkbenchCurrent: workbench.assertCurrent } : {}),
@@ -817,9 +824,11 @@ export function registerExtensionsHandlers(
       })
       try {
         // Normal settlement already released the holder. Forced retirement may skip it.
+        page.throwIfAborted()
         if (binding) manager().onAppDocumentClosed(document.url, () => documents().abandon(binding.bindingId, holder))
         if (document.capabilities?.actionProposalsV1) {
           const {subscribeExtensionDecisions}=await import('../../services/secretary/secretary-extension-events')
+          page.throwIfAborted()
           const current=()=>manager().matchesAppDocument(document.url,extensionId,appId)
           const stop=subscribeExtensionDecisions(pluginProposalDatabase(),extensionId,value=>{
             if(!current()) return false
@@ -833,6 +842,7 @@ export function registerExtensionsHandlers(
           if (!document.capabilities?.[capability]) continue
           const domain = getExtensionWorkbenchDomain(capability)
           const scope = await manager().readAppWorkbenchScope(extensionId, appId, document.url, capability)
+          page.throwIfAborted()
           const release = domain.subscribe?.(scope, value => {
             try {
               scope.assertCurrent()
@@ -968,4 +978,5 @@ export function registerExtensionsHandlers(
     return manager().readLanguagePack(identifier(input.extensionId), identifier(input.packId))
   })
   protocol.handle(EXTENSION_RESOURCE_SCHEME, (request) => manager().readResource(request))
+  return secretaryIntent.shutdown
 }

@@ -27,7 +27,7 @@ export function isLiveLeanDisclosurePinned(metadata: Record<string, unknown> | n
 }
 
 export function liveCallDisclosure(sessionId: string) {
-  const call = livePerception.snapshot().call
+  const call = livePerception.activeCall
   return call?.owner.sessionId === sessionId ? { liveCallId: call.callId, promotedTools } : {}
 }
 
@@ -52,7 +52,7 @@ export function inviteCallTool(sessionId: string, send: (invite: Extract<LiveIsl
     execute(context) {
       context.signal.throwIfAborted()
       const { video, query } = context.arguments
-      if (context.sessionId !== sessionId || livePerception.snapshot().call
+      if (context.sessionId !== sessionId || livePerception.activeCall
         || (video !== undefined && video !== 'share_camera' && video !== 'share_screen' && video !== 'share_window')
         || (query !== undefined && (video !== 'share_window' || typeof query !== 'string'))) {
         return { status: 'failed', content: [{ type: 'text', text: '当前已有通话或邀请目标无效。' }] }

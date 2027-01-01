@@ -47,8 +47,8 @@ export function bindLiveShareAudio(live: LivePerceptionCoordinator, send: (id: s
     send(previous.id, null)
   }
   const refresh = () => {
-    const call = live.snapshot().call
-    const source = call?.shareAudioEnabled && live.latest(call.owner.sessionId, call.callId)
+    const call = live.activeCall
+    const source = call?.shareAudioEnabled && call.status !== 'error' && live.latest(call.owner.sessionId, call.callId)
     if (!call || !source || (source.sourceKind !== 'window' && source.sourceKind !== 'screen')) return stop()
     const id = call.callId
     const windowId = source.windowId ?? call.shareAudioWindowId

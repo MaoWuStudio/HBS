@@ -8,6 +8,7 @@ import {
   resolveHostAppBuildInfo,
 } from './app-build-info'
 import { createApplicationPlatform } from './application-platform'
+import { bindLiveDesktop } from './live-desktop-bindings'
 import {
   APP_ICON_ASSET,
   APP_USER_MODEL_ID,
@@ -31,6 +32,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   execFileSync: vi.fn(),
+  getSources: vi.fn<() => Promise<{ id: string }[]>>(),
   fsOpen: vi.fn(),
   fsStat: vi.fn(),
   ipcHandlers: new Map<string, (event: unknown, raw?: unknown) => unknown>(),
@@ -60,6 +62,7 @@ const mocks = vi.hoisted(() => ({
     destroy: ReturnType<typeof vi.fn>
   }>,
   desktopService: {
+    getState: vi.fn(() => ({ sessionId: null as string | null, rootSessionId: null as string | null })),
     subscribeState: vi.fn(() => () => {}),
     pause: vi.fn(async () => ({ snapshot: { status: 'paused' }, requiresContinuationTurn: false })),
     resume: vi.fn(async () => ({ snapshot: { status: 'running' }, requiresContinuationTurn: true })),
@@ -124,6 +127,7 @@ vi.mock('electron', async () => {
   }
   return createElectronMock({
     BrowserWindow: FakeBrowserWindow,
+    extra: { desktopCapturer: { getSources: mocks.getSources } },
     ipcMain: {
       handle: (channel: string, handler: (event: unknown, raw?: unknown) => unknown) => {
         mocks.ipcHandlers.set(channel, handler)
@@ -758,7 +762,149 @@ describe('ensureWindowsMarkdownOpenWithAssociation', () => {
     expect(calls.filter((entry) => entry[0] === 'add')).toEqual([])
   })
 
-  it('registers Live Dynamic Island with content protection, workArea top-center layout, did-finish-load reveal, preview, and command forwarding', async () => {
+  it('binds desktop controls independently of the island and rejects commands from retired bindings', async () => {
+    const { livePerception } = await import('../services/voice/live-perception-coordinator')
+    const desktop = mocks.desktopService
+    const send = vi.fn()
+    const win = { isDestroyed: () => false, webContents: { isDestroyed: () => false, send } } as unknown as Electron.BrowserWindow
+    const main = () => win
+    desktop.getState.mockReturnValue({ sessionId: 'child', rootSessionId: 'parent' })
+    desktop.resume.mockClear()
+    const first = bindLiveDesktop(main, vi.fn())
+    const current = bindLiveDesktop(main, vi.fn())
+    try {
+      first.dispose()
+      const request = { type: 'resume-desktop', sessionId: 'child' }
+      expect(await first.control(request)).toBe(false)
+      expect(await current.control(request)).toBe(true)
+      expect(desktop.resume).toHaveBeenCalledExactlyOnceWith('child')
+      expect(send).toHaveBeenCalledExactlyOnceWith(expect.any(String), { type: 'continue-desktop-session', sessionId: 'parent' })
+      expect(await livePerception.replacePausedDesktop?.('child')).toBe(true)
+      expect(send).toHaveBeenCalledOnce()
+      const pending = current.control(request)
+      current.dispose()
+      expect(await pending).toBe(false)
+      expect(send).toHaveBeenCalledOnce()
+    } finally {
+      current.dispose()
+      current.dispose()
+      desktop.getState.mockReset()
+    }
+    expect(livePerception.controlDesktop).toBeUndefined()
+    expect(livePerception.onRelease).toBeUndefined()
+    expect(livePerception.windowPreparation.prepareWindow).toBeUndefined()
+  })
+
+  it.each(['hangup', 'open-route'] as const)('routes %s to the plugin owning the active call', async type => {
+    const { livePerception: live } = await import('../services/voice/live-perception-coordinator')
+    const bindings = bindLiveDesktop(() => null, vi.fn())
+    const owner = { sessionId: 'plugin', rootSessionId: 'plugin', actorKind: 'plugin' as const, actorLabel: 'plugin' }
+    const stop = vi.fn(async (id: string, _reason: string) => { live.end(id); return true })
+    const { callId } = await live.start(owner, true, async id => ({ ok: true, callId: id }), stop)
+    if (!callId) throw new Error('call not started')
+    try {
+      const command = (id: string) => type === 'hangup' ? { type, callId: id } : { type, route: '/settings', hangupCallId: id }
+      await bindings.control(command('stale'))
+      expect(stop).not.toHaveBeenCalled()
+      expect(await bindings.control(command(callId))).toBe(true)
+      expect(stop).toHaveBeenCalledExactlyOnceWith(callId, 'user_hangup')
+      expect(live.activeCall).toBeNull()
+    } finally { live.end(callId); bindings.dispose() }
+  })
+
+  it.each(['stop-video', 'open-video-picker'] as const)('revokes the current automatic source before forwarding %s', async type => {
+    const { armVoiceVideo, takeVoiceVideo } = await import('../ipc/runtime/live-video-grant')
+    const { livePerception: live } = await import('../services/voice/live-perception-coordinator')
+    const send = vi.fn()
+    const win = { isDestroyed: () => false, webContents: { isDestroyed: () => false, send } } as unknown as Electron.BrowserWindow
+    const bindings = bindLiveDesktop(() => win, vi.fn())
+    const owner = { sessionId: 'island', rootSessionId: 'island', actorKind: 'chat' as const, actorLabel: 'test' }
+    const { callId } = await live.start(owner, true, async id => ({ ok: true, callId: id }), async () => true)
+    if (!callId) throw new Error('call not started')
+    try {
+      const issue = () => armVoiceVideo(win.webContents, callId, { action: 'share_screen' })
+      const first = issue()
+      expect(await bindings.control({ type, callId: 'stale' })).toBe(false)
+      expect(takeVoiceVideo(win.webContents, callId, first)).toBeDefined()
+      const second = issue()
+      const observed = vi.fn()
+      send.mockImplementation(() => observed(takeVoiceVideo(win.webContents, callId, second)))
+      expect(await bindings.control({ type, callId })).toBe(true)
+      expect(observed).toHaveBeenCalled()
+      expect(observed.mock.calls.every(([activation]) => activation === undefined)).toBe(true)
+    } finally { live.end(callId); bindings.dispose() }
+  })
+
+  it('retires pending audio-window choices on mute, replacement, regrant, reload and binding disposal', async () => {
+    const { bindLiveMediaWindow } = await import('../ipc/runtime/live-video-grant')
+    const { livePerception: live } = await import('../services/voice/live-perception-coordinator')
+    const audio = await import('../services/voice/live-share-audio')
+    const capture = vi.spyOn(audio, 'bindLiveShareAudio').mockReturnValue(() => {})
+    const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, send: vi.fn() })
+    const win = { isDestroyed: () => false, webContents: contents } as unknown as Electron.BrowserWindow
+    bindLiveMediaWindow(win.webContents, vi.fn())
+    const bindings = bindLiveDesktop(() => win, vi.fn())
+    const owner = { sessionId: 'screen', rootSessionId: 'screen', actorKind: 'chat' as const, actorLabel: 'chat' }
+    const { callId } = await live.start(owner, true, async id => ({ ok: true, callId: id }), async () => true)
+    if (!callId) throw new Error('call not started')
+    const share = () => {
+      live.authorizeSource(callId, { sourceKind: 'screen', monitorId: 'monitor:primary' })
+      expect(live.tap({ callId, frame: { sourceKind: 'screen', width: 1, height: 1, capturedAt: 10,
+        mimeType: 'image/jpeg', data: '/9j/' } })).toBe(true)
+    }
+    const choose = async (windowId = 'hwnd:0x2a') => {
+      let finish!: () => void
+      const enumerating = new Promise<void>(started => {
+        mocks.getSources.mockImplementationOnce(() => new Promise(resolve => {
+          finish = () => resolve([{ id: 'window:42:0' }, { id: 'window:43:0' }])
+          started()
+        }))
+      })
+      const result = bindings.control({ type: 'set-share-audio', callId, enabled: live.activeCall?.shareAudioEnabled, windowId })
+      await enumerating
+      return () => { finish(); return result }
+    }
+    const toggle = () => bindings.control({ type: 'toggle-share-audio', callId })
+    try {
+      share()
+      expect(await toggle()).toBe(true)
+      const muted = await choose()
+      expect(await toggle()).toBe(true)
+      expect(await muted()).toBe(false)
+      expect(live.activeCall?.shareAudioEnabled).toBe(false)
+
+      const first = await choose()
+      const last = await choose('hwnd:0x2b')
+      expect(await first()).toBe(false)
+      expect(await last()).toBe(true)
+      expect(live.activeCall?.shareAudioWindowId).toBe('hwnd:0x2b')
+      const cleared = await choose()
+      expect(await bindings.control({ type: 'set-share-audio', callId, enabled: false, windowId: null })).toBe(true)
+      expect(await cleared()).toBe(false)
+
+      const regranted = await choose()
+      share()
+      expect(await regranted()).toBe(false)
+      const stopped = await choose()
+      expect(await bindings.control({ type: 'stop-video', callId })).toBe(true)
+      expect(await stopped()).toBe(false)
+      const reloaded = await choose()
+      contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+      expect(await reloaded()).toBe(false)
+      const disposed = await choose()
+      bindings.dispose()
+      expect(await disposed()).toBe(false)
+      expect(live.activeCall?.shareAudioWindowId).toBeUndefined()
+    } finally {
+      live.end(callId)
+      bindings.dispose()
+      contents.emit('destroyed')
+      capture.mockRestore()
+      mocks.getSources.mockReset()
+    }
+  })
+
+  it('registers Live Dynamic Island with content protection, workArea top-center layout, did-finish-load reveal, preview, and command forwarding', async ({ onTestFinished }) => {
     mocks.ipcHandlers.clear()
     mocks.islandWindows.length = 0
     mocks.desktopService.resume.mockClear()
@@ -784,10 +930,12 @@ describe('ensureWindowsMarkdownOpenWithAssociation', () => {
       },
     })
     const focus = vi.fn()
+    const bindings = bindLiveDesktop(() => mainWin as unknown as Electron.BrowserWindow, focus)
+    onTestFinished(() => { bindings.dispose(); mocks.desktopService.getState.mockReset() })
     registerLiveIsland(
       () => mainWin as unknown as Electron.BrowserWindow,
       { kind: 'development-origin', origin: 'http://localhost:5173' },
-      focus,
+      bindings.control,
     )
 
     const owner = { sessionId: 'chief', rootSessionId: 'chief', actorKind: 'secretary' as const, actorLabel: '秘书' }
@@ -867,8 +1015,27 @@ describe('ensureWindowsMarkdownOpenWithAssociation', () => {
     const preview = await mocks.ipcHandlers.get(LIVE_ISLAND_IPC.preview)?.(trustedEvent)
     expect(preview).toMatchObject({ sourceKind: 'screen', title: '主显示器', mimeType: 'image/jpeg', data: '/9j/4AAQ' })
 
-    // stop-video forwards to main window without hanging up.
     const controlHandler = mocks.ipcHandlers.get(LIVE_ISLAND_IPC.control)!
+    const tab = { sourceKind: 'tab' as const, tabId: 'build' }
+    const watch = livePerception.beginWatch(owner, tab, '等候画面变化', null, false, undefined, true)
+    if (!watch.ok) throw new Error('watch not acquired')
+    const { watchId } = watch.projection
+    livePerception.watchFrame(watchId, { ...tab, width: 1, height: 1, capturedAt: 101, mimeType: 'image/jpeg', data: '/9j/' })
+    expect(await controlHandler(trustedEvent, { type: 'stop-watch', watchId: 'stale' })).toBe(false)
+    expect(livePerception.pendingObservation(owner.sessionId, watchId)?.frame).toBeDefined()
+    const { executeLiveWatch } = await import('../services/voice/live-watch')
+    const read = () => executeLiveWatch(owner.sessionId, {
+      action: 'read', watch_id: watchId, wait: true, include_frame: true,
+    }, undefined, async () => {})
+    const pending = expect(read()).rejects.toThrow('live_watch_result_unavailable')
+    expect(await controlHandler(trustedEvent, { type: 'stop-watch', watchId })).toBe(true)
+    await pending
+    await expect(read()).rejects.toThrow('live_watch_result_unavailable')
+    expect(watch.signal.aborted).toBe(true)
+    expect(await watch.result).not.toHaveProperty('frame')
+    expect(livePerception.snapshot().call?.callId).toBe(callId)
+
+    // stop-video forwards to main window without hanging up.
     expect(await controlHandler(trustedEvent, { type: 'set-share-audio', callId, enabled: 'true' })).toBe(false)
     expect(await controlHandler(trustedEvent, { type: 'toggle-share-audio', callId: 'wrong' })).toBe(false)
     expect(livePerception.snapshot().call?.shareAudioEnabled).toBe(false)
@@ -880,6 +1047,7 @@ describe('ensureWindowsMarkdownOpenWithAssociation', () => {
     expect(mainWin.webContents.send).toHaveBeenCalledWith(LIVE_ISLAND_IPC.command, { type: 'stop-video', callId })
 
     // resume-desktop forwards continue-desktop-session when requiresContinuationTurn is true.
+    mocks.desktopService.getState.mockReturnValue({ sessionId: 'child', rootSessionId: 'chief' })
     livePerception.setDesktop({
       revision: 2,
       supported: true,

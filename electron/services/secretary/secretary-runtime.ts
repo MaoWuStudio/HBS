@@ -175,7 +175,10 @@ export function bindSecretaryQueue(run: Run) {
     })
   }
 }
-export function bindSecretaryCalls(ring: Ring) { call = ring }
+export function bindSecretaryCalls(ring: Ring) {
+  call = ring
+  return () => { if (call === ring) call = undefined }
+}
 export function settleSecretaryInvitation(id: string, state: 'connected' | 'declined' | 'missed') {
   if (settleRoutineCall(secretaryStore().db, id, state)) changed()
   if (follow?.rows.db.open) {

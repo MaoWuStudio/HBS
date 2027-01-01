@@ -110,7 +110,9 @@ function isEvent(raw: unknown): raw is Record<string, unknown> {
 
 export function installLiveWatchRtcBridge(bridge: WatchBridge) {
   let current: WatchPeer | undefined
+  let disposed = false
   const detach = bridge.onLiveWatchPacket(packet => {
+    if (disposed) return
     if (packet.type === 'open') {
       current?.close()
       try {
@@ -125,5 +127,13 @@ export function installLiveWatchRtcBridge(bridge: WatchBridge) {
       else if (packet.type === 'frame') void peer.draw(packet).catch(() => peer.fail())
     }
   })
-  return () => { detach(); current?.close() }
+  return () => {
+    if (disposed) return
+    disposed = true
+    detach()
+    // A local bridge replacement can leave the document alive. Notify Main
+    // for that case as well as releasing tracks if the document is unloading.
+    current?.fail()
+    current = undefined
+  }
 }

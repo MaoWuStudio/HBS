@@ -2,7 +2,7 @@
 import type { LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
 import { liveRecord } from './live-perception-coordinator'
 import { SCREEN_GUIDE } from './live-screen-guide'
-import type { LiveToolDeclaration } from './live-voice-session-service'
+import type { LiveToolDeclaration } from './live-session-contracts'
 
 // Reserve every ID before awaiting the first tool. The server can resend
 // the entire event while an earlier call is waiting for the session agent.

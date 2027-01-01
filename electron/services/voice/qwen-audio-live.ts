@@ -2,8 +2,8 @@
 import { randomUUID } from 'node:crypto'
 import { LIVE_HANGUP_SETTLE_MS, type LiveVoiceEventDto } from '@shared/contracts/voiceRouting'
 import { realtimeEndpoint, supportsRealtimeEndpoint } from '@shared/providers/capabilities/realtimeVoice'
-import { liveRecord, type LivePerceptionCoordinator } from './live-perception-coordinator'
-import type { ActiveLiveSession, LiveVoiceToolExecutor, LiveToolDeclaration, PersistLiveVoiceTurnFn } from './live-voice-session-service'
+import { liveRecord } from './live-perception-coordinator'
+import type { ActiveLiveSession, LiveVoiceToolExecutor, LiveToolDeclaration, MicrophoneSource, PersistLiveVoiceTurnFn } from './live-session-contracts'
 import type { ConnectVoiceWebSocket, VoiceCredentialAttempt } from './runtime-voice-service'
 import type { ConfirmReplyMode } from './live-reply-mode'
 import type { LiveDelegationReceipts } from './live-delegation-receipts'
@@ -12,8 +12,7 @@ import { beginLiveTool, reserveRealtimeTools } from './live-tool-batch'
 import { createLiveUsageRecorder } from './live-usage'
 import { qwenDelegations } from './qwen-live-delegations'
 
-type Source = ReturnType<LivePerceptionCoordinator['microphoneSource']>
-type Caption = { start: number; role: 'user' | 'assistant'; text: string; source: Source }
+type Caption = { start: number; role: 'user' | 'assistant'; text: string; source: MicrophoneSource }
 const inputRate = 16000
 const outputRate = 24000
 const QWEN_LIVE_EXCLUDED_FRONTEND_TOOLS = new Set([
@@ -43,13 +42,13 @@ export async function connectQwenLive(input: {
   execute: LiveVoiceToolExecutor
   delegations: LiveDelegationReceipts
   confirmReplyMode: ConfirmReplyMode
-  source: () => Source
+  source: () => MicrophoneSource
   boundary: (id: string) => void
   decode: (value: unknown) => string
   resample: (audio: string, from: number, to: number) => string
   emit: (event: LiveVoiceEventDto) => void
   persist: PersistLiveVoiceTurnFn
-  cleanup: () => void
+  cleanup: (settled: Promise<void>) => void
 }): Promise<ActiveLiveSession> {
   const { id: callId, sessionId, credential, emit, model, voice } = input
   const { baseUrl, realtimeWsUrl } = credential.endpoint
@@ -161,7 +160,7 @@ export async function connectQwenLive(input: {
     clearTimeout(closeTimer)
     lifetime.abort()
     socket.close(1000, 'ended')
-    input.cleanup()
+    input.cleanup(settled)
     events.clear()
     calls.clear()
     const endedAt = Date.now()

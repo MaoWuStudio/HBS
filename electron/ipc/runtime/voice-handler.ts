@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import { liveSources } from './live-video-sources'
-import { armTrustedInitialVideo } from './live-video-grant'
+import { armTrustedInitialVideo, liveDocumentSignal } from './live-video-grant'
 import { watchMedia } from '../../services/voice/live-watch'
 import { handleVoiceMediaPermissions } from './live-media-permissions'
 import { cancelSecretaryAttempt, failSecretaryCall, withSecretaryCall } from '../../services/secretary/secretary-calls'
@@ -122,7 +122,7 @@ export function registerVoiceHandlers(
   let throttledContents: Electron.WebContents | undefined
   let releaseBackgroundThrottling: (() => void) | undefined
   const syncCallBackgroundThrottling = () => {
-    const call = livePerception.snapshot().call
+    const call = livePerception.activeCall
     const active = !!call && call.status !== 'error'
     const contents = active ? windowGetter()?.webContents : undefined
     const target = contents && !contents.isDestroyed() ? contents : undefined
@@ -177,6 +177,7 @@ export function registerVoiceHandlers(
   on(LIVE_ISLAND_IPC.frame, (_event, raw: unknown) => { livePerception.tap(raw) })
   on(LIVE_ISLAND_IPC.levels, (_event, raw: unknown) => { livePerception.levels(raw) })
   handle(VOICE_IPC_CHANNELS.liveStart, async (event, payload: unknown) => {
+    const page = liveDocumentSignal(event.sender)
     const session = liveRecord(payload) && typeof payload.sessionId === 'string' ? payload.sessionId.trim() : ''
     const attempt = liveRecord(payload) ? payload.callAttemptId : undefined
     const rawInitialVideo = liveRecord(payload) && liveRecord(payload.initialVideoSource) ? payload.initialVideoSource : undefined
@@ -188,17 +189,40 @@ export function registerVoiceHandlers(
     const trustedClickPromise = initialVideoSource
       ? event.sender.executeJavaScript('navigator.userActivation.isActive').then(value => value === true, () => false)
       : Promise.resolve(false)
-    const dial = (signal?: AbortSignal) => liveVoiceSessionManager.startSession(payload, {
+    let ended = false
+    let connectedId: string | undefined
+    const release = () => {
+      if (!connectedId || ended) return
+      const id = connectedId
+      connectedId = undefined
+      playback.get(id)?.port.close()
+      playback.delete(id)
+      legacyReply.delete(id)
+      void liveVoiceSessionManager.stopSession(id, 'renderer_lost').catch(error => console.warn('[Live] Renderer cleanup failed', error))
+    }
+    const dial = (signal: AbortSignal) => liveVoiceSessionManager.startSession(payload, {
       owner: liveOwner(session),
       signal,
       admitCall: start => withSecretaryCall(payload, () => liveVoiceSessionManager.hasActiveCall(), start,
         id => liveVoiceSessionManager.stopSession(id)),
-      onEvent: forwardLiveEvent,
+      onEvent: event => {
+        if (event.type === 'status' && event.endedAt !== undefined) {
+          ended = true
+          page.removeEventListener('abort', release)
+        }
+        if (!page.aborted) forwardLiveEvent(event)
+      },
       sessionAgentBridge: hostLiveVoiceSessionAgentBridge,
     })
-    const result = await (attempt === undefined ? dial() : runCancellable(event, pendingCalls, attempt, dial))
+    const result = await (attempt === undefined ? dial(page) : runCancellable(event, pendingCalls, attempt, dial))
+    if (result.ok && result.callId && !ended) {
+      connectedId = result.callId
+      if (page.aborted) release()
+      else page.addEventListener('abort', release, { once: true })
+    }
     const trustedClick = await trustedClickPromise
-    if (trustedClick && initialVideoSource && result.ok && result.callId && !event.sender.isDestroyed()) {
+    if (page.aborted) return { ok: false, reasonCode: 'call_cancelled' }
+    if (!ended && trustedClick && initialVideoSource && result.ok && result.callId && !event.sender.isDestroyed()) {
       const initialVideoToken = armTrustedInitialVideo(event.sender, result.callId, initialVideoSource)
       return { ...result, initialVideoToken }
     }
@@ -281,16 +305,17 @@ async function runCancellable<T>(event: IpcMainInvokeEvent, active: Map<string, 
   execute: (signal: AbortSignal) => Promise<T>) {
   if (typeof id !== 'string' || !id.trim() || active.has(id)) throw new TypeError('无效的语音请求标识。')
   const controller = new AbortController()
+  const page = liveDocumentSignal(event.sender)
   const cancel = () => controller.abort()
   active.set(id, controller)
   event.sender.once('destroyed', cancel)
-  event.sender.once('did-start-loading', cancel)
+  page.addEventListener('abort', cancel, { once: true })
   try {
     return await execute(controller.signal)
   } finally {
     active.delete(id)
     event.sender.off('destroyed', cancel)
-    event.sender.off('did-start-loading', cancel)
+    page.removeEventListener('abort', cancel)
   }
 }
 

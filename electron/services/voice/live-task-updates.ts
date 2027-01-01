@@ -1,12 +1,25 @@
 // SPDX-License-Identifier: MPL-2.0
-import type { LiveVoiceSessionUpdate, LiveVoiceToolExecutor } from './live-voice-session-service'
+import type { LiveVoiceSessionUpdate, LiveVoiceToolExecutor } from './live-session-contracts'
 import type { AgentReportPriority } from '@shared/agents/agentTaskTools'
 import { estimateTextTokens } from '@shared/runtime/tokenEstimate'
 import { randomUUID } from 'node:crypto'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { VOICE_HISTORY_RESULT_CHARS } from '@shared/contracts/voiceRouting'
 import { diagnosticKey } from '../harness/runtime-events/diagnostic-events'
 import { recordDiagnostic } from '../harness/runtime-events/diagnostic-journal'
 import { LIVE_EVENT_TEXT_MAX_BYTES } from './live-wire-utils'
+
+// Keep concurrent attempts distinct across await without changing the tool
+// envelope. Only anonymous identifiers and sequence numbers enter this scope.
+const voiceAttempt = new AsyncLocalStorage<Readonly<{
+  session: string; call: string; attempt: number; modelTurn: number | undefined
+}>>()
+
+export function voiceDiagnosticKeys(sessionId: string, callId: string) {
+  const session = diagnosticKey(sessionId), call = diagnosticKey(callId)
+  const attempt = voiceAttempt.getStore()
+  return attempt?.session === session && attempt.call === call ? attempt : { session, call }
+}
 
 /** Correlate admission and completion without retaining speech, arguments or provider errors. */
 export function traceVoiceTool(execute: LiveVoiceToolExecutor): LiveVoiceToolExecutor {
@@ -21,7 +34,7 @@ export function traceVoiceTool(execute: LiveVoiceToolExecutor): LiveVoiceToolExe
       session: diagnosticKey(context.sessionId), attempt: ++sequence, modelTurn: context.modelTurn }
     recordDiagnostic({ ...event, ...context.delegationTiming, voiceStage: cancel ? 'cancel_requested' : 'requested' })
     try {
-      const result = await execute(name, args, context)
+      const result = await voiceAttempt.run(event, execute, name, args, context)
       recordDiagnostic({ ...event, durationMs: Date.now() - start,
         ...(!cancel && { voiceDelegated: result.ok === true && !result.desktopHandoff }),
         voiceStage: cancel ? 'cancel_result' : result.ok ? 'accepted' : 'rejected',

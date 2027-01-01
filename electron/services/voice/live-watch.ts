@@ -7,10 +7,11 @@ import { encodeLiveJpeg } from '@shared/live/liveFrameScheduler'
 import { LIVE_WATCH_FPS, type LiveVideoProfile } from '@shared/providers/capabilities/liveVideo'
 import { liveVideoProfile } from '@shared/providers/capabilities/realtimeVoice'
 import { getComputerUseService } from '../computer-use/computer-use-service'
-import { ensureComputerUsePlugin } from '../computer-use/computer-use-plugin'
+import { ensureComputerUsePlugin, isComputerUsePluginReady, onComputerUsePluginInvalidated } from '../computer-use/computer-use-plugin'
 import { ComputerUseSidecarClient } from '../computer-use/sidecar-client'
 import { getSessionMetadata } from '../persistence/database/app-database'
 import { getMainSessionRuntimeAuthorityGeneration } from '../persistence/session-runtime-authority-lifecycle'
+import { isAppShutdownCommitted } from '../config/app-shutdown-activity'
 import { loadConfig } from '../config/config-store'
 import { sessionModelScope } from '../providers/catalog/agent-model-routes'
 import { isLocalModalityEndpoint } from '../tools/modality-provider-credentials'
@@ -18,27 +19,54 @@ import { connectElectronVoiceWebSocket } from './runtime-voice-service'
 import { LiveVoiceSessionManager, resamplePcm16MonoBase64 } from './live-voice-session-service'
 import { watchSampleRate } from './live-share-audio'
 import { deliverWatchEvent, liveOwner } from './live-session-context-bridge'
-import { livePerception, liveRecord, watchInstruction, type WatchEvent } from './live-perception-coordinator'
+import { livePerception, liveRecord } from './live-perception-coordinator'
+import { watchInstruction, type WatchClipCapture, type WatchEvent } from './live-watch-state'
 
 type Audio = 'none' | 'process' | 'system_exclude_hbs'
 interface Result { ok: boolean; data: Record<string, unknown>; frame?: LiveVideoFrame; error?: string }
 const LIVE_WATCH_RTC_TIMEOUT_MS = 12_000
 const LIVE_WATCH_JPEG_QUALITY = 94
-let send: ((packet: LiveWatchPacket) => void) | undefined
-let rtc: { id: string; media: LiveVoiceSessionManager; watchId: string; ready: () => void } | undefined
-export function installWatchTransport(deliver: (packet: LiveWatchPacket) => void) {
-  send = deliver
-  return () => { if (send === deliver) send = undefined }
+type Deliver = (packet: LiveWatchPacket) => void
+let transport: { deliver: Deliver; connection: symbol } | undefined
+let rtc: { id: string; media: LiveVoiceSessionManager; watchId: string; ready: () => void; deliver: Deliver } | undefined
+const closing = new Set<Promise<void>>()
+
+function stopRendererWatch(watchId: string) {
+  if (livePerception.activeWatch?.watchId === watchId) livePerception.stopWatch('stopped', '观察所用的页面已关闭。')
+}
+
+/** A replacement document has no peer for the previous document's frame stream. */
+export function invalidateLiveWatchRenderer(): void {
+  if (transport) transport.connection = Symbol()
+  if (rtc) stopRendererWatch(rtc.watchId)
+}
+
+export async function shutdownLiveWatches(): Promise<void> {
+  livePerception.stopIndependentWatch()
+  await Promise.all(closing)
+}
+
+export function installWatchTransport(deliver: Deliver) {
+  if (transport) invalidateLiveWatchRenderer()
+  const binding = { deliver, connection: Symbol() }
+  transport = binding
+  return () => {
+    if (transport !== binding) return
+    invalidateLiveWatchRenderer()
+    transport = undefined
+  }
 }
 
 export async function watchMedia(raw: unknown) {
   const active = rtc
-  if (!active || !liveRecord(raw) || raw.callId !== active.id || livePerception.snapshot().watch?.watchId !== active.watchId) {
+  if (!active || !liveRecord(raw) || raw.callId !== active.id || livePerception.activeWatch?.watchId !== active.watchId) {
     throw new Error('watch_media_invalid')
   }
   const callId = active.id
   if (raw.type === 'offer' && typeof raw.sdp === 'string' && raw.sdp) {
-    return active.media.handleMedia({ callId, type: 'offer', sdp: raw.sdp })
+    const answer = await active.media.handleMedia({ callId, type: 'offer', sdp: raw.sdp })
+    if (rtc !== active) throw new Error('watch_media_invalid')
+    return answer
   }
   if (raw.type === 'failed') {
     livePerception.stopWatch('failed', '实时视频连接失败')
@@ -61,15 +89,15 @@ export async function watchMedia(raw: unknown) {
     return {}
   }
   const response = await active.media.handleMedia({ type: 'rtc', callId, event })
-  if (event.type === 'session.started' && rtc === active) active.ready()
+  if (rtc !== active) throw new Error('watch_media_invalid')
+  if (event.type === 'session.started') active.ready()
   return response
 }
 
-function connectWatchPeer(id: string, watchId: string, media: LiveVoiceSessionManager, signal: AbortSignal,
-  deliver: (packet: LiveWatchPacket) => void) {
+function connectWatchPeer(id: string, watchId: string, media: LiveVoiceSessionManager, signal: AbortSignal, deliver: Deliver) {
   return new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
-      if (rtc?.id === id) livePerception.stopWatch('failed', '实时观察通道建连超时')
+      if (rtc === peer) livePerception.stopWatch('failed', '实时观察通道建连超时')
     }, LIVE_WATCH_RTC_TIMEOUT_MS)
     const done = () => {
       clearTimeout(timer)
@@ -77,7 +105,8 @@ function connectWatchPeer(id: string, watchId: string, media: LiveVoiceSessionMa
       resolve()
     }
     signal.addEventListener('abort', done, { once: true })
-    rtc = { id, watchId, media, ready: done }
+    const peer = { id, watchId, media, ready: done, deliver }
+    rtc = peer
     try { deliver({ type: 'open', id }) } catch (error) {
       clearTimeout(timer)
       signal.removeEventListener('abort', done)
@@ -166,48 +195,25 @@ function watchJpeg(frame: LiveVideoFrame, profile: LiveVideoProfile) {
   })
 }
 
-interface SampleEvidence { frames: number; audioChunks: number; transcript: Map<string | number, string>; current: number }
-const collectionSamples = new Map<string, SampleEvidence>()
-const collectionSampleMeta = new Map<string, { session: string; detach?: () => void }>()
-
-function rememberCollectionSample(watchId: string, session: string, sample: SampleEvidence, goalSignal?: AbortSignal) {
-  collectionSamples.set(watchId, sample)
-  const onGoalAbort = goalSignal ? () => deleteCollectionSample(watchId) : undefined
-  if (onGoalAbort) goalSignal?.addEventListener('abort', onGoalAbort, { once: true })
-  collectionSampleMeta.set(watchId, {
-    session,
-    ...(onGoalAbort ? { detach: () => goalSignal?.removeEventListener('abort', onGoalAbort) } : {}),
-  })
-}
-
-function deleteCollectionSample(watchId: string) {
-  collectionSamples.delete(watchId)
-  const meta = collectionSampleMeta.get(watchId)
-  if (meta) {
-    meta.detach?.()
-    collectionSampleMeta.delete(watchId)
-  }
-}
-
-function pruneCollectionSamples(session?: string) {
-  for (const [watchId, meta] of collectionSampleMeta) {
-    if ((session !== undefined && meta.session === session) || !livePerception.collection(meta.session, watchId)) {
-      deleteCollectionSample(watchId)
-    }
-  }
-}
-
-async function monitor(id: string, session: string, target: LiveVideoTarget, condition: string, audio: Audio, signal: AbortSignal, sample?: SampleEvidence, sourceCallId?: string) {
+async function monitor(id: string, session: string, target: LiveVideoTarget, condition: string, audio: Audio, signal: AbortSignal,
+  connection: symbol | undefined, sample?: WatchClipCapture, sourceCallId?: string) {
   const sidecar = new ComputerUseSidecarClient()
   const manager = new LiveVoiceSessionManager()
+  let opening: ReturnType<LiveVoiceSessionManager['startSession']> | undefined
   const close = () => {
     if (rtc?.watchId === id) {
-      const peerId = rtc.id
+      const peer = rtc
       rtc = undefined
-      try { send?.({ id: peerId, type: 'close' }) } catch { /* Workbench already closed. */ }
+      try { peer.deliver({ id: peer.id, type: 'close' }) } catch { /* Workbench already closed. */ }
     }
-    void manager.shutdownAll()
-    void sidecar.shutdown()
+    // shutdownAll aborts dialing. A transport that resolves concurrently is
+    // flushed by startSession itself, so include that work in the host drain.
+    const cleanup = Promise.allSettled([manager.shutdownAll(), sidecar.shutdown(), opening]).then(([voice, capture]) => {
+      if (voice.status === 'rejected') console.warn('[LiveWatch] 关闭观察连接失败')
+      if (capture.status === 'rejected') console.warn('[LiveWatch] 关闭观察采集失败')
+    })
+    closing.add(cleanup)
+    void cleanup.then(() => closing.delete(cleanup))
   }
   signal.addEventListener('abort', close, { once: true })
   try {
@@ -216,9 +222,11 @@ async function monitor(id: string, session: string, target: LiveVideoTarget, con
     if (policy.mode === 'off') throw new Error('live_voice_disabled')
     if (target.monitorId && !sourceCallId) {
       const share = await sidecar.callTool('window_manage', { op: 'share', source: 'monitor', monitor_id: target.monitorId }, { signal, showTargetBorder: false })
+      signal.throwIfAborted()
       if (share.isError) throw new Error('ERR_SHARE_ENDED')
     }
-    const started = await manager.startSession({ sessionId: session }, {
+    if (isAppShutdownCommitted()) throw new Error('host_shutting_down')
+    opening = manager.startSession({ sessionId: session }, {
       configSnapshot: config,
       watch: { id, localOnly: policy.localOnly, instruction: watchInstruction(id, condition), hit: (key, summary) => livePerception.hit(key, summary) },
       connectWebSocket: (url, headers, observer) => {
@@ -228,24 +236,27 @@ async function monitor(id: string, session: string, target: LiveVideoTarget, con
       },
       onEvent: event => {
         if (!signal.aborted && sample && audio !== 'none' && event.type === 'transcript' && event.role === 'user') {
-          // A final snapshot replaces the same stream, even if another
-          // utterance has started since its last partial.
-          sample.transcript.set(event.itemId ?? sample.current, event.text)
-          if (!event.itemId && event.final) sample.current++
+          sample.recordTranscript(event.text, event.final, event.itemId)
         }
         if (!signal.aborted && event.type === 'status' && (event.endedAt !== undefined || event.status === 'error')) {
           livePerception.stopWatch('failed', event.detail ?? '实时连接已关闭')
         }
       },
     })
-    if (signal.aborted) { close(); return }
+    const started = await opening
+    opening = undefined
+    if (signal.aborted) return
+    if (isAppShutdownCommitted()) throw new Error('host_shutting_down')
     if (!started.ok || !started.callId) throw new Error(started.reasonCode ?? 'live_watch_unavailable')
     const callId = started.callId
     const profile = liveVideoProfile(started.provider ?? '', started.model ?? '')
     const interval = 1000 / Math.min(LIVE_WATCH_FPS, profile.maxFps)
     if (started.provider === 'openai') {
-      if (policy.localOnly || !send) throw new Error(policy.localOnly ? 'local_only' : 'watch_media_unavailable')
-      await connectWatchPeer(callId, id, manager, signal, send)
+      // Only after routing do we know whether the old page was needed.
+      if (connection !== transport?.connection) return stopRendererWatch(id)
+      if (policy.localOnly || !transport) throw new Error(policy.localOnly ? 'local_only' : 'watch_media_unavailable')
+      await connectWatchPeer(callId, id, manager, signal, transport.deliver)
+      if (signal.aborted) return
     }
     livePerception.watchChannel(id, started.provider === 'openai')
     let lastFrame: LiveVideoFrame | undefined
@@ -262,14 +273,14 @@ async function monitor(id: string, session: string, target: LiveVideoTarget, con
       signal.throwIfAborted()
       lastFrame = frame
       livePerception.watchFrame(id, frame, started.model)
-      if (sample) {
-        sample.frames++
-        if (pcm) sample.audioChunks++
-      }
-      if (started.provider === 'openai') send?.({ id: callId, type: 'frame', data: frame.data, ...(pcm ? { pcm, sampleRate } : {}) })
-      else {
+      sample?.recordFrame(!!pcm)
+      if (started.provider === 'openai') {
+        if (rtc?.watchId !== id) throw new Error('watch_media_unavailable')
+        rtc.deliver({ id: callId, type: 'frame', data: frame.data, ...(pcm ? { pcm, sampleRate } : {}) })
+      } else {
         const data = watchJpeg(frame, profile)
         const reply = await manager.handleMedia({ callId, type: 'frame', data })
+        signal.throwIfAborted()
         if (reply.frameRetryMs !== undefined) lastFrame = undefined
         if (pcm) manager.sendAudioChunk({ callId, pcmBase64: resamplePcm16MonoBase64(pcm, sampleRate, 16000), sampleRate: 16000 })
       }
@@ -294,12 +305,9 @@ function observationTiming(reportedAt: number | undefined, frame: LiveVideoFrame
   }
 }
 
-function watchReceipt(watch_id: string, result: WatchEvent, includeFrame: boolean, startedAt: number, sample?: SampleEvidence): Result {
+function watchReceipt(watch_id: string, result: WatchEvent, includeFrame: boolean, startedAt: number, sample?: WatchClipCapture): Result {
   const { frame, ...event } = result
-  const evidence = event.status === 'observed' && sample ? {
-    capturedFrames: sample.frames, capturedAudioChunks: sample.audioChunks,
-    audioTranscript: [...sample.transcript.values()].filter(Boolean).join('\n'),
-  } : {}
+  const evidence = sample?.take(event.status)
   return {
     ok: event.status !== 'failed',
     data: { watch_id, ...event, ...evidence, startedAt, ...observationTiming(event.reportedAt, frame), reported: event.reportedAt !== undefined,
@@ -312,10 +320,7 @@ function watchReceipt(watch_id: string, result: WatchEvent, includeFrame: boolea
 
 async function readObservation(session: string, id: string, wait: boolean, includeFrame: boolean, after: number, signal?: AbortSignal): Promise<Result> {
   const entry = livePerception.collection(session, id)
-  if (!entry) {
-    pruneCollectionSamples()
-    throw new Error('live_watch_result_unavailable')
-  }
+  if (!entry) throw new Error('live_watch_result_unavailable')
   let event = entry.event
   if (!event && !wait) {
     const active = livePerception.pendingObservation(session, id)
@@ -339,14 +344,8 @@ async function readObservation(session: string, id: string, wait: boolean, inclu
     finally { signal?.removeEventListener('abort', cancel) }
   }
   signal?.throwIfAborted()
-  if (livePerception.collection(session, id) !== entry) {
-    deleteCollectionSample(id)
-    throw new Error('live_watch_result_unavailable')
-  }
-  const sample = collectionSamples.get(id)
-  deleteCollectionSample(id)
-  pruneCollectionSamples()
-  const result = watchReceipt(id, event, includeFrame, entry.projection.startedAt, sample)
+  if (livePerception.collection(session, id) !== entry) throw new Error('live_watch_result_unavailable')
+  const result = watchReceipt(id, event, includeFrame, entry.projection.startedAt, entry.capture)
   if (event.reports) {
     if (event.reports.length && after >= event.reports.length) result.data.reportStatus = 'no_new_reports'
     result.data.report_count = event.reports.length
@@ -373,16 +372,15 @@ export async function executeLiveWatch(session: string, raw: unknown, signal: Ab
     return readObservation(session, raw.watch_id, raw.wait === true, raw.include_frame === true, Number(raw.after_report ?? 0), signal)
   }
   if (raw.action === 'status' || raw.action === 'stop') {
-    const watch = livePerception.snapshot().watch
+    const watch = livePerception.activeWatch
     const own = watch?.owner.sessionId === session
     if (raw.action === 'stop') {
       if (raw.watch_id !== undefined && (typeof raw.watch_id !== 'string'
         || (!livePerception.collection(session, raw.watch_id) && (!own || raw.watch_id !== watch.watchId)))) {
         throw new Error('live_watch_result_unavailable')
       }
-      livePerception.forgetCollection(session)
-      pruneCollectionSamples(session)
       if (own) livePerception.stopWatch()
+      else livePerception.forgetCollection(session)
     }
     return { ok: true, data: own && raw.action === 'status' ? { status: 'watching', watch_id: watch.watchId, ...watch } : { status: 'idle' } }
   }
@@ -400,6 +398,8 @@ export async function executeLiveWatch(session: string, raw: unknown, signal: Ab
   const durationMs = clip && typeof seconds === 'number' ? seconds * 1000 : undefined
   const condition = clip ? '限时观察期间，发现与以下目标相关的内容时报告视听摘要，仅引用实际听到或看到的信息。' + raw.condition : raw.condition
   const target = readTarget(raw)
+  if (isAppShutdownCommitted()) throw new Error('host_shutting_down')
+  const connection = transport?.connection
   const audio = raw.audio ?? 'none'
   if ((audio !== 'none' && audio !== 'process' && audio !== 'system_exclude_hbs') || audio === 'process' && !target.windowId) throw new Error('live_watch_audio_invalid')
   const owner = liveOwner(session)
@@ -409,27 +409,30 @@ export async function executeLiveWatch(session: string, raw: unknown, signal: Ab
     && rootGeneration === getMainSessionRuntimeAuthorityGeneration(owner.rootSessionId)
   const service = getComputerUseService()
   let cached = service.getCachedWindow(target.monitorId ?? target.windowId)
-  const current = livePerception.snapshot().watch
+  const current = livePerception.activeWatch
   if (current) return { ok: false, data: { reasonCode: 'live_watch_lease_busy', activeOwner: current.owner },
     error: 'live_watch_lease_busy，请改用 observe 或稍后重试。' }
   if (target.monitorId && !service.ownsMonitor(owner.rootSessionId, target.monitorId)) throw new Error('live_watch_monitor_not_shared')
-  const call = livePerception.snapshot().call
+  const call = livePerception.activeCall
   if (target.windowId && call?.owner.rootSessionId === owner.rootSessionId && call.videoSourceKind === 'screen'
     && !cached?.visibleMonitorId && !cached?.isHostWorkbench) {
     cached = await service.resolveWatchWindow(target.windowId, signal)
     signal?.throwIfAborted()
   }
   const needsCapture = !livePerception.covers(owner, target, cached)
-  if ((needsCapture && target.sourceKind !== 'tab') || audio !== 'none') {
+  const needsDesktopPlugin = (needsCapture && target.sourceKind !== 'tab') || audio !== 'none'
+  if (needsDesktopPlugin) {
     if (process.platform !== 'win32' || !await ensureComputerUsePlugin('observe')) throw new Error('live_watch_desktop_unavailable')
   }
   await approve(target.monitorId && audio !== 'system_exclude_hbs' ? null : cached, audio)
   signal?.throwIfAborted()
+  if (isAppShutdownCommitted()) throw new Error('host_shutting_down')
   if (!currentAuthority()) throw new Error('live_watch_revoked')
+  if (needsDesktopPlugin && !isComputerUsePluginReady('observe')) throw new Error('live_watch_desktop_unavailable')
   if (target.monitorId && !service.ownsMonitor(owner.rootSessionId, target.monitorId)) throw new Error('live_watch_monitor_not_shared')
   if (needsCapture === livePerception.covers(owner, target, cached)
-    || (!needsCapture && livePerception.snapshot().call?.callId !== call?.callId)) throw new Error('live_watch_source_changed')
-  if (!needsCapture && audio !== 'none' && !livePerception.snapshot().call?.shareAudioEnabled) {
+    || (!needsCapture && livePerception.activeCall?.callId !== call?.callId)) throw new Error('live_watch_source_changed')
+  if (!needsCapture && audio !== 'none' && !livePerception.activeCall?.shareAudioEnabled) {
     return { ok: false, data: { reasonCode: 'live_share_audio_disabled' }, error: '请先在通话中打开画面伴音。' }
   }
   // Never expand a window request to a whole monitor or transfer call audio
@@ -445,12 +448,16 @@ export async function executeLiveWatch(session: string, raw: unknown, signal: Ab
   goalSignal?.throwIfAborted()
   const lease = livePerception.beginWatch(owner, { ...target, ...(cached?.title ? { title: cached.title } : {}) }, condition, cached, !background, durationMs, collect, routed, background ? goalSignal : undefined)
   if (!lease.ok) return { ok: false, data: { ...lease }, error: 'live_watch_lease_busy，请改用 observe 或稍后重试。' }
-  pruneCollectionSamples()
   const { watchId, reusedCallId } = lease.projection
-  const separate = routed || !reusedCallId
-  const sample: SampleEvidence | undefined = clip && separate ? { frames: 0, audioChunks: 0, transcript: new Map(), current: 0 } : undefined
-  if (collect && sample) rememberCollectionSample(watchId, session, sample, goalSignal)
-  if (separate) void monitor(watchId, session, target, condition, audio, lease.signal, sample, reusedCallId)
+  if (needsDesktopPlugin && !reusedCallId && !lease.signal.aborted) {
+    // The observer has a separate sidecar. Losing the desktop plugin must
+    // release this lease without cancelling shared calls or silent tab capture.
+    const detach = onComputerUsePluginInvalidated(() => {
+      if (livePerception.activeWatch?.watchId === watchId) livePerception.stopWatch('stopped', '桌面控制插件已失效，观察已停止。')
+    })
+    lease.signal.addEventListener('abort', detach, { once: true })
+  }
+  if (lease.routed && !lease.signal.aborted) void monitor(watchId, session, target, condition, audio, lease.signal, connection, lease.capture, reusedCallId)
   const includeFrame = raw.include_frame === true || (raw.include_frame === undefined && raw.delivery === undefined)
   if (background) {
     if (!collect) void lease.result.then(event => {
@@ -458,12 +465,12 @@ export async function executeLiveWatch(session: string, raw: unknown, signal: Ab
       deliverWatchEvent(session, event, includeFrame)
     }).catch(error => console.warn('[LiveWatch] 事件投递失败', error))
     const channel = collect && livePerception.pendingObservation(session, watchId)?.reportChannel
-    return { ok: true, data: { watch_id: watchId, status: 'watching', observer: separate ? 'routed' : 'call',
+    return { ok: true, data: { watch_id: watchId, status: 'watching', observer: lease.routed ? 'routed' : 'call',
       ...(channel && { reportChannel: channel }) } }
   }
-  const stop = () => { if (livePerception.snapshot().watch?.watchId === watchId) livePerception.stopWatch() }
+  const stop = () => { if (livePerception.activeWatch?.watchId === watchId) livePerception.stopWatch() }
   signal?.addEventListener('abort', stop, { once: true })
   try {
-    return watchReceipt(watchId, await lease.result, includeFrame, lease.projection.startedAt, sample)
+    return watchReceipt(watchId, await lease.result, includeFrame, lease.projection.startedAt, lease.capture)
   } finally { signal?.removeEventListener('abort', stop) }
 }

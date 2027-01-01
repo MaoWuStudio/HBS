@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-import { livePerception } from '../../voice/live-perception-coordinator'
+import { desktopLiveAccess } from '../../voice/desktop-live-access'
 import { currentChatGoalController } from '../sessions/chat-goal-controller'
 import { executeLiveWatch } from '../../voice/live-watch'
 import { randomUUID } from 'node:crypto'
-import { isComputerUseToolName, type ComputerUseToolName } from '@shared/computer-use/computerUseTools'
+import { isComputerUseToolName } from '@shared/computer-use/computerUseTools'
 import type {
   RuntimeCapabilityExecutionRequest,
   RuntimeCapabilityExecutionResult,
 } from '@shared/runtime/runtimeCapabilityExecution'
-import { createRuntimeRecoveryPolicy } from '@shared/runtime/recoveryPolicy'
 import { createBuiltinCapability } from '@shared/runtime/runtimeCapabilityRegistry'
 import {
   approveComputerUseAction,
@@ -20,11 +19,16 @@ import {
 } from '../../computer-use/computer-use-action-approval'
 import { currentSettingsApprovalHost } from '../../config/settings-approval-host'
 import { ensureComputerUsePlugin } from '../../computer-use/computer-use-plugin'
+import { canonicalizeWindowId } from '../../computer-use/desktop-arguments'
+import { isRecord } from '../../computer-use/computer-use-utils'
+import { getComputerUseService } from '../../computer-use/computer-use-service'
+import { ComputerUseServiceError, type ExecuteComputerUseToolOutput } from '../../computer-use/desktop-execution'
 import {
-  canonicalizeWindowId,
-  ComputerUseServiceError,
-  getComputerUseService,
-} from '../../computer-use/computer-use-service'
+  canRetryAfterElevation,
+  desktopDeliveryReceipt,
+  desktopDispatchFailure,
+  desktopFailureEvidence,
+} from '../../computer-use/desktop-delivery'
 import { desktopControllerIdentity } from '../../computer-use/desktop-controller-identity'
 import { windowFrameKey } from '../../computer-use/desktop-continuation'
 import { startsWindowRecording } from '../../computer-use/desktop-recording'
@@ -35,10 +39,6 @@ import { consumeHbsBaselineToolExecutionGrant } from '../../tools/permissions/ba
 import { rememberSessionDesktopWindow } from '../../tools/permissions/session-out-of-bounds-grants'
 import { revalidateHbsTurnPermissionStateFilesystem } from '../../tools/permissions/turn-permission-state'
 import type { RuntimeCapabilityExecutionOptions } from './runtime-capability-executor'
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
 
 function readSessionApiProvider(sessionId: string): string | undefined {
   try {
@@ -54,164 +54,6 @@ function readSessionApiProvider(sessionId: string): string | undefined {
     // Session metadata lookup is optional for vision budget hints.
   }
   return undefined
-}
-
-function buildComputerUseFailureRecoveryPolicy(
-  toolName: ComputerUseToolName | 'live_watch',
-  reasonCode: string,
-  data: Record<string, unknown>,
-  explicitRetryable?: boolean,
-) {
-  const delivery = typeof data.delivery === 'string' ? data.delivery : undefined
-  const retrySafety = typeof data.retry === 'string' ? data.retry : undefined
-  const deliveredUnverified = delivery === 'delivered_unverified'
-
-  if (reasonCode === 'USER_INTERRUPTED') {
-    return createRuntimeRecoveryPolicy({
-      code: reasonCode,
-      kind: 'tool_precondition_failed',
-      scope: 'runtime',
-      severity: 'warning',
-      retryable: false,
-      action: 'observe_desktop_window',
-      title: 'Desktop control interrupted',
-      summary: 'Desktop control was interrupted.',
-      modelInstruction: 'Stop desktop input until the user asks to resume. Re-observe before continuing and never replay an unverified action.',
-      userMessage: '已让出桌面控制权，等待你继续。',
-      details: { reasonCode, toolName },
-    })
-  }
-
-  if (deliveredUnverified && reasonCode !== 'computer_use_stopped_by_user' && reasonCode !== 'computer_use_cancelled_in_flight') {
-    return createRuntimeRecoveryPolicy({
-      code: reasonCode,
-      kind: 'tool_precondition_failed',
-      scope: 'runtime',
-      severity: 'warning',
-      retryable: false,
-      action: 'observe_desktop_window',
-      title: 'Desktop action outcome requires observation',
-      summary: 'Input may already have reached the window before completion could be verified.',
-      modelInstruction: 'Do not replay this action blindly (delivery=delivered_unverified). Call observe to inspect the live window state before issuing any distinct follow-up action.',
-      userMessage: '桌面操作结果待确认，需先重新观察窗口状态。',
-      details: { reasonCode, toolName, delivery },
-    })
-  }
-
-  if (reasonCode === 'ERR_FOCUS_DENIED') {
-    return createRuntimeRecoveryPolicy({
-      code: reasonCode,
-      kind: 'tool_precondition_failed',
-      scope: 'runtime',
-      severity: 'warning',
-      retryable: false,
-      action: 'stop_desktop_action',
-      title: 'Target window needs foreground focus',
-      summary: 'The desktop did not allow the target window to become active.',
-      modelInstruction: 'Do not repeat focus or pointer input. Ask the user to activate the target window, then observe it again before continuing.',
-      userMessage: '系统未允许切换到目标窗口。请将目标窗口切到前台，再继续操作。',
-      details: { reasonCode, toolName },
-    })
-  }
-
-  if (reasonCode === 'ERR_UIPI_ELEVATION_CANCELLED') {
-    return createRuntimeRecoveryPolicy({
-      code: reasonCode,
-      kind: 'tool_precondition_failed',
-      scope: 'runtime',
-      severity: 'blocked',
-      retryable: false,
-      action: 'stop_desktop_action',
-      title: 'Windows UAC elevation declined',
-      summary: 'The user cancelled the Windows UAC elevation prompt.',
-      modelInstruction: 'The user declined Windows UAC elevation for this Administrator window. Do not retry controlling it automatically; respect the user’s choice and continue with read-only observation or non-desktop tools if helpful.',
-      userMessage: '已取消 Windows UAC 管理员权限授权，未对该窗口执行操控。',
-      details: { reasonCode, toolName },
-    })
-  }
-
-  if (reasonCode === 'ERR_UIPI_ELEVATION_REQUIRED') {
-    const rawMessage = typeof data.message === 'string' && !data.message.startsWith('Failed to ')
-      ? data.message
-      : 'Target window runs at higher integrity (Administrator); Windows UIPI blocks focus and input injection from a standard-user HBS process.'
-    return createRuntimeRecoveryPolicy({
-      code: reasonCode,
-      kind: 'tool_precondition_failed',
-      scope: 'runtime',
-      severity: 'blocked',
-      retryable: false,
-      action: 'stop_desktop_action',
-      title: 'Target window runs as Administrator (Windows UIPI)',
-      summary: rawMessage,
-      modelInstruction: 'Do not ask the user to manually bring the window to the foreground or check screen-recording/accessibility settings—manual focus cannot bypass Windows UIPI. Explain clearly that the target application is running with Administrator privileges while HBS runs as a standard user, so HBS can view the screen but Windows UIPI blocks focus and input control across privilege levels.',
-      userMessage: '目标窗口以管理员权限运行，受 Windows 用户界面特权隔离（UIPI）限制，普通权限下的鸿宝书只能查看画面，无法聚焦或操控该窗口。',
-      details: { reasonCode, toolName },
-    })
-  }
-
-  if (
-    reasonCode === 'ERR_STALE_REF'
-    || reasonCode === 'ERR_OCCLUDED'
-    || reasonCode === 'ERR_WINDOW_MINIMIZED'
-    || reasonCode === 'ERR_WINDOW_NOT_FOUND'
-  ) {
-    const partial = typeof data.completed_steps === 'number' && data.completed_steps > 0
-    return createRuntimeRecoveryPolicy({
-      code: reasonCode,
-      kind: 'tool_precondition_failed',
-      scope: 'runtime',
-      severity: 'warning',
-      retryable: !partial && retrySafety !== 'unsafe' && explicitRetryable !== false,
-      action: 'observe_desktop_window',
-      title: 'Desktop target requires fresh observation',
-      summary: typeof data.message === 'string' ? data.message : 'The target window or element state changed.',
-      modelInstruction: partial || retrySafety === 'unsafe'
-        ? 'Do not replay this sequence. Check completed_steps and observe the current state before considering only the remaining work.'
-        : reasonCode === 'ERR_WINDOW_MINIMIZED'
-        ? 'The target window is minimized. Call window_manage with op="restore", then observe before retrying.'
-        : reasonCode === 'ERR_OCCLUDED'
-          ? 'The target point is occluded by another window. Call window_manage with op="focus" on the intended window, then observe before retrying.'
-          : reasonCode === 'ERR_STALE_REF' && isRecord(data.post_observation)
-            ? 'No input was delivered because the element ref was stale. Use the fresh snapshot_id and @snapshot_id:seq refs already attached in post_observation directly instead of calling observe again.'
-            : 'Use current same-turn window evidence identified in this receipt if available. Otherwise observe again. Check progress and relocate the target before retrying. Never replay points by just changing IDs.',
-      userMessage: '目标窗口状态已变化，重新观察窗口后可继续。',
-      details: { reasonCode, toolName },
-    })
-  }
-
-  const retryable = explicitRetryable
-    ?? (retrySafety === 'safe' && ![
-      'computer_use_stopped_by_user',
-      'ERR_HOST_WINDOW_PROTECTED',
-      'ERR_UIPI_ELEVATION_REQUIRED',
-      'ERR_SECURE_DESKTOP_BLOCKED',
-    ].includes(reasonCode))
-
-  return createRuntimeRecoveryPolicy({
-    code: reasonCode,
-    kind: 'tool_precondition_failed',
-    scope: 'runtime',
-    severity: reasonCode === 'computer_use_stopped_by_user' || reasonCode === 'ERR_HOST_WINDOW_PROTECTED'
-      ? 'blocked'
-      : 'warning',
-    retryable,
-    action: retryable ? 'observe_desktop_window' : 'stop_desktop_action',
-    title: reasonCode === 'ERR_HOST_WINDOW_PROTECTED'
-      ? 'HBS host window is protected'
-      : 'Desktop tool call did not complete',
-    summary: typeof data.message === 'string'
-      ? data.message
-      : typeof data.error === 'string'
-        ? data.error
-        : reasonCode,
-    modelInstruction: reasonCode === 'ERR_HOST_WINDOW_PROTECTED'
-      ? 'HBS workbench windows are protected from self-inspection and self-input. Target the external desktop application window instead.'
-      : retryable
-        ? 'Inspect the returned error_code and message, correct the arguments or re-observe the target window, then retry if appropriate.'
-        : 'Do not retry this desktop action automatically. Report the constraint to the user or continue with non-desktop tools.',
-    userMessage: typeof data.message === 'string' ? data.message : reasonCode,
-    details: { reasonCode, toolName },
-  })
 }
 
 export async function executeHostComputerUseTool(
@@ -250,31 +92,7 @@ export async function executeHostComputerUseTool(
   ): RuntimeCapabilityExecutionResult => {
     const completedAt = new Date().toISOString()
     const ok = status === 'completed'
-    const reasonCode = !ok
-      ? (typeof data.error_code === 'string'
-          ? data.error_code
-          : typeof data.reasonCode === 'string'
-            ? data.reasonCode
-            : error ?? 'computer_use_tool_failed')
-      : undefined
-    const targetStarted = typeof data.targetStarted === 'boolean'
-      ? data.targetStarted
-      : ok
-        ? true
-        : data.delivery === 'delivered_unverified' || data.delivery === 'delivered_verified'
-
-    const sideEffectUnknown = data.sideEffectUnknown === true
-    const payloadData: Record<string, unknown> = {
-      ...data,
-      ...(!ok && !sideEffectUnknown ? { targetStarted, executed: targetStarted } : {}),
-    }
-
-    const recoveryPolicy = !ok && reasonCode && (status !== 'blocked' || reasonCode === 'ERR_UIPI_ELEVATION_CANCELLED')
-      ? buildComputerUseFailureRecoveryPolicy(toolName, reasonCode, payloadData, explicitRetryable)
-      : undefined
-    if (!ok && recoveryPolicy && typeof payloadData.retryable !== 'boolean') {
-      payloadData.retryable = recoveryPolicy.retryable
-    }
+    const { payloadData, recoveryPolicy, auditData } = desktopDeliveryReceipt(toolName, status, data, error, explicitRetryable)
 
     return {
       ok,
@@ -304,7 +122,7 @@ export async function executeHostComputerUseTool(
         severity: ok ? 'info' : 'warn',
         timestamp: completedAt,
         ...(error ? { reason: error } : {}),
-        data: sideEffectUnknown ? { sideEffectUnknown, delivery: data.delivery } : { targetStarted },
+        data: auditData,
       }],
     }
   }
@@ -347,7 +165,7 @@ export async function executeHostComputerUseTool(
   const pointOnly = toolName === 'act' && request.args?.point != null && Object.keys(request.args).length === 1
   const lineInput = toolName === 'act' && request.args?.lines !== undefined
   const checkDecision = toolName === 'act' && request.args?.action !== 'clear_annotations'
-    ? livePerception.bindDesktopDecision(sessionId, pointOnly || lineInput) : undefined
+    ? desktopLiveAccess.bindDesktopDecision(sessionId, pointOnly || lineInput) : undefined
   const assertDecision = () => {
     const reason = checkDecision?.()
     if (reason) throw new ComputerUseServiceError(reason, reason === 'ERR_SHARE_ENDED'
@@ -364,6 +182,7 @@ export async function executeHostComputerUseTool(
   }
 
   let listTiming: ReturnType<typeof startWindowListTiming> | undefined
+  let received: ExecuteComputerUseToolOutput | undefined
   try {
     assertCurrent()
     assertDecision()
@@ -412,7 +231,7 @@ export async function executeHostComputerUseTool(
       throw new ComputerUseServiceError('ERR_INVALID_ARGS', '请指定操作窗口，或使用刚才观察到的单个控件引用。', true, false)
     }
     const guide = toolName === 'act' && args.action === 'annotate' && windowId ? canonicalizeWindowId(windowId) : undefined
-    const originalSource = guide ? livePerception.guideSource(sessionId, guide)?.grant : undefined
+    const originalSource = guide ? desktopLiveAccess.guideSource(sessionId, guide)?.grant : undefined
     const apiProvider = request.apiProvider ?? readSessionApiProvider(sessionId)
     const targetId = toolName === 'inspect_visual'
       ? service.inspectWindowForApproval(identity.rootSessionId,args,apiProvider,request.model) : windowId
@@ -421,8 +240,10 @@ export async function executeHostComputerUseTool(
     const needsFreshTarget = toolName === 'act' && args.live_frame !== undefined
     if ((!targetWindow || needsFreshTarget) && targetId && !targetId.startsWith('monitor:') && !(toolName === 'window_manage' && args.op === 'list')) {
       // Resolve only the supplied HWND. Unknown/changed targets still meet the native guard.
-      const list = await service.executeTool({toolName:'window_manage',args:{op:'list',query:canonicalizeWindowId(targetId)},identity,
-        signal:options.signal,waitForUser:options.waitForUser})
+      const list = await service.executeTool({
+        toolName: 'window_manage', args: { op: 'list', query: canonicalizeWindowId(targetId) },
+        identity, goalSignal, signal: options.signal, waitForUser: options.waitForUser,
+      })
       assertCurrent()
       const refreshed = service.getCachedWindow(targetId)
       if (needsFreshTarget) {
@@ -472,7 +293,7 @@ export async function executeHostComputerUseTool(
 
     const runExecuteTool = (useTransientElevation?: boolean) => {
       assertDecision()
-      if (guide && originalSource !== livePerception.guideSource(sessionId, guide)?.grant) {
+      if (guide && originalSource !== desktopLiveAccess.guideSource(sessionId, guide)?.grant) {
         throw new ComputerUseServiceError('ERR_STALE_REF', '共享画面已变化，请重新观察。', true, false)
       }
       if (epoch !== undefined && epoch !== service.controlEpochFor(identity.rootSessionId)) {
@@ -549,7 +370,7 @@ export async function executeHostComputerUseTool(
       result = await runExecuteTool(uacScope === 'once')
     } else {
       const liveShare = evidence.action === 'window_manage:share' && args.source === 'monitor'
-        && livePerception.hasMonitor(identity.rootSessionId, typeof args.monitor_id === 'string' ? args.monitor_id : 'monitor:primary')
+        && desktopLiveAccess.hasMonitor(identity.rootSessionId, typeof args.monitor_id === 'string' ? args.monitor_id : 'monitor:primary')
       const grantedRead = evidence.kind === 'observation' && targetId && service.ownsMonitor(identity.rootSessionId, targetId)
       listTiming?.enter('desktop_approval_ms')
       if (!liveShare && !grantedRead) await approveComputerUseAction(targetedRequest, evidence, {
@@ -567,14 +388,14 @@ export async function executeHostComputerUseTool(
         throw new ComputerUseServiceError('computer_use_stopped_by_user', 'Desktop control was stopped by the user.', false, false)
       }
       result = await runExecuteTool(false)
-      if (!result.ok && result.errorCode === 'ERR_UIPI_ELEVATION_REQUIRED' && canOfferInteractiveUac
-        && !targetId?.startsWith('monitor:') && result.data.delivery === 'not_delivered' && (result.data.completed_steps ?? 0) === 0 && result.data.retry !== 'unsafe') {
+      if (!result.ok && canOfferInteractiveUac && !targetId?.startsWith('monitor:') && canRetryAfterElevation(result)) {
         result.imageSidecar?.dispose()
         const uacScope = await promptAndElevate()
         result = await runExecuteTool(uacScope === 'once')
       }
     }
 
+    received = result
     if (result.imageSidecar) {
       if (result.ok && options.onProviderMediaReady) {
         try {
@@ -612,7 +433,7 @@ export async function executeHostComputerUseTool(
     }
     return settle('completed', result.data)
   } catch (error) {
-    if (error instanceof ComputerUseActionApprovalError) {
+    if (!received && error instanceof ComputerUseActionApprovalError) {
       return settle(
         error.failure.approvalStatus === 'denied' ? 'blocked' : 'failed',
         { ...error.failure },
@@ -620,7 +441,7 @@ export async function executeHostComputerUseTool(
         error.failure.retryable,
       )
     }
-    if (error instanceof ComputerUseServiceError) {
+    if (!received && error instanceof ComputerUseServiceError) {
       return settle(
         error.reasonCode === 'computer_use_stopped_by_user' || error.reasonCode === 'ERR_UIPI_ELEVATION_CANCELLED'
           ? 'blocked'
@@ -630,7 +451,7 @@ export async function executeHostComputerUseTool(
           error_code: error.reasonCode,
           message: error.message,
           ...(error.reasonCode === 'computer_use_cancelled_in_flight'
-            ? { delivery: 'delivered_unverified', sideEffectUnknown: true }
+            ? desktopDispatchFailure('unknown')
             : { targetStarted: error.targetStarted ?? false }),
         },
         error.message,
@@ -645,7 +466,7 @@ export async function executeHostComputerUseTool(
         : 'computer_use_tool_failed'
     return settle(
       'failed',
-      { reasonCode: reason, message, targetStarted: false },
+      { reasonCode: reason, message, ...desktopFailureEvidence(received) },
       message,
       false,
     )

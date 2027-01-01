@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import type { DesktopControllerIdentity } from '@shared/computer-use/computerUseState'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('../host/platform-composition', async (original) => ({
   ...await original<typeof import('../host/platform-composition')>(),
@@ -11,9 +10,6 @@ vi.mock('../host/platform-composition', async (original) => ({
 }))
 
 import * as diagnosticJournal from '../harness/runtime-events/diagnostic-journal'
-import * as appStoragePaths from '../persistence/app-storage-paths'
-import * as sessionFileAttachments from '../persistence/database/session-file-attachments'
-import * as configStore from '../config/config-store'
 import { encodeFixture } from '../providers/assets/test-support/image-fixtures.mts'
 import { McpOperationError } from '../tools/mcp/mcp-diagnostics'
 import { computerUseActionEvidence } from './computer-use-action-approval'
@@ -26,43 +22,12 @@ import {
   MAX_OBSERVE_ELEMENTS_TEXT_BYTES,
 } from './computer-use-service'
 import { ComputerUseSidecarClient, type SidecarToolCallResult } from './sidecar-client'
+import { jsonSidecarResult, makeIdentity, makeSidecarClient, trackDesktopServices } from './test-support/desktop'
 
 const TINY_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='
 
-function makeIdentity(rootSessionId: string, sessionId = rootSessionId): DesktopControllerIdentity {
-  return {
-    sessionId,
-    rootSessionId,
-    turnId: `turn-${rootSessionId}`,
-    callId: `call-${rootSessionId}`,
-    actor: sessionId === rootSessionId ? 'main-agent' : 'agent-task',
-    label: `Session ${rootSessionId}`,
-  }
-}
-
-function makeSidecarClient(
-  callTool: ComputerUseSidecarClient['callTool'] | ReturnType<typeof vi.fn>,
-  configureOverlay: ComputerUseSidecarClient['configureOverlay'] | ReturnType<typeof vi.fn> = vi.fn(async () => {}),
-): ComputerUseSidecarClient {
-  return {
-    callTool,
-    isAlive: () => true,
-    configureOverlay,
-    notifyTurnEnded: vi.fn(async () => {}),
-    shutdown: vi.fn(async () => {}),
-  } as unknown as ComputerUseSidecarClient
-}
-
-function jsonSidecarResult(payload: unknown, extras: SidecarToolCallResult['content'] = [], isError = false): SidecarToolCallResult {
-  return { isError, content: [{ type: 'text', text: JSON.stringify(payload) }, ...extras] }
-}
-
 describe('ComputerUseService lease, coordinates, safety fuse and elevation', () => {
-  const services: ComputerUseService[] = []
-
-  afterEach(async () => {
-    while (services.length > 0) await services.pop()?.shutdown()
-  })
+  const services = trackDesktopServices()
 
   it('anchors the first live window batch locally and refuses changed, reused or mis-scaled frames', async () => {
     const { livePerception } = await import('../voice/live-perception-coordinator')
@@ -291,6 +256,36 @@ describe('ComputerUseService lease, coordinates, safety fuse and elevation', () 
     expect((await c).ok).toBe(true)
     await service.pause('c')
     await expect(call('d')).rejects.toMatchObject({ reasonCode: 'desktop_lease_busy', message: expect.stringContaining('Session c') })
+  })
+
+  it('cannot send a stale pause to a new controller after a delayed overlay acknowledgment', async () => {
+    let acknowledge!: () => void
+    const pending = new Promise<void>(resolve => { acknowledge = resolve })
+    const events: string[] = []
+    const client = makeSidecarClient(async () => {
+      events.push('list')
+      return jsonSidecarResult({ status: 'ok', windows: [] })
+    }, async (payload: Parameters<ComputerUseSidecarClient['configureOverlay']>[0]) => {
+      if (payload.user_wait) await pending
+    })
+    vi.mocked(client.notifyTurnEnded).mockImplementation(async reason => { events.push(reason) })
+    const service = new ComputerUseService({ sidecarClient: client })
+    services.push(service)
+    const list = (id: string) => service.executeTool({
+      toolName: 'window_manage', args: { op: 'list' }, identity: makeIdentity(id),
+    })
+    await list('first')
+    const pause = service.pause('first')
+    try {
+      expect(service.getState()).toMatchObject({ status: 'paused', sessionId: 'first' })
+      await service.stop('first')
+      await list('next')
+    } finally {
+      acknowledge()
+      await pause
+    }
+    expect(events).toEqual(['list', 'pause', 'stop', 'list'])
+    expect(service.getState()).toMatchObject({ status: 'running', sessionId: 'next' })
   })
 
   it('binds a portal share to the successful native handle and its owning session until release', async () => {
@@ -664,6 +659,59 @@ describe('ComputerUseService lease, coordinates, safety fuse and elevation', () 
     expect((await act()).ok).toBe(true)
   })
 
+  it.each(['stop', 'pause', 'steer'] as const)('retires a resumed request superseded by %s before its wait settles', async action => {
+    const send = vi.fn(async () => jsonSidecarResult({ status: 'ok', window_id: 'hwnd:0x42' }))
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(send) })
+    services.push(service)
+    const identity = makeIdentity('parked')
+    const window_id = 'hwnd:0x42'
+    await service.executeTool({ identity, toolName: 'observe', args: { window_id } })
+    await service.pause(identity.sessionId)
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const parked = service.executeTool({
+      identity: { ...identity, callId: 'pending' },
+      toolName: action === 'stop' ? 'act' : 'observe',
+      args: action === 'stop' ? { window_id, action: 'hotkey', keys: ['F5'] } : { window_id },
+      waitForUser: async wait => {
+        const result = await wait()
+        await gate
+        return result
+      },
+    })
+    await service.resume(identity.sessionId)
+    if (action === 'stop') await service.stop(identity.sessionId)
+    else if (action === 'pause') await service.pause(identity.sessionId)
+    else service.yieldToSteering(identity.sessionId)
+    release()
+    await expect(parked).rejects.toMatchObject({
+      reasonCode: action === 'stop' ? 'computer_use_stopped_by_user' : action === 'pause' ? 'USER_INTERRUPTED' : 'ERR_ACTION_SUPERSEDED',
+      targetStarted: false,
+    })
+    expect(send).toHaveBeenCalledOnce()
+    expect(service.getState().status).toBe(action === 'stop' ? 'idle' : action === 'pause' ? 'paused' : 'running')
+  })
+
+  it('hands off a finished paused lease if the parked successor fails before acquiring it', async () => {
+    const identity = makeIdentity('finished')
+    const window_id = 'hwnd:0x11'
+    const send = vi.fn(async () => jsonSidecarResult({ status: 'ok', window_id }))
+    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(send) })
+    services.push(service)
+    await service.executeTool({ identity, toolName: 'observe', args: { window_id } })
+    await service.pause(identity.sessionId)
+    await service.finishTurn(identity.sessionId, identity.turnId)
+    const next = { ...identity, turnId: 'new' }
+    const parked = service.executeTool({ identity: next, toolName: 'act', args: { window_id, action: 'hotkey', keys: ['F5'] } })
+    expect((await service.resume(identity.sessionId)).requiresContinuationTurn).toBe(false)
+    await expect(parked).rejects.toMatchObject({ reasonCode: 'ERR_STALE_REF', targetStarted: false })
+    await service.finishTurn(next.sessionId, next.turnId)
+    expect(service.getState().status).toBe('idle')
+    expect(send).toHaveBeenCalledOnce()
+    await service.executeTool({ identity: makeIdentity('other'), toolName: 'observe', args: { window_id } })
+    expect(service.getState().sessionId).toBe('other')
+  })
+
   it('requires an observation of the actual target even if the paused turn has already ended', async () => {
     const identity = makeIdentity('handoff-across-turns')
     const call = vi.fn(async (_name: string, args: Record<string, unknown>) =>
@@ -735,164 +783,6 @@ describe('ComputerUseService lease, coordinates, safety fuse and elevation', () 
     } finally { livePerception.stopWatch() }
     await service.executeTool(input)
     expect(callTool.mock.calls.at(-1)?.[1]._overlay).toMatchObject({ lock_input: true })
-  })
-
-  it('keeps legacy crop default and rejects invalid recording scopes and timing before native dispatch', async () => {
-    const callTool = vi.fn(async () => jsonSidecarResult({ status: 'ok' }))
-    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(callTool) })
-    services.push(service)
-    const identity = makeIdentity('record')
-    const inspect = (args: Record<string, unknown>) => service.executeTool({ toolName: 'inspect_visual', identity, args })
-    expect(computerUseActionEvidence('inspect_visual', { action: 'record_clip', audio: 'system_exclude_hbs' }, null)).toMatchObject({
-      kind: 'high_risk', riskReason: 'record_system_audio',
-    })
-    await inspect({ snapshot_id: 's1', target_ref: '@s1:1', _recording: { directory: 'untrusted' } })
-    expect(callTool).toHaveBeenCalledWith('inspect_visual', expect.not.objectContaining({ _recording: expect.anything() }), expect.anything())
-    for (const args of [{ action: 'record_clip', durationMs: 999 }, { action: 'record_clip', durationMs: 60001 },
-      { action: 'record_start', maxDurationMs: 120001 }, { action: 'record_start', audio: 'mic' },
-      { action: 'record_start', camera: 'usb', audio: 'process' }, { action: 'record_stop', durationMs: 1000 },
-      { action: 'record_checkpoint', durationMs: 1000 }, { action: 'record_checkpoint', maxDurationMs: 999 },
-      { action: 'record_checkpoint', region: [0, 0, 500, 500] }, { action: 'record_checkpoint', camera: 'usb' }]) {
-      await expect(inspect(args)).rejects.toMatchObject({ reasonCode: 'ERR_INVALID_ARGS' })
-    }
-    expect(callTool).toHaveBeenCalledTimes(1)
-  })
-
-  it('allows only the owning Linux camera turn to checkpoint or finish without specifying the camera again', async () => {
-    const { SessionCamera } = await import('./session-camera')
-    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
-    const segment = { status: 'completed', source: 'camera', hasAudio: false }
-    const checkpoint = vi.fn(async () => ({ ...segment, recordingActive: true }))
-    const stop = vi.fn(async () => ({ ...segment, recordingActive: false }))
-    const start = vi.spyOn(SessionCamera.prototype, 'start').mockResolvedValue(
-      { checkpoint, stop } as unknown as Awaited<ReturnType<typeof SessionCamera.prototype.start>>)
-    const sidecar = vi.fn()
-    const service = new ComputerUseService({ sidecarClient: makeSidecarClient(sidecar) })
-    services.push(service)
-    const identity = makeIdentity('camera-turn')
-    const inspect = (args: Record<string, unknown>, turnId = identity.turnId) => service.executeTool({
-      toolName: 'inspect_visual', identity: { ...identity, turnId }, args,
-    })
-    try {
-      expect(await inspect({ action: 'record_start', window_id: 'window' })).toMatchObject({ errorCode: 'desktop_recording_unavailable' })
-      expect((await inspect({ action: 'record_start', camera: 'usb' })).ok).toBe(true)
-      expect((await inspect({ action: 'record_checkpoint' }, 'other')).ok).toBe(false)
-      expect(checkpoint).not.toHaveBeenCalled()
-      expect(await inspect({ action: 'record_checkpoint' })).toMatchObject({ ok: true, data: { recordingActive: true } })
-      expect(await inspect({ action: 'record_stop' })).toMatchObject({ ok: true, data: { recordingActive: false } })
-      expect(start).toHaveBeenCalledOnce()
-      expect(checkpoint).toHaveBeenCalledOnce()
-      expect(stop).toHaveBeenCalledOnce()
-      expect(sidecar).not.toHaveBeenCalled()
-    } finally {
-      start.mockRestore()
-      platform.mockRestore()
-    }
-  })
-
-  it.each(['turn', 'goal', 'end'] as const)('keeps only the authorized recording across checkpoints (%s)', async mode => {
-    let recordDir = ''
-    const storageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'hbs-cu-rec-'))
-    const storageSpy = vi.spyOn(appStoragePaths, 'resolveAppStorageBaseDir').mockReturnValue(storageRoot)
-    const configSpy = vi.spyOn(configStore, 'loadConfig').mockReturnValue({} as ReturnType<typeof configStore.loadConfig>)
-    const mp4Header = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32])
-    const retainSpy = vi.spyOn(sessionFileAttachments, 'retainSessionRecording').mockImplementation(async (_sessionId, source) => {
-      const idx = retainSpy.mock.calls.length
-      const attachmentId = `recording-${String(idx).padStart(32, 'a')}-mp4`
-      return {
-        attachmentId,
-        attachmentUri: `hongbaoshu://attachment/${attachmentId}`,
-        name: `${attachmentId}.mp4`,
-        mimeType: 'video/mp4',
-        byteLength: typeof source === 'object' && 'byteLength' in source ? source.byteLength : 0,
-        sha256: `sha256:${String(idx).padStart(64, 'b')}`,
-      }
-    })
-    const callTool = vi.fn(async (_name: string, args: Record<string, unknown>) => {
-      if (args.action === 'record_start') {
-        recordDir = (args._recording as { directory: string }).directory
-        return jsonSidecarResult({ status: 'recording', maxDurationMs: 30000, window_id: 'hwnd:0x42' })
-      }
-      if (args.action === 'record_checkpoint') {
-        fs.writeFileSync(path.join(recordDir, 'clip-1.mp4'), mp4Header)
-        return jsonSidecarResult({
-          status: 'completed', file: 'clip-1.mp4', segmentIndex: 1, recordingActive: true,
-          window_id: 'hwnd:0x42', durationMs: 1200, width: 1280, height: 720, fps: 10,
-          hasAudio: false, audioCapture: 'disabled', autoFinalized: false,
-        })
-      }
-      if (args.action === 'record_stop') {
-        fs.writeFileSync(path.join(recordDir, 'clip-2.mp4'), Buffer.concat([mp4Header, Buffer.from('seg2')]))
-        return jsonSidecarResult({
-          status: 'completed', file: 'clip-2.mp4', segmentIndex: 2, recordingActive: false,
-          window_id: 'hwnd:0x42', durationMs: 1500, width: 1280, height: 720, fps: 10,
-          hasAudio: false, audioCapture: 'disabled', autoFinalized: false,
-        })
-      }
-      return jsonSidecarResult({ status: 'ok' })
-    })
-    const client = makeSidecarClient(callTool)
-    const service = new ComputerUseService({ sidecarClient: client })
-    services.push(service)
-    const goal = new AbortController()
-    const identity = makeIdentity('record-checkpoint')
-    let turnId = identity.turnId
-    let call = 0
-    const inspect = (args: Record<string, unknown>) => service.executeTool({
-      toolName: 'inspect_visual', identity: { ...identity, turnId, callId: 'capture-' + ++call }, args,
-      ...(mode !== 'turn' && { goalSignal: goal.signal }),
-    })
-    try {
-      const started = await inspect({ action: 'record_start', window_id: 'hwnd:0x42', audio: 'none' })
-      expect(started.ok).toBe(true)
-      expect(started.data).toMatchObject({ status: 'recording', maxDurationMs: 30000 })
-
-      if (mode !== 'turn') {
-        await service.finishTurn(identity.sessionId, turnId)
-        expect(client.notifyTurnEnded).toHaveBeenLastCalledWith('turn_ended', false, true)
-        expect(service.getState().status).toBe('idle')
-        turnId = 'continued'
-        if (mode === 'end') {
-          goal.abort()
-          await vi.waitFor(() => expect(fs.existsSync(recordDir)).toBe(false))
-          expect(client.notifyTurnEnded).toHaveBeenLastCalledWith('stop', false)
-          expect(retainSpy).not.toHaveBeenCalled()
-          return
-        }
-        expect((await inspect({ action: 'record_stop', window_id: 'hwnd:0x77' })).ok).toBe(false)
-      }
-      const seg1 = await inspect({ action: 'record_checkpoint', window_id: 'hwnd:0x42', maxDurationMs: 45000 })
-      expect(seg1.ok).toBe(true)
-      expect(seg1.data).toMatchObject({
-        status: 'completed',
-        source: 'window',
-        recordingActive: true,
-        segmentIndex: 1,
-        autoFinalized: false,
-        durationMs: 1200,
-      })
-      expect(fs.existsSync(path.join(recordDir, 'clip-1.mp4'))).toBe(false)
-      expect(fs.existsSync(recordDir)).toBe(true)
-
-      const seg2 = await inspect({ action: 'record_stop', window_id: 'hwnd:0x42' })
-      expect(seg2.ok).toBe(true)
-      expect(seg2.data).toMatchObject({
-        status: 'completed',
-        source: 'window',
-        recordingActive: false,
-        segmentIndex: 2,
-        autoFinalized: false,
-        durationMs: 1500,
-      })
-      expect(seg2.data.attachmentUri).not.toBe(seg1.data.attachmentUri)
-      expect(fs.existsSync(recordDir)).toBe(false)
-      expect(retainSpy).toHaveBeenCalledTimes(2)
-    } finally {
-      retainSpy.mockRestore()
-      storageSpy.mockRestore()
-      configSpy.mockRestore()
-      fs.rmSync(storageRoot, { recursive: true, force: true })
-    }
   })
 
   it('validates distinct points only on request, before any batch input', async () => {

@@ -6,6 +6,7 @@ export class IncomingCallService {
   private timer?: ReturnType<typeof setTimeout>
   constructor(private readonly ports: {
     isBusy(session: string, invitationId: string): boolean
+    accept?(id: string): boolean
     isQuiet(): boolean
     changed(call: SecretaryCall): void
     message(call: SecretaryCall): void
@@ -22,8 +23,9 @@ export class IncomingCallService {
   snapshot() { return this.current }
   resolve(id: string, state: 'connected' | 'declined' | 'missed') {
     if (!this.current || this.current.id !== id || this.current.state !== 'ringing') return false
-    if (state === 'connected' && this.ports.isBusy(this.current.sessionId,id)) state = 'missed'
+    if (state === 'connected' && (this.ports.isBusy(this.current.sessionId,id) || this.ports.accept?.(id) === false)) state = 'missed'
     clearTimeout(this.timer)
+    this.timer = undefined
     const call = { ...this.current, state }
     this.current = state === 'connected' ? call : undefined
     this.ports.changed(call)
@@ -31,6 +33,9 @@ export class IncomingCallService {
     return true
   }
   release(id: string) {
-    if (this.current?.id === id && this.current.state === 'connected') this.current = undefined
+    const call = this.current
+    if (call?.id !== id || call.state !== 'connected') return
+    this.current = undefined
+    return call
   }
 }

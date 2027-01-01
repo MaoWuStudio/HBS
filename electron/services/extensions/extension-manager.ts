@@ -191,6 +191,7 @@ interface ActiveAppDocument {
   modelPicker?: import('./extension-model-picker').ExtensionModelPicker
   predictions?: Map<string, AbortController>
   abort: AbortController
+  ownerPage?: AbortSignal
   closeHandshake?: boolean
   checkpointOpen?: boolean
   closing?: boolean
@@ -373,6 +374,7 @@ export class ExtensionManager {
   private readonly iconGrants = new Map<string, IconGrant>()
   private readonly iconTokens = new Map<string, string>()
   private readonly appDocuments = new Map<string, ActiveAppDocument>()
+  private readonly closingLiveCalls = new Map<Promise<void>, AbortSignal>()
   private readonly appDocumentKeys = new Map<string, string>()
   private readonly closingExtensions = new Set<string>()
   private settleDocument?: (documentUrl: string, binding: ExtensionDocumentsBinding, options?: { forceOnFailure?: boolean }) => Promise<void | ExtensionDocumentSettlement>
@@ -474,14 +476,26 @@ export class ExtensionManager {
       throw error
     }
   }
-  async retireAppDocuments(): Promise<void> {
+  async retireAppDocuments(ownerPage?: AbortSignal): Promise<void> {
     const failures: unknown[] = []
-    for (const [key, document] of [...this.appDocuments]) {
+    const retiring = new Set<AbortSignal>()
+    const documents = [...this.appDocuments].filter(([, doc]) => !ownerPage || doc.ownerPage === ownerPage)
+    for (const [key, document] of documents) {
+      retiring.add(document.abort.signal)
+      this.resourceGrants.get(key.split('/')[0]!)?.modality?.abortLiveCalls()
+    }
+    for (const [key, document] of documents) {
       const url = `${EXTENSION_RESOURCE_SCHEME}://${key}`
       try { await this.settleAppDocument(url) } catch (error) { failures.push(error) }
       finally { this.closeAppDocument(document.extensionId, document.appId, url) }
     }
+    await Promise.allSettled([...this.closingLiveCalls].filter(([, owner]) => retiring.has(owner)).map(([task]) => task))
     if (failures.length) throw new AggregateError(failures, 'Some closed app documents retained recovery state.')
+  }
+
+  async shutdownLiveCalls(): Promise<void> {
+    for (const grant of this.resourceGrants.values()) grant.modality?.abortLiveCalls()
+    await Promise.allSettled(this.closingLiveCalls.keys())
   }
 
   constructor(storageRoot: string, private readonly mcpConfiguration?: {
@@ -2761,7 +2775,7 @@ export class ExtensionManager {
     }
   }
 
-  async readAppDocument(extensionId: string, appId: string, options: { instanceId?: string; popoverSafeModeShortcut?: string; contextPolicy?: ContextPolicyTargetInput; documents?: ExtensionDocumentsBinding; workbench?: ExtensionWorkbenchContext; assertWorkbenchCurrent?: () => void } = {}): Promise<ExtensionAppDocument> {
+  async readAppDocument(extensionId: string, appId: string, options: { ownerPage?: AbortSignal; instanceId?: string; popoverSafeModeShortcut?: string; contextPolicy?: ContextPolicyTargetInput; documents?: ExtensionDocumentsBinding; workbench?: ExtensionWorkbenchContext; assertWorkbenchCurrent?: () => void } = {}): Promise<ExtensionAppDocument> {
     const appKey = JSON.stringify([extensionId, appId, options.instanceId ?? null])
     return this.replaceAppDocument(appKey, async () => {
       if (this.closingExtensions.has(extensionId)) throw new ExtensionOperationError('unavailable', 'This extension is closing.')
@@ -2789,6 +2803,7 @@ export class ExtensionManager {
       }
       const html = await readExtensionText(packageRoot, app.entry)
       const settings = (await this.project(record)).settings
+      options.ownerPage?.throwIfAborted()
       let token = app.capabilities?.fileLeasesV1 || app.capabilities?.workspaceSlotsV1 || app.capabilities?.modalityV1 || app.capabilities?.pluginServiceV1 || app.capabilities?.viewportSnapshotV1 || app.capabilities?.surfaceSlotsV1 ? undefined : this.appTokens.get(appKey)
       if (!token) {
         token = randomUUID()
@@ -2820,6 +2835,7 @@ export class ExtensionManager {
       if (options.documents && app.capabilities?.documentsV1) capabilities.documentsV1 = app.capabilities.documentsV1
       if ((options.documents || options.workbench) && app.capabilities?.conversationDraftsV1) capabilities.conversationDraftsV1 = app.capabilities.conversationDraftsV1
       this.appDocuments.set(documentKey, { bundledSecretary:allowWorkbenchScope && manifest.id==='hbs.secretary',extensionId, appId, body: srcDoc, policy, capabilities, closeHandshake: app.closeHandshake, abort: new AbortController(),
+        ownerPage: options.ownerPage,
         ...(options.popoverSafeModeShortcut ? { popoverSafeModeShortcut: options.popoverSafeModeShortcut } : {}),
         ...(options.workbench ? { workbench: Object.freeze({ ...options.workbench }), assertWorkbenchCurrent: options.assertWorkbenchCurrent } : {}),
         ...(options.documents ? { documents: options.documents } : {}),
@@ -3096,6 +3112,11 @@ export class ExtensionManager {
       assertCurrent()
       const bridge = grant.modality ??= new ExtensionModalityBridge(this.root, extensionId, url.hostname, doc.capabilities.modalityV1, doc.abort.signal, value => {
         if (this.appDocuments.get(key) === doc && !doc.closing) for (const notify of this.advancedListeners) notify({ documentUrl, capability: 'modalityV1', value })
+      }, task => {
+        // Retiring a document drops its grant before the last provider callback.
+        this.closingLiveCalls.set(task, doc.abort.signal)
+        const release = () => { this.closingLiveCalls.delete(task) }
+        void task.then(release, release)
       })
       const modelBinding = raw.type === 'modality:live-voice-open' ? raw.modelBinding : isExtensionRecord(raw.request) ? raw.request.modelBinding : undefined
       if (doc.capabilities.modelPickerV1 && /^modality:(tts-synthesize|stt-transcribe|image-generate|video-generate|model3d-generate|live-voice-open)$/u.test(raw.type) && !modelBinding) {

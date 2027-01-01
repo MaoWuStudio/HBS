@@ -7,7 +7,7 @@ import {
 } from '../config/config-store'
 import { runInternalRuntimeWebSearch } from '../tools/web-search/runtime-web-search-executor'
 import { END_VOICE_CALL_TOOL_NAME, REMAIN_SILENT_TOOL_NAME } from './live-prompts'
-import type { LiveVoiceToolExecutor } from './live-voice-session-service'
+import type { LiveVoiceToolExecutor } from './live-session-contracts'
 
 async function resolveContainedWorkspacePath(workspaceRoot: string, requestedRelative: string): Promise<string> {
   const realRoot = await fs.realpath(workspaceRoot)
