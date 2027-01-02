@@ -930,6 +930,12 @@ describe('ensureWindowsMarkdownOpenWithAssociation', () => {
       },
     })
     const focus = vi.fn()
+    // Exercise the real grant and cancellation path without recording host audio.
+    const audio = await import('../services/voice/live-share-audio')
+    const bindAudio = audio.bindLiveShareAudio
+    const capture = vi.fn(async (_target: unknown, _signal: AbortSignal) => {})
+    const binding = vi.spyOn(audio, 'bindLiveShareAudio').mockImplementation((live, send) => bindAudio(live, send, capture))
+    onTestFinished(() => { binding.mockRestore() })
     const bindings = bindLiveDesktop(() => mainWin as unknown as Electron.BrowserWindow, focus)
     onTestFinished(() => { bindings.dispose(); mocks.desktopService.getState.mockReset() })
     registerLiveIsland(
@@ -1039,10 +1045,14 @@ describe('ensureWindowsMarkdownOpenWithAssociation', () => {
     expect(await controlHandler(trustedEvent, { type: 'set-share-audio', callId, enabled: 'true' })).toBe(false)
     expect(await controlHandler(trustedEvent, { type: 'toggle-share-audio', callId: 'wrong' })).toBe(false)
     expect(livePerception.snapshot().call?.shareAudioEnabled).toBe(false)
+    expect(capture).not.toHaveBeenCalled()
     expect(await controlHandler(trustedEvent, { type: 'toggle-share-audio', callId })).toBe(true)
     expect(livePerception.snapshot().call?.shareAudioEnabled).toBe(true)
+    expect(capture).toHaveBeenCalledOnce()
+    expect(capture.mock.calls[0]![0]).toEqual({ audio: 'system_exclude_hbs' })
     expect(await controlHandler(trustedEvent, { type: 'set-share-audio', callId, enabled: false })).toBe(true)
     expect(livePerception.snapshot().call?.shareAudioEnabled).toBe(false)
+    expect(capture.mock.calls[0]![1].aborted).toBe(true)
     expect(await controlHandler(trustedEvent, { type: 'stop-video', callId })).toBe(true)
     expect(mainWin.webContents.send).toHaveBeenCalledWith(LIVE_ISLAND_IPC.command, { type: 'stop-video', callId })
 
