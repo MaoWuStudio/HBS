@@ -52,7 +52,7 @@
 ### 应用测试与临时产物
 
 - 按[套件归属](docs/conventions/testing.md)选择运行入口。快速验证使用 `npm run test:app:fast`，集成验证使用 `npm run test:app:e2e`。两者均可追加 `-- <测试文件>` 或 `-- <测试文件> -t "<用例名>"` 缩小范围。大型调整需要检查两个阶段的衔接时运行 `npm run test:app`。真实文件搜索用例需要能在 `PATH` 中找到 ripgrep（`rg`）。干净工作区首次运行随包插件相关测试前，先执行 `npm run build:workbench-plugins`。
-- [测试发现检查](scripts/checks/check-test-discovery.mjs)随 `verify:fast` 执行。Windows PR 作业在应用测试后运行 `npm run check:test-hygiene -- --base <基线提交>`，报告新增碎片和大文件增长。省略 `-- --base <基线提交>` 可只看全仓统计。
+- [测试发现检查](scripts/checks/check-test-discovery.mjs)随 `verify:fast` 执行。Windows PR 作业在应用测试后运行 `npm run check:test-hygiene -- --base <基线提交>`，报告新增碎片和大文件增长。省略基线可查看全仓统计。文件长度和 Electron 替身写法只作提示，运行环境归属错误仍会阻断检查。
 - 临时材料放入 `.tmp/test-artifacts/<run-id>/` 并及时清理。永久回归留在对应模块。
 
 ### 会话数据库维护
@@ -118,20 +118,19 @@
 
 ### CI 触发条件
 
-[.github/workflows/verify.yml](.github/workflows/verify.yml) 在本仓库执行验证。草稿 PR 转为可审阅时开始检查，同一 PR 有新提交时自动取消旧验证。
+[verify](.github/workflows/verify.yml) 在推送到 `main` 时只做轻量验证。连续推送时只保留最新任务。
 
 | 触发方式 | 验证范围 |
 | --- | --- |
-| 推送到 `main` 或非草稿 PR，仅改动已识别的文档和社区模板 | Linux 运行仓库文档与手册检查。涉及两个 SDK 包的 README 或更新记录时，追加独立安装与示例检查。运行时 Prompt 和技能文件按代码处理。 |
-| 仅调整桌面版本 | 核对根清单和锁文件的三个版本字段，在 Windows 运行版本、更新与发行专项测试。依赖、构建配置或脚本同时发生变化时走完整验证。 |
-| 仅修改独立的 CodeQL 工作流 | 由 actionlint 检查工作流。修改验证或发布流程本身仍走完整验证。 |
-| 推送到 `main`，包含其他改动或找不到可靠的基线 | 运行完整 Windows 验证，覆盖应用测试、静态检查、工作区包、原生组件和构建预检。 |
-| 非草稿 PR 包含代码 | Linux 运行静态检查、平台测试、AI 协议包与 Harness Core 单测和三个工作区包的独立消费者验证。Windows 运行应用测试，按改动范围追加 Native 检查。 |
-| 从 Actions → verify → Run workflow 手动选择分支 | 始终运行完整 Windows 验证。 |
+| 推送代码或版本到 `main` | Linux 检查仓库结构、测试发现、平台契约和 CI 范围选择。不会启动 Windows 构建和应用测试。 |
+| 非草稿 PR | 同一 PR 的新提交取消旧验证。代码改动在 Linux 运行静态检查、平台测试、AI 和 Harness Core 单测、SDK 包验证。Windows 对 node、jsdom、integration 各运行一组 `--changed` 关联测试。原生组件、根依赖、CI 工作流等改动或无法确定范围时运行全部应用分片和原生测试。 |
+| 仅文档或社区模板 | Linux 检查文档和手册。SDK 文档另检验独立安装与示例。运行时提示词和技能仍按代码处理。 |
+| 仅桌面版本 | 检查清单与锁文件的版本一致性。PR 另跑 Windows 更新与版本专项测试。 |
+| 手动运行 verify | 始终全量验证，附加非阻断的快速性能检查。 |
 
-`main` 保留正在运行的验证和最新一份排队请求。[检查范围选择脚本](scripts/checks/verify-scope.mjs) 从上次验证成功的 `main` 推送计算累计差异，覆盖中间失败或被替换的提交。文档、版本和独立工作流改动可以组合，分别执行对应检查。
+[范围选择脚本](scripts/checks/verify-scope.mjs) 对工作流改动启用 actionlint。仅修改独立 CodeQL 工作流时只检查工作流。完整验证包括 Windows 构建预检、静态检查、工作区包、原生组件和应用测试。
 
-勾选 `publish_to_github` 时，[发布工作流](.github/workflows/release.yml) 与打包并行核对标签对应的提交。仅复用同一提交在 `main` 推送时成功的验证结果。正在验证时等待结果，没有可用记录时对标签提交补跑完整验证。源码验证和各平台打包检查都通过后才发布。
+勾选 `publish_to_github` 并选择版本标签后，[发布工作流](.github/workflows/release.yml) 对标签提交重新执行完整验证，与打包并行。只有源码验证和各平台打包检查都通过后才发布。轻量检查、PR 和历史验证结果均不能替代发版验证。
 
 [CodeQL](.github/workflows/codeql.yml) 在首次推送 `vX.Y.0` 正式版标签时自动扫描一次，例如 `v1.3.0` 和 `v2.0.0`。补丁版、预发布版、普通分支推送和 PR 不触发扫描，也不设定时任务。需要单独检查时，在 Actions → CodeQL → Run workflow 手动运行。常规验证和安装包发布各自独立运行。
 
@@ -139,7 +138,7 @@ Windows 完整验证将原生组件编译与静态检查、工作区包验证、
 
 复现指定分片时，按 CI 作业名传入项目和分片编号。例如，运行 `npm run test:app -- --project integration --shard=2/3 --no-file-parallelism` 可复现第 2 组集成测试。省略 `--shard` 可运行整个项目。
 
-Windows 验证与发行通过[同一构建步骤](.github/actions/windows-native-runtime/action.yml)分别复用命令代理、桌面控制和 Bergamot 的产物。只有推送至 `main` 的验证任务写入缓存。缓存按运行器镜像、平台、架构和各组件源码指纹区分，单独修改桌面版本不会使缓存失效。命中后仍执行 `npm run ensure:native-runtime`，检查指纹、文件摘要和运行契约，缺失或失效的组件单独重建。
+Windows 验证与发行通过[同一构建步骤](.github/actions/windows-native-runtime/action.yml)分别复用命令代理、桌面控制和 Bergamot 的产物。只有 `main` 的手动验证任务写入缓存。缓存按运行器镜像、平台、架构和各组件源码指纹区分，单独修改桌面版本不会使缓存失效。命中后仍执行 `npm run ensure:native-runtime`，检查指纹、文件摘要和运行契约，缺失或失效的组件单独重建。
 
 验证与发布统一使用 [.node-version](.node-version) 指定的 Node 和随附 npm 11。复现干净安装时使用同一工具链，避免 npm 10 将已覆盖的 `temp → rimraf` 解析为旧依赖链。Windows 编译任务使用 `windows-2022`，以匹配 Bergamot 构建依赖的 Clang 和 MSVC 标准库。
 

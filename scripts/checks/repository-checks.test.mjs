@@ -957,13 +957,15 @@ describe('test hygiene check', () => {
       totalViMocks: 3,
     })
     expect(report.largest[0].file).toBe('electron/giant.test.ts')
-    expect(report.errors).toEqual([
+    expect(report.warnings).toEqual([
       'src/tiny.test.ts mocks "electron" ad-hoc; use createElectronMock from electron/test-support/electron-mock.ts',
+    ])
+    expect(report.errors).toEqual([
       `src/tiny.test.ts uses ${'@vitest-environment'} jsdom in a .test.ts file; rename to .test.tsx so it runs in the jsdom Vitest project`,
     ])
   })
 
-  it('blocks >= 2000-line test monoliths while allowing portable DOM exceptions', () => {
+  it('reports large suites without blocking and allows portable DOM exceptions', () => {
     const repeatLines = (count) => Array.from({ length: count }, (_, index) => `// line ${index}`).join('\n')
     const root = createHygieneFixture({
       'electron/monolith.test.ts': repeatLines(2000),
@@ -971,7 +973,8 @@ describe('test hygiene check', () => {
     })
 
     const report = inspectTestHygiene({ repositoryRoot: root })
-    expect(report.errors).toEqual([
+    expect(report.errors).toEqual([])
+    expect(report.warnings).toEqual([
       'electron/monolith.test.ts is 2000 lines (>= 2000); split into cohesive subdomain suites',
     ])
   })

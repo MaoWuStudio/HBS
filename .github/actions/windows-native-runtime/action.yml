@@ -40,9 +40,9 @@ runs:
       shell: pwsh
       run: npm run ensure:native-runtime
 
-    # Only main seeds these caches. Release and pull request jobs only read them.
+    # Only scheduled and manual verification on main seed the caches.
     - name: Save command broker
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.broker.outputs.cache-hit != 'true'
+      if: github.workflow == 'verify' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.broker.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         key: ${{ steps.keys.outputs.broker }}
@@ -51,7 +51,7 @@ runs:
           build/native-runtime/win32-x64/state.json
 
     - name: Save desktop control
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.desktop.outputs.cache-hit != 'true'
+      if: github.workflow == 'verify' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.desktop.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         key: ${{ steps.keys.outputs.desktop }}
@@ -60,7 +60,7 @@ runs:
           build/native-runtime/win32-x64/computer-use-sidecar-state.json
 
     - name: Save Bergamot
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bergamot.outputs.cache-hit != 'true'
+      if: github.workflow == 'verify' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.bergamot.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         key: ${{ steps.keys.outputs.bergamot }}

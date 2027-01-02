@@ -4,8 +4,7 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -17,9 +16,8 @@ permissions:
   contents: read
 
 concurrency:
-  # Finish the running main build and coalesce pending pushes. A new PR revision supersedes the old one.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_attempt == 1 && github.ref) || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
   scope:
@@ -31,6 +29,10 @@ jobs:
       actions: read
     outputs:
       full: ${{ steps.scope.outputs.full }}
+      quick: ${{ steps.scope.outputs.quick }}
+      pr: ${{ steps.scope.outputs.pr }}
+      related: ${{ steps.scope.outputs.related }}
+      matrix: ${{ steps.scope.outputs.matrix }}
       native: ${{ steps.scope.outputs.native }}
       docs: ${{ steps.scope.outputs.docs }}
       sdkDocs: ${{ steps.scope.outputs.sdkDocs }}
@@ -46,7 +48,7 @@ jobs:
       - name: Select runtime checks
         id: scope
         env:
-          GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           RELEASE_CHECK: ${{ inputs.release_check || false }}
         run: node scripts/checks/verify-scope.mjs
@@ -84,9 +86,9 @@ jobs:
           scripts/build/desktop-release.test.mjs
 
   pr-checks:
-    name: ${{ github.event_name == 'push' && 'Documentation checks' || 'PR checks' }}
+    name: Linux checks
     needs: scope
-    if: needs.scope.outputs.docs == 'true' || (github.event_name == 'pull_request' && needs.scope.outputs.full == 'true')
+    if: needs.scope.outputs.quick == 'true' || needs.scope.outputs.docs == 'true' || needs.scope.outputs.pr == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -98,34 +100,41 @@ jobs:
           node-version-file: .node-version
           cache: npm
       - run: npm ci --ignore-scripts --no-audit
+      - name: Check source layout, test discovery and platform contracts
+        if: needs.scope.outputs.quick == 'true'
+        run: |
+          npm run check:structure
+          npm run check:test-discovery
+          npm run test:platform
+          node node_modules/vitest/vitest.mjs run --config vitest.config.mjs scripts/checks/verify-scope.test.mjs
       - name: Check documentation and manual references
         if: needs.scope.outputs.docs == 'true'
         run: |
           npm run check:repo-docs
           npm run manual:check
       - run: npm run verify:fast
-        if: needs.scope.outputs.full == 'true'
+        if: needs.scope.outputs.pr == 'true'
         env:
           # The app TypeScript graph exceeds Node's default ~2 GiB CI heap.
           NODE_OPTIONS: --max-old-space-size=4096
       - name: Check platform selection and form controls without a native desktop
-        if: needs.scope.outputs.full == 'true'
+        if: needs.scope.outputs.pr == 'true'
         run: npm run test:platform
       - run: npm run test:ai
-        if: needs.scope.outputs.full == 'true'
+        if: needs.scope.outputs.pr == 'true'
       - run: npm run smoke:ai-package
-        if: needs.scope.outputs.full == 'true' || needs.scope.outputs.sdkDocs == 'true'
+        if: needs.scope.outputs.pr == 'true' || needs.scope.outputs.sdkDocs == 'true'
       - run: npm run test:harness-core
-        if: needs.scope.outputs.full == 'true'
+        if: needs.scope.outputs.pr == 'true'
       - run: npm run smoke:harness-core-package
-        if: needs.scope.outputs.full == 'true' || needs.scope.outputs.sdkDocs == 'true'
+        if: needs.scope.outputs.pr == 'true' || needs.scope.outputs.sdkDocs == 'true'
       - run: npm run smoke:frontend-api-package
-        if: needs.scope.outputs.full == 'true'
+        if: needs.scope.outputs.pr == 'true'
 
   windows-runtime:
     name: Build Windows test runtime
     needs: scope
-    if: needs.scope.outputs.full == 'true'
+    if: needs.scope.outputs.matrix != ''
     runs-on: windows-2022
     timeout-minutes: 45
     outputs:
@@ -162,33 +171,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Hosted Windows runners can have only two cores. Native process tests
-          # include cold PowerShell and Git startup in Vitest's per-test clock.
-          - project: node
-            shard: 1/2
-            options: &node-options --maxWorkers=2 --testTimeout=20000
-          - project: node
-            shard: 2/2
-            options: *node-options
-          - project: jsdom
-            shard: 1/1
-            options: --maxWorkers=2
-          # Keep Electron files serial within each isolated Windows desktop.
-          - project: integration
-            shard: 1/3
-            options: &integration-options --no-file-parallelism
-          - project: integration
-            shard: 2/3
-            options: *integration-options
-          - project: integration
-            shard: 3/3
-            options: *integration-options
+        include: ${{ fromJSON(needs.scope.outputs.matrix) }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && matrix.project == 'jsdom' && 2 || 1 }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: .node-version
@@ -217,6 +205,8 @@ jobs:
       - run: npm run build:workbench-plugins
       - name: Run ${{ matrix.project }} tests
         shell: pwsh
+        env:
+          BASE_SHA: ${{ needs.scope.outputs.related == 'true' && github.event.pull_request.base.sha || '' }}
         run: |
           # Node would otherwise pass PowerShell 7 modules to Windows PowerShell 5.1.
           $env:PSModulePath = $null
@@ -227,7 +217,14 @@ jobs:
             # Keep Windows whoami.exe and other system utilities ahead of MSYS.
             $env:PATH = "$env:SystemRoot\System32;$gitShells;$env:PATH"
           }
-          npm run test:app -- --project ${{ matrix.project }} --shard=${{ matrix.shard }} ${{ matrix.options }}
+          # Keep Electron serial, and account for cold PowerShell and Git startup in Node tests.
+          $options = @(switch ('${{ matrix.project }}') {
+            'node' { '--maxWorkers=2', '--testTimeout=20000' }
+            'jsdom' { '--maxWorkers=2' }
+            'integration' { '--no-file-parallelism' }
+          })
+          if ($env:BASE_SHA) { $options += "--changed=$env:BASE_SHA", '--passWithNoTests' }
+          npm run test:app -- --project ${{ matrix.project }} --shard=${{ matrix.shard }} @options
       - name: Report incremental test hygiene
         if: github.event_name == 'pull_request' && matrix.project == 'jsdom'
         shell: pwsh
@@ -239,7 +236,7 @@ jobs:
         continue-on-error: true
         run: npm run smoke:desktop-forms
       - name: Check isolated performance scenarios
-        if: matrix.project == 'jsdom'
+        if: github.event_name == 'workflow_dispatch' && !inputs.release_check && matrix.project == 'jsdom'
         continue-on-error: true
         run: npm run perf -- --quick
       - run: npm run smoke:runtime-command-broker
@@ -252,7 +249,7 @@ jobs:
   verify:
     name: Windows static checks, packages, native tests and build
     needs: scope
-    if: github.event_name != 'pull_request' && needs.scope.outputs.full == 'true'
+    if: needs.scope.outputs.full == 'true'
     runs-on: windows-2022
     timeout-minutes: 45
     steps:

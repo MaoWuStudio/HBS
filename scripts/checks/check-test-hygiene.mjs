@@ -109,6 +109,7 @@ export function inspectTestHygiene({
   }
   const largest = []
   const errors = []
+  const warnings = []
 
   for (const relative of testFiles) {
     const absolute = path.join(root, ...relative.split('/'))
@@ -124,7 +125,7 @@ export function inspectTestHygiene({
       metrics.giantsGe1000 += 1
       if (lines >= 2000) {
         metrics.giantsGe2000 += 1
-        errors.push(`${relative} is ${lines} lines (>= 2000); split into cohesive subdomain suites`)
+        if (!baseRef) warnings.push(`${relative} is ${lines} lines (>= 2000); split into cohesive subdomain suites`)
       }
     }
     largest.push({ file: relative, lines })
@@ -146,7 +147,7 @@ export function inspectTestHygiene({
     if (adHocElectronMockPattern.test(content) && !/\bcreateElectronMock\b/u.test(content)) {
       metrics.electronMocks += 1
       if (!ALLOWED_ADHOC_ELECTRON_MOCK_FILES.has(relative)) {
-        errors.push(`${relative} mocks "electron" ad-hoc; use createElectronMock from electron/test-support/electron-mock.ts`)
+        warnings.push(`${relative} mocks "electron" ad-hoc; use createElectronMock from electron/test-support/electron-mock.ts`)
       }
     }
     if (/@vitest-environment\s+jsdom/.test(content)) {
@@ -161,7 +162,6 @@ export function inspectTestHygiene({
 
   largest.sort((left, right) => right.lines - left.lines)
 
-  const warnings = []
   if (baseRef) {
     const diffOut = runGit(root, ['diff', '--name-status', '-z', baseRef])
     const changedEntries = parseNullDelimitedNameStatus(diffOut)
@@ -239,7 +239,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === scriptPath) {
     console.log(`- Distribution: <80L=${metrics.fragmentsLt80}, 80-199L=${metrics.small80To199}, 200-999L=${metrics.cohesive200To999}, >=1000L=${metrics.giantsGe1000}, >=2000L=${metrics.giantsGe2000}`)
     console.log(`- Duplication signals: localRequestBuilders=${metrics.localRequestBuilders}, localProviderConfigBuilders=${metrics.localProviderConfigBuilders}, electronMocks=${metrics.electronMocks}, jsdomPragmas=${metrics.jsdomPragmas}, vi.mockCalls=${metrics.totalViMocks}`)
     if (report.warnings.length > 0) {
-      console.log('- Incremental warnings:')
+      console.log('- Test hygiene warnings:')
       for (const warning of report.warnings) console.log(`  * ${warning}`)
     }
     if (report.errors.length > 0) {
